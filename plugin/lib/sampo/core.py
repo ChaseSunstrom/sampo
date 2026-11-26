@@ -9268,12 +9268,83 @@ def active_brief_fast(p, lane=None):
     return active_brief(hits, lane)
 
 
+def _folder_stamp(tdir):
+    """T-5881: the tasks folder's (inode, mtime_ns, ctime_ns), and whether it was last changed more than 2 s ago. Core's
+    brief writer renames each brief into the folder, which moves the folder's times, so unchanged times since the
+    active index was made mean no brief was written since (a write in the same clock tick is what the 2 s is for)."""
+    try:
+        st = os.stat(tdir)
+    except OSError:
+        return None, False
+    return [st.st_ino, st.st_mtime_ns, st.st_ctime_ns], time.time() - st.st_mtime > 2
+
+
+def _active_index(p):
+    """T-5881: the active index's entries and its folder stamp (None when it has none), each empty when the index is
+    missing or unreadable: it is only ever a cache."""
+    try:
+        with open(os.path.join(p.dir, BRIEF_ACTIVE), encoding="utf-8") as f:
+            d = json.load(f)
+    except (OSError, ValueError):
+        return {}, None
+    if not isinstance(d, dict) or d.get("v") != 1:
+        return {}, None
+    e, t = d.get("e"), d.get("t")
+    return (e if isinstance(e, dict) else {}), (t if isinstance(t, list) and len(t) == 3 else None)
+
+
+def _active_entry(e):
+    """T-5881: whether an active index entry is one the guard can take as its brief: an active or verifying brief's."""
+    return isinstance(e, list) and len(e) == 6 and isinstance(e[3], dict) and e[3].get("status") in ACTIVE_STATUS \
+        and isinstance(e[4], str) and isinstance(e[5], dict)
+
+
+def _active_unchanged(tdir, live):
+    """T-5881: whether each active index entry's file still has the (inode, mtime_ns, size) the index recorded, and was
+    written more than 2 s ago. An in-place rewrite (an editor's, or a plain overwrite) moves neither the folder's times
+    nor its listing, so the folder stamp can't see it; the active briefs are a few (~120 of 3,500), so their stats are
+    all that is kept. ponytail: a closed brief promoted to active in place waits for the folder to change."""
+    now = time.time()
+    for name, e in live.items():
+        if not _active_entry(e):
+            continue
+        try:
+            st = os.stat(os.path.join(tdir, name))
+        except OSError:
+            return False
+        if e[:3] != [st.st_ino, st.st_mtime_ns, st.st_size] or now - st.st_mtime <= 2:
+            return False
+    return True
+
+
 def _active_hits(p):
-    hits, closed = [], _brief_index(p, BRIEF_CLOSED)  # T-2031: the index's keys alone, not its 700 KB of meta (4 ms)
+    """The active and verifying briefs. T-5881: while the tasks folder is as it was when the active index was made
+    (its stamp, settled more than 2 s) and each active brief's file is as the index recorded it (_active_unchanged),
+    those are the index's entries alone: no other brief file is stat'd. Otherwise each brief is looked at as before
+    (_active_walk), and the index is made again from that look, stamped with the folder."""
+    tdir = os.path.join(p.dir, "tasks")
+    folder, settled = _folder_stamp(tdir)
+    live, stamp = _active_index(p)
+    if folder and settled and stamp == folder and _active_unchanged(tdir, live):
+        return [Brief(e[3], None, e[4], None, os.path.join(tdir, name), e[5])
+                for name, e in sorted(live.items()) if _active_entry(e)]
+    hits, fresh, young = _active_walk(p, live)
+    if folder and settled and not young and os.path.isabs(p.dir) and (fresh != live or stamp != folder):
+        with contextlib.suppress(OSError):  # a read-only state folder just goes without
+            write_atomic(os.path.join(p.dir, BRIEF_ACTIVE),
+                         json.dumps({"v": 1, "e": fresh, "t": folder}, separators=(",", ":")), durable=False)
+    return hits
+
+
+def _active_walk(p, live):
+    """The active briefs, each from its file where the indexes can't answer for it: the hits, the active ones' index
+    entries, and whether a brief was under 2 s old (then none of them can be trusted yet)."""
+    hits, fresh, young = [], {}, False
+    closed = _brief_index(p, BRIEF_CLOSED)  # T-2031: the index's keys alone, not its 700 KB of meta (4 ms)
     if not closed:
         closed = {n: e[:3] for n, e in _brief_index(p).items()
                   if isinstance(e, list) and len(e) == 5 and isinstance(e[3], dict) and e[3].get("status") in CLOSED}
-    live, now = _brief_index(p, BRIEF_ACTIVE), time.time()  # T-5875: the active briefs' own small index (not BRIEF_OPEN's 1 MB)
+    now = time.time()
     tdir = os.path.join(p.dir, "tasks")
     sep = tdir + os.sep
     for name in (sorted(os.listdir(tdir)) if os.path.isdir(tdir) else ()):  # brief_paths' listing, a join and a basename fewer per brief
@@ -9281,19 +9352,21 @@ def _active_hits(p):
             continue
         path = sep + name
         try:
-            if closed or live:  # T-2022: an unchanged closed brief needs no read
-                st = os.stat(path)
-                key = [st.st_ino, st.st_mtime_ns, st.st_size]
-                if closed.get(name) == key:
-                    continue
-                # T-5875: an active brief the index describes by this file's own (inode, mtime, size), written more than
-                # 2 s ago (a same-size rewrite in one clock tick could keep the key), is its stub: no open, no parse.
-                # Its status is what the index recorded of this very file; any doubt (no entry, other key, a brief
-                # written just now, another status) reads the file below, as before.
-                e = _indexed(live.get(name), key) if live and now - st.st_mtime > 2 else None
-                if e and len(e) == 6 and e[3].get("status") in ("active", "verifying"):
-                    hits.append(Brief(e[3], None, e[4], None, path, e[5]))
-                    continue
+            st = os.stat(path)
+            key = [st.st_ino, st.st_mtime_ns, st.st_size]
+            if now - st.st_mtime <= 2:
+                young = True
+            if closed.get(name) == key:  # T-2022: an unchanged closed brief needs no read
+                continue
+            # T-5875: an active brief the index describes by this file's own (inode, mtime, size), written more than
+            # 2 s ago (a same-size rewrite in one clock tick could keep the key), is its stub: no open, no parse.
+            # Its status is what the index recorded of this very file; any doubt (no entry, other key, a brief
+            # written just now, another status) reads the file below, as before.
+            e = _indexed(live.get(name), key) if live and now - st.st_mtime > 2 else None
+            if e and len(e) == 6 and e[3].get("status") in ACTIVE_STATUS:
+                hits.append(Brief(e[3], None, e[4], None, path, e[5]))
+                fresh[name] = e
+                continue
             with open(path, "rb") as f:
                 head = f.read(4096)
                 end = head.find(b"\n---", 3)
@@ -9301,10 +9374,13 @@ def _active_hits(p):
                     head += f.read()
                     end = head.find(b"\n---", 3)
             if _ACTIVE_LINE.search(head[:end] if end > 0 else head):
-                hits.append(_read_brief(path))
+                b = _read_brief(path)
+                hits.append(b)
+                if b.status in ACTIVE_STATUS:  # the index holds active ones alone (the folder's stamp serves only those)
+                    fresh[name] = _entry(key, b)
         except (OSError, ValueError):
             continue
-    return hits
+    return hits, fresh, young
 
 
 def stranded(briefs, lane=None):

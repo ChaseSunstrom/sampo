@@ -7791,6 +7791,82 @@ class GuardCtxCost(ForemanTestCase):
         self.assertRegex(src, r"ctx, p, act = _guard_ctx\(pl, guard, lanes\)\n\s+ctx\.index_inline = inline\n\s+mark\(\"state\"\)")
 
 
+class ActiveIndexNoStat(ForemanTestCase):
+    """T-5881: the guard's state stage still stat'd each of ~3,500 brief files on every tool call (T-5875 cut the scan to
+    the active index, not the stats): 1.2 s mean under load, runs out of its deadline. While the tasks folder is
+    unchanged since the active index was made, the guard reads that index and stats no brief file; every brief write
+    renames into the folder, so a write moves its times and the next call walks the folder again."""
+
+    def setUp(self):
+        super().setUp()
+        self.fm("init")
+        self.fm("task", "new", "seed", "--type", "FIX", "--tier", "S", "--ac", "ok :: true", "--step", "s")
+        self.p = c.find_project(self.repo)
+        (seed,) = c.brief_paths(self.p)
+        with open(seed, encoding="utf-8") as f:
+            self.text = f.read()
+        os.remove(seed)
+        self.tdir = os.path.join(self.p.dir, "tasks")
+
+    brief, fill, ctx, opened = GuardCtxCost.brief, GuardCtxCost.fill, GuardCtxCost.ctx, GuardCtxCost.opened
+
+    def stats(self, fn):
+        """(fn's result, the brief files it stat'd)."""
+        real, seen = os.stat, []
+
+        def spy(path, *a, **k):
+            seen.append(str(path))
+            return real(path, *a, **k)
+        with mock.patch("os.stat", spy):
+            out = fn()
+        return out, [s for s in seen if os.sep + "tasks" + os.sep in s]
+
+    def settle(self):
+        """Every brief and the folder written more than 2 s ago, as a folder left alone for a while is."""
+        past = time.time() - 60
+        for name in os.listdir(self.tdir):
+            os.utime(os.path.join(self.tdir, name), (past, past))
+        os.utime(self.tdir, (past, past))
+
+    def test_an_unchanged_folder_stats_no_brief_file(self):
+        GuardCtxCost.fill(self, 300, 120)
+        self.settle()
+        GuardCtxCost.ctx(self)  # the first call after the folder settles walks it and writes the active index
+        (ctx, p, act), stat = self.stats(lambda: GuardCtxCost.ctx(self))
+        self.assertEqual(act.id, "T-0001")
+        self.assertEqual(stat, [], "no brief file is stat'd while the folder is unchanged")
+
+    def test_a_brief_saved_since_is_seen(self):
+        GuardCtxCost.fill(self, 300, 120)
+        self.settle()
+        GuardCtxCost.ctx(self)
+        b = c.find_brief(self.p, "T-0001")
+        b.meta["status"] = "done"
+        c.save_brief(self.p, b)  # renames into the folder: its times move
+        ctx, p, act = GuardCtxCost.ctx(self)
+        self.assertIsNone(act, "the brief saved as done is no longer this checkout's active task")
+        self.settle()
+        GuardCtxCost.ctx(self)  # walked once more now the folder has settled, and stamped
+        (ctx, p, act), stat = self.stats(lambda: GuardCtxCost.ctx(self))
+        self.assertEqual((act, stat), (None, []))
+
+    def test_a_folder_written_in_the_last_two_seconds_is_walked_each_time(self):
+        GuardCtxCost.fill(self, 300, 120)  # fill leaves the folder's times at now
+        for _ in range(2):
+            (ctx, p, act), stat = self.stats(lambda: GuardCtxCost.ctx(self))
+            self.assertEqual(act.id, "T-0001")
+            self.assertTrue(stat, "an unsettled folder is not trusted: its briefs are stat'd")
+
+    def test_a_brief_rewritten_in_place_while_the_folder_is_fresh_is_read(self):
+        paths = GuardCtxCost.fill(self, 300, 120)
+        with open(paths[1], "r+", encoding="utf-8") as f:
+            text = f.read()
+            f.seek(0)
+            f.write(text.replace("allow: [repo]", "allow: [plug]", 1))
+        ctx, p, act = GuardCtxCost.ctx(self)
+        self.assertEqual(ctx.allow, {"plug"}, "the write is seen: the folder has not settled, so no index is trusted")
+
+
 APPROVE_ALL = """**Verdict** — approve.
 
 ## lens: intent
