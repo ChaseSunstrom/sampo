@@ -10,6 +10,7 @@
 - **Moons at scale.** `sampo moons grow` fills a grid of 10,000 candidate moons, and a cheap-first funnel (dedupe, kill test, tier, novelty) and families cut them down to the few worth a moon page.
 
 ### Everything else
+- The land again waits on and reports the check it started for a stale lane ("held: check red", "its FIX landed"): T-5793's new set of merged lanes reused the name of the check-start set inside the land and emptied it (T-5866).
 - Pilot fix rounds review only the lane's own changes when the lane merged trunk in after the reviewed tip, and the review_depth docstring names haiku at every tier (T-6303).
 - A changes_asked lane resumes and recovers without --force when its only commits after the builder's return are the lane pilot's fix commits, and a pilot fix commit no longer restarts the finished-lane quiet clock (T-6305).
 - test_relate's fixture no longer reorders when its captures straddle a second (T-6952).
