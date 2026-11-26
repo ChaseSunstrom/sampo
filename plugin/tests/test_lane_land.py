@@ -2297,5 +2297,58 @@ class SummaryCount(LandCase):
         self.assertIn(f"{len(left)} merged earlier", text)
 
 
+class PausedLandNotRed(LandCase):
+    def test_a_pause_entered_mid_land_refuses_before_any_gate_run(self):
+        # T-4195: the start check passes, the user pauses, and the train's gate run is refused by the pause: that is no
+        # red base. The land says it cannot run its gates while paused, and exits before it builds the train.
+        a = self.lane(1, "a.txt", when=OLD)
+        self.audited(a)
+        self.returned(a, "Lane one")
+        p = c.find_project(self.repo)
+        c.update_meta(p, paused=True)
+        real, calls = train.paused_stop, []
+
+        def clear_until_the_gate(p):
+            # the land's start check (train.land) and train()'s own check pass; only _run's check, before the base's
+            # gate run, sees the pause (T-4195). Clearing one call left train()'s check to refuse, and HEAD passed.
+            calls.append(p)
+            return "" if len(calls) <= 2 else real(p)
+
+        err = io.StringIO()
+        with mock.patch.object(train, "paused_stop", side_effect=clear_until_the_gate), self.in_project(), \
+                contextlib.redirect_stderr(err):
+            train.land(p, self.repo, 1)
+        msg = err.getvalue()
+        self.assertIn("refused before any merge or test", msg)
+        self.assertIn("paused", msg)
+        self.assertNotIn("base is red", msg)
+        self.assertNotIn("fm doctor", msg)
+        self.assertNotIn(self.brief(a).status, c.CLOSED, "a lane was closed by a land the pause refused")
+
+
+class UnpackedRefusalMemory(LandCase):
+    def test_a_refusal_with_no_code_id_reads_back_with_its_fields(self):
+        # T-4352: outside a git checkout train._code_id() is ''. The record must keep its three fields apart: the
+        # refusal is remembered (no retry) while the brief and the tip are as they were, and retried once the brief changed.
+        d = self.lane(2, "d.py", when=OLD)
+        tip = "a" * 40
+        with mock.patch.object(train, "_code_id", return_value=""):
+            b = self.brief(d)
+            b.append_log(train._refusal_record("docs impact missing", b, tip))
+            c.save_brief(c.find_project(self.repo), b)
+            b = self.brief(d)
+            line = [x for x in b.section("Log").splitlines() if "close refused" in x][-1]
+            m = train._REFUSED.search(line)
+            self.assertIsNotNone(m, line)
+            self.assertEqual(m.group(2), "docs impact missing")
+            self.assertEqual(m.group(4), tip, line)
+            self.assertEqual(m.group(5), train.NO_FIELD, line)
+            self.assertEqual(train._refused_before(b, tip), "docs impact missing")
+            self.assertIsNone(train._refused_before(b, "b" * 40), "another tip retries at once")
+            b.set_section("Approach", b.section("Approach") + "\nchanged\n")
+            c.save_brief(c.find_project(self.repo), b)
+            self.assertIsNone(train._refused_before(self.brief(d), tip), "a changed brief retries at once")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -278,3 +278,23 @@ class GateLedger(ForemanTestCase):
         self.assertIn("verify", out)
         self.assertIn("runs", out)
         self.assertIn("catches", out)
+
+
+class ShortAuditGateEvent(ForemanTestCase):
+    """T-6439: a short `lane accept --audit intent HOW` (no RESULT) is refused by argparse before accept runs; the refusal
+    still logs one accept:audit gate_refused event. Its own class, so the brief's `-k ShortAuditGateEvent` selects it."""
+
+    def setUp(self):
+        super().setUp()
+        self.fm("init")
+        self.p = c.find_project(self.repo)
+
+    def test_a_short_audit_on_the_command_line_logs_one_gate_event(self):
+        self.fm("task", "new", "Add session cache", "--type", "FEATURE", "--tier", "S", "--ac", "ok :: true",
+                "--step", "s")
+        tid = c.load_briefs(self.p)[-1].id
+        r = self.fm("lane", "accept", tid, "--audit", "intent", "ok", check=False)
+        self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+        ev = c.ledger_events(self.p, ("gate_refused",))
+        self.assertEqual([(e.get("task"), e["data"]["gate"], e["data"]["where"]) for e in ev],
+                         [(tid, "accept:audit", "accept")])

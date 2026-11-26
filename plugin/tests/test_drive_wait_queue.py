@@ -4,7 +4,12 @@ times in one evening: with no task focused, only a builder-laneable task was off
 research task), and a planned, reviewed task with no free lane was skipped. An independent queued task (not the focused
 one, not waiting on an open task, not under way here) is told to start, naming the running job; with only dependent
 tasks, an empty queue, the drive off or a pause, the wait is as before."""
+import json
+import os
+
 from test_hooks import HookCase, parse
+
+from sampo import core as c
 
 
 class DriveWaitQueue(HookCase):
@@ -91,3 +96,49 @@ class DriveWaitQueue(HookCase):
         self.fm("drive", "on")
         self.fm("pause", "on")
         self.assertIsNone(self.stop().get("decision"), "paused")
+
+
+class SubagentInFlight(HookCase):
+    """T-4522: the kith session ended its turn waiting on a reviewer subagent with three tasks queued. With drive on, a
+    Stop whose only thing in flight is one subagent (or one background job) names the next queued task at every autonomy
+    level; two things in flight (a builder and a watcher) keep the wait as before (T-3539)."""
+    REVIEWER = {"id": "aw2", "type": "agent", "status": "running", "description": "Review the branch"}
+
+    def stop(self, jobs):
+        return parse(self.hook("Stop", {"stop_hook_active": False, "last_assistant_message": "Waiting on a reviewer.",
+                                        "session_id": "sess-1", "background_tasks": jobs})) or {}
+
+    def check_lone_subagent(self, level):
+        self.fm("init")
+        self.fm("autonomy", level)
+        queued = self.task("Survey the field", type_="RESEARCH", focus=False)
+        out = self.stop([self.REVIEWER])
+        self.assertEqual(out.get("decision"), "block", (level, out))
+        self.assertIn(f"Start {queued}", out["reason"], level)
+        self.assertIn(f"sampo focus {queued}", out["reason"], level)
+
+    def test_a_lone_subagent_names_the_queued_task_at_standard_autonomy(self):
+        self.check_lone_subagent("standard")
+
+    def test_a_lone_subagent_names_the_queued_task_at_full_autonomy(self):
+        self.check_lone_subagent("full")
+
+    def test_a_subagent_and_a_job_in_flight_keep_the_wait(self):
+        self.fm("init")
+        self.task("Survey the field", type_="RESEARCH", focus=False)
+        job = {"id": "bci1", "type": "shell", "status": "running", "description": "watch the pipeline"}
+        self.assertIsNone(self.stop([self.REVIEWER, job]).get("decision"), "two things in flight: as before")
+
+    def test_a_lone_builder_subagent_names_the_queued_task_too(self):
+        # T-6705 review: a builder recorded by its subagent_start (an editing agent) is a subagent in flight as well;
+        # the builder exemption left it waiting with three tasks queued. The bg list alone never marks a builder.
+        self.fm("init")
+        queued = self.task("Survey the field", type_="RESEARCH", focus=False)
+        with open(os.path.join(self.home, "state", "events.jsonl"), "a") as f:
+            f.write(json.dumps({"kind": "subagent_start", "session_id": "sess-1", "agent_id": "abuild2",
+                                "agent_type": c.EDITING_AGENT_NAMES[0]}) + "\n")
+        builder = {"id": "abuild2", "type": "agent", "status": "running", "description": "Build"}
+        out = self.stop([builder])
+        self.assertEqual(out.get("decision"), "block", out)
+        self.assertIn(f"Start {queued}", out["reason"])
+        self.assertIn(f"sampo focus {queued}", out["reason"])

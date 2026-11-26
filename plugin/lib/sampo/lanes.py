@@ -1737,7 +1737,8 @@ def _changes_asked_ended(p, b, git=None):
     st = git(lane, "status", "--porcelain", "-z", "--ignored")  # untracked folders and ignored ones come collapsed
     if st.returncode or any(not x.startswith("!! ") or not _is_cache(lane, x[3:]) for x in st.stdout.split("\0") if x):
         return False  # a tracked or untracked change, or an ignored path that is no cache: the builder's or a person's work
-    if git(lane, "merge-base", "--is-ancestor", tip, "HEAD").returncode:
+    anc = git(lane, "merge-base", "--is-ancestor", tip, "HEAD").returncode
+    if anc != 0:  # 1 is "moved off its return", any other code is git's fault: both read False (T-6482)
         return False  # the lane was moved off its return: its commits since are not known
     log = git(lane, "log", "-n", "201", "--format=%H", f"{tip}..HEAD")
     if log.returncode:

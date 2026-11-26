@@ -10325,6 +10325,11 @@ class _Parser(argparse.ArgumentParser):
             near = [FOLDED[bad.group(1)]] if bad.group(1) in FOLDED else difflib.get_close_matches(bad.group(1), choices, n=1)
             near = near or [x for x in _LISTS if bad.group(1) in ("list", "ls") and x in choices][:1]  # T-2735
         word = unknown[0] if unknown else bad.group(1) if bad else ""
+        if words[:2] == ["lane", "accept"] and "--audit" in message:  # T-6439: argparse refuses a short audit before
+            p = c.find_project(os.getcwd())  # accept runs, so the refusal is logged here as accept's own gate
+            tid = next((w for w in words[2:] if re.fullmatch(r"T-\d+", w)), "")
+            if p and tid:
+                c.log_gate_refused(p, "accept:audit", task=tid, where="accept", why=message)
         gone = TOMBSTONES.get((words[0] if words else "", word))  # T-2641: removed on purpose, not mistyped
         if gone:
             super().error(f"{word} is gone ({gone})")

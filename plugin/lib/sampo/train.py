@@ -2235,6 +2235,9 @@ TRUNK_POLL_S = 30.0  # T-4540: a running gate checks trunk this often (a commit 
 def _run(p, main, ids, defer_verify=False, judged=None):
     judged = judged or {}
     from sampo import cli
+    why = paused_stop(p)  # T-4195: a pause entered after the land's start check: its gate runs are refused, so no base is judged
+    if why:  # red by the pause, and nothing is built or merged into the train
+        raise c.PolicyError(why)
     checks = list(c.read_meta(p).get("checks") or [])
     if not checks:
         raise cli.UsageError("no checks configured: sampo check add '<cmd>'")
@@ -5575,7 +5578,14 @@ def _code_id():
 REFUSAL_BACKOFF_S = 600  # T-5823: the wait after a refusal's first appearance when only Sampo's code changed; doubles per repeat
 
 
-_REFUSED = re.compile(r"^- (\S+) land: close refused: (.*) @ (\w+) (\w*)(?: (\w+))? ?$")  # the Log line _close writes
+NO_FIELD = "-"  # T-4352: an empty tip or code id is written as this, so no empty field shifts the others on the read back
+_REFUSED = re.compile(r"^- (\S+) land: close refused: (.*) @ (\S+) (\S+)(?: (\S+))? ?$")  # the Log line _refusal_record writes
+
+
+def _refusal_record(why, b, sha):
+    """T-4352: the Log line of a refused close: the reason, the brief's hash, the lane tip and Sampo's code id, each
+    field a non-empty token (NO_FIELD when it is empty: outside a git checkout the code id is '')."""
+    return f"land: close refused: {c.fit(why, 400)} @ {_brief_hash(b)} {sha or NO_FIELD} {_code_id() or NO_FIELD}"
 
 
 def _refused_before(b, tip):
@@ -5598,9 +5608,9 @@ def _refused_before(b, tip):
     if last is None:
         return None
     at = c.parse_ts(last.group(1))
-    if not at or last.group(3, 4) != (_brief_hash(b), tip):
+    if not at or last.group(3, 4) != (_brief_hash(b), tip or NO_FIELD):
         return None
-    wait = (REFUSAL_TTL_S if (last.group(5) or "") == _code_id()
+    wait = (REFUSAL_TTL_S if (last.group(5) or NO_FIELD) == (_code_id() or NO_FIELD)
             else min(REFUSAL_TTL_S, REFUSAL_BACKOFF_S * 2 ** min(n - 1, 20)))
     return last.group(2) if time.time() - at.timestamp() <= wait else None
 
@@ -5740,7 +5750,7 @@ def _refusal_classes(b, tip):
             return set()
         if m := _REFUSED.search(line):
             why = m.group(2)
-            if m.group(3, 4) != (_brief_hash(b), tip) or why.endswith("…"):
+            if m.group(3, 4) != (_brief_hash(b), tip or NO_FIELD) or why.endswith("…"):
                 return set()
             return _failed_named(why)
     return set()
@@ -5926,7 +5936,7 @@ def _close(p, main, tid, settled=None, commit_wait=None):
     if rc:
         why = _why(err or out) + ("; its lane is kept" if path else "")
         nb = cli.need_brief(p, tid)  # after the refusal: it may have touched the brief, and the hash must match then
-        nb.append_log(f"land: close refused: {c.fit(' '.join(why.split()), 400)} @ {_brief_hash(nb)} {sha} {_code_id()}")
+        nb.append_log(_refusal_record(' '.join(why.split()), nb, sha))
         c.save_brief(p, nb)
         if rc == cli.LOGGED_RC:  # the finish logged each missing line's gate itself: its exit code says so, not its text
             return why, ""

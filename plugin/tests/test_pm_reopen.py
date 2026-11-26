@@ -424,6 +424,8 @@ class AncestorExitCodes(ForemanTestCase):
         ("sampo/cli.py", "_merged_lane_tip"): "a fault returns None: the lane reads as unmerged, nothing is diffed or closed",
         ("sampo/cli.py", "_lane_merge"): "read-only diff bounds for a display: a fault diffs from the first parent instead",
         ("sampo/headroom.py", "raised"): "a fault drops the cached range and rescans by --since: slower, the same answer",
+        # the code is assigned to anc and compared on the next line: a fault and a non-ancestor both return False (T-6482)
+        ("sampo/lanes.py", "_changes_asked_ended"): "anc != 0 returns False: 1 (moved off the return) and git's faults alike",
         ("sampo/lanes.py", "close_lane"): "a fault returns None: the lane is left open, not closed",
         ("sampo/lanes.py", "finished"): "a fault skips the lane: it is not swept as finished",
         ("sampo/lanes.py", "remove"): "a fault refuses the removal (the branch reads as unmerged); nothing is removed",
