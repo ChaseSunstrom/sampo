@@ -332,9 +332,9 @@ class ParkedReturned(ForemanTestCase):
         for failing in (("status",), ("rev-parse",)):
             self.assertFalse(slanes._returned_park_now(b, stub(failing)), failing)
         b.meta.pop("lane_stop_tip")  # no tip: the file-time rule, whose reads also fail closed
-        for failing in (("ls-files",), ("log",)):
+        for failing in (("status",), ("log",)):  # T-5789: _newest reads git status, not ls-files
             self.assertFalse(slanes._returned_park_now(b, stub(failing)), failing)
-        self.assertEqual(slanes._newest(path, stub(("ls-files",))), float("inf"))
+        self.assertEqual(slanes._newest(path, stub(("status",))), float("inf"))
 
     def test_launcher_alive_is_not_a_live_builder_once_the_conflict_park_has_its_return(self):
         tid, path = self.parked()

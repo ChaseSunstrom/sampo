@@ -8955,9 +8955,13 @@ def next_for(p, briefs=None, checks=True, concerns=None):
         link = inherit_concerns(lane_view(briefs, p.lane), concerns).get(b.id)  # the view _next_for picked from
         idle_now = idle_now and not link
     try:  # T-2354: lanes that stopped before their merge, each with the one recovery for its cause
+        import contextlib
         from sampo import lanes as slanes
-        done = slanes.awaiting_merge(p, briefs)  # T-2038: first when nothing else is under way
-        recovery = slanes.recovery_line(p, briefs, not panicked() and effective_autonomy(p) == "full")
+        from sampo import watch as swatch  # T-5789: this run keeps the ref-only git answers the way fm ui does (the
+        # stop-cause reads asked git ~49 times a run); a caller that already keeps them (fm ui) is not wrapped again
+        with (contextlib.nullcontext() if GIT_KEPT is not None else swatch._git_kept(p)):
+            done = slanes.awaiting_merge(p, briefs)  # T-2038: first when nothing else is under way
+            recovery = slanes.recovery_line(p, briefs, not panicked() and effective_autonomy(p) == "full")
     except Exception:  # a lane that can't be read never costs the next action
         done, recovery = finished_lanes(p, briefs), ""
     if done:

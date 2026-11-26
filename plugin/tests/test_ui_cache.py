@@ -30,6 +30,29 @@ class UiCache(ForemanTestCase):
     def latency(self):
         return json.loads(self.fm("ui", "--json", env=ON).stdout)["latency"]
 
+    def age(self):
+        """Ages the kept view past FOREMAN_UI_CACHE_S (60 in ON): the next run builds it again."""
+        path = os.path.join(self.p.dir, "cache", "ui.json")
+        with open(path, encoding="utf-8") as f:
+            kept = json.load(f)
+        kept["at"] -= 61
+        c.write_atomic(path, json.dumps(kept))
+
+    def test_busy_files_moving_inside_the_age_keep_the_view_and_the_states_the_user_acts_on_do_not(self):
+        """T-5789: the tasks folder and the ledger move with every tool call; a move of those alone is served from the
+        kept view until its age ends (one rebuild per TTL, not per pane poll). A user-facing state still rebuilds at once."""
+        self.hook_ms(5)
+        self.assertEqual(self.latency(), [5])
+        self.hook_ms(7)
+        os.makedirs(os.path.join(self.p.dir, "tasks"), exist_ok=True)
+        with open(os.path.join(self.p.dir, "tasks", "churn.tmp"), "w") as f:  # a new file: the folder's mtime moves
+            f.write("")
+        self.assertEqual(self.latency(), [5], "a busy file moved inside the age: the kept view")
+        meta = os.path.join(self.p.dir, "meta.json")
+        with open(meta, "a") as f:
+            f.write(" ")
+        self.assertEqual(self.latency(), [7], "a state the user acts on rebuilds at once")
+
     def test_unchanged_inputs_print_the_kept_view_and_a_moved_one_rebuilds_it(self):
         self.fm("task", "new", "Tidy the parser", "--type", "FIX", "--tier", "S", "--ac", "ok :: true", "--step", "s")
         self.hook_ms(5)
@@ -49,7 +72,9 @@ class UiCache(ForemanTestCase):
         self.hook_ms(9)
         self.assertEqual(self.latency(), [7])
         c.save_brief(self.p, c.find_brief(self.p, "T-0001"), touch=False)  # no ledger line: only the tasks folder moves
-        self.assertEqual(self.latency(), [9], "a saved brief rebuilds")
+        self.assertEqual(self.latency(), [7], "a busy file moving inside the age is kept (T-5789)")
+        self.age()
+        self.assertEqual(self.latency(), [9], "a saved brief rebuilds once the kept view is old")
 
     def test_the_trust_record_and_the_pause_flag_are_never_served_stale(self):
         self.hook_ms(5)
@@ -85,6 +110,7 @@ class UiCache(ForemanTestCase):
         at = os.stat(self.p.dir).st_mtime_ns
         self.hook_ms(3)
         os.utime(os.path.join(self.p.dir, "ledger.jsonl"))  # a moved input: this run rebuilds and stores again
+        self.age()  # T-5789: a busy file alone is kept inside the age, so the rebuild waits for the age to end
         self.assertEqual(self.latency(), [3])
         self.assertEqual(os.stat(self.p.dir).st_mtime_ns, at, "a write there would wake the mod's next poll")
 
@@ -256,3 +282,16 @@ class UiCadence(ForemanTestCase):
         with open(os.path.join(self.p.dir, "cache", "learned-line.json"), "w") as f:  # ~2.5 s CPU to count a week
             json.dump({"at": time.time() - 300, "value": "kept: 3 lessons this week"}, f)
         self.assertEqual(self.view()["learned"], "kept: 3 lessons this week")
+
+    def test_a_next_run_asks_git_less_than_the_run_before_it(self):
+        """T-5789: fm next's recovery line (stop_causes) asked git ~49 times a run; the ref-only answers are kept now
+        the way fm ui keeps them, so a second run with nothing moved asks fewer."""
+        env, calls = self.git_log()
+        lane = os.path.join(self.tmp, "lane")
+        subprocess.run(["git", "-C", self.repo, "worktree", "add", "-q", "-b", "foreman/T-0009", lane], check=True)
+        subprocess.run(["git", "-C", lane, "commit", "-q", "--allow-empty", "-m", "one"], check=True)
+        self.fm("next", env=env)
+        first = calls()
+        self.assertTrue(first, "the first run asks git")
+        self.fm("next", env=env)
+        self.assertLess(calls() - first, first, "the second run keeps the ref answers the first one asked")

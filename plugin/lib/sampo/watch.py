@@ -1,5 +1,6 @@
 """fm watch: live Sampo dashboard (curses) and its plain-text twin (--once). Stdlib only, read-only."""
 import contextlib
+import errno
 import json
 import os
 import re
@@ -1103,9 +1104,59 @@ def _cached_view(p):
         ttl = float(os.environ.get("FOREMAN_UI_CACHE_S", UI_CACHE_S))
     except ValueError:
         ttl = UI_CACHE_S
+    path = os.path.join(p.dir, "cache", "ui.json")
+    if ttl <= 0:
+        return _kept_or_built(p, path, ttl)
+    with _build_lock(path + ".lock"):  # T-5789: a caller that finds a build running waits for it, then reads its view
+        return _kept_or_built(p, path, ttl)
+
+
+@contextlib.contextmanager
+def _build_lock(path, wait_s=15.0):
+    """T-5789: one fm ui build at a time per project. The pane's polls and the mod's run arrive together after a move:
+    each used to build the same view (0.7 s CPU, or 3.4 s under load). A caller waits up to `wait_s` for the lock; the
+    build it waited on has kept its view, which the caller reads. Past the wait, or with no folder to lock in, it builds
+    anyway: a stuck build never holds the pane."""
+    import fcntl
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        f = open(path, "a+", encoding="utf-8")  # noqa: SIM115 (closed below)
+    except OSError:
+        yield
+        return
+    with f:
+        held, until = False, time.monotonic() + wait_s
+        while True:
+            try:
+                fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                held = True
+                break
+            except OSError as e:  # EWOULDBLOCK: another build runs; ENOLCK or EBADF: no lock to wait on, build now
+                if e.errno not in (errno.EWOULDBLOCK, errno.EAGAIN) or time.monotonic() >= until:
+                    break
+                time.sleep(0.05)
+        try:
+            yield
+        finally:
+            if held:
+                fcntl.flock(f.fileno(), fcntl.LOCK_UN)
+
+
+def _same_but_busy(was, now, busy):
+    """T-5789: a key that moved only in the busy paths (the tasks folder and the ledger, which move with every tool call)
+    still answers from the kept view inside its age, so the pane's polls rebuild once per TTL, not once per move. The
+    head, the checkout, the lane and every user-facing state must stand. # ponytail: busy moves are served up to the TTL
+    late; a per-path floor if a busy file's lag shows up in the pane"""
+    if not isinstance(was, list) or len(was) != len(now) or was[:3] != now[:3]:
+        return False
+    return all(a == b or (isinstance(a, list) and bool(a) and a[0] in busy) for a, b in zip(was[3:], now[3:]))
+
+
+def _kept_or_built(p, path, ttl):
+    """The kept view while its key holds, else a fresh build kept in `path` (see _cached_view)."""
     # ponytail: one file per project (root and lane are in the key): a pane in a lane's own session and the main one
     # would take turns rebuilding; a file per lane if that use shows up
-    path, kept = os.path.join(p.dir, "cache", "ui.json"), {}
+    kept = {}
     if ttl > 0:
         try:
             with open(path, encoding="utf-8") as f:
@@ -1116,7 +1167,8 @@ def _cached_view(p):
     watch = kept.get("watch")
     watch = watch if isinstance(watch, list) and all(isinstance(w, str) for w in watch) else _watch_now(p) + _watch(p)
     at, key = time.time(), _ui_key(p, watch)
-    if isinstance(kept.get("at"), (int, float)) and 0 <= at - kept["at"] < ttl and kept.get("key") == key \
+    if isinstance(kept.get("at"), (int, float)) and 0 <= at - kept["at"] < ttl \
+            and (kept.get("key") == key or _same_but_busy(kept.get("key"), key, set(_watch(p)))) \
             and isinstance(kept.get("text"), str) and kept["text"].startswith('{"'):
         return '{"cached": true, ' + kept["text"][1:]  # the mod polls again after a move that a kept view answered
     v = view(p)

@@ -1451,16 +1451,34 @@ def _stalled(p, briefs, limit):
 
 
 def _newest(path, git):
-    """The newest file change (tracked or untracked, not ignored) or commit in a lane, as an epoch."""
+    """The newest file change (tracked or untracked, not ignored) or commit in a lane, as an epoch.
+    T-5789: `git status` names what differs from HEAD (git's own index stat cache, in C), so only those files are
+    stat'd: an edit to a tracked file, a new untracked file, a rename. A clean tracked file has no newer mtime that
+    matters (its content is its commit's). The worktree's .git file (written once, when the lane was made) carries a
+    fresh lane's time, and the last commit its commits."""
     newest = 0.0
-    listed = git(path, "ls-files", "-co", "--exclude-standard")
+    listed = git(path, "status", "--porcelain=v1", "-z", "-uall")
     if listed.returncode:
         return float("inf")  # a git that failed (a timeout is 124, stdout empty) read nothing: never "quiet"
-    for f in listed.stdout.splitlines()[:20000]:  # ponytail: judged on 20000
+    fields, files, i = listed.stdout.split("\0"), [], 0
+    while i < len(fields):
+        e = fields[i]
+        i += 1
+        if len(e) > 3:
+            files.append(e[3:])
+            if e[0] in "RC":  # a rename or copy: its source is the next field, not a file to judge
+                i += 1
+    for f in files[:20000]:  # ponytail: judged on 20000
         try:
             newest = max(newest, os.stat(os.path.join(path, f)).st_mtime)
         except OSError:
             pass
+    try:
+        dot = os.stat(os.path.join(path, ".git"))
+        if _stat.S_ISREG(dot.st_mode):  # a linked worktree's .git file, never written again after the lane was made
+            newest = max(newest, dot.st_mtime)
+    except OSError:
+        pass
     last = git(path, "log", "-1", "--format=%ct")
     if last.returncode:
         return float("inf")
