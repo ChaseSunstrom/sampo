@@ -10,6 +10,7 @@
 - **Moons at scale.** `sampo moons grow` fills a grid of 10,000 candidate moons, and a cheap-first funnel (dedupe, kill test, tier, novelty) and families cut them down to the few worth a moon page.
 
 ### Everything else
+- `fm lane resume` now stops before its WIP commit, naming the files, when the lane tree has an unfinished merge or conflict-marker lines, so a parked lane never carries unparsable code (T-5865).
 - The guard's state stage reads the active briefs from a small stamp while the tasks folder is unchanged and settled, so a tool call stats no brief file (25 → 1.5 ms at 3,547 briefs) (T-5881).
 - The land again waits on and reports the check it started for a stale lane ("held: check red", "its FIX landed"): T-5793's new set of merged lanes reused the name of the check-start set inside the land and emptied it (T-5866).
 - Pilot fix rounds review only the lane's own changes when the lane merged trunk in after the reviewed tip, and the review_depth docstring names haiku at every tier (T-6303).
