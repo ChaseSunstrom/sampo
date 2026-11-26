@@ -945,6 +945,20 @@ def _is_open(item):
 # ---- T-6065: a follow-up on a lane that has not landed joins that lane's next round, not a task with a cold builder
 LANE_SRC = "folded"  # the follow-up line's source word: put on the lane by sampo capture, read by the fix round and the resume brief
 _TASK_REF = re.compile(r"\bT-\d{4,}\b")
+# T-6305: words that name the task id after them as an example, not the subject of the text
+# "as" and "like" are cues only after a word of their clause: a clause-initial "As the review found" is a conjunction
+_EXAMPLE_CUE = re.compile(r"\b(?:unlike|than|such as|same as|for example)\b|(?<=\S\s)(?:like|as)\b|\be\.g\.", re.I)
+_CLAUSE_BREAK = re.compile(r"\be\.g\.|[.;:!?\n]", re.I)  # "e.g." is an example cue, never a sentence break
+
+
+def _is_example(text, start, prev_end):
+    """T-6305: the task id at `start` is an example when a cue word sits in its own clause before it, however many words
+    lie between ("like the one in T-0001"). The clause starts after the last sentence break (an "e.g." is none) and after
+    the task id before."""
+    window = text[max(prev_end, start - 120):start]
+    breaks = [m for m in _CLAUSE_BREAK.finditer(window) if m.group().lower() != "e.g."]
+    clause = window[breaks[-1].end():] if breaks else window
+    return bool(_EXAMPLE_CUE.search(clause))
 SHARE_HOURS = 48      # a follow-up task within this long of a lane's landing counts against it (follow_share)
 
 
@@ -972,7 +986,10 @@ def foldable(type_, source, urgent=False, parent=None):
 
 def lane_target(p, text, parent=None, mention=True):
     """The brief of the unlanded lane a capture belongs to: the one named by `parent` (None when it has no open lane), else,
-    with `mention`, the first task its text names whose lane is open. A parent that is not a task is a UsageError."""
+    with `mention`, the first task its text names as a subject (not an example) whose lane is open. T-6305: a task the text
+    names as an example ("like T-0001 does", "such as T-0001", "like the one in T-0001") is no lane for it; a task named
+    as the subject ("FIX: the cap for T-0001 is wrong", "FIX: T-0001 ...") is, and two subjects fold into the first open
+    one (as before the example cue). A parent that is not a task is a UsageError."""
     if parent:
         b = c.find_brief(p, parent)
         if b is None:
@@ -980,9 +997,15 @@ def lane_target(p, text, parent=None, mention=True):
             raise cli.UsageError(f"--parent {parent}: no such task")
         return b if open_lane(b) else None
     if mention:
-        for tid in dict.fromkeys(_TASK_REF.findall(str(text or ""))):
-            b = c.find_brief(p, tid)
-            if open_lane(b):
+        text = str(text or "")
+        named, prev_end = [], 0  # the subject ids: named outside an example's clause (a text may name examples beside its subject)
+        for m in _TASK_REF.finditer(text):
+            if m.group() not in named and not _is_example(text, m.start(), prev_end):
+                named.append(m.group())
+            prev_end = m.end()
+        for sid in named:  # the first subject it names whose lane is open
+            b = c.find_brief(p, sid)
+            if b is not None and open_lane(b):
                 return b
     return None
 

@@ -499,6 +499,8 @@ class LanePilot(ForemanTestCase):
         self.assertIsNone(seen[0][1], "the claim must be dropped before the review pilot is asked for")
         self.assertNotEqual(seen[0][2], RETURNED, "the exit is stamped as a new builder return")
         self.assertEqual(len(self.meta("resolves")), 1)
+        head = subprocess.run(["git", "-C", lane, "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
+        self.assertEqual(self.meta("returned_tip"), head, "the exit stamps the lane's tip too (T-6305)")
 
     def test_resolve_a_stopped_lane_gets_a_builder_with_its_brief(self):
         lane = self.park(kind="refused")  # a stop before the merge, whose builder process is gone

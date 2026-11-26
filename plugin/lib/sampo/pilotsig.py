@@ -982,7 +982,9 @@ def _returned(p, tid, what):
             b.meta.pop("pilot_pid", None)
         for k in ("lane_stop", "lane_stop_tip", "resolve_reported", "resolve_causes", "resolve_shape", "resolve_sides"):
             b.meta.pop(k, None)
+        from sampo import lanes
         b.meta["builder_returned"] = c.now()
+        b.meta["returned_tip"] = lanes.return_tip(b)  # T-6305: the same stamp a SubagentStop return leaves
         b.append_log(f"lane pilot: a headless agent resolved the {what}; it returns to the review")
         c.save_brief(p, b)
         c.log_event(p, "pilot_resolve", task=tid, data={"what": what, "tries": len(_resolves(b))}, session=session(tid))

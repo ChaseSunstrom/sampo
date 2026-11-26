@@ -8751,6 +8751,29 @@ def _index_stat(path):
     return [st.st_mtime_ns, st.st_size]
 
 
+def pilot_commit_shas(p, tid=None):
+    """T-6305: the commits the lane pilot's fix rounds made (one pilot_commit event each, its sha): every task's, or with
+    tid only that task's (a sha another lane's pilot logged is not a pilot fix of this lane)."""
+    shas = set()
+    for e in ledger_events(p, ["pilot_commit"]):  # a ledger line whose data is no object names no sha: skipped, never a raise
+        data = e.get("data")
+        if isinstance(data, dict) and (tid is None or e.get("task") == tid) and isinstance(data.get("sha"), str):
+            shas.add(data["sha"])
+    return shas - {""}
+
+
+def _builder_ct(main, sha, nots, pilots, ct):
+    """T-6305: the clock of a lane tip that is the lane pilot's own fix commit is the newest commit ahead of main that the
+    pilot did not make, so a fix round after the builder returned does not restart the 30 quiet minutes. A failed log keeps
+    the tip's own time: never quieter than it was."""
+    log = _git(main, "log", "--format=%H %ct", sha, "--not", *nots.split(), timeout=10, fail=None)
+    if log is None:
+        return ct
+    cts = [int(t) for h, _, t in (ln.partition(" ") for ln in log.splitlines())
+           if h not in pilots and t.strip().isdigit()]
+    return max(cts) if cts else ct
+
+
 def finished_lanes(p, briefs, quiet_min=30, fresh=False):
     """T-2038: ids of open tasks whose lane has commits the main checkout's branch lacks, a clean tree and no commit for
     `quiet_min` minutes and no live builder: the work waits on fm lane merge (T-1670 and T-1784 sat for days).
@@ -8841,9 +8864,12 @@ def finished_lanes(p, briefs, quiet_min=30, fresh=False):
     for nots, shas in walk.items():  # every commit on a moved tip that main lacks: a tip in the walk is ahead, with its commit time
         log = _git(main, "log", "--format=%H %ct", *sorted(shas), "--not", *nots.split(), timeout=10, fail=None)
         times = dict(ln.split(" ", 1) for ln in (log or "").splitlines() if " " in ln)
+        pilots = pilot_commit_shas(p) if shas else set()
         for f in new.values():
             if log is not None and f.get("base") == nots and f.get("sha") in shas:  # a failed walk leaves "ct" out: asked again
                 f["ct"] = int(times[f["sha"]]) if f["sha"] in times else None
+                if f["ct"] is not None and f["sha"] in pilots:  # T-6305: the lane pilot's fix commit does not reset the clock
+                    f["ct"] = _builder_ct(main, f["sha"], nots, pilots, f["ct"])
     for b in lanes:
         f, path = new[b.id], b.meta["lane"]
         if f.get("ct") is None:

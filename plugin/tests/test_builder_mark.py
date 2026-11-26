@@ -42,6 +42,19 @@ class BuilderMark(ForemanTestCase):
         except FileNotFoundError:
             return ""
 
+    def test_the_return_stamps_the_lane_tip_it_returned_at_and_a_resume_clears_it(self):
+        # T-6305 round 3: the return records the lane's tip; the pilot's later commits are judged from it by ancestry
+        lane = c.find_brief(self.p, "T-0001").meta["lane"]
+        subprocess.run(["git", "init", "-q", lane], check=True)
+        subprocess.run(["git", "-C", lane, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty",
+                        "-m", "the builder's work"], check=True)
+        head = subprocess.run(["git", "-C", lane, "rev-parse", "HEAD"], capture_output=True, text=True,
+                              check=True).stdout.strip()
+        hooks._mark_builder(self.pl, True)
+        self.assertEqual(c.find_brief(self.p, "T-0001").meta.get("returned_tip"), head)
+        hooks._mark_builder(dict(self.pl), False)  # a resumed builder: the return's stamps go with it
+        self.assertIsNone(c.find_brief(self.p, "T-0001").meta.get("returned_tip"))
+
     def test_the_mark_lands_while_another_process_holds_the_lock(self):
         holder = subprocess.Popen([sys.executable, "-c", HOLD, os.path.join(self.p.dir, ".lock"), "2"],
                                   stdout=subprocess.PIPE, text=True)

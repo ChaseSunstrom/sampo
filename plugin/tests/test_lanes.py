@@ -2242,6 +2242,19 @@ class Lanes(ForemanTestCase):
         self.assertNotIn("the cap is never read", out, "only the round after the builder's return is sent")
         self.assertNotIn("SendMessage to abc12345:", out)
 
+    def test_lane_fixes_lists_only_the_findings_after_a_return_with_no_subagent_row(self):
+        # T-6305 round 3: a local builder's or a resolver's return stamps builder_returned with no subagent row: a cut too
+        tid, p = self.fixes_lane()
+        time.sleep(1.1)  # ledger times are whole seconds: the findings above are older than the return below
+        b = c.find_brief(p, tid)
+        b.meta["builder_returned"] = c.now()
+        c.save_brief(p, b)
+        c.log_event(p, "finding", task=tid, data={"lens": "edge", "severity": "MED", "file": "d.py:1",
+                                                    "text": "found after the local return", "verdict": "reported"})
+        out = self.fm("lane", "fixes", tid).stdout
+        self.assertIn("found after the local return", out)
+        self.assertNotIn("the cap is never read", out, "answered before the return: not sent again")
+
     def test_lane_fixes_without_a_builder_or_findings_says_so(self):
         tid, _ = self.stopped_builder()
         r = self.fm("lane", "fixes", tid, check=False)
@@ -2953,6 +2966,27 @@ class LaneRecovery(ForemanTestCase):
         from sampo import bus
         return f"{bus.host_id()}|{os.getpid()}|{bus._proc(os.getpid())[1]}"
 
+    def changes_asked_builder(self):
+        """T-6305: a builder that returned 60 s ago with its work committed, then the lane pilot's fix commit (logged as the
+        pilot's) and its changes_asked mark, no pilot running: the lane shape a changes_asked stop reads."""
+        import time
+        tid, path = self.stopped_builder(wip="fix.py")
+        p = c.find_project(self.repo)
+        b = c.find_brief(p, tid)
+        b.meta["builder"] = c.iso(time.time() - 600)
+        b.meta["builder_returned"] = c.iso(time.time() - 60)
+        b.meta["changes_asked"] = "lane-pilot"
+        b.meta["changes_asked_at"] = c.iso(time.time() - 7200)  # the findings are an hour old: the sweep's age, not the return's
+        b.meta["returned_tip"] = subprocess.run(["git", "-C", path, "rev-parse", "HEAD"], capture_output=True, text=True,
+                                                check=True).stdout.strip()  # T-6305: the tip the builder returned at
+        c.save_brief(p, b)
+        subprocess.run(["git", "-C", path, "add", "-A"], check=True)
+        subprocess.run(["git", "-C", path, "commit", "-qm", "pilot fix round"], check=True)
+        sha = subprocess.run(["git", "-C", path, "rev-parse", "HEAD"], capture_output=True, text=True,
+                             check=True).stdout.strip()
+        c.log_event(p, "pilot_commit", task=tid, data={"sha": sha})
+        return tid, path
+
     def test_every_stop_cause_has_one_recovery_and_a_scenario_that_classifies_to_it(self):
         from sampo import lanes as slanes
         p = c.find_project(self.repo)
@@ -2967,6 +3001,7 @@ class LaneRecovery(ForemanTestCase):
         lanes["guard_refused"] = self.stopped_builder(wip="g.py")[0]
         self.mark(lanes["guard_refused"], "guard", arg="core")
         lanes["stalled"] = self.live_stalled_builder()[0]
+        lanes["changes_asked"] = self.changes_asked_builder()[0]  # T-6305
         got = slanes.stop_causes(p, c.load_briefs(p), fresh=True)
         self.usage_wall()
         lanes["usage_limit"] = self.stopped_builder(wip="u.py")[0]
@@ -3226,10 +3261,10 @@ class LaneRecovery(ForemanTestCase):
         os.environ["FM_STALL_MIN"] = "15"
         tid, _ = self.stopped_builder()  # a dead process: recover is proof enough
         self.mark(tid, "conflict", accepted_at=time.time(), builder_returned=c.now(), reviewed_tip="a" * 40,
-                  accepted_tip="b" * 40)  # T-5968: the old builder's accept is no review of the new builder's work
+                  accepted_tip="b" * 40, returned_tip="c" * 40)  # T-5968: the old builder's accept is no review of the new builder's work
         self.fm("lane", "recover", tid)
         meta = c.find_brief(p, tid).meta
-        for k in ("accepted_at", "builder_returned", "reviewed_tip", "accepted_tip"):
+        for k in ("accepted_at", "builder_returned", "reviewed_tip", "accepted_tip", "returned_tip"):
             self.assertNotIn(k, meta, k)
         self.relaunch_stopped(tid)  # the new builder: a lane again, its process here alive
         b = c.find_brief(p, tid)
@@ -6333,6 +6368,8 @@ class LocalBuilder(ForemanTestCase):
         self.assertEqual(os.path.realpath(lane), os.path.realpath(os.path.join(
             os.path.dirname(main), os.path.basename(main) + ".lanes", tid)))
         self.assertTrue(b.meta.get("builder_returned"), "the return is stamped, as the SubagentStop hook does")
+        head = subprocess.run(["git", "-C", lane, "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
+        self.assertEqual(b.meta.get("returned_tip"), head, "the lane's tip at the return is stamped too (T-6305)")
         fields = slanes.close_fields(b.section(slanes.CLOSE_FIELDS))
         self.assertEqual(fields.get("changelog"), f"Local S ({tid}).", "the commit's report fields are on the brief")
         pilot.assert_called_once_with(self.p, tid)
@@ -6342,11 +6379,15 @@ class LocalBuilder(ForemanTestCase):
     def test_a_run_that_made_no_commit_is_not_a_return(self):
         tid = self.task()
         self.brief(tid)
+        b0 = c.find_brief(self.p, tid)
+        b0.meta["returned_tip"] = "a" * 40  # an earlier return's tip: a new run's start clears it (T-6305)
+        c.save_brief(self.p, b0)
         with mock.patch.object(slanes, "local_profile", return_value="jarvis"), \
                 mock.patch.object(slanes, "_local_code", return_value=3), \
                 mock.patch("sampo.pilotsig.spawn") as pilot:
             slanes.local_run(self.p, c.find_brief(self.p, tid))
         b = c.find_brief(self.p, tid)
+        self.assertFalse(b.meta.get("returned_tip"), "the run's start cleared the old return's tip (T-6305)")
         self.assertFalse(b.meta.get("builder_returned"), "no commit: nothing to review")
         self.assertIn("local builder stopped", b.section("Log"))
         pilot.assert_not_called()
@@ -7016,6 +7057,18 @@ class FoldFollowUp(_LaneRepo):
         self.assertIn("folded into T-0001's next round", r.stdout)
         self.assertEqual(self.ids(), before)
         self.assertEqual(len(self.pending()), 1)
+
+    def test_a_mention_of_two_subjects_folds_into_the_first_open_lane_it_names(self):
+        # T-6305: two subjects (no example cue) fold into the first one whose lane is open, as before the example cue
+        r = self.cap("FIX: T-0009 and T-0001 both read the cap before the config is loaded", "--source", "discovered")
+        self.assertIn("folded into T-0001's next round", r.stdout)
+        self.assertEqual(len(self.pending()), 1)
+
+    def test_a_task_named_only_as_an_example_in_a_clause_makes_a_task(self):
+        # T-6305: the cue may sit several words before the id: "like the one in T-0001" names an example, not the subject
+        r = self.cap("FIX: the cap works like the one in T-0001 does, so it breaks", "--source", "discovered")
+        self.assertIn("Captured as", r.stdout)
+        self.assertEqual(self.pending(), [])
 
     def test_a_users_own_mention_is_still_a_task(self):
         # a user's ask that names a task is theirs to place: only --parent folds it
@@ -9822,6 +9875,306 @@ class BuilderChores(HookCase):  # T-6158: Sampo does a builder's bookkeeping; th
         self.hook("SubagentStart", {"session_id": "sess-launch", "agent_id": "a1", "agent_type": "sampo:fm-builder",
                                     "cwd": lane})
         self.assertTrue(self.brief_of(tid).meta.get("lane_started"))
+
+
+class ChangesAskedStop(ForemanTestCase):
+    """T-6305: a lane whose pilot ended changes_asked, with only the pilot's own fix commits after the builder returned and
+    no pilot running, is recovered (and resumed) without --force. Any other commit or file after the return keeps the
+    refusal. Temporary repos only."""
+    git, stopped_builder, fixes_lane = Lanes.git, Lanes.stopped_builder, Lanes.fixes_lane
+    returned_builder, live_proc = RecoverAfterStop.returned_builder, LaneRecovery.live_proc
+    RECOVER_ENV = {"FM_STALL_CACHE_S": "0"}
+
+    def setUp(self):
+        super().setUp()
+        self.fm("init")
+
+    def test_lane_fixes_lists_only_the_findings_after_the_last_pilot_fix(self):
+        # T-6305: a pilot fix round is a return too: the findings it answered are not sent again, the new ones are
+        tid, p = self.fixes_lane()
+        c.log_event(p, "subagent", task=tid, data={"agent_type": "sampo:fm-builder", "agent_id": "abc12345",
+                                                    "transcript": "/tmp/x/agent-abc12345.jsonl"})
+        c.log_event(p, "finding", task=tid, data={"lens": "edge", "severity": "MED", "file": "c.py:1",
+                                                    "text": "answered by the pilot", "verdict": "reported"})
+        c.log_event(p, "pilot_commit", task=tid, data={"sha": "deadbeef"})
+        c.log_event(p, "finding", task=tid, data={"lens": "edge", "severity": "MED", "file": "d.py:1",
+                                                    "text": "found after the pilot fix", "verdict": "reported"})
+        out = self.fm("lane", "fixes", tid).stdout
+        self.assertIn("found after the pilot fix", out)
+        self.assertNotIn("answered by the pilot", out)
+
+    def commit(self, path, name, msg):
+        """A commit in the lane that adds `name`; returns its sha."""
+        with open(os.path.join(path, name), "w") as f:
+            f.write("z = 3\n")
+        self.git("add", "-A", cwd=path)
+        subprocess.run(["git", "-C", path, "commit", "-qm", msg], check=True)
+        return subprocess.run(["git", "-C", path, "rev-parse", "HEAD"], capture_output=True, text=True,
+                              check=True).stdout.strip()
+
+    def commit_dated(self, path, name, msg, when):
+        """A commit in the lane whose author and committer dates are `when` (an ISO time, not the clock's)."""
+        with open(os.path.join(path, name), "w") as f:
+            f.write("w = 5\n")
+        self.git("add", "-A", cwd=path)
+        subprocess.run(["git", "-C", path, "commit", "-qm", msg], check=True,
+                       env={**os.environ, "GIT_AUTHOR_DATE": when, "GIT_COMMITTER_DATE": when})
+        return subprocess.run(["git", "-C", path, "rev-parse", "HEAD"], capture_output=True, text=True,
+                              check=True).stdout.strip()
+
+    def head(self, path):
+        return subprocess.run(["git", "-C", path, "rev-parse", "HEAD"], capture_output=True, text=True,
+                              check=True).stdout.strip()
+
+    def pilot_fix_lane(self, human_commit=False, returned_ago=7200):
+        """A builder that returned `returned_ago` seconds ago (an hour and more by default: the sweep's age) with its work
+        committed; then the pilot's fix round, one commit after the return, logged as the pilot's (pilot_commit), with the
+        lane's changes_asked marker and no pilot running. `human_commit`: one more commit after the return that no pilot
+        logged."""
+        tid, path = self.returned_builder(committed=True)
+        p = c.find_project(self.repo)
+        b = c.find_brief(p, tid)
+        b.meta["builder"] = c.iso(time.time() - returned_ago - 600)  # launched before it returned (a relaunch would not be)
+        b.meta["builder_returned"] = c.iso(time.time() - returned_ago)
+        b.meta["returned_tip"] = self.head(path)  # the lane's tip at the return, as hooks._mark_builder stamps it
+        b.meta["changes_asked"] = "lane-pilot"
+        c.save_brief(p, b)
+        sha = self.commit(path, "fix.py", "pilot fix round")
+        c.log_event(p, "pilot_commit", task=tid, data={"sha": sha})
+        c.log_event(p, "changes_asked", task=tid)
+        if human_commit:
+            self.commit(path, "by_hand.py", "by hand")
+        return tid, path
+
+    def test_a_changes_asked_lane_with_only_the_pilots_fix_commits_after_the_return_reads_changes_asked(self):
+        p = c.find_project(self.repo)
+        tid, path = self.pilot_fix_lane()
+        self.assertEqual(slanes.stop_causes(p, c.load_briefs(p), fresh=True).get(tid, ("",))[0], "changes_asked")
+        self.assertTrue(slanes._changes_asked_ended(p, c.find_brief(p, tid)), "the resume guard accepts it too")
+
+    def test_recover_runs_without_force_for_a_changes_asked_lane(self):
+        tid, path = self.pilot_fix_lane()
+        r = self.fm("lane", "recover", tid, check=False, env=self.RECOVER_ENV)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertNotIn("--force", r.stdout + r.stderr)
+
+    def test_recover_runs_without_force_when_the_review_asked_a_minute_ago(self):
+        """T-6305 review: the hour is the sweep's alone. A lane whose review asked a minute ago (returned two hours ago,
+        so the return's age never decides it) is still recovered with no --force; the sweep waits."""
+        p = c.find_project(self.repo)
+        tid, path = self.pilot_fix_lane(returned_ago=7200)
+        b = c.find_brief(p, tid)
+        b.meta["changes_asked_at"] = c.iso(time.time() - 60)
+        c.save_brief(p, b)
+        self.assertNotEqual(slanes.stop_causes(p, c.load_briefs(p), fresh=True).get(tid, ("",))[0], "changes_asked")
+        r = self.fm("lane", "recover", tid, check=False, env=self.RECOVER_ENV)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertNotIn("--force", r.stdout + r.stderr)
+
+    def test_resume_runs_without_force_for_a_changes_asked_lane(self):
+        """T-6305 review: resume (not only recover) takes the lane back with no --force, as the criterion says."""
+        tid, path = self.pilot_fix_lane()
+        r = self.fm("lane", "resume", tid, check=False, env=self.RECOVER_ENV)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertNotIn("builder alive", r.stdout + r.stderr)
+        self.assertNotIn("--force", r.stdout + r.stderr)
+
+    def test_a_mention_only_folds_into_a_lane_when_the_text_leads_with_its_task(self):
+        """T-6305 review: capture folds a finding into the one task its text names only when that task leads the text; a
+        task named as an example ("like T-0001 does") is no lane for it."""
+        from sampo import triggers
+        p = c.find_project(self.repo)
+        tid, path = self.pilot_fix_lane()
+        self.assertIsNone(triggers.lane_target(p, f"FIX: the cap should behave like {tid} does"))
+        self.assertIsNone(triggers.lane_target(p, f"FIX: for example, {tid} shows the cap"))  # T-6305 review: a comma after the cue
+        self.assertIsNone(triggers.lane_target(p, f"FIX: the cap works like the one in {tid} does"))  # the cue may sit words back
+        self.assertEqual(triggers.lane_target(p, f"FIX: {tid} keeps its cap").id, tid)
+        # T-6305 review: a task named as the subject mid-text still folds (only an example cue before it refuses)
+        self.assertEqual(triggers.lane_target(p, f"FIX: the cap for {tid} is wrong").id, tid)
+        self.assertEqual(triggers.lane_target(p, f"FIX: the cap in {tid} reads the config too early").id, tid)
+        # T-6305 review: the subject leads and the other id is an example: it folds into the subject's lane
+        self.assertEqual(triggers.lane_target(p, f"FIX: {tid} reads the cap too early, unlike T-9999").id, tid)
+        # T-6305 review: two subjects, no cue: the first open lane it names folds, as it did before the example cue
+        self.assertEqual(triggers.lane_target(p, f"FIX: {tid} and T-9999 both read the cap too early").id, tid)
+        self.assertEqual(triggers.lane_target(p, f"FIX: T-9999 and {tid} both read the cap too early").id, tid)
+
+    def test_an_example_cue_is_a_clause_word_and_e_g_ends_no_clause(self):
+        """T-6305 review: a sentence-initial "As" or "Like" is a conjunction or a verb, not an example cue; "e.g." is one,
+        and its dots end no clause, so the id after it is an example."""
+        from sampo import triggers
+        p = c.find_project(self.repo)
+        tid, path = self.pilot_fix_lane()
+        self.assertEqual(triggers.lane_target(p, f"FIX: As the review found, {tid} still reads the cap wrong").id, tid)
+        self.assertEqual(triggers.lane_target(p, f"FIX: the cap is wrong. Like {tid} says, it reads it late").id, tid)
+        self.assertIsNone(triggers.lane_target(p, f"FIX: the cap, e.g. {tid} fails"))
+        self.assertIsNone(triggers.lane_target(p, f"FIX: the cap is off, e.g. in {tid}, and like it"))
+
+    def test_a_secret_named_file_in_a_cache_folder_is_other_work_whatever_its_case(self):
+        """T-6305 review: a credential in a cache-named folder (build/) is the lane's work, in any letter case."""
+        import tempfile
+        from sampo import lanes as slanes
+        with tempfile.TemporaryDirectory() as d:
+            for name in ("credentials.json", ".ENV", "ID_RSA", "release.keystore", "server.PEM"):
+                os.makedirs(os.path.join(d, "build"), exist_ok=True)
+                with open(os.path.join(d, "build", name), "w") as f:
+                    f.write("x\n")
+                self.assertFalse(slanes._is_cache(d, "build/"), name)
+                os.remove(os.path.join(d, "build", name))
+            with open(os.path.join(d, "build", "out.o"), "w") as f:
+                f.write("x\n")
+            self.assertTrue(slanes._is_cache(d, "build/"), "a build output alone is a cache")
+
+    def test_a_git_ignored_file_written_after_the_return_refuses(self):
+        """T-6305 review: the clean-tree check reads git-ignored files too: one written after the builder returned is other
+        work, so the lane is not resumed by the pilot's word."""
+        p = c.find_project(self.repo)
+        tid, path = self.pilot_fix_lane()
+        excl = subprocess.run(["git", "-C", path, "rev-parse", "--git-path", "info/exclude"], capture_output=True,
+                              text=True, check=True).stdout.strip()
+        with open(os.path.join(path, excl), "a") as f:
+            f.write("cache.log\n")
+        with open(os.path.join(path, "cache.log"), "w") as f:
+            f.write("written after the return\n")
+        self.assertNotEqual(slanes.stop_causes(p, c.load_briefs(p), fresh=True).get(tid, ("",))[0], "changes_asked")
+        self.assertFalse(slanes._changes_asked_ended(p, c.find_brief(p, tid)))
+
+    def test_an_old_ignored_file_is_other_work_and_the_pilots_word_never_removes_it(self):
+        """T-6305 review: a git-ignored file the builder or a person wrote before the return (a secrets.env, a run.log) is
+        not the pilot's: the lane is not read as changes_asked, and an unforced resume refuses and removes nothing."""
+        p = c.find_project(self.repo)
+        tid, path = self.pilot_fix_lane()
+        excl = subprocess.run(["git", "-C", path, "rev-parse", "--git-path", "info/exclude"], capture_output=True,
+                              text=True, check=True).stdout.strip()
+        with open(os.path.join(path, excl), "a") as f:
+            f.write("*.log\n")
+        with open(os.path.join(path, "run.log"), "w") as f:
+            f.write("x")
+        os.utime(os.path.join(path, "run.log"), (1000, 1000))
+        self.assertFalse(slanes._changes_asked_ended(p, c.find_brief(p, tid)))
+        r = self.fm("lane", "resume", tid, check=False, env=self.RECOVER_ENV)
+        self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertTrue(os.path.isfile(os.path.join(path, "run.log")), "the ignored file is still there")
+
+    def test_a_secret_inside_a_cache_named_folder_is_other_work(self):
+        """T-6305 review: build/ is a cache name, but a .env in it is the builder's (or a person's) work: the folder is not
+        a cache, the lane is not read as changes_asked, and an unforced resume refuses and removes nothing."""
+        p = c.find_project(self.repo)
+        tid, path = self.pilot_fix_lane()
+        excl = subprocess.run(["git", "-C", path, "rev-parse", "--git-path", "info/exclude"], capture_output=True,
+                              text=True, check=True).stdout.strip()
+        with open(os.path.join(path, excl), "a") as f:
+            f.write("build/\n")
+        os.makedirs(os.path.join(path, "build"))
+        with open(os.path.join(path, "build", ".env"), "w") as f:
+            f.write("TOKEN=x\n")
+        self.assertFalse(slanes._changes_asked_ended(p, c.find_brief(p, tid)))
+        r = self.fm("lane", "resume", tid, check=False, env=self.RECOVER_ENV)
+        self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertTrue(os.path.isfile(os.path.join(path, "build", ".env")), "the secret is still there")
+
+    def test_another_tasks_pilot_commit_is_not_this_lanes_pilot_fix(self):
+        """T-6305 review: a pilot_commit event names its own task's lane; a sha another task's pilot logged does not make
+        this lane's commit after its return the pilot's."""
+        p = c.find_project(self.repo)
+        tid, path = self.returned_builder(committed=True)
+        b = c.find_brief(p, tid)
+        b.meta["builder"] = c.iso(time.time() - 8400)
+        b.meta["builder_returned"] = c.iso(time.time() - 7200)
+        b.meta["returned_tip"] = self.head(path)
+        b.meta["changes_asked"] = "lane-pilot"
+        c.save_brief(p, b)
+        sha = self.commit(path, "other.py", "a commit of this lane")
+        c.log_event(p, "pilot_commit", task="T-9998", data={"sha": sha})
+        c.log_event(p, "changes_asked", task=tid)
+        self.assertFalse(slanes._changes_asked_ended(p, c.find_brief(p, tid)))
+
+    def test_a_human_commit_after_the_return_still_refuses(self):
+        p = c.find_project(self.repo)
+        tid, path = self.pilot_fix_lane(human_commit=True)
+        self.assertNotEqual(slanes.stop_causes(p, c.load_briefs(p), fresh=True).get(tid, ("",))[0], "changes_asked")
+        self.assertFalse(slanes._changes_asked_ended(p, c.find_brief(p, tid)))
+        r = self.fm("lane", "recover", tid, check=False, env=self.RECOVER_ENV)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("the lane changed since", r.stdout + r.stderr)
+
+    def test_a_file_left_after_the_return_still_refuses(self):
+        p = c.find_project(self.repo)
+        tid, path = self.pilot_fix_lane()
+        with open(os.path.join(path, "stray.py"), "w") as f:
+            f.write("s = 4\n")
+        self.assertNotEqual(slanes.stop_causes(p, c.load_briefs(p), fresh=True).get(tid, ("",))[0], "changes_asked")
+        self.assertFalse(slanes._changes_asked_ended(p, c.find_brief(p, tid)))
+
+
+    def test_a_fresh_return_waits_an_hour_for_the_sweep_but_the_resume_guard_accepts_it(self):
+        p = c.find_project(self.repo)
+        tid, path = self.pilot_fix_lane(returned_ago=60)
+        self.assertNotEqual(slanes.stop_causes(p, c.load_briefs(p), fresh=True).get(tid, ("",))[0], "changes_asked")
+        self.assertTrue(slanes._changes_asked_ended(p, c.find_brief(p, tid)))
+
+    def test_a_pilot_commit_dated_before_the_return_still_counts_as_the_pilots(self):
+        # T-6305: the pilot logged this commit, so it is the pilot's whatever its committer date says
+        p = c.find_project(self.repo)
+        tid, path = self.returned_builder(committed=True)
+        b = c.find_brief(p, tid)
+        b.meta["builder"] = c.iso(time.time() - 7800)
+        b.meta["builder_returned"] = c.iso(time.time() - 7200)
+        b.meta["returned_tip"] = self.head(path)
+        b.meta["changes_asked"] = "lane-pilot"
+        c.save_brief(p, b)
+        sha = self.commit_dated(path, "fix.py", "pilot fix round", "2026-01-02T00:00:00")
+        c.log_event(p, "pilot_commit", task=tid, data={"sha": sha})
+        c.log_event(p, "changes_asked", task=tid)
+        self.assertTrue(slanes._changes_asked_ended(p, c.find_brief(p, tid)))
+
+    def test_a_pilot_fix_commit_does_not_reset_the_quiet_clock_of_a_returned_builders_lane(self):
+        """T-6305 (T-6311): the pilot's fix commit after builder_returned is not the lane's clock: the builder's own commit
+        (dated before the return) is, so the lane counts as finished at once. A builder's own later commit still waits."""
+        p = c.find_project(self.repo)
+        tid, path = self.pilot_fix_lane()
+        self.assertIn(tid, c.finished_lanes(p, c.load_briefs(p), fresh=True))
+        held, _ = self.pilot_fix_lane(human_commit=True)
+        self.assertNotIn(held, c.finished_lanes(p, c.load_briefs(p), fresh=True))
+
+    def test_a_human_commit_dated_before_the_return_still_refuses(self):
+        """T-6305 round 3: the commits after the return are judged by ancestry from returned_tip, never by their dates: a
+        commit whose date says it predates the return is other work all the same."""
+        p = c.find_project(self.repo)
+        tid, path = self.pilot_fix_lane()
+        self.commit_dated(path, "by_hand.py", "by hand", "2026-01-01T00:00:00")
+        self.assertNotEqual(slanes.stop_causes(p, c.load_briefs(p), fresh=True).get(tid, ("",))[0], "changes_asked")
+        self.assertFalse(slanes._changes_asked_ended(p, c.find_brief(p, tid)))
+
+    def test_a_return_with_no_recorded_tip_refuses(self):
+        """T-6305 round 3: a return stamped before returned_tip existed has no ancestry to read, so it refuses rather than
+        guess from dates."""
+        p = c.find_project(self.repo)
+        tid, path = self.pilot_fix_lane()
+        b = c.find_brief(p, tid)
+        b.meta.pop("returned_tip", None)
+        c.save_brief(p, b)
+        self.assertFalse(slanes._changes_asked_ended(p, c.find_brief(p, tid)))
+
+    def test_the_hour_is_counted_from_the_findings_not_from_the_return(self):
+        """T-6305 round 3: changes_asked_at (the review that asked) starts the sweep's hour; a return two hours old does not
+        make a minute-old review's lane sweepable."""
+        p = c.find_project(self.repo)
+        tid, path = self.pilot_fix_lane(returned_ago=7200)
+        b = c.find_brief(p, tid)
+        b.meta["changes_asked_at"] = c.iso(time.time() - 60)
+        c.save_brief(p, b)
+        self.assertNotEqual(slanes.stop_causes(p, c.load_briefs(p), fresh=True).get(tid, ("",))[0], "changes_asked")
+        self.assertTrue(slanes._changes_asked_ended(p, c.find_brief(p, tid)), "the resume guard still accepts it")
+
+    def test_the_sweep_resumes_a_lane_whose_findings_are_an_hour_old_though_its_return_is_fresh(self):
+        """T-6305 round 3: the sweep's hour runs from the findings, so a builder that returned a minute ago to a review
+        that asked an hour ago is resumed."""
+        p = c.find_project(self.repo)
+        tid, path = self.pilot_fix_lane(returned_ago=60)
+        b = c.find_brief(p, tid)
+        b.meta["changes_asked_at"] = c.iso(time.time() - 7200)
+        c.save_brief(p, b)
+        self.assertEqual(slanes.stop_causes(p, c.load_briefs(p), fresh=True).get(tid, ("",))[0], "changes_asked")
 
 
 if __name__ == "__main__":

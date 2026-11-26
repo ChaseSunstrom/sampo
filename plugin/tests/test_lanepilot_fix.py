@@ -691,6 +691,33 @@ class NoCommit(FixCase):
 class Hardened(FixCase):
     """Round 2 item 2: the pilot makes the commit, with every git call hardened: no hook, fsmonitor, external diff or pager."""
 
+    def test_the_pilot_commit_event_names_the_commit_the_fix_round_made(self):
+        # T-6305 round 3: the sha is the one _commit_fix made, not the lane's tip read after it: a commit that lands in
+        # between is not the pilot's, and the event must not claim it
+        made, raced = [], []
+        real_commit, real_problem = lanepilot._commit_fix, lanepilot._fix_problem
+
+        def commit_fix(*a, **kw):
+            out = real_commit(*a, **kw)
+            if not out and not made:
+                made.append(self.lgit("rev-parse", "HEAD").strip())
+            return out
+
+        def fix_problem(*a, **kw):
+            out = real_problem(*a, **kw)
+            if made and not raced:  # the round's commit is in: the lane moves before the pilot logs it
+                raced.append(1)
+                with open(os.path.join(self.lane_path, "later.py"), "w") as f:
+                    f.write("l = 1\n")
+                self.lgit("add", "-A")
+                self.lgit("commit", "-q", "-m", "a commit that lands after the fix round")
+            return out
+        with mock.patch.object(lanepilot, "_commit_fix", commit_fix), mock.patch.object(lanepilot, "_fix_problem", fix_problem):
+            self.pilot()
+        self.assertTrue(made, "the fix round committed")
+        shas = [e.get("data", {}).get("sha") for e in self.events("pilot_commit")]
+        self.assertEqual(shas[:1], made, shas)
+
     def test_the_pilot_commit_and_every_git_call_after_the_session_carry_the_hardening_flags(self):
         real, calls, window = train._git, [], []
         sess, prob = lanepilot.fix_round, lanepilot._fix_problem
@@ -1997,6 +2024,36 @@ class Pure(unittest.TestCase):
         got = lanepilot.blocking(["edge: HIGH a.py:3 x", "edge: LOW b.py:1 nit", "intent: MEDIUM c.py:2 y",
                                   "self: CRITICAL d.py:1 z", "edge: HIGH"])
         self.assertEqual(got, ["edge: HIGH a.py:3 x", "intent: MEDIUM c.py:2 y", "self: CRITICAL d.py:1 z", "edge: HIGH"])
+
+    def test_a_lane_holding_uncommitted_work_before_a_fix_session_is_refused(self):
+        """T-6305 review: the fix commit takes every path (add -A), so a lane with an uncommitted file before the session is
+        refused by _dirty_before; a clean lane passes."""
+        lane = tempfile.mkdtemp(prefix="dirty-before-")
+        self.addCleanup(shutil.rmtree, lane, True)
+        subprocess.run(["git", "init", "-q", lane], check=True)
+        self.assertEqual(lanepilot._dirty_before(lane), "")
+        with open(os.path.join(lane, "stray.txt"), "w") as f:
+            f.write("x")
+        self.assertIn("uncommitted work", lanepilot._dirty_before(lane))
+
+
+class FixLaneDirty(FixCase):
+    """T-6305 review: a file left uncommitted in the lane before the fix session is refused before the session starts, so
+    the pilot's add -A never sweeps it into the fix commit (the pilot() path, not the helper alone)."""
+
+    def setUp(self):
+        super().setUp()
+        with open(os.path.join(self.lane_path, "stray.txt"), "w") as f:
+            f.write("left by hand\n")
+
+    def test_the_pilot_refuses_before_the_session_and_commits_no_stray_file(self):
+        head = self.lgit("rev-parse", "HEAD").strip()
+        r = self.pilot()
+        self.assertNotEqual(r["outcome"], "accepted", r)
+        self.assertEqual(self.kinds("fix"), [], "no fix session in a lane with uncommitted work")
+        self.assertEqual(self.lgit("rev-parse", "HEAD").strip(), head, "the pilot commits nothing")
+        self.assertNotIn("stray.txt", self.lgit("ls-files"))
+        self.assertTrue(os.path.isfile(os.path.join(self.lane_path, "stray.txt")), "the file is left as it was")
 
 
 if __name__ == "__main__":

@@ -1584,14 +1584,26 @@ def _clear_junk(lane):
     return _clear_scratch_repos(lane) or _clear_pycache(lane)
 
 
-def _commit_fix(main, b, tip, ign0, links0, n, answer=""):
+def _dirty_before(lane):
+    """T-6305 review: the fix commit stages every path (`add -A`), so the lane must hold nothing uncommitted before the
+    session: then the commit holds the session's edits alone, never a stray file another writer left. "" when it's clean."""
+    st = _g(lane, "status", "--porcelain", "-z", "--untracked-files=all", timeout=SENSITIVE_TIMEOUT, proc=True)
+    if st.returncode != 0:
+        return "the lane's worktree could not be read before the fix session"
+    rows = [x for x in st.stdout.split("\0") if x]
+    return c.plain(f"the lane holds uncommitted work before the fix session ({rows[0][3:]}): the fix commit would take it") \
+        if rows else ""
+
+
+def _commit_fix(main, b, tip, ign0, links0, n, answer="", made=None):
     """After a fix session whose git guard still reads as before (round 2): the session has no shell, so the PILOT commits
     what it edited. Returns '' when the lane now holds one new commit on `tip`, else why not (the lead's to read, never an
     accept). In order, before any git call that could run a driver: no attributes file names a driver the config defines,
     and no symlink was made or changed (`links0` is the lane's links before the session); then the lane's config is main's;
     no git-ignored file was added or edited (`ign0` is {path: signature} before the session); the lane branch was not
     moved; something changed and no nested repo was planted; then a hardened `add -A` and `commit --no-verify` (no hook,
-    no fsmonitor, no external diff, no pager: HARDEN_GIT)."""
+    no fsmonitor, no external diff, no pager: HARDEN_GIT). T-6305: on success the sha of that commit, read straight after
+    it, is appended to `made` (a list the caller passes), so the pilot_commit event names this commit, not a later tip."""
     lane = b.meta.get("lane") or ""
     bad = _clear_junk(lane)  # T-6194: the session's bytecode and probe repos are lane scratch: gone before the scan and the snapshot
     if bad:
@@ -1629,6 +1641,11 @@ def _commit_fix(main, b, tip, ign0, links0, n, answer=""):
            timeout=SENSITIVE_TIMEOUT, proc=True)
     if r.returncode != 0:
         return c.plain(c.redact("the fix session's edits could not be committed: " + " ".join((r.stderr or "").split())[-120:]))
+    if made is not None:
+        head = _g(lane, "rev-parse", "--verify", "-q", "HEAD", timeout=SENSITIVE_TIMEOUT, proc=True)
+        sha = (head.stdout or "").strip() if head.returncode == 0 else ""
+        if re.fullmatch(r"[0-9a-f]{40,64}", sha):
+            made.append(sha)
     return ""
 
 
@@ -2229,6 +2246,9 @@ def pilot(p, tid, main):
             stop = _clear_junk(lane)  # T-6194: the bytecode Python wrote and any probe repo are lane scratch: gone before any snapshot
             exc = bool(stop)
         if not stop:
+            stop = _dirty_before(lane)  # T-6305 review: the commit after the session takes every path, so none may be there before
+            exc = bool(stop)  # a refusal the lead reads as an exception, its reason kept (_hand_back), never a plain changes round
+        if not stop:
             guard0, scan0 = _git_guard(lane), _scan(lane)  # the lane's .git file, git config, hooks; its worktree's links
             stop = ("" if guard0 and scan0 is not None else
                     Tainted(f"{DRIVER_WHY}: the lane's git config, hooks and links could not be read before the session"))
@@ -2255,9 +2275,15 @@ def pilot(p, tid, main):
             except Exception:  # the ledger line is a record; its failure never ends the pilot after the paid session
                 pass
             exc = stop == GUARD_WHY
+            made = []
             if not stop:  # the session only edited files: the pilot checks the lane is untouched, then commits
-                stop = _commit_fix(main, b, before[0], ign0, links0, fixes, answer) or _fix_problem(main, b, before[0])
+                stop = _commit_fix(main, b, before[0], ign0, links0, fixes, answer, made) or _fix_problem(main, b, before[0])
                 exc = bool(stop)
+            try:  # T-6305: the commit is the pilot's own, so the lane's resume and its quiet clock can tell it from a builder's
+                if made:  # the sha _commit_fix read off its own commit, logged even when _fix_problem then refused the lane
+                    _log(p, "pilot_commit", b.id, {"sha": made[0], "round": fixes})
+            except Exception:  # a missing record only leaves the lane unresumed by the pilot's word: never a wrong answer
+                pass
             if not stop:
                 note = rereview_note(main, before[0], _tip(main, b), found)  # the next round reads every lens at the new tip
                 continue

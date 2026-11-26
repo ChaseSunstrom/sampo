@@ -9402,12 +9402,16 @@ def _mark_builder(pl, returned):
     def mine(b):  # open, and its lane is this builder's worktree
         return b and b.status not in c.CLOSED and str(b.meta.get("lane") or "").rstrip("/").endswith(f"agent-{aid}")
 
+    tips = {}  # T-6305: each lane's tip at the return, read before the project lock (a git call never holds it)
+
     def mark(b):  # under the lock, on the brief re-read there: one that moved meanwhile is left alone
         if mine(b):
             if returned:
                 b.meta["builder_returned"] = c.now()
+                b.meta["returned_tip"] = tips.get(b.id, "")  # T-6305: the tip the pilot's later commits are judged from
             else:
                 b.meta.pop("builder_returned", None)
+                b.meta.pop("returned_tip", None)
     try:
         p = c.find_project(_project_cwd(pl))
         if not p:
@@ -9416,6 +9420,9 @@ def _mark_builder(pl, returned):
         # none); only a match locks, for one read and save. T-3609: a mark already in place takes no lock at all
         briefs = c.load_briefs(p)
         todo = [b.id for b in briefs if mine(b) and bool(b.meta.get("builder_returned")) != returned]
+        if returned and todo:  # T-6305: git reads its tip here, outside cli.mutate's lock (a stalled git never blocks a session)
+            from sampo import lanes as slanes
+            tips.update({b.id: slanes.return_tip(b) for b in briefs if b.id in todo})
         from sampo import cli
         for tid in todo:
             busy = 0
