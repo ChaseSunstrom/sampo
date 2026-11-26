@@ -2511,6 +2511,120 @@ class Lanes(ForemanTestCase):
         self.assertTrue(os.path.isdir(path), "nothing is removed")
         self.assertNotIn(".env", self.git("show", "--name-only", "--format=", f"foreman/{tid}"))
 
+    def test_resume_markers_stop_before_the_wip_commit_and_name_the_files(self):  # T-5865
+        tid, path = self.stopped_builder(wip="clash.py")
+        with open(os.path.join(path, "clash.py"), "w") as f:
+            f.write("<<<<<<< HEAD\nx = 1\n=======\nx = 2\n>>>>>>> other\n")
+        p = self.fm("lane", "resume", tid, check=False)
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn("clash.py", p.stderr)
+        self.assertTrue(os.path.isdir(path), "nothing is removed")
+        self.assertNotIn("<<<<<<<", self.git("log", "-p", "--format=", f"foreman/{tid}"),
+                         "no conflict marker line is committed")
+
+    def test_resume_markers_refuse_an_unfinished_merge_and_name_it(self):  # T-5865: MERGE_HEAD, markers hand-resolved
+        tid, path = self.stopped_builder(wip="clean.py")
+        with open(os.path.join(path, "clean.py"), "w") as f:
+            f.write("x = 2\n")
+        head = subprocess.run(["git", "-C", path, "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+        gitpath = subprocess.run(["git", "-C", path, "rev-parse", "--git-path", "MERGE_HEAD"], capture_output=True,
+                                 text=True).stdout.strip()
+        with open(os.path.join(path, gitpath), "w") as f:
+            f.write(head + "\n")
+        p = self.fm("lane", "resume", tid, check=False)
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn("unfinished merge", p.stderr)
+        self.assertTrue(os.path.isdir(path), "nothing is removed")
+
+    def test_resume_markers_name_a_file_whose_name_git_quotes(self):  # T-5865: git C-quotes a double quote in a name
+        tid, path = self.stopped_builder(wip='say"hi".py')
+        with open(os.path.join(path, 'say"hi".py'), "w") as f:
+            f.write("<<<<<<< HEAD\nx = 1\n=======\nx = 2\n>>>>>>> other\n")
+        p = self.fm("lane", "resume", tid, check=False)
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn('say"hi".py', p.stderr)
+        self.assertTrue(os.path.isdir(path), "nothing is removed")
+
+    def test_resume_markers_let_a_lone_marker_line_through(self):  # T-5865: a doc quoting one marker is not a conflict
+        tid, path = self.stopped_builder(wip="notes.md")
+        with open(os.path.join(path, "notes.md"), "w") as f:
+            f.write("A conflict starts with <<<<<<< HEAD.\n<<<<<<< quoted\n")
+        p = self.fm("lane", "resume", tid, check=False)
+        self.assertNotIn("conflict markers", p.stderr)
+
+    def test_resume_markers_refuse_markers_the_lane_already_committed(self):  # T-5865: a clean tree parks what it committed
+        tid, path = self.stopped_builder(wip="clash.py")
+        with open(os.path.join(path, "clash.py"), "w") as f:
+            f.write("<<<<<<< HEAD\nx = 1\n=======\nx = 2\n>>>>>>> other\n")
+        subprocess.run(["git", "-C", path, "add", "-A"], check=True)
+        subprocess.run(["git", "-C", path, "commit", "-qm", "built"], check=True)
+        p = self.fm("lane", "resume", tid, check=False)
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn("clash.py", p.stderr)
+        self.assertTrue(os.path.isdir(path), "nothing is removed")
+
+    def test_resume_markers_force_with_a_reason_parks_them(self):  # T-5865: --force REASON overrides the refusal, logged
+        tid, path = self.stopped_builder(wip="notes.md")
+        with open(os.path.join(path, "notes.md"), "w") as f:
+            f.write("<<<<<<< HEAD\nold\n=======\nnew\n>>>>>>> topic\n")
+        p = self.fm("lane", "resume", tid, "--force", "the notes quote a conflict", check=False)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn("<<<<<<<", self.git("show", f"foreman/{tid}:notes.md"))
+
+    def test_resume_markers_never_follow_a_link(self):  # T-5865: a link is stored as its target's text, never read
+        tid, path = self.stopped_builder(wip="a.py")
+        outside = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, outside, True)
+        with open(os.path.join(outside, "clash.py"), "w") as f:
+            f.write("<<<<<<< HEAD\nx = 1\n=======\nx = 2\n>>>>>>> other\n")
+        os.symlink(outside, os.path.join(path, "linked"))
+        p = self.fm("lane", "resume", tid, check=False)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertNotIn("conflict markers", p.stderr)
+
+    def test_resume_markers_skip_a_blob_over_the_cap(self):  # T-5865: a blob over the scan cap is not read
+        from sampo import lanes
+        tid, path = self.stopped_builder(wip="big.py")
+        with open(os.path.join(path, "big.py"), "w") as f:
+            f.write("<<<<<<< HEAD\nx = 1\n=======\nx = 2\n>>>>>>> other\n")
+        subprocess.run(["git", "-C", path, "add", "-A"], check=True)
+        self.assertEqual(lanes._marked_files(path), ["big.py"])
+        with mock.patch.object(lanes, "_MARKER_SCAN_CAP", 4):
+            self.assertEqual(lanes._marked_files(path), [])
+
+    def test_resume_markers_refuse_a_cut_conflict_with_no_closing_line(self):  # T-5865 review: an opening and ======= line, no >>>>>>>
+        tid, path = self.stopped_builder(wip="cut.py")
+        with open(os.path.join(path, "cut.py"), "w") as f:
+            f.write("<<<<<<< HEAD\nx = 1\n=======\nx = 2\n")
+        p = self.fm("lane", "resume", tid, check=False)
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn("cut.py", p.stderr)
+        self.assertTrue(os.path.isdir(path), "nothing is removed")
+
+    def test_resume_markers_compare_against_the_base_it_is_given(self):  # T-5865 review: a moved origin/main can't hide a commit
+        from sampo import lanes
+        tid, path = self.stopped_builder(wip="clash.py")
+        base = subprocess.run(["git", "-C", path, "rev-parse", "HEAD"], check=True, capture_output=True, text=True).stdout.strip()
+        with open(os.path.join(path, "clash.py"), "w") as f:
+            f.write("<<<<<<< HEAD\nx = 1\n=======\nx = 2\n>>>>>>> other\n")
+        subprocess.run(["git", "-C", path, "add", "-A"], check=True)
+        subprocess.run(["git", "-C", path, "commit", "-qm", "built"], check=True)
+        self.assertEqual(lanes._marked_files(path, base), ["clash.py"])
+
+    def test_resume_markers_scan_the_lane_when_no_trunk_is_known(self):  # T-5865 review: a repo whose trunk is not main
+        from sampo import lanes
+        tid, path = self.stopped_builder(wip="clash.py")
+        with open(os.path.join(path, "clash.py"), "w") as f:
+            f.write("<<<<<<< HEAD\nx = 1\n=======\nx = 2\n>>>>>>> other\n")
+        subprocess.run(["git", "-C", path, "add", "-A"], check=True)
+        subprocess.run(["git", "-C", path, "commit", "-qm", "built"], check=True)
+        with mock.patch.object(lanes, "_fork_point", return_value=None):
+            self.assertEqual(lanes._marked_files(path), ["clash.py"])
+
+    def test_resume_markers_escape_a_control_byte_in_a_name(self):  # T-5865: no raw C1 byte reaches the terminal
+        from sampo import lanes
+        self.assertEqual(lanes._shown("a\x9bb.py"), "a\\x9bb.py")
+
 
 class BriefCarriesSteers(ForemanTestCase):  # T-6354: a 'steer:' log line logged after planning reaches the builder's brief
     def setUp(self):

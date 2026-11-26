@@ -2313,7 +2313,8 @@ def say(p, b, main, words, args):
         n = _git(where, "rev-list", "--count", f"{start}..{tip}", timeout=20).stdout.strip() or "?"
         log = [x for x in _git(where, "log", f"--max-count={SAY_COMMITS}", "--format=%h %s", f"{start}..{tip}",
                                timeout=20).stdout.splitlines() if x.strip()]
-        files = [_data(x, 120) for x in _git(where, "diff", "--name-only", f"{start}..{tip}", timeout=20).stdout.splitlines()]
+        files = [_data(x, 120) for x in _git(where, "diff", "--name-only", "-z", f"{start}..{tip}", timeout=20).stdout.split("\0")
+                 if x]  # T-5865: -z, so a name git would quote reads as its own name
         path = _one(path, 200)
         old = _say_reported(p, b)
         lenses = [x for x in c.AUDIT_LENSES if x in {str(d.get("lens") or "") for d in old} and x != "self"] or list(c.DEFAULT_LENSES)
@@ -2509,20 +2510,33 @@ def resume(p, b, main, args, ended=False, recover=None, after=""):
             raise c.PolicyError(f"lane {path} has ignored files ({c.joinmore(ignored, 5)}) that removing it would "
                                 f"delete: move them, or fm lane resume {b.id} --force \"<why>\"")
         branch = _git(path, "rev-parse", "--abbrev-ref", "HEAD").stdout.strip() or branch
-        if _git(path, "status", "--porcelain").stdout.strip():
+        unfinished = _unfinished(path)  # T-5865: judged before `add -A`, which would mark a conflicted file resolved
+        if unfinished and not why:
+            raise c.PolicyError(f"lane {path} has an unfinished merge ({unfinished}): the WIP commit would carry its half-done "
+                                f"resolution. Finish or abort it in {path} (git merge --abort), then fm lane resume {b.id} "
+                                f"again; nothing was removed. --force \"<why>\" parks it as it stands")
+        dirty = _git(path, "status", "--porcelain").stdout.strip()
+        held = []
+        if dirty:
             if (r := _lane_git(path, "add", "-A")).returncode:  # T-5707 round 6: a clean filter the lane defines never runs
                 raise cli.UsageError(f"could not stage the work in {path}: {r.stderr.strip()[:300]}")
-            held = [x for x in _git(path, "diff", "--cached", "--name-only").stdout.splitlines()
-                    if _SECRETISH.search(os.path.basename(x))]
+            held = [x for x in _git(path, "diff", "--cached", "--name-only", "-z").stdout.split("\0")
+                    if x and _SECRETISH.search(os.path.basename(x))]
             for x in held:  # keys and .env files never ride into a commit
                 _lane_git(path, "rm", "-q", "--cached", "--", x)
+        marked = _marked_files(path)  # T-5865: a clean tree too: markers the lane already committed are parked otherwise
+        if marked and not why:  # the work stays and the files are named; --force REASON parks them, logged with the reason
+            raise c.PolicyError(f"conflict markers in {c.joinmore([_shown(x) for x in marked], 5)}: the WIP commit would carry "
+                                f"them. Resolve them in {path}, then fm lane resume {b.id} again; nothing was removed. "
+                                f"--force \"<why>\" parks them as they stand")
+        if dirty:
             if _git(path, "diff", "--cached", "--quiet").returncode:
                 r = _lane_git(path, "commit", "-qm", f"WIP: {b.id} builder stopped; work kept by fm lane resume")
                 if r.returncode:  # a pre-commit hook says no: nothing is removed
                     raise cli.UsageError(f"could not commit the WIP in {path}: {r.stderr.strip()[:300]}")
             if held:
-                raise c.PolicyError(f"left out of the WIP commit (secret-looking): {', '.join(held)}. Move or commit them "
-                                    f"in {path}, then fm lane resume {b.id} again; nothing was removed")
+                raise c.PolicyError(f"left out of the WIP commit (secret-looking): {', '.join(_shown(x) for x in held)}. "
+                                    f"Move or commit them in {path}, then fm lane resume {b.id} again; nothing was removed")
         if branch == "HEAD":  # detached: the commit needs a branch before the worktree goes
             branch = f"foreman/{b.id}"
             r = _git(path, "branch", branch)
@@ -6906,6 +6920,74 @@ _LANE_CACHE = re.compile(r"(^|/)state/guard-scripts\.json$|^\.fm-scratch/|"
 # its writes leave; test_lanes checks these against fastbuild's own names): rebuilt by doctor --repair, never work
 _FAST_BUILD = re.compile(r"^plugin/native/(sampo-fast(\.sha256|\.src)?|\.sampo-fast-[^/]+)$")
 _BUILD = re.compile(r"(^|/)(target|build|dist|zig-out|\.zig-cache|zig-cache|cmake-build-[\w-]+)/?$")
+_CONFLICT_OPEN = re.compile(r"(?m)^<{7}(?=[ \t\r\n]|$)")  # T-5865: a git conflict's opening line, then its closing line
+_CONFLICT_CLOSE = re.compile(r"(?m)^>{7}(?=[ \t\r\n]|$)")
+_CONFLICT_MID = re.compile(r"(?m)^={7}(?=[ \t\r\n]|$)")
+_MARKER_SCAN_CAP = 8 << 20  # T-5865: a blob over this many bytes is not read by the marker scan (a model blob stays cheap)
+_EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"  # git's empty tree (sha-1 repos): the base when no trunk is known
+
+
+def _conflicted(text):
+    """T-5865: the text holds a conflict block: an opening marker line, then its ======= or closing line. One quoted marker
+    line is text, not a conflict; a cut conflict (no closing line) is still one."""
+    opened = _CONFLICT_OPEN.search(text)
+    return bool(opened and (_CONFLICT_MID.search(text, opened.end()) or _CONFLICT_CLOSE.search(text, opened.end())))
+
+
+def _shown(name):
+    """T-5865: a file name for a message, with every non-printable character escaped (no raw control byte reaches a terminal)."""
+    return "".join(ch if ch.isprintable() else ch.encode("unicode_escape").decode("ascii") for ch in name)
+
+
+def _fork_point(path):
+    """T-5865: the commit the lane forked from main, or None when neither origin/main nor main resolves."""
+    for ref in ("origin/main", "main"):
+        r = _git(path, "merge-base", "HEAD", ref)
+        if r.returncode == 0 and r.stdout.strip():
+            return r.stdout.strip()
+    return None
+
+
+def _marked_files(path, base=""):
+    """T-5865: the files the lane would park whose text is a conflict block. They are the lane's index against its base: the
+    commit the lane's brief records (a builder can move origin/main, so refs come last), else main's fork point, else the
+    empty tree (every file, when no trunk is known). Read from git's objects, never from the worktree, so no link is followed
+    (a symlink is mode 120000, its target's text, and is skipped) and no directory in a path is resolved; a blob over
+    _MARKER_SCAN_CAP is not read. Names come NUL-separated (-z), so no quoting touches them. A base git can't compare
+    against refuses the resume: an unread lane is not a clean one."""
+    r = _git(path, "diff", "--cached", "--raw", "-z", "--no-renames", base or _fork_point(path) or _EMPTY_TREE)
+    if r.returncode:
+        raise c.PolicyError(f"could not compare the lane in {path} with its base: {r.stderr.strip()[:200]}; nothing was removed")
+    raw = r.stdout.split("\0")
+    out, i = [], 0
+    while i + 1 < len(raw):
+        meta = raw[i].split()  # ":oldmode newmode oldsha newsha status", then the name
+        if not raw[i].startswith(":") or len(meta) < 5:
+            i += 1
+            continue
+        name, i = raw[i + 1], i + 2
+        if meta[1] not in ("100644", "100755"):  # a deletion, a link (120000) or a submodule (160000) holds no file text
+            continue
+        size = _git(path, "cat-file", "-s", meta[3]).stdout.strip()
+        if not size.isdigit() or int(size) > _MARKER_SCAN_CAP:
+            continue
+        if _conflicted(_git(path, "cat-file", "blob", meta[3]).stdout):
+            out.append(name)
+    return out
+
+
+def _unfinished(path):
+    """T-5865: what leaves the lane's merge unfinished (MERGE_HEAD is set, or the index holds unmerged entries), or ""."""
+    got = []
+    gitpath = _git(path, "rev-parse", "--git-path", "MERGE_HEAD").stdout.strip()
+    if gitpath and os.path.exists(os.path.join(path, gitpath)):
+        got.append("MERGE_HEAD is set")
+    unmerged = [x for x in _git(path, "diff", "--name-only", "--diff-filter=U", "-z").stdout.split("\0") if x]
+    if unmerged:
+        got.append("unmerged: " + c.joinmore([_shown(x) for x in unmerged], 5))
+    return "; ".join(got)
+
+
 _SECRETISH = re.compile(r"(?i)\.(pem|key|p12|pfx|jks|keystore)$|^\.env($|\.)|\.env$|^id_(rsa|ed25519|ecdsa)|"
                         r"^credentials?(\.\w+)?$")  # narrow: target/ holds env_logger-*.d and libsecret-*.rlib
 
