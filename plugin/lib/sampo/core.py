@@ -5780,7 +5780,9 @@ def _active_slice(p, live, old):
 
 
 def load_briefs(p, include_archive=False, errors=None):
-    out, paths = [], brief_paths(p, include_archive)
+    out = []
+    folder, settled = _folder_stamp(os.path.join(p.dir, "tasks"))  # T-5881: taken before the listing, so a write after it is not stamped
+    paths = brief_paths(p, include_archive)
     tdir = os.path.join(p.dir, "tasks") + os.sep  # a brief moved or deleted since: forgotten
     if _BRIEF_MEMO:
         listed = set(paths)
@@ -5807,10 +5809,11 @@ def load_briefs(p, include_archive=False, errors=None):
         if new_live:
             write_atomic(os.path.join(p.dir, BRIEF_OPEN), json.dumps({"v": 1, "e": live}, separators=(",", ":")))
         act_keys = os.path.join(p.dir, BRIEF_ACTIVE)
-        act_old = _brief_index(p, BRIEF_ACTIVE)
+        act_old, act_t = _active_index(p)
         act = _active_slice(p, live, act_old)
-        if act != act_old or not os.path.exists(act_keys):  # T-5875: the hook's small slice of the open index
-            write_atomic(act_keys, json.dumps({"v": 1, "e": act}, separators=(",", ":")))
+        t = folder if folder and settled else None  # T-5881: the stamp stays on write, or the guard walks every brief
+        if act != act_old or act_t != t or not os.path.exists(act_keys):  # T-5875: the hook's small slice of the open index
+            write_atomic(act_keys, json.dumps({"v": 1, "e": act, **({"t": t} if t else {})}, separators=(",", ":")))
         if new_shut or new_live or not os.path.exists(keys):
             write_atomic(keys, json.dumps({"v": 1, "e": {k: v[:3] for k, v in fresh.items() if v[3].get("status")
                                                          not in ("active", "verifying")}}, separators=(",", ":")))
@@ -9317,22 +9320,37 @@ def _active_unchanged(tdir, live):
     return True
 
 
+_ACTIVE_WALK_S = 10  # T-5881: a full walk at least this often, so an in-place edit no stat sees is read within it
+
+
+def _active_fresh(p):
+    """T-5881: whether the active index was written within _ACTIVE_WALK_S (one stat). The fast path trusts the index only
+    then: a closed brief edited in place to active moves no folder time and no active entry, so only a walk sees it.
+    ponytail: a full walk per window; an inotify watch would make it immediate."""
+    try:
+        return 0 <= time.time() - os.stat(os.path.join(p.dir, BRIEF_ACTIVE)).st_mtime <= _ACTIVE_WALK_S
+    except OSError:
+        return False
+
+
 def _active_hits(p):
     """The active and verifying briefs. T-5881: while the tasks folder is as it was when the active index was made
-    (its stamp, settled more than 2 s) and each active brief's file is as the index recorded it (_active_unchanged),
-    those are the index's entries alone: no other brief file is stat'd. Otherwise each brief is looked at as before
-    (_active_walk), and the index is made again from that look, stamped with the folder."""
+    (its stamp, settled more than 2 s), the index was written within _ACTIVE_WALK_S, and each active brief's file is as
+    the index recorded it (_active_unchanged), those are the index's entries alone: no other brief file is stat'd.
+    Otherwise each brief is looked at as before (_active_walk), and the index is made again from that look, stamped
+    with the folder (and rewritten when it was stale, so the window restarts)."""
     tdir = os.path.join(p.dir, "tasks")
     folder, settled = _folder_stamp(tdir)
     live, stamp = _active_index(p)
-    if folder and settled and stamp == folder and _active_unchanged(tdir, live):
+    fresh_index = _active_fresh(p)
+    if folder and settled and stamp == folder and fresh_index and _active_unchanged(tdir, live):
         return [Brief(e[3], None, e[4], None, os.path.join(tdir, name), e[5])
                 for name, e in sorted(live.items()) if _active_entry(e)]
-    hits, fresh, young = _active_walk(p, live)
-    if folder and settled and not young and os.path.isabs(p.dir) and (fresh != live or stamp != folder):
+    hits, found, young = _active_walk(p, live)
+    if folder and settled and not young and os.path.isabs(p.dir) and (found != live or stamp != folder or not fresh_index):
         with contextlib.suppress(OSError):  # a read-only state folder just goes without
             write_atomic(os.path.join(p.dir, BRIEF_ACTIVE),
-                         json.dumps({"v": 1, "e": fresh, "t": folder}, separators=(",", ":")), durable=False)
+                         json.dumps({"v": 1, "e": found, "t": folder}, separators=(",", ":")), durable=False)
     return hits
 
 

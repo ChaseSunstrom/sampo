@@ -7828,13 +7828,17 @@ class ActiveIndexNoStat(ForemanTestCase):
             os.utime(os.path.join(self.tdir, name), (past, past))
         os.utime(self.tdir, (past, past))
 
-    def test_an_unchanged_folder_stats_no_brief_file(self):
+    def active_names(self):
+        return sorted(os.path.basename(k) for k, e in c._active_index(self.p)[0].items() if c._active_entry(e))
+
+    def test_an_unchanged_folder_stats_only_the_active_briefs(self):
         GuardCtxCost.fill(self, 300, 120)
         self.settle()
         GuardCtxCost.ctx(self)  # the first call after the folder settles walks it and writes the active index
         (ctx, p, act), stat = self.stats(lambda: GuardCtxCost.ctx(self))
         self.assertEqual(act.id, "T-0001")
-        self.assertEqual(stat, [], "no brief file is stat'd while the folder is unchanged")
+        self.assertEqual(sorted(os.path.basename(s) for s in stat), self.active_names(),
+                         "the active entries' files are stat'd (a rewrite in place shows in their keys), no closed brief")
 
     def test_a_brief_saved_since_is_seen(self):
         GuardCtxCost.fill(self, 300, 120)
@@ -7848,7 +7852,70 @@ class ActiveIndexNoStat(ForemanTestCase):
         self.settle()
         GuardCtxCost.ctx(self)  # walked once more now the folder has settled, and stamped
         (ctx, p, act), stat = self.stats(lambda: GuardCtxCost.ctx(self))
-        self.assertEqual((act, stat), (None, []))
+        self.assertIsNone(act)
+        self.assertNotIn("T-0001.md", [os.path.basename(s) for s in stat], "the brief saved as done is not stat'd as active")
+        self.assertEqual(sorted(os.path.basename(s) for s in stat), self.active_names())
+
+    def test_a_brief_narrowed_in_place_in_a_settled_folder_is_not_active(self):
+        """T-5881 steer: the folder's times do not move on an in-place rewrite, so the fast path trusts the active entries'
+        own keys. Narrowing the active brief to done in place (its size changes) and restoring its old mtime, as a
+        tool that keeps times would, must still be read: the guard stops taking it as the active task."""
+        GuardCtxCost.fill(self, 300, 120)
+        self.settle()
+        ctx, p, act = GuardCtxCost.ctx(self)
+        self.assertEqual(act.id, "T-0001")
+        path = os.path.join(self.tdir, "T-0001.md")
+        with open(path, "r+", encoding="utf-8") as f:
+            text = f.read()
+            f.seek(0)
+            f.truncate()
+            f.write(text.replace("status: active", "status: done", 1))
+        past = time.time() - 60
+        os.utime(path, (past, past))
+        (ctx, p, act), stat = self.stats(lambda: GuardCtxCost.ctx(self))
+        self.assertIsNone(act, "the brief rewritten in place as done is not the active task")
+        self.assertIn("T-0001.md", [os.path.basename(s) for s in stat], "its key changed, so its file was read")
+
+    def test_a_closed_brief_rewritten_in_place_to_active_is_seen_once_the_index_is_stale(self):
+        """T-5881 adversary finding: a closed brief edited in place to active moves no folder time and is not in the active
+        index, so the fast path never stats it. The index is trusted only for _ACTIVE_WALK_S after it was written; once
+        that passes, the next call walks the folder and reads the brief."""
+        GuardCtxCost.fill(self, 300, 120)
+        self.settle()
+        GuardCtxCost.ctx(self)  # walks the folder, writes the active index now
+        path = os.path.join(self.tdir, "T-0200.md")  # done in fill
+        with open(path, "r+", encoding="utf-8") as f:
+            text = f.read()
+            f.seek(0)
+            f.truncate()
+            f.write(text.replace("status: done", "status: active", 1))
+        past = time.time() - 60
+        os.utime(path, (past, past))
+        later = time.time() + c._ACTIVE_WALK_S + 1
+        with mock.patch("time.time", return_value=later):
+            ids = [b.id for b in c._active_hits(self.p)]
+        self.assertIn("T-0200", ids, "a stale active index is not trusted: the in-place active brief is read")
+
+    def test_a_sync_that_rewrites_the_active_index_keeps_its_folder_stamp(self):
+        """f-6e0a4f2b: core's sync rewrote briefs-active.json without the folder stamp, so the next guard call walked every
+        brief. The sync keeps the stamp: the guard then stats the active entries alone."""
+        GuardCtxCost.fill(self, 300, 120)
+        self.settle()
+        GuardCtxCost.ctx(self)
+        path = os.path.join(self.tdir, "T-0002.md")
+        with open(path, "r+", encoding="utf-8") as f:
+            text = f.read()
+            f.seek(0)
+            f.truncate()
+            f.write(text.replace("status: active", "status: done", 1))
+        past = time.time() - 60
+        os.utime(path, (past, past))
+        c.load_briefs(self.p)  # the sync: drops T-0002 from the active index
+        self.assertIsNotNone(c._active_index(self.p)[1], "the sync keeps the folder stamp")
+        (ctx, p, act), stat = self.stats(lambda: GuardCtxCost.ctx(self))
+        self.assertEqual(act.id, "T-0001")
+        self.assertEqual(sorted(os.path.basename(s) for s in stat), self.active_names())
+        self.assertNotIn("T-0002.md", self.active_names())
 
     def test_a_folder_written_in_the_last_two_seconds_is_walked_each_time(self):
         GuardCtxCost.fill(self, 300, 120)  # fill leaves the folder's times at now
