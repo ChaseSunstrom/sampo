@@ -1122,3 +1122,144 @@ class LanePilot(ForemanTestCase):
             self.assertIsNone(pilotsig.resolve(self.p, TID))
             self.assertIsNone(pilotsig.resolve(self.p, TID))
         self.assertEqual(len([x for x in self.lines() if TID in x]), 1)
+
+
+class ChangesAskedRelay(ForemanTestCase):  # T-6967: a lane the pilot handed back changes_asked gets one fix round from the tick
+    def setUp(self):
+        super().setUp()
+        self.fm("init")
+        self.fm("task", "new", "Build it", "--type", "FEATURE", "--tier", "S", "--ac", "works :: true", "--step", "do it")
+        self.p = c.find_project(self.repo)
+        self.lane = git_repo(self.tmp, "relay-lane")
+        self.tip = subprocess.run(["git", "-C", self.lane, "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+        for target in (mock.patch("sampo.selfcheck._spawn", return_value=None), mock.patch.dict(os.environ)):
+            target.start()
+            self.addCleanup(target.stop)
+        os.environ.pop("FOREMAN_NO_BACKGROUND", None)
+        from sampo import ideas
+        walk = mock.patch.object(ideas, "_unsafe_ancestor", return_value="")
+        walk.start()
+        self.addCleanup(walk.stop)
+        b = c.find_brief(self.p, TID)
+        b.meta.update({"lane": self.lane, "builder_returned": RETURNED, "returned_tip": self.tip,
+                       "pilot_tip": self.tip, "changes_asked": "lane-pilot", "changes_asked_at": RETURNED})
+        c.save_brief(self.p, b)
+        c.log_event(self.p, "pilot_review", task=TID, data={"tip": self.tip[:12]})
+        c.log_event(self.p, "finding", task=TID, data={"lens": "edge", "text": "the retry loop never stops",
+                                                       "verdict": "reported"})
+        c.log_event(self.p, "pilot_changes", task=TID, data={"tip": self.tip[:12], "lenses": ["edge"], "fix_rounds": 0})
+
+    def pinned(self):  # the lane branch's commit is the lane's HEAD (the lane is not a branch of this project)
+        return mock.patch.object(pilotsig, "lane_tip", return_value=self.tip)
+
+    def claude(self, commit=False):
+        stub = os.path.join(c.state_dir(), "claude_stub")
+        os.makedirs(os.path.dirname(stub), exist_ok=True)
+        with open(stub, "w", encoding="utf-8") as f:
+            f.write(f"#!{sys.executable}\n" + CLAUDE_STUB)
+        os.chmod(stub, 0o755)
+        self.claude_log = os.path.join(self.tmp, "claude_calls.jsonl")
+        os.environ["FOREMAN_PILOT_CLAUDE"] = stub
+        os.environ["STUB_CLAUDE_LOG"] = self.claude_log
+        os.environ.pop("STUB_BRIEF", None)
+        for k in ("STUB_SAY", "STUB_SAY_ONCE", "STUB_SLEEP", "STUB_COMMIT"):
+            os.environ.pop(k, None)
+        if commit:
+            os.environ["STUB_COMMIT"] = "1"
+
+    def claude_calls(self):
+        if not os.path.exists(self.claude_log):
+            return []
+        with open(self.claude_log, encoding="utf-8") as f:
+            return [json.loads(x) for x in f.read().splitlines()]
+
+    def claim(self, pid):
+        b = c.find_brief(self.p, TID)
+        b.meta["pilot_pid"] = str(pid)
+        c.save_brief(self.p, b)
+
+    def meta(self, key):
+        return c.find_brief(self.p, TID).meta.get(key)
+
+    def lines(self):
+        path = os.path.join(self.p.dir, "alerts.jsonl")
+        if not os.path.exists(path):
+            return []
+        with open(path, encoding="utf-8") as f:
+            return f.read().splitlines()
+
+    def test_a_quiet_handed_back_lane_gets_one_fix_round_from_the_tick(self):
+        self.claude(commit=True)
+        with self.pinned(), mock.patch.object(pilotsig, "_start", return_value=mock.Mock(pid=os.getpid())) as popen:
+            self.assertEqual(pilotsig.tick(self.p), [os.getpid()], "the tick starts no fix round for a handed-back lane")
+        self.assertEqual(popen.call_count, 1)
+        self.assertEqual(popen.call_args[0][0][-4:], ["-m", "sampo.pilotsig", TID, "resolve"])
+
+    def test_the_fix_round_is_the_builder_on_the_brief_and_its_commit_re_arms_the_review(self):
+        self.claude(commit=True)
+        self.claim(os.getpid())
+        seen = []
+        with self.pinned(), mock.patch.object(pilotsig, "spawn", side_effect=lambda p, tid: seen.append(tid) or 1):
+            res = pilotsig.resolve_run(self.p, TID)
+        self.assertEqual(res["outcome"], "returned", res)
+        calls = self.claude_calls()
+        self.assertEqual(len(calls), 1)
+        argv = calls[0]["argv"]
+        self.assertEqual(argv[argv.index("--agent") + 1], "sampo:fm-builder")
+        self.assertIn(f"{TID}.builder.md", argv[1], "the prompt names the task's brief")
+        self.assertIn("the retry loop never stops", argv[1], "the review's finding is in the prompt")
+        self.assertIn("data", argv[1], "the findings are framed as data")
+        self.assertEqual(seen, [TID], "the fix commit starts the review of the new tip")
+        self.assertIsNone(self.meta("changes_asked"), "a fix round that returned does not stay asked")
+        self.assertNotEqual(self.meta("builder_returned"), RETURNED, "the commit is a new builder return")
+        resolves = self.meta("resolves") or []
+        self.assertEqual(len(resolves), 1)
+        self.assertTrue(resolves[0].startswith("changes_asked@"), resolves)
+
+    def test_a_busy_project_lock_at_the_unask_is_retried_so_the_fix_round_still_returns(self):
+        self.claude(commit=True)
+        self.claim(os.getpid())
+        seen = []
+        with self.pinned(), mock.patch.object(pilotsig, "_unask", side_effect=[c.LockTimeout("busy"), None]) as unask, \
+                mock.patch.object(pilotsig, "spawn", side_effect=lambda p, tid: seen.append(tid) or 1):
+            res = pilotsig.resolve_run(self.p, TID)
+        self.assertEqual(res["outcome"], "returned", res)
+        self.assertEqual(unask.call_count, 2, "the busy lock is retried, not raised past _returned and spawn")
+        self.assertEqual(seen, [TID], "the review still re-arms on the fix commit")
+
+    def test_past_the_cap_the_fix_round_is_reported_stuck_once(self):
+        b = c.find_brief(self.p, TID)
+        b.meta["resolves"] = ["changes_asked@2026-11-22T01:00:00Z", "changes_asked@2026-11-22T02:00:00Z"]
+        c.save_brief(self.p, b)
+        self.claude(commit=True)
+        with self.pinned(), mock.patch.object(pilotsig, "_start", side_effect=AssertionError("a third fix round")):
+            self.assertEqual(pilotsig.tick(self.p), [])
+            self.assertEqual(pilotsig.tick(self.p), [])
+        self.assertEqual(self.claude_calls(), [])
+        said = [x for x in self.lines() if TID in x]
+        self.assertEqual(len(said), 1, "the stuck fix round is reported once, not on every tick")
+        self.assertIn("changes the review asked for", said[0])
+
+    def test_the_conflict_tries_do_not_use_up_the_fix_rounds(self):
+        b = c.find_brief(self.p, TID)
+        b.meta["resolves"] = ["merge_conflict@2026-11-22T01:00:00Z", "merge_conflict@2026-11-22T02:00:00Z"]
+        c.save_brief(self.p, b)
+        self.claude(commit=True)
+        with self.pinned(), mock.patch.object(pilotsig, "_start", return_value=mock.Mock(pid=os.getpid())) as popen:
+            self.assertEqual(pilotsig.tick(self.p), [os.getpid()], "two conflict tries ate the fix rounds")
+        self.assertEqual(popen.call_count, 1)
+
+    def test_a_lane_not_at_the_tip_the_review_asked_about_or_with_a_builder_at_work_gets_none(self):
+        b = c.find_brief(self.p, TID)
+        b.meta["pilot_tip"] = "0" * 40  # the review read another tip: a commit since the ask is someone's work
+        c.save_brief(self.p, b)
+        self.claude(commit=True)
+        with self.pinned(), mock.patch.object(pilotsig, "_start", side_effect=AssertionError("a fix round off the tip")):
+            self.assertEqual(pilotsig.tick(self.p), [])
+        b = c.find_brief(self.p, TID)
+        b.meta["pilot_tip"] = self.tip
+        b.meta["builder"] = "2026-11-22T11:00:00Z"  # a builder relaunched after its return is at work
+        c.save_brief(self.p, b)
+        with self.pinned(), mock.patch.object(pilotsig, "_start", side_effect=AssertionError("a builder at work")):
+            self.assertEqual(pilotsig.tick(self.p), [])
+        self.assertEqual(self.claude_calls(), [])
