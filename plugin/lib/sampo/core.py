@@ -7413,9 +7413,14 @@ def write_plan_skeleton(p, entries):
     return out
 
 
+SCRATCH_EXCLUDES = ("/.fm-scratch/", "/ANDON.md")
+
+
 def _keep_scratch_out_of_git(root):
     """T-6297: .fm-scratch/ is git-ignored: one anchored line in the repo's own info/exclude (never .gitignore), added
-    once. Outside a git repo there is nothing to ignore, so nothing is written."""
+    once. T-6950: so is a lane's ANDON.md, the note an agent leaves at its root: a fixer's `git add -A` committed one to
+    trunk and every lane opened after it showed a false andon. The exclude is shared by every worktree of the repo.
+    Outside a git repo there is nothing to ignore, so nothing is written."""
     where = _git(root, "rev-parse", "--git-path", "info/exclude", fail="").strip()
     if not where:
         return
@@ -7425,12 +7430,12 @@ def _keep_scratch_out_of_git(root):
             have = f.read()
     except OSError:
         have = ""
-    line = "/.fm-scratch/"
-    if line in have.splitlines():
+    missing = [line for line in SCRATCH_EXCLUDES if line not in have.splitlines()]
+    if not missing:
         return
     os.makedirs(os.path.dirname(where), exist_ok=True)
     with open(where, "a", encoding="utf-8") as f:
-        f.write(("" if not have or have.endswith("\n") else "\n") + line + "\n")
+        f.write(("" if not have or have.endswith("\n") else "\n") + "".join(line + "\n" for line in missing))
 
 
 STAGES = ("planning", "ready", "executing", "verifying", "documenting", "auditing", "closing")  # stage()'s order

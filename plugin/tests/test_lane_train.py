@@ -3101,5 +3101,141 @@ class SelfResolve(TrainCase):
         self.assertEqual([t for t, _ in got["parked"]], [a], "the resolve that never finished stays parked at the bound: " + str(got))
 
 
+class AndonNeverLands(ForemanTestCase):
+    """T-6950: a lane's ANDON.md is its own stop-the-line note, never trunk's. A fixer's `git add -A` committed one
+    (a9f28350d) and every lane opened after it showed a false andon. The repo's exclude keeps the note out of a lane's
+    commits, and a merge (the train's or a plain lane merge) leaves ANDON.md exactly as trunk had it."""
+    IDENT = ("-c", "user.name=t", "-c", "user.email=t@localhost")
+
+    def git(self, wt, *a):
+        return subprocess.run(["git", "-C", wt, *self.IDENT, *a], capture_output=True, text=True)
+
+    def write(self, wt, name, text):
+        os.makedirs(os.path.dirname(os.path.join(wt, name)), exist_ok=True)
+        with open(os.path.join(wt, name), "w") as f:
+            f.write(text)
+
+    def scratch(self, base, main=None, lane=None):
+        """A repo whose main commits `base`, then branch `lane` commits `lane` and main commits `main` ({name: text},
+        None deletes it). The tree, on main."""
+        wt = os.path.join(self.tmp, "andon-wt")
+        os.makedirs(wt)
+        self.git(wt, "init", "-q", "-b", "main")
+
+        def commit(files, msg):
+            for name, text in files.items():
+                if text is None:
+                    self.git(wt, "rm", "-q", name)
+                else:
+                    self.write(wt, name, text)
+                    self.git(wt, "add", "-f", name)
+            self.git(wt, "commit", "-q", "--allow-empty", "-m", msg)
+        commit(base, "base")
+        self.git(wt, "checkout", "-q", "-b", "lane")
+        commit(lane or {}, "lane")
+        self.git(wt, "checkout", "-q", "main")
+        commit(main or {}, "main")
+        return wt
+
+    def merged(self, wt):
+        log = []
+        sha = train._merge_in(wt, types.SimpleNamespace(id="T-1", title="lane"), "lane", log, kept={})
+        return sha, log, self.git(wt, "ls-files").stdout.split()
+
+    def new_lane(self):
+        self.fm("init")  # no checks: `lane merge` is lanes.merge's own git merge, not a train of one
+        tid = first(self.fm("task", "new", "Lane", "--type", "FEATURE", "--tier", "S", "--ac", "ok :: true",
+                            "--step", "s", "--json").stdout)["id"]
+        return tid, first(self.fm("lane", "new", tid, "--json").stdout)["path"]
+
+    def test_the_exclude_holds_both_lines_once(self):
+        c._keep_scratch_out_of_git(self.repo)
+        c._keep_scratch_out_of_git(self.repo)
+        where = self.git(self.repo, "rev-parse", "--git-path", "info/exclude").stdout.strip()
+        lines = open(os.path.join(self.repo, where)).read().splitlines()
+        self.assertEqual([lines.count("/.fm-scratch/"), lines.count("/ANDON.md")], [1, 1], lines)
+
+    def test_a_new_lanes_note_is_never_staged(self):
+        _, lane = self.new_lane()
+        self.write(lane, "ANDON.md", "stop: the brief is wrong\n")
+        self.write(lane, "b.py", "b = 1\n")
+        self.git(lane, "add", "-A")
+        staged = self.git(lane, "diff", "--cached", "--name-only").stdout.split()
+        self.assertEqual(("b.py" in staged, "ANDON.md" in staged), (True, False), staged)
+
+    def test_a_note_the_lane_added_never_lands(self):
+        wt = self.scratch({"a.py": "a = 1\n"}, lane={"ANDON.md": "stop\n", "b.py": "b = 1\n"})
+        sha, log, tracked = self.merged(wt)
+        self.assertTrue(sha, log)
+        self.assertEqual((log, "ANDON.md" in tracked, "b.py" in tracked), ([], False, True))
+        self.assertFalse(os.path.exists(os.path.join(wt, "ANDON.md")))
+        self.assertEqual(len(self.git(wt, "rev-list", "--parents", "-n1", "HEAD").stdout.split()), 3, "still a merge")
+
+    def test_a_note_trunk_deleted_and_the_lane_changed_resolves_to_trunks(self):
+        wt = self.scratch({"a.py": "a = 1\n", "ANDON.md": "old\n"}, main={"ANDON.md": None},
+                          lane={"ANDON.md": "new\n", "b.py": "b = 1\n"})
+        sha, log, tracked = self.merged(wt)
+        self.assertTrue(sha, log)
+        self.assertEqual((log, "ANDON.md" in tracked, "b.py" in tracked), ([], False, True))
+
+    def test_trunks_own_note_stays_as_trunk_has_it(self):
+        """Any repo: one that tracks its own ANDON.md keeps it; only the lane's change to it is left out."""
+        wt = self.scratch({"a.py": "a = 1\n", "ANDON.md": "trunk's\n"}, main={"a.py": "a = 2\n"},
+                          lane={"ANDON.md": "lane's\n", "b.py": "b = 1\n"})
+        sha, log, tracked = self.merged(wt)
+        self.assertTrue(sha, log)
+        self.assertEqual((self.git(wt, "show", "HEAD:ANDON.md").stdout, "b.py" in tracked), ("trunk's\n", True))
+
+    def test_a_real_conflict_beside_the_note_still_parks(self):
+        wt = self.scratch({"c.txt": "base\n"}, main={"c.txt": "main\n"}, lane={"c.txt": "lane\n", "ANDON.md": "stop\n"})
+        head = self.git(wt, "rev-parse", "HEAD").stdout
+        sha, log, tracked = self.merged(wt)
+        self.assertEqual((sha, [t for t, _ in log], "ANDON.md" in tracked), (None, ["T-1"], False))
+        self.assertEqual(self.git(wt, "rev-parse", "HEAD").stdout, head)
+
+    def test_a_plain_lane_merge_leaves_the_note_out(self):
+        tid, lane = self.new_lane()
+        self.write(lane, "ANDON.md", "stop\n")
+        self.write(lane, "b.py", "b = 1\n")
+        self.git(lane, "add", "-f", "ANDON.md", "b.py")
+        self.git(lane, "commit", "-qm", "lane work")
+        self.fm("lane", "merge", tid)
+        tracked = self.git(self.repo, "ls-files").stdout.split()
+        self.assertEqual(("ANDON.md" in tracked, "b.py" in tracked), (False, True))
+        self.assertFalse(os.path.exists(os.path.join(self.repo, "ANDON.md")))
+
+    def test_a_note_folder_the_lane_added_never_lands(self):
+        wt = self.scratch({"a.py": "a = 1\n"}, lane={"ANDON.md/why.md": "stop\n", "b.py": "b = 1\n"})
+        sha, log, tracked = self.merged(wt)
+        self.assertTrue(sha, log)
+        self.assertEqual((log, [f for f in tracked if f.startswith("ANDON.md")], "b.py" in tracked), ([], [], True))
+
+    def test_a_merge_git_will_not_set_back_leaves_the_lane_out(self):
+        """Fail closed: when git refuses to put trunk's ANDON.md back, the lane is left out, never landed with it."""
+        wt = self.scratch({"a.py": "a = 1\n"}, lane={"ANDON.md": "stop\n", "b.py": "b = 1\n"})
+        head = self.git(wt, "rev-parse", "HEAD").stdout
+        with mock.patch.object(train, "andon_dropped", return_value=False):
+            sha, log, tracked = self.merged(wt)
+        self.assertEqual((sha, [t for t, _ in log], "ANDON.md" in tracked, "b.py" in tracked), (None, ["T-1"], False, False))
+        self.assertIn("ANDON.md", log[0][1])
+        self.assertEqual(self.git(wt, "rev-parse", "HEAD").stdout, head)
+
+    def test_a_plain_lane_merge_settles_a_note_only_conflict_with_its_own_message(self):
+        self.write(self.repo, "ANDON.md", "trunk's\n")
+        self.git(self.repo, "add", "-f", "ANDON.md")
+        self.git(self.repo, "commit", "-qm", "trunk tracks its own note")
+        tid, lane = self.new_lane()
+        self.write(lane, "ANDON.md", "lane's\n")
+        self.write(lane, "b.py", "b = 1\n")
+        self.git(lane, "add", "-f", "ANDON.md", "b.py")
+        self.git(lane, "commit", "-qm", "lane work")
+        self.write(self.repo, "ANDON.md", "trunk's, newer\n")
+        self.git(self.repo, "commit", "-qam", "trunk moves its note")
+        self.fm("lane", "merge", tid)
+        self.assertEqual((self.git(self.repo, "show", "HEAD:ANDON.md").stdout,
+                          self.git(self.repo, "log", "-1", "--format=%s").stdout.startswith(f"Merge {tid}: "),
+                          "b.py" in self.git(self.repo, "ls-files").stdout.split()), ("trunk's, newer\n", True, True))
+
+
 if __name__ == "__main__":
     unittest.main()

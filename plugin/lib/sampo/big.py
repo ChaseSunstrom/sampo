@@ -1458,7 +1458,7 @@ def _merge(p, args, b, head, tip, gate):
     """The merge (or the one a crash left in progress) and its changelog line, committed on the build branch. Returns the
     merge's sha. Runs under the train's lock, then the postmerge lock; it takes the state lock inside them (cli.mutate),
     the order every landing keeps (pm, then state)."""
-    from sampo import cli
+    from sampo import cli, lanes
     mh = _g(p, "rev-parse", "-q", "--verify", "MERGE_HEAD").stdout.strip()
     if mh:  # a crashed close's merge is still in the index: it is finished, not started again
         if mh != tip:
@@ -1471,8 +1471,9 @@ def _merge(p, args, b, head, tip, gate):
         cli.mutate(p, b.id, lambda x: x.meta.__setitem__(CLOSE_MARK, {"stage": "merging", "build": head, "big": tip}),
                    "big_close", {"stage": "merging", "tip": tip})
         r = _g(p, "merge", "--no-ff", "--no-commit", tip)
-        if r.returncode:
-            clashed = [f for f in _g(p, "diff", "--name-only", "--diff-filter=U").stdout.splitlines() if f]
+        clashed = [f for f in _g(p, "diff", "--name-only", "--diff-filter=U").stdout.splitlines() if f] \
+            if r.returncode else []
+        if r.returncode and (not clashed or lanes.andon_resolved(_main(p), clashed)):  # T-6950: ANDON.md alone settles
             _g(p, "merge", "--abort")
             cli.mutate(p, b.id, lambda x: x.meta.pop(CLOSE_MARK, None), "big_close", {"stage": "conflict"})
             raise c.PolicyError(f"{b.id}: git merge {tip[:9]} conflicted in {len(clashed)} file(s), nothing changed: "
@@ -1480,6 +1481,12 @@ def _merge(p, args, b, head, tip, gate):
         if not _g(p, "rev-parse", "-q", "--verify", "MERGE_HEAD").stdout.strip():
             cli.mutate(p, b.id, lambda x: x.meta.pop(CLOSE_MARK, None), "big_close", {"stage": "nothing"})
             raise c.PolicyError(f"{b.id}: big/{b.id} adds nothing the build branch lacks: nothing to merge")
+    # T-6950: a lane's ANDON.md that reached big/ID never lands on the build branch; git refusing to drop it stops here
+    if _g(p, "diff", "--cached", "--quiet", "HEAD", "--", lanes.ANDON).returncode and not lanes.andon_as(_main(p), "HEAD"):
+        _g(p, "merge", "--abort")
+        cli.mutate(p, b.id, lambda x: x.meta.pop(CLOSE_MARK, None), "big_close", {"stage": "andon"})
+        raise c.PolicyError(f"{b.id}: big/{b.id} changes ANDON.md and git refused to keep the build branch's copy, "
+                            "so nothing changed")
     cli._changelog_line(p, b, {"changelog": getattr(args, "changelog", None) or ""})  # T-3500: the task's one line, once
     _g(p, "add", "--", "CHANGELOG.md")
     r = _g(p, *_ident(p), "commit", "-q", "-m", f"Merge {b.id}: {b.title}")

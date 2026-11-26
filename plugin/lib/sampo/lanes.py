@@ -1007,6 +1007,7 @@ def _new_lane(p, b, main, branch, spike=False):
     if r.returncode:
         raise cli.UsageError(f"git worktree add failed: {r.stderr.strip()[:300]}")
     path = os.path.realpath(path)
+    c._keep_scratch_out_of_git(main)  # T-6950: before an agent's first `git add -A` can stage its ANDON.md
     from sampo import landlock
     landlock.refresh_anchor(path)  # T-5974: Sampo's own record of the new worktree's git layout, before any worker runs in it
     pruned = lane_new_cargo(p, path)  # T-4717, T-4764: a Rust lane's own cargo commands reach its own target folder (a hint)
@@ -7391,6 +7392,42 @@ def log_landed(p, tid, base, tip):
         pass
 
 
+ANDON = "ANDON.md"  # T-6950: a lane's stop-the-line note, at its root: never trunk's, so no merge carries one in
+
+
+def andon_as(wt, ref):
+    """T-6950: ANDON.md in `wt`'s index and tree set to `ref`'s (removed when `ref` has none); False when git refuses."""
+    if _git(wt, "cat-file", "-e", f"{ref}:{ANDON}").returncode:
+        return not _git(wt, "rm", "-q", "-r", "-f", "--ignore-unmatch", "--", ANDON).returncode
+    return not _git(wt, "checkout", ref, "--", ANDON).returncode
+
+
+def andon_resolved(wt, files):
+    """T-6950: mid-merge, a conflict on ANDON.md resolves to trunk's side (HEAD): the files still conflicted."""
+    if ANDON not in files or not andon_as(wt, "HEAD"):
+        return files
+    return [f for f in files if f != ANDON]
+
+
+def andon_settled(wt, ident=(), msg=None):
+    """T-6950: a merge that conflicted on ANDON.md alone is resolved to trunk's side and committed: True when it was."""
+    files = [f for f in _git(wt, "diff", "--name-only", "--diff-filter=U", "-z").stdout.split("\0") if f]
+    return files == [ANDON] and not andon_resolved(wt, files) and not _git(
+        wt, *ident, "commit", "-q", *(("-m", msg) if msg else ("--no-edit",))).returncode
+
+
+def andon_dropped(wt, before, ident=()):
+    """T-6950: a merge commit that changed ANDON.md from `before` (trunk's side) is amended back to trunk's: a lane's
+    note never lands, and a repo's own tracked ANDON.md stays as it was. False, the merge left as made, when git
+    refuses. The amend skips the commit hooks: the merge already ran them, and it only takes Sampo's own note out."""
+    if not before or not _git(wt, "diff", "--quiet", before, "HEAD", "--", ANDON).returncode:
+        return True
+    if andon_as(wt, before) and not _git(wt, *ident, "commit", "-q", "--amend", "--no-edit", "--no-verify").returncode:
+        return True
+    andon_as(wt, "HEAD")
+    return False
+
+
 def log_merged(p, tid, main, merge_sha, lane_tip=""):
     """T-4805: log_landed for a --no-ff merge commit of main: the range is the merge's own first parent to the merge. The
     trunk's head read before the merge (and before the lock) can be a commit older than the first parent, one a direct
@@ -7493,8 +7530,18 @@ def merge(p, b, main, unverified=None):
     mapmerge.ensure(main)  # T-5472: the key-aware map driver .gitattributes names, before a train has written it
     with c.lock(_pm_dir(p)):  # T-3141: checked again right before git merge, and no record turns red between
         _pm_check(p, main)
-        r = _git(main, "merge", "--no-ff", "-m", f"Merge {b.id}: {b.title}", tip)
-    if r.returncode:
+        msg = f"Merge {b.id}: {b.title}"
+        r = _git(main, "merge", "--no-ff", "-m", msg, tip)
+        settled = bool(r.returncode) and andon_settled(main, msg=msg)  # T-6950: a conflict on the lane's ANDON.md alone
+        # T-6950: the lane's ANDON.md never lands, set back inside the lock so no other merge sees it on trunk
+        kept_off = (r.returncode and not settled) or andon_dropped(main, pre_merge)
+        undone = kept_off or not _git(main, "reset", "-q", "--keep", pre_merge).returncode
+    if not kept_off:
+        cli.mutate(p, b.id, lambda x: (x.meta.update(old), [x.meta.pop(k, None) for k in keys if k not in old]),
+                   "lane_merge_base", {"branch": branch, "restored": True})
+        raise cli.UsageError(f"{branch} changes ANDON.md and git refused to set trunk's copy back, so the merge was "
+                             + ("undone" if undone else "left in place: undo it with git reset --keep " + pre_merge))
+    if r.returncode and not settled:
         clashed = [f for f in _git(main, "diff", "--name-only", "--diff-filter=U", "-z").stdout.split("\0") if f]
         brief = _conflict_brief(p, b, main, branch, clashed)  # T-0446: what clashed, and how to resolve it on the branch
         _git(main, "merge", "--abort")

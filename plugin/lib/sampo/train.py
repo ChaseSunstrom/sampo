@@ -33,8 +33,9 @@ import typing
 
 from sampo import core as c
 from sampo import killsafe
-from sampo.lanes import CLOSE_MARK, CriterionRed, _git, _ref_ok, _verify, clear_git_locks, cpu_env, git_lock_lines, \
-    pm_after_train, pm_record, pm_rerun_cmd, pm_wait, train_lock, train_lock_closing
+from sampo.lanes import CLOSE_MARK, CriterionRed, _git, _ref_ok, _verify, andon_dropped, andon_resolved, \
+    clear_git_locks, cpu_env, git_lock_lines, pm_after_train, pm_record, pm_rerun_cmd, pm_wait, train_lock, \
+    train_lock_closing
 
 FLAKY_ROUNDS = 8  # T-4676: a hard bound on the rounds of flaky classes one train goes on past (the cap proper is per class)
 CUT_RERUNS = 1  # T-4889: a suite gate cut at its deadline with nothing failed runs once more; cut again, the train stops
@@ -967,6 +968,18 @@ def _union_files(wt, files):
     return sorted(done)
 
 
+def _andon_off(wt, b, before, ident, log):
+    """T-6950: the merge just made keeps trunk's ANDON.md (lanes.andon_dropped); when git refuses that, the merge is
+    undone and the lane left out, logged: a lane's note never rides a train onto trunk. False when it was left out."""
+    if andon_dropped(wt, before, ident):
+        return True
+    if _git(wt, "reset", "-q", "--hard", before).returncode or _git(wt, "clean", "-fdq").returncode:
+        _lost_check(wt)
+        raise _Lost(wt)
+    log.append((b.id, "its ANDON.md could not be set back to trunk's copy (git refused), so it is left out"))
+    return False
+
+
 def _merge_in(wt, b, tip, log, kept=None, moved=None, p=None):
     """Merge `tip` into the scratch tree; a conflict is aborted and logged (id, files). The new head sha or None.
     T-4375: a conflict only in docs/map/*.md entries is resolved keeping both sides' lines, the files recorded in
@@ -988,8 +1001,15 @@ def _merge_in(wt, b, tip, log, kept=None, moved=None, p=None):
     before = _git(wt, "rev-parse", "HEAD").stdout.strip()
     r = _git(wt, *ident, "merge", "--no-ff", "-m", msg, tip)
     if not r.returncode:
+        if not _andon_off(wt, b, before, ident, log):  # T-6950: a lane's ANDON.md never lands
+            return None
         return _over_cap(wt, b, before, log, moved)
-    files = [f for f in _git(wt, "diff", "--name-only", "--diff-filter=U", "-z").stdout.split("\0") if f]
+    clashed = [f for f in _git(wt, "diff", "--name-only", "--diff-filter=U", "-z").stdout.split("\0") if f]
+    files = andon_resolved(wt, clashed)  # T-6950: ANDON.md takes trunk's side, whatever the lane did to it
+    if clashed and not files and not _git(wt, *ident, "commit", "-q", "-m", msg).returncode:
+        if not _andon_off(wt, b, before, ident, log):
+            return None
+        return _over_cap(wt, b, before, log, moved)
     doubled = unioned = None
     if kept is not None and _unionable(files):  # T-5937: map files and .py files in one set; any refusal aborts all
         maps, pys = [f for f in files if not _py_file(f)], [f for f in files if _py_file(f)]
@@ -1011,6 +1031,8 @@ def _merge_in(wt, b, tip, log, kept=None, moved=None, p=None):
         if why:
             log.append((b.id, f"its union keeping both sides' added lines in {c.joinmore(libs, 4)} fails the tests that "
                               f"file reaches: {why}"))
+            return None
+        if not _andon_off(wt, b, before, ident, log):  # T-6950
             return None
         if doubled:  # T-5472: only a line kept twice needs a read; a clean key-aware merge needs none
             kept[b.id] = sorted(doubled)

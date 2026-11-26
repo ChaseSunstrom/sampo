@@ -372,6 +372,8 @@ class LocalLane(SampoTestCase):
         for n in (name, *more):
             self.write(lane, n, text)
         subprocess.run(["git", "-C", lane, "add", "-A"], check=True)
+        if more:  # T-6950: info/exclude keeps .fm-scratch/ out of `add -A`; a model that forces one in is still judged
+            subprocess.run(["git", "-C", lane, "add", "-f", "--", *more], check=True)
         subprocess.run(["git", "-C", lane, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm",
                         f"Local ({tid})", "-m", f"CHANGELOG: Local ({tid}).\nTITLE: Local ({tid})\nDOCS: none: a test"],
                        check=True)
