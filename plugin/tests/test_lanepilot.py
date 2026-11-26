@@ -19,10 +19,12 @@ import unittest
 from unittest import mock
 
 from test_audit_run import STUB, typed
+from helpers import ForemanTestCase
 from test_lane_land import LandCase, OLD
 
 from sampo import auditrun
 from sampo import cli
+from sampo import contract
 from sampo import core as c
 from sampo import lanepilot
 from sampo import lanes
@@ -1155,11 +1157,17 @@ class DryAndAll(PilotCase):
         evs = [e for e in c.ledger_events(c.find_project(self.repo), ["pilot_changes"])]
         self.assertEqual([e.get("task") for e in evs], [self.tid])
 
-    def test_all_plans_only_the_returned_lanes_without_a_reviewed_tip(self):
-        other = self.lane(2, "f2.txt", when=OLD)  # never returned: its builder is still out
+    def test_all_plans_a_quiet_lane_whose_builder_never_returned_as_the_land_holds_it(self):  # T-6966 class B
+        other = self.lane(2, "f2.txt", when=OLD)  # never returned, but finished and quiet: the land holds it awaiting a merge
         p = self.fm("lane", "pilot", "--all", "--dry")
         self.assertIn(self.tid, p.stdout)
-        self.assertNotIn(other, p.stdout)
+        self.assertIn(other, p.stdout)
+
+    def test_all_leaves_out_a_lane_not_yet_quiet(self):  # T-6966 class B: finished means quiet, as the land counts it
+        busy = self.lane(3, "f3.txt", when=c.now())
+        p = self.fm("lane", "pilot", "--all", "--dry")
+        self.assertIn(self.tid, p.stdout)
+        self.assertNotIn(busy, p.stdout)
 
 
 class PilotAnswer(PilotCase):
@@ -2849,6 +2857,72 @@ class SweepParallel(PilotCase):
         self.assertFalse(answered)
         self.assertIn("boom", row["reason"])
         self.assertFalse(any(ord(ch) < 32 or ord(ch) == 127 for ch in row["reason"]), repr(row["reason"]))
+
+
+class StallRoot(ForemanTestCase):
+    """T-6966 class B: the pilot gate and the land (awaiting_merge) disagreed on "returned". A lane whose builder never
+    returned, or was relaunched after its return, that the land holds as awaiting a merge must pass the gate and be
+    listed by the sweep; the land and the gate read the same awaiting set."""
+    TID = "T-0001"
+    AGENT = "a1b2c3d4e5f6"
+    RETURNED = "2026-11-22T10:00:00Z"
+    TIP = "d" * 40
+
+    def setUp(self):
+        super().setUp()
+        self.fm("init")
+        self.fm("task", "new", "Build it", "--type", "FEATURE", "--tier", "S", "--ac", "works :: true", "--step", "do it")
+        self.p = c.find_project(self.repo)
+        b = c.find_brief(self.p, self.TID)
+        b.meta["lane"] = os.path.join(self.tmp, "worktrees", f"agent-{self.AGENT}")
+        os.makedirs(b.meta["lane"], exist_ok=True)  # the gate checks the lane worktree is there
+        c.save_brief(self.p, b)
+        patch = mock.patch.dict(os.environ)
+        patch.start()
+        self.addCleanup(patch.stop)
+        os.environ.pop("FOREMAN_NO_BACKGROUND", None)
+
+    def brief(self):
+        return c.find_brief(self.p, self.TID)
+
+    def set_meta(self, **kw):
+        b = self.brief()
+        b.meta.update(kw)
+        c.save_brief(self.p, b)
+
+    def awaiting(self, ids):
+        return mock.patch.object(lanes, "awaiting_merge", return_value=ids)
+
+    def gate(self):
+        with mock.patch.object(train, "_lane_tip", return_value=self.TIP), \
+                mock.patch.object(contract, "over", return_value=""), \
+                mock.patch.object(lanes, "land_holds", return_value=""), \
+                mock.patch.object(train, "_check_hold", return_value=""):
+            return lanepilot.gate(self.p, self.brief(), self.repo)
+
+    def test_B_a_lane_whose_builder_never_returned_passes_the_gate_when_it_awaits_a_merge(self):
+        with self.awaiting([self.TID]) as aw:
+            self.assertEqual(self.gate(), "")
+        self.assertTrue(aw.call_args.kwargs.get("fresh"), "the gate reads the awaiting set fresh (T-6496)")
+
+    def test_B_a_lane_whose_builder_never_returned_and_not_awaiting_a_merge_says_so(self):
+        with self.awaiting([]):
+            self.assertTrue(self.gate().startswith("not awaiting a merge"), self.gate())
+
+    def test_B_a_relaunched_lane_awaiting_a_merge_passes_the_gate(self):
+        self.set_meta(builder_returned=self.RETURNED, builder="2026-11-23T11:00:00Z")  # relaunched after its return
+        self.assertFalse(lanes._builder_returned(self.brief()), "the precondition: the return is stale")
+        with self.awaiting([self.TID]):
+            self.assertEqual(self.gate(), "")
+
+    def test_B_a_returned_lane_not_awaiting_a_merge_says_so(self):
+        self.set_meta(builder_returned=self.RETURNED)
+        with self.awaiting([]):
+            self.assertTrue(self.gate().startswith("not awaiting a merge"), self.gate())
+
+    def test_B_the_sweep_lists_a_lane_whose_builder_never_returned_and_that_awaits_a_merge(self):
+        with self.awaiting([self.TID]), mock.patch.object(train, "_lane_tip", return_value=self.TIP):
+            self.assertEqual(lanepilot._awaiting(self.p, self.repo), [(self.TID, self.TIP)])
 
 
 if __name__ == "__main__":

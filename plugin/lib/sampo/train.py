@@ -4114,6 +4114,16 @@ def _ask_pilot(p, tid, again=False):
         return None
 
 
+EXCEPTION_TRIES = 3  # T-6966: the pilot's exception outcomes at one tip before the land stops asking
+EXCEPTION_COOLDOWN_S = 45 * 60  # T-6966: the wait after an exception settles before the land asks again
+
+
+def _seconds_since(stamp):
+    """Seconds from a stamp (core.now's form) to the clock, or None when the stamp is absent or unreadable (T-6966)."""
+    t = c.parse_ts(stamp) if stamp else None
+    return None if t is None else (c.clock() - t).total_seconds()
+
+
 def _review_ask(p, b, sha, background, asked):
     """T-5968: ask the lane pilot to review `b` at `sha` and say what stands, as (a note for the hold line, whether a pilot
     is at work on it now). A live pilot is waited for (the land's `checking`); one that reported this return at this very
@@ -4126,16 +4136,30 @@ def _review_ask(p, b, sha, background, asked):
         if pilotsig.held(b):
             return " [lane pilot: reviewing it now]", True
         m = b.meta
-        returned = str(m.get("builder_returned") or "")
-        done = bool(returned) and m.get("pilot_done_for") == returned
+        # T-6966: a lane with no return (its builder never returned, or was relaunched after it) is served by its tip
+        returned = str(m.get("builder_returned") or "") or f"tip:{sha}"
+        done = m.get("pilot_done_for") == returned
+        retry = ""  # the note's reason when an exception at this tip is asked again
         if done and m.get("pilot_done_tip") == sha:
-            return f" [lane pilot: reported {m.get('pilot_outcome') or 'done'} at this tip and recorded no review]", False
+            outcome = m.get("pilot_outcome") or "done"
+            if outcome != "exception":
+                return f" [lane pilot: reported {outcome} at this tip and recorded no review]", False
+            # T-6966: an exception is not final: asked again after a cooldown, EXCEPTION_TRIES tries at a tip at most
+            tries = pilotsig.exception_tries(m, sha)
+            if tries >= EXCEPTION_TRIES:
+                return f" [lane pilot: reported exception at this tip {tries} times; not asked again]", False
+            since = _seconds_since(m.get("pilot_done_at"))
+            if since is not None and 0 <= since < EXCEPTION_COOLDOWN_S:  # a stamp ahead of the clock is no wait (skew)
+                return " [lane pilot: reported exception at this tip; asked again after the cooldown]", False
+            retry = " [lane pilot: asked again, the exception at this tip was not final]"
         if b.id in asked:
             return " [lane pilot: asked, none running now]", False
         asked.add(b.id)  # once per land: pilotsig.spawn is single-flight and quiet where none starts
         pid = _ask_pilot(p, b.id, again=done)
         if not pid:
             return " [lane pilot: not started]", False
+        if retry:
+            return retry, True
         return (" [lane pilot: asked again, the tip moved since it reported]" if done else " [lane pilot: asked]"), True
     except Exception as e:  # noqa: BLE001 - the land goes on; the lane waits for its review
         return f" [lane pilot: unknown ({type(e).__name__})]", False

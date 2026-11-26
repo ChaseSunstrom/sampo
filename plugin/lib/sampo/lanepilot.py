@@ -396,8 +396,8 @@ def gate(p, b, main):
     lane = b.meta.get("lane") or ""
     if not lane or not os.path.isdir(lane):
         return "its lane worktree is gone"
-    if not lanes._builder_returned(b):
-        return "its builder has not returned"
+    # T-6966: no return check here: the land holds a lane whose builder never returned (or was relaunched after it) as
+    # awaiting a merge, and the gate agrees with the land (the awaiting check below) rather than refusing it early
     tip = train._lane_tip(main, b)
     if not tip:
         return "its lane branch has no commit"
@@ -2391,7 +2391,7 @@ def _awaiting(p, main):
     awaiting = set(lanes.awaiting_merge(p, briefs))
     out = []
     for b in briefs:
-        if b.id not in awaiting or not lanes._builder_returned(b):
+        if b.id not in awaiting:  # T-6966: a lane with no return is listed too, as the land holds it
             continue
         tip = train._lane_tip(main, b)
         settles = (tip in _stamped(p, b) and b.meta.get("reviewed_tip") != tip  # T-6588: a spent tip that settles (the gate's

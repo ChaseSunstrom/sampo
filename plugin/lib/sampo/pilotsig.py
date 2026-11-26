@@ -163,6 +163,17 @@ def _log(p):
     return path
 
 
+def _served(b, tip):
+    """The return a pilot serves: the builder's return stamp, or, for a lane with no return (its builder never returned,
+    or was relaunched after it), its tip (T-6966): the land asks about that tip, so the answer is keyed by it. The tip is
+    read by the caller outside the project lock and only then, never on the hook path, where a return is served by its
+    stamp. '' when there is neither (no return and no readable tip)."""
+    stamp = str(b.meta.get("builder_returned") or "")
+    if stamp:
+        return stamp
+    return f"tip:{tip}" if tip else ""
+
+
 def spawn(p, tid, again=False):
     """The one detached pilot for a task's lane: its pid, or None when none starts (background off, sampo paused, the
     switch off, the task closed or gone, a live pilot already holds the claim, or this return was reported already). The
@@ -171,14 +182,18 @@ def spawn(p, tid, again=False):
     cleared and the pilot starts again (the caller says when the tip moved; a lane is asked once per land)."""
     if _off(p):
         return None
+    pre = c.find_brief(p, tid)  # T-6966: a lane with no return is served by its tip, read here, not under the lock
+    tip = lane_tip(p, pre) if pre is not None and not str(pre.meta.get("builder_returned") or "") else ""
 
     def claim_and_start():
         with c.lock(p.dir, timeout=5.0):
             b = c.find_brief(p, tid)
             if b is None or b.status in c.CLOSED or held(b):
                 return None
-            served = str(b.meta.get("builder_returned") or "")
-            if served and b.meta.get("pilot_done_for") == served:
+            served = _served(b, tip)
+            if not served:
+                return None  # no return and no readable tip: nothing to review at a tip (fails closed)
+            if b.meta.get("pilot_done_for") == served:
                 if not again:
                     return None  # the pilot of this return settled: a retake would report it twice
                 for k in ("pilot_done_for", "pilot_done_tip", "pilot_outcome"):
@@ -318,9 +333,21 @@ def lane_tip(p, b):
         return ""
 
 
-def _settle(p, tid, res, served):
+def exception_tries(meta, tip):
+    """T-6966: how many exception outcomes the pilot settled at this tip (a legacy exception, stamped before the count
+    existed, counts as none: it is asked again)."""
+    if not tip or meta.get("pilot_exc_tip") != tip:
+        return 0
+    try:
+        return int(meta.get("pilot_exc_tries") or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _settle(p, tid, res, served, tip=None):
     """Under one project lock: the pilot_done event, the stamp that this return is reported, the exception on the task's
-    Log, and the claim dropped when it is still this pilot's. False when this return was reported already."""
+    Log, and the claim dropped when it is still this pilot's. False when this return was reported already. `tip` is the
+    tip the pilot reviewed (read before its verb ran): a commit that lands meanwhile moves the tip, so the land asks again."""
     with c.lock(p.dir, timeout=5.0):
         b = c.find_brief(p, tid)
         if b is None:
@@ -330,9 +357,15 @@ def _settle(p, tid, res, served):
         if str(b.meta.get("pilot_pid")) == str(os.getpid()):
             b.meta.pop("pilot_pid", None)
         if served:
+            tip = tip or lane_tip(p, b)  # T-6966: the reviewed tip; read here only when it could not be read before
             b.meta["pilot_done_for"] = served
-            b.meta["pilot_done_tip"] = lane_tip(p, b)  # T-5968: the tip it reported at: the land asks again once it moves
+            b.meta["pilot_done_tip"] = tip  # T-5968: the tip it reported at: the land asks again once it moves
             b.meta["pilot_outcome"] = str(res["outcome"])[:20]
+            b.meta["pilot_done_at"] = c.now()  # T-6966: when it settled: an exception is asked again after a cooldown
+            if res["outcome"] == "exception":
+                tries = exception_tries(b.meta, tip) + 1  # counted before the tip is stamped: the count is per tip
+                b.meta["pilot_exc_tip"] = tip
+                b.meta["pilot_exc_tries"] = str(tries)
         if res["outcome"] == "exception":
             b.append_log(f"lane pilot: {res['why']}")
         c.save_brief(p, b)
@@ -357,7 +390,7 @@ def _release(p, tid):
         traceback.print_exc()  # the stderr is pilot.log; the claim stays and the next return retakes it
 
 
-def report(p, tid, res, served):
+def report(p, tid, res, served, tip=None):
     """The lead's one line, always: the settle under the project lock first; a failed settle is a traceback in pilot.log
     and the line still goes (a `finally`). A return reported already sends nothing."""
     from sampo import selfcheck
@@ -373,7 +406,7 @@ def report(p, tid, res, served):
         text = f"{tid}: lane pilot exception: {res['why'] or 'no reason given'}"
     fresh = True
     try:
-        fresh = _locked(lambda: _settle(p, tid, res, served))
+        fresh = _locked(lambda: _settle(p, tid, res, served, tip))
     except Exception:
         traceback.print_exc()
     finally:
@@ -387,13 +420,14 @@ def run(p, tid):
     served = str(b.meta.get("pilot_for") or "") if b else ""
     if served and b.meta.get("pilot_done_for") == served:
         return {"outcome": "already", "rounds": 0, "why": "", "seconds": 0.0}
+    tip = lane_tip(p, b) if b else ""  # T-6966: the tip before the verb: a commit meanwhile makes the settle's tip stale
     t0 = time.monotonic()
     res = _verb(p, tid)
     res["seconds"] = round(time.monotonic() - t0, 1)
     if res["outcome"] == "absent":
         _release(p, tid)
         return res
-    report(p, tid, res, served)
+    report(p, tid, res, served, tip)
     return res
 
 

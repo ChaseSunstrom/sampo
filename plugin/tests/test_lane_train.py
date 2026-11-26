@@ -3,6 +3,7 @@ the culprit lanes, fast-forwards the main checkout's branch, and records a gate 
 tree (minus CHANGELOG.md and the sync mirror) is the same."""
 # map-links: plugin/lib/sampo/train.py
 import contextlib
+import datetime
 import json
 import math
 import os
@@ -16,7 +17,7 @@ from unittest import mock
 from helpers import ForemanTestCase
 
 from sampo import core as c
-from sampo import cli, train
+from sampo import cli, pilotsig, train
 
 first = lambda text: json.JSONDecoder().raw_decode(text)[0]  # noqa: E731
 
@@ -3235,6 +3236,82 @@ class AndonNeverLands(ForemanTestCase):
         self.assertEqual((self.git(self.repo, "show", "HEAD:ANDON.md").stdout,
                           self.git(self.repo, "log", "-1", "--format=%s").stdout.startswith(f"Merge {tid}: "),
                           "b.py" in self.git(self.repo, "ls-files").stdout.split()), ("trunk's, newer\n", True, True))
+
+
+class StallRoot(ForemanTestCase):
+    """T-6966 class C, through the hold line: an exception outcome at an unchanged tip is asked again after the cooldown,
+    three tries at a tip at most, and the hold line says which of the three it is. A lane with no return is served by
+    its tip, so its exception is held the same way."""
+    TID = "T-0001"
+    AGENT = "a1b2c3d4e5f6"
+    RETURNED = "2026-11-22T10:00:00Z"
+    TIP = "d" * 40
+
+    def setUp(self):
+        super().setUp()
+        self.fm("init")
+        self.fm("task", "new", "Build it", "--type", "FEATURE", "--tier", "S", "--ac", "works :: true", "--step", "do it")
+        self.p = c.find_project(self.repo)
+        b = c.find_brief(self.p, self.TID)
+        b.meta["lane"] = os.path.join(self.tmp, "worktrees", f"agent-{self.AGENT}")
+        os.makedirs(b.meta["lane"], exist_ok=True)
+        c.save_brief(self.p, b)
+        patch = mock.patch.dict(os.environ)
+        patch.start()
+        self.addCleanup(patch.stop)
+        os.environ.pop("FOREMAN_NO_BACKGROUND", None)
+
+    def brief(self):
+        return c.find_brief(self.p, self.TID)
+
+    def set_meta(self, **kw):
+        b = self.brief()
+        b.meta.update(kw)
+        c.save_brief(self.p, b)
+
+    def ago(self, minutes):
+        """A stamp (the Z format of core.now) that many minutes before the clock."""
+        return (c.clock() - datetime.timedelta(minutes=minutes)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    def exception(self, tries, minutes, returned=True):
+        """An exception settled at this tip `minutes` ago, `tries` times there."""
+        meta = dict(pilot_done_tip=self.TIP, pilot_outcome="exception", pilot_done_at=self.ago(minutes),
+                    pilot_exc_tip=self.TIP, pilot_exc_tries=str(tries))
+        if returned:
+            meta.update(builder_returned=self.RETURNED, pilot_done_for=self.RETURNED)
+        else:
+            meta.update(pilot_done_for=f"tip:{self.TIP}")
+        self.set_meta(**meta)
+
+    def ask(self):
+        with mock.patch.object(pilotsig, "held", return_value=False), \
+                mock.patch.object(pilotsig, "spawn", return_value=4300) as sp:
+            got = train._review_ask(self.p, self.brief(), self.TIP, True, set())
+        return got, sp
+
+    def test_C_the_hold_line_of_an_exception_waits_out_the_cooldown(self):
+        self.exception(tries=1, minutes=5)
+        got, sp = self.ask()
+        self.assertEqual(got, (" [lane pilot: reported exception at this tip; asked again after the cooldown]", False))
+        sp.assert_not_called()
+
+    def test_C_the_hold_line_asks_again_once_the_cooldown_has_passed(self):
+        self.exception(tries=1, minutes=46)
+        got, sp = self.ask()
+        self.assertEqual(got, (" [lane pilot: asked again, the exception at this tip was not final]", True))
+        sp.assert_called_once()
+
+    def test_C_the_hold_line_says_the_three_tries_are_spent(self):
+        self.exception(tries=3, minutes=600)
+        got, sp = self.ask()
+        self.assertEqual(got, (" [lane pilot: reported exception at this tip 3 times; not asked again]", False))
+        sp.assert_not_called()
+
+    def test_B_a_lane_with_no_return_is_held_by_its_exception_at_its_tip_the_same_way(self):
+        self.exception(tries=1, minutes=5, returned=False)
+        got, sp = self.ask()
+        self.assertEqual(got, (" [lane pilot: reported exception at this tip; asked again after the cooldown]", False))
+        sp.assert_not_called()
 
 
 if __name__ == "__main__":

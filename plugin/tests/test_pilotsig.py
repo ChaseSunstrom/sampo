@@ -11,7 +11,11 @@ from unittest import mock
 
 from helpers import ForemanTestCase
 
-from sampo import killsafe, pilotsig
+import datetime
+
+from sampo import contract
+from sampo import core as c
+from sampo import killsafe, lanepilot, lanes, pilotsig, train
 
 
 def git(cwd, *args):
@@ -534,6 +538,217 @@ class LaneConfig(LaneCase):
                 mock.patch.object(pilotsig.subprocess, "Popen", side_effect=subprocess.Popen) as popen:
             self.assertFalse(pilotsig._headless(None, "T-0001", self.lane, "sampo:fm-resolver", "go", 30.0))
         self.assertFalse([x for x in popen.call_args_list if "--agent" in x[0][0]], "no claude was started")
+
+
+class StallRoot(ForemanTestCase):
+    """T-6966: a finished lane stalls at "not reviewed at this tip" in two classes, each needing an automatic exit.
+    B: the gate refuses a lane whose builder never returned (or was relaunched after its return) that the land holds as
+    awaiting a merge, so no pilot is stamped and every land asks again; such a lane is served by its tip. C: an exception
+    outcome at an unchanged tip was final; now it is asked again after a cooldown, three tries at a tip at most."""
+    TID = "T-0001"
+    AGENT = "a1b2c3d4e5f6"
+    RETURNED = "2026-11-22T10:00:00Z"
+    TIP = "d" * 40
+    MOVED = "e" * 40
+
+    def setUp(self):
+        super().setUp()
+        self.fm("init")
+        self.fm("task", "new", "Build it", "--type", "FEATURE", "--tier", "S", "--ac", "works :: true", "--step", "do it")
+        self.p = c.find_project(self.repo)
+        b = c.find_brief(self.p, self.TID)
+        b.meta["lane"] = os.path.join(self.tmp, "worktrees", f"agent-{self.AGENT}")
+        os.makedirs(b.meta["lane"], exist_ok=True)  # the gate checks the lane worktree is there
+        c.save_brief(self.p, b)
+        patch = mock.patch.dict(os.environ)
+        patch.start()
+        self.addCleanup(patch.stop)
+        os.environ.pop("FOREMAN_NO_BACKGROUND", None)
+
+    def brief(self):
+        return c.find_brief(self.p, self.TID)
+
+    def set_meta(self, **kw):
+        b = self.brief()
+        b.meta.update(kw)
+        c.save_brief(self.p, b)
+
+    def drop(self, *keys):
+        b = self.brief()
+        for k in keys:
+            b.meta.pop(k, None)
+        c.save_brief(self.p, b)
+
+    def returned(self):
+        self.set_meta(builder_returned=self.RETURNED)
+
+    def ago(self, minutes):
+        """A stamp (the Z format of core.now) that many minutes before the clock."""
+        return (c.clock() - datetime.timedelta(minutes=minutes)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    def awaiting(self, ids):
+        return mock.patch.object(lanes, "awaiting_merge", return_value=ids)
+
+    def gate(self):
+        with mock.patch.object(train, "_lane_tip", return_value=self.TIP), \
+                mock.patch.object(contract, "over", return_value=""), \
+                mock.patch.object(lanes, "land_holds", return_value=""), \
+                mock.patch.object(train, "_check_hold", return_value=""):
+            return lanepilot.gate(self.p, self.brief(), self.repo)
+
+    def exception(self, tries=1, minutes=0, tip=None):
+        """A pilot that settled an exception at `tip` (this test's tip by default) `minutes` ago, `tries` times there."""
+        tip = tip or self.TIP
+        self.set_meta(builder_returned=self.RETURNED, pilot_done_for=self.RETURNED, pilot_done_tip=tip,
+                      pilot_outcome="exception", pilot_done_at=self.ago(minutes), pilot_exc_tip=tip,
+                      pilot_exc_tries=str(tries))
+
+    def ask(self, sha=None):
+        with mock.patch.object(pilotsig, "held", return_value=False), \
+                mock.patch.object(pilotsig, "spawn", return_value=4300) as sp:
+            got = train._review_ask(self.p, self.brief(), sha or self.TIP, True, set())
+        return got, sp
+
+    @staticmethod
+    def again(sp):
+        args, kw = sp.call_args
+        return kw.get("again", args[2] if len(args) > 2 else False)
+
+    # --- B: the gate and the land agree on a lane whose builder never returned
+
+    def test_B_a_lane_whose_builder_never_returned_passes_the_gate_when_it_awaits_a_merge(self):
+        with self.awaiting([self.TID]) as aw:
+            self.assertEqual(self.gate(), "")
+        self.assertTrue(aw.call_args.kwargs.get("fresh"), "the gate reads the awaiting set fresh (T-6496)")
+
+    def test_B_a_lane_whose_builder_never_returned_and_not_awaiting_a_merge_says_so(self):
+        with self.awaiting([]):
+            self.assertTrue(self.gate().startswith("not awaiting a merge"), self.gate())
+
+    def test_B_a_relaunched_lane_awaiting_a_merge_passes_the_gate(self):
+        self.returned()
+        self.set_meta(builder="2026-11-23T11:00:00Z")  # relaunched after its return: its return is stale
+        self.assertFalse(lanes._builder_returned(self.brief()), "the precondition: the return is stale")
+        with self.awaiting([self.TID]):
+            self.assertEqual(self.gate(), "")
+
+    def test_B_a_returned_lane_not_awaiting_a_merge_says_so(self):
+        self.returned()
+        with self.awaiting([]):
+            self.assertTrue(self.gate().startswith("not awaiting a merge"), self.gate())
+
+    def test_B_the_sweep_lists_a_lane_whose_builder_never_returned_and_that_awaits_a_merge(self):
+        with self.awaiting([self.TID]), mock.patch.object(train, "_lane_tip", return_value=self.TIP):
+            self.assertEqual(lanepilot._awaiting(self.p, self.repo), [(self.TID, self.TIP)])
+
+    def test_B_a_lane_with_no_return_is_served_by_its_tip_and_one_pilot_runs_per_tip(self):
+        with mock.patch.object(pilotsig, "lane_tip", return_value=self.TIP), \
+                mock.patch.object(subprocess, "Popen", return_value=mock.Mock(pid=801)):
+            self.assertEqual(pilotsig.spawn(self.p, self.TID), 801)
+        self.assertEqual(self.brief().meta.get("pilot_for"), f"tip:{self.TIP}")
+        self.drop("pilot_pid")
+        self.set_meta(pilot_done_for=f"tip:{self.TIP}", pilot_done_tip=self.TIP, pilot_outcome="changes")
+        with mock.patch.object(pilotsig, "lane_tip", return_value=self.TIP), \
+                mock.patch.object(subprocess, "Popen", side_effect=AssertionError("a second pilot for one tip")):
+            self.assertIsNone(pilotsig.spawn(self.p, self.TID))
+        self.drop("pilot_pid")
+        with mock.patch.object(pilotsig, "lane_tip", return_value=self.MOVED), \
+                mock.patch.object(subprocess, "Popen", return_value=mock.Mock(pid=802)):
+            self.assertEqual(pilotsig.spawn(self.p, self.TID), 802, "a moved tip is a new pilot")
+
+    def test_B_a_return_is_served_by_the_return_and_reads_no_tip_on_the_hook_path(self):
+        self.returned()
+        with mock.patch.object(pilotsig, "lane_tip", side_effect=AssertionError("a git read on the hook path")), \
+                mock.patch.object(subprocess, "Popen", return_value=mock.Mock(pid=803)):
+            self.assertEqual(pilotsig.spawn(self.p, self.TID), 803)
+        self.assertEqual(self.brief().meta.get("pilot_for"), self.RETURNED)
+
+    def test_B_a_lane_with_no_return_and_no_readable_tip_starts_no_pilot(self):
+        with mock.patch.object(pilotsig, "lane_tip", return_value=""), \
+                mock.patch.object(subprocess, "Popen", side_effect=AssertionError("a pilot with no tip to serve")):
+            self.assertIsNone(pilotsig.spawn(self.p, self.TID))
+
+    def test_C_run_settles_the_tip_the_pilot_reviewed_not_a_tip_that_landed_meanwhile(self):
+        self.returned()
+        self.set_meta(pilot_for=self.RETURNED)  # the claim spawn wrote: the return this pilot serves
+        reads = []
+
+        def tip(p, b):
+            reads.append(1)
+            return self.TIP if len(reads) == 1 else self.MOVED  # a commit lands while the pilot's verb runs
+
+        res = {"outcome": "exception", "why": "boom", "rounds": 0, "seconds": 0.0}
+        with mock.patch.object(pilotsig, "lane_tip", side_effect=tip), \
+                mock.patch.object(pilotsig, "_verb", return_value=res), \
+                mock.patch("sampo.selfcheck.notify_detached"):
+            pilotsig.run(self.p, self.TID)
+        self.assertEqual((self.brief().meta.get("pilot_done_tip"), self.brief().meta.get("pilot_exc_tip")),
+                         (self.TIP, self.TIP), "the reviewed tip, so the land asks again once the tip moved")
+
+    def test_B_the_hold_line_of_a_lane_with_no_return_says_what_became_of_its_pilot(self):
+        self.set_meta(pilot_done_for=f"tip:{self.TIP}", pilot_done_tip=self.TIP, pilot_outcome="changes")
+        got, sp = self.ask()
+        self.assertEqual(got, (" [lane pilot: reported changes at this tip and recorded no review]", False))
+        sp.assert_not_called()
+        self.set_meta(pilot_done_for=f"tip:{self.MOVED}", pilot_done_tip=self.MOVED)  # the tip moved since it reported
+        got, sp = self.ask()
+        self.assertTrue(got[1], got)
+        sp.assert_called_once()
+
+    # --- C: an exception at an unchanged tip is not final
+
+    def test_C_an_exception_settle_stamps_when_it_was_made_and_counts_its_tries_at_the_tip(self):
+        res = {"outcome": "exception", "why": "boom", "rounds": 0, "seconds": 1.0}
+        self.returned()
+        with mock.patch.object(pilotsig, "lane_tip", return_value=self.TIP):
+            pilotsig._settle(self.p, self.TID, res, self.RETURNED)
+            self.assertEqual(self.brief().meta.get("pilot_exc_tries"), "1")
+            self.assertTrue(self.brief().meta.get("pilot_done_at"), "the settle does not say when it was made")
+            self.drop("pilot_done_for")
+            pilotsig._settle(self.p, self.TID, res, self.RETURNED)
+            self.assertEqual(self.brief().meta.get("pilot_exc_tries"), "2")
+        with mock.patch.object(pilotsig, "lane_tip", return_value=self.MOVED):
+            self.drop("pilot_done_for")
+            pilotsig._settle(self.p, self.TID, res, self.RETURNED)
+        self.assertEqual((self.brief().meta.get("pilot_exc_tip"), self.brief().meta.get("pilot_exc_tries")),
+                         (self.MOVED, "1"), "a new tip starts its own count")
+
+    def test_C_an_exception_at_this_tip_waits_out_the_cooldown(self):
+        self.exception(tries=1, minutes=5)
+        got, sp = self.ask()
+        self.assertEqual(got, (" [lane pilot: reported exception at this tip; asked again after the cooldown]", False))
+        sp.assert_not_called()
+
+    def test_C_an_exception_at_this_tip_is_asked_again_after_the_cooldown(self):
+        self.exception(tries=1, minutes=46)
+        got, sp = self.ask()
+        self.assertEqual(got, (" [lane pilot: asked again, the exception at this tip was not final]", True))
+        self.assertTrue(self.again(sp))
+
+    def test_C_an_exception_stamped_ahead_of_the_clock_is_not_waited_on_for_ever(self):
+        self.exception(tries=1, minutes=-600)  # a stamp ahead of the clock (skew): no cooldown to wait out
+        got, sp = self.ask()
+        self.assertTrue(got[1], got)
+        self.assertTrue(self.again(sp))
+
+    def test_C_an_exception_at_this_tip_is_asked_at_most_three_times(self):
+        self.exception(tries=3, minutes=600)
+        got, sp = self.ask()
+        self.assertEqual(got, (" [lane pilot: reported exception at this tip 3 times; not asked again]", False))
+        sp.assert_not_called()
+
+    def test_C_an_exception_settled_before_the_tries_were_counted_is_asked_again(self):
+        self.set_meta(builder_returned=self.RETURNED, pilot_done_for=self.RETURNED, pilot_done_tip=self.TIP,
+                      pilot_outcome="exception")
+        got, sp = self.ask()
+        self.assertTrue(got[1], "a legacy exception at this tip is not final")
+        self.assertTrue(self.again(sp))
+
+    def test_C_an_exception_at_a_moved_tip_is_asked_as_a_new_tip(self):
+        self.exception(tries=3, minutes=600, tip=self.MOVED)
+        got, sp = self.ask()
+        self.assertTrue(got[1], got)
+        self.assertTrue(self.again(sp))
 
 
 class KillGroupPid(ForemanTestCase):
