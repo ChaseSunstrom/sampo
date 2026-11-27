@@ -364,7 +364,7 @@ class TheView(Base):
 # A function in cli.py that reads a task's change from its recorded base must go through _own_view. The primitives: the
 # map's changed()/changed_symbols(), core's task_diff() and landed_change(), and a git diff run through _git or subprocess.
 VIEW = {"_OwnView._landing", "_OwnView.files", "_OwnView.diff", "_OwnView.text"}  # the one shared reader (_own_view builds it)
-PRIMITIVES = {"changed", "changed_symbols", "task_diff", "landed_change"}
+PRIMITIVES = {"changed", "changed_symbols", "task_diff", "landed_change", "_symbol_names"}  # T-6869 review: the pass-through too
 ALLOWED = {  # name: why it reads a diff itself, and why that is no close-time reading of a task's change
     "_commit_task": "stages the files to commit, from the task's focus snapshot: the writer of the close's commit, whose "
                     "unlanded behaviour is locked and which a landed task has nothing left to stage in",
@@ -378,6 +378,7 @@ ALLOWED = {  # name: why it reads a diff itself, and why that is no close-time r
     "_audit_scan": "sampo audit scan: any diff (a branch, a PR checkout), no task needed",
     "cmd_audit": "the audit brief's diff is the whole range the reviewer reads, by design (a separate reader, not a gate)",
     "_symbol_names": "T-6160: the names a diff changed in the view's .py files, between the view's base and the tree affected hands it",
+    "affected": "T-6160: hands the view's base and files to _symbol_names (the one place a diff's symbols are read); reads no base of its own",
     "_others_merged_in": "T-6313: the names only (git diff --name-only parent tip) of the files other tasks' lane_landed merges "
                          "brought in since the focus, left out of a main-thread audit's diff; the task's own ledger, commits "
                          "and uncommitted files are kept in",
@@ -452,6 +453,10 @@ class Guard(unittest.TestCase):
                "def outer(p, base):\n    def inner():\n        return subprocess.run(['git', 'diff', base])\n    return inner()\n\n\n"
                "def fine(p):\n    return c._git(p.root, 'log', '-1')\n")
         self.assertEqual(sorted(offenders(src)), ["K.m", "outer"])
+
+    def test_a_planted_reader_that_calls_the_symbol_helper_is_caught(self):  # T-6869 review: the helper is a primitive too
+        src = "def _eleventh_gap(p, b):\n    return _symbol_names(p.root, b, 'x', ['a.py'])\n"
+        self.assertEqual(sorted(offenders(src)), ["_eleventh_gap"])
 
     def test_a_planted_task_diff_or_landed_change_is_caught(self):
         src = "def a(p, b):\n    return c.task_diff(p.root, 'x')\n\n\ndef b(p, x):\n    return c.landed_change(p.root, x)\n"

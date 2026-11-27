@@ -1832,7 +1832,7 @@ def _lane_start_first(p, pl):
     recorded, costs no child and no brief load. The third value is the start's own words (the brief's path, the notes:
     main moved, leases not taken, and the steps) when it ran, else "": the builder is shown them (the hook's context)."""
     lane = getattr(p, "lane", None)
-    if not lane or not _lane_dir(p, lane, root=True):  # T-4340: a worktree outside Sampo's and Claude Code's lane folders is no lane
+    if not lane or not _lane_dir(p, lane, root=True):  # T-4340: only a lane folder is started; a worktree elsewhere is no lane
         return "", False, ""
     act = c.active_brief_fast(p, lane)
     if act and act.meta.get("lane_started"):

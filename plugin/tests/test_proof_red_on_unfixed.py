@@ -182,6 +182,12 @@ class Review(CodeCase):
     """T-4590 review: the holes found in the first cut."""
     go, notes = Run.go, Run.notes
 
+    def test_only_a_tests_own_failure_is_a_red_regression_proof(self):  # T-6869 review
+        """A timeout (no exit code), a missing file (exit 2) or an empty output named no test: none is a red proof."""
+        self.assertFalse(smith._proof_ran("python3: can't open file 'x.py': [Errno 2] No such file\n"))
+        self.assertFalse(smith._proof_ran(""), "empty output says no test ran")
+        self.assertTrue(smith._proof_ran("F\nAssertionError: 5 != -1\n"), "a test that ran and failed is red")
+
     def test_a_proof_file_never_written_is_not_proven_at_the_close(self):
         p = dict(one(), criteria=[{"text": ASKED, "verify": "python3 test_calc.py", "proof": [PROOF]}])
         f, r = self.go(p, FIX_CALC, DONE)

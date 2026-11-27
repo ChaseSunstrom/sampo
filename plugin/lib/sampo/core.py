@@ -47,10 +47,12 @@ def code_stamp(folder=None):
 
 
 def _changed_ns(path):
-    """T-6869: the later of a path's mtime and ctime: cp -p or rsync sets an old mtime back over a file, and a future-dated
-    one is possible, but ctime is when the inode last changed and no tool sets it back."""
+    """T-6869: the later of a path's mtime and ctime: cp -p or rsync sets an old mtime back over a file, but ctime is when
+    the inode last changed and no tool sets it back. A mtime in the future (a fast clock's tar, touch -d 2099) is no
+    change made after any load, so it counts as none; the ctime still does."""
     st = os.stat(path)
-    return max(st.st_mtime_ns, st.st_ctime_ns)
+    mtime = st.st_mtime_ns if st.st_mtime_ns <= time.time_ns() else 0
+    return max(mtime, st.st_ctime_ns)
 
 
 def _moved_since_load():
@@ -4702,7 +4704,17 @@ _TREE_MARK = lazy(r"\[tree ([0-9a-f]+)\]")
 # T-6158: a ✗ run on the base where no test ran at all is no red proof: pytest's exit 5, run.py's "no test matches <name>"
 # (exit 1), and a unittest module that is not there ("Failed to import test module", "No module named", "NO TESTS RAN")
 _NO_TEST_RED = lazy(r"` → ✗ exit 5\b|Failed to import test module|ModuleNotFoundError: |No module named|\(never ran: ")  # T-6158: the rest of 'no test ran' is _NO_TEST's (with its cached-run carve-out)
-_PROBE_NEG = lazy(r"(^|&&|;|\|\|)\s*! ")  # T-6869: a negated probe is a command segment that starts with `! ` (not a "! " in an argument)
+_PROBE_MOD = lazy(r"(?:^|&&|;|\|\|)\s*! [^&|;]*?-m\s+([\w.]+)")  # T-6869: the module a negated probe segment (`! ` starts it, not an argument) runs with -m
+_NO_MOD = lazy(r"No module named '?([\w.]+)'?")  # T-6869: the missing module a green line names
+
+
+def _probe_pass(cmd, line):
+    """T-6869: a green run whose only 'no test' text is a negated probe's own missing module (`… && ! python3 -m zzdetour`
+    printing 'No module named zzdetour'): that pass is the probe's. The named module must be one a negated segment ran,
+    and no other no-test text may remain on the line; a test that names another module is still no pass."""
+    mods = set(_PROBE_MOD.findall(cmd))
+    gone = _NO_MOD.findall(line)
+    return bool(mods) and bool(gone) and set(gone) <= mods and not _NO_TEST_RED.search(_NO_MOD.sub("", line))
 _RAN_MARK = " [ran]"  # evidence fm produced by running the command (fm task evidence --run, fm check)
 CLOSE_PENDING, CLOSE_COMMITTED = "land: close commit pending", "land: close committed"  # T-5368: the Log's marks of a land close's two phases
 _INCONCLUSIVE = " [inconclusive]"  # T-0255: a run that neither proves nor disproves: kept, never counted
@@ -5618,7 +5630,7 @@ class Brief:
             cmd = line.split("`", 2)[1]
             # T-6869: a negated probe that passed (`… && ! tool -h`) prints the tool's absence as its own output: that pass is
             # the probe's, so only its missing-module line is kept; any other green run naming one is still no test
-            probe_pass = "` → exit 0" in line and bool(_PROBE_NEG.search(cmd))
+            probe_pass = "` → exit 0" in line and _probe_pass(cmd, line)
             if _NO_TEST.search(line) or (_NO_TEST_RED.search(line) and not probe_pass):  # T-6158: no test ran: not a red proof
                 continue
             if "` → ✗ exit" in line or "` → red as expected" in line:  # T-1893: --expect-fail's red run counts

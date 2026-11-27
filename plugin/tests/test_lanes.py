@@ -9692,6 +9692,15 @@ class BuilderChores(HookCase):  # T-6158: Sampo does a builder's bookkeeping; th
         again = self.fm("lane", "start", tid, cwd=lane, check=False)
         self.assertEqual(again.returncode, 0, again.stderr)
 
+    def test_a_lane_session_outside_the_lane_folders_gets_no_start(self):  # T-4340 guard: no child, no leases, no merge
+        from sampo import hooks
+        _, p, pl = self.lane_and_project("Outside start chore")
+        with mock.patch.object(hooks, "_lane_dir", return_value=None), \
+                mock.patch.object(hooks.subprocess, "Popen", return_value=self.start_stub()) as popen:
+            refusal, started, _ = hooks._lane_start_first(p, pl)
+        self.assertEqual(popen.call_count, 0, "a worktree outside Sampo's and Claude Code's lane folders is no lane to start")
+        self.assertEqual((refusal, started), ("", False))
+
     def start_stub(self, returncode=0, err=""):  # a Popen never started: no pid, so nothing it is given reaches a kill
         proc = mock.Mock(returncode=returncode)
         proc.communicate.return_value = ("", err)

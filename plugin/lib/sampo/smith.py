@@ -3062,7 +3062,8 @@ class Run:
                     why = f"the verify could not run there (exit {code})"
                 else:
                     state = "passes" if code == 0 else "red"
-                    ran = code != 0 and _proof_ran(out)  # T-6869: a red that tested nothing is no regression proof
+                    # T-6869: a red that tested nothing is no regression proof; a timeout (no exit code) is none either
+                    ran = isinstance(code, int) and code != 0 and _proof_ran(out)
         except (OSError, subprocess.SubprocessError, shutil.Error) as e:
             why = f"the copy failed: {_one_line(e, 160)}"
         finally:
@@ -11656,7 +11657,7 @@ def _finish_lane(run, profile):
 def _proof_ran(out):
     """T-6869: whether a red proof run's output says a test ran and failed: not a missing module, an import error or no
     test at all (core's _NO_TEST_RED reads those for an evidence line; a plain ImportError is the same kind of failure)."""
-    return not (core._NO_TEST_RED.search(out) or re.search(r"\bImportError\b", out))
+    return not (core._NO_TEST_RED.search(out) or re.search(r"\bImportError\b|can't open file", out) or not out.strip())
 
 
 def _finish(run, profile):

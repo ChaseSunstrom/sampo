@@ -121,6 +121,20 @@ class CodeStampAtLoad(unittest.TestCase):
                 self.assertTrue(c.code_changed(None), "mtime 1970 says unchanged; ctime says it moved after the load")
 
 
+class FutureDatedModule(unittest.TestCase):
+    def test_a_module_dated_in_the_future_by_a_fast_clock_is_no_change_after_the_load(self):  # T-6869 review
+        """A fast clock's tar or a `touch -d 2099` leaves a future mtime: the file did not move after the load, its
+        ctime (when the tool set it) is before the load, so no process is told to re-exec on every call."""
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "mod.py")
+            with open(path, "w") as fh:
+                fh.write("X = 1\n")
+            os.utime(path, ns=(1 << 62, 1 << 62))  # year 2116
+            loaded = time.time_ns()
+            with mock.patch.object(c, "__file__", os.path.join(d, "core.py")), mock.patch.object(c, "LOADED_NS", loaded):
+                self.assertFalse(c.code_changed(None), "a future mtime is no change made after this process loaded")
+
+
 class TaskReads(ForemanTestCase):
     def test_making_and_focusing_a_task_reads_no_file_of_the_package_whole(self):
         """The tripwire: a new stat, open or listing of Sampo's own sources on the path of task new, focus or capture

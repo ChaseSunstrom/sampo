@@ -179,6 +179,16 @@ class FinishGaps(HookCase):
         b.add_evidence(probe, c.run_result(0, "/usr/bin/python3: No module named zzdetour"), ac=1, ran=True)
         self.assertEqual(b.red_green_cmd(), probe, "the negated probe's pass is its own output")
 
+    def test_a_missing_module_the_test_itself_names_is_no_pass_beside_a_negated_probe(self):  # T-6869 review
+        self.fm("init")
+        self.fm("task", "new", "t", "--type", "FIX", "--tier", "S", "--ac", "ok :: python3 test_calc.py",
+                "--step", "s", "--focus")
+        b = c.find_brief(c.find_project(self.repo), "T-0001")
+        probe = "python3 test_calc.py && ! python3 -m zzdetour -h"
+        b.add_evidence(probe, c.run_result(1, "AssertionError: -1"), ac=1, ran=True)
+        b.add_evidence(probe, c.run_result(0, "python3: No module named zzmod"), ac=1, ran=True)
+        self.assertIsNone(b.red_green_cmd(), "the test's own missing module is no line of the probe's")
+
     def test_a_bang_inside_an_argument_is_no_negated_probe(self):  # T-6869 self-review: the probe is a `! ` command segment
         self.fm("init")
         self.fm("task", "new", "t", "--type", "FIX", "--tier", "S", "--ac", "ok :: python3 test_calc.py",
