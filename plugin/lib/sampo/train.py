@@ -32,7 +32,7 @@ import types
 import typing
 
 from sampo import core as c
-from sampo import killsafe
+from sampo import hooksmoke, killsafe
 from sampo.lanes import CLOSE_MARK, CriterionRed, _git, _ref_ok, _verify, andon_dropped, andon_resolved, \
     clear_git_locks, cpu_env, git_lock_lines, pm_after_train, pm_record, pm_rerun_cmd, pm_wait, train_lock, \
     train_lock_closing
@@ -1471,6 +1471,23 @@ def _live_smoke(wt):
     return "" if r.returncode == 0 else (r.stdout + r.stderr).strip()[-600:] or f"exit {r.returncode}"
 
 
+def _hook_smoke(wt, main=None, base=None):
+    """T-5042 (a slice of T-4308): '' when the merged tree's hooks answer hooksmoke.run's payloads (a second or so, no
+    background work), else why. Only a tree with plugin/hooks/hook has hooks to smoke: other projects get ''. A tree that
+    lost the hook its base or trunk's HEAD (main) had is refused: a lane that deletes or moves it is not skipped. T-5042
+    audit: a hook committed as a link is refused (it would run a file outside the tree); the why is plain() text."""
+    hook = os.path.join(wt, "plugin", "hooks", "hook")
+    if os.path.realpath(hook) != os.path.join(os.path.realpath(wt), "plugin", "hooks", "hook"):  # a link at any level
+        return "plugin/hooks/hook is a symlink (or sits under one): a lane may not smoke a file outside its tree"
+    if not os.path.isfile(hook):
+        if main and any(_git(main, "cat-file", "-e", f"{ref}:plugin/hooks/hook").returncode == 0
+                        for ref in ({base, "HEAD"} - {None, ""})):
+            return "plugin/hooks/hook is gone from the merged tree (a lane deleted or moved it)"
+        return ""
+    ok, why = hooksmoke.run(os.path.join(wt, "plugin"))
+    return "" if ok else c.plain(why)
+
+
 class ShapeVerdict(typing.NamedTuple):
     """T-5806: a repo-shape run's result: verdict 'green' | 'red' | 'cut' (no verdict), names the red classes joined (for a
     cut built by the search: why there is no verdict), secs the seconds a fresh run took (0 for a verdict from the cache)."""
@@ -2452,8 +2469,9 @@ def _run(p, main, ids, defer_verify=False, judged=None):
 
     def reset(sha):
         ensure_wt()
-        _git(wt, "reset", "-q", "--hard", sha)
+        r = _git(wt, "reset", "-q", "--hard", sha)  # T-5042: the caller checks the code (the smoke reads what it leaves)
         head[0] = sha
+        return r.returncode
 
     def run1(cmd, names=None, fresh=False):
         """(row, ran): gate `cmd` on the scratch tree as it stands, worded by form(); a passing run of the same line on
@@ -2767,6 +2785,9 @@ def _run(p, main, ids, defer_verify=False, judged=None):
     try:
         merged = build(base, cands)
         ensure_wt()
+        if merged and (hook := _hook_smoke(wt, main, base)):  # T-5042: a cheap early refusal, before the gate: the first merge's hooks answer
+            raise c.PolicyError(f"the hook smoke did not pass on the merged tree, nothing landed: {hook}")
+        smoked = here() if merged else ""  # T-5042: the tip the first smoke read; the tree that lands is smoked again only if it moved
         sub = _affected_gate(p, wt, base, checks)
         if moved():  # a lane merged meanwhile: don't spend a gate run on a base that is gone
             raise c.PolicyError(moved_why("since the train started"))
@@ -2961,10 +2982,15 @@ def _run(p, main, ids, defer_verify=False, judged=None):
         green = [last[g] for g in checks] if merged and not live else []  # T-5444: live ran no gate: no pass to record
         if not merged:
             raise _none("nothing landed: ", left)
+        tip = here()  # T-4728: a tree lost since the last gate is rebuilt, never read as an empty tip
+        if merged:  # T-5042 audit: the smoke reads the files that land: a gate may have left the scratch tree dirty, ignored files too
+            if reset(tip) or _git(wt, "clean", "-qfdx").returncode:
+                raise c.PolicyError("the scratch tree could not be reset to the tip before the hook smoke, nothing landed")
+        if merged and tip != smoked and (hook := _hook_smoke(wt, main, base)):  # T-5042: the tree that lands (after the blame rebuilds): refused before the gate is marked green
+            raise c.PolicyError(f"the hook smoke did not pass on the tree that would land, nothing landed: {hook}")
         if not live:
             _mark_green(p)  # T-3625: this env's gate went green
         t2 = time.monotonic()
-        tip = here()  # T-4728: a tree lost since the last gate is rebuilt, never read as an empty tip
         if moved():
             raise c.PolicyError(moved_why("while the train ran"))
         ids_in = [b.id for b, _ in merged]

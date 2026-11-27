@@ -14,6 +14,7 @@
 - The watchdog measures builder-done to on-trunk hours and lanes landed per hour, counts stalled returns as censored hours, names the stage items sit in (parked, held, land, ship, runner idle) with its fix, and raises the stage's alarm when advice ran without moving the metric (T-6859).
 - The tower page's upload bar takes its duration and easing from the shared tokens, which clears the trunk's red Site and Tokens tests (T-6146).
 - An Agent or Workflow launch that names no type or model runs on Haiku in bypassPermissions (Opus only with a purpose: ui stamp) and is denied with the model to add in other modes (T-6308).
+- The train smokes the hook on the tree that lands, so a merge whose hooks fail is refused before anything lands (T-5042).
 - Confined builder sessions are refused writes into Sampo's scratch root, fork-server folders and other lanes' worktrees, not only into the main checkout (T-6189).
 - Already-true close: a -k word counts only as an added test or class definition; whole-file runs are judged by a model; -k names are searched in test files only (T-6361).
 - Logo and media claims current: foreman.svg links to the Runestone icon, the orphan poster.jpg goes, and a test pins the pane glyphs, the site asset rules and the README lengths (T-5283).
