@@ -1,10 +1,10 @@
 """T-5835 (part 1 of T-5768): the spawn table, one place for every path that starts an agent. TABLE says which model each
-agent type runs on; `fill` gives a spawn that named no model its type's; `lookup_refusal` says no to a lookup sent to a
-general agent (a typed Haiku scout does it cheaper). Small and with no hook payload, so the Claude Code Agent hook, the
-headless `claude -p` builders and the cost view import this one module, not the hook's. Its only I/O is one read of
-plugin/agents/*.md frontmatter per process (the single source for Sampo's own agents); the table holds the built-ins. SAMPO_SPAWN_TABLE=off
-turns both rules off. A model advises, so nothing here gates a close or a merge: the worst a wrong row does is a dearer or
-slower spawn."""
+agent type runs on; `fill` gives a spawn that named no model its type's, and an untyped or general-purpose one haiku (opus
+with a purpose: ui or design stamp, T-6308); `lookup_refusal` says no to a lookup sent to a general agent (a typed Haiku
+scout does it cheaper). Small and with no hook payload, so the Claude Code Agent hook, the headless `claude -p` builders
+and the cost view import this one module, not the hook's. Its only I/O is one read of plugin/agents/*.md frontmatter per
+process (the single source for Sampo's own agents); the table holds the built-ins. SAMPO_SPAWN_TABLE=off turns both rules
+off. A model advises, so nothing here gates a close or a merge: the worst a wrong row does is a dearer or slower spawn."""
 import os
 import re
 
@@ -41,12 +41,23 @@ def enabled():
     return v.strip().lower() not in OFF
 
 
+# str.strip()'s characters (Python's str.isspace set, spelt out as escapes so no invisible character sits in the source: no
+# regex, since a backtracking pattern is quadratic on a long run of blanks) plus U+FEFF, the byte-order mark that JS's trim
+# drops and Python's strip keeps. test_spawn checks this set against str.isspace.
+_BLANK = ("\t\n\x0b\x0c\r\x1c\x1d\x1e\x1f \x85\xa0            "
+          "    　﻿")
+
+
+def _strip(s):
+    return s.strip(_BLANK)
+
+
 def base_type(subagent_type):
     """The type without a sampo: or foreman: namespace, or None when it isn't a non-empty string. Another plugin's
     namespace stays (`some:thing`), so it matches no row."""
     if not isinstance(subagent_type, str):
         return None
-    t = subagent_type.strip()
+    t = _strip(subagent_type)
     head, sep, rest = t.partition(":")
     return rest if sep and head in NAMESPACES else t
 
@@ -115,19 +126,59 @@ def model_for(subagent_type):
 
 def fill(tool_input):
     """tool_input of an Agent call with its model filled from the table when it names none. Returns a new dict, or the
-    very input (the same object) when nothing changes: an explicit model stands, a type the table lacks, an untyped spawn,
-    a malformed input, or the table off. Never raises and never changes its input."""
+    very input (the same object) when nothing changes: an explicit model stands, a type the table lacks, a malformed input,
+    or the table off. An untyped or general-purpose spawn gets untyped_model (T-6308). Never raises and never changes its
+    input."""
     if not isinstance(tool_input, dict) or not enabled():
         return tool_input
-    if tool_input.get("model") not in (None, ""):
+    if names_model(tool_input.get("model")):
         return tool_input
-    model = model_for(tool_input.get("subagent_type"))
+    model = untyped_model(tool_input) or model_for(tool_input.get("subagent_type"))
     return {**tool_input, "model": model} if model else tool_input
 
 
 HAIKU = "haiku"  # T-6101: the default model; a sonnet or opus launch is rewritten to it in the haiku mode
 ESCALATED = re.compile(r"escalated:\s*sonnet\b", re.I)  # the stamp a brief writes for a sonnet builder after two failed rounds
 PURPOSE = re.compile(r"purpose:\s*\"?(ui|design|panels)\b", re.I)  # the stamp for an opus builder on an art or UI brief
+
+
+def names_model(model):
+    """T-6308: whether an Agent call's model field names one: a non-empty string. A missing, empty or non-string model names
+    none (a non-string one would otherwise pass unchanged, untyped or not), so the table fills it. `inherit` and a blank-looking
+    string name one, as they always did."""
+    return isinstance(model, str) and model != ""
+
+
+def untyped_type(subagent_type):
+    """T-6308: whether an Agent call's type names no Sampo or built-in type, so it would run on the session's model: none,
+    blank or general-purpose in any case, or the same under a sampo: or foreman: namespace in any case. A non-string type
+    is malformed, not untyped: it stays as it came (the contract of fill and lookup_refusal), like any malformed input."""
+    if subagent_type is None:
+        return True
+    if not isinstance(subagent_type, str):
+        return False
+    # base_type's own namespace split, on the lowered type; the name after the colon is stripped too (a space there is blank)
+    return _strip(base_type(subagent_type.lower()) or "") in ("", GENERAL)
+
+
+def untyped_model(tool_input):
+    """T-6308: the model an untyped or general-purpose Agent launch that names none gets (it would otherwise inherit the
+    session's Opus): opus with a purpose: ui or design stamp in its prompt, else haiku. None for any other launch: a typed
+    one, one that names a model, a malformed input or the table off. Never raises."""
+    if not isinstance(tool_input, dict) or not enabled() or names_model(tool_input.get("model")):
+        return None
+    if not untyped_type(tool_input.get("subagent_type")):
+        return None
+    prompt = tool_input.get("prompt") if isinstance(tool_input.get("prompt"), str) else ""
+    return "opus" if PURPOSE.search(prompt) else HAIKU
+
+
+def untyped_fix(model):
+    """T-6308: the one-line refusal for an untyped launch outside bypassPermissions (the hook denies it, so the call does
+    not run on Opus), naming the model to add to the call. The session's model is Opus in most sessions, not all."""
+    why = " (its prompt has a purpose: ui or design stamp)" if model == "opus" else ""
+    return (f"Sampo: this Agent launch names no type or model, so it would run on the session's model (Opus in most "
+            f"sessions). Add model: \"{model}\" to the call{why}, or name a sampo:fm-* agent type.")
 
 
 def family(model):
@@ -159,7 +210,7 @@ def lookup_refusal(tool_input):
     if not isinstance(tool_input, dict) or not enabled():
         return None
     t = tool_input.get("subagent_type")
-    if t not in (None, "") and base_type(t) != GENERAL:
+    if not untyped_type(t):
         return None
     prompt = tool_input.get("prompt")
     if not isinstance(prompt, str) or len(prompt) > PROMPT_MAX or not _OPENER.search(prompt) or _NOT_LOOKUP.search(prompt):

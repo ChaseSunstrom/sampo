@@ -145,20 +145,23 @@ class AgentCalls(unittest.TestCase):
 
     def test_agent_ok_defers_a_call_with_no_model(self):
         self.assertRegex(self.body, r'ti\.get\("model"\)')
-        self.assertRegex(self.body, r'(?s)ti\.get\("model"\).{0,120}model\.is_empty\(\).{0,40}return None')
+        # T-6308: an empty model is none, so the native gate defers it; a blank-looking or `inherit` model names one (as it
+        # did before T-6308), so it stays native: the same answer as spawn.names_model's
+        self.assertRegex(self.body, r'(?s)ti\.get\("model"\).{0,400}if model\.is_empty\(\) \{\s*return None')
+        self.assertNotIn('"inherit"', self.body)
 
     def test_agent_ok_defers_a_sonnet_or_opus_call_of_any_type(self):  # T-6101: the spawn rule rewrites those to haiku
         self.assertRegex(self.body, r'(?s)model\.contains\("sonnet"\) \|\| model\.contains\("opus"\) \{\s*return None')
-        self.assertLess(self.body.index('contains("sonnet")'), self.body.index('"general-purpose"'))
+        self.assertLess(self.body.index('contains("sonnet")'), self.body.index("untyped_type(t)"))
 
-    def test_agent_ok_defers_a_call_with_no_type_or_a_general_purpose_one(self):
-        # a missing type, a blank one (T-5497 trims it) and a general-purpose one (any case) all return None
+    def test_agent_ok_defers_a_call_with_no_type_or_an_untyped_one(self):
+        # a missing type, and any type spawn.untyped_type calls untyped (blank, general-purpose, fork, namespaced), return None
         self.assertRegex(self.body, r'(?s)ti\.get\("subagent_type"\) else \{\s*return None;?\s*\}')
-        self.assertRegex(self.body, r'(?s)t\.is_empty\(\) \|\| t\.to_lowercase\(\)\.contains\("general-purpose"\).{0,40}return None')
+        self.assertRegex(self.body, r'(?s)if untyped_type\(t\) \{\s*return None;?\s*\}')
 
     def test_agent_ok_asks_before_it_reads_any_state(self):
         # the deferrals come before the budget reads: a call Python must decide never costs a snapshot read first
-        self.assertLess(self.body.index('"general-purpose"'), self.body.index("rate_limits(state)"))
+        self.assertLess(self.body.index("untyped_type(t)"), self.body.index("rate_limits(state)"))
         self.assertLess(self.body.index('"model"'), self.body.index("budget.json"))
 
     def test_agent_ok_still_defers_a_fixer_or_resolver(self):
@@ -170,8 +173,9 @@ class AgentCalls(unittest.TestCase):
         from sampo import hooks
         import inspect
         src = inspect.getsource(hooks._spawn_rule)
-        self.assertIn('"general-purpose" not in kind', src)
-        self.assertRegex(src, r"isinstance\(model, str\) and model")
+        # T-6308: the native rule is agent_ok's: an untyped type is Python's, and so is a model that is no string or blank
+        self.assertIn("not spawn.untyped_type(kind)", src)
+        self.assertRegex(src, r"isinstance\(model, str\)\s+and spawn\.names_model\(model\)")
 
 
 if __name__ == "__main__":

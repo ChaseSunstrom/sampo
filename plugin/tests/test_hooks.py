@@ -3719,6 +3719,15 @@ class PreToolUse(HookCase):
         self.assertEqual(out["updatedInput"], dict(ti, model="haiku"), "the hold's haiku, not the table's model")
         self.assertIn("5-hour usage 95%", out["permissionDecisionReason"])
 
+    def test_subagent_route_held_untyped_launch_is_denied_by_the_spawn_rule_and_reserves_no_slot(self):  # T-6308
+        # the hold's allow on haiku would skip the untyped deny's fix line: outside bypass the spawn rule decides, no slot taken
+        ti = {"subagent_type": "general-purpose", "prompt": "Build the parser for the ledger.", "description": "x"}
+        self.hold()
+        out = self.out_of(self.pre("Agent", ti))
+        self.assertEqual(out["permissionDecision"], "deny")
+        self.assertIn('model: "haiku"', out["permissionDecisionReason"])
+        self.assertEqual(self.pending(), [], "a launch the spawn rule denies reserves no slot")
+
     def test_subagent_route_caps_a_held_session_and_denies_fork_and_workflow(self):
         ti = {"subagent_type": "sampo:fm-recon", "prompt": "look"}
         self.hold()
@@ -7405,8 +7414,9 @@ class StageClock(ForemanTestCase):
 
 
 class AgentFit(HookCase):  # T-5497: an Agent call or a Workflow stage names a Sampo type and a model fit for its job
-    def pre(self, tool, tool_input):
-        r = self.hook("PreToolUse", {"tool_name": tool, "tool_input": tool_input, "cwd": self.repo})
+    def pre(self, tool, tool_input):  # bypass: an untyped spawn outside it is denied (T-6308), so the note needs the fill
+        r = self.hook("PreToolUse", {"tool_name": tool, "tool_input": tool_input, "cwd": self.repo,
+                                     "permission_mode": "bypassPermissions"})
         return r.returncode, parse(r) or {}
 
     def note(self, tool_input, tool="Agent"):
@@ -7441,12 +7451,18 @@ class AgentFit(HookCase):  # T-5497: an Agent call or a Workflow stage names a S
                       "no opening lookup word: the builder, which can do anything")
 
     def test_agent_fit_names_the_session_opus_only_when_no_model_is_given(self):
+        # T-6308: with the table on, Sampo fills the model (haiku), so the note says so and does not claim the session's Opus
+        from sampo import hooks, spawn
         none = self.note({"prompt": "look", "subagent_type": "general-purpose"})
-        self.assertIn("session's Opus", none)
+        self.assertIn("Sampo's table fills its model", none)
+        self.assertNotIn("session's Opus", none)
         some = self.note({"prompt": "look", "subagent_type": "general-purpose", "model": "sonnet"})
-        self.assertNotIn("Opus is the", some)
+        self.assertNotIn("table fills", some)
         self.assertNotIn("session's Opus", some)
         self.assertIn("general-purpose", some)
+        with unittest.mock.patch.object(spawn, "enabled", return_value=False):  # the table off: no fill, so Opus runs it
+            off = hooks.fit_flag({"prompt": "look", "subagent_type": "general-purpose"})
+        self.assertIn("session's Opus", off)
 
     def test_agent_fit_flags_general_purpose_even_with_a_model(self):
         for model in (None, "sonnet", "haiku"):
@@ -7474,7 +7490,7 @@ class AgentFit(HookCase):  # T-5497: an Agent call or a Workflow stage names a S
         code, out = self.pre("Task", {"prompt": "look"})
         self.assertEqual(code, 0)
         self.assertIn("sampo:fm-", (out.get("hookSpecificOutput") or {}).get("additionalContext", ""))
-        self.assertNotIn("permissionDecision", out.get("hookSpecificOutput", {}), "a note, not a deny")
+        self.assertNotEqual(out.get("hookSpecificOutput", {}).get("permissionDecision"), "deny", "a note or a fill, never a deny")
 
     def test_agent_fit_survives_odd_input(self):
         from sampo import hooks
@@ -7734,10 +7750,13 @@ class SpawnChokepoint(HookCase):  # T-5837 (part 2 of T-5768): the Agent branch 
         self.assertEqual((code, out), (0, None))
 
     def test_spawn_model_a_payload_that_is_no_dict_or_has_odd_fields_passes(self):
-        for ti in (None, "x", [], {}, {"prompt": 5, "subagent_type": ["Explore"]}, {"subagent_type": {"a": 1}, "model": 7}):
+        for ti in (None, "x", [], {"prompt": 5, "subagent_type": ["Explore"]}, {"subagent_type": {"a": 1}, "model": 7}):
             code, out = self.in_process(ti)
             self.assertEqual(code, 0, ti)
             self.assertNotIn("updatedInput", (out or {}).get("hookSpecificOutput", {}), ti)
+        # T-6308: an empty payload is an untyped spawn with no model, so in bypass it is filled haiku like any other
+        code, out = self.in_process({})
+        self.assertEqual((code, out["hookSpecificOutput"]["updatedInput"]), (0, {"model": "haiku"}))
 
     def test_spawn_lookup_a_general_purpose_lookup_is_denied_naming_the_scout(self):
         for ti in ({"prompt": "Where is parse_args defined?", "subagent_type": "general-purpose"},
@@ -7752,11 +7771,15 @@ class SpawnChokepoint(HookCase):  # T-5837 (part 2 of T-5768): the Agent branch 
     def test_spawn_fit_note_and_the_table_answer_make_one_json_object(self):  # T-5837 meets T-5497
         build = {"prompt": "Write the retry helper for the uploader", "description": "retry helper"}
         from sampo import hooks
-        p = self.pre(build)  # untyped: the table has no model for it, so the fit note is the whole output, as T-5497 prints it
+        p = self.pre(build)  # untyped in bypass: the table fills haiku (T-6308) and the fit note rides in the same object
         out = self.out_of(p)
-        self.assertEqual((len(p.stdout.strip().splitlines()), "permissionDecision" in out, "updatedInput" in out),
-                         (1, False, False))
+        self.assertEqual((len(p.stdout.strip().splitlines()), out.get("permissionDecision"), out["updatedInput"]["model"]),
+                         (1, "allow", "haiku"))
         self.assertIn("sampo:fm-builder", out.get("additionalContext", ""))
+        # outside bypass the same launch is denied with the fix, and the note is dropped (a refusal wins)
+        out = self.out_of(self.pre(build, mode="acceptEdits"))
+        self.assertEqual(out.get("permissionDecision"), "deny")
+        self.assertNotIn("additionalContext", out)
         # a fill and a note together (no real call has both today): one object, the fill's decision plus the note's context
         fill = {"permissionDecision": "allow", "updatedInput": dict(build, model="haiku")}
         with unittest.mock.patch.object(hooks, "_spawn_rule", return_value=fill):
@@ -7792,13 +7815,15 @@ class SpawnChokepoint(HookCase):  # T-5837 (part 2 of T-5768): the Agent branch 
         self.pre(dict(self.TASK, subagent_type="general-purpose", model="sonnet"))  # a general agent: the table's to see
         rows = self.spawn_rows()
         self.assertEqual([(r["type"], r["model"], r["filled"]) for r in rows],
-                         [("sampo:fm-scout", spawn.model_for("fm-scout"), 1), ("general-purpose", "", 0),
-                          ("general-purpose", "haiku", 1)])  # T-6101: the sonnet ask is rewritten and logged with its ask
+                         [("sampo:fm-scout", spawn.model_for("fm-scout"), 1), ("general-purpose", "haiku", 1),
+                          ("general-purpose", "haiku", 1)])  # T-6308: the untyped one is filled haiku; T-6101: the sonnet ask too
         self.assertEqual(rows[2].get("asked"), "sonnet")
         self.assertTrue(all(r.get("session_id") == "sess-1" for r in rows))
 
     def test_spawn_lookup_a_long_or_odd_type_is_clipped_in_the_log(self):
-        self.pre(dict(self.TASK, subagent_type="x" * 500 + "\n;rm general-purpose", model="m\x00" + "y" * 500))
+        # T-6308: a typed call with a model is decided by the native path (not logged here), so the odd model is a sonnet
+        # family one, which Python logs whatever its type
+        self.pre(dict(self.TASK, subagent_type="x" * 500 + "\n;rm general-purpose", model="sonnet\x00" + "y" * 500))
         (row,) = self.spawn_rows()
         self.assertLessEqual(len(row["type"]), 60)
         self.assertLessEqual(len(row["model"]), 60)

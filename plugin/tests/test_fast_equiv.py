@@ -477,6 +477,24 @@ class Agents(Base):
                     ("a namespaced general-purpose", spawn(subagent_type="sampo:general-purpose", model="haiku"), False),
                     ("a tool_input that is no object", {"payload": {"tool_name": "Agent", "tool_input": "x"}}, False),
                     ("no tool_input", {"payload": {"tool_name": "Task"}}, False)])
+        # T-6308: the native gate judges "untyped" as spawn.untyped_type does (blank or general-purpose, either namespace, any
+        # case, a space after the colon, a byte-order mark or a control character around it); a fork is typed, and an
+        # `inherit` or whitespace model names a model (as before T-6308), so those are native: the same answers as Python's
+        self.cases([("T-6308: a fork launch of a named model is native (a fork is typed)", spawn(subagent_type="fork",
+                                                                                              model="haiku"), True),
+                    ("T-6308: FORK in any case is native", spawn(subagent_type="FORK", model="haiku"), True),
+                    ("T-6308: a namespaced fork is native", spawn(subagent_type="sampo:fork", model="haiku"), True),
+                    ("T-6308: a space after the namespace colon", spawn(subagent_type="sampo: general-purpose",
+                                                                        model="haiku"), False),
+                    ("T-6308: another plugin's general-purpose is a named type", spawn(subagent_type="other:general-purpose",
+                                                                                      model="haiku"), True),
+                    ("T-6308: an inherit model names a model", spawn(subagent_type="Explore", model="inherit"), True),
+                    ("T-6308: an Inherit model names a model", spawn(subagent_type="Explore", model="Inherit"), True),
+                    ("T-6308: a whitespace model names a model", spawn(subagent_type="Explore", model=" "), True),
+                    ("T-6308: a control-character model names a model", spawn(subagent_type="Explore", model="\x1c"), True),
+                    ("T-6308: a control-character type is blank", spawn(subagent_type="\x1c", model="haiku"), False),
+                    ("T-6308: a byte-order-marked type is blank", spawn(subagent_type="﻿", model="haiku"), False),
+                    ("T-6308: a named type with a named model is native", spawn(subagent_type="Explore", model="haiku"), True)])
         self.snapshot(five_hour={"used_percentage": 40, "resets_at": far},
                       seven_day={"used_percentage": 30.5, "resets_at": far})
         self.cases([("under the pace", agent, True), ("FOREMAN_FAULT_LANE", agent, False,

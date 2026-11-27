@@ -387,6 +387,31 @@ fn word(s: &str) -> Option<bool> {
     }
 }
 
+/// Python's str.strip() as spawn._strip spells it: Unicode whitespace, the file, group, record and unit separators \x1c-\x1f
+/// (which Rust's trim() keeps) and U+FEFF (a byte-order mark that neither strips). Without them a type of "\x1c" would read
+/// as named here and as blank in Python (T-6308).
+fn py_strip(s: &str) -> &str {
+    s.trim_matches(|c: char| {
+        c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c) || c == '\u{feff}'
+    })
+}
+
+/// The plugin's namespaces, as core.NAMESPACES spells them (sampo, then foreman). A type under either names its own type.
+const NAMESPACES: [&str; 2] = ["sampo", "foreman"];
+
+/// spawn.untyped_type (T-6308), spelled the same: a type that names no Sampo or built-in type. Python lowers and strips the
+/// type, takes the name after a sampo: or foreman: namespace (stripped too), and calls blank or general-purpose untyped (a
+/// fork is typed: it runs on the session's model only when it names none). A non-string type is not asked here (agent_ok
+/// defers it).
+fn untyped_type(t: &str) -> bool {
+    let s = py_strip(t).to_lowercase();
+    let name = match s.split_once(':') {
+        Some((head, rest)) if NAMESPACES.contains(&head) => py_strip(rest),
+        _ => s.as_str(),
+    };
+    matches!(name, "" | "general-purpose")
+}
+
 /// budget.check_subagent: no pause; a pace near the bar is Python's (weekly_lean needs the project).
 fn agent_ok(pl: &Obj, state: &Path) -> Option<()> {
     // T-5774: _isolation_denial (T-5681) refuses an fm-fixer or fm-resolver launch without isolation "worktree": this
@@ -399,8 +424,8 @@ fn agent_ok(pl: &Obj, state: &Path) -> Option<()> {
         }
     }
     // T-5837: _spawn_rule fills a missing model from the spawn table and refuses a lookup sent to a general agent, and
-    // either answers with output this file doesn't make: a call with no model, no subagent_type or a general-purpose
-    // type goes to Python. Only a typed call that names its model is native (an input that isn't an object has none)
+    // either answers with output this file doesn't make: a call with no model, no subagent_type or an untyped type goes to
+    // Python. Only a typed call that names its model is native (an input that isn't an object has none)
     let ti = match pl.get("tool_input") {
         Some(Value::Object(ti)) => ti,
         _ => return None,
@@ -408,6 +433,7 @@ fn agent_ok(pl: &Obj, state: &Path) -> Option<()> {
     let Some(Value::String(model)) = ti.get("model") else {
         return None;
     };
+    // an empty model names none, so the spawn table fills it: Python decides (as spawn.names_model does)
     if model.is_empty() {
         return None;
     }
@@ -417,13 +443,12 @@ fn agent_ok(pl: &Obj, state: &Path) -> Option<()> {
     if model.contains("sonnet") || model.contains("opus") {
         return None;
     }
-    // T-5497: hooks.fit_flag adds a note to a call with no type or a blank or general-purpose one: this file doesn't
-    // mirror the note, so only those launches go to Python; any other named type is native
+    // T-5497: hooks.fit_flag adds a note to a call with no type or an untyped one (T-6308: spawn.untyped_type's rule, which
+    // this file mirrors in untyped_type): only those launches go to Python; any other named type is native
     let Some(Value::String(t)) = ti.get("subagent_type") else {
         return None;
     };
-    let t = t.trim();
-    if t.is_empty() || t.to_lowercase().contains("general-purpose") {
+    if untyped_type(t) {
         return None;
     }
     // T-3902: a horizon in budget.json (budget set --until) makes the weekly pace Python's: this file mirrors only the floor
