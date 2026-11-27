@@ -1,0 +1,161 @@
+[
+ {
+  "name": "the sample data draws a dark and a light panel",
+  "inputs": {
+   "out": "img/p",
+   "title": "tiles",
+   "data": {
+    "tiles": [
+     {
+      "label": "api",
+      "state": "ok"
+     },
+     {
+      "label": "web",
+      "state": "ok"
+     },
+     {
+      "label": "worker",
+      "state": "busy"
+     },
+     {
+      "label": "search",
+      "state": "warn"
+     },
+     {
+      "label": "cache",
+      "state": "ok"
+     },
+     {
+      "label": "db",
+      "state": "ok"
+     },
+     {
+      "label": "queue",
+      "state": "busy"
+     },
+     {
+      "label": "mailer",
+      "state": "fail"
+     },
+     {
+      "label": "cron",
+      "state": "idle"
+     },
+     {
+      "label": "backup",
+      "state": "idle"
+     },
+     {
+      "label": "auth",
+      "state": "warn"
+     },
+     {
+      "label": "search-idx",
+      "state": "idle"
+     }
+    ]
+   }
+  },
+  "expect": "applied"
+ },
+ {
+  "name": "one item fills the panel",
+  "inputs": {
+   "out": "img/one",
+   "title": "tiles",
+   "data": {
+    "tiles": [
+     {
+      "label": "api",
+      "state": "ok"
+     }
+    ]
+   }
+  },
+  "expect": "applied"
+ },
+ {
+  "name": "known-bad input: a state that isn't one is named",
+  "inputs": {
+   "out": "img/p",
+   "title": "tiles",
+   "data": {
+    "tiles": [
+     {
+      "label": "api",
+      "state": "green"
+     }
+    ]
+   }
+  },
+  "expect": "generator_failed",
+  "error_has": [
+   "data.tiles[0].state"
+  ]
+ },
+ {
+  "name": "known-bad input: a field that isn't one is named",
+  "inputs": {
+   "out": "img/p",
+   "title": "tiles",
+   "data": {
+    "tiles": [
+     {
+      "label": "api",
+      "state": "ok"
+     },
+     {
+      "label": "web",
+      "state": "ok"
+     },
+     {
+      "label": "worker",
+      "state": "busy"
+     },
+     {
+      "label": "search",
+      "state": "warn"
+     },
+     {
+      "label": "cache",
+      "state": "ok"
+     },
+     {
+      "label": "db",
+      "state": "ok"
+     },
+     {
+      "label": "queue",
+      "state": "busy"
+     },
+     {
+      "label": "mailer",
+      "state": "fail"
+     },
+     {
+      "label": "cron",
+      "state": "idle"
+     },
+     {
+      "label": "backup",
+      "state": "idle"
+     },
+     {
+      "label": "auth",
+      "state": "warn"
+     },
+     {
+      "label": "search-idx",
+      "state": "idle"
+     }
+    ],
+    "bogus": 1
+   }
+  },
+  "expect": "generator_failed",
+  "error_has": [
+   "data.bogus"
+  ]
+ }
+]

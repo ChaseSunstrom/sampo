@@ -259,7 +259,7 @@ def _named(names, v, where, what):
     return [f"{where} {str(v)[:30]!r} isn't one of the {what} {list(names)[:12]}" + (f": did you mean {near[0]!r}?" if near else "")]
 
 
-# ---------------------------------------------------------------- the 29 kinds
+# ---------------------------------------------------------------- the kinds
 
 def _spread(i, k):
     return 2 * math.pi * i / max(k, 1) - math.pi / 2 + .35
@@ -2639,6 +2639,59 @@ def _bloom(d, W, H, T):
                 break
             out.append(txt(x, H - 4, s_, col, SZ))
             x += tw(s_) + (14 if s_ == (d.get("unit") or "AREA") else 6)
+    return out
+
+
+TILE_STATES = ("ok", "busy", "warn", "fail", "idle")
+TILE_ACCENT = {"ok": 3, "busy": 5, "warn": 1, "fail": 2}  # idle is the quiet tile: the panel's own fill, the line for its edge
+
+
+@kind("tiles", "a tile per item coloured by its state (ok, busy, warn, fail, idle), the tiles sized to fill the panel, "
+      "with a count of each state above",
+      OBJ({"tiles": ARR(OBJ({"label": STR(20), "state": {"type": "string", "enum": list(TILE_STATES)}}, ["label", "state"]),
+                         1, 36)}, ["tiles"]),
+      {"tiles": [{"label": "api", "state": "ok"}, {"label": "web", "state": "ok"}, {"label": "worker", "state": "busy"},
+                 {"label": "search", "state": "warn"}, {"label": "cache", "state": "ok"}, {"label": "db", "state": "ok"},
+                 {"label": "queue", "state": "busy"}, {"label": "mailer", "state": "fail"}, {"label": "cron", "state": "idle"},
+                 {"label": "backup", "state": "idle"}, {"label": "auth", "state": "warn"}, {"label": "search-idx", "state": "idle"}]},
+      size=(640, 360))
+def _tiles(d, W, H, T):
+    items, out = d["tiles"], []
+    n, hdr, gap = len(items), 22, 6
+    x = 0  # the count row: each state's dot, its name and how many items are in it
+    for s in TILE_STATES:
+        k = sum(1 for t in items if t["state"] == s)
+        idle = s == "idle"
+        out += [circ(x + 4, 11, 4, T.panel if idle else T.a(TILE_ACCENT[s]), T.line if idle else None),
+                txt(x + 12, 15, s, T.muted)]
+        x += 12 + tw(s) + 6
+        out.append(txt(x, 15, str(k), T.ink, SZ, weight=700))
+        x += tw(str(k)) + 18
+    top, avail = hdr + gap, H - (hdr + gap)
+    cands = []  # every grid of cols x rows that holds the items: square-ish tiles, few empty cells
+    for cols in range(1, n + 1):
+        rows = -(-n // cols)
+        cw, rh = (W - gap * (cols - 1)) / cols, (avail - gap * (rows - 1)) / rows
+        if cw > 0 and rh > 0:
+            cands.append((min(cw, rh) / max(cw, rh) * n / (cols * rows), cols, rows))
+    _, cols, rows = max(cands, default=(0, n, 1))
+    rh = (avail - gap * (rows - 1)) / rows
+    for i, t in enumerate(items):
+        r, c = divmod(i, cols)
+        k = n - (rows - 1) * cols if r == rows - 1 else cols  # the last row's tiles widen to fill its width
+        cw = (W - gap * (k - 1)) / k
+        x0, y0 = c * (cw + gap), top + r * (rh + gap)
+        s, idle = t["state"], t["state"] == "idle"
+        fill = T.panel if idle else T.a(TILE_ACCENT[s])
+        ink = T.muted if idle else T.on(fill)
+        out.append(f"<g><title>{esc(t['label'])}</title>"
+                   + rect(x0, y0, cw, rh, fill, T.line if idle else None, 6).replace("<rect ", f'<rect data-state="{s}" ', 1)
+                   + "</g>")
+        cx, cy, two = x0 + cw / 2, y0 + rh / 2, rh >= 50  # the state's word under the label where the tile is tall enough
+        if int((cw - 10) // (SZ * GLYPH)) >= min(len(t["label"]), 6):  # a label cut to fewer than six characters is noise: the colour says it
+            out.append(txt(cx, cy + (-2 if two else 4), t["label"], ink, SZ, "middle", 700, maxw=cw - 10))
+            if two:
+                out.append(txt(cx, cy + 14, s, ink, SZ, "middle", maxw=cw - 10))
     return out
 
 

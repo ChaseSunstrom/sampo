@@ -19,8 +19,9 @@ from sampo import readme
 
 ROUND2 = ["constellation", "sequence", "statemachine", "conveyor", "network", "chord", "layers", "circuit"]
 ROUND2B = ["metro", "flame", "treemap", "rain", "radar", "hourglass", "dtree", "bloom"]
+ROUND3 = ["tiles"]
 KINDS = ["cluster", "funnel", "transform", "globe", "lanes", "filetree", "terminal", "tanks", "orbit", "coremap", "river",
-         "gate", "arch"] + ROUND2 + ROUND2B
+         "gate", "arch"] + ROUND2 + ROUND2B + ROUND3
 kit = panels.kit()
 SVG = "{http://www.w3.org/2000/svg}"
 SMIL = {SVG + t for t in ("animate", "animateMotion", "animateTransform")}
