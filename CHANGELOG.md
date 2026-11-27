@@ -10,6 +10,7 @@
 - **Moons at scale.** `sampo moons grow` fills a grid of 10,000 candidate moons, and a cheap-first funnel (dedupe, kill test, tier, novelty) and families cut them down to the few worth a moon page.
 
 ### Everything else
+- A close of a landed task takes its verify evidence from a green post-merge suite record whose commit holds the task's merge, reruns only uncovered commands, and the land reports its close sweep's CPU-seconds per hour (T-5732).
 - `fm lane resume` now stops before its WIP commit, naming the files, when the lane tree has an unfinished merge or conflict-marker lines, so a parked lane never carries unparsable code (T-5865).
 - The guard's state stage reads the active briefs from a small stamp while the tasks folder is unchanged and settled, so a tool call stats no brief file (25 → 1.5 ms at 3,547 briefs) (T-5881).
 - The land again waits on and reports the check it started for a stale lane ("held: check red", "its FIX landed"): T-5793's new set of merged lanes reused the name of the check-start set inside the land and emptied it (T-5866).
