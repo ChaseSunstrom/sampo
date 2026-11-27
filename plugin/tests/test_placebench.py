@@ -1,0 +1,210 @@
+"""T-5247: the capture-place bench reads what happened to each capture (merge or duplicate under a host, child of a big
+task, join with its step kept, new on its own), scores the rule and a model on the same rows, and adopt writes
+model-live or model-shadow for the capture-place use. Planted ledger events and briefs; no model is asked."""
+import re
+from unittest import mock
+
+from helpers import ForemanTestCase
+
+from sampo import core as c
+from sampo import models
+from sampo import placebench as pb
+
+RUN = "m20261125-171500123"  # an exam run id in the form adopt takes
+
+
+def placed(new, text, rule, model=None, cleared=True):
+    """A capture's placement record: place_capture's answer, the rule's own answer and a model's (or None)."""
+    return {"new": new, "text": text,
+            "place": {"where": rule, "target": None, "reason": "planted", "backend": "rule", "probability": 0.7,
+                      "rule": {"where": rule, "target": None},
+                      "model": None if model is None else {"choice": model, "probability": 0.9,
+                                                           "backend": "local-a", "cleared": cleared}}}
+
+
+def joined(text, step, target_rule="join"):
+    """A join's record: no new brief; the step it added on the event's task (the target)."""
+    return {"text": text, "step": step,
+            "place": {"where": "join", "target": None, "backend": "rule", "rule": {"where": target_rule},
+                      "model": None}}
+
+
+def row(rule, model, truth):
+    return pb.Row("planted", rule, model, truth, "2026-11-25T10:00:00Z")
+
+
+class Placebench(ForemanTestCase):
+    def setUp(self):
+        super().setUp()
+        self.fm("init")
+        self.p = c.find_project(self.repo)
+        self.open_host = self.mk("Add the parser cache layer")
+        self.done_host = self.mk("Render the settings dialog")
+        self.big = self.mk("Refactor the importer")
+        self.target = self.mk("Fix the importer retry loop", type_="FIX", step="joined: Rename the export headers")
+        self.edit(self.done_host, status="done", updated="2020-01-01T00:00:00Z")
+        self.edit(self.target, status="done", updated="2020-01-02T00:00:00Z")
+
+    def mk(self, title, type_="FEATURE", step="do it"):
+        out = self.fm("task", "new", title, "--type", type_, "--tier", "S", "--ac", "works :: true", "--step", step)
+        return re.search(r"T-\d{4}", out.stdout).group(0)
+
+    def edit(self, tid, **meta):
+        b = c.find_brief(self.p, tid)
+        b.meta.update(meta)
+        c.save_brief(self.p, b, touch=False)
+
+    def log(self, task, placed_rec):
+        c.log_event(self.p, "capture", task=task, data={"source": "user", "type": "FEATURE", "placed": placed_rec})
+
+    def test_truth_comes_from_what_happened_to_each_capture(self):
+        merge = self.mk("Merge one")
+        self.edit(merge, status="done", done_in=self.open_host)  # host open at the capture
+        dup = self.mk("Dup one")
+        self.edit(dup, status="done", done_in=self.done_host)  # host closed in 2020, before the capture
+        late = self.mk("Late one")
+        host_late = self.mk("Late host")
+        self.edit(host_late, status="done", updated="2999-01-01T00:00:00Z")  # host closed after the capture: open then
+        self.edit(late, status="done", done_in=host_late)
+        child = self.mk("Child one")
+        self.edit(child, status="dropped", folded_into=self.big)
+        new = self.mk("New one")
+        self.edit(new, status="done")
+        open_work = self.mk("Open one")  # open work: no row
+        hostless = self.mk("Hostless drop")
+        self.edit(hostless, status="dropped")  # a drop with no host: no row
+        self.log(merge, placed(merge, "merge one", "merge"))
+        self.log(dup, placed(dup, "dup one", "merge"))
+        self.log(late, placed(late, "late one", "new"))
+        self.log(child, placed(child, "child one", "new"))
+        self.log(new, placed(new, "new one", "new"))
+        self.log(open_work, placed(open_work, "open one", "new"))
+        self.log(hostless, placed(hostless, "hostless", "new"))
+        self.log(self.target, joined("join one", "joined: Rename the export headers"))
+        self.log(self.target, joined("join gone", "joined: a step that was removed"))  # not on the target: no row
+        got = {r.text: r for r in pb.rows(self.p)}
+        self.assertEqual(set(got), {"merge one", "dup one", "late one", "child one", "new one", "join one"})
+        self.assertEqual((got["merge one"].truth, got["merge one"].rule), ("merge", "merge"))
+        self.assertEqual((got["dup one"].truth, got["dup one"].rule), ("duplicate", "merge"))
+        self.assertEqual(got["late one"].truth, "merge")
+        self.assertEqual((got["child one"].truth, got["child one"].rule), ("child", "new"))
+        self.assertEqual(got["new one"].truth, "new")
+        self.assertEqual((got["join one"].truth, got["join one"].rule), ("join", "join"))
+
+    def test_an_event_without_a_placed_record_is_no_row(self):
+        c.log_event(self.p, "capture", task=self.open_host, data={"source": "user", "type": "FEATURE"})
+        self.assertEqual(pb.rows(self.p), [])
+
+    def test_the_model_answer_is_read_from_the_record(self):
+        new = self.mk("Model one")
+        self.edit(new, status="done")
+        self.log(new, placed(new, "model one", "merge", model="new"))
+        (r,) = pb.rows(self.p)
+        self.assertEqual((r.rule, r.model, r.truth), ("merge", "new", "new"))
+
+    def test_score_counts_the_model_on_the_rows_it_answered(self):
+        rs = [row("new", "merge", "merge")] * 6 + [row("merge", "merge", "merge")] * 6 + [row("new", None, "new")] * 4
+        s = pb.score(rs)
+        self.assertEqual((s["n"], s["model_n"], s["model_hits"], s["rule_hits"]), (16, 12, 12, 6))  # rule on the same 12
+        self.assertGreater(s["lower"], 0.5)  # 12 of 12, bound 0.82: the rule's 6 of 12 is below it
+
+    def test_an_uncleared_model_answer_is_not_scored(self):
+        new = self.mk("Uncleared one")
+        self.edit(new, status="done")
+        self.log(new, placed(new, "uncleared one", "merge", model="new", cleared=False))
+        (r,) = pb.rows(self.p)
+        self.assertEqual((r.rule, r.model, r.truth), ("merge", None, "new"))  # the rule still scores; the model does not
+
+    def test_a_thin_live_use_stays_live(self):
+        good = [row("new", "merge", "merge")] * 6 + [row("merge", "merge", "merge")] * 6
+        thin = [row("merge", "new", "merge")] * (models.LIVE_MIN - 1)  # the model looks bad, but too few rows to demote
+        self.assertEqual(self.adopt(good, RUN)[0], "live")
+        self.assertEqual(self.adopt(thin, RUN)[0], "live")
+        self.assertTrue(models.live(self.p, pb.USE))
+
+    def test_malformed_records_are_skipped_not_fatal(self):
+        self.log(self.open_host, "not a record")  # placed is a string
+        c.log_event(self.p, "capture", task=self.open_host, data="not a dict")
+        new = self.mk("Odd shape")
+        self.edit(new, status="done")
+        odd = placed(new, "odd shape", "merge")
+        odd["place"]["rule"] = "a string"  # the rule's answer is not a dict
+        self.log(new, odd)
+        (r,) = pb.rows(self.p)
+        self.assertEqual((r.rule, r.truth), ("merge", "new"))  # the rule-backend fallback to the record's own where
+
+    def test_a_capture_whose_brief_is_not_done_is_no_row(self):
+        late = self.mk("Not done yet")
+        self.edit(late, done_in=self.done_host)  # done_in without status done: no truth
+        self.log(late, placed(late, "not done yet", "merge"))
+        self.assertEqual(pb.rows(self.p), [])
+
+    def test_a_host_closed_again_after_the_capture_was_done_at_the_capture(self):
+        host = self.mk("Reclosed host")
+        b = c.find_brief(self.p, host)
+        b.append_log("done", ts="2020-01-03T00:00:00Z")  # closed before the capture
+        b.append_log("done", ts="2999-01-01T00:00:00Z")  # closed again after it: the first close was in force then
+        b.meta.update(status="done")
+        c.save_brief(self.p, b, touch=False)
+        new = self.mk("Reclosed dup")
+        self.edit(new, status="done", done_in=host)
+        self.log(new, placed(new, "reclosed dup", "merge"))
+        (r,) = pb.rows(self.p)
+        self.assertEqual(r.truth, "duplicate")  # the last done line is 2999; the close in force at the capture is 2020
+
+    def test_an_event_with_no_timestamp_is_no_row(self):
+        fake = [{"ts": "", "task": self.open_host, "data": {"placed": placed(self.open_host, "no ts", "merge")}}]
+        with mock.patch.object(c, "ledger_events", return_value=fake):
+            self.assertEqual(pb.rows(self.p), [])
+
+    def test_adopt_writes_live_when_the_model_beats_the_rule(self):
+        rs = [row("new", "merge", "merge")] * 6 + [row("merge", "merge", "merge")] * 6
+        state, why = self.adopt(rs, RUN)
+        self.assertEqual(state, "live")
+        self.assertIn(RUN, why)
+        self.assertTrue(models.live(self.p, pb.USE))
+
+    def test_adopt_keeps_shadow_when_the_model_does_not_beat_the_rule(self):
+        rs = [row("merge", "merge", "merge")] * 6 + [row("merge", "new", "merge")] * 6  # 6 of 12, the rule's 12 of 12
+        state, _ = self.adopt(rs, RUN)
+        self.assertEqual(state, "shadow")
+        self.assertFalse(models.live(self.p, pb.USE))
+
+    def test_too_few_rows_never_go_live(self):
+        rs = [row("new", "merge", "merge")] * (models.LIVE_MIN - 1)  # a perfect model, but under LIVE_MIN rows
+        state, _ = self.adopt(rs, RUN)
+        self.assertEqual(state, "shadow")
+        self.assertFalse(models.live(self.p, pb.USE))
+
+    def test_a_live_use_that_stops_beating_the_rule_is_demoted(self):
+        good = [row("new", "merge", "merge")] * 6 + [row("merge", "merge", "merge")] * 6
+        bad = [row("merge", "new", "merge")] * 6 + [row("merge", "merge", "merge")] * 6
+        self.assertEqual(self.adopt(good, RUN)[0], "live")
+        self.assertEqual(self.adopt(bad, RUN)[0], "shadow")
+        self.assertFalse(models.live(self.p, pb.USE))
+
+    def test_adopt_a_second_time_writes_nothing(self):
+        good = [row("new", "merge", "merge")] * 6 + [row("merge", "merge", "merge")] * 6
+        self.adopt(good, RUN)
+        before = self.decision_rows()
+        self.adopt(good, RUN)
+        self.assertEqual(self.decision_rows(), before)
+
+    def test_adopt_needs_an_exam_run_id(self):
+        for run in ("", None, "s21-013", "m2026-1125"):
+            with self.assertRaises(ValueError):
+                self.adopt([], run)
+
+    def test_adopt_reads_its_rows_from_the_ledger_not_a_caller(self):
+        # adopt has no rows parameter: it scores what rows(p) reads, so the only way in is the ledger
+        with mock.patch.object(pb, "rows", return_value=[]) as rows_mock:
+            pb.adopt(self.p, RUN)
+        rows_mock.assert_called_once_with(self.p)
+
+    def adopt(self, rs, run):
+        """adopt over planted rows: rows(p) is patched to return rs, the path a real ledger read takes."""
+        with mock.patch.object(pb, "rows", return_value=list(rs)):
+            return pb.adopt(self.p, run)
+
+    def decision_rows(self):
+        return [r for r in c._decision_rows(self.p) if "capture-place" in r[2]]
