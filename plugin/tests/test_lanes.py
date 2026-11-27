@@ -205,6 +205,241 @@ class Lanes(ForemanTestCase):
         self.assertNotIn("session", c.read_meta(pr))
         self.assertEqual(self.hook("PreToolUse", edit, flags=[]).returncode, 0, "claude --continue right after")
 
+    def builder_worktree(self, aid, tid):
+        """T-5864: a briefed task (builder stamped, no lane) and the worktree a harness made for its builder, on a branch
+        cut from the kept branch foreman/<tid> (so the kept branch is merged into it, no edit of its own); the
+        transcript names the brief it read."""
+        self.new("Resumed work", self.repo, focus=False)
+        p = c.find_project(self.repo)
+        b = c.find_brief(p, tid)
+        b.meta["builder"] = c.now()
+        c.save_brief(p, b)
+        wt = os.path.realpath(os.path.join(self.repo, ".claude", "worktrees", f"agent-{aid}"))
+        subprocess.run(["git", "-C", self.repo, "branch", "-f", f"foreman/{tid}"], check=True)
+        subprocess.run(["git", "-C", self.repo, "worktree", "add", "-q", "-b", f"worktree-agent-{aid}", wt, f"foreman/{tid}"],
+                       check=True)
+        trail = os.path.join(self.tmp, f"{aid}.jsonl")
+        with open(trail, "w", encoding="utf-8") as f:
+            f.write(json.dumps({"type": "user", "message": f"Read {p.dir}/audits/{tid}.builder.md and run sampo lane start {tid}"}) + "\n")
+        return wt, trail
+
+    def test_a_builder_return_with_a_lane_without_edit_registers_the_worktree_as_the_tasks_lane(self):  # T-5864
+        wt, trail = self.builder_worktree("a1b2c3d4e5f6", "T-0001")
+        self.assertIsNone(c.find_brief(c.find_project(self.repo), "T-0001").meta.get("lane"))
+        for cwd in (wt, self.repo):  # the hook's cwd is the worktree or, as T-4139 doubts, the parent's
+            stop = {"agent_type": "sampo:fm-builder", "agent_id": "a1b2c3d4e5f6", "agent_transcript_path": trail, "cwd": cwd,
+                    "last_assistant_message": "Fast-forwarded the kept branch; nothing to change. Noticed: T-0002 is odd."}
+            self.assertEqual(self.hook("SubagentStop", stop).returncode, 0)
+            b = c.find_brief(c.find_project(self.repo), "T-0001")
+            self.assertEqual(b.meta.get("lane"), wt, f"cwd {cwd}")
+            self.assertTrue(b.meta.get("builder_returned"))
+            self.assertEqual(b.meta.get("lane_branch"), "worktree-agent-a1b2c3d4e5f6")
+            out = self.fm("lane", "accept", "T-0001", check=False)
+            self.assertNotIn("no lane to accept", out.stdout + out.stderr)
+            b.meta.pop("lane")  # the next pass starts from no lane
+            c.save_brief(c.find_project(self.repo), b)
+
+    def test_a_lane_without_edit_is_not_bound_to_a_task_the_builder_did_not_read(self):  # T-5864: only the brief its transcript names
+        wt, trail = self.builder_worktree("a1b2c3d4e5f6", "T-0001")
+        self.new("Another briefed task", self.repo, focus=False)
+        p = c.find_project(self.repo)
+        other = c.find_brief(p, "T-0002")
+        other.meta["builder"] = c.now()
+        c.save_brief(p, other)
+        with open(trail, "w", encoding="utf-8") as f:
+            f.write(json.dumps({"type": "user", "message": f"Read {p.dir}/audits/T-0002.builder.md"}) + "\n")
+        stop = {"agent_type": "sampo:fm-builder", "agent_id": "a1b2c3d4e5f6", "agent_transcript_path": trail, "cwd": wt,
+                "last_assistant_message": "Nothing to do. Noticed: T-0001 and T-0002 both look odd."}
+        self.assertEqual(self.hook("SubagentStop", stop).returncode, 0)
+        self.assertIsNone(c.find_brief(c.find_project(self.repo), "T-0001").meta.get("lane"))
+
+    def test_a_lane_without_edit_with_no_transcript_binds_the_one_merged_brief(self):  # T-5864: no opening, one merged brief binds
+        wt, trail = self.builder_worktree("a1b2c3d4e5f6", "T-0001")
+        self.new("Another briefed task", self.repo, focus=False)
+        p = c.find_project(self.repo)
+        other = c.find_brief(p, "T-0002")
+        other.meta["builder"] = c.now()
+        c.save_brief(p, other)
+        stop = {"agent_type": "sampo:fm-builder", "agent_id": "a1b2c3d4e5f6", "cwd": wt,
+                "last_assistant_message": "Fast-forwarded the kept branch; nothing to change. Noticed: T-0002 is odd."}
+        self.assertEqual(self.hook("SubagentStop", stop).returncode, 0)
+        self.assertEqual(c.find_brief(c.find_project(self.repo), "T-0001").meta.get("lane"), wt)  # foreman/T-0002 is not merged
+        self.assertIsNone(c.find_brief(c.find_project(self.repo), "T-0002").meta.get("lane"))
+
+    def test_a_lane_without_edit_whose_first_transcript_entry_is_longer_than_64_kib_still_binds(self):  # T-5864: no cut opening
+        wt, trail = self.builder_worktree("a1b2c3d4e5f6", "T-0001")
+        p = c.find_project(self.repo)
+        with open(trail, "w", encoding="utf-8") as f:  # the one prompt is longer than 64 KiB; its brief is named last
+            f.write(json.dumps({"type": "user", "message": "x" * 70000 + f" Read {p.dir}/audits/T-0001.builder.md"}) + "\n")
+        stop = {"agent_type": "sampo:fm-builder", "agent_id": "a1b2c3d4e5f6", "agent_transcript_path": trail, "cwd": wt,
+                "last_assistant_message": "Nothing to change."}
+        self.assertEqual(self.hook("SubagentStop", stop).returncode, 0)
+        self.assertEqual(c.find_brief(c.find_project(self.repo), "T-0001").meta.get("lane"), wt)
+
+    def test_a_long_meta_entry_before_the_prompt_does_not_hide_the_brief_it_names(self):  # T-5864: injected context is no cut
+        wt, trail = self.builder_worktree("a1b2c3d4e5f6", "T-0001")
+        p = c.find_project(self.repo)
+        with open(trail, "w", encoding="utf-8") as f:
+            f.write(json.dumps({"type": "user", "isMeta": True, "message": "context " * 10000}) + "\n")
+            f.write(json.dumps({"type": "user", "message": f"Read {p.dir}/audits/T-0001.builder.md"}) + "\n")
+        stop = {"agent_type": "sampo:fm-builder", "agent_id": "a1b2c3d4e5f6", "agent_transcript_path": trail, "cwd": wt,
+                "last_assistant_message": "Nothing to change."}
+        self.assertEqual(self.hook("SubagentStop", stop).returncode, 0)
+        self.assertEqual(c.find_brief(c.find_project(self.repo), "T-0001").meta.get("lane"), wt)
+
+    def test_a_lane_without_edit_with_no_transcript_and_two_merged_briefs_binds_nothing(self):  # T-5864: ambiguous, no bind
+        wt, trail = self.builder_worktree("a1b2c3d4e5f6", "T-0001")
+        self.new("Another briefed task", self.repo, focus=False)
+        p = c.find_project(self.repo)
+        other = c.find_brief(p, "T-0002")
+        other.meta["builder"] = c.now()
+        c.save_brief(p, other)
+        subprocess.run(["git", "-C", self.repo, "update-ref", "refs/heads/foreman/T-0002", "HEAD"], check=True)  # merged too
+        stop = {"agent_type": "sampo:fm-builder", "agent_id": "a1b2c3d4e5f6", "cwd": wt,
+                "last_assistant_message": "Fast-forwarded the kept branch; nothing to change."}
+        self.assertEqual(self.hook("SubagentStop", stop).returncode, 0)
+        self.assertIsNone(c.find_brief(c.find_project(self.repo), "T-0001").meta.get("lane"))
+        self.assertIsNone(c.find_brief(c.find_project(self.repo), "T-0002").meta.get("lane"))
+
+    def test_a_transcript_naming_two_briefed_tasks_binds_only_the_one_whose_branch_is_merged(self):  # T-5864: candidates are merged
+        wt, trail = self.builder_worktree("a1b2c3d4e5f6", "T-0001")
+        self.new("Another briefed task", self.repo, focus=False)
+        p = c.find_project(self.repo)
+        other = c.find_brief(p, "T-0002")
+        other.meta["builder"] = c.now()
+        c.save_brief(p, other)
+        with open(trail, "a", encoding="utf-8") as f:
+            f.write(json.dumps({"type": "user", "message": f"Then read {p.dir}/audits/T-0002.builder.md"}) + "\n")
+        stop = {"agent_type": "sampo:fm-builder", "agent_id": "a1b2c3d4e5f6", "agent_transcript_path": trail, "cwd": wt,
+                "last_assistant_message": "Fast-forwarded the kept branch; nothing to change."}
+        self.assertEqual(self.hook("SubagentStop", stop).returncode, 0)
+        self.assertEqual(c.find_brief(c.find_project(self.repo), "T-0001").meta.get("lane"), wt)  # foreman/T-0002 is not merged
+        self.assertIsNone(c.find_brief(c.find_project(self.repo), "T-0002").meta.get("lane"))
+
+    def test_two_merged_briefs_named_in_the_opening_bind_nothing(self):  # T-5864 review: ambiguous candidates are no binding
+        wt, trail = self.builder_worktree("a1b2c3d4e5f6", "T-0001")
+        self.new("Another briefed task", self.repo, focus=False)
+        p = c.find_project(self.repo)
+        other = c.find_brief(p, "T-0002")
+        other.meta["builder"] = c.now()
+        c.save_brief(p, other)
+        subprocess.run(["git", "-C", self.repo, "update-ref", "refs/heads/foreman/T-0002", "HEAD"], check=True)  # merged too
+        with open(trail, "a", encoding="utf-8") as f:
+            f.write(json.dumps({"type": "user", "message": f"Then read {p.dir}/audits/T-0002.builder.md"}) + "\n")
+        stop = {"agent_type": "sampo:fm-builder", "agent_id": "a1b2c3d4e5f6", "agent_transcript_path": trail, "cwd": wt,
+                "last_assistant_message": "Fast-forwarded the kept branch; nothing to change."}
+        self.assertEqual(self.hook("SubagentStop", stop).returncode, 0)
+        self.assertIsNone(c.find_brief(c.find_project(self.repo), "T-0001").meta.get("lane"))
+        self.assertIsNone(c.find_brief(c.find_project(self.repo), "T-0002").meta.get("lane"))
+
+    def test_a_system_reminder_or_meta_entry_in_the_opening_names_no_brief(self):  # T-5864: injected context is no opening
+        wt, trail = self.builder_worktree("a1b2c3d4e5f6", "T-0001")
+        self.new("Another briefed task", self.repo, focus=False)
+        p = c.find_project(self.repo)
+        other = c.find_brief(p, "T-0002")
+        other.meta["builder"] = c.now()
+        c.save_brief(p, other)
+        with open(trail, "w", encoding="utf-8") as f:
+            f.write(json.dumps({"type": "user", "isMeta": True, "message": "Context: T-0002 is open"}) + "\n")
+            f.write(json.dumps({"type": "user", "message": "<system-reminder>Also see T-0002</system-reminder>\n"
+                                                           f"Read {p.dir}/audits/T-0001.builder.md and run sampo lane start T-0001"}) + "\n")
+        stop = {"agent_type": "sampo:fm-builder", "agent_id": "a1b2c3d4e5f6", "agent_transcript_path": trail, "cwd": wt,
+                "last_assistant_message": "Fast-forwarded the kept branch; nothing to change."}
+        self.assertEqual(self.hook("SubagentStop", stop).returncode, 0)
+        self.assertEqual(c.find_brief(c.find_project(self.repo), "T-0001").meta.get("lane"), wt)
+        self.assertIsNone(c.find_brief(c.find_project(self.repo), "T-0002").meta.get("lane"))
+
+    def test_a_transcript_naming_the_brief_by_id_alone_binds_it(self):  # T-5864: no .builder.md name in the opening
+        wt, trail = self.builder_worktree("a1b2c3d4e5f6", "T-0001")
+        with open(trail, "w", encoding="utf-8") as f:
+            f.write(json.dumps({"type": "user", "message": "Read T-0001 and run sampo lane start T-0001"}) + "\n")
+        stop = {"agent_type": "sampo:fm-builder", "agent_id": "a1b2c3d4e5f6", "agent_transcript_path": trail, "cwd": wt,
+                "last_assistant_message": "Fast-forwarded the kept branch; nothing to change."}
+        self.assertEqual(self.hook("SubagentStop", stop).returncode, 0)
+        self.assertEqual(c.find_brief(c.find_project(self.repo), "T-0001").meta.get("lane"), wt)
+
+    def test_a_lane_whose_worktree_does_not_hold_the_briefs_branch_merged_is_not_bound(self):  # T-5864: foreman/<tid> merged in
+        wt, trail = self.builder_worktree("a1b2c3d4e5f6", "T-0001")
+        sha = subprocess.run(["git", "-C", self.repo, "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "moved on"],
+                             capture_output=True, text=True, check=True).stdout.strip()
+        subprocess.run(["git", "-C", self.repo, "update-ref", "refs/heads/foreman/T-0001", sha], check=True)  # not in wt's HEAD
+        stop = {"agent_type": "sampo:fm-builder", "agent_id": "a1b2c3d4e5f6", "agent_transcript_path": trail, "cwd": wt,
+                "last_assistant_message": "Nothing to change."}
+        self.assertEqual(self.hook("SubagentStop", stop).returncode, 0)
+        self.assertIsNone(c.find_brief(c.find_project(self.repo), "T-0001").meta.get("lane"))
+
+    def test_only_the_opening_prompt_names_the_brief(self):  # T-5864: a later tool result naming another brief is no opening
+        wt, trail = self.builder_worktree("a1b2c3d4e5f6", "T-0001")
+        self.new("Another briefed task", self.repo, focus=False)
+        p = c.find_project(self.repo)
+        other = c.find_brief(p, "T-0002")
+        other.meta["builder"] = c.now()
+        c.save_brief(p, other)
+        with open(trail, "a", encoding="utf-8") as f:
+            f.write(json.dumps({"type": "assistant", "message": "Reading the brief."}) + "\n")
+            f.write(json.dumps({"type": "user", "message": f"Tool result: {p.dir}/audits/T-0002.builder.md"}) + "\n")
+        stop = {"agent_type": "sampo:fm-builder", "agent_id": "a1b2c3d4e5f6", "agent_transcript_path": trail, "cwd": wt,
+                "last_assistant_message": "Fast-forwarded the kept branch; nothing to change."}
+        self.assertEqual(self.hook("SubagentStop", stop).returncode, 0)
+        self.assertEqual(c.find_brief(c.find_project(self.repo), "T-0001").meta.get("lane"), wt)
+        self.assertIsNone(c.find_brief(c.find_project(self.repo), "T-0002").meta.get("lane"))
+
+    def test_an_upper_case_system_reminder_in_the_opening_names_no_brief(self):  # T-5864 review: the reminder rule is _REMINDER's
+        wt, trail = self.builder_worktree("a1b2c3d4e5f6", "T-0001")
+        self.new("Another briefed task", self.repo, focus=False)
+        p = c.find_project(self.repo)
+        other = c.find_brief(p, "T-0002")
+        other.meta["builder"] = c.now()
+        c.save_brief(p, other)
+        with open(trail, "w", encoding="utf-8") as f:
+            f.write(json.dumps({"type": "user", "message": "<SYSTEM-REMINDER>Also see T-0002\n</SYSTEM-REMINDER>\n"
+                                                           f"Read {p.dir}/audits/T-0001.builder.md"}) + "\n")
+        stop = {"agent_type": "sampo:fm-builder", "agent_id": "a1b2c3d4e5f6", "agent_transcript_path": trail, "cwd": wt,
+                "last_assistant_message": "Fast-forwarded the kept branch; nothing to change."}
+        self.assertEqual(self.hook("SubagentStop", stop).returncode, 0)
+        self.assertEqual(c.find_brief(c.find_project(self.repo), "T-0001").meta.get("lane"), wt)
+        self.assertIsNone(c.find_brief(c.find_project(self.repo), "T-0002").meta.get("lane"))
+
+    def test_a_symlinked_fallback_folder_naming_a_sibling_worktree_binds_nothing(self):  # T-5864 review: resolved before the name check
+        wt, trail = self.builder_worktree("a1b2c3d4e5f6", "T-0001")
+        os.symlink(wt, os.path.join(self.repo, ".claude", "worktrees", "agent-f0e1d2c3b4a5"))
+        stop = {"agent_type": "sampo:fm-builder", "agent_id": "f0e1d2c3b4a5", "agent_transcript_path": trail, "cwd": self.repo,
+                "last_assistant_message": "Fast-forwarded the kept branch; nothing to change."}
+        self.assertEqual(self.hook("SubagentStop", stop).returncode, 0)
+        self.assertIsNone(c.find_brief(c.find_project(self.repo), "T-0001").meta.get("lane"))
+
+    def test_a_busy_lock_is_retried_before_the_lane_is_given_up(self):  # T-5864: the registration takes the lock's retries
+        from sampo import hooks
+        wt, trail = self.builder_worktree("a1b2c3d4e5f6", "T-0001")
+        real, calls = slanes_cli.mutate, []
+
+        def busy_twice(*a, **kw):
+            if a[3] != "lane_adopt":
+                return real(*a, **kw)
+            calls.append(1)
+            if len(calls) < 3:
+                raise c.LockTimeout("lock busy")
+            return real(*a, **kw)
+        pl = {"agent_type": "sampo:fm-builder", "agent_id": "a1b2c3d4e5f6", "agent_transcript_path": trail, "cwd": wt,
+              "last_assistant_message": "Fast-forwarded the kept branch; nothing to change."}
+        with mock.patch.object(slanes_cli, "mutate", busy_twice):
+            hooks._mark_builder(pl, True)
+        self.assertEqual(len(calls), 3, "one lane registration, retried past two busy locks")
+        self.assertEqual(c.find_brief(c.find_project(self.repo), "T-0001").meta.get("lane"), wt)
+
+    def test_the_transcript_named_brief_wins_over_a_builder_stamped_task_the_message_names(self):  # T-5864
+        wt, trail = self.builder_worktree("a1b2c3d4e5f6", "T-0001")
+        self.new("Another briefed task", self.repo, focus=False)
+        p = c.find_project(self.repo)
+        other = c.find_brief(p, "T-0002")
+        other.meta["builder"] = c.now()
+        c.save_brief(p, other)
+        stop = {"agent_type": "sampo:fm-builder", "agent_id": "a1b2c3d4e5f6", "agent_transcript_path": trail, "cwd": wt,
+                "last_assistant_message": "Fast-forwarded the kept branch; nothing to change. Noticed: T-0002 is odd."}
+        self.assertEqual(self.hook("SubagentStop", stop).returncode, 0)
+        self.assertEqual(c.find_brief(c.find_project(self.repo), "T-0001").meta.get("lane"), wt)
+        self.assertIsNone(c.find_brief(c.find_project(self.repo), "T-0002").meta.get("lane"))
+
     def test_the_edit_gate_in_a_lane_needs_that_lanes_task(self):
         self.new("Main work", self.repo)
         edit = {"tool_name": "Write", "tool_input": {"file_path": os.path.join(self.lane, "x.py"), "content": "x"},

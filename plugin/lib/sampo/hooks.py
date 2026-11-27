@@ -9435,6 +9435,8 @@ def _mark_builder(pl, returned):
         # T-3535: scanned unlocked (each builder start and stop held the lock across every brief, mostly to match
         # none); only a match locks, for one read and save. T-3609: a mark already in place takes no lock at all
         briefs = c.load_briefs(p)
+        if returned and not any(mine(b) for b in briefs) and _adopt_lane(pl, p, briefs, aid):
+            briefs = c.load_briefs(p)  # T-5864: the worktree is now the task's lane: marked and released as any other
         todo = [b.id for b in briefs if mine(b) and bool(b.meta.get("builder_returned")) != returned]
         if returned and todo:  # T-6305: git reads its tip here, outside cli.mutate's lock (a stalled git never blocks a session)
             from sampo import lanes as slanes
@@ -9459,6 +9461,89 @@ def _mark_builder(pl, returned):
                                                  "builder's leases were not dropped and stand until they lapse")
     except Exception:  # bookkeeping: never the subagent's own event
         log_error("builder mark", _tb())
+
+
+ADOPT_LINE = 8 * 1024 * 1024  # T-5864: the most of a builder's transcript read for the brief it was told to open; a line
+# past what is left of it is cut, and a cut line ends the read (it is unparsed, never guessed at)
+ADOPT_TRIES = 4  # T-5864: project-lock waits before a builder's lane is given up
+
+
+def _adopt_lane(pl, p, briefs, aid):
+    """T-5864: a builder's worktree is its task's lane even when no edit registered it (a resume whose only change was a
+    fast-forward of the kept branch never ran `sampo lane start`, so no brief held the lane and `lane accept` found none).
+    At the builder's return, with no open brief holding agent-<id> as its lane: the task is the one open brief with a
+    builder stamp and no lane, whose kept branch foreman/<tid> is merged into the worktree, and that the transcript's
+    opening names (the user's prompt that sent the builder to its brief, read by _opening) when it names any. The return
+    message and any later tool result are never read for it: they could name another briefed task. Exactly one such
+    brief is bound; two or more, or none: nothing is bound. A busy project lock is retried ADOPT_TRIES times.
+    Binds what focus would (lane, lane_branch) and nothing else; True when a brief took the lane."""
+    main = os.path.realpath(c.main_worktree(p.root) or p.root)  # from inside a lane: its main checkout
+    root = c.git_root(_cwd(pl))
+    if not root or os.path.basename(root) != f"agent-{aid}":  # the hook ran in the main checkout: the harness puts a
+        root = os.path.join(main, ".claude", "worktrees", f"agent-{aid}")  # builder's worktree in its own folder
+    root = os.path.realpath(root)  # a link in that folder is followed first: the name checked is the folder it reaches
+    if os.path.basename(root) != f"agent-{aid}" or not os.path.isfile(os.path.join(root, ".git")) \
+            or c.main_worktree(root) != main:  # a linked worktree of this project, named for this builder
+        return False
+    open_free = {b.id: b for b in briefs if b.status not in c.CLOSED and b.meta.get("builder") and not b.meta.get("lane")}
+    if not open_free:
+        return False
+    named = set(re.findall(r"\bT-\d{4,}\b", _opening(pl.get("agent_transcript_path"))))  # every id the opening names
+    # the candidates are the open briefs whose kept branch is merged into the worktree (one git call lists them), and
+    # the opening's ids narrow them when it names any; with no transcript or no id in it, every open brief is a candidate
+    in_head = set((c._git(root, "branch", "--merged", "HEAD", "--list", "foreman/*", "--format=%(refname:short)",
+                          timeout=10, fail="") or "").split())
+    merged = {t for t in open_free if (not named or t in named) and f"foreman/{t}" in in_head}
+    if len(merged) != 1:  # none, or two or more (an ambiguous set binds nothing)
+        return False
+    tid = next(iter(merged))
+    branch = (c._git(root, "branch", "--show-current", fail=None, timeout=10) or "").strip() or None
+
+    def bind(b):  # under the lock, on the brief re-read there: one that took a lane meanwhile is left alone
+        if b and b.status not in c.CLOSED and not b.meta.get("lane"):
+            b.meta["lane"] = root
+            b.meta["lane_branch"] = branch
+            b.append_log(f"lane: {root} on {branch} (registered at the builder's return: it never ran sampo lane start)")
+    from sampo import cli
+    for _ in range(ADOPT_TRIES):  # the project lock is waited for, as the builder's mark waits for it
+        try:
+            cli.mutate(p, tid, bind, "lane_adopt", {"path": root, "branch": branch, "agent": aid})
+            return True
+        except c.LockTimeout:
+            continue
+    log_error("builder mark", f"{tid}: project lock busy {ADOPT_TRIES}x: lane not registered")
+    return False
+
+
+def _opening(path):
+    """T-5864: the text of a transcript's opening: the user's messages before its first assistant entry, read from its
+    first ADOPT_LINE bytes (a long entry is read whole, up to that bound). A tool result or a later message names what
+    it reads, never what the builder was sent."""
+    parts = []
+    try:
+        with open(path or os.devnull, encoding="utf-8", errors="replace") as f:
+            left = ADOPT_LINE
+            while left > 0:
+                line = f.readline(left)  # stops at a newline or the budget: no newline at the budget is a cut entry
+                if not line or (not line.endswith("\n") and len(line) >= left):
+                    break
+                left -= len(line)
+                try:
+                    ent = json.loads(line)
+                except ValueError:
+                    continue
+                if not isinstance(ent, dict):
+                    continue
+                if ent.get("type") == "assistant":
+                    break
+                if ent.get("type") != "user" or ent.get("isMeta"):  # an injected context entry is no prompt
+                    continue
+                text = _user_text(ent)
+                if text:
+                    parts.append(text)
+    except OSError:
+        pass
+    return "\n".join(parts)
 
 
 def _tip_fields(pl):
@@ -9564,6 +9649,18 @@ _REMINDER = c.lazy(r"(?is)<system-reminder>.*?</system-reminder>")  # T-5913: Cl
 _FIXED_PROMPT = c.lazy(r"(?s)Read\s+\S*audits/(T-\d{4,})\.review(?:-\d+)?\.md\s+and do the review\b")  # cli's template
 
 
+def _user_text(e):
+    """T-5864/T-5913: the text a user entry's message says (its text blocks, joined), with the injected context blocks
+    removed; '' for none. The one reading of a user turn, used by a reviewer's turns and a builder's opening alike."""
+    m = e.get("message")
+    content = m.get("content") if isinstance(m, dict) else None
+    if isinstance(content, list):
+        content = "\n".join(x.get("text") or "" for x in content if isinstance(x, dict) and x.get("type") == "text")
+    if not isinstance(content, str):
+        return ""
+    return _REMINDER.sub("", content).strip()  # injected context is no part of what the lead said
+
+
 def _user_turns(path):
     """T-5913: the text of a reviewer's user turns, oldest first: the first (its prompt) from the top of the transcript,
     the later ones (a SendMessage delta round) from its last TURN_TAIL bytes. Read in bounded pieces; a missing or
@@ -9579,14 +9676,9 @@ def _user_turns(path):
             return
         if not isinstance(e, dict) or e.get("type") != "user":
             return
-        m = e.get("message")
-        content = m.get("content") if isinstance(m, dict) else None
-        if isinstance(content, list):
-            content = "\n".join(x.get("text") or "" for x in content if isinstance(x, dict) and x.get("type") == "text")
-        if isinstance(content, str):
-            content = _REMINDER.sub("", content).strip()  # injected context is no part of what the lead said
-            if content:
-                turns.append(content)
+        text = _user_text(e)
+        if text:
+            turns.append(text)
 
     try:
         with open(path, "rb") as f:
