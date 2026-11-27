@@ -1443,8 +1443,9 @@ def _run_pool(p, args, models, log, skip, told, fit, n, left, fails=0):
                     print(f"{head.id}: no lane can take it ({gap}); {retry_note}", flush=True)
                     continue
                 # T-7053: a plan gap is a head no lane takes here too, serve or not: skipped, or cmd_run calls the pool for it forever
-                gapped = bool(head and not batch and not serving and _lane_gaps(p, head, c.effective_autonomy(p)))
-                if head and not batch and (serving or gapped) and not _batch(p, head, avoid, 1, [], landing=False):
+                # its own name: `gapped` is the run's {task id: gap time} (T-7148); a bool there crashed the next pass
+                lane_gap = bool(head and not batch and not serving and _lane_gaps(p, head, c.effective_autonomy(p)))
+                if head and not batch and (serving or lane_gap) and not _batch(p, head, avoid, 1, [], landing=False):
                     # T-6409: a head no lane will ever take (no scope, L, held): beside serve there is no main-checkout
                     # session for it, so skip it and pick again, or the pool returns and is called for it forever
                     skip.add(head.id)
