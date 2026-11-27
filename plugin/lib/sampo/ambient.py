@@ -3,7 +3,6 @@ selection) run in a detached process, out of the model's turns. Only a flip reac
 fail, or failing ones that pass again — as one note on its next tool call; a pass never closes a step (T-0994: that
 closed steps mid-work), its note names the evidence line for when the step is done. Opt-in per project (fm check
 ambient on); skipped on a strained host; nothing leaves the machine."""
-import hashlib
 import json
 import os
 import re
@@ -290,6 +289,7 @@ def _write_pass(p, cmd, before, code):
 def _key(cmd):
     """T-6300 review: the verdict is keyed on the raw command's hash: two commands that differ only in a secret redact the
     same, so the redacted text can't tell their verdicts apart. The redacted text stays on disk for the report."""
+    import hashlib  # T-7279: imported where it hashes, so the PostToolUse hook path never loads it at import
     return hashlib.sha256(str(cmd).encode("utf-8", "replace")).hexdigest()
 
 

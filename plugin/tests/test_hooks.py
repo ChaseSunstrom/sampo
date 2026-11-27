@@ -923,7 +923,16 @@ class SessionStart(HookCase):
         short = hooks._leads_note(p, "s-room", room=half)
         self.assertIsNotNone(short, "a row or two fit half the room, so the note is shown")
         self.assertLessEqual(len(short.encode()), half, "the note fits the room it was given")
-        self.assertIn("sampo find --rank", short, "the rows cut off are named by count")
+        self.assertNotIn("sampo find --rank", short, "every row fits the room: no count line")  # T-7279: none cut
+        for rule in ("quoted repo text", "a bug needs a failing test", "untested, a test calling it", "docs, match the code",
+                     "a suspicion is a lead, not a finding", "Report each by file/symbol, fixed or captured"):
+            self.assertIn(rule, short, "the short head keeps every rule for proving a lead and the report shape: " + rule)  # T-7279
+        two = [{"file": "kit/store.py", "line": 2, "kind": "vuln", "symbol": "lookup", "says": "x"},
+               {"file": "kit/store.py", "line": 6, "kind": "vuln", "symbol": "remove", "says": "x"}]
+        more = "\n… 1 more: sampo find --rank"
+        one = len("head\n".encode()) + len(hooks._lead_row(two[0]).encode()) + 1 + len(more.encode())
+        self.assertEqual(len(hooks._lead_rows(two, "head\n", more, one)), 1, "a row cut off leaves room for its count line")
+        self.assertEqual(hooks._lead_rows(two, "head\n", more, one - 1), [], "a byte short: no row with its count line")
         self.assertIsNone(hooks._leads_note(p, room=10), "no whole row fits in ten bytes: no note at all")
 
     def test_a_headless_start_still_shows_a_lead_row_in_the_room_its_unattended_line_leaves(self):  # T-6342 review
@@ -4452,7 +4461,7 @@ class StartRefusedPlanVerbs(HookCase):  # T-6871: a lane whose auto start is ref
 
     def test_the_plan_file_and_log_verbs_on_the_lanes_task_pass_a_refused_start(self):  # T-7053
         # the refusal's own words name `sampo task plan --file` for the skeleton, and `task log` is the steer's record
-        plans = os.path.join(self.tmp, "plans.json")
+        plans = os.path.join(self.lane, "plans.json")  # T-7053 review: a plan file is read from the lane only (_lane_file)
         with open(plans, "w") as f:
             json.dump([{"id": self.tid, "interpretation": "Reading 1: a. Reading 2: b.", "approach": self.PLAN}], f)
         for cmd in (f"sampo task plan --file {plans}", f"fm task plan --file {plans}",
@@ -4462,7 +4471,7 @@ class StartRefusedPlanVerbs(HookCase):  # T-6871: a lane whose auto start is ref
             self.assertNotIn("was refused", reason, cmd)
 
     def test_a_plan_file_naming_another_task_stays_denied(self):  # T-7053: plan --file writes what its file names
-        plans = os.path.join(self.tmp, "other.json")
+        plans = os.path.join(self.lane, "other.json")  # in the lane, so only the other task's ID refuses it
         with open(plans, "w") as f:
             json.dump([{"id": self.other, "interpretation": "Reading 1: a. Reading 2: b.", "approach": self.PLAN}], f)
         for cmd in (f"sampo task plan --file {plans}", f"sampo task log {self.other} 'x'"):
@@ -5070,7 +5079,7 @@ class Stop(HookCase):
                 "CLAUDE_ENV_FILE": self.env_file, "CLAUDE_CODE_ENTRYPOINT": "sdk-cli", "FOREMAN_BENCH": "1"}))
             self.assertIn("kit/store.py:2", ctx)
             self.assertIn("kit/store.py:6", ctx)
-            self.assertIn("is a lead, fixed or captured", ctx)  # T-2297: no failing test, no finding (the head's wording)
+            self.assertIn("reported as a lead, not a finding", ctx)  # T-2297: no failing test, no finding (T-6342's head wording)
 
     def test_a_stop_holds_once_for_a_shown_lead_the_reply_never_names(self):
         # T-2297: s31-006: the session saw the clamp lead, never reported it, and reported unproven ones as findings
