@@ -570,20 +570,122 @@ def _pairs(p):
         return {}
 
 
-def _hubs(p):
-    """T-3294: the append-only hub files that never keep two tasks apart: changelog.d/ (one fragment per task) always,
-    and CHANGELOG.md only where git merges it by union (this repo's .gitattributes; a user's repo may lack the line)."""
+HUBS = {}  # T-7339: root -> (stat key, hubs): the merge-attribute read, redone only when a file it reads changes
+MERGE_SECTION = re.compile(r'\[\s*merge\s+"([^"]+)"\s*\]', re.I)
+
+
+def _git_dirs(root):
+    """T-7339: (the repo's git dir, its common dir): .git itself, or where a worktree's .git file points."""
+    git = os.path.join(root, ".git")
+    if os.path.isfile(git):
+        try:
+            line = open(git, encoding="utf-8").readline()
+        except OSError:
+            return git, git
+        git = os.path.normpath(os.path.join(root, line.partition("gitdir:")[2].strip()))
+        try:
+            common = open(os.path.join(git, "commondir"), encoding="utf-8").read().strip()
+            return git, os.path.normpath(os.path.join(git, common))
+        except OSError:
+            return git, git
+    return git, git
+
+
+def _hub_sources(root):
+    """T-7339: (attribute files, config files) _hubs reads: the root .gitattributes and info/attributes; the repo's, the
+    user's and the XDG git config (where a merge driver is defined)."""
+    git, common = _git_dirs(root)
+    xdg = os.environ.get("XDG_CONFIG_HOME") or os.path.join(os.path.expanduser("~"), ".config")
+    return ((os.path.join(root, ".gitattributes"), os.path.join(common, "info", "attributes")),
+            (os.path.join(common, "config"), os.path.join(git, "config.worktree"),
+             os.path.join(os.path.expanduser("~"), ".gitconfig"), os.path.join(xdg, "git", "config")))
+
+
+def _text(path):
     try:
-        union = subprocess.run(["git", "-C", p.root, "check-attr", "merge", "CHANGELOG.md"], capture_output=True,
-                               text=True, timeout=30).stdout.strip().endswith(": union")
-    except (OSError, subprocess.SubprocessError):
-        union = False
-    return ("changelog.d",) + (("CHANGELOG.md",) if union else ())
+        with open(path, encoding="utf-8", errors="replace") as f:
+            return f.read()
+    except OSError:
+        return ""
+
+
+@functools.lru_cache(maxsize=256)
+def _attr_re(pat):
+    """T-7339: a .gitattributes pattern as a regex over a repo path. One with no inner slash matches a basename at any
+    depth; a leading slash anchors it at the root; '**' crosses folders, '*' and '?' do not."""
+    anchored = "/" in pat.rstrip("/")
+    body, out, i = pat.strip("/"), [], 0
+    while i < len(body):
+        if body.startswith("**/", i):
+            out.append("(?:.*/)?")
+            i += 3
+        elif body.startswith("**", i):
+            out.append(".*")
+            i += 2
+        elif body[i] in "*?":
+            out.append("[^/]*" if body[i] == "*" else "[^/]")
+            i += 1
+        elif body[i] == "[" and "]" in body[i + 2:]:
+            j = body.index("]", i + 2)
+            cls = body[i + 1:j]
+            out.append("[" + ("^" + cls[1:] if cls[:1] == "!" else cls).replace("\\", "\\\\") + "]")
+            i = j + 1
+        else:
+            out.append(re.escape(body[i]))
+            i += 1
+    try:
+        return re.compile(("" if anchored else "(?:.*/)?") + "".join(out) + r"\Z")
+    except re.error:
+        return re.compile(re.escape(body) + r"\Z")
+
+
+def _hubs(p):
+    """T-3294: the hub files that never keep two tasks apart: changelog.d/ (one fragment per task) always, and CHANGELOG.md
+    only where git merges it by union (this repo's .gitattributes; a user's repo may lack the line). T-7339: every
+    attribute pattern git merges without a conflict is one too: merge=union, or a merge driver a git config defines
+    (MASTER.md and docs/map/*.md here: their co-change companions held 64 tasks an hour behind any lane that touched the
+    map). A driver no config defines merges as text, so it is no hub; a later line for the same pattern wins. Read in
+    Python with no child process (the run loop asks per pick) and kept until a file it reads changes. Attribute files in
+    subfolders are not read: a hub they name still holds, as before."""
+    attrs, cfgs = _hub_sources(p.root)
+    key = []
+    for f in attrs + cfgs:
+        try:
+            st = os.stat(f)
+            key.append((st.st_mtime_ns, st.st_size, st.st_ino))
+        except OSError:
+            key.append(None)
+    key, hit = tuple(key), HUBS.get(p.root)
+    if hit and hit[0] == key:
+        return hit[1]
+    drivers, cur = {"union"}, None
+    for line in "\n".join(_text(f) for f in cfgs).splitlines():
+        s = line.strip()
+        m = MERGE_SECTION.match(s)
+        if m or s.startswith("["):
+            cur = m.group(1) if m else None
+        elif cur and re.match(r"driver\s*=\s*\S", s, re.I):
+            drivers.add(cur)
+    merge = {}  # pattern -> its last merge value (None: set, unset or unspecified, a text or binary merge)
+    for line in "\n".join(_text(f) for f in attrs).splitlines():
+        s = line.strip()
+        if not s or s[0] in "#\"":
+            continue
+        pat, *named = s.split()
+        for a in named:
+            if a.startswith("merge=") or a in ("merge", "-merge", "!merge"):
+                merge[pat.lstrip("/") if "/" in pat.rstrip("/").lstrip("/") else pat] = a[6:] or None
+    found = [pat for pat, v in merge.items() if v in drivers]
+    hubs = ("changelog.d",) + (("CHANGELOG.md",) if "CHANGELOG.md" in found else ()) + tuple(
+        f for f in found if f != "CHANGELOG.md")
+    HUBS[p.root] = (key, hubs)
+    return hubs
 
 
 def _hub(glob, hubs=("changelog.d", "CHANGELOG.md")):
+    """A scope (its literal part) that is a hub, under one or a .gitattributes pattern of one (T-7339)."""
     lit = _literal(glob)
-    return any(lit == h or lit.startswith(h + "/") for h in hubs)
+    return any(lit == h or lit.startswith(h + "/") or _attr_re(h).match(lit) for h in hubs)
 
 
 def _footprint(scopes, pairs, hubs=("changelog.d", "CHANGELOG.md")):
@@ -739,6 +841,18 @@ PLAN_MANY_SYSTEM = ("You plan small changes in a repository. Each task names one
                     'nothing else: {"plans": [{"id": "T-0000", "scope": ["path", ...], "verify": ["command", ...]}, ...]}, '
                     "one entry per task id given. scope: at most 6 of the files listed that the task's change edits. "
                     "verify: at most 3 shell commands that prove the change, each run from the repository root.")
+FILL_FIELDS = ("interpretation", "approach", "criteria", "steps")  # T-7339: the plan gaps the planning pass writes
+PLAN_FILL_BRIEF = 2500  # T-7339: characters of each task's brief the fill prompt shows
+PLAN_FILL_SYSTEM = (
+    "You write the plans of small changes in a repository. Each task gives its brief and a JSON skeleton whose fields "
+    "hold <TODO: ...> marks. Reply with one JSON object and nothing else: "
+    '{"plans": [{"id": "T-0000", "interpretation": "...", "approach": "...", "criteria": ["... :: command"], '
+    '"steps": ["..."]}, ...]}, one entry per task id given, holding only the fields whose skeleton has a TODO mark, '
+    "each written whole (keep what the field already says) with no <TODO: left. interpretation: 'Reading 1: ... "
+    "Reading 2: ...', two different readings of the task, then which one holds. approach: three or more numbered "
+    "options, each with 'fails if: ...' or 'likely outcome: ...'; one option is 'use what exists: ...' and a different "
+    "one 'do less: ...'; then 'Choice N (NN%): why', NN how sure you are. criteria: 'what done means :: one shell "
+    "command run from the repository root that fails until it is done'. steps: short imperative steps.")
 
 
 def _haiku_plan(prompt, system=PLAN_SYSTEM):
@@ -879,10 +993,103 @@ def plan_head(p, b, ask=None):
     return _written_plan(p, b, _plan_doc(reply), set(tracked))
 
 
+def _fill_entry(p, b, autonomy):
+    """T-7339: (skeleton entry, its TODO fields) for b when each plan gap it has is one the plan file holds (a reading, an
+    option or the choice, a criterion, a step; a rival read rides along), else None: an approval, an Undo line, a risk or
+    any other gap is the user's or a tool's to settle, never a model's."""
+    if b.tier not in LANE_TIERS or b.status != "planned":
+        return None
+    gaps = _lane_gaps(p, b, autonomy)
+    fields = {c.gap_field(g) for g in gaps}
+    if not gaps or not fields <= set(FILL_FIELDS) | {"rival"} or not fields & set(FILL_FIELDS):
+        return None
+    entry = c.plan_skeleton(b, gaps)[0]
+    todo = [k for k in FILL_FIELDS if c.TODO_MARK in "\n".join(entry[k] if isinstance(entry[k], list) else [entry[k]])]
+    return (entry, todo) if todo else None
+
+
+def _fill_values(e, todo):
+    """T-7339: {field: value} of a reply entry for the TODO fields, or None when one is missing, of the wrong type or
+    still holds a TODO mark: a partial plan is never written."""
+    out = {}
+    for k in todo:
+        v = e.get(k) if isinstance(e, dict) else None
+        many = k in ("criteria", "steps")
+        if many and not (isinstance(v, list) and v and all(isinstance(x, str) and x.strip() for x in v)):
+            return None
+        if not many and not (isinstance(v, str) and v.strip()):
+            return None
+        if c.TODO_MARK in ("\n".join(v) if many else v):
+            return None
+        out[k] = [x.strip() for x in v] if many else v.strip()
+    return out
+
+
+def _fill_plans(p, heads, ask=None):
+    """T-7339: write the plan of each head whose only plan gaps are ones the plan file holds (_fill_entry), from one model
+    call for all of them (ask(prompt) -> the reply's text; Haiku by default). Each entry is judged on its own brief, under
+    the project lock, by the gate a lane start runs: one that leaves a gap, keeps a TODO mark, names a verify that can't
+    run, or meets a brief that changed since the call writes nothing for its task. The plan's text stays gated (never
+    harness_plan). A call that fails writes nothing. Returns the ids written."""
+    from sampo import cli
+    autonomy = c.effective_autonomy(p)
+    todo = {}
+    for b in heads:
+        got = _fill_entry(p, b, autonomy)
+        if got:
+            todo[b.id] = (b, *got)
+    if not todo:
+        return set()
+    parts = []
+    for b, entry, fields in todo.values():
+        shown = {k: v for k, v in entry.items() if k != "replan"}
+        parts.append(f"Task {b.id}: {c.fit(c.plain(c.redact(b.title)), 200)}\nBrief:\n"
+                     f"{c.fit(c.redact(_brief_text(b)), PLAN_FILL_BRIEF)}\nSkeleton: {json.dumps(shown, ensure_ascii=False)}")
+    try:
+        reply = (ask or (lambda prompt: _haiku_plan(prompt, PLAN_FILL_SYSTEM)))("\n\n".join(parts))
+    except Exception:  # noqa: BLE001 - a fill that can't run keeps every gap; the scope pass and the run go on
+        return set()
+    plans = _plan_doc(reply).get("plans")
+    entries = {}
+    for x in plans if isinstance(plans, list) else ():
+        if isinstance(x, dict) and isinstance(x.get("id"), str):
+            entries.setdefault(x["id"], x)  # the first entry for an id is its plan
+    written = set()
+    for tid, (b, entry, fields) in todo.items():
+        vals = _fill_values(entries.get(tid), fields)
+        if vals is None:
+            continue
+
+        def write(x, entry=entry, vals=vals):
+            if c.plan_skeleton(x, _lane_gaps(p, x, autonomy))[0] != entry:
+                raise c.PolicyError(f"{x.id} changed since the planning pass read it: nothing written")
+            crit = vals.get("criteria")
+            cli._plan_into(x, {"interpretation": vals.get("interpretation"), "approach": vals.get("approach"),
+                               "replan": bool(crit)}, crit, vals.get("steps"))
+            c.plan_autofill(p, x)
+            left = _lane_gaps(p, x, autonomy)
+            if left:
+                raise c.PolicyError(f"{x.id}: the written plan still has a gap: {c.gap_line(left[0])}")
+            x.meta["planned_by"] = "run-plan"
+            x.append_log(f"planning pass: wrote {', '.join(fields)} from one model call")
+        try:
+            if vals.get("criteria"):
+                cli._refuse_unrunnable(p, [c.split_verify(t)[1] for t in vals["criteria"]])
+            cli.mutate(p, tid, write, "task_plan", {"by": "run-plan", "fields": list(fields)})
+        except Exception:  # noqa: BLE001 - one entry the gate refuses costs only its own task
+            continue
+        written.add(tid)
+    return written
+
+
 def plan_heads(p, heads, ask=None):
     """T-7054: plan_head for several queued tasks in one planning call and one tracked-file read. The reply's plans list
     has one entry per task id; each entry is written by its own rules, so a malformed one skips only its own task.
-    Returns {task id: gap}: '' when the task is scoped now, else the gap a pool pass names (nothing written for it)."""
+    Returns {task id: gap}: '' when the task is scoped now, else the gap a pool pass names (nothing written for it).
+    T-7339: a head held by a plan gap the plan file holds is first planned by _fill_plans (one more call for all of
+    them), then scoped in the same pass; before, 'plan gap: Approach' held such a task out of every run."""
+    written = _fill_plans(p, heads, ask)
+    heads = [(c.find_brief(p, b.id) or b) if b.id in written else b for b in heads]
     gaps, todo = {}, []
     for b in heads:
         gap = _unplannable(b, p)

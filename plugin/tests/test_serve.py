@@ -1,6 +1,7 @@
 """fm serve / fm run with stub systemctl, journalctl and claude on PATH: no real services, sessions or network."""
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -598,6 +599,12 @@ class NightInstall(ServeCase):  # T-2357: night and tick timers staged, asked on
 
 
 class PlanGate(RunCase):  # T-7053: the pool takes only what core.plan_gaps lets a lane start; the rest is skipped naming the gap
+    def fills(self):  # T-7339: the planning pass's fill calls, told apart from lane sessions by their system text
+        return len([l for l in self.called().splitlines() if l.startswith("claude ") and sserve.PLAN_FILL_SYSTEM[:40] in l])
+
+    def sessions(self):
+        return len([l for l in self.called().splitlines() if l.startswith("claude ")]) - self.fills()
+
     def task(self, title, approach=True, tier="M"):
         from helpers import valid_m_plan
         interpretation, plan = valid_m_plan()
@@ -614,7 +621,8 @@ class PlanGate(RunCase):  # T-7053: the pool takes only what core.plan_gaps lets
         p = self.run_fm(check=False)
         self.assertIn(f"{gappy}: no lane can take it", p.stdout)
         self.assertIn("Approach", p.stdout)
-        self.assertEqual(len([l for l in self.called().splitlines() if l.startswith("claude ")]), 0)
+        self.assertEqual(self.sessions(), 0, "no lane session ran")
+        self.assertEqual(self.fills(), 1, "T-7339: one planning call tried to fill it; a reply with no plan writes none")
         self.assertEqual(c.find_brief(c.find_project(self.repo), gappy).status, "planned")
 
     def test_a_held_back_tally_names_the_plan_gap(self):
@@ -659,7 +667,7 @@ class PlanGate(RunCase):  # T-7053: the pool takes only what core.plan_gaps lets
         out = self.run_fm("--parallel", "2", check=False).stdout
         self.assertIn(f"{gappy}: no lane can take it", out)
         self.assertEqual(c.find_brief(c.find_project(self.repo), gappy).status, "planned")
-        self.assertEqual(len([l for l in self.called().splitlines() if l.startswith("claude ")]), 1, out)  # only free ran
+        self.assertEqual(self.sessions(), 1, out)  # only free ran
         self.assertTrue(free)
 
 
@@ -1285,3 +1293,111 @@ class PlanHeads(RunCase):
         self.assertIn(f"{ids[2]}: no scope", p.stdout)
         self.assertEqual(len([l for l in self.called().splitlines() if l.startswith("claude -p Sampo worker")]), 2,
                          "the two scoped tasks run; the one the reply left out does not")
+
+    # T-7339: 142 planned M tasks in 3 h sat 'plan gap: Approach: 3+ options' forever (the pass only scoped), so a pick
+    # of 32 heads found 1-5 lanes for 16 slots. The pass now fills a gap the plan file can hold from one model call.
+    def mtask(self, title="the widget parser drops its last row"):
+        return self.fm_json("task", "new", title, "--type", "FIX", "--tier", "M", "--ac", "works :: true",
+                            "--step", "fix it")["id"]
+
+    def filler(self, plans, scope=("src/a.py",)):
+        """A stub model: the fill prompt (it shows the skeleton's TODO marks) gets `plans`, the scope prompt a scope."""
+        prompts = []
+
+        def ask(prompt):
+            prompts.append(prompt)
+            if c.TODO_MARK in prompt:
+                return json.dumps({"plans": plans})
+            ids = re.findall(r"^Task (T-\d+):", prompt, re.M)
+            return json.dumps({"plans": [{"id": i, "scope": list(scope), "verify": ["true"]} for i in ids]})
+        return ask, prompts
+
+    def test_PlanHeadsFill_an_M_task_with_no_readings_or_options_is_planned_by_the_pass_then_scoped(self):
+        from helpers import valid_m_plan
+        inter, appr = valid_m_plan()
+        tid = self.mtask()
+        b = c.find_brief(self.p, tid)
+        self.assertIn("plan gap", sserve._unplannable(b, self.p))
+        ask, prompts = self.filler([{"id": tid, "interpretation": inter, "approach": appr}])
+        gaps = sserve.plan_heads(self.p, [b], ask=ask)
+        self.assertEqual(gaps, {tid: ""})
+        self.assertEqual(len(prompts), 2, "one call fills the plans, one scopes them")
+        self.assertIn("the widget parser drops its last row", prompts[0], "the fill prompt shows the task")
+        b = c.find_brief(self.p, tid)
+        self.assertEqual(c.plan_gaps(b, c.effective_autonomy(self.p), self.p.root), [])
+        self.assertEqual(b.meta.get("scope"), ["src/a.py"])
+        self.assertFalse(b.meta.get("harness_plan"), "the plan's text is still gated: never marked harness-written")
+        self.assertEqual(b.meta.get("planned_by"), "run-plan")
+        self.assertEqual([a.text.split(" — verify")[0] for a in b.acceptance()], ["works"], "its criteria are kept")
+
+    def test_PlanHeadsFill_a_reply_that_keeps_a_TODO_or_too_few_options_writes_nothing_and_keeps_the_gap(self):
+        from helpers import valid_m_plan
+        inter, _ = valid_m_plan()
+        for appr in ("1) a; fails if: x <TODO: the options>", "1) a; fails if: x Choice 1 (80%): a"):
+            tid = self.mtask(f"the widget parser drops row {len(appr)}")
+            ask, prompts = self.filler([{"id": tid, "interpretation": inter, "approach": appr}])
+            gaps = sserve.plan_heads(self.p, [c.find_brief(self.p, tid)], ask=ask)
+            self.assertIn("plan gap", gaps[tid], appr)
+            b = c.find_brief(self.p, tid)
+            self.assertEqual(b.section("Interpretation").strip(), "", "nothing written: not even the good reading")
+            self.assertEqual(b.section("Approach (options → choice → why)").strip(), "")
+            self.assertFalse(b.meta.get("scope"))
+            self.assertEqual(len(prompts), 1, "no scope call for a task still gapped")
+
+    def test_PlanHeadsFill_one_bad_entry_costs_only_its_own_task_and_a_failed_call_keeps_every_gap(self):
+        from helpers import valid_m_plan
+        inter, appr = valid_m_plan()
+        good, bad = self.mtask("the widget parser drops its last row"), self.mtask("the widget parser drops a column")
+        ask, _ = self.filler([{"id": good, "interpretation": inter, "approach": appr},
+                              {"id": bad, "interpretation": inter, "approach": 7}])
+        gaps = sserve.plan_heads(self.p, [c.find_brief(self.p, good), c.find_brief(self.p, bad)], ask=ask)
+        self.assertEqual(gaps[good], "")
+        self.assertIn("plan gap", gaps[bad])
+        other = self.mtask("the widget parser drops a cell")
+
+        def broken(prompt):
+            raise OSError("claude is not installed")
+        gaps = sserve.plan_heads(self.p, [c.find_brief(self.p, other)], ask=broken)
+        self.assertIn("plan gap", gaps[other])
+        self.assertEqual(c.find_brief(self.p, other).section("Interpretation").strip(), "")
+
+    def test_PlanHeadsFill_a_gap_the_plan_file_cannot_hold_is_never_sent_to_the_model(self):
+        b = c.find_brief(self.p, self.mtask())
+        calls = []
+        with mock.patch.object(sserve, "_lane_gaps", return_value=["approval (L tier, standard autonomy)"]):
+            gaps = sserve.plan_heads(self.p, [b], ask=lambda prompt: calls.append(prompt) or "{}")
+        self.assertIn("plan gap: approval", gaps[b.id])
+        self.assertEqual(calls, [], "an approval is the user's: no model call fills it")
+
+
+class MergeHubs(RunCase):
+    """T-7339: a file git merges by union or by a merge driver the repo configures never conflicts, so it is a hub: a
+    lane's MASTER.md or docs/map edit held every queued task whose co-change companions name them (64 holds an hour)."""
+
+    def test_MergeHubs_a_file_merged_by_union_or_a_configured_driver_is_a_hub_and_others_are_not(self):
+        with open(os.path.join(self.repo, ".gitattributes"), "w") as f:
+            f.write("CHANGELOG.md merge=union\nMASTER.md merge=sampo-map\ndocs/map/*.md merge=sampo-map\n"
+                    "src/x.py merge=nosuch\n")
+        for name in ("CHANGELOG.md", "MASTER.md", "docs/map/a.md", "src/x.py", "src/y.py"):
+            os.makedirs(os.path.dirname(os.path.join(self.repo, name)), exist_ok=True)
+            with open(os.path.join(self.repo, name), "w") as f:
+                f.write("x\n")
+        subprocess.run(["git", "-C", self.repo, "add", "-A"], check=True)
+        subprocess.run(["git", "-C", self.repo, "commit", "-qm", "attrs"], check=True)
+        subprocess.run(["git", "-C", self.repo, "config", "merge.sampo-map.driver", "true %O %A %B"], check=True)
+        p = c.find_project(self.repo)
+        hubs = sserve._hubs(p)
+        self.assertEqual(hubs[:2], ("changelog.d", "CHANGELOG.md"))
+        self.assertIn("MASTER.md", hubs)
+        self.assertIn("docs/map/*.md", hubs)
+        for name in ("MASTER.md", "docs/map/a.md", "./docs/map/a.md"):
+            self.assertTrue(sserve._hub(name, hubs), name)
+        for name in ("src/x.py", "src/y.py", "docs/map/sub/a.md", "docs/map/a.txt", "x/MASTER.md.bak"):
+            self.assertFalse(sserve._hub(name, hubs), "a driver nobody configured merges as text: two edits would conflict")
+        self.assertTrue(sserve._hub("x/MASTER.md", hubs), "a slashless pattern matches its basename at any depth")
+        with open(os.path.join(self.repo, ".gitattributes"), "a") as f:
+            f.write("MASTER.md -merge\n")
+        self.assertNotIn("MASTER.md", sserve._hubs(p), "a later line for the same pattern wins, and the read follows it")
+        self.assertIn("docs/map/*.md", sserve._hubs(p))
+        self.assertEqual(sserve._footprint(["src/y.py"], {"src/y.py": ["MASTER.md", "docs/map/a.md", "src/x.py"]}, hubs),
+                         ["src/y.py", "src/x.py"], "a map companion never keeps two tasks apart")
