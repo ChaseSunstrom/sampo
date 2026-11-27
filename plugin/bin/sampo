@@ -8,6 +8,7 @@ sys.path.insert(0, LIB)
 try:  # T-0368: below Python 3.12.7, re-run under a supported one
     from sampo import py  # noqa: E402
     py.lane_reexec(__file__)  # T-2843: inside a lane, run the lane's own plugin
+    py.control_reexec(__file__, sys.argv)  # T-7045: a pipeline verb runs the promoted (pinned) tree's code
     py.reexec()
 except Exception:
     pass
@@ -16,6 +17,9 @@ try:  # T-3727: a crash can leave a module empty; restore it from git HEAD or na
         sys.exit(1)
 except Exception:  # py itself is unusable (empty): the import below says what it can
     pass
+if sys.argv[1:2] == ["control"]:  # T-7045: the pin verbs; not a pipeline verb, so they always run this checkout's code
+    from sampo import control  # noqa: E402
+    sys.exit(control.main(sys.argv[2:]))
 version = None
 if sys.argv[1:] == ["--version"] and os.path.basename(sys.argv[0]) == "sampo":  # T-3692: cli's own line, without
     try:  # importing cli (~40 ms of CPU in a fresh process); under another name (fm), cli says that name back

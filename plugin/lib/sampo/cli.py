@@ -12198,6 +12198,10 @@ def _build_parser(only=None):
     s.add_argument("--to", metavar="NAME", help="a snapshot from --list (default: the newest upgrade snapshot)")
     s.add_argument("--yes", action="store_true")
 
+    s = add("control", lazy("sampo.control", "cmd_control"), tier=("Project and settings", 880), help="pin a promoted "
+            "commit: the pipeline verbs (lane, run, ship, train, ...) run its code; status, promote REV, rollback (T-7045)")
+    s.add_argument("action", nargs="?", default="status", choices=["status", "promote", "rollback"])
+    s.add_argument("rev", nargs="?", help="promote: a commit, tag or ref of this checkout")
     s = add("doctor", lazy("sampo.doctor", "cmd_doctor"), tier=("Project and settings", 870), help="self-check")
     s.add_argument("--full", action="store_true")
     s.add_argument("-v", "--verbose", action="store_true", help="list the passing checks too")

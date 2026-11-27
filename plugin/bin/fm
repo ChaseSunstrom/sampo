@@ -7,6 +7,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.realpath
 try:  # T-0368: below Python 3.12.7, re-run under a supported one
     from sampo import py  # noqa: E402
     py.lane_reexec(__file__)  # T-2843: inside a lane, run the lane's own plugin
+    py.control_reexec(__file__, sys.argv)  # T-7045: the pinned tree's code runs the pipeline verbs, as under sampo
     py.reexec()
 except Exception:
     pass

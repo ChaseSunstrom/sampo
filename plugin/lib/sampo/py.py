@@ -13,13 +13,111 @@ def ok(v):
     return tuple(v[:3]) >= (3, 12, 7) and tuple(v[:3]) != (3, 13, 0)
 
 
-def saved_path():
+def _home():
     home = os.environ.get("SAMPO_HOME") or os.environ.get("FOREMAN_HOME")  # before core's mirror
     if not home:  # T-5060: core.foreman_home's rule (test_home_slug pins them equal)
         base = os.path.join(os.path.expanduser("~"), ".claude")
         new, old = os.path.join(base, "sampo"), os.path.join(base, "foreman")
         home = new if os.path.isdir(new) and (os.path.islink(old) or not os.path.isdir(old)) else old
-    return os.path.join(home, "state", "python")
+    return home
+
+
+def saved_path():
+    return os.path.join(_home(), "state", "python")
+
+
+# T-7045: the control pin. Pipeline verbs run the code of a promoted commit (state/control/<sha>/plugin) instead of the
+# live checkout's HEAD. The pin file is the only thing a pipeline verb reads here: no git call on the hook path.
+CONTROL_VERBS = ("lane", "run", "ship", "serve", "train", "pilot", "verify")  # the hook is plugin/hooks/hook, not a verb
+
+
+def _verb(argv):
+    """The first word that is not a global option: -p/--project take a value (`sampo -p SLUG run` is run)."""
+    i = 1
+    while i < len(argv):
+        t = argv[i]
+        if t in ("-p", "--project"):
+            i += 2
+        elif t.startswith("-"):
+            i += 1
+        else:
+            return t
+    return None
+
+
+def state_root():
+    """FOREMAN_STATE, else <home>/state: core.state_dir's first rule (the sandbox fallback is not followed here)."""
+    s = os.environ.get("FOREMAN_STATE")
+    return os.path.abspath(os.path.expanduser(s)) if s else os.path.join(_home(), "state")
+
+
+def is_commit(s):
+    """A full object name: 40 (sha1) or 64 (sha256) lowercase hex digits."""
+    return isinstance(s, str) and len(s) in (40, 64) and all(c in "0123456789abcdef" for c in s)
+
+
+def control_pin_record(state=None):
+    """{"sha", "previous"} from the pin file, or None: none, unreadable, not ours, group/world-writable, or not a commit."""
+    import json
+    import stat
+    path = os.path.join(state or state_root(), "control", "pin")
+    try:
+        st = os.lstat(path)
+        if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid() or st.st_mode & 0o022:
+            return None
+        with open(path, encoding="utf-8") as f:
+            rec = json.load(f)
+    except (OSError, ValueError, AttributeError):
+        return None
+    if not isinstance(rec, dict) or not is_commit(rec.get("sha")):
+        return None
+    prev = rec.get("previous")
+    return {"sha": rec["sha"], "previous": prev if is_commit(prev) else None}
+
+
+def control_pin_sha():
+    rec = control_pin_record()
+    return rec["sha"] if rec else None
+
+
+def _trusted_file(path):
+    import stat
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return False
+    return stat.S_ISREG(st.st_mode) and st.st_uid == os.getuid() and not st.st_mode & 0o022
+
+
+def control_reexec(me, argv):
+    """T-7045: a pipeline verb (CONTROL_VERBS) run while a pin exists execs the pinned tree's bin of the same name. The
+    verb is the first word after the global options (`sampo -p SLUG run`). Editing verbs and a missing pin run HEAD as
+    before. A lane's own bin (its repo's `.git` is a file: a linked worktree) keeps its lane's code: lane_reexec already
+    handed over to it, and the pin never applies there. Any other bin (the main checkout, a copy, the plugin cache) takes
+    the pin, env-independent, so a child that inherited SAMPO_LANE_CHILD still gets it. Once: the pinned bin itself is
+    `me`, so it does not hand over again. Reads the pin file only; no git. Never raises: any doubt runs HEAD, and the
+    reason is printed when the pin could not be used."""
+    try:
+        me = os.path.realpath(me)
+        if os.path.isfile(os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(me))), ".git")):
+            return  # a lane worktree's bin
+        if _verb(argv) not in CONTROL_VERBS:
+            return
+        sha = control_pin_sha()
+        if not sha:
+            return
+        target = os.path.join(state_root(), "control", sha, "plugin", "bin", os.path.basename(me))
+        if me == os.path.realpath(target):
+            return
+        if not _trusted_file(target):
+            print("sampo: the pinned build %s is missing here; running this checkout's HEAD. Fix: sampo control promote HEAD"
+                  % sha, file=sys.stderr)
+            return
+        os.execv(sys.executable, [sys.executable, target] + list(argv[1:]))
+    except Exception as e:  # fail open: this checkout's own code runs, and says why
+        print(f"sampo: the control pin could not be used ({type(e).__name__}: {e}); running this checkout's HEAD",
+              file=sys.stderr)
+        return
 
 
 def _read():
