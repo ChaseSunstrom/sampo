@@ -38,7 +38,7 @@ def out(n=5, landed=0, returned_open=0, median_h=3.0, p90_h=10.0):
 
 
 def planned(tid, status="planned"):
-    return SimpleNamespace(id=tid, status=status, meta={})
+    return SimpleNamespace(id=tid, status=status, priority="normal", meta={})
 
 
 def fake_read(events):
@@ -46,6 +46,13 @@ def fake_read(events):
     def read(p, kinds, since):
         return [e for e in events if e["event"] in kinds and watchdog._at(e["ts"]) >= since]
     return read
+
+
+class Stubs(ForemanTestCase):
+    def patch(self, target, **kw):
+        m = mock.patch(target, **kw)
+        self.addCleanup(m.stop)
+        return m.start()
 
 
 class Outcome(ForemanTestCase):
@@ -102,6 +109,103 @@ class Outcome(ForemanTestCase):
         evs = [returned(f"T-{i}", T0 - 6 * H) for i in range(2)]
         self.assertIsNone(watchdog.verdict(watchdog.outcome_of(evs, T0), {"idle": 5, "queued": 5}))
 
+    def test_an_open_lane_returned_8_days_ago_is_timed_from_its_brief(self):
+        # the 3-lane stall returned 8 days ago: the 7-day ledger read never sees its return, the brief's stamp does
+        returns = {f"T-{i}": T0 - 8 * 24 * H for i in range(3)}
+        o = watchdog.outcome_of([], T0, returns=returns)
+        self.assertEqual(o["n"], 3)
+        self.assertEqual(o["returned_open"], 3)
+        self.assertEqual(o["median_h"], 192.0)
+
+    def test_a_closed_brief_return_is_not_timed(self):
+        o = watchdog.outcome_of([], T0, closed={"T-1"}, returns={"T-1": T0 - H, "T-2": T0 - H})
+        self.assertEqual(o["n"], 1)
+
+    def test_a_landed_lane_keeps_its_first_return_over_a_later_brief_return(self):
+        # returned 10 days ago, re-returned an hour ago, landed half an hour ago: timed from the first return, 239.5 h
+        evs = [returned("T-1", T0 - 10 * 24 * H), ev("lane_landed", "T-1", T0 - H / 2)]
+        o = watchdog.outcome_of(evs, T0, returns={"T-1": T0 - H})
+        self.assertEqual(o["landed"], 1)
+        self.assertEqual(o["median_h"], 239.5)
+
+
+class PilotRepeat(ForemanTestCase):
+    def exc(self, tid, why, outcome="exception"):
+        return ev("pilot_done", tid, T0 - H, outcome=outcome, why=why)
+
+    def test_three_identical_pilot_exceptions_are_a_repeat(self):
+        evs = [self.exc("T-1", "no sampo bin"), self.exc("T-2", "no sampo bin"), self.exc("T-3", "no sampo bin")]
+        self.assertEqual(watchdog.pilot_repeats(evs), (3, "T-3", "no sampo bin"))
+
+    def test_two_identical_and_one_different_are_not_a_repeat(self):
+        evs = [self.exc("T-1", "a"), self.exc("T-2", "a"), self.exc("T-3", "b")]
+        self.assertEqual(watchdog.pilot_repeats(evs), (0, None, ""))
+
+    def test_accepted_pilots_are_not_exceptions(self):
+        evs = [self.exc(f"T-{i}", "x", outcome="accepted") for i in range(3)]
+        self.assertEqual(watchdog.pilot_repeats(evs), (0, None, ""))
+
+
+class Bars(ForemanTestCase):
+    """The measures past their bars: crossings() over a census dict."""
+
+    def census_of(self, **kw):
+        cen = {"parked": 0, "held": 0, "land": 0, "land_wait_h": 0, "ship": 0, "ship_wait_h": 0, "idle": 0,
+               "queued": 0, "pilot": 0, "ids": {}}
+        cen.update(kw)
+        return cen
+
+    def test_a_lane_parked_past_2_hours_crosses_its_bar(self):
+        self.assertEqual([g[0] for g in watchdog.crossings(self.census_of(parked=1))], ["parked"])
+
+    def test_a_land_waiting_past_its_bar_crosses_and_a_fresh_one_does_not(self):
+        self.assertEqual([g[0] for g in watchdog.crossings(self.census_of(land=2, land_wait_h=30))], ["land"])
+        self.assertEqual(watchdog.crossings(self.census_of(land=2, land_wait_h=3)), [])
+
+    def test_a_commit_unshipped_past_its_bar_crosses(self):
+        self.assertEqual([g[0] for g in watchdog.crossings(self.census_of(ship=3, ship_wait_h=30))], ["ship"])
+        self.assertEqual(watchdog.crossings(self.census_of(ship=3, ship_wait_h=1)), [])
+
+    def test_idle_slots_with_tasks_queued_do_not_cross_a_bar_of_their_own(self):
+        # the user's bars are parked lanes and pilot repeats only: idle slots name a stage only when the outcome regressed
+        self.assertEqual(watchdog.crossings(self.census_of(idle=2, queued=0)), [])
+        self.assertEqual(watchdog.crossings(self.census_of(idle=2, queued=2)), [])
+
+    def test_a_repeated_pilot_exception_crosses(self):
+        self.assertEqual([g[0] for g in watchdog.crossings(self.census_of(pilot=3))], ["pilot"])
+
+
+class Gauges(Stubs):
+    def setUp(self):
+        super().setUp()
+        self.fm("init")
+        self.p = c.find_project(self.repo)
+        self.patch("sampo.lanes.builders_cap", return_value=2)
+        self.patch("sampo.lanes._slots", return_value=([], [], []))
+        self.patch("sampo.recover.held", return_value={})
+        self.patch("sampo.lanes.awaiting_merge", return_value=["T-w"])
+        self.patch("sampo.selfcheck.unshipped_read", return_value=(3, 30 * H))
+        self.patch("sampo.lanes.parked", return_value=True)
+        self.patch("sampo.lanes._stop", side_effect=lambda b: ("conflict", b.meta["stop_at"], ""))
+
+    def test_census_parked_counts_only_lanes_parked_past_2_hours(self):
+        briefs = [SimpleNamespace(id="T-short", status="active", priority="normal",
+                                  meta={"lane": "/x", "stop_at": T0 - 600}),
+                  SimpleNamespace(id="T-long", status="active", priority="normal",
+                                  meta={"lane": "/x", "stop_at": T0 - 3 * H})]
+        cen = watchdog.census(self.p, T0, briefs=briefs)
+        self.assertEqual(cen["parked"], 1)
+        self.assertEqual(cen["ids"]["parked"], ["T-long"])
+
+    def test_census_times_the_oldest_land_wait_and_ship_wait(self):
+        briefs = [SimpleNamespace(id="T-w", status="active", priority="normal",
+                                  meta={"builder_returned": c.iso(T0 - 30 * H)})]
+        cen = watchdog.census(self.p, T0, briefs=briefs)
+        self.assertEqual(cen["land"], 1)
+        self.assertEqual(cen["land_wait_h"], 30.0)
+        self.assertEqual(cen["ship"], 3)
+        self.assertEqual(cen["ship_wait_h"], 30.0)
+
 
 class Verdict(ForemanTestCase):
     def test_regressed_outcome_names_the_stage_and_its_fix(self):
@@ -137,13 +241,6 @@ class Verdict(ForemanTestCase):
 
     def test_too_few_lanes_to_judge_gives_no_verdict(self):
         self.assertIsNone(watchdog.verdict(out(n=1, median_h=90.0, p90_h=90.0), {"land": 1}))
-
-
-class Stubs(ForemanTestCase):
-    def patch(self, target, **kw):
-        m = mock.patch(target, **kw)
-        self.addCleanup(m.stop)
-        return m.start()
 
 
 class Census(Stubs):
@@ -193,7 +290,7 @@ class Ticks(Stubs):
         self.patch("sampo.recover.held", return_value=dict(held or {}))
         self.patch("sampo.lanes.awaiting_merge", side_effect=lambda *a, **k: list(merge))
         self.patch("sampo.core.load_briefs", side_effect=lambda *a, **k: list(briefs))
-        self.patch("sampo.selfcheck.unshipped_read", return_value=(ship, T0) if ship else None)
+        self.patch("sampo.selfcheck.unshipped_read", return_value=(ship, 30 * H) if ship else None)
 
     def reads(self, events=()):
         self.patch("sampo.watchdog._read", side_effect=fake_read(list(events)))
@@ -213,6 +310,73 @@ class Ticks(Stubs):
         self.assertAlmostEqual(st["outcome"]["median_h"], 6.0, delta=0.01)
         self.assertIn("5 item(s) at idle", " ".join(st["note"]))
         self.assertEqual(st["census"]["idle"], 5)
+
+    def test_a_stall_returned_8_days_ago_is_seen_from_its_brief(self):
+        briefs = [SimpleNamespace(id=f"T-{i}", status="active", priority="normal",
+                                  meta={"builder_returned": c.iso(T0 - 8 * 24 * H)}) for i in range(3)]
+        self.reads([])
+        self.stub(working=1, cap=6, briefs=briefs)
+        with mock.patch("sampo.cli.mutate"):
+            st = watchdog.tick(self.p, T0)
+        self.assertEqual(st["outcome"]["n"], 3)
+        self.assertEqual(st["outcome"]["returned_open"], 3)
+        self.assertIn("regressed", " ".join(st["note"]))
+
+    def test_a_crossed_stage_hoists_its_open_task_to_the_top_of_the_queue(self):
+        self.reads([])
+        self.stub(working=1, cap=6, briefs=[planned(f"T-P{i}") for i in range(5)])
+        with mock.patch("sampo.cli.mutate") as mut:
+            st = watchdog.tick(self.p, T0)
+        self.assertEqual(mut.call_args[0][1], "T-P0")
+        self.assertEqual(mut.call_args[0][3], "watchdog_hoist")
+        self.assertEqual(st["hoisted"]["idle"], "T-P0")
+        b = planned("T-P0")
+        mut.call_args[0][2](b)
+        self.assertEqual(b.meta["priority"], "urgent")
+
+    def test_a_hoisted_task_still_open_is_the_one_hoisted_again(self):
+        self.reads([])
+        self.stub(working=1, cap=6, briefs=[planned(f"T-P{i}") for i in range(5)])
+        self.seed({"hoisted": {"idle": "T-P2"}})
+        with mock.patch("sampo.cli.mutate") as mut:
+            st = watchdog.tick(self.p, T0)
+        self.assertEqual(mut.call_args[0][1], "T-P2")
+        self.assertEqual(st["hoisted"]["idle"], "T-P2")
+
+    def test_an_urgent_task_is_not_mutated_again(self):
+        self.reads([])
+        briefs = [planned(f"T-P{i}") for i in range(5)]
+        briefs[0].priority = "urgent"
+        self.stub(working=1, cap=6, briefs=briefs)
+        with mock.patch("sampo.cli.mutate") as mut:
+            watchdog.tick(self.p, T0)
+        mut.assert_not_called()
+
+    def test_a_stage_whose_keyed_task_is_closed_hoists_nothing(self):
+        # capture_once matches a closed brief by its key: it must not be set urgent, nor reported as at the top
+        self.reads([])
+        self.stub(working=1, cap=6, briefs=[])
+        self.patch("sampo.selfcheck.unshipped_read", return_value=(3, 30 * H))
+        closed = SimpleNamespace(id="T-D", status="done", priority="normal", meta={})
+        with mock.patch("sampo.cli.mutate") as mut, \
+                mock.patch("sampo.eco.capture_once", return_value=(closed, False)):
+            st = watchdog.tick(self.p, T0)
+        mut.assert_not_called()
+        self.assertNotIn("ship", st["hoisted"])
+        self.assertNotIn("at the top of the queue", " ".join(st["note"]))
+        self.assertIn("no open task to hoist", " ".join(st["note"]))
+
+    def test_a_stage_with_no_open_task_gets_one_new_task_kept_by_its_key(self):
+        self.reads([])
+        self.stub(working=1, cap=6, briefs=[])
+        self.patch("sampo.selfcheck.unshipped_read", return_value=(3, 30 * H))
+        with mock.patch("sampo.cli.mutate") as mut, \
+                mock.patch("sampo.eco.capture_once", return_value=(SimpleNamespace(id="T-N"), True)) as cap:
+            st = watchdog.tick(self.p, T0)
+        self.assertEqual(cap.call_count, 1)
+        self.assertIn("ship", cap.call_args.kwargs["key"])
+        self.assertEqual(mut.call_args[0][1], "T-N")
+        self.assertEqual(st["hoisted"]["ship"], "T-N")
 
     def test_returns_older_than_48_hours_still_time_the_p90(self):
         # HIGH 2: three lanes landed an hour ago, returned 62, 76 and 92 h before the tick. A 48 h read drops the returns.
@@ -278,16 +442,45 @@ class Ticks(Stubs):
 
     def test_tick_writes_the_outcome_and_the_census(self):
         now = time.time()
-        self.assertEqual(set(watchdog.tick(self.p, now)["census"]), set(watchdog.STAGES) | {"queued"})
+        self.assertEqual(set(watchdog.tick(self.p, now)["census"]),
+                         {"parked", "held", "land", "land_wait_h", "ship", "ship_wait_h", "idle", "queued", "pilot", "ids"})
         with open(os.path.join(self.p.dir, "watchdog.json"), encoding="utf-8") as f:
             st = json.load(f)
         self.assertIn("outcome", st)
-        self.assertEqual(set(st["census"]), set(watchdog.STAGES) | {"queued"})
+        self.assertEqual(set(st["census"]),
+                         {"parked", "held", "land", "land_wait_h", "ship", "ship_wait_h", "idle", "queued", "pilot", "ids"})
 
     def test_a_tick_inside_the_gap_counts_nothing(self):
         now = time.time()
         watchdog.tick(self.p, now)
         self.assertIsNone(watchdog.tick(self.p, now + 60))
+
+
+class AdviceNoEffect(ForemanTestCase):
+    """An action Next recommended that ran and left its metric where it was raises the stage's alarm, not a repeat."""
+
+    def test_a_land_that_landed_nothing_raises_the_land_alarm(self):
+        st = {"advice": {"land": {"count": 2, "at": T0}}, "alarm": {}}
+        watchdog.check_advice(st, {"land": 2}, {"land": True}, T0 + watchdog.WAIT_S + 1)
+        self.assertNotIn("land", st["advice"])
+        self.assertEqual(st["alarm"]["land"]["count"], 2)
+
+    def test_a_pilot_that_changed_nothing_raises_the_pilot_alarm(self):
+        st = {"advice": {"pilot": {"count": 3, "at": T0}}, "alarm": {}}
+        watchdog.check_advice(st, {"pilot": 3}, {"pilot": True}, T0 + watchdog.WAIT_S + 1)
+        self.assertNotIn("pilot", st["advice"])
+        self.assertEqual(st["alarm"]["pilot"]["count"], 3)
+
+    def test_a_pilot_that_cut_the_repeat_clears_the_advice(self):
+        st = {"advice": {"pilot": {"count": 3, "at": T0}}, "alarm": {}}
+        watchdog.check_advice(st, {"pilot": 2}, {"pilot": True}, T0 + watchdog.WAIT_S + 1)
+        self.assertEqual(st, {"advice": {}, "alarm": {}})
+
+    def test_an_action_that_never_ran_is_no_alarm(self):
+        st = {"advice": {"land": {"count": 2, "at": T0}}, "alarm": {}}
+        watchdog.check_advice(st, {"land": 2}, {}, T0 + watchdog.WAIT_S + 1)
+        self.assertIn("land", st["advice"])
+        self.assertEqual(st["alarm"], {})
 
 
 class Advice(Stubs):

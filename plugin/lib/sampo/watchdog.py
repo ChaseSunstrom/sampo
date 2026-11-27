@@ -1,20 +1,27 @@
-"""T-6859: the throughput watchdog. Every GAP_S (the hourly tick and the Stop hook's sweep both call tick()) it reads one
-outcome and one stage census, both model-free, from what Sampo already records:
+"""T-6859: the throughput watchdog. Each tick reads one outcome and one stage census, both model-free, from what Sampo already
+records. tick() runs at most once per GAP_S (30 min); the callers are the hourly tick and the Stop hook's sweep, so the
+cadence is theirs, never faster than GAP_S and no slower than the one that calls it.
 
   outcome   builder-done to on trunk. A lane whose builder returned (its first builder_mark that returned) and landed (its
             last lane_landed) counts its hours from the return to the landing. A returned lane not landed yet counts its
-            hours so far (a censored hour: now less the return), so a stall moves the median and p90 too. The median and p90
-            hours, the lanes landed in the window, and the returned lanes not landed (returned_open).
-  census    where the open work sits now: parked (lanes.parked), held (recover.held, open tasks only), waiting on a land
-            (lanes.awaiting_merge), waiting on a ship (selfcheck.unshipped_read), idle (lanes.builders_cap less the working
-            slots) and queued (planned tasks with no builder).
+            hours so far (a censored hour: now less the return), so a stall moves the median and p90 too. The return of an
+            open lane is its brief's builder_returned stamp, so a lane returned longer ago than the ledger's read still counts.
+            The median and p90 hours, the lanes landed in the window, and the returned lanes not landed (returned_open).
+  census    where the open work sits now: parked past 2 h (lanes.parked), held (recover.held, open tasks only), waiting on a
+            land (lanes.awaiting_merge) and how long the oldest waited, waiting on a ship (selfcheck.unshipped_read) and how
+            long the oldest waited, idle runner slots (lanes.builders_cap less the working ones), queued (planned tasks with
+            no builder), and the pilot's repeated identical exception (pilot_done events in the window). ids names each
+            stage's tasks, the ones a hoist picks from.
 
-A regressed outcome is the median or p90 past its bar, or no lane landed while MIN_N returned (the per-hour bar). The
-verdict names the item stage most items sit in (parked, held, land), or idle when tasks are queued and no item stage holds
-anything, and names ship beside it. The advice is checked: the stage's fix is given once, and after WAIT_S the ledger
-decides. An action of that stage's kinds that ran and left the stage's count where it was raises the stage's alarm and
-is not repeated as advice; a count that moved clears the advice and any alarm. An open alarm is in every tick's note until
-it clears. State: watchdog.json in the project folder, written atomically. The note the lead reads is state["note"]."""
+A measure past its bar is a crossing: a lane parked past 2 h, a pilot exception repeated PILOT_REPEAT times, a land or a
+ship waiting past its hours. Idle slots with tasks queued have no bar of their own. A regressed outcome (the median or p90 past its bar, or no lane
+landed while MIN_N returned) names the item stage most items sit in (parked, held, land), or idle when tasks are queued
+and no item stage holds anything, and names ship beside it. Each crossing names its stage and that stage's fix, once; the
+stage's task goes to the top of the queue (priority urgent), or one new task is captured when the stage has none open.
+The advice is checked after WAIT_S: an action of the stage's kinds that ran and left its count where it was raises the
+stage's alarm and is not repeated as advice; a count that moved clears the advice and any alarm. An open alarm is in every
+tick's note until it clears. State: watchdog.json in the project folder, written atomically. The note the lead reads is
+state["note"]."""
 import json
 import math
 import os
@@ -25,28 +32,37 @@ from sampo import core as c
 
 GAP_S = 1800  # ticks closer together than this are one tick
 WINDOW_DAYS = 1  # the outcome's window: the landings counted, and the lanes landed an hour
-LOOKBACK_DAYS = 7  # the ledger is read this far back, so a lane returned days before it landed is timed
-MEDIAN_BAR_H, P90_BAR_H = 24, 72  # builder-done to on trunk, hours: past either, the outcome regressed
+LOOKBACK_DAYS = 7  # the ledger is read this far back for the landings; open lanes' returns come from their briefs
+MEDIAN_BAR_H, P90_BAR_H = 24, 72  # watchdog defaults (not set by the user): builder-done to on trunk, hours
 MIN_N = 3  # lanes timed (landed, or returned and not landed) before the outcome is judged
 WAIT_S = 2 * GAP_S  # after advice, the watchdog waits this long before the ledger decides
-STAGES = ("parked", "held", "land", "ship", "idle")
-ITEM_STAGES = ("parked", "held", "land")  # the stages whose items are open work; idle and ship are judged apart
+PARKED_BAR_S = 2 * 3600  # the user's bar: a lane parked longer than this is a crossing
+LAND_BAR_H = SHIP_BAR_H = 24  # watchdog defaults: a finished lane or a landed commit waiting longer than this
+PILOT_REPEAT = 3  # the user's bar: the same pilot exception this many times in the window
+STAGES = ("parked", "held", "land", "ship", "idle", "pilot")
+ITEM_STAGES = ("parked", "held", "land")  # the stages whose items are open work; idle, ship and pilot are judged apart
 FIXES = {
     "parked": "unpark or drop the parked lanes: sampo lane list gives each one's stop reason",
     "held": "clear the hold: sampo next names the held task and what holds it",
     "land": "land the finished lanes: sampo next names the oldest waiting one to merge",
     "ship": "ship the landed commits: sampo ship moves main's ship ref forward",
     "idle": "start work on the idle builder slots: sampo next names the task to start",
+    "pilot": "the pilot raises the same exception: fix its cause in the task's log, then rerun it: sampo lane pilot ID",
 }
 # the ledger kinds that record the action each stage's advice names: one of them after the advice means it ran
 ACTS = {"parked": ("lane_builder", "lane_new"), "held": ("task_set", "lane_builder"), "land": ("lane_merge", "land_train"),
-        "ship": ("ship_test",), "idle": ("lane_builder", "lane_new")}
+        "ship": ("ship_test",), "idle": ("lane_builder", "lane_new"), "pilot": ("pilot_done",)}
 OUTCOME_KINDS = ("builder_mark", "lane_landed")
 
 
 def _at(ts):
     d = c.parse_ts(ts)
     return d.timestamp() if d else None
+
+
+def _returned(b):
+    """The epoch of a brief's current builder return (its builder_returned stamp), or None."""
+    return _at(b.meta.get("builder_returned")) if isinstance(b.meta.get("builder_returned"), str) else None
 
 
 def _ids(e):
@@ -67,11 +83,12 @@ def _read(p, kinds, since):
     return c.ledger_events(p, kinds, since=c.iso(since))
 
 
-def outcome_of(evs, now, days=WINDOW_DAYS, closed=()):
+def outcome_of(evs, now, days=WINDOW_DAYS, closed=(), returns=None):
     """{n, landed, returned_open, median_h, p90_h, per_hour, window_h} over ledger dicts. A lane landed in the window is
     timed from its first builder return to its landing (when it has a return before the landing). A lane returned but not
-    landed is timed to now, unless its task is in `closed`. n counts the timed lanes; median_h and p90_h are None with none.
-    per_hour is the lanes landed in the window an hour."""
+    landed is timed to now, unless its task is in `closed`. `returns` ({task: epoch}) is each open lane's current return from
+    its brief: it sets the return of a lane not landed, so a return older than the ledger's read still counts. n counts the
+    timed lanes; median_h and p90_h are None with none. per_hour is the lanes landed in the window an hour."""
     marks = {}
     for e in evs:
         ev, t = e.get("event"), _at(e.get("ts"))
@@ -83,6 +100,13 @@ def outcome_of(evs, now, days=WINDOW_DAYS, closed=()):
                 m.setdefault("returned", t)
             elif ev == "lane_landed":
                 m["landed"] = t
+    for tid, t in (returns or {}).items():
+        if tid not in closed:
+            m = marks.setdefault(tid, {})
+            if "landed" in m:  # a landed lane is timed from its first return: the ledger's, else the brief's
+                m.setdefault("returned", t)
+            else:
+                m["returned"] = t
     since, hours, landed, stuck = now - days * 86400, [], 0, 0
     for tid, m in marks.items():
         if "landed" in m:
@@ -98,6 +122,23 @@ def outcome_of(evs, now, days=WINDOW_DAYS, closed=()):
             "median_h": round(statistics.median(hours), 2) if hours else None,
             "p90_h": round(_p90(hours), 2) if hours else None, "per_hour": round(landed / window_h, 3),
             "window_h": window_h}
+
+
+def pilot_repeats(evs):
+    """(n, task, why) of the most repeated identical pilot exception in these pilot_done events: n is its count, task the
+    last task it hit. (0, None, "") when no exception repeats PILOT_REPEAT times."""
+    seen = {}
+    for e in evs:
+        d = e.get("data") if isinstance(e.get("data"), dict) else {}
+        if d.get("outcome") != "exception":
+            continue
+        why = str(d.get("why") or "")
+        n, _ = seen.get(why, (0, None))
+        seen[why] = (n + 1, e.get("task"))
+    if not seen:
+        return (0, None, "")
+    why, (n, tid) = max(seen.items(), key=lambda kv: kv[1][0])
+    return (n, tid, why) if n >= PILOT_REPEAT else (0, None, "")
 
 
 def verdict(out, census):
@@ -121,6 +162,22 @@ def verdict(out, census):
         stage, count = None, 0
     fix = FIXES[stage] if stage else (None if ship else "no stage holds items: the hours are spent in the builders' own work")
     return {"stage": stage, "count": count, "fix": fix, "ship": ship}
+
+
+def crossings(cen):
+    """The measures past their bars in a census: [(stage, count, why)]. The user's bars: a lane parked past 2 h, a pilot
+    exception repeated PILOT_REPEAT times. The watchdog's defaults: a finished lane or a landed commit waiting past
+    LAND_BAR_H or SHIP_BAR_H hours. Idle slots have no bar of their own: verdict() names them when the outcome regressed."""
+    out = []
+    if cen.get("parked"):
+        out.append(("parked", cen["parked"], "lanes parked past 2 h"))
+    if cen.get("land") and cen.get("land_wait_h", 0) > LAND_BAR_H:
+        out.append(("land", cen["land"], f"the oldest waited {cen['land_wait_h']} h"))
+    if cen.get("ship") and cen.get("ship_wait_h", 0) > SHIP_BAR_H:
+        out.append(("ship", cen["ship"], f"the oldest waited {cen['ship_wait_h']} h"))
+    if cen.get("pilot"):
+        out.append(("pilot", cen["pilot"], f"the same pilot exception repeated {cen['pilot']} times"))
+    return out
 
 
 def effect(adv, count, acted, now):
@@ -178,7 +235,10 @@ def _load(p):
     if not isinstance(st, dict):
         st = {}
     at = st.get("at")
-    return {"at": float(at) if _num(at) else None, "advice": _entries(st.get("advice")), "alarm": _entries(st.get("alarm"))}
+    hoisted = st.get("hoisted")
+    hoisted = {s: v for s, v in hoisted.items() if s in STAGES and isinstance(v, str)} if isinstance(hoisted, dict) else {}
+    return {"at": float(at) if _num(at) else None, "advice": _entries(st.get("advice")), "alarm": _entries(st.get("alarm")),
+            "hoisted": hoisted}
 
 
 def note(p, now):
@@ -194,20 +254,53 @@ def note(p, now):
     return ""
 
 
-def census(p, now, briefs=None):
-    """{parked, held, land, ship, idle, queued}: the counts of the open work, each read once."""
+def census(p, now, briefs=None, pilot=None):
+    """{parked, held, land, land_wait_h, ship, ship_wait_h, idle, queued, pilot, ids}: the counts of the open work and the
+    hours its oldest wait, each read once. pilot is (n, task, why) from pilot_repeats, read from the ledger when None.
+    ids names each stage's tasks: the ones a hoist picks from."""
     from sampo import lanes, recover, selfcheck
     briefs = c.load_briefs(p) if briefs is None else briefs
     open_ = [b for b in briefs if b.status not in c.CLOSED]
     open_ids = {b.id for b in open_}
-    parked = sum(1 for b in open_ if b.meta.get("lane") and lanes.parked(b))
-    held = sum(1 for t in (recover.held(p) or {}) if t in open_ids)
-    land = len(lanes.awaiting_merge(p, briefs))
+    parked = [b.id for b in open_ if b.meta.get("lane") and lanes.parked(b) and now - lanes._stop(b)[1] > PARKED_BAR_S]
+    held = [t for t in (recover.held(p) or {}) if t in open_ids]
+    awaiting_list = lanes.awaiting_merge(p, briefs)
+    awaiting = set(awaiting_list)
+    waits = [now - t for t in (_returned(b) for b in briefs if b.id in awaiting) if t is not None]
     got = selfcheck.unshipped_read(p, now)
     working = lanes._slots(p, briefs)[0]  # (working, done, stalled)
-    queued = sum(1 for b in open_ if b.status == "planned" and not b.meta.get("builder"))
-    return {"parked": parked, "held": held, "land": land, "ship": got[0] if got else 0,
-            "idle": max(0, lanes.builders_cap(p) - len(working)), "queued": queued}
+    queued = [b.id for b in open_ if b.status == "planned" and not b.meta.get("builder")]
+    pn, ptask, _ = pilot if pilot is not None else pilot_repeats(_read(p, ("pilot_done",), now - WINDOW_DAYS * 86400))
+    return {"parked": len(parked), "held": len(held), "land": len(awaiting_list),
+            "land_wait_h": round(max(waits) / 3600, 2) if waits else 0,
+            "ship": got[0] if got else 0, "ship_wait_h": round(got[1] / 3600, 2) if got else 0,
+            "idle": max(0, lanes.builders_cap(p) - len(working)), "queued": len(queued), "pilot": pn,
+            "ids": {"parked": parked, "held": held, "land": [b.id for b in briefs if b.id in awaiting],
+                    "idle": queued, "pilot": [ptask] if pn else []}}
+
+
+def hoist(p, stage, ids, st, briefs, now):
+    """T-6859: the stage's task to the top of the queue (priority urgent, which the queue ranks first): the one hoisted for
+    the stage before while it is open, else the first open one of ids, else one new task (kept by a key naming the stage and
+    the day, so a stage asks once a day). Returns the task's id."""
+    from sampo import cli, eco
+    open_ = {b.id: b for b in briefs if b.status not in c.CLOSED}
+    tid = st["hoisted"].get(stage)
+    if tid not in open_:
+        tid = next((i for i in ids if i in open_), None)
+    if tid is None:
+        day = time.strftime("%Y-%m-%d", time.gmtime(now))
+        b, _ = eco.capture_once(p, f"Throughput: {stage} is past its bar. {FIXES[stage]}", "FIX", "discovered",
+                                key=f"throughput watchdog {stage} {day}")
+        if b.status in c.CLOSED:  # capture_once returns the day's keyed brief even when closed: nothing to hoist
+            st["hoisted"].pop(stage, None)
+            return None
+        tid = b.id
+    cur = open_.get(tid)
+    if cur is None or cur.priority != "urgent":
+        cli.mutate(p, tid, lambda x: x.meta.update(priority="urgent"), "watchdog_hoist", data={"stage": stage})
+    st["hoisted"][stage] = tid
+    return tid
 
 
 def _acted(p, since):
@@ -226,30 +319,40 @@ def _alarm_note(stage, al, n, now):
 
 
 def tick(p, now=None):
-    """The tick's pass: None inside GAP_S of the last one; else the state written (outcome, census, advice, alarm, note)."""
+    """The tick's pass: None inside GAP_S of the last one; else the state written (outcome, census, advice, alarm, hoisted,
+    note). Each crossing and the outcome's regressed stage get their advice once and their task hoisted to the top."""
     now = time.time() if now is None else now
     st = _load(p)
     if st["at"] is not None and 0 <= now - st["at"] < GAP_S:
         return None
     briefs = c.load_briefs(p)
     closed = {b.id for b in briefs if b.status in c.CLOSED}
-    out = outcome_of(_read(p, OUTCOME_KINDS, now - LOOKBACK_DAYS * 86400), now, closed=closed)
+    returns = {b.id: t for b in briefs if b.id not in closed and (t := _returned(b)) is not None}
+    out = outcome_of(_read(p, OUTCOME_KINDS, now - LOOKBACK_DAYS * 86400), now, closed=closed, returns=returns)
     cen = census(p, now, briefs)
     check_advice(st, cen, _acted(p, {s: a["at"] for s, a in st["advice"].items()}), now)
     notes, v = [], verdict(out, cen)
+    found = {}  # stage: (count, why), in order
+    for stage, count, why in crossings(cen):
+        found.setdefault(stage, (count, why))
     if v:
-        said = []
-        for stage, count in ((v["stage"], v["count"]), ("ship", v["ship"])):
-            if stage and count:
-                fix = advise(st, stage, count, now)
-                if fix is None:
-                    fix = ("its alarm is open, below" if stage in st["alarm"]
-                           else "advice is out; watching whether its count moves")
-                said.append(f"{count} item(s) at {stage}: {fix}")
-        body = "; ".join(said) or v["fix"]
         notes.append(f"throughput regressed: builder-done to on trunk median {out['median_h']} h, p90 {out['p90_h']} h "
-                     f"(bars {MEDIAN_BAR_H} h, {P90_BAR_H} h); {out['landed']} landed in {out['window_h']} h, "
-                     f"{out['returned_open']} returned and not landed: {body}")
+                     f"(watchdog defaults {MEDIAN_BAR_H} h and {P90_BAR_H} h, not set by you); {out['landed']} landed in "
+                     f"{out['window_h']} h, {out['returned_open']} returned and not landed")
+        if v["stage"]:
+            found.setdefault(v["stage"], (v["count"], "the builder-done hours regressed"))
+        if v["ship"]:
+            found.setdefault("ship", (v["ship"], "named beside the regression"))
+    for stage, (count, why) in found.items():
+        fix = advise(st, stage, count, now)
+        if fix is None:
+            fix = "its alarm is open, below" if stage in st["alarm"] else "advice is out; watching whether its count moves"
+        try:
+            tid = hoist(p, stage, cen["ids"].get(stage, []), st, briefs, now)
+            moved = f"{tid} is at the top of the queue" if tid else "no open task to hoist (today's keyed task is closed)"
+        except Exception as e:  # a hoist that fails never costs the tick's note
+            moved = f"not hoisted ({c.fit(c.plain(str(e)), 120)})"
+        notes.append(f"{count} item(s) at {stage} ({why}): {fix}; {moved}")
     notes += [_alarm_note(s, al, cen.get(s, 0), now) for s, al in st["alarm"].items()]
     st.update({"at": now, "outcome": out, "census": cen, "note": notes})
     c.write_atomic(_path(p), json.dumps(st, indent=1, sort_keys=True))
