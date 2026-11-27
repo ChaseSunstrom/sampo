@@ -96,12 +96,13 @@ class CloseFieldsTrailer(LandCase):
                          f"Review fixes replace the first close lines of a lane ({tid})")
 
     def test_trailers_older_than_the_walk_are_not_read(self):  # T-5496
-        """The walk is bounded: trailers more than TRAILER_WALK commits behind the tip are not read, so the lane is a
-        hand close (no older commit reaches the land from another task's history)."""
+        """The walk is bounded: trailers more than TRAILER_WALK commits behind the tip are not read, so the lane closes
+        from its own newest subject (T-6524), not from the trailers under it."""
         tid = self.trailered_lane(TRAILERS, then=(FIX,) * lanes.TRAILER_WALK)
         r = self.land()
-        self.assertNotEqual(self.brief(tid).status, "done", r.stdout + r.stderr)
-        self.assertRegex(r.stdout, rf"(?m)^  hand close {tid}: .*close fields")
+        self.assertEqual(self.brief(tid).status, "done", r.stdout + r.stderr)
+        self.assertNotIn("commit trailers", self.log(), "the older trailers are beyond the walk")
+        self.assertIn(f"- Fix a typo ({tid}).", self.log())
 
     def test_a_trunk_merge_at_the_tip_keeps_the_trailers(self):  # T-5513
         """A builder merges the build branch into its lane right before reporting, so the tip is a merge; the trailers
@@ -127,7 +128,7 @@ class CloseFieldsTrailer(LandCase):
         self.assertEqual(self.git("log", "-1", "--format=%s"), f"Brief lines ({tid})")
 
     def test_a_lane_whose_tip_carries_no_trailers_is_still_a_hand_close(self):
-        tid = self.trailered_lane("Lane work ({tid})\n\nNo close lines in this message.\n")
+        tid = self.trailered_lane("Lane work\n\nNo close lines in this message.\n")  # no task id: no subject line either (T-6524)
         r = self.land()
         self.assertNotEqual(self.brief(tid).status, "done", r.stdout + r.stderr)
         self.assertRegex(r.stdout, rf"(?m)^  hand close {tid}: .*close fields")
@@ -135,8 +136,8 @@ class CloseFieldsTrailer(LandCase):
 
     def test_a_stacked_lane_takes_no_lower_lane_trailers(self):  # T-5496
         """A lane stacked on a lower lane of the same train has the lower lane's commits in its base..tip range. Their
-        CHANGELOG names no task, so without the check the stacked lane would publish it under its own id. It is a hand
-        close instead: the lower lane's line is not the stacked lane's."""
+        CHANGELOG names no task, so without the check the stacked lane would publish it under its own id. Its own
+        subject (T-6524) is its line, and the lower lane's line is not the stacked lane's."""
         self.trailered_lane(NO_ID)
         tid = self.lane(2, "d.txt", when=OLD, checked=False)
         path = os.path.join(self.tmp, "lane2")
@@ -150,8 +151,9 @@ class CloseFieldsTrailer(LandCase):
         self.record_clean_run(tid)
         self.audited(tid)
         r = self.land()
-        self.assertNotEqual(self.brief(tid).status, "done", r.stdout + r.stderr)
-        self.assertRegex(r.stdout, rf"(?m)^  hand close {tid}: ")
+        self.assertEqual(self.brief(tid).status, "done", r.stdout + r.stderr)
+        self.assertIn(f"- Stacked work ({tid}).", self.log())
+        self.assertNotIn("names no task", self.log(), "the lower lane's line is not the stacked lane's")
 
     def test_a_trailer_with_a_link_is_refused_and_the_walk_stops_there(self):  # T-5496
         """A newest trailer that holds a URL is refused as a brief's Close field would be, and the older trailers under
@@ -176,22 +178,25 @@ class CloseFieldsTrailer(LandCase):
         self.assertRegex(r.stdout, rf"(?m)^  hand close {tid}: ")
 
     def test_a_bullet_close_line_is_not_taken(self):  # T-5496
-        tid = self.trailered_lane(BULLET)
+        tid = self.trailered_lane(BULLET)  # the lane closes from its subject (T-6524), never from the bullet
         r = self.land()
-        self.assertNotEqual(self.brief(tid).status, "done", r.stdout + r.stderr)
-        self.assertRegex(r.stdout, rf"(?m)^  hand close {tid}: ")
+        self.assertEqual(self.brief(tid).status, "done", r.stdout + r.stderr)
+        self.assertNotIn("closes from a bullet", self.log())
+        self.assertIn(f"- Lane work ({tid}).", self.log())
 
     def test_a_quoted_close_line_is_not_taken(self):  # T-5496
-        tid = self.trailered_lane(QUOTE)
+        tid = self.trailered_lane(QUOTE)  # the lane closes from its subject (T-6524), never from the quote
         r = self.land()
-        self.assertNotEqual(self.brief(tid).status, "done", r.stdout + r.stderr)
-        self.assertRegex(r.stdout, rf"(?m)^  hand close {tid}: ")
+        self.assertEqual(self.brief(tid).status, "done", r.stdout + r.stderr)
+        self.assertNotIn("closes from a quote", self.log())
+        self.assertIn(f"- Lane work ({tid}).", self.log())
 
     def test_a_close_line_inside_a_fence_is_not_taken(self):  # T-5496
-        tid = self.trailered_lane(FENCED)
+        tid = self.trailered_lane(FENCED)  # the lane closes from its subject (T-6524), never from the fence
         r = self.land()
-        self.assertNotEqual(self.brief(tid).status, "done", r.stdout + r.stderr)
-        self.assertRegex(r.stdout, rf"(?m)^  hand close {tid}: ")
+        self.assertEqual(self.brief(tid).status, "done", r.stdout + r.stderr)
+        self.assertNotIn("closes from a fence", self.log())
+        self.assertIn(f"- Lane work ({tid}).", self.log())
 
     def test_a_session_trailer_after_the_close_lines_is_no_obstacle(self):  # T-5496
         """A commit's Claude-Session trailer follows its close lines; the close lines still close the lane."""
@@ -224,8 +229,8 @@ class LaneTrailerWalk(ForemanTestCase):
 
     def test_a_trailered_commit_before_the_base_is_not_read(self):  # T-5496
         """A trunk commit with trailers, then the lane's base, then a fix without them: no trailers are the lane's."""
-        path = self.commits(TRAILERS, FIX)
-        self.assertEqual(lanes.lane_trailers(path, self.rev(path, "HEAD~1"), TID), {})
+        path = self.commits(TRAILERS, FIX)  # T-6524: the fix's subject, not trunk's trailers, is the lane's line
+        self.assertEqual(lanes.lane_trailers(path, self.rev(path, "HEAD~1"), TID), {"changelog": f"Fix a typo ({TID})."})
 
     def test_the_trailers_after_the_base_are_read(self):  # T-5496
         path = self.commits(FIX, TRAILERS)

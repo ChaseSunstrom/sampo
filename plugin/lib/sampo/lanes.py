@@ -4043,7 +4043,52 @@ def _names_task(fields, tid):
     return all(not close_line(fields[k], k, tid)[1] for k in ("changelog", "title") if k in fields)
 
 
-def lane_trailers(path, base, tid):
+_SUBJECT_SKIP = re.compile(r"(?i)(?:fix review findings\b|changelog\s*:|revert\b)")  # T-6524: commits that name no line
+_CHANGELOG_LINE = re.compile(r"(?m)^[*_`]*CHANGELOG[*_`]*[ \t]*:")  # T-6524: a CHANGELOG line at column 0, dropped or not
+
+
+def _subject_of(msg):
+    """T-6524: a commit message's first line, stripped."""
+    return msg.lstrip("\n").split("\n", 1)[0].strip()
+
+
+def _subject_changelog(msgs, tid):
+    """T-6524: the CHANGELOG line of a lane none of whose commits carries a CHANGELOG line: the newest commit subject (msgs
+    run newest first) that ends in this task's id and is neither a 'Fix review findings', a 'Changelog:' nor a 'Revert'
+    commit, nor an empty one once its id is taken off, through close_line's checks. A refused subject gives {} (the old
+    refusal), so the older commits are not read."""
+    for msg in msgs:
+        subject = _subject_of(msg)
+        if not re.search(rf"\({re.escape(tid)}\)\W*$", subject):
+            continue
+        stripped = re.sub(rf"\s*\({re.escape(tid)}\)\W*$", "", subject)
+        if not stripped or _SUBJECT_SKIP.match(stripped):
+            continue
+        line, why = close_line(subject, "changelog", tid)
+        # T-6524: markup and instruction-like text are refused on the line close_line writes (escapes and spaces gone), never the raw
+        # subject; markup is refused here only, since close_line's explicit callers may hold angle brackets
+        if why or _TAG.search(line) or c.defang(line) != line:
+            return {}
+        return {"changelog": line}
+    return {}
+
+
+def _older_changelog(msgs, tid):
+    """T-6524: the CHANGELOG of the newest commit in msgs (newest first) that carries one: {'changelog': line} when it names
+    this task through _names_task, {} when it names another or a refused block stands in its way, None when no commit has
+    a CHANGELOG line, so the subject is read instead."""
+    for msg in msgs:
+        fields = _commit_close(msg)
+        if fields is None:
+            continue
+        if not fields:
+            return {}
+        if fields.get("changelog") or _CHANGELOG_LINE.search(msg):
+            return {"changelog": fields["changelog"]} if fields.get("changelog") and _names_task(fields, tid) else {}
+    return None
+
+
+def lane_trailers(path, base, tid, from_subject=True):
     """T-5496: the close fields a builder's commits carry as trailers (their message's CHANGELOG, TITLE, LESSON,
     NUMBERS, DOCS and WHY-NOT-CAUGHT lines, read as a report's close block is), so a lane closes in the land with no
     Close fields on its brief. The newest commit that has close lines decides: it gives them when its CHANGELOG names this
@@ -4051,18 +4096,36 @@ def lane_trailers(path, base, tid):
     lane's trailers. Read on the first-parent chain without merges from the lane's base (its recorded start point, a
     commit id; anything else is not passed to git) to its tip, at most TRAILER_WALK commits back: a fix commit without
     trailers keeps the earlier ones, and a trunk merge at the tip (T-5513) is skipped. With no base only the tip is
-    read. {} when none says, or the lane is gone. The same redaction and checks apply."""
+    read. {} when none says, or the lane is gone. The same redaction and checks apply.
+    T-6524: when no commit of the walk has a CHANGELOG line, the line is the newest qualifying commit subject
+    (_subject_changelog), so a builder that wrote no trailers still closes its lane in the land; a LESSON-only commit keeps
+    its own lines and takes the line too, unless its subject names another task. Only a base-bounded read derives it.
+    from_subject=False keeps the trailers alone, for a caller that writes them back (add_trailers, the local run's return)."""
     if not path or not os.path.isdir(path):
         return {}
     if not re.fullmatch(r"[0-9a-f]{7,64}", base or ""):
         base = ""
     walk, rng = (TRAILER_WALK, f"{base}..HEAD") if base else (1, "HEAD")
     out = c._git(path, "log", "--no-merges", "--first-parent", f"-{walk}", "--format=%B%x00", rng, timeout=10, fail="")
-    for msg in out.split("\x00"):
+    msgs = out.split("\x00")
+    derive = from_subject and bool(base)  # T-6524: a subject is read only where the base bounds the lane's commits
+    for i, msg in enumerate(msgs):
         fields = _commit_close(msg)
-        if fields is not None:
+        if fields is None:
+            continue
+        if not fields:  # T-6524: a block with prose after it is refused, and the walk stops here: no subject past it
+            return {}
+        if fields.get("changelog") or not derive:
             return fields if _names_task(fields, tid) else {}
-    return {}
+        # T-6524: close lines with no CHANGELOG (a LESSON, say) are the lane's own unless their subject names another task;
+        # an older commit's own CHANGELOG line is the lane's line, else the newest qualifying subject; the lines are kept
+        if _CHANGELOG_LINE.search(msg) or set(re.findall(r"\((T-\d{4,})\)", _subject_of(msg))) - {tid}:
+            return {}  # a CHANGELOG line the defang check dropped still stops the walk, as before (test_close_fields_trailer)
+        older = _older_changelog(msgs[i + 1:], tid)
+        if older is None:
+            return {**fields, **_subject_changelog(msgs, tid)}
+        return {**fields, **older} if older else {}
+    return _subject_changelog(msgs, tid) if derive else {}
 
 
 def close_text(fields):
@@ -4072,6 +4135,7 @@ def close_text(fields):
 
 CLOSE_CAPS = {"title": 120, "changelog": 400}  # a commit subject; a CHANGELOG line
 _LINK = re.compile(r"(?i)\b(?:https?|ftp|file|ssh|git)://|\bwww\.|\]\(|<[a-z][\w+.-]*:")
+_TAG = re.compile(r"</?[a-zA-Z][^<>]*>")  # T-6524: an HTML tag, open or close
 _ESC = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)?|.)")  # CSI, OSC, any other escape
 
 
@@ -6072,7 +6136,7 @@ def add_trailers(b, lane):
     base = str(m.get("base") or "")
     if not lane or not os.path.isdir(lane) or not re.fullmatch(r"[0-9a-f]{7,64}", base):
         return False
-    if lane_trailers(lane, base, b.id):
+    if lane_trailers(lane, base, b.id, from_subject=False):  # T-6524: a subject is not a builder's close line
         return False
     own = _git(lane, "rev-list", "--count", "--no-merges", f"{base}..HEAD")
     if own.returncode or own.stdout.strip() in ("", "0") or _git(lane, "rev-parse", "-q", "--verify", "HEAD^2").returncode == 0:
@@ -7084,7 +7148,7 @@ def local_run(p, b):
         return rc or 1
 
     def back(x):
-        got = lane_trailers(lane, x.meta.get("base"), x.id)
+        got = lane_trailers(lane, x.meta.get("base"), x.id, from_subject=False)  # T-6524: the brief takes trailers only
         if got and not x.section(CLOSE_FIELDS).strip():
             x.set_section(CLOSE_FIELDS, close_text(got))
         x.meta["builder_returned"] = c.now()

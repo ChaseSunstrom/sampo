@@ -9570,7 +9570,7 @@ def _tip_fields(pl):
         lane = str(b.meta.get("lane") or "") if b else ""
         if not lane or b.status in c.CLOSED or os.path.realpath(lane) != cwd:
             return {}
-        return slanes.lane_trailers(lane, "", b.id)
+        return slanes.lane_trailers(lane, "", b.id, from_subject=False)  # T-6524: the stop writes trailers only; the land derives the subject
     except Exception:  # bookkeeping: never the subagent's own event
         log_error("close fields", _tb())
         return {}

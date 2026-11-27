@@ -5648,12 +5648,23 @@ def _close_gaps(b, ptier=None):
     from sampo import cli
     from sampo import lanes
     proof = [g] if (g := b.proof_gap()) else []
-    f = lanes.close_fields(b.section(lanes.CLOSE_FIELDS)) or lanes.lane_trailers(
-        b.meta.get("lane") or "", b.meta.get("base") or "", b.id)  # T-5496: the commits' trailers, if the brief has none
+    f, _ = _close_record(b, b.meta.get("lane") or "", b.id)  # T-5496 / T-6524: the brief's fields, then the lane's for the rest
     if not f.get("changelog"):
         return proof + ["no CHANGELOG line in its Close fields"]
     return proof + cli._field_gaps(b, SimpleNamespace(docs=f.get("docs"), numbers=f.get("numbers"), lesson=f.get("lesson"),
                                                       why_not_caught=f.get("why_not_caught")), ptier)
+
+
+def _close_record(b, path, tid):
+    """T-6524: the close fields a close writes, and the brief's own. The brief's Close fields win; a brief with no CHANGELOG
+    line takes the lane's for what it lacks (its commits' trailers, or the newest qualifying subject when none says), so
+    the land writes the line instead of leaving a hand close. Returns (fields, brief): brief is the brief's own fields
+    ({} when it has none)."""
+    from sampo import lanes
+    brief = lanes.close_fields(b.section(lanes.CLOSE_FIELDS)) or {}
+    if brief.get("changelog"):
+        return brief, brief
+    return {**lanes.lane_trailers(path, b.meta.get("base") or "", tid), **brief}, brief
 
 
 def _brief_hash(b):
@@ -5979,10 +5990,9 @@ def _close(p, main, tid, settled=None, commit_wait=None):
     b = cli.need_brief(p, tid)
     path = b.meta.get("lane") or ""
     if b.status == "done" and _commit_pending(b):  # T-5368: its criteria passed in an earlier land; the commit waited
-        brief_fields = lanes.close_fields(b.section(lanes.CLOSE_FIELDS))
-        f = brief_fields or lanes.lane_trailers(path, b.meta.get("base") or "", tid)  # T-5496: the lane's trailers, as at the close
+        f, brief = _close_record(b, path, tid)  # T-5496 / T-6524: the brief's fields, the lane's for the rest, as at the close
         title = lanes.close_line(f.get("title"), "title", tid)[0] or lanes.close_line(b.title, "title", tid)[0]
-        why, out = _commit_close(p, tid, title, path, _wait(commit_wait), "" if brief_fields else f.get("changelog", ""))
+        why, out = _commit_close(p, tid, title, path, _wait(commit_wait), "" if brief.get("changelog") else f.get("changelog", ""))
         if why:
             return why, ""
         return _finish_close(p, main, tid, path, title, out, 0.0)
@@ -5994,8 +6004,7 @@ def _close(p, main, tid, settled=None, commit_wait=None):
         return "", f"{b.title} — already closed in its lane"
     sha = _git(path, "rev-parse", "--short", "HEAD").stdout.strip() if path else ""
     last = float(_git(path, "log", "-1", "--format=%ct").stdout.strip() or 0) if path else 0.0
-    brief_fields = lanes.close_fields(b.section(lanes.CLOSE_FIELDS))
-    f = brief_fields or lanes.lane_trailers(path, b.meta.get("base") or "", tid)  # T-5496: no Close fields: trailers
+    f, brief = _close_record(b, path, tid)  # T-5496 / T-6524: the brief's fields, the lane's trailers or subject for the rest
     if not f.get("changelog"):
         if "close lines not stored" in b.section("Log"):  # T-4599: the stop hook saw lines the tail rule refused
             return _gate_refused(p, tid, "close:fields", "no close fields on its brief (its builder's report had close lines, "
@@ -6026,7 +6035,7 @@ def _close(p, main, tid, settled=None, commit_wait=None):
     why_arg = [] if own else [f"--why-not-caught={f['why_not_caught']}"]
     # T-5496: finish reads only its brief's Close fields, so a trailer's lines go to it as flags
     keys = ("changelog", "lesson", "numbers", "docs")
-    tip = [] if brief_fields else [f"--{k.replace('_', '-')}={f[k]}" for k in keys if f.get(k)]
+    tip = [f"--{k.replace('_', '-')}={f[k]}" for k in keys if f.get(k) and not brief.get(k)]
     kinds, run = _settle_mechanical(p, tid, sha)  # T-5535: the audits are fresh, so the gaps a hand close would settle are settled here
     run_arg = ["--run", run] if run else []
     t_finish = time.monotonic()  # T-4600: the close's wall time, lock wait included, beside the steps the finish itself reports
@@ -6056,7 +6065,7 @@ def _close(p, main, tid, settled=None, commit_wait=None):
     # proved and done, and the finish wrote the mark that its commit is owed with the done itself (T-5368: a crash
     # between the two left the task done and its CHANGELOG line never committed); a land that can't take the lock now
     # leaves the commit to the next
-    why, out2 = _commit_close(p, tid, title, path, _wait(commit_wait), "" if brief_fields else f["changelog"])
+    why, out2 = _commit_close(p, tid, title, path, _wait(commit_wait), "" if brief.get("changelog") else f["changelog"])
     if why:
         return why, ""
     if kinds and settled is not None:  # T-5535: counted once it has closed, not when it settled
