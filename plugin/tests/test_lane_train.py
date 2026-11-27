@@ -96,6 +96,28 @@ class Train(TrainCase):
         self.assertEqual(sorted(r["task"] for r in lanes.pm_records(p).values()), sorted(ids),
                          "each merge waits for the behind verify, which reverts a red one")
 
+    def test_a_live_land_closes_its_leftovers_wide_whatever_the_load(self):
+        """T-5444: a live land's close waives the affected re-run (the behind suite judges the merge), so its leftovers
+        run LEFTOVER_CLOSERS at once even on a loaded host; a gated land keeps the load's budget (T-5912). Load 40 on 16
+        CPUs is the 2026-11-26 land (25-50 in runner.err), where the budget gave 1: one close at a time, 25-47 s each."""
+        p = object()
+        with mock.patch("os.cpu_count", return_value=16), mock.patch("os.getloadavg", return_value=(40.0, 0, 0)):
+            with mock.patch.object(train, "live_mode", return_value=True):
+                self.assertEqual(train._close_par(p), train.LEFTOVER_CLOSERS)
+            with mock.patch.object(train, "live_mode", return_value=False):
+                self.assertEqual(train._close_par(p), 1)
+
+    def test_a_live_land_of_100_leftover_closes_fits_the_30_minute_budget(self):
+        """T-5444: the request is 100+ lanes landed in under 30 minutes. A model, not a measurement: at the 47 s the
+        slowest close took under load 40 (25-47 s), 100 closes one at a time take 78 min; at the live width they take
+        ceil(100 / width) waves, inside 30 min. The end-to-end land on the real repo is the measurement still owed."""
+        p = object()
+        with mock.patch("os.cpu_count", return_value=16), mock.patch("os.getloadavg", return_value=(40.0, 0, 0)):
+            with mock.patch.object(train, "live_mode", return_value=True):
+                width = train._close_par(p)
+        self.assertGreater(100 * 47, 30 * 60, "one close at a time would miss the budget")
+        self.assertLessEqual(-(-100 // width) * 47, 30 * 60, f"{width} at a time: the 100 closes must fit 30 min")
+
     def test_live_land_never_lands_a_tree_that_does_not_compile(self):
         from sampo import train
         self.fm("lane", "mode", "live")

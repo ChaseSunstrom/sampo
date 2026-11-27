@@ -4824,9 +4824,14 @@ class _Closer:
 LEFTOVER_CLOSERS = 3  # T-5912: the most leftover closes that run at once (one per 4 cores the host has idle, at least one)
 
 
-def _close_par():
+def _close_par(p=None):
     """T-5912: how many leftover closes may run at once: one per 4 cores that are idle now (the load average's one-minute
-    figure against the CPU count), 1 to LEFTOVER_CLOSERS. The host is shared (up to ~100 agents): a loaded one gets one."""
+    figure against the CPU count), 1 to LEFTOVER_CLOSERS. The host is shared (up to ~100 agents): a loaded one gets one.
+    T-5444: a live land's close is light (the behind suite judges the merge, the close waives its affected re-run), so
+    its leftovers run LEFTOVER_CLOSERS at once whatever the load: at load 25-50 on 16 CPUs the budget gave one, and 100
+    leftovers closed one at a time, 25-47 s each."""
+    if p is not None and live_mode(p):
+        return LEFTOVER_CLOSERS
     try:
         room = (os.cpu_count() or 4) - os.getloadavg()[0]
     except (OSError, AttributeError):
@@ -4837,7 +4842,7 @@ def _close_par():
 def _land(p, main, batch):
     """T-4718: the trains defer their background verify; it starts after the ship (or, whatever happens, at the end)."""
     owed = [False]
-    closer = _Closer(_close_par())
+    closer = _Closer(_close_par(p))
     try:
         return _land_trains(p, main, batch, owed, closer)
     finally:
@@ -4968,7 +4973,7 @@ def _land_trains(p, main, batch, owed, closer=None):
         in front of it. One batch each: a stop's trim and a restart's drain act between batches. A leftover the closer
         has already is not queued twice."""
         drained[0] = True
-        closer.set_par(_close_par())  # the load at the drain, not at the land's start: a land lasts hours
+        closer.set_par(_close_par(p))  # the load at the drain, not at the land's start: a land lasts hours
         for t in left:
             to_close([t], leftover=True)
 

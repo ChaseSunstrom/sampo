@@ -1899,7 +1899,7 @@ class LeftoverBase(test_lane_land.LandCase):
             finally:
                 events.append(("trained", list(ids)))
         with self.in_project(), contextlib.redirect_stderr(err), mock.patch.object(train, "_close", closing), \
-                mock.patch.object(train, "train", trained), mock.patch.object(train, "_close_par", par if callable(par) else (lambda: par)), \
+                mock.patch.object(train, "train", trained), mock.patch.object(train, "_close_par", (lambda *a: par()) if callable(par) else (lambda *a: par)), \
                 mock.patch.object(train, "KNOWN_RED_POLL_S", 0.0), \
                 mock.patch.object(train, "_known_red", known or (lambda main, classes: {})):
             got = train.land(self.p, self.repo, 1)
