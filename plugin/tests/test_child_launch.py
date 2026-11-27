@@ -378,6 +378,9 @@ ALLOWED = {
                               "user settings only, an empty strict MCP config, dontAsk with no shell (Read, Grep, Glob and "
                               "Edit/Write scoped to the lane, .git and ~/.claude denied), the credential deny rules, and a "
                               "refusal when the lane's config differs from main's",
+    "lanepilot.py::judge_declines": "the pilot's judge of a declined fix round (T-6570): the reviewer agent, read-only (Read, "
+                                    "Grep, Glob; Bash, Edit, Write and the web denied) in the lane, ideas.harden, ideas.child_env, "
+                                    "a $0.50 cap; it starts no edit (its environment is the fix session's, see T-6861)",
     "pilotsig.py::claude_found": "asks whether claude_cmd() finds a program; nothing starts",
     "pilotsig.py::words": "names the program in a message; nothing starts",
     "plugins.py::_claude": "`claude plugin ...` (the subcommand is a variable, the plugin CLI): starts no model session",

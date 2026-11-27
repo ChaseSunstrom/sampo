@@ -32,6 +32,23 @@ def git(lane, *a):
     subprocess.run(["git", "-C", lane, "-c", "user.name=t", "-c", "user.email=t@t", *a], check=True, capture_output=True)
 
 
+if "-p" in args and "lane pilot judge" in args[args.index("-p") + 1]:  # T-6570: the judge of a declined fix round
+    import re
+    with open(os.environ["STUB_LOG"], "a") as f:
+        f.write(json.dumps({"kind": "judge", "cwd": os.getcwd(), "prompt": args[args.index("-p") + 1],
+                            "args": args, "disable_mds": os.environ.get("CLAUDE_CODE_DISABLE_CLAUDE_MDS")}) + "\n")
+    verdict = os.environ.get("STUB_JUDGE", "none")
+    lines = []
+    for n in re.findall(r"^F(\d+): ", args[args.index("-p") + 1], re.M):
+        if verdict == "UPHELD":
+            lines.append(f"F{n}: UPHELD")
+        elif verdict == "REJECTED":
+            lines.append(f"F{n}: REJECTED the a.py:3 check still fails on empty input")
+        elif verdict == "CONFLICT":  # a rejection, then an upheld line for the same finding: the rejection stands
+            lines.append(f"F{n}: REJECTED the a.py:3 check still fails on empty input")
+            lines.append(f"F{n}: UPHELD")
+    print(json.dumps({"result": "\n".join(lines), "total_cost_usd": 0.05}))
+    sys.exit(0)
 if os.environ.get("FOREMAN_DRIVE_TASK"):  # the fix session
     lane = os.getcwd()
     with open(os.environ["STUB_LOG"], "a") as f:
@@ -125,7 +142,9 @@ if os.environ.get("FOREMAN_DRIVE_TASK"):  # the fix session
             f.write("z\n")
         git(os.path.join(lane, "vendor", "x"), "add", "f")
         git(os.path.join(lane, "vendor", "x"), "commit", "-q", "-m", "inner")
-    print(json.dumps({"result": "done", "total_cost_usd": 0.4}))
+    # T-6570: "decline" is a session that edits nothing and answers with its reasons (the judge's input)
+    answer = "I declined it: the input is never empty, so the edge case cannot happen." if mode == "decline" else "done"
+    print(json.dumps({"result": answer, "total_cost_usd": 0.4}))
     sys.exit(0)
 stdin = sys.stdin.read()
 lens = next(l for l in stdin.splitlines() if l.startswith("Review only the lens: "))[22:].strip()
@@ -136,10 +155,16 @@ try:
     bad = open(os.path.join(lane, "bad.txt")).read().split()
 except OSError:
     bad = []
-if lens in bad:
+if "mixed:" + lens in bad:  # T-6570: a changes-needed lens with a MEDIUM finding and a LOW one beside it
+    print(f"## {lens}: changes needed\n- HIGH a.py:3 the thing breaks on empty input\n- LOW a.py:9 a nit")
+elif "many:" + lens in bad:  # T-6570: more blocking findings than a fix session is shown (FIX_FINDINGS)
+    print(f"## {lens}: changes needed\n" + "\n".join(f"- HIGH a.py:{i} the thing breaks on empty input" for i in range(1, 22)))
+elif lens in bad:
     print(f"## {lens}: changes needed\n- HIGH a.py:3 the thing breaks on empty input")
 elif "low:" + lens in bad:
     print(f"## {lens}: ok\n- LOW a.py:9 a nit")
+elif "lowstuck:" + lens in bad:  # T-6570: a lens whose heading says changes needed but whose only finding is LOW
+    print(f"## {lens}: changes needed\n- LOW a.py:9 a nit")
 else:
     print(f"## {lens}: ok")
 '''
@@ -253,6 +278,111 @@ class OneRound(FixCase):
         self.assertIn("no shell", prompt)
         self.assertIn("The pilot commits your edits", prompt)
         self.assertNotIn("runs the checks", prompt, "the pilot runs no check after the session: the prompt promises none")
+
+
+class DeclinedAll(FixCase):
+    """T-6570 (T-6524): a fix session that makes no commit and declines every finding in its words. One judge reads the
+    findings and the declines in the lane; an upheld decline of every finding accepts the lane, anything else keeps
+    changes_asked with the judge's line (nothing relays it otherwise)."""
+    fix = "decline"
+
+    def judged(self, verdict):
+        return mock.patch.dict(os.environ, {"STUB_JUDGE": verdict})
+
+    def test_an_upheld_decline_of_every_finding_accepts_the_lane(self):
+        with self.judged("UPHELD"):
+            r = self.pilot()
+        self.assertEqual(r["outcome"], "accepted", r)
+        self.assertEqual(len(self.kinds("fix")), 1, "the one fix session: it declined, it made no commit")
+        judged = self.kinds("judge")
+        self.assertEqual(len(judged), 1, "one judge for the declined round")
+        # the judge never runs in the lane: the lane's CLAUDE.md would load as memory (T-6570 review, HIGH): an empty
+        # scratch folder, the lane as --add-dir, and CLAUDE.md loading switched off for the child
+        self.assertNotEqual(os.path.realpath(judged[0]["cwd"]), os.path.realpath(self.lane_path), "not in the lane")
+        add = judged[0]["args"].index("--add-dir")
+        self.assertEqual(os.path.realpath(judged[0]["args"][add + 1]), os.path.realpath(self.lane_path), "reads the lane")
+        self.assertEqual(judged[0]["disable_mds"], "1", "the lane's CLAUDE.md does not load")
+        self.assertIn("F1: edge: HIGH a.py:3", judged[0]["prompt"], "the finding it judges")
+        self.assertIn("I declined it", judged[0]["prompt"], "the decline it judges")
+        self.assertIn("--tools", judged[0]["args"])
+        self.assertTrue(self.accepted())
+        self.assertNotIn("changes_asked", self.brief().meta)
+        self.assertEqual([e["data"]["verdict"] for e in self.events("pilot_judge")], ["upheld"])
+
+    def test_a_rejected_decline_keeps_changes_asked_with_the_judges_reason(self):
+        with self.judged("REJECTED"):
+            r = self.pilot()
+        self.assertEqual(r["outcome"], "exception", r)
+        self.assertIn("the judge did not uphold F1: the a.py:3 check still fails on empty input", r["reason"])
+        self.assertEqual(len(self.kinds("judge")), 1)
+        self.assertFalse(self.accepted())
+        self.assertEqual(self.brief().meta.get("changes_asked"), "lane-pilot")
+        self.assertEqual([e["data"]["verdict"] for e in self.events("pilot_judge")], ["rejected"])
+
+    def test_a_judge_that_gives_no_verdict_on_a_decline_keeps_changes_asked(self):
+        with self.judged("none"):
+            r = self.pilot()
+        self.assertEqual(r["outcome"], "exception", r)
+        self.assertIn("the judge gave no verdict for finding F1", r["reason"])
+        self.assertFalse(self.accepted())
+        self.assertEqual(self.brief().meta.get("changes_asked"), "lane-pilot")
+
+    def test_a_rejection_then_an_upheld_line_for_a_decline_is_not_upheld(self):
+        # the judge's last word must not overrule its rejection: a conflicting pair fails closed
+        with self.judged("CONFLICT"):
+            r = self.pilot()
+        self.assertEqual(r["outcome"], "exception", r)
+        self.assertIn("the judge did not uphold F1", r["reason"])
+        self.assertFalse(self.accepted())
+        self.assertEqual(self.brief().meta.get("changes_asked"), "lane-pilot")
+        self.assertEqual([e["data"]["verdict"] for e in self.events("pilot_judge")], ["rejected"])
+
+
+class DeclinedWithALowOnlyLens(FixCase):
+    """T-6570: the judge reads the MEDIUM-or-worse findings only. A stuck lens whose findings are all LOW is one the
+    judge never read, so no ok audit may be recorded for it and the lane is not accepted on the judge's word."""
+    fix = "decline"
+    bad = "edge lowstuck:intent"
+
+    def test_a_lens_the_judge_never_read_is_not_accepted_on_an_upheld_decline(self):
+        with mock.patch.dict(os.environ, {"STUB_JUDGE": "UPHELD"}):
+            r = self.pilot()
+        self.assertNotEqual(r["outcome"], "accepted", r)
+        self.assertFalse(self.accepted())
+        self.assertEqual(self.brief().meta.get("changes_asked"), "lane-pilot")
+        self.assertEqual(self.kinds("judge"), [], "no judge for findings it cannot see whole")
+
+
+class DeclinedWithAMixedLens(FixCase):
+    """T-6570: a stuck lens with a MEDIUM and a LOW finding. The judge reads blocking findings only, so the LOW one would
+    be accepted unread: no judge, no ok audit, the lane stays changes_asked."""
+    fix = "decline"
+    bad = "mixed:edge"
+
+    def test_a_decline_of_a_lens_with_a_low_finding_beside_its_blocking_one_is_not_judged(self):
+        with mock.patch.dict(os.environ, {"STUB_JUDGE": "UPHELD"}):
+            r = self.pilot()
+        self.assertNotEqual(r["outcome"], "accepted", r)
+        self.assertFalse(self.accepted())
+        self.assertEqual(self.kinds("judge"), [], "the judge never reads the LOW finding, so it is not asked")
+        self.assertEqual(self.brief().meta.get("changes_asked"), "lane-pilot")
+
+
+class DeclinedPastTheFindingCap(FixCase):
+    """T-6570: 21 blocking findings, and the fix session is shown the first FIX_FINDINGS (20). The judge reads all 21
+    (a round past the cap still gets its judge, the stall the request names), and the 21st is marked as not shown to the
+    session: the judge upholds it only when the lane itself shows it is wrong or handled."""
+    fix = "decline"
+    bad = "many:edge"
+
+    def test_a_decline_of_more_blocking_findings_than_the_session_saw_is_still_judged(self):
+        with mock.patch.dict(os.environ, {"STUB_JUDGE": "UPHELD"}):
+            r = self.pilot()
+        judged = self.kinds("judge")
+        self.assertEqual(len(judged), 1, "one judge for the declined round, even past the cap")
+        self.assertIn("F21:", judged[0]["prompt"], "the judge reads the finding the session never saw")
+        self.assertIn("not shown to the fix session", judged[0]["prompt"])
+        self.assertEqual([e["data"]["verdict"] for e in self.events("pilot_judge")], ["upheld"])
 
 
 class LowOnly(FixCase):

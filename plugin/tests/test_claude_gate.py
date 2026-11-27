@@ -26,6 +26,7 @@ UNGATED = {
     ("auditrun.py", "_argv"): "the audit lane's review child, a code review",
     ("serve.py", "_claude_cmd"): "sampo serve's job child, the user's own build",
     ("lanepilot.py", "fix_argv"): "the pilot's fix session, a code fix in the user's lane, not a benchmark, eval or comparison",
+    ("lanepilot.py", "judge_declines"): "the pilot's judge of a declined fix round, a read-only code review in the lane (T-6570)",
     ("ideas.py", "child_cmd"):"fm relate's brainstorm child: it writes ideas, it is not a benchmark or eval; exam "
                                "authoring through it is noted for a follow-up (T-5584)",
 }
