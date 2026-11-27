@@ -3,9 +3,11 @@ tools, images), subagents, scratchpad files, and send (a headless continuation b
 import base64
 import json
 import os
+import subprocess
+import sys
 import time
 
-from helpers import ForemanTestCase
+from helpers import LIB, ForemanTestCase
 
 PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
 SID = "11111111-2222-4333-8444-555555555555"
@@ -139,6 +141,25 @@ class Claude(ForemanTestCase):
             r = self.fm("claude", "file", SID, bad, "--json", env=self.env, check=False)
             self.assertNotEqual(r.returncode, 0, bad)
         self.assertNotEqual(self.fm("claude", "show", "../x", env=self.env, check=False).returncode, 0)
+
+    def test_FifoRefused_a_fifo_swapped_in_after_the_check_is_refused_not_opened(self):  # T-6328
+        # the isfile check passes, then the path becomes a FIFO before the open: read_file must refuse it, never block
+        scratch = os.path.join(self.tmpdir, f"claude-{os.getuid()}", "-work-app", SID, "scratchpad")
+        fifo = os.path.join(scratch, "pipe")
+        os.mkfifo(fifo)
+        transcript = os.path.join(self.cfg, "projects", "-work-app", f"{SID}.jsonl")
+        child = (f"import os, sys\nsys.path.insert(0, {LIB!r})\nfrom sampo import claude\n"
+                 f"real = os.path.isfile\nclaude.os.path.isfile = lambda p: True if p == {fifo!r} else real(p)\n"
+                 f"try:\n    claude.read_file({transcript!r}, 'pipe')\n    print('read')\n"
+                 "except ValueError as e:\n    print('refused:', e)\n")
+        try:
+            r = subprocess.run([sys.executable, "-c", child], env=dict(os.environ, TMPDIR=self.tmpdir),
+                               capture_output=True, text=True, timeout=20)
+        except subprocess.TimeoutExpired:
+            self.fail("read_file blocked opening a FIFO")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("isn't a regular file", r.stdout)  # not the isfile refusal ("no file pipe"): the fstat check's own
+        self.assertNotIn("read", r.stdout.split())
 
     def test_review_fixes(self):  # T-0328 review
         proj = os.path.join(self.cfg, "projects", "-work-app")

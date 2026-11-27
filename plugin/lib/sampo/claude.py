@@ -314,11 +314,15 @@ def read_file(path, rel, text_cap=2 * 1024 * 1024, bin_cap=20 * 1024 * 1024):
         raise ValueError(f"no file {rel}")
     ext = os.path.splitext(full)[1].lower()
     size = os.path.getsize(full)
-    try:
-        fd = os.open(full, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))  # swapped for a symlink since the check: no
+    try:  # swapped for a symlink, FIFO or device since the check: O_NOFOLLOW refuses the first, O_NONBLOCK keeps a FIFO from hanging the open, O_NOCTTY keeps a device from becoming this process's terminal
+        fd = os.open(full, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOCTTY", 0))
     except OSError as e:
         raise ValueError(f"can't read {rel}: {e.strerror}")
     with os.fdopen(fd, "rb") as f:
+        st = os.fstat(fd)  # T-6328: the size of the file opened, not of the path checked before the open
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError(f"{rel} isn't a regular file")
+        size = st.st_size
         if ext in IMAGE_EXT:
             if size > bin_cap:
                 raise ValueError(f"{rel} is too big to show ({size} bytes)")
