@@ -52,7 +52,10 @@ CLAUDE_STUB = (  # T-5766: a headless `claude -p`, stubbed: it logs its argv, cw
 )
 
 
-class LanePilot(ForemanTestCase):
+class PilotCase(ForemanTestCase):
+    """The fixture LanePilot and ClosedUnmerged share (T-7414): a task with a returned builder's lane, the stubbed verb
+    and claude, and the claim helpers. No tests of its own, so a subclass runs only its own."""
+
     def setUp(self):
         super().setUp()
         self.fm("init")
@@ -147,11 +150,51 @@ class LanePilot(ForemanTestCase):
         with open(path, encoding="utf-8") as f:
             return f.read().splitlines()
 
+    def park(self, kind="conflict"):
+        """The lane the land parked: a real git folder, the brief's lane, a lane_stop mark that names the lane's tip."""
+        patch = mock.patch("sampo.selfcheck._spawn", return_value=None)  # the lead's line is the alerts.jsonl row: no desktop child
+        patch.start()
+        self.addCleanup(patch.stop)
+        lane = git_repo(self.tmp, "resolve-lane")
+        head = subprocess.run(["git", "-C", lane, "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+        b = c.find_brief(self.p, TID)
+        b.meta["lane"] = lane
+        b.meta["lane_stop"] = f"{kind} {c.now()}"
+        b.meta["lane_stop_tip"] = head
+        c.save_brief(self.p, b)
+        return lane
+
+    def claude(self, commit=False):
+        """The headless claude the pilot starts, stubbed (FOREMAN_PILOT_CLAUDE); its log is read by claude_calls."""
+        stub = os.path.join(c.state_dir(), "claude_stub")  # honoured only as one executable file under the state dir
+        os.makedirs(os.path.dirname(stub), exist_ok=True)
+        with open(stub, "w", encoding="utf-8") as f:
+            f.write(f"#!{sys.executable}\n" + CLAUDE_STUB)
+        os.chmod(stub, 0o755)
+        self.claude_stub = stub
+        self.claude_log = os.path.join(self.tmp, "claude_calls.jsonl")
+        os.environ["FOREMAN_PILOT_CLAUDE"] = stub
+        os.environ["STUB_CLAUDE_LOG"] = self.claude_log
+        os.environ.pop("STUB_COMMIT", None)
+        os.environ.pop("STUB_BRIEF", None)
+        for k in ("STUB_SAY", "STUB_SAY_ONCE", "STUB_SLEEP"):
+            os.environ.pop(k, None)
+        if commit:
+            os.environ["STUB_COMMIT"] = "1"
+
+    def claude_calls(self):
+        if not os.path.exists(self.claude_log):
+            return []
+        with open(self.claude_log, encoding="utf-8") as f:
+            return [json.loads(x) for x in f.read().splitlines()]
+
+
+class LanePilot(PilotCase):
     # --- the trigger: the hook starts one pilot per return, builders only
 
     def test_the_return_of_a_builder_starts_its_pilot_and_a_reviewers_stop_starts_none(self):
         starts = []
-        with mock.patch.object(pilotsig, "spawn", side_effect=lambda p, tid: starts.append(tid)):
+        with mock.patch.object(pilotsig, "spawn", side_effect=lambda p, tid, **kw: starts.append(tid)):
             hooks.subagent_stop(dict(self.pl, agent_type="sampo:fm-reviewer"))
             self.assertEqual(starts, [], "a reviewer's stop started a pilot")
             hooks.subagent_stop(self.pl)
@@ -419,45 +462,7 @@ class LanePilot(ForemanTestCase):
             landing = lanes.landing(self.p)
         self.assertEqual(landing, {"landed": 1, "median_s": 300.0, "turns_per_lane": 1.0})
 
-    # --- T-5766: a parked or stopped lane gets one headless resolver or builder, under the same claim
-
-    def park(self, kind="conflict"):
-        """The lane the land parked: a real git folder, the brief's lane, a lane_stop mark that names the lane's tip."""
-        patch = mock.patch("sampo.selfcheck._spawn", return_value=None)  # the lead's line is the alerts.jsonl row: no desktop child
-        patch.start()
-        self.addCleanup(patch.stop)
-        lane = git_repo(self.tmp, "resolve-lane")
-        head = subprocess.run(["git", "-C", lane, "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
-        b = c.find_brief(self.p, TID)
-        b.meta["lane"] = lane
-        b.meta["lane_stop"] = f"{kind} {c.now()}"
-        b.meta["lane_stop_tip"] = head
-        c.save_brief(self.p, b)
-        return lane
-
-    def claude(self, commit=False):
-        """The headless claude the pilot starts, stubbed (FOREMAN_PILOT_CLAUDE); its log is read by claude_calls."""
-        stub = os.path.join(c.state_dir(), "claude_stub")  # honoured only as one executable file under the state dir
-        os.makedirs(os.path.dirname(stub), exist_ok=True)
-        with open(stub, "w", encoding="utf-8") as f:
-            f.write(f"#!{sys.executable}\n" + CLAUDE_STUB)
-        os.chmod(stub, 0o755)
-        self.claude_stub = stub
-        self.claude_log = os.path.join(self.tmp, "claude_calls.jsonl")
-        os.environ["FOREMAN_PILOT_CLAUDE"] = stub
-        os.environ["STUB_CLAUDE_LOG"] = self.claude_log
-        os.environ.pop("STUB_COMMIT", None)
-        os.environ.pop("STUB_BRIEF", None)
-        for k in ("STUB_SAY", "STUB_SAY_ONCE", "STUB_SLEEP"):
-            os.environ.pop(k, None)
-        if commit:
-            os.environ["STUB_COMMIT"] = "1"
-
-    def claude_calls(self):
-        if not os.path.exists(self.claude_log):
-            return []
-        with open(self.claude_log, encoding="utf-8") as f:
-            return [json.loads(x) for x in f.read().splitlines()]
+    # --- T-5766: a parked or stopped lane gets one headless resolver or builder, under the same claim (park, claude: PilotCase)
 
     def test_resolve_a_land_park_starts_one_resolver_per_lane_and_a_second_park_starts_none(self):
         lane = self.park()
@@ -1352,3 +1357,125 @@ class ResolverLoop(ForemanTestCase):  # T-7014: a changes_asked fix round's chil
         with self.pinned(), mock.patch.object(pilotsig, "_start", return_value=mock.Mock(pid=self.dead_pid())) as popen:
             self.assertEqual(len(pilotsig.tick(self.p)), 1, "a parked lane starts while night.py's tick holds its lock")
         self.assertEqual(popen.call_count, 1)
+
+
+class ClosedUnmerged(PilotCase):
+    """T-7414: a builder runs `sampo task finish` in its lane, so its task is done before the land merges it. spawn,
+    returned(), plan, resolve and the headless run still start for a done task whose lane is not on trunk; a dropped task,
+    or a done one whose lane is on trunk (or whose branch is gone), gets none. The hook's path (returned) reads no git."""
+
+    def close(self, status):
+        b = c.find_brief(self.p, TID)
+        b.meta["status"] = status
+        c.save_brief(self.p, b)
+
+    def git(self, *args):
+        return subprocess.run(["git", "-C", self.repo, *args], check=True, capture_output=True, text=True).stdout.strip()
+
+    def branch(self):  # the lane's branch: one commit past the trunk, not merged
+        sha = self.git("commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", f"Build it ({TID})")
+        self.git("branch", f"foreman/{TID}", sha)
+
+    def merged(self):  # the land merged it
+        self.git("merge", "-q", "--no-ff", "-m", f"Merge {TID}: Build it", f"foreman/{TID}")
+
+    def pilots(self, pid=None):
+        """Popen stubbed for the pilot's start only: git (the settled read) runs for real. pid None: a start fails the test."""
+        real, started = subprocess.Popen, []
+
+        def popen(argv, *a, **kw):
+            if argv and os.path.basename(str(argv[0])) == "git":
+                return real(argv, *a, **kw)
+            if pid is None:
+                raise AssertionError(f"a pilot for a settled lane: {argv}")
+            started.append(argv)
+            return mock.Mock(pid=pid)
+        return mock.patch.object(subprocess, "Popen", side_effect=popen), started
+
+    def test_a_done_lane_not_yet_on_trunk_gets_its_pilot(self):
+        self.close("done")
+        self.branch()
+        self.background()
+        patch, started = self.pilots(777)
+        with patch:
+            self.assertEqual(pilotsig.spawn(self.p, TID), 777, "a done task's unmerged lane got no pilot")
+        self.assertEqual(len(started), 1)
+
+    def test_a_done_lane_whose_trunk_read_fails_still_gets_its_pilot(self):
+        """Review F1: a merge-base read that times out (124) or errs is not known landed: the lane is served, not
+        dropped as settled (a slow git under load would otherwise strand every done lane again, cause A)."""
+        self.close("done")
+        self.branch()
+        self.background()
+        real = c._git
+
+        def git(cwd, *args, **kw):
+            if args and args[0] == "merge-base":
+                return subprocess.CompletedProcess(["git", *args], 124, "", "timed out")
+            return real(cwd, *args, **kw)
+        patch, started = self.pilots(778)
+        with patch, mock.patch.object(c, "_git", side_effect=git):
+            self.assertEqual(pilotsig.spawn(self.p, TID), 778, "an unreadable trunk check settled a done lane")
+        self.assertEqual(len(started), 1)
+
+    def test_a_dropped_lane_and_a_done_lane_on_trunk_or_with_no_branch_get_none(self):
+        self.background()
+        never, _ = self.pilots()
+        self.branch()
+        self.close("dropped")
+        with never:
+            self.assertIsNone(pilotsig.spawn(self.p, TID), "a dropped lane, its branch off trunk")
+        self.git("branch", "-D", f"foreman/{TID}")
+        self.close("done")
+        with never:
+            self.assertIsNone(pilotsig.spawn(self.p, TID), "a done lane with no branch (landed, branch deleted)")
+        self.branch()
+        self.merged()
+        with never:
+            self.assertIsNone(pilotsig.spawn(self.p, TID), "a done lane whose tip is on trunk")
+        after = self.git("commit-tree", f"foreman/{TID}^{{tree}}", "-p", f"foreman/{TID}", "-m", "after the land")
+        self.git("branch", "-f", f"foreman/{TID}", after)  # a tip past its merge: the merge subject still counts
+        with never:
+            self.assertIsNone(pilotsig.spawn(self.p, TID), "a done lane whose merge subject is on trunk")
+
+    def test_the_builders_return_starts_the_pilot_of_a_done_lane_without_reading_git(self):
+        self.close("done")
+        self.background()
+        with mock.patch.object(pilotsig, "lane_tip", side_effect=AssertionError("git read on the hook's path")), \
+                mock.patch.object(subprocess, "Popen", return_value=mock.Mock(pid=778)):
+            self.assertEqual(pilotsig.returned(self.pl), [778])
+        self.close("dropped")
+        with mock.patch.object(subprocess, "Popen", side_effect=AssertionError("a pilot for a dropped lane")):
+            self.assertEqual(pilotsig.returned(self.pl), [])
+
+    def test_resolve_starts_for_a_done_unmerged_lane_and_not_for_a_dropped_one(self):
+        self.park()
+        self.close("done")
+        self.branch()
+        self.claude()
+        self.background()
+        live = self.live_pid()
+        self.assertIsNotNone(pilotsig.plan(self.p, c.find_brief(self.p, TID)), "plan refused a done unmerged lane")
+        with mock.patch.object(pilotsig, "_start", return_value=mock.Mock(pid=live)) as popen:
+            self.assertEqual(pilotsig.resolve(self.p, TID), live)
+        self.assertEqual(popen.call_count, 1)
+        self.merged()
+        self.assertIsNone(pilotsig.plan(self.p, c.find_brief(self.p, TID)), "plan started for a lane on trunk")
+
+    def test_resolve_none_for_a_dropped_lane(self):
+        self.park()
+        self.close("dropped")
+        self.claude()
+        self.background()
+        with mock.patch.object(pilotsig, "_start", side_effect=AssertionError("a resolver for a dropped lane")):
+            self.assertIsNone(pilotsig.resolve(self.p, TID))
+
+    def test_the_headless_run_goes_on_for_a_done_unmerged_lane(self):
+        self.park()  # a conflict park: the resolver's run (a done task's uncommitted lane is not a stop cause: stop_causes)
+        self.close("done")
+        self.branch()
+        self.claude(commit=True)
+        self.claim(os.getpid(), served=RETURNED)
+        with mock.patch.object(pilotsig, "spawn", return_value=1), mock.patch.object(pilotsig, "tick", return_value=[]):
+            res = pilotsig.resolve_run(self.p, TID)
+        self.assertEqual(res["outcome"], "returned", res)

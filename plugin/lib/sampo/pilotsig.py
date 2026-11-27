@@ -181,21 +181,46 @@ def _served(b, tip):
     return f"tip:{tip}" if tip else ""
 
 
-def spawn(p, tid, again=False):
+def settled(p, b):
+    """T-7414: nothing is left for a pilot: the task is gone or dropped, or done with its lane on trunk. A builder runs
+    `sampo task finish` in its lane, so its task is done before the land merges it: a done task's lane is still reviewed,
+    resolved and landed until its branch tip is on trunk (or a merge subject names it, a squash land). A done task with no
+    branch is settled (the land deletes a landed lane's branch). Review F1: a trunk check that can't run (a timeout, a
+    git error) is not proof of a land, so the lane is served: a slow git under load must not strand done lanes again.
+    Reads git: not for the hook's path."""
+    if b is None or b.status == "dropped":
+        return True
+    if b.status != "done":
+        return False
+    tip = lane_tip(p, b)
+    if not tip:
+        return True
+    r = c._git(_cwd(p), "merge-base", "--is-ancestor", tip, "HEAD", timeout=10, proc=True)
+    if r.returncode == 0:
+        return True  # its tip is on trunk
+    if r.returncode != 1:
+        return False  # unreadable (124 timeout, 127, 128): not known landed, so served
+    from sampo import lanes
+    return lanes._merged_in_head(_cwd(p), b.id)
+
+
+def spawn(p, tid, again=False, fresh=False):
     """The one detached pilot for a task's lane: its pid, or None when none starts (background off, sampo paused, the
-    switch off, the task closed or gone, a live pilot already holds the claim, or this return was reported already). The
-    claim is written after the start, under the project lock, and names the return it serves (pilot_for). T-5968: `again`
-    is the land asking for a review of a tip that moved since the pilot reported this return: the report's stamps are
-    cleared and the pilot starts again (the caller says when the tip moved; a lane is asked once per land)."""
+    switch off, the task gone, dropped or done with its lane on trunk (settled), a live pilot already holds the claim, or
+    this return was reported already). The claim is written after the start, under the project lock, and names the return
+    it serves (pilot_for). T-5968: `again` is the land asking for a review of a tip that moved since the pilot reported
+    this return: the report's stamps are cleared and the pilot starts again (the caller says when the tip moved; a lane is
+    asked once per land). T-7414: `fresh` is the hook's just-returned builder, whose lane can't be on trunk yet: no git."""
     if _off(p):
         return None
     pre = c.find_brief(p, tid)  # T-6966: a lane with no return is served by its tip, read here, not under the lock
     tip = lane_tip(p, pre) if pre is not None and not str(pre.meta.get("builder_returned") or "") else ""
+    landed = not fresh and pre is not None and pre.status == "done" and settled(p, pre)  # git, so outside the lock
 
     def claim_and_start():
         with c.lock(p.dir, timeout=5.0):
             b = c.find_brief(p, tid)
-            if b is None or b.status in c.CLOSED or held(b):
+            if b is None or b.status == "dropped" or (b.status == "done" and landed) or held(b):
                 return None
             served = _served(b, tip)
             if not served:
@@ -229,8 +254,8 @@ def returned(pl):
     started = []
     for b in c.load_briefs(p):
         mine = str(b.meta.get("lane") or "").rstrip("/").endswith(f"agent-{aid}")
-        if mine and b.status not in c.CLOSED and b.meta.get("builder_returned"):
-            pid = spawn(p, b.id)
+        if mine and b.status != "dropped" and b.meta.get("builder_returned"):  # T-7414: done in its lane, not yet landed
+            pid = spawn(p, b.id, fresh=True)
             if pid:
                 started.append(pid)
     return started
@@ -507,7 +532,7 @@ def plan(p, b):
     from sampo import bus
     from sampo import lanes
     lane = str(b.meta.get("lane") or "")
-    if not lane or not os.path.isdir(lane) or b.status in c.CLOSED or b.status == "blocked":
+    if not lane or not os.path.isdir(lane) or b.status == "blocked" or settled(p, b):
         return None
     if lanes._ignored(lane):  # recover can't free a lane holding ignored files (the recovery line's own skip): a person reads it
         return None
@@ -695,9 +720,9 @@ def resolve(p, tid):
     if _off(p):
         return None
     b = c.find_brief(p, tid)
-    if b is None or b.status in c.CLOSED or held(b):
+    if b is None or held(b):
         return None
-    pl = plan(p, b)
+    pl = plan(p, b)  # None for a settled lane (T-7414)
     if pl is None:
         return None
     what, cause = pl[0], pl[2]
@@ -705,7 +730,7 @@ def resolve(p, tid):
     def claim_and_start():
         with c.lock(p.dir, timeout=5.0):
             b = c.find_brief(p, tid)
-            if b is None or b.status in c.CLOSED or held(b):
+            if b is None or b.status == "dropped" or held(b):
                 return None
             if _restarting(b):
                 return None  # T-7014: a lane started within RESTART_S is not started again (a loop costs one start per cooldown)
@@ -1165,7 +1190,7 @@ def _resolve_run(p, tid):
         if b is None or str(b.meta.get("pilot_pid")) != str(os.getpid()) or alive(b.meta.get("claude_pid"), CLAUDE_NEEDLE):
             return {"outcome": "none", "why": "the claim is not this pilot's"}  # a claim lost (retaken, recovered) or a claude
             # of an earlier pilot still running in the lane: no second claude; the claim is its holder's, not dropped here
-        pl = plan(p, b) if b.status not in c.CLOSED else None
+        pl = plan(p, b)  # None for a settled lane (T-7414: a done one still waits for its merge)
         if pl is None:
             _release(p, tid)
             return {"outcome": "none", "why": "nothing to resolve"}
