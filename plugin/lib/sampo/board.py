@@ -1,4 +1,4 @@
-"""T-3659: the Board's facts, the live page's fourteen panels. collect(p) is the snapshot's "board" field: one part per
+"""T-3659: the Board's facts, the live page's fifteen panels (T-5029 added bigs). collect(p) is the snapshot's "board" field: one part per
 mechanism (lanes and their leased files, the merge train, the machine's CPU by kind, the task in focus, the card and
 moon library, the sampo commands run here, the depends_on graph, the state folder, the test modules; since T-3731 the
 live sessions, the week's asks, the last push and its CI, the usage tanks and the guard's gate). Each part is
@@ -729,11 +729,11 @@ def collect(p):
 # scope (the global one in the state folder, a project's in its own), each partial; layout_view reads them field by
 # field, project over global over the built-in one. `sampo board layout` and the page's edit mode (/api/act's
 # board_layout) write them through layout_set; the pane and Sampo Code read layout_view's order and hidden panels.
-PANEL_KEYS = ("lanes", "train", "cpu", "loop", "library", "models", "sampo", "state", "tests",
-              "asks", "sessions", "ship", "usage", "guard")  # the page's order (T-3731 added the last five)
+PANEL_KEYS = ("lanes", "train", "cpu", "loop", "library", "models", "sampo", "state", "tests", "bigs",
+              "asks", "sessions", "ship", "usage", "guard")  # the page's order (T-3731 added the last five, T-5029 bigs)
 STYLES, MOTIONS = ("card", "flat"), ("full", "calm", "still")
 SIZES = {"span": "columns", "height": "rows"}  # each 1 to 3
-LAYOUT_FILE, LAYOUT_MAX = "board-layout.json", 4096  # bytes of a scope's file: fourteen panels need about 1000
+LAYOUT_FILE, LAYOUT_MAX = "board-layout.json", 4096  # bytes of a scope's file: fifteen panels need about 1000
 
 
 def layout_builtin():

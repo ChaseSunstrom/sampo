@@ -1061,7 +1061,7 @@ class Page(unittest.TestCase):
         self.assertTrue([r for r in got["reqs"] if r.startswith("/api/stream?project=other-1b2c3d")], got["reqs"])
 
     # T-3659: one test per size, so the runner shoots the three in parallel (six loads in one test took 228 s under load)
-    def test_the_board_is_the_modern_default_fourteen_painted_panels_in_three_columns_on_a_desktop(self):
+    def test_the_board_is_the_modern_default_fifteen_painted_panels_in_three_columns_on_a_desktop(self):
         self.board_at((1600, 1000), 3, motion=True)
 
     def test_the_board_takes_two_columns_on_a_tablet(self):
@@ -1081,7 +1081,7 @@ class Page(unittest.TestCase):
             self.assertTrue(got["shown"]["board"] and got["shown"]["views"] and got["shown"]["view-board"], where)
             self.assertFalse(got["shown"]["net"] or got["shown"]["view-forge"] or got["shown"]["rail"], f"the board alone {where}")
             self.assertEqual([p["k"] for p in bd["panels"]], ["lanes", "train", "cpu", "loop", "library", "models", "sampo", "state", "tests",
-                                                              "asks", "sessions", "ship", "usage", "guard"])  # T-3731: fourteen
+                                                              "bigs", "asks", "sessions", "ship", "usage", "guard"])  # T-3731 fourteen, T-5029 fifteen
             w = {p["k"]: p["w"] for p in bd["panels"]}
             if cols == 3:  # the asks river takes two cells, so the five new panels fill two whole rows
                 self.assertGreater(w["asks"], 1.8 * w["sessions"], where)
@@ -1095,9 +1095,10 @@ class Page(unittest.TestCase):
             for p in bd["panels"]:
                 rows.setdefault(p["y"], []).append(p)
             left, right = min(p["x"] for p in bd["panels"]), max(p["x"] + p["w"] for p in bd["panels"])
-            for y, row in rows.items():
-                self.assertEqual((min(p["x"] for p in row), max(p["x"] + p["w"] for p in row)), (left, right),
-                                 f"row at {y} leaves a cell empty {[p['k'] for p in row]} {where}")
+            for y, row in rows.items():  # a pixel of rounding at the fractional column edges is not an empty cell
+                got_l, got_r = min(p["x"] for p in row), max(p["x"] + p["w"] for p in row)
+                self.assertTrue(abs(got_l - left) <= 1 and abs(got_r - right) <= 1,
+                                f"row at {y} leaves a cell empty {[p['k'] for p in row]} {where}: {got_l}-{got_r} of {left}-{right}")
             self.assertEqual(bd["running"], "1" if motion else "0", where)
             self.assertLessEqual(got["wide"], size[0], f"no sideways scroll {where}")
             self.assertIsNone(self.FORGE_WORDS.search(got["text"].replace("Forge look", "")), where)
@@ -1174,8 +1175,8 @@ class Page(unittest.TestCase):
     def test_the_board_edit_mode_reorders_resizes_hides_and_restores_and_a_reload_keeps_it(self):  # T-3739
         slug, ctx = snaps()[0]["project"]["slug"], {"s": 0, "n": 0}
         out = os.environ.get("BOARD_SHOTS") or os.environ.get("SAMPO_BOARD_SHOTS")  # T-3739 QA: the edit mode and the resized board
-        builtin = ["lanes", "train", "cpu", "loop", "library", "models", "sampo", "state", "tests",
-                   "asks", "sessions", "ship", "usage", "guard"]
+        builtin = ["lanes", "train", "cpu", "loop", "library", "models", "sampo", "state", "tests", "bigs",
+                   "asks", "sessions", "ship", "usage", "guard"]  # T-5029: bigs after tests
 
         def step(b, got):
             ev = lambda js: b.call("Runtime.evaluate", b.sid, expression=js, returnByValue=True)["result"].get("value")
@@ -1236,7 +1237,7 @@ class Page(unittest.TestCase):
         got, errs = self.watch((1600, 1800), False, lambda g: ctx["s"] == 8, step=step, theme=None, within=70)
         self.assertEqual(errs, [])
         self.assertEqual(ctx["s"], 8, ctx)
-        self.assertEqual((ctx["grips0"], ctx["grips1"]), (0, 14), "the corner grips show in edit mode alone")
+        self.assertEqual((ctx["grips0"], ctx["grips1"]), (0, 15), "the corner grips show in edit mode alone")
         self.assertTrue(ctx["fits"], "the drag stays in the window")
         lw, lh, tw, th = ctx["grown"]
         self.assertGreater(lw, tw * 1.8, "span 2 snaps to two columns and the gap")

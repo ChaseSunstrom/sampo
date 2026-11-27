@@ -154,6 +154,26 @@
     {"name": "test_task", "state": "cached"}, {"name": "test_tidy", "state": "cached"}, {"name": "test_train", "state": "cached"},
     {"name": "test_ui", "state": "cached"}, {"name": "test_which", "state": "cached"}],
    "done": 3, "total": 4, "running": 2, "source": "run cache"},
+  "bigs": [
+   {"id": "T-910", "title": "Checkout rebuilt as one page", "tier": "XL", "status": "active", "done": 4, "total": 9,
+    "wave": 2, "waves": 3, "children": [
+     {"id": "T-911", "title": "Cart totals on the server", "type": "FEATURE", "tier": "M", "status": "done", "wave": 1},
+     {"id": "T-912", "title": "Address form validation", "type": "FEATURE", "tier": "S", "status": "done", "wave": 1},
+     {"id": "T-913", "title": "Payment intent endpoint", "type": "FEATURE", "tier": "M", "status": "done", "wave": 1},
+     {"id": "T-914", "title": "Legacy coupon path", "type": "FIX", "tier": "S", "status": "dropped", "wave": 1},
+     {"id": "T-915", "title": "One-page layout", "type": "FEATURE", "tier": "M", "status": "active", "wave": 2},
+     {"id": "T-916", "title": "Saved cards", "type": "FEATURE", "tier": "M", "status": "planned", "wave": 2},
+     {"id": "T-917", "title": "Tax by region", "type": "FEATURE", "tier": "S", "status": "blocked", "wave": 2},
+     {"id": "T-918", "title": "Order confirmation email", "type": "FEATURE", "tier": "S", "status": "planned", "wave": 3},
+     {"id": "T-919", "title": "Checkout docs", "type": "DOCS", "tier": "S", "status": "planned", "wave": 3}]},
+   {"id": "T-900", "title": "Search moved to the new index", "tier": "HUGE", "status": "done", "done": 4,
+    "total": 4, "wave": null, "waves": 2, "children": [
+     {"id": "T-901", "title": "Index schema", "type": "FEATURE", "tier": "M", "status": "done", "wave": 1},
+     {"id": "T-902", "title": "Backfill job", "type": "FEATURE", "tier": "M", "status": "done", "wave": 1},
+     {"id": "T-903", "title": "Query API on the index", "type": "FEATURE", "tier": "M", "status": "done", "wave": 2},
+     {"id": "T-904", "title": "Old search removed", "type": "FEATURE", "tier": "M", "status": "done", "wave": 2}]},
+   {"id": "T-930", "title": "Offline mode", "tier": "XL", "status": "planned", "done": 0, "total": 0, "wave": null,
+    "waves": 0, "children": []}],
   "sessions": {"rows": [
     {"id": "4f1c2a90", "project": "foreman-4a056f", "task": "T-2995", "model": "Opus", "context_pct": 62, "age_s": 4, "mine": true},
     {"id": "9b07e3d1", "project": "foreman-4a056f", "task": "T-2997", "model": "Opus", "context_pct": 31, "age_s": 12, "mine": true},

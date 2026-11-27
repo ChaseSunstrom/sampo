@@ -1,4 +1,4 @@
-/* Sampo · the Board (T-3659): the live page's modern default. Fourteen panels (T-3731 added the last five), each a small
+/* Sampo · the Board (T-3659): the live page's modern default. Fifteen panels (T-3731 added the last five, T-5029 Big tasks), each a small
    instrument for one Sampo mechanism, drawn on canvas from the snapshot the server streams (snapshot.board, built by sampo.board).
    boardModel(snapshot, history) is the one mapping from snapshots to panels: plain, bounded data (test_board runs it
    under node). mount(el) builds the panels and runs one requestAnimationFrame loop over the visible ones: each panel
@@ -20,6 +20,7 @@ const SampoBoard = (() => {
     {key: "sampo", name: "Sampo", what: "commands and the queue", accent: "cyan"},
     {key: "state", name: "State", what: "the files Sampo keeps", accent: "yellow"},
     {key: "tests", name: "Tests", what: "every module, cached or run", accent: "green"},
+    {key: "bigs", name: "Big tasks", what: "each big task's children, wave by wave", accent: "pink"},  // T-5029
     {key: "asks", name: "Asks", what: "your asks this week, by stage", accent: "pink", wide: true},  // T-3731
     {key: "sessions", name: "Sessions", what: "live sessions and their context", accent: "violet"},
     {key: "ship", name: "Ship & CI", what: "the last push through CI", accent: "green"},
@@ -27,7 +28,7 @@ const SampoBoard = (() => {
     {key: "guard", name: "Guard", what: "commands through the Ward gate", accent: "red"},
   ];
 
-  // ---------- the model: any snapshot, empty or huge, to fourteen bounded panels ----------
+  // ---------- the model: any snapshot, empty or huge, to fifteen bounded panels ----------
   const arr = (x) => (Array.isArray(x) ? x : []);
   const obj = (x) => (x && typeof x === "object" && !Array.isArray(x) ? x : {});
   const num = (x, d = 0) => (typeof x === "number" && isFinite(x) ? x : d);
@@ -229,6 +230,38 @@ const SampoBoard = (() => {
       doc: doc && {kind: str(doc.kind, 12), title: str(doc.title, 80), text: str(doc.text, 240), at: str(doc.at, 32)}};
   }
 
+  // T-5029: board.bigs is bigview's tree per big task (a list, or {trees, more} when the server cuts it); absent until
+  // the server reads it. A child's state folds to five: done, dropped, active, blocked, open.
+  const BIG_FIN = ["done", "dropped"];
+  const finished = (x) => BIG_FIN.includes(obj(x).status);
+  const kidState = (s) => (BIG_FIN.includes(s) ? s : s === "active" || s === "verifying" ? "active"
+    : s === "blocked" || s === "deferred" ? "blocked" : "open");
+  const wave1 = (x) => Math.max(1, int(x));
+  function mBigs(b, A) {
+    const raw = b.bigs, known = Array.isArray(raw) || Array.isArray(obj(raw).trees);
+    const all = Array.isArray(raw) ? raw : arr(obj(raw).trees);
+    let src = all.slice(0, 5000).filter((t) => str(obj(t).id, 12) !== "");
+    if (A) src = src.filter(A.vis);
+    src = [...src.filter((t) => !finished(t)), ...src.filter(finished)];  // open trees first, the server's order inside
+    const shown = (A ? spread(src, 12) : src.slice(0, 12)).sort((x, y) => finished(x) - finished(y));
+    const trees = shown.map((t) => {
+      const ch = arr(t.children).slice(0, 5000).map(obj), left = ch.filter((k) => !finished(k)).map((k) => wave1(k.wave));
+      const total = Math.max(int(t.total), ch.length);
+      const done = Math.min(total, typeof t.done === "number" && isFinite(t.done) ? int(t.done) : ch.length - left.length);
+      const wave = typeof t.wave === "number" && isFinite(t.wave) && t.wave >= 1 ? Math.round(t.wave)
+        : left.length ? left.reduce((a, x) => Math.min(a, x)) : null;
+      const waves = Math.max(int(t.waves), wave || 0, ch.reduce((a, k) => Math.max(a, wave1(k.wave)), 0));
+      const kids = ch.slice(0, 40).map((k) => ({id: str(k.id, 12), s: kidState(k.status), w: wave1(k.wave)}))
+        .sort((x, y) => x.w - y.w);  // stable: id order inside a wave
+      return {...(A ? A.mark(t) : {}), id: str(t.id, 12), title: str(t.title, 80), tier: str(t.tier, 6), open: !finished(t),
+        done, total, wave, waves, kids, more: Math.max(0, total - kids.length)};
+    });
+    const open = trees.filter((t) => t.open), sum = open.length ? open : trees;
+    return {known, trees, more: Math.max(0, src.length - trees.length) + Math.max(0, all.length - 5000) + int(obj(raw).more),
+      open: open.length, closed: trees.length - open.length,
+      kidsDone: sum.reduce((a, t) => a + t.done, 0), kidsTotal: sum.reduce((a, t) => a + t.total, 0)};
+  }
+
   function mTests(b) {
     const t = obj(b.tests), mods = arr(t.modules), count = {};
     for (const k of TEST_STATES) count[k] = 0;
@@ -387,6 +420,16 @@ const SampoBoard = (() => {
     tests: (d) => ({label: plural(d.cells.length + d.more, "module"),
       foot: {text: d.known ? `${d.count.cached} cached · ${d.count.running} running · ${d.count.fail} failing${d.source ? " · " + d.source : ""}`
         : "no test run seen yet", stat: d.total ? `${d.done}/${d.total} checks passed` : "", pct: d.total ? pct(d.done, d.total) : null}}),
+    bigs: (d) => {  // T-5029
+      if (!d.known) return {label: "big tasks", foot: {text: "the big-task tree isn't read yet", stat: ""}};
+      const n = d.trees.length + d.more;
+      if (!n) return {label: "0 big tasks", foot: {text: "no big task yet", stat: ""}};
+      const lead = d.trees.find((t) => t.open && t.total && t.wave != null);
+      return {label: plural(n, "big task"),
+        foot: {text: (lead ? `${lead.id} wave ${lead.wave} of ${lead.waves} · ` : "") + `${d.open} open · ${d.closed} closed` +
+          (d.more ? ` · +${fmt(d.more)} more` : ""),
+          stat: d.kidsTotal ? `${d.kidsDone}/${d.kidsTotal} children done` : "", pct: d.kidsTotal ? pct(d.kidsDone, d.kidsTotal) : null}};
+    },
     asks: (d) => {
       const n = {};
       for (const r of d.rows) n[r.stage] = (n[r.stage] || 0) + 1;
@@ -427,7 +470,7 @@ const SampoBoard = (() => {
   function boardModel(snap, hist, hidden) {  // hidden: project slugs the chips turned off (All mode)
     const s = obj(snap), b = obj(s.board), h = arr(hist), prev = obj(h[h.length - 1]), A = allCtx(s, hidden);
     const data = {lanes: mLanes(s, b, A), cpu: mCpu(b), loop: mLoop(s, b, A), library: mLibrary(s, b, prev), models: mModels(s),
-      sampo: mSampo(s, b, A), state: mState(b), tests: mTests(b),
+      sampo: mSampo(s, b, A), state: mState(b), tests: mTests(b), bigs: mBigs(b, A),
       asks: mAsks(b, A), sessions: mSessions(b, A), ship: mShip(b, A), usage: mUsage(b), guard: mGuard(b, A)};
     data.train = mTrain(b, data.lanes, A);
     return {at: str(s.at, 32), panels: PANELS.map((P, i) => {
@@ -1539,6 +1582,156 @@ const SampoBoard = (() => {
     g.stroke();
   }
 
+  DRAW.bigs = {  // 10: a row per big task: its bar of children done, the wave it is in, a dot per child grouped by wave (T-5029)
+    base(g, d, w, h, T, mem) {
+      const pad = 14, R = 3, STEP = 9, WGAP = 7;
+      mem.act = [];
+      mem.wv = [];
+      mem.head = [];
+      mem.quiet = true;
+      if (!d.known) return waiting(g, w, h, T, "the big-task tree isn't read yet");
+      if (!d.trees.length) {  // calm, not broken: a ghost of a tree row, then what makes one
+        const big = h >= 120 && w >= 200, cy = Math.round(h / 2);
+        if (big) {
+          const gw = Math.min(240, w - 2 * pad), gx = Math.round((w - gw) / 2), gy = cy - 34;
+          g.strokeStyle = T.line;
+          g.lineWidth = 1;
+          g.strokeRect(gx + 0.5, gy + 0.5, gw - 1, 4);
+          for (let i = 0, x = gx + R; i < 10 && x <= gx + gw - R; i++, x += STEP + (i === 4 || i === 8 ? WGAP : 0)) {
+            g.beginPath();
+            g.arc(x, gy + 16, R, 0, TAU);
+            g.stroke();
+          }
+        }
+        const px = w < 160 ? 9 : 10;
+        g.font = `400 ${px}px ${FONT}`;
+        txt(g, fit(g, "no big tasks yet", w - 16), w / 2, cy + (big ? 2 : 3), T.muted, px, "center");
+        if (big) {
+          g.font = `400 8.5px ${FONT}`;
+          txt(g, fitWords(g, "a task of tier XL, HUGE or GIANT shows here once sampo big plan splits it", w - 2 * pad, 3), w / 2, cy + 18,
+            T.dim, 8.5, "center");
+        }
+        return;
+      }
+      const legend = h >= 150, RH = 46, GAP = 18, bottom = h - (legend ? 22 : 4);
+      const cols = Math.max(1, Math.min(3, d.trees.length, Math.floor((w - 2 * pad + GAP) / (360 + GAP))));
+      const cw = (w - 2 * pad - (cols - 1) * GAP) / cols, rows = Math.max(1, Math.floor((bottom - pad + 6) / RH));
+      const shown = d.trees.slice(0, rows * cols), hidden = d.trees.length - shown.length + d.more;
+      shown.forEach((t, i) => {
+        const x = Math.round(pad + (i % cols) * (cw + GAP)), y = pad + Math.floor(i / cols) * RH, x1 = x + cw;
+        let lx = x;
+        if (t.pc) {  // All mode: the project's colour ahead of the id
+          g.fillStyle = T[t.pc] || T.cyan;
+          g.fillRect(lx, y + 3, 3, 8);
+          lx += 7;
+        }
+        g.font = `500 9px ${FONT}`;
+        const idw = g.measureText(t.id).width;
+        txt(g, t.id, lx, y + 10, t.open ? T.pink : T.dim, 9, "left", 500);
+        lx += idw + 7;
+        const frac = `${fmt(t.done)}/${fmt(t.total)}`, fw = g.measureText(frac).width;
+        txt(g, frac, x1, y + 10, t.open ? T.ink : T.dim, 9, "right", 500);
+        let rx = x1 - fw - 8;
+        const say = !t.total ? "not expanded" : t.wave != null ? `wave ${t.wave} of ${t.waves}` : "all in";
+        g.font = `400 8px ${FONT}`;
+        const sw = g.measureText(say).width;
+        if (rx - sw >= lx + 12) {
+          txt(g, say, rx, y + 10, t.wave != null && t.open ? T.pink : T.dim, 8, "right");
+          rx -= sw + 8;
+        }
+        if (t.tier) {
+          g.font = `500 7px ${FONT}`;
+          if (rx - lx >= g.measureText(t.tier).width + 12 + 40) lx += pill(g, t.tier, lx, y + 7, T.violet, rgba(T.violet, 0.12), 7, "left") + 6;
+        }
+        g.font = `400 8.5px ${FONT}`;
+        const title = fit(g, t.title, rx - lx);
+        if (title) txt(g, title, lx, y + 10, t.open ? T.muted : T.dim, 8.5);
+        // the bar: children done of all
+        const by = y + 16, fill = t.total ? Math.round((cw * Math.min(t.done, t.total)) / t.total) : 0;
+        g.fillStyle = T.grid;
+        g.fillRect(x, by, Math.round(cw), 4);
+        g.fillStyle = t.open ? T.green : rgba(T.green, 0.45);
+        g.fillRect(x, by, fill, 4);
+        if (t.open && t.total && t.done < t.total) mem.head.push({x: x + fill, y: by});
+        // a dot per child, a gap between waves; the current wave underlined
+        const cy = y + 31, room = x1 - 30;
+        let dx = x + R, prev = null, drawn = 0, cur = null;
+        for (const k of t.kids) {
+          if (prev != null && k.w !== prev) {
+            if (dx + WGAP > room) break;
+            g.fillStyle = T.line;
+            g.fillRect(Math.round(dx + WGAP / 2 - 1), cy - 5, 1, 10);
+            dx += WGAP;
+          }
+          if (dx > room) break;
+          prev = k.w;
+          const now = t.open && k.w === t.wave;
+          g.beginPath();
+          g.arc(dx, cy, R, 0, TAU);
+          if (k.s === "done" || k.s === "active" || k.s === "dropped") {
+            g.fillStyle = k.s === "done" ? T.green : k.s === "active" ? T.yellow : rgba(T.dim, 0.5);
+            g.fill();
+            if (k.s === "active" && mem.act.length < 48) mem.act.push({x: dx, y: cy});
+          } else {
+            g.strokeStyle = k.s === "blocked" ? T.red : now ? T.pink : T.dim;
+            g.lineWidth = 1;
+            g.stroke();
+          }
+          if (now) cur = cur ? {x0: cur.x0, x1: dx + R} : {x0: dx - R, x1: dx + R};
+          dx += STEP;
+          drawn++;
+        }
+        if (cur && mem.wv.length < 48) {
+          hline(g, cur.x0, cur.x1, cy + 6, rgba(T.pink, 0.3));
+          mem.wv.push({x0: cur.x0, x1: cur.x1, y: cy + 6});
+        }
+        const over = t.total - drawn;
+        if (over > 0) txt(g, `+${fmt(over)}`, dx + 2, cy + 3, T.dim, 8);
+        if (!t.total) txt(g, "no children yet", x, cy + 3, T.dim, 8);
+      });
+      if (legend) {
+        const items = [["done", T.green, 1], ["active", T.yellow, 1], ["this wave", T.pink, 0], ["later", T.dim, 0], ["blocked", T.red, 0]];
+        const more = hidden > 0 ? `+${fmt(hidden)} more` : "";
+        g.font = `400 8px ${FONT}`;
+        const end = w - pad - (more ? g.measureText(more).width + 12 : 0), ly = h - 10;
+        let lx = pad;
+        for (const [s, col, solid] of items) {
+          const iw = g.measureText(s).width + 20;
+          if (lx + iw > end) break;
+          g.beginPath();
+          g.arc(lx + R, ly - 3, R, 0, TAU);
+          if (solid) { g.fillStyle = col; g.fill(); } else { g.strokeStyle = col; g.lineWidth = 1; g.stroke(); }
+          txt(g, s, lx + 10, ly, T.dim, 8);
+          lx += iw;
+        }
+        if (more) txt(g, more, w - pad, ly, T.dim, 8, "right");
+      }
+      mem.quiet = !mem.act.length && !mem.wv.length && !mem.head.length;
+    },
+    live(g, d, w, h, t, T, mem) {
+      mem.act.forEach((p, i) => {  // a child being built: a ring that swells and fades
+        const u = (t * 0.7 + i * 0.173) % 1;
+        g.beginPath();
+        g.arc(p.x, p.y, 3 + 5 * u, 0, TAU);
+        g.strokeStyle = rgba(T.yellow, 0.6 * (1 - u));
+        g.lineWidth = 1;
+        g.stroke();
+      });
+      const off = (t * 10) % 6;
+      for (const s of mem.wv) {  // the wave the tree is in: its underline marches
+        g.fillStyle = rgba(T.pink, 0.85);
+        for (let x = s.x0 - 6 + off; x < s.x1; x += 6) {
+          const a = Math.max(s.x0, x), b = Math.min(s.x1, x + 3);
+          if (b > a) g.fillRect(a, s.y, b - a, 1);
+        }
+      }
+      for (const p of mem.head) {  // the bar's leading edge breathes
+        g.fillStyle = rgba(T.green, 0.5 + 0.5 * Math.sin(t * 2.6));
+        g.fillRect(p.x - 1, p.y - 1, 2, 6);
+      }
+    },
+  };
+
   DRAW.sessions = {  // 11: the live sessions on orbits around the machine, each a ring gauge of its context window
     base(g, d, w, h, T, mem) {
       mem.b = [];
@@ -2467,7 +2660,7 @@ const SampoBoard = (() => {
   const PLACEHOLDER = {base: (g, d, w, h, T) => waiting(g, w, h, T, "drawing soon")};
 
   // ---------- T-3739: the layout. Order, span 1-3, height 1-3, hidden, style and motion, as sampo.board keeps them ----------
-  // layoutOf mends anything (a snapshot's layout, junk, null) into the whole fourteen-panel layout: what the server
+  // layoutOf mends anything (a snapshot's layout, junk, null) into the whole fifteen-panel layout: what the server
   // refuses, the page never shows half-applied; what it leaves out is the built-in.
   const LAYOUT_KEYS = PANELS.map((P) => P.key), STYLES = ["card", "flat"], MOTIONS = ["full", "calm", "still"];
   const size3 = (v) => (typeof v === "number" && isFinite(v) ? Math.max(1, Math.min(3, Math.round(v))) : 1);
@@ -2637,7 +2830,7 @@ const SampoBoard = (() => {
       if (now - lastPaint < (L.motion === "calm" ? 66 : 30)) { raf = win.requestAnimationFrame(frame); return; }
       lastPaint = now;
       const t = now / 1000;
-      // T-3731: a panel below the fold (fourteen panels pass a desktop's height) still gets its first frame, once, so it is
+      // T-3731: a panel below the fold (fifteen panels pass a desktop's height) still gets its first frame, once, so it is
       // drawn before it scrolls in and the board reads painted; after that only the visible ones move
       for (const p of panels) if (p.vis || p.cv.dataset.painted !== "1") paint(p, t);
       el.dataset.frames = String(++frames);

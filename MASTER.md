@@ -118,7 +118,7 @@ One line per module, so two changes to different modules never touch the same li
 - `fmaway` (T-1155: `sampo away`, the summary on return after a long gap) [→ files-lib-1](docs/map/files-lib-1.md)
 - `fmbacktest` (T-1058: `sampo backtest`, where a changed rule, known fix or card… [→ files-lib-1](docs/map/files-lib-1.md)
 - `fmbench`… [→ files-lib-1](docs/map/files-lib-1.md)
-- `fmboard` (T-3659: the live page's Board, fourteen panels from the snapshot… [→ files-lib-1](docs/map/files-lib-1.md)
+- `fmboard` (T-3659: the live page's Board, fifteen panels from the snapshot… [→ files-lib-1](docs/map/files-lib-1.md)
 - `fmbudget` (`sampo budget`: one spend ledger for child runs and subagents, caps… [→ files-lib-1](docs/map/files-lib-1.md)
 - `fmbus` (`sampo bus`, `sampo lease`, `sampo conductor`: messages between… [→ files-lib-1](docs/map/files-lib-1.md)
 - `fmclaims` (T-3321, Fleet part 1: `Claims(root).take/renew/release/list` keep claims as the refs… [→ files-lib-1](docs/map/files-lib-1.md)

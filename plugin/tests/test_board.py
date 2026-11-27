@@ -1,6 +1,6 @@
-"""T-3659: the Board, the live page's modern default: fourteen mechanism panels (nine at T-3659, five more at
+"""T-3659: the Board, the live page's modern default: fifteen mechanism panels (nine at T-3659, five more at
 T-3731) drawn from Sampo's own state. The server side (sampo.board) collects each panel's facts cheaply and redacted;
-the page side (board.js boardModel) maps any snapshot, empty or oversized, to one plain model of fourteen panels, run
+the page side (board.js boardModel) maps any snapshot, empty or oversized, to one plain model of fifteen panels, run
 here under node."""
 import hashlib
 import json
@@ -23,8 +23,8 @@ WEB = os.path.join(ROOT, "plugin", "web", "live")
 FIX = os.path.join(ROOT, "plugin", "tests", "fixtures", "live")
 PARTS = {"lanes", "train", "cpu", "loop", "library", "commands", "deps", "state", "tests", "bigs", "bigs_more",
          "sessions", "asks", "ship", "usage", "guard"}  # T-3731: the five pictures of the machine and the user's asks
-KEYS = ["lanes", "train", "cpu", "loop", "library", "models", "sampo", "state", "tests",
-        "asks", "sessions", "ship", "usage", "guard"]
+KEYS = ["lanes", "train", "cpu", "loop", "library", "models", "sampo", "state", "tests", "bigs",
+        "asks", "sessions", "ship", "usage", "guard"]  # T-5029: bigs, the Big tasks panel, after the tests
 
 
 class Brief:
@@ -74,7 +74,7 @@ class Collect(SampoTestCase):
 
     def test_the_snapshot_carries_the_board(self):
         s = live.snapshot(self.p)
-        self.assertEqual(set(s["board"]), PARTS | {"layout"})  # T-3739: the parts and the layout
+        self.assertEqual(set(s["board"]), PARTS | {"layout", "layout_global"})  # T-3739: the parts and the layouts
         json.dumps(s)
 
     def test_lanes_have_four_states_and_their_leased_files_capped_with_hot_ones_marked(self):
@@ -724,6 +724,10 @@ def big_snapshot():
     b["cpu"]["minutes"] = [[1_800_000_000 + 60 * i, 1, 1, 1, 1, 1] for i in range(500)]
     b["tests"]["modules"] = [{"name": f"test_{i}", "state": "cached"} for i in range(900)]
     b["deps"] = [[f"T-{i}", f"T-{i + 1}"] for i in range(400)]
+    b["bigs"] = [{"id": f"T-{i}", "title": "y" * 300, "tier": "XL", "status": "active", "done": 3, "total": 100, "wave": 2,
+                  "waves": 9, "children": [{"id": f"T-{i}{j:03}", "title": "/home/alice/" + "z" * 300, "type": "FIX", "tier": "M",
+                                            "status": "done" if j < 3 else "active" if j < 9 else "planned", "wave": 1 + j // 12}
+                                           for j in range(100)]} for i in range(50)]
     b["sessions"] = {"rows": [{"id": f"s{i:07}", "project": "p" * 200, "task": "T-1", "model": "m" * 300,
                                "context_pct": i % 140, "age_s": i, "mine": i % 2 == 0} for i in range(500)],
                      "more": 10 ** 6, "private": 10 ** 6}
@@ -746,7 +750,7 @@ def big_snapshot():
 
 
 class Model(SampoTestCase):
-    """boardModel under node: the page's one mapping from a snapshot (and the ones before it) to fourteen panels."""
+    """boardModel under node: the page's one mapping from a snapshot (and the ones before it) to fifteen panels."""
 
     def run_model(self, cases):
         node = shutil.which("node")
@@ -760,7 +764,7 @@ class Model(SampoTestCase):
         self.assertEqual(out.returncode, 0, out.stderr[-2000:])
         return json.loads(out.stdout)
 
-    def test_empty_typical_and_oversized_snapshots_make_fourteen_bounded_panels(self):
+    def test_empty_typical_and_oversized_snapshots_make_fifteen_bounded_panels(self):
         typical = json.loads(read_text(os.path.join(FIX, "snap-5.json")))
         hist = [json.loads(read_text(os.path.join(FIX, f"snap-{i}.json"))) for i in range(1, 5)]
         empty, typ, big = self.run_model([[{}, []], [typical, hist], [big_snapshot(), [big_snapshot()] * 3]])
@@ -1047,6 +1051,80 @@ class Model(SampoTestCase):
             self.assertIn(f"  {k}: 0x{v[1:].lower()},", ts)
 
 
+def big_tree(id_, status="active", kids=(), **kw):
+    """One row of board.bigs as bigview makes it (T-5027): kids are (status, wave) pairs."""
+    ch = [{"id": f"{id_}-{i}", "title": f"Child {i}", "status": s, "wave": w} for i, (s, w) in enumerate(kids)]
+    return dict({"id": id_, "title": f"Big {id_}", "tier": "XL", "status": status, "children": ch}, **kw)
+
+
+class BigsPanel(SampoTestCase):
+    """T-5029: the Big tasks panel draws board.bigs: a row per big task (open ones first) with its children done of
+    total, the wave it is in and a dot per child grouped by wave; a calm empty state; a wait while the tree is unread."""
+
+    run_model = Model.run_model
+
+    def panel(self, bigs):
+        snap = {"board": {} if bigs is None else {"bigs": bigs}}
+        return next(p for p in self.run_model([[snap, []]])[0]["m"]["panels"] if p["key"] == "bigs")
+
+    def test_a_row_per_big_task_open_ones_first_with_done_total_wave_and_a_dot_per_child(self):
+        open_ = big_tree("T-200", kids=[("done", 1), ("active", 2), ("planned", 3), ("dropped", 3)])
+        closed = big_tree("T-100", status="done", kids=[("done", 1)])
+        d = self.panel([closed, open_])["data"]
+        self.assertTrue(d["known"])
+        self.assertEqual([t["id"] for t in d["trees"]], ["T-200", "T-100"], "open trees first")
+        t = d["trees"][0]
+        self.assertEqual((t["done"], t["total"], t["wave"], t["waves"], t["open"]), (2, 4, 2, 3, True))
+        self.assertEqual([(k["s"], k["w"]) for k in t["kids"]],
+                         [("done", 1), ("active", 2), ("open", 3), ("dropped", 3)], "a dot per child, by wave")
+        self.assertEqual((d["open"], d["closed"]), (1, 1))
+        self.assertEqual((d["kidsDone"], d["kidsTotal"]), (2, 4), "the open trees' children")
+
+    def test_the_foot_names_the_lead_tree_its_wave_and_the_children_done(self):
+        p = self.panel([big_tree("T-200", kids=[("done", 1), ("active", 2), ("planned", 3), ("dropped", 3)])])
+        self.assertEqual(p["label"], "1 big task")
+        self.assertIn("T-200 wave 2 of 3", p["foot"]["text"])
+        self.assertEqual(p["foot"]["stat"], "2/4 children done")
+        self.assertEqual(p["foot"]["pct"], 50)
+
+    def test_the_server_may_send_a_list_or_an_object_with_trees_and_a_count_cut(self):
+        trees = [big_tree(f"T-{i}", kids=[("planned", 1)]) for i in range(3)]
+        d = self.panel({"trees": trees, "more": 5})
+        self.assertEqual((len(d["data"]["trees"]), d["data"]["more"]), (3, 5))
+        self.assertEqual(d["label"], "8 big tasks")
+        self.assertEqual(self.panel(trees)["data"]["more"], 0)
+
+    def test_huge_bigs_stay_bounded_and_finite(self):
+        bigs = [big_tree(f"T-{i}", kids=[("planned", j // 12 + 1) for j in range(100)], title="y" * 300)
+                for i in range(50)]
+        got = self.run_model([[{"board": {"bigs": bigs}}, []]])[0]
+        self.assertEqual(got["bad"], 0)
+        d = next(p for p in got["m"]["panels"] if p["key"] == "bigs")["data"]
+        self.assertEqual((len(d["trees"]), d["more"]), (12, 38))
+        self.assertTrue(all(len(t["kids"]) <= 40 and t["more"] == 100 - len(t["kids"]) for t in d["trees"]))
+        self.assertTrue(all(len(t["title"]) <= 80 for t in d["trees"]))
+        self.assertLessEqual(len(json.dumps(d)), 60_000)
+
+    def test_no_big_task_is_a_calm_empty_state_and_an_unread_tree_waits(self):
+        empty = self.panel([])
+        self.assertEqual((empty["data"]["known"], empty["data"]["trees"]), (True, []))
+        self.assertEqual((empty["label"], empty["foot"]["text"]), ("0 big tasks", "no big task yet"))
+        unread = self.panel(None)
+        self.assertFalse(unread["data"]["known"])
+        self.assertEqual(unread["foot"]["text"], "the big-task tree isn't read yet")
+        for bad in ("x", 3, {"trees": "x"}, [None, 4, "T-1", {"children": "x", "wave": "NaN", "done": -5}]):
+            self.assertEqual(self.run_model([[{"board": {"bigs": bad}}, []]])[0]["bad"], 0, repr(bad))
+        odd = self.panel([{"id": "T-9", "children": "x", "wave": "NaN", "done": -5, "total": -3}])["data"]["trees"][0]
+        self.assertEqual((odd["done"], odd["total"]), (0, 0), "counts never go negative")
+
+    def test_fifteen_panels_leave_no_empty_slot_in_two_or_three_columns(self):
+        css = read_text(os.path.join(WEB, "board.css"))
+        self.assertIn("section.bd-p:last-of-type:nth-of-type(15){grid-column:1/-1}", css)
+        self.assertNotIn("nth-of-type(3n+1)", css)  # T-5029 review: 15 sections never matched 3n+1; the Guard panel stranded alone
+        self.assertIn("section.bd-p:last-of-type:nth-of-type(odd){grid-column:1/-1}", css)
+        self.assertEqual(len(self.run_model([[{}, []]])[0]["m"]["panels"]), 15)
+
+
 class Layout(SampoTestCase):
     """T-3739: a Board layout (panel order, span, height, hidden, style, motion) is a file per scope, read project over
     global over the built-in one; `sampo board layout` and the page's edit mode write it, and a bad one names its field."""
@@ -1180,7 +1258,7 @@ class Layout(SampoTestCase):
     def test_the_snapshot_carries_the_layout(self):
         board.layout_set("project", self.p, {"panels": {"tests": {"hidden": True}}})
         s = live.snapshot(self.p)
-        self.assertEqual(set(s["board"]), PARTS | {"layout"})
+        self.assertEqual(set(s["board"]), PARTS | {"layout", "layout_global"})
         self.assertTrue(s["board"]["layout"]["panels"]["tests"]["hidden"])
         self.assertEqual(live.snapshot_all(self.p)["board"]["layout"]["from"], "builtin",
                          "the All view reads the global layout")
