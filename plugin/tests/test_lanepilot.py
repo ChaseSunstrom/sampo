@@ -4,6 +4,7 @@ the lane's own tree; a clean lane goes to `sampo lane accept` as a subprocess, w
 test_audit_run's: it answers each lens from the env (STUB_BAD_LENS names one that reports a HIGH finding)."""
 # map-links: plugin/lib/sampo/lanepilot.py
 import contextlib
+import errno
 import io
 import json
 import os
@@ -2400,6 +2401,203 @@ class ClearTOCTOU(unittest.TestCase):
         self.assertTrue(swapped, "the swap ran before the scratch open")
         self.assertEqual(why, "", "the link refuses the open: nothing is followed, so nothing is reported as cleared or failed")
         self.assertTrue(os.path.isfile(os.path.join(outside_repo, "config")), "the outside repo is never deleted")
+
+
+class _ClearLane(unittest.TestCase):
+    """T-6239: a lane (a git repo) under a temp folder, for the clear pass."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="clear-")
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.lane = os.path.join(self.tmp, "lane")
+        os.makedirs(self.lane)
+        subprocess.run(["git", "init", "-q", self.lane], check=True, capture_output=True)
+
+
+class ClearRace(_ClearLane):
+    """T-6239: an entry another process removed between the listing and its delete counts as cleared, not a refusal: the
+    clear pass deletes through fds, so a name that is gone (FileNotFoundError) is the outcome wanted, never a refusal."""
+
+    def test_a_pyc_gone_between_listing_and_unlink_counts_as_cleared(self):
+        pyc = os.path.join(self.lane, "__pycache__")
+        os.makedirs(pyc)
+        for name in ("mod.cpython-312.pyc", "other.cpython-312.pyc"):
+            with open(os.path.join(pyc, name), "wb") as f:
+                f.write(b"lane")
+        real_unlink, raced = os.unlink, []
+
+        def race_then_unlink(path, *a, **kw):
+            if path == "mod.cpython-312.pyc" and "dir_fd" in kw and not raced:
+                raced.append(path)
+                real_unlink(path, *a, **kw)  # another process removes it after the listing, before our delete
+            return real_unlink(path, *a, **kw)
+
+        with mock.patch("os.unlink", side_effect=race_then_unlink):
+            why = lanepilot._clear_pycache(self.lane)
+        self.assertTrue(raced, "the race ran between the listing and the delete")
+        self.assertEqual(why, "", "a pyc already gone is cleared, not refused")
+        self.assertFalse(os.path.lexists(pyc), "the folder is cleared")
+
+    def test_a_file_gone_between_listing_and_unlink_in_a_scratch_repo_counts_as_cleared(self):
+        clone = os.path.join(self.lane, ".fm-scratch", "clone")
+        os.makedirs(os.path.join(clone, ".git"))
+        with open(os.path.join(clone, ".git", "HEAD"), "w") as f:
+            f.write("ref")
+        real_unlink, raced = os.unlink, []
+
+        def race_then_unlink(path, *a, **kw):
+            if path == "HEAD" and "dir_fd" in kw and not raced:
+                raced.append(path)
+                real_unlink(path, *a, **kw)
+            return real_unlink(path, *a, **kw)
+
+        with mock.patch("os.unlink", side_effect=race_then_unlink):
+            why = lanepilot._clear_scratch_repos(self.lane)
+        self.assertTrue(raced, "the race ran between the listing and the delete")
+        self.assertEqual(why, "", "a file already gone is cleared, not refused")
+        self.assertFalse(os.path.lexists(clone), "the repo folder is cleared")
+
+    def test_a_folder_gone_between_listing_and_its_open_in_the_delete_counts_as_cleared(self):
+        top = os.path.join(self.lane, "chain")
+        os.makedirs(os.path.join(top, "gone", "x"))
+        os.makedirs(os.path.join(top, "kept"))
+        real_enter, raced = lanepilot._enter, []
+
+        def race_then_enter(parent, name, rel):
+            if name == "gone" and not raced:
+                raced.append(name)
+                shutil.rmtree(os.path.join(top, "gone"))  # removed after the listing, before its open
+            return real_enter(parent, name, rel)
+
+        fd = os.open(self.lane, os.O_RDONLY | os.O_DIRECTORY)
+        self.addCleanup(os.close, fd)
+        with mock.patch.object(lanepilot, "_enter", side_effect=race_then_enter):
+            lanepilot._unlink_tree(fd, "chain")
+        self.assertTrue(raced, "the race ran between the listing and the open")
+        self.assertFalse(os.path.lexists(top), "the rest of the tree is removed")
+
+    def test_a_folder_gone_before_its_rmdir_counts_as_cleared(self):
+        top = os.path.join(self.lane, "chain")
+        os.makedirs(os.path.join(top, "inner"))
+        real_rmdir, raced = os.rmdir, []
+
+        def race_then_rmdir(path, *a, **kw):
+            if path == "inner" and "dir_fd" in kw and not raced:
+                raced.append(path)
+                real_rmdir(path, *a, **kw)  # another process removes it between our last unlink and our rmdir
+            return real_rmdir(path, *a, **kw)
+
+        fd = os.open(self.lane, os.O_RDONLY | os.O_DIRECTORY)
+        self.addCleanup(os.close, fd)
+        with mock.patch("os.rmdir", side_effect=race_then_rmdir):
+            lanepilot._unlink_tree(fd, "chain")
+        self.assertTrue(raced, "the race ran before the rmdir")
+        self.assertFalse(os.path.lexists(top), "the tree is removed")
+
+
+class ClearDepth(_ClearLane):
+    """T-6239: the depth refusal names one bounded folder, the same from the walk and from the delete; running out of
+    file descriptors refuses naming the fd limit. Both refuse before anything under them is deleted."""
+
+    def _chain(self, top, depth):
+        os.makedirs(top)
+        deep = top
+        for _ in range(depth):
+            deep = os.path.join(deep, "d")
+            os.mkdir(deep)
+
+    def test_the_walk_and_the_delete_refuse_naming_the_same_folder(self):
+        top = os.path.join(self.lane, "chain")
+        self._chain(top, 1100)
+        root = os.open(self.lane, os.O_RDONLY | os.O_DIRECTORY)
+        self.addCleanup(os.close, root)
+        top_fd = lanepilot._open_sub(root, "chain")
+        self.addCleanup(os.close, top_fd)
+        with self.assertRaises(OSError) as walked:
+            with contextlib.closing(lanepilot._walk(top_fd, "chain", ())) as walk:
+                for _ in walk:
+                    pass
+        with self.assertRaises(OSError) as deleted:
+            lanepilot._unlink_tree(root, "chain")
+        self.assertEqual(str(walked.exception), str(deleted.exception), "one folder is named by both")
+        self.assertIn(f"nested more than {lanepilot._DEPTH_CAP} deep", str(deleted.exception))
+        self.assertTrue(os.path.isdir(top), "nothing is deleted before the refusal")
+
+    def test_the_refusal_cuts_the_named_path_to_300_characters(self):
+        top = os.path.join(self.lane, "chain")
+        self._chain(top, 1100)
+        root = os.open(self.lane, os.O_RDONLY | os.O_DIRECTORY)
+        self.addCleanup(os.close, root)
+        with self.assertRaises(OSError) as deleted:
+            lanepilot._unlink_tree(root, "chain")
+        named = re.search(r"deep \((.*)\): not cleared", str(deleted.exception))
+        self.assertIsNotNone(named, str(deleted.exception))
+        self.assertEqual(len(named.group(1)), 300, "the path is the first 300 characters of the folder's path")
+        self.assertTrue(named.group(1).startswith("chain/d/d"))
+
+    def test_running_out_of_descriptors_refuses_naming_the_fd_limit(self):
+        pyc = os.path.join(self.lane, "__pycache__")
+        os.makedirs(pyc)
+        with open(os.path.join(pyc, "mod.cpython-312.pyc"), "wb") as f:
+            f.write(b"lane")
+        real_open = os.open
+
+        def out_of_fds(path, *a, **kw):
+            if "dir_fd" in kw:  # every folder open below the lane root: the process is out of descriptors
+                raise OSError(errno.EMFILE, "Too many open files")
+            return real_open(path, *a, **kw)
+
+        with mock.patch("os.open", side_effect=out_of_fds):
+            why = lanepilot._clear_pycache(self.lane)
+        self.assertIn("RLIMIT_NOFILE", why, "the refusal names the fd limit")
+        self.assertIn("file descriptor", why)
+        self.assertTrue(os.path.isfile(os.path.join(pyc, "mod.cpython-312.pyc")), "nothing is deleted")
+
+    def test_running_out_of_descriptors_during_a_listing_names_the_fd_limit(self):
+        pyc = os.path.join(self.lane, "__pycache__")
+        os.makedirs(pyc)
+        with open(os.path.join(pyc, "mod.cpython-312.pyc"), "wb") as f:
+            f.write(b"lane")
+        real_scandir = os.scandir
+
+        def out_of_fds(target=".", *a, **kw):
+            if isinstance(target, int):  # the listing dups the fd: out of descriptors there, after the open succeeded
+                raise OSError(errno.EMFILE, "Too many open files")
+            return real_scandir(target, *a, **kw)
+
+        with mock.patch("os.scandir", side_effect=out_of_fds):
+            why = lanepilot._clear_pycache(self.lane)
+        self.assertIn("RLIMIT_NOFILE", why, "the refusal names the fd limit, not the bare OSError")
+        self.assertIn("file descriptor", why)
+        self.assertTrue(os.path.isfile(os.path.join(pyc, "mod.cpython-312.pyc")), "nothing is deleted")
+
+
+class ClearNested(_ClearLane):
+    """T-6239: a scratch repo nested in another scratch repo: the outer folder goes whole and the inner one with it, and
+    the inner target's own delete finds nothing left and counts as cleared."""
+
+    def test_a_scratch_repo_nested_in_another_scratch_repo_clears_both(self):
+        outer = os.path.join(self.lane, ".fm-scratch", "outer")
+        inner = os.path.join(outer, "inner")
+        os.makedirs(os.path.join(outer, ".git"))
+        os.makedirs(os.path.join(inner, ".git"))
+        with open(os.path.join(inner, ".git", "HEAD"), "w") as f:
+            f.write("ref")
+        why = lanepilot._clear_scratch_repos(self.lane)
+        self.assertEqual(why, "")
+        self.assertFalse(os.path.lexists(outer), "the outer repo is cleared")
+        self.assertFalse(os.path.lexists(inner), "the inner repo is cleared with it")
+
+    def test_an_outer_repo_whose_git_is_a_file_clears_the_inner_repo_too(self):
+        outer = os.path.join(self.lane, ".fm-scratch", "outer")
+        inner = os.path.join(outer, "deep", "inner")
+        os.makedirs(os.path.join(inner, ".git"))
+        with open(os.path.join(outer, ".git"), "w") as f:
+            f.write("gitdir: ../elsewhere")
+        why = lanepilot._clear_scratch_repos(self.lane)
+        self.assertEqual(why, "")
+        self.assertFalse(os.path.lexists(outer))
+        self.assertFalse(os.path.lexists(inner))
 
 
 class ScratchRepoNotPlanted(FixSessionCase):

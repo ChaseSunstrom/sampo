@@ -1293,40 +1293,93 @@ def _join(rel, name):
     return f"{rel}/{name}" if rel else name
 
 
+def _open_dir(path, **kw):
+    """T-6239: os.open of a lane folder with _DIR_FLAGS; running out of descriptors refuses naming the fd limit (_FdLimit)."""
+    try:
+        return os.open(path, _DIR_FLAGS, **kw)
+    except OSError as e:
+        if e.errno in (errno.EMFILE, errno.ENFILE):
+            raise _fd_limit() from e
+        raise
+
+
 def _open_root(lane):
     """T-6227: the lane root as a directory fd, opened O_NOFOLLOW: a link at the lane path raises (nothing is walked)."""
-    return os.open(lane, _DIR_FLAGS)
+    return _open_dir(lane)
 
 
 def _open_sub(parent, name):
     """T-6227: a folder `name` under the directory fd `parent`, opened O_NOFOLLOW: a name that is a link now (swapped in
     since its check) fails the open, and nothing outside the lane is reached: the path is never re-resolved from the lane."""
-    return os.open(name, _DIR_FLAGS, dir_fd=parent)
+    return _open_dir(name, dir_fd=parent)
 
 
 def _listing(fd):
     """T-6227: (name, is_dir, is_link) for each entry of the folder fd, read through the fd. A link is never a folder here."""
-    with os.scandir(fd) as it:
-        return [(e.name, e.is_dir(follow_symlinks=False), e.is_symlink()) for e in it]
+    try:
+        with os.scandir(fd) as it:  # T-6239: scandir dups the fd, so it can run out of descriptors too
+            return [(e.name, e.is_dir(follow_symlinks=False), e.is_symlink()) for e in it]
+    except OSError as e:
+        if e.errno in (errno.EMFILE, errno.ENFILE):
+            raise _fd_limit() from e
+        raise
 
 
 _DEPTH_CAP = 256  # T-6227: folders nested deeper than this (below the lane root) refuse the clear, naming the cap
 
 
-class _TooDeep(OSError):
+class _Refused(OSError):
+    """T-6239: a clear refused with its own message (str(e)), before anything under the refusal is deleted."""
+
+
+class _TooDeep(_Refused):
     """T-6227: a folder nested past _DEPTH_CAP: the clear refuses with this message, before anything under it is deleted."""
 
 
+class _FdLimit(_Refused):
+    """T-6239: the clear ran out of file descriptors: it refuses with a message naming the fd limit."""
+
+
 def _too_deep(rel):
-    return _TooDeep(c.plain(c.redact(f"the lane holds a folder nested more than {_DEPTH_CAP} deep ({rel}): not cleared")))
+    """T-6239: the one folder named (the same from _walk and _unlink_tree), cut to 300 characters."""
+    return _TooDeep(c.plain(c.redact(f"the lane holds a folder nested more than {_DEPTH_CAP} deep ({rel[:300]}): not cleared")))
+
+
+def _fd_limit():
+    """T-6239: the refusal names the fd limit the clear hit (RLIMIT_NOFILE, soft); 'unknown' where it cannot be read."""
+    limit = "unknown"
+    try:
+        import resource  # POSIX only: the soft limit on open files
+        limit = resource.getrlimit(resource.RLIMIT_NOFILE)[0]
+    except (ImportError, OSError, ValueError):
+        pass
+    return _FdLimit(c.plain(c.redact(f"the lane's clear ran out of file descriptors (fd limit RLIMIT_NOFILE {limit}): not cleared")))
+
+
+def _gone_ok(fn, name, **kw):
+    """T-6239: an entry another process removed since it was listed counts as cleared: the fd-relative call is skipped,
+    not refused. Only FileNotFoundError is skipped; a link or a folder that is there still fails its own check."""
+    try:
+        fn(name, **kw)
+    except FileNotFoundError:
+        pass
+
+
+class _Level:
+    """T-6239: one folder open in a walk or a delete: its fd, its lane-relative path, its entries as _listing gives them,
+    the index of the next entry to look at, and whether this level opened the fd (the caller's root fd never is)."""
+    __slots__ = ("fd", "rel", "entries", "i", "opened")
+
+    def __init__(self, fd, rel, entries, opened):
+        self.fd, self.rel, self.entries, self.i, self.opened = fd, rel, entries, 0, opened
 
 
 def _enter(parent, name, rel):
-    """T-6227: open the folder `name` under the directory fd `parent` (O_NOFOLLOW) and list it as a level:
-    [fd, rel, entries, next index, opened here]. The fd is closed here when the listing fails: nothing leaks."""
+    """T-6227: open the folder `name` under the directory fd `parent` (O_NOFOLLOW) and list it as a level. The fd is closed
+    here when the listing fails: nothing leaks."""
     fd = _open_sub(parent, name)
     try:
-        return [fd, rel, _listing(fd), 0, True]
+        return _Level(fd, rel, _listing(fd), True)
     except BaseException:
         os.close(fd)
         raise
@@ -1338,29 +1391,34 @@ def _walk(fd, rel, prune):
     folder is entered only by an O_NOFOLLOW open from its parent's fd; a name in `prune` is never entered. A folder's fd is
     closed when the walk leaves it, so at most _DEPTH_CAP fds are open; a folder past the cap raises _TooDeep before it is
     opened. The caller's fd is never closed here."""
-    stack = [[fd, rel, _listing(fd), 0, False]]
+    stack = [_Level(fd, rel, _listing(fd), False)]
     try:
-        yield rel, fd, stack[0][2]
+        yield rel, fd, stack[0].entries
         while stack:
             level = stack[-1]
-            lfd, lrel, entries, i, _ = level
-            while i < len(entries) and not (entries[i][1] and entries[i][0] not in prune):
-                i += 1
-            if i == len(entries):
+            entries = level.entries
+            while level.i < len(entries) and not (entries[level.i][1] and entries[level.i][0] not in prune):
+                level.i += 1
+            if level.i == len(entries):
                 stack.pop()
-                if level[4]:
-                    os.close(lfd)
+                if level.opened:
+                    os.close(level.fd)
                 continue
-            level[3] = i + 1
+            name = entries[level.i][0]
+            level.i += 1
+            child_rel = _join(level.rel, name)
             if len(stack) >= _DEPTH_CAP:
-                raise _too_deep(lrel)
-            child = _enter(lfd, entries[i][0], _join(lrel, entries[i][0]))
+                raise _too_deep(child_rel)  # T-6239: the folder that would be entered, as _unlink_tree names it
+            try:
+                child = _enter(level.fd, name, child_rel)
+            except FileNotFoundError:
+                continue  # T-6239: gone since it was listed: nothing under it to walk
             stack.append(child)
-            yield child[1], child[0], child[2]
+            yield child.rel, child.fd, child.entries
     finally:
         for level in stack:
-            if level[4]:
-                os.close(level[0])
+            if level.opened:
+                os.close(level.fd)
 
 
 def _no_terminals(pids):
@@ -1390,7 +1448,10 @@ def _clear_cache(parent, name, rel, tracked, seen):
     link swapped in for it fails the open and nothing outside the lane is touched. No process check: Python rebuilds the
     bytecode. A symlink inside is unlinked itself, never followed. `seen` counts against SCAN_LIMIT. Returns
     (why or '', the new count)."""
-    fd = _open_sub(parent, name)
+    try:
+        fd = _open_sub(parent, name)
+    except FileNotFoundError:
+        return "", seen  # T-6239: the folder went since it was listed: nothing is left to clear
     empty = False
     try:
         entries = _listing(fd)
@@ -1404,12 +1465,12 @@ def _clear_cache(parent, name, rel, tracked, seen):
             return c.plain(c.redact(f"the lane's bytecode folder {rel} holds a git entry (.git): not cleared")), seen
         todo = [n for n, _, _ in entries if _join(rel, n) not in tracked]
         for n in todo:
-            os.unlink(n, dir_fd=fd)
+            _gone_ok(os.unlink, n, dir_fd=fd)  # T-6239: a file another process removed since the listing is cleared
         empty = not _listing(fd)
     finally:
         os.close(fd)
     if empty:
-        os.rmdir(name, dir_fd=parent)
+        _gone_ok(os.rmdir, name, dir_fd=parent)
     return "", seen
 
 
@@ -1429,6 +1490,8 @@ def _clear_pycache(lane):
     tracked, seen = {x for x in r.stdout.split("\0") if x}, 0
     try:
         root = _open_root(lane)
+    except _Refused as e:
+        return str(e)
     except OSError as e:
         return f"the lane's bytecode could not be cleared ({type(e).__name__})"
     try:
@@ -1454,11 +1517,11 @@ def _clear_pycache(lane):
                         if why:
                             return why
                     elif islink and prel not in tracked:
-                        os.unlink(name, dir_fd=fd)  # a symlink, even a dangling one: the link itself goes, its target is never touched
+                        _gone_ok(os.unlink, name, dir_fd=fd)  # a symlink, even a dangling one: the link itself goes, its target is never touched
                     elif prel not in tracked:
                         # T-6194: a plain file named __pycache__ is not Python's cache: refused like any other git-ignored file
                         return c.plain(c.redact(f"the lane's {prel} is a file, not a bytecode folder: not cleared"))
-    except _TooDeep as e:
+    except _Refused as e:
         return str(e)
     except OSError as e:
         return f"the lane's bytecode could not be cleared ({type(e).__name__})"
@@ -1472,27 +1535,34 @@ def _unlink_tree(parent, name):
     are unlinked as themselves; a folder is entered only by an O_NOFOLLOW open from its parent's fd (T-6227), so a link
     swapped in fails the open and is never followed. Nothing is read. T-6227: iterative, with an explicit stack and the
     same depth cap as _walk: a folder past it raises _TooDeep. An unreadable folder raises."""
-    stack = [(_enter(parent, name, name), parent, name)]  # (level, the fd its name lives in, its name)
+    try:
+        root = _enter(parent, name, name)
+    except FileNotFoundError:
+        return  # T-6239: gone since the caller listed it: cleared
+    stack = [(root, parent, name)]  # (level, the fd its name lives in, its name)
     try:
         while stack:
             level, pfd, pname = stack[-1]
-            fd, rel, entries, i, _ = level
-            if i == len(entries):  # every entry is gone: the folder closes, then it is removed from its parent
+            if level.i == len(level.entries):  # every entry is gone: the folder closes, then it is removed from its parent
                 stack.pop()
-                os.close(fd)
-                os.rmdir(pname, dir_fd=pfd)
+                os.close(level.fd)
+                _gone_ok(os.rmdir, pname, dir_fd=pfd)
                 continue
-            level[3] = i + 1
-            ename, isdir, _ = entries[i]
+            ename, isdir, _ = level.entries[level.i]
+            level.i += 1
             if not isdir:
-                os.unlink(ename, dir_fd=fd)
+                _gone_ok(os.unlink, ename, dir_fd=level.fd)
                 continue
             if len(stack) >= _DEPTH_CAP:
-                raise _too_deep(_join(rel, ename))
-            stack.append((_enter(fd, ename, _join(rel, ename)), fd, ename))
+                raise _too_deep(_join(level.rel, ename))
+            try:
+                child = _enter(level.fd, ename, _join(level.rel, ename))
+            except FileNotFoundError:
+                continue  # T-6239: a folder gone since it was listed: nothing under it to delete
+            stack.append((child, level.fd, ename))
     finally:
         for level, _, _ in stack:  # the folders still open (an error, or none left): each fd closed once
-            os.close(level[0])
+            os.close(level.fd)
 
 
 def _remove_at(lane_fd, rel):
@@ -1512,7 +1582,7 @@ def _remove_at(lane_fd, rel):
         if stat.S_ISDIR(st.st_mode):
             _unlink_tree(fd, parts[-1])
         else:
-            os.unlink(parts[-1], dir_fd=fd)
+            _gone_ok(os.unlink, parts[-1], dir_fd=fd)  # T-6239: gone between the stat and the unlink: cleared
     finally:
         for f in opened:
             os.close(f)
@@ -1530,6 +1600,8 @@ def _clear_scratch_repos(lane):
         return "the lane has no path: its scratch folder is not cleared"
     try:
         root = _open_root(lane)
+    except _Refused as e:
+        return str(e)
     except OSError as e:
         return f"the lane's scratch folder could not be cleared ({type(e).__name__})"
     try:
@@ -1537,6 +1609,8 @@ def _clear_scratch_repos(lane):
             scratch = _open_sub(root, SCRATCH_DIR)  # T-6227: fd-relative, O_NOFOLLOW: a link here fails the open
         except FileNotFoundError:
             return ""  # no scratch folder: nothing to clear
+        except _Refused as e:
+            return str(e)
         except OSError as e:
             if e.errno in (errno.ELOOP, errno.ENOTDIR):
                 return ""  # a link, or not a folder: nothing is followed here, and _scan refuses a link out of the lane
@@ -1555,7 +1629,7 @@ def _clear_scratch_repos(lane):
                         if any(n == ".git" for n, _, _ in entries):
                             # the folder that holds the .git goes whole; a .git straight in .fm-scratch goes alone
                             targets.add(_join(rel, ".git") if rel == SCRATCH_DIR else rel)
-            except _TooDeep as e:
+            except _Refused as e:
                 return str(e)
             except OSError as e:
                 return f"the lane's scratch folder could not be cleared ({type(e).__name__})"
@@ -1572,6 +1646,8 @@ def _clear_scratch_repos(lane):
         try:
             for t in targets:  # sorted: an enclosing target goes first, its inner ones are then already gone (_remove_at)
                 _remove_at(root, t)
+        except _Refused as e:
+            return str(e)
         except OSError as e:
             return f"the lane's scratch repo could not be cleared ({type(e).__name__})"
     finally:
