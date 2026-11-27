@@ -758,11 +758,75 @@ def registry(p):
     return out
 
 
-def _caps_text(caps):
-    """A tower's capabilities.md: the newest CAPS_MAX registry rows, one line each (titles folded to one line)."""
-    return ("Sampo's closed work that changed how it behaves since gen-0, newest last. Use each one; never rebuild it.\n\n"
-            + "".join(f"- {x['task']} ({' '.join(c.plain(x['title']).split())[:120]}): {', '.join(x['areas'])}\n"
-                      for x in caps[-CAPS_MAX:]))
+CARD_WEAK = 3  # the weakest held-out scorecard rows a tower's pack names (T-5037)
+
+
+def _caps_text(caps, weak=()):
+    """A tower's capabilities.md: the newest CAPS_MAX registry rows, one line each (titles folded to one line), then
+    the weakest held-out rows of the gen that wrote it (T-5037), so the tower's next seed works on them."""
+    text = ""
+    if caps:
+        text = ("Sampo's closed work that changed how it behaves since gen-0, newest last. Use each one; never rebuild it.\n\n"
+                + "".join(f"- {x['task']} ({' '.join(c.plain(x['title']).split())[:120]}): {', '.join(x['areas'])}\n"
+                          for x in caps[-CAPS_MAX:]))
+    if weak:
+        text += ("\n" if text else "") + ("Weakest held-out rows (the held-out scorecard's least-passing capabilities, "
+                                          "weakest first; work on these before the others):\n"
+                                          + "".join(f"- weakest held-out row: {r['name']}\n" for r in weak))
+    return text
+
+
+def _weakest(inputs):
+    """gen n's CARD_WEAK scorecard rows that aren't pass or unmeasurable and are below a rate of 1, lowest rate
+    first, then row number. A row with nothing graded has no rate to be weak by: it is left out, not ranked first at 0."""
+    rows = ((inputs or {}).get("scorecard") or {}).get("rows") or []
+    weak = [r for r in rows if r.get("state") not in ("pass", "unmeasurable") and r.get("graded") and r["rate"] < 1]
+    return sorted(weak, key=lambda r: (r["rate"], r["n"]))[:CARD_WEAK]
+
+
+def _card_inputs(p):
+    """T-5037: what a gen is judged on, read now: rune's held-out scorecard rows and its long-horizon row. A card that
+    can't be read (no gen-0 with a numbered §2 yet, an odd line) is recorded with why and never stops the gen."""
+    out = {"scorecard": None, "long": None}
+    try:
+        out["scorecard"] = {"rows": [{**{k: r[k] for k in ("n", "state", "rate", "closed", "graded")},
+                                      "name": c.plain(r["name"])}  # gen-0's own §2 names go into tower prompts
+                                     for r in rune.scorecard(p)["rows"]]}
+    except Exception as e:  # noqa: BLE001 — the gen is recorded with its reason; the scorecard's own errors are its reasons
+        out["scorecard_error"] = f"{c.plain(type(e).__name__)}: {c.plain(str(e))}"
+    out["long"] = rune.card_long(p)
+    return out
+
+
+def _card_text(inputs):
+    """setup.md's held-out section: the scorecard rows gen n is judged on, and its long-horizon row."""
+    card = inputs.get("scorecard")
+    if card is None:
+        rows = f"- unreadable: {inputs.get('scorecard_error')}\n"
+    else:
+        rows = "".join(f"- {r['name']}: {r['state']} (rate {r['rate']}, closed {r['closed']} of {r['graded']})\n"
+                       for r in card["rows"]) or "- no rows yet\n"
+    long = inputs.get("long")
+    said = rune.long_text(long) or ("long-horizon: unreadable" if long is None else "long-horizon: no long run yet")
+    return "\n## Held-out scorecard\n\n" + rows + f"{said}\n"
+
+
+def _card_now(inputs):
+    """{pass, rows, long} of one gen's readings (the long row's state, 'unread' when it didn't read); None when its
+    scorecard didn't read, so there is nothing to compare."""
+    card = (inputs or {}).get("scorecard")
+    if card is None:
+        return None
+    rows = card["rows"]
+    return {"pass": sum(r["state"] == "pass" for r in rows), "rows": len(rows),
+            "long": (inputs.get("long") or {}).get("state", "unread")}
+
+
+def _card_words(card, n):
+    """The before-and-after of the held-out readings, as one line's words (select.md and lineage.md say it alike)."""
+    b, a = card["before"], card["now"]
+    return (f"{b['pass']}/{b['rows']} rows pass when gen {n} started, {a['pass']}/{a['rows']} after its run; "
+            f"long-horizon: {b['long']} -> {a['long']}")
 
 
 def _caps_path(p, name):
@@ -770,7 +834,8 @@ def _caps_path(p, name):
 
 
 def _gen_result(n, g):
-    return {"gen": n, **{k: g[k] for k in ("verdict", "base", "reason", "scores")}, "helped": g.get("helped", {})}
+    return {"gen": n, **{k: g[k] for k in ("verdict", "base", "reason", "scores")}, "helped": g.get("helped", {}),
+            "card": g.get("card")}
 
 
 def gen(p):
@@ -786,6 +851,7 @@ def gen(p):
         rows = [t for t in tower_rows(p) if t["name"] in g.get("set", [])]
         return {"gen": last, "set": g.get("set", []), "based_on": g.get("based_on"),
                 "new_capabilities": g.get("new_capabilities", []), "retried": True, **_giant_for(p, last, rows)}
+    inputs = _card_inputs(p)  # T-5037: the held-out readings gen n is judged on; read before the lock, as _births is
     with c.lock(p.dir):
         m = load(p)
         done = m.get("gens", {})
@@ -798,17 +864,18 @@ def gen(p):
         based = done[str(n - 1)]["base"] if n > 1 else "root gen-0"
         text = (f"# Setup\n\nGen: {n}\nBased on: {based}\n\nTowers this gen runs; select compares them with gen {n - 1} "
                 f"on the towers both scored:\n" + "".join(f"- {t['name']}: {t['aspect']} (tower gen {t['generation']})\n"
-                                                         for t in rows))
+                                                         for t in rows)
+                + _card_text(inputs))
         caps = registry(p)  # step 4: every set tower's next seed carries the registry (rune._seed's section)
         ids = [x["task"] for x in caps]
         had = done[str(n - 1)].get("capabilities", []) if n > 1 else []
-        if caps:
-            for t in rows:
-                c.write_atomic(_caps_path(p, t["name"]), _caps_text(caps))
+        weak = _weakest(inputs)  # T-5037: a tower's pack names the rows this gen's scorecard says are weakest
+        for t in rows:  # always rewritten: an empty pack replaces an older gen's, which may name rows now passing (T-5037)
+            c.write_atomic(_caps_path(p, t["name"]), _caps_text(caps, weak))
         os.makedirs(os.path.join(home(p), f"gen-{n}"), exist_ok=True)
         c.write_atomic(os.path.join(home(p), f"gen-{n}", "setup.md"), text)
         done[str(n)] = {"set": [t["name"] for t in rows], "based_on": based, "at": c.now(), "capabilities": ids,
-                        "new_capabilities": [i for i in ids if i not in had]}
+                        "new_capabilities": [i for i in ids if i not in had], "inputs": inputs}
         m["gens"] = done
         _save(p, m)
     out = {"gen": n, "set": done[str(n)]["set"], "based_on": based,
@@ -837,6 +904,7 @@ def select(p, n):
     both gens scored. Kept when that sum beats gen n-1's on them, reverted otherwise (the seed base then the parent's).
     Gen 1, or a gen sharing no scored tower with its parent, is the baseline. Writes gen-n/select.md and Kalevala's own
     lineage.md. A judged gen is returned as it stands."""
+    now_inputs = _card_inputs(p)  # T-5037: the held-out readings after gen n ran, read before the lock (rune takes its own)
     with c.lock(p.dir):
         m = load(p)
         done = m.get("gens", {})
@@ -867,11 +935,18 @@ def select(p, n):
             res = kalevala_landed.landed(p, g, scores, prev)
         except Exception as e:  # noqa: BLE001 — a brief that will not read never stops the verdict; the section says why
             res = {"giant": None, "note": f"could not read the GIANT task ({c.plain(type(e).__name__)})", "rows": []}
-        g.update(scores=scores, verdict=verdict, base=base, reason=why, judged=c.now(), helped=helped)
+        # T-5037: the held-out readings, before and after: this gen's reading when it started (its creation, after the
+        # parent ran) against its reading now, after its run (None when either didn't read)
+        before, now = _card_now(g.get("inputs")), _card_now(now_inputs)
+        card = {"before": before, "now": now} if before and now else None
+        g.update(scores=scores, verdict=verdict, base=base, reason=why, judged=c.now(), helped=helped, card=card)
         os.makedirs(os.path.join(home(p), f"gen-{n}"), exist_ok=True)
         c.write_atomic(os.path.join(home(p), f"gen-{n}", "select.md"),
                        f"# Select\n\nGen: {n}\nVerdict: {verdict}\nSeed base: {base}\nReason: {why}\n"
                        f"Scores: {json.dumps(scores, sort_keys=True)}\nHelped: {json.dumps(helped, sort_keys=True)}\n"
+                       + (f"Scorecard: {_card_words(card, n)}\n" if card else
+                          f"Scorecard: unreadable when gen {n} was judged ({now_inputs['scorecard_error']})\n"
+                          if now_inputs.get("scorecard_error") else "")
                        + kalevala_landed.render(n, res))
         lin = os.path.join(home(p), "lineage.md")
         old = "# Lineage\n"
@@ -880,6 +955,7 @@ def select(p, n):
                 old = f.read()
         if f"## gen-{n}\n" not in old:  # a judged gen's section is written once, even if a later save failed
             c.write_atomic(lin, old.rstrip("\n") + f"\n\n## gen-{n}\n- {verdict}: {why}\n- seed base: {base}\n"
+                           + (f"- scorecard: {_card_words(card, n)}\n" if card else "")
                            + kalevala_landed.lineage_lines(n, res))
         m["gens"] = done
         _save(p, m)

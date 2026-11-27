@@ -1109,6 +1109,164 @@ class KalevalaGen(ForemanTestCase):
         self.assertEqual(r["verdict"], "baseline")
 
 
+class KalevalaScorecard(ForemanTestCase):
+    """Kalevala part 2 (T-5037, slice of T-4336): a gen records the held-out scorecard and the long-horizon row it is
+    judged by, select writes how both moved against the parent gen, and each tower's pack names its weakest rows."""
+
+    def setUp(self):
+        super().setUp()
+        self.fm("init")
+        self.fm("genesis", "init", "--file", self.write("gen0.md", "root charter\n"))
+        self.fm("kalevala", "start")  # efficiency, memory, problem-solving
+
+    def write(self, name, text):
+        path = os.path.join(self.tmp, name)
+        with open(path, "w") as f:
+            f.write(text)
+        return path
+
+    def project(self):
+        return c.find_project(self.repo, create=False)
+
+    def grade(self, tower, run, train):
+        from sampo import rune
+        rune.set_tower(tower)
+        try:
+            with open(os.path.join(rune.home(self.project()), "exam.jsonl"), "a") as f:
+                f.write(json.dumps({"agent": "foreman", "run": run, "model": "sonnet", "split": "train",
+                                    "closed": {"train": list(train), "holdout": []}}) + "\n")
+        finally:
+            rune.set_tower(None)
+
+    def row(self, n, state, rate, closed, graded):
+        """One scorecard row, as rune.scorecard writes it."""
+        return {"n": n, "name": f"cap-{n}", "kinds": ["ideas"], "langs": ["python"], "agent": "foreman",
+                "graded": graded, "closed": closed, "rate": rate, "state": state, "selfmade": 0, "why": ""}
+
+    @contextlib.contextmanager
+    def readers(self, rows, long_state):
+        """rune's two held-out readers answering as given, for the block's calls."""
+        from sampo import rune
+        long = {"state": long_state, "goals": 2, "foreman": None, "plain": None}
+        with mock.patch.object(rune, "scorecard", return_value={"rows": rows}), \
+                mock.patch.object(rune, "card_long", return_value=long):
+            yield
+
+    def gen_with(self, rows, long_state):
+        """kalevala.gen with rune's two readers answering as given."""
+        from sampo import kalevala
+        with self.readers(rows, long_state):
+            return kalevala.gen(self.project())
+
+    def test_gen_snapshots_the_scorecard_and_long_row_into_the_manifest_and_setup(self):
+        from sampo import kalevala
+        p = self.project()
+        self.gen_with([self.row(1, "pass", 1.0, 3, 3), self.row(2, "under", 0.4, 2, 5)], "behind")
+        inputs = kalevala.load(p)["gens"]["1"]["inputs"]
+        self.assertEqual([(r["name"], r["state"]) for r in inputs["scorecard"]["rows"]],
+                         [("cap-1", "pass"), ("cap-2", "under")])
+        self.assertEqual(inputs["long"]["state"], "behind")
+        setup = read_text(os.path.join(kalevala.home(p), "gen-1", "setup.md"))
+        self.assertIn("## Held-out scorecard", setup)
+        self.assertIn("- cap-2: under (rate 0.4, closed 2 of 5)", setup)
+        self.assertIn("long-horizon (deciding): behind", setup)
+
+    def test_select_writes_the_before_and_after_into_select_md_and_lineage(self):
+        from sampo import kalevala
+        p = self.project()
+        self.grade("memory", "r1", ["a"])
+        self.gen_with([self.row(1, "under", 0.1, 1, 5), self.row(2, "under", 0.4, 2, 5)], "behind")
+        with self.readers([self.row(1, "under", 0.1, 1, 5), self.row(2, "under", 0.4, 2, 5)], "behind"):
+            kalevala.select(p, 1)
+        self.grade("memory", "r2", ["a", "b"])
+        # gen 2 starts with gen 1's changes in: 1 of 2 pass, behind ...
+        self.gen_with([self.row(1, "pass", 1.0, 3, 3), self.row(2, "under", 0.4, 2, 5)], "behind")
+        with self.readers([self.row(1, "pass", 1.0, 3, 3), self.row(2, "pass", 0.8, 4, 5)], "ahead"):
+            g2 = kalevala.select(p, 2)  # ... and judged after its run: 2 of 2 pass, ahead
+        self.assertEqual(g2["card"], {"before": {"pass": 1, "rows": 2, "long": "behind"},
+                                      "now": {"pass": 2, "rows": 2, "long": "ahead"}})
+        select_md = read_text(os.path.join(kalevala.home(p), "gen-2", "select.md"))
+        self.assertIn("Scorecard: 1/2 rows pass when gen 2 started, 2/2 after its run; long-horizon: behind -> ahead",
+                      select_md)
+        lin = read_text(os.path.join(kalevala.home(p), "lineage.md"))
+        self.assertIn("- scorecard: 1/2 rows pass when gen 2 started, 2/2 after its run; long-horizon: behind -> ahead",
+                      lin)
+
+    def test_the_tower_pack_names_the_weakest_rows_first(self):
+        from sampo import kalevala
+        p = self.project()
+        self.grade("memory", "r1", ["a"])
+        self.gen_with([self.row(1, "pass", 1.0, 3, 3), self.row(2, "under", 0.2, 1, 5),
+                       self.row(3, "partial", 0.6, 3, 5), self.row(4, "too few", 0.0, 0, 1),
+                       self.row(5, "no outside author", 0.0, 0, 0)], "ahead")
+        text = read_text(kalevala._caps_path(p, "memory"))
+        weak = text[text.index("Weakest held-out rows"):]
+        self.assertLess(weak.index("cap-4"), weak.index("cap-2"))  # 0.0 before 0.2
+        self.assertLess(weak.index("cap-2"), weak.index("cap-3"))  # 0.2 before 0.6
+        self.assertNotIn("cap-1", weak)  # a pass is never named as weak
+        self.assertNotIn("cap-5", weak)  # nothing graded: no rate to be weak by
+        self.assertNotIn("rate", weak)  # the pack names the rows, never their held-out numbers (the seed reads it)
+        self.assertNotIn("Use each one", text)  # no registry rows: no registry opener either
+
+    def test_select_says_when_the_scorecard_cannot_be_read(self):
+        from sampo import kalevala, rune
+        p = self.project()
+        behind = [self.row(1, "under", 0.1, 1, 5)]
+        self.grade("memory", "r1", ["a"])
+        self.gen_with(behind, "behind")
+        with self.readers(behind, "behind"):
+            kalevala.select(p, 1)
+        self.grade("memory", "r2", ["a", "b"])
+        self.gen_with(behind, "behind")
+        with mock.patch.object(rune, "scorecard", side_effect=ValueError("no numbered §2")), \
+                mock.patch.object(rune, "card_long", return_value=None):
+            g2 = kalevala.select(p, 2)
+        self.assertIsNone(g2["card"])
+        select_md = read_text(os.path.join(kalevala.home(p), "gen-2", "select.md"))
+        self.assertIn("Scorecard: unreadable when gen 2 was judged (ValueError: no numbered §2)", select_md)
+
+    def test_a_row_at_full_rate_is_never_named_weak(self):
+        from sampo import kalevala
+        p = self.project()
+        self.grade("memory", "r1", ["a"])
+        self.gen_with([self.row(1, "pass", 1.0, 3, 3), self.row(2, "partial", 1.0, 3, 3)], "ahead")
+        text = read_text(kalevala._caps_path(p, "memory"))
+        self.assertNotIn("Weakest held-out rows", text)  # the only non-pass row closed every graded line
+
+    def test_a_later_gen_with_nothing_weak_clears_the_pack(self):
+        from sampo import kalevala
+        p = self.project()
+        self.grade("memory", "r1", ["a"])
+        behind = [self.row(1, "pass", 1.0, 3, 3), self.row(2, "under", 0.2, 1, 5)]
+        self.gen_with(behind, "behind")
+        self.assertIn("cap-2", read_text(kalevala._caps_path(p, "memory")))
+        with self.readers(behind, "behind"):
+            kalevala.select(p, 1)
+        self.grade("memory", "r2", ["a", "b"])
+        self.gen_with([self.row(1, "pass", 1.0, 3, 3), self.row(2, "pass", 0.9, 4, 5)], "ahead")
+        self.assertNotIn("cap-2", read_text(kalevala._caps_path(p, "memory")))  # gen 1's stale weak row is gone
+
+    def test_an_unreadable_long_row_is_said_so_in_the_setup(self):
+        from sampo import kalevala, rune
+        p = self.project()
+        with mock.patch.object(rune, "scorecard", return_value={"rows": [self.row(1, "pass", 1.0, 3, 3)]}), \
+                mock.patch.object(rune, "card_long", return_value=None):
+            kalevala.gen(p)
+        setup = read_text(os.path.join(kalevala.home(p), "gen-1", "setup.md"))
+        self.assertIn("long-horizon: unreadable", setup)
+        self.assertNotIn("no long run yet", setup)
+
+    def test_an_unreadable_scorecard_never_stops_a_gen(self):
+        from sampo import kalevala
+        p = self.project()
+        r = kalevala.gen(p)  # gen-0 here has no numbered §2, so rune.scorecard raises
+        self.assertEqual(r["gen"], 1)
+        g = kalevala.load(p)["gens"]["1"]
+        self.assertIsNone(g["inputs"]["scorecard"])
+        self.assertIn("numbered §2", g["inputs"]["scorecard_error"])
+        self.assertTrue(os.path.exists(os.path.join(kalevala.home(p), "gen-1", "setup.md")))
+
+
 class KalevalaBirths(ForemanTestCase):
     """Headroom part 2 (T-3326): Kalevala opens towers for the root Frame's grown areas and capabilities by itself, at most
     BIRTHS_MAX a generation, each a 'birth' act whose undo pauses it; a hand-added Frame entry (no frame_grow event that
