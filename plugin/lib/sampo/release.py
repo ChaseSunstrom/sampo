@@ -771,7 +771,10 @@ def _push_main(p, tid, sha, remote, by):
     try:
         _git(p.root, "push", "-q", remote, f"{sha}:refs/heads/main")
     except BaseException as e:  # T-5938 review: an interrupt (Ctrl-C) between the spend and the push ends here too
+        need = scope_line(str(e)) if isinstance(e, Exception) else None  # T-4521: the user's line, on every path
         if tid == c.STANDING_SHIP:  # T-5938: nothing was spent
+            if need:
+                _refused(p, tid, sha, need, e)
             raise
         # an interrupt, or a push git's runner ended on its timeout (T-5980: its child died, so nothing says the push did not
         # land), can come after the push: one yes, one push. A push git itself refused landed nothing: given back
@@ -782,7 +785,50 @@ def _push_main(p, tid, sha, remote, by):
             b.meta["allow"] = [*(b.meta.get("allow") or []), "publish"]
             b.append_log(f"publish grant given back: {by}'s push failed")
             c.save_brief(p, b)
+        if need:  # T-4521: a refusal for a missing token scope is the user's line, not a bare git error
+            _refused(p, tid, sha, need, e)
         raise
+    else:
+        _close_refusal(p, sha)
+
+
+def _close_refusal(p, sha):
+    """T-6756: a push that landed closes the refusal held in the meta (push_refused) when it carries that refused sha: the
+    same sha, or a later commit built on it. Another push leaves the held refusal (and its line) where it is."""
+    try:
+        held = c.read_meta(p).get("push_refused")
+    except (OSError, c.CorruptState):
+        return  # no readable ledger: no refusal is held
+    if not isinstance(held, dict) or not isinstance(held.get("sha"), str):
+        return
+    if held["sha"] == sha or c._git(p.root, "merge-base", "--is-ancestor", held["sha"], sha, proc=True).returncode == 0:
+        c.update_meta(p, push_refused=None)
+
+
+def _refused(p, tid, sha, need, e):
+    """T-4521: the push git refused for a missing scope, as the 'needs you' line, and the ledger's record that sha is
+    still owed to main (the push did not land). Raises the UsageError. T-6756: the refusal is also held in the meta
+    (push_refused) until a push that carries sha lands, so the line stays on every surface (state_dict, render_state)."""
+    c.log_event(p, "push_refused", task=tid, data={"sha": sha, "need": need[:200]})
+    try:
+        c.update_meta(p, push_refused={"sha": sha, "need": need[:200], "task": tid, "at": c.now()})
+    except (c.LockTimeout, OSError, c.CorruptState):
+        pass  # the hold is best-effort: the line below is raised either way, and the event above is recorded
+    from sampo import cli
+    raise cli.UsageError(need) from e
+
+
+SCOPE_REFUSED = re.compile(r"without [`'\"]?workflow[`'\"]? scope|token to create or update workflow", re.I)  # T-4521
+
+
+def scope_line(err):
+    """T-4521: a push GitHub refused because the token has no workflow scope: the 'needs you' line with the one login
+    command. None for any other refusal. kith's CI workflow was moved to a local branch and the session went on; a
+    refused push must stop the reply at the top, and the line stays until a push lands."""
+    if not SCOPE_REFUSED.search(err or ""):
+        return None
+    return ("needs you: the GitHub token has no workflow scope, so the push was refused and nothing landed; run "
+            "`gh auth refresh -h github.com -s workflow` once, then push again")
 
 
 _MOVED = re.compile(r"cannot lock ref|incorrect old value|fetch first|non-fast-forward|stale info")  # T-2555

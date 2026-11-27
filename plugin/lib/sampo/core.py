@@ -9981,6 +9981,7 @@ def state_dict(p, briefs=None, concerns=None):
         "sensitive": bool(meta.get("sensitive")), "drive": meta.get("drive", True), "paused": bool(meta.get("paused")),
         "autonomy": autonomy, "panic": panic, "panic_by": (pause_info() or {}).get("by") if panic else None,
         "risk_step_down": step_down,
+        "push_held": _push_held(meta),  # T-6756: a refused push's 'needs you' line until a push that carries it lands
         "pending": pending_tasks(meta),
         "asks": [{"task": a.get("task"), "allow": list(a.get("allow") or [])}
                  for a in meta.get("pending_approvals") or [] if isinstance(a, dict) and a.get("task")],
@@ -9991,6 +9992,13 @@ def state_dict(p, briefs=None, concerns=None):
         "goal": _goal_count(p, everything),
         "big": _big_segment(everything, act.id if act else None),  # T-4223: "T-… XL 3/7 · wave 2" on every status surface
     }
+
+
+def _push_held(meta):
+    """T-6756: the 'needs you' line of a push GitHub refused (meta push_refused, held until a push lands), or None."""
+    held = meta.get("push_refused")
+    need = held.get("need") if isinstance(held, dict) else None
+    return need if isinstance(need, str) and need else None
 
 
 def _big_segment(briefs, active_id):
@@ -10052,6 +10060,8 @@ def render_state(sd, ts=None):
                 f" → {w['task']}{via}**", ""]
     if (sd.get("risk_step_down") or {}).get("line"):  # T-4742
         out += [f"**{sd['risk_step_down']['line']}**", ""]
+    if sd.get("push_held"):  # T-6756: the refused push's line, until a push lands
+        out += [f"**{sd['push_held']}**", ""]
     if sd.get("panic"):
         out += ["**PAUSED everywhere (sampo pause), " + (pause_line() or "") + ": no drive, sampo run, serve, night or lane "
                 "launches; autonomy standard.**", ""]
@@ -10251,7 +10261,7 @@ def progress_line(sd, width=120):
     """The statusline's second Sampo line: task progress, audits, queue, autonomy, and exactly what a yes grants.
     Empty when there's nothing active and nothing waiting on the user."""
     a, asks, parts = sd["active"], sd.get("asks") or [], []
-    if not a and not asks:
+    if not a and not asks and not sd.get("push_held"):
         return ""
     if a:
         done, total = a["steps_done"], a["steps_total"]
@@ -10264,6 +10274,8 @@ def progress_line(sd, width=120):
     parts += [f"q{len(sd['queue'])} in{len(sd['inbox'])}", "full auto" if sd["autonomy"] == "full" else "standard"]
     if asks:
         parts.append("⚠ reply yes = " + "; ".join(f"{'+'.join(x['allow'])} for {x['task']}" for x in asks))
+    if sd.get("push_held"):  # T-6756: a refused push is held until one lands
+        parts.append("⚠ push refused: needs a workflow scope")
     return fit(" · ".join(parts), width)
 
 

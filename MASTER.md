@@ -667,7 +667,7 @@ Each note below is one index line: the first words of its full note and a link t
 - Night gardening (T-1071): `sampo night` runs two free jobs: compost… [→ ops-3](docs/map/ops-3.md)
 - Repeat-session skip (T-1825, `fmserve._repeat_key`): `sampo run`'s serial loop… [→ ops-3](docs/map/ops-3.md)
 - Run units (T-7051, `fmserve`): `sampo run --service on|off|status` writes `foreman-run-<slug>.service`, an enabled user unit with the same flags, Restart=on-failure, one per project; it comes back after a reboot [→ ops-3](docs/map/ops-3.md)
-- Plan left (T-4524, `concerns.plan_next`): an empty queue with an open request's plan document still having a part no done task names queues that part, not "say so and stop"; under full autonomy a final reply is refused once per part while one is left, whatever it says [→ ops-3](docs/map/ops-3.md)
+- Plan left (T-4524, `concerns.plan_next`): an empty queue with an open request's or a message's plan document still having a part no done task names queues that part, not "say so and stop"; under full autonomy a final reply is refused once per part while one is left, whatever it says [→ ops-3](docs/map/ops-3.md)
 
 ### Crash, snapshots and rollback
 

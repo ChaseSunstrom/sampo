@@ -47,6 +47,7 @@ PLANS = "plans.json"  # T-4524: the open concerns' plan documents, written by no
 PLAN_RE = re.compile(r"(?<![\w/.-])((?:[\w-]+/)*[\w-][\w.-]*\.md)(?![\w/-])")  # a path the user names: PLAN.md, docs/p.md
 PHASE_RE = re.compile(r"^#{1,6}[ \t]*Phase[ \t]+(\d+[a-z]?)\b[ \t:.\-]*(.*)$", re.M | re.I)  # '## Phase 2: the page'
 PLAN_MAX = 200 * 1024  # a plan document is read this far, at most, on the hook path
+PLAN_TAIL = 256 * 1024  # the steer book's tail that note_plans reads for the plan documents its messages name
 TEXT_N = 400       # an answer or a proof is kept to this many characters
 REPEAT_DAYS = 7    # a close this recent is reopened; an older one is left closed and a linked FIX is captured
 REMEASURE_S = 86400  # a shown number is read again once, this long after it was shown
@@ -428,18 +429,13 @@ def _fold(p, rows, events, briefs, root, hold=False):
 def _plan_names(text):
     """The relative paths of the .md documents a message names (no absolute path, no '..' out of the repo)."""
     out = []
-    for m in PLAN_RE.finditer(text or ""):
+    if not isinstance(text, str):
+        return out  # T-6756: a steer row whose text is not a string names nothing
+    for m in PLAN_RE.finditer(text):
         d = os.path.normpath(m.group(1))
         if not os.path.isabs(d) and d != ".." and not d.startswith(".." + os.sep):
             out.append(d)
     return out
-
-
-def _brief_text(b):
-    try:
-        return f"{b.title} {b.section('Raw request') or ''}"
-    except (AttributeError, TypeError):
-        return b.title or ""
 
 
 def phases(text):
@@ -447,15 +443,64 @@ def phases(text):
     return [(f"Phase {m.group(1)}", f"{m.group(2).strip()}") for m in PHASE_RE.finditer(text or "")]
 
 
-def note_plans(p):
-    """T-4524: the plan documents the open concerns name, that exist in the repo, into plans.json. steermeter.tick runs
-    this each round, detached; the drive's hook path reads the file (plan_next) and never folds the ledger. No model."""
-    found = [{"concern": x["id"], "doc": d} for x in open_concerns(p) for d in x.get("named") or ()
-             if os.path.isfile(os.path.join(p.root, d))]
+_DEFER = re.compile(r"\b(?:hold|on hold|defer|deferred|shelve|park|parked|cancel|postpone|pause|table|not now|refuse)\b"
+                    r"|\b(?:wait|waiting)\s+(?:until|for|on)\b"
+                    r"|\b(?:don'?t|do not|never|not)\s+(?:\w+\s+){0,2}?(?:build|implement|start|begin|touch|run|make|do)\b",
+                    re.I)  # T-6756: a sentence that defers, holds or refuses a build ('don't build PLAN.md yet')
+
+
+def _named(doc):
+    """T-6756: the pattern for one plan document's path as a whole word: PLAN.md, not NEWPLAN.md."""
+    return re.compile(rf"(?<![\w/.-]){re.escape(doc)}(?![\w/-])")
+
+
+def _deferred(text, doc):
+    """T-6756: the sentence that names doc also defers, holds or refuses it. Ceiling: a word list, so a sentence that
+    says both ways is read as deferred; a missed plan costs one drive nudge, a wrong one a refused reply."""
+    name = _named(doc)
+    return any(name.search(s) and _DEFER.search(s) for s in re.split(r"[!?\n;]|\.\s", text or ""))
+
+
+def _repo_file(p, d):
+    """T-6756: d is a file inside the repo, and so is what it really points at: a symlink out of the repo is no plan."""
+    try:
+        real, root = os.path.realpath(os.path.join(p.root, d)), os.path.realpath(p.root)
+        return os.path.isfile(real) and os.path.commonpath([root, real]) == root
+    except (OSError, ValueError):
+        return False
+
+
+def plan_docs(p, text):
+    """T-4524: the plan documents a text names (PLAN.md, docs/p.md) that exist in the repo, in order, once each. T-6756:
+    not one whose sentence defers it."""
+    out = []
+    for d in _plan_names(text):
+        if d in out or not _repo_file(p, d) or _deferred(text, d):
+            continue
+        out.append(d)
+    return out
+
+
+def _book_docs(p):
+    """T-4524: the plan documents the booked steer rows name, read from the tail of steers.jsonl (no model, no fold).
+    T-6756: whole rows only (_tail_lines), newest first."""
+    out = []
+    for raw in _tail_lines(os.path.join(p.dir, "steers.jsonl"), 64 * 1024, PLAN_TAIL):
+        try:
+            row = json.loads(raw)
+        except ValueError:
+            continue
+        if isinstance(row, dict):
+            out += [{"concern": f"msg:{row.get('uuid') or 'message'}", "doc": d} for d in plan_docs(p, row.get("text"))]
+    return out
+
+
+def _write_plans(p, found):
     path = os.path.join(p.dir, PLANS)
     text = json.dumps({"plans": found}, ensure_ascii=False, indent=1) + "\n"
     try:
-        same = open(path, encoding="utf-8").read() == text
+        with open(path, encoding="utf-8") as f:
+            same = f.read() == text
     except OSError:
         same = False
     if not same:
@@ -463,31 +508,112 @@ def note_plans(p):
     return found
 
 
+def _read_plans(p):
+    """The entries plans.json holds now: a list of dicts ([] when the file is missing or not a list)."""
+    try:
+        with open(os.path.join(p.dir, PLANS), encoding="utf-8") as f:
+            found = json.load(f).get("plans") or []
+    except (OSError, ValueError, AttributeError):
+        return []
+    return [x for x in found if isinstance(x, dict) and isinstance(x.get("doc"), str)] if isinstance(found, list) else []
+
+
+def _is_message(x):
+    """T-6756: an entry a prompt or a booked message named (not an open concern's)."""
+    return str(x.get("concern") or "") == "prompt" or str(x.get("concern") or "").startswith("msg:")
+
+
+def _sticky(p, x):
+    """A plan a prompt or a booked message named (not an open concern's): the book's tail or the prompt is the only
+    source, so note_plans keeps it while its document has an unbuilt part (_sticky_kept). Dropped when the document is
+    deleted (here) or fully built (_sticky_kept)."""
+    return _is_message(x) and _repo_file(p, x["doc"])
+
+
+def _sticky_kept(p, rows):
+    """T-6756 review: the sticky entries still worth keeping: one per document, and only while the document has an
+    unbuilt part (plan_next would queue it). Without this every message that named a plan stayed in plans.json forever,
+    and the Stop hook's scan grew with it. ponytail: one briefs load per tick that has a sticky entry; ceiling: the
+    briefs, read whole, as plan_next reads them."""
+    rows = [x for x in rows if _sticky(p, x)]
+    if not rows:
+        return []
+    briefs = c.load_briefs(p)
+    kept, docs = [], set()
+    for x in rows:
+        if x["doc"] in docs or _next_part(p, x["doc"], briefs) is None:
+            continue
+        docs.add(x["doc"])
+        kept.append(x)
+    return kept
+
+
+def note_plans(p):
+    """T-4524: the plan documents the open concerns name, and the booked messages name, that exist in the repo, into
+    plans.json. steermeter.tick runs this each round, detached; the drive's hook path reads the file (plan_next) and
+    never folds the ledger. No model. T-6756: the plans a prompt or a booked message named are kept across rounds, since
+    their rows may be outside the tail (or not booked yet) and the rewrite would drop them; _sticky_kept drops them
+    once built."""
+    found = [{"concern": x["id"], "doc": d} for x in open_concerns(p) for d in x.get("named") or ()
+             if _repo_file(p, d)]
+    book = _book_docs(p)
+    with c.lock(p.dir):  # T-6756: plans.json is read and rewritten whole; note_prompt_plans writes it too
+        out, seen = [], set()
+        for x in found + book + _sticky_kept(p, _read_plans(p)):
+            key = ("message", x["doc"]) if _is_message(x) else (x["concern"], x["doc"])  # one message entry per document
+            if key not in seen:
+                seen.add(key)
+                out.append(x)
+        return _write_plans(p, out)
+
+
+def note_prompt_plans(p, text):
+    """T-4524: the plan documents a message names, merged into plans.json now, so the Stop hook does not wait for the
+    steer meter's next tick (about 600 s) to see a plan the user just named. The UserPromptSubmit hook's call: no model,
+    no fold; the next tick keeps it (note_plans, _sticky)."""
+    docs = plan_docs(p, text)
+    if not docs:
+        return []
+    with c.lock(p.dir):  # T-6756: the same lock note_plans takes for its rewrite
+        found = _read_plans(p)
+        have = {x.get("doc") for x in found}
+        found += [{"concern": "prompt", "doc": d} for d in docs if d not in have]
+        return _write_plans(p, found)
+
+
 def plan_next(p, briefs=None):
     """T-4524: the first part of an open concern's plan document that no done task names: {doc, part}, or None. Reads
     plans.json (note_plans), the plan document and the briefs; no model, no fold. A part is built when a done task's
-    title or Raw request names both the document and the part's label ('PLAN.md Phase 1')."""
-    try:
-        with open(os.path.join(p.dir, PLANS), encoding="utf-8") as f:
-            plans = json.load(f).get("plans") or []
-    except (OSError, ValueError, AttributeError):
+    title names both the document and the part's label ('PLAN.md Phase 1'). A Raw request that only mentions a 'Phase N'
+    builds nothing (T-4530)."""
+    plans = _read_plans(p)
+    if not plans:
         return None
     briefs = c.load_briefs(p) if briefs is None else briefs
-    for x in plans if isinstance(plans, list) else []:
-        doc = x.get("doc") if isinstance(x, dict) else None
-        if not isinstance(doc, str) or doc != os.path.normpath(doc) or doc.startswith("..") or os.path.isabs(doc):
-            continue  # a hand-edited or stale entry is never read outside the repo
-        try:
-            with open(os.path.join(p.root, doc), encoding="utf-8", errors="replace") as f:
-                text = f.read(PLAN_MAX)
-        except OSError:
-            continue  # the document is gone: nothing is left to queue from it
-        built = [_brief_text(b) for b in briefs if b.meta.get("status") == "done"]
-        named = re.compile(rf"(?<![\w/.-]){re.escape(doc)}(?![\w/-])")  # PLAN.md, not NEWPLAN.md
-        built = [t for t in built if named.search(t)]
-        for label, part in phases(text):
-            if not any(re.search(rf"\b{re.escape(label)}\b", t, re.I) for t in built):
-                return {"doc": doc, "label": label, "part": f"{label}: {part}" if part else label}
+    for x in plans:
+        nxt = _next_part(p, x["doc"], briefs)
+        if nxt:
+            return nxt
+    return None
+
+
+def _next_part(p, doc, briefs):
+    """T-6756: the first unbuilt part of one plan document: {doc, label, part}, or None when the document is missing,
+    outside the repo, or fully built."""
+    if not isinstance(doc, str) or doc != os.path.normpath(doc) or doc.startswith("..") or os.path.isabs(doc):
+        return None  # a hand-edited or stale entry is never read outside the repo
+    if not _repo_file(p, doc):
+        return None  # the document is gone (or points out of the repo): nothing is left to queue from it
+    try:
+        with open(os.path.join(p.root, doc), encoding="utf-8", errors="replace") as f:
+            text = f.read(PLAN_MAX)
+    except OSError:
+        return None
+    named = _named(doc)
+    built = [b.title or "" for b in briefs if b.meta.get("status") == "done" and named.search(b.title or "")]
+    for label, part in phases(text):
+        if not any(re.search(rf"\b{re.escape(label)}\b", t, re.I) for t in built):
+            return {"doc": doc, "label": label, "part": f"{label}: {part}" if part else label}
     return None
 
 

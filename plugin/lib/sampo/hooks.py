@@ -3358,6 +3358,12 @@ def user_prompt_submit(pl):
             except Exception:
                 log_error("UserPromptSubmit", _tb())
         return None
+    if ".md" in text and not os.environ.get("FOREMAN_WORKER_OF"):  # T-6756: only a message naming a .md plan imports concerns (the hook's import cost on every prompt); a worker's prompt is not the user's plan
+        try:  # T-4524 (T-4530): a plan this message names is the drive's next part now, not at the steer meter's next tick
+            from sampo import concerns as cn
+            cn.note_prompt_plans(p, text)
+        except Exception:
+            log_error("UserPromptSubmit", _tb())
     if text.lower().strip(" ?.!") in STATUS_WORDS:  # R2: a state question costs no model tokens
         try:
             state = c.render_state(c.state_dict(p))
