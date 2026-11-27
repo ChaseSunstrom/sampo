@@ -1221,13 +1221,16 @@ class Logo(unittest.TestCase):  # T-2041
         import xml.etree.ElementTree as ET
         root_dir = os.path.dirname(PLUGIN)
         path = os.path.join(root_dir, "site", "assets", "foreman.svg")
+        # T-5283: the old path is a link to the Runestone icon (sampo.svg's target), so the checks read what it points at
+        self.assertTrue(os.path.islink(path), "the old path links to the logo")
+        self.assertEqual(os.path.realpath(path), os.path.realpath(os.path.join(root_dir, "design", "sampo", "logo", "icon-16.svg")))
         text = read_text(path)
         self.assertLess(len(text.encode()), 2048, "a favicon-sized mark stays small")
         svg = ET.fromstring(text)
         ns = "{http://www.w3.org/2000/svg}"
         self.assertEqual(svg.tag, ns + "svg")
-        self.assertEqual(svg.get("viewBox"), "0 0 64 64", "square, so it fits a favicon, an avatar and the README")
-        self.assertEqual(svg.findtext(ns + "title"), "Foreman", "screen readers name it")
+        self.assertEqual(svg.get("viewBox"), "0 0 16 16", "square, so it fits a favicon, an avatar and the README")
+        self.assertEqual(svg.findtext(ns + "title"), "Sampo", "screen readers name it")
         self.assertIsNone(svg.find(f".//{ns}text"), "no text: fonts differ by host, so the mark is all paths")
         self.assertNotIn("href", text, "nothing loaded from elsewhere")
         self.assertEqual(re.findall(r"url\((?!#)", text), [], "only in-file gradients")
