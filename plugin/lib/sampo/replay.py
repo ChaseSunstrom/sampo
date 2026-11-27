@@ -663,7 +663,7 @@ def report_oracle(args, cli):
     else:
         cases, broken = load_cases()
     found = oracle.disagreements([(k["cmd"], k.get("cwd") or "") for k in cases])
-    found = [{**d, "cmd": c.redact(d["cmd"]), "ran": d["ran"] and [c.redact(a) for a in d["ran"]]} for d in found]
+    found = [{**d, "cmd": c.cmd_for_log(d["cmd"], 1 << 20), "ran": d["ran"] and [c.cmd_for_log(a, 1 << 20) for a in d["ran"]]} for d in found]
     unable = [d for d in found if d["verdict"].startswith("unable")]
     bad = [d for d in found if d not in unable]
     lines = [f"Guard oracle: {len(cases)} {'command' if args.cmd else 'labelled cases'} run with every program "

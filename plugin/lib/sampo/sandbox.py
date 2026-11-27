@@ -79,7 +79,8 @@ class Unavailable(RuntimeError):
 
 def secret(name):
     """Whether a variable name looks like it holds a secret: a KEY/PWD/PASS/AUTH word, TOKEN/SECRET/PASSWORD/PASSPHRASE
-    anywhere in it (PGPASSWORD, NGROK_AUTHTOKEN), AWS_*, an agent socket. The shell's own PWD and OLDPWD aren't."""
+    anywhere in it (PGPASSWORD, NGROK_AUTHTOKEN), AWS_*, an agent socket. The shell's own PWD and OLDPWD aren't.
+    T-6300 review: the job's env scrub keeps its own rule; the ledger's redaction (core.secret_name) is separate."""
     up = name.upper()
     if up in ("PWD", "OLDPWD"):
         return False

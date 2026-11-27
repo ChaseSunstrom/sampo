@@ -664,7 +664,7 @@ def task_hypo(p, args):
         code, output = c.run_command(p.root, args.run, args.timeout if args.timeout > 0 else None, pipefail=True)
         result, shown = c.run_result(code, output), "\n".join(output.rstrip().splitlines()[-20:])
     b, _ = mutate(p, args.id, lambda b: b.mark_hypothesis(n, status, args.run, result, args.why), "hypothesis",
-                  {"n": n, "status": status, "ran": c.redact(f"{args.run or ''} → {result or ''}")[:300],
+                  {"n": n, "status": status, "ran": c.cmd_for_log(f"{args.run or ''} → {result or ''}", 300),
                    "why": c.redact(args.why or "")[:200]})
     return out(args, c.brief_summary(b), (shown + "\n" if shown else "") + f"{b.id}: H{n} {status}.")
 
@@ -787,7 +787,7 @@ def task_assume(p, args):
         if not b.mark_assumption(n, status, how, cold=cold):  # review: removed since the check above
             raise UsageError(f"{b.id} has no assumption {n}")
     b, _ = mutate(p, args.id, mark, "assumption",
-                  {"n": n, "status": status, "how": c.redact(how)[:300]})
+                  {"n": n, "status": status, "how": c.fit(c.redact(str(how or "")), 300)})  # prose: redact, not shell forms
     if status == "false":  # T-0643: the steps that rest on it are named for re-check
         cite = [s.n for s in b.steps() if re.search(rf"\bA{n}\b", s.text)]
         flag_replan(p, b.id, f"assumption {n} is false" + (
@@ -2100,7 +2100,7 @@ def _task_finish(p, args):
                 x.set_section("Would do differently", c.redact(c.plain(args.differently).strip()))
     with _span(args, "record"):
         mutate(p, b.id, record, "finish", {"runs": len(runs), "failed": sum(1 for r in results if r[3]),
-                                           "ran": [[r[2][:200], r[3]] for r in results][:20]})  # T-0749: catch rates
+                                           "ran": [[c.cmd_for_log(r[2], 200), r[3]] for r in results][:20]})  # T-0749: catch rates
     failed = [f"{kind}{f' {n}' if n else ''}: {cmd} → " + (  # T-2385: every failing infra file, not only the last output lines
         " / ".join(l for l in output.splitlines() if l.startswith("fail"))[:600] if cmd == "fm prove --infra" else
         c.run_result(code, output) + "".join("\n" + x for x in c.class_lines(c.failed_classes(output), "      "))  # T-3397
@@ -2567,13 +2567,13 @@ def _close_affected(p, b, runs, args):
         args.waived_affected = c.plain(waive)  # T-1159: the close says it only when the waiver was really used
         _step_note(args, "affected", "waived")  # T-4600
         mutate(p, b.id, lambda x: x.append_log(f"affected tests waived: {c.plain(waive)[:200]}"), "close_affected",
-               {"cmd": c.fit(cmd, 200), "waived": c.fit(waive, 200)})
+               {"cmd": c.cmd_for_log(cmd, 200), "waived": c.fit(waive, 200)})
         return
     say = (lambda m: None) if getattr(args, "json", False) else print
     why = []
     keep = {"task": b.id, "files": set(changed) | set(tests)}  # T-4705: what a train's pass must have seen unchanged
     if hit := _gates_cover(p, tests, why, keep):  # T-3526: a train's full suite ran these on this code tree
-        c.log_event(p, "close_affected", task=b.id, data={"cmd": c.fit(cmd, 200), "exit": 0, "reused": hit, "s": 0},
+        c.log_event(p, "close_affected", task=b.id, data={"cmd": c.cmd_for_log(cmd, 200), "exit": 0, "reused": hit, "s": 0},
                     session=session())
         say(f"linked tests: covered by the gates' pass ({hit})")
         by = keep.get("by")  # T-4705: the train whose pass held, by the task's files, over later commits
@@ -2584,7 +2584,7 @@ def _close_affected(p, b, runs, args):
     res = _residual(p, tests, keep)  # T-4822: a pass that covered most of them leaves the close the rest
     note = "ran"
     if res and not res["run"]:
-        c.log_event(p, "close_affected", task=b.id, data={"cmd": c.fit(cmd, 200), "exit": 0, "reused": res["by"], "s": 0,
+        c.log_event(p, "close_affected", task=b.id, data={"cmd": c.cmd_for_log(cmd, 200), "exit": 0, "reused": res["by"], "s": 0,
                                                           "residual": {"ran": [], "covered": res["covered"]}},
                     session=session())
         say(f"linked tests: covered by the gates' pass ({res['by']})")
@@ -2603,7 +2603,7 @@ def _close_affected(p, b, runs, args):
     guard_stored(p, b, cmd)
     from sampo import ambient
     if ambient.passed(p, cmd):  # T-3270: the ambient run passed this command on this exact tree: nothing to rerun
-        c.log_event(p, "close_affected", task=b.id, data={"cmd": c.fit(cmd, 200), "exit": 0, "failing": [], "s": 0.0,
+        c.log_event(p, "close_affected", task=b.id, data={"cmd": c.cmd_for_log(cmd, 200), "exit": 0, "failing": [], "s": 0.0,
                                                           "cached": True}, session=session())
         _step_note(args, "affected", "cached")  # T-4600
         return
@@ -2613,7 +2613,7 @@ def _close_affected(p, b, runs, args):
     if getattr(args, "timeout_sized", False):  # T-4832: an explicit --timeout is the limit; else the record decides
         limit, line = _close_limit(p, tests, cmd, env)
         if limit is None:  # over the ceiling or the share: refused now, not after a timeout's worth of CPU
-            c.log_event(p, "close_affected", task=b.id, data={"cmd": c.fit(cmd, 200), "sized": c.fit(line, 200),
+            c.log_event(p, "close_affected", task=b.id, data={"cmd": c.cmd_for_log(cmd, 200), "sized": c.fit(line, 200),
                                                               "refused": "too big", "s": 0.0}, session=session())
             raise c.PolicyError(f"{b.id} not finished: the linked tests are too many to run in a close ({line}); the next "
                                 "full gate (a train or sampo check) covers this tree: finish again after it, or waive on "
@@ -2633,7 +2633,7 @@ def _close_affected(p, b, runs, args):
     if hasattr(args, "timings"):
         args.timings.append((cmd, secs))
     names = c.failing_tests(output) if code else []
-    c.log_event(p, "close_affected", task=b.id, data={"cmd": c.fit(cmd, 200), "exit": code, "failing": names[:20],
+    c.log_event(p, "close_affected", task=b.id, data={"cmd": c.cmd_for_log(cmd, 200), "exit": code, "failing": names[:20],
                                                       "s": round(secs, 1), "cached": False, "limit": timeout,
                                                       "fixed_s": fixed, **({"sized_s": sized} if sized else {}),
                                                       **({"miss": c.fit(why[0], 300)} if why else {}),
@@ -3825,7 +3825,7 @@ def task_prove_hunks(p, b, args):
                                                  ("exit 0 · " if complete else "") + summary + detail,
                                                  step=args.step, ac=args.ac, tree=c.worktree_id(p.root), ran=True,
                                                  inconclusive=not complete),
-               "prove", {"cmd": args.run[:200], "hunks": tested, "proven": proven})
+               "prove", {"cmd": c.cmd_for_log(args.run, 200), "hunks": tested, "proven": proven})
     args.hunks_result = {"total": tested, "proven": proven, "unproven": unproven, "skipped": skipped, "not_run": left}
     if quiet:
         return 0 if complete else 1
@@ -3969,7 +3969,7 @@ def task_prove(p, args):
                                                       else " (start tree + this task's tests)"), step=args.step, ac=args.ac,
                        tree=tree, ran=True)
         b.add_evidence(args.run, c.run_result(*green), step=args.step, ac=args.ac, tree=tree, ran=True)
-    mutate(p, b.id, record, "prove", {"cmd": args.run[:200], "red": red[0], "green": green[0], "baseline": baseline,
+    mutate(p, b.id, record, "prove", {"cmd": c.cmd_for_log(args.run, 200), "red": red[0], "green": green[0], "baseline": baseline,
                                       "tests": [f for f in tests if f not in kept][:10], "kept": kept[:10]})
     real = bool(red[0])
     if red[0] and not tests:  # T-3107: no changed test to anchor on: the red must be a test failing, not a broken run
@@ -4091,7 +4091,7 @@ def task_prove_same(p, b, args):
             x.set_section("Behaviour lock", (x.section("Behaviour lock").rstrip() + "\n" if
                                              x.section("Behaviour lock").strip() else "")
                           + f"- behaviour lock: `{args.same}` gives the same exit and output before and after")
-    mutate(p, b.id, record, "prove_same", {"cmd": args.same[:200], "same": same})
+    mutate(p, b.id, record, "prove_same", {"cmd": c.cmd_for_log(args.same, 200), "same": same})
     diff = "" if same else "\n".join(list(difflib.unified_diff(norm(before)[1].splitlines(), norm(after)[1].splitlines(),
                                                                "before", "after", lineterm=""))[:40])
     out(args, {"same": same, "exit_before": before[0], "exit_after": after[0]},
@@ -4338,11 +4338,15 @@ def _close_warnings_of(p, b, files):
                for n, path, cmd in _stale_evidence(p, b)[:3]]  # T-0634
     (rates, proven), said = catch_rates(p), []
     for _, cmd in b.verify_cmds():  # T-0653: has this check ever caught anything here?
-        n, k = rates.get(cmd, (0, 0)) if cmd else (0, 0)
+        red = c.redact_command(cmd) if cmd else ""  # T-6300: the warning shows the redacted command
+        keys = _ledger_keys(cmd)  # the ledger's keys for it (T-6300: every writer's form, see _ledger_keys)
+        # T-6300 review: max, not sum, of the tasks: one task's rows under two spellings are still one task (runs add up)
+        n = sum(rates.get(x, (0, 0))[0] for x in keys)
+        k = max((rates.get(x, (0, 0))[1] for x in keys), default=0)
         if k:
-            said.append(f"`{c.fit(cmd, 50)}` caught a failure in {k} task(s) here")
+            said.append(f"`{c.fit(red, 50)}` caught a failure in {k} task(s) here")
         elif n >= 3 and b.id not in proven:  # T-1947: its red prove is often a narrower command
-            said.append(f"`{c.fit(cmd, 50)}` never failed in {n} run(s) here (does it test the change?)")
+            said.append(f"`{c.fit(red, 50)}` never failed in {n} run(s) here (does it test the change?)")
     if said:
         shown, left = c.more(said, 4)
         honest.append("Check track record: " + "; ".join(shown + [left] if left else shown))
@@ -4398,6 +4402,17 @@ def _stale_evidence(p, b):
             if at and os.path.isfile(path) and os.path.getmtime(path) > at.timestamp() + 1:
                 out.append((n, tok, cmd))
     return out
+
+
+def _ledger_keys(cmd):
+    """T-6300: the spellings a check's command takes in the ledger, for the catch-rate lookup. A row from a command writer
+    holds cmd_for_log's cut at 200 (redacted with redact_command, then cut); an evidence row holds the whole redacted
+    command, cut only at the ledger's string cap. Rows before T-6300 hold the raw cut (cmd[:200] or fit(cmd)), or the
+    old redact's form (redact, no shell forms): those keys stay, so the pre-upgrade history still counts."""
+    if not cmd:
+        return set()
+    return {c.cmd_for_log(cmd, 200), c.fit(cmd, 200), cmd[:200], c.fit(c.redact(cmd), 200), c.redact(cmd)[:200],
+            c.cap_payload(c.redact_obj({"cmd": cmd}))["cmd"]}  # redact_obj redacts a "cmd" value as command text
 
 
 def catch_rates(p):
@@ -4468,7 +4483,7 @@ def _evidence_bg(p, args):
     proc = subprocess.Popen(["sh", "-c", '"$@" >"$0.log" 2>&1; echo $? >"$0.tmp"; mv "$0.tmp" "$0.exit"', base, *argv],
                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                             start_new_session=True, env=env)
-    c.write_atomic(base + ".json", json.dumps({"pid": proc.pid, "start": _bg_start(proc.pid), "cmd": args.run,
+    c.write_atomic(base + ".json", json.dumps({"pid": proc.pid, "start": _bg_start(proc.pid), "cmd": c.cmd_for_log(args.run, 300),  # T-6300: the bg record is on disk too
                                                "step": args.step, "ac": args.ac, "started": time.time()}))
     if os.environ.get("FOREMAN_NO_BACKGROUND"):  # tests: a detached child writing into a test's folder races its cleanup
         proc.wait()
@@ -7677,7 +7692,7 @@ def _baseline(p, results):
         b, new = (same, False) if same else eco.capture_once(p, text, "FIX", "baseline")
         if new:
             mutate(p, b.id, lambda x: x.meta.update(priority="urgent", baseline=True), "baseline_red",
-                   {"cmd": c.fit(cmd, 200), "failing": names[:20]})
+                   {"cmd": c.cmd_for_log(cmd, 200), "failing": names[:20]})
             lines.append(f"baseline red: captured {b.id} (urgent): {c.fit(text, 160)}")
         else:
             lines.append(f"baseline still red: {b.id}")
@@ -7794,7 +7809,7 @@ def cmd_sentinel(args):
         reverify.drop(p, unrun | {(e.get("task"), e["cmd"]) for e in reverify.load(p)["queue"]
                                     if e["cmd"] in queued and e["cmd"] not in later})
     failed = [r for r in results if r["exit"] and not r["timed"]]
-    c.log_event(p, "sentinel", data={"ran": len(results), "inconclusive": len(timed), "failed": [(r["task"], r["cmd"][:120]) for r in failed]},
+    c.log_event(p, "sentinel", data={"ran": len(results), "inconclusive": len(timed), "failed": [(r["task"], c.cmd_for_log(r["cmd"], 120)) for r in failed]},  # T-6300: a past check's command may hold a secret
                 session=session())
     culprits = [_bisect(p, r, args.timeout) for r in failed if not r.get("assumption")] if \
         getattr(args, "bisect", False) else []  # T-0458
@@ -10404,7 +10419,7 @@ class _Parser(argparse.ArgumentParser):
         if word and not re.fullmatch(r"T-\d+", word):  # T-2382: a vote for a verb or flag that isn't there (fm friction)
             try:
                 c.append_line(os.path.join(c.state_dir(), "events.jsonl"), json.dumps(c.redact_obj(
-                    {"ts": c.now(), "kind": "unknown_word", "cmd": c.fit(" ".join(
+                    {"ts": c.now(), "kind": "unknown_word", "cmd": c.cmd_for_log(" ".join(
                         words[:2] if unknown else words[:words.index(word)] if word in words else []), 60),
                      "word": c.fit(word, 40), "session_id": c.session_id() or ""}), ensure_ascii=False) + "\n")
             except OSError:

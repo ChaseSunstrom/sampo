@@ -3,6 +3,7 @@ selection) run in a detached process, out of the model's turns. Only a flip reac
 fail, or failing ones that pass again — as one note on its next tool call; a pass never closes a step (T-0994: that
 closed steps mid-work), its note names the evidence line for when the step is done. Opt-in per project (fm check
 ambient on); skipped on a strained host; nothing leaves the machine."""
+import hashlib
 import json
 import os
 import re
@@ -90,7 +91,8 @@ def run(p):
                 if cmd:
                     cli.guard_stored(p, None, cmd)
             except c.PolicyError as e:  # said where fm check --affected would say it, never silently
-                c.log_event(p, "ambient_refused", data={"cmd": c.fit(cmd, 200), "why": c.fit(str(e), 300)})
+                # T-6300 review: redacted before the cut, so a token straddling the 200 characters leaves no head
+                c.log_event(p, "ambient_refused", data={"cmd": c.cmd_for_log(cmd, 200), "why": c.fit(c.redact_command(str(e)), 300)})  # T-6300 review: the PolicyError embeds the stored command, so its shell forms too
                 cmd = None
             if cmd:
                 # T-4267: at nice 10 like the lane gates (T-4197): an edit's check never competes with a gate
@@ -98,8 +100,8 @@ def run(p):
                 limit, said = _limit(p, cmd, tests, env)  # T-4823: sized from the set's recorded seconds (T-4788)
                 if limit is None:  # too big for an early warning: no run, no record; one note per set, later skips only logged
                     c.log_event(p, "ambient_skipped", data={"tests": len(tests), "why": c.fit(said, 200)})
-                    if _skipped(p) != cmd and _say(p, f"Ambient tests skipped: {c.fit(said, 200)}", keep_red=True):
-                        c.write_atomic(os.path.join(_dir(p), "skipped"), cmd)
+                    if _skipped(p) != c.cmd_for_log(cmd, 1 << 20) and _say(p, f"Ambient tests skipped: {c.fit(said, 200)}", keep_red=True):
+                        c.write_atomic(os.path.join(_dir(p), "skipped"), c.cmd_for_log(cmd, 1 << 20))  # T-6300 review: no raw command on disk
                 else:
                     _forget_skip(p)  # a run starts the set again: its next skip is noted again
                     before = c.worktree_tree(p.root)  # T-3270: the verdict is for the tree the run began on
@@ -107,7 +109,7 @@ def run(p):
                     code, output = c.run_command(p.root, cmd, limit, niced=True, env=env, low=True)
                     cut = _no_verdict(code, output, limit)
                     if cut:  # T-4823: no verdict is no red and no pass: last.json and the pass record stay as they were
-                        _say(p, f"Ambient tests: {cut}: {c.fit(cmd, 150)}", keep_red=True)  # never over an unread red
+                        _say(p, f"Ambient tests: {cut}: {c.fit(c.cmd_for_log(cmd, 1 << 20), 150)}", keep_red=True)  # never over an unread red
                         c.log_event(p, "ambient_cut", data={"tests": len(tests), "exit": code, "limit": limit})
                     else:
                         _record(p, cmd, tests, code, output, edited)
@@ -209,7 +211,16 @@ def _last_failing(p):
             last = json.load(f)
     except (OSError, ValueError):
         return None, []
-    return (last.get("cmd"), last.get("tests") or []) if last.get("exit") else (None, [])
+    # T-6300 review: last.json keeps the redacted command, which can't be run again: a secret-bearing one is not re-run,
+    # and the run says so (the note), never silently. The flag says it (written by _record), not a text match: a
+    # command may hold the literal [REDACTED (a pytest -k filter) and still be runnable.
+    cmd = last.get("cmd")
+    # A last.json without the flag (written before it existed) falls back to the redaction marker's text.
+    redacted = last["redacted"] if "redacted" in last else "[REDACTED" in str(cmd)
+    if last.get("exit") and cmd and redacted:
+        _say(p, "Ambient tests: the last failing run's command holds a secret, so it is not run again here; run it by hand.",
+             keep_red=True)  # never over an unread red flip note
+    return (cmd, last.get("tests") or []) if last.get("exit") and cmd and not redacted else (None, [])
 
 
 def _prev(p):
@@ -242,20 +253,22 @@ def _record(p, cmd, tests, code, output, edited=()):
     act = c.active_brief(c.load_briefs(p), p.lane)
     harmful = _rule(p, list(edited), code, editverdict.linked_for(p, edited, tests), len(tests), act, prev=prev) \
         if edited else []  # T-3277: ruled against the exit before this run, which last.json is about to replace
-    c.write_atomic(last, json.dumps({"cmd": cmd, "tests": tests, "exit": code, "ts": c.now()}))
+    red = c.cmd_for_log(cmd, 1 << 20)  # T-6300 review: the affected command's text on disk and in the messages is the redacted one
+    c.write_atomic(last, json.dumps({"cmd": red, "redacted": c.redact_command(cmd) != cmd, "tests": tests, "exit": code,
+                                     "ts": c.now()}))
     cur = act.current_step() if act else None
     if code and (prev is None or not prev):
         # T-1275: the failing tests' own names, then the command; never the runner's timing or class counts
         bad = list(dict.fromkeys(m.group(1) or m.group(2) for m in FAILED.finditer(c.redact(output)[:200000])))
         head = f"Ambient tests: ✗ now fail ({', '.join(c.fit(b, 50) for b in bad[:3]) if bad else f'exit {code}'})"
         head += (f" after editing {editverdict.names(harmful)}" if harmful else "") + ": "
-        text = head + c.fit(cmd, max(20, 220 - len(head)))
+        text = head + c.fit(red, max(20, 220 - len(head)))
     elif not code and prev:
         # T-0994: a pass is no proof the step is done (recorded as evidence, it closed steps mid-work); when it is:
         text = "Ambient tests: ✓ affected tests pass again."
         if cur and not RED_STEP.search(cur.text):
             tail = f" When step {cur.n} is done: fm task evidence {act.id} --step {cur.n} --run \""
-            text += tail + c.fit(cmd, max(20, 200 - len(text) - len(tail) - 2)) + "\"."
+            text += tail + c.fit(red, max(20, 200 - len(text) - len(tail) - 2)) + "\"."
     else:
         text = None
     if text:
@@ -270,8 +283,14 @@ def _write_pass(p, cmd, before, code):
     test wrote during the run, moves the tree: then the run answers for neither tree and nothing is kept."""
     if before is None or os.path.exists(os.path.join(_dir(p), "dirty")) or c.worktree_tree(p.root) != before:
         return
-    c.write_atomic(os.path.join(_dir(p), "verdict.json"), json.dumps({"cmd": cmd, "tree": before, "exit": code,
-                                                                     "env": c.env_id(), "ts": c.now()}))
+    c.write_atomic(os.path.join(_dir(p), "verdict.json"), json.dumps({"cmd": c.cmd_for_log(cmd, 1 << 20), "key": _key(cmd),
+                                                                     "tree": before, "exit": code, "env": c.env_id(), "ts": c.now()}))
+
+
+def _key(cmd):
+    """T-6300 review: the verdict is keyed on the raw command's hash: two commands that differ only in a secret redact the
+    same, so the redacted text can't tell their verdicts apart. The redacted text stays on disk for the report."""
+    return hashlib.sha256(str(cmd).encode("utf-8", "replace")).hexdigest()
 
 
 def passed(p, cmd):
@@ -286,7 +305,7 @@ def passed(p, cmd):
             v = json.load(f)
     except (OSError, ValueError):
         return False
-    if not isinstance(v, dict) or v.get("cmd") != cmd or v.get("exit") != 0 or not v.get("tree") \
+    if not isinstance(v, dict) or v.get("key") != _key(cmd) or v.get("exit") != 0 or not v.get("tree") \
             or v.get("env") != c.env_id():
         return False
     age = c.age_days(v.get("ts"))

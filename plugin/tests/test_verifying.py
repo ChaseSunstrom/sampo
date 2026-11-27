@@ -112,6 +112,45 @@ class CatchRate(Base):
         self.assertRegex(warns, r"`make test` caught a failure in 1 task")
         self.assertRegex(warns, r"`make unit` caught a failure in 1 task")  # T-0880: prove's red run on the start tree
 
+    def test_a_check_with_a_secret_assignment_keeps_its_track_record_and_shows_it_redacted(self):  # T-6300
+        # the ledger holds the redacted command, so the close must look the check up by that form (and not show the raw one)
+        rows = [{"ts": c.now(), "task": t, "event": "evidence",
+                 "data": {"cmd": c.redact("TOKEN=hunter2 pytest -q"), "result": c.run_result(code, out)}}
+                for t in ("T-0101", "T-0102") for code, out in ((1, "1 failed"), (0, "OK"))]  # red, then green: a catch
+        with open(os.path.join(self.p.dir, "ledger.jsonl"), "a") as f:
+            f.writelines(json.dumps(r) + "\n" for r in rows)
+        tid = self.task("tests pass :: TOKEN=hunter2 pytest -q")
+        from sampo import cli
+        warns = " ".join(cli._close_warnings(self.p, c.find_brief(self.p, tid), []))
+        self.assertRegex(warns, r"`TOKEN=\[REDACTED\] pytest -q` caught a failure in 2 task")
+        self.assertNotIn("hunter2", warns)
+
+    def test_rows_written_before_the_redaction_keep_a_secret_checks_track_record(self):  # T-6300 review: the raw cut key
+        rows = [{"ts": c.now(), "task": t, "event": "evidence",
+                 "data": {"cmd": c.fit("TOKEN=hunter2 pytest -q", 200), "result": c.run_result(code, out)}}
+                for t in ("T-0101", "T-0102") for code, out in ((1, "1 failed"), (0, "OK"))]  # red, then green: a catch
+        with open(os.path.join(self.p.dir, "ledger.jsonl"), "a") as f:
+            f.writelines(json.dumps(r) + "\n" for r in rows)
+        tid = self.task("tests pass :: TOKEN=hunter2 pytest -q")
+        from sampo import cli
+        warns = " ".join(cli._close_warnings(self.p, c.find_brief(self.p, tid), []))
+        self.assertRegex(warns, r"`TOKEN=\[REDACTED\] pytest -q` caught a failure in 2 task")
+        self.assertNotIn("hunter2", warns)
+
+    def test_one_task_under_two_spellings_counts_once_in_the_task_count(self):  # T-6300 review: max of the tasks, not their sum
+        # T-0101 caught under the cut raw spelling AND the redacted one; T-0102 under the redacted one only: 2 tasks, not 3
+        raw = c.fit("TOKEN=hunter2 pytest -q", 200)
+        rows = [{"ts": c.now(), "task": t, "event": "evidence", "data": {"cmd": cmd, "result": c.run_result(code, out)}}
+                for t, cmd in (("T-0101", raw), ("T-0101", c.redact("TOKEN=hunter2 pytest -q")), ("T-0102", c.redact("TOKEN=hunter2 pytest -q")))
+                for code, out in ((1, "1 failed"), (0, "OK"))]
+        with open(os.path.join(self.p.dir, "ledger.jsonl"), "a") as f:
+            f.writelines(json.dumps(r) + "\n" for r in rows)
+        tid = self.task("tests pass :: TOKEN=hunter2 pytest -q")
+        from sampo import cli
+        warns = " ".join(cli._close_warnings(self.p, c.find_brief(self.p, tid), []))
+        self.assertRegex(warns, r"`TOKEN=\[REDACTED\] pytest -q` caught a failure in 2 task")
+        self.assertNotRegex(warns, r"caught a failure in 3 task")
+
     def test_track_record_trusts_this_tasks_red_prove_under_another_command(self):
         # T-1947: the prove ran a narrower command (-k one_test), so the step's check looked untested
         tid = self.task("lint is clean :: make lint")

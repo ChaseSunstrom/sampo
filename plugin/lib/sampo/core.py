@@ -1292,7 +1292,7 @@ def stamp_call(key, session=None, agent=None, command="", cwd="", tool=""):
                 os.remove(os.path.join(d, n))
         except OSError:
             pass
-    rec = {"at": t, "agent": str(agent or ""), "session": str(session or ""), "cmd": plain(redact(str(command or "")))[:CALL_CMD],  # redacted before the cut: a token cut in half would slip past
+    rec = {"at": t, "agent": str(agent or ""), "session": str(session or ""), "cmd": cmd_for_log(command, CALL_CMD),  # redacted before the cut: a token cut in half would slip past
            "cwd": str(cwd or ""), "tool": str(tool or "")[:80], "boot": _boot()}
     write_atomic(os.path.join(d, _typed_name(key)), json.dumps(rec))
 
@@ -4023,18 +4023,107 @@ def _lock_holder(fd):
 
 # ---------------------------------------------------------------- redaction
 
-_V = r"""[^\s"',;\\]"""
-_KEYWORDS = (r"api[_-]?key|access[_-]?key|secret[_-]?key|client[_-]?secret|auth[_-]?token|token|secret|password|passwd"
-             r"|pwd")
+_V = r"""[^ \t\r\n\f\v"',;\\]"""  # T-6300 review: ASCII blanks only; a no-break space inside a value is part of it
+
+# T-6300: ONE vocabulary for what a secret is called: secret_name() answers it for a variable (the ledger's redaction of
+# `NAME=value`) and for a --flag (its last word). The JSON / `key: value` rule below takes the same words through
+# _KEYWORDS, but only as the whole end of a name: a digit or plural suffix (DB_TOKEN2, `tokens: 5` in prose) is not
+# matched there, on purpose; a PASS/PWD glued to a word (DBPASS) is a known gap there, not a choice.
+SECRET_PARTS = frozenset(("KEY", "KEYS", "APIKEY", "PAT", "PWD", "PASS", "AUTH", "BEARER"))  # whole _-separated words
+SECRET_WORDS = ("TOKEN", "SECRET", "PASSWORD", "PASSWD", "PASSPHRASE", "CREDENTIAL", "APIKEY", "PRIVATEKEY", "ACCESSKEY",
+                "SECRETKEY")  # at the end of a word (NGROK_AUTHTOKEN, PGPASSWORD); "loose" anywhere in it
+SECRET_PARTS_NOISY = frozenset(("KEY", "KEYS", "PAT", "AUTH"))  # words that name a secret only as a variable or flag: in
+# prose (`key: value`) they would blank too much, so the JSON/keyword pattern leaves them out
+_NOT_SECRET_NAMES = ("PWD", "OLDPWD")  # the shell's own working-folder variables
+_VALUE_WORDS = frozenset(("VALUE", "STRING", "TEXT"))  # a flag's last word that names its value: --secret-string, --token-value
+_VERSION_PART = lazy(r"V?\d+")  # a flag's last word that numbers its name: --token-v2, --password-1
+
+
+def secret_name(name, last=False, valued=False):
+    """T-6300: whether a variable or flag name looks like it holds a secret: a KEY/PWD/PASS/AUTH word; a TOKEN/SECRET/
+    PASSWORD/PASSPHRASE/CREDENTIAL/APIKEY word that ends a _-separated part (NGROK_AUTHTOKEN, PGPASSWORD, DB_PASSWORDS,
+    TOKEN2) or one ending in PASS/PWD (DBPASS, SSHPASS, MYSQLPWD). The shell's own PWD and OLDPWD aren't (as variables;
+    a --pwd flag is a secret), nor is a word that only starts with a keyword (TOKENIZERS_PARALLELISM, KEYBOARD, MONKEY).
+    last: only the name's last part counts (a flag: --token-file names a path, not the secret). A bare --key / --auth /
+    --pat names a file or a count, unless valued (--pat=x). T-6300 review: AWS_REGION and SSH_AUTH_SOCK are no secret.
+    """
+    up = str(name).upper().replace("-", "_").replace(".", "_")  # a dotted flag name (--db.password) is its parts too
+    if not last and up in _NOT_SECRET_NAMES:
+        return False
+    if up.endswith(("_SOCK", "_SOCKET")):  # T-6300 review: an agent's socket path (SSH_AUTH_SOCK) names no secret
+        return False
+    parts = [x for x in up.split("_") if x]
+    # T-6300 review: the name is the part before the value's word (--token-value) or a version (--token-v2, --password-1)
+    if last and len(parts) > 1 and (parts[-1] in _VALUE_WORDS or _VERSION_PART.fullmatch(parts[-1])):
+        return secret_name("_".join(parts[:-1]), last=True, valued=valued)
+    for i in (range(len(parts))[-1:] if last else range(len(parts))):
+        part = parts[i].rstrip("0123456789") or parts[i]
+        if part in SECRET_PARTS:
+            if part in SECRET_PARTS_NOISY and last and len(parts) == 1 and not valued:
+                continue  # a bare --key / --keys / --auth names a file or a count about as often as a secret
+            return True
+        # the ledger takes DB_PASSWORDS as a secret: the plural is stripped as well as the name as written
+        for stem in (part, part[:-1] if part.endswith("S") else part):
+            if stem.endswith(SECRET_WORDS) or len(stem) > 3 and stem.endswith(("PASS", "PWD")):
+                return True
+    return False
+
+
+def _keyword_alt(word):  # APIKEY -> api[_-]?key
+    word = word.lower()
+    return word[:-3] + "[_-]?key" if word.endswith("key") and len(word) > 3 else word
+
+
+_KEYWORD_PARTS = {"PWD": r"(?<!old)pwd", "PASS": r"(?<![a-z])pass", "BEARER": r"(?<![a-z])bearer"}  # PWD also bare ("pwd": "…"; OLDPWD is the shell's own); PASS must start its word
+_NAME_ALTS = "|".join(_keyword_alt(w) for w in SECRET_WORDS)
+_KEYWORDS = _NAME_ALTS + "|" + "|".join(_KEYWORD_PARTS[w] for w in sorted(SECRET_PARTS - SECRET_PARTS_NOISY - {"APIKEY"}))
+# T-6300 review: a bare pass / bearer names a secret only as an assignment (PASS=x, "pass": "x"); in prose (`Pass: tests
+# failed`) it is a word, so the value rule below takes it only before = or a JSON colon. _SECRET_KEY keeps the plain list.
+_EXTRA_WORDS = ("PASSPHRASE", "CREDENTIAL")  # T-6300 review: only a command's assignment or flag makes these a secret, not prose
+_EXTRA_PARTS = ("PASS", "BEARER")
+
+
+def _value_keywords(command):
+    """The words the key-value rule takes: the prose rule (redact) keeps its older list; the command rule (redact_command)
+    also takes _EXTRA_WORDS and _EXTRA_PARTS. A bare PASS / BEARER is a word only before = or a JSON colon."""
+    words = [_keyword_alt(w) for w in SECRET_WORDS if command or w not in _EXTRA_WORDS]
+    parts = [_KEYWORD_PARTS[w] + (r"(?=\s*=|\\?[\"']\s*:)" if w in ("PASS", "BEARER") else "")
+             for w in sorted(SECRET_PARTS - SECRET_PARTS_NOISY - {"APIKEY"}) if command or w not in _EXTRA_PARTS]
+    return "|".join(words + parts)
+
+
+_VALUE_KEYWORDS = _value_keywords(False)
+_CMD_VALUE_KEYWORDS = _value_keywords(True)
+# T-6300 review: one grammar for a $(…) and a `…` value, shared by the JSON/keyword rule and the shell word below
+_SUBST = r"\$\((?:[^()'\"\\\n]|'[^'\n]*'|\"[^\"\n]*\"|\([^()\n]*\))*+\)"  # one level of parens, quotes inside it
+_BACKTICK = r"`[^`\n]*+`"
 _SECRET_KEY = lazy(r"(?i)(?:" + _KEYWORDS + r")$")  # T-1733: a key name that ends in one holds a secret
+
+
+def _value_rule(keywords, floor=1):
+    """T-6300 review: NAME-or-key then a value. A quoted value runs to its own closing quote: the other quote, a backslash
+    pair (\\" in JSON) or a $(…) / `…` in it is its text ("it's secret", "ab\\"cd"). Ceiling: a \\"-quoted value (JSON
+    inside a command) runs to the next bare quote or the line's end, which over-redacts, never leaks. An unquoted value
+    is one word. floor: the least characters a quoted value needs (prose keeps 4, a command takes any length)."""
+    dq = r'(?:\\[\s\S]|[^"\\\n])*+'
+    sq = r"(?:\\[\s\S]|[^'\\\n])*+"
+    # T-6300: a \"-quoted value that closes with its own \" followed by a word boundary ends there (SECRET_TOKEN=\"x\" true
+    # keeps " true"); otherwise the dq rule below runs (over-redacts, never leaks: TOKEN=\"a\"b\" is one secret)
+    return lazy(r"(?i)((?:" + keywords + r")\\?[\"']?\s*[=:]\s*)(\\?[\"']?)(?:"
+                r"(?<=\\\")(?=[^\"\\\n]{" + str(floor) + r"})(?:[^\"\\\n]|\\(?!\"))*+(?=\\\"(?:[\s,;&|)}\]]|$))"
+                r"|(?<=\")(?=[^\"\n]{" + str(floor) + r"})(?:" + _SUBST + "|" + _BACKTICK + r")?+" + dq
+                + r"|(?<=')(?=[^'\n]{" + str(floor) + r"})(?:" + _SUBST + "|" + _BACKTICK + r")?+" + sq
+                + "|" + _SUBST + "|" + _BACKTICK + "|" + _V + "{4,})")
+
+
 _SECRET_RES = [
     (lazy(r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----"), "[REDACTED PRIVATE KEY]"),
     (lazy(r"\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}"), "[REDACTED JWT]"),
     (lazy(r"\b(?:sk-ant-[A-Za-z0-9_-]{8,}|sk-[A-Za-z0-9_-]{20,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}"
                 r"|AKIA[0-9A-Z]{16}|xox[abprs]-[A-Za-z0-9-]{10,}|glpat-[A-Za-z0-9_-]{20,}|AIza[0-9A-Za-z_-]{30,})"), "[REDACTED]"),
     (lazy(r"(?i)(authorization\s*[:=]\s*)(?:(?:bearer|basic|token)\s+)?" + r"""[^\s"'\\]+"""), r"\1[REDACTED]"),
-    (lazy(r"(?i)((?:" + _KEYWORDS + r")\\?[\"']?\s*[=:]\s*)(\\?[\"']?)" + _V + "{4,}"),  # T-1733: "key": too
-     r"\1\2[REDACTED]"),
+    # T-1733: "key": too; a quoted value at any length (_value_rule). T-6300 review: a $(…) or `…` value is one word
+    (_value_rule(_VALUE_KEYWORDS, 4), r"\1\2[REDACTED]"),  # T-6300 review: prose keeps its 4-character floor
     (lazy(r"(://[^/\s:@]+:)[^@\s/]+@"), r"\1[REDACTED]@"),
 ]
 
@@ -4045,10 +4134,108 @@ assert len(_SECRET_KINDS) == len(_SECRET_RES), "one kind name per secret pattern
 
 
 def secret_kinds(text):
-    """T-1606: what kinds of secret the text holds (names only, never the values), in _SECRET_RES order."""
+    """T-1606: what kinds of secret the text holds (names only, never the values), in _SECRET_RES order. The shell forms
+    redact also replaces (a secret-named NAME=value, a --flag=value) are not named here: a prompt's `run DBPASS=x make`
+    is no pasted secret, so the callers that note one leave them out."""
     if not isinstance(text, str):
         return []
     return [name for (rx, _), name in zip(_SECRET_RES, _SECRET_KINDS) if rx.search(text)]
+
+
+# T-6300: a secret-named assignment or flag in a command (SECRET_TOKEN=x cmd, DB_PASSWORD='a b', --passphrase x) is
+# redacted at any length: the keyword pattern above wants four characters, and a short value is still the secret. The
+# name is judged by secret_name (one vocabulary); the value is the whole shell word (quoted spans and escapes inside it
+# included: --password=hun'ter2'), so no tail of it stays. Kept out of _SECRET_RES: secrets.py unpacks that list by
+# position. Linear: a name starts only at a word boundary and its run is possessive, so a long word is one attempt.
+# An assignment is NAME=… (also -eNAME=… glued to a docker/java flag letter, NAME+=…); a flag is -x… or --name… with = or
+# a space before its value (a value that starts with '-' is the next flag, not a value).
+_ASSIGN = lazy(r"(?<![\w.\-])(?:-[A-Za-z](?=[A-Za-z_]))?[\"']?(?P<name>\w++)[\"']?\+?=")  # export "NAME"=v, env 'NAME'=v
+_FLAG = lazy(r"(?<![\w.\-])--?(?P<name>[A-Za-z][\w.-]*+)(?P<sep>=|[ \t]+)")  # a dot in the name (--db.password=x) is a part
+# One shell word: "…" and '…' spans (backslash escapes kept whole, an ANSI-C $'…' too), a JSON-escaped \"…\" span, escapes
+# and bare characters, in any mix; an unclosed quote runs to the line's end (over-redaction, never a leak). T-6300
+# review: a $(…) span (one level of nested parens, quotes inside it) or a `…` span is one word, spaces and all
+_SHELL_WORD = lazy(r"(?:" + _SUBST + "|" + _BACKTICK + r"|\\\"(?:[^\"\\]|\\(?!\"))*\\\"|'(?:[^'\\]|\\[\s\S])*'|\"(?:[^\"\\]|\\[\s\S])*\""
+                   r"|\\[\s\S]|[^ \t\r\n\f\v\"';&|\\])++(?:['\"][^\n]*)?|['\"][^\n]*")  # T-6300 review: ASCII blanks end a word
+_CONT = lazy(r"(?:\\\r?\n|[ \t])*")  # the gap before a flag's value: spaces and shell line continuations
+
+
+_PATH_TAIL = lazy(r"(?i)\.(?:pem|key|p12|pfx|crt|cer|pub|ppk|jks|keystore|kdbx?|asc|gpg|json|ya?ml|ini|conf|cfg|env|txt)$")
+
+
+def _pathish(word):
+    """T-6300 review: a bare --key / --auth / --pat value is a path when it starts like one or ends in a key-file suffix.
+    A slash or a dot inside it is not enough: a base64 token (AbC/dEf+gh1234) or a JWT (a.b.c) is the secret."""
+    return word[:1] in ("/", "~", ".") or bool(_PATH_TAIL.search(word))
+
+
+def _redact_words(text, rx, flag):
+    out, pos = [], 0
+    while (m := rx.search(text, pos)):
+        end = m.end()
+        word = m.group("name")
+        value = None
+        sep = m.group("sep") if flag else "="
+        named = secret_name(word, last=True, valued=sep == "=") if flag else secret_name(word)
+        # T-6300 review: a bare --pat / --auth / --key (no =) takes the next word as its value, unless that word is a path
+        maybe = not named and flag and sep != "=" and secret_name(word, last=True, valued=True)
+        if named or maybe:
+            vstart = _CONT.match(text, end).end() if sep != "=" else end  # --password \<newline>    x: x is the value
+            if not (flag and sep != "=" and text.startswith("--", vstart)):  # the next flag (--verbose) is no value; a value after = is any text (--token-value=--x)
+                value = _SHELL_WORD.match(text, vstart)
+                if value and not named and (value.group(0)[:1] == "-" or _pathish(value.group(0))):
+                    value = None  # --key file.pem: a path; --key -v: a flag, not a secret
+        out.append(text[pos:end])
+        pos = end
+        if value and value.end() > end:
+            stop = value.end()
+            name_at = m.start("name")  # the quote before the name (a "NAME"=v name is quoted, its value is not)
+            before = text[name_at - 1] if name_at and not flag and text[m.end("name")] not in "\"'" else ""
+            if before in ("'", '"') and text[end] not in "\\'\"":  # 'DB_PASSWORD=a word' img: the quote holds the value
+                close, nl = text.find(before, stop), text.find("\n", stop)
+                if close != -1 and (nl == -1 or close < nl):
+                    stop = close
+            out.append("[REDACTED]")
+            pos = stop
+    out.append(text[pos:])
+    return "".join(out)
+
+
+def _redact_shell(text):
+    return _redact_words(_redact_words(text, _ASSIGN, False), _FLAG, True)
+
+
+# T-6300 review: a short password flag has no name to judge: sshpass -p X, and mysql's -p X or glued -pX. The word after
+# it is the value (a next flag, -e, is not). Linear: the gap is bounded (4000 characters), so a long run is one attempt.
+# ponytail: a -p more than 4000 characters after its tool name is not seen (a long argument list, 250 characters, leaked);
+# the cost is linear in the gap per tool word. Widen it if a real command needs it.
+# T-6300 review: mariadb and 7z take -p too; zip and unzip take -P (mysql's -P is a port, so it is not in this list)
+# T-6300 review: the gap may cross a line continuation (sshpass \ newline -p x) and a tool name may hyphen (mariadb-dump)
+_SHORT_PASS = lazy(r"(?<![\w.\-])(?:sshpass|(?:mysql|mariadb|7z)[\w\-]*)(?![\w.\-])(?:\\\r?\n|[^\n;|&]){0,4000}?(?<![\w.\-])-p(?:[ \t]+|(?=\S))"
+                   r"|(?<![\w.\-])(?:zip|unzip)(?![\w.\-])(?:\\\r?\n|[^\n;|&]){0,4000}?(?<![\w.\-])-P(?:[ \t]+|(?=\S))"
+                   r"|(?<![\w.\-])-pass(?:in|out)(?:[ \t]+|=)(?=pass:)")  # OpenSSL's -passin pass:SECRET (the word is the value)
+_DASH_PASS_TOOLS = ("sshpass", "zip", "unzip", "7z")  # these take the next word as the password even when it starts with -
+
+
+def _redact_short(text):
+    if "-p" not in text and "-P" not in text:  # T-6300 review: every Bash call passes here; most have no short password flag
+        return text
+    out, pos = [], 0
+    while (m := _SHORT_PASS.search(text, pos)):
+        at = m.end()
+        # a glued -p-x (mysql) is a password that starts with a dash; a spaced -p - is a next flag, unless the tool
+        # always takes the next word (sshpass -p -secret, zip -P -secret)
+        glued = text[at - 1:at] not in (" ", "\t")
+        first = text[at:at + 1]
+        takes_dash = glued or m.group(0).startswith(_DASH_PASS_TOOLS)
+        value = _SHELL_WORD.match(text, at) if first and (first != "-" or takes_dash) else None
+        if value and value.end() > at:
+            out.append(text[pos:at] + "[REDACTED]")
+            pos = value.end()
+        else:
+            out.append(text[pos:at])
+            pos = at
+    out.append(text[pos:])
+    return "".join(out)
 
 
 def redact(text):
@@ -4057,6 +4244,48 @@ def redact(text):
     for rx, repl in _SECRET_RES:
         text = rx.sub(repl, text)
     return text
+
+
+# T-6300 review: basic-auth credentials (curl -u user:password, --user=user:password): the password after the colon is
+# one shell word, so a quoted one ('p@ss!', "p w", pa"ss") is whole. -uadmin:x too (curl accepts it).
+_BASIC_PREFIX = lazy(r"(?<![\w.\-])(?:-u[ \t=]*|--user(?:[ \t]+|=))"  # T-6300 review: no uid:gid exception: a numeric password is a password
+                     r"(?:[\"'][^\"'\n]*?:|[^\s:\"'=]*:)")  # a quoted user may hold a space, a quote or an = ("john doe":pw)
+_CMD_VALUE_RX = _value_rule(_CMD_VALUE_KEYWORDS)  # T-6300 review: the command's key-value rule (PASS, PASSPHRASE, ...), after redact
+
+
+def _redact_basic(text):
+    if ":" not in text:
+        return text
+    out, pos = [], 0
+    while (m := _BASIC_PREFIX.search(text, pos)):
+        at = m.end()
+        value = _SHELL_WORD.match(text, at)
+        if value and value.end() > at:
+            out.append(text[pos:at] + "[REDACTED]")
+            pos = value.end()
+        else:
+            out.append(text[pos:at])
+            pos = at
+    out.append(text[pos:])
+    return "".join(out)
+
+
+def redact_command(text):
+    """T-6300: a command's text redacted for a log or ledger line: redact, then the command's key-value rule, then the
+    shell forms (a secret-named NAME=value or --flag value, -p x, -u user:password). Only the command writers take this;
+    redact stays the one for prose and output, so its callers keep the forms they had."""
+    if not isinstance(text, str):
+        return text
+    text = _redact_basic(_CMD_VALUE_RX.sub(r"\1\2[REDACTED]", redact(text)))
+    return _redact_shell(_redact_short(text))  # the short pass first: a glued -psecret is no long flag name to take the next word
+
+
+def cmd_for_log(text, width):
+    """T-6300: a command as a log or ledger line may hold it: control characters out, then secrets redacted, and only
+    then cut to width (a secret that straddles the cut would leave its head behind if the cut came first). The one
+    spelling every ledger writer uses; test_evidence_quality scans for any that cuts or redacts by itself."""
+    # plain_lines keeps the newlines, so a line-start NAME=value still has its boundary; the newlines go after redaction
+    return fit(redact_command(plain_lines("" if text is None else str(text))).replace("\n", " "), width)
 
 
 _AT = r"(?:(?<![\w.~-])|(?<=\$)(\w+))"  # T-3547: right after a $VAR too, never inside a path (/mnt/home/x, lib/home/x)
@@ -4227,8 +4456,10 @@ def redact_obj(obj):
     if isinstance(obj, list):
         return [redact_obj(x) for x in obj]
     if isinstance(obj, dict):  # T-1733: a value under a credential-named key is redacted whatever its shape
+        # T-6300 review: a "cmd" value is command text: the shell forms too (redact_command), as the writers' cmd_for_log gives
         return {k: "[REDACTED]" if isinstance(k, str) and _SECRET_KEY.search(k) and v not in ("", None)
-                and isinstance(v, (str, int, float)) and not isinstance(v, bool) else redact_obj(v)
+                and isinstance(v, (str, int, float)) and not isinstance(v, bool)
+                else redact_command(v) if k == "cmd" and isinstance(v, str) else redact_obj(v)
                 for k, v in obj.items()}
     return obj
 
@@ -5301,7 +5532,7 @@ class Brief:
         tag = f"(step {step}) " if step is not None else f"(ac {ac}) " if ac is not None else ""
         # One line, like the result: evidence() reads only lines that start "- ", so a heredoc's later lines (and
         # its "→ exit 0") were dropped and a multi-line run could never close a miss or a step.
-        cmd = _unmarked(redact(str(cmd)).replace("`", "'").replace("\n", " ").strip())
+        cmd = _unmarked(redact_command(str(cmd)).replace("`", "'").replace("\n", " ").strip())  # T-6300: a command's text
         result = defang(_unmarked(redact(str(result)).replace("\n", " ").strip()))
         # [ran]: fm ran it (only runs decide pass/fail); [tree]: the files it was recorded against (audit_blockers)
         # T-5368: `via` (a merge's short sha) says no command ran here: a post-merge full suite record stood for it; the

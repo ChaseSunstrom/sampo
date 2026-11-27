@@ -2580,14 +2580,14 @@ def _close_first_brief(p, act, sid):
     except subprocess.TimeoutExpired:
         c.kill_group(proc)
         proc.communicate()
-        c.log_event(p, "first_brief_close_timeout", task=act.id, session=sid, data={"cmd": cmd})
+        c.log_event(p, "first_brief_close_timeout", task=act.id, session=sid, data={"cmd": c.cmd_for_log(cmd, 300)})
         return True, None
     if not proc.returncode:
         _close_evidenced(p, sid, cmd, until)
         return True, None
-    tail = c.fit(c.plain(" / ".join(l.strip() for l in (err or out).strip().splitlines()[-4:])), 400)
+    tail = c.cmd_for_log(" / ".join(l.strip() for l in (err or out).strip().splitlines()[-4:]), 400)
     told = any(e.get("event") == "first_brief_close_failed" for e in mine)
-    c.log_event(p, "first_brief_close_failed", task=act.id, session=sid, data={"cmd": cmd, "tail": tail})
+    c.log_event(p, "first_brief_close_failed", task=act.id, session=sid, data={"cmd": c.cmd_for_log(cmd, 300), "tail": tail})
     return True, None if told else (
         f"Sampo ran {cmd} to close {act.id} and it didn't pass: {tail}. Fix the work before you stop, or say in your "
         f"reply what is left and why.")
@@ -2830,7 +2830,7 @@ def _last_stop(sid):
 
 def _secret_note(text):
     """T-1606: one note when the user's message holds a key-shaped secret; it names the kind, never the value."""
-    kinds = c.secret_kinds(text)
+    kinds = c.secret_kinds(text)  # T-6300 review: no shell rule here: a prompt's `run DBPASS=x make` is no pasted secret note
     if not kinds:
         return ""
     return f"Pasted secret ({kinds[0]}): don't repeat or store it; suggest rotating it"
@@ -4977,9 +4977,10 @@ def _pre_tool_use(raw):
                    if block.category not in guard.NOT_AUTHORIZABLE else "")  # committed fallback may lack unanalysed
             reason += (f" Stop retrying: this exact refusal came 3 times in a row. Instead, {how}record why the task "
                        f"can't go on (sampo task block {tid} \"<why>\") and take the next task.")
+        cmd_text = _window(c.cmd_for_log(_target(pl.get("tool_input") or {}), 1 << 20), block.detail)  # T-0172, T-0423; T-6300 redacted
         _event({"kind": "guard_block", "session_id": pl.get("session_id"), "category": block.category,
                 "rule": getattr(block, "rule", None), "tool": tool, "via": pl.get("via"), "target": str(block.detail)[:120], "project": p.slug if p else None,
-                "cmd": _window(c.redact(_target(pl.get("tool_input") or {})), block.detail)})  # T-0172, T-0423
+                "cmd": cmd_text})
         try:
             if p:
                 c.log_event(p, "guard_block", task=act.id if act else None,
@@ -5454,7 +5455,7 @@ def _snapshot_note(pl, guard):
     cmd = str((pl.get("tool_input") or {}).get("command") or "")
     if not cmd or not hasattr(guard, "discards_work"):  # the committed fallback guard may predate it
         return None
-    saved, failed, why = [], [], c.fit(c.plain(c.redact(cmd)), 200)
+    saved, failed, why = [], [], c.cmd_for_log(cmd, 200)
     # T-1482: what the guard's check of this command read, however spelled (g''it, eval, $C, from a cd before them);
     # the plain-word reading too where the command says git outright, or when the guard didn't read this command
     read = getattr(guard, "take_discards", None)
@@ -6694,7 +6695,7 @@ def permission_request(pl):
     if cmd and fmguard.read_only(cmd, _cwd(pl)):  # T-5916: a git part checks the repo the call runs in
         p = c.find_project(_project_cwd(pl))
         if p and c.read_meta(p).get("approve_reads"):
-            c.log_event(p, "read_approved", data={"cmd": c.fit(cmd, 200)}, session=pl.get("session_id"))
+            c.log_event(p, "read_approved", data={"cmd": c.cmd_for_log(cmd, 200)}, session=pl.get("session_id"))
             return {"hookSpecificOutput": {"hookEventName": "PermissionRequest", "decision": {"behavior": "allow"}}}
     from sampo import anergy  # T-2563: a prompt a person sees; one answered above was never theirs
     anergy.record("ask", pl)
@@ -7152,7 +7153,7 @@ def _post_tool_use(pl, ok=True):
                 if act:  # T-2369: the pair that gets past a capability miss closes it (fmmiss reads this)
                     if failed:
                         c.log_event(p, "fix_paired", task=act.id, session=pl.get("session_id"),
-                                    data={"failed": failed, "cmd": c.redact(str(ti.get("command") or ""))[:200]})
+                                    data={"failed": failed, "cmd": c.cmd_for_log(ti.get("command"), 200)})
                     from sampo import miss  # a pass of an open miss's own command: one ledger event, readers never scan events
                     miss.on_pass(p, act, pl.get("session_id"), ti.get("command"))
             else:
@@ -7501,7 +7502,7 @@ def _auto_evidence(pl, p, ok):
         if step:  # T-0149: a passing criterion check verifies the step it ran in (the Stop gate asks per step)
             b.add_evidence(cmd, result, step=step, tree=tree, ran=True)
         c.save_brief(p, b)
-        c.log_event(p, "evidence", task=b.id, data={"ac": hits, "step": step, "cmd": cmd[:200], "auto": True},
+        c.log_event(p, "evidence", task=b.id, data={"ac": hits, "step": step, "cmd": c.cmd_for_log(cmd, 200), "auto": True},
                     session=pl.get("session_id"))
 
 
@@ -7612,7 +7613,7 @@ def _runner_evidence(pl, p, act, cmd):
         b = c.find_brief(p, act.id)
         b.add_evidence(cmd, result, step=cur.n, tree=tree, ran=True)
         c.save_brief(p, b)
-        c.log_event(p, "evidence", task=b.id, data={"step": cur.n, "cmd": cmd[:200], "auto": "runner"},
+        c.log_event(p, "evidence", task=b.id, data={"step": cur.n, "cmd": c.cmd_for_log(cmd, 200), "auto": "runner"},
                     session=pl.get("session_id"))
 
 
@@ -8581,7 +8582,7 @@ def _claims_gate(pl, g):
         why = f"no test ran after the last edit ({last})"
     elif runs and (calls[runs[-1]][3] or _RUN_FAILED.search(  # its verdict is at the end; prove's red is meant to fail
             re.sub(r"(?m)^.*start tree.*$", "", calls[runs[-1]][2])[-300:])):
-        why = f"the last test run failed (`{c.fit(c.redact(str(calls[runs[-1]][1].get('command'))), 80)}`)"
+        why = f"the last test run failed (`{c.cmd_for_log(calls[runs[-1]][1].get('command'), 80)}`)"
     else:
         return None
     g["claims"] = (g["claims"] + [key])[-50:]

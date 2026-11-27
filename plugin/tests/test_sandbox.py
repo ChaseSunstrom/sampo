@@ -407,7 +407,10 @@ class Hardening(ForemanTestCase):
         self.assertNotIn("--disable-userns", sb.argv(["true"], self.root, home=self.fake, nest=True))
 
     def test_run_together_secret_names_leave_too(self):
-        for name in ("PGPASSWORD", "MYSQL_PWD", "NGROK_AUTHTOKEN", "DB_PASSPHRASE", "GITHUB_TOKEN", "LLM_API_KEY"):
+        # T-6300 review: the names the job's scrub always dropped (the ledger's vocabulary, whole words and substrings)
+        for name in ("PGPASSWORD", "MYSQL_PWD", "NGROK_AUTHTOKEN", "DB_PASSPHRASE", "GITHUB_TOKEN", "LLM_API_KEY",
+                     "GITHUB_PAT", "DB_PASSWD", "DB_CREDENTIAL", "OPENAI_APIKEY", "DB_PRIVATEKEY", "MY_KEYS",
+                     "SSH_AUTH_SOCK", "GPG_AGENT_INFO", "DBUS_SESSION_BUS_ADDRESS", "AWS_REGION"):
             self.assertTrue(sb.secret(name), name)
         for name in ("PATH", "HOME", "PWD", "OLDPWD", "KEYBOARD_LAYOUT", "GIT_AUTHOR_NAME", "TERM"):
             self.assertFalse(sb.secret(name), name)

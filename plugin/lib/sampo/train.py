@@ -2830,7 +2830,7 @@ def _run(p, main, ids, defer_verify=False, judged=None):
                                                   + (f"recorded in flakes.json: {c.joinmore(ids, 4)}" if ids else
                                                      "nothing recorded: the failure named no test") + ", no lane blamed)"))
                             c.log_event(p, "lane_train_flaky", data={"classes": new, "lanes": [b.id for b, _ in merged],
-                                                                      "cmd": fg[:200]})
+                                                                      "cmd": c.cmd_for_log(fg, 200)})
                     pending = []
                     break
             if pending and results[-1]["cmd"] == suite and results[-1].get("failing"):
@@ -2850,7 +2850,7 @@ def _run(p, main, ids, defer_verify=False, judged=None):
                 need[suite] = None  # the cut classes run in a whole gate before anything lands
                 if _nothing_failed(red):  # no red, so nothing to probe on the base or blame on a lane
                     if cutoffs >= CUT_RERUNS:
-                        c.log_event(p, "lane_train_cut_off", data={"cut": len(cut), "runs": cutoffs + 1, "cmd": g[:200]})
+                        c.log_event(p, "lane_train_cut_off", data={"cut": len(cut), "runs": cutoffs + 1, "cmd": c.cmd_for_log(g, 200)})
                         raise c.PolicyError(f"the gate was cut off at its deadline {cutoffs + 1}x ({len(cut)} classes not "
                                             "run, none failed): the box is too loaded for it; nothing landed and no lane "
                                             "blamed; run the train again")
@@ -2875,7 +2875,7 @@ def _run(p, main, ids, defer_verify=False, judged=None):
                 if again or flaked >= FLAKY_ROUNDS:  # nothing is learnt from yet another run: stop, drop no lane for them
                     flaky = again or flaky
                     c.log_event(p, "lane_train_flaky_cap", data={"classes": flaky, "rounds": flaked, "alone": names,
-                                                                  "cmd": g[:200]})
+                                                                  "cmd": c.cmd_for_log(g, 200)})
                     raise c.PolicyError(f"flaky, cap reached: {c.joinmore(flaky, 6)} red in the gate and green alone on the "
                                         f"merged tree, round {flaked + 1} of them"
                                         + (", red again after a confirm that was green" if again else "") +

@@ -679,8 +679,8 @@ def commands(p, tail=1500):
         if m:
             terms = c.private_terms_lenient() if terms is None else terms
             rest = re.split(r"\s*(?:&&|\|\||;|\|)\s*", m.group(1), maxsplit=1)[0]
-            cmd = c.redact_local(c.redact(c.plain(" ".join(("sampo " + rest).split()))), terms)
-            out.append({"at": str(e.get("ts") or ""), "cmd": c.fit(cmd, 96),
+            cmd = c.fit(c.redact_local(c.cmd_for_log(" ".join(("sampo " + rest).split()), 1 << 20), terms), 96)
+            out.append({"at": str(e.get("ts") or ""), "cmd": cmd,
                         "ok": e.get("kind") == "tool" and e.get("ok") is not False})
     return out[-COMMANDS_MAX:]
 BOARD_COUNTS_S = 600  # T-3701: … and the card and moon totals, which read every card and moon
@@ -961,7 +961,7 @@ def view(p):
         "weekly_lean": _guarded(lambda: _weekly_lean(p)) is not False,  # T-3049: false: the pane's economy mode ignores weekly usage here
         "alerts": _guarded(lambda: selfcheck.alerts(p)) or [],  # T-4118: the day's tells, toasted once
         "checks": d["checks"] and {"at": d["checks"].get("ts"), "results": [
-            {"cmd": c.plain(str(r.get("cmd")))[:200], "exit": r.get("exit"), "s": r.get("s"), "note": r.get("note")}
+            {"cmd": c.cmd_for_log(r.get("cmd"), 200), "exit": r.get("exit"), "s": r.get("s"), "note": r.get("note")}
             for r in (d["checks"].get("data") or {}).get("results") or []]},
     })
 

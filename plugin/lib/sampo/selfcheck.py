@@ -835,7 +835,7 @@ def act(p, briefs=None, now=None, checks=None, spawn=_spawn, tell=notify):
             if (not day or now - day[-1] >= ACT_BACKOFF_S) and len(day) < ACT_PER_DAY and _may_file(p, hit, now):
                 pid = spawn(p, action)
                 day.append(now)
-                c.log_event(p, "self_act", data={"check": k, "cmd": c.plain(" ".join(action))[:200], "pid": pid})
+                c.log_event(p, "self_act", data={"check": k, "cmd": c.cmd_for_log(" ".join(action), 200), "pid": pid})
                 out.append((k, "act", str(hit)))
                 say = say or pid is None
             s["acted"] = day

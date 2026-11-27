@@ -127,7 +127,9 @@ class Ambient(HookCase):
 
     def stored(self, cmd, **over):
         """A pass for the tree as it is now, written the way _write_pass writes it, with some fields overridden."""
-        v = {"cmd": cmd, "tree": c.worktree_tree(self.repo), "exit": 0, "env": c.env_id(), "ts": c.now()}
+        from sampo import ambient
+        v = {"cmd": cmd, "key": ambient._key(cmd), "tree": c.worktree_tree(self.repo), "exit": 0, "env": c.env_id(),
+             "ts": c.now()}
         v.update(over)
         os.makedirs(os.path.join(self.project().dir, "ambient"), exist_ok=True)
         with open(os.path.join(self.project().dir, "ambient", "verdict.json"), "w") as f:
@@ -434,3 +436,23 @@ class Ambient(HookCase):
         self.assertEqual(self.last()["exit"], 0)
         run = run_with({"side_effect": RuntimeError("boom")})
         self.assertEqual(run.call_args[0][2], release.AFFECTED_OLD, "a sizing that raises gets the old limit")
+
+    def test_a_failing_run_whose_command_holds_a_secret_is_not_rerun_and_says_so(self):  # T-6300 review
+        from sampo import ambient
+        p = self.project()
+        d = os.path.join(p.dir, "ambient")
+        os.makedirs(d, exist_ok=True)
+        with open(os.path.join(d, "last.json"), "w") as f:
+            json.dump({"cmd": "TOKEN=[REDACTED] python3 -m unittest -q test_calc", "tests": ["test_calc"], "exit": 1}, f)
+        self.assertEqual(ambient._last_failing(p), (None, []), "the redacted command can't be run again")
+        self.assertIn("secret", ambient.note(p) or "", "and the run says so, never silently")
+        with open(os.path.join(d, "last.json"), "w") as f:
+            json.dump({"cmd": "python3 -m unittest -q test_calc", "tests": ["test_calc"], "exit": 1}, f)
+        self.assertEqual(ambient._last_failing(p), ("python3 -m unittest -q test_calc", ["test_calc"]))
+
+    def test_a_pass_for_one_secret_value_is_not_reused_for_another(self):  # T-6300 review: the key is the raw command's hash
+        from sampo import ambient
+        cmd = "TOKEN=aaa python3 -m unittest -q test_calc"
+        self.stored(cmd)
+        self.assertTrue(ambient.passed(self.project(), cmd))
+        self.assertFalse(ambient.passed(self.project(), "TOKEN=bbb python3 -m unittest -q test_calc"))

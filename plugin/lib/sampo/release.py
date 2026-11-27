@@ -1120,7 +1120,7 @@ def _keep_output(p, tail, cmd):
     gone when the ship ends): its path, or "" when it can't be written. One file, the newest refused run's."""
     path = os.path.join(p.dir, "ship-test.log")
     try:
-        c.write_atomic(path, f"{c.now()} the test run of a refused ship: {c.fit(c.plain(cmd), 300)}\n{tail}")
+        c.write_atomic(path, f"{c.now()} the test run of a refused ship: {c.cmd_for_log(cmd, 300)}\n{tail}")
     except OSError:
         return ""
     return path
@@ -1930,7 +1930,7 @@ def ship(p, args):
                 if (c.read_meta(p).get("ship_testing") or {}).get("pid") == os.getpid():
                     c.update_meta(p, ship_testing=None)
             # T-3482: its typical time, for selfcheck.slow_jobs while a later ship's run is live
-            c.log_event(p, "ship_test", data={"cmd": c.fit(shlex.join(test), 200), "exit": failed,
+            c.log_event(p, "ship_test", data={"cmd": c.cmd_for_log(shlex.join(test), 200), "exit": failed,
                                               "s": round(time.monotonic() - t0, 1)})
             rerun = []  # T-4739: what the rerun alone did, for the refusal
             if failed:

@@ -8617,7 +8617,7 @@ def pm_record(p, sha, tid, main, spawn=True):
             c.log_event(p, "postmerge_none", task=tid, data={"why": "no post-merge suite: merges land unverified"})
         return
     if os.environ.get("FM_POSTMERGE_CMD"):
-        c.log_event(p, "postmerge_cmd_override", task=tid, data={"cmd": os.environ["FM_POSTMERGE_CMD"][:200]})
+        c.log_event(p, "postmerge_cmd_override", task=tid, data={"cmd": c.cmd_for_log(os.environ["FM_POSTMERGE_CMD"], 200)})
     with c.lock(_pm_dir(p)):
         c.write_atomic(os.path.join(_pm_dir(p), f"{sha}.json"), json.dumps(
             {"sha": sha, "task": tid, "state": "pending", "run_at": sha, "n": time.time_ns(), "at": c.now()}))

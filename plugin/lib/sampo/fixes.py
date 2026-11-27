@@ -308,7 +308,7 @@ def on_failure(p, sid, cmd, err):
     if sig in offered:  # offered, and the same failure again: it didn't work
         _bump(offered.pop(sig), misses=1)
     st = _bump(sig=sig, seen=1)
-    sess["fail"] = {"sig": sig, "cmd": c.redact(_norm(cmd))[:300], "left": WINDOW, "at": time.time()}
+    sess["fail"] = {"sig": sig, "cmd": c.cmd_for_log(_norm(cmd), 300), "left": WINDOW, "at": time.time()}
     f = best(p, sig, st)
     note = None
     if f:
@@ -347,7 +347,7 @@ def on_success(p, sid, cmd):
         return None
     sess = _load(spath)
     fail = sess.get("fail")
-    norm = c.redact(_norm(cmd))[:300]  # as the failure was kept, so a long or secret-bearing retry still matches
+    norm = c.cmd_for_log(_norm(cmd), 300)  # as the failure was kept, so a long or secret-bearing retry still matches
     if not fail or _LOOK.match(norm):
         return
     if time.time() - float(fail.get("at") or 0) > 1800 or norm == fail.get("cmd") or fail.get("edited") \
@@ -357,7 +357,7 @@ def on_success(p, sid, cmd):
         offered = sess.get("offered") or {}
         if fail["sig"] in offered:
             _bump(offered.pop(fail["sig"]), worked=1)
-        add(p, {"sig": fail["sig"], "do": f"run `{norm[:200]}` instead of `{fail['cmd'][:120]}`", "cmd": norm,
+        add(p, {"sig": fail["sig"], "do": f"run `{c.cmd_for_log(norm, 200)}` instead of `{c.cmd_for_log(fail['cmd'], 120)}`", "cmd": norm,
                 "failed": fail["cmd"], "from": p.slug if p else ""})
         sess.pop("fail", None)
         paired = fail["cmd"]
@@ -382,7 +382,7 @@ def on_edit(sid):
 def pre_note(p, sid, cmd):
     """PreToolUse, Bash: a command that failed before, about to run again, once a session: what worked instead.
     Only a fix this machine trusts: one that came with the repo never speaks before a command."""
-    norm = c.redact(_norm(cmd))[:300]
+    norm = c.cmd_for_log(_norm(cmd), 300)
     paths = [x for x in stores(p) if os.path.exists(x)]
     if not paths or not norm:
         return None
@@ -413,8 +413,8 @@ def cmd_fix(args):
         if not args.text or not args.do:
             raise cli.UsageError('fm fix add "<the error text>" --do "<what gets past it>" [--run "<command>"]')
         from sampo import recall
-        sig = recall.failure_signature(args.text) or c.plain(args.text)[:160]
-        rec = {"sig": sig, "do": c.plain(args.do)[:300], "cmd": c.plain(args.run or "")[:300], "from": p.slug if p else ""}
+        sig = recall.failure_signature(args.text) or c.cmd_for_log(args.text, 160)
+        rec = {"sig": sig, "do": c.cmd_for_log(args.do, 300), "cmd": c.cmd_for_log(args.run, 300), "from": p.slug if p else ""}
         fresh = add(p, rec)
         return cli.out(args, {"id": _fid(rec), "sig": sig, "added": fresh},
                          f"{'Kept' if fresh else 'Already known'}: `{sig}` → {rec['do']}")
