@@ -2881,24 +2881,55 @@ def _lesions(p, args, cli):
     return cli.out(args, {"lesions": {t: {"at": at, "held": kept} for t, (at, kept) in seen.items()}}, text)
 
 
+_SPAWN_ROW = re.compile(r"\bmodel=(\S*) filled=([01])\b")
+
+
+def _spawned(rows, models, name, model, filled):
+    """T-5838: one launch of an agent type, from a `spawn:TYPE` spend row or the hook's `spawn` event: counted as launched
+    (the line's spawns is the larger of that and the stop rows, which carry the tokens), on its model when it names one, and
+    as filled when the spawn table gave it that model."""
+    rows[name]["launched"] += 1
+    if isinstance(model, str) and model.strip():
+        models[name][model.strip()[:60]] += 1
+        rows[name]["filled"] += int(bool(filled))
+
+
 def _agents(p, args, cli):
     """T-0647: a scorecard per agent type — spawns and tokens from the spend ledger, and for builders the lanes merged
     against removed unmerged, from this project's ledger. ponytail: reviewer findings confirmed vs rejected need audit
     results recorded per finding; add them when fm task audit records that."""
     from sampo import budget
     rows = collections.defaultdict(collections.Counter)
+    models = collections.defaultdict(collections.Counter)  # T-5838: per type, the spawns on each model
     for e in budget.ledger(days=max(1, int(args.days))):
         f = str(e.get("feature") or "")
         if f.startswith("subagent:"):
             r = rows[f.split(":")[-1]]
             r["spawns"] += int(e.get("runs") or 1)
             r["tokens"] += int(e.get("tokens") or 0)
+        elif f.startswith("spawn:"):  # the headless path's row: detail `model=M filled=0|1`
+            m = _SPAWN_ROW.search(str(e.get("detail") or ""))
+            _spawned(rows, models, f.split(":")[-1], m and m.group(1), bool(m) and m.group(2) == "1")
     since = _since(args.days)
+    n = 20000  # and the Agent hook's `spawn` events: read back until the window's start, so a busy log can't push one out
+    while True:
+        raw = c._tail_rows(os.path.join(c.state_dir(), "events.jsonl"), n)  # one entry per line: None for a torn one
+        older = next((e for e in raw if isinstance(e, dict)), None)
+        if len(raw) < n or n >= 400000 or (older and str(older.get("ts", ""))[:19] < since):
+            break
+        n = min(n * 4, 400000)
+    for e in (e for e in raw if isinstance(e, dict)):
+        if e.get("kind") == "spawn" and str(e.get("ts", ""))[:19] >= since and e.get("type"):
+            _spawned(rows, models, str(e["type"]).split(":")[-1], e.get("model"), bool(e.get("filled")))
+    for name, r in rows.items():  # a launch with no stop row yet still counts: the larger of the two counts
+        r["spawns"] = max(r["spawns"], r.pop("launched", 0))
     for e in c.ledger_tail(p, 20000, kinds=("lane_merge", "lane_rm")):
         if str(e.get("ts", ""))[:19] >= since and e.get("event") in ("lane_merge", "lane_rm"):
             rows["fm-builder"]["merged" if e["event"] == "lane_merge" else "removed"] += 1
     text = (f"Agents, last {args.days:g} day(s):\n" + "\n".join(
         f"  {name}: {r['spawns']} spawns, {_human(r['tokens'])} tokens"
+        + (", " + " · ".join(f"{m} {n}" for m, n in sorted(models[name].items(), key=lambda kv: (-kv[1], kv[0])))
+           + f", table filled {r['filled']}" if models[name] else "")
         + (f", lanes merged {r['merged']}, removed {r['removed']}" if name == "fm-builder" else "")
         for name, r in sorted(rows.items(), key=lambda kv: -kv[1]["tokens"]))) if rows else "No agent spawns recorded."
     lenses, passes = yields(p, since)
@@ -2912,7 +2943,8 @@ def _agents(p, args, cli):
              ) if judged else ""
     text += ("\nPasses: " + " · ".join(f"{k}: {r['hit']} of {r['n']} {verb}" for k, (r, verb) in passes.items())
              ) if passes else ""
-    return cli.out(args, {"agents": {k: dict(v) for k, v in rows.items()}, "lenses": {k: dict(v) for k, v in
+    return cli.out(args, {"agents": {k: {"spawns": 0, "tokens": 0, "filled": 0, **v, "models": dict(models[k])}
+                                     for k, v in rows.items()}, "lenses": {k: dict(v) for k, v in
                      lenses.items()}, "passes": {k: dict(r) for k, (r, _) in passes.items()}}, text)
 
 

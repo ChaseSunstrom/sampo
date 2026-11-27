@@ -593,7 +593,7 @@ def _session_cmd(p, b, args, models):
 def _routed(p, b, models, args):
     """T-2353: the models for this one session. --models (or a kept choice) and --runner win untouched (the same dict
     back); else an S or M task goes to the per-tier route's model (fmlanes.route, a probe one down on its hash lanes),
-    stamped on the brief so the session's outcome feeds the route, and printed. L stays on Claude's default."""
+    stamped on the brief so the session's outcome feeds the route, and printed. L gets no route here (a headless builder then takes the spawn table's model, T-5838)."""
     if getattr(args, "runner", None) or models or b.tier not in ("S", "M"):
         return models
     from sampo import cli
@@ -611,8 +611,32 @@ def _routed(p, b, models, args):
     return {b.tier: model}
 
 
+def _spawn_model(model):
+    """T-5838 (part 3 of T-5768): the model a headless builder runs on. The tier's route stands; with none, the spawn
+    table's builder model (sampo.spawn), unless SAMPO_SPAWN_TABLE is off. Each spawn writes one `spawn:fm-builder` spend row
+    (detail `model=M filled=0|1`) that `sampo usage --agents` counts, as the Agent hook's `spawn` event does for a
+    Claude Code launch. Fails open: the table is a saving, so an error here leaves the argv as the route gave it."""
+    try:
+        from sampo import spawn
+        if not spawn.enabled():
+            return model
+        table = spawn.model_for("fm-builder")
+        filled = not model and bool(table)
+        model = model or table
+        if model:
+            from sampo import budget as sbudget
+            sbudget.record("spawn:fm-builder", detail=f"model={model} filled={int(filled)}")
+    except Exception as e:  # bookkeeping and a default: never the reason a task does not start, but not silent either
+        try:
+            from sampo import hooks
+            hooks.log_error("spawn_model", repr(e))
+        except Exception:
+            pass
+    return model
+
+
 def _claude_cmd(p, b, args, models):
-    model = models.get(b.tier)
+    model = _spawn_model(models.get(b.tier))
     from sampo import contract
     # T-5706 round 6: not routed through ideas.fresh_cwd / child_env: `fm run` builds in the owner's own project (the
     # cwd), with its CLAUDE.md, hooks and guard, as the owner would by hand; it is not a read-only child of a lane

@@ -1261,6 +1261,134 @@ class LeadContext(HookCase):
         self.assertEqual((r["before"]["median_cache_read"], r["before"]["turns"]), (100_000, 3))
         self.assertEqual((r["after"]["median_cache_read"], r["after"]["turns"]), (50_000, 3))
         self.assertLess(r["change_pct"], 0, "the lead's cache reads per turn fell after the compact")
+class SpawnTable(HookCase):
+    """T-5838 (part 3 of T-5768): the headless builders' argv and `sampo cost --agents` read the spawn table (sampo.spawn)."""
+
+    def _cmd(self, models, tier="S", **env):
+        import types
+        from unittest import mock
+
+        from sampo import core as c
+        from sampo import serve
+        args = types.SimpleNamespace(permission_mode=None, sandbox=False, no_sandbox=False)
+        p = c.find_project(self.repo)
+        with mock.patch.dict(os.environ, env), mock.patch.object(serve, "_prompt", lambda *a: "x"), \
+                mock.patch.object(serve, "_sandbox_available", lambda: False):
+            return serve._claude_cmd(p, types.SimpleNamespace(tier=tier), args, models)
+
+    def _spend(self):
+        path = os.path.join(self.home, "state", "spend.jsonl")
+        if not os.path.exists(path):
+            return []
+        with open(path) as f:
+            return [json.loads(x) for x in f if x.strip()]
+
+    def test_spawn_headless_fills_the_builders_model_when_the_route_gave_none(self):
+        self.fm("init")
+        from sampo import spawn
+        env = {"SAMPO_SPAWN_TABLE": "on", "FOREMAN_SPAWN_TABLE": "on"}
+        argv = self._cmd({}, **env)
+        self.assertEqual(argv[argv.index("--model") + 1], spawn.model_for("fm-builder"))
+        rows = [r for r in self._spend() if r["feature"] == "spawn:fm-builder"]
+        self.assertEqual(len(rows), 1)
+        self.assertIn("filled=1", rows[0]["detail"])
+        self.assertIn("model=" + spawn.model_for("fm-builder"), rows[0]["detail"])
+
+    def test_spawn_headless_a_routed_model_stands(self):
+        self.fm("init")
+        env = {"SAMPO_SPAWN_TABLE": "on", "FOREMAN_SPAWN_TABLE": "on"}
+        argv = self._cmd({"S": "opus"}, **env)
+        self.assertEqual(argv[argv.index("--model") + 1], "opus")
+        rows = [r for r in self._spend() if r["feature"] == "spawn:fm-builder"]
+        self.assertEqual([("model=opus" in r["detail"], "filled=0" in r["detail"]) for r in rows], [(True, True)])
+
+    def test_spawn_headless_off_switch_leaves_the_argv_as_before(self):
+        self.fm("init")
+        for off in ({"SAMPO_SPAWN_TABLE": "off", "FOREMAN_SPAWN_TABLE": "off"},):
+            argv = self._cmd({}, **off)
+            self.assertNotIn("--model", argv)
+            self.assertEqual([r for r in self._spend() if str(r["feature"]).startswith("spawn:")], [])
+
+    def test_spawn_models_cost_agents_shows_models_and_filled_per_type(self):
+        self.fm("init")
+        from sampo import budget
+        env = {"FOREMAN_HOME": self.home}
+        os.environ.update(env)
+        budget.record("subagent:sampo:fm-scout", tokens=1000, detail="a1")
+        budget.record("subagent:sampo:fm-builder", tokens=5000, detail="a2")
+        budget.record("spawn:fm-scout", detail="model=haiku filled=1")
+        budget.record("spawn:fm-scout", detail="model=haiku filled=0")
+        budget.record("spawn:fm-builder", detail="model=sonnet filled=1")
+        budget.record("spawn:fm-builder", detail="model=opus filled=0")
+        budget.record("spawn:fm-builder", detail="model=sonnet filled=1")
+        got = self.fm_json("usage", "--agents")["agents"]
+        self.assertEqual(got["fm-scout"]["models"], {"haiku": 2})
+        self.assertEqual(got["fm-scout"]["filled"], 1)
+        self.assertEqual(got["fm-builder"]["models"], {"sonnet": 2, "opus": 1})
+        self.assertEqual(got["fm-builder"]["filled"], 2)
+        self.assertEqual(got["fm-builder"]["tokens"], 5000)
+        text = self.fm("usage", "--agents").stdout
+        line = [x for x in text.splitlines() if x.strip().startswith("fm-builder:")][0]
+        self.assertIn("sonnet 2", line)
+        self.assertIn("opus 1", line)
+        self.assertIn("table filled 2", line)
+
+    def test_spawn_models_a_type_with_only_spawn_rows_still_shows(self):
+        self.fm("init")
+        from sampo import budget
+        os.environ["FOREMAN_HOME"] = self.home
+        budget.record("spawn:Explore", detail="model=haiku filled=1")
+        budget.record("spawn:fm-scout", detail="garbage")  # a row with no model: no model count, and no crash
+        got = self.fm_json("usage", "--agents")["agents"]
+        self.assertEqual(got["Explore"]["models"], {"haiku": 1})
+        self.assertEqual(got["Explore"]["spawns"], 1)
+        self.assertEqual(got["fm-scout"].get("models", {}), {})
+
+    def test_spawn_models_json_gives_every_type_tokens_and_filled(self):
+        self.fm("init")
+        from sampo import budget
+        os.environ["FOREMAN_HOME"] = self.home
+        budget.record("spawn:Explore", detail="model=haiku filled=1")  # a spawn-only type: no subagent row, no tokens key yet
+        got = self.fm_json("usage", "--agents")["agents"]
+        self.assertEqual(got["Explore"]["tokens"], 0)
+        self.assertEqual(got["Explore"]["filled"], 1)
+        self.assertIn("filled", got["Explore"])
+
+    def test_spawn_models_reads_the_hooks_spawn_events_too(self):
+        self.fm("init")
+        from sampo import core as c
+        os.environ["FOREMAN_HOME"] = self.home
+        with open(os.path.join(self.home, "state", "events.jsonl"), "a") as f:
+            for ev in ({"kind": "spawn", "type": "sampo:fm-scout", "model": "haiku", "filled": 1},
+                       {"kind": "spawn", "type": "general-purpose", "model": "", "filled": 0},
+                       {"kind": "spawn", "type": "fm-scout", "model": "haiku", "filled": 0},
+                       {"kind": "other", "type": "fm-scout", "model": "opus", "filled": 1}):
+                f.write(json.dumps(dict({"ts": c.now()}, **ev)) + "\n")
+        got = self.fm_json("usage", "--agents")["agents"]
+        self.assertEqual(got["fm-scout"]["models"], {"haiku": 2})
+        self.assertEqual(got["fm-scout"]["filled"], 1)
+
+    def test_spawn_models_a_busy_events_log_does_not_push_a_spawn_out_of_the_count(self):
+        self.fm("init")
+        from sampo import core as c
+        os.environ["FOREMAN_HOME"] = self.home
+        with open(os.path.join(self.home, "state", "events.jsonl"), "a") as f:
+            f.write(json.dumps({"ts": c.now(), "kind": "spawn", "type": "fm-scout", "model": "haiku", "filled": 1}) + "\n")
+            f.writelines(json.dumps({"ts": c.now(), "kind": "hook_ms", "ms": 1}) + "\n" for _ in range(25000))
+        got = self.fm_json("usage", "--agents")["agents"]
+        self.assertEqual(got["fm-scout"]["models"], {"haiku": 1})
+        self.assertEqual(got["fm-scout"]["spawns"], 1)
+
+    def test_spawn_models_a_torn_line_in_the_busy_log_does_not_end_the_read_back_early(self):
+        self.fm("init")
+        from sampo import core as c
+        os.environ["FOREMAN_HOME"] = self.home
+        with open(os.path.join(self.home, "state", "events.jsonl"), "a") as f:
+            f.write(json.dumps({"ts": c.now(), "kind": "spawn", "type": "fm-scout", "model": "haiku", "filled": 1}) + "\n")
+            f.writelines(json.dumps({"ts": c.now(), "kind": "hook_ms", "ms": 1}) + "\n" for _ in range(25000))
+            f.write('{"ts": "2026')  # a torn last line, as a killed hook leaves
+        got = self.fm_json("usage", "--agents")["agents"]
+        self.assertEqual(got["fm-scout"]["models"], {"haiku": 1})
 
 
 if __name__ == "__main__":
