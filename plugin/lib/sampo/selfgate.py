@@ -106,10 +106,15 @@ def _cases(main, sha):
     return out
 
 
+LIVE_PID = re.compile(r"/proc/(\d|\$)")  # T-7148: a guard verdict on /proc/<pid>/fd/N flips with that process's life
+
+
 def _corpus():
-    """Recent real commands from Claude Code's session logs (fmreplay.corpus), so coverage isn't only the fixtures."""
+    """Recent real commands from Claude Code's session logs (fmreplay.corpus), so coverage isn't only the fixtures.
+    T-7148: a command that names a process by pid is left out: the guard reads the live /proc link (a state file while
+    the process writes one), so the base's and the branch's verdicts differ by when each was judged, and a land refuses."""
     from sampo import replay
-    return [(cmd, cwd or "") for cmd, cwd in replay.corpus(cap=CORPUS)]
+    return [(cmd, cwd or "") for cmd, cwd in replay.corpus(cap=CORPUS) if not LIVE_PID.search(cmd)]
 
 
 def _env(state):

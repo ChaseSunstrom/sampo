@@ -868,5 +868,19 @@ class ReplayChunks(unittest.TestCase):  # T-6154: the guard replay runs in chunk
         self.assertEqual(sum(1 for r in log if ["cmd 4", ""] in r["cmds"]), 2, "exactly one retry, then the refusal")
 
 
+class CorpusLiveState(unittest.TestCase):  # T-7148: a guard verdict that reads a live process is not a gate input
+    def test_a_command_reading_a_process_by_pid_is_left_out_of_the_corpus(self):
+        from sampo import selfgate as g
+        recent = [("readlink /proc/906493/fd/1", "/x"), ("readlink /proc/$p/fd/2", "/x"), ("git status", "/x")]
+        with mock.patch("sampo.replay.corpus", return_value=recent):
+            self.assertEqual(g._corpus(), [("git status", "/x")],
+                             "a verdict that depends on whether /proc/<pid> is alive flips between base and branch")
+
+    def test_a_command_naming_proc_without_a_pid_stays(self):
+        from sampo import selfgate as g
+        with mock.patch("sampo.replay.corpus", return_value=[("cat /proc/cpuinfo", "/x")]):
+            self.assertEqual(g._corpus(), [("cat /proc/cpuinfo", "/x")])
+
+
 if __name__ == "__main__":
     unittest.main()

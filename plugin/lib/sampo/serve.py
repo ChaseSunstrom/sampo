@@ -711,6 +711,11 @@ def _batch(p, head, skip, n, running=None, landing=True):
 
 PLAN_TIMEOUT = 120  # seconds: the planning pass's one Haiku call (T-6426)
 PLAN_TOP = 1000  # tracked files the planning pass is shown: its scope is picked from these
+PLAN_SKIP = (".sampo/",)  # T-7148: Sampo's own records (tasks, research, archive), never a change's scope
+PLAN_CODE = frozenset("py pyi rs go ts tsx js jsx mjs java kt c h cc cpp hpp cs rb php swift sh toml".split())
+PLAN_STOP = frozenset("that this with from into when after before than then them they each every only none what "
+                      "which does make makes fix fixes task tasks file files test tests".split())
+PLAN_RETRY = 1800  # T-7148: seconds before a task the pass could not scope is planned again (a scope ends it sooner)
 PHASES = ("wait", "plan", "build", "review", "land")  # T-6434: a lane's phases, in order
 PLAN_SYSTEM = ("You plan one small change in a repository. Reply with one JSON object and nothing else: "
                '{"scope": ["path", ...], "verify": ["command", ...]}. scope: at most 6 of the files listed that the '
@@ -765,10 +770,46 @@ def _unplannable(b, p=None):
     return ""
 
 
+def _brief_text(b):
+    """A brief's title and section text, for the file names it mentions; '' for a part that can't be read."""
+    try:
+        return b.title + "\n" + "\n".join(body for _, body in (b.sections or []))
+    except Exception:  # noqa: BLE001 - a brief that can't be read names no file; its title still ranks
+        return getattr(b, "title", "") or ""
+
+
+def _plan_files(heads, tracked):
+    """T-7148: the tracked files the planning pass is shown, at most PLAN_TOP, best first: each file a task's brief
+    names (by path or file name), then files whose name holds a title word, then code, then the rest, each in git's
+    order. Sampo's own records (PLAN_SKIP) are left out: with thousands of them the first PLAN_TOP paths were all
+    records, so the pass could name no file, scoped 0 of N and held every task out of the run."""
+    text = "\n".join(_brief_text(b) for b in heads)
+    cands = set(re.findall(r"[\w./-]+\.\w+", text))
+    cands |= {x.rsplit("/", 1)[-1] for x in cands}
+    words = {w for w in re.findall(r"[a-z][a-z0-9]{3,}", " ".join(b.title for b in heads).lower())} - PLAN_STOP
+    ranks = ([], [], [], [])
+    for f in tracked:
+        if f.startswith(PLAN_SKIP):
+            continue
+        base = f.rsplit("/", 1)[-1]
+        stem, ext = (base.rsplit(".", 1) + [""])[:2]
+        toks = re.split(r"[^a-z0-9]+", stem.lower())  # review: whole name parts ("lanes"), not "planelist" for "lane"
+        ranks[0 if f in cands or base in cands else 1 if any(t.startswith(w) for t in toks for w in words)
+              else 2 if ext.lower() in PLAN_CODE else 3].append(f)
+    return [f for r in ranks for f in r][:PLAN_TOP]
+
+
+def _replan_due(gapped, every, now):
+    """T-7148: the tasks whose planning gap is over, {id}: planned again once the brief has a scope (set by hand or by
+    another pass) or PLAN_RETRY seconds after the gap, so one bad pass no longer holds a task out of a day-long run."""
+    scoped = {b.id for b in every if b.meta.get("scope")}
+    return {tid for tid, t in gapped.items() if tid in scoped or now - t >= PLAN_RETRY}
+
+
 def _plan_prompt(heads, tracked):
-    """T-7054: one task line per head, then the tracked files the planning pass picks its scopes from (PLAN_TOP)."""
+    """T-7054: one task line per head, then the tracked files the planning pass picks its scopes from (_plan_files)."""
     tasks = "\n".join(f"Task {b.id}: {c.fit(c.plain(c.redact(b.title)), 200)}" for b in heads)
-    return tasks + "\nFiles:\n" + "\n".join(tracked[:PLAN_TOP])
+    return tasks + "\nFiles:\n" + "\n".join(_plan_files(heads, tracked))
 
 
 def _written_plan(p, b, entry, known):
@@ -1270,6 +1311,8 @@ def _run_pool(p, args, models, log, skip, told, fit, n, left, fails=0):
     unlanded, idle = set(), 0  # unlanded: finished tasks whose lane was kept, not merged: what waits on them waits on
     resumes, resumed = [], set()  # T-6442: (brief, kept lane) to start again in place; tasks resumed this run
     phases, first_seen, planned = {}, {}, set()  # T-6434: each lane's phase seconds; T-6426: heads planned this run
+    gapped = {}  # T-7148: {task id: when the planning pass left it unscoped}; _replan_due frees it again
+    retry_note = f"planned again in {PLAN_RETRY // 60} min, or once it has a scope"
     slot_s = idle_s = 0.0  # T-6434: the pool's slot seconds, and those no lane held
 
     def ph(tid):
@@ -1291,6 +1334,10 @@ def _run_pool(p, args, models, log, skip, told, fit, n, left, fails=0):
                     room -= 1
                 unmerged = {b.id for b in running} | unlanded  # "done" is not landed: its dependents start on a stale base
                 every = c.load_briefs(p)
+                for tid in _replan_due(gapped, every, time.monotonic()):  # T-7148: a planning gap is not the whole run
+                    gapped.pop(tid, None)
+                    skip.discard(tid)
+                    planned.discard(tid)
                 waiting = {b.id for b in every if unmerged & set(c._deps(b))}
                 skip.update(b.id for b in every if unlanded & set(c._deps(b)))  # kept, not merged: held for the run
                 avoid = skip | {b.id for b in running} | done_ids | waiting | resumed
@@ -1309,18 +1356,20 @@ def _run_pool(p, args, models, log, skip, told, fit, n, left, fails=0):
                     planned.update(b.id for b in group if b.id in gaps)  # a task the failed call never answered is not planned
                     ph(head.id)["plan"] += time.monotonic() - t_p  # T-6434: the planning pass's own time
                     gap = gaps.get(head.id, "")
-                    for b in group[1:]:  # a queued task the pass could not scope waits out this run, as a head would
+                    for b in group[1:]:  # a queued task the pass could not scope waits PLAN_RETRY, as a head would
                         if gaps.get(b.id):
                             skip.add(b.id)
-                            print(f"{gaps[b.id]}; skipped this run", flush=True)
+                            gapped[b.id] = time.monotonic()
+                            print(f"{gaps[b.id]}; {retry_note}", flush=True)
                     if len(group) > 1:
                         scoped = sum(1 for b in group if not gaps.get(b.id))
                         print(f"fm run: planning pass scoped {scoped} of {len(group)} queued task(s)", flush=True)
                     head = c.find_brief(p, head.id)  # the pass wrote the scopes: pick from the briefs as they are now
                     batch = _batch(p, head, avoid, room, running)
                 if head and not batch and planned_now and gap and not head.meta.get("scope"):
-                    skip.add(head.id)  # T-7054: a head the pass could not scope waits out this run; the pool goes on
-                    print(f"{head.id}: no lane can take it ({gap}); skipped this run", flush=True)
+                    skip.add(head.id)  # T-7054: a head the pass could not scope waits PLAN_RETRY; the pool goes on
+                    gapped[head.id] = time.monotonic()
+                    print(f"{head.id}: no lane can take it ({gap}); {retry_note}", flush=True)
                     continue
                 # T-7053: a plan gap is a head no lane takes here too, serve or not: skipped, or cmd_run calls the pool for it forever
                 gapped = bool(head and not batch and not serving and _lane_gaps(p, head, c.effective_autonomy(p)))
@@ -1328,8 +1377,10 @@ def _run_pool(p, args, models, log, skip, told, fit, n, left, fails=0):
                     # T-6409: a head no lane will ever take (no scope, L, held): beside serve there is no main-checkout
                     # session for it, so skip it and pick again, or the pool returns and is called for it forever
                     skip.add(head.id)
+                    if not head.meta.get("scope"):  # T-7148: one a scope would let in is tried again once it has one
+                        gapped.setdefault(head.id, time.monotonic())
                     print(f"{head.id}: no lane can take it ({gap or 'needs S/M, planned, a scope, nothing pending'}); "
-                          "skipped this run", flush=True)
+                          + (retry_note if head.id in gapped else "skipped this run"), flush=True)
                     continue
                 if room > 0 and not batch:  # T-6487: a free slot nothing fills says why, once per change
                     try:

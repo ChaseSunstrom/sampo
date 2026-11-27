@@ -1043,6 +1043,28 @@ class PlanHeads(RunCase):
         self.assertIn("no scope", gaps[ids[0]])
         self.assertFalse(any(c.find_brief(self.p, i).meta.get("scope") for i in ids))
 
+    def test_PlanHeadsFiles_a_named_file_past_the_first_PLAN_TOP_paths_is_shown_and_records_are_not(self):
+        # T-7148: 9,881 tracked paths, the first 1,000 all .sampo records: the pass could name no file and scoped 0 of 8
+        named = c.find_brief(self.p, self.ptask("the fix-round cap in lanepilot.py resets on re-exec"))
+        near = c.find_brief(self.p, self.ptask("tidy the widget"))
+        records = [f".sampo/archive/T-{i:04d}-x.md" for i in range(3000)]
+        docs = [f"docs/n{i:04d}.md" for i in range(sserve.PLAN_TOP + 200)]
+        code = ["plugin/lib/sampo/lanepilot.py", "src/rewidgeted.py", "src/widget.py", "src/zzz.py"]  # review: a word inside a name part is no match
+        prompt = sserve._plan_prompt([named, near], records + docs + code)
+        files = prompt.split("\nFiles:\n", 1)[1].splitlines()
+        self.assertLessEqual(len(files), sserve.PLAN_TOP)
+        self.assertEqual(files[:2], ["plugin/lib/sampo/lanepilot.py", "src/widget.py"],
+                         "a file a task names first, then one a title word matches")
+        self.assertIn("src/zzz.py", files, "code before the docs that fill the cap")
+        self.assertFalse([f for f in files if f.startswith(".sampo/")], "Sampo's own records are never a scope")
+
+    def test_Replan_a_gap_is_over_once_the_brief_has_a_scope_or_after_PLAN_RETRY(self):
+        from types import SimpleNamespace as NS
+        every = [NS(id="T-1", meta={"scope": ["src/a.py"]}), NS(id="T-2", meta={}), NS(id="T-3", meta={})]
+        gapped = {"T-1": 100.0, "T-2": 100.0, "T-3": 100.0 - sserve.PLAN_RETRY}
+        self.assertEqual(sserve._replan_due(gapped, every, 100.0), {"T-1", "T-3"},
+                         "scoped since its gap, or its gap is PLAN_RETRY old: planned again, not held for the run")
+
     def test_PlanHeads_a_scoped_or_L_head_takes_no_call_and_is_not_in_the_prompt(self):
         ids, briefs = self.heads(1)
         big = self.ptask("big rewrite", "--tier", "L")
