@@ -2607,7 +2607,7 @@ def _base(lineage, n):
     return m.group(1) if m else None
 
 
-def select(p, n, agent="foreman"):
+def select(p, n, agent="foreman", bench=False):  # T-3971: a library close never blocks on a local-model bench; the CLI passes bench=True
     with c.lock(os.path.join(p.dir, "genesis-lineage")):  # two selects can't interleave a read and its write
         r = _select(p, n, agent)
         if r["verdict"] != "rerun":  # T-2163: the record step() gates on; only a select that wrote its section leaves it
@@ -2616,7 +2616,9 @@ def select(p, n, agent="foreman"):
                                            f"Reason: {r['reason']}\n")
             _log(p, "genesis_select", data={"gen": n, "verdict": r["verdict"], "base": r["base"]},
                         session=scli.session())
-    return r  # T-3971: the uplift bench (minutes) is not here: the CLI runs _uplift_after_close after its own output
+    if bench and r["verdict"] != "rerun":  # T-3971: every close appends its uplift row, here or in the CLI's bench below
+        r["uplift"] = _uplift_after_close(p, n)  # outside the lineage lock: a bench of local models can take minutes
+    return r
 
 
 UPLIFT_FILE = os.path.join("research", "uplift.jsonl")  # one row per closed generation (a down model's skipped row is retried)
@@ -2640,10 +2642,15 @@ def _uplift_rows(p):
 
 
 def _uplift_export(p, keep=60):
-    """The page's uplift rows: the newest row of each generation (a retried skipped row replaces its first), oldest
-    generation first, the last `keep`, without the tower's name."""
+    """The page's uplift rows: the newest row of each generation, except that a skipped row never replaces a benched one
+    (a concurrent close can append its skip after the bench), oldest generation first, the last `keep`, without the
+    tower's name."""
     from sampo import models
-    newest = {r["gen"]: r for r in _uplift_rows(p)}
+    newest = {}
+    for r in _uplift_rows(p):
+        cur = newest.get(r["gen"])
+        if cur is None or cur.get("skipped") or not r.get("skipped"):
+            newest[r["gen"]] = r
     out = []
     for g in sorted(newest)[-keep:]:
         r = {k: v for k, v in newest[g].items() if k != "tower"}
@@ -2651,7 +2658,13 @@ def _uplift_export(p, keep=60):
             r["profiles"] = sorted({str(models.role(x)) for x in r["profiles"]})
         if r.get("skipped"):  # a fixed vocabulary: the raw text can name an endpoint
             r["skipped"] = ("no exam run graded this generation" if str(r["skipped"]).startswith("no exam run")
+                            else "the run's smith answers are kept" if str(r["skipped"]).startswith("smith answers")
                             else "the local models did not answer")
+        note = str(r.pop("gap_note", "") or "")  # free text from a refused model call: only a fixed reason goes public
+        if r.get("gap") is None and note:
+            r["gap_why"] = ("claude_bench is off: the Claude reference that measures the gap is refused" if "claude_bench" in note
+                            else "no held-out scenario was answered by a local model on this run" if "held-out" in note
+                            else "the Claude reference did not answer")
         out.append(r)
     return out
 
@@ -2662,11 +2675,82 @@ def _uplift_after_close(p, n):
     try:
         r = uplift(p, n)
     except Exception as e:
-        return f"uplift gen {n}: skipped ({c.fit(str(e), 120)})"
+        return f"uplift gen {n}: skipped ({c.fit(c.plain(str(e)), 120)})"
     if r.get("skipped"):
-        return f"uplift gen {n}: skipped ({c.fit(str(r['skipped']), 120)}); retried at the next close"
-    return (f"uplift gen {n}: parse {r.get('parse')}%, gap {r.get('gap') if r.get('gap') is not None else 'not measured'}"
+        return f"uplift gen {n}: skipped ({c.fit(c.plain(str(r['skipped'])), 120)}); retried when gen {n} is selected again"
+    # the printed command is a Claude reference run: claude_gate refuses it while the user's claude_bench is off, so say so
+    run = c.plain(str(r.get("run") or ""))
+    gap = r.get("gap") if r.get("gap") is not None else (
+        f"not measured (grade the run's smith answers first: sampo exam grade {run} --agent smith)"
+        if "held-out" in str(r.get("gap_note") or "")
+        else f"not measured (turn claude_bench on, then sampo exam gap {run} --ref)")
+    return (f"uplift gen {n}: parse {r.get('parse')}%, gap {gap}"
             f", {len(r.get('profiles') or [])} local model(s)")
+
+
+def _smith_kept(p, run):
+    """T-3971: does this run hold smith answers (the arm's grade)? exam_loop's run_agent deletes every entry but the lock."""
+    from sampo import louhi
+    d = louhi._answers(p, run, "smith")
+    return os.path.isdir(d) and any(x != louhi.LOCK for x in os.listdir(d))
+
+
+def _saved_gap(p, run, profiles):
+    """T-3971: the newest saved gap of each profile on this run (louhi.gap_load, T-3930), only those in `profiles` when given."""
+    from sampo import louhi
+    newest = {}
+    for g in sorted(louhi.gap_load(p), key=lambda g: str(g.get("at") or "")):
+        if isinstance(g.get("gap"), (int, float)) and g.get("run") == run and (not profiles or g.get("profile") in profiles):
+            newest[g["profile"]] = g
+    return newest
+
+
+def _measure_gap(p, run):
+    """T-3971: a run with no saved gap gets one now, through T-3930's own path: the Claude reference arm (gap_ref,
+    reused within a week), then the gap rows it completes (gap_save). Without claude_bench the reference is refused:
+    the refusal is the note the row keeps, so a gap is never silently None. Returns '' when measured."""
+    from sampo import louhi
+    try:
+        ids = louhi.local_ids(p, run)  # the held-out ids the local models answered, as the CLI scopes it
+        if not ids:  # no held-out id answered by a local model: the whole split is not the reference's to run
+            return "no held-out scenario was answered by a local model on this run"
+        louhi.gap_ref(p, run, ids=ids)
+        louhi.gap_save(p, run)
+        return ""
+    except Exception as e:  # a model advises: the close stands with its reason
+        return c.fit(str(e), 160)
+
+
+def _gap_of(p, run, profiles):
+    """T-3971: the gap fields of a row: the mean of the newest saved gaps of its profiles on its run, with gap_at and
+    gap_run beside it; gap None when none is saved or the store can't be read."""
+    try:
+        newest = _saved_gap(p, run, profiles) if run else {}
+        if newest:
+            return {"gap": round(sum(g["gap"] for g in newest.values()) / len(newest), 1),
+                    "gap_at": max(str(g.get("at") or "") for g in newest.values()), "gap_run": run}
+    except (ValueError, OSError):
+        pass
+    return {"gap": None}
+
+
+def _regap(p, last):
+    """T-3971: a benched row whose gap was refused when it closed (claude_bench off then) takes the gap now: a gap saved
+    for its run since, or measured now through _measure_gap, makes one more row for its generation. No local bench runs
+    again; while no gap exists, each select asks the Claude reference once more (reused within a week).
+    Returns the row it was given while no gap exists."""
+    run, profiles = last.get("run"), last.get("profiles") or []
+    if not run:
+        return last
+    if not _saved_gap(p, run, profiles):
+        _measure_gap(p, run)  # refused again: the row keeps its note
+    gap = _gap_of(p, run, profiles)
+    if gap["gap"] is None:
+        return last
+    row = {k: v for k, v in last.items() if k != "gap_note"}
+    row.update(gap, at=c.now())
+    c.append_line(os.path.join(p.root, UPLIFT_FILE), json.dumps(row) + "\n")
+    return row
 
 
 def uplift(p, n):
@@ -2674,13 +2758,15 @@ def uplift(p, n):
     newest exam run that graded gen n, then one row in research/uplift.jsonl: {gen, run, parse, classes, cards, gap,
     profiles}. parse is the share of held-out scenarios with no malformed tool call, classes the same per failure class
     (a pass rate: 100 minus the share the class hit), both in percent over the profiles that answered; cards is the
-    card store's coverage; gap is the newest frontier gap (louhi.gap_load, T-3930) of those profiles, in points. A
+    card store's coverage; gap is the newest frontier gap of those profiles, in points: measured now when the run has
+    none saved (_measure_gap; gap_note says why not). A run whose smith answers are kept is not benched (skipped). A
     down model, a busy store or a generation no exam line names gives {gen, skipped: why}. A generation with a row that
-    benched is not benched again; a skipped one is retried at the next close. Returns the row."""
+    benched is not benched again; a skipped one is retried when that generation is selected again. Returns the row."""
     from sampo import louhi, models, smallcards  # louhi imports this module: here, not at the top
-    have =[r for r in _uplift_rows(p) if r["gen"] == n]
-    if have and not have[-1].get("skipped"):
-        return have[-1]
+    benched = [r for r in _uplift_rows(p) if r["gen"] == n and not r.get("skipped")]
+    if benched:
+        last = benched[-1]
+        return _regap(p, last) if last.get("gap") is None and last.get("gap_note") else last
     row = {"gen": n, "at": c.now()}
     if _TOWER:
         row["tower"] = _TOWER
@@ -2690,10 +2776,13 @@ def uplift(p, n):
         row["skipped"] = f"no exam run graded gen {n} (fm exam run RUN --agent foreman, then fm exam grade)"
     else:
         row["run"] = run
-        try:
-            got = louhi.exam_loop(p, run=run)
-        except (ValueError, OSError, models.ModelError) as e:
-            row["skipped"] = c.fit(str(e), 160)
+        if _smith_kept(p, run):  # exam_loop's run_agent deletes every smith answer of the run: the bench waits instead
+            row["skipped"] = "smith answers are kept for this run: the bench would wipe them"
+        else:
+            try:
+                got = louhi.exam_loop(p, run=run)
+            except (ValueError, OSError, models.ModelError) as e:
+                row["skipped"] = c.fit(str(e), 160) or "the local models did not answer"
     good = [x for x in got if x.get("class") and isinstance(x.get("rate"), (int, float)) and isinstance(x.get("n"), int)]
     if run and "skipped" not in row and not good:
         row["skipped"] = next((x["skipped"] for x in got if x.get("skipped")), "no local model answered")
@@ -2707,17 +2796,12 @@ def uplift(p, n):
         row["classes"] = {k: round(100.0 * (1 - s / m), 1) for k, (s, m) in weight.items() if m}
         row["parse"] = row["classes"].get("malformed")
         row["profiles"] = profiles
-    try:
-        newest = {}  # only a gap measured on this generation's own exam run is this generation's gap
-        for g in sorted(louhi.gap_load(p), key=lambda g: str(g.get("at") or "")):
-            if (isinstance(g.get("gap"), (int, float)) and run and g.get("run") == run
-                    and (not profiles or g.get("profile") in profiles)):
-                newest[g["profile"]] = g
-        row["gap"] = round(sum(g["gap"] for g in newest.values()) / len(newest), 1) if newest else None
-        if newest:
-            row["gap_at"], row["gap_run"] = max(str(g.get("at") or "") for g in newest.values()), run
-    except (ValueError, OSError):
-        row["gap"] = None
+    if run and profiles and not _saved_gap(p, run, profiles):  # no saved gap for this run yet, and a local model answered: measure it now (T-3930's own path)
+        note = _measure_gap(p, run)
+        if note:
+            row["gap_note"] = note
+    if profiles:  # only a gap measured on this generation's own exam run, for the profiles that answered (none: no gap)
+        row.update(_gap_of(p, run, profiles))
     try:
         cov = smallcards.coverage()
         row["cards"] = {k: cov[k] for k in ("total", "filled", "grid")}
@@ -4718,7 +4802,8 @@ def _cmd_genesis(args):
             return scli.out(args, r, f"gen {r['gen']}: {r['mark']}: {r['reason']}")
         if action in ("select", "seed"):
             n = int(args.path)
-            r = (select if action == "select" else seed)(p, n, args.agent)
+            # the CLI's select leaves the bench to the line below: the verdict prints first (bench=False)
+            r = select(p, n, args.agent, bench=False) if action == "select" else seed(p, n, args.agent)
             if action == "seed":
                 _log(p, "genesis_seed", data={"gen": n, "base": r["base"]}, session=scli.session())
                 from sampo import moonscale

@@ -583,7 +583,7 @@
       track.className = "trk"; bar.className = "bar";
       bar.style.width = num(r.gap) && top > 0 ? Math.max(2, Math.round(100 * r.gap / top)) + "%" : "0%";
       track.appendChild(bar); line.appendChild(track);
-      say("v", num(r.gap) ? "measured gap: " + r.gap + " points behind the frontier" + (typeof r.gap_at === "string" && r.gap_at ? " (" + r.gap_at.slice(0, 10) + ")" : "") : "gap not measured yet");
+      say("v", num(r.gap) ? "measured gap: " + r.gap + " points behind the frontier" + (typeof r.gap_at === "string" && r.gap_at ? " (" + r.gap_at.slice(0, 10) + ")" : "") : (typeof r.gap_why === "string" && r.gap_why ? "gap not measured: " + r.gap_why : "gap not measured yet"));
       if (r.skipped) { say("w", "skipped: " + String(r.skipped)); return; }
       if (num(r.parse)) say("v", pct(r.parse) + " of held-out scenarios parsed");
       Object.keys(r.classes && typeof r.classes === "object" ? r.classes : {}).forEach(function (k) {

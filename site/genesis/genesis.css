@@ -233,6 +233,7 @@ button.chip{cursor:pointer;transition:color var(--dur-small),border-color var(--
 .upl .bar{display:block;height:100%;background:var(--accent);border-radius:4px;transform-origin:left;animation:uplgrow var(--dur-grow) var(--ease-grow) both}
 .upl .w{grid-column:span 2;color:var(--muted)}
 .upl.skip .bar{opacity:.4}
+[dir=rtl] .upl .bar{transform-origin:right}
 @keyframes uplgrow{from{transform:scaleX(0)}}
 @media (prefers-reduced-motion:reduce){.upl .bar{animation:none}}
 @media (max-width:760px){.upl{grid-template-columns:5em 1fr}.upl .v,.upl .w{grid-column:1 / -1}}

@@ -192,6 +192,10 @@ class GenesisExport(ForemanTestCase):
                 {"round": 1, "run": run, "model": m, "class": k, "count": 1, "hit": 1, "rate": r, "n": 5, "ids": [], "at": "t"}
                 for m in ("gemma", "qwen") for k, r in (("malformed", rate), ("loop", rate * 2), ("timeout", 0.0))]
         cards = {"total": 12, "grid": 100, "filled": 4}
+        # the held-out ids the local models answered on the run (the gap lines of a real run carry them)
+        ids = mock.patch.object(louhi, "local_ids", return_value=["s1", "s2"])
+        ids.start()
+        self.addCleanup(ids.stop)
         return p, mock, louhi, rune, smallcards, loop, cards
 
     def test_a_closed_generation_appends_one_uplift_row_and_a_down_model_a_skipped_one(self):  # T-3971
@@ -233,6 +237,118 @@ class GenesisExport(ForemanTestCase):
         with mock.patch.object(rune, "uplift", side_effect=RuntimeError("boom")):
             self.assertIn("skipped", rune._uplift_after_close(p, 1))
 
+    def test_a_close_measures_the_gap_of_its_run_when_no_saved_line_has_it(self):  # T-3971
+        p, mock, louhi, rune, smallcards, loop, cards = self._uplift_fixture()
+        with mock.patch.object(smallcards, "coverage", return_value=cards), mock.patch.object(louhi, "gap_load", return_value=[]):
+            with mock.patch.object(louhi, "exam_loop", side_effect=loop(0.2)):
+                with mock.patch.object(louhi, "gap_ref", return_value={"reused": False}) as ref:
+                    with mock.patch.object(louhi, "gap_save", return_value=[]) as save:
+                        r = rune.uplift(p, 1)
+        self.assertEqual(ref.call_args.args[1], "r1")  # the gap is measured on this generation's own run, not left None
+        self.assertEqual(save.call_args.args[1], "r1")
+        self.assertIsNone(r["gap"])
+        self.assertNotIn("gap_note", r)
+
+    def test_a_gap_that_cannot_be_measured_says_why_and_the_close_stands(self):  # T-3971
+        p, mock, louhi, rune, smallcards, loop, cards = self._uplift_fixture()
+        with mock.patch.object(smallcards, "coverage", return_value=cards), mock.patch.object(louhi, "gap_load", return_value=[]):
+            with mock.patch.object(louhi, "exam_loop", side_effect=loop(0.2)):
+                r = rune.uplift(p, 1)  # claude_bench is off here: the Claude reference is refused, no Claude call
+        self.assertEqual(r["parse"], 80.0)
+        self.assertIsNone(r["gap"])
+        self.assertIn("claude_bench", r["gap_note"])
+
+    def test_a_gap_refused_at_the_close_is_filled_later_without_a_new_bench(self):  # T-3971
+        p, mock, louhi, rune, smallcards, loop, cards = self._uplift_fixture()
+        with mock.patch.object(smallcards, "coverage", return_value=cards), mock.patch.object(louhi, "gap_load", return_value=[]):
+            with mock.patch.object(louhi, "exam_loop", side_effect=loop(0.2)) as lp:
+                first = rune.uplift(p, 1)
+                self.assertIn("sampo exam gap r1 --ref", rune._uplift_after_close(p, 1))  # the printed advice names a command that exists
+                gap = [{"profile": "gemma", "gap": 40.0, "at": "a", "run": "r1"}]
+                with mock.patch.object(louhi, "gap_load", return_value=gap):
+                    again = rune.uplift(p, 1)  # the gap saved since fills the row; the bench is not run again
+        self.assertIsNone(first["gap"])
+        self.assertEqual(lp.call_count, 1)
+        self.assertEqual((again["gap"], again["gap_run"], again["parse"]), (40.0, "r1", 80.0))
+        self.assertNotIn("gap_note", again)
+        self.assertEqual(rune._uplift_export(p)[0]["gap"], 40.0)
+
+    def test_the_in_close_reference_is_scoped_to_the_local_answers_like_the_cli(self):  # T-3971 review
+        p, mock, louhi, rune, smallcards, loop, cards = self._uplift_fixture()
+        with mock.patch.object(smallcards, "coverage", return_value=cards), mock.patch.object(louhi, "gap_load", return_value=[]):
+            with mock.patch.object(louhi, "exam_loop", side_effect=loop(0.2)), \
+                    mock.patch.object(louhi, "local_ids", return_value=["s1", "s2"]), \
+                    mock.patch.object(louhi, "gap_ref") as ref, mock.patch.object(louhi, "gap_save"):
+                rune.uplift(p, 1)
+        self.assertEqual(ref.call_args.kwargs.get("ids"), ["s1", "s2"])  # the reference answers only what the profiles answered
+
+    def test_a_down_local_model_never_starts_a_claude_reference(self):  # T-3971 review
+        p, mock, louhi, rune, smallcards, loop, cards = self._uplift_fixture()
+        with mock.patch.object(smallcards, "coverage", return_value=cards), mock.patch.object(louhi, "gap_load", return_value=[]):
+            with mock.patch.object(louhi, "exam_loop", side_effect=ValueError("")), \
+                    mock.patch.object(louhi, "gap_ref") as ref, mock.patch.object(louhi, "gap_save"):
+                r = rune.uplift(p, 1)
+        self.assertFalse(ref.called)  # no local answer: no Claude reference on the whole held-out split
+        self.assertTrue(r.get("skipped"))  # and an empty reason still reads as a skip, not a benched row
+
+    def test_a_local_answer_with_no_held_out_id_never_starts_the_claude_reference(self):  # T-3971 review
+        p, mock, louhi, rune, smallcards, loop, cards = self._uplift_fixture()
+        with mock.patch.object(smallcards, "coverage", return_value=cards), mock.patch.object(louhi, "gap_load", return_value=[]):
+            with mock.patch.object(louhi, "exam_loop", side_effect=loop(0.2)), \
+                    mock.patch.object(louhi, "local_ids", return_value=[]), \
+                    mock.patch.object(louhi, "gap_ref") as ref, mock.patch.object(louhi, "gap_save"):
+                r = rune.uplift(p, 1)
+        self.assertFalse(ref.called)  # no held-out id: the whole split is not the reference's to run
+        self.assertIn("held-out", r["gap_note"])
+        self.assertIn("exam grade", rune._uplift_after_close(p, 1))  # the advice grades first, it doesn't print the --ref run
+
+    def test_a_skipped_row_takes_no_gap_of_its_run(self):  # T-3971 review
+        p, mock, louhi, rune, smallcards, loop, cards = self._uplift_fixture()
+        gap = [{"profile": "gemma", "gap": 40.0, "at": "a", "run": "r1"}]
+        with mock.patch.object(smallcards, "coverage", return_value=cards), mock.patch.object(louhi, "gap_load", return_value=gap):
+            with mock.patch.object(louhi, "exam_loop", side_effect=ValueError("down")):
+                r = rune.uplift(p, 1)
+        self.assertTrue(r.get("skipped"))
+        self.assertIsNone(r.get("gap"))  # a row that benched nothing has no profile whose gap it could carry
+
+    def test_a_skipped_row_appended_after_a_benched_one_does_not_hide_it(self):  # T-3971 review
+        p, mock, louhi, rune, smallcards, loop, cards = self._uplift_fixture()
+        with mock.patch.object(smallcards, "coverage", return_value=cards), mock.patch.object(louhi, "gap_load", return_value=[]):
+            with mock.patch.object(louhi, "exam_loop", side_effect=loop(0.2)) as lp:
+                benched = rune.uplift(p, 1)
+                # a concurrent close that began before the bench wrote its skipped row after the benched one
+                path = os.path.join(p.root, rune.UPLIFT_FILE)
+                with open(path, "a") as f:
+                    f.write(json.dumps({"gen": 1, "at": "t", "run": "r1", "skipped": "the local models did not answer"}) + "\n")
+                again = rune.uplift(p, 1)  # the benched row stands: no second bench
+        self.assertEqual(rune._uplift_export(p)[0]["parse"], benched["parse"])
+        self.assertNotIn("skipped", rune._uplift_export(p)[0])
+        self.assertEqual(lp.call_count, 1)
+        self.assertNotIn("skipped", again)
+
+    def test_a_close_through_the_record_path_appends_its_uplift_row(self):  # T-3971
+        p, mock, louhi, rune, smallcards, loop, cards = self._uplift_fixture()
+        keep = {"verdict": "keep", "base": None, "reason": "held"}
+        with mock.patch.object(rune, "_select", return_value=keep), mock.patch.object(rune, "_file"), \
+                mock.patch.object(rune, "_log"), mock.patch.object(smallcards, "coverage", return_value=cards), \
+                mock.patch.object(louhi, "gap_load", return_value=[]), mock.patch.object(louhi, "exam_loop", side_effect=loop(0.2)):
+            r = rune.select(p, 1, bench=True)  # no CLI in between: a bench=True close writes the generation's uplift row
+        self.assertIn("uplift gen 1", r["uplift"])
+        self.assertEqual([x["gen"] for x in rune._uplift_rows(p)], [1])
+
+    def test_the_bench_never_wipes_a_runs_kept_smith_answers(self):  # T-3971
+        p, mock, louhi, rune, smallcards, loop, cards = self._uplift_fixture()
+        kept = louhi._answers(p, "r1", "smith")
+        os.makedirs(kept, exist_ok=True)
+        with open(os.path.join(kept, "s1.json"), "w") as f:
+            f.write("{}")
+        with mock.patch.object(smallcards, "coverage", return_value=cards), mock.patch.object(louhi, "gap_load", return_value=[]):
+            with mock.patch.object(louhi, "exam_loop", side_effect=AssertionError("would wipe the smith answers")) as lp:
+                r = rune.uplift(p, 1)
+        self.assertFalse(lp.called)  # exam_loop's run_agent deletes every smith answer: the bench waits instead
+        self.assertIn("smith answers", r["skipped"])
+        self.assertTrue(os.path.exists(os.path.join(kept, "s1.json")))
+
     def test_the_public_uplift_rows_name_no_profile_and_no_free_text(self):  # T-3971
         p, mock, louhi, rune, smallcards, loop, cards = self._uplift_fixture()
         with mock.patch.object(louhi, "exam_loop", side_effect=ValueError("profile homelab-4090 is down")):
@@ -246,6 +362,17 @@ class GenesisExport(ForemanTestCase):
         self.assertNotIn("homelab-4090", json.dumps(rows))
         self.assertTrue(rows[0]["skipped"])
         self.assertEqual(rows[1]["profiles"], ["a model"])  # an unknown profile fails closed to a role
+
+    def test_the_page_says_why_a_generations_gap_is_not_measured_when_claude_bench_is_off(self):  # T-3971 review
+        p, mock, louhi, rune, smallcards, loop, cards = self._uplift_fixture()
+        with mock.patch.object(smallcards, "coverage", return_value=cards), mock.patch.object(louhi, "gap_load", return_value=[]):
+            with mock.patch.object(louhi, "exam_loop", side_effect=loop(0.2)):
+                r = rune.uplift(p, 1)  # claude_bench is off: no frontier gap can be measured here
+        self.assertIsNone(r["gap"])
+        got = rune._uplift_export(p)
+        self.assertIsNone(got[0]["gap"])
+        self.assertIn("claude_bench", got[0]["gap_why"])  # a fixed reason the page shows in place of the gap number
+        self.assertNotIn("gap_note", got[0])
 
     def test_export_keeps_this_towers_last_sixty_generations_and_weights_by_n(self):  # T-3971
         p, mock, louhi, rune, smallcards, loop, cards = self._uplift_fixture()
@@ -300,7 +427,7 @@ class GenesisExport(ForemanTestCase):
             with mock.patch.object(louhi, "exam_loop", side_effect=ValueError("down " + os.path.expanduser("~") + "/x")):
                 rune.uplift(p, 2)
             with mock.patch.object(louhi, "exam_loop", side_effect=loop(0.1)):
-                rune.uplift(p, 2)  # the skipped row is retried at the next close; the page shows the newest per generation
+                rune.uplift(p, 2)  # the skipped row is retried when gen 2 is selected again; the page shows the newest per generation
             rune.export(p, out)
         got = json.loads(read_text(os.path.join(out, "genesis.json")))["uplift"]
         self.assertEqual([(r["gen"], r["parse"], r["gap"]) for r in got], [(1, 80.0, 40.0), (2, 90.0, 40.0)])
@@ -2298,6 +2425,16 @@ class GenesisSelect(ForemanTestCase):
             tower_file(self.tower, "exam.jsonl", mom + line("r1", 2, ["a", "b"]) + line("r1", 2, ["a", "b", "c"]))
             self.assertEqual(rune.select(self.p, 2)["verdict"], "keep")
             up.assert_not_called()  # the bench runs from the CLI after its output, never inside select
+
+    def test_the_uplift_advice_names_claude_bench_and_strips_control_characters(self):  # T-3971 review
+        from unittest import mock
+        from sampo import rune
+        with mock.patch.object(rune, "uplift", return_value={"gen": 2, "run": "r\x1b[31m1", "gap": None, "parse": 90}):
+            out = rune._uplift_after_close(self.p, 2)
+        self.assertIn("claude_bench on", out)
+        self.assertNotIn("\x1b", out)
+        with mock.patch.object(rune, "uplift", side_effect=ValueError("down\x1b]0;x\x07")):
+            self.assertNotIn("\x1b", rune._uplift_after_close(self.p, 2))
 
     def test_a_one_scenario_margin_on_one_line_asks_for_a_rerun(self):
         from sampo import rune

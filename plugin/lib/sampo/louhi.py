@@ -6010,7 +6010,7 @@ def cmd_exam(args):
             run = args.run or next((x["run"] for x in reversed(_gap_lines(p)) if x["agent"] in LOCAL and _held(x)[0]), None)
             ids = local_ids(p, run) if run else []
             refs = [gap_ref(p, run, m, budget=args.budget, ids=ids) for m in ("haiku", *(("sonnet",) if args.sonnet else ()))] \
-                if args.ref and run else []
+                if args.ref and run and ids else []  # no held-out id a local model answered: the split is not the reference's to run
             rows = gap_rows(p, run) if run else []
             saved = gap_save(p, args.run)
             return cli.out(args, {"rows": rows, "ref": refs, "saved": len(saved)}, gap_text(rows) + "".join(
