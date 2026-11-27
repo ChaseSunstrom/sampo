@@ -677,7 +677,12 @@ def tick(p):
 
 
 def _start(argv, **kw):
-    """The one detached resolver pilot's process (the seam a test replaces: git runs through Popen too)."""
+    """The one detached headless start: a resolver pilot's process, and a builder the recovery relaunches (lanes._headless_spawn,
+    T-6387). Detached by default: no stdin, stderr into stdout, its own session. The seam a test replaces: git runs
+    through Popen too."""
+    kw.setdefault("stdin", subprocess.DEVNULL)
+    kw.setdefault("stderr", subprocess.STDOUT)
+    kw.setdefault("start_new_session", True)
     return subprocess.Popen(argv, **kw)
 
 

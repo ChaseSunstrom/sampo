@@ -198,7 +198,7 @@ One line per module, so two changes to different modules never touch the same li
 - `fmpilotsig` (T-5708: a sampo:fm-builder's return starts one detached lane pilot per lane (`sampo lane pilot ID… [→ files-lib-8](docs/map/files-lib-8.md)
 - `fmjobprog` (T-5034: the live page's background job rows with elapsed, typical, ratio, last log line and an ended… [→ files-lib-2](docs/map/files-lib-2.md)
 - `fmlake` (T-2974: the training lake, `sampo exam models --export DIR [--with-agent]`: outcome-labelled… [→ files-lib-2](docs/map/files-lib-2.md)
-- `fmrecover` (T-3928, `sampo/recover.py`): a restart nobody announced. `cli.main` wraps `lane land`, `lane train`… [→ files-lib-2](docs/map/files-lib-2.md)
+- `fmrecover` (T-3928, `sampo/recover.py`; T-6387: `sampo recover` finishes the lanes itself via `lanes.recover_apply`, no lead): a restart nobody announced. `cli.main` wraps `lane land`, `lane train`… [→ files-lib-2](docs/map/files-lib-2.md)
 - `fmjobsreg` (T-5031, `sampo.jobsreg`: `sampo jobs add NAME --why WHY` registers a job started by hand in the… [→ files-lib-2](docs/map/files-lib-2.md)
 - `fmpulse` (T-5591, `sampo.pulse`): `sampo pulse [--wait N]` is one read-only screen: load and free disk, the… [→ files-lib-8](docs/map/files-lib-8.md)
 - `fmlandlock` (T-1607: a sampo smith worker's writes confined with Landlock… [→ files-lib-2](docs/map/files-lib-2.md)

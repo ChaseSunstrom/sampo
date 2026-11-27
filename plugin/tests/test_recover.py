@@ -4,13 +4,14 @@ import json
 import os
 import subprocess
 import time
+import types
 import unittest
 from unittest import mock
 
 import test_lanes
 from helpers import ForemanTestCase
 
-from sampo import bus, hooks, lanes, recover
+from sampo import bus, cli, hooks, lanepilot, lanes, pilotsig, recover, train
 from sampo import core as c
 
 OLD = "11111111-old-boot"
@@ -350,6 +351,385 @@ class ParkedReturned(ForemanTestCase):
         r = self.recover(tid)
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("process is alive", r.stdout + r.stderr)
+
+
+class RemoveTakesTheLockFirst(ForemanTestCase):
+    """T-6387 review: a busy project lock refuses remove() before the lane's worktree goes, never after."""
+
+    def setUp(self):
+        super().setUp()
+        self.fm("init")
+        self.p = c.find_project(self.repo)
+        self.lane = os.path.join(self.tmp, "lane")
+        os.makedirs(self.lane)
+
+    def test_a_busy_lock_refuses_the_removal_before_git_removes_the_worktree(self):
+        import fcntl
+        held = os.open(os.path.join(self.p.dir, ".lock"), os.O_CREAT | os.O_RDWR, 0o600)
+        self.addCleanup(os.close, held)
+        fcntl.flock(held, fcntl.LOCK_EX)  # another session holds the project lock
+        git = []
+
+        def fake_git(path, *args, **kw):
+            git.append(args)
+            return subprocess.CompletedProcess(args, 0, "", "")
+
+        b = types.SimpleNamespace(id="T-9", status="doing", meta={"lane": self.lane})
+        with mock.patch.object(lanes, "_git", fake_git), mock.patch.object(lanes, "cut_off", lambda *a: False):
+            with self.assertRaises(c.LockTimeout):
+                lanes.remove(self.p, b, self.repo)
+        self.assertFalse([a for a in git if a[:2] == ("worktree", "remove")], "no worktree is removed under a busy lock")
+        self.assertTrue(os.path.isdir(self.lane), "the lane folder is still there")
+
+
+class RecoverApplies(ForemanTestCase):
+    """T-6387: sampo recover finishes every lane itself, with no lead. A merged lane is removed; a lane that ended with
+    a commit and no report is handed to the lane pilot; a returned lane awaiting review starts one detached sweep; each
+    stopped builder is relaunched headless. Paused, or under the load gate, nothing launches and one line says why; a
+    second run does nothing. The launches, the sweep and the session calls are stubbed: no process starts here, except
+    the one test that runs the real headless launcher with Popen stubbed, so its claude -p argv and cwd are checked here."""
+
+    def setUp(self):
+        super().setUp()
+        self.fm("init")
+        self.p = c.find_project(self.repo)
+        self.off = False
+        self.strain = None
+        self.in_lane = False
+        self.real_spawn = lanes._headless_spawn  # T-6387 review: one test runs the real launcher through apply()
+        self.sweep_result = True
+        self.awaiting = [("T-4", "tip")]
+        self.gone, self.removed, self.recovered, self.spawned, self.sweeps = set(), [], [], [], []
+        self.briefs = {
+            "T-1": self.brief("T-1", lane_stop=f"merged {c.iso(time.time())}"),
+            "T-2": self.brief("T-2"),
+            "T-3": self.brief("T-3"),
+            "T-4": self.brief("T-4"),
+        }
+        self.causes = {"T-2": ("no_report", ""), "T-3": ("uncommitted", "")}
+        stubs = (
+            (lanes, "stop_causes", lambda p, briefs=None, fresh=False: dict(self.causes)),
+            (c, "load_briefs", lambda p: [b for t, b in self.briefs.items() if t not in self.gone]),
+            (c, "caller_is_lane", lambda: self.in_lane),
+            (lanes, "remove", self.remove_lane),
+            (lanes, "recover", self.recover_lane),
+            (lanes, "_headless_spawn", self.spawn),
+            (cli, "mutate", self.mutate),
+            (train, "_start_pilot_sweep", self.sweep),
+            (lanepilot, "_awaiting", lambda p, main: list(self.awaiting)),
+            (pilotsig, "_off", lambda p: self.off),
+            (c, "host_strain", lambda **k: self.strain),
+        )
+        for mod, name, fn in stubs:
+            patch = mock.patch.object(mod, name, fn)
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def brief(self, tid, **meta):
+        return types.SimpleNamespace(id=tid, status="doing", tier="sonnet",
+                                     meta={"builder": "builder-x", "lane": self.repo, **meta})
+
+    def remove_lane(self, p, b, main, **kw):
+        self.removed.append(b.id)
+        self.gone.add(b.id)
+
+    def recover_lane(self, p, b, main, args):
+        self.recovered.append(b.id)
+        print(json.dumps({"id": b.id, "path": f"/audits/{b.id}.builder.md", "agent": "Agent"}))
+
+    def spawn(self, p, b, path, brief):
+        self.spawned.append(b.id)
+        return 4242
+
+    def mutate(self, p, tid, fn, event, data=None):
+        fn(self.briefs[tid])
+
+    def sweep(self, p):
+        self.sweeps.append(1)
+        return self.sweep_result
+
+    def apply(self):
+        return lanes.recover_apply(self.p, self.repo)
+
+    def test_one_run_removes_the_merged_lane_hands_the_committed_one_to_the_pilot_and_relaunches_the_stopped_one(self):
+        acts = self.apply()
+        self.assertEqual(self.removed, ["T-1"], "a merged lane is removed")
+        self.assertIn("builder_returned", self.briefs["T-2"].meta, "a commit with no report goes to the lane pilot")
+        self.assertEqual(self.recovered, ["T-3"], "only a stopped builder is recovered")
+        self.assertEqual(self.spawned, ["T-3"], "one headless launch")
+        self.assertEqual(self.sweeps, [1], "one detached sweep for the hand-off and the returned lane together")
+        self.assertEqual(sorted(t for t, _ in acts), ["T-1", "T-2", "T-3", "T-4"], "one line per lane")
+
+    def test_a_second_run_does_nothing(self):
+        self.apply()
+        self.causes = {"T-2": ("no_report", "")}  # T-3 runs headless now, so it is not stopped
+        # the returned lane T-4 is still awaiting review: the first run's sweep stamped its tip, so no second sweep
+        before = (list(self.removed), list(self.recovered), list(self.spawned), list(self.sweeps))
+        acts = self.apply()  # T-6387 review: the report still lists each lane once, and says it left T-2 alone
+        self.assertEqual([t for t, _ in acts], ["T-2"], "one line for the lane the pilot already has")
+        self.assertTrue(acts[0][1].startswith("left:"), "a second run changes nothing")
+        self.assertEqual(before, (list(self.removed), list(self.recovered), list(self.spawned), list(self.sweeps)))
+
+    def test_a_guard_refused_lane_gets_one_line_naming_the_grant_and_no_launch(self):  # T-6387 review
+        self.briefs["T-5"] = self.brief("T-5")
+        self.causes = {"T-5": ("guard_refused", "core")}
+        acts = dict(self.apply())
+        self.assertIn("T-5", acts, "a guard-refused lane is listed")
+        self.assertIn("refused by a guard", acts["T-5"])
+        self.assertIn("fm ask T-5 core", acts["T-5"], "the report names the grant the user gives")
+        self.assertEqual(self.recovered, [], "no launch for a guard-refused lane")
+        self.assertEqual(self.spawned, [], "no headless launch for a guard-refused lane")
+
+    def test_a_second_run_with_a_refused_removal_starts_no_second_sweep(self):
+        def refuse(p, b, main, **kw):
+            raise c.PolicyError("the lane has uncommitted work")
+
+        with mock.patch.object(lanes, "remove", refuse):
+            first = dict(self.apply())
+            self.assertIn("left:", first["T-1"], "a refused removal is one line, not an abort")
+            self.causes = {"T-2": ("no_report", "")}
+            acts = dict(self.apply())
+        self.assertEqual(self.sweeps, [1], "one sweep across both runs")
+        self.assertNotIn("T-4", acts, "the already swept lane is not claimed again")
+        self.assertEqual(self.recovered, ["T-3"], "no second launch")
+
+    def test_inside_a_lane_nothing_runs(self):
+        self.in_lane = True
+        self.assertEqual(self.apply(), [], "a builder's own recover (-p SLUG too) launches and removes nothing")
+        self.assertEqual((self.removed, self.recovered, self.spawned, self.sweeps), ([], [], [], []))
+
+    def test_the_relaunch_apply_starts_is_claude_p_as_the_builder_agent_in_its_lane(self):
+        # T-6387 review: the real launcher runs under apply(), so a change to the claude -p argv or cwd fails this class
+        calls = []
+        real_popen = subprocess.Popen
+
+        def fake_popen(argv, **kw):
+            if "--agent" not in argv:  # the session env's own git probe runs for real
+                return real_popen(argv, **kw)
+            calls.append((argv, kw))
+            return mock.Mock(pid=4242)
+
+        with mock.patch.object(lanes, "_headless_spawn", self.real_spawn), \
+                mock.patch.object(subprocess, "Popen", fake_popen), \
+                mock.patch.object(lanepilot, "_fix_mode", lambda lane: "dontAsk"), \
+                mock.patch.object(pilotsig, "_unmerged", lambda lane: False), \
+                mock.patch.object(bus, "_proc", lambda pid: None):
+            self.apply()
+        self.assertEqual(len(calls), 1, "one headless launch, for the stopped builder only")
+        argv, kw = calls[0]
+        self.assertIn("claude", argv)
+        self.assertIn("-p", argv)
+        self.assertEqual(argv[argv.index("--agent") + 1], lanepilot.FIX_AGENT)
+        self.assertIn("Read /audits/T-3.builder.md", " ".join(argv), "the launch reads its own brief")
+        self.assertEqual(kw["cwd"], self.repo, "the launch runs in the lane's worktree")
+
+    def test_a_launch_that_does_not_start_leaves_one_line_and_the_sweep_still_runs(self):
+        def missing(p, b, path, brief):
+            raise FileNotFoundError(2, "No such file or directory", path)
+
+        with mock.patch.object(lanes, "_headless_spawn", missing):
+            acts = dict(self.apply())
+        self.assertTrue(acts["T-3"].startswith("left: the headless launch did not start"), acts["T-3"])
+        self.assertEqual(self.sweeps, [1], "the pilot's sweep still runs after a launch that did not start")
+
+    def test_paused_launches_nothing_and_says_why_in_one_line(self):
+        self.off = True
+        acts = dict(self.apply())
+        self.assertEqual((self.recovered, self.spawned, self.sweeps), ([], [], []), "no lane is taken or launched")
+        self.assertEqual(self.removed, [], "pause stops the merged lane's removal too (T-6387 review)")
+        for tid in ("T-1", "T-2", "T-3", "T-4"):
+            self.assertIn("paused", acts[tid])
+            self.assertNotIn("\n", acts[tid])
+        self.assertNotIn("builder_returned", self.briefs["T-2"].meta)
+
+    def test_a_busy_project_lock_on_a_hand_off_is_one_line_and_the_rest_still_run(self):
+        def busy(p, tid, fn, event, data=None):
+            if event == "recover_handoff":
+                raise c.LockTimeout("lock busy")
+            fn(self.briefs[tid])
+
+        with mock.patch.object(cli, "mutate", busy):
+            acts = dict(self.apply())  # no LockTimeout escapes
+        self.assertTrue(acts["T-2"].startswith("left: "), acts["T-2"])
+        self.assertNotIn("builder_returned", self.briefs["T-2"].meta, "a second run hands it over")
+        self.assertEqual(self.recovered, ["T-3"], "the launch after it still runs")
+
+    def test_a_second_run_while_one_is_applying_does_nothing_and_says_so(self):
+        import fcntl
+        busy = os.open(os.path.join(self.p.dir, "recover-apply.lock"), os.O_CREAT | os.O_RDWR, 0o600)
+        self.addCleanup(os.close, busy)
+        fcntl.flock(busy, fcntl.LOCK_EX)  # the first run holds it
+        acts = self.apply()
+        self.assertEqual((self.removed, self.recovered, self.spawned, self.sweeps), ([], [], [], []))
+        self.assertEqual(len(acts), 1)
+        self.assertTrue(acts[0][1].startswith("left: another sampo recover"), acts)
+
+    def test_a_damaged_repo_applies_nothing(self):
+        report = {"restarted": [], "left": ["nothing restarted: the repo is damaged"], "merges": [], "locks": [],
+                  "leases": 0, "snapshots": [], "relaunch": [], "fsync": False, "loss": None, "damaged": True}
+        args = types.SimpleNamespace(release=None, json=True)
+        with mock.patch.object(cli, "resolve", lambda a: self.p), mock.patch.object(recover, "recover", lambda p: dict(report)), \
+                mock.patch.object(recover, "loss_lines", lambda loss: []), \
+                mock.patch.object(c, "main_worktree", lambda root: self.repo), \
+                mock.patch.object(cli, "out", lambda a, data, text: data):
+            recover.cmd_recover(args)
+        self.assertEqual((self.removed, self.recovered, self.spawned, self.sweeps), ([], [], [], []),
+                         "a damaged repo: nothing is removed or relaunched")
+
+    def test_the_load_gate_holds_each_launch_with_its_reason(self):
+        self.strain = "the host is loaded: load 40 over its 16 CPUs"
+        acts = dict(self.apply())
+        self.assertEqual((self.recovered, self.spawned), ([], []))
+        self.assertIn("load gate", acts["T-3"])
+        self.assertNotIn("builder_returned", self.briefs["T-2"].meta)
+
+    def test_the_load_gate_is_read_before_each_launch_so_a_launch_that_loads_the_host_holds_the_next(self):
+        # T-6387 self-review: one read before the first launch is not enough: the next launch reads the gate again
+        self.causes = {"T-2": ("no_report", ""), "T-3": ("uncommitted", ""), "T-4": ("uncommitted", "")}
+        with mock.patch.object(c, "host_strain", side_effect=[None, None, "the host is loaded: load 40 over its 16 CPUs"]):
+            acts = dict(self.apply())
+        self.assertEqual((self.recovered, self.spawned), (["T-3"], ["T-3"]))
+        self.assertIn("load gate", acts["T-4"])
+
+    def test_a_refused_local_launch_leaves_its_one_line_and_the_report_still_comes(self):
+        def recover_local(p, b, main, args):
+            self.recovered.append(b.id)
+            print(json.dumps({"id": b.id, "model": "local"}))
+
+        def refuse(p, b):
+            raise c.PolicyError("the JARVIS endpoint for the local builder does not answer")
+
+        with mock.patch.object(lanes, "recover", recover_local), mock.patch.object(lanes, "local_launch", refuse), \
+                mock.patch.object(cli, "need_brief", lambda p, t: t):
+            acts = dict(self.apply())
+        self.assertEqual(sorted(acts), ["T-1", "T-2", "T-3", "T-4"], "every lane still gets its line")
+        self.assertTrue(acts["T-3"].startswith("left: the JARVIS endpoint"), acts["T-3"])
+        self.assertIn("builder_returned", self.briefs["T-2"].meta, "the hand-off before the launches still ran")
+
+    def test_a_local_launch_that_cannot_open_its_log_leaves_one_line_and_the_rest_still_run(self):
+        def recover_local(p, b, main, args):
+            self.recovered.append(b.id)
+            print(json.dumps({"id": b.id, "model": "local"}))
+
+        def unopenable(p, b):
+            raise OSError(13, "Permission denied", "local-T-3.log")
+
+        with mock.patch.object(lanes, "recover", recover_local), mock.patch.object(lanes, "local_launch", unopenable), \
+                mock.patch.object(cli, "need_brief", lambda p, t: t):
+            acts = dict(self.apply())
+        self.assertTrue(acts["T-3"].startswith("left: "), acts["T-3"])
+        self.assertIn("builder_returned", self.briefs["T-2"].meta, "the hand-off before the launches still ran")
+        self.assertEqual(self.sweeps, [1], "the pilot's sweep still runs")
+
+    def test_a_sweep_that_cannot_start_says_so_and_a_second_run_retries_it(self):
+        self.sweep_result = None  # train._start_pilot_sweep: bin/fm or pilot-sweep.log failed
+        acts = dict(self.apply())
+        self.assertTrue(acts["T-4"].startswith("left: the lane pilot's sweep did not start"), acts["T-4"])
+        self.assertNotIn("recover_swept", self.briefs["T-4"].meta, "a failed sweep is not stamped as swept")
+        self.sweep_result = True
+        self.causes = {"T-2": ("no_report", "")}
+        acts = dict(self.apply())
+        self.assertEqual(self.sweeps, [1, 1], "the first run's sweep did not start; the second run's retry does")
+        self.assertTrue(acts["T-4"].startswith("returned: the lane pilot's one detached sweep"), acts["T-4"])
+
+
+class RecoverAppliesHeadless(ForemanTestCase):
+    """T-6387 review: a relaunched builder starts as claude -p as the fm-builder agent in its lane. Under bypassPermissions
+    its session carries the headless marks, so the guard confines it to the lane as it does a pilot's. Popen is stubbed."""
+
+    def setUp(self):
+        super().setUp()
+        self.fm("init")
+        self.p = c.find_project(self.repo)
+
+    def spawn(self, mode):
+        calls = []
+
+        real_popen = subprocess.Popen
+
+        def fake_popen(argv, **kw):
+            if "--agent" not in argv:  # the session env's own git probe runs for real
+                return real_popen(argv, **kw)
+            calls.append((argv, kw))
+            return mock.Mock(pid=4242)
+
+        b = types.SimpleNamespace(id="T-3", meta={})
+        with mock.patch.object(subprocess, "Popen", fake_popen), \
+                mock.patch.object(lanepilot, "_fix_mode", lambda lane: mode), \
+                mock.patch.object(pilotsig, "_unmerged", lambda lane: False), \
+                mock.patch.object(bus, "_proc", lambda pid: None):
+            pid = lanes._headless_spawn(self.p, b, self.repo, "/audits/T-3.builder.md")
+        self.assertEqual(pid, 4242)
+        self.assertEqual(len(calls), 1, "one run starts")
+        return calls[0]
+
+    def test_a_relaunch_is_claude_p_as_the_builder_agent_in_its_lane(self):
+        argv, kw = self.spawn("dontAsk")
+        self.assertIn("claude", argv)
+        self.assertIn("-p", argv)
+        self.assertEqual(argv[argv.index("--agent") + 1], lanepilot.FIX_AGENT)
+        self.assertEqual(argv[argv.index("--permission-mode") + 1], "dontAsk")
+        self.assertEqual(kw["cwd"], self.repo)
+
+    def test_under_bypass_the_relaunch_carries_the_headless_marks_and_its_lane(self):
+        argv, kw = self.spawn("bypassPermissions")
+        self.assertEqual(argv[argv.index("--permission-mode") + 1], "bypassPermissions")
+        self.assertEqual(kw["env"].get(c.HEADLESS_ENV), "1", "the guard confines it as a builder")
+        self.assertEqual(kw["env"].get(c.PILOT_LANE_ENV), os.path.realpath(self.repo))
+
+    def test_a_relaunch_whose_record_stays_locked_says_so_with_its_pid(self):
+        def busy(p, tid, fn, event, data=None):
+            raise c.LockTimeout("lock busy")
+
+        real_popen = subprocess.Popen
+        started = []
+
+        def fake_popen(argv, **kw):
+            if "--agent" not in argv:
+                return real_popen(argv, **kw)
+            started.append(mock.Mock(pid=4242))
+            return started[-1]
+
+        b = types.SimpleNamespace(id="T-3", meta={})
+        with mock.patch.object(subprocess, "Popen", fake_popen), \
+                mock.patch.object(lanepilot, "_fix_mode", lambda lane: "dontAsk"), \
+                mock.patch.object(pilotsig, "_unmerged", lambda lane: False), \
+                mock.patch.object(bus, "_proc", lambda pid: (1, "start")), mock.patch.object(bus, "host_id", lambda: "h"), \
+                mock.patch.object(cli, "mutate", busy):
+            with self.assertRaises(c.PolicyError) as cm:
+                lanes._headless_spawn(self.p, b, self.repo, "/audits/T-3.builder.md")
+        self.assertIn("4242", str(cm.exception), "the pid is named in the refusal")
+        self.assertEqual(len(started), 1)
+        started[0].kill.assert_called_once_with()  # T-6387 review: an unstamped builder is stopped, never left running
+
+
+class RecoverApplySpeed(unittest.TestCase):
+    """T-6387: the relaunch adds no child process a hook path pays. lanes.speed_blocks, the speed check at accept, reads this
+    lane's diff against foreman/build and finds no 'speed:' line (skipped where that ref is absent). A synthetic Popen added
+    to hooks.py is the control: the same check refuses it, so a silent pass above means the check ran and found nothing."""
+
+    def speed_lines(self, files, diff, numbers=""):
+        blocks, notes = lanes.speed_blocks(files, diff, numbers)
+        return [x for x in blocks + notes if x.startswith("speed:")]
+
+    def test_this_lane_adds_no_child_process_on_a_hook_path(self):
+        root = os.path.dirname(c.PLUGIN_ROOT)
+        ref = subprocess.run(["git", "-C", root, "rev-parse", "--verify", "-q", "foreman/build^{commit}"],
+                             capture_output=True)
+        if ref.returncode:
+            self.skipTest("no foreman/build ref in this checkout")
+        diff = subprocess.run(["git", "-C", root, "diff", "--no-renames", "foreman/build"], capture_output=True).stdout
+        names = subprocess.run(["git", "-C", root, "diff", "--name-only", "--no-renames", "foreman/build"],
+                               capture_output=True, text=True).stdout.split()
+        self.assertEqual(self.speed_lines(names, diff), [], "the lane's added lines name no child process on a hook path")
+
+    def test_the_check_is_live_a_popen_added_to_a_hook_is_refused(self):
+        diff = (b"diff --git a/plugin/lib/sampo/hooks.py b/plugin/lib/sampo/hooks.py\n"
+                b"--- a/plugin/lib/sampo/hooks.py\n+++ b/plugin/lib/sampo/hooks.py\n@@ -1,1 +1,2 @@\n x = 1\n"
+                b"+proc = subprocess.Popen(['true'])\n")
+        lines = self.speed_lines(["plugin/lib/sampo/hooks.py"], diff)
+        self.assertEqual(len(lines), 1, lines)
+        self.assertIn("a child process on a hook path blocks accept", lines[0])
 
 
 if __name__ == "__main__":

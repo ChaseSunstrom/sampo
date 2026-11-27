@@ -4361,14 +4361,19 @@ def _pilot_code_blobs(main):
 
 
 def _start_pilot_sweep(p):
-    """T-6226: one detached `sampo lane pilot --all` per land, never while one is already running (its lock is held)."""
+    """T-6226: one detached `sampo lane pilot --all` per land, never while one is already running (its lock is held).
+    T-6387: True when one was started, False when one is already running or the pilot is off, None when it could not
+    start (bin/fm missing, pilot-sweep.log unwritable): sampo recover tells those apart. Never raises: a land never fails here."""
     from sampo import pilotsig, lanepilot  # T-6226: the pilot's own off gates (background, switch, panic, pause) apply here too
     if pilotsig._off(p) or c.lock_held(os.path.join(p.dir, lanepilot.SWEEP_DIR, ".lock")):
-        return
-    with contextlib.suppress(Exception):
+        return False
+    try:
         with open(os.path.join(p.dir, "pilot-sweep.log"), "ab") as log:
             subprocess.Popen([os.path.join(c.PLUGIN_ROOT, "bin", "fm"), "lane", "pilot", "--all"], cwd=p.root,
                              stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+    except Exception:  # a sweep that cannot start is reported by its caller, never raised into a land
+        return None
+    return True
 
 
 def _scan_failures(p):

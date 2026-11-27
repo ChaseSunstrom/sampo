@@ -784,6 +784,7 @@ def recover(p):
            "fsync": py.ensure_fsync(c.foreman_home()), "loss": loss}  # T-4074: T-3727's setting, for installs that never rerun setup
     bad = damaged(p)
     if bad:  # the jobs stay listed: the run after the repair restarts them
+        rep["damaged"] = True  # T-6387 review: cmd_recover applies no lane either (no removal, no relaunch)
         rep["left"].append(f"nothing restarted: the repo is damaged (git fsck: {bad}); move the empty objects aside, "
                            f"rebuild the commits they held, then run sampo recover again")
         return rep
@@ -865,7 +866,17 @@ def cmd_recover(args):
     lines += [f"dropped {rep['leases']} lease(s) of the old boot"] * bool(rep["leases"])
     lines += [f"snapshot of {t}'s lane files saved (refs/foreman/snapshots; the files stay for the relaunch)" for t in rep["snapshots"]]
     lines += [f"left: {x}" for x in rep["left"]]
-    if rep["relaunch"]:
-        lines.append(f"builders to relaunch: {', '.join(rep['relaunch'])} (sampo lane recover --all)")
+    # T-6387: the lanes this finishes itself, one line each: merged ones removed, committed ones to the pilot, stopped
+    # builders relaunched headless (or held, with the reason)
+    from sampo import lanes
+    main = c.main_worktree(p.root) or p.root
+    acts = [] if rep.get("damaged") else lanes.recover_apply(p, main)  # T-6387 review: a damaged repo relaunches nothing
+    done = dict(acts)
+    lines += [f"{t}: {what}" for t, what in acts]
+    left = [t for t in rep["relaunch"] if t not in done]
+    if left:
+        lines.append(f"builders to relaunch: {', '.join(left)} (sampo lane recover --all)")
+    todo = todo or bool(acts)
+    rep = dict(rep, lanes=[{"id": t, "did": what} for t, what in acts])
     return cli.out(args, rep, "\n".join(lines) if lines else
                    ("Recovered." if todo else "Nothing to recover: no reboot interrupted anything."))

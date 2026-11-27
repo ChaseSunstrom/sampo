@@ -2417,6 +2417,182 @@ def recover_all(p, main, args):
                           "left": [{"id": t, "why": w} for t, w in left]}, "\n".join(lines))
 
 
+def _apply_hold(p):
+    """T-6387: why no builder launches or is handed over now, one line, or None: the lane pilot is off (paused,
+    background, the switch or panic), or the load gate holds the host (host_strain names the load)."""
+    from sampo import pilotsig
+    if pilotsig._off(p):
+        return "paused, or the lane pilot is off (background, switch or panic)"
+    strain = c.host_strain(nice_free=True)
+    return f"the load gate holds it: {strain}" if strain else None
+
+
+def _recover_lines(out, causes):
+    """T-6387 review: one line for each lane recovery read that no step named (a guard refusal, a return the pilot
+    already has, a cause with nothing to launch), so the report lists every lane once."""
+    for t, (cause, arg) in causes.items():
+        if t in out:
+            continue
+        if cause == "guard_refused":
+            out[t] = f"left: its merge was refused by a guard; grant it: fm ask {t} {arg or 'core'}, then fm lane merge {t}"
+        elif cause == "no_report":
+            out[t] = "left: its builder's return is already with the lane pilot; no launch"
+        else:
+            out[t] = f"left: nothing to launch for its cause ({cause})"
+    return list(out.items())
+
+
+def recover_apply(p, main):
+    """T-6387: sampo recover finishes the lanes a reboot left, with no lead. A lane whose merge landed is removed (fm lane
+    rm). A builder that ended with a commit and no report is handed to the lane pilot (builder_returned stamped once).
+    A returned lane awaiting review, or a hand-off, starts one detached pilot sweep (train._start_pilot_sweep, its lock).
+    Every other stopped builder is relaunched headless (_headless_spawn; `lane local` for a local brief), its return read
+    by the pilot. Held back, with one line each, when _apply_hold says so: removals and launches alike (T-6387 review).
+    A second run finds each lane alive, merged or handed off, and does nothing. Returns [(task, what it did)].
+    One run at a time: a second one while this one applies says so and does nothing (recover-apply.lock)."""
+    import fcntl
+    if p.lane or c.caller_is_lane():  # T-6387 review: `-p SLUG` from a lane names the main project, so ask the caller
+        return []
+    fd = os.open(os.path.join(p.dir, "recover-apply.lock"), os.O_CREAT | os.O_RDWR, 0o600)
+    try:  # T-6387 review: a second run waits for no lock: it finds the first run's stamps, or says it was busy
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return [("recover", "left: another sampo recover is applying the lanes now; run it again after it ends")]
+        return _recover_apply_locked(p, main)
+    finally:
+        os.close(fd)  # closing the descriptor releases the flock
+
+
+def _recover_apply_locked(p, main):
+    from sampo import cli, train
+    briefs = c.load_briefs(p)
+    by = {b.id: b for b in briefs}
+    causes = stop_causes(p, briefs, fresh=True)
+    out = {}
+    hand = [t for t in sorted(causes) if causes[t][0] == "no_report" and t in by and not _builder_returned(by[t])]
+    launch = [t for t in sorted(causes) if causes[t][0] not in ("no_report", "guard_refused") and t in by]
+    merged = [b for b in briefs if b.meta.get("lane") and os.path.isdir(b.meta["lane"]) and b.status not in c.CLOSED
+              and _stop(b)[0] == "merged"]
+    waiting = _unswept(p, main, by)  # always: a failed sweep is retried by a run that has nothing else to do
+    hold = _apply_hold(p) if (merged or hand or launch or waiting) else None  # T-6387 review: pause holds the removals too
+    for b in merged:
+        if hold:
+            out[b.id] = f"held: {hold}; the removal waits, a second recover does it once that clears"
+            continue
+        try:
+            remove(p, b, main)
+            out[b.id] = "removed: its merge landed (fm lane rm)"
+        except (c.PolicyError, cli.UsageError, c.LockTimeout) as e:
+            out[b.id] = "left: " + c.fit(str(e).splitlines()[0], 300)
+    if hold:
+        for t in sorted({*hand, *launch, *(t for t, _ in waiting)}):
+            out.setdefault(t, f"held: {hold}; the launch or hand-off waits, a second recover does it once that clears")
+        return _recover_lines(out, causes)
+    if hand:
+        stamp = c.iso(time.time())
+        for t in hand:
+            try:
+                cli.mutate(p, t, lambda x, s=stamp: x.meta.__setitem__("builder_returned", s), "recover_handoff",
+                           {"cause": "no_report"})
+            except c.LockTimeout:  # T-6387 review: a busy project lock is one line; the next run hands it over
+                out[t] = "left: the project lock stayed busy; a second recover hands it over"
+                continue
+            out[t] = "handed to the lane pilot: it ended with a commit and no report"
+    waiting = _unswept(p, main, by) if hand else waiting
+    waiting = [(t, tip) for t, tip in waiting if not str(out.get(t, "")).startswith("removed")]
+    if hand or waiting:
+        started = train._start_pilot_sweep(p)  # True started, False already running or off, None did not start
+        for t, tip in waiting:  # T-6387 review: stamped with its tip, so a second run finds it swept and starts none
+            if started is None:  # not stamped, so the next run retries the sweep
+                out.setdefault(t, "left: the lane pilot's sweep did not start (bin/fm or pilot-sweep.log);"
+                               " a second run retries")
+                continue
+            try:
+                cli.mutate(p, t, lambda x, s=tip: x.meta.__setitem__("recover_swept", s), "recover_swept", {"tip": tip})
+            except c.LockTimeout:  # the sweep runs once under its own lock; the next run stamps it
+                out.setdefault(t, "returned: the lane pilot's sweep reviews it; a second recover records it")
+                continue
+            out.setdefault(t, "returned: the lane pilot's one detached sweep reviews it" if started
+                           else "returned: the lane pilot's sweep is already running and reviews it")
+    inner = argparse.Namespace(json=True, agent_stopped=False, force=None)
+    for t in launch:
+        late = _apply_hold(p)  # T-6387 self-review: read before each launch, not once: an earlier launch can load the host
+        if late:
+            out[t] = f"held: {late}; the launch waits, a second recover does it once that clears"
+            continue
+        buf = io.StringIO()
+        try:
+            with contextlib.redirect_stdout(buf):
+                recover(p, by[t], main, inner)
+            data = json.JSONDecoder().raw_decode(buf.getvalue().strip())[0]
+        except (c.PolicyError, cli.UsageError, c.LockTimeout) as e:
+            out[t] = "left: " + c.fit(str(e).splitlines()[0], 300)
+            continue
+        except ValueError:
+            out[t] = "left: recovered with no report to read its launch from"
+            continue
+        if data.get("blocked"):
+            out[t] = "left: " + c.fit(str(data.get("reason") or "blocked"), 300)
+        elif data.get("model") == "local":
+            try:  # T-6387 review: a refused local launch (endpoint down) is one line, never an abort of the rest
+                pid = local_launch(p, cli.need_brief(p, t))
+                out[t] = f"relaunched local (pid {pid}): fm lane local, its return read by the pilot"
+            except (c.PolicyError, cli.UsageError, c.LockTimeout) as e:
+                out[t] = "left: " + c.fit(str(e).splitlines()[0], 300)
+            except OSError as e:  # T-6387 review: local-ID.log unopenable or the main checkout gone: one line
+                out[t] = "left: the local launch did not start: " + c.fit(str(e), 300)
+        elif data.get("agent"):
+            try:  # T-6387 review: a missing worktree or no claude on PATH is one line, never an abort of the rest
+                pid = _headless_spawn(p, by[t], by[t].meta.get("lane") or "", data.get("path") or "")
+            except OSError as e:
+                out[t] = "left: the headless launch did not start: " + c.fit(str(e), 300)
+            except c.PolicyError as e:  # a launched builder whose record stayed locked: its pid is in the line
+                out[t] = "left: " + c.fit(str(e), 300)
+            else:
+                out[t] = f"relaunched headless (pid {pid}): claude -p as the fm-builder agent in its lane"
+        else:
+            out[t] = "left: recovered with no launch to make"
+    return _recover_lines(out, causes)
+
+
+def _unswept(p, main, by):
+    """T-6387 review: the returned lanes the pilot's sweep has not reviewed at their tip yet: _awaiting, less those a
+    run already stamped (recover_swept) with the same tip, so a second run starts no second sweep for them."""
+    from sampo import lanepilot
+    return [(t, tip) for t, tip in lanepilot._awaiting(p, main)
+            if t not in by or str(by[t].meta.get("recover_swept") or "") != tip]
+
+
+def _headless_spawn(p, b, path, brief):
+    """T-6387: one builder run headless in its lane, detached in its own session: claude -p as the sampo:fm-builder agent
+    on its brief, under the pilot's permission mode and ideas.harden's argv; its output in builder-ID.log under the
+    project's state. Its process is stamped as the builder (builder_proc) before this returns, so a second recover finds
+    it alive. The pid."""
+    from sampo import bus, cli, ideas, lanepilot, pilotsig
+    mode = lanepilot._fix_mode(path)
+    plugin = ["--plugin-dir", pilotsig._plugin_dir()] if mode == "bypassPermissions" else []
+    argv = c.nice_argv(ideas.harden(["claude", "-p", f"Read {brief} and work the task it describes.", "--agent",
+                                     lanepilot.FIX_AGENT, "--permission-mode", mode, *plugin, "--setting-sources", "user"]))
+    with open(os.path.join(p.dir, f"builder-{b.id}.log"), "ab") as log:
+        env = lanepilot._fix_session_env(b.id, path, mode)  # T-6387 review: under bypassPermissions, the guard's headless marks
+        # T-6387: the pilot's one detached start (pilotsig._start: stdin DEVNULL, stderr to stdout, its own session), so this module adds no child-process line that speed_blocks reads
+        proc = pilotsig._start(argv, cwd=path, env=env, stdout=log)
+    if info := bus._proc(proc.pid):
+        for attempt in range(3):  # T-6387 review: a busy project lock is retried; if it stays busy the builder is stopped, never left unstamped
+            try:
+                cli.mutate(p, b.id, lambda x: x.meta.__setitem__("builder_proc", f"{bus.host_id()}|{proc.pid}|{info[1]}"),
+                           "headless_spawn", {"pid": proc.pid})
+                break
+            except c.LockTimeout as e:
+                if attempt == 2:  # T-6387 review: an unstamped builder would be relaunched by the next recover: stop it here
+                    proc.kill()
+                    raise c.PolicyError(f"launched (pid {proc.pid}) but its record could not be written: the project lock "
+                                        f"stayed busy, so the builder was stopped; a recover relaunches it clean "
+                                        f"(builder-{b.id}.log)") from e
+    return proc.pid
+
+
 def _ignored(path):
     """Ignored files in a worktree that removing it would delete (build caches excepted, as in remove())."""
     out = _git(path, "status", "--porcelain", "--ignored=matching").stdout.splitlines()
@@ -9811,6 +9987,8 @@ def remove(p, b, main, drop=None, keep=False, ended=None):
             raise c.PolicyError(f"{b.id}'s last merge conflicted and its branch isn't merged ({conflict}): resolve it "
                                 f"on the branch and run fm lane merge {b.id}; to abandon the lane, fm task drop "
                                 f"{b.id} --force first (the branch is kept either way)")
+    with c.lock(p.dir):  # T-6387 review: the project lock is free before the worktree goes; a busy one (LockTimeout) refuses here
+        pass  # ponytail: a probe, not a hold: the brief write below re-takes it, so a lock grabbed in between still leaves the folder gone
     wreck = ""
     if cut_off(main, path, branches):  # T-2257: an interrupted worktree creation holds nothing: move it aside
         if drop is None:
