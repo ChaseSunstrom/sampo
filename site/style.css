@@ -272,6 +272,22 @@ h3 { font-size: var(--step-1); line-height: 1.15; }
 }
 .proof dd { margin: 0; font: 600 clamp(2.2rem, 4vw, 3.1rem)/1 var(--display); font-variant-numeric: tabular-nums; letter-spacing: -.01em; }
 .proof dt { color: var(--ink-2); font-size: .95rem; }
+/* T-5385: the benchmarks section: one bar per arm (done of the scenarios graded) and one per lane class (its agreement) */
+.prove { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr)); gap: 28px 40px; margin: 28px 0 0; }
+.prove ol { display: grid; gap: 14px; margin: 0; padding: 0; list-style: none; }
+.prove li { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px 12px; padding-top: 10px; border-top: 1px solid var(--rule); }
+.prove li b { font: 600 .95rem var(--sans); overflow-wrap: anywhere; }
+.prove li em { font: 400 .85rem var(--sans); font-style: normal; color: var(--ink-2); }
+.prove .prove-track { display: block; height: 8px; border-radius: 4px; background: var(--rule); overflow: hidden; position: relative; }
+.prove .prove-track i { display: block; height: 100%; width: var(--w, 0%); background: var(--accent); }
+.prove .prove-track s { position: absolute; top: -3px; bottom: -3px; width: 2px; left: var(--r, 0%); background: var(--ink); }
+.prove-runs, .prove-climb, .prove-pairs { display: grid; gap: 12px; }
+.prove-runs { grid-column: 1 / -1; }
+.prove-cap { margin: 0; font: 600 .8rem var(--sans); letter-spacing: .08em; text-transform: uppercase; color: var(--ink-2); }
+.prove-pairs li, .prove-climb li { display: grid; gap: 4px 12px; padding-top: 8px; border-top: 1px solid var(--rule); }
+.prove-pairs .pair { display: grid; gap: 2px; }
+.prove-pairs .pair em, .prove-climb em { font: 400 .85rem var(--sans); font-style: normal; color: var(--ink-2); }
+.prove-trail { grid-column: 1 / -1; margin: 18px 0 0; font: 500 .95rem var(--sans); color: var(--ink-2); }
 /* T-2040: a drafting-table backdrop behind the hero (a fine grid fading out, one warm light), the headline balanced,
    and from 1080px the 2x2 proof chain beside the words with the reel full width below */
 .hero { position: relative; isolation: isolate; }

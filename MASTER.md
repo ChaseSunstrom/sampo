@@ -300,6 +300,7 @@ One line per module, so two changes to different modules never touch the same li
 - `fmcardgap` (T-5133: a card.json's `kinds`, the yardstick task kinds it serves (suite:kind)… [→ files-lib-4](docs/map/files-lib-4.md)
 - `fmlocalruns` (T-5017: `sampo localruns [PATH] [--since DATE]` scores the local-model runs per arm… [→ files-lib-4](docs/map/files-lib-4.md)
 - `fmarmpick` (T-5069: `armpick.pick_arm(rows, model)` picks a local model's thinking arm from the local-runs A/B rows… [→ files-lib-4](docs/map/files-lib-4.md)
+- `fmshadow` (T-3117, T-4168: `sampo.shadow`, the shadow local build beside a returned Claude lane and its local_build_parity record… [→ files-lib-4](docs/map/files-lib-4.md)
 - `fmbenchswe` (sampo/bench_swe, T-3746: `sampo bench swe`, SWE-bench Verified through Smith in each… [→ files-lib-4](docs/map/files-lib-4.md)
 - `fmsteward_dup` (T-5019: `sampo steward dup` finds duplicate and foldable open tasks by TF-IDF cosine… [→ files-lib-4](docs/map/files-lib-4.md)
 - `fmdockershim` (T-3746: the docker-exec tool shim, `sampo-bench-*` containers only… [→ files-lib-4](docs/map/files-lib-4.md)

@@ -430,5 +430,110 @@ class Built(unittest.TestCase):
                     b.close()
 
 
+PROVING_EXAM = "\n".join([
+    '{"run": "s8-046", "agent": "smith", "model": "qwen3:27b-instruct", "goal": {"scenarios": 12, "fixable": 48, '
+    '"fixed": 5, "done": 8, "false_done": 11}}',
+    '{"run": "s8-046", "agent": "smith", "model": "qwen3:27b-instruct", "goal": {"scenarios": 12, "fixable": 48, '
+    '"fixed": 9, "done": 10, "false_done": 2, "cost": 0.75}}',  # a re-grade of the same run and arm: it replaces the row above
+    '{"run": "s8-046", "agent": "oracle", "goal": {"scenarios": 12, "fixable": 48, "fixed": 40, "done": 12, '
+    '"false_done": 0, "cost": 2.5}}',
+    '{"tier": "long", "run": "l001", "agent": "oracle", "model": "claude-fable-5-2", "scenarios": 2, "goals": '
+    '[{"id": "T-1", "true_done": true, "false_done": null, "cost": 0.4}, {"id": "T-2", "true_done": false, "false_done": true, "cost": 0.6}]}',
+    '{"run": "s9-001", "agent": "plain", "keyed": 3}',  # no goal-set grade: not a goal-set run
+    "not json", ""])
+PROVING_PARITY = [{"class": "S/FEATURE", "tests_pass": True, "claude_pass": True, "model": {"family": "qwen", "size": "27b"},
+                   "week": "2026-W47"}] * 5
+
+
+class ProvingData(unittest.TestCase):
+    """T-5385: stats.py exports the exam's graded goal-set runs (one row per arm per run, re-grades collapsed) and the
+    local_build_parity rollup, with models only as family and size."""
+
+    def setUp(self):
+        from unittest import mock
+        self.stats = site("stats")
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.parity = mock.patch("sampo.shadow.parity_rows", return_value=PROVING_PARITY)
+        self.parity.start()
+        self.addCleanup(self.parity.stop)
+
+    def test_one_row_per_arm_per_run_with_the_newest_grade_and_a_family_size_model(self):
+        got = self.stats.proving(tower(self.tmp, exam=PROVING_EXAM, moons=None, not_yet=None, rated=None))["runs"]
+        self.assertEqual(got, [
+            {"run": "s8-046", "arm": "smith", "tier": "", "model": {"family": "qwen", "size": "27b"}, "scenarios": 12,
+             "fixable": 48, "fixed": 9, "done": 10, "false_done": 2, "cost": 0.75},
+            {"run": "s8-046", "arm": "oracle", "tier": "", "model": {"family": "local", "size": ""}, "scenarios": 12,
+             "fixable": 48, "fixed": 40, "done": 12, "false_done": 0, "cost": 2.5},
+            {"run": "l001", "arm": "oracle", "tier": "long", "model": {"family": "local", "size": ""}, "scenarios": 2,
+             "fixable": 0, "fixed": 0, "done": 1, "false_done": 1, "cost": 1.0}])
+        self.assertNotIn("qwen3", json.dumps(got), "a model's own name never reaches the export")
+        self.assertNotIn("fable", json.dumps(got))
+
+    def test_the_parity_rollup_rides_with_the_runs(self):
+        got = self.stats.proving(tower(self.tmp, exam=None, moons=None, not_yet=None, rated=None))
+        self.assertEqual(got["runs"], [])
+        self.assertEqual(got["parity"]["rows"], 5)
+        self.assertEqual(got["parity"]["per_class"], {"S/FEATURE": {"n": 5, "matched": 5, "rate": 1.0, "failed": 0,
+                                                              "reworked": 0, "causes": {}}})
+        self.assertEqual(got["parity"]["matches"], ["S/FEATURE"])
+        self.assertEqual(list(got["parity"]["per_model"]), ["qwen 27b"])
+
+    def test_main_writes_the_proving_section(self):
+        self.assertIn('"proving": proving(state)', inspect.getsource(self.stats.main))
+
+
+class ProvingLayout(unittest.TestCase):
+    """T-5385: the landing's benchmarks section is whole at desktop and phone width, in both themes: nothing cut off or
+    overlapping the section, no sideways scroll (measured in the browser; the built stats.json carries the data)."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.mkdtemp()
+        r = build_copy(cls.tmp)
+        if r.returncode:
+            raise AssertionError(r.stdout + r.stderr)
+        cls.index = os.path.join(cls.tmp, "out", "index.html")
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.tmp, ignore_errors=True)
+
+    def test_the_section_fits_desktop_and_phone_in_both_themes(self):
+        browser = headless_chrome()
+        if not browser:  # a skip would pass the layout unmeasured: the acceptance is checked from screenshots, so no browser fails
+            self.fail("no headless Chromium (FOREMAN_CHROME, chrome-headless-shell or Playwright's download): "
+                      "the benchmarks layout cannot be checked from screenshots")
+        probe = """(() => {
+          const s = document.querySelector('#proving');
+          if (!s) return null;
+          const r = s.getBoundingClientRect();
+          let outside = 0;
+          for (const e of s.querySelectorAll('*')) {
+            const b = e.getBoundingClientRect();
+            if (b.width && (b.left < r.left - 1 || b.right > r.right + 1)) outside++;
+          }
+          return {w: document.documentElement.scrollWidth, outside, rows: s.querySelectorAll('li').length,
+                  heading: (s.querySelector('h2') || {}).textContent || ''};
+        })()"""
+        for width in (1280, 390):
+            for scheme in ("light", "dark"):
+                b = shot.shared(browser, (width, 900), reduced=True)
+                try:
+                    b.call("Emulation.setEmulatedMedia", b.sid, features=[
+                        {"name": "prefers-color-scheme", "value": scheme},
+                        {"name": "prefers-reduced-motion", "value": "reduce"}])
+                    shot.load(b, "file://" + self.index)
+                    got = b.call("Runtime.evaluate", b.sid, expression=probe, returnByValue=True)["result"]["value"]
+                    where = f"{width} px, {scheme}"
+                    self.assertIsNotNone(got, f"the section is in the page ({where})")
+                    self.assertLessEqual(got["w"], width, f"the page scrolls sideways ({where})")
+                    self.assertEqual(got["outside"], 0, f"a benchmark cell is cut off the section ({where})")
+                    self.assertGreater(got["rows"], 0, where)
+                    self.assertIn("Measured against Claude", got["heading"], where)
+                finally:
+                    b.close()
+
+
 if __name__ == "__main__":
     unittest.main()

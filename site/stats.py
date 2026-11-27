@@ -299,6 +299,42 @@ def louhi(state):
     return out
 
 
+def proving(state):
+    """T-5385: the exam's graded goal-set runs, one row per arm per run (a line with a goal object or a goals list; a re-grade
+    of the same run and arm replaces its row, never adds one), and the local-vs-Claude parity rollup over the ledger's
+    local_build_parity rows. A model is only its family and size (shadow.model_label), never its name."""
+    sys.path.insert(0, os.path.join(ROOT, "plugin", "lib"))
+    from sampo import shadow
+    num = lambda v: v if isinstance(v, (int, float)) and not isinstance(v, bool) else 0
+    runs = {}
+    for raw in (genesis(state, "exam.jsonl") or "").splitlines():
+        try:
+            row = json.loads(raw)
+        except ValueError:
+            continue
+        if not isinstance(row, dict) or not isinstance(row.get("run"), str) or not isinstance(row.get("agent"), str):
+            continue
+        if isinstance(row.get("goal"), dict):
+            g = row["goal"]
+            got = {k: num(g.get(k)) for k in ("scenarios", "fixable", "fixed", "done", "false_done", "cost")}
+        elif isinstance(row.get("goals"), list):
+            goals = [x for x in row["goals"] if isinstance(x, dict)]
+            got = {"scenarios": len(goals), "fixable": 0, "fixed": 0,
+                   "done": sum(x.get("true_done") is True for x in goals),
+                   "false_done": sum(x.get("false_done") is True for x in goals),
+                   "cost": round(sum(num(x.get("cost")) for x in goals), 4)}
+        else:
+            continue
+        key = (str(row.get("tier") or ""), row["run"], row["agent"])
+        runs[key] = {"run": row["run"], "arm": row["agent"], "tier": key[0], "model": shadow.model_label(row.get("model")),
+                     **got}
+    from sampo import core as c
+    srows = shadow.parity_rows(c.Project(os.path.basename(state), ROOT, state))  # the ledger reads a project, not its path
+    return {"runs": list(runs.values()),
+            "parity": {"rows": len(srows), "per_class": shadow.rollup(srows), "per_model": shadow.per_model(srows),
+                       "matches": shadow.matches(srows)}}
+
+
 def moons(state):
     """T-2767: the moonshot catalogue (research/genesis/moonshot.md): each moon's id, title, stage, the moons it needs,
     and its tier (the reviewer's rating when it has one, else the author's)."""
@@ -457,7 +493,7 @@ def main():
             old = json.load(f)
     stats = {"generated": datetime.date.today().isoformat(), **ledger(state, None), "releases": releases(),
              "cards": cards(), "code": code_counts(), "calibration": calibration(), "proof": proof(old.get("proof")), "self_running": self_running(state), "models": models(state), "decisions": decisions(state),
-             "louhi": louhi(state), "moons": moons(state), "underworld": underworld(state),"bench": old.get("bench", {}) if a.no_bench else bench(),
+             "louhi": louhi(state), "proving": proving(state), "moons": moons(state), "underworld": underworld(state),"bench": old.get("bench", {}) if a.no_bench else bench(),
              "duels": merge_duels(old.get("duels") or [], [dict(d, name=n) for n, d in ((x.partition("=")[0], duel(
                  *x.partition("=")[2].split("@", 1), kind=next((k for k in ("long", "marathon") if x.startswith(k)), "")))
                                                      for x in (a.duel or [f"quality={state}"])) if d])}

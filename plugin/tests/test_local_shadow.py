@@ -1,0 +1,451 @@
+"""T-3117/T-4168: after a Claude lane returns for an S task, one shadow local build runs in a throwaway worktree (never
+merged, niced, skipped with a logged reason when the local server is busy or absent or the verify selects no test class),
+graded by the lane's named tests, and logged as one local_build_parity event with the model as family and size only."""
+import os
+import shutil
+import subprocess
+import sys
+import unittest
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "lib"))
+from sampo import shadow  # noqa: E402
+
+
+class ShadowSkip(unittest.TestCase):
+    """The shadow build runs only for an S task whose verify names a test module, and only when the local server is up."""
+
+    VERIFY = "python3 plugin/tests/run.py test_local_shadow -k Record"
+
+    def test_an_s_task_whose_verify_names_a_test_module_is_built(self):
+        self.assertIsNone(shadow.skip_reason("S", self.VERIFY, server="idle"))
+
+    def test_an_m_task_is_not_shadowed(self):
+        self.assertEqual(shadow.skip_reason("M", self.VERIFY, server="idle"), "not an S task")
+
+    def test_a_verify_that_selects_no_test_class_is_skipped_with_its_reason(self):
+        self.assertEqual(shadow.skip_reason("S", "grep -c foo lib/x.py", server="idle"),
+                         "its command selects no test class")
+
+    def test_a_busy_local_server_is_skipped_and_never_queued(self):
+        self.assertEqual(shadow.skip_reason("S", self.VERIFY, server="busy"), "skipped: busy")
+
+    def test_an_absent_local_server_is_skipped(self):
+        self.assertEqual(shadow.skip_reason("S", self.VERIFY, server="absent"), "skipped: absent")
+
+    def test_the_child_runs_niced_and_under_a_deadline(self):
+        argv = shadow.argv("T-1", "/usr/bin/python3", "/plugin")
+        self.assertEqual(argv[:5], ["timeout", "1800", "nice", "-n", "19"])
+        self.assertEqual(argv[5:], ["/usr/bin/python3", "/plugin/bin/sampo", "code", "--task", "T-1", "--model", "local",
+                                    "--lane", "--json"])  # pinned to the local profile: never a keyed cloud model
+
+    def test_a_server_that_answers_late_or_with_an_error_is_busy_and_a_refused_one_absent(self):
+        self.assertEqual(shadow.server_state(["a", "b"], probe=lambda u: {"a": "busy", "b": "absent"}[u]), "busy")
+        self.assertEqual(shadow.server_state(["a", "b"], probe=lambda u: {"a": "idle", "b": "busy"}[u]), "idle")
+        self.assertEqual(shadow.server_state(["a"], probe=lambda u: "absent"), "absent")
+        self.assertEqual(shadow.probe_state("http://127.0.0.1:1"), "absent")  # nothing listens on port 1
+
+
+class ShadowRun(unittest.TestCase):
+    VERIFY = "python3 plugin/tests/run.py test_local_shadow -k Record"
+
+    def test_a_busy_server_starts_no_child(self):
+        from unittest import mock
+        with mock.patch.object(shadow.subprocess, "Popen", side_effect=AssertionError("no child")):
+            self.assertEqual(shadow.run("T-1", "/lane", "S", self.VERIFY, "busy"), (None, "skipped: busy"))
+
+    def test_the_child_starts_in_a_throwaway_worktree_in_its_own_session(self):
+        from unittest import mock
+        with mock.patch.object(shadow, "throwaway", return_value="/tmp/shadow-T-1/wt") as tw, \
+                mock.patch.object(shadow.subprocess, "Popen") as popen:
+            proc, reason = shadow.run("T-1", "/lane", "S", self.VERIFY, "idle")
+        self.assertIsNone(reason)
+        tw.assert_called_once_with("/lane", "T-1", "HEAD")
+        self.assertEqual(popen.call_args.kwargs["cwd"], "/tmp/shadow-T-1/wt")
+        self.assertTrue(popen.call_args.kwargs["start_new_session"])
+
+    def test_the_child_inherits_no_secret_from_the_callers_environment(self):
+        from unittest import mock
+        with mock.patch.dict(os.environ, {"ANTHROPIC_API_KEY": "sk-test", "GH_TOKEN": "gh-test"}), \
+                mock.patch.object(shadow, "throwaway", return_value="/tmp/shadow-T-1/wt"), \
+                mock.patch.object(shadow.subprocess, "Popen") as popen:
+            shadow.run("T-1", "/lane", "S", self.VERIFY, "idle")
+        env = popen.call_args.kwargs["env"]
+        self.assertNotIn("ANTHROPIC_API_KEY", env)
+        self.assertNotIn("GH_TOKEN", env)
+        self.assertLessEqual(set(env), {"PATH", "HOME", "LANG", "LC_ALL", "TMPDIR"})
+
+    def test_no_throwaway_worktree_starts_no_child(self):
+        from unittest import mock
+        with mock.patch.object(shadow, "throwaway", side_effect=OSError("no git")), \
+                mock.patch.object(shadow.subprocess, "Popen", side_effect=AssertionError("no child")):
+            self.assertEqual(shadow.run("T-1", "/lane", "S", self.VERIFY, "idle"),
+                             (None, "skipped: no throwaway worktree"))
+
+    def test_a_host_without_timeout_or_nice_makes_no_tree_at_all(self):
+        from unittest import mock
+        with mock.patch.object(shadow.shutil, "which", return_value=None), \
+                mock.patch.object(shadow, "throwaway", side_effect=AssertionError("no tree")), \
+                mock.patch.object(shadow.subprocess, "Popen", side_effect=AssertionError("no child")):
+            self.assertEqual(shadow.run("T-1", "/lane", "S", self.VERIFY, "idle"),
+                             (None, "skipped: no timeout or nice"))
+
+    def test_a_child_that_cannot_start_drops_its_tree_and_is_skipped(self):
+        from unittest import mock
+        with mock.patch.object(shadow, "throwaway", return_value="/tmp/shadow-T-1/wt"), \
+                mock.patch.object(shadow, "_drop") as drop, \
+                mock.patch.object(shadow.subprocess, "Popen", side_effect=FileNotFoundError("nice")):
+            self.assertEqual(shadow.run("T-1", "/lane", "S", self.VERIFY, "idle"), (None, "skipped: no child"))
+        drop.assert_called_once_with("/lane", "/tmp/shadow-T-1/wt")
+
+    def test_the_child_stdout_goes_to_the_watchers_file(self):
+        from unittest import mock
+        out = object()
+        with mock.patch.object(shadow, "throwaway", return_value="/tmp/shadow-T-1/wt"), \
+                mock.patch.object(shadow.subprocess, "Popen") as popen:
+            shadow.run("T-1", "/lane", "S", self.VERIFY, "idle", out=out)
+        self.assertIs(popen.call_args.kwargs["stdout"], out)
+
+
+class ShadowGrade(unittest.TestCase):
+    def test_the_named_tests_grade_the_tip(self):
+        self.assertEqual(shadow.test_modules("python3 plugin/tests/run.py test_cost test_docs -k X"), ["test_cost", "test_docs"])
+        self.assertEqual(shadow.test_modules("grep x"), [])
+
+
+class Record(unittest.TestCase):
+    def test_the_model_is_recorded_as_family_and_size_only(self):
+        self.assertEqual(shadow.model_label("qwen3:27b-instruct-q4"), {"family": "qwen", "size": "27b"})
+        self.assertEqual(shadow.model_label("llama3.1:8b"), {"family": "llama", "size": "8b"})
+        self.assertEqual(shadow.model_label("my-private-finetune"), {"family": "local", "size": ""})
+
+    def test_the_served_model_name_is_read_from_the_first_idle_endpoint(self):
+        from unittest import mock
+        resp = mock.Mock(read=mock.Mock(return_value=b'{"data": [{"id": "qwen3:27b-instruct-q4"}]}'))
+        opener = mock.Mock(return_value=resp)
+        name = shadow.served_model(["http://a/v1"], opener=opener)
+        self.assertEqual(name, "qwen3:27b-instruct-q4")
+        self.assertEqual(shadow.model_label(name), {"family": "qwen", "size": "27b"})
+        opener.assert_called_once()
+        self.assertTrue(opener.call_args.args[0].endswith("/models"))
+
+    def test_no_endpoint_that_lists_a_model_gives_no_name(self):
+        from unittest import mock
+        opener = mock.Mock(side_effect=OSError("refused"))
+        self.assertEqual(shadow.served_model(["http://a/v1", "http://b/v1"], opener=opener), "")
+        self.assertEqual(opener.call_count, 2)
+
+    def test_one_event_carries_every_field_the_criterion_names(self):
+        d = shadow.event_data(task="T-1", cls="S/feature", model="qwen3:27b", tests_pass=True, review="approve",
+                              wall_s=812.5, tokens=40123, files_overlap=0.5)
+        for key in ("task", "class", "model", "tests_pass", "review", "wall_s", "tokens", "files_overlap"):
+            self.assertIn(key, d)
+        self.assertEqual(d["model"], {"family": "qwen", "size": "27b"})
+        self.assertNotIn("qwen3", str(d))  # the model's own name never reaches the event
+
+    def test_the_weekly_rollup_lists_the_classes_a_local_model_matches_claude_on(self):
+        rows = [{"class": "S/feature", "tests_pass": True, "claude_pass": True, "graded": True}] * 5 + \
+               [{"class": "S/bug", "tests_pass": False, "claude_pass": True, "graded": True}] * 5
+        r = shadow.rollup(rows)
+        self.assertEqual(r["S/feature"]["matched"], 5)
+        self.assertEqual(r["S/bug"]["matched"], 0)
+        self.assertEqual(shadow.matches(rows), ["S/feature"])
+
+    def test_a_row_without_a_measured_claude_verdict_is_no_match_figure(self):
+        rows = [{"class": "S/feature", "tests_pass": True, "claude_pass": None}] * 5 + \
+               [{"class": "S/feature", "tests_pass": False, "claude_pass": True, "graded": True}] * 5
+        r = shadow.rollup(rows)
+        self.assertEqual(r["S/feature"]["n"], 5)  # the unmeasured rows never count as agreeing with Claude
+        self.assertEqual(r["S/feature"]["matched"], 0)
+
+    def test_a_row_written_before_the_grade_was_recorded_is_no_match_figure(self):
+        rows = [{"class": "S/feature", "tests_pass": True, "claude_pass": True, "graded": True}] * 5  # the old default: no graded field
+        self.assertEqual(shadow.rollup(rows), {})
+        self.assertEqual(shadow.matches(rows), [])
+
+    def test_the_rollup_counts_failures_and_reworks_with_their_causes(self):
+        rows = [{"class": "S/feature", "tests_pass": False, "claude_pass": True, "graded": True, "why": "timeout", "review": "changes needed"},
+                {"class": "S/feature", "tests_pass": False, "claude_pass": True, "graded": True, "why": "", "review": "ok"},
+                {"class": "S/feature", "tests_pass": True, "claude_pass": True, "graded": True, "why": "", "review": "changes needed"}]
+        s = shadow.rollup(rows)["S/feature"]
+        self.assertEqual(s["failed"], 2)
+        self.assertEqual(s["reworked"], 2)
+        self.assertEqual(s["causes"], {"timeout": 1, "tests fail": 1})
+
+    def test_the_event_keeps_claude_unmeasured_as_none(self):
+        d = shadow.event_data(task="T-1", cls="S/feature", model="qwen3:27b", tests_pass=True, review="ok",
+                              wall_s=1, tokens=0, files_overlap=0)
+        self.assertIsNone(d["claude_pass"])
+        self.assertFalse(d["graded"])
+
+    def test_the_weekly_rollup_keys_each_week_apart(self):
+        rows = [{"class": "S/feature", "tests_pass": True, "claude_pass": True, "graded": True, "week": "2026-W47"}] * 5 + \
+               [{"class": "S/feature", "tests_pass": False, "claude_pass": True, "graded": True, "week": "2026-W48"}] * 5
+        w = shadow.weekly(rows)
+        self.assertEqual(list(w), ["2026-W47", "2026-W48"])
+        self.assertEqual(w["2026-W47"]["S/feature"]["rate"], 1.0)
+        self.assertEqual(w["2026-W48"]["S/feature"]["rate"], 0.0)
+
+    def test_the_weekly_rollup_says_which_classes_match_in_each_week(self):
+        good = [{"class": "S/feature", "tests_pass": True, "claude_pass": True, "graded": True, "week": "2026-W47"}] * 5
+        bad = [{"class": "S/feature", "tests_pass": False, "claude_pass": True, "graded": True, "week": "2026-W48"}] * 5
+        w = shadow.weekly(good + bad)
+        self.assertTrue(w["2026-W47"]["S/feature"]["match"])
+        self.assertFalse(w["2026-W48"]["S/feature"]["match"])
+
+    def test_the_shadow_text_with_no_rows_is_one_sentence_and_with_rows_lists_each_model(self):
+        from sampo import cost
+        self.assertIn("No shadow build has finished yet", cost.shadow_text({"rows": 0, "per_model": {}, "weekly": {}, "matches": []}))
+        rows = [{"class": "S/FEATURE", "tests_pass": True, "claude_pass": True, "model": {"family": "qwen", "size": "27b"}}]
+        text = cost.shadow_text({"rows": 1, "per_model": shadow.per_model(rows), "weekly": {}, "matches": []})
+        self.assertIn("qwen 27b", text)
+        self.assertNotIn("landed 0", text)  # a shadow is never merged: no row prints a landed figure
+        self.assertIn("matches Claude (5+ builds, 80%+ agree): none yet", text)
+
+    def test_a_27b_row_and_an_8b_row_never_pool(self):
+        rows = [{"class": "S/feature", "tests_pass": True, "claude_pass": True, "model": {"family": "qwen", "size": "27b"}}] * 5 \
+            + [{"class": "S/feature", "tests_pass": False, "claude_pass": True, "model": {"family": "llama", "size": "8b"}}] * 5
+        pm = shadow.per_model(rows)
+        self.assertEqual(pm["qwen 27b"]["S/feature"]["rate"], 1.0)
+        self.assertEqual(pm["llama 8b"]["S/feature"]["rate"], 0.0)
+
+
+class ShadowReview(unittest.TestCase):
+    """The shadow's review verdict comes from the local reviewer on its diff, '' when none settles it (T-3117)."""
+
+    def test_the_local_reviewer_verdict_is_the_review(self):
+        from types import SimpleNamespace
+        from unittest import mock
+        b = SimpleNamespace(id="T-1")
+        with mock.patch("sampo.lanepilot._g", return_value=mock.Mock(stdout="+x\n")), \
+                mock.patch("sampo.lanepilot.local_review", return_value=("ok", [])):
+            self.assertEqual(shadow.review(b, "/wt", "abc"), "ok")
+        with mock.patch("sampo.lanepilot._g", return_value=mock.Mock(stdout="+x\n")), \
+                mock.patch("sampo.lanepilot.local_review", return_value=(None, [])):
+            self.assertEqual(shadow.review(b, "/wt", "abc"), "")
+
+    def test_a_failing_reviewer_gives_no_verdict(self):
+        from types import SimpleNamespace
+        from unittest import mock
+        with mock.patch("sampo.lanepilot._g", return_value=mock.Mock(stdout="+x\n")), \
+                mock.patch("sampo.lanepilot.local_review", side_effect=OSError("down")):
+            self.assertEqual(shadow.review(SimpleNamespace(id="T-1"), "/wt", "abc"), "")
+
+
+class Launch(unittest.TestCase):
+    """The shadow is started from the pilot's accept, never waited on, and a skip is logged with its reason (T-3117)."""
+    VERIFY = "python3 plugin/tests/run.py test_local_shadow -k Record"
+
+    def lane(self):
+        from types import SimpleNamespace
+        return SimpleNamespace(id="T-1", tier="S", type="FEATURE", verify_cmds=lambda: [(1, self.VERIFY)])
+
+    def test_a_busy_server_logs_the_skip_and_forks_nothing(self):
+        from unittest import mock
+        with mock.patch.object(shadow.c, "log_event") as ev, \
+                mock.patch.object(shadow.os, "fork", side_effect=AssertionError("no watcher")):
+            self.assertEqual(shadow.launch("P", self.lane(), "/main", "abc", server="busy"), "skipped: busy")
+        ev.assert_called_once_with("P", "local_build_skipped", task="T-1",
+                                   data={"reason": "skipped: busy", "class": "S/FEATURE"})
+
+    def test_the_accepted_lane_reaches_the_launch_with_its_tip(self):
+        from unittest import mock
+        from sampo import lanepilot
+        lane = self.lane()
+        with mock.patch.object(shadow, "launch") as la, mock.patch.object(lanepilot, "_tip", return_value="abc"):
+            lanepilot._shadow("P", lane, "/main")
+        la.assert_called_once_with("P", lane, "/main", "abc")
+
+    def test_a_failing_launch_never_reaches_the_lane(self):
+        from unittest import mock
+        from sampo import lanepilot
+        with mock.patch.object(shadow, "launch", side_effect=OSError("fork")), mock.patch.object(lanepilot, "_tip"):
+            lanepilot._shadow("P", self.lane(), "/main")  # no raise: the verdict stands
+
+    def test_a_hostile_task_id_stays_in_its_own_temp_folder(self):
+        from unittest import mock
+        with mock.patch.object(shadow.tempfile, "mkdtemp", return_value="/tmp/shadow-x") as md, \
+                mock.patch("sampo.lanepilot._g", return_value=mock.Mock(returncode=0)) as g:
+            path = shadow.throwaway("/main", "../../etc/T-1", "abc")
+        prefix = md.call_args.kwargs["prefix"]
+        self.assertNotIn("/", prefix)
+        self.assertNotIn("..", prefix)
+        self.assertEqual(path, "/tmp/shadow-x/wt")
+        self.assertEqual(g.call_args.args[:2], ("/main", "worktree"))  # through the pilot's hardened git runner
+
+    def test_a_build_that_made_no_commit_fails_the_grade(self):
+        from unittest import mock
+        with mock.patch("sampo.lanepilot._g", return_value=mock.Mock(stdout="abc\n")) as g, \
+                mock.patch.object(shadow.subprocess, "Popen", side_effect=AssertionError("no test run")):
+            self.assertEqual(shadow.grade("/wt", self.VERIFY, "abc"), (False, "no commit"))
+        self.assertEqual(g.call_count, 1)
+
+    def test_the_named_tests_run_in_the_shadow_tree_with_a_clean_environment(self):
+        from unittest import mock
+        proc = mock.Mock()
+        proc.wait.return_value = 0
+        with mock.patch("sampo.lanepilot._g", return_value=mock.Mock(stdout="def\n", returncode=0)), \
+                mock.patch.object(shadow.subprocess, "Popen", return_value=proc) as po:
+            self.assertEqual(shadow.grade("/wt", self.VERIFY, "abc"), (True, ""))
+        argv = po.call_args.args[0]
+        self.assertEqual(argv[1:], ["plugin/tests/run.py", "test_local_shadow", "-k", "Record"])
+        self.assertEqual(po.call_args.kwargs["cwd"], "/wt")
+        self.assertTrue(po.call_args.kwargs["start_new_session"])
+        self.assertLessEqual(set(po.call_args.kwargs["env"]), {"PATH", "HOME", "LANG", "LC_ALL", "TMPDIR"})
+        self.assertNotEqual(po.call_args.kwargs["env"]["HOME"], os.environ.get("HOME"))  # the build's tests never see the user's home
+
+    def test_a_parity_row_reads_back_from_the_ledger(self):
+        from unittest import mock
+        ev = [{"event": "local_build_parity", "data": {"class": "S/FEATURE", "tests_pass": True}}]
+        with mock.patch.object(shadow.c, "ledger_events", return_value=ev) as le:
+            self.assertEqual(shadow.parity_rows("P"), [{"class": "S/FEATURE", "tests_pass": True}])
+        self.assertEqual(le.call_args.kwargs["kinds"], ["local_build_parity"])
+
+
+class GradeTrust(unittest.TestCase):
+    """The grade runs the lane's own runner and tests (from the lane's commit), never the build's edits to them (review)."""
+    VERIFY = "python3 plugin/tests/run.py test_local_shadow -k Record"
+
+    def test_the_lane_tests_are_put_back_from_the_tip_before_the_run(self):
+        import tempfile
+        from unittest import mock
+        wt = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, wt, True)
+        os.makedirs(os.path.join(wt, "plugin", "tests"))
+        with open(os.path.join(wt, "plugin", "tests", "edited.py"), "w") as fh:
+            fh.write("x = 1\n")
+        with mock.patch("sampo.lanepilot._g", return_value=mock.Mock(returncode=0)) as g:
+            self.assertTrue(shadow.lane_tests(wt, "abc"))
+        self.assertFalse(os.path.exists(os.path.join(wt, "plugin", "tests", "edited.py")))
+        self.assertEqual(g.call_args.args, (wt, "checkout", "abc", "--", "plugin/tests"))
+
+    def test_a_symlinked_plugin_is_unlinked_never_followed_out_of_the_tree(self):
+        import tempfile
+        from unittest import mock
+        root = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, root, True)
+        outside = os.path.join(root, "outside")
+        os.makedirs(os.path.join(outside, "tests"))
+        with open(os.path.join(outside, "tests", "keep.py"), "w") as fh:
+            fh.write("x = 1\n")
+        wt = os.path.join(root, "wt")
+        os.makedirs(wt)
+        os.symlink(outside, os.path.join(wt, "plugin"))  # the build committed plugin as a link to a real folder
+        with mock.patch("sampo.lanepilot._g", return_value=mock.Mock(returncode=0)):
+            shadow.lane_tests(wt, "abc")
+        self.assertTrue(os.path.exists(os.path.join(outside, "tests", "keep.py")))  # the folder outside is untouched
+
+    def test_a_symlinked_tests_folder_is_unlinked_never_followed(self):
+        import tempfile
+        from unittest import mock
+        root = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, root, True)
+        outside = os.path.join(root, "outside")
+        os.makedirs(outside)
+        with open(os.path.join(outside, "keep.py"), "w") as fh:
+            fh.write("x = 1\n")
+        wt = os.path.join(root, "wt")
+        os.makedirs(os.path.join(wt, "plugin"))
+        os.symlink(outside, os.path.join(wt, "plugin", "tests"))
+        with mock.patch("sampo.lanepilot._g", return_value=mock.Mock(returncode=0)):
+            shadow.lane_tests(wt, "abc")
+        self.assertTrue(os.path.exists(os.path.join(outside, "keep.py")))
+        self.assertFalse(os.path.lexists(os.path.join(wt, "plugin", "tests")))
+
+    def test_a_build_whose_tests_cannot_be_restored_is_not_graded(self):
+        from unittest import mock
+        with mock.patch("sampo.lanepilot._g", side_effect=[mock.Mock(stdout="def\n", returncode=0),
+                                                           mock.Mock(returncode=1, stdout="")]), \
+                mock.patch.object(shadow.subprocess, "Popen", side_effect=AssertionError("no test run")):
+            self.assertEqual(shadow.grade("/wt", self.VERIFY, "abc"), (False, "tests not restored"))
+
+    def test_an_unreadable_claude_tip_is_no_verdict_and_no_test_run(self):
+        from unittest import mock
+        with mock.patch("sampo.lanepilot._g", return_value=mock.Mock(returncode=1)), \
+                mock.patch.object(shadow.subprocess, "Popen", side_effect=AssertionError("no test run")):
+            self.assertIsNone(shadow.claude_grade("/wt", self.VERIFY, "abc"))
+
+
+class Tokens(unittest.TestCase):
+    """The tokens of a shadow are the child's own tokens event, read from its output file's tail (review: never a 0)."""
+
+    def write(self, text):
+        import tempfile
+        fd, path = tempfile.mkstemp()
+        with os.fdopen(fd, "w") as fh:
+            fh.write(text)
+        self.addCleanup(os.remove, path)
+        return path
+
+    def test_the_last_tokens_event_counts_in_plus_out(self):
+        path = self.write('{"event": "tokens", "total_in": 100, "total_out": 20}\n'
+                          'plain text line\n{"event": "step"}\n'
+                          '{"event": "tokens", "total_in": 4000, "total_out": 500}\n')
+        self.assertEqual(shadow.tokens_used(path), 4500)
+
+    def test_no_tokens_event_or_a_missing_file_counts_zero(self):
+        self.assertEqual(shadow.tokens_used(self.write('{"event": "closed"}\n')), 0)
+        self.assertEqual(shadow.tokens_used("/no/such/file"), 0)
+
+    def test_a_bad_count_is_zero_not_a_crash(self):
+        path = self.write('{"event": "tokens", "total_in": "many", "total_out": true}\n')
+        self.assertEqual(shadow.tokens_used(path), 0)
+
+
+class WatchProbe(unittest.TestCase):
+    """The watcher probes the server again before its child starts: a server gone since launch is a skip, not a failure."""
+
+    def test_a_server_gone_since_launch_is_logged_as_skipped_and_graded_never(self):
+        from types import SimpleNamespace
+        from unittest import mock
+        b = SimpleNamespace(id="T-1", tier="S", type="FEATURE")
+        with mock.patch.object(shadow, "served_model", return_value=""), \
+                mock.patch.object(shadow, "server_state", return_value="absent") as ss, \
+                mock.patch.object(shadow, "run", wraps=shadow.run) as rn, \
+                mock.patch.object(shadow, "grade", side_effect=AssertionError("not graded")), \
+                mock.patch.object(shadow.c, "log_event") as ev:
+            shadow._watch("P", b, "/main", "abc", "python3 plugin/tests/run.py test_local_shadow -k Record")
+        ss.assert_called_once_with()
+        self.assertEqual(rn.call_args.args[4], "absent")
+        ev.assert_called_once_with("P", "local_build_skipped", task="T-1",
+                                   data={"reason": "skipped: absent", "class": "S/FEATURE"})
+
+
+class ShadowLeftovers(unittest.TestCase):
+    """A process the shadow's build left running is killed with its session before grading, and a link inside the tests
+    folder is unlinked, never followed (review: an outliving process could write into or swap the shadow's tree)."""
+
+    def test_the_child_session_is_killed_after_the_child_exits(self):
+        import signal
+        from unittest import mock
+        proc = subprocess.Popen(["true"], start_new_session=True)
+        with mock.patch.object(shadow.os, "killpg") as kp:
+            shadow._reap_group(proc)
+        kp.assert_called_once_with(proc.pid, signal.SIGKILL)
+        self.assertEqual(proc.returncode, 0)
+
+    def test_a_stubbed_pid_never_reaches_killpg(self):
+        from unittest import mock
+        proc = mock.Mock(pid=mock.Mock())
+        with mock.patch.object(shadow.os, "killpg") as kp:
+            shadow._reap_group(proc)
+        kp.assert_not_called()
+        proc.wait.assert_called_once_with()
+
+    def test_a_link_inside_the_tests_folder_is_unlinked_never_followed(self):
+        import tempfile
+        root = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, root, True)
+        outside = os.path.join(root, "outside")
+        os.makedirs(outside)
+        with open(os.path.join(outside, "keep.py"), "w") as fh:
+            fh.write("x = 1\n")
+        wt = os.path.join(root, "wt")
+        os.makedirs(os.path.join(wt, "plugin", "tests"))
+        os.symlink(outside, os.path.join(wt, "plugin", "tests", "inner"))
+        shadow._clear_tests(wt)
+        self.assertTrue(os.path.exists(os.path.join(outside, "keep.py")))
+        self.assertFalse(os.path.exists(os.path.join(wt, "plugin", "tests")))
+
+
+if __name__ == "__main__":
+    unittest.main()

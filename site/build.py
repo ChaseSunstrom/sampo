@@ -366,6 +366,98 @@ def moons_html(rows):
             f'    <ol class="moons">{items}</ol>')
 
 
+PROVING_MARK = "<!-- proving: build.py fills the section from stats.json's proving rows, or drops it when there are none (T-5385) -->"
+PROVING_OPEN = '<section class="sec proving" id="proving" aria-labelledby="prove-h">'
+
+
+def _n(v):
+    """A figure from a record: a number, else 0 (a bool is no figure)."""
+    return v if isinstance(v, (int, float)) and not isinstance(v, bool) else 0
+
+
+# T-5385 step 5: the arm names the exam writes, read as the page's roles (any other arm shows its own name)
+PROVING_ROLES = {"plain": "Claude alone", "foreman": "Claude in Sampo", "smith": "local model in Sampo",
+                 "oracle": "ceiling", "empty": "floor"}
+
+
+def _count(n, word):
+    """T-5385: "1 run", "2 runs" (the counts read as words, not as a bare number of a noun)."""
+    return f"{n} {word}" if n == 1 else f"{n} {word}s"
+
+
+def proving_html(data):
+    """T-5385: the landing's benchmarks section from stats.json's proving rows: each arm's goal-set results over its graded
+    runs (done, false done, cost), each run's arms side by side (pairs), the local model's climb run by run against Claude
+    alone, and the local-vs-Claude parity per lane class (the share of local shadow builds whose tests verdict agrees with
+    the lane's), with the classes local trails on named. Models appear only as family and size. '' when there is no run
+    and no parity row: the section is then left out."""
+    runs = [r for r in (data.get("runs") or []) if isinstance(r, dict)]
+    par = data.get("parity") or {}
+    classes = par.get("per_class") or {}
+    if not runs and not _n(par.get("rows")):
+        return ""
+    arms, by_run = {}, {}
+    for r in runs:
+        name = str(r.get("arm") or "arm")
+        a = arms.setdefault(name, {"runs": 0, "scenarios": 0, "done": 0, "false_done": 0, "cost": 0.0})
+        a["runs"] += 1
+        for k in ("scenarios", "done", "false_done"):
+            a[k] += int(_n(r.get(k)))
+        a["cost"] += _n(r.get("cost"))
+        by_run.setdefault(str(r.get("run") or ""), {})[name] = r
+    share = lambda r: round(100 * _n(r.get("done")) / _n(r.get("scenarios"))) if _n(r.get("scenarios")) else 0
+    order = sorted(arms.items(), key=lambda kv: (-(kv[1]["done"] / kv[1]["scenarios"]) if kv[1]["scenarios"] else 0, kv[0]))
+    bars = "".join(f'<li style="--w:{min(100, round(100 * a["done"] / a["scenarios"]) if a["scenarios"] else 0)}%">'
+                   f'<b>{esc(name)}</b><span class="prove-track"><i></i></span>'
+                   f'<em>{esc(PROVING_ROLES.get(name, name))} · {a["done"]} of {a["scenarios"]} done · '
+                   f'{a["false_done"]} false done · {_count(a["runs"], "run")}'
+                   + (f' · ${a["cost"]:.2f}' if a["cost"] > 0 else "") + '</em></li>'
+                   for name, a in order)
+    pairs = "".join(f'<li><b>{esc(run)}</b>' + "".join(
+        f'<span class="pair" style="--w:{share(by_run[run][name])}%"><span class="prove-track"><i></i></span>'
+        f'<em>{esc(PROVING_ROLES.get(name, name))}: {_n(by_run[run][name].get("done")):g} of '
+        f'{_n(by_run[run][name].get("scenarios")):g}</em></span>' for name in sorted(by_run[run])) + "</li>"
+        for run in sorted(by_run))
+    climb = "".join(f'<li><b>{esc(run)}</b><span class="prove-track"><i style="--w:{share(by_run[run]["smith"])}%"></i>'
+                    + (f'<s style="--r:{share(by_run[run]["plain"])}%"></s>' if "plain" in by_run[run] else "")
+                    + f'</span><em>{_n(by_run[run]["smith"].get("done")):g} of '
+                    f'{_n(by_run[run]["smith"].get("scenarios")):g} done'
+                    + (f' · Claude alone {share(by_run[run]["plain"])}%' if "plain" in by_run[run] else "") + '</em></li>'
+                    for run in sorted(by_run) if "smith" in by_run[run])
+    lanes = sorted(((k, v) for k, v in classes.items() if isinstance(v, dict) and _n(v.get("n"))), key=lambda kv: kv[0])
+    rows = "".join(f'<li><b>{esc(k)}</b><span class="prove-track"><i style="--w:{round(100 * _n(v.get("rate")))}%"></i></span>'
+                   f'<em>{round(100 * _n(v.get("rate")))}% agree · {_n(v.get("n"))} builds</em></li>' for k, v in lanes)
+    trailing = [k for k, v in lanes if _n(v.get("rate")) < 1]
+    trails = (f'<p class="prove-trail">Local trails on {esc(", ".join(trailing))}.</p>' if trailing else "")
+    matches = [str(x) for x in (par.get("matches") or [])]
+    says = (f"A local model matches Claude on {esc(', '.join(matches))}." if matches
+            else "No lane class has enough local builds to say a local model matches Claude yet.")
+    parts = []
+    if runs:
+        parts.append(f"{_count(len(runs), 'graded goal-set run')} over {_count(len(arms), 'arm')}")
+    if _n(par.get("rows")):
+        parts.append(f"{_n(par.get('rows')):g} local shadow builds graded by the lane's own tests")
+    return (f'<p class="eyebrow">Benchmarks</p>\n    <h2 id="prove-h">Measured against Claude, <em>one graded run at a time</em></h2>\n'
+            f'    <p class="intro">{" and ".join(parts)}. {says}</p>\n'
+            f'    <div class="prove"><ol class="prove-arms">{bars}</ol>'
+            + (f'<div class="prove-runs"><p class="prove-cap">Pairs: each run\'s arms side by side</p>'
+               f'<ol class="prove-pairs">{pairs}</ol>'
+               f'<p class="prove-cap">Local climb, run by run, against Claude alone</p>'
+               f'<ol class="prove-climb">{climb}</ol></div>' if runs else "")
+            + f'<ol class="prove-lanes">{rows}</ol></div>\n    {trails}')
+
+def fill_proving(page, data):
+    """T-5385: the benchmarks section filled from the data, or left out whole when there is none (no empty heading)."""
+    html_ = proving_html(data)
+    if html_:
+        return page.replace(PROVING_MARK, html_, 1)
+    start = page.find(PROVING_OPEN)
+    if start < 0:
+        raise SystemExit("build.py: site/index.html lost the proving section")
+    end = page.index("</section>", start) + len("</section>")
+    return page[:start] + page[end:].lstrip("\n ")
+
+
 def reading(n):
     """T-2759: a dial's needle, 0 to 1, a decade apart from 1 to 100,000, so a count of 7 and one of 7,000 both move."""
     return round(min(math.log10(max(n, 1)) / 5, 1), 3)
@@ -822,7 +914,7 @@ def build(out):
         shutil.copy2(os.path.join(ROOT, "docs", "assets", name), os.path.join(out, "assets", "docs", os.path.basename(name)))
     with open(os.path.join(out, "index.html"), encoding="utf-8") as f:  # T-1609: the hero's poster
         page = f.read()
-    for what, mark in (("proof", PROOF_MARK), ("shaders", SHADER_MARK), ("moons", MOONS_MARK)):  # review: a lost mark shipped a hero with no proof
+    for what, mark in (("proof", PROOF_MARK), ("shaders", SHADER_MARK), ("moons", MOONS_MARK), ("proving", PROVING_MARK)):  # review: a lost mark shipped a hero with no proof
         if mark not in page:
             raise SystemExit(f"build.py: site/index.html lost the {what} mark: {mark}")
     totals, asof = stats.get("totals") or {}, str(stats.get("generated") or "")
@@ -843,6 +935,7 @@ def build(out):
     with open(os.path.join(HERE, "genesis", "genesis.json"), encoding="utf-8") as f:
         moon_rows = json.load(f)["moonshots"]["rows"]
     page = page.replace(MOONS_MARK, moons_html(moon_rows), 1)
+    page = fill_proving(page, stats.get("proving") or {})  # T-5385: the benchmarks section, or none when no run is graded
     page = fill_record(page, stats, moon_rows)  # T-4842: the readings, gauges, ledger and the chart's total
     if note := stale_note(stats.get("generated")):
         print("build.py: warning: " + note, file=sys.stderr)

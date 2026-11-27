@@ -1509,6 +1509,94 @@ class SessionStartAddonsInBudget(HookCase):  # T-6342: the addons count inside t
         self.assertLessEqual(len(ctx.encode()), hooks.CTX_BUDGET, "the core cut in bytes leaves the addons' room whole")
 
 
+class LocalParity(unittest.TestCase):
+    """T-6091: sampo cost --local-parity shows, per lane class, the local and Claude first-pass rates, review rounds and the
+    local share of the lanes built, from the local attempts and the Claude-built done lanes of the same class."""
+
+    def setUp(self):
+        from sampo import localruns
+        self.rows = localruns.builder_parity
+        self.att = [
+            {"task": "T-1", "class": "FEATURE/S/cli", "outcome": "landed", "at": "2026-11-01T00:00:00Z"},
+            {"task": "T-2", "class": "FEATURE/S/cli", "outcome": "verify", "at": "2026-11-02T00:00:00Z"},
+            {"task": "T-2", "class": "FEATURE/S/cli", "outcome": "landed", "at": "2026-11-03T00:00:00Z"},
+        ]
+        self.outs = {"T-1": {"type": "FEATURE", "tier": "S"}, "T-2": {"type": "FEATURE", "tier": "S"},
+                     "T-3": {"type": "FEATURE", "tier": "S"}, "T-4": {"type": "FEATURE", "tier": "S"}}
+        self.first = {"T-3": True, "T-4": False}
+        self.rounds = {"T-1": 0, "T-2": 1, "T-3": 2, "T-4": 1}
+
+    def test_the_train_result_and_the_post_land_followups_read_per_side(self):
+        """T-6091: each side carries its train result (landed) and its follow-ups next to first-pass and rounds."""
+        from sampo import cost
+        outs = dict(self.outs, **{"T-3": {"type": "FEATURE", "tier": "S", "fate": "fixed later"}})
+        r = self.rows(self.att, outs, self.first, self.rounds)
+        self.assertEqual((r["S/FEATURE"]["local"]["landed"], r["S/FEATURE"]["local"]["followups"]), (2, 0))
+        self.assertEqual((r["S/FEATURE"]["claude"]["landed"], r["S/FEATURE"]["claude"]["followups"]), (2, 1))
+        self.assertIn("local 50% of 2 first-pass", cost.builder_parity_text(r).replace("  ", " "))
+        self.assertIn("landed 2/2, follow-ups 0", cost.builder_parity_text(r))
+
+    def test_the_local_first_pass_is_the_first_attempt_of_each_task(self):
+        r = self.rows(self.att, self.outs, self.first, self.rounds)
+        s = r["S/FEATURE"]["local"]
+        self.assertEqual((s["tasks"], s["first_pass"]), (2, 1))  # T-1 landed first; T-2 needed a second attempt
+        self.assertEqual(s["rounds"], 0.5)
+
+    def test_the_claude_side_counts_only_the_done_lanes_not_built_locally(self):
+        r = self.rows(self.att, self.outs, self.first, self.rounds)
+        k = r["S/FEATURE"]["claude"]
+        self.assertEqual((k["tasks"], k["first_pass"]), (2, 1))  # T-3 and T-4 only
+        self.assertEqual(k["rounds"], 1.5)
+
+    def test_a_claude_lane_with_no_finish_record_is_neither_first_pass_nor_landed(self):
+        """A done lane with no recorded first finish is an unmeasured lane: no first-pass success is assumed for it, and
+        its train landing is read only from a finish record (T-7026 review)."""
+        outs = dict(self.outs, **{"T-5": {"type": "FEATURE", "tier": "S"}})
+        k = self.rows(self.att, outs, self.first, self.rounds)["S/FEATURE"]["claude"]
+        self.assertEqual((k["tasks"], k["first_pass"], k["landed"]), (3, 1, 2))
+
+    def test_the_local_share_is_the_locally_built_lanes_of_all_the_lanes(self):
+        r = self.rows(self.att, self.outs, self.first, self.rounds)
+        self.assertEqual(r["S/FEATURE"]["local_share"], 0.5)
+
+    def test_no_local_lane_is_a_zero_share_and_a_sentence_not_a_traceback(self):
+        from sampo import cost
+        r = self.rows([], self.outs, self.first, self.rounds)
+        self.assertEqual(r["S/FEATURE"]["local_share"], 0.0)
+        text = cost.builder_parity_text(r)
+        self.assertIn("local", text)
+        self.assertIn("Claude", text)
+        self.assertIn("share", text)
+
+    def test_the_text_names_both_rates_side_by_side(self):
+        from sampo import cost
+        text = cost.builder_parity_text(self.rows(self.att, self.outs, self.first, self.rounds))
+        self.assertIn("S/FEATURE", text)
+        self.assertIn("Builder lanes by class", text)
+        self.assertIn("local 50%", text)  # local first-pass 1 of 2
+        self.assertIn("Claude 50%", text)  # Claude first-pass 1 of 2
+        self.assertIn("rounds 0.5", text)  # the local review rounds, from the same rows
+        self.assertIn("local share 50%", text)  # the locally built share of the class's lanes
+
+    def test_the_local_parity_json_carries_the_builder_section(self):
+        from unittest import mock
+        from sampo import cost
+        rows = {"S/FEATURE": {"local": {"tasks": 2, "first_pass": 1, "rounds": 0.5},
+                              "claude": {"tasks": 2, "first_pass": 1, "rounds": 1.5}, "local_share": 0.5}}
+        seen = {}
+
+        def out(args, data, text):
+            seen.update(data)
+            return text
+        cli = mock.Mock(out=out)
+        args = mock.Mock()
+        with mock.patch.object(cost, "builder_parity_rows", return_value=rows), \
+                mock.patch("sampo.lanepilot.parity_rows", return_value=[]), \
+                mock.patch("sampo.shadow.parity_rows", return_value=[]):  # T-7026: no ledger read here
+            cost._local_parity(object(), args, cli)
+        self.assertEqual(seen["builders"], rows)
+
+
 if __name__ == "__main__":
     import unittest
     unittest.main()

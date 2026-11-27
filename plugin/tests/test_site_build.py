@@ -11,6 +11,7 @@ import tempfile
 import unittest
 
 from helpers import PLUGIN, ForemanTestCase, headless_chrome, read_text
+from test_site_hero import ROOT
 
 ROOT = os.path.dirname(PLUGIN)
 
@@ -779,6 +780,88 @@ PROBE_CARDS = """(() => {
     fetched: performance.getEntriesByType('resource').map(e => e.name.split('?')[0].split('/').pop())
       .filter(n => /^index\\.\\d+\\.json$/.test(n))};
 })()"""
+
+
+class ProvingBuild(unittest.TestCase):
+    """T-5385: the landing's benchmarks section is filled from stats.json's proving rows, names each arm by its own label
+    and models only by family and size, and is left out whole when there is no data."""
+
+    def setUp(self):
+        self.build = site("build")
+        self.data = {
+            "runs": [{"run": "s8-046", "arm": "smith", "tier": "", "model": {"family": "qwen", "size": "27b"},
+                      "scenarios": 12, "fixable": 48, "fixed": 9, "done": 10, "false_done": 2},
+                     {"run": "s8-046", "arm": "oracle", "tier": "", "model": {"family": "local", "size": ""},
+                      "scenarios": 12, "fixable": 48, "fixed": 40, "done": 12, "false_done": 0}],
+            "parity": {"rows": 5, "per_class": {"S/FEATURE": {"n": 5, "matched": 5, "rate": 1.0}},
+                       "per_model": {}, "matches": ["S/FEATURE"]}}
+
+    def test_the_section_names_each_arm_its_count_and_the_parity_class(self):
+        html_ = self.build.proving_html(self.data)
+        self.assertIn("smith", html_)
+        self.assertIn("10 of 12 done", html_)
+        self.assertIn("2 false done", html_)
+        self.assertIn("S/FEATURE", html_)
+        self.assertIn("--w:100%", html_, "a class matching all its rows draws a full bar")
+        self.assertNotIn("qwen3", html_, "a model's own name never reaches the page")
+        self.assertNotIn("claude-", html_)
+
+    def test_pairs_the_local_climb_cost_and_where_local_trails(self):
+        """T-5385 step 5: each run's arms side by side (Claude alone against Claude in Sampo and the local model in
+        Sampo), the local model's climb across the runs in order, each arm's cost, and the lane classes local trails on."""
+        def row(run, arm, done, cost):
+            return {"run": run, "arm": arm, "tier": "long", "model": {"family": "local", "size": ""}, "scenarios": 6,
+                    "fixable": 0, "fixed": 0, "done": done, "false_done": 6 - done, "cost": cost}
+        data = {"runs": [row("l002", "plain", 1, 0.5), row("l002", "foreman", 6, 2.0), row("l002", "smith", 2, 0.1),
+                         row("l001", "plain", 2, 0.75), row("l001", "smith", 3, 0.25),
+                         row("l001", "foreman", 4, 0.5)],
+                "parity": {"rows": 4, "per_class": {"S/FEATURE": {"n": 2, "matched": 2, "rate": 1.0},
+                                                    "M/FIX": {"n": 2, "matched": 1, "rate": 0.5}},
+                           "per_model": {}, "matches": ["S/FEATURE"]}}
+        html_ = self.build.proving_html(data)
+        for label in ("Claude alone", "Claude in Sampo", "local model in Sampo"):
+            self.assertIn(label, html_)
+        self.assertIn("pairs", html_)
+        self.assertIn("climb", html_)
+        self.assertLess(html_.index(">l001<"), html_.index(">l002<"), "the climb runs in run order")
+        self.assertIn("$2.50", html_, "an arm's cost is the sum over its runs")
+        self.assertIn("Local trails on", html_)
+        self.assertIn("M/FIX", html_.split("Local trails on", 1)[1], "a class under 100% agreement is where local trails")
+        self.assertNotIn("S/FEATURE", html_.split("Local trails on", 1)[1], "a class that matches is not listed as trailing")
+
+    def test_tracks_avoid_the_site_header_class_and_one_run_reads_singular(self):
+        """T-5385 step 6: `.bar` is the site header's sticky bar, so the benchmark tracks carry their own class (the
+        screenshots showed every track painted as a header); a single run reads "1 run", not "1 runs"."""
+        row = {"run": "l009", "arm": "smith", "tier": "long", "model": {"family": "local", "size": ""}, "scenarios": 6,
+               "fixable": 0, "fixed": 0, "done": 3, "false_done": 3, "cost": 0.25}
+        html_ = self.build.proving_html({"runs": [row], "parity": {"rows": 0}})
+        self.assertNotIn('class="bar"', html_)
+        self.assertIn('class="prove-track"', html_)
+        self.assertIn("1 run ·", html_)
+        self.assertNotIn("1 runs", html_)
+        self.assertIn("1 graded goal-set run over", html_)
+
+    def test_no_graded_runs_says_so_without_zero_counts(self):
+        html_ = self.build.proving_html({"runs": [], "parity": {"rows": 2, "per_class": {}, "per_model": {},
+                                                                "matches": []}})
+        self.assertNotIn("0 graded goal-set runs", html_)
+        self.assertIn("No lane class has enough local builds", html_)
+
+    def test_no_run_and_no_parity_gives_nothing(self):
+        self.assertEqual(self.build.proving_html({}), "")
+        self.assertEqual(self.build.proving_html({"runs": [], "parity": {"rows": 0}}), "")
+
+    def test_fill_proving_removes_the_section_without_data_and_fills_it_with_data(self):
+        page = read_text(os.path.join(ROOT, "site", "index.html"))
+        self.assertIn(self.build.PROVING_MARK, page)
+        self.assertIn(self.build.PROVING_OPEN, page)
+        filled = self.build.fill_proving(page, self.data)
+        self.assertNotIn(self.build.PROVING_MARK, filled)
+        self.assertIn("10 of 12 done", filled)
+        gone = self.build.fill_proving(page, {})
+        self.assertNotIn(self.build.PROVING_OPEN, gone)
+        self.assertNotIn("prove-h", gone)
+        self.assertEqual(gone.count("<section"), page.count("<section") - 1)
 
 
 if __name__ == "__main__":

@@ -2099,8 +2099,73 @@ def _local_parity(p, args, cli):
         recall = f"recall {x['recall']}% over {x['window']}" if x["recall"] is not None else "recall n/a (no Claude finding)"
         lines.append(f"  {x['lens']:<10} {x['class']:<20} {x['samples']:>3} sample(s)  agreement {x['agreement']}%  {recall}"
                      f"  {'routed back to Claude' if x['routed_back'] else 'local'}")
-    return cli.out(args, {"parity": out, "window": lanepilot.PARITY_WINDOW, "floor": lanepilot.PARITY_FLOOR},
-                   "\n".join(lines))
+    builders = builder_parity_rows(p)  # T-6091: the builder side of the same record, per lane class
+    lines += ["", builder_parity_text(builders)]
+    from sampo import shadow  # T-3117/T-4168: the shadow local builds, per model (family and size) and per week
+    srows = shadow.parity_rows(p)
+    sh = {"per_model": shadow.per_model(srows), "weekly": shadow.weekly(srows), "matches": shadow.matches(srows),
+          "rows": len(srows)}
+    lines += ["", shadow_text(sh)]
+    return cli.out(args, {"parity": out, "window": lanepilot.PARITY_WINDOW, "floor": lanepilot.PARITY_FLOOR,
+                          "builders": builders, "shadow": sh}, "\n".join(lines))
+
+
+def shadow_text(sh):
+    """T-4168: the local shadow builds per model: each class's rows, the rows whose local tests verdict agrees with Claude's,
+    the classes a local model matches Claude on, and the weekly rows. No rows is one sentence."""
+    head = ("Local shadow builds against Claude (T-3117/T-4168): a local model builds each accepted S lane once, graded by "
+            "the lane's named tests; matched = the local verdict agrees with Claude's own measured verdict on the same tests; "
+            "a shadow is never merged, so it has no landed count; failed and reworked count the local builds that failed or that "
+            "the local reviewer sent back, with each failure's cause.")
+    if not sh["rows"]:
+        return head + "\nNo shadow build has finished yet."
+    out = [head]
+    for model, roll in sh["per_model"].items():
+        for cls, s in roll.items():
+            causes = ", ".join(f"{k} {v}" for k, v in sorted(s.get("causes", {}).items()))
+            out.append(f"  {model:<12} {cls:<16} {s['n']:>3} build(s)  matched {s['matched']} ({round(100 * s['rate'])}%)  "
+                       f"failed {s.get('failed', 0)}  reworked {s.get('reworked', 0)}"
+                       + (f"  causes: {causes}" if causes else ""))
+    out.append("  matches Claude (5+ builds, 80%+ agree): " + (", ".join(sh["matches"]) or "none yet"))
+    for week, roll in sh["weekly"].items():
+        won = ", ".join(k for k, v in roll.items() if v.get("match")) or "none"
+        out.append(f"  week {week}: " + ", ".join(f"{k} {round(100 * v['rate'])}% of {v['n']}" for k, v in roll.items())
+                   + f"  matches Claude: {won}")
+    return "\n".join(out)
+
+
+def builder_parity_rows(p):
+    """T-6091: the local attempts (localruns) and the Claude-built done lanes of each class, with their first-pass and review
+    rounds from the ledger: localruns.builder_parity over the real records."""
+    from sampo import localruns, outcomes
+    rounds_by = collections.defaultdict(list)
+    for e in c.ledger_events(p, kinds=["changes_asked", "audit_prepped"]):
+        if e.get("task"):
+            rounds_by[e["task"]].append(e)
+    rounds = {t: outcomes.review_rounds(ev) for t, ev in rounds_by.items()}
+    return localruns.builder_parity(localruns.read_attempts(p), outcomes.outcomes(p), outcomes._first_finish(p), rounds)
+
+
+def builder_parity_text(rows):
+    """T-6091: one line per lane class: the local and Claude first-pass rates (of the lanes each built), their review rounds
+    and the local share of the class's lanes. A class with no lane yet is not listed; no lanes at all is one sentence."""
+    head = ("Builder lanes by class, local against Claude (T-6091): first-pass, review rounds, and the local share of the lanes built "
+            "(a local lane is its first attempt's landing).")
+    if not rows:
+        return head + "\nNo lane built locally or by Claude yet."
+
+    def rate(s):
+        return f"{round(100 * s['first_pass'] / s['tasks'])}% of {s['tasks']}" if s["tasks"] else "no lanes"
+
+    def train(s):  # the train result and the post-land follow-ups, each as a count of the lanes built
+        return f"landed {s.get('landed', 0)}/{s['tasks']}, follow-ups {s.get('followups', 0)}"
+    out = [head]
+    for cls, r in sorted(rows.items()):
+        lo, cl = r["local"], r["claude"]
+        out.append(f"  {cls:<16} local {rate(lo)} first-pass, rounds {lo['rounds'] if lo['rounds'] is not None else '-'}, "
+                   f"{train(lo)}; Claude {rate(cl)} first-pass, rounds {cl['rounds'] if cl['rounds'] is not None else '-'}, "
+                   f"{train(cl)}; local share {round(100 * r['local_share'])}%")
+    return "\n".join(out)
 
 
 def cmd_cost(args):

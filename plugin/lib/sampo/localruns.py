@@ -633,6 +633,63 @@ def _token_line(p, days):
     return line + (f"; a Claude builder ran on {', '.join(spent)} (the lane was escalated or re-briefed)" if spent else "")
 
 
+def _tier_type(cls):
+    """A local attempt's class (type/tier/area) as the Claude side's key (tier/type): the lanepilot lane_class order."""
+    parts = str(cls).split("/")
+    return f"{parts[1]}/{parts[0]}" if len(parts) >= 2 else str(cls)
+
+
+def builder_parity(attempts, outs, first, rounds):
+    """T-6091: {tier/type: {"local": {tasks, first_pass, rounds, landed, followups}, "claude": {...}, local_share}} for the
+    lanes of each class. A task built locally is its first attempt's outcome (first_pass: it landed on that attempt) and
+    counts once on the local side; the Claude side is the done lanes of the class that no local attempt built. `first` maps
+    a task to whether its first finish ran no failing check; `rounds` maps a task to its review rounds (outcomes.review_rounds).
+    landed is the train result: a local task landed when any of its attempts landed, a Claude done lane did when its finish was recorded.
+    followups counts the lanes with a post-land follow-up (outcomes.outcomes fate: fixed later, corrected or reverted).
+    local_share is the local lanes over all the class's lanes (0.0 when there are none)."""
+    local = {}  # task -> (class key, first attempt's outcome, whether any attempt landed)
+    for r in attempts:
+        tid = str(r.get("task") or "")
+        if not tid:
+            continue
+        key, first_landed, any_landed = local.get(tid, (_tier_type(r.get("class")), None, False))
+        if first_landed is None:
+            first_landed = r.get("outcome") == "landed"
+        local[tid] = (key, first_landed, any_landed or r.get("outcome") == "landed")
+    out = {}
+
+    def row(key):
+        return out.setdefault(key, {"local": {"tasks": 0, "first_pass": 0, "rounds": 0, "landed": 0, "followups": 0},
+                                    "claude": {"tasks": 0, "first_pass": 0, "rounds": 0, "landed": 0, "followups": 0},
+                                    "local_share": 0.0})
+
+    def followed(tid):
+        return int((outs.get(tid) or {}).get("fate", "held") not in ("held", None))
+    for tid, (key, landed, any_landed) in local.items():
+        s = row(key)["local"]
+        s["tasks"] += 1
+        s["first_pass"] += int(landed)
+        s["landed"] += int(any_landed)
+        s["followups"] += followed(tid)
+        s["rounds"] += int(rounds.get(tid) or 0)
+    for tid, o in outs.items():
+        if tid in local:
+            continue
+        s = row(f"{o.get('tier') or '-'}/{o.get('type') or '-'}")["claude"]
+        s["tasks"] += 1
+        s["first_pass"] += int(first.get(tid) is True)  # no finish record: no first-pass success assumed
+        s["landed"] += int(tid in first)  # ponytail: a recorded finish stands for the train's landing (no landed record is read here)
+        s["followups"] += followed(tid)
+        s["rounds"] += int(rounds.get(tid) or 0)
+    for r in out.values():
+        for side in ("local", "claude"):
+            n = r[side]["tasks"]
+            r[side]["rounds"] = round(r[side]["rounds"] / n, 2) if n else None
+        total = r["local"]["tasks"] + r["claude"]["tasks"]
+        r["local_share"] = round(r["local"]["tasks"] / total, 4) if total else 0.0
+    return out
+
+
 def cmd_localruns(args):
     from sampo import cli
     path = getattr(args, "path", None)

@@ -2123,6 +2123,16 @@ def _settle(p, b, main, tip, done):
     return done("exception", last or f"sampo lane accept exited {rc}")
 
 
+def _shadow(p, b, main):
+    """T-3117: an accepted lane gets one shadow local build, started and never waited on (shadow.launch). The verdict never
+    depends on it: a failure to start is no lane's failure."""
+    try:
+        from sampo import shadow
+        shadow.launch(p, b, main, _tip(main, b))
+    except Exception:  # noqa: BLE001 — models advise, proof decides: the shadow never changes the lane's outcome
+        pass
+
+
 def pilot(p, tid, main):
     """One lane through the pilot (T-5706). Returns {tid, outcome, lenses, findings, model, seconds, reason}: outcome
     accepted (sampo lane accept took it), changes (a lens reported changes needed, its clean lenses recorded, no
@@ -2297,6 +2307,7 @@ def pilot(p, tid, main):
     rc, last = _accept_busy(b.id, main)
     fresh = c.find_brief(p, b.id)
     if rc == 0 and fresh and fresh.meta.get("accepted_at"):
+        _shadow(p, b, main)
         return done("accepted")
     if rc == 0 and fresh and fresh.meta.get("check_state") == "running" \
             and fresh.meta.get("check_tip") == before[0]:  # item 3: the accept started its check, on this tip (round 3)

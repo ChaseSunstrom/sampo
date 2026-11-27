@@ -1,0 +1,512 @@
+"""T-3117/T-4168: the local shadow build. When a Claude lane returns for an S task, a local model builds the same brief once in
+a throwaway worktree, niced: never merged, never waited on. The shadow is graded by the lane's own named tests and logged
+as one local_build_parity event (the model as family and size only). The lane's verdict never depends on it: models advise,
+proof decides."""
+import collections
+import json
+import os
+import re
+import shlex
+import shutil
+import signal
+import socket
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.error
+import urllib.request
+
+from sampo import core as c
+
+MATCH_MIN = 5  # local_build_parity rows a class needs before a local model is said to match Claude on it
+MATCH_RATE = 0.8  # the share of those rows where the local tests verdict agrees with Claude's
+PROBE_S = 2.0  # seconds a local endpoint gets to answer GET /models before the server counts as busy
+DEADLINE_S = 1800  # the brief's ceiling on one shadow build: timeout ends the child past it
+GRADE_S = 900  # ponytail: the named tests' ceiling on the shadow's tree; a timeout grades the build as failed
+TAIL_BYTES = 1 << 20  # the child's output tail read for its last tokens event
+LOCAL_MODEL = "local"  # the profile the shadow runs on: a local server only, never a keyed cloud model
+_OPEN = urllib.request.build_opener(urllib.request.ProxyHandler({}))  # a local URL never goes through HTTP_PROXY
+_SIZE = re.compile(r"(\d+(?:\.\d+)?)b\b", re.I)
+_FAMILY = re.compile(r"^([a-z]+)")
+_SAFE = re.compile(r"[^A-Za-z0-9_-]")
+FAMILIES = ("qwen", "llama", "gemma", "mistral", "phi", "deepseek", "granite", "smollm", "codestral", "devstral")  # public names
+
+
+def model_label(name):
+    """The public label of a local model: its family and its size (qwen3:27b-q4 is qwen, 27b). A name the labels do not
+    read is 'local' with no size: the model's own name never reaches a shadow row."""
+    s = str(name or "").lower()
+    m = _FAMILY.match(s)
+    size = _SIZE.search(s)
+    if not m or m.group(1) not in FAMILIES:
+        return {"family": "local", "size": ""}
+    return {"family": m.group(1), "size": size.group(1) + "b" if size else ""}
+
+
+def test_modules(verify):
+    """The test modules a verify command names (`python3 plugin/tests/run.py test_a test_b -k X` is [test_a, test_b]);
+    [] for any other command: a shadow grades by a test class or not at all."""
+    words = str(verify or "").split()
+    at = next((i for i, w in enumerate(words) if w.endswith("tests/run.py")), None)
+    if at is None:
+        return []
+    out, i = [], at + 1
+    while i < len(words):
+        w = words[i]
+        if w in ("-k", "--deadline"):  # a flag and its value: the value is no module
+            i += 2
+            continue
+        if w.startswith("test_"):
+            out.append(w)
+        i += 1
+    return out
+
+
+def skip_reason(tier, verify, server="idle"):
+    """None when a shadow build runs for this lane, else the reason it is logged with: an S task only, a verify that names
+    a test module, and a local server that is up and idle (never queued behind lanes)."""
+    if tier != "S":
+        return "not an S task"
+    if not test_modules(verify):
+        return "its command selects no test class"
+    if server == "absent":
+        return "skipped: absent"
+    if server == "busy":
+        return "skipped: busy"
+    return None
+
+
+def probe_state(url):
+    """'idle' when the endpoint answers GET /models, 'busy' when it answers late or with an error (a server still generating
+    a reply), 'absent' when nothing listens. The proxy environment is ignored (_OPEN): a local server reads as up."""
+    try:
+        _OPEN.open(url.rstrip("/") + "/models", timeout=PROBE_S).close()
+        return "idle"
+    except urllib.error.HTTPError:  # the server answered: it is up, but not free to take a build
+        return "busy"
+    except urllib.error.URLError as e:
+        return "busy" if isinstance(e.reason, (TimeoutError, socket.timeout)) else "absent"
+    except (TimeoutError, OSError):  # a timeout on the body read, or a refused connection
+        return "absent"
+
+
+def server_state(urls=None, probe=None):
+    """'idle' when an endpoint is up and free, else 'busy' when one is up but busy, else 'absent'. The endpoints
+    (models.LOCAL) are probed with probe_state; a probe returns one of those three words."""
+    if probe is None:
+        from sampo import models
+        urls = urls or [u for _, u in models.LOCAL]
+        probe = probe_state
+    states = [probe(u) for u in urls]
+    return "idle" if "idle" in states else "busy" if "busy" in states else "absent"
+
+
+def served_model(urls=None, opener=None):
+    """The name of the first model the first endpoint that lists one serves (GET /models, its first id), '' when none does.
+    The name is only labelled (model_label): a shadow row carries family and size, never the name itself."""
+    if opener is None:
+        from sampo import models
+        urls = urls or [u for _, u in models.LOCAL]
+        opener = _OPEN.open
+    for u in urls:
+        try:
+            r = opener(u.rstrip("/") + "/models", timeout=PROBE_S)
+            try:
+                data = json.loads(r.read(65536).decode("utf-8", "replace"))
+            finally:
+                r.close()
+            return str(data["data"][0]["id"])
+        except Exception:  # an endpoint that is down or lists no model: the next one answers for the label
+            continue
+    return ""
+
+
+def argv(tid, python, plugin_root):
+    """The shadow's command: `sampo code --task ID --lane` on the local profile, under nice (the lowest priority) and the
+    deadline. The profile is pinned: without it the child would take whatever model `sampo code` picks by default."""
+    return ["timeout", str(DEADLINE_S), "nice", "-n", "19", python, os.path.join(plugin_root, "bin", "sampo"), "code",
+            "--task", tid, "--model", LOCAL_MODEL, "--lane", "--json"]  # --json: the child's tokens events reach the watcher
+
+
+def throwaway(lane_dir, tid, rev="HEAD"):
+    """A detached worktree of rev (the lane's commit) under a fresh temp dir: the shadow builds and commits there, so the
+    returned lane is never touched. The id is cut to safe characters before it names the folder. ponytail: the temp dir
+    and the worktree are removed by the shadow's watcher after grading; a crashed watcher leaves them for a reaper."""
+    from sampo import lanepilot  # every git call through the pilot's hardened runner (HARDEN_GIT, drivers emptied)
+    safe = _SAFE.sub("_", str(tid or "")) or "x"
+    path = os.path.join(tempfile.mkdtemp(prefix=f"shadow-{safe}-"), "wt")
+    r = lanepilot._g(lane_dir, "worktree", "add", "--detach", path, rev, proc=True)
+    if r.returncode:
+        raise OSError(f"git worktree add failed ({r.returncode})")
+    return path
+
+
+def event_data(task, cls, model, tests_pass, review, wall_s, tokens, files_overlap, claude_pass=None, week="", why=""):
+    """The data of one local_build_parity event: the grades a Claude lane's own record carries, next to the model's label.
+    claude_pass is Claude's measured verdict on the same named tests (claude_grade), None when it was not measured; week
+    keys the weekly rollup; why names a failed grade (no commit, timeout) and is '' otherwise."""
+    return {"task": task, "class": cls, "model": model_label(model), "tests_pass": bool(tests_pass),
+            "claude_pass": None if claude_pass is None else bool(claude_pass), "graded": claude_pass is not None,
+            "week": str(week or ""), "review": str(review or ""),
+            "wall_s": round(float(wall_s or 0), 1), "tokens": int(tokens or 0),
+            "files_overlap": round(float(files_overlap or 0), 3), "why": str(why or "")}
+
+
+def record(p, data):
+    """Append one local_build_parity event for a finished shadow build (the ledger chain, as every event)."""
+    return c.log_event(p, "local_build_parity", task=data.get("task"), data=data)
+
+
+def parity_rows(p):
+    """The data of every local_build_parity event on the ledger, oldest first (the rows every rollup reads)."""
+    return [dict(e.get("data") or {}) for e in c.ledger_events(p, kinds=["local_build_parity"])]
+
+
+def rollup(rows):
+    """{class: {n, matched, rate, failed, reworked, causes}} over local_build_parity rows. Only a row whose Claude verdict was
+    measured (claude_pass is not None) counts: matched is the rows where the local tests verdict agrees with Claude's own.
+    failed counts the local builds whose tests failed, causes says why (the grade's why, or 'tests fail'); reworked counts
+    the rows the local reviewer sent back ('changes needed'). A row counts only when its Claude verdict was written by the grade
+    ('graded'): rows written before that carried an assumed verdict and count nowhere. A shadow is never merged, so there is
+    no landed figure here."""
+    out = {}
+    for r in rows:
+        if r.get("claude_pass") is None or r.get("graded") is not True:
+            continue
+        s = out.setdefault(str(r.get("class") or ""), {"n": 0, "matched": 0, "failed": 0, "reworked": 0, "causes": {}})
+        s["n"] += 1
+        s["matched"] += bool(r.get("tests_pass")) == bool(r.get("claude_pass"))
+        if not r.get("tests_pass"):
+            s["failed"] += 1
+            cause = str(r.get("why") or "tests fail")
+            s["causes"][cause] = s["causes"].get(cause, 0) + 1
+        s["reworked"] += str(r.get("review") or "") == "changes needed"
+    for s in out.values():
+        s["rate"] = round(s["matched"] / s["n"], 3) if s["n"] else None
+    return out
+
+
+def per_model(rows):
+    """{model label: rollup(rows)} where the label is the family and size ('qwen 27b'): a 27B row and an 8B row never pool."""
+    by = collections.defaultdict(list)
+    for r in rows:
+        m = r.get("model") or {}
+        by[f"{m.get('family') or 'local'} {m.get('size') or ''}".strip()].append(r)
+    return {k: rollup(v) for k, v in sorted(by.items())}
+
+
+def _matched(s):
+    """True when a class's rollup is a match: MATCH_MIN or more rows and MATCH_RATE or more of them agree."""
+    return s["n"] >= MATCH_MIN and s["rate"] >= MATCH_RATE
+
+
+def weekly(rows):
+    """{week: rollup} over local_build_parity rows keyed by their 'week' (week_of at the event): one rollup per week, so a
+    class's match is read week by week. Each class's stats carry 'match', whether it matches Claude in that week."""
+    by = {}
+    for r in rows:
+        by.setdefault(str(r.get("week") or ""), []).append(r)
+    out = {}
+    for w, rs in sorted(by.items()):
+        roll = rollup(rs)
+        for s in roll.values():
+            s["match"] = _matched(s)
+        out[w] = roll
+    return out
+
+
+def matches(rows):
+    """The classes a local model matches Claude on: MATCH_MIN or more rows and MATCH_RATE or more of them agree."""
+    return sorted(k for k, s in rollup(rows).items() if _matched(s))
+
+
+def week_of(ts=None):
+    """ISO year-week of a time (the weekly rollup's key)."""
+    return time.strftime("%G-W%V", time.gmtime(ts or time.time()))
+
+
+def run(tid, lane_dir, tier, verify, server, rev="HEAD", out=None):
+    """Launch the niced shadow for a returned S lane, its cwd a throwaway worktree of rev (the lane's commit, never the
+    lane's own tree): (Popen, None) when started, or (None, reason) when skipped (the reason is logged by the caller). The
+    child runs in its own session, so a stopped caller does not take it down through the lane's group. out, a file the
+    child's stdout goes to (its tokens events), else nothing is kept."""
+    reason = skip_reason(tier, verify, server)
+    if reason:
+        return None, reason
+    if not (shutil.which("timeout") and shutil.which("nice")):  # no coreutils (macOS without them): no niced build, no tree
+        return None, "skipped: no timeout or nice"
+    try:
+        wt = throwaway(lane_dir, tid, rev)
+    except (OSError, subprocess.SubprocessError):
+        return None, "skipped: no throwaway worktree"
+    try:
+        proc = subprocess.Popen(argv(tid, sys.executable, c.PLUGIN_ROOT), cwd=wt, env=_clean_env(), stdin=subprocess.DEVNULL,
+                                stdout=out if out is not None else subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                start_new_session=True)
+    except OSError:  # the child never started: its tree is dropped here, not left for a reaper
+        _drop(lane_dir, wt)
+        return None, "skipped: no child"
+    proc.worktree = wt  # the shadow's tree, read back by the watcher that grades it
+    return proc, None
+
+
+def _drop(lane_dir, wt):
+    """Remove the shadow's worktree and its temp folder (the lane's own tree is never touched)."""
+    from sampo import lanepilot
+    lanepilot._g(lane_dir, "worktree", "remove", "--force", wt, proc=True)
+    shutil.rmtree(os.path.dirname(wt), ignore_errors=True)
+
+
+def tokens_used(path):
+    """The tokens the shadow spent: the last tokens event the child printed (total_in + total_out, both cumulative), read from
+    the file's tail; 0 when none is there. A count is only ever a number the child reported, never a guess."""
+    try:
+        with open(path, "rb") as fh:
+            fh.seek(0, os.SEEK_END)
+            fh.seek(max(0, fh.tell() - TAIL_BYTES))
+            lines = fh.read().decode("utf-8", "replace").splitlines()
+    except OSError:
+        return 0
+    total = 0
+    for line in lines:
+        try:
+            e = json.loads(line)
+        except ValueError:  # a line cut at the tail's start, or a plain text line
+            continue
+        if isinstance(e, dict) and e.get("event") == "tokens":
+            total = sum(v for v in (_count(e.get("total_in")), _count(e.get("total_out"))))
+    return total
+
+
+def _count(v):
+    """A token count the child reported: a positive whole number, else 0."""
+    return v if isinstance(v, int) and not isinstance(v, bool) and v > 0 else 0
+
+
+def _clean_env():
+    """The environment a shadow's tests run in: the path and locale only, no token or key the user's shell holds."""
+    return {k: os.environ[k] for k in ("PATH", "HOME", "LANG", "LC_ALL", "TMPDIR") if k in os.environ}
+
+
+def _rm_at(dfd, name):
+    """Remove name under the open folder dfd. Every step is relative to dfd and no link is followed: a link is unlinked,
+    its target never touched, so a path swapped for a link after a check cannot redirect the delete (review, T-7026)."""
+    if not stat.S_ISDIR(os.stat(name, dir_fd=dfd, follow_symlinks=False).st_mode):
+        os.unlink(name, dir_fd=dfd)
+        return
+    sub = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=dfd)
+    try:
+        for entry in os.listdir(sub):
+            _rm_at(sub, entry)
+    finally:
+        os.close(sub)
+    os.rmdir(name, dir_fd=dfd)
+
+
+def _clear_tests(wt):
+    """Remove the build's plugin/tests from the shadow's tree without ever following a link: a plugin or tests the build
+    committed as a symlink is unlinked, its target (a folder outside the tree) never touched; a real folder goes whole.
+    Each step is taken through the folder's open descriptor, so a link swapped in mid-way is never followed."""
+    try:
+        root = os.open(wt, os.O_RDONLY | os.O_DIRECTORY)
+    except OSError:
+        return
+    try:
+        try:
+            plugin = os.open("plugin", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=root)
+        except FileNotFoundError:
+            return
+        except OSError:  # a link or a file where plugin should be: unlinked whole
+            try:
+                _rm_at(root, "plugin")
+            except OSError:
+                pass
+            return
+        try:
+            _rm_at(plugin, "tests")
+        except OSError:  # a missing tests folder is nothing to clear (ignore_errors, as before)
+            pass
+        finally:
+            os.close(plugin)
+    finally:
+        os.close(root)
+
+
+def lane_tests(wt, tip):
+    """Put the lane's own test runner and test modules back in the shadow's tree, from tip (the lane's commit): a build's
+    edits or new files under plugin/tests never grade it. False when git cannot restore them (the build is not graded)."""
+    from sampo import lanepilot
+    _clear_tests(wt)  # every file the build left there, tracked or not
+    return lanepilot._g(wt, "checkout", tip, "--", "plugin/tests", proc=True).returncode == 0
+
+
+def grade(wt, verify, tip):
+    """(tests_pass, why): the verify's named test modules, run in the shadow's own tree with a clean environment in a
+    process group of their own (killed whole past GRADE_S). A build that made no commit past the lane's tip fails, and so
+    does one whose tests cannot be put back from the lane's commit (lane_tests): the runner it edited never grades it.
+    ponytail: the code under test is the shadow's own; a sandbox is the upgrade path."""
+    from sampo import lanepilot
+    head = lanepilot._g(wt, "rev-parse", "HEAD", proc=True).stdout.strip()
+    if not head or head == tip:
+        return False, "no commit"
+    return _run_named(wt, verify, tip)
+
+
+def claude_grade(wt, verify, tip):
+    """Claude's own side of the comparison (T-7026): the lane's tip, the shadow's tree reset to it, graded on the same named
+    tests. True or False is a measured verdict; None when the tip cannot be checked out or its tests cannot be restored, so
+    the row is no agreement either way (never a guessed pass)."""
+    from sampo import lanepilot
+    try:
+        if lanepilot._g(wt, "checkout", "--detach", "--force", tip, proc=True).returncode != 0:
+            return None
+    except Exception:  # noqa: BLE001 — an unreadable tip is an unmeasured Claude side, never a pass
+        return None
+    ok, why = _run_named(wt, verify, tip)
+    return None if why == "tests not restored" else ok
+
+
+def _run_named(wt, verify, tip):
+    """(tests_pass, why): the verify's named test modules run in wt from the lane's tip's runner, with a clean environment in
+    a process group of their own (killed whole past GRADE_S). Used for the shadow's build and for Claude's tip alike."""
+    words = shlex.split(str(verify or ""))
+    at = next((i for i, w in enumerate(words) if w.endswith("tests/run.py")), None)
+    if at is None:
+        return False, "no test command"
+    args = []
+    for w in words[at + 1:]:
+        if w in ("&&", "||", ";", "|"):
+            break
+        args.append(w)
+    if not lane_tests(wt, tip):
+        return False, "tests not restored"
+    home = tempfile.mkdtemp(prefix="shadow-home-")  # ponytail: the build's code runs unsandboxed; a fresh HOME keeps the user's secrets out of reach, a sandbox is the upgrade path
+    try:
+        proc = subprocess.Popen([sys.executable, "plugin/tests/run.py"] + args, cwd=wt, env=dict(_clean_env(), HOME=home),
+                                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                start_new_session=True)
+        try:
+            code = proc.wait(timeout=GRADE_S)
+        except subprocess.TimeoutExpired:
+            _kill_group(proc.pid)  # the run's whole group: its own children too
+            proc.wait()
+            return False, "timeout"
+        return code == 0, ""
+    finally:
+        shutil.rmtree(home, ignore_errors=True)
+
+
+def review(b, wt, tip):
+    """The local reviewer's verdict on the shadow's diff against the lane's tip (T-6089's lens path), '' when no local model
+    settles it or the diff is past the reviewer's prompt cap. Fails toward '': a verdict only ever comes from a local answer."""
+    from sampo import lanepilot
+    try:
+        diff = lanepilot._g(wt, "diff", tip, "HEAD", proc=True).stdout
+        if not diff.strip() or len(diff) > lanepilot.LOCAL_PROMPT_CAP:
+            return ""
+        verdict, _ = lanepilot.local_review(f"Task {b.id}: the shadow build of this lane's brief.", "correctness", diff)
+        return str(verdict or "")
+    except Exception:  # noqa: BLE001 — an unreachable reviewer is no verdict, never a failure of the shadow
+        return ""
+
+
+def files_overlap(main, tip, wt):
+    """The share of the lane's files the shadow also touched (0.0 when the lane's own diff cannot be read)."""
+    from sampo import lanepilot
+    lane, _ = lanepilot.lane_diff(main, tip)
+    if not lane:
+        return 0.0
+    shadow = {x for x in lanepilot._g(wt, "diff", "--name-only", tip, "HEAD", proc=True).stdout.splitlines() if x}
+    return len(shadow & set(lane)) / len(set(lane))
+
+
+def skip_log(p, b, reason):
+    """The skip's one line: local_build_skipped with the reason (a busy or absent server, a lane that is not an S task)."""
+    return c.log_event(p, "local_build_skipped", task=b.id, data={"reason": reason, "class": f"{b.tier}/{b.type}"})
+
+
+def launch(p, b, main, tip, server=None):
+    """Start the shadow for a lane the pilot has just accepted (T-3117). The caller never waits: a skip is logged as
+    local_build_skipped with its reason; a start forks a detached watcher that runs the niced child in a throwaway worktree
+    of the lane's tip, waits for it, grades it by the verify's named tests, and logs the one local_build_parity event.
+    Returns the skip reason, or '' when the watcher started."""
+    verify = next((v for _, v in b.verify_cmds() if v), "")
+    reason = skip_reason(b.tier, verify, server or server_state())
+    if reason:
+        skip_log(p, b, reason)
+        return reason
+    pid = os.fork()
+    if pid:  # the caller: the watcher is its child's problem, not the lane's
+        return ""
+    try:  # the watcher: a session of its own, no stdio shared with the lane's caller
+        os.setsid()
+        devnull = os.open(os.devnull, os.O_RDWR)
+        for fd in (0, 1, 2):
+            os.dup2(devnull, fd)
+        # the lane's open files (a project lock is an flock on one) must not stay held for the whole build: close them all
+        os.closerange(3, 65536)
+        _watch(p, b, main, tip, verify)
+    except Exception:  # noqa: BLE001 — a failing watcher is no lane's failure: the verdict never depends on the shadow
+        pass
+    finally:
+        os._exit(0)
+
+
+def _kill_group(pid):
+    """SIGKILL the shadow's session (its group id is the child's pid); none left is fine. A stubbed pid is never signalled."""
+    if not (isinstance(pid, int) and pid > 1):
+        return
+    try:
+        os.killpg(pid, signal.SIGKILL)
+    except OSError:
+        pass
+
+
+def _reap_group(proc):
+    """Wait for the shadow's child, then kill whatever its session still runs, so a process the build left behind never
+    writes into the tree the grade runs in (review, T-7026). With waitid the child is waited for without reaping (WNOWAIT),
+    so its pid, the group's id, cannot be reused before the kill. A stubbed or non-int pid is never signalled."""
+    pid = proc.pid
+    if not (isinstance(pid, int) and pid > 1):
+        proc.wait()
+        return
+    if hasattr(os, "waitid"):
+        os.waitid(os.P_PID, pid, os.WEXITED | os.WNOWAIT)
+        _kill_group(pid)
+        proc.wait()
+    else:
+        proc.wait()
+        _kill_group(pid)
+
+
+def _watch(p, b, main, tip, verify):
+    """The watcher's whole job: start the niced build (run), wait for it, grade it, log the event, drop the throwaway tree."""
+    t0 = time.time()
+    model = served_model() or LOCAL_MODEL  # the name the idle server serves, read before the child starts (labelled only)
+    fd, out = tempfile.mkstemp(prefix="shadow-out-")  # the child's stdout: its tokens events, read after it ends
+    try:
+        with os.fdopen(fd, "w") as fh:
+            # the server is probed again here, not assumed: one gone since launch's probe is skipped, never graded as a failure
+            proc, why = run(b.id, main, b.tier, verify, server_state(), rev=tip, out=fh)
+        if proc is None:
+            return skip_log(p, b, why)
+        wt = proc.worktree
+        try:
+            _reap_group(proc)
+            ok, why = grade(wt, verify, tip)
+            rev = review(b, wt, tip)  # both read the build's diff, so they run before the tree is reset to Claude's tip
+            overlap = files_overlap(main, tip, wt)
+            claude = claude_grade(wt, verify, tip)  # Claude's side measured on the same named tests, never assumed
+            data = event_data(task=b.id, cls=f"{b.tier}/{b.type}", model=model, tests_pass=ok, review=rev,
+                              wall_s=time.time() - t0, tokens=tokens_used(out), files_overlap=overlap,
+                              claude_pass=claude, week=week_of(), why=why)
+            return record(p, data)
+        finally:
+            _drop(main, wt)
+    finally:
+        try:
+            os.remove(out)
+        except OSError:
+            pass

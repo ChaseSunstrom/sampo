@@ -44,6 +44,10 @@ class PilotCase(LandCase):
             f.write(STUB)
         os.chmod(os.path.join(bindir, "claude"), 0o755)
         self.log = os.path.join(self.tmp, "stub.log")
+        from unittest import mock  # T-7026: no shadow local build starts from a pilot test (a live local server would fork one)
+        shadow_patch = mock.patch("sampo.shadow.launch")
+        shadow_patch.start()
+        self.addCleanup(shadow_patch.stop)
         # T-6089: no local model here unless a test names one (LocalReviewCase): the older pilot tests read with Claude alone
         env = {"PATH": bindir + os.pathsep + os.environ["PATH"], "STUB_LOG": self.log, "FOREMAN_NO_BACKGROUND": "1",
                "FOREMAN_NO_LOCAL_MODELS": "1"}
