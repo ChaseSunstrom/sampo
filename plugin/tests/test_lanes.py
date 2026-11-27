@@ -2642,6 +2642,80 @@ class Lanes(ForemanTestCase):
         self.assertEqual(lanes._shown("a\x9bb.py"), "a\\x9bb.py")
 
 
+class StaleBuilderStamp(ForemanTestCase):  # T-6977: a stamp days old, no lane, no live builder, never blocks a brief
+    def setUp(self):
+        super().setUp()
+        self.fm("init")
+        self.fm("lane", "max", "3")
+
+    def stamped(self, title, hours):
+        tid = first(self.fm("task", "new", title, "--type", "FEATURE", "--tier", "S", "--ac", "ok :: true",
+                            "--step", "s", "--json").stdout)["id"]
+        p = c.find_project(self.repo)
+        b = c.find_brief(p, tid)
+        b.meta["builder"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - hours * 3600))
+        c.save_brief(p, b)
+        return tid
+
+    def test_a_stamp_days_old_with_no_lane_is_briefable_again_and_a_fresh_one_is_not(self):
+        old, fresh = self.stamped("Stale stamp", 7), self.stamped("Fresh stamp", 0)  # 7 h: past the 6 h default, not just any window
+        out = json.loads(self.fm("lane", "brief", "--ready", "--json").stdout)
+        skipped = {x["id"]: x["reason"] for x in out["skipped"]}
+        self.assertIn(old, {x["id"] for x in out["briefed"]}, "a launch that never happened does not block the brief")
+        self.assertNotIn("already briefed", skipped.get(old, ""))
+        self.assertIn("already briefed", skipped.get(fresh, ""), "a stamp just written is still a live builder")
+
+    def test_the_stale_window_is_FM_BRIEF_STALE_H_and_defaults_to_six_hours(self):
+        inside, outside = self.stamped("Five hours", 5), self.stamped("Seven hours", 7)
+        out = json.loads(self.fm("lane", "brief", "--ready", "--json").stdout)
+        skipped = {x["id"]: x["reason"] for x in out["skipped"]}
+        self.assertIn("already briefed", skipped[inside], "5 h is inside the 6 h default")
+        self.assertIn(outside, {x["id"] for x in out["briefed"]}, "7 h is past the 6 h default")
+        tid = self.stamped("Three hours again", 3)
+        with mock.patch.dict(os.environ, {"FM_BRIEF_STALE_H": "2"}):
+            out = json.loads(self.fm("lane", "brief", "--ready", "--json").stdout)
+        self.assertIn(tid, {x["id"] for x in out["briefed"]}, "a 2 h window makes a 3 h stamp stale")
+
+    def test_zero_or_negative_window_falls_back_and_a_fresh_stamp_survives_it(self):
+        tid = self.stamped("Three hours zero", 3)
+        fresh = self.stamped("A minute old", 1 / 60)
+        for window in ("0", "-1", "nan"):
+            with mock.patch.dict(os.environ, {"FM_BRIEF_STALE_H": window}):
+                out = json.loads(self.fm("lane", "brief", "--ready", "--json").stdout)
+            skipped = {x["id"]: x["reason"] for x in out["skipped"]}
+            self.assertIn("already briefed", skipped[tid], f"FM_BRIEF_STALE_H={window} keeps the 6 h default")
+            self.assertIn("already briefed", skipped[fresh], f"FM_BRIEF_STALE_H={window} never expires a fresh stamp")
+
+    def test_a_land_after_the_stamp_expires_it_once_the_grace_has_passed(self):
+        # T-6977: "after one land cycle": a stamp 3 h old (inside the window) with a land recorded after it is stale
+        tid = self.stamped("Land passed", 3)
+        p = c.find_project(self.repo)
+        c.log_event(p, "land_train", data={"land": "L1", "train": 1, "lanes": []})
+        out = json.loads(self.fm("lane", "brief", "--ready", "--json").stdout)
+        self.assertIn(tid, {x["id"] for x in out["briefed"]}, "a land after a 3 h stamp ends its launch's cycle")
+        # a fresh stamp with a land after it is still inside the grace: a launch starting during a land is not re-briefed
+        fresh = self.stamped("Land during launch", 0)
+        c.log_event(p, "land_train", data={"land": "L2", "train": 1, "lanes": []})
+        out = json.loads(self.fm("lane", "brief", "--ready", "--json").stdout)
+        self.assertIn("already briefed", {x["id"]: x["reason"] for x in out["skipped"]}[fresh],
+                      "a stamp inside the grace is a live launch even with a land after it")
+
+    def test_a_live_builder_process_keeps_its_stamp_past_the_window_and_after_a_land(self):
+        # T-6977 review: a builder still alive (its builder_proc) with no lane is not re-briefed, however old its stamp
+        from sampo import bus
+        tid = self.stamped("Live builder", 7)
+        p = c.find_project(self.repo)
+        info = bus._proc(os.getpid())
+        self.assertTrue(info, "this test process is readable in /proc")
+        b = c.find_brief(p, tid)
+        b.meta["builder_proc"] = f"{bus.host_id()}|{os.getpid()}|{info[1]}"
+        c.save_brief(p, b)
+        c.log_event(p, "land_train", data={"land": "L3", "train": 1, "lanes": []})
+        out = json.loads(self.fm("lane", "brief", "--ready", "--json").stdout)
+        self.assertIn("already briefed", {x["id"]: x["reason"] for x in out["skipped"]}[tid],
+                      "an alive builder is a live launch, not a stale stamp")
+
+
 class BriefCarriesSteers(ForemanTestCase):  # T-6354: a 'steer:' log line logged after planning reaches the builder's brief
     def setUp(self):
         super().setUp()

@@ -4924,6 +4924,49 @@ def _batch_refusal(err):
     return err
 
 
+LAND_GRACE_S = 30 * 60  # T-6977: no stamp is expired before this old, so a launch still starting is never re-briefed
+
+
+def _last_land_at(p):
+    """T-6977: when the newest land recorded its train (the ledger's land_train line), as epoch seconds; None when none."""
+    evs = c.ledger_tail(p, 3000, ["land_train"])
+    at = c.parse_ts(evs[-1].get("ts") or "") if evs else None
+    return at.timestamp() if at else None
+
+
+LIVE_BUILDER_CEIL_H = 24  # T-6977 review: a stamp whose builder process is alive stays fresh up to this age, then expires
+
+
+def _stale_stamp(b, landed=None):
+    """T-6977: a brief's builder stamp that no launch can still be behind. No lane and no return after the stamp, no
+    builder process alive (its builder_proc, up to LIVE_BUILDER_CEIL_H), and either one land cycle has passed since it
+    (a land recorded after the stamp, the stamp at least LAND_GRACE_S old) or it is older than FM_BRIEF_STALE_H hours
+    (default 6, never under LAND_GRACE_S): a launch that never happened (T-5733 and friends were stamped days ago and
+    stayed 'already briefed' forever). An unreadable stamp counts as old.
+    `landed` is _last_land_at(p). Never a sweep: the next brief overwrites the stamp, so a launch in flight is never
+    cleared under it."""
+    if b.meta.get("lane") or _builder_returned(b):
+        return False
+    from sampo import bus
+    try:
+        hours = float(os.environ.get("FM_BRIEF_STALE_H") or 6)
+    except ValueError:
+        hours = 6.0
+    if not hours > 0:  # zero, negative or nan: the default window, never "everything is stale"
+        hours = 6.0
+    hours = max(hours, LAND_GRACE_S / 3600)
+    at = c.parse_ts(b.meta.get("builder") or "")
+    age = time.time() - at.timestamp() if at else None
+    if b.meta.get("builder_proc") and bus.proc_state(b.meta["builder_proc"]) == "alive" \
+            and (age is None or age < LIVE_BUILDER_CEIL_H * 3600):
+        return False  # a builder process still runs: its launch is live, whatever the stamp's age
+    if not at:
+        return True
+    if age > hours * 3600:
+        return True
+    return landed is not None and landed > at.timestamp() and age >= LAND_GRACE_S
+
+
 def _slots(p, briefs, exclude=None):
     """T-3135, T-3145: the builders out, as (working, waiting). A lane whose builder returned (commits, clean tree, no
     live builder) or said so waits on a merge, not a slot. `exclude` leaves one task out (its own brief)."""
@@ -5030,6 +5073,7 @@ def brief_ready(p, args):
     limit = free if args.limit is None else min(free, args.limit)
 
     stk = {}  # task id -> its stack_base answer, read once per task (T-5725 review)
+    landed = _last_land_at(p) if any(x.meta.get("builder") for x in briefs) else None  # T-6977: read once per batch
 
     def not_ready(b):  # None when ready, else the reason it is not
         if c.is_big(b):
@@ -5038,7 +5082,7 @@ def brief_ready(p, args):
             return "an L task stays in the main thread"
         if b.meta.get("lane") or c.held_elsewhere(b):
             return f"has an open lane{' ' + b.meta['lane'] if b.meta.get('lane') else ''}"
-        if b.meta.get("builder"):
+        if b.meta.get("builder") and not _stale_stamp(b, landed):
             return "already briefed"
         if b.meta.get("batched_in"):
             return f"batched into {b.meta['batched_in']}"
