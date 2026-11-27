@@ -334,6 +334,7 @@ One line per module, so two changes to different modules never touch the same li
 - `fmvsearch` (T-3010: a shim for `sampo.vsearch`, the policy of `sampo code --search N|auto` and… [→ files-lib-4](docs/map/files-lib-4.md)
 - `fmwatch` (`sampo ui --demo`: a canned view from `ui-demo.json` with every key… [→ files-lib-4](docs/map/files-lib-4.md)
 - `fmmodelup` (T-3742: `sampo models`), models stay newest and best: settings keep an alias, a refusal fallback… [→ files-lib-4](docs/map/files-lib-4.md)
+- `fmsentinel` (T-7060, `sampo/sentinel.py`, verb `sampo pipewatch run|once|status`): the pipeline's event watcher: the runner's journal by cursor, land.log and hooks.log by byte offset, the unit, the land process and the disk, each poll every 3 s with no model call; a breakage is folded, run through its kind's remedy slot, then mailed and woken at most once per 5 min; paused holds it
 - `fmkeeper` (T-5769: `sampo keeper [--dry]`, the context keeper: an idle lead at a task boundary over 60% is typed… [→ files-lib-4](docs/map/files-lib-4.md)
 - `fmtmuxpane` (T-5769: the one place that types into a tmux pane: idle check, Claude Code check, safe send… [→ files-lib-4](docs/map/files-lib-4.md)
 - `fmwhich` (T-1699: `sampo which TASK`, the skills, playbooks and commands that… [→ files-lib-8](docs/map/files-lib-8.md)

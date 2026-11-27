@@ -13392,6 +13392,16 @@ def _build_parser(only=None):
     s.add_argument("--follow", action="store_true", help="list/show: keep printing as sessions change")
     s.add_argument("--interval", type=float, default=0.5, help="--follow: seconds between checks")
     s.add_argument("--model", help="send: the model for the continuation")
+    s = add("pipewatch", lazy("sampo.sentinel", "cmd_pipewatch"), tier=("Running elsewhere", 1140), help="the pipeline's "
+            "watcher (T-7060): run polls the runner's journal, land.log, hooks.log, the runner unit, the land process and "
+            "the disk every 3 s, mails and wakes the lead on a breakage (folded, one wake per 5 min); once: one pass, "
+            "printed; status: the state it keeps. Healthy, it calls no model and wakes no session")
+    s.add_argument("action", nargs="?", default="status", choices=["run", "once", "status"])
+    s.add_argument("--unit", default="sampo-run-foreman", help="the runner's systemd user unit (default: sampo-run-foreman)")
+    s.add_argument("--lead", metavar="SID", help="the lead's session id (default: SAMPO_LEAD_SID, else the project's newest "
+                   "live tmux session)")
+    s.add_argument("--land-pid", type=int, metavar="PID", help="the land process to watch: mailed when it is gone while "
+                   "lanes wait")
     s = add("run", lazy("sampo.serve", "cmd_run"), tier=("Running elsewhere", 1150), help="work the queue in fresh claude -p sessions, one task each")
     s.add_argument("--max", type=int, default=10, help="tasks to finish before stopping")
     s.add_argument("--parallel", type=int, default=1, help="independent S/M tasks with disjoint scopes at once, each in "
