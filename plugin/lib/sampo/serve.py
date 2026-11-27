@@ -531,6 +531,16 @@ def _failover(p, b, agent):
 PARALLEL_MAX = 3  # T-0167: lanes at once at most (each is a full session: usage adds up)
 WIDE_ENTRIES = 20  # T-6412: a scope naming a folder with more entries than this is wide: the rolling pool starts it last, alone
 LOAD_RETRY_S, LOAD_TRIES = 30, 20  # T-3294: a loaded host holds a lane back: asked again every 30 s, 10 min with nothing running
+# T-7190: a head no lane takes now (deps open, not yet planned) yields to the next head, up to this many a pick (its files
+# are not held: what it waits on is not a lane's files); free slots are picked again this often while lanes run, since a
+# land, a closed dependency or an expired planning gap outside the pool frees work that no lane exit announces
+PICK_SCAN_MAX, REPICK_S = 32, 300
+
+
+def _wait_timeout(deferred, free_now):
+    """T-7190: how long the pool waits for a lane to end: LOAD_RETRY_S on a loaded host, REPICK_S with a slot free (a
+    land or a closed dependency outside the pool frees work no lane exit announces), else until a lane ends (None)."""
+    return LOAD_RETRY_S if deferred else REPICK_S if free_now else None
 FM_BIN = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(os.path.dirname(__file__)))), "bin", "fm")
 
 
@@ -662,6 +672,9 @@ def _lane_gaps(p, b, autonomy):
     return c.plan_gaps(b, autonomy, p.root)
 
 
+LANE_TIERS = ("S", "M", "L")  # T-7190: builders take every tier; only a big one (XL and up) is split into children first
+
+
 def _batch(p, head, skip, n, running=None, landing=True):
     """T-0167: head plus queued tasks that can't collide with it or each other: S or M, planned, explicit scopes that
     are pairwise disjoint, nothing unfinished they depend on, nothing waiting on the user. One task: run as before.
@@ -675,7 +688,7 @@ def _batch(p, head, skip, n, running=None, landing=True):
     pending, autonomy = c.pending_tasks(meta), c.effective_autonomy(p, meta)
 
     def free(b):
-        return (b.tier in ("S", "M") and b.status == "planned" and b.meta.get("scope") and b.id not in skip
+        return (b.tier in LANE_TIERS and b.status == "planned" and b.meta.get("scope") and b.id not in skip
                 and not c.waits_on_user(b, pending, autonomy, p.root)
                 and all(d in by_id and by_id[d].status in c.CLOSED for d in c._deps(b))  # T-0383: inferred too
                 # T-7053: a lane takes only a plan its lane start takes; the pool skips the rest, naming the gap
@@ -759,10 +772,10 @@ def _plan_doc(text):
 
 
 def _unplannable(b, p=None):
-    """T-7054: the gap that keeps b from a planning call (L tier, unplanned; with p, a plan gap the lane start would
-    refuse, T-7053: a planner fills a scope, not a plan), or '' when a call can plan it."""
-    if b.tier not in ("S", "M"):
-        return f"{b.id}: L tier: split it into S or M children before a lane can take it"
+    """T-7054: the gap that keeps b from a planning call (a big tier, unplanned; with p, a plan gap the lane start would
+    refuse, T-7053: a planner fills a scope, not a plan), or '' when a call can plan it. T-7190: L is planned like M."""
+    if b.tier not in LANE_TIERS:
+        return f"{b.id}: {b.tier or 'unknown'} tier: split it into S, M or L children before a lane can take it"
     if b.status != "planned":
         return f"{b.id}: unplanned ({b.status}): run sampo task plan {b.id} first"
     gaps = _lane_gaps(p, b, c.effective_autonomy(p)) if p is not None else []
@@ -853,7 +866,7 @@ def plan_head(p, b, ask=None):
     """T-6426: the planning pass for the queued task b that a free slot would take. A planned S or M task with no scope
     gets one cheap call (ask(prompt) -> the reply's text; Haiku by default): the tracked files the reply names, which git
     lists, become its scope and its verify commands its plan_verify, so the picker can take it. Returns '' when b has a
-    scope now, else the one concrete gap that keeps it off a lane (L tier, unplanned, no tracked file named, a failed
+    scope now, else the one concrete gap that keeps it off a lane (a big tier, unplanned, no tracked file named, a failed
     call). A gap writes nothing."""
     gap = _unplannable(b, p)
     if gap or b.meta.get("scope"):
@@ -910,7 +923,7 @@ def _plan_group(p, head, every, skip, k):
     for b in c.order_queue(briefs)[0]:
         if len(group) >= cap:
             break
-        if (b.id != head.id and b.id not in skip and b.tier in ("S", "M") and b.status == "planned"
+        if (b.id != head.id and b.id not in skip and b.tier in LANE_TIERS and b.status == "planned"
                 and not b.meta.get("scope") and not c.waits_on_user(b, pending, autonomy, p.root)
                 and all(d in by_id and by_id[d].status in c.CLOSED for d in c._deps(b))):
             group.append(b)
@@ -946,7 +959,7 @@ def _held_back(p, skip, running):
     for b in c.order_queue(c.lane_view(briefs, p.lane))[0]:
         if b.id in run_ids:
             continue
-        why = ("held this run" if b.id in skip else "L tier" if b.tier not in ("S", "M")
+        why = ("held this run" if b.id in skip else "big tier" if b.tier not in LANE_TIERS
                else "unplanned" if b.status != "planned" else "no scope" if not b.meta.get("scope")
                else "waits on you" if c.waits_on_user(b, pending, autonomy, p.root)
                else "deps open" if not all(d in by_id and by_id[d].status in c.CLOSED for d in c._deps(b))
@@ -1398,6 +1411,7 @@ def _run_pool(p, args, models, log, skip, told, fit, n, left, fails=0):
     gapped = {}  # T-7148: {task id: when the planning pass left it unscoped}; _replan_due frees it again
     retry_note = f"planned again in {PLAN_RETRY // 60} min, or once it has a scope"
     slot_s = idle_s = 0.0  # T-6434: the pool's slot seconds, and those no lane held
+    yielded = set()  # T-7190: heads this pick passed over (no lane takes them yet), so the next head gets the slot
 
     def ph(tid):
         return phases.setdefault(tid, dict.fromkeys(PHASES, 0.0))
@@ -1427,7 +1441,7 @@ def _run_pool(p, args, models, log, skip, told, fit, n, left, fails=0):
                     planned.discard(tid)
                 waiting = {b.id for b in every if unmerged & set(c._deps(b))}
                 skip.update(b.id for b in every if unlanded & set(c._deps(b)))  # kept, not merged: held for the run
-                avoid = skip | {b.id for b in running} | done_ids | waiting | resumed
+                avoid = skip | {b.id for b in running} | done_ids | waiting | resumed | yielded
                 head = _next_runnable(p, avoid, told, fit) if room > 0 and not deferred else None
                 if head:
                     first_seen.setdefault(head.id, time.monotonic())  # T-6434: its wait starts when it first heads the queue
@@ -1470,9 +1484,14 @@ def _run_pool(p, args, models, log, skip, told, fit, n, left, fails=0):
                     print(f"{head.id}: no lane can take it ({gap or 'needs S/M, planned, a scope, nothing pending'}); "
                           + (retry_note if head.id in gapped else "skipped this run"), flush=True)
                     continue
+                if room > 0 and head and not batch and len(yielded) < PICK_SCAN_MAX:
+                    # T-7190: a head no lane takes yet (deps open, or now planned but not free) yields the slot to the
+                    # next head, which the planning pass also reaches; before, the pool slept until a lane ended
+                    yielded.add(head.id)
+                    continue
                 if room > 0 and not batch:  # T-6487: a free slot nothing fills says why, once per change
                     try:
-                        held = _held_back(p, avoid, running)
+                        held = _held_back(p, avoid - yielded, running)
                     except Exception as e:  # noqa: BLE001 - a tally never stops the run
                         held = f"unreadable ({type(e).__name__})"
                     if held != last_held:
@@ -1498,8 +1517,12 @@ def _run_pool(p, args, models, log, skip, told, fit, n, left, fails=0):
                 continue
             idle = 0
             t_w, live_n = time.monotonic(), len(live)
-            done, _ = wait(list(live) + list(merging), timeout=LOAD_RETRY_S if deferred else None,
+            # T-7190: with a slot free, pick again every REPICK_S: a land, a closed dependency or an expired planning
+            # gap frees work that no lane exit announces (before, a free slot slept until a lane ended)
+            free_now = min(n - len(live), left - finished - len(live) - len(merging)) > 0
+            done, _ = wait(list(live) + list(merging), timeout=_wait_timeout(deferred, free_now),
                            return_when=FIRST_COMPLETED)
+            yielded.clear()  # the heads passed over are looked at again after each wakeup
             dt = time.monotonic() - t_w  # T-6434: the slots' time over this wait, and the part no session held
             slot_s += n * dt
             idle_s += max(0, n - live_n) * dt

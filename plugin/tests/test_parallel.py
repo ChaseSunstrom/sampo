@@ -371,6 +371,30 @@ class Parallel(ForemanTestCase):
                          "one session, on the start that ran")
         self.assertNotEqual(c.find_brief(c.find_project(self.repo), "T-0001").status, "blocked", out)
 
+    def test_a_head_no_lane_takes_yet_yields_its_slot_to_the_next_task(self):
+        # T-7190: the queue's head waits on a blocked task; the pool used to start nothing behind it (with lanes running
+        # it slept until one ended), though the task after it was free: 1-2 of 16 slots busy overnight
+        from unittest import mock
+        from sampo import serve
+        self.task("needs base", "work-T-0001.txt")
+        self.task("other", "work-T-0002.txt")
+        self.task("base", "work-T-0003.txt")
+        self.fm("task", "set", "T-0001", "depends_on=T-0003")
+        self.fm("task", "block", "T-0003", "waits on a vendor fix")
+        with mock.patch.object(serve, "PICK_SCAN_MAX", 0):  # no yield: the old pool
+            done, out = self.run_pool(self.slow_merge(0), n=2, left=3)
+        self.assertEqual(done, 0, out)
+        done, out = self.run_pool(self.slow_merge(0), n=2, left=3)
+        self.assertEqual(done, 1, out)
+        self.assertEqual([t for mark, t in self.order() if mark == "start"], ["T-0002"], out)
+
+    def test_a_free_slot_is_picked_again_on_a_timer_while_lanes_run(self):
+        # T-7190: a land or a closed dependency outside the pool frees work no lane exit announces
+        from sampo import serve
+        self.assertEqual(serve._wait_timeout(True, True), serve.LOAD_RETRY_S)  # a loaded host asks again soon
+        self.assertEqual(serve._wait_timeout(False, True), serve.REPICK_S)
+        self.assertIsNone(serve._wait_timeout(False, False))  # every slot busy: a lane's end is the next event
+
     def test_a_lane_start_that_stays_busy_is_held_this_run_never_blocked(self):
         from unittest import mock
         from sampo import core as c
@@ -816,7 +840,7 @@ class HeldBack(ForemanTestCase):
         running = [c.find_brief(p, "T-0001")]
         held = serve._held_back(p, set(), running)
         self.assertIn("1 no scope", held)
-        self.assertIn("1 L tier", held)
+        self.assertIn("1 waits on you", held)  # T-7190: an L task is lane-able; unapproved, it waits on its plan's yes
         self.assertIn("1 files overlap a lane", held)
         self.assertNotIn("T-0001", held)
         self.assertIn("1 held this run", serve._held_back(p, {"T-0002"}, running))

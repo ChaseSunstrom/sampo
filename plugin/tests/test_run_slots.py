@@ -56,11 +56,12 @@ class Starve(SampoTestCase):
         self.assertIn("no scope", sserve.plan_head(self.p, self.brief(tid), ask=lambda prompt: reply))
         self.assertFalse(self.brief(tid).meta.get("scope"))
 
-    def test_an_L_task_names_its_gap_without_a_call(self):
-        tid = self.task("big rewrite", "--tier", "L")
+    def test_a_big_task_names_its_gap_without_a_call(self):  # T-7190: an L task is planned like an M one
+        from types import SimpleNamespace as NS
         calls = []
-        gap = sserve.plan_head(self.p, self.brief(tid), ask=lambda prompt: calls.append(prompt) or SERVE_REPLY)
-        self.assertIn("L tier", gap)
+        big = NS(id="T-9", tier="XL", status="planned", meta={}, title="big rewrite", sections=[])
+        gap = sserve.plan_head(self.p, big, ask=lambda prompt: calls.append(prompt) or SERVE_REPLY)
+        self.assertIn("XL tier", gap)
         self.assertEqual(calls, [])
 
     def test_an_unplanned_task_names_its_gap_without_a_call(self):

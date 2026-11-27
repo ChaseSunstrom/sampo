@@ -598,10 +598,10 @@ class NightInstall(ServeCase):  # T-2357: night and tick timers staged, asked on
 
 
 class PlanGate(RunCase):  # T-7053: the pool takes only what core.plan_gaps lets a lane start; the rest is skipped naming the gap
-    def task(self, title, approach=True):
+    def task(self, title, approach=True, tier="M"):
         from helpers import valid_m_plan
         interpretation, plan = valid_m_plan()
-        args = ["task", "new", title, "--type", "FEATURE", "--tier", "M", "--interpretation", interpretation,
+        args = ["task", "new", title, "--type", "FEATURE", "--tier", tier, "--interpretation", interpretation,
                 "--ac", "works :: true", "--step", "fix it", "--scope", "x.py", "--json"]
         if approach:
             args += ["--approach", plan]
@@ -626,6 +626,20 @@ class PlanGate(RunCase):  # T-7053: the pool takes only what core.plan_gaps lets
         self.assertEqual([b.id for b in sserve._batch(p, c.find_brief(p, gappy), set(), 2, [])], [])
         self.assertEqual([b.id for b in sserve._batch(p, c.find_brief(p, whole), set(), 2)], [whole],
                          "T-7053 review: a gapped task is no batch member, even when the pool's running is omitted")
+
+    def test_LaneTiers_an_L_task_is_planned_and_picked_like_an_M_one_a_bigger_one_is_held(self):  # T-7190
+        from types import SimpleNamespace as NS
+        large = self.task("Whole L", tier="L")
+        self.fm("task", "set", large, "--section", "Risks and rollback", "--text", "a bad merge: revert it")
+        self.fm("task", "set", large, "--section", "Build vs reuse", "--text", "reuses the lane pool")
+        self.fm("task", "set", large, "approved=true")  # standard autonomy approves an L plan; full self-approves
+        p = c.find_project(self.repo)
+        self.assertEqual(sserve._unplannable(c.find_brief(p, large), p), "", "an L task takes a planning call")
+        self.assertEqual([b.id for b in sserve._batch(p, c.find_brief(p, large), set(), 2, [])], [large],
+                         "builders take every tier: the pool starts an L task as it does an M one")
+        self.assertNotIn("L tier", sserve._held_back(p, set(), []))
+        self.assertIn("XL tier", sserve._unplannable(NS(id="T-9", tier="XL", status="planned", meta={})),
+                      "a big task is still split into children before a lane takes it")
 
     def test_the_pool_takes_a_plan_the_lane_start_takes(self):
         whole = self.task("Whole")
@@ -1218,13 +1232,13 @@ class PlanHeads(RunCase):
         self.assertEqual(sserve._replan_due(gapped, every, 100.0), {"T-1", "T-3"},
                          "scoped since its gap, or its gap is PLAN_RETRY old: planned again, not held for the run")
 
-    def test_PlanHeads_a_scoped_or_L_head_takes_no_call_and_is_not_in_the_prompt(self):
+    def test_PlanHeads_a_scoped_or_big_head_takes_no_call_and_is_not_in_the_prompt(self):
+        from types import SimpleNamespace as NS
         ids, briefs = self.heads(1)
-        big = self.ptask("big rewrite", "--tier", "L")
+        big = NS(id="T-9", tier="XL", status="planned", meta={}, title="big rewrite", sections=[])  # T-7190: L is planned now
         calls = []
-        gaps = sserve.plan_heads(self.p, [c.find_brief(self.p, big)],
-                                 ask=lambda prompt: calls.append(prompt) or "{}")
-        self.assertIn("L tier", gaps[big])
+        gaps = sserve.plan_heads(self.p, [big], ask=lambda prompt: calls.append(prompt) or "{}")
+        self.assertIn("XL tier", gaps["T-9"])
         self.assertEqual(calls, [])
 
     def test_PlanHeads_a_pool_pass_plans_the_head_then_the_next_unscoped_queued_tasks_up_to_its_free_slots(self):
