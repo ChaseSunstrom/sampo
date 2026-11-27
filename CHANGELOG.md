@@ -10,6 +10,7 @@
 - **Moons at scale.** `sampo moons grow` fills a grid of 10,000 candidate moons, and a cheap-first funnel (dedupe, kill test, tier, novelty) and families cut them down to the few worth a moon page.
 
 ### Everything else
+- An Agent or Workflow launch that names no type or model runs on Haiku in bypassPermissions (Opus only with a purpose: ui stamp) and is denied with the model to add in other modes (T-6308).
 - Confined builder sessions are refused writes into Sampo's scratch root, fork-server folders and other lanes' worktrees, not only into the main checkout (T-6189).
 - Already-true close: a -k word counts only as an added test or class definition; whole-file runs are judged by a model; -k names are searched in test files only (T-6361).
 - Logo and media claims current: foreman.svg links to the Runestone icon, the orphan poster.jpg goes, and a test pins the pane glyphs, the site asset rules and the README lengths (T-5283).
