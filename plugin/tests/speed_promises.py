@@ -18,6 +18,7 @@ import statistics
 import subprocess
 import sys
 import tempfile
+import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -87,13 +88,31 @@ def run_cpu(argv, cwd, env, timeout=120):
     return (after.ru_utime - before.ru_utime + after.ru_stime - before.ru_stime) * 1000, p
 
 
-def hook_bench_skip(env):
-    """T-4727: why the live hook wall-time bench does not run here, or None. A hosted CI runner is a shared box running the
-    suite four jobs at a time: its hook p95 read 183.8 ms against 150 on one sample, and says nothing about the code. The
-    workflow's step name says the hook bench stays local (sampo's own gate and `sampo doctor` run it on the developer's box)."""
-    if env.get("GITHUB_ACTIONS"):
-        return "the hook wall-time bench stays local: a shared CI runner's speed is not the hook's"
-    return None
+RUNNER_MIN, RUNNER_MAX = 1.0, 3.0  # the runner factor's bounds: never tighter than the dev box, never more than 3x slack
+CALIB_N = 2_000_000  # the calibration loop: pure python, the same work every run
+CALIB_REF_MS = 80.0  # the loop's CPU ms on the dev box (an estimate: measure it on the dev box and set it here)
+
+
+def calibrate_ms(loops=3):
+    """CPU ms of the fixed calibration loop, the best of `loops` short runs: noise only ever makes a run read slow."""
+    best = None
+    for _ in range(loops):
+        t = time.process_time()
+        x = 0
+        for i in range(CALIB_N):
+            x += i
+        ms = (time.process_time() - t) * 1000
+        best = ms if best is None else min(best, ms)
+    return best
+
+
+def runner_factor(env, calib=calibrate_ms):
+    """T-4137: how much slower this box is than the dev box, from the calibration loop, bounded to [1, 3]. Off CI it is 1:
+    the budget stays the promise. On a hosted runner the hook budgets scale by it, so runner noise does not fail them, and
+    a real regression of more than 3x the budget still fails there."""
+    if not env.get("GITHUB_ACTIONS"):
+        return 1.0
+    return min(RUNNER_MAX, max(RUNNER_MIN, calib() / CALIB_REF_MS))
 
 
 def check(promises, runs, timer):
@@ -116,9 +135,10 @@ def check(promises, runs, timer):
     return rows
 
 
-def hook_check(runs=5, labels=None):
+def hook_check(runs=5, labels=None, factor=1.0):
     """Hook rows: bench_hooks.run_bench times each fixture in its own scratch project, and each row is judged against its
-    budget here (bench_hooks.within: wall p95, or the CPU median on a busy box). labels: the paths to time (default all)."""
+    budget here (bench_hooks.within: wall p95, or the CPU median on a busy box). labels: the paths to time (default all).
+    factor: the runner factor (runner_factor), which scales each budget."""
     want = [p for p in HOOK_PROMISES if labels is None or p in labels]
     fixtures = {HOOK_PROMISES[p] for p in want}
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as home, scrubbed_environ(home):
@@ -127,8 +147,9 @@ def hook_check(runs=5, labels=None):
     rows = []
     for p in want:
         r = res[HOOK_PROMISES[p]]
-        budget = budgets[p]
+        budget = budgets[p] * factor
         rows.append({"path": p, "p95_ms": r["p95"], "cpu_p95_ms": r["cpu_p95"], "budget_ms": budget, "load": r["load"],
+                     "factor": factor,
                      "ok": bench_hooks.within(r["p95"], r["cpu_p95"], budget, r["load"], r.get("cpu_p50"),
                                               r.get("pressure", 0.0)),  # T-4056: as run_bench judged it (T-4029)
                      "window": 1})
@@ -141,7 +162,8 @@ def settle(rows, measure):
     failing = [r["path"] for r in rows if not r["ok"]]
     if not failing:
         return rows
-    again = {r["path"]: dict(r, window=2) for r in measure(failing, SECOND_RUNS)}
+    first = {r["path"]: r for r in rows}
+    again = {r["path"]: dict(r, window=2, first=first[r["path"]]) for r in measure(failing, SECOND_RUNS)}
     return [again.get(r["path"], r) for r in rows]
 
 
@@ -152,7 +174,12 @@ def report(rows):
         if r["ok"]:
             continue
         if "budget_ms" in r:
-            out.append(f"{r['path']}: p95 {r['p95_ms']:g} ms over its {r['budget_ms']:g} ms budget")
+            line = f"{r['path']}: p95 {r['p95_ms']:g} ms over its {r['budget_ms']:g} ms budget"
+            if r.get("factor", 1.0) != 1.0:
+                line += f" (runner factor {r['factor']:g}, unscaled {r['budget_ms'] / r['factor']:g} ms)"
+            if "first" in r:
+                line += f"; both windows: {r['first']['p95_ms']:g} ms, then {r['p95_ms']:g} ms"
+            out.append(line)
         else:
             out.append(f"{r['path']}: {r['ratio']:.1f}x bare python (promise {r['max_ratio']:g}x; "
                        f"median {r['median_cpu_ms']:g} ms CPU vs bare {r['bare_cpu_ms']:g} ms)")
@@ -176,7 +203,8 @@ def main():
         repo, env = scratch_project(tmp)
         timer = live_timer(repo, env, PROMISES)
         rows = settle(check(PROMISES, runs, timer), lambda names, n: check({k: PROMISES[k] for k in names}, n, timer))
-    rows += settle(hook_check(runs), lambda labels, n: hook_check(n, labels))
+    factor = runner_factor(os.environ)
+    rows += settle(hook_check(runs, factor=factor), lambda labels, n: hook_check(n, labels, factor=factor))
     for r in rows:
         mark = "ok" if r["ok"] else "OVER"
         if "budget_ms" in r:

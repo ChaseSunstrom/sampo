@@ -179,22 +179,54 @@ class Table(unittest.TestCase):
             self.assertFalse(sp.hook_check(5)[0]["ok"], "a regression in CPU time still fails")
 
 
-class SharedRunner(unittest.TestCase):
-    def test_the_hook_wall_bench_is_skipped_on_a_hosted_ci_runner_and_runs_everywhere_else(self):
-        # T-4727: CI run 43730067915 read 'hook default: p95 183.8 ms over its 150 ms budget' on a shared runner; the
-        # workflow's step name says the hook bench stays local, so the hosted runner skips it and a developer's box does not
-        self.assertIn("hook", sp.hook_bench_skip({"GITHUB_ACTIONS": "true"}))
-        self.assertIsNone(sp.hook_bench_skip({"PATH": "/usr/bin"}))
-        self.assertIsNone(sp.hook_bench_skip({"GITHUB_ACTIONS": ""}), "an empty switch is not set")
+def hook_run(default_p95, message_p95=40):
+    """One bench_hooks.run_bench result for both hook fixtures; wall and CPU read the same, so either judgement agrees."""
+    return {"Stop": {"p50": default_p95, "p95": default_p95, "cpu_p95": default_p95, "cpu_p50": default_p95, "budget": 150,
+                     "load": 0.1, "ok": True, "exit_codes": [0]},
+            "MessageDisplay": {"p50": message_p95, "p95": message_p95, "cpu_p95": message_p95, "cpu_p50": message_p95,
+                               "budget": 100, "load": 0.1, "ok": True, "exit_codes": [0]}}
 
-    def test_the_live_hook_bench_asks_for_the_skip_and_only_the_hook_bench_does(self):
-        with mock.patch.object(sp, "hook_bench_skip", return_value="on a runner") as skip, \
-                mock.patch.object(sp, "hook_check", side_effect=AssertionError("timed a hook")):
-            case = Live("test_the_hook_budgets_hold_in_the_live_bench")
-            with self.assertRaises(unittest.SkipTest):
-                case.test_the_hook_budgets_hold_in_the_live_bench()
-        skip.assert_called_once_with(os.environ)
-        self.assertNotIn("hook_bench_skip", Live.test_the_real_verbs_keep_their_promises_in_a_scratch_project.__code__.co_names)
+
+class SharedRunner(unittest.TestCase):
+    # T-4137: a hosted CI runner is a shared box. Its hook budgets scale by a measured runner factor (bounded to [1, 3]) and
+    # a miss is retried once; off CI the factor is 1 and the budget stays the promise.
+    def test_the_runner_factor_is_one_off_ci_and_is_never_measured_there(self):
+        calib = mock.Mock(side_effect=AssertionError("measured off CI"))
+        self.assertEqual(sp.runner_factor({"PATH": "/usr/bin"}, calib=calib), 1.0)
+        self.assertEqual(sp.runner_factor({"GITHUB_ACTIONS": ""}, calib=calib), 1.0, "an empty switch is not set")
+        calib.assert_not_called()
+
+    def test_the_runner_factor_follows_the_measured_loop_and_is_bounded_on_ci(self):
+        ci = {"GITHUB_ACTIONS": "true"}
+        self.assertEqual(sp.runner_factor(ci, calib=lambda: sp.CALIB_REF_MS * 2), 2.0)
+        self.assertEqual(sp.runner_factor(ci, calib=lambda: sp.CALIB_REF_MS * 0.1), sp.RUNNER_MIN, "never under 1")
+        self.assertEqual(sp.runner_factor(ci, calib=lambda: sp.CALIB_REF_MS * 10), sp.RUNNER_MAX, "never over 3")
+
+    def test_a_runner_miss_passes_on_the_retry_within_the_scaled_budget(self):
+        # the default hook budget is 150 ms: at factor 2 it is 300 ms, so 310 misses and the retry's 290 passes
+        with mock.patch.dict(os.environ, {"GITHUB_ACTIONS": "true"}), \
+                mock.patch.object(sp, "calibrate_ms", return_value=sp.CALIB_REF_MS * 2), \
+                mock.patch.object(bench_hooks, "run_bench", side_effect=[hook_run(310), hook_run(290)]) as bench:
+            Live("test_the_hook_budgets_hold_in_the_live_bench").test_the_hook_budgets_hold_in_the_live_bench()
+        self.assertEqual(bench.call_count, 2, "one retry, no more")
+
+    def test_a_real_regression_on_a_runner_still_fails_after_the_retry(self):
+        # 4x the 150 ms budget is 600 ms, past the largest factor's 450 ms budget: both windows read it, so it fails
+        with mock.patch.dict(os.environ, {"GITHUB_ACTIONS": "true"}), \
+                mock.patch.object(sp, "calibrate_ms", return_value=sp.CALIB_REF_MS * 100), \
+                mock.patch.object(bench_hooks, "run_bench", side_effect=[hook_run(600), hook_run(600)]) as bench:
+            with self.assertRaises(AssertionError) as caught:
+                Live("test_the_hook_budgets_hold_in_the_live_bench").test_the_hook_budgets_hold_in_the_live_bench()
+        self.assertIn("hook default: p95 600 ms over its 450 ms budget (runner factor 3", str(caught.exception))
+        self.assertEqual(bench.call_count, 2)
+
+    def test_a_hook_over_its_budget_still_fails_the_live_bench_off_the_runner(self):
+        # off CI the factor is 1: a 4x hook regression on a developer's box fails in both windows
+        with mock.patch.dict(os.environ, {"GITHUB_ACTIONS": ""}), \
+                mock.patch.object(bench_hooks, "run_bench", side_effect=[hook_run(600), hook_run(600)]):
+            with self.assertRaises(AssertionError) as caught:
+                Live("test_the_hook_budgets_hold_in_the_live_bench").test_the_hook_budgets_hold_in_the_live_bench()
+        self.assertIn("hook default: p95 600 ms over its 150 ms budget", str(caught.exception))
 
 
 class Cpu(unittest.TestCase):
@@ -226,10 +258,8 @@ class Live(unittest.TestCase):
         self.assertEqual({r["path"] for r in rows}, set(sp.PROMISES))
 
     def test_the_hook_budgets_hold_in_the_live_bench(self):
-        why = sp.hook_bench_skip(os.environ)
-        if why:
-            self.skipTest(why)
-        rows = sp.settle(sp.hook_check(5), lambda labels, runs: sp.hook_check(runs, labels))
+        factor = sp.runner_factor(os.environ)  # T-4137: 1 off CI; on a hosted runner the budgets scale by the measured factor
+        rows = sp.settle(sp.hook_check(5, factor=factor), lambda labels, runs: sp.hook_check(runs, labels, factor=factor))
         self.assertEqual(sp.report(rows), "", "a hook is over its budget in two windows")
         self.assertEqual({r["path"] for r in rows}, set(sp.HOOK_PROMISES))
 
