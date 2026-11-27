@@ -626,6 +626,64 @@ def _match(rel, pattern):
     return fnmatch.fnmatchcase(rel, pattern) or (pattern.startswith("**/") and fnmatch.fnmatchcase(rel, pattern[3:]))
 
 
+SUGGEST_N, SUGGEST_FAMILY = 10, 3  # sampo card suggest: at most this many lines, and this many per name family
+
+
+def _fits(card, files):
+    """The files a card's files entries name: a literal glob through _match; a $input through that input's own pattern
+    (the schema's regex, fully matched as check_inputs reads it). An input with no pattern names no file."""
+    props = card["inputs"].get("properties", {})
+    hits = set()
+    for pat in card.get("files", []):
+        m = re.fullmatch(r"\$(\w+)", pat)
+        if not m:
+            hits.update(f for f in files if _match(f, pat))
+            continue
+        spec = props.get(m.group(1))
+        rx = spec.get("pattern") if isinstance(spec, dict) else None
+        if not isinstance(rx, str):
+            continue
+        try:
+            rx = re.compile(rx)
+        except re.error:
+            continue
+        hits.update(f for f in files if rx.fullmatch(f))
+    return hits
+
+
+def suggest(root, n=SUGGEST_N, per_family=SUGGEST_FAMILY):
+    """[(count, card)], best first: the cards whose files entries match this worktree's files, at most n, and at most
+    per_family per name family (the text before the first '-'), so one family of many file-fact cards can't fill the
+    list. A card with no match is not listed. Only the `card suggest` verb calls it today; the session-start hand
+    (smith.py still uses lib.suggest) and the compact card list are later tasks (T-5611, T-5606) that will route
+    through it."""
+    found, _ = cards(root)
+    files = [f for f in repo_files(root) if _rel_ok(f) is None]  # a credential file fits no card
+    scored = []
+    for cd in found.values():
+        k = len(_fits(cd, files))
+        if k:
+            scored.append((k, cd))
+    scored.sort(key=lambda x: (-x[0], x[1]["name"]))
+    out, taken = [], {}
+    for k, cd in scored:
+        if len(out) >= n:
+            break
+        fam = cd["name"].split("-", 1)[0]
+        if taken.get(fam, 0) >= per_family:
+            continue
+        taken[fam] = taken.get(fam, 0) + 1
+        out.append((k, cd))
+    return out
+
+
+def _brief(card):
+    """A card's purpose on one line, at most 60 characters; a control character (a card's text is written by a model)
+    is a space, so it can't move the cursor or end the line early."""
+    text = "".join(ch if ch.isprintable() else " " for ch in str(card.get("purpose", "")))
+    return " ".join(text.split())[:60]
+
+
 def _scope(card, inputs, root):
     """{rel: bytes} of the files the card reads or changes; ValueError when they are too many or too big."""
     rels, listing = {}, None
@@ -2244,6 +2302,22 @@ def cmd_card(args):
         print(json.dumps({"cards": r, "floor": LEXICAL_FLOOR}) if js else "\n".join(
             f"{x['score']:.3f}{'  ' if x['fits'] else '- '} {x['name']}: {x['purpose']}"
             + (f" [{x['calls']} call(s), pass rate {x['pass_rate']:.2f}]" if x["calls"] else "") for x in r) or "no cards yet")
+        return 0
+    if act == "suggest":  # T-5610: the shortlist of cards whose files match this worktree, best first
+        if args.rest or (args.name is not None and not re.fullmatch(r"[0-9]{1,4}", args.name)):
+            raise cli.UsageError(f"sampo card suggest [N]: N is a count from 1 to {SUGGEST_N}")
+        n = min(int(args.name), SUGGEST_N) if args.name is not None else SUGGEST_N
+        if n < 1:
+            raise cli.UsageError(f"sampo card suggest [N]: N is a count from 1 to {SUGGEST_N}")
+        r = suggest(root, n=n)
+        if js:
+            print(json.dumps({"cards": [{"name": cd["name"], "count": k, "read": cd["read"], "purpose": _brief(cd)}
+                                        for k, cd in r]}))
+            return 0
+        for k, cd in r:
+            print(f"{k} {cd['name']}: {_brief(cd)}")
+        if not r:
+            print("no card fits this worktree's files")
         return 0
     if act == "reach":  # T-5609: a look at the lexical ranker; nothing is filed or run
         r = reach(root)

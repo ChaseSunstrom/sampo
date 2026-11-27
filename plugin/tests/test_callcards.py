@@ -1952,6 +1952,86 @@ class Provenance(Base):
         self.assertEqual(after, before, "nine bench passes and nine test failures leave the order as it was")
 
 
+class Suggest(Base):
+    """T-5610: `sampo card suggest [N]` lists the cards whose files entries match this worktree's files, best first,
+    one line each, at most 10 lines; a name family (the text before the first '-') holds at most three."""
+
+    @staticmethod
+    def path_schema(rx):
+        return {"type": "object", "required": ["path"],
+                "properties": {"path": {"type": "string", "format": "path", "pattern": rx}}}
+
+    def repo_of(self, name, files):
+        root = os.path.join(self.tmp, name)
+        for rel, text in files.items():
+            p = os.path.join(root, rel)
+            os.makedirs(os.path.dirname(p), exist_ok=True)
+            with open(p, "w") as f:
+                f.write(text)
+        os.makedirs(root, exist_ok=True)
+        subprocess.run(["git", "init", "-q", root], check=True)
+        return root
+
+    def here(self):
+        return os.path.dirname(c.PLUGIN_ROOT)  # this checkout: plugin/ sits one level under it
+
+    def test_suggest_in_a_go_only_repo_lists_no_py_md_or_css_card(self):
+        self.card("md-headings", inputs=self.path_schema(r".*\.md$"))
+        self.card("css-ids", inputs=self.path_schema(r".*\.css$"))
+        self.card("py-loc", inputs=self.path_schema(r".*\.py$"))
+        go = self.repo_of("gorepo", {"main.go": "package main\n", "pkg/util.go": "package pkg\n"})
+        out = self.fm("card", "suggest", cwd=go).stdout.splitlines()
+        self.assertLessEqual(len(out), 10, out)
+        for line in out:
+            self.assertRegex(line, r"^\s*\d+ [a-z][a-z0-9-]*: |^no card fits")
+            self.assertNotRegex(line, r"^\s*\d+ (py|md|css)-", "a card for another language fits a Go repo")
+
+    def test_suggest_in_this_repo_lists_a_py_card_in_at_most_ten_lines(self):
+        out = self.fm("card", "suggest", cwd=self.here()).stdout.splitlines()
+        self.assertLessEqual(len(out), 10, out)
+        self.assertTrue(any(re.match(r"\s*\d+ py-", line) for line in out), out)
+
+    def test_suggest_json_for_this_repo_is_under_two_kilobytes(self):
+        raw = self.fm("card", "suggest", "--json", cwd=self.here()).stdout
+        self.assertLess(len(raw.encode()), 2048, "the shortlist is too big to read in a session")
+        cards = json.loads(raw)["cards"]
+        self.assertLessEqual(len(cards), 10)
+        self.assertTrue(all({"name", "count", "purpose"} <= set(x) for x in cards), cards)
+
+    def test_suggest_caps_each_name_family_so_one_family_cannot_fill_the_list(self):
+        root = self.repo_of("mixed", {**{f"doc{i}.md": "# x\n" for i in range(6)}, "a.py": "x = 1\n", "b.py": "y = 2\n"})
+        for name in "abcdefghijkl":  # twelve md- cards that all fit the six markdown files
+            self.card(f"md-{name}", inputs=self.path_schema(r".*\.md$"))
+        self.card("py-tally", files=["**/*.py", "**/*.md"], inputs=self.path_schema(r".*\.py$"))  # 3 + 6 files
+        out = self.fm("card", "suggest", cwd=root).stdout.splitlines()
+        self.assertLessEqual(len(out), 10, out)
+        self.assertEqual(sum(1 for line in out if re.match(r"\s*\d+ md-", line)), 3, out)
+        self.assertTrue(any(re.match(r"\s*\d+ py-tally:", line) for line in out), out)
+        counts = [int(line.split()[0]) for line in out]
+        self.assertEqual(counts, sorted(counts, reverse=True), "best first")
+        pairs = callcards.suggest(root)
+        self.assertEqual([k for k, _ in pairs], sorted((k for k, _ in pairs), reverse=True))
+        self.assertLessEqual(sum(1 for _, cd in pairs if cd["name"].startswith("md-")), 3)
+
+    def test_suggest_skips_an_input_with_no_usable_pattern_and_says_when_nothing_fits(self):
+        root = self.repo_of("oddrepo", {"notes.xyz": "x\n"})
+        self.card("md-plain", inputs=SCHEMA)  # its path input has no pattern, so it names no file
+        self.card("md-broken", inputs=self.path_schema("([a-z"))  # not a regex: it names no file
+        self.card("py-ctrl", inputs=self.path_schema(r".*\.xyz$"), purpose="one\x1b[31m line\tof text")
+        out = self.fm("card", "suggest", cwd=root).stdout.splitlines()
+        self.assertEqual(out, ["1 py-ctrl: one [31m line of text"], "a control character is printed as a space")
+        empty = self.repo_of("emptyrepo", {})
+        self.assertEqual(self.fm("card", "suggest", cwd=empty).stdout.splitlines(), ["no card fits this worktree's files"])
+
+    def test_suggest_n_caps_the_lines_and_a_bad_n_is_refused(self):
+        out = self.fm("card", "suggest", "2", cwd=self.here()).stdout.splitlines()
+        self.assertEqual(len(out), 2, out)
+        for bad in ("0", "many"):
+            p = self.fm("card", "suggest", bad, check=False, cwd=self.here())
+            self.assertNotEqual(p.returncode, 0)
+            self.assertIn("suggest", p.stdout + p.stderr)
+
+
 class Reach(Base):
     """T-5609: sampo card reach holds each card's own example out one at a time and scores it against the deck without
     it: a number that moves only when the ranker or a description moves (never with the call ledger). The value tests
