@@ -262,6 +262,20 @@ class Grow(Base):
         with mock.patch.object(cardmine, "mine", side_effect=c.LockTimeout("busy")):  # a busy store: author what's filed
             self.assertIn("mine: busy", cardauthor.grow(self.p, ask=Writer(), root=self.repo, ideas=0)["error"])
 
+    def test_dropped_samples_from_a_writer_reply_are_plain_text(self):
+        got = cardauthor.propose(self.p, n=3, ask=Writer("no json \x1b[2J here"), root=self.repo)
+        self.assertNotIn("\x1b", got["samples"][0]["text"], got)  # a local model's reply is printed by grow's line
+
+    def test_grow_keeps_the_mine_error_when_a_proposal_chunk_runs_after_it(self):
+        from sampo import cardmine, models
+        proposal = json.dumps({"requests": [{"request": "list the alpha bravo charlie entries of the file", "why": "docs"}]})
+        w = Writer(proposal, models.ModelError("down"), reply())  # chunk 1 adds one; chunk 2 errors; the author drafts it
+        with mock.patch.object(cardmine, "mine", side_effect=c.LockTimeout("busy")):
+            r = cardauthor.grow(self.p, batch=10, ideas=10, ask=w, root=self.repo)
+        self.assertEqual(r["proposed"], 1, r)
+        self.assertIn("mine: busy", r["error"], r)  # a later chunk's error must not erase it
+        self.assertIn("propose: down", r["error"], r)  # and the later chunk's error is kept beside it
+
     def test_author_records_nothing_when_no_writer_answers(self):
         from sampo import models
         w = Writer(*[models.ModelError("connection refused")] * 3)  # an outage is no verdict on the request
@@ -361,6 +375,75 @@ class Propose(Base):
         self.assertIn("proposed 0 (dropped: near 1, short 1; e.g. ", line)
         self.assertIn("near a filed request", line)
         self.assertEqual(r["dropped_samples"][0]["reason"], "near a filed request")
+
+    def test_grow_chunks_the_ideas_ask_for_a_writer_that_answers_only_small_asks(self):
+        """T-5863: tonight `--batch 30` asked one call for 30 ideas and got 0 with no reason; `--batch 5` rounds got 4-5."""
+        words = "alpha bravo charlie delta echo foxtrot golf hotel india juliet kilo lima mike november oscar papa".split()
+        asked, made = [], []
+
+        class Small(Writer):
+            def __call__(self, system, prompt, writer, paid):
+                if "Propose up to " not in prompt:
+                    return "no card", "local-model"
+                n = int(prompt.split("Propose up to ")[1].split(" ")[0])
+                asked.append(n)
+                if n > 5:  # a local model that loses the thread over a long list
+                    return json.dumps({"requests": []}), "local-model"
+                out = []
+                for _ in range(n):
+                    k = len(made)
+                    made.append(k)
+                    uniq = " ".join(words[(k * m + d) % 16] + str(k) for m, d in ((1, 0), (5, 3), (7, 9)))  # kin to no other
+                    out.append({"request": f"list {uniq} entries", "why": "docs"})
+                return json.dumps({"requests": out}), "local-model"
+
+        r = cardauthor.grow(self.p, batch=30, ask=Small(), root=self.repo, mine=False)  # no --max-calls: chunks go on
+        self.assertTrue(asked and max(asked) <= 5, asked)  # each ask is a chunk of at most 5
+        self.assertGreaterEqual(r["proposed"], 10, r)
+        self.assertEqual(r["proposed"], sum(asked), r)  # every chunk answered in full: nothing dropped as near
+
+    def test_grow_chunks_stop_at_the_first_chunk_that_yields_nothing_and_say_why(self):
+        w = Writer(json.dumps({"requests": []}), json.dumps({"requests": [{"request": "never asked for twice here"}]}))
+        r = cardauthor.grow(self.p, batch=30, ask=w, root=self.repo, mine=False, ideas=30)
+        self.assertEqual((r["proposed"], len(w.asked)), (0, 1), r)  # one empty chunk ends the ideas, no hammering
+        self.assertEqual(r["dropped"], {"empty": 1})
+        self.assertIn("proposed no requests", r["dropped_samples"][0]["reason"])
+        self.assertIn("empty 1", cardauthor.grow_line(dict(r, remaining=0)))
+        for reply_text in ("no json here", ""):  # an unparsable or blank answer is named too
+            got = cardauthor.propose(self.p, n=3, ask=Writer(reply_text), root=self.repo)
+            self.assertEqual(sum(got["dropped"].values()), 1, got)
+            self.assertTrue(got["samples"][0]["reason"], got)
+
+    def test_grow_chunks_keep_the_call_budget(self):
+        good = lambda k: json.dumps({"requests": [{"request": f"list the zulu{k}{i} entries of text{k} file"} for i in range(5)]})  # noqa: E731
+        w = Writer(good(1), good(2), good(3), good(4))
+        r = cardauthor.grow(self.p, batch=30, max_calls=3, ask=w, root=self.repo, mine=False, ideas=30)
+        ideas = [a for a in w.asked if "Propose up to" in a[1]]
+        self.assertEqual(len(ideas), 2, r)  # under max_calls the ideas chunk on, up to max_calls - 1: one call stays for the drafts
+
+    def test_grow_with_one_call_says_no_ideas_were_asked(self):
+        w = Writer(json.dumps({"requests": []}))
+        r = cardauthor.grow(self.p, batch=10, max_calls=1, ask=w, root=self.repo, mine=False)
+        self.assertEqual(w.asked, [], r)  # the one call is the drafts', and none was pending
+        self.assertIn("no ideas asked", r["error"], r)
+        self.assertIn("no ideas asked", cardauthor.grow_line(dict(r, remaining=0)))
+
+    def test_unfit_and_covered_reasons_are_plain_text(self):
+        got = cardauthor.author(self.p, {"text": "rename the thing across the repo"}, ask=Writer("=== unfit\nno job \x1b[2J here"), root=self.repo)
+        self.assertEqual(got["verdict"], "unfit", got)
+        self.assertNotIn("\x1b", got["reason"], got)  # a local writer's reason is printed by grow's line
+
+    def test_propose_strips_control_characters_from_a_reply_and_from_the_filed_rows(self):
+        """adversary: an ESC sequence in a reply was filed raw and read back raw into grow's log line."""
+        bad = "list the red lines of a very long log file for the team \x1b[31mNOW\x1b[0m please"
+        w = Writer(json.dumps({"requests": [{"request": bad, "why": "docs\x1b]0;evil\x07"}]}))
+        got = cardauthor.propose(self.p, n=1, ask=w, root=self.repo)
+        self.assertEqual(len(got["added"]), 1, got)
+        self.assertNotIn("\x1b", got["added"][0])
+        cc_path = callcards.requests_path()
+        c.append_line(cc_path, json.dumps({"title": bad, "why": "x\x1b[2J", "source": "propose", "count": 1}))  # an old row
+        for q in cardauthor.requests():
+            self.assertNotIn("\x1b", q["text"] + q["why"])
 
     def test_propose_survives_a_writer_that_gives_nothing(self):
         r = cardauthor.propose(self.p, n=3, ask=Writer("no json here"), root=self.repo)

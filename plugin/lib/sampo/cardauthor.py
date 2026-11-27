@@ -86,6 +86,7 @@ FIT_EXAMPLES = ("list the classes and functions of a Python file, with their lin
 IDEA_WORDS = 3  # a proposal shorter than this says too little to write a card from
 COVER_FLOOR = 0.5  # rank score at which an authored card plainly covers a request (a near-duplicate scored 0.52-0.68)
 DROP_SAMPLES = 3  # dropped proposals a run keeps to read, so a person can judge NEAR
+IDEA_CHUNK = 5  # ideas asked per writer call: a local model answers 5 and loses the thread over 30 (T-5863)
 NEAR = 0.8  # token-set overlap at which a proposal is one filed already
 
 
@@ -136,7 +137,7 @@ def requests():
             continue
         k = request_id(text)
         why = r.get("why") if isinstance(r.get("why"), str) else ""
-        e = by.setdefault(k, {"id": k, "text": c.fit(" ".join(text.split()), 600), "why": c.fit(" ".join(why.split()), 600),
+        e = by.setdefault(k, {"id": k, "text": c.fit(c.plain(" ".join(text.split())), 600), "why": c.fit(c.plain(" ".join(why.split())), 600),
                               "source": str(r.get("source") or "miss"), "count": 0})
         n = r.get("count")
         e["count"] += n if type(n) is int and n > 0 else 1
@@ -221,14 +222,14 @@ def parse(text):
     text = str(text or "")[:REPLY_CAP]
     blocks = _blocks(text)
     if blocks is not None and "unfit" in blocks:
-        raise Unfit(c.fit(" ".join(blocks["unfit"].split()), 300) or "no reason given")
+        raise Unfit(c.fit(c.plain(" ".join(blocks["unfit"].split())), 300) or "no reason given")
     if blocks is not None and "covered" in blocks:
-        raise Covered((blocks["covered"].split() or [""])[0][:60])
+        raise Covered(c.plain((blocks["covered"].split() or [""])[0])[:60])
     obj = {"files": blocks} if blocks is not None else _json_object(text)
     if not isinstance(obj, dict):
         raise ValueError(obj)
     if "files" not in obj and isinstance(obj.get("unfit"), str) and obj["unfit"].strip():
-        raise Unfit(c.fit(" ".join(obj["unfit"].split()), 300))
+        raise Unfit(c.fit(c.plain(" ".join(obj["unfit"].split())), 300))
     return _valid_files(obj.get("files", obj))
 
 
@@ -245,13 +246,13 @@ def _valid_files(files):
             raise ValueError(f"file name {name!r}: gen.py, check.py, or a plain name in the card's folder (letters, "
                              "digits, - and _; .json .txt .md .tmpl or .j2)")
         if body is None or (isinstance(body, str) and not body.strip()) or body in ({}, []):
-            raise ValueError(f"{name} is empty: write its whole content")
+            raise ValueError(f"{c.plain(name)} is empty: write its whole content")
         if name.endswith(".json") and not isinstance(body, str):
             body = json.dumps(body, indent=2)
         if not isinstance(body, str):
-            raise ValueError(f"{name}: its text must be a string")
+            raise ValueError(f"{c.plain(name)}: its text must be a string")
         if len(body.encode()) > MAX_FILE:
-            raise ValueError(f"{name} is too big: {MAX_FILE >> 10} KB at most")
+            raise ValueError(f"{c.plain(name)} is too big: {MAX_FILE >> 10} KB at most")
         out[name] = body
     return out
 
@@ -547,7 +548,7 @@ def _tokens(text):
     return set(_norm(text).split())
 
 
-def propose(p, n=10, ask=None, root=None, model=None):
+def propose(p, n=10, ask=None, root=None, model=None, kind_counts=None):
     """A local writer proposes up to n card requests from data: the catalogue (never one it has), the worktree's file
     kinds, what is filed and what writers turned down. New ones are filed with source "propose": {added: [texts],
     calls, error}."""
@@ -559,7 +560,7 @@ def propose(p, n=10, ask=None, root=None, model=None):
     done = outcomes()
     down = [f"- {c.fit(r['text'], 90)}: {c.fit(r['reason'], 140)}" for r in list(done.values())[-12:]
             if r.get("verdict") in ("unfit", "rejected")]
-    kinds = ", ".join(f".{e} {k}" for e, k in _kinds(root)) or "unknown"
+    kinds = ", ".join(f".{e} {k}" for e, k in (_kinds(root) if kind_counts is None else kind_counts)) or "unknown"
     prompt = "\n\n".join([
         f"Propose up to {n} new cards.", "The catalogue (data):\n" + ("\n".join(cat) or "(none)"),
         "Fit examples (requests a writer admitted; propose ones like these, one file kind each):\n"
@@ -572,7 +573,7 @@ def propose(p, n=10, ask=None, root=None, model=None):
     def drop(why, text, reason):  # a proposal left out: counted by reason, its first DROP_SAMPLES kept to read
         r["dropped"][why] = r["dropped"].get(why, 0) + 1
         if len(r["samples"]) < DROP_SAMPLES:
-            r["samples"].append({"text": c.fit(str(text), 120), "reason": reason})
+            r["samples"].append({"text": c.fit(c.plain(str(text)[:400]), 120), "reason": c.plain(str(reason)[:400])})  # a reply is untrusted text
     try:
         text, _ = ask(PROPOSE_SYSTEM, prompt, "local", 0)
     except budget.BudgetError:
@@ -584,6 +585,7 @@ def propose(p, n=10, ask=None, root=None, model=None):
     obj = _json_object(str(text or "")[:REPLY_CAP])
     if not isinstance(obj, dict):
         r["error"] = f"propose: {obj}"
+        drop("unparsable", text, str(obj))
         return r
     seen = [(_tokens(q["text"]), "filed request") for q in filed] \
         + [(_tokens(x["text"]), "finished request") for x in done.values()] \
@@ -591,12 +593,14 @@ def propose(p, n=10, ask=None, root=None, model=None):
     rows = []
     if not isinstance(obj.get("requests"), list):
         drop("shape", json.dumps(obj)[:120], "the reply has no list of requests")
+    elif not obj["requests"]:
+        drop("empty", "[]", "the writer proposed no requests")
     for x in obj.get("requests") if isinstance(obj.get("requests"), list) else []:
         if not isinstance(x, dict) or not isinstance(x.get("request"), str):
             drop("shape", x if isinstance(x, str) else json.dumps(x, default=str), "not an object with a request text")
             continue
-        text = c.fit(" ".join(x["request"].split()).rstrip(".!"), 300)
-        why = c.fit(" ".join(str(x.get("why") or "").split()), 300)
+        text = c.fit(c.plain(" ".join(x["request"].split())).rstrip(".!"), 300)
+        why = c.fit(c.plain(" ".join(str(x.get("why") or "").split())), 300)
         t = _tokens(text)
         if len(t) < IDEA_WORDS:
             drop("short", text, f"under {IDEA_WORDS} words")
@@ -656,14 +660,28 @@ def grow(p, batch=10, max_calls=None, writer=None, ask=None, root=None, retry=Fa
             r["error"] = c.fit(f"mine: {e}", 300)
     short = batch - len(pending(root, retry))
     want = short if ideas is None else min(ideas, short)
-    if want > 0 and (max_calls is None or max_calls > 1):
+    counts, asks = (_kinds(root) if want > 0 else []), 0  # the file kinds read once, not once per chunk
+    # ideas are asked in chunks of IDEA_CHUNK (T-5863). Under max_calls, the chunks take at most max_calls - 1 calls, so one
+    # call stays for the drafts; without max_calls, chunks go on until the ideas are asked or one chunk yields nothing
+    idea_calls = None if max_calls is None else max_calls - 1
+    while want > 0 and (idea_calls is None or asks < idea_calls):
+        asks += 1
         try:
-            got = propose(p, want, ask=ask, root=root, model=model)
+            got = propose(p, min(want, IDEA_CHUNK), ask=ask, root=root, model=model, kind_counts=counts)
         except budget.BudgetError as e:
             got = {"added": [], "calls": 0, "error": c.fit(f"propose: {e}", 300)}
-        r["proposed"], r["calls"] = len(got["added"]), got["calls"]
-        r["dropped"], r["dropped_samples"] = got.get("dropped", {}), got.get("samples", [])
-        r["error"] = "; ".join(x for x in (r["error"], got["error"]) if x)
+        r["proposed"] += len(got["added"])
+        r["calls"] += got["calls"]
+        for why, k in got.get("dropped", {}).items():
+            r["dropped"][why] = r["dropped"].get(why, 0) + k
+        r["dropped_samples"] = (r["dropped_samples"] + got.get("samples", []))[:DROP_SAMPLES]
+        if got["error"]:
+            r["error"] = "; ".join(x for x in (r["error"], got["error"]) if x)
+        want -= IDEA_CHUNK  # a short chunk is not re-asked: its drop reasons say why it fell short
+        if not got["added"]:  # a chunk that yields nothing ends the asking: its drop reason or error says why
+            break
+    if want > 0 and not asks:  # --max-calls 1: no idea was asked, and the grow line says why
+        r["error"] = "; ".join(x for x in (r["error"], "no ideas asked: --max-calls 1 leaves its one call to the drafts") if x)
     todo = collections.deque(pending(root, retry)[:batch])
     n, tries = _workers(p, workers, ask, model), len(_writers(writer))
     reserved, running = 0, {}  # writer calls the running drafts may still make, so max_calls holds at any width
