@@ -2469,6 +2469,22 @@ class Lanes(ForemanTestCase):
         self.assertNotEqual(self.fm("lane", "resume", tid, check=False).returncode, 0)
         self.assertTrue(os.path.isdir(path))
 
+    def test_returned_in_process_builder_is_stopped(self):  # T-6982: builder_proc is the lead's own live process
+        from sampo import bus
+        tid, path = self.stopped_builder(proc=f"{bus.host_id()}|{os.getpid()}|{bus._proc(os.getpid())[1]}")
+        p = c.find_project(self.repo)
+        b = c.find_brief(p, tid)
+        b.meta["builder"] = "2000-01-01T00:00:00Z"
+        b.meta["builder_returned"] = c.now()
+        c.save_brief(p, b)
+        self.assertIn(tid, slanes.stopped(p))
+        with mock.patch("sampo.pilotsig.held", return_value=True):  # a review pilot or resolver is live on the lane
+            self.assertNotIn(tid, slanes.stopped(p))
+        b.meta["builder_returned"] = "2000-01-01T00:00:00Z"
+        b.meta["builder"] = c.now()  # re-briefed after its return: a live builder again
+        c.save_brief(p, b)
+        self.assertNotIn(tid, slanes.stopped(p))
+
     def test_a_briefed_never_launched_task_is_not_flagged(self):
         from sampo import bus
         tid = first(self.fm("task", "new", "Idle", "--type", "FEATURE", "--tier", "M", "--ac", "ok :: true", "--step", "s",
@@ -10382,6 +10398,73 @@ class ChangesAskedStop(ForemanTestCase):
         b.meta["changes_asked_at"] = c.iso(time.time() - 7200)
         c.save_brief(p, b)
         self.assertEqual(slanes.stop_causes(p, c.load_briefs(p), fresh=True).get(tid, ("",))[0], "changes_asked")
+
+
+class ReturnedBuilderStopped(ForemanTestCase):  # T-6982: an in-process builder that returned is stopped, its lead's process lives
+    """A builder_returned stamp newer than the builder's start counts as stopped even though builder_proc (the lead's own
+    Claude Code process, alive here) is running. A builder re-briefed after its return is alive again. Temporary repos only."""
+    git, stopped_builder = Lanes.git, Lanes.stopped_builder
+    returned_builder, live_proc = RecoverAfterStop.returned_builder, LaneRecovery.live_proc
+
+    def setUp(self):
+        super().setUp()
+        self.fm("init")
+
+    def test_a_returned_in_process_builder_is_in_stopped_while_its_process_lives(self):
+        tid, path = self.returned_builder()
+        p = c.find_project(self.repo)
+        self.assertIn(tid, slanes.stopped(p))
+
+    def test_resume_takes_a_returned_in_process_builder_without_force(self):
+        tid, path = self.returned_builder()
+        r = self.fm("lane", "resume", tid, check=False)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertNotIn("--force", r.stdout + r.stderr)
+
+    def test_a_builder_rebriefed_after_its_return_is_not_stopped(self):
+        import time
+        tid, path = self.returned_builder()
+        p = c.find_project(self.repo)
+        b = c.find_brief(p, tid)
+        b.meta["builder"] = c.iso(time.time() + 60)  # launched again after the return: its live process is the builder
+        c.save_brief(p, b)
+        self.assertNotIn(tid, slanes.stopped(p))
+        r = self.fm("lane", "resume", tid, check=False)
+        self.assertNotEqual(r.returncode, 0, "a re-briefed live builder is not resumed without --force")
+
+    def test_resume_refuses_a_returned_lane_while_git_holds_its_index(self):  # MEDIUM review: the lane is in use right now
+        tid, path = self.returned_builder()
+        lock = slanes._git(path, "rev-parse", "--git-path", "index.lock").stdout.strip()
+        open(os.path.join(path, lock), "w").close()  # a git operation runs in the lane (its index.lock is held)
+        r = self.fm("lane", "resume", tid, check=False)
+        self.assertNotEqual(r.returncode, 0, "a lane whose index is locked is not resumed without --force")
+        self.assertTrue(os.path.isdir(path), "nothing was removed")
+
+    def test_a_return_a_review_pilot_holds_is_not_stopped(self):  # the pilot works in the lane after the return
+        tid, path = self.returned_builder()
+        p = c.find_project(self.repo)
+        with mock.patch("sampo.pilotsig.held", return_value=True):  # in-process: resume's own check reads the same stopped()
+            self.assertNotIn(tid, slanes.stopped(p))
+        self.assertIn(tid, slanes.stopped(p))
+
+    def test_a_return_without_a_process_record_is_stopped(self):  # no Claude Code ancestor: no builder_proc to judge
+        tid, path = self.returned_builder()
+        p = c.find_project(self.repo)
+        b = c.find_brief(p, tid)
+        b.meta.pop("builder_proc", None)
+        c.save_brief(p, b)
+        self.assertIn(tid, slanes.stopped(p))
+
+    def test_a_launch_in_the_return_second_or_an_unparsed_launch_is_not_stopped(self):  # fails closed
+        tid, path = self.returned_builder()
+        p = c.find_project(self.repo)
+        b = c.find_brief(p, tid)
+        b.meta["builder"] = b.meta["builder_returned"]  # relaunched in the second the mark was stamped
+        c.save_brief(p, b)
+        self.assertNotIn(tid, slanes.stopped(p))
+        b.meta["builder"] = "not a time"
+        c.save_brief(p, b)
+        self.assertNotIn(tid, slanes.stopped(p))
 
 
 if __name__ == "__main__":

@@ -1382,11 +1382,20 @@ def brief_contract(id, base, main, steps=(), covered=(), proof=None):
 
 
 def stopped(p, briefs=None):
-    """T-1028: ids of open tasks with a worktree whose builder's Claude Code process (on this host) has ended."""
+    """T-1028: ids of open tasks with a worktree whose builder's Claude Code process (on this host) has ended.
+    T-6982: or whose builder returned after its launch (_returned_since_launch) with no review pilot or resolver holding
+    the lane (_pilot_has_b): an in-process Agent-tool builder's builder_proc is the lead's own process, which lives on,
+    so the return is what stops it. A return needs no builder_proc (a builder with no Claude Code ancestor has none)."""
     from sampo import bus
-    return [b.id for b in (c.load_briefs(p) if briefs is None else briefs)
-            if b.meta.get("builder_proc") and b.meta.get("lane") and b.status not in c.CLOSED
-            and bus.proc_state(b.meta["builder_proc"]) == "stopped"]
+    out = []
+    for b in (c.load_briefs(p) if briefs is None else briefs):
+        if not b.meta.get("lane") or b.status in c.CLOSED:
+            continue
+        if _returned_since_launch(b) and not _pilot_has_b(b):
+            out.append(b.id)
+        elif b.meta.get("builder_proc") and bus.proc_state(b.meta["builder_proc"]) == "stopped":
+            out.append(b.id)
+    return out
 
 
 def stalled(p, briefs=None):
@@ -2524,6 +2533,13 @@ def resume(p, b, main, args, ended=False, recover=None, after=""):
                             f"worktree it may be using. fm lane recover {b.id} says what to do when it is gone")
     path, branch = b.meta.get("lane"), f"foreman/{b.id}"
     if path and os.path.isdir(path):
+        # T-6982 review: a returned builder's process lives on, so the return alone can't prove the lane is idle; a git
+        # operation holding the index (index.lock) in it is work in progress, and resume leaves the lane alone then.
+        lock = _git(path, "rev-parse", "--git-path", "index.lock").stdout.strip()
+        if lock and not why and os.path.exists(os.path.join(path, lock)):
+            raise c.PolicyError(f"lane {path} is in use: a git operation holds its index ({lock}). Wait for it to end, "
+                                f"then fm lane resume {b.id} again; a stale lock from a killed git: fm lane resume "
+                                f"{b.id} --force \"<why>\"")
         ignored = _ignored(path)
         if ignored and not why:  # any git-ignored file (not a cache) is refused without --force, pilot's lane or not
             raise c.PolicyError(f"lane {path} has ignored files ({c.joinmore(ignored, 5)}) that removing it would "
@@ -11134,6 +11150,16 @@ def _builder_returned(b):
         return False
     launched = c.parse_ts(b.meta.get("builder") or "")
     return not launched or done >= launched
+
+
+def _returned_since_launch(b):
+    """T-6982: _builder_returned, and the return strictly after the launch stamp `builder`. Both stamps are whole seconds, so
+    a return in the launch's own second is not taken as this launch's: a relaunch sharing its second reads as live (fails
+    closed). A launch stamp that is missing or doesn't parse reads as not returned."""
+    if not _builder_returned(b):
+        return False
+    launched = c.parse_ts(b.meta.get("builder") or "")
+    return bool(launched) and c.parse_ts(b.meta["builder_returned"]) > launched
 
 
 def lane_bytecode(p, briefs=None, skip=(), budget=SIZE_BUDGET_S, busy=None):

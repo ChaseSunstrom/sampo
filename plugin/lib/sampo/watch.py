@@ -817,7 +817,7 @@ def _worktrees(p, briefs):
     from sampo import lanes as slanes
     lanes = {os.path.realpath(b.meta["lane"]): b.id for b in briefs if b.meta.get("lane")}
     open_ids = {b.id for b in briefs if b.meta.get("lane") and b.status not in c.CLOSED}  # T-1152
-    gone = set(slanes.stopped(p, briefs))  # T-1119: builders whose Claude Code session ended
+    gone = set(slanes.stopped(p, briefs))  # T-1119: builders whose Claude Code session ended (T-6982: or that returned)
     out = []
     for block in c._git(root, "worktree", "list", "--porcelain").strip().split("\n\n")[1:]:
         f = dict(line.split(" ", 1) for line in block.splitlines() if " " in line)
