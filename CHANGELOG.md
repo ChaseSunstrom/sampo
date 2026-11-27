@@ -10,6 +10,7 @@
 - **Moons at scale.** `sampo moons grow` fills a grid of 10,000 candidate moons, and a cheap-first funnel (dedupe, kill test, tier, novelty) and families cut them down to the few worth a moon page.
 
 ### Everything else
+- Only one land runs per project: every land entry takes the land lock first without waiting and exits at once when it is held, the restart's execv carries the lock in an inherited descriptor, and spawn_land checks the lock (T-5733).
 - A pilot fix session is no longer refused by its own task's leases, and a builder's return drops every lease of its task (T-6238).
 - The accept speed gate no longer refuses a getattr that reads an ALL-CAPS constant such as os.O_NOFOLLOW on a hook path; any other getattr on a spawn module still refuses (T-7015).
 - Headless builders (sampo run, night, draft) run on the spawn table's builder model when the tier route names none, and sampo usage --agents shows each agent type's spawns per model and how many the table filled (T-5838).
