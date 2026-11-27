@@ -553,13 +553,18 @@ PHASES = ("wait", "plan", "build", "review", "land")  # T-6434: a lane's phases,
 PLAN_SYSTEM = ("You plan one small change in a repository. Reply with one JSON object and nothing else: "
                '{"scope": ["path", ...], "verify": ["command", ...]}. scope: at most 6 of the files listed that the '
                "change edits. verify: at most 3 shell commands that prove the change, each run from the repository root.")
+PLAN_MANY_MAX = 8  # T-7054: queued heads one planning call scopes at most (a free slot each, up to this)
+PLAN_MANY_SYSTEM = ("You plan small changes in a repository. Each task names one change. Reply with one JSON object and "
+                    'nothing else: {"plans": [{"id": "T-0000", "scope": ["path", ...], "verify": ["command", ...]}, ...]}, '
+                    "one entry per task id given. scope: at most 6 of the files listed that the task's change edits. "
+                    "verify: at most 3 shell commands that prove the change, each run from the repository root.")
 
 
-def _haiku_plan(prompt):
+def _haiku_plan(prompt, system=PLAN_SYSTEM):
     """The planning pass's one model call: a headless Haiku run with no tools (T-6426). Its reply's text, or it raises."""
     from sampo import budget, ideas
     budget.check("run-plan", budget.estimate("run-plan", 1, 0.02))
-    res = ideas.run_children([(ideas.child_cmd("haiku", PLAN_SYSTEM), prompt, "run plan")], PLAN_TIMEOUT, "run-plan",
+    res = ideas.run_children([(ideas.child_cmd("haiku", system), prompt, "run plan")], PLAN_TIMEOUT, "run-plan",
                              usage=[])
     text, err = res[0] if res else (None, "no run")
     if not (text or "").strip():
@@ -568,12 +573,57 @@ def _haiku_plan(prompt):
 
 
 def _plan_doc(text):
-    """The planning pass's JSON object from a reply, or {}: strict, one object, nothing around it."""
+    """The planning pass's JSON object from a reply, or {}. A reply that is only the object is read whole; one wrapped
+    in a code fence or prose yields its first object (T-7054: a fence must not cost every task in the call)."""
+    if not isinstance(text, str):
+        return {}
     try:
         doc = json.loads(text)
     except (ValueError, TypeError, RecursionError):
-        return {}
+        start = text.find("{")
+        if start < 0:
+            return {}
+        try:
+            doc, _ = json.JSONDecoder().raw_decode(text, start)
+        except (ValueError, RecursionError):
+            return {}
     return doc if isinstance(doc, dict) else {}
+
+
+def _unplannable(b):
+    """T-7054: the gap that keeps b from a planning call (L tier, unplanned), or '' when a call can plan it."""
+    if b.tier not in ("S", "M"):
+        return f"{b.id}: L tier: split it into S or M children before a lane can take it"
+    if b.status != "planned":
+        return f"{b.id}: unplanned ({b.status}): run sampo task plan {b.id} first"
+    return ""
+
+
+def _plan_prompt(heads, tracked):
+    """T-7054: one task line per head, then the tracked files the planning pass picks its scopes from (PLAN_TOP)."""
+    tasks = "\n".join(f"Task {b.id}: {c.fit(c.plain(c.redact(b.title)), 200)}" for b in heads)
+    return tasks + "\nFiles:\n" + "\n".join(tracked[:PLAN_TOP])
+
+
+def _written_plan(p, b, entry, known):
+    """T-7054: write one task's plan from its entry of a reply: its scope (tracked files only, at most 6) and its verify
+    commands (at most 3). Returns the gap it names when there is no usable scope ('' once written); nothing is written
+    then."""
+    from sampo import cli
+    if not isinstance(entry, dict):
+        return f"{b.id}: no scope: the planning pass named no tracked file"
+    named = entry.get("scope") if isinstance(entry.get("scope"), list) else []
+    scope = [x.strip() for x in named if isinstance(x, str) and x.strip() in known][:6]
+    if not scope:
+        return f"{b.id}: no scope: the planning pass named no tracked file"
+    named = entry.get("verify") if isinstance(entry.get("verify"), list) else []
+    verify = [x.strip() for x in named if isinstance(x, str) and x.strip()][:3]
+
+    def plan(x):
+        x.meta["scope"], x.meta["plan_verify"] = scope, verify
+        x.append_log(f"planning pass: scope {', '.join(scope)}")
+    cli.mutate(p, b.id, plan, None)
+    return ""
 
 
 def plan_head(p, b, ask=None):
@@ -582,32 +632,66 @@ def plan_head(p, b, ask=None):
     lists, become its scope and its verify commands its plan_verify, so the picker can take it. Returns '' when b has a
     scope now, else the one concrete gap that keeps it off a lane (L tier, unplanned, no tracked file named, a failed
     call). A gap writes nothing."""
-    from sampo import cli
-    if b.tier not in ("S", "M"):
-        return f"{b.id}: L tier: split it into S or M children before a lane can take it"
-    if b.status != "planned":
-        return f"{b.id}: unplanned ({b.status}): run sampo task plan {b.id} first"
-    if b.meta.get("scope"):
-        return ""
+    gap = _unplannable(b)
+    if gap or b.meta.get("scope"):
+        return gap
     tracked = [f for f in c._git(p.root, "ls-files", timeout=30).splitlines() if f]  # "" on a failure: no tracked file
-    prompt = f"Task {b.id}: {c.fit(c.plain(c.redact(b.title)), 200)}\nFiles:\n" + "\n".join(tracked[:PLAN_TOP])
     try:
-        reply = (ask or _haiku_plan)(prompt)
+        reply = (ask or _haiku_plan)(_plan_prompt([b], tracked))
     except Exception as e:  # noqa: BLE001 - a planner that can't run names the gap; the run goes on
         return f"{b.id}: no scope: the planning pass failed ({type(e).__name__})"
-    doc, known = _plan_doc(reply), set(tracked)
-    named = doc.get("scope") if isinstance(doc.get("scope"), list) else []
-    scope = [x.strip() for x in named if isinstance(x, str) and x.strip() in known][:6]
-    if not scope:
-        return f"{b.id}: no scope: the planning pass named no tracked file"
-    named = doc.get("verify") if isinstance(doc.get("verify"), list) else []
-    verify = [x.strip() for x in named if isinstance(x, str) and x.strip()][:3]
+    return _written_plan(p, b, _plan_doc(reply), set(tracked))
 
-    def plan(x):
-        x.meta["scope"], x.meta["plan_verify"] = scope, verify
-        x.append_log(f"planning pass: scope {', '.join(scope)}")
-    cli.mutate(p, b.id, plan, None)
-    return ""
+
+def plan_heads(p, heads, ask=None):
+    """T-7054: plan_head for several queued tasks in one planning call and one tracked-file read. The reply's plans list
+    has one entry per task id; each entry is written by its own rules, so a malformed one skips only its own task.
+    Returns {task id: gap}: '' when the task is scoped now, else the gap a pool pass names (nothing written for it)."""
+    gaps, todo = {}, []
+    for b in heads:
+        gap = _unplannable(b)
+        if gap:
+            gaps[b.id] = gap
+        elif b.meta.get("scope"):
+            gaps[b.id] = ""
+        else:
+            todo.append(b)
+    if not todo:
+        return gaps
+    tracked = [f for f in c._git(p.root, "ls-files", timeout=30).splitlines() if f]
+    try:
+        reply = (ask or (lambda prompt: _haiku_plan(prompt, PLAN_MANY_SYSTEM)))(_plan_prompt(todo, tracked))
+    except Exception as e:  # noqa: BLE001 - a planner that can't run names the head's gap; the run goes on
+        # only the head is named: the others were never tried, so the pool must not skip them
+        gaps[heads[0].id] = f"{heads[0].id}: no scope: the planning pass failed ({type(e).__name__})"
+        return gaps
+    plans = _plan_doc(reply).get("plans")
+    entries = {}
+    for x in plans if isinstance(plans, list) else ():
+        if isinstance(x, dict) and isinstance(x.get("id"), str):
+            entries.setdefault(x["id"], x)  # the first entry for an id is its plan
+    known = set(tracked)
+    for b in todo:
+        gaps[b.id] = _written_plan(p, b, entries.get(b.id), known)
+    return gaps
+
+
+def _plan_group(p, head, every, skip, k):
+    """T-7054: the tasks one planning call takes: the head (first, whatever its gap), then the next queued S or M planned
+    tasks with no scope that could run soon (deps closed, not waiting on the user) and are not in skip, up to k free
+    slots and PLAN_MANY_MAX. A free slot's heads only, never the backlog."""
+    cap, group = min(k, PLAN_MANY_MAX), [head]
+    briefs = c.lane_view(every, p.lane)
+    by_id, meta = {b.id: b for b in every}, c.read_meta(p)
+    pending, autonomy = c.pending_tasks(meta), c.effective_autonomy(p, meta)
+    for b in c.order_queue(briefs)[0]:
+        if len(group) >= cap:
+            break
+        if (b.id != head.id and b.id not in skip and b.tier in ("S", "M") and b.status == "planned"
+                and not b.meta.get("scope") and not c.waits_on_user(b, pending, autonomy, p.root)
+                and all(d in by_id and by_id[d].status in c.CLOSED for d in c._deps(b))):
+            group.append(b)
+    return group
 
 
 def phase_summary(phases, idle_s=None, slot_s=None):
@@ -841,7 +925,8 @@ def _run_pool(p, args, models, log, skip, told, fit, n, left, fails=0):
     as one ends the next compatible queued task starts (_batch with the lanes running), and a finished task's lane is
     merged back by one worker, one at a time, while the others go on. Output goes to files, so no pipe fills.
     Returns (tasks finished, unfinished sessions in a row, a usage limit was hit). It stops starting at a usage limit,
-    FAILS_MAX misses, `left` finished, or a queue head no lane can take, and returns once every lane is merged or kept."""
+    FAILS_MAX misses, `left` finished, or a queue head no lane can take, and returns once every lane is merged or kept.
+    T-7054: a head or queued task that a planning pass cannot scope is skipped for the run, and the pool goes on."""
     import signal
     import tempfile
     from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
@@ -980,17 +1065,30 @@ def _run_pool(p, args, models, log, skip, told, fit, n, left, fails=0):
                 if head:
                     first_seen.setdefault(head.id, time.monotonic())  # T-6434: its wait starts when it first heads the queue
                 batch = _batch(p, head, avoid, room, running) if head else []
-                gap = ""
+                gap, planned_now = "", False
                 if head and not batch and head.id not in planned:  # T-6426: a free slot plans the head once before any skip
-                    planned.add(head.id)
-                    t_p = time.monotonic()
+                    group = _plan_group(p, head, every, avoid | planned, room)  # T-7054: the free slots' heads, one call
+                    planned_now, t_p = True, time.monotonic()
                     try:
-                        gap = plan_head(p, head)
+                        gaps = plan_heads(p, group)
                     except Exception as e:  # noqa: BLE001 - a planner that fails names its gap; the run goes on
-                        gap = f"{head.id}: no scope: the planning pass failed ({type(e).__name__})"
+                        gaps = {head.id: f"{head.id}: no scope: the planning pass failed ({type(e).__name__})"}
+                    planned.update(b.id for b in group if b.id in gaps)  # a task the failed call never answered is not planned
                     ph(head.id)["plan"] += time.monotonic() - t_p  # T-6434: the planning pass's own time
-                    head = c.find_brief(p, head.id)  # the pass wrote the scope: pick from the brief as it is now
+                    gap = gaps.get(head.id, "")
+                    for b in group[1:]:  # a queued task the pass could not scope waits out this run, as a head would
+                        if gaps.get(b.id):
+                            skip.add(b.id)
+                            print(f"{gaps[b.id]}; skipped this run", flush=True)
+                    if len(group) > 1:
+                        scoped = sum(1 for b in group if not gaps.get(b.id))
+                        print(f"fm run: planning pass scoped {scoped} of {len(group)} queued task(s)", flush=True)
+                    head = c.find_brief(p, head.id)  # the pass wrote the scopes: pick from the briefs as they are now
                     batch = _batch(p, head, avoid, room, running)
+                if head and not batch and planned_now and gap and not head.meta.get("scope"):
+                    skip.add(head.id)  # T-7054: a head the pass could not scope waits out this run; the pool goes on
+                    print(f"{head.id}: no lane can take it ({gap}); skipped this run", flush=True)
+                    continue
                 if head and not batch and serving and not _batch(p, head, avoid, 1, [], landing=False):
                     # T-6409: a head no lane will ever take (no scope, L, held): beside serve there is no main-checkout
                     # session for it, so skip it and pick again, or the pool returns and is called for it forever

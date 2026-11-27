@@ -652,3 +652,137 @@ class FootprintCache(LaneFiles):
         self.assertEqual(unlanded, {"T-0001": None}, "an unreadable tip is unknown, not its brief's scope")
         self.assertTrue(sserve._hits(sserve._waiting(unlanded, {}, ("changelog.d", "CHANGELOG.md")), "b.py"),
                         "an unknown footprint overlaps every task: fail closed")
+
+
+class PlanHeads(RunCase):
+    """T-7054: a pool pass with k free slots plans up to min(k, PLAN_MANY_MAX) unscoped planned heads in one model call
+    over one tracked-file read; a malformed entry in its reply skips only its own task."""
+
+    def setUp(self):
+        super().setUp()
+        for name in ("src/a.py", "src/b.py", "src/c.py"):
+            path = os.path.join(self.repo, name)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w") as f:
+                f.write("x = 1\n")
+        subprocess.run(["git", "-C", self.repo, "add", "src"], check=True)
+        subprocess.run(["git", "-C", self.repo, "commit", "-qm", "sources"], check=True)
+        self.p = c.find_project(self.repo)
+
+    def ptask(self, title, *extra):
+        return self.fm_json("task", "new", title, "--type", "FIX", "--tier", "S", "--ac", "works", "--step", "fix it",
+                            *extra)["id"]
+
+    def heads(self, n):
+        ids = [self.ptask(f"tidy the part {i}") for i in range(n)]
+        return ids, [c.find_brief(self.p, i) for i in ids]
+
+    def test_PlanHeadsScopesK_k_heads_are_scoped_in_one_call_and_one_file_read(self):
+        ids, briefs = self.heads(3)
+        calls, reads, real = [], [], c._git
+
+        def ask(prompt):
+            calls.append(prompt)
+            return json.dumps({"plans": [{"id": i, "scope": ["src/a.py"], "verify": ["true"]} for i in ids]})
+
+        def counted(root, *args, **kw):
+            if args[:1] == ("ls-files",):
+                reads.append(args)
+            return real(root, *args, **kw)
+        with mock.patch.object(c, "_git", side_effect=counted):
+            gaps = sserve.plan_heads(self.p, briefs, ask=ask)
+        self.assertEqual(gaps, {i: "" for i in ids})
+        self.assertEqual(len(calls), 1, "one model call for all three heads")
+        self.assertEqual(len(reads), 1, "one tracked-file read for all three heads")
+        for i in ids:
+            self.assertEqual(c.find_brief(self.p, i).meta.get("scope"), ["src/a.py"])
+            self.assertEqual(c.find_brief(self.p, i).meta.get("plan_verify"), ["true"])
+
+    def test_PlanHeadsPartial_a_malformed_entry_skips_only_its_task_and_the_rest_are_written(self):
+        ids, briefs = self.heads(4)
+        reply = {"plans": [{"id": ids[0], "scope": ["src/a.py"], "verify": []},
+                           "junk",
+                           {"id": ids[2], "scope": "src/b.py"},  # a scope that is not a list
+                           {"id": ids[3], "scope": ["src/c.py"], "verify": []}]}
+        gaps = sserve.plan_heads(self.p, briefs, ask=lambda prompt: json.dumps(reply))
+        self.assertEqual(gaps[ids[0]], "")
+        self.assertIn("no scope", gaps[ids[1]])
+        self.assertIn("no scope", gaps[ids[2]])
+        self.assertEqual(gaps[ids[3]], "")
+        self.assertEqual(c.find_brief(self.p, ids[0]).meta.get("scope"), ["src/a.py"])
+        self.assertFalse(c.find_brief(self.p, ids[1]).meta.get("scope"))
+        self.assertFalse(c.find_brief(self.p, ids[2]).meta.get("scope"))
+        self.assertEqual(c.find_brief(self.p, ids[3]).meta.get("scope"), ["src/c.py"])
+
+    def test_PlanHeadsPartial_a_reply_wrapped_in_a_fence_or_prose_still_scopes_every_task(self):
+        ids, briefs = self.heads(2)
+        reply = {"plans": [{"id": i, "scope": ["src/a.py"], "verify": []} for i in ids]}
+        wrapped = "Here is the plan:\n```json\n" + json.dumps(reply) + "\n```\nDone."
+        gaps = sserve.plan_heads(self.p, briefs, ask=lambda prompt: wrapped)
+        self.assertEqual(gaps, {i: "" for i in ids})
+        for i in ids:
+            self.assertEqual(c.find_brief(self.p, i).meta.get("scope"), ["src/a.py"])
+
+    def test_PlanHeadsPartial_a_failed_call_names_only_the_head_gap_so_the_rest_are_not_skipped_and_writes_nothing(self):
+        ids, briefs = self.heads(3)
+
+        def ask(prompt):
+            raise OSError("claude is not installed")
+        gaps = sserve.plan_heads(self.p, briefs, ask=ask)
+        self.assertEqual(set(gaps), {ids[0]}, "only the head is named: the others were never tried, so none is skipped")
+        self.assertIn("no scope", gaps[ids[0]])
+        self.assertFalse(any(c.find_brief(self.p, i).meta.get("scope") for i in ids))
+
+    def test_PlanHeads_a_scoped_or_L_head_takes_no_call_and_is_not_in_the_prompt(self):
+        ids, briefs = self.heads(1)
+        big = self.ptask("big rewrite", "--tier", "L")
+        calls = []
+        gaps = sserve.plan_heads(self.p, [c.find_brief(self.p, big)],
+                                 ask=lambda prompt: calls.append(prompt) or "{}")
+        self.assertIn("L tier", gaps[big])
+        self.assertEqual(calls, [])
+
+    def test_PlanHeads_a_pool_pass_plans_the_head_then_the_next_unscoped_queued_tasks_up_to_its_free_slots(self):
+        ids, _ = self.heads(10)
+        every = c.load_briefs(self.p)
+        head = c.find_brief(self.p, ids[0])
+        self.assertEqual(len(sserve._plan_group(self.p, head, every, set(), 3)), 3)
+        group = sserve._plan_group(self.p, head, every, set(), 16)
+        self.assertEqual(len(group), sserve.PLAN_MANY_MAX, "capped at one call's heads")
+        self.assertEqual(group[0].id, ids[0], "the head first")
+        self.assertEqual(len({b.id for b in group}), len(group))
+        self.assertEqual(len(sserve._plan_group(self.p, head, every, set(ids[1:5]), 16)), 6,
+                         "a task held or already planned this run is not planned again")
+
+    def test_PlanHeadsRun_a_free_slot_pass_makes_one_planning_call_for_all_its_heads(self):
+        ids = [self.ptask(f"tidy the part {i}") for i in range(3)]
+        reply = json.dumps({"plans": [{"id": i, "scope": [f"src/{n}.py"], "verify": []}
+                                      for i, n in zip(ids, "abc")]})
+        reply_file = os.path.join(self.tmp, "reply.json")
+        with open(reply_file, "w") as f:
+            f.write(json.dumps({"type": "result", "result": reply}))
+        # the planning call is the only one that passes --append-system-prompt; every other call is a session
+        sessions = self.finisher.rstrip("\n")
+        self.stub("claude", f'case "$*" in *append-system-prompt*) cat >/dev/null; cat {reply_file};;\n'
+                            f'*) {sessions}\n;; esac\n')
+        self.fm("serve", env=self.env())  # beside serve the pool runs (a lane per task), and it plans the free slots' heads
+        p = self.run_fm("--parallel", "3")
+        planning = [l for l in self.called().splitlines() if "append-system-prompt" in l]
+        self.assertEqual(len(planning), 1, f"one planning call for the three heads\n{p.stdout}\n{self.called()}")
+        self.assertIn("planning pass scoped 3 of 3", p.stdout)
+
+    def test_PlanHeadsRun_a_task_the_reply_leaves_out_waits_out_the_run_and_the_rest_run(self):
+        ids = [self.ptask(f"tidy the part {i}") for i in range(3)]
+        plans = [{"id": ids[0], "scope": ["src/a.py"], "verify": []}, {"id": ids[1], "scope": ["src/b.py"], "verify": []}]
+        reply_file = os.path.join(self.tmp, "reply.json")
+        with open(reply_file, "w") as f:
+            f.write(json.dumps({"type": "result", "result": json.dumps({"plans": plans})}))
+        sessions = self.finisher.rstrip("\n")
+        self.stub("claude", f'case "$*" in *append-system-prompt*) cat >/dev/null; cat {reply_file};;\n'
+                            f'*) {sessions}\n;; esac\n')
+        self.fm("serve", env=self.env())
+        p = self.run_fm("--parallel", "3")
+        self.assertIn("planning pass scoped 2 of 3", p.stdout)
+        self.assertIn(f"{ids[2]}: no scope", p.stdout)
+        self.assertEqual(len([l for l in self.called().splitlines() if l.startswith("claude -p Sampo worker")]), 2,
+                         "the two scoped tasks run; the one the reply left out does not")
