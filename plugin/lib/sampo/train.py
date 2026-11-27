@@ -571,13 +571,21 @@ def _plain_file(wt, rel):
     return st
 
 
-def _write_plain(wt, rel, data):
+def _write_plain(wt, rel, data, trunk=None):
     """T-5836: write `data` over the plain file `rel` in `wt` (_plain_file), True when written, False when refused:
     the one write every train union goes through. The open refuses a link (O_NOFOLLOW) and never waits on a fifo
     (O_NONBLOCK), and the file it got must be the one the check saw (device and inode), so a swap between the check
     and the write writes nothing; it still has one hard link then too. It truncates only after that. A failing write
     (no space, say) is a refusal as well: False, never an exception, so the caller parks the lane and aborts the
-    merge (the file may then be half written, which the abort undoes)."""
+    merge (the file may then be half written, which the abort undoes).
+    T-6457 (fix round): a map file's write is refused too when it lists a module key more often than `trunk` did (the
+    text trunk has: default, the file as HEAD has it), so a direct map or fragment write can't list one twice."""
+    if _MAP_FILE.fullmatch(rel):
+        if trunk is None:
+            head = _git(wt, "show", f"HEAD:{rel}")
+            trunk = head.stdout if head.returncode == 0 else ""
+        if _twinned(data.decode("utf-8", "surrogateescape"), trunk):
+            return False
     st = _plain_file(wt, rel)
     if st is None:
         return False
@@ -599,6 +607,31 @@ def _write_plain(wt, rel, data):
     return True
 
 
+def _heads(text):
+    """The module key of each bullet ("- `key` (...)"), counted: a rewritten entry keeps its key, not its words."""
+    return collections.Counter(ln.split("`")[1] for ln in text.split("\n") if ln.startswith("- `"))
+
+
+def _twinned(text, trunk):
+    """T-6457, T-6754: True when text lists a module key more often than trunk's text did, so a merge would leave one
+    module listed twice, one copy stale. Trunk alone is the yardstick: a lane's own second line for a module is no
+    excuse, because the lane side lists it twice too and would hide it. A facet trunk already lists twice stays
+    allowed; a second facet for a module trunk lists once is refused and parked for a read."""
+    got, base = _heads(text), _heads(trunk)
+    return any(n > 1 and n > base[h] for h, n in got.items())
+
+
+def _twins_in_merge(wt, before, tip):
+    """T-6754: True when the clean merge just made at HEAD lists a module key twice in a map file more often than trunk
+    (`before`) did. A lane's second line for a module, at a spot trunk did not touch, merges clean: git never hands
+    that file to the union, so the twin check has to run on the merged result too."""
+    for f in _git(wt, "diff", "--name-only", "-z", before, "HEAD").stdout.split("\0"):
+        if f and _MAP_FILE.fullmatch(f):
+            if _twinned(_git(wt, "show", f"HEAD:{f}").stdout, _git(wt, "show", f"{before}:{f}").stdout):
+                return True
+    return False
+
+
 def _union_map(wt, files):
     """T-4375: resolve the merge in `wt`, conflicted only in map files `files`: each file's three index stages through
     the key-aware map merge (T-5472, sampo.mapmerge, keep_both: a line both sides rewrote is kept twice, never a line
@@ -613,7 +646,7 @@ def _union_map(wt, files):
         parts = head.split()
         if len(parts) == 3 and path in files:
             stages.setdefault(path, {})[parts[2]] = parts[0]
-    done, doubled = {}, []
+    done, doubled, trunk_of = {}, [], {}
     for f in files:
         got = stages.get(f, {})
         if "2" not in got or "3" not in got or any(m not in ("100644", "100755") for m in got.values()) \
@@ -626,13 +659,14 @@ def _union_map(wt, files):
                 return None
             texts.append(out.stdout.decode("utf-8", "surrogateescape") if out is not None else "")
         text, twice = mapmerge.merge(*texts, keep_both=True, path=f)
-        if _MARKER.search(text):
-            return None
+        if _MARKER.search(text) or _twinned(text, texts[1]):
+            return None  # T-6457: a module listed twice, both rewrites kept: a read decides which one stays
         done[f] = text.encode("utf-8", "surrogateescape")
+        trunk_of[f] = texts[1]  # T-6457 (fix round): the write's own twin check reads trunk (stage 2, ours)
         if twice:
             doubled.append(f)
     for f, data in done.items():
-        if not _write_plain(wt, f, data) or _git(wt, "add", "--", f).returncode:
+        if not _write_plain(wt, f, data, trunk=trunk_of[f]) or _git(wt, "add", "--", f).returncode:
             return None
     return doubled
 
@@ -1011,6 +1045,10 @@ def _merge_in(wt, b, tip, log, kept=None, moved=None, p=None):
     before = _git(wt, "rev-parse", "HEAD").stdout.strip()
     r = _git(wt, *ident, "merge", "--no-ff", "-m", msg, tip)
     if not r.returncode:
+        if _twins_in_merge(wt, before, tip):  # T-6754: a clean merge can still list a module twice
+            _git(wt, "reset", "-q", "--hard", before)
+            log.append((b.id, "its merge would list a module twice in a docs/map file, so it is left out"))
+            return None
         if not _andon_off(wt, b, before, ident, log):  # T-6950: a lane's ANDON.md never lands
             return None
         return _over_cap(wt, b, before, log, moved)
