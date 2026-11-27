@@ -599,6 +599,15 @@ def _note_key(text):
 _ADDONS = {}  # T-2589: chars a handler appended past its budget on purpose (the compact recap)
 
 
+# T-4261: an event whose note repeats on purpose declares it here, with the reason; the friction digest's "repeated 3+
+# times" line leaves these out and lists the rest (a hand list there went stale with each new event)
+REPEATS_BY_DESIGN = {
+    "SessionStart": "the same context every session start, by design",
+    "UserPromptSubmit": "the same note every turn, by design",
+    "SubagentStartContext": "the same short profile to every subagent, by design",
+}
+
+
 def _log_inject(event, text, pl=None):
     """T-0499: what a hook put into the model's context, for the friction digest's note budget."""
     if text:

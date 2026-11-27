@@ -52,6 +52,7 @@ REPEAT_DAYS = 7    # a close this recent is reopened; an older one is left close
 REMEASURE_S = 86400  # a shown number is read again once, this long after it was shown
 WORSE_PCT = 10     # a re-read number is worse when it moved this far (of the shown value) the wrong way
 SURFACE_STEP = "Look at the real surface first"
+DEEPER_STEP = "Second complaint, deeper diagnosis"  # its own prefix; surface_gaps matches both, so it needs a surface run too
 # the commands that look at what the user sees (a command's words, its program's name only); a project adds its own as
 # meta.json "surface_commands" (["make deploy-staging"]). Anything else, a test run above all, is not a surface run.
 SURFACE_CMDS = (("sampo", "smoke"), ("fm", "smoke"), ("sampo", "shot"), ("fm", "shot"), ("sampo", "concerns", "show"),
@@ -1049,6 +1050,14 @@ def _step_text(p, r):
             f"before changing anything")
 
 
+def _deeper_text(p, r):
+    """A complaint on the same thing after its surface step was done: the first fix did not hold, so the next step is a
+    deeper diagnosis on the real target, not another patch."""
+    surface = c.fit(c.plain(" ".join(str(r["surface"] or "").split())), 60)
+    return (f"{DEEPER_STEP} ({r['id']}): the first fix did not hold, so reproduce on the real target first ({surface}) "
+            f"and find the cause before any patch; record what you reproduce ({surface_list(p)})")
+
+
 def _earlier_fix(p, tid):
     sha = c._git(p.root, "log", "-1", "--format=%h", "-F", f"--grep=({tid})")
     return sha.strip() or "none found in git log"
@@ -1067,8 +1076,14 @@ def _reopen(p, b, r):
     if b.status in c.CLOSED:
         b.meta["status"] = "planned"
     if not exempt:
-        mine = [s for s in b.steps() if s.text.startswith(SURFACE_STEP) and r["id"] in s.text and not s.done]
-        b.set_current(mine[-1].n if mine else b.add_step(_step_text(p, r)))
+        earlier = [s for s in b.steps() if s.text.startswith((SURFACE_STEP, DEEPER_STEP)) and r["id"] in s.text]
+        open_ = [s for s in earlier if not s.done]
+        if open_:  # the open step for this concern is kept, as before
+            b.set_current(open_[-1].n)
+        elif earlier:  # its earlier step is done and the user says it again: deeper, not the first step again
+            b.set_current(b.add_step(_deeper_text(p, r)))
+        else:
+            b.set_current(b.add_step(_step_text(p, r)))
     c.save_brief(p, b)
 
 
@@ -1330,7 +1345,7 @@ def surface_gaps(p, b, then=(), then_ac=(), paths=True):
     user-visible paths needs one such run in any of its steps. then: [(step n, command)] the close is about to run, counted
     as made (then_ac: the same for criteria and the final --run, counted by the paths gap only; paths=False leaves that
     gap out). [] for any other task, without reading a concerns ledger."""
-    steps = [s for s in b.steps() if s.text.startswith(SURFACE_STEP)]
+    steps = [s for s in b.steps() if s.text.startswith((SURFACE_STEP, DEEPER_STEP))]  # a second complaint's step too
     if not steps:
         return _paths_gap(p, b, then, then_ac) if paths else []
     shown = None
@@ -1352,7 +1367,8 @@ def surface_gaps(p, b, then=(), then_ac=(), paths=True):
                f"(or {others}), or sampo concerns show {cid or 'K-ID'} --proof \"<what the user can now see>\"")
         have = (f" has only {c.joinmore(['`' + x + '`' for x in cmds], 3)}: not a surface run; " if cmds
                 else " has no run on the real surface; ")
-        out.append(f"step {s.n} ({SURFACE_STEP}{f', {cid}' if cid else ''}){have}the concern was reported again, so "
+        label = SURFACE_STEP if s.text.startswith(SURFACE_STEP) else DEEPER_STEP
+        out.append(f"step {s.n} ({label}{f', {cid}' if cid else ''}){have}the concern was reported again, so "
                    f"unit tests alone cannot close it: {how}")
     return out
 

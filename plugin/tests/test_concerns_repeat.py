@@ -171,6 +171,44 @@ class Reopen(Repeat):
         self.assertEqual(self.brief(tid).status, "planned")
 
 
+class SecondComplaintDeeper(Repeat):
+    def test_second_complaint_after_the_surface_step_is_done_says_reproduce_on_the_real_target_first(self):
+        cid = cn.concern_id("sess-1", "u1")
+        tid = self.linked_task(cid, closed_hours_ago=10)
+        self.chain(first_h=30, again_h=1)
+        self.assertEqual([x["action"] for x in cn.act(self.p)], ["reopened"])
+        b = self.brief(tid)
+        steps = b.steps()
+        for s in steps:
+            if s.text.startswith(cn.SURFACE_STEP):
+                s.done = True
+        b._write_steps(steps)  # the first surface step was done: the first fix is what the user says did not hold
+        c.save_brief(self.p, b)
+        b = self.brief(tid)
+        b.meta["status"] = "done"
+        c.save_brief(self.p, b)
+        with mock.patch.dict(os.environ, {"FOREMAN_NOW": stamp(0.5)}):
+            c.log_event(self.p, "task_done", task=tid, data={})
+        self.book("u3", "still not pushed", stamp(0.1), repeat_of="it still isn't pushed")
+        self.assertEqual([x["action"] for x in cn.act(self.p)], ["reopened"])
+        cur = self.brief(tid).current_step()
+        self.assertIsNotNone(cur)
+        self.assertIn("reproduce on the real target first", cur.text)
+        self.assertIn("find the cause before any patch", cur.text)
+        self.assertIn(cid, cur.text)
+        self.assertNotIn(cn.SURFACE_STEP, cur.text, "the deeper step is not a surface step: the gate keeps its match")
+
+    def test_a_task_whose_only_surface_type_step_is_the_deeper_one_still_needs_a_surface_run(self):
+        cid = cn.concern_id("sess-1", "u1")
+        tid = self.linked_task(cid, closed_hours_ago=10)
+        b = self.brief(tid)
+        b.add_step(f"{cn.DEEPER_STEP} ({cid}): reproduce on the real target first")
+        c.save_brief(self.p, b)
+        gaps = cn.surface_gaps(self.p, self.brief(tid))
+        self.assertEqual(len(gaps), 1, "the deeper step closes only with a real-surface run, as the first one does")
+        self.assertIn(cid, gaps[0])
+
+
 class Gate(Repeat):
     CID = "K-ABC123"
 

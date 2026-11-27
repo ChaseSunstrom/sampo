@@ -210,6 +210,33 @@ def _slow_hooks(lines):
     return out
 
 
+def _syntax_rechecks(errs):
+    """T-4260: for each SyntaxError hooks.log swallowed, the innermost .py file it names compiled again now: healed (it
+    compiles), still broken, or file gone. The newest few by file and line; compile() runs no code."""
+    seen = {}
+    for e in errs:
+        text = "\n".join(e)
+        frames = re.findall(r'File "([^"]+\.py)", line (\d+)', text)
+        if "SyntaxError" in text and frames:
+            key = frames[-1]
+            seen.pop(key, None)
+            seen[key] = None  # the newest occurrence last
+    out = []
+    for path, line in list(seen)[-MAX_LINES:]:
+        try:
+            if not os.path.isfile(path):  # a FIFO or device named in a traceback would block the read
+                raise OSError(path)
+            with open(path, encoding="utf-8") as f:
+                compile(f.read(), path, "exec")
+            verdict = "healed"
+        except OSError:
+            verdict = "file gone"
+        except Exception:  # a report line, never the digest: a SyntaxError, a ValueError (UnicodeDecodeError, null bytes),
+            verdict = "still broken"  # or a RecursionError from a pathological file all say the file does not compile
+        out.append(f"syntax errors re-checked: {c.plain(os.path.basename(path))}:{line} {verdict}")
+    return out
+
+
 def digest(p, recheck=True):
     """{section: [lines]} of what went wrong or slow since the last pass, newest kinds first, each line bounded, and the
     window's counts (kept at --mark for the next digest's trend)."""
@@ -297,6 +324,9 @@ def digest(p, recheck=True):
         where = f"{c.plain(os.path.basename(at[-1][0]))}:{at[-1][1]}, " if at else ""
         out["errors the hooks swallowed"] = [f"{len(errs)} in the last 24 h, most in {top[0]} ({top[1]}); latest: "
                                              f"{c.fit(c.plain(errs[-1][-1].strip()), 160)} ({where}state/logs/hooks.log)"]
+        syn = _syntax_rechecks(errs)  # T-4260: did the file a swallowed SyntaxError names heal since
+        if syn:
+            out["syntax errors, re-checked now"] = syn
     try:  # T-3535: what a busy project lock made the hooks skip, one rolled-up line instead of a traceback each
         from sampo import hooks as shooks
         busy = shooks.lock_busy()
@@ -364,9 +394,14 @@ def digest(p, recheck=True):
     out["injected notes (event: kind — times, characters)"] = [
         f"{ev}: {k} — {n}×, {ch:,} chars" for (ev, k), (n, ch) in sorted(budget.items(), key=lambda x: -x[1][1])
     ][:MAX_LINES]
+    try:  # T-4261: a note that repeats by design is declared by its hook event, not listed here
+        from sampo import hooks as shooks
+        by_design = set(shooks.REPEATS_BY_DESIGN)
+    except Exception:
+        by_design = set()
     out["notes repeated 3+ times (a candidate for a hard check instead of prose: T-0470)"] = [
         f"{k} ({most[(ev, k)]}× from {ev})" for (ev, k), (n, _) in budget.items()
-        if most[(ev, k)] >= 3 and ev not in ("SessionStart", "UserPromptSubmit")][:MAX_LINES]  # those two: every turn
+        if most[(ev, k)] >= 3 and ev not in by_design][:MAX_LINES]
     out["notes averaging over 1,500 characters per injection (trim them: T-2109)"] = [
         f"{ev}: {k} — {ch // n:,} chars avg × {n}" for (ev, k), (n, ch) in sorted(budget.items(), key=lambda x: -x[1][1])
         if n and ch / n > 1500][:MAX_LINES]

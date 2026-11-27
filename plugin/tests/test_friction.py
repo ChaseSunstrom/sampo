@@ -362,6 +362,51 @@ class Friction(ForemanTestCase):
         self.assertNotIn("dropped body", friction._example({"cmd": "cat f <<'EOF'\ndropped body\nEOF"}, {})[0])
 
 
+class HookSyntaxHealed(ForemanTestCase):  # T-4260: a swallowed SyntaxError says whether its file healed since
+    def setUp(self):
+        super().setUp()
+        self.fm("init")
+
+    def test_a_swallowed_syntax_error_names_its_file_and_the_digest_says_whether_it_healed(self):
+        import time
+        from sampo import core as c
+        good, bad = os.path.join(self.tmp, "fmgood.py"), os.path.join(self.tmp, "fmbad.py")
+        gone = os.path.join(self.tmp, "fmgone.py")
+        with open(good, "w", encoding="utf-8") as f:
+            f.write("x = 1\n")
+        with open(bad, "w", encoding="utf-8") as f:
+            f.write("def broken(:\n")
+        log = os.path.join(c.state_dir(), "logs", "hooks.log")
+        os.makedirs(os.path.dirname(log), exist_ok=True)
+        now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        with open(log, "w", encoding="utf-8") as f:
+            for path in (good, bad, gone):
+                f.write(f"{now} PreToolUse Traceback (most recent call last):\n  File \"{path}\", line 1\n"
+                        f"SyntaxError: invalid syntax\n")
+        out = self.fm("friction").stdout
+        self.assertIn("syntax errors re-checked: fmgood.py:1 healed", out)
+        self.assertIn("syntax errors re-checked: fmbad.py:1 still broken", out)
+        self.assertIn("syntax errors re-checked: fmgone.py:1 file gone", out)
+
+
+class ByDesignRepeatDeclared(ForemanTestCase):  # T-4261: the hook event declares a repeat by design, friction reads it
+    def setUp(self):
+        super().setUp()
+        self.fm("init")
+
+    def test_five_subagent_notes_declared_by_design_are_not_listed_and_five_pretooluse_repeats_still_are(self):
+        from sampo import hooks
+        note = "Sampo profile: the user wants short answers and real data."
+        pl = {"session_id": "sess-1"}
+        for _ in range(5):
+            hooks._log_inject("SubagentStartContext", note, pl)
+            hooks._log_inject("PreToolUse", note, pl)
+        out = self.fm("friction").stdout
+        self.assertIn("from PreToolUse)", out, "five repeats no event declares by design are still listed")
+        self.assertNotIn("from SubagentStartContext", out, "SubagentStartContext declares its repeat by design")
+        self.assertIn("SubagentStartContext: ", out, "its notes are still counted in the budget")
+
+
 class FailureClasses(ForemanTestCase):  # T-6109: the land, ship and local logs' failure lines, filed as classes headless
     def setUp(self):
         super().setUp()
