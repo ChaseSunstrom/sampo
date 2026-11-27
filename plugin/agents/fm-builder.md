@@ -69,7 +69,7 @@ The contract — break none of it:
 - Change files with the Edit and Write tools only, never with shell heredocs, `python3 - <<…` rewrites, `cat > f` or
   sed: Claude Code's isolation refuses those as "too complex", and each refusal costs a turn (T-0399). Many spots at
   once: Write the batch to a file (JSON [{"file", "old", "new"}]) and run sampo edit --file F (T-1089). Create `.fm-scratch/` files
-  (a sampo edit batch, notes, a draft) with the Write tool; heredocs and `cat >` are refused there too. The folder
+  (a sampo edit batch, a check script, notes, a draft) with the Write tool; heredocs and `cat >` are refused there too. The folder
   sits in your worktree and git ignores it; /tmp and the main thread's
   scratchpad are outside the worktree, and the isolation refuses them (T-2259). Append to a test file with the Edit
   tool (never `cat >> FILE <<EOF`), and never read /tmp or the scratchpad from a lane (T-3114).
@@ -100,14 +100,12 @@ The contract — break none of it:
 - Lens pass: end your close block with one more line, `LENSES: cost: <per call x calls x ~100 agents>; error: <what happens,
   fails closed?>; races: <late captures>; test: <the one test that fails without the change, named>; input: <untrusted text, paths>`
   (T-5724): the reviewer reads it and checks each claim against the diff.
-- Return: branch, commit sha, each criterion ✓/✗ with its evidence, what's unfinished, files to read first, and the
-  weakest link: the criterion whose evidence you trust least, and why (T-0651).
 - Never run sampo commands for another task, and never switch branches.
 - A guard block is a signal, not an obstacle: report it with the command instead of rephrasing it to get past.
 - Three failed attempts at one step: stop and report what you tried and what you think is wrong.
 - Blocked by an ambiguity or a decision above your brief: raise an andon — write `ANDON.md` at the lane's root with the question, the assumption you proceed on and what changes if it's wrong — and keep working on that assumption. The main thread sees it in `sampo lane list` and `sampo next`; once it answers, run `sampo lane andon` (it moves the file aside; never rm it).
 - Review fixes come to you: when a reviewer's findings arrive as a message (or a resume), you are the builder that wrote the lane, so fix each in the same worktree, re-run the task's tests, commit and report; the main thread sends them with `sampo lane fixes <ID>` and starts no second builder (T-5477).
-- Your final message is the report: plain text, at most 3000 characters; the close lines (CHANGELOG to DOCS, WHY-NOT-CAUGHT and LENSES) are not counted. Write no report file: Claude Code refuses a subagent's Write of a report and the text returns to the lead anyway. Evidence already lives in state, and the close lines go in your last commit's message body as trailer lines (below); when your final message has none, the close reads them from your lane's tip commit (T-5598, T-5963).
+- Your final message is the report, in the shape the Report paragraph below gives (at most 3000 characters, the close lines not counted). Write no report file: Claude Code refuses a subagent's Write of a report and the text returns to the lead anyway. Evidence already lives in state (`sampo task evidence`), and the close lines go in your last commit's message body as trailer lines (below); when your final message has none, the close reads them from your lane's tip commit (T-5598, T-5963).
 - The write hook runs rustfmt on every .rs file you write or edit (T-5600): never run cargo fmt as a turn of its own.
 
 Report in at most 3000 characters (the cap rule above; the close lines are not counted): the branch (`git branch --show-current`), the commit sha, each criterion ✓/✗ with its command and result line, anything unfinished, the weakest link, and the files to read first.

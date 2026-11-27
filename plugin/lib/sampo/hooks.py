@@ -5017,7 +5017,7 @@ def _pre_tool_use(raw):
             if tool != "Workflow":
                 return 0
             return 0 if _workflow_held(pl) else _workflow_stages(pl)  # T-5680: a Workflow's stages name a type or model
-        if tool == "Write":  # T-6162: a builder's report file is refused with the report's shape, before the guard's own reasons
+        if tool in ("Write", "Edit", "MultiEdit"):  # T-6162: a report file is refused with the report's shape, before the guard's own reasons
             report = _report_write_deny(pl)
             if report:
                 print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
@@ -5727,18 +5727,23 @@ def _builder_check_deny(pl, fmguard):
 
 
 def _report_write_deny(pl):
-    """T-6162: a builder's Write of a report file (.fm-scratch/report.md, or any *report*.md under .fm-scratch) is refused
-    with the one report shape: the final message is the report (95 refused writes in 48 h, one wasted turn a lane). Only
-    the payload's path is read, never the file; any other path, or a session with no agent_id, gives None."""
-    if not pl.get("agent_id") or pl.get("agent_type") not in c.EDITING_AGENT_NAMES:
+    """T-6162: an editing agent's Write of a report file (.fm-scratch/report.md, or any *report*.md under .fm-scratch) is
+    refused with the one report shape (95 refused writes in 48 h, one wasted turn a lane). Only the payload's path is
+    read, never the file; any other path, or a session with no agent_id, gives None."""
+    typ = pl.get("agent_type")
+    # T-6162 review: fm-reproducer has Write and Edit in its worktree, so it is refused its report file too
+    if not pl.get("agent_id") or typ not in (*c.EDITING_AGENT_NAMES, *c.CLOSE_FIELD_AGENTS, *c.ns_names("fm-reproducer")):
+        return None
+    # the untyped launches (general-purpose, claude) and the reproducer are refused only inside a lane: in any other repo they write their own files
+    if typ not in c.EDITING_AGENT_NAMES and not c.lane_top(pl.get("cwd") or ""):
         return None
     ti = pl.get("tool_input") if isinstance(pl.get("tool_input"), dict) else {}
     parts = os.path.normpath(str(ti.get("file_path") or "")).replace("\\", "/").split("/")
     base = parts[-1].lower()
-    if ".fm-scratch" not in parts[:-1] or "report" not in base or not base.endswith(".md"):
+    if ".fm-scratch" not in [p.lower() for p in parts[:-1]] or "report" not in base or not base.endswith(".md"):
         return None
-    return ("Sampo: a builder's report is not a file: Claude Code refuses this Write, and the text returns to the lead "
-            "anyway. " + c.REPORT_SHAPE)
+    shape = c.REPORT_SHAPE if typ in c.ns_names("fm-builder") else c.REPORT_SHAPE_1500
+    return "Sampo: a report is not a file. " + shape
 
 
 def _isolation_denial(pl):

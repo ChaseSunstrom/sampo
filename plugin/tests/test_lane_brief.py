@@ -857,9 +857,18 @@ class NoReportFile(LandCase):
     with the shape in its message. A Write of any other file is not refused by that rule."""
 
     CAP = "at most 3000 characters"
-    REPORT_WORD = re.compile(r"report(?:\s+file|\.md)|\.fm-scratch/report", re.I)
-    NEVER = re.compile(r"\b(?:no|never)\b", re.I)
+    # an instruction to write a report file: the scratch path, or a write verb with 'report file' or 'to report.md'. A report
+    # that merely exists or is written as prose ('write the report in the format below', a tool's --output report.json)
+    # is not one
+    REPORT_WORD = re.compile(r"\.fm-scratch/report"
+                             r"|\b(?:write|save|saves|put|store)\b[^.;]*\breport\s+(?:file|to\s+(?:a\s+)?file|into\s+(?:a\s+)?file)\b"
+                             r"|\b(?:write|save|saves|put|store)\b[^.;]*\b(?:to|as)\s+report\.(?:md|txt|json)\b", re.I)
+    NEVER = re.compile(r"\b(?:no|never)\b", re.I)  # must come before the report word on its line: 'Write no report file'
     BUILDER = {"agent_id": "a42cb51b932d1111a", "agent_type": "sampo:fm-builder"}
+
+    def focus_task(self):
+        self.fm("task", "new", "Focused", "--type", "FIX", "--tier", "S",
+                "--ac", "red :: python3 -c 'import sys; sys.exit(3)'", "--step", "build it", "--focus")
 
     def brief_text(self):
         tid = json.loads(self.fm("task", "new", "Report shape", "--type", "FEATURE", "--tier", "S",
@@ -881,14 +890,27 @@ class NoReportFile(LandCase):
         self.assertIn(self.CAP, text)
 
     def test_a_report_file_is_named_only_in_a_never(self):
-        texts = {os.path.basename(p): read_text(p)
-                 for p in glob.glob(os.path.join(PLUGIN, "agents", "fm-*.md")) + glob.glob(os.path.join(PLUGIN, "rules", "*.md"))}
+        # T-6162 review: every plugin skill (and its references) is scanned too; genesis's report.md is a tower doc, not a report
+        skills = glob.glob(os.path.join(PLUGIN, "skills", "**", "*.md"), recursive=True)  # every skill, genesis included
+        texts = {os.path.relpath(p, PLUGIN): read_text(p) for p in
+                 glob.glob(os.path.join(PLUGIN, "agents", "fm-*.md")) + glob.glob(os.path.join(PLUGIN, "rules", "*.md")) + skills}
         texts["rendered brief"] = self.brief_text()
+        # T-6162 review: the text Sampo injects by constant and by the PreToolUse refusal is scanned too, for each editing agent
+        texts["the report shape"] = c.REPORT_SHAPE
+        texts["the 1500 report shape"] = c.REPORT_SHAPE_1500
+        for who in ("sampo:fm-builder", "sampo:fm-fixer", "sampo:fm-resolver"):
+            r = self.hook("PreToolUse", {"tool_name": "Write", "tool_input": {
+                "file_path": os.path.join(self.repo, ".fm-scratch", "report.md"), "content": "x"},
+                "agent_id": "a42cb51b932d3333a", "agent_type": who})
+            texts[f"{who} refusal"] = r.stderr
         for name, text in texts.items():
             for line in text.splitlines():
-                if self.REPORT_WORD.search(line):
-                    with self.subTest(source=name):
-                        self.assertRegex(line, self.NEVER, line[:200])
+                for m in self.REPORT_WORD.finditer(line):
+                    with self.subTest(source=name, line=line[:120]):
+                        # the never must sit in the same clause as the report word: 'No changes; write the report file' does not pass
+                        clause = re.split(r"[;:](?:\s|$)|\.\s", line[:m.end()])[-1]
+                        self.assertIsNotNone(self.NEVER.search(clause),
+                                             "a report file is named as something to write, not as a never")
 
     def test_a_builders_write_of_a_report_file_is_refused_with_the_shape(self):
         for name in ("report.md", "final-report.md"):
@@ -898,12 +920,65 @@ class NoReportFile(LandCase):
                 self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
                 self.assertIn(self.CAP, r.stdout + r.stderr, "the refusal names the shape")
 
+    def test_a_fixers_resolvers_or_reproducers_report_file_is_refused_with_its_own_cap(self):
+        # T-6162 review: the fixer, resolver and reproducer keep their 1500 cap; the reproducer is refused its file too
+        lane = os.path.join(self.tmp, "lane-reproducer")  # the reproducer is refused only inside a lane
+        os.makedirs(lane, exist_ok=True)
+        with open(os.path.join(lane, ".git"), "w", encoding="utf-8") as f:
+            f.write("gitdir: /nowhere\n")
+        for who in ("sampo:fm-fixer", "sampo:fm-resolver", "sampo:fm-reproducer"):
+            with self.subTest(agent=who):
+                r = self.hook("PreToolUse", {"tool_name": "Write", "tool_input": {
+                    "file_path": os.path.join(self.repo, ".fm-scratch", "report.md"), "content": "x"},
+                    "agent_id": "a42cb51b932d2222b", "agent_type": who, "cwd": lane})
+                self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+                self.assertIn("at most 1500 characters", r.stdout + r.stderr, "the refusal names its agent's cap")
+                self.assertNotIn(self.CAP, r.stdout + r.stderr, "no builder cap is injected into another agent")
+
+    def test_an_edit_or_another_case_is_refused_too(self):
+        # T-6162 review: Edit and MultiEdit, and a case-folded folder are the same report file
+        cases = (("Edit", ".fm-scratch/report.md", self.BUILDER), ("MultiEdit", ".fm-scratch/report.md", self.BUILDER),
+                 ("Write", ".FM-SCRATCH/report.md", self.BUILDER))
+        for tool, path, who in cases:
+            with self.subTest(tool=tool, file=path, agent=who.get("agent_type")):
+                r = self.hook("PreToolUse", {"tool_name": tool, "tool_input": {
+                    "file_path": os.path.join(self.repo, path), "content": "x"}, **who})
+                self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+                self.assertIn(self.CAP, r.stdout + r.stderr)
+
+    def test_an_untyped_launch_is_refused_only_in_a_lane(self):
+        # T-6162 review: a general-purpose or claude subagent in a lane is refused its report file; one in any other
+        # repo writes its own files, so the rule lets it through (the lane is a linked worktree: its .git is a file)
+        lane = os.path.join(self.tmp, "lane")
+        os.makedirs(lane)
+        with open(os.path.join(lane, ".git"), "w", encoding="utf-8") as f:
+            f.write("gitdir: /nowhere\n")
+        path = os.path.join(self.repo, ".fm-scratch", "report.md")
+        self.focus_task()  # no active task is a refusal of its own; this test is about the report rule only
+        for typ in ("general-purpose", "claude"):
+            who = {"agent_id": "a42cb51b932d2222b", "agent_type": typ}
+            with self.subTest(agent=typ, where="lane"):
+                r = self.hook("PreToolUse", {"tool_name": "Write", "tool_input": {"file_path": path, "content": "x"},
+                                             "cwd": lane, **who})
+                self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+                self.assertIn("at most 1500 characters", r.stdout + r.stderr)
+            with self.subTest(agent=typ, where="outside a lane"):
+                r = self.hook("PreToolUse", {"tool_name": "Write", "tool_input": {"file_path": path, "content": "x"},
+                                             **who})
+                self.assertNotEqual(r.returncode, 2, r.stdout + r.stderr)  # not refused, whatever the cap
+                self.assertNotIn("at most 1500 characters", r.stdout + r.stderr)
+                self.assertNotIn(self.CAP, r.stdout + r.stderr)
+
     def test_other_writes_are_not_refused_by_the_report_rule(self):
+        self.focus_task()
         for path, who in ((".fm-scratch/batch.json", self.BUILDER), (".fm-scratch/report.md", {})):
             with self.subTest(file=path, agent=bool(who)):
                 r = self.hook("PreToolUse", {"tool_name": "Write", "tool_input": {
                     "file_path": os.path.join(self.repo, path), "content": "x"}, **who})
+                self.assertNotEqual(r.returncode, 1, r.stdout + r.stderr)  # a crash is not a pass
                 self.assertNotIn(self.CAP, r.stdout + r.stderr)
+                if who:  # the builder's batch file is its own: a report-rule refusal would name the shape
+                    self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
 
 
 class DependencyMerged(ForemanTestCase):

@@ -1072,6 +1072,10 @@ class Lanes(ForemanTestCase):
         got = text(r)
         self.assertIn("## Filing your note", got)
         self.assertIn(f"sampo research add {r}-note", got, "into state: a .fm-scratch note dies with the worktree")
+        self.assertIn("--file .fm-scratch/note.md", got, "the filing call names the note it files")
+        self.assertIn("before the final message", got, "filing must come before the builder's last message")
+        self.assertLess(got.index(".fm-scratch/note.md"), got.index(f"sampo research add {r}-note"),
+                        "the note is drafted, then filed")
         self.assertNotIn("## Filing your note", text(f))
 
     def test_brief_records_the_model_and_model_flag_overrides(self):

@@ -436,6 +436,11 @@ REPORT_SHAPE = ("Your report is your final message, plain text, at most 3000 cha
                 "branch (`git branch --show-current`), the commit sha, each criterion ✓/✗ with its command and result "
                 "line, what is unfinished, the weakest link, the files to read first, then **Noticed:**. Write no report "
                 "file: the harness refuses it, and the text returns to the lead anyway.")
+# T-6162 review: the fixer, resolver and reproducer keep their own 1500-character return (their agent bodies say what it
+# holds); this refusal names only the cap and the no-file rule, never the builder's contents
+REPORT_SHAPE_1500 = ("Your report is your final message, plain text, at most 1500 characters (the close lines left out), "
+                     "ending with the **Noticed:** line. Write no report file: the harness refuses it, and the text returns "
+                     "to the lead anyway.")
 # T-5984: the agents whose SubagentStop report lines are stored as the task's Close fields: the editing agents (T-5681,
 # T-5854: a fixer's and a resolver's too) and the two untyped launches a lead still makes. Read by hooks._close_fields and
 # by both close-field tests, so a source and its tests cannot hold opposite rules (T-5774 narrowed it, T-5854 widened its test).

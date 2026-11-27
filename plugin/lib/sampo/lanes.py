@@ -7127,9 +7127,10 @@ def builder_brief(p, b, args, resume_branch=None, after="", stacked=None, check=
                   f"which the builder hook allows; it records the behaviour lock the close checks, and a run after an "
                   f"edit counts for nothing).", ""]
     if b.type == "RESEARCH":  # T-3953: a note left in .fm-scratch dies with the worktree (T-3933's was rebuilt by hand)
-        parts += ["## Filing your note", "Write your note to a file outside the repo, then file it in Sampo's state "
-                  f"before you report: `sampo research add {b.id}-note --file <that file>`. A note under .fm-scratch "
-                  "or anywhere git ignores is lost when an unchanged worktree is cleaned up.", ""]
+        parts += ["## Filing your note", "Draft your note with the Write tool at `.fm-scratch/note.md` in your worktree (the "
+                  "isolation refuses paths outside it). Then file it before the final message, and confirm it saved: "
+                  f"`sampo research add {b.id}-note --file .fm-scratch/note.md`. Do not end your turn before that call: "
+                  "a note left only under .fm-scratch is lost when an unchanged worktree is cleaned up (T-3953).", ""]
     from sampo import recipe  # T-3292: how the nearest closed task of this type was made (none when nothing is close)
     parts += recipe.section(p, b, briefs)
     warns = hot_files(p, b) + lane_fn_overlap(p, b, main, base, briefs)  # T-5725: a function an unlanded lane changes

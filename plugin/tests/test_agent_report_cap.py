@@ -36,15 +36,15 @@ class ReportCap(unittest.TestCase):
                 self.assertRegex(body, REPORT_LINE, "the report line must cap the report at 1500 characters")
                 self.assertNotIn("400 words", body, "the old word cap is replaced, not kept beside the new one")
 
-    def test_builder_and_reproducer_return_at_most_six_plain_lines_and_write_no_report_file(self):
+    def test_builder_and_reproducer_return_one_shape_and_write_no_report_file(self):
         # T-5963: Claude Code refuses a subagent's Write to report.md ("return findings as text"); no rename gets past
-        # it. The message is at most 6 lines, evidence lives in state, close lines are trailers on the tip commit.
-        for name in WRITES_THE_REST:
+        # it. T-6162: the message is one shape at most 3000 characters, evidence lives in state, close lines are trailers.
+        # T-6162 review: only the builder has the 3000 shape; the reproducer keeps its own 1500 cap
+        for name, cap in (("builder", "3000"), ("reproducer", "1500")):
             with self.subTest(agent=name):
                 body = _body(os.path.join(AGENTS, f"fm-{name}.md"))
                 report = _report(body)
-                cap = "at most 3000 characters" if name == "builder" else r"(?:≤|at most) 6 lines"  # T-6162
-                self.assertRegex(report, cap, "the message is capped at its shape's cap")
+                self.assertRegex(report, f"at most {cap} characters", "the message is capped at its agent's cap")
                 self.assertNotIn(".fm-scratch/report", body, "no report file: the harness refuses the write")
         builder = _body(os.path.join(AGENTS, "fm-builder.md"))
         self.assertIn("trailer", builder.split("\n\nReport in")[0], "the close lines go on the tip commit")
