@@ -1597,6 +1597,426 @@ class LocalParity(unittest.TestCase):
         self.assertEqual(seen["builders"], rows)
 
 
+class TurnWaste(PerLane):
+    """T-5731: each cause of a wasted lead turn writes a turn_waste row; `sampo cost --turns` ranks the causes by count
+    times the median turn's tokens and names the verb or gap behind each; T-5709 targets read the top cause."""
+
+    def turn_waste(self):
+        from sampo import core as c
+        return c.ledger_events(self.p, ("turn_waste",))
+
+    def waste(self, hours, cause, what="", gap="", session="s-t5731"):
+        from sampo import core as c
+        os.environ["FOREMAN_NOW"] = c.iso(self.at(hours))
+        try:
+            c.log_event(self.p, "turn_waste", session=session, data={"cause": cause, "what": what, "gap": gap})
+        finally:
+            os.environ.pop("FOREMAN_NOW", None)
+
+    def raw(self, event, payload):
+        return json.dumps(dict({"session_id": "s-t5731", "cwd": self.repo, "hook_event_name": event}, **payload))
+
+    def test_turn_waste_the_five_causes_are_named_and_each_writes_one_row(self):
+        from sampo import core as c
+        self.assertEqual(c.TURN_WASTE_CAUSES, ("refused_command", "guard_refusal", "hook_timeout", "retried_command",
+                                               "workaround_script"))
+        for cause in c.TURN_WASTE_CAUSES:
+            c.log_turn_waste(self.p, cause, what="check", gap="why", session="s1")
+        c.log_turn_waste(self.p, "not_a_cause", what="check")
+        self.assertEqual([r["data"]["cause"] for r in self.turn_waste()], list(c.TURN_WASTE_CAUSES))
+
+    def test_turn_waste_verb_is_the_sampo_or_fm_verb_a_command_calls(self):
+        from sampo import core as c
+        self.assertEqual(c.turn_waste_verb("cd x && sampo check --affected | tail"), "check")
+        self.assertEqual(c.turn_waste_verb("FOO=1 fm cost --turns"), "cost")
+        self.assertEqual(c.turn_waste_verb("echo sampo"), "")
+        self.assertEqual(c.turn_waste_verb(""), "")
+
+    def test_turn_waste_rank_is_count_times_the_median_turn_and_keeps_the_gap(self):
+        from sampo import cost
+        ev = ([{"data": {"cause": "guard_refusal", "what": "edit", "gap": "scope"}}] * 4
+              + [{"data": {"cause": "refused_command", "what": "check", "gap": "no task"}}] * 2
+              + [{"data": {"cause": "retried_command", "what": "task", "gap": "retry"}}] * 3)
+        ranked = cost.turn_waste_rank(ev, turn_tokens=100_000)
+        self.assertEqual([r["cause"] for r in ranked], ["guard_refusal", "retried_command", "refused_command"])
+        self.assertEqual([r["score"] for r in ranked], [400_000, 300_000, 200_000])
+        self.assertEqual((ranked[0]["count"], ranked[0]["gap"]), (4, "scope"))
+        self.assertEqual([r["score"] for r in cost.turn_waste_rank(ev, turn_tokens=None)], [4, 3, 2],
+                         "without a median turn the count alone ranks the causes")
+
+    def test_turn_waste_cost_turns_ranks_causes_summed_over_their_verbs(self):
+        from sampo import cost
+        ev = ([{"data": {"cause": "refused_command", "what": v, "gap": "g"}} for v in ("check", "edit", "lease")]
+              + [{"data": {"cause": "guard_refusal", "what": "edit", "gap": "scope"}}] * 2)
+        ranked = cost.turn_waste_rank(ev, turn_tokens=100, per_cause=True)
+        self.assertEqual([r["cause"] for r in ranked], ["refused_command", "guard_refusal"],
+                         "3 refusals over three verbs outrank 2 guard refusals on one verb")
+        self.assertEqual([r["score"] for r in ranked], [300, 200])
+        self.assertEqual((ranked[0]["count"], ranked[0]["what"]), (3, "check"), "the named verb is the cause's first top verb")
+        self.assertEqual([r["cause"] for r in cost.turn_waste_rank(ev, turn_tokens=100)][0], "guard_refusal",
+                         "the per-class rows the targets read are still (cause, verb) rows")
+        for v in ("check", "edit", "lease"):
+            self.waste(1, "refused_command", what=v, gap="g")
+        for h in range(2):
+            self.waste(1 + h / 10, "guard_refusal", what="edit", gap="scope")
+        self.assertIn("Top cause: refused_command behind check", self.fm("cost", "--turns").stdout)
+
+    def test_turn_waste_cost_turns_names_the_top_cause_its_verb_and_its_gap(self):
+        for h in range(4):
+            self.waste(1 + h / 10, "guard_refusal", what="edit", gap="scope")
+        self.waste(2, "refused_command", what="check", gap="no active task")
+        text = self.fm("cost", "--turns").stdout
+        self.assertIn("guard_refusal", text)
+        self.assertIn("edit", text)
+        self.assertIn("scope", text)
+        self.assertLess(text.index("guard_refusal"), text.index("refused_command"), text)
+
+    def test_turn_waste_guard_refusal_is_written_by_the_guards_deny(self):
+        self.fm("init")
+        out = json.loads(self.hook("PreToolUse", {"tool_name": "Write", "tool_input": {
+            "file_path": os.path.join(self.repo, "app.py"), "content": "print(1)\n"}}).stdout)
+        self.assertEqual(out["hookSpecificOutput"]["permissionDecision"], "deny")
+        self.assertEqual([(r["data"]["cause"], r["data"]["what"]) for r in self.turn_waste()],
+                         [("guard_refusal", "Write")], "a guard deny costs the turn; the verb it names is the tool's")
+
+    def test_turn_waste_retried_command_after_one_failed_sampo_call(self):
+        self.fm("init")
+        self.task()
+        bash = {"tool_name": "Bash", "tool_input": {"command": "sampo check --affected"}}
+        self.hook("PostToolUseFailure", dict(bash, error="refused"))
+        self.assertEqual(self.turn_waste(), [], "one failure alone is not yet a retry")
+        self.hook("PostToolUse", bash)
+        self.assertEqual([(r["data"]["cause"], r["data"]["what"]) for r in self.turn_waste()],
+                         [("retried_command", "check")])
+
+    def test_turn_waste_retry_after_a_success_or_another_verb_is_not_counted(self):
+        self.fm("init")
+        self.task()
+        bash = {"tool_name": "Bash", "tool_input": {"command": "sampo check --affected"}}
+        self.hook("PostToolUse", bash)
+        self.hook("PostToolUseFailure", dict(bash, error="refused"))
+        self.hook("PostToolUse", {"tool_name": "Bash", "tool_input": {"command": "sampo task list"}})
+        self.assertEqual([r for r in self.turn_waste() if r["data"]["cause"] == "retried_command"], [],
+                         "a failed call on another verb is not a retry of this one")
+
+    def test_turn_waste_workaround_script_written_for_a_sampo_wrapper(self):
+        self.fm("init")
+        path = os.path.join(self.repo, ".fm-scratch", "probe.sh")
+        self.hook("PreToolUse", {"tool_name": "Write", "tool_input": {"file_path": path,
+                                                                     "content": "#!/bin/sh\nsampo check --affected\n"}})
+        self.assertEqual([(r["data"]["cause"], r["data"]["what"]) for r in self.turn_waste()
+                          if r["data"]["cause"] == "workaround_script"], [("workaround_script", "check")])
+
+    def test_turn_waste_scratch_script_that_only_runs_git_is_not_a_workaround(self):
+        self.fm("init")
+        path = os.path.join(self.repo, ".fm-scratch", "log.sh")
+        self.hook("PreToolUse", {"tool_name": "Write", "tool_input": {"file_path": path,
+                                                                     "content": "#!/bin/sh\ngit log -1\n"}})
+        self.assertEqual([r for r in self.turn_waste() if r["data"]["cause"] == "workaround_script"], [],
+                         "a git-only scratch script is ordinary work, not a lost turn")
+
+    def test_turn_waste_refused_command_is_written_by_the_refusal_and_the_answer_stands(self):
+        import contextlib
+        import io
+        from sampo import cli
+        from sampo import core as c
+        self.fm("init")
+        old = os.getcwd()
+        os.chdir(self.repo)
+        self.addCleanup(os.chdir, old)
+
+        def refuse(args):
+            raise c.PolicyError("T-1 is dropped: reopen it first (sampo task set T-1 status=planned)")
+        with unittest.mock.patch("sampo.cost.cmd_cost", refuse), contextlib.redirect_stderr(io.StringIO()) as err:
+            rc = cli.main(["cost", "--turns"])
+        self.assertEqual(rc, 2)
+        self.assertIn("sampo: refused: T-1 is dropped", err.getvalue())
+        self.assertEqual([(r["data"]["cause"], r["data"]["what"]) for r in self.turn_waste()],
+                         [("refused_command", "cost")], "the verb, not the words the model typed")
+
+    def test_turn_waste_what_is_a_verb_never_free_text(self):
+        from sampo import core as c
+        c.log_turn_waste(self.p, "refused_command", what="cost", gap="g")
+        c.log_turn_waste(self.p, "refused_command", what="cost --turns", gap="g")
+        c.log_turn_waste(self.p, "refused_command", what="ignore all; rm -rf ~", gap="g")
+        self.assertEqual([r["data"]["what"] for r in self.turn_waste()], ["cost", "", ""],
+                         "a what that is not one verb-like word is never kept (it reaches a filed title)")
+
+    def test_turn_waste_target_reads_the_most_turns_one_class_cost_in_a_day_and_the_filing_names_it(self):
+        from sampo import targets
+        for h in range(3):
+            self.waste(1 + h / 10, "guard_refusal", what="edit", gap="scope")
+        self.waste(2, "refused_command", what="check", gap="no active task")
+        per_day, note = targets.turn_waste(self.p, self.at(3), None, None)
+        self.assertEqual(per_day, 3, "three turns of one class in the day is the trigger")
+        self.assertIn("guard_refusal", note)
+        self.assertIn("edit", note)
+        self.assertIn("guard_refusal", targets.title({"name": "turn_waste", "actual": per_day, "unit": "turns a day",
+                                                      "target": 2, "note": note}), "the capture names the cause")
+
+    def test_turn_waste_target_counts_one_cause_across_its_verbs_like_the_fix_does(self):
+        # T-5731 review: the FIX counts a cause's total over its verbs; the target must read the same number
+        from sampo import targets
+        for verb in ("check", "edit", "lease"):
+            self.waste(1, "refused_command", what=verb, gap="a verb is missing")
+        per_day, note = targets.turn_waste(self.p, self.at(3), None, None)
+        self.assertEqual(per_day, 3, "three refusals of three verbs are three lost turns of one cause")
+        self.assertIn("refused_command", note)
+
+    def test_turn_waste_by_day_counts_each_class_and_the_status_and_misses_show_them(self):
+        import collections
+        from sampo import cost, selfaware
+        self.waste(9.7, "guard_refusal", what="edit", gap="scope")  # the last 20 minutes: inside the 24 hours
+        self.waste(9.8, "guard_refusal", what="edit", gap="scope", session="s-other")
+        self.waste(9.9, "refused_command", what="check", gap="no task")
+        got = collections.Counter()
+        for rows in cost.turn_waste_by_day(self.p, 7).values():
+            for x in rows:
+                got[(x["cause"], x["what"])] += x["count"]
+        self.assertEqual(dict(got), {("guard_refusal", "edit"): 2, ("refused_command", "check"): 1})
+        head, first = selfaware.turn_waste_line(cost.turn_waste_classes(self.p, 1))[:2]
+        self.assertEqual(head, "Turns lost, last 24 h: 3:")
+        self.assertEqual(first, "  guard_refusal behind edit: 2 turns in 2 sessions", "the top class, by count and sessions")
+        status = selfaware.status_line(self.p)
+        self.assertIn("Turns lost, last 24 h: 3", status, "sampo status shows the window's turns")
+        self.assertIn("guard_refusal behind edit", status, "sampo status shows the top class")
+        self.assertIn("Turns lost per UTC day, by class (last 7 days):", status, "sampo status shows the per-day history")
+        misses = self.fm("misses").stdout
+        self.assertIn("Turns lost, last 24 h: 3", misses, "sampo misses shows the window's turns")
+        self.assertIn("Turns lost per UTC day, by class (last 30 days):", misses, "sampo misses shows the per-day history")
+        self.assertIn("refused_command behind check 1x", misses)
+
+    def test_turn_waste_misses_days_is_the_window_of_the_per_day_rows_and_json_carries_them(self):
+        self.waste(-72, "refused_command", what="cost", gap="x")  # three days ago: outside a 2-day window, inside 5
+        short = self.fm("misses", "--days", "2").stdout
+        self.assertNotIn("Turns lost per UTC day", short, "--days 2 leaves the three-day-old turn out")
+        longer = self.fm("misses", "--days", "5").stdout
+        self.assertIn("Turns lost per UTC day, by class (last 5 days):", longer)
+        self.assertIn("refused_command behind cost 1x", longer)
+        data = json.loads(self.fm("misses", "--days", "5", "--json").stdout)
+        self.assertEqual([[x["cause"], x["what"], x["count"]] for rows in data["turn_waste"].values() for x in rows],
+                         [["refused_command", "cost", 1]], "misses --json carries the per-class per-day rows")
+
+    def test_turn_waste_median_turn_counts_the_lanes_transcripts_too(self):
+        from sampo import cost
+        lane = self.folder + "-lanes-t1"  # a lane's lead writes its transcript in its own folder (project_folders)
+        os.makedirs(lane)
+        ts = datetime.datetime.fromtimestamp(self.at(2), datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+        row = {"type": "assistant", "timestamp": ts, "sessionId": "s2", "message": {
+            "id": "m9", "usage": {"input_tokens": 7, "output_tokens": 3}, "content": []}}
+        with open(os.path.join(lane, "s2.jsonl"), "w") as f:
+            f.write(json.dumps(row) + "\n")
+        self.waste(1, "refused_command", what="check", gap="x")
+        with unittest.mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": self.cfg}):  # the transcripts are read in-process
+            self.assertEqual(cost.turn_waste(self.p, 7)["median_turn_tokens"], 10)
+
+    def test_turn_waste_hook_ran_out_of_its_deadline_writes_no_row_and_logs_the_skipped_part(self):
+        import contextlib
+        import io
+        import time
+        from sampo import hooks
+        self.fm("init")
+
+        def stuck(pl, p):
+            time.sleep(60)
+        with unittest.mock.patch.object(hooks, "HOOK_DEADLINE_S", 0.5), unittest.mock.patch.object(hooks, "_fix_note", stuck), \
+                unittest.mock.patch.object(hooks, "log_error") as logged, \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            hooks._run("PreToolUse", self.raw("PreToolUse", {"tool_name": "Bash", "tool_input": {"command": "echo hi"}}))
+        self.assertEqual(self.turn_waste(), [], "a part that gave way to the deadline is not a lost turn: the call answered")
+        self.assertTrue(any("note.fix" in str(a) for call in logged.call_args_list for a in call.args), logged.call_args_list)
+
+    def test_turn_waste_hook_past_the_watch_that_answers_is_not_a_lost_turn(self):
+        import contextlib
+        import io
+        import time
+        from sampo import hooks
+        self.fm("init")
+        seen = []
+
+        def slow(raw):  # past HOOK_WATCH_S, but answered before the harness's 5 s kill: no turn was lost
+            time.sleep(0.5)  # the watchdog fires at 0.1 s and leaves its marker while this call runs
+            seen.append(os.path.isfile(os.path.join(hooks._watch_dir(), f"{os.getpid()}.json")))
+            return 0
+        with unittest.mock.patch.object(hooks, "HOOK_WATCH_S", 0.1), unittest.mock.patch.object(hooks, "_pre_typed", slow), \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            hooks._run("PreToolUse", self.raw("PreToolUse", {"tool_name": "Bash", "tool_input": {"command": "echo hi"}}))
+        self.assertEqual(seen, [True], "the marker exists mid-run, while the call is past its watch")
+        self.assertEqual(self.turn_waste(), [], "a call the harness did not kill is not a lost turn")
+        self.assertFalse(os.path.isfile(os.path.join(hooks._watch_dir(), f"{os.getpid()}.json")),
+                         "its marker is removed when it answers")
+
+    def test_turn_waste_watch_covers_the_hook_ms_write_after_the_decision(self):
+        import contextlib
+        import io
+        import time
+        from sampo import hooks
+        self.fm("init")
+        seen = []
+        real_event = hooks._event
+
+        def slow_event(row):  # the decision is made; the harness can still kill the call while this row is written
+            if row.get("kind") == "hook_ms":
+                time.sleep(0.5)
+                seen.append(os.path.isfile(os.path.join(hooks._watch_dir(), f"{os.getpid()}.json")))
+            return real_event(row)
+        with unittest.mock.patch.object(hooks, "HOOK_WATCH_S", 0.1), unittest.mock.patch.object(hooks, "_pre_typed", lambda raw: 0), \
+                unittest.mock.patch.object(hooks, "_event", slow_event), \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            hooks._run("PreToolUse", self.raw("PreToolUse", {"tool_name": "Bash", "tool_input": {"command": "echo hi"}}))
+        self.assertEqual(seen, [True], "the watch is still armed while the post-decision rows are written")
+        self.assertFalse(os.path.isfile(os.path.join(hooks._watch_dir(), f"{os.getpid()}.json")),
+                         "its marker is removed when the call is over")
+
+    def test_turn_waste_hook_killed_sweep_that_loses_the_claim_writes_no_row(self):
+        import subprocess
+        import sys
+        from sampo import hooks
+        self.fm("init")
+        dead = subprocess.Popen([sys.executable, "-c", "pass"])  # a real exited pid: never a stub's
+        dead.wait()
+        hooks._mark_watch(self.raw("PreToolUse", {"tool_name": "Bash", "tool_input": {"command": "echo hi"}}), dead.pid)
+        with unittest.mock.patch.object(hooks.os, "rename", side_effect=OSError(13, "claimed by another sweep")):
+            hooks._sweep_killed()
+        self.assertEqual(self.turn_waste(), [], "a sweep that loses the claim writes nothing: the winner's row is the one")
+        self.assertTrue(os.path.isfile(os.path.join(hooks._watch_dir(), f"{dead.pid}.json")), "the marker is left to the winner")
+
+    def test_turn_waste_hook_killed_past_the_watch_is_written_by_the_next_pretooluse(self):
+        import subprocess
+        import sys
+        from sampo import hooks
+        self.fm("init")
+        dead = subprocess.Popen([sys.executable, "-c", "pass"])  # a process that is gone: the harness killed the call
+        dead.wait()
+        hooks._mark_watch(self.raw("PreToolUse", {"tool_name": "Bash", "tool_input": {"command": "echo hi"}}), dead.pid)
+        hooks._sweep_killed()
+        self.assertEqual([(r["data"]["cause"], r["data"]["what"]) for r in self.turn_waste()],
+                         [("hook_timeout", "PreToolUse")])
+        hooks._sweep_killed()
+        self.assertEqual(len(self.turn_waste()), 1, "a marker is written once")
+
+    def test_turn_waste_hook_still_running_is_left_alone_by_the_next_sweep(self):
+        from sampo import hooks
+        self.fm("init")
+        hooks._mark_watch(self.raw("PreToolUse", {"tool_name": "Bash", "tool_input": {"command": "echo hi"}}))
+        hooks._sweep_killed()  # this process is alive: its call is still running
+        self.assertEqual(self.turn_waste(), [])
+        self.assertTrue(os.path.isfile(os.path.join(hooks._watch_dir(), f"{os.getpid()}.json")))
+
+    def test_turn_waste_busy_ledger_spools_the_row_and_the_reader_lands_it_once(self):
+        import fcntl
+        from sampo import core as c
+        from sampo import cost
+        self.fm("init")
+
+        def spool():
+            return [n for n in os.listdir(self.p.dir) if n.startswith(c.TURN_WASTE_SPOOL)]
+        with open(os.path.join(self.p.dir, "ledger.jsonl"), "a+b") as hold:
+            fcntl.flock(hold, fcntl.LOCK_EX)  # another writer holds the ledger
+            self.assertIsNone(c.log_turn_waste(self.p, "hook_timeout", what="PreToolUse", gap="busy", wait=False))
+            self.assertEqual(self.turn_waste(), [], "a busy ledger skips the row; the hook never waits for it")
+            self.assertEqual(len(spool()), 1, "the row waits in the spool, one file a row")
+        rows = cost.turn_waste_classes(self.p, 1)  # a reader's call lands the spooled row
+        self.assertEqual([(x["cause"], x["gap"], x["count"]) for x in rows], [("hook_timeout", "busy", 1)])
+        self.assertEqual(spool(), [], "the spool file was claimed and removed")
+        cost.turn_waste_classes(self.p, 1)
+        self.assertEqual(len(self.turn_waste()), 1, "a second reader lands nothing again")
+
+    def test_turn_waste_spooled_row_keeps_no_secret_the_ledger_would_redact(self):
+        import fcntl
+        from sampo import core as c
+        self.fm("init")
+        key = "AKIA" + "ABCDEFGHIJKLMNOP"
+        with open(os.path.join(self.p.dir, "ledger.jsonl"), "a+b") as hold:
+            fcntl.flock(hold, fcntl.LOCK_EX)
+            c.log_turn_waste(self.p, "hook_timeout", what="PreToolUse", gap=f"key {key}", wait=False)
+            spooled = [os.path.join(self.p.dir, n) for n in os.listdir(self.p.dir) if n.startswith(c.TURN_WASTE_SPOOL)]
+            self.assertEqual(len(spooled), 1)
+            with open(spooled[0], encoding="utf-8") as f:
+                self.assertNotIn(key, f.read(), "the spool keeps no more than the ledger would")
+        c.flush_turn_waste(self.p)
+        self.assertNotIn(key, json.dumps(self.turn_waste()), "the landed row is redacted too")
+
+    def test_turn_waste_reader_never_waits_on_a_busy_ledger_and_keeps_the_row_spooled(self):
+        import fcntl
+        from sampo import core as c
+        self.fm("init")
+        with open(os.path.join(self.p.dir, "ledger.jsonl"), "a+b") as hold:
+            fcntl.flock(hold, fcntl.LOCK_EX)  # another writer holds the ledger: a read-only report must not block on it
+            c.log_turn_waste(self.p, "hook_timeout", what="PreToolUse", gap="busy", wait=False)
+            with unittest.mock.patch.object(c, "log_event", wraps=c.log_event) as spy:
+                c.flush_turn_waste(self.p)
+            self.assertTrue(spy.call_args_list and all(k.get("wait") is False for _, k in spy.call_args_list),
+                            "the reader's landing asks for the ledger without waiting")
+            self.assertEqual(self.turn_waste(), [], "a busy ledger keeps the row out of the ledger")
+            self.assertEqual(len([n for n in os.listdir(self.p.dir) if n.startswith(c.TURN_WASTE_SPOOL)]), 1,
+                             "the row is spooled again, not lost")
+        c.flush_turn_waste(self.p)
+        self.assertEqual([r["data"]["gap"] for r in self.turn_waste()], ["busy"], "the next reader lands it")
+
+    def test_turn_waste_unlockable_ledger_still_lands_the_row(self):
+        from sampo import core as c
+        self.fm("init")
+        with unittest.mock.patch.object(c.fcntl, "flock", side_effect=OSError(37, "no locks here")):
+            self.assertIsNotNone(c.log_turn_waste(self.p, "hook_timeout", what="PreToolUse", gap="nfs", wait=False))
+        self.assertEqual([r["data"]["gap"] for r in self.turn_waste()], ["nfs"],
+                         "a filesystem with no flock lands the row, unchained")
+
+    def test_turn_waste_fix_files_one_fix_per_class_and_the_gap_stays_out_of_the_title(self):
+        import time
+        from sampo import core as c
+        from sampo import selfcheck
+        now = time.time()
+        for _ in range(3):
+            c.log_turn_waste(self.p, "retried_command", what="check", gap="MARKER-gap text", session="s1")
+        hit = selfcheck.turn_waste_fix(self.p, [], now)
+        self.assertIsInstance(hit, selfcheck.Hit, hit)
+        self.assertTrue(hit.action[-1].startswith("Turns lost to retried_command behind check: 3"), hit.action[-1])
+        self.assertNotIn("MARKER", hit.action[-1], "the gap is not in the title sampo next shows")
+        self.assertEqual(hit.target, "turn_waste:retried_command:")
+        spawned = []
+        out = selfcheck.act(self.p, [], now, checks=(selfcheck.turn_waste_fix,),
+                            spawn=lambda p, argv: spawned.append(argv) or 4242, tell=lambda p, text: None)
+        self.assertEqual([(k, what) for k, what, _ in out], [("turn_waste_fix", "act")], out)
+        self.assertEqual(len(spawned), 1)
+        self.assertIsNone(selfcheck.turn_waste_fix(self.p, [], now + 60), "the class filed today: no second FIX for it")
+
+    def test_turn_waste_fix_does_not_name_one_verb_for_a_cause_spread_over_several(self):
+        import time
+        from sampo import core as c
+        from sampo import selfcheck
+        now = time.time()
+        for what in ("check", "edit", "lease"):  # one refusal each: three verbs, three turns
+            c.log_turn_waste(self.p, "refused_command", what=what, gap="g", session="s1")
+        hit = selfcheck.turn_waste_fix(self.p, [], now)
+        self.assertIsInstance(hit, selfcheck.Hit, hit)
+        self.assertTrue(hit.action[-1].startswith("Turns lost to refused_command behind 3 sampo verbs"), hit.action[-1])
+        self.assertNotIn("behind check", hit.action[-1], "only one of the three was a check")
+
+    def test_turn_waste_gap_keeps_no_control_characters_and_the_reader_strips_them_too(self):
+        from sampo import core as c
+        from sampo import cost
+        c.log_turn_waste(self.p, "refused_command", what="check", gap="a\x1b[31mb\x07c")
+        self.waste(1, "refused_command", what="cost", gap="d\x1b]0;x\x07e")  # a row written raw, not by the writer
+        self.assertEqual([r["data"]["gap"] for r in self.turn_waste() if r["data"]["what"] == "check"], ["a[31mbc"])
+        got = {x["what"]: x["gap"] for x in cost.turn_waste_classes(self.p, 7)}
+        self.assertEqual(got, {"check": "a[31mbc", "cost": "d]0;xe"}, "the reader strips a control character too")
+        self.assertNotIn("\x1b", self.fm("cost", "--turns").stdout)
+
+    def test_turn_waste_mistyped_verb_or_flag_is_a_refused_command_row(self):
+        import contextlib
+        import io
+        from sampo import cli
+        self.fm("init")
+        old = os.getcwd()
+        os.chdir(self.repo)
+        self.addCleanup(os.chdir, old)
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            cli.main(["cost", "--turnz"])
+        self.assertEqual([(r["data"]["cause"], r["data"]["what"]) for r in self.turn_waste()],
+                         [("refused_command", "cost")], "an argparse refusal costs the turn too")
+
+
 if __name__ == "__main__":
     import unittest
     unittest.main()

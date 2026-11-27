@@ -664,6 +664,22 @@ class HookDeadline(HookCase):
         finally:
             hooks.STAGES.clear()
 
+    def test_a_re_exec_child_counts_from_its_dispatcher_s_birth(self):
+        """T-5731: hooks/hook re-execs under a supported Python; the child's origin is the dispatcher's birth, passed in
+        SAMPO_HOOK_ORIGIN, so the dispatcher's start-up and pre-spawn work count against the deadline too."""
+        from sampo import hooks
+        now = hooks._now()
+        try:
+            hooks.STAGES.update(t0=now, event="PreToolUse", imports=now)
+            with mock.patch.object(hooks, "_born", return_value=now - 0.5), \
+                    mock.patch.dict(os.environ, {"SAMPO_HOOK_ORIGIN": repr(now - 2.5)}):
+                self.assertAlmostEqual(hooks._hook_origin(), now - 2.5, delta=0.01)
+            with mock.patch.object(hooks, "_born", return_value=now - 0.5), \
+                    mock.patch.dict(os.environ, {"SAMPO_HOOK_ORIGIN": "junk"}):
+                self.assertAlmostEqual(hooks._hook_origin(), now - 0.5, delta=0.01)
+        finally:
+            hooks.STAGES.clear()
+
     def test_born_reads_the_real_proc_stat(self):
         """T-5076 review: _born parses this process's own /proc/self/stat; its age agrees with ps (Linux; elsewhere skipped)."""
         from sampo import hooks

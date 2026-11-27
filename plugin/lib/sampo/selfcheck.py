@@ -463,11 +463,12 @@ def targets_regressed(p, briefs, now):
     """T-5709: a firm outcome target (plugin/data/targets.json) past its target files a discovered task with its numbers,
     once a day per target, and leads sampo next. A provisional one only tells (no action, no lead): its target is a
     starting value, except the CPU one (T-5736), which leads with its largest share as the next fix's pick. Usage run-out
-    is usage_burn's (it files its own, above)."""
+    is usage_burn's (it files its own, above); turn_waste is turn_waste_fix's (T-5731)."""
     from sampo import targets
     targets.refresh(p, now)
     rows = [r for r in targets.evaluate(p, now)
-            if r["status"] == "regressed" and r["name"] != "usage_run_out" and not targets.filed_recently(p, r["name"], now)]
+            if r["status"] == "regressed" and r["name"] not in ("usage_run_out", "turn_waste")  # each files its own
+            and not targets.filed_recently(p, r["name"], now)]
     firm = [r for r in rows if not r["provisional"]]
     if firm:
         worst = max(firm, key=_over)
@@ -481,6 +482,37 @@ def targets_regressed(p, briefs, now):
         return Hit(title, action=_fm("capture", "--source", "discovered", title), tell=True, lead=True, target="cpu_per_lane")
     rest = [r for r in rows if r["name"] != "cpu_per_lane"]
     return Hit(targets.title(max(rest, key=_over)), tell=True) if rest else None
+
+
+def turn_waste_fix(p, briefs, now):
+    """T-5731: a wasted-turn cause that cost 3 or more lead turns in the last day, across all its verbs, files one
+    discovered FIX task, once a day per cause (claim_filing records each cause's filing). The most-lost cause that has
+    not filed today, one per run; the generic target check leaves turn_waste to this. The title names the cause's most-
+    lost verb when one verb carries all its turns, else how many verbs it spans (T-5731: no single verb is blamed for
+    turns the others cost); the cause's total is in it. A gap is the failing call's own error text (hooks._retry_waste),
+    and `sampo next` shows the title to the lead, so no gap rides in it (the ledger row and `sampo cost --turns` keep it)."""
+    from sampo import cost, targets
+    rows = cost.turn_waste_classes(p, 1)  # per (cause, verb), most first: a cause's first row is its top verb
+    totals = collections.Counter()
+    verbs = collections.Counter()
+    for x in rows:
+        totals[x["cause"]] += x["count"]
+        verbs[x["cause"]] += 1
+    for x in rows:
+        total = totals[x["cause"]]
+        if total < targets.TURN_WASTE_FIX_AT:
+            continue
+        key = targets.turn_waste_key({"cause": x["cause"], "what": ""})
+        if targets.filed_recently(p, key, now):
+            continue
+        top = x["what"] or "no sampo verb"
+        behind = top if x["count"] == total else f"{verbs[x['cause']]} sampo verbs, most {top}"
+        title = f"Turns lost to {x['cause']} behind {behind}: {total} in a day"
+        return Hit(title, action=_fm("capture", "--source", "discovered", "--type", "FIX", title), lead=True, target=key)
+    return None
+
+
+CHECKS += (turn_waste_fix,)  # T-5731: its own line, so other lanes' checks join the tuple without a conflict
 
 
 def stale_beats(p, briefs, now):

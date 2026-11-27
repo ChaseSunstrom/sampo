@@ -110,5 +110,14 @@
     "unit": "% of the machine's cores, Sampo's sessions over 10 min",
     "higher_is_worse": true,
     "why": "the CPU goal (cpu.GOAL): the sessions' samples in state/cpu.json over WINDOW_S"
+  },
+  {
+    "name": "turn_waste",
+    "label": "wasted lead turns per day (top cause)",
+    "reader": "turn_waste",
+    "target": 2,
+    "unit": "turns in one day behind the worst wasted-turn class (a cause and its verb)",
+    "higher_is_worse": true,
+    "why": "the turn_waste ledger rows (refused command, guard refusal, hook timeout, retried command, workaround script): the most turns one class (cause and verb) cost in the last day; 3 or more files a discovered task whose note names the class, so Sampo finds what wastes turns before the user does (T-5731, T-5709)"
   }
 ]

@@ -4627,9 +4627,10 @@ def genuine_prompts(p, since=""):
     return out
 
 
-def log_event(p, event, task=None, data=None, session=None, seal=None):
+def log_event(p, event, task=None, data=None, session=None, seal=None, wait=True):
     """seal (T-4844): a function of the finished record returning a MAC for data["mac"]; it sees the ts this line lands
-    with, and a failing one leaves the event unmarked."""
+    with, and a failing one leaves the event unmarked. wait=False (T-5731): a busy ledger skips the line (returns None)
+    instead of waiting for its lock: a hook's best-effort row never holds the hook past its deadline."""
     rec = {"ts": now(), "session_id": session or session_id(), "project": p.slug,
            "task": task, "event": event, "data": cap_payload(redact_obj(data or {}))}
     os.makedirs(p.dir, exist_ok=True)
@@ -4638,7 +4639,12 @@ def log_event(p, event, task=None, data=None, session=None, seal=None):
     with open(os.path.join(p.dir, "ledger.jsonl"), "a+b") as f:
         cut = prev = None
         try:
-            fcntl.flock(f, fcntl.LOCK_EX)
+            try:
+                fcntl.flock(f, fcntl.LOCK_EX if wait else fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:  # T-5731: a busy ledger skips a best-effort line; a filesystem with no flock lands it
+                if not wait:
+                    return None
+                raise
             size = os.fstat(f.fileno()).st_size
             f.seek(max(0, size - 1))
             cut = size and f.read(1) != b"\n"  # a line cut short (a crash, a hand edit) stays its own line
@@ -4670,6 +4676,80 @@ def log_event(p, event, task=None, data=None, session=None, seal=None):
 
 
 SPENDING_EVENTS = ("close_affected", "lane_red_after_merge")  # a failed close (exit set) and Sampo's own revert of a red merge
+
+TURN_WASTE_CAUSES = ("refused_command", "guard_refusal", "hook_timeout", "retried_command", "workaround_script")
+TURN_WASTE_VERB = re.compile(r"(?:^|[\s;&|(])(?:sampo|fm)\s+([a-z][a-z-]*)")
+TURN_WASTE_WHAT = re.compile(r"[A-Za-z][\w.:-]{0,39}")  # one word: a verb, a tool, a hook event, a script's git
+
+
+def turn_waste_verb(text):
+    """T-5731: the first sampo verb (`sampo X` or `fm X`) a command or a script's text calls, or ""."""
+    m = TURN_WASTE_VERB.search(str(text or ""))
+    return m.group(1) if m else ""
+
+
+def log_turn_waste(p, cause, what="", gap="", session=None, wait=True):
+    """T-5731: one turn lost to a cause, as a turn_waste row: `what` names the sampo verb, tool or script behind it, `gap`
+    says why in a few words. Never a command's text (the ledger redacts what it keeps): a `what` that is not one word
+    is dropped, since the targets read it into a filed title. It never raises: its callers are a refusal, a guard's
+    deny, a hook's deadline and a tool call, which must answer the same with or without the row. wait=False: see log_event."""
+    if not p or cause not in TURN_WASTE_CAUSES:
+        return None
+    what = str(what or "")
+    what = what if TURN_WASTE_WHAT.fullmatch(what) else ""
+    gap = fit(plain(str(gap)), 120)
+    try:
+        rec = log_event(p, "turn_waste", session=session, data={"cause": cause, "what": what, "gap": gap}, wait=wait)
+        if rec is None and not wait:  # a busy ledger: the row waits in the spool, landed by the next reader (flush_turn_waste)
+            _spool_turn_waste(p, redact_obj({"cause": cause, "what": what, "gap": gap, "session": session}))  # as the ledger's
+        return rec
+    except Exception:
+        return None
+
+
+TURN_WASTE_SPOOL = "turn_waste.pending."  # T-5731: the prefix of a best-effort row a busy ledger turned away: one file a row
+
+
+def _spool_turn_waste(p, row):
+    """One row, one file: written under a dot name and renamed into place, so a reader (flush_turn_waste) sees a whole row
+    or none of it. Never waits for the ledger lock; no two writers share a file, so none can orphan another's write."""
+    os.makedirs(p.dir, exist_ok=True)
+    final = os.path.join(p.dir, f"{TURN_WASTE_SPOOL}{os.getpid()}.{os.urandom(8).hex()}.jsonl")
+    tmp = os.path.join(p.dir, "." + os.path.basename(final) + ".tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(json.dumps(row, ensure_ascii=False) + "\n")
+    os.replace(tmp, final)
+
+
+def flush_turn_waste(p):
+    """T-5731: land the spooled turn_waste rows in the ledger (a reader's call, never a hook's). Each row file is claimed by
+    one rename, so two readers never land the same row. Ceiling: a crash between a claim and its removal loses that row."""
+    try:
+        names = [n for n in os.listdir(p.dir) if n.startswith(TURN_WASTE_SPOOL) and n.endswith(".jsonl")]
+    except OSError:
+        return
+    for name in names:
+        path = os.path.join(p.dir, name)
+        claimed = f"{path}.{os.getpid()}.claimed"
+        try:
+            os.replace(path, claimed)
+        except OSError:  # another reader claimed it first
+            continue
+        try:
+            with open(claimed, encoding="utf-8") as f:
+                row = json.loads(f.read())
+        except (OSError, ValueError):
+            row = None
+        if isinstance(row, dict):
+            # wait=False: a reader (a status or misses report) never blocks on a busy ledger; the row goes back to the spool
+            # (log_turn_waste re-spools it) and the next reader lands it
+            log_turn_waste(p, row.get("cause"), what=row.get("what"), gap=row.get("gap"), session=row.get("session"),
+                           wait=False)
+        try:
+            os.remove(claimed)
+        except OSError:
+            pass
 
 
 LEDGER_ARCHIVE = lazy(r"ledger-\d{4}-\d\d\.jsonl")

@@ -157,7 +157,7 @@ sys.exit(3)
 WATCHED = ("hooks/hook", "lib/sampo/__init__.py", "lib/sampo/py.py", "lib/sampo/hooks.py", "lib/sampo/core.py",
            "lib/sampo/budget.py", "lib/sampo/spawn.py", "lib/sampo/killsafe.py", "lib/fmguard.py")
 # the Python it mirrors, function by function: a change to one fails this test until main.rs is checked against it
-MIRRORED = ("hooks.run", "hooks._run", "hooks._pre_tool_use", "hooks._credential_like", "hooks._credential_read",
+MIRRORED = ("hooks.run", "hooks._run", "hooks._run_body", "hooks._pre_tool_use", "hooks._credential_like", "hooks._credential_read",
             "hooks._outline_first", "hooks._outward_denial", "hooks._event", "hooks._rev", "hooks._cwd",
             "budget.check_subagent", "budget.subagent_pause", "budget.rate_limits", "budget._recent_snaps",
             "core.mirror_env", "core.state_dir", "core.foreman_home", "core.state_fallbacks", "core.gettempdir",
@@ -175,7 +175,7 @@ def mirror_hashes():
         src = inspect.getsource(f)
         if name == "hooks._pre_tool_use":  # the branches before the guard; the guarded tools are Python's alone
             src = src.split("        if tool not in GUARDED:\n", 1)[0]
-        if name == "hooks._run":  # less the other events' branch (handlers and breaker): sampo-fast runs PreToolUse only
+        if name == "hooks._run_body":  # less the other events' branch (handlers and breaker): sampo-fast runs PreToolUse only
             head, rest = src.split("\n    else:\n", 1)
             src = head + rest[rest.index("\n    if event not in UNTIMED:\n"):]
         out[name] = hashlib.sha1(src.encode()).hexdigest()[:12]

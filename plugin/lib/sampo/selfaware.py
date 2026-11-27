@@ -283,12 +283,41 @@ def summary(r):
             f"{r['told_not_acted']} told but not acted")
 
 
+STATUS_TURN_DAYS = 7  # T-5731: the days of per-class history `sampo status` shows under the last 24 hours' turns
+
+
+def turn_waste_line(classes):
+    """T-5731: the lines `sampo status` and `sampo misses` show for cost.turn_waste_classes(p, 1): the turns lost in the
+    last 24 hours (a rolling window), then each class (a cause and its verb) with its count and sessions, most first; []
+    when none was lost. Ledger rows alone: the tokens are `sampo cost --turns`'s, not a transcript walk here."""
+    if not classes:
+        return []
+    n = sum(x["count"] for x in classes)
+    return [f"Turns lost, last 24 h: {n}:"] + [
+        f"  {x['cause']} behind {x['what'] or 'no sampo verb'}: {x['count']} turn{'s' if x['count'] != 1 else ''} "
+        f"in {x['sessions']} session{'s' if x['sessions'] != 1 else ''}" for x in classes]
+
+
+def turn_waste_days_lines(byday, days):
+    """T-5731: the turns lost per class per UTC day of the window (`days`): one line a day, its classes by count; [] when
+    none was lost. byday is cost.turn_waste_by_day's {day: [{cause, what, count}]}."""
+    rows = [f"  {day}  {sum(x['count'] for x in cls)}: "
+            + ", ".join(f"{x['cause']} behind {x['what'] or 'no sampo verb'} {x['count']}x" for x in cls)
+            for day, cls in byday.items() if cls]
+    return [f"Turns lost per UTC day, by class (last {days:g} day{'s' if days != 1 else ''}):"] + rows if rows else []
+
+
 def status_line(p):
-    """One line for `sampo status` (T-5712), or None when no miss was counted in the window."""
+    """The lines for `sampo status`: the misses of the window (T-5712), the turns lost in the last 24 hours and their
+    per-day history (T-5731); None when none of them has anything to say."""
+    from sampo import cost
     r = report(p)
-    if not r["total"]:
-        return None
-    return (f"Misses (30 days): {r['total']} ({r['steers_read']} steers read); {summary(r)} (sampo misses)")
+    lines = []
+    if r["total"]:
+        lines.append(f"Misses (30 days): {r['total']} ({r['steers_read']} steers read); {summary(r)} (sampo misses)")
+    lines += turn_waste_line(cost.turn_waste_classes(p, 1))
+    lines += turn_waste_days_lines(cost.turn_waste_by_day(p, STATUS_TURN_DAYS), STATUS_TURN_DAYS)
+    return "\n".join(lines) or None
 
 
 def local_ask(p):
@@ -349,6 +378,10 @@ def cmd_misses(args):
     lines.append(summary(r) + " (a catch: a task Sampo filed 10+ minutes earlier matched the words; told: a self_tell did)")
     if r["told_checks"]:  # T-5712: the checks that said it and did not act (usage_burn first): each can be made to act
         lines.append("told but not acted, by check: " + ", ".join(f"{k} {v}" for k, v in r["told_checks"].items()))
+    from sampo import cost
+    days = getattr(args, "days", 30)
+    r["turn_waste"] = cost.turn_waste_by_day(p, days)  # T-5731: the turns lost per class per day of the window (--json)
+    lines += turn_waste_days_lines(r["turn_waste"], days) + turn_waste_line(cost.turn_waste_classes(p, 1))
     cli.out(args, r, "\n".join(lines))
 
 

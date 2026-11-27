@@ -52,8 +52,14 @@ try:  # T-0368: below Python 3.12.7, run this hook under a supported Python. A c
     if _exe:
         import subprocess
         STDIN = sys.stdin.buffer.read()
+        try:  # T-5731: this process's birth (its start-up counts against the child's hook deadline), else its first line
+            with open("/proc/self/stat", "rb") as f:
+                _up = int(f.read().rpartition(b")")[2].split()[19]) / os.sysconf("SC_CLK_TCK")
+        except (OSError, ValueError, IndexError, AttributeError):
+            _up = _T0
         _r = subprocess.run([_exe, os.path.realpath(__file__), *ARGV], input=STDIN, capture_output=True, timeout=120,
-                            env=dict(os.environ, FOREMAN_PY_CHILD="1"))
+                            env=dict(os.environ, FOREMAN_PY_CHILD="1",
+                                     **({"SAMPO_HOOK_ORIGIN": repr(_up)} if _up is not None else {})))
         if _r.returncode in (0, 2):
             sys.stdout.buffer.write(_r.stdout)
             sys.stderr.buffer.write(_r.stderr)

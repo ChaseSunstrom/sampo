@@ -40,6 +40,15 @@ class LoggedRefusal(UsageError):
     exit code (LOGGED_RC) to know, and logs nothing more, never the refusal's text."""
 
 
+def _turn_lost(cause, what, gap):
+    """T-5731: the turn a refusal cost the lead, ledgered as a turn_waste row. The refusal's answer stands with or without
+    the row, so a cwd that is gone (os.getcwd raises) or any other failure here costs the row, never the answer."""
+    try:
+        c.log_turn_waste(c.find_project(os.getcwd()), cause, what=what, gap=gap)
+    except Exception:
+        pass
+
+
 def session():
     return c.session_id()
 
@@ -10421,6 +10430,7 @@ class _Parser(argparse.ArgumentParser):
         gone = TOMBSTONES.get((words[0] if words else "", word))  # T-2641: removed on purpose, not mistyped
         if gone:
             super().error(f"{word} is gone ({gone})")
+        _turn_lost("refused_command", words[0] if words else "", message)  # T-5731: a mistyped verb or flag costs a turn
         if word and not re.fullmatch(r"T-\d+", word):  # T-2382: a vote for a verb or flag that isn't there (fm friction)
             try:
                 c.append_line(os.path.join(c.state_dir(), "events.jsonl"), json.dumps(c.redact_obj(
@@ -11528,6 +11538,9 @@ def _build_parser(only=None):
     s.add_argument("--local-parity", action="store_true", help="the local lane reviewer against Claude's on the sampled "
                    "lanes: verdict agreement and finding recall per lens and lane class, and the classes routed back to "
                    "Claude (T-6089)")
+    s.add_argument("--turns", action="store_true", help="the causes of wasted lead turns (refused commands, guard refusals, "
+                   "hook timeouts, retried commands, workaround scripts) ranked by count times the median turn's tokens, "
+                   "with the verb or gap behind each (T-5731)")
     s.add_argument("--sessions", action="store_true",
                    help="per session: turns, context per turn, the cache read/write/output split and cache busts")
     s.add_argument("--outputs", action="store_true", help="context by how often later calls re-read it: share of cache "
@@ -13846,6 +13859,7 @@ def main(argv=None):
     except c.PolicyError as e:
         print(f"sampo: refused: {e}", file=sys.stderr)
         print(f"Next: {e.then or 'sampo next'}", file=sys.stderr)  # T-2653: the one required action, which names what the
+        _turn_lost("refused_command", (argv or [""])[0], str(e))  # T-5731: the turn this refusal cost the lead (the verb)
         return 2  # refusal waits on; T-4606: a refusal that knows the command says it
     except c.LockTimeout as e:
         import shlex

@@ -71,11 +71,14 @@ const SNAP_SPAN: f64 = 21600.0;
 const PACE_FLOOR: f64 = 75.0;
 const READ_STALE_S: f64 = 6.0 * 3600.0; // T-4669: budget.READ_STALE_S
 const MS_EPOCH: f64 = 1e11; // T-4669: budget.MS_EPOCH
-                            // sha1[:12] of each mirrored Python function's source (_run: less the other events' else branch; _pre_tool_use: up to
-                            // its GUARDED check; hooks/hook: its event parse and dispatch)
-const MIRRORS: [(&str, &str); 31] = [
+                            // sha1[:12] of each mirrored Python function's source (_run_body: less the other events' else branch; _pre_tool_use: up to
+                            // its GUARDED check; hooks/hook: its event parse and dispatch). T-5731: _run's hook watch (_watch_hook/_unwatch_hook)
+                            // acts only on a call still running at 4.5 s, which a fast-path answer never is; a dead call's marker is swept by the
+                            // next PreToolUse Python answers, so leaving it to Python changes no answer and loses no row
+const MIRRORS: [(&str, &str); 32] = [
     ("hooks.run", "e9a5910273f5"),
-    ("hooks._run", "76bd707f7a3b"),
+    ("hooks._run", "eb973d02be8f"),
+    ("hooks._run_body", "1a62178417c1"),
     ("hooks._pre_tool_use", "6cecd64f4118"),
     ("hooks._credential_like", "08fce2b10d8f"),
     ("hooks._credential_read", "6ed174ed2226"),

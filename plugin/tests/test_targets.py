@@ -24,7 +24,7 @@ from sampo import cost, cpu, selfcheck, targets
 
 KEYS = ["usage_run_out", "accept_to_merge", "rework_rounds", "tokens_per_change",
         "push_lag", "lead_context", "compactions", "disk_growth", "steers",  # T-5973: what a user steered on
-        "sampo_vs_bare", "cpu_per_lane", "cpu"]
+        "sampo_vs_bare", "cpu_per_lane", "cpu", "turn_waste"]  # T-5731: the top wasted-turn cause, per day
 PROVISIONAL = {"accept_to_merge", "tokens_per_change", "disk_growth", "cpu_per_lane"}  # starting values, marked provisional in targets.json
 DAY = 86400
 
@@ -240,6 +240,55 @@ class Targets(ForemanTestCase):
         self.assertTrue(firm.lead)
         self.assertIn("sampo_vs_bare", firm.action[-1])
         self.assertNotIn("(provisional)", firm.action[-1])
+
+    def test_turn_waste_three_turns_of_one_class_in_a_day_files_one_fix_per_class_per_day(self):
+        for _ in range(2):
+            c.log_turn_waste(self.p, "refused_command", "check", "a verb is missing")
+        self.assertIsNone(selfcheck.turn_waste_fix(self.p, [], self.now), "two lost turns are under the bar of three")
+        c.log_turn_waste(self.p, "refused_command", "check", "a verb is missing")
+        hit = selfcheck.turn_waste_fix(self.p, [], self.now)
+        self.assertIsInstance(hit, selfcheck.Hit, hit)
+        self.assertEqual(hit.action[-6:-1], ["capture", "--source", "discovered", "--type", "FIX"], hit.action)
+        self.assertTrue(hit.action[-1].startswith("Turns lost to refused_command behind check: 3"), hit.action[-1])
+        self.assertNotIn("a verb is missing", hit.action[-1], "the gap stays out of the title: it is the failing call's error text")
+        self.assertTrue(hit.lead, "a FIX for lost turns sorts first in sampo next")
+        self.assertEqual(hit.target, "turn_waste:refused_command:")
+        spawned = []
+        out = selfcheck.act(self.p, [], self.now, checks=(selfcheck.turn_waste_fix,),
+                            spawn=lambda p, argv: spawned.append(argv) or 4242, tell=lambda p, text: None)
+        self.assertEqual([(k, what) for k, what, _ in out], [("turn_waste_fix", "act")], out)
+        self.assertEqual(len(spawned), 1)
+        self.assertIsNone(selfcheck.turn_waste_fix(self.p, [], self.now + 60),
+                          "the class filed today: no second FIX for it")
+        # another class that reaches three the same day files its own FIX; the first class stays spent
+        for _ in range(3):
+            c.log_turn_waste(self.p, "guard_refusal", "edit", "a guard rule is too wide")
+        second = selfcheck.turn_waste_fix(self.p, [], self.now + 60)
+        self.assertEqual(second.target, "turn_waste:guard_refusal:", second)
+        self.assertIn("guard_refusal", second.action[-1])
+        with open(self.pstate("targets-filed.json")) as f:
+            self.assertIn("turn_waste:refused_command:", json.load(f))
+
+    def test_turn_waste_three_turns_of_one_cause_across_verbs_files_one_fix(self):
+        # T-5731 review: the class is the cause; three refusals of three verbs are three lost turns of one cause
+        for verb in ("check", "edit", "lease"):
+            c.log_turn_waste(self.p, "refused_command", verb, "a verb is missing")
+        hit = selfcheck.turn_waste_fix(self.p, [], self.now)
+        self.assertIsInstance(hit, selfcheck.Hit, "three lost turns of one cause, spread over verbs, reach the bar")
+        self.assertTrue(hit.action[-1].startswith("Turns lost to refused_command behind "), hit.action[-1])
+        self.assertIn(": 3 in a day", hit.action[-1])
+        self.assertEqual(hit.target, "turn_waste:refused_command:")
+        # the filing is claimed where the action runs (act's _may_file, T-5709), not by the read-only check
+        selfcheck.act(self.p, [], self.now, checks=(selfcheck.turn_waste_fix,), spawn=lambda p, argv: 4242,
+                      tell=lambda p, t: None)
+        self.assertIsNone(selfcheck.turn_waste_fix(self.p, [], self.now + 60),
+                          "one FIX per cause per day, not one per verb")
+
+    def test_turn_waste_the_outcome_target_does_not_file_a_second_capture(self):
+        self.values(accept_to_merge=12.0, rework_rounds=0.5, tokens_per_change=1_000_000, sampo_vs_bare=0.4, turn_waste=3)
+        self.write_state("cpu.json", {"samples": {}})
+        self.assertIsNone(selfcheck.targets_regressed(self.p, [], self.now),
+                          "turn_waste is filed per class by turn_waste_fix: the generic target check stays quiet on it")
 
     def test_derive_reuses_the_cpu_reading_for_an_hour_instead_of_walking_the_run_records_again(self):
         import json

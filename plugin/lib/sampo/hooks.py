@@ -166,6 +166,14 @@ def _as_loaded(raw):
 
 
 def _run(event, raw):
+    try:
+        return _run_body(event, raw)
+    finally:
+        if event == "PreToolUse":  # T-5731: the watch covers the whole call, the post-decision rows too, not only the guard
+            _unwatch_hook()
+
+
+def _run_body(event, raw):
     t0 = time.monotonic()
     os.environ["SAMPO_LOCK_WAIT"] = "5"  # T-3350: every fm a hook spawns fails fast (rc 3) instead of waiting out its kill
     if event in ("PostToolUse", "PostToolUseFailure"):
@@ -191,7 +199,8 @@ def _run(event, raw):
         if STAGES:  # T-5533: the session and the tool that a slow call's hook_slow row names
             m = _SID.search(raw[:4096])
             STAGES["sid"] = m.group(1) if m else None
-        code = _pre_typed(raw)
+        _watch_hook(raw)  # T-5731: a call still running at HOOK_WATCH_S writes its own hook_timeout row (see _hook_killed)
+        code = _pre_typed(raw)  # _run unwatches once the call's rows are written
         if STAGES:
             STAGES["tool"] = _TIMING.get("tool", "")
     else:
@@ -261,7 +270,7 @@ def _run(event, raw):
                     extra["ran_out"] = tm["ran_out"]
         except Exception:
             extra = {}
-        if extra.get("ran_out"):
+        if extra.get("ran_out"):  # T-5731: no turn_waste row here: an answered call lost none (the watchdog counts a kill)
             try:
                 log_error(event, f"hook ran out of time at {ms:g} ms (deadline {HOOK_DEADLINE_S * 1000:g} ms); "
                                  f"skipped: {', '.join(extra['ran_out'])}; the guard's verdict stood")
@@ -280,6 +289,8 @@ SLOW_HOOK_MS = 1000  # T-4780: a call over this logs its stages (one line); the 
 HOOK_SLOW_MS = 2000  # T-5533: a PreToolUse call over this logs one hook_slow event (tool, slowest phase, load)
 HOOK_SLOW_GAP_S = 30  # T-5533: at most one hook_slow per session in this many seconds (logs/hook-slow.json)
 HOOK_DEADLINE_S = 3.5  # T-5076: of the harness's 5 s kill, from the process's birth: past it the optional parts give way
+HOOK_WATCH_S = 4.5  # T-5731: a PreToolUse call still running this long, of the 5 s kill, writes its hook_timeout row (_hook_killed)
+_WATCH = {}  # T-5731: the watchdog timer of the PreToolUse call in progress
 SNAPSHOT_MIN_S = 0.05  # T-5076: less than this is left for a save: it can't finish, so it is skipped and said
 
 
@@ -290,13 +301,20 @@ def _hook_origin():
     t0 = STAGES.get("t0")
     if not isinstance(t0, float):
         return now
+    origin = t0
     try:
         born = _born()
         if 0 <= t0 - born <= 5:  # a start-up the harness would already have killed is no start-up at all: not trusted
-            return born
+            origin = born
     except (OSError, ValueError, IndexError):  # no procfs (macOS)
         pass
-    return t0
+    try:  # T-5731: a re-exec child (hooks/hook under a supported Python) counts from its dispatcher's birth too
+        up = float(os.environ.get("SAMPO_HOOK_ORIGIN", ""))
+        if 0 <= t0 - up <= 5:
+            origin = min(origin, up)
+    except ValueError:
+        pass
+    return origin
 
 
 def _left():
@@ -3058,6 +3076,7 @@ def _pre_typed(raw):
     """T-5045 review: a PreToolUse call: the guard behind its stamps (_pre_stamped), then, once the guard has answered and
     only with time left in the hook's deadline, the stuck-call tick (_stuck_tick_after). The guard's code is returned."""
     code = _pre_stamped(raw)
+    _script_waste(raw)  # T-5731: after the guard has answered (its verdict is set); one ledger write, inside the deadline
     _stuck_tick_after(raw)
     return code
 
@@ -5097,6 +5116,8 @@ def _pre_tool_use(raw):
                             data={"category": block.category, "detail": str(block.detail)[:200],
                                   "rule": getattr(block, "rule", None), "via": pl.get("via")},  # T-0672 (committed fallback may lack it)
                             session=pl.get("session_id"))
+                c.log_turn_waste(p, "guard_refusal", what=c.turn_waste_verb(_target(pl.get("tool_input") or {})) or tool,
+                                 gap=str(block.category), session=pl.get("session_id"), wait=False)  # T-5731: the turn it cost
                 for path, why in getattr(guard, "take_unread", lambda: [])():  # T-4758: the refusals are counted too
                     c.log_event(p, "guard_unread", task=act.id if act else None, data={"path": path, "reason": why},
                                 session=pl.get("session_id"))
@@ -7189,6 +7210,142 @@ def _with_urge(out, note):
     return dict(out or {}, hookSpecificOutput=hso)
 
 
+def _watch_dir():
+    return os.path.join(c.state_dir(), "hook-watch")
+
+
+def _mark_watch(raw, pid=None):
+    """T-5731: a PreToolUse call still running at HOOK_WATCH_S leaves a marker of its process and session. It is not yet a
+    lost turn: a hook that answers before the harness's 5 s kill cost nothing, and _unwatch_hook removes the marker. A marker
+    whose process is gone is a call the harness killed: _sweep_killed writes its row at the next PreToolUse."""
+    pl = json.loads(raw) if isinstance(raw, str) else {}
+    os.makedirs(_watch_dir(), exist_ok=True)
+    with open(os.path.join(_watch_dir(), f"{int(pid or os.getpid())}.json"), "w", encoding="utf-8") as f:
+        json.dump({"session_id": pl.get("session_id"), "cwd": _project_cwd(pl)}, f)
+
+
+def _sweep_killed():
+    """T-5731: each marker whose process is gone is a PreToolUse call the harness killed: its hook_timeout row, once. A
+    marker of a live process is a call still running (or one whose unwatch is about to remove it): left alone."""
+    try:
+        d = _watch_dir()
+        if not os.path.isdir(d):
+            return
+        for n in os.listdir(d):
+            if not (n.endswith(".json") and n[:-5].isdigit()):
+                continue
+            try:
+                os.kill(int(n[:-5]), 0)  # signal 0 sends nothing: it asks whether the process is there
+                continue
+            except ProcessLookupError:
+                pass
+            except OSError:  # no permission to ask: a process that is not ours to count
+                continue
+            path = os.path.join(d, n)
+            claimed = f"{path}.{os.getpid()}.claimed"
+            try:
+                os.rename(path, claimed)  # the claim: of two sessions sweeping at once, the one whose rename lands writes
+            except OSError:
+                continue
+            try:
+                with open(claimed, encoding="utf-8") as f:
+                    info = json.load(f)
+                c.log_turn_waste(c.find_project(info.get("cwd") or os.getcwd()), "hook_timeout", what="PreToolUse",
+                                 gap=f"killed while still running past {HOOK_WATCH_S:g} s",
+                                 session=info.get("session_id"), wait=False)
+            except Exception:
+                pass
+            try:
+                os.remove(claimed)
+            except OSError:
+                pass
+    except Exception:
+        pass
+
+
+def _hook_killed(raw, lock):
+    """T-5731: the watchdog's row: a PreToolUse hook still running at HOOK_WATCH_S will be killed by the harness at 5 s, and
+    the code that would have said so never reaches its deadline check. Nonblocking, from a timer thread (_watch_hook).
+    It leaves a marker only while its call is still the watched one: _unwatch_hook takes the same lock."""
+    try:
+        with lock:
+            if _WATCH.get("lock") is lock:
+                _WATCH["fired"] = True
+                _mark_watch(raw)
+    except Exception:
+        pass
+
+
+def _watch_hook(raw):
+    """T-5731: arm the watchdog for this PreToolUse call: it fires HOOK_WATCH_S from the call's origin unless _unwatch_hook
+    cancels it first (the hook answered). A daemon timer: it never holds the process open."""
+    _sweep_killed()
+    try:
+        import threading  # lazily: a hook that never reaches here pays nothing for it
+        origin = _TIMING.get("origin")
+        delay = max(0.05, HOOK_WATCH_S - (_now() - origin)) if origin is not None else HOOK_WATCH_S
+        lock = threading.Lock()
+        t = threading.Timer(delay, _hook_killed, args=(raw, lock))
+        t.daemon = True
+        _WATCH.update(timer=t, lock=lock)
+        t.start()
+    except Exception:
+        pass
+
+
+def _unwatch_hook():
+    t = _WATCH.pop("timer", None)
+    if t is not None:
+        t.cancel()
+    lock = _WATCH.pop("lock", None)  # from here on a timer body that runs sees the call answered and writes nothing
+    if lock is None:
+        return
+    with lock:  # waits out a timer body already writing its marker, then removes that marker
+        if _WATCH.pop("fired", False):
+            try:
+                os.remove(os.path.join(_watch_dir(), f"{os.getpid()}.json"))
+            except OSError:
+                pass
+
+
+def _retry_waste(p, pl, rec):
+    """T-5731: a Bash call that runs right after this session's previous Bash call failed on the same sampo verb is a
+    retry the lead could have skipped (a retried_command row): one failure is enough, the user's own case. Reads only the
+    events file's tail (as _repeat_streak does). Only _post_tool_use calls it: a FOREMAN_QUIET or lite session writes no
+    events row for its calls (the input this reads), so it writes no retried_command row there, by design. The gap is the
+    failing call's first error line: the ledger keeps it redacted, and no filed title carries it (selfcheck.turn_waste_fix)."""
+    verb = c.turn_waste_verb(rec.get("target"))
+    if not verb:
+        return
+    sid = pl.get("session_id")
+    prev = next((e for e in reversed(c.tail_jsonl(os.path.join(c.state_dir(), "events.jsonl"), 400))
+                 if e.get("session_id") == sid and e.get("tool") == "Bash"), None)
+    if prev and prev.get("ok") is False and c.turn_waste_verb(prev.get("target")) == verb:
+        c.log_turn_waste(p, "retried_command", what=verb, gap=str(prev.get("error") or "failed once"), session=sid,
+                         wait=False)
+
+
+def _script_waste(raw):
+    """T-5731: a Write of a scratch script (under a scratchpad or .fm-scratch) whose text calls a sampo verb is a
+    workaround for the verb or the refusal it stands in for (a workaround_script row, the verb as `what`). A script that
+    only runs git is ordinary work, not a lost turn: git is not one of the four counted causes' verbs, so it is not counted."""
+    if '"Write"' not in raw or _left() <= 0:  # past the deadline the row waits for no one: it is skipped
+        return
+    try:
+        pl = json.loads(raw)
+        ti = pl.get("tool_input") or {}
+        path = str(ti.get("file_path") or "") if isinstance(ti, dict) else ""
+        if pl.get("tool_name") != "Write" or not any(s in path for s in ("scratchpad", ".fm-scratch")):
+            return
+        body = str(ti.get("content") or "")
+        what = c.turn_waste_verb(body)
+        if what:
+            c.log_turn_waste(c.find_project(_project_cwd(pl)), "workaround_script", what=what,
+                             gap=os.path.basename(path), session=pl.get("session_id"), wait=False)
+    except Exception:
+        pass
+
+
 def post_tool_use(pl, ok=True):
     """The call's bookkeeping and notes (_post_tool_use), then, once, the note that the user's last message was only an
     urge to continue (T-4612: the steer reading books it; a subagent's call never takes it from the main thread)."""
@@ -7217,6 +7374,11 @@ def _post_tool_use(pl, ok=True):
         rec["book"] = book.rsplit("/skills/playbooks/references/", 1)[1][:-3][:200]  # target, so fm usage lost it
     if not ok:
         rec["error"] = str(pl.get("error") or "").split("\n")[0][:120]
+    if p and tool == "Bash":  # T-5731: read before this call's own row lands, so the two rows before it are the prior calls
+        try:
+            _retry_waste(p, pl, rec)
+        except Exception:
+            log_error("PostToolUse", _tb())
     _event(rec)
     if tool == "Read" and rec["ok"] and isinstance(ti, dict):  # T-6064: a Read that ran is what the model was shown
         try:

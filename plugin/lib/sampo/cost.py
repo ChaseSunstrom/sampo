@@ -2075,6 +2075,103 @@ def _cpu(args, p, cli):
     return cli.out(args, r, _cpu_text(r))
 
 
+def _by_cause(groups, sessions):
+    """One row per cause over its verbs: the count and the sessions of all of them; `what` and `gap` are those of the
+    verb with the most turns lost (the first one on a tie, in the ledger's order)."""
+    out, top, sess = {}, {}, {}
+    for key, g in groups.items():
+        cause = key[0]
+        m = out.setdefault(cause, {"cause": cause, "what": "", "gap": "", "count": 0})
+        m["count"] += g["count"]
+        sess.setdefault(cause, set()).update(sessions[key])
+        if g["count"] > top.get(cause, 0):
+            top[cause] = g["count"]
+            m["what"], m["gap"] = g["what"], g["gap"]
+    return out, sess
+
+
+def turn_waste_rank(events, turn_tokens=None, per_cause=False):
+    """T-5731: the wasted-turn causes, ranked by count times the median lead turn's tokens (the count alone with none):
+    one row per cause and verb (`what`), keeping the gap its first row named, and `sessions`, how many sessions lost
+    those turns (a session's count is its own: two sessions' identical refusals are one row of two sessions). With
+    per_cause, one row per cause over all its verbs (_by_cause): what `sampo cost --turns` ranks. Ties keep the
+    ledger's order."""
+    groups, sessions = {}, {}
+    for e in events:
+        d = e.get("data") or {}
+        key = (str(d.get("cause") or ""), str(d.get("what") or ""))
+        g = groups.setdefault(key, {"cause": key[0], "what": key[1], "gap": c.plain(str(d.get("gap") or "")), "count": 0})
+        g["count"] += 1
+        sessions.setdefault(key, set()).add(str(e.get("session_id") or ""))
+    if per_cause:
+        groups, sessions = _by_cause(groups, sessions)
+    for key, g in groups.items():
+        g["sessions"] = len(sessions[key])
+    rows = list(groups.values())
+    for g in rows:
+        g["score"] = g["count"] * turn_tokens if turn_tokens else g["count"]
+    return sorted(rows, key=lambda g: -g["score"])
+
+
+def _lead_turn_tokens(folders, since):
+    """The median tokens of one lead turn (input, cache read, cache write, output) since the cutoff, over the project's
+    folders (its main checkout's and its worktrees' and lanes'): lead_replies, the same walk; None with no turn."""
+    totals = [sum(int(u.get(k) or 0) for k in ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens",
+                                                 "output_tokens"))
+              for _, u, _m in lead_replies(folders, since)]
+    return int(statistics.median(totals)) if totals else None
+
+
+def turn_waste(p, days):
+    """T-5731: the turn_waste rows of the window, one row per cause (its verbs summed), ranked by count times the lead's
+    median turn; `top` is the cause that lost the most turns."""
+    since = _since(days)
+    c.flush_turn_waste(p)
+    evs = c.ledger_events(p, ("turn_waste",), since=since)
+    tokens = _lead_turn_tokens(project_folders(p), since) if evs else None  # no lost turn, no transcript walk (status runs it)
+    causes = turn_waste_rank(evs, tokens, per_cause=True)
+    return {"days": days, "median_turn_tokens": tokens, "turns": len(evs), "causes": causes,
+            "top": causes[0] if causes else None}
+
+
+def turn_waste_classes(p, days):
+    """T-5731: the wasted turns of the window per class (a cause and its verb), most first, from the ledger alone: the
+    targets' daily read (no transcript walk)."""
+    c.flush_turn_waste(p)
+    return turn_waste_rank(c.ledger_events(p, ("turn_waste",), since=_since(days)))
+
+
+def turn_waste_by_day(p, days):
+    """T-5731: the wasted turns per class per UTC calendar day of the window, {day: [{cause, what, count}]} with each day's
+    classes by count: what `sampo status` and `sampo misses` show. The 24-hour lines (turn_waste_classes) are a rolling
+    window, not this calendar split: each surface's label says which one it is."""
+    c.flush_turn_waste(p)
+    byday = collections.defaultdict(collections.Counter)
+    for e in c.ledger_events(p, ("turn_waste",), since=_since(days)):
+        d = e.get("data") or {}
+        byday[str(e.get("ts") or "")[:10]][(str(d.get("cause") or ""), str(d.get("what") or ""))] += 1
+    return {day: [{"cause": k[0], "what": k[1], "count": n} for k, n in cnt.most_common()]
+            for day, cnt in sorted(byday.items())}
+
+
+def _turns_text(r):
+    head = (f"Wasted lead turns in the last {r['days']:g} day(s), ranked by count times the median turn's tokens"
+            + (f" ({r['median_turn_tokens']} tokens)" if r["median_turn_tokens"] else " (no lead turn yet: by count)") + ":")
+    if not r["causes"]:
+        return head + "\n  none recorded: no refused command, guard refusal, hook timeout, retried command or workaround script."
+    lines = [head] + [f"  {x['cause']:<17} {x['count']:>4}x in {x['sessions']} session(s)  score {x['score']:>12}  "
+                      f"{x['what'] or '-':<12} {c.plain(x['gap'])}" for x in r["causes"]]
+    top = r["top"]
+    lines.append(f"Top cause: {top['cause']} behind {top['what'] or 'no sampo verb'}"
+                 + (f": {top['gap']}" if top["gap"] else "") + ".")
+    return "\n".join(lines)
+
+
+def _turns(args, p, cli):
+    r = turn_waste(p, args.days)
+    return cli.out(args, r, _turns_text(r))
+
+
 def _local_parity(p, args, cli):
     """T-6089: the local reviewer against Claude's on the sampled lanes, per lens and lane class: how often the verdicts
     agree over every sample, the finding recall over the last PARITY_WINDOW, and whether the class routes back to Claude."""
@@ -2175,6 +2272,8 @@ def cmd_cost(args):
         return _local_parity(p, args, cli)
     if getattr(args, "cpu", False):  # T-6006
         return _cpu(args, p, cli)
+    if getattr(args, "turns", False):  # T-5731
+        return _turns(args, p, cli)
     if getattr(args, "vs_native", False):  # T-6060
         return _vs_native(p, args, cli)
     if any(getattr(args, k, False) for k in ("per_lane", "save_baseline", "compare_baseline")):  # T-5950

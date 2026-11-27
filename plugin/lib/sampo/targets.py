@@ -422,10 +422,36 @@ def tokens_per_change(p, now, h, run):
                                               if left > 0 else None)
 
 
+def turn_waste(p, now, h, run):
+    """T-5731: the most turns one wasted-turn cause cost in the last day, across its verbs (the same count the FIX files
+    on, selfcheck.turn_waste_fix): the capture at 3 or more (the target is 2, regressed past it). The ledger rows alone:
+    no transcript walk, so `run` is not needed. The cause's name and its most-lost verb ride in the note, which the
+    capture carries. None when no lead turn was wasted in the day."""
+    rows = cost.turn_waste_classes(p, 1)  # per (cause, verb), most first: a cause's first row is its top verb
+    if not rows:
+        return None, "no wasted lead turn in the last day"
+    totals = {}
+    for x in rows:
+        totals[x["cause"]] = totals.get(x["cause"], 0) + x["count"]
+    cause = max(totals, key=lambda k: totals[k])  # ties: the cause the ledger lists first
+    verb = next(x["what"] for x in rows if x["cause"] == cause)
+    return totals[cause], f"{cause} behind {verb or 'no sampo verb'} ({totals[cause]} turns in a day)"
+
+
+TURN_WASTE_FIX_AT = 3  # T-5731: a wasted-turn class that costs this many lead turns in a day files one discovered FIX
+
+
+def turn_waste_key(row):
+    """T-5731: the cause's name in targets-filed.json (claim_filing): one FIX per cause per day. The row carries the
+    cause only (its verb is not part of the key), so three refusals of three verbs file one FIX."""
+    return f"turn_waste:{row['cause']}:{row['what']}"
+
+
 # key -> (reader(p, now, state, run) -> (actual or None, note or None), its period in seconds)
 HEAVY = {"push_lag": (push_lag, PUSH_PERIOD_S), "steers": (steers, SLOW_PERIOD_S),
          "compactions": (compactions, SLOW_PERIOD_S), "lead_context": (lead_context, SLOW_PERIOD_S),
-         "disk_growth": (disk_growth, DISK_PERIOD_S), "tokens_per_change": (tokens_per_change, SLOW_PERIOD_S)}
+         "disk_growth": (disk_growth, DISK_PERIOD_S), "tokens_per_change": (tokens_per_change, SLOW_PERIOD_S),
+         "turn_waste": (turn_waste, SLOW_PERIOD_S)}
 
 
 def _heavy_state(p, key, now):
@@ -750,10 +776,11 @@ def regressed(p, now=None):
 def title(row):
     """The discovered task's title: the target, its numbers, what it should be (and that it is provisional, if it is)."""
     prov = " (provisional)" if row.get("provisional") else ""
+    cause = f" ({row['note']})" if row.get("name") == "turn_waste" and row.get("note") else ""  # T-5731: what to fix
     big = row.get("largest")  # T-5736: the largest share (name, %), from largest_cpu_share: which share to cut
     where = f"; largest share: {big[0]} {big[1]:g}%" if row["name"] == "cpu_per_lane" and isinstance(big, (list, tuple)) \
         and len(big) == 2 else ""
-    return f"{PREFIX}{row['name']} {_fmt(row['actual'])} {row['unit']} vs target {_fmt(row['target'])}{prov}{where}"
+    return f"{PREFIX}{row['name']} {_fmt(row['actual'])} {row['unit']} vs target {_fmt(row['target'])}{prov}{cause}{where}"
 
 
 def filed_recently(p, name, now):
