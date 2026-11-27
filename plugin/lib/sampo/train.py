@@ -4175,18 +4175,24 @@ def clash_files(why):
 
 
 def _overlap_split(main, ids, by):
-    """T-6102: (ids, late): `ids` cut before its first lane that overlaps an earlier lane of the batch (lane_overlap: both add
-    a def, or both touch a file, hub files aside), the cut lanes in `late` in order. A lane git can't read is paired with
-    nothing, as lane list pairs it (lane_overlap.facts); a batch with no overlap is (ids, [])."""
+    """T-6102, T-6360: (kept, late): each lane of `ids` that overlaps no lane already kept goes in `kept` (greedy, in batch
+    order); a lane that overlaps a kept lane goes in `late`, in order, and trains in the next pass. So batch [A, B, C] with
+    B overlapping A trains A and C now and B next (it used to cut at B, parking C behind it: T-6183). lane_overlap's
+    overlap (both add a def, or both touch a file, hub files aside). A lane git can't read is paired with nothing, as
+    lane list pairs it (lane_overlap.facts); a batch with no overlap is (ids, [])."""
     if len(ids) < 2:
         return ids, []
     from sampo import lane_overlap
     base = c._git(main, "rev-parse", "HEAD", timeout=10).strip()
     fx = {t: lane_overlap.facts(str((by[t].meta or {}).get("lane") or ""), base) for t in ids}
-    for j in range(1, len(ids)):
-        if any(lane_overlap.overlap({ids[i]: fx[ids[i]], ids[j]: fx[ids[j]]}) for i in range(j)):
-            return ids[:j], ids[j:]
-    return ids, []
+    kept, late = [], []
+    for t in ids:
+        # one pair at a time: overlap over the whole batch would cap its rows at MAX_PAIRS and miss the rest
+        if any(lane_overlap.overlap({k: fx[k], t: fx[t]}) for k in kept):
+            late.append(t)
+        else:
+            kept.append(t)
+    return kept, late
 
 
 def _pilot_parks(p, parked, tick=True):

@@ -2863,3 +2863,42 @@ class ShipNoWait(ShipCase):
             ship.wait()
             with contextlib.suppress(OSError):
                 os.remove(path)
+
+
+class OverlapSplitKeepsOthers(unittest.TestCase):
+    """T-6360: _overlap_split keeps each lane that overlaps no lane already kept (greedy, in batch order) and defers only
+    the overlapping ones, in order. It used to cut the batch at its first overlapping lane, so every lane after it waited
+    a train of its own (T-6183 waited behind T-6310). lane_overlap.overlap caps its rows at MAX_PAIRS, so the split must
+    test each pair itself, not read the capped list."""
+
+    def split(self, ids, facts):
+        from sampo import lane_overlap
+        by = {t: mock.Mock(meta={"lane": t}) for t in ids}
+        with mock.patch.object(c, "_git", return_value="base\n"), \
+                mock.patch.object(lane_overlap, "facts", side_effect=lambda lane, base: facts[lane]):
+            return train._overlap_split("/nowhere", ids, by)
+
+    def test_b_waits_and_c_trains_now_in_batch_order(self):
+        facts = {"A": {"defs": ["f"], "files": []}, "B": {"defs": ["f"], "files": []},
+                 "C": {"defs": ["g"], "files": []}}
+        self.assertEqual(self.split(["A", "B", "C"], facts), (["A", "C"], ["B"]))
+
+    def test_every_deferred_lane_keeps_its_order(self):
+        facts = {"A": {"defs": ["f"], "files": []}, "B": {"defs": ["f"], "files": []},
+                 "C": {"defs": ["g"], "files": []}, "D": {"defs": [], "files": ["x.py"]},
+                 "E": {"defs": ["f"], "files": []}}
+        self.assertEqual(self.split(["A", "B", "C", "D", "E"], facts), (["A", "C", "D"], ["B", "E"]))
+
+    def test_a_lane_overlapping_only_a_deferred_lane_is_kept(self):
+        facts = {"A": {"defs": ["f"], "files": []}, "B": {"defs": ["f", "g"], "files": []},
+                 "C": {"defs": ["g"], "files": []}}
+        self.assertEqual(self.split(["A", "B", "C"], facts), (["A", "C"], ["B"]))
+
+    def test_more_overlapping_pairs_than_the_listed_cap_still_defer_every_one(self):
+        ids = [f"L{i}" for i in range(10)]
+        facts = {t: {"defs": [], "files": ["shared.py"]} for t in ids}
+        self.assertEqual(self.split(ids, facts), (["L0"], ids[1:]))
+
+    def test_no_overlap_keeps_the_whole_batch(self):
+        facts = {"A": {"defs": ["f"], "files": []}, "B": {"defs": ["g"], "files": []}}
+        self.assertEqual(self.split(["A", "B"], facts), (["A", "B"], []))
