@@ -91,6 +91,13 @@ def start_line(routines=None):
     return c.fit(head + text + tail, START_MAX)
 
 
+def count_line(routines=None):
+    """T-6342: a session's start line in its short form, the routines' count (sampo do --list names them): "" with none."""
+    if routines is None:
+        routines, _ = load()
+    return f"Sampo routines: {len(routines)} (sampo do --list)." if routines else ""
+
+
 def menu(limit, routines=None):
     """T-3923: the routines' names and abouts for a tool's description, cut at limit characters; "" with none."""
     if routines is None:

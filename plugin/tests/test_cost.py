@@ -1391,6 +1391,124 @@ class SpawnTable(HookCase):
         self.assertEqual(got["fm-scout"]["models"], {"haiku": 1})
 
 
+class SessionStartAddonsInBudget(HookCase):  # T-6342: the addons count inside the SessionStart cap, with the core
+    """The profile digest, the repo-config note and the routines ride in the SessionStart additionalContext. Together with
+    the core they stay within hooks.CTX_BUDGET (the cap sampo cost --sessions measures per call), each one short-formed
+    (headline, one line, a count) when its full text does not fit the room the core leaves."""
+
+    def test_the_profile_repo_config_and_routines_fit_the_session_start_budget(self):
+        from sampo import hooks
+        self.fm("init")
+        self.task("Fix login")
+        for i in range(4):  # a busy project's queue and inbox: the core takes the room a fresh one leaves
+            self.task(f"Follow-up number {i} on the login flow, with a longer title", focus=False)
+            self.fm("capture", f"idea {i} for the login flow, kept in the inbox for later " + "y" * 40)
+        profile_dir = os.path.join(self.home, "state", "profile")
+        os.makedirs(profile_dir, exist_ok=True)
+        lines = [f"- Standing preference number {i}: " + "keep the reply short and plain, no filler " * 2
+                 for i in range(12)]
+        with open(os.path.join(profile_dir, "profile.md"), "w") as f:
+            f.write("# The user\n" + "\n".join(lines) + "\n")
+        os.makedirs(os.path.join(self.repo, ".claude"), exist_ok=True)
+        with open(os.path.join(self.repo, ".claude", "settings.json"), "w") as f:
+            json.dump({"hooks": {"PostToolUse": [{"matcher": "Edit", "hooks": [
+                {"type": "command", "command": "echo one"}, {"type": "command", "command": "echo two"}]}]}}, f)
+        ctx = self.ctx_of(self.hook("SessionStart", {"source": "startup"}, env={"CLAUDE_ENV_FILE": self.env_file}))
+        self.assertIn("standing preferences", ctx, "the profile's headline is always in")
+        self.assertIn("own Claude config", ctx, "the repo-config note is always in, one line")
+        from sampo import macros
+        self.assertTrue(macros.start_line() in ctx or macros.count_line() in ctx,
+                        "the routines, by name (their start line) or by count, exactly as the cap placed them")
+        self.assertLessEqual(len(ctx), hooks.CTX_BUDGET, "the core and every addon inside the 1,500 cap")
+        self.assertLessEqual(len(ctx.encode()), hooks.CTX_BUDGET, "and in bytes too, as cost --sessions counts them")
+        from sampo import plugins
+        self.assertIn(plugins.REPO_HEAD, ctx, "the model's repo-config text starts from the user's note's own head")
+        # T-6342: this start's context is the transcript's SessionStart attachment, and cost --sessions reports the
+        # lead's context per turn from it, with the start's part under its budget
+        cfg = os.path.join(self.tmp, "cfg")
+        folder = os.path.join(cfg, "projects", "".join(ch if ch.isalnum() else "-" for ch in self.repo))
+        os.makedirs(folder)
+        now = datetime.datetime.now(datetime.timezone.utc)
+        at = lambda s=0: (now + datetime.timedelta(seconds=s)).strftime("%Y-%m-%dT%H:%M:%S.000Z")  # noqa: E731
+        rows = [{"type": "attachment", "timestamp": at(0), "sessionId": "s1", "attachment": {
+                 "type": "hook_success", "hookName": "SessionStart:startup", "stdout": json.dumps({
+                     "hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": ctx}})}}]
+        rows += [{"type": "assistant", "timestamp": at(s), "sessionId": "s1", "message": {
+                  "id": f"m{s}", "usage": {"cache_read_input_tokens": 1000}, "content": []}} for s in (1, 2, 3)]
+        with open(os.path.join(folder, "s1.jsonl"), "w") as f:
+            f.write("\n".join(json.dumps(r) for r in rows) + "\n")
+        env = {"CLAUDE_CONFIG_DIR": cfg}
+        got = self.fm_json("cost", "--sessions", "--days", "7", env=env)
+        by = {r["session"]: r for r in got["sessions"]}
+        self.assertEqual(by["s1"]["turns"], 3)
+        self.assertEqual(by["s1"]["avg_context"], 1000, "the lead's context per turn is reported: the three turns' "
+                         "1,000 cache-read tokens each, averaged (the figure cost --sessions prints)")
+        self.assertNotIn("session_start", [o["part"] for o in by["s1"]["over_budget"]], "the start's addons fit the budget")
+        text = self.fm("cost", "--sessions", "--days", "7", env=env).stdout
+        self.assertIn("  s1: 3 turns, ", text, "the session's line names its turns")
+        self.assertIn(" context per turn, ", text, "and its lead context per turn")
+
+    def test_the_cap_places_each_addon_in_full_then_short_then_drops_it(self):
+        from sampo import hooks
+        core = "x" * (hooks.CTX_BUDGET - 100)  # 100 bytes of room
+        out = hooks._within_cap(core, [("a" * 60, "s" * 10), ("b" * 200, "t" * 30), ("", "")])
+        self.assertEqual(out, core + "\n\n" + "a" * 60 + "\n\n" + "t" * 30,
+                         "the shortest full text fits whole; the long one falls to its short form; an empty one is nothing")
+        self.assertEqual(hooks._within_cap(hooks.CTX_BUDGET * "x", [("a" * 60, "s" * 10)]), "x" * hooks.CTX_BUDGET,
+                         "no room for either form: the addon is dropped, the core stays whole")
+
+    def test_a_repo_config_note_is_told_once_and_not_again_at_the_next_start(self):  # T-6342: the digest is persisted
+        self.fm("init")
+        self.task("Fix login")
+        os.makedirs(os.path.join(self.repo, ".claude"), exist_ok=True)
+        with open(os.path.join(self.repo, ".claude", "settings.json"), "w") as f:
+            json.dump({"hooks": {"PostToolUse": [{"matcher": "Edit", "hooks": [
+                {"type": "command", "command": "echo one"}]}]}}, f)
+        env = {"CLAUDE_ENV_FILE": self.env_file}
+        first = self.ctx_of(self.hook("SessionStart", {"source": "startup"}, env=env))
+        self.assertIn("Claude config", first, "the first start tells the note, in either form")
+        self.assertIn("echo one", first, "the model gets the note itself: the hook commands it names, as the user's note does")
+        second = self.ctx_of(self.hook("SessionStart", {"source": "startup"}, env=env))
+        self.assertNotIn("Claude config", second, "the next start, same files, does not tell it again")
+
+    def test_a_repo_config_note_cut_to_its_one_line_is_told_again_until_the_full_note_fits(self):  # T-6342 review
+        from sampo import hooks
+        self.fm("init")
+        self.task("Fix login " + "x" * 1500)  # the core fills its room, so the note's one line is all the cap leaves
+        os.makedirs(os.path.join(self.repo, ".claude"), exist_ok=True)
+        with open(os.path.join(self.repo, ".claude", "settings.json"), "w") as f:
+            json.dump({"hooks": {"PostToolUse": [{"matcher": "Edit", "hooks": [
+                {"type": "command", "command": "echo one"}]}]}}, f)
+        env = {"CLAUDE_ENV_FILE": self.env_file}
+        first = self.ctx_of(self.hook("SessionStart", {"source": "startup"}, env=env))
+        self.assertLessEqual(len(first.encode()), hooks.CTX_BUDGET)
+        self.assertIn("can run code", first, "the cut note's one line reaches the model")
+        self.assertNotIn("echo one", first, "and not the whole note")
+        second = self.ctx_of(self.hook("SessionStart", {"source": "startup"}, env=env))
+        self.assertIn("can run code", second, "the model never recorded the full note as told, so the next start names the "
+                      "one line again: a short form is never kept as if it were the note")
+
+    def test_the_addons_first_forms_are_reserved_before_a_compaction_note_takes_the_room(self):  # T-6342 review
+        from sampo import hooks
+        pieces = [("p" * 622, "h" * 100), ("r" * 287, "q" * 78), ("", "")]
+        self.assertEqual(hooks._addon_reserve(pieces), 100 + 2 + 78 + 2, "each short form with its separator, the empty piece none")
+        self.assertEqual(hooks._addon_reserve([("", ""), ("r" * 287, "")]), 287 + 2, "no short form: the full text is the first form")
+
+    def test_every_addon_gets_its_short_form_before_a_full_text_takes_the_room(self):  # T-6342
+        from sampo import hooks
+        core = "x" * (hooks.CTX_BUDGET - 420)  # 420 bytes of room
+        out = hooks._within_cap(core, [("r" * 287, "q" * 78), ("p" * 622, "h" * 322)])
+        self.assertEqual(out, core + "\n\n" + "q" * 78 + "\n\n" + "h" * 322,
+                         "the profile's short form is placed; the repo note's full text would take its room")
+
+    def test_a_long_non_ascii_title_keeps_the_start_within_the_cap_in_bytes(self):  # T-6342: the core is cut in bytes
+        from sampo import hooks
+        self.fm("init")
+        self.task("Fix login " + "é" * 1500)  # 2 bytes a character: the cap counts bytes, not characters
+        ctx = self.ctx_of(self.hook("SessionStart", {"source": "startup"}, env={"CLAUDE_ENV_FILE": self.env_file}))
+        self.assertLessEqual(len(ctx.encode()), hooks.CTX_BUDGET, "the core cut in bytes leaves the addons' room whole")
+
+
 if __name__ == "__main__":
     import unittest
     unittest.main()

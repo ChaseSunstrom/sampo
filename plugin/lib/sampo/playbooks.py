@@ -98,9 +98,10 @@ def _files(root):
 
 
 def _playbooks(root):
-    """The procedures: not the stage indexes, nor a template's own markdown (references/ui/templates/…)."""
+    """The procedures: not the stage indexes, nor a template's own markdown (references/ui/templates/…), nor the
+    skill's own full procedure (references/procedure.md, which its stub names; T-6342)."""
     return [f for f in _files(root) if f.endswith(".md") and os.path.basename(f) != "INDEX.md"
-            and "/templates/" not in f]
+            and "/templates/" not in f and f != os.path.join("references", "procedure.md")]
 
 
 def _blocks(text):

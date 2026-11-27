@@ -5,7 +5,7 @@ description: "Use whenever you build or restyle a page, component, animation or 
 
 # Sampo: UI design, motion and 3D
 
-One path for any work on how a screen looks or moves. The full steps, with every command and playbook path, are in `references/procedure.md`. Read it before any step, and read it again after a compaction: this stub keeps only the step headings. Paths below are relative to this skill; a terminal UI or a Claude Code mod takes `../playbooks/references/ui/terminal-ui.md` instead.
+One path for any work on how a screen looks or moves. The full steps, with every command and playbook path, are in `references/procedure.md`. Read it before any step, and after a compaction, re-read only your step's `##` section (`grep -n '^## '` lists them): this stub keeps only the step headings. Paths below are relative to this skill; a terminal UI or a Claude Code mod takes `../playbooks/references/ui/terminal-ui.md` instead.
 
 Work inside a focused task (each step edits files). Per step, read only the playbook it names.
 

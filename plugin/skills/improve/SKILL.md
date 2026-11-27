@@ -5,7 +5,7 @@ description: Use whenever asked to improve Sampo itself, or its self-inbox has i
 
 # Sampo: improve (bounded, eval-gated)
 
-Sampo improves its own skills, rules, hooks and scripts, never the model, and never unreviewed. The full steps, with every command and rule, are in `references/procedure.md`. Read it before any step, and read it again after a compaction: this stub keeps only the step headings.
+Sampo improves its own skills, rules, hooks and scripts, never the model, and never unreviewed. The full steps, with every command and rule, are in `references/procedure.md`. Read it before any step, and after a compaction, re-read only your step's `##` section (`grep -n '^## '` lists them): this stub keeps only the step headings.
 
 1. Collect: the self-inbox (`sampo state`, items with `source: self`), plus `sampo doctor`, `sampo tidy` and hook latency.
 2. Propose at most 5 changes, each with its evidence; ask one yes/no question.

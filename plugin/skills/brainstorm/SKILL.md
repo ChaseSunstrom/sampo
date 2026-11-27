@@ -7,7 +7,7 @@ description: Use whenever a request is open-ended ("super improve it", "what nex
 
 Open-ended requests get ideas from several independent angles before any planning, so the work isn't limited to whatever comes to mind first. State changes go through `sampo`.
 
-The full steps, with every command and rule, are in `references/procedure.md`. Read it before any step, and read it again after a compaction: this stub keeps only the step headings.
+The full steps, with every command and rule, are in `references/procedure.md`. Read it before any step, and after a compaction, re-read only your step's `##` section (`grep -n '^## '` lists them): this stub keeps only the step headings.
 
 1. Classify and capture: say you are brainstorming first; `sampo capture` as RESEARCH, M tier, then `sampo focus`; a standing request also sets a mandate.
 2. Context pack: `sampo mission --request` writes it under `research/`; add what it cannot know (at most 1,200 words).

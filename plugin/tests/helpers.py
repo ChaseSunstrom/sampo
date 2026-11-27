@@ -397,7 +397,7 @@ class SampoTestCase(unittest.TestCase):
                                                      "FOREMAN_NO_LEFTOVER_SCAN", "FOREMAN_NO_COVERED",
                                                      "FOREMAN_PROCESS_TIER", "FOREMAN_BRIEF_VERIFY",
                                                      "FOREMAN_BRIEF_VERIFY_S", "FOREMAN_BRIEF_SWEEP_S",
-                                                     "FOREMAN_WORKSET")}
+                                                     "FOREMAN_WORKSET", "FOREMAN_PILOT_HEADLESS")}
         if not again:
             self._env = env
         # T-4198: registered first, so it runs last: unittest runs tearDown, then the addCleanup functions last added
@@ -439,7 +439,7 @@ class SampoTestCase(unittest.TestCase):
         os.environ["FOREMAN_UI_CACHE_S"] = "0"  # T-3542: each fm ui builds its view (test_ui_cache turns it on)
         # T-1004: a suite run from a one-off or headless session (the UI harness) sees what a working session sees
         for k in ("FOREMAN_SESSION_ID", "FOREMAN_PROJECT", "FOREMAN_STATE", "FOREMAN_ONEOFF", "CLAUDE_CODE_ENTRYPOINT",
-                  "FOREMAN_DRIVE_TASK"):
+                  "FOREMAN_DRIVE_TASK", "FOREMAN_PILOT_HEADLESS"):  # T-6342: a pilot's headless shell is not the test's
             os.environ.pop(k, None)
         os.environ["XDG_STATE_HOME"] = os.path.join(self.tmp, "xdg")  # a state fallback never reaches the real one
         try:  # T-2871: one test is one command: a spend recorded in an earlier test is not this one's

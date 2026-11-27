@@ -48,7 +48,8 @@ class LeanStubs(unittest.TestCase):
             with self.subTest(skill=name):
                 text = self.skill(name)
                 self.assertIn("`references/procedure.md`", text)
-                self.assertIn("read it again after a compaction", text)
+                self.assertIn("after a compaction, re-read only your step's `##` section", text,
+                              "a compaction re-reads the section for the step, not the whole procedure")
 
     def test_each_stub_keeps_one_line_per_numbered_step(self):
         for name, n in STEPS.items():

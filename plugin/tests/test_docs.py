@@ -421,6 +421,35 @@ class LeadContextBudget(HookCase):
         self.assertEqual(over, [], f"SKILL.md bodies over the {budget}-byte budget (move the detail to references/): {over}")
 
 
+class SkillBody2600(unittest.TestCase):  # T-6342: a SKILL.md body is a stub under 2,600 bytes; the rest is references/procedure.md
+    SPLIT = ("design-extract", "problem-solving", "skill-writing", "readme-visuals", "coverage", "release", "library",
+             "directions", "performance")
+
+    def test_the_skill_body_budget_is_2600_bytes(self):
+        self.assertEqual(read_json(os.path.join(PLUGIN, "data", "lead-context-budget.json"))["parts"]["skill_body"]["bytes"],
+                         2600)
+
+    def test_every_skill_body_is_under_2600_bytes(self):
+        import glob
+        over = []
+        for path in sorted(glob.glob(os.path.join(PLUGIN, "skills", "*", "SKILL.md"))):
+            size = len(read_text(path).encode())
+            if size > 2600:
+                over.append(f"{os.path.basename(os.path.dirname(path))} {size}")
+        self.assertEqual(over, [], f"SKILL.md bodies over 2,600 bytes: {over}")
+
+    def test_each_split_skill_stub_keeps_its_steps_and_names_its_procedure(self):
+        for name in self.SPLIT:
+            with self.subTest(skill=name):
+                folder = os.path.join(PLUGIN, "skills", name)
+                body = read_text(os.path.join(folder, "SKILL.md"))
+                self.assertRegex(body, r"(?m)^1\. ", "the stub keeps the numbered step headings")
+                self.assertIn("references/procedure.md", body)
+                self.assertIn("after a compaction", body, "read the procedure again after a compaction")
+                self.assertIn("grep -n '^## '", body, "after a compaction the step's section is found by its ## heading")
+                self.assertTrue(os.path.isfile(os.path.join(folder, "references", "procedure.md")))
+
+
 class PluginParity(unittest.TestCase):
     """T-1520: every user-facing fm verb is reachable from a Claude Code session, not only from fm code: named in the
     plugin's rules, commands or skills, or found by fm which (which the rules point at)."""

@@ -266,8 +266,8 @@ def repo_config(root):
     parts += [group(label, items, each) for label, items, each in (
         ("settings", settings, 6), ("hook commands", hooks, 4), ("MCP servers", mcp, 4), ("allow rules", allow, 8))
         if items]
-    note = ("This repo's own Claude config (" + ", ".join(present) + "; Claude Code may already have started these "
-            "when the session opened, Sampo names them and can't stop them; review before trusting the repo): "
+    note = (REPO_HEAD + " (" + ", ".join(present) + "; Claude Code may already have started these "
+            "when the session opened, Sampo names them and can't stop them; " + REPO_REVIEW + "): "
             + "; ".join(parts or ["nothing"]) + ".")
     return h.hexdigest()[:16], c.fit(c.defang(note), _NOTE_CAP)
 
@@ -281,6 +281,10 @@ def _handlers(hooks):
                     yield event, e.get("matcher") or "", h
 
 
+REPO_HEAD = "This repo's own Claude config"  # T-6342: the user's note and the model's repo-config text both start with it
+REPO_REVIEW = "review before trusting the repo"  # T-6342: the wording the note and its short model line share
+# T-6342: the model's one-line form of the repo-config note, when the note itself does not fit the start's room
+REPO_MODEL_SHORT = f"{REPO_HEAD} can run code: {REPO_REVIEW}."
 _ROOT_PATH = c.lazy(r"\$\{?CLAUDE_PLUGIN_ROOT\}?/([\w./@+~-]+)")  # T-1459 review: @scope/pkg+x paths whole
 _FM_CAP = 256_000  # a frontmatter not closed by here is the event "?" (ponytail: Claude Code reads the whole file)
 _FM_FILES, _FM_DIRS = 2000, 5000  # past these a component folder is the event "?" (a hostile tree stays bounded)

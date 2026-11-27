@@ -5,7 +5,7 @@ description: Use whenever a new request arrives (FIX:/FEATURE: lines or plain wo
 
 # Sampo intake
 
-Every request becomes a brief before any code changes. The full steps, with every command and rule, are in `references/procedure.md`. Read it before any step, and read it again after a compaction: this stub keeps only the step headings.
+Every request becomes a brief before any code changes. The full steps, with every command and rule, are in `references/procedure.md`. Read it before any step, and after a compaction, re-read only your step's `##` section (`grep -n '^## '` lists them): this stub keeps only the step headings.
 
 1. Capture: a tagged block goes to `sampo intake` on stdin; plain words go to `sampo capture`. Language details: `references/language.md`.
 2. Expand, ground, anticipate, compile (per item, in canonical order): `sampo map`, `sampo impact`, `sampo recall`, `sampo why`, `sampo lib`; for M and L, weigh at least three approaches. Planning tiers: `references/planning.md`.

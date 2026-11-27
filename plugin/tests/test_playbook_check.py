@@ -72,6 +72,13 @@ class Index(Fixture):
                                              "- `references/ui/templates/DESIGN.md` — the template.\n")
         self.assertEqual(self.problems(), [])
 
+    def test_the_skill_procedure_is_named_but_no_playbook(self):  # T-6342: the stub names its full procedure
+        self.write("references/procedure.md", "# Sampo playbooks, the full procedure\n\nRouting rules, no Use-when.\n")
+        self.write("SKILL.md", "---\nname: playbooks\n---\n\n- `references/fix/alpha.md` — alpha.\n"
+                               "- `references/ui/INDEX.md` — the UI index.\n"
+                               "- `references/procedure.md` — the full procedure.\n")
+        self.assertEqual(self.problems(), [])
+
     def test_an_index_line_naming_a_folder_covers_its_files(self):  # T-1785: the worked examples
         self.write("references/ui/examples/beta.html", "<!doctype html>\n")
         self.assertFlags("references/ui/examples/beta.html: in no index")

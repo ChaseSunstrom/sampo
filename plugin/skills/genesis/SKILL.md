@@ -6,7 +6,7 @@ disable-model-invocation: true
 
 # Rune: Genesis
 
-A tower of generations toward one goal the user wrote (gen-0). Tower files change only through `sampo rune put`, every choice goes through `sampo decide`, and anything that leaves the machine needs its grant. The full rules, every check and every row of the sweep are in `references/procedure.md`. Read it before any step, and read it again after a compaction: this stub keeps only the step headings.
+A tower of generations toward one goal the user wrote (gen-0). Tower files change only through `sampo rune put`, every choice goes through `sampo decide`, and anything that leaves the machine needs its grant. The full rules, every check and every row of the sweep are in `references/procedure.md`. Read it before any step, and after a compaction, re-read only your step's `##` section (`grep -n '^## '` lists them): this stub keeps only the step headings.
 
 ## Start (no gen-0 yet)
 

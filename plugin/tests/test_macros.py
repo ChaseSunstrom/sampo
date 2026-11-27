@@ -196,6 +196,15 @@ class Routes(LaneCase):
         with tempfile.TemporaryDirectory() as d:
             self.assertEqual(macros.start_line(macros.load(d)[0]), "")
 
+    def test_count_line_is_the_short_form_with_the_routines_count(self):  # T-6342: the cap's short form of the start line
+        with tempfile.TemporaryDirectory() as d:
+            for i in range(3):
+                with open(os.path.join(d, f"routine-{i:02d}.json"), "w") as f:
+                    json.dump({"about": "x", "steps": [["lane", "list"]]}, f)
+            routines = macros.load(d)[0]
+        self.assertEqual(macros.count_line(routines), "Sampo routines: 3 (sampo do --list).")
+        self.assertEqual(macros.count_line({}), "", "no routine, no count line")
+
     def test_a_call_is_its_sampo_verbs_without_flags_paths_or_the_command_text(self):
         self.assertEqual(macros.calls("sampo lane recover --all && sampo lane land --bg"),
                          [("lane", "recover"), ("lane", "land")])
