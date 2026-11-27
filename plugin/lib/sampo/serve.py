@@ -712,6 +712,7 @@ def _batch(p, head, skip, n, running=None, landing=True):
 PLAN_TIMEOUT = 120  # seconds: the planning pass's one Haiku call (T-6426)
 PLAN_TOP = 1000  # tracked files the planning pass is shown: its scope is picked from these
 PLAN_SKIP = (".sampo/",)  # T-7148: Sampo's own records (tasks, research, archive), never a change's scope
+PLAN_SKIP_DIRS = frozenset({"archive", "vendor", "node_modules", "third_party", "dist", "build"})  # T-7188: ranked last
 PLAN_CODE = frozenset("py pyi rs go ts tsx js jsx mjs java kt c h cc cpp hpp cs rb php swift sh toml".split())
 PLAN_STOP = frozenset("that this with from into when after before than then them they each every only none what "
                       "which does make makes fix fixes task tasks file files test tests".split())
@@ -784,19 +785,34 @@ def _plan_files(heads, tracked):
     order. Sampo's own records (PLAN_SKIP) are left out: with thousands of them the first PLAN_TOP paths were all
     records, so the pass could name no file, scoped 0 of N and held every task out of the run."""
     text = "\n".join(_brief_text(b) for b in heads)
-    cands = set(re.findall(r"[\w./-]+\.\w+", text))
+    # T-7188: a match starts only at a token start, so a long dot-free word is scanned once (linear), not from every
+    # offset (quadratic: a 30 KB token took seconds per pass)
+    cands = set(re.findall(r"(?<![\w./-])[\w./-]*\w\.\w+", text))
     cands |= {x.rsplit("/", 1)[-1] for x in cands}
     words = {w for w in re.findall(r"[a-z][a-z0-9]{3,}", " ".join(b.title for b in heads).lower())} - PLAN_STOP
-    ranks = ([], [], [], [])
+    ranks = ([], [], [], [], [])  # named, title word, code, rest, archive/vendor-like trees (T-7188)
     for f in tracked:
         if f.startswith(PLAN_SKIP):
             continue
         base = f.rsplit("/", 1)[-1]
         stem, ext = (base.rsplit(".", 1) + [""])[:2]
         toks = re.split(r"[^a-z0-9]+", stem.lower())  # review: whole name parts ("lanes"), not "planelist" for "lane"
-        ranks[0 if f in cands or base in cands else 1 if any(t.startswith(w) for t in toks for w in words)
+        ranks[0 if f in cands or base in cands
+              else 4 if any(x.lower() in PLAN_SKIP_DIRS for x in f.split("/")[:-1])
+              else 1 if any(t.startswith(w) for t in toks for w in words)
               else 2 if ext.lower() in PLAN_CODE else 3].append(f)
-    return [f for r in ranks for f in r][:PLAN_TOP]
+    return [f for r in ranks for f in _turns(r)][:PLAN_TOP]
+
+
+def _turns(files):
+    """T-7188: the top-level directories take turns (each one's first file, then each one's second, ...), git order
+    within each, so no one big tree (1,200 docs notes matching a title word) fills the cut before the source file."""
+    nth, out = {}, []
+    for i, f in enumerate(files):
+        top = f.split("/", 1)[0] if "/" in f else ""
+        n = nth[top] = nth.get(top, -1) + 1
+        out.append((n, i, f))
+    return [f for _, _, f in sorted(out)]
 
 
 def _replan_due(gapped, every, now):

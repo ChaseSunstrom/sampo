@@ -4,6 +4,7 @@ import os
 import subprocess
 import sys
 import time
+import types
 from unittest import mock
 
 from helpers import FM, ForemanTestCase, git_repo, read_text
@@ -1124,6 +1125,76 @@ class PlanHeads(RunCase):
         self.assertEqual(set(gaps), {ids[0]}, "only the head is named: the others were never tried, so none is skipped")
         self.assertIn("no scope", gaps[ids[0]])
         self.assertFalse(any(c.find_brief(self.p, i).meta.get("scope") for i in ids))
+
+    def big_archive(self, n=1200):
+        """T-7188: n tracked archive/ entries that git lists before any source file, plus src/widget.py. A top-level
+        archive tree, not .sampo's (PLAN_SKIP drops that one outright): this one is ranked last, not dropped."""
+        arch = os.path.join(self.repo, "archive")
+        os.makedirs(arch, exist_ok=True)
+        for i in range(n):
+            with open(os.path.join(arch, f"T-{i:04d}.md"), "w") as f:
+                f.write("x\n")
+        with open(os.path.join(self.repo, "src", "widget.py"), "w") as f:
+            f.write("x = 1\n")
+        os.makedirs(os.path.join(self.repo, "lib", "deep"), exist_ok=True)
+        with open(os.path.join(self.repo, "lib", "deep", "thing.py"), "w") as f:
+            f.write("x = 1\n")
+        subprocess.run(["git", "-C", self.repo, "add", "-f", "archive", "src", "lib"], check=True)
+        subprocess.run(["git", "-C", self.repo, "commit", "-qm", "archive"], check=True)
+
+    def prompt_files(self, tid):
+        """The files the planning prompt shows for tid, in order, and the gaps plan_heads returned."""
+        prompts = []
+
+        def ask(prompt):
+            prompts.append(prompt)
+            return json.dumps({"plans": [{"id": tid, "scope": ["src/widget.py"], "verify": []}]})
+        gaps = sserve.plan_heads(self.p, [c.find_brief(self.p, tid)], ask=ask)
+        return prompts[0].split("\nFiles:\n", 1)[1].splitlines(), gaps
+
+    def test_PlanPromptRanks_a_big_archive_tree_never_hides_the_source_files_from_the_planning_prompt(self):
+        self.big_archive()
+        tid = self.ptask("Fix the widget parser")
+        files, gaps = self.prompt_files(tid)
+        self.assertEqual(files[0], "src/widget.py", "a file sharing a word with the title comes first")
+        firsts = [i for i, f in enumerate(files) if f.startswith("archive/")]
+        for name in ("src/a.py", "src/b.py", "lib/deep/thing.py"):
+            self.assertIn(name, files, "a source file outside the archive is always shown")
+            self.assertLess(files.index(name), min(firsts or [len(files)]), "before any archive entry")
+        self.assertEqual(len(files), sserve.PLAN_TOP, "still cut at PLAN_TOP")
+        self.assertEqual(gaps, {tid: ""})
+
+    def test_PlanPromptRanks_a_path_or_file_name_the_brief_names_comes_before_word_matches(self):
+        self.big_archive()
+        tid = self.ptask("Fix the widget crash", "--step", "edit thing.py so the widget stops crashing")
+        files, _ = self.prompt_files(tid)
+        self.assertEqual(files[:2], ["lib/deep/thing.py", "src/widget.py"], "named first, then the title's words")
+
+    def test_PlanPromptRanks_a_big_docs_tree_matching_the_title_better_never_crowds_out_the_source_file(self):
+        """Review round 1: a tree outside the skip list, whose files share more title words than the source does, took
+        every slot before src/widget.py; the first matches of each top-level directory now come first."""
+        notes = os.path.join(self.repo, "docs", "parser-notes")
+        os.makedirs(notes, exist_ok=True)
+        for i in range(1200):
+            with open(os.path.join(notes, f"widget-{i:04d}.md"), "w") as f:
+                f.write("x\n")
+        with open(os.path.join(self.repo, "src", "widget.py"), "w") as f:
+            f.write("x = 1\n")
+        subprocess.run(["git", "-C", self.repo, "add", "docs", "src"], check=True)
+        subprocess.run(["git", "-C", self.repo, "commit", "-qm", "notes"], check=True)
+        tid = self.ptask("Fix the widget parser")
+        files, gaps = self.prompt_files(tid)
+        self.assertIn("src/widget.py", files[:10], "the source file is among the first, not past the cut")
+        self.assertEqual(files[0], "docs/parser-notes/widget-0000.md", "the best match still leads")
+        self.assertEqual(len(files), sserve.PLAN_TOP)
+
+    def test_PlanPromptRanks_a_long_dot_free_word_in_a_brief_is_scanned_in_linear_time(self):
+        """Review round 1: the path pattern backtracked quadratically on a long token (20,000 characters took 3 s)."""
+        head = types.SimpleNamespace(title="Fix the widget", sections=[("Context", "a" * 30000 + " see src/widget.py")])
+        t = time.monotonic()
+        ranked = sserve._plan_files([head], ["docs/a.md", "src/widget.py"])
+        self.assertLess(time.monotonic() - t, 1.0, "a long token scans in linear time")
+        self.assertEqual(ranked[0], "src/widget.py", "the named path is still found after the long token")
 
     def test_PlanHeadsFiles_a_named_file_past_the_first_PLAN_TOP_paths_is_shown_and_records_are_not(self):
         # T-7148: 9,881 tracked paths, the first 1,000 all .sampo records: the pass could name no file and scoped 0 of 8

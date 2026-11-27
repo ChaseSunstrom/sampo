@@ -438,7 +438,10 @@ class CpuPerLane(ForemanTestCase):
     def run_rec(self, at, held, kind="normal"):
         import run
         common = os.path.realpath(c._git(self.repo, "rev-parse", "--path-format=absolute", "--git-common-dir").strip())
-        run.record_run(common, {"t": at, "started": at - 10, "seconds": 10.0, "waited_s": 0.0, "held_s": held, "kind": kind})
+        # named for when its run ended, as the runner names it: measure's cover reads the names, so a record named "now" for a
+        # run yesterday made yesterday unknown
+        with mock.patch.object(run.time, "time_ns", return_value=int(at * 1e9)):
+            run.record_run(common, {"t": at, "started": at - 10, "seconds": 10.0, "waited_s": 0.0, "held_s": held, "kind": kind})
 
     def fixture(self):
         """Yesterday: 2 lanes landed; 600 s of builder tests, 300 s of a close's run, 1200 s of gates, 900 s of the behind
@@ -643,7 +646,7 @@ class CpuPerLane(ForemanTestCase):
         self.assertIsNone(REAL_MACHINE(proc), "no uptime: no machine total, so unattributed is unknown")
 
     def test_existing_records_turns_are_the_main_sessions_replies_per_day(self):
-        claude = os.path.join(self.tmp, "claude")
+        claude = self.safe_config_dir()  # T-6020 hygiene rule: never a config dir under /tmp
         with mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": claude}):
             folder = cost.transcripts_dir(self.p.root)
             os.makedirs(os.path.join(folder, "subagents"))
@@ -680,8 +683,15 @@ class CpuPerLane(ForemanTestCase):
         # the real order: the fix lands after its close; the landing records the lane and re-measures the gain (T-5736 review)
         from sampo import lanes
         landed_at = time.time()  # after the task was made: the fix's own lane landed then
-        self.run_rec(landed_at, 1200.0)  # 20 core-min for its one lane
+        self.run_rec(landed_at, 1200.0)  # the landing day: in neither side
         lanes.log_landed(self.p, tid, "1" * 40, "2" * 40)
+        # the landing day is mixed (pre-fix hours before the landing), so it is in neither side: no after side yet
+        self.assertIn("not measurable yet", c.find_brief(self.p, tid).section("Measured gain") or "")
+        # the day after the landing: a lane lands on the fixed pipeline, and the next landing's re-measure reads it
+        next_day = landed_at - landed_at % 86400 + 86400 + 3600
+        self.log(next_day, "lane_landed", data={"tasks": ["T-0003"]})
+        self.run_rec(next_day + 10, 1200.0)
+        measure.regain(self.p, tid, now=next_day + 86400)
         gain = c.find_brief(self.p, tid).section("Measured gain") or ""
         self.assertIn("50.0", gain)
         self.assertIn("20.0", gain)
