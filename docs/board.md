@@ -53,7 +53,8 @@ skills to reuse):
 The panels' order, each one's column span (1-3) and height (1-3 rows), which are hidden, the style (`card` or `flat`)
 and the motion (`full`, `calm`, `still`) make a layout (T-3739). It lives in Sampo's state as `board-layout.json`: a
 global one, and one per project over it; a field neither sets is the built-in's, and a file that won't parse is skipped
-and named (`sampo board layout show`).
+and named (`sampo board layout show`). A project's file keeps only the fields that differ from the global layout, so
+a later global change still reaches it.
 
 - `sampo board layout show|set|reset [--project]`: `set order=tests,state cpu.hidden=true lanes.span=2 style=flat`, or
   `--layout JSON`; a write takes the state lock and lands atomically.

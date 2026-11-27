@@ -1849,7 +1849,8 @@ const boardEl = $("board"), vBoard = $("view-board");
 // T-3739: the Board's edit mode saves its layout through /api/act, for this project or (and always in All) every project
 // (the project is the one the Board shows, the snapshot's, not the pick: a pick of All shows a project until All comes)
 const layoutAct = (action, scope, extra, done) => act(Object.assign({action, scope},
-  scope === "project" ? {project: str(obj(snap && snap.project).slug) || picked()} : {}, extra), null, done);
+  scope === "project" ? {project: str(obj(snap && snap.project).slug) || picked(),  // base: the global layout this page holds
+    base: obj(snap && snap.board).layout_global} : {}, extra), null, done);
 const board = modern && boardEl && window.SampoBoard ? window.SampoBoard.mount(boardEl, {  // the forge look has no Board
   save: (layout, scope, done) => layoutAct("board_layout", scope, {layout}, done),
   reset: (scope, done) => layoutAct("board_layout_reset", scope, {}, done),

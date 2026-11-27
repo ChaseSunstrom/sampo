@@ -84,6 +84,7 @@
 .bd-tools button:focus-visible,.bd-drag:focus-visible,.bd-pt button:focus-visible,.bd-grip:focus-visible{outline:2px solid var(--bd-bracket);
   outline-offset:1px}
 .board[data-edit="1"] .bd-p{outline:1px dashed color-mix(in srgb,var(--bd-bracket) 45%,transparent);outline-offset:-4px}
+.board[data-edit="1"] .bd-f{padding-right:26px}  /* T-3739 QA: the corner grip sat over the footer's last words */
 .bd-p.bd-moving{opacity:.55}
 .bd-p.bd-moving .bd-drag{cursor:grabbing}
 .bd-p.bd-sizing{outline:1px solid var(--bd-bracket)!important}

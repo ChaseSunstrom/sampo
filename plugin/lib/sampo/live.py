@@ -559,7 +559,11 @@ def board(p):
         view = b.layout_view(p)
     except Exception as e:
         view = {"errors": [f"layout: {type(e).__name__}"]}
-    return {**b.collect(p), "layout": view}
+    try:  # the global layout this one builds on: the page sends it back on a save (T-3739 review: a stale page)
+        glob = b.layout_view(None)
+    except Exception:
+        glob = None
+    return {**b.collect(p), "layout": view, "layout_global": glob}
 
 
 COLLECTORS = {"project": project, "focus": focus, "queue": queue, "closed_today": closed_today, "lanes": lanes, "jobs": jobs,
@@ -652,7 +656,7 @@ def snapshot_all(default, base=None):
     kept = asks[:bd.ASKS_MAX][::-1]  # drawn oldest first
     s["board"]["asks"] = {"rows": kept, "days": bd.ASK_DAYS, "more": more + len(asks) - len(kept)}
     try:  # T-3739: All is no one project, so it reads the global layout
-        s["board"]["layout"] = bd.layout_view(None)
+        s["board"]["layout"] = s["board"]["layout_global"] = bd.layout_view(None)
     except Exception:
         s["board"].pop("layout", None)
     try:
@@ -1046,7 +1050,7 @@ def _board_layout(default, body, data):
             return 400, {"ok": False, "error": "unknown project"}
     try:
         if data["action"] == "board_layout":
-            b.layout_set(scope, p, body.get("layout"), replace=True)
+            b.layout_set(scope, p, body.get("layout"), replace=True, base=body.get("base"))  # base: the page's global
         else:
             b.layout_reset(scope, p)
         code = 0

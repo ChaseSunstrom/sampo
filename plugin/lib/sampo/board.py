@@ -842,6 +842,26 @@ def _layout_union(old, new):
     return out
 
 
+def _filled(eff):
+    """A checked layout (any field left out) filled as a view: every panel in order, each panel's three fields."""
+    out = layout_builtin()
+    order = eff.get("order") or []
+    out["order"] = list(order) + [k for k in PANEL_KEYS if k not in order]
+    for k, v in (eff.get("panels") or {}).items():
+        out["panels"][k].update(v)
+    out["style"], out["motion"] = eff.get("style", out["style"]), eff.get("motion", out["motion"])
+    return out
+
+
+def _base_view(base):
+    """The global layout a page built its whole layout on (T-3739), checked as a layout; None: the global one now."""
+    if base is None:
+        return layout_view(None)
+    if not isinstance(base, dict):
+        raise ValueError("base: the global layout the page saw, an object")
+    return _filled(layout_check({k: base[k] for k in ("order", "panels", "style", "motion") if k in base}))
+
+
 def layout_view(p=None):
     """The layout in force for p (None: the global one, as the All view and a pane outside a project read it):
     {order: every panel (PANEL_KEYS), panels: {key: {span, height, hidden}}, style, motion, from: the top scope that had a
@@ -855,12 +875,7 @@ def layout_view(p=None):
             errors.append(f"{scope} layout skipped: {err}")
         if part is not None:
             eff, src = _layout_union(eff, part), scope
-    out = layout_builtin()
-    order = eff.get("order") or []
-    out["order"] = list(order) + [k for k in PANEL_KEYS if k not in order]
-    for k, v in (eff.get("panels") or {}).items():
-        out["panels"][k].update(v)
-    out["style"], out["motion"] = eff.get("style", out["style"]), eff.get("motion", out["motion"])
+    out = _filled(eff)
     out["from"], out["errors"] = src, errors
     return out
 
@@ -879,15 +894,53 @@ def _layout_lock():
     return c.lock(os.path.join(c.state_dir(), "board-layout.lock"))
 
 
-def layout_set(scope, p, changes, replace=False):
+def _pins(*parts):
+    """The fields a project set on purpose (T-3739 review): top-level names, and (panel, field) pairs. An explicit
+    override equal to the global value must stay, or a later global change reaches the project."""
+    keys = set()
+    for part in parts:
+        keys.update(f for f in ("order", "style", "motion") if f in part)
+        for k, fields in (part.get("panels") or {}).items():
+            keys.update((k, f) for f in fields)
+    return keys
+
+
+def _inherited_dropped(new, base, pinned=frozenset()):
+    """A project's file keeps only what differs from the layout it inherits (base: the global view), so a later global
+    change still reaches it, and what it pinned (_pins). The page saves its whole layout; without this each field would
+    be copied into the file."""
+    out = {k: v for k, v in new.items() if k not in ("order", "panels", "style", "motion")}
+    filled = new["order"] + [k for k in PANEL_KEYS if k not in new["order"]] if "order" in new else None
+    if "order" in new and ("order" in pinned or filled != base["order"]):
+        out["order"] = new["order"]  # filled as layout_view fills it: the rest in the page's order
+    for f in ("style", "motion"):
+        if f in new and (f in pinned or new[f] != base[f]):
+            out[f] = new[f]
+    panels = {}
+    for k, fields in (new.get("panels") or {}).items():
+        d = {f: x for f, x in fields.items() if (k, f) in pinned or base["panels"][k].get(f) != x}
+        if d:
+            panels[k] = d
+    if panels:
+        out["panels"] = panels
+    return out
+
+
+def layout_set(scope, p, changes, replace=False, base=None):
     """Check changes, then merge them into the scope's file (replace: the file becomes them, as the page sends its
-    whole layout). ValueError naming the field, and nothing written, when they are bad. Returns what was written."""
+    whole layout). A project keeps only what differs from the global layout it was built on (base: the page's, as it
+    loaded it; None: the global one now), so a page holding an old global does not pin the values it saw
+    (_inherited_dropped); a verb's explicit set is pinned even when it equals global (_pins). ValueError naming the field, and nothing written, when they are bad. Returns what was written."""
     path = layout_path(scope, p)
     new = layout_check(changes)
+    pinned = frozenset()
     with _layout_lock():
         if not replace:
             old, _ = _layout_read(path)  # a broken file is replaced by the changes
+            pinned = frozenset(_pins(old or {}, new))  # an explicit set stays even when it equals global (T-3739 review)
             new = layout_check(_layout_union(old or {}, new))
+        if scope == "project":
+            new = _inherited_dropped(new, _base_view(base), pinned)
         c.write_atomic(path, json.dumps(new, indent=1, sort_keys=True) + "\n")
     return new
 

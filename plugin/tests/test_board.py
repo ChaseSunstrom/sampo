@@ -1089,6 +1089,44 @@ class Layout(SampoTestCase):
         got = board.layout_view(self.p)
         self.assertEqual((got["order"], got["panels"]["lanes"]["span"], got["style"]), (list(reversed(KEYS)), 1, "card"))
 
+    def test_a_project_keeps_only_what_differs_from_global(self):  # T-3739 review: the page saves its whole layout
+        board.layout_set("global", None, {"style": "flat", "panels": {"lanes": {"span": 2}}})
+        board.layout_set("project", self.p, {"order": KEYS, "style": "flat", "motion": "full",
+                                             "panels": {"lanes": {"span": 2, "height": 2, "hidden": False},
+                                                        "cpu": {"span": 1, "hidden": True}}}, replace=True)
+        with open(board.layout_path("project", self.p)) as f:
+            stored = json.load(f)
+        self.assertEqual(stored["panels"], {"lanes": {"height": 2}, "cpu": {"hidden": True}})
+        self.assertFalse({"order", "style", "motion"} & set(stored), "equal to global: inherited, not copied")
+        board.layout_set("global", None, {"panels": {"lanes": {"span": 3}}})
+        self.assertEqual(board.layout_view(self.p)["panels"]["lanes"], {"span": 3, "height": 2, "hidden": False},
+                         "a later global change still reaches the project")
+        board.layout_set("project", self.p, {"order": ["lanes"]}, replace=True)  # a partial order filled as global's
+        with open(board.layout_path("project", self.p)) as f:
+            self.assertNotIn("order", json.load(f))
+
+    def test_an_explicit_project_value_equal_to_global_is_kept(self):  # T-3739 review: the verb's override was dropped
+        board.layout_set("project", self.p, {"style": "card", "panels": {"lanes": {"hidden": False}}})  # = built-in global
+        with open(board.layout_path("project", self.p)) as f:
+            stored = json.load(f)
+        self.assertEqual((stored.get("style"), stored.get("panels")), ("card", {"lanes": {"hidden": False}}))
+        board.layout_set("global", None, {"style": "flat", "panels": {"lanes": {"hidden": True}}})
+        got = board.layout_view(self.p)
+        self.assertEqual((got["style"], got["panels"]["lanes"]["hidden"]), ("card", False),
+                         "the project's own override holds against a later global change")
+
+    def test_a_stale_page_does_not_pin_the_global_values_it_saw(self):  # T-3739 review: the page holds an old global
+        stale = board.layout_view(None)  # the global layout the Board page loaded
+        board.layout_set("global", None, {"style": "flat", "panels": {"cpu": {"hidden": True}}})  # a newer global
+        page = {k: stale[k] for k in ("order", "panels", "style", "motion")}  # the page's whole layout, built on stale
+        board.layout_set("project", self.p, page, replace=True, base=stale)
+        with open(board.layout_path("project", self.p)) as f:
+            stored = json.load(f)
+        self.assertFalse({"panels", "style", "order", "motion"} & set(stored), "equal to what the page saw: inherited")
+        got = board.layout_view(self.p)
+        self.assertEqual(got["style"], "flat", "a later global change still reaches the project")
+        self.assertTrue(got["panels"]["cpu"]["hidden"])
+
     def test_a_bad_layout_is_refused_naming_the_field_and_nothing_is_written(self):
         bad = [({"panels": {"lanes": {"span": 4}}}, "panels.lanes.span"),
                ({"panels": {"lanes": {"span": True}}}, "panels.lanes.span"),

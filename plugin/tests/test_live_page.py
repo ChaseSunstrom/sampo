@@ -1173,6 +1173,7 @@ class Page(unittest.TestCase):
 
     def test_the_board_edit_mode_reorders_resizes_hides_and_restores_and_a_reload_keeps_it(self):  # T-3739
         slug, ctx = snaps()[0]["project"]["slug"], {"s": 0, "n": 0}
+        out = os.environ.get("BOARD_SHOTS") or os.environ.get("SAMPO_BOARD_SHOTS")  # T-3739 QA: the edit mode and the resized board
         builtin = ["lanes", "train", "cpu", "loop", "library", "models", "sampo", "state", "tests",
                    "asks", "sessions", "ship", "usage", "guard"]
 
@@ -1199,6 +1200,9 @@ class Page(unittest.TestCase):
                 click("#board .bd-edit"); ctx["s"] = 1
             elif s == 1 and bd.get("edit") == "1":
                 ctx["grips1"] = ev("Array.from(document.querySelectorAll('#board .bd-grip')).filter(e => e.getClientRects().length).length")
+                if out:
+                    with open(os.path.join(out, "t3739-edit.png"), "wb") as f:
+                        f.write(b.png())
                 h, t = rect('#board .bd-p[data-k="tests"] .bd-drag'), rect('#board .bd-p[data-k="lanes"]')
                 ctx["fits"] = t[1] + t[3] < 1800 and h[1] + h[3] < 1800
                 drag(h[0] + h[2] / 2, h[1] + h[3] / 2, t[0] + t[2] * 0.2, t[1] + t[3] / 2); ctx["s"] = 2
@@ -1219,6 +1223,9 @@ class Page(unittest.TestCase):
                 b.call("Page.reload", b.sid); ctx["s"] = 6
             elif s == 6 and bd.get("painted") and (bd.get("order") or [""])[0] == "tests" and not bd.get("edit"):
                 ctx["after"] = {k: (p[k]["span"], p[k]["hh"], p[k]["hid"]) for k in ("lanes", "cpu", "models")}
+                if out:
+                    with open(os.path.join(out, "t3739-resized.png"), "wb") as f:
+                        f.write(b.png())
                 ctx["order"] = bd["order"]
                 click("#board .bd-edit"); click("#board .bd-reset"); ctx["s"] = 7
             elif s == 7 and [q for q in got["posts"][ctx["n"]:] if (q["body"] or {}).get("action") == "board_layout_reset"] \

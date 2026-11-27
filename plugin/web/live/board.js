@@ -2805,12 +2805,12 @@ const SampoBoard = (() => {
         tell(ok ? "saved " + (where === "global" ? "for every project" : "for this project") : "not saved", !ok);
       });
     }
-    function change(next, soon) {  // the page shows it now; the save waits for the last of a burst of changes
+    function change(next) {  // the page shows it now; the save waits for the last of a burst of changes
       apply(next);
       pend = JSON.stringify(L);
       until = Infinity;
       if (saveT) clearTimeout(saveT);
-      saveT = soon === false ? 0 : setTimeout(save, soon ? 0 : 450);
+      saveT = setTimeout(save, 450);
     }
     function withPanel(k, f) {
       const M = layoutOf(L);
