@@ -1263,3 +1263,92 @@ class ChangesAskedRelay(ForemanTestCase):  # T-6967: a lane the pilot handed bac
         with self.pinned(), mock.patch.object(pilotsig, "_start", side_effect=AssertionError("a builder at work")):
             self.assertEqual(pilotsig.tick(self.p), [])
         self.assertEqual(self.claude_calls(), [])
+
+
+class ResolverLoop(ForemanTestCase):  # T-7014: a changes_asked fix round's child reads its own claim as held, exits none, and its tick restarts it
+    def setUp(self):  # the relay's fixture: a handed-back lane at its tip, with one reported finding
+        super().setUp()
+        self.fm("init")
+        self.fm("task", "new", "Build it", "--type", "FEATURE", "--tier", "S", "--ac", "works :: true", "--step", "do it")
+        self.p = c.find_project(self.repo)
+        self.lane = git_repo(self.tmp, "loop-lane")
+        self.tip = subprocess.run(["git", "-C", self.lane, "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+        for target in (mock.patch("sampo.selfcheck._spawn", return_value=None), mock.patch.dict(os.environ)):
+            target.start()
+            self.addCleanup(target.stop)
+        os.environ.pop("FOREMAN_NO_BACKGROUND", None)
+        from sampo import ideas
+        walk = mock.patch.object(ideas, "_unsafe_ancestor", return_value="")
+        walk.start()
+        self.addCleanup(walk.stop)
+        b = c.find_brief(self.p, TID)
+        b.meta.update({"lane": self.lane, "builder_returned": RETURNED, "returned_tip": self.tip,
+                       "pilot_tip": self.tip, "changes_asked": "lane-pilot", "changes_asked_at": RETURNED})
+        c.save_brief(self.p, b)
+        c.log_event(self.p, "pilot_review", task=TID, data={"tip": self.tip[:12]})
+        c.log_event(self.p, "finding", task=TID, data={"lens": "edge", "text": "the retry loop never stops",
+                                                       "verdict": "reported"})
+        c.log_event(self.p, "pilot_changes", task=TID, data={"tip": self.tip[:12], "lenses": ["edge"], "fix_rounds": 0})
+
+    pinned = ChangesAskedRelay.pinned
+    claude = ChangesAskedRelay.claude
+    claude_calls = ChangesAskedRelay.claude_calls
+    claim = ChangesAskedRelay.claim
+    meta = ChangesAskedRelay.meta
+
+    def dead_pid(self):  # a pid that has exited and been reaped: no claim it names is alive
+        proc = subprocess.Popen([sys.executable, "-c", "pass"])
+        proc.wait()
+        return proc.pid
+
+    def test_the_child_plans_its_fix_round_under_its_own_claim(self):
+        # the detached child: its pilot_pid is its own pid, and its command line names the pilot (alive() says so here)
+        self.claim(os.getpid())
+        b = c.find_brief(self.p, TID)
+        with self.pinned(), mock.patch.object(pilotsig, "alive", side_effect=lambda pid, needle=b"": str(pid) == str(os.getpid())):
+            pl = pilotsig.plan(self.p, b)
+        self.assertIsNotNone(pl, "the child's own claim read the fix round as held: it exits none")
+        self.assertEqual(pl[2], "changes_asked")
+
+    def test_a_none_run_starts_no_tick(self):
+        with mock.patch.object(pilotsig, "_resolve_run", return_value={"outcome": "none", "why": "nothing to resolve"}), \
+                mock.patch.object(pilotsig, "tick") as tick:
+            self.assertEqual(pilotsig.resolve_run(self.p, TID)["outcome"], "none")
+        tick.assert_not_called()
+
+    def test_a_lane_started_within_the_cooldown_is_not_restarted(self):
+        self.claude()
+        with self.pinned(), mock.patch.object(pilotsig, "_start", return_value=mock.Mock(pid=self.dead_pid())) as popen:
+            self.assertIsNotNone(pilotsig.resolve(self.p, TID), "the first start")
+            self.assertTrue(self.meta("pilot_started"), "the start is stamped on the brief")
+            self.assertIsNone(pilotsig.resolve(self.p, TID), "a restart within RESTART_S")
+            self.assertEqual(popen.call_count, 1)
+            b = c.find_brief(self.p, TID)
+            b.meta["pilot_started"] = str(int(time.time()) - pilotsig.RESTART_S - 5)  # past the cooldown: the lane may start again
+            c.save_brief(self.p, b)
+            self.assertIsNotNone(pilotsig.resolve(self.p, TID), "a start after the cooldown")
+        self.assertEqual(popen.call_count, 2)
+
+    def test_tick_is_single_flight_and_a_second_tick_returns_at_once(self):
+        import fcntl
+        self.claude()
+        busy = open(os.path.join(self.p.dir, pilotsig.TICK_LOCK), "a", encoding="utf-8")
+        self.addCleanup(busy.close)
+        fcntl.flock(busy, fcntl.LOCK_EX | fcntl.LOCK_NB)  # another tick holds the lock
+        with self.pinned(), mock.patch.object(pilotsig, "_start", return_value=mock.Mock(pid=self.dead_pid())) as popen:
+            self.assertEqual(pilotsig.tick(self.p), [], "a tick while another holds tick.lock starts nothing")
+            self.assertEqual(popen.call_count, 0)
+            busy.close()  # the other tick is done: this one runs
+            self.assertEqual(len(pilotsig.tick(self.p)), 1)
+        self.assertEqual(popen.call_count, 1)
+
+    def test_night_tick_lock_does_not_block_the_pilot_tick(self):
+        # T-7014 review: night.py's tick holds its own tick.lock for its whole pass; the pilot's tick must not wait for it
+        import fcntl
+        self.claude()
+        night = open(os.path.join(self.p.dir, "tick.lock"), "w", encoding="utf-8")
+        self.addCleanup(night.close)
+        fcntl.flock(night, fcntl.LOCK_EX | fcntl.LOCK_NB)  # night.py's tick is running
+        with self.pinned(), mock.patch.object(pilotsig, "_start", return_value=mock.Mock(pid=self.dead_pid())) as popen:
+            self.assertEqual(len(pilotsig.tick(self.p)), 1, "a parked lane starts while night.py's tick holds its lock")
+        self.assertEqual(popen.call_count, 1)

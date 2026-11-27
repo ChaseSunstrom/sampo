@@ -15,6 +15,7 @@ and MCP servers, never the lane's committed ones), bounded in turns and dollars,
 and not started over BUDGET_STOP percent of a usage window; its pid is recorded on the brief (claude_pid), so a pilot
 killed mid-run leaves a claim that still reads held. Resolvers start only from the land's park hook and `tick` (never
 from a read path); FOREMAN_PILOT_CLAUDE is honoured only as one executable file under the state dir."""
+import fcntl
 import functools
 import json
 import os
@@ -51,6 +52,8 @@ CLAUDE_NEEDLE = b"--agent"  # the headless claude's command line names it (the c
 MAX_TURNS = 60  # one headless run's turns (claude -p --max-turns)
 MAX_USD = "5"  # one headless run's dollars (claude -p --max-budget-usd)
 MAX_LIVE = 2  # headless runs alive at once across all lanes
+RESTART_S = 120  # T-7014: a lane is started again no sooner than this after its last resolver start (pilot_started)
+TICK_LOCK = "pilot_tick.lock"  # T-7014: one pilot tick at a time in the project's folder (a second one returns at once); apart from night.py's tick.lock, which holds its own pass
 BUDGET_STOP = 80  # percent of a usage window past which no headless run starts
 NAME_MAX = 120  # a conflicted file's name in the prompt is cut to this many characters
 SIDES_FILES = 3  # T-6102: the conflicted files whose hunks a hand row names (the first this many, in name order)
@@ -92,8 +95,12 @@ def verb_path():
 
 def held(b):
     """T-5766 review: whether a brief's claim is held: its pilot lives, or the headless claude it started (claude_pid, kept
-    when the pilot was killed and the claude, in a session of its own, ran on) does."""
-    if alive(b.meta.get("pilot_pid")) or alive(b.meta.get("claude_pid"), CLAUDE_NEEDLE):
+    when the pilot was killed and the claude, in a session of its own, ran on) does. T-7014: a claim that names this very
+    process is no hold on its own plan or spawn (the resolver child reads its own pid as a live pilot, so it found its fix
+    round held, exited none, and its tick started the lane again): only another process's live pilot holds a lane."""
+    pid = b.meta.get("pilot_pid")
+    mine = str(pid or "") == str(os.getpid())
+    if (not mine and alive(pid)) or alive(b.meta.get("claude_pid"), CLAUDE_NEEDLE):
         return True
     if b.meta.get("claude_pid"):
         return False  # its pid is known and gone
@@ -528,6 +535,16 @@ def _tries(b, cause):
     return sum(1 for x in _resolves(b) if str(x).startswith(f"{cause}@"))
 
 
+def _restarting(b):
+    """T-7014: a lane whose resolver was started less than RESTART_S ago (pilot_started, the start's stamp). A stamp from the
+    future (a clock set back) is no cooldown: the lane is never locked out for good."""
+    try:
+        age = time.time() - float(b.meta.get("pilot_started"))
+    except (TypeError, ValueError):
+        return False
+    return 0 <= age < RESTART_S
+
+
 def _asked_ready(p, b, lane):
     """T-6967: a lane the pilot handed back changes_asked (lanepilot._hand_back) whose builder has returned, that still sits at
     the tip the review read, is clean and is not held. Nobody relays that ask to the pilot: its fix round is this tick's."""
@@ -625,21 +642,34 @@ def tick(p):
     """The explicit pilot tick: `resolve` for each open lane that stopped with a conflict or uncommitted work, the pids
     started. Its callers are the land (the park hook at the land's end) and a resolver run's end (T-5876, so a park that
     waited on MAX_LIVE starts at once); with note_park's per-park `resolve` they are the only starts: the lead's reads
-    (lanes.recovery_line, fm next, the drive) never launch a paid session. One lane's failure costs none of the others."""
+    (lanes.recovery_line, fm next, the drive) never launch a paid session. One lane's failure costs none of the others.
+    T-7014: one tick at a time: a tick that finds tick.lock held by another returns at once with nothing started (that tick
+    is the pass that starts what is due), and a lock that can't be opened starts nothing either (a paid run never starts on
+    a doubt)."""
     from sampo import lanes
     started = []
     if _off(p):
         return started
-    tids = {tid for tid, (cause, _) in lanes.stop_causes(p).items() if cause in ("uncommitted", "merge_conflict")}
-    tids |= {x.id for x in c.load_briefs(p) if x.meta.get("changes_asked") == "lane-pilot"}  # T-6967: a hand-back's fix round
-    for tid in sorted(tids):
+    try:
+        lock = open(os.path.join(p.dir, TICK_LOCK), "a", encoding="utf-8")
+    except OSError:
+        traceback.print_exc()
+        return started
+    with lock:
         try:
-            pid = resolve(p, tid)
-        except Exception as e:  # noqa: BLE001 - the others are still asked
-            print(f"lane pilot: {tid}: no resolver: {c.fit(str(e), 200)}", file=sys.stderr)
-            continue
-        if pid:
-            started.append(pid)
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            return started  # another tick runs now
+        tids = {tid for tid, (cause, _) in lanes.stop_causes(p).items() if cause in ("uncommitted", "merge_conflict")}
+        tids |= {x.id for x in c.load_briefs(p) if x.meta.get("changes_asked") == "lane-pilot"}  # T-6967: a hand-back's fix round
+        for tid in sorted(tids):
+            try:
+                pid = resolve(p, tid)
+            except Exception as e:  # noqa: BLE001 - the others are still asked
+                print(f"lane pilot: {tid}: no resolver: {c.fit(str(e), 200)}", file=sys.stderr)
+                continue
+            if pid:
+                started.append(pid)
     return started
 
 
@@ -668,6 +698,8 @@ def resolve(p, tid):
             b = c.find_brief(p, tid)
             if b is None or b.status in c.CLOSED or held(b):
                 return None
+            if _restarting(b):
+                return None  # T-7014: a lane started within RESTART_S is not started again (a loop costs one start per cooldown)
             if _tries(b, cause) >= RESOLVE_TRIES:
                 return "cap"
             if not claude_found():
@@ -681,6 +713,7 @@ def resolve(p, tid):
                               stderr=subprocess.STDOUT, start_new_session=True, env=_env(tid))
             b.meta["pilot_pid"] = str(proc.pid)
             b.meta["pilot_kind"] = KIND
+            b.meta["pilot_started"] = str(int(time.time()))  # T-7014: the stamp _restarting reads
             b.meta.pop("claude_pid", None)  # a dead claude's pid from an earlier run (held() said it is gone)
             c.save_brief(p, b)
             return proc.pid
@@ -1076,22 +1109,26 @@ def _returned(p, tid, what):
 
 
 def _then_tick(fn):
-    """T-5876: a resolver run's end hands its place to the next: after `fn` returns (any outcome) one `tick` starts a park
-    that waited on MAX_LIVE. The run's own claim is already dropped, and RESOLVE_TRIES and MAX_LIVE bound what the tick starts.
-    A run that raised drops its own claim first, so a dead claim holds no slot. A tick that fails never costs the run its
-    answer."""
+    """T-5876: a resolver run's end hands its place to the next: after `fn` returns a returned or failed outcome, or raises,
+    one `tick` starts a park that waited on MAX_LIVE. The run's own claim is already dropped, and RESOLVE_TRIES and MAX_LIVE
+    bound what the tick starts. T-7014: a 'none' run (its claim was not its own, or nothing to resolve) starts no tick: the
+    tick it would start is the one that restarted the lane it just left. A run that raised drops its own claim first, so a
+    dead claim holds no slot. A tick that fails never costs the run its answer."""
     @functools.wraps(fn)
     def wrapped(p, tid):
+        out = None
         try:
-            return fn(p, tid)
+            out = fn(p, tid)
+            return out
         except BaseException:
             _release(p, tid)  # a no-op unless the claim is still this pilot's
             raise
         finally:
-            try:
-                tick(p)
-            except Exception:  # noqa: BLE001
-                traceback.print_exc()  # the stderr is pilot.log
+            if not (isinstance(out, dict) and out.get("outcome") == "none"):
+                try:
+                    tick(p)
+                except Exception:  # noqa: BLE001
+                    traceback.print_exc()  # the stderr is pilot.log
     return wrapped
 
 
@@ -1150,7 +1187,7 @@ def _resolve_run(p, tid):
         run = _headless(p, tid, lane, agent, prompt, deadline - time.monotonic())
         if _head(lane) != before and _clean(lane):
             if cause == "changes_asked":
-                _unask(p, tid)  # T-6967: the fix round answers the ask; the review reads the lane's new tip
+                _locked(lambda: _unask(p, tid))  # T-6967: the fix round answers the ask; the review reads the lane's new tip (a busy lock is retried)
             _returned(p, tid, what)
             spawn(p, tid)
             return {"outcome": "returned", "why": ""}
