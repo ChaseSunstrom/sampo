@@ -87,6 +87,12 @@ void main() {
         with self.assertRaisesRegex(shade.ShadeError, r"uCol is a vec3: 3 numbers"):
             shade.render(src, 1, 1, {"uCol": [1, 2]})
 
+    def test_texture_builtins_outside_the_subset_are_named_as_outside(self):  # T-5406, T-5407
+        for fn in ("textureCube", "textureGather"):
+            src = f"out vec4 o;\nvoid main() {{\n  o = vec4({fn}(vec2(0.5)));\n}}"
+            with self.subTest(fn=fn), self.assertRaisesRegex(shade.ShadeError, rf"^line 3: {fn}\(\) is outside the subset"):
+                shade.render(src, 1, 1)
+
     def test_outside_the_subset_is_refused_naming_the_line(self):
         cases = {
             "#define N 3\nout vec4 o;\nvoid main() { o = vec4(1.0); }": r"^line 1: #define",

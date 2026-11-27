@@ -29,7 +29,8 @@ for _n in (2, 3, 4):
     TYPES.update({f"vec{_n}": ("float", _n), f"ivec{_n}": ("int", _n), f"uvec{_n}": ("uint", _n),
                   f"bvec{_n}": ("bool", _n), f"mat{_n}": ("float", _n * _n)})
 SHADERTOY = {"iResolution": "vec3", "iTime": "float", "iFrame": "int", "iMouse": "vec4"}  # declared on first use
-NOT_HERE = ("texture", "texture2D", "textureLod", "texelFetch", "transpose", "inverse", "determinant", "refract",
+NOT_HERE = ("texture", "texture2D", "textureLod", "texelFetch", "textureCube", "textureGather", "transpose", "inverse",
+            "determinant", "refract",
             "faceforward", "outerProduct", "matrixCompMult")
 # Preview values for the shader cards' uniforms (cards/looks/shader-*.md); any other float is 1, vec2 (0.5, 0.5),
 # vec3 the colour ramp in declaration order. ponytail: a table, not parsed from the cards' prose ranges.

@@ -10,6 +10,7 @@
 - **Moons at scale.** `sampo moons grow` fills a grid of 10,000 candidate moons, and a cheap-first funnel (dedupe, kill test, tier, novelty) and families cut them down to the few worth a moon page.
 
 ### Everything else
+- The shader preview names `textureCube` and `textureGather` as outside its GLSL ES 3.00 subset, like the other texture functions, instead of saying they are not declared (T-6654).
 - The runner plans an M task whose plan lacks its readings or options from one model call before it picks, so 'plan gap: Approach' no longer leaves tasks unplanned for days; files git merges without conflict (a union or custom merge driver in .gitattributes) no longer hold the tasks that touch them (T-7339).
 - Model bench: a night run never starts beside a moons grow (it takes the grow's lock too; a busy grow is a skipped row), and its decision and embedding calls take the local GPU turns that chat calls take (T-2886 criterion 5) (T-2886).
 - Accept's speed gate reads a no-start lane from where it left trunk, not origin's main, so trunk's hook-path code no longer refuses it (T-7325).
