@@ -46,6 +46,7 @@ Write is reverted and reported. The worker's exit code and reply never mark anyt
 import ast
 import contextlib
 import difflib
+import errno
 import glob
 import hashlib
 import itertools
