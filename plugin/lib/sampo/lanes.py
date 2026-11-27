@@ -6229,20 +6229,31 @@ def _encodes_change(main, b, cmd):
     test module name as its file, resolved at HEAD) was added or changed by a commit after the task was created. A verify
     that selects only tests predating the task (T-6342's -k LeadContextBudget: T-6310's test, green without the cut) does
     not, so the task is briefed, never closed already true. A command naming no test file and no -k filter (a whole-directory
-    run) shows no test that encodes the change, so it is briefed too. Only a commit's added code lines count (a comment
-    naming the test is no test change). Fails closed: a task with no readable created stamp is briefed. No model judges
-    the test text here."""
+    run) shows no test that encodes the change, so it is briefed too. A whole-file run selects the pre-existing tests as
+    well, so no added test in it is judged the criterion's: a model judges it, so it is briefed. A -k filter is encoded
+    only by a commit that adds a test or class definition whose name contains a selected word (_TEST_DEF): a code line
+    that merely mentions the word (a trailing comment, a source module) is no test change, and a word that a test the
+    file already held at the task's creation carries (_defs_at_task) selects that old test too, so it counts for nothing. Fails closed: a task with no
+    readable created stamp is briefed. No model judges the test text here."""
     try:
         started = calendar.timegm(time.strptime(str(b.meta.get("created") or ""), "%Y-%m-%dT%H:%M:%SZ"))
     except ValueError:
         return False
     files, names = _verify_targets(main, cmd)
-    if not files:  # T-6361: a -k filter that names no file selects tests wherever they are at HEAD; none names no test
-        files = _files_with(main, names) if names else []
+    if not names:  # T-6361: a whole-file run (or one naming no test) selects pre-existing tests too: a model judges it
+        return False
+    if not files:  # T-6361: a -k filter that names no file selects tests wherever they are at HEAD
+        files = _files_with(main, names)
         if not files:
             return False
     deps = [str(d) for d in b.meta.get("depends_on") or []]
     for path in files:
+        # T-6361: a word that a test the file already held at the task's creation carries selects that old test too, so
+        # a later def with it encodes nothing new (a common word like "test" is in every old test).
+        old = _defs_at_task(main, path, started)
+        fresh = {n for n in names if not any(n in o for o in old)}
+        if not fresh:
+            continue
         for line in _git(main, "log", "--format=%ct %H %s", "HEAD", "--", path).stdout.splitlines():
             stamp, _, rest = line.partition(" ")
             sha, _, subject = rest.partition(" ")
@@ -6252,22 +6263,33 @@ def _encodes_change(main, b, cmd):
                 continue  # a dependency's commit: its test needs a model's check, so it does not encode the change here
             added = [ln for ln in _git(main, "show", "--format=", "-p", sha, "--", path).stdout.splitlines()
                      if ln.startswith("+") and not ln.startswith("+++")]
-            if names:
-                code = [ln for ln in added if not ln[1:].lstrip().startswith("#")]  # T-6361: a comment changes no test
-                if any(n in ln for ln in code for n in names):
-                    return True  # the commit adds or changes a code line naming a selected test
-            elif any(_TEST_DEF.match(ln) for ln in added):
-                return True  # a whole-file run: a commit after the task encodes it only by adding a test definition
+            defined = [m.group(1) for m in map(_TEST_DEF.match, added) if m]
+            if any(n in d for d in defined for n in fresh):
+                return True  # the commit adds a test or class definition whose name contains a selected word
     return False
 
 
-_TEST_DEF = re.compile(r"\+\s*(?:async\s+)?def\s+test")
+_TEST_DEF = re.compile(r"\+\s*(?:async\s+)?(?:def|class)\s+(\w+)")  # T-6361: an added definition and its name
+_DEF_NAME = re.compile(r"\s*(?:async\s+)?(?:def|class)\s+(\w+)")  # T-6361: a definition's name in a file's text
+
+
+def _defs_at_task(main, path, started):
+    """T-6361: the def and class names the file held when the task was created: its newest commit at or before then
+    (git log lists newest first). A file with no such commit held none."""
+    for line in _git(main, "log", "--format=%ct %H", "HEAD", "--", path).stdout.splitlines():
+        stamp, _, sha = line.partition(" ")
+        if stamp.isdigit() and int(stamp) <= started:
+            text = _git(main, "show", f"{sha}:{path}").stdout
+            return [m.group(1) for m in map(_DEF_NAME.match, text.splitlines()) if m]
+    return []
 
 
 def _files_with(main, names):
-    """T-6361: the files at HEAD that mention a name a -k filter selects: where such a verify's tests are."""
+    """T-6361: the test files at HEAD that mention a name a -k filter selects: where such a verify's tests are. Only test
+    files (test_*.py, *_test.py, a tests/ folder): a source module that mentions the word has no test to encode anything."""
     args = [x for n in sorted(names) for x in ("-e", n)]
-    out = _git(main, "grep", "-l", "-F", *args, "HEAD", "--", "*.py").stdout.splitlines()
+    scope = [":(glob)**/test_*.py", ":(glob)**/*_test.py", ":(glob)**/tests/*.py"]
+    out = _git(main, "grep", "-l", "-F", *args, "HEAD", "--", *scope).stdout.splitlines()
     return [ln[len("HEAD:"):] for ln in out if ln.startswith("HEAD:")]
 
 
