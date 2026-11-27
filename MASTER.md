@@ -336,7 +336,7 @@ One line per module, so two changes to different modules never touch the same li
 - `fmvsearch` (T-3010: a shim for `sampo.vsearch`, the policy of `sampo code --search N|auto` and… [→ files-lib-4](docs/map/files-lib-4.md)
 - `fmwatch` (`sampo ui --demo`: a canned view from `ui-demo.json` with every key… [→ files-lib-4](docs/map/files-lib-4.md)
 - `fmmodelup` (T-3742: `sampo models`), models stay newest and best: settings keep an alias, a refusal fallback… [→ files-lib-4](docs/map/files-lib-4.md)
-- `fmsentinel` (T-7060, `sampo/sentinel.py`, verb `sampo pipewatch run|once|status`): the pipeline's event watcher: the runner's journal by cursor, land.log and hooks.log by byte offset, the unit, the land process and the disk, each poll every 3 s with no model call; a breakage is folded, run through its kind's remedy slot, then mailed and woken at most once per 5 min; paused holds it
+- `fmsentinel` (T-7060, T-7061: `sampo pipewatch`, the 3 s pipeline watcher, its unit and the runner restart… [→ files-lib-8](docs/map/files-lib-8.md)
 - `fmkeeper` (T-5769: `sampo keeper [--dry]`, the context keeper: an idle lead at a task boundary over 60% is typed… [→ files-lib-4](docs/map/files-lib-4.md)
 - `fmtmuxpane` (T-5769: the one place that types into a tmux pane: idle check, Claude Code check, safe send… [→ files-lib-4](docs/map/files-lib-4.md)
 - `fmwhich` (T-1699: `sampo which TASK`, the skills, playbooks and commands that… [→ files-lib-8](docs/map/files-lib-8.md)
@@ -474,7 +474,7 @@ The notes below are grouped; each group folds. `sampo outline MASTER.md` lists t
 | [Cost, usage and performance](#cost-usage-and-performance) | Cost and budget, forecast, retry tax, read memos, fast active task, performance notes | 9 |
 | [Bench](#bench) | sampo bench: build, duel, long sessions, false dones, the family, unattended checks | 6 |
 | [Release, ship, CI and PRs](#release-ship-ci-and-prs) | sampo release, sampo ship, CI watch, review threads and the merge train | 5 |
-| [Night, drive and autonomy](#night-drive-and-autonomy) | Run contract, forever loop, night jobs, risk budget, repeat-session skip, plan left | 7 |
+| [Night, drive and autonomy](#night-drive-and-autonomy) | Run contract, forever loop, night jobs, risk budget, repeat-session skip, run units, plan left | 8 |
 | [Crash, snapshots and rollback](#crash-snapshots-and-rollback) | Crash damage and hygiene, fsck, work snapshots, rollback, small verbs | 6 |
 | [Cards and library](#cards-and-library) | The project map, stack cards at edit and prompt time, import-matched cards, library growth | 5 |
 | [Pane and UI](#pane-and-ui) | foreman-ui's modules, economy mode, speedrun splits, palette and scrubber | 4 |
@@ -665,6 +665,7 @@ Each note below is one index line: the first words of its full note and a link t
 - Night queue (T-1046): `sampo night` adds a "queue" job when an unblocked S/M… [→ ops-3](docs/map/ops-3.md)
 - Night gardening (T-1071): `sampo night` runs two free jobs: compost… [→ ops-3](docs/map/ops-3.md)
 - Repeat-session skip (T-1825, `fmserve._repeat_key`): `sampo run`'s serial loop… [→ ops-3](docs/map/ops-3.md)
+- Run units (T-7051, `fmserve`): `sampo run --service on|off|status` writes `foreman-run-<slug>.service`, an enabled user unit with the same flags, Restart=on-failure, one per project; it comes back after a reboot [→ ops-3](docs/map/ops-3.md)
 - Plan left (T-4524, `concerns.plan_next`): an empty queue with an open request's plan document still having a part no done task names queues that part, not "say so and stop"; under full autonomy a final reply is refused once per part while one is left, whatever it says [→ ops-3](docs/map/ops-3.md)
 
 ### Crash, snapshots and rollback

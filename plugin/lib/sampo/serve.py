@@ -69,17 +69,21 @@ def unit_text(p, mode):
     # env finds claude on the unit's PATH at every start, so a reinstall elsewhere doesn't strand the unit
     rc = [shutil.which("env") or "/usr/bin/env", "claude", "remote-control", "--name", name, "--spawn", "same-dir"]
     rc += ["--permission-mode", mode] if mode else []
-    path = ":".join(d for d in os.environ.get("PATH", "").split(":") if not re.search(r"[\x00-\x1f]", d))
-    path_env = path.replace("\\", "\\\\").replace('"', '\\"').replace("%", "%%")
     return "\n".join([
         MARK, f"{HOME_TAG}{c.foreman_home()}", "[Unit]", f"Description=Sampo serve: Claude Code Remote Control in {p.root.replace('%', '%%')}",
         f"StartLimitIntervalSec={RESTART['window_s']}", f"StartLimitBurst={RESTART['burst']}", "",
         "[Service]", "Type=simple", f"WorkingDirectory={p.root.replace('%', '%%')}",
-        f'Environment="PATH={path_env}"',  # the session's tools (git, fm, language toolchains) as in your shell
+        f'Environment="PATH={_path_env()}"',  # the session's tools (git, fm, language toolchains) as in your shell
         "ExecStart=" + " ".join(map(_arg, rc)),
         "StandardOutput=null", "StandardError=journal",
         "Restart=always", f"RestartSec={RESTART['delay_s']}", "",
         "[Install]", "WantedBy=default.target", ""])
+
+
+def _path_env():
+    """This shell's PATH for a unit's Environment= line: no control characters, % and \\ and \" escaped."""
+    path = ":".join(d for d in os.environ.get("PATH", "").split(":") if not re.search(r"[\x00-\x1f]", d))
+    return path.replace("\\", "\\\\").replace('"', '\\"').replace("%", "%%")
 
 
 def _systemctl(*args, check=True):
@@ -196,10 +200,11 @@ def panic_stop():
     from sampo import session
     sessions = [m for m in session.sessions() if m.get("status") in ("starting", "running")]
     pgid = os.getpgid(0)
-    own_unit = re.search(r"foreman-serve-(.+?)\.service", _read("/proc/self/cgroup") or "")
-    own_unit = own_unit and own_unit.group(1)
-    slugs = sorted(units())
-    rec, errors = {"at": c.now(), "sessions": [m["id"] for m in sessions], "serve": slugs}, []
+    own = re.search(r"foreman-(serve|run)-(.+?)\.service", _read("/proc/self/cgroup") or "")
+    own_serve = own.group(2) if own and own.group(1) == "serve" else None
+    own_run = own.group(2) if own and own.group(1) == "run" else None
+    slugs, runs = sorted(units()), sorted(run_units())
+    rec, errors = {"at": c.now(), "sessions": [m["id"] for m in sessions], "serve": slugs, "run": runs}, []
 
     def safe(fn, arg):
         try:
@@ -210,8 +215,11 @@ def panic_stop():
         if m.get("pid") != pgid:
             safe(session.stop, m["id"])
     for slug in slugs:
-        if slug != own_unit:
+        if slug != own_serve:
             safe(stop, slug)
+    for slug in runs:  # T-7051: a queue runner stops now; its unit stays enabled, so the next reboot brings it back
+        if slug != own_run:
+            safe(_run_stop, slug)
     with c.lock(bus._dir()):
         rec["leases"] = len(bus._leases())
         bus._write_leases({})
@@ -221,8 +229,10 @@ def panic_stop():
     for m in sessions:
         if m.get("pid") == pgid:
             safe(session.stop, m["id"])
-    if own_unit in slugs:
-        safe(stop, own_unit)
+    if own_serve in slugs:
+        safe(stop, own_serve)
+    if own_run in runs:
+        safe(_run_stop, own_run)
     return rec
 
 
@@ -294,6 +304,150 @@ def cmd_serve(args):
              "Warning: linger is off and couldn't be turned on, so the unit stops when you log out; an admin can run "
              f"`loginctl enable-linger {os.environ.get('USER') or os.getuid()}`.\n")
           + "Status: fm serve status · Stop: fm serve stop")
+
+
+# ------------------------------------------------- fm run --service (T-7051)
+# The queue runner as an enabled user unit: it comes back after a reboot, restarts on a failure, and a queue that is
+# finished exits 0 and stays down. Its unit is beside fm serve's (own name, own mark), built with the same helpers.
+RUN_MARK = "# Managed by Sampo (fm run --service); `fm run --service off` removes it"
+RUN_ACTIVE = ("active", "activating", "reloading")
+# The exit code of a deliberate stop (fm pause --now): the unit's RestartPreventExitStatus, so it stays down until
+# fm run --service on runs again. Spend caps and --stall-usd end with 0 and stay down too; any other failure restarts.
+# Not 4: the CLI returns 4 for corrupt or unreadable state, which must restart, not stay down (T-7051 review).
+STOPPED_EXIT = 75
+
+
+def run_unit_name(slug):
+    return f"foreman-run-{slug}.service"
+
+
+def run_units():
+    """{slug: unit path} for the run units fm run --service wrote for this install."""
+    out = {}
+    d = unit_dir()
+    for f in sorted(os.listdir(d)) if os.path.isdir(d) else []:
+        m = re.fullmatch(r"foreman-run-(.+)\.service", f)
+        if m and _run_unit_ours(_read(os.path.join(d, f))):
+            out[m.group(1)] = os.path.join(d, f)
+    return out
+
+
+def _env_word(name, value):
+    """One Environment= assignment: control characters refused, \\ and \" and % escaped."""
+    if re.search(r"[\x00-\x1f]", value):
+        raise c.PolicyError(f"fm run --service can't pass {name} with control characters")
+    return f'Environment="{name}=' + value.replace("\\", "\\\\").replace('"', '\\"').replace("%", "%%") + '"'
+
+
+def _run_unit_text(p, flags):
+    if re.search(r"[\x00-\x1f]", p.root):  # the same guard as fm serve's unit
+        raise c.PolicyError(f"fm run --service can't run in a path with control characters: {p.root!r}")
+    if any(re.search(r"[\x00-\x1f]", f) for f in flags):  # a newline in a flag would add a unit directive
+        raise c.PolicyError(f"fm run --service: the options can't contain control characters: {flags!r}")
+    if not shutil.which("fm", path=os.environ.get("PATH", "")):  # env finds it there at every start, so refuse now
+        raise c.PolicyError("fm run --service needs fm on this shell's PATH: the unit finds it there at every start")
+    exe = [shutil.which("env") or "/usr/bin/env", "fm", "run", *flags, "-p", p.slug]  # as fm serve's claude: no checkout pinned
+    env = [f'Environment="PATH={_path_env()}"']
+    for var in ("FOREMAN_HOME", "FOREMAN_STATE"):  # the state folder this shell resolves, or the unit reads another one
+        if os.environ.get(var):
+            env.append(_env_word(var, os.environ[var]))
+    return "\n".join([
+        RUN_MARK, f"{HOME_TAG}{c.foreman_home()}", "[Unit]", f"Description=Sampo run: the queue of {p.root.replace('%', '%%')}",
+        f"StartLimitIntervalSec={RESTART['window_s']}", f"StartLimitBurst={RESTART['burst']}", "",
+        "[Service]", "Type=simple", f"WorkingDirectory={p.root.replace('%', '%%')}", *env,
+        "ExecStart=" + " ".join(map(_arg, exe)),
+        "StandardOutput=journal", "StandardError=journal",
+        "Restart=on-failure", f"RestartSec={RESTART['delay_s']}", f"RestartPreventExitStatus={STOPPED_EXIT}", "",
+        "[Install]", "WantedBy=default.target", ""])
+
+
+def _run_unit_state(slug):
+    return _systemctl("is-active", run_unit_name(slug), check=False).stdout.strip() or "inactive"
+
+
+def _run_unit_ours(text):
+    return bool(text) and RUN_MARK in text and f"\n{HOME_TAG}{c.foreman_home()}\n" in text
+
+
+def _run_flags():
+    """The fm run options as typed after `run`, minus --service and its value: the unit runs the queue, not the switch.
+    Global options (-p SLUG) come before the verb, so the verb is the first word that isn't one of them."""
+    argv, i = sys.argv[1:], 0
+    while i < len(argv) and argv[i].startswith("-"):
+        i += 2 if argv[i] in ("-p", "--project") else 1
+    toks = argv[i + 1:] if i < len(argv) and argv[i] == "run" else []
+    out, i = [], 0
+    while i < len(toks):
+        if toks[i] == "--service":
+            i += 2 if i + 1 < len(toks) and toks[i + 1] in ("on", "off", "status") else 1
+        elif toks[i].startswith("--service="):
+            i += 1
+        else:
+            out.append(toks[i])
+            i += 1
+    return out
+
+
+def run_service_on(p, flags):
+    """Write, enable and start the project's run unit with these flags. Refused while one is active."""
+    from sampo import cli
+    name, path = run_unit_name(p.slug), os.path.join(unit_dir(), run_unit_name(p.slug))
+    if os.path.exists(path):  # an active unit holds run.lock too: name the unit, not the lock
+        if not _run_unit_ours(_read(path)):
+            raise cli.UsageError(f"{path} is another Sampo install's unit: it is left alone")
+        if _run_unit_state(p.slug) in RUN_ACTIVE:
+            raise c.PolicyError(f"{name} is already running {p.slug}'s queue: fm run --service off stops it first")
+    if _run_active(p):
+        raise c.PolicyError(f"fm run is working {p.slug}'s queue; a second writer would collide. Let it finish first")
+    if not trusted(p.root):
+        raise c.PolicyError(f"Claude Code hasn't trusted {p.root} yet: open claude there once and accept the trust dialog, "
+                            f"then run fm run --service on again")
+    text = _run_unit_text(p, flags)  # built first: a refused flag writes nothing
+    os.makedirs(unit_dir(), exist_ok=True)
+    c.write_atomic(path, text)
+    try:
+        _systemctl("daemon-reload")
+        _systemctl("enable", "--now", name)
+    except c.PolicyError:  # a unit systemd can't load must not be left beside the working ones
+        if os.path.exists(path):
+            os.remove(path)
+        _systemctl("daemon-reload", check=False)
+        raise
+    lingering = _linger() or (_loginctl("enable-linger") is not None and _linger())
+    with c.lock(p.dir):
+        c.log_event(p, "run_service_on", data={"unit": name, "flags": flags, "linger": lingering})
+    return lingering
+
+
+def _run_stop(slug):
+    """Stop one queue runner, keeping its unit (enabled): panic_stop's half of fm pause --now."""
+    _systemctl("stop", run_unit_name(slug), check=False)
+
+
+def _run_unit_path(slug):
+    """Where the run unit lives: this shell's unit dir, else the one systemd loaded it from (its XDG_CONFIG_HOME may differ)."""
+    name = run_unit_name(slug)
+    path = os.path.join(unit_dir(), name)
+    if os.path.exists(path):
+        return path
+    frag = _systemctl("show", "-p", "FragmentPath", "--value", name, check=False).stdout.strip()
+    return frag if frag and os.path.isfile(frag) else path
+
+
+def run_service_off(p):
+    """Stop, disable and remove the project's run unit. Returns what it did."""
+    from sampo import cli
+    name, path = run_unit_name(p.slug), _run_unit_path(p.slug)
+    if not os.path.exists(path):
+        return []
+    if not _run_unit_ours(_read(path)):
+        raise cli.UsageError(f"{path} is another Sampo install's unit: it is left alone")
+    _systemctl("disable", "--now", name, check=False)
+    os.remove(path)
+    _systemctl("daemon-reload", check=False)
+    with c.lock(p.dir):
+        c.log_event(p, "run_service_off", data={"unit": name})
+    return [f"stopped and removed {name}"]
 
 
 # ---------------------------------------------------------------- fm run
@@ -1037,7 +1191,8 @@ def _run_pool(p, args, models, log, skip, told, fit, n, left, fails=0):
             out.close()
             if not _lane_has_work(p, path):
                 _fm(p.root, "lane", "rm", tid)
-            sys.exit(f"fm run: {tid}: stopped by fm pause --now; {c.PAUSED}")
+            print(f"fm run: {tid}: stopped by fm pause --now; {c.PAUSED}", file=sys.stderr)
+            sys.exit(STOPPED_EXIT)
         if why == "stalled":  # T-0447
             c.log_event(p, "run_stalled", task=tid, data={"minutes": args.stall, "lane": path})
         out.seek(0)
@@ -1593,10 +1748,9 @@ def _run_all(args):
     return 1 if stopped else 0
 
 
-def cmd_run(args):
+def _check_run_args(args):
+    """The run options' own checks, before anything runs and before a --service unit is written (T-7051)."""
     from sampo import cli
-    if getattr(args, "all_projects", False):  # T-1782
-        return _run_all(args)
     if args.sandbox and args.no_sandbox:
         raise cli.UsageError("--sandbox and --no-sandbox contradict each other: pick one")
     if getattr(args, "runner", None):  # T-1773: each task through fm code --task on this runner
@@ -1605,6 +1759,20 @@ def cmd_run(args):
         if args.runner not in names:
             raise cli.UsageError(f"--runner {args.runner}: not a runner fm code can run ({', '.join(names)}; "
                                    "fm code runners lists them)")
+    if not 0 <= args.wait < float("inf"):
+        raise cli.UsageError(f"--wait takes hours from 0 up, got {args.wait}")
+    stall_usd, cap = getattr(args, "stall_usd", None), getattr(args, "max_usd", None)
+    if stall_usd is not None and not stall_usd >= 0:
+        raise cli.UsageError("--stall-usd must be a number ≥ 0")
+    if cap is not None and not cap >= 0:
+        raise cli.UsageError("--max-usd must be a number ≥ 0")
+
+
+def cmd_run(args):
+    from sampo import cli
+    _check_run_args(args)
+    if getattr(args, "all_projects", False):  # T-1782
+        return _run_all(args)
     _inhibit()
     p = cli.resolve(args)
     if _sandbox_wanted(p, args):  # T-1086: no working sandbox means no run, never a silently open one
@@ -1631,30 +1799,24 @@ def cmd_run(args):
         except (OSError, subprocess.SubprocessError) as e:
             print(f"fm run: couldn't block {tid}: {e}", file=sys.stderr)
 
-    def fail(msg, quarantine=None):
+    def fail(msg, quarantine=None, code=1):
         if quarantine:
             block(quarantine, msg)
         print(f"fm run: {msg} (log: {log})", file=sys.stderr)
         _notify(p, f"fm run stopped: {msg}")
-        sys.exit(1)
+        sys.exit(code)
 
-    if not 0 <= args.wait < float("inf"):
-        raise cli.UsageError(f"--wait takes hours from 0 up, got {args.wait}")
     models = _models(p, args)
     finished, skip, told, sessions, fails = 0, set(), set(), {}, 0  # fails: unfinished sessions in a row (T-0434)
     budget, step = args.wait * 3600, WAIT_FIRST  # usage-limit waiting left for this run, and the next wait
     cap, run_usd, capped = getattr(args, "max_usd", None), 0.0, False
     stall_usd, since_close, stalled_usd = getattr(args, "stall_usd", None), 0.0, False  # T-2669
     from sampo import contract
-    if stall_usd is not None and not stall_usd >= 0:
-        raise cli.UsageError("--stall-usd must be a number ≥ 0")
     if stall_usd is not None:
         args.parallel = 1  # lanes' sessions aren't measured
     if cap is not None or contract.tracks_usd(p):
         args.parallel = 1  # lanes' sessions aren't measured (T-1158: nor under a USD contract)
     if cap is not None:
-        if not cap >= 0:
-            raise cli.UsageError("--max-usd must be a number ≥ 0")
         args.parallel = 1  # lanes' sessions aren't measured, so a capped run goes one at a time
     if serving and args.parallel == 1 and (cap is not None or stall_usd is not None or contract.tracks_usd(p)):
         raise c.PolicyError(f"fm serve is running Remote Control for {p.slug}, so fm run works beside it only in lanes, "
@@ -1662,7 +1824,7 @@ def cmd_run(args):
                             f"drop the cap, or fm serve stop first")
     while finished < args.max:
         if c.panicked():  # T-0436: before the first session and between every two
-            fail(c.PAUSED)
+            fail(c.PAUSED, code=STOPPED_EXIT)
         from sampo import contract  # T-1158
         if contract.over(p):
             print(f"fm run: contract ended ({c.read_meta(p)['contract']['ended']} bound); no more tasks started\n"
@@ -1741,9 +1903,9 @@ def cmd_run(args):
             print(f"{b.id}: stalled (its transcript didn't move for {args.stall:g} min); stopped it", flush=True)
             code = 0
         elif why == "paused":
-            fail(f"{b.id}: stopped by fm pause --now; {c.PAUSED}")
+            fail(f"{b.id}: stopped by fm pause --now; {c.PAUSED}", code=STOPPED_EXIT)
         elif code is None:
-            fail(f"{b.id}: the session hit the {args.timeout}-minute limit; stopping")
+            fail(f"{b.id}: the session hit the {args.timeout}-minute limit; stopping", quarantine=b.id)
         last = (streams[1].strip() or streams[0].strip()).splitlines()[-1:]  # a crash's own error wins over model text
         if code and last and USAGE_LIMIT.search(last[0]):
             if budget <= 0 and args.failover:  # T-0731: the user named another agent for this run

@@ -139,7 +139,7 @@ class Detect(Base):
         self.assertEqual([k for k, _, _ in s.poll()["found"]], ["no progress"])
 
     def test_an_inactive_unit_with_an_open_queue_is_reported(self):
-        s = self.sentinel()
+        s = self.sentinel(remedies={})  # no default remedy: it would restart the real unit on this host
         self.fake.unit = "inactive"
         self.assertEqual([k for k, _, _ in s.poll()["found"]], ["runner unit inactive"])
 
@@ -433,9 +433,9 @@ class Hardening(Base):
         found = s.poll()["found"]
         self.assertIn("land process gone", [k for k, _, _ in found])
 
-    def test_a_stopped_runner_is_reported_not_restarted(self):
-        with mock.patch.object(subprocess, "run", side_effect=AssertionError("no restart here")):
-            self.assertTrue(S._restart_pending("runner unit inactive", "x").startswith("failed"))
+    def test_the_runner_unit_remedy_is_the_restart_by_default(self):  # T-7061 replaced the T-7060 placeholder; RunnerRemedy runs it
+        s = S.Sentinel(os.path.join(self.tmp, "sentinel.json"))  # no remedies given: the default applies
+        self.assertEqual(s.remedies["runner unit inactive"], s._restart_runner)
 
     def test_a_noisy_kind_cannot_spend_another_kinds_mail(self):
         s = self.sentinel()
@@ -586,3 +586,189 @@ class RemedySlot(Base):
         s.poll()
         self.assertEqual(mails_when_remedy_ran, [0])
         self.assertEqual(len(self.fake.sent), 1)
+
+
+UNIT_NAME = "foreman-run-proj.service"  # the T-7051 runner unit the sentinel watches and restarts
+
+
+class RunnerRemedy(Base):  # T-7061: a stopped runner unit is restarted by the sentinel itself, once per 10 min
+    def runner(self, restart_ok=True, detail="active after the restart", lead="lead-sid-0001"):
+        self.restarts = []
+        self.exit = 1  # the runner's last exit status: 1 is a crash, which the remedy restarts
+        f = self.fake
+        f.unit = "inactive"
+
+        def restart(unit):
+            self.restarts.append(unit)
+            f.unit = "active" if restart_ok else "failed"
+            return restart_ok, detail
+        return S.Sentinel(os.path.join(self.tmp, "sentinel.json"), land_log=self.land, hooks_log=self.hooks, unit=UNIT_NAME,
+                          journal=f.journal, unit_state=lambda u: f.unit, disk_free=lambda: f.disk,
+                          paused=lambda: f.paused, land_alive=lambda: f.land_alive, lead=lambda: lead,
+                          send=f.send, wake=f.wake, clock=lambda: f.now, open_queue=f.open_queue, restart=restart,
+                          exit_status=lambda u: self.exit)
+
+    def ledger(self):
+        import json
+        path = os.path.join(self.tmp, "sentinel.json.restarts.jsonl")
+        if not os.path.exists(path):
+            return []
+        with open(path) as f:
+            return [json.loads(ln) for ln in f if ln.strip()]
+
+    def test_a_stopped_runner_is_restarted_once_with_a_ledger_row_and_nobody_is_woken(self):
+        s = self.runner()
+        r = s.poll()
+        self.assertEqual(self.restarts, [UNIT_NAME])
+        self.assertEqual(r["remedied"], ["runner unit inactive"])
+        self.assertEqual((self.fake.sent, self.fake.woke), ([], []))
+        self.assertEqual([(row["unit"], row["ok"]) for row in self.ledger()], [(UNIT_NAME, True)])
+
+    def test_a_second_stop_within_ten_minutes_is_not_restarted_again_and_wakes_the_lead(self):
+        s = self.runner()
+        s.poll()  # restarted at t
+        self.fake.now += 5
+        s.poll()  # back up: the breakage is over
+        self.fake.now += 115
+        self.fake.unit = "inactive"  # stopped again, two minutes after the restart
+        r = s.poll()
+        self.assertEqual(self.restarts, [UNIT_NAME], "a restart loop is not restarted again inside the window")
+        self.assertEqual(len(self.fake.woke), 1, "the remedy failed, so the lead is woken")
+        self.assertEqual([row["ok"] for row in self.ledger()], [True], "a refused restart leaves no ledger row")
+        self.assertEqual(r["reported"], ["runner unit inactive"])
+
+    def test_a_stop_after_ten_minutes_is_restarted_again(self):
+        s = self.runner()
+        s.poll()
+        self.fake.now += 60
+        self.fake.unit = "active"
+        s.poll()  # the restart held: the breakage is over
+        self.fake.now += 1200
+        self.fake.unit = "inactive"
+        s.poll()
+        self.assertEqual(self.restarts, [UNIT_NAME, UNIT_NAME])
+        self.assertEqual(self.fake.woke, [])
+
+    def test_a_restart_that_fails_wakes_the_lead_with_the_failure(self):
+        s = self.runner(restart_ok=False, detail="start-limit-hit")
+        s.poll()
+        self.assertEqual(len(self.fake.woke), 1)
+        self.assertEqual(len(self.fake.sent), 1)
+        self.assertIn("start-limit-hit", self.fake.sent[0][1])
+        self.assertEqual([(row["ok"], row["detail"]) for row in self.ledger()], [(False, "start-limit-hit")])
+
+    def test_a_paused_runner_is_not_restarted_and_nothing_is_mailed(self):
+        s = self.runner()
+        self.fake.paused = True
+        s.poll()
+        self.assertEqual(self.restarts, [])
+        self.assertEqual((self.fake.sent, self.fake.woke), ([], []))
+
+    def test_a_stopped_runner_is_restarted_even_with_no_lead_to_hear_of_it(self):
+        s = self.runner(lead=None)
+        s.poll()
+        self.assertEqual(self.restarts, [UNIT_NAME], "the restart does not wait for a lead")
+        self.assertEqual((self.fake.sent, self.fake.woke), ([], []))
+
+    def assert_stays_down(self, code):  # a spend cap exits 0; fm pause --now exits STOPPED_EXIT (75)
+        s = self.runner()
+        self.exit = code
+        r = s.poll()
+        self.assertEqual(self.restarts, [], "a deliberate stop is not restarted")
+        self.assertEqual(self.ledger(), [], "a refused restart leaves no ledger row")
+        self.assertEqual(r["reported"], ["runner unit inactive"], "the lead hears of the stop")
+
+    def test_a_runner_that_finished_cleanly_stays_down(self):
+        self.assert_stays_down(0)
+
+    def test_a_runner_stopped_on_purpose_by_fm_pause_stays_down(self):
+        from sampo import serve as sv
+        self.assert_stays_down(sv.STOPPED_EXIT)
+
+    def test_a_runner_whose_exit_status_cannot_be_read_is_not_restarted(self):
+        s = self.runner()
+        self.exit = None
+        s.poll()
+        self.assertEqual(self.restarts, [], "unknown is not guessed at: the lead decides")
+
+    def test_a_torn_ledger_row_does_not_lift_the_ten_minute_gap(self):
+        s = self.runner()
+        s.poll()  # restarted at t
+        self.fake.now += 5
+        self.fake.unit = "active"
+        s.poll()  # the restart held: the breakage is over
+        with open(os.path.join(self.tmp, "sentinel.json.restarts.jsonl"), "a") as f:
+            f.write('{"at": 12')  # a row cut off by a crash mid-append
+        self.fake.now += 115
+        self.fake.unit = "inactive"  # stopped again, two minutes after the restart
+        r = s.poll()
+        self.assertEqual(self.restarts, [UNIT_NAME], "one torn line does not disable the once-per-10-min gate")
+        self.assertEqual(r["reported"], ["runner unit inactive"])
+
+
+class SentinelService(Base):  # T-7061: sampo pipewatch --service on|off|status: the watcher as an enabled user unit
+    def setUp(self):
+        super().setUp()
+        import types
+        from unittest import mock
+        from sampo import serve as sv
+        self.calls = []
+        self.xdg = os.path.join(self.tmp, "xdg")
+        self.p = types.SimpleNamespace(slug="proj", root=os.path.join(self.tmp, "repo"), dir=os.path.join(self.tmp, "state"))
+        self.active = {}
+        bindir = os.path.join(self.tmp, "bin")
+        os.makedirs(bindir)
+        exe = os.path.join(bindir, "sampo")
+        with open(exe, "w") as f:
+            f.write("#!/bin/sh\n")
+        os.chmod(exe, 0o755)
+        self.patches = [
+            mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": self.xdg, "FOREMAN_HOME": os.path.join(self.tmp, "home"),
+                                         "PATH": bindir + os.pathsep + os.environ.get("PATH", "")}),
+            mock.patch.object(sv, "_systemctl", side_effect=self._systemctl),
+            mock.patch.object(sv, "_linger", return_value=True),
+            mock.patch.object(sv, "_loginctl", return_value=None),
+        ]
+        for pt in self.patches:
+            pt.start()
+            self.addCleanup(pt.stop)
+
+    def _systemctl(self, *args, check=True):
+        import types
+        self.calls.append(" ".join(args))
+        out = ""
+        if args[0] == "is-active":
+            out = self.active.get(args[1], "inactive")
+        elif args[0] == "is-enabled":
+            out = "enabled"
+        return types.SimpleNamespace(returncode=0, stdout=out + "\n", stderr="")
+
+    def unit_path(self):
+        return os.path.join(self.xdg, "systemd", "user", "foreman-sentinel-proj.service")
+
+    def test_on_writes_an_enabled_unit_that_restarts_always_and_runs_the_watcher_for_the_project(self):
+        S.service_on(self.p)
+        self.assertTrue(os.path.exists(self.unit_path()))
+        text = open(self.unit_path()).read()
+        exec_line = next(ln for ln in text.splitlines() if ln.startswith("ExecStart="))
+        self.assertRegex(exec_line, r"^ExecStart=\S*env sampo pipewatch run -p proj --unit foreman-run-proj\.service$")
+        self.assertIn("Restart=always", text)
+        self.assertIn("WantedBy=default.target", text)
+        self.assertIn("enable --now foreman-sentinel-proj.service", self.calls)
+        self.assertEqual(S.service_status(self.p), "foreman-sentinel-proj.service: inactive, enabled")
+        S.service_off(self.p)
+        self.assertFalse(os.path.exists(self.unit_path()))
+        self.assertIn("disable --now foreman-sentinel-proj.service", self.calls)
+
+    def test_a_second_on_while_the_unit_is_active_is_refused_naming_the_unit(self):
+        from sampo import core as c
+        S.service_on(self.p)
+        self.active["foreman-sentinel-proj.service"] = "active"
+        with self.assertRaises(c.PolicyError) as cm:
+            S.service_on(self.p)
+        self.assertIn("foreman-sentinel-proj.service", str(cm.exception))
+
+    def test_off_with_no_unit_is_a_no_op(self):
+        self.assertEqual(S.service_off(self.p), [])
+        self.assertNotIn("disable --now foreman-sentinel-proj.service", self.calls)
+

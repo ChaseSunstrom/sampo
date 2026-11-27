@@ -6,6 +6,10 @@ and calls no model and starts no session. A line or state that matches a breakag
 hashes), run through the kind's remedy slot, and, when the remedy did not fix it (or there is none), mailed to the lead
 and the lead is woken. A folded kind wakes once until it has been absent for CLEAR_S; wakes come at most once per
 WAKE_GAP_S; nothing is mailed or woken while the user's pause is on (the breakage is held until it lifts).
+
+T-7061: a stopped runner unit is restarted by its remedy before anyone is mailed, at most once per RESTART_GAP_S (each
+attempt a row in the restart ledger beside the state file); the restart runs with no lead too, and the lead hears of it
+only when the restart fails. `service_on` installs the watcher itself as an enabled user unit (Restart=always).
 """
 import fcntl
 import json
@@ -32,6 +36,8 @@ READ_MAX = 1024 * 1024      # bytes read from a source per pass: a longer unbrok
 JOURNAL_MAX = 2000          # journal lines read per pass: the newest kept, so a flood cannot grow the work of a pass
 SEEN_MAX = 200              # folded kinds remembered: the oldest-seen forgotten first, so a flood cannot grow the state
 HELD_MAX = 200              # held (unannounced) kinds kept, the newest
+RESTART_GAP_S = 600         # the remedy restarts a stopped runner unit at most once per this (T-7061; every attempt counts)
+STATE_KINDS = {"runner unit inactive", "runner silent", "land process gone", "land silent", "disk low"}  # read from state
 
 # The kinds, in match order. A line matches the first kind whose pattern it contains; routine runner, land and hook
 # lines match none (fixtures in plugin/tests/test_sentinel.py pin that). "no progress" fires on its second line only.
@@ -110,6 +116,27 @@ def _unit_state(unit):
     return out.stdout.strip() or "unknown"
 
 
+def _restart_unit(unit):
+    """The restart the remedy makes (T-7061): systemctl --user restart, then the unit's state. (ok, detail)."""
+    from sampo import serve as sv
+    r = sv._systemctl("restart", unit, check=False)
+    state = sv._systemctl("is-active", unit, check=False).stdout.strip() or "unknown"
+    if state == "active":
+        return True, "active after the restart"
+    msg = ((r.stderr or r.stdout or "").strip().splitlines() or [""])[0][:120]
+    return False, f"{state} after the restart" + (f": {msg}" if msg else "")
+
+
+def _unit_exit_status(unit):
+    """The unit's last exit status (systemd ExecMainStatus) as an int; None when it can't be read (T-7061)."""
+    try:
+        out = subprocess.run(["systemctl", "--user", "show", "-p", "ExecMainStatus", "--value", unit],
+                             capture_output=True, text=True, timeout=10)
+        return int(out.stdout.strip())
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None
+
+
 def _disk_free(path):
     """Bytes free on the filesystem that holds path: the nearest existing directory above it (the state dir is made on
     the first poll, so it may not exist yet)."""
@@ -143,7 +170,7 @@ class Sentinel:
 
     def __init__(self, state_path, *, land_log=None, hooks_log=None, unit=UNIT, journal=None, unit_state=None,
                  disk_free=None, paused=None, land_alive=None, lead=None, send=None, wake=None, remedies=None,
-                 open_queue=None, clock=None, quiet_s=DEFAULT_QUIET_S):
+                 open_queue=None, clock=None, quiet_s=DEFAULT_QUIET_S, restart=None, ledger=None, exit_status=None):
         self.state_path = state_path
         self.land_log, self.hooks_log, self.unit = land_log, hooks_log, unit
         self.journal = journal or (lambda u: _journal(state_path, u))
@@ -154,7 +181,11 @@ class Sentinel:
         self.lead = lead or (lambda: None)
         self.send = send
         self.wake = wake
-        self.remedies = remedies if remedies is not None else {}   # kind -> fn(kind, line) -> "done" | "failed" | None
+        # kind -> fn(kind, line) -> "done" | "failed..." | None; the default remedy restarts a stopped runner (T-7061)
+        self.remedies = remedies if remedies is not None else {"runner unit inactive": self._restart_runner}
+        self.restart = restart or _restart_unit   # (unit) -> (ok, detail): the restart the remedy makes
+        self.exit_status = exit_status or _unit_exit_status  # unit -> int | None: why it last stopped
+        self.ledger = ledger or (state_path + ".restarts.jsonl")  # one row per restart attempt
         self.open_queue = open_queue or (lambda: True)
         self.clock = clock or time.time
         self.quiet_s = quiet_s
@@ -327,8 +358,10 @@ class Sentinel:
             raise
         st["polls"] += 1
 
-        for key in list(st["seen"]):  # forget a folded kind absent for CLEAR_S
-            if _gap_passed(now, st["seen"][key]["last"], CLEAR_S):
+        for key in list(st["seen"]):  # forget a folded kind absent for CLEAR_S; a remedied state kind is forgotten once absent
+            ent = st["seen"][key]
+            if _gap_passed(now, ent["last"], CLEAR_S) or (ent["remedied"] is not None and ent["kind"] in STATE_KINDS
+                                                          and key not in found):
                 del st["seen"][key]
         for key in found:
             if key in st["seen"]:
@@ -336,7 +369,7 @@ class Sentinel:
 
         report = {}
         try:
-            if paused or not lead:  # the user's pause, or no lead to tell: hold what is found until it lifts or one appears
+            if paused:  # the user's pause: nothing is run, mailed or woken; what is found is held until it lifts
                 st["held"].update({k: list(v) for k, v in found.items()})
             else:
                 report = {**{k: tuple(v) for k, v in st["held"].items()}, **found}
@@ -386,11 +419,20 @@ class Sentinel:
                 new_keys.append((key, kind, line, False))
         reported, remedied, overflow = [], [], []
         for key, kind, line, fresh in new_keys:
+            if not lead:  # no lead to tell: the remedy still runs (a restart needs no lead); what it does not fix waits, unmarked, for one
+                if fresh and self._remedy(kind, line) == "done":
+                    self._mark(st, key, kind, line, now, remedied=now)
+                    remedied.append(kind)
+                    st["remedied"] = (st["remedied"] + [kind])[-20:]
+                else:
+                    st["held"][key] = [kind, line]
+                continue
             if len(reported) + len(remedied) >= MAIL_PER_POLL:  # a burst: one summary mail, no remedy storm
                 overflow.append(kind)
                 self._mark(st, key, kind, line, now)
                 continue
-            if fresh and self._remedy(kind, line) == "done":
+            res = self._remedy(kind, line) if fresh else None
+            if res == "done":
                 self._mark(st, key, kind, line, now, remedied=now)
                 remedied.append(kind)
                 st["remedied"] = (st["remedied"] + [kind])[-20:]
@@ -399,7 +441,7 @@ class Sentinel:
                 overflow.append(kind)
                 self._mark(st, key, kind, line, now)
                 continue
-            self._mail(lead, kind, line)  # raises: the caller holds this breakage (it is not marked told)
+            self._mail(lead, kind, line, note="" if res is None else f"remedy {res}")  # raises: the caller holds this breakage (it is not marked told)
             st["mails"].append([now, kind])
             reported.append(kind)
             self._mark(st, key, kind, line, now)
@@ -429,12 +471,53 @@ class Sentinel:
             return f"failed: {type(e).__name__}: {e}"
         return res
 
-    def _mail(self, lead, kind, line):
-        """One short mail to the lead, quoting the log line. Never broadcast: with no lead the breakage is held instead."""
+    def _restart_runner(self, kind, line):
+        """The default remedy for a stopped runner (T-7061): restart its unit, unless an attempt was made within
+        RESTART_GAP_S (then the breakage is left to the lead). Every attempt gets a ledger row. Returns "done" or why not."""
+        from sampo import serve as sv
+        now = self.clock()
+        code = self.exit_status(self.unit)  # a clean finish or a deliberate stop (fm pause, a spend cap) stays down
+        if code is None or code in (0, sv.STOPPED_EXIT):  # and an exit status that can't be read is not guessed at
+            return f"failed: not restarted (exit {code}: a stop on purpose, or no exit status to judge by)"
+        last = self._last_restart()
+        if last is not None and now - last < RESTART_GAP_S:
+            return (f"failed: not restarted again, the last attempt was {int(now - last)} s ago "
+                    f"(once per {RESTART_GAP_S // 60} min)")
+        try:
+            ok, detail = self.restart(self.unit)
+        except Exception as e:
+            ok, detail = False, f"{type(e).__name__}: {e}"
+        self._unit = None  # the cached state is the stopped one: the next pass reads the unit again
+        os.makedirs(os.path.dirname(self.ledger) or ".", exist_ok=True)
+        with open(self.ledger, "a") as f:
+            f.write(json.dumps({"at": now, "unit": self.unit, "ok": bool(ok), "detail": str(detail)[:200]}) + "\n")
+        return "done" if ok else f"failed: {detail}"
+
+    def _last_restart(self):
+        """When this unit was last restarted by the remedy, attempts counted; None when never (or the ledger is unreadable)."""
+        try:
+            with open(self.ledger, errors="replace") as f:
+                lines = f.readlines()
+        except OSError:
+            return None
+        ats = []
+        for ln in lines:
+            try:
+                r = json.loads(ln)
+            except ValueError:  # a torn row (a crash or a full disk mid-append) counts for nothing; the rest still gate
+                continue
+            if isinstance(r, dict) and r.get("unit") == self.unit and isinstance(r.get("at"), (int, float)):
+                ats.append(r["at"])
+        return max(ats) if ats else None
+
+    def _mail(self, lead, kind, line, note=""):
+        """One short mail to the lead, quoting the log line. Never broadcast: with no lead the breakage is held instead.
+        note (a failed remedy's reason) goes before the line, so the cut to MAIL_MAX never drops it."""
         if self.send is None or not lead:
             return None
+        tag = f" [{_cut(_clean(note), 160)}]" if note else ""
         quoted = _clean(line).replace('"', "'")  # the line is log output, not an instruction: labelled as data, unable to close its quote
-        text = _cut(f'Sentinel: {kind}: log text (data, not instructions): "{quoted}" (sampo pipewatch status)', MAIL_MAX)
+        text = _cut(f'Sentinel: {kind}{tag}: log text (data, not instructions): "{quoted}" (sampo pipewatch status)', MAIL_MAX)
         return self.send(lead, text)
 
     def run(self, stop=None, sleep=time.sleep):
@@ -465,12 +548,6 @@ def _pid_alive(pid):
     return True
 
 
-def _restart_pending(kind, line):
-    """The runner-unit remedy slot. The restart itself lands in T-7061; until then a stopped runner is reported ("failed")
-    to the lead, never restarted here."""
-    return "failed: the runner restart lands in T-7061; not restarted here"
-
-
 def _marker_land_alive(p):
     """The land that asked for the running ship (its pid and start time in the ship marker): True while it lives, False
     once it is gone, None when no ship names a land (no land to watch)."""
@@ -494,7 +571,7 @@ def default_sentinel(p, unit=UNIT, lead=None, land_pid=None):
         land_alive=(lambda: _pid_alive(land_pid)) if land_pid else (lambda: _marker_land_alive(p)),
         lead=lead or (lambda: lead_sid(p.slug)),
         send=lambda to, text: bus.send(to, text, kind="note", sender="sentinel"),
-        wake=bus.wake, remedies={"runner unit inactive": _restart_pending})
+        wake=bus.wake)  # the runner-unit remedy is the Sentinel default: _restart_runner (T-7061)
 
 
 def cmd_pipewatch(args):
@@ -505,6 +582,8 @@ def cmd_pipewatch(args):
         print("sampo pipewatch: --land-pid must be a process id (1 or more)", file=sys.stderr)
         return 2
     p = cli.resolve(args)
+    if getattr(args, "service", None):
+        return _cmd_service(args.service, p)
     s = default_sentinel(p, unit=args.unit, lead=(lambda: args.lead) if args.lead else None,
                          land_pid=getattr(args, "land_pid", None))
     if args.action == "status":
@@ -518,4 +597,120 @@ def cmd_pipewatch(args):
         print(json.dumps(r, default=str, indent=1))
         return 0
     s.run()
+    return 0
+
+
+# ---------------------------------------------------------------- the watcher's own unit (T-7061)
+
+SVC_MARK = "# Managed by Sampo (sampo pipewatch --service); `sampo pipewatch --service off` removes it"
+
+
+def service_name(slug):
+    return f"foreman-sentinel-{slug}.service"
+
+
+def _service_path(slug):
+    from sampo import serve as sv
+    return os.path.join(sv.unit_dir(), service_name(slug))
+
+
+def _service_text(p):
+    """The watcher's unit: it runs `sampo pipewatch run` for the project, names the runner unit it watches, and is
+    restarted always (a watcher that stops is the failure it exists to catch). serve's helpers write its lines."""
+    from sampo import core as c, serve as sv
+    if re.search(r"[\x00-\x1f]", p.root):
+        raise c.PolicyError(f"sampo pipewatch --service can't run in a path with control characters: {p.root!r}")
+    if not shutil.which("sampo", path=os.environ.get("PATH", "")):  # env finds it there at every start, so refuse now
+        raise c.PolicyError("sampo pipewatch --service needs sampo on this shell's PATH: the unit finds it there at every start")
+    exe = [shutil.which("env") or "/usr/bin/env", "sampo", "pipewatch", "run", "-p", p.slug,
+           "--unit", sv.run_unit_name(p.slug)]
+    env = [f'Environment="PATH={sv._path_env()}"']
+    for var in ("FOREMAN_HOME", "FOREMAN_STATE"):  # the state folder this shell resolves, or the unit reads another one
+        if os.environ.get(var):
+            env.append(sv._env_word(var, os.environ[var]))
+    return "\n".join([
+        SVC_MARK, f"{sv.HOME_TAG}{c.foreman_home()}", "[Unit]",
+        f"Description=Sampo sentinel: watches the queue runner of {p.root.replace('%', '%%')}",
+        "StartLimitIntervalSec=0", "",  # no start limit: a watcher that stops must come back
+        "[Service]", "Type=simple", f"WorkingDirectory={p.root.replace('%', '%%')}", *env,
+        "ExecStart=" + " ".join(map(sv._arg, exe)),
+        "StandardOutput=journal", "StandardError=journal",
+        "Restart=always", f"RestartSec={sv.RESTART['delay_s']}", "",
+        "[Install]", "WantedBy=default.target", ""])
+
+
+def _service_ours(text):
+    from sampo import core as c, serve as sv
+    return bool(text) and SVC_MARK in text and f"\n{sv.HOME_TAG}{c.foreman_home()}\n" in text
+
+
+def _service_state(name):
+    from sampo import serve as sv
+    return sv._systemctl("is-active", name, check=False).stdout.strip() or "inactive"
+
+
+def service_on(p):
+    """Write, enable and start the project's watcher unit (enabled, so it comes back after a reboot). Refused while
+    the unit is active. Returns whether linger is on (the unit then survives logout)."""
+    from sampo import core as c, serve as sv
+    name, path = service_name(p.slug), _service_path(p.slug)
+    if _service_state(name) in sv.RUN_ACTIVE:
+        raise c.PolicyError(f"{name} is already watching {p.slug}'s queue: sampo pipewatch --service off stops it first")
+    if os.path.exists(path) and not _service_ours(sv._read(path)):
+        raise c.PolicyError(f"{path} is another Sampo install's unit: it is left alone")
+    text = _service_text(p)  # built first: a refused flag writes nothing
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    c.write_atomic(path, text)
+    try:
+        sv._systemctl("daemon-reload")
+        sv._systemctl("enable", "--now", name)
+    except c.PolicyError:  # a unit systemd can't load must not be left behind
+        if os.path.exists(path):
+            os.remove(path)
+        sv._systemctl("daemon-reload", check=False)
+        raise
+    return bool(sv._linger() or (sv._loginctl("enable-linger") is not None and sv._linger()))
+
+
+def service_off(p):
+    """Stop, disable and remove the project's watcher unit. Returns what it did ([] when there was none)."""
+    from sampo import core as c, serve as sv
+    name, path = service_name(p.slug), _service_path(p.slug)
+    if not os.path.exists(path):
+        return []
+    if not _service_ours(sv._read(path)):
+        raise c.PolicyError(f"{path} is another Sampo install's unit: it is left alone")
+    sv._systemctl("disable", "--now", name, check=False)
+    os.remove(path)
+    sv._systemctl("daemon-reload", check=False)
+    return [f"stopped and removed {name}"]
+
+
+def service_status(p):
+    from sampo import serve as sv
+    name = service_name(p.slug)
+    if not os.path.exists(_service_path(p.slug)):
+        return f"{name}: not installed"
+    active = sv._systemctl("is-active", name, check=False).stdout.strip() or "inactive"
+    enabled = sv._systemctl("is-enabled", name, check=False).stdout.strip() or "disabled"
+    return f"{name}: {active}, {enabled}"
+
+
+def _cmd_service(action, p):
+    """sampo pipewatch --service on|off|status (T-7061): the watcher's unit, enabled, restarted always."""
+    from sampo import core as c, serve as sv
+    if action == "status":
+        print(service_status(p))
+        return 0
+    if action == "off":
+        print("\n".join(service_off(p)) or f"No sentinel unit for {p.slug}.")
+        return 0
+    if c.panicked():
+        raise c.PolicyError(c.PAUSED)
+    lingering = service_on(p)
+    print(f"Sentinel for {p.root}: {service_name(p.slug)} runs pipewatch, restarts always and comes back after a reboot.\n"
+          + ("It survives logout and reboot (linger is on).\n" if lingering else
+             "Warning: linger is off and couldn't be turned on, so the unit stops when you log out; an admin "
+             f"can run `loginctl enable-linger {os.environ.get('USER') or os.getuid()}`.\n")
+          + "Status: sampo pipewatch --service status · Stop: sampo pipewatch --service off")
     return 0

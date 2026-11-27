@@ -488,6 +488,22 @@ class BoardRun(RunCase):
         self.run_fm()
         self.assertEqual([c.find_brief(proj, t).status for t in (stuck, other)], ["blocked", "done"])
 
+    def test_a_timed_out_task_is_blocked_and_the_next_run_takes_the_next(self):
+        # round-two review: a session that hits the limit exits 1 and systemd restarts fm run every 30 s; without a
+        # block the same task came back each time, so the timeout quarantines it as the other stuck paths do
+        a, b = self.task("one"), self.task("two")
+        self.stub("claude", "sleep 5\n")
+        p = self.run_fm("--timeout", "0.02", check=False)
+        self.assertEqual(p.returncode, 1)
+        proj = c.find_project(self.repo)
+        stuck, other = (a, b) if c.find_brief(proj, a).status == "blocked" else (b, a)
+        self.assertEqual(c.find_brief(proj, stuck).status, "blocked")
+        self.assertIn("limit", c.find_brief(proj, stuck).section("Log"))
+        self.assertNotEqual(c.find_brief(proj, other).status, "blocked")
+        self.stub("claude", self.finisher)
+        self.run_fm()
+        self.assertEqual([c.find_brief(proj, t).status for t in (stuck, other)], ["blocked", "done"])
+
     def test_run_re_execs_once_under_systemd_inhibit(self):
         # a pass-through stub: --list answers, anything else drops its options and runs the command
         self.stub("systemd-inhibit", '[ "$1" = --list ] && exit 0\nwhile [ "${1#--}" != "$1" ]; do shift; done\n'
@@ -500,6 +516,13 @@ class BoardRun(RunCase):
         open(self.calls, "w").close()
         self.fm("run", env=self.env(FOREMAN_INHIBITED="1"))
         self.assertNotIn("--what", self.called(), "the guard stops a second re-exec")
+
+
+class RunPauseExit(ServeCase):  # a deliberate stop (fm pause --now) exits STOPPED_EXIT, which the unit does not retry
+    def test_a_paused_queue_run_exits_with_the_code_systemd_does_not_retry(self):
+        self.fm("pause", "--now", env=self.env())
+        p = self.fm("run", "--max", "1", check=False, env=self.env())
+        self.assertEqual(p.returncode, sserve.STOPPED_EXIT)
 
 
 class NightInstall(ServeCase):  # T-2357: night and tick timers staged, asked once, installed only after the user's yes

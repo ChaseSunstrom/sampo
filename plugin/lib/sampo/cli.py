@@ -7723,6 +7723,9 @@ def cmd_sentinel(args):
     one that fails captures a FIX naming its task; queued entries the filters or the guard refuse, or whose task is no
     longer done, are dropped unrun and counted."""
     p = resolve(args)
+    if getattr(args, "service", None):  # T-7061: the watcher's own unit, as sampo pipewatch --service
+        from sampo import sentinel
+        return sentinel._cmd_service(args.service, p)
     briefs = c.load_briefs(p, include_archive=True)
     done = sorted((b for b in briefs if b.status == "done"),
                   key=lambda b: str(b.meta.get("updated", "")), reverse=True)[:args.last]
@@ -11936,6 +11939,8 @@ def _build_parser(only=None):
 
     s = add("sentinel", cmd_sentinel, tier=("Internal (hooks and installer)", 1320), help="re-run the checks recent finished tasks passed; report what fails now")
     s.add_argument("--last", type=int, default=10, help="finished tasks to cover")
+    s.add_argument("--service", choices=["on", "off", "status"], help="the watcher's own systemd user unit (T-7061): the same "
+                   "as sampo pipewatch --service; without it this verb re-runs the checks")
     s.add_argument("--max", type=int, default=20, help="commands to run at most")
     s.add_argument("--timeout", type=float, default=120)
     s.add_argument("--bisect", action="store_true", help="find the commit that broke each failing check (git bisect in "
@@ -13402,6 +13407,8 @@ def _build_parser(only=None):
                    "live tmux session)")
     s.add_argument("--land-pid", type=int, metavar="PID", help="the land process to watch: mailed when it is gone while "
                    "lanes wait")
+    s.add_argument("--service", choices=["on", "off", "status"], help="the watcher's own systemd user unit (T-7061): on "
+                   "writes it enabled with Restart=always, so it survives logout and reboot; off removes it; status shows it")
     s = add("run", lazy("sampo.serve", "cmd_run"), tier=("Running elsewhere", 1150), help="work the queue in fresh claude -p sessions, one task each")
     s.add_argument("--max", type=int, default=10, help="tasks to finish before stopping")
     s.add_argument("--parallel", type=int, default=1, help="independent S/M tasks with disjoint scopes at once, each in "
