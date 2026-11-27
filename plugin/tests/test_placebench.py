@@ -91,6 +91,10 @@ class Placebench(ForemanTestCase):
         self.assertEqual(got["new one"].truth, "new")
         self.assertEqual((got["join one"].truth, got["join one"].rule), ("join", "join"))
 
+    def test_a_child_verdict_can_hit_a_child_row(self):
+        s = pb.score([row("new", "child", "child"), row("new", "new", "child")])
+        self.assertEqual((s["model_n"], s["model_hits"], s["rule_hits"]), (2, 1, 0))  # the verb the rule never yields
+
     def test_an_event_without_a_placed_record_is_no_row(self):
         c.log_event(self.p, "capture", task=self.open_host, data={"source": "user", "type": "FEATURE"})
         self.assertEqual(pb.rows(self.p), [])

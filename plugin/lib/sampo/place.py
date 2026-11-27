@@ -1,7 +1,9 @@
 """T-5011 (slice of T-4324): where a capture belongs. `place_capture(p, text, type_, scope)` gives one verdict for the
 text: new (a task of its own), join (a step or follow-up on an open task that covers it), merge (it is the same request
-as an open task of its type) or duplicate (a finished task already did it), with the task it names, the reason, the
-backend that decided and its probability.
+as an open task of its type), duplicate (a finished task already did it) or child (T-6495: the open big task that the join
+names, as the parent a child would go under; a model may pick it, the rule never does), with the task it names, the
+reason, the backend that decided and its probability. No caller in lib applies child yet: it is advice until a caller
+folds the capture under that big task (big.py adopt), so a child verdict files nothing by itself.
 
 The rule is today's word-overlap test (recall.near_tasks: the open task of this type, the open task of another type and
 the done task closest in title, plus the open awake task whose scope covers a file the text names) and it answers below
@@ -26,6 +28,7 @@ WHERE = {
     "join": "It belongs on an open task that covers it, as a step or follow-up there",
     "merge": "It is the same request as an open task of its type: fold it into that task",
     "duplicate": "A finished task already did this: it is not new work",
+    "child": "It belongs under a big open task that covers it: it is folded in as that task's child",
 }
 
 
@@ -62,6 +65,10 @@ def candidates(p, text, type_=None, scope=()):
         if best:
             b = min(best, key=lambda x: x[:5])[5]
             out["join"] = (b.id, b.title, f"open {b.id} covers a file it names ({_line(paths[0], 60)}): {_line(b.title)}")
+    if "join" in out:  # T-6495: an open big task takes the capture as its child (the fold, sampo big fold), the same task
+        big = c.find_brief(p, out["join"][0])
+        if big is not None and big.status in c.OPEN and c.is_big(big):
+            out["child"] = (big.id, big.title, f"open big {big.id} takes it as a child: {_line(big.title)}")
     return out
 
 

@@ -94,6 +94,20 @@ class Place(ForemanTestCase):
         got = self.place("The cancel button misaligns in plugin/lib/sampo/dialog.py", "FIX")
         self.assertEqual(got["where"], "new")
 
+    def test_a_big_open_task_that_takes_the_capture_also_offers_child(self):
+        text = "The cancel button misaligns in plugin/lib/sampo/dialog.py"
+        self.assertNotIn("child", place.candidates(self.p, text, "FIX"))  # T-0003 is S: a join, not a fold
+        b = c.find_brief(self.p, "T-0003")
+        b.meta["tier"] = "XL"
+        c.save_brief(self.p, b)
+        cands = place.candidates(self.p, text, "FIX")
+        self.assertEqual((cands["join"][0], cands["child"][0]), ("T-0003", "T-0003"))
+        stub = Stub("child", 0.93)
+        got = self.place(text, "FIX", stub=stub)
+        self.assertEqual((got["where"], got["target"], got["backend"]), ("child", "T-0003", "local-a"))
+        self.assertEqual(set(stub.calls[0]["choices"]), {"new", "join", "child"})
+        self.assertEqual(self.place(text, "FIX")["where"], "join")  # the rule's own verdict is unchanged
+
     def test_nothing_to_land_on_asks_no_model(self):
         stub = Stub("merge")
         got = self.place("Something nobody asked yet", stub=stub)
