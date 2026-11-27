@@ -1865,34 +1865,54 @@ def _start_words(p, lane, words=None):
     return got
 
 
+PACKED_REFS_MAX = 200_000  # lines of packed-refs _lane_head reads; a big monorepo has tens of thousands
+
+
+def _reg_open(path):
+    """T-7386 review: a regular file opened for reading as text, never waited on: a FIFO or device where a lane's git file
+    should be (a builder writes the lane) would hang a hook or the runner's pass. A final symlink is not followed (review:
+    the lane's files can't point the read elsewhere). Anything else raises OSError."""
+    fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | getattr(os, "O_NOFOLLOW", 0))
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise OSError(f"not a regular file: {path}")
+        return os.fdopen(fd, encoding="utf-8", errors="replace")
+    except BaseException:
+        os.close(fd)
+        raise
+
+
 def _lane_head(lane):
     """T-6158: the lane's HEAD commit read from its git files, no child (the memo's key: a fast-forward moves it, so the
     refusal it answered is gone at once). A worktree's .git is a file naming its git dir; HEAD there is a sha or a ref,
-    which is read from the git dir, then the common dir (a branch's ref lives there), then packed-refs. "" when unreadable."""
+    which is read from the git dir, then the common dir (a branch's ref lives there), then packed-refs. "" when unreadable,
+    or when any of them is not a regular file (_reg_open)."""
     try:
         gd = os.path.join(lane, ".git")
         if os.path.isfile(gd):
-            with open(gd, encoding="utf-8", errors="replace") as f:
-                gd = os.path.join(lane, f.read().strip().removeprefix("gitdir:").strip())
-        with open(os.path.join(gd, "HEAD"), encoding="utf-8", errors="replace") as f:
-            head = f.read().strip()
+            with _reg_open(gd) as f:
+                gd = os.path.join(lane, f.read(4096).strip().removeprefix("gitdir:").strip())
+        with _reg_open(os.path.join(gd, "HEAD")) as f:
+            head = f.read(4096).strip()
         if not head.startswith("ref:"):
             return head[:64]
         ref = head[4:].strip()
         common = gd
         try:
-            with open(os.path.join(gd, "commondir"), encoding="utf-8", errors="replace") as f:
-                common = os.path.join(gd, f.read().strip())
+            with _reg_open(os.path.join(gd, "commondir")) as f:
+                common = os.path.join(gd, f.read(4096).strip())
         except OSError:
             pass
         for d in (gd, common):
             try:
-                with open(os.path.join(d, ref), encoding="utf-8", errors="replace") as f:
-                    return f.read().strip()[:64]
+                with _reg_open(os.path.join(d, ref)) as f:
+                    return f.read(4096).strip()[:64]
             except OSError:
                 continue
-        with open(os.path.join(common, "packed-refs"), encoding="utf-8", errors="replace") as f:
-            for line in f:
+        with _reg_open(os.path.join(common, "packed-refs")) as f:
+            for n, line in enumerate(f):
+                if n >= PACKED_REFS_MAX:
+                    break  # review: a huge or endless file is not scanned on a hook's or the runner's path
                 sha, _, name = line.strip().partition(" ")
                 if name == ref:
                     return sha[:64]

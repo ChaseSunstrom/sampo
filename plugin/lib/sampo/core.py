@@ -9083,18 +9083,34 @@ def stall(outs):
     return "errors change each run (progress): take the smallest next step on the newest one"
 
 
+def andon_first(lane):
+    """T-0648/T-7386: the first line of the lane's ANDON.md, redacted and plain ("(empty)" for a blank one), or None when
+    the lane holds none. T-7386 review: a regular file only, never followed through a symlink (it would show a file outside
+    the lane in a prompt) and never waited on (a FIFO would hang the runner's pass): those read as none."""
+    import stat
+    try:
+        fd = os.open(os.path.join(lane, "ANDON.md"), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        return None
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return None
+        text = os.read(fd, 4000).decode("utf-8", errors="replace")
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+    first = next((x.strip() for x in text.splitlines() if x.strip()), "")
+    return plain(redact(first)) or "(empty)"
+
+
 def andons(briefs):
     """T-0648: [(task id, the andon's first line)] for open tasks whose lane holds an ANDON.md."""
     out = []
     for b in briefs:
         lane = b.meta.get("lane")
-        if lane and b.status not in CLOSED:
-            try:
-                with open(os.path.join(lane, "ANDON.md"), encoding="utf-8", errors="replace") as f:
-                    first = next((x.strip() for x in f.read(4000).splitlines() if x.strip()), "")
-            except OSError:
-                continue
-            out.append((b.id, plain(redact(first)) or "(empty)"))
+        if lane and b.status not in CLOSED and (first := andon_first(lane)) is not None:
+            out.append((b.id, first))
     return out
 
 

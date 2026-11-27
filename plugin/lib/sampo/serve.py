@@ -1398,8 +1398,9 @@ def _kept_lanes(p, skip):
                 and len(slanes._recoveries(b)) < slanes.RECOVERIES_MAX and _lane_has_work(p, path)):
             got.append((b, path))
             continue
-        if busy is False and b.status in ("active", "planned") and b.meta.get("lane"):
-            busy = slanes._cwds()  # T-7153: every cwd once per pass, only once an open lane needs the orphan test
+        if (busy is False and b.status not in ("blocked", "dropped") and b.meta.get("lane")
+                and os.path.isdir(b.meta["lane"])):
+            busy = slanes._cwds()  # T-7153/T-7386: every cwd once per pass, once any lane resume_cause judges is on disk
         why = slanes.resume_cause(p, b, slanes.UNREAD if busy is False else busy)  # T-7110: a park or dead end; T-7153: an orphan
         if not why:
             continue

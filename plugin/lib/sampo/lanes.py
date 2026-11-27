@@ -1714,14 +1714,65 @@ def orphaned(b, busy=UNREAD, now=None):
         return 0
     if bus.proc_state(b.meta.get("builder_proc")) in ("alive", "unknown") or pilotsig.held(b):
         return 0
+    return _lane_left(lane, busy, now)
+
+
+def _lane_left(lane, busy=UNREAD, now=None):
+    """T-7386: seconds a lane has sat with no process standing in it (`busy`: every cwd, UNREAD reads them, None is
+    unreadable: then nothing is left) and nothing in it newer than ORPHAN_QUIET_S, or 0. Shared by orphaned() and
+    resume_cause()'s take-back of a returned builder's uncommitted work."""
     busy = _cwds() if busy is UNREAD else busy
-    if busy is None:
-        return 0
-    root = os.path.realpath(lane)
-    if any(d == root or d.startswith(root + os.sep) for d in busy):
+    if busy is None or _occupied(lane, busy):
         return 0
     quiet = (time.time() if now is None else now) - _newest(lane, _git_quick)
     return quiet if quiet >= ORPHAN_QUIET_S else 0
+
+
+def _occupied(lane, busy):
+    """T-7386 review F2: whether a process's cwd (`busy`, already read) is the lane or under it. None (unreadable) is not
+    occupied: the caller decides what an unread list means."""
+    if not busy:
+        return False
+    root = os.path.realpath(lane)
+    return any(d == root or d.startswith(root + os.sep) for d in busy)
+
+
+RESUME_WHY_MAX = 600  # T-7386: what _set_resume keeps and the run's prompt shows of a take-back reason
+FINDING_LINE_MAX = 120
+
+
+def _asked_changes(b, lane, said):
+    """T-7386: the lane pilot handed the lane back with 'changes needed' (the exception that names the relay, or the plain
+    changes outcome) and the lane still stands at the tip it reviewed: nothing took the changes up. Positive evidence
+    only: no reviewed tip on record, or a git that fails, is no cause. HEAD is read from the git files (no child per lane
+    per pass); git runs only when they can't be read."""
+    if b.meta.get("pilot_outcome") not in ("exception", "changes") or "changes needed:" not in said:
+        return False
+    tip = str(b.meta.get("pilot_tip") or "")
+    if not tip:
+        return False
+    from sampo import hooks
+    if head := hooks._lane_head(lane):
+        return head == tip
+    head = _git_quick(lane, "rev-parse", "HEAD")
+    return not head.returncode and head.stdout.strip() == tip
+
+
+def _finding_lines(p, b, room):
+    """T-7386: the review's open findings (fixes_for), one short line each, as many as fit in `room` characters: the
+    resumed session reads them in its prompt, since `sampo lane fixes` needs a builder agent id a headless lane lacks."""
+    found = fixes_for(p, b)["findings"]
+    out, used, more = [], 0, len(f"+{len(found)} more findings (sampo task show {b.id})") + 3
+    for i, d in enumerate(found):
+        line = re.sub(r"\s+", " ", f"{d.get('severity') or ''} {d.get('file') or ''} ({d.get('lens') or ''}): "
+                                   f"{d.get('text') or ''}").strip()[:FINDING_LINE_MAX]
+        if used + len(line) + 3 + (more if i < len(found) - 1 else 0) > room:
+            if out or room >= more:
+                out.append(f"+{len(found) - i} more findings (sampo task show {b.id})")
+            break
+        out.append(line)
+        used += len(line) + 3
+    return out
 
 
 def resume_cause(p, b, busy=UNREAD):
@@ -1730,13 +1781,17 @@ def resume_cause(p, b, busy=UNREAD):
     'resolve gave up'), whatever the task's status. Never while a builder works the lane (a live pilot or claude, or a live
     builder that has not returned), nor over uncommitted work. The text is the resumed session's park reason and findings.
     T-7153: or an orphan (orphaned(): its builder gone without returning), taken back with its uncommitted work, which is
-    the dead builder's to continue; `busy` is every process's cwd, read once per pass by the caller."""
+    the dead builder's to continue; `busy` is every process's cwd, read once per pass by the caller.
+    T-7386: or the pilot's 'changes needed' hand-back at the tip it reviewed (_asked_changes), taken back with the review's
+    open findings; and a returned (or dead) builder's uncommitted work no longer pins a dead-ended lane once the lane is
+    left (_lane_left: no process in it, nothing new for ORPHAN_QUIET_S): the session continues from it. Any andon rides along."""
     from sampo import bus, pilotsig
     lane = b.meta.get("lane") or ""
     if b.status in ("blocked", "dropped") or not lane or not os.path.isdir(lane):
         return ""
     kind, _, arg = _stop(b)
     said = str(b.meta.get("pilot_reason") or "")
+    asked = False
     if kind in _STOP_KINDS and parked(b):
         why = f"the land parked the lane: {_STOP_KINDS[kind]}" + (f" ({str(arg)[:200]})" if arg else "")
     elif b.meta.get("pilot_outcome") == "exception" and "waiting for the builder's next commit" in said:
@@ -1748,21 +1803,42 @@ def resume_cause(p, b, busy=UNREAD):
         return (f"{ORPHAN_WHY} with nothing running in its lane for {quiet / 3600:.1f} h and never returned"
                 + (f" (its andon: {andon[:300]})" if andon else "")
                 + "; its uncommitted work, if any, is still in the lane: read `git status` and continue from it")
+    elif _asked_changes(b, lane, said):
+        asked = True
+        lenses = said.split("changes needed:", 1)[1].split("(", 1)[0].strip()[:80]
+        why = f"the lane pilot asked for changes ({lenses}) and nothing took them up"
     else:
         return ""
-    if pilotsig.held(b) or (not b.meta.get("builder_returned") and bus.proc_state(b.meta.get("builder_proc")) == "alive"):
+    proc = bus.proc_state(b.meta.get("builder_proc"))
+    if pilotsig.held(b) or (not b.meta.get("builder_returned") and proc == "alive"):
         return ""
+    busy = _cwds() if busy is UNREAD else busy  # read once here: _lane_left below reuses it
+    if _occupied(lane, busy):
+        return ""  # review F2: a process stands in the lane (a person's shell, a verify run): never taken from under it
     st = _git(lane, "status", "--porcelain", timeout=10)
-    if st.returncode or st.stdout.strip():  # git failed or timed out (124, 127): not known clean, so not resumed (fails closed)
-        return ""  # uncommitted work in the lane: a person's, or a builder's not yet returned
+    if st.returncode:  # git failed or timed out (124, 127): not known clean, so not resumed (fails closed)
+        return ""
+    dirty = bool(st.stdout.strip())
+    if dirty and not ((b.meta.get("builder_returned") or proc not in ("alive", "unknown")) and _lane_left(lane, busy)):
+        return ""  # uncommitted work someone may still be at: a person's, or a builder's not yet returned
     parts = [why]
+    if dirty:
+        parts.append("its builder left uncommitted work in the lane: read git status, keep what is good, finish and commit it")
+    andon = c.andon_first(lane)  # the task may be done: c.andons() skips closed ones
+    if andon:
+        parts.append(f"its andon: {andon[:200]} (decide it with your default, record it with sampo decide, "
+                     f"then run sampo lane andon in the lane)")
     if said:
-        parts.append(f"the pilot's findings: {said[:300]}")
+        parts.append(f"the pilot's findings: {said[:160 if asked else 300]}")
     if b.meta.get("postmerge_red"):
         parts.append(f"red classes: {str(b.meta['postmerge_red'])[:200]}")
     if b.meta.get("resolve_shape"):
         parts.append(f"conflict shape: {str(b.meta['resolve_shape'])[:60]}")
-    return "; ".join(parts)
+    if asked:
+        room = RESUME_WHY_MAX - len("; ".join(parts)) - len("; open findings: ")
+        if lines := _finding_lines(p, b, room):
+            parts.insert(1, "open findings: " + " / ".join(lines))
+    return "; ".join(parts)[:RESUME_WHY_MAX]
 
 
 def _moved_past(b, at, git):

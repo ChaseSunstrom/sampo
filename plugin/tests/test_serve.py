@@ -1064,6 +1064,183 @@ class DeadEndResume(LaneResume):
             self.assertNotIn(bad, prompt.split("took this lane back", 1)[1].split("Fix that", 1)[0], bad)
 
 
+RELAY = ("changes needed: adversary, edge after 1 fix round (1 fix round spent); marked changes_asked, not accepted: "
+         "sampo next names the relay")
+
+
+class ResumeCauseChanges(LaneResume):
+    """T-7386: the lane pilot's 'changes needed' hand-back (an exception that names the relay, or the plain changes outcome)
+    at the tip it reviewed, which nothing took up, is taken back by the runner with the review's open findings: before,
+    only 'waiting for the builder's next commit' was, and 20 such lanes held the files 137 queued tasks waited on."""
+
+    def asked(self, tid, path, outcome="exception", reason=RELAY, tip=None, **meta):
+        head = subprocess.run(["git", "-C", path, "rev-parse", "HEAD"], capture_output=True, text=True,
+                              check=True).stdout.strip()
+        self.mark(tid, path, pilot_outcome=outcome, pilot_reason=reason, pilot_tip=tip or head, **meta)
+        return c.find_project(self.repo)
+
+    def finding(self, p, tid, text, file="a.py:3", lens="adversary", sev="HIGH"):
+        c.log_event(p, "finding", task=tid, data={"lens": lens, "severity": sev, "file": file, "text": text,
+                                                  "verdict": "reported"})
+
+    def test_ResumeCauseChanges_a_relay_hand_back_at_the_reviewed_tip_is_taken_back_with_its_findings(self):
+        tid, path = self.lane("one")
+        p = self.asked(tid, path)
+        self.finding(p, tid, "the cap is never read after load")
+        self.assertEqual([(b.id, lane) for b, lane in sserve._kept_lanes(p, set())], [(tid, path)])
+        b = c.find_brief(p, tid)
+        self.assertEqual((b.status, b.meta.get("run_kept")), ("active", path))
+        prompt = sserve._prompt(p, b)
+        self.assertIn("asked for changes", prompt)
+        self.assertIn("the cap is never read after load", prompt, "the open finding, so the session needs no relay")
+        self.assertIn("a.py:3", prompt)
+
+    def test_ResumeCauseChanges_the_plain_changes_outcome_is_taken_back_too(self):
+        tid, path = self.lane("one")
+        p = self.asked(tid, path, outcome="changes",
+                       reason="changes needed: edge (not accepted; its clean lenses are recorded)")
+        self.assertEqual([b.id for b, _ in sserve._kept_lanes(p, set())], [tid])
+
+    def test_ResumeCauseChanges_a_lane_past_the_reviewed_tip_or_with_no_tip_is_not_taken(self):
+        tid, path = self.lane("one")
+        base = subprocess.run(["git", "-C", path, "rev-parse", "HEAD~1"], capture_output=True, text=True,
+                              check=True).stdout.strip()
+        p = self.asked(tid, path, tip=base)  # a commit after the review: the pilot reviews it next, nobody takes it
+        self.assertEqual(sserve._kept_lanes(p, set()), [])
+        b = c.find_brief(p, tid)
+        b.meta.pop("pilot_tip")
+        c.save_brief(p, b)
+        self.assertEqual(sserve._kept_lanes(p, set()), [], "no reviewed tip on record: no positive evidence")
+
+    def test_ResumeCauseChanges_the_head_is_read_from_git_files_and_a_fifo_there_is_never_waited_on(self):
+        from sampo import hooks
+        tid, path = self.lane("one")
+        head = subprocess.run(["git", "-C", path, "rev-parse", "HEAD"], capture_output=True, text=True,
+                              check=True).stdout.strip()
+        self.assertEqual(hooks._lane_head(path), head, "the tip compare needs no git child per lane per pass")
+        gd = subprocess.run(["git", "-C", path, "rev-parse", "--absolute-git-dir"], capture_output=True, text=True,
+                            check=True).stdout.strip()
+        os.replace(os.path.join(gd, "HEAD"), os.path.join(gd, "HEAD.kept"))
+        os.mkfifo(os.path.join(gd, "HEAD"))  # nothing writes it: a plain open would wait forever
+        t = time.time()
+        self.assertEqual(hooks._lane_head(path), "")
+        self.assertLess(time.time() - t, 2)
+
+    def test_ResumeCauseChanges_a_symlinked_head_or_a_packed_refs_past_its_cap_reads_nothing(self):
+        """Review LOW: the git files are opened without following a final symlink, and packed-refs is read up to
+        PACKED_REFS_MAX lines, so a lane a builder writes can't point the read elsewhere or make it scan without end."""
+        from sampo import hooks
+        tid, path = self.lane("one")
+        head = subprocess.run(["git", "-C", path, "rev-parse", "HEAD"], capture_output=True, text=True,
+                              check=True).stdout.strip()
+        subprocess.run(["git", "-C", path, "pack-refs", "--all"], check=True, capture_output=True)
+        self.assertEqual(hooks._lane_head(path), head, "a packed ref is read")
+        with mock.patch.object(hooks, "PACKED_REFS_MAX", 1):
+            self.assertEqual(hooks._lane_head(path), "", "a ref past the cap is not read")
+        gd = subprocess.run(["git", "-C", path, "rev-parse", "--absolute-git-dir"], capture_output=True, text=True,
+                            check=True).stdout.strip()
+        os.replace(os.path.join(gd, "HEAD"), os.path.join(gd, "HEAD.kept"))
+        os.symlink(os.path.join(gd, "HEAD.kept"), os.path.join(gd, "HEAD"))
+        self.assertEqual(hooks._lane_head(path), "", "a symlinked HEAD")
+
+    def test_ResumeCauseChanges_a_clean_lane_with_a_process_standing_in_it_is_not_taken(self):
+        """Review F2: a take-back never starts under a process whose cwd is in the lane (a person's shell, a verify run),
+        clean tree or not; an unreadable cwd list (None) does not hold a clean lane (T-7110's behaviour)."""
+        from sampo import lanes as slanes
+        tid, path = self.lane("one")
+        p = self.asked(tid, path)
+        root = os.path.realpath(path)
+        for there in (root, os.path.join(root, "sub")):
+            with mock.patch.object(slanes, "_cwds", return_value=[there]):
+                self.assertEqual(sserve._kept_lanes(p, set()), [], f"a process at {there}")
+        with mock.patch.object(slanes, "_cwds", return_value=[root + "-other"]):
+            self.assertEqual([b.id for b, _ in sserve._kept_lanes(p, set())], [tid], "a sibling dir is not the lane")
+
+    def test_ResumeCauseChanges_a_flood_of_findings_keeps_the_reason_within_the_prompt_budget(self):
+        from sampo import lanes as slanes
+        tid, path = self.lane("one")
+        p = self.asked(tid, path)
+        for i in range(30):
+            self.finding(p, tid, f"{i:02d} " + "x" * 400, file=f"f{i}.py:1")
+        why = slanes.resume_cause(p, c.find_brief(p, tid), [])
+        self.assertLessEqual(len(why), slanes.RESUME_WHY_MAX)
+        self.assertIn("asked for changes", why)
+        self.assertRegex(why, r"f\d+\.py:1", "at least one finding fits")
+        self.assertRegex(why, r"\+\d+ more findings", "the cut is said, never silent")
+
+
+class ResumeCauseDirty(LaneResume):
+    """T-7386: a returned builder's uncommitted work no longer pins a dead-ended lane forever: once nothing runs in the
+    lane and nothing in it changed for ORPHAN_QUIET_S, the runner takes it back and the session continues from that work.
+    A process standing in the lane, a recent change, or an unreadable process list still keeps it."""
+
+    def dirty(self, andon=None):
+        tid, path = self.lane("one")
+        p = ResumeCauseChanges.asked(self, tid, path)
+        with open(os.path.join(path, "wip.py"), "w") as f:
+            f.write("half = 1\n")
+        if andon:
+            with open(os.path.join(path, "ANDON.md"), "w") as f:
+                f.write(andon + "\n")
+        return p, tid, path
+
+    def kept(self, p, busy=(), quiet=7200):
+        from sampo import lanes as slanes
+        with mock.patch.object(slanes, "_cwds", return_value=None if busy is None else list(busy)), \
+                mock.patch.object(slanes, "_newest", return_value=time.time() - quiet):
+            return sserve._kept_lanes(p, set())
+
+    def test_ResumeCauseDirty_quiet_uncommitted_work_of_a_returned_builder_is_taken_back_with_a_note(self):
+        p, tid, path = self.dirty()
+        self.assertEqual([b.id for b, _ in self.kept(p)], [tid])
+        prompt = sserve._prompt(p, c.find_brief(p, tid))
+        self.assertIn("uncommitted work", prompt)
+        self.assertIn("asked for changes", prompt)
+
+    def test_ResumeCauseDirty_a_process_in_the_lane_recent_work_or_an_unread_list_keeps_it(self):
+        p, tid, path = self.dirty()
+        self.assertEqual(self.kept(p, busy=[os.path.join(os.path.realpath(path), "src")]), [], "a process stands in it")
+        self.assertEqual(self.kept(p, quiet=60), [], "work a minute old")
+        self.assertEqual(self.kept(p, busy=None), [], "an unreadable process list: nothing is judged left")
+        self.assertEqual(c.find_brief(p, tid).meta.get("run_kept"), None)
+
+    def test_ResumeCauseDirty_its_andon_is_carried_with_how_to_answer_it(self):
+        p, tid, path = self.dirty(andon="which config wins, the file or the flag")
+        self.assertEqual([b.id for b, _ in self.kept(p)], [tid])
+        prompt = sserve._prompt(p, c.find_brief(p, tid))
+        self.assertIn("which config wins, the file or the flag", prompt)
+        self.assertIn("lane andon", prompt)
+
+    def test_ResumeCauseDirty_a_fifo_or_symlinked_andon_reads_as_none_at_once(self):
+        p, tid, path = self.dirty()
+        andon = os.path.join(path, "ANDON.md")
+        os.mkfifo(andon)  # nothing ever writes it: an open or read that waits would hang the runner's pass
+        t = time.time()
+        self.assertIsNone(c.andon_first(path))
+        self.assertLess(time.time() - t, 2)
+        os.unlink(andon)
+        outside = os.path.join(os.path.dirname(os.path.realpath(path)), "outside-7386.txt")
+        with open(outside, "w") as f:
+            f.write("a line from outside the lane\n")
+        os.symlink(outside, andon)
+        self.assertIsNone(c.andon_first(path), "never followed out of the lane into a prompt")
+        self.assertEqual([b.id for b, _ in self.kept(p)], [tid])
+        self.assertNotIn("outside the lane", sserve._prompt(p, c.find_brief(p, tid)))
+
+    def test_ResumeCauseDirty_the_process_list_is_read_once_per_pass_for_done_lanes_too(self):
+        from sampo import lanes as slanes
+        p, tid, path = self.dirty()
+        tid2, path2 = self.lane("two")
+        ResumeCauseChanges.asked(self, tid2, path2)
+        with open(os.path.join(path2, "wip.py"), "w") as f:
+            f.write("half = 2\n")
+        with mock.patch.object(slanes, "_cwds", return_value=[]) as cwds, \
+                mock.patch.object(slanes, "_newest", return_value=time.time() - 7200):
+            got = sserve._kept_lanes(p, set())
+        self.assertEqual(sorted(b.id for b, _ in got), sorted([tid, tid2]))
+        self.assertEqual(cwds.call_count, 1, "one read per pass, not one per done lane")
+
+
 class ParkedResumeCap(LaneResume):
     def test_ParkedResumeCap_after_recoveries_max_resumes_the_task_is_blocked_with_the_diagnosis_and_never_started_again(self):
         from sampo import lanes as slanes
