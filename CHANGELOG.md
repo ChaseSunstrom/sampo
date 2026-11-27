@@ -10,6 +10,7 @@
 - **Moons at scale.** `sampo moons grow` fills a grid of 10,000 candidate moons, and a cheap-first funnel (dedupe, kill test, tier, novelty) and families cut them down to the few worth a moon page.
 
 ### Everything else
+- The 10% CPU goal is data now (plugin/data/cpu_budget.json): five surface shares, each line's calls per agent-hour measured from the event log and its CPU estimate, and a per-call CPU allowance the goal leaves each line; a malformed file is refused naming its key (T-5105).
 - Orphaned lanes: a lane whose builder stopped without returning is taken back by the queue runner (counted as a recovery, blocked with its diagnosis after 2) and reads stalled on the board instead of building forever (T-7153).
 - The watchdog measures builder-done to on-trunk hours and lanes landed per hour, counts stalled returns as censored hours, names the stage items sit in (parked, held, land, ship, runner idle) with its fix, and raises the stage's alarm when advice ran without moving the metric (T-6859).
 - The tower page's upload bar takes its duration and easing from the shared tokens, which clears the trunk's red Site and Tokens tests (T-6146).
