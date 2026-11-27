@@ -10,6 +10,7 @@
 - **Moons at scale.** `sampo moons grow` fills a grid of 10,000 candidate moons, and a cheap-first funnel (dedupe, kill test, tier, novelty) and families cut them down to the few worth a moon page.
 
 ### Everything else
+- Kalevala gen now snapshots the held-out scorecard and long-horizon row into the manifest and setup.md, select records the before/after in select.md and lineage, and each tower's pack names the weakest rows (T-5037).
 - Builders return their report as the final message at most 3000 characters, and a Write of a report file is refused with that shape (T-6162).
 - The lane pilot judges a declined fix round with one read-only reviewer: an upheld decline accepts the lane; a rejected one keeps changes_asked with the judge's reason (T-6570).
 - The review pilot now serves a lane whose task was closed inside the lane but not yet landed, so these lanes stop waiting forever at 'lane pilot: not started' (T-7414).
