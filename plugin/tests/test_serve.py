@@ -877,6 +877,88 @@ class FootprintCache(LaneFiles):
                         "an unknown footprint overlaps every task: fail closed")
 
 
+class ViaPilotReturn(LaneFiles):
+    """T-7377: the runner's return stamps the lane's tip as the SubagentStop return does (returned_tip), and a new session
+    on a lane pops the last run's return stamps first, as the local start does (lanes.py start)."""
+
+    def test_the_runs_return_stamps_the_lanes_tip(self):
+        self.task("lane", "a.py")
+        path = self.lane_with("T-0001", "a.py")
+        p = c.find_project(self.repo)
+        pilot = mock.Mock(_verb=lambda p, tid: {"outcome": "absent"})
+        self.assertIn("kept in", sserve._via_pilot(p, "T-0001", path, pilot))
+        head = subprocess.run(["git", "-C", path, "rev-parse", "HEAD"], capture_output=True, text=True,
+                              check=True).stdout.strip()
+        b = c.find_brief(p, "T-0001")
+        self.assertTrue(b.meta.get("builder_returned"))
+        self.assertEqual(b.meta.get("returned_tip"), head)
+
+    def test_the_tip_is_read_before_the_project_lock_is_taken(self):
+        # T-7377 review: git ran inside cli.mutate's callback, so every return held the project lock through a rev-parse
+        self.task("lane", "a.py")
+        path = self.lane_with("T-0001", "a.py")
+        p = c.find_project(self.repo)
+        from sampo import cli
+        from sampo import lanes as slanes
+        order, real_mutate, real_tip = [], cli.mutate, slanes.return_tip
+
+        def mutate(*a, **k):
+            order.append("mutate")
+            return real_mutate(*a, **k)
+
+        def tip(*a, **k):
+            order.append("tip")
+            return real_tip(*a, **k)
+        pilot = mock.Mock(_verb=lambda p, tid: {"outcome": "absent"})
+        with mock.patch.object(cli, "mutate", mutate), mock.patch.object(slanes, "return_tip", tip):
+            sserve._via_pilot(p, "T-0001", path, pilot)
+        self.assertEqual(order[:2], ["tip", "mutate"], order)
+
+    def test_a_new_session_clears_the_last_runs_return_stamps(self):
+        self.task("lane", "a.py")
+        p = c.find_project(self.repo)
+        b = c.find_brief(p, "T-0001")
+        b.meta.update(start_refused="x", builder_returned=c.now(), returned_tip="a" * 40)
+        c.save_brief(p, b)
+        self.assertTrue(sserve._clear_return(p, c.find_brief(p, "T-0001")))
+        b = c.find_brief(p, "T-0001")
+        for k in ("start_refused", "builder_returned", "returned_tip"):
+            self.assertNotIn(k, b.meta)
+
+    def test_a_brief_with_no_stamps_costs_no_lock(self):
+        self.task("lane", "a.py")
+        p = c.find_project(self.repo)
+        from sampo import cli
+        with mock.patch.object(cli, "mutate") as mutate:
+            self.assertTrue(sserve._clear_return(p, c.find_brief(p, "T-0001")))
+        mutate.assert_not_called()
+
+    def test_a_busy_lock_is_no_start_now(self):
+        self.task("lane", "a.py")
+        p = c.find_project(self.repo)
+        b = c.find_brief(p, "T-0001")
+        b.meta["builder_returned"] = c.now()
+        from sampo import cli
+        with mock.patch.object(cli, "mutate", side_effect=c.LockTimeout("busy")):
+            self.assertFalse(sserve._clear_return(p, b))
+
+
+class UnlandedBlocked(LaneFiles):
+    """T-7377: a blocked task's lane holds no files: 25 blocked lanes held 123 queued tasks off the pool for days. It
+    merges trunk first when it is recovered."""
+
+    def test_a_blocked_lanes_files_hold_no_task(self):
+        self.task("lane", "z.txt")
+        self.lane_with("T-0001", "a.py")
+        p = c.find_project(self.repo)
+        self.assertEqual(sserve._unlanded(p, c.load_briefs(p)), {"T-0001": ["a.py"]})
+        b = c.find_brief(p, "T-0001")
+        b.meta["status"] = "blocked"
+        c.save_brief(p, b)
+        sserve.LANE_FILES.clear()
+        self.assertEqual(sserve._unlanded(p, c.load_briefs(p)), {})
+
+
 class LaneResume(RunCase):
     """T-7110 helpers: a task with its own lane holding a commit, and the brief marks a land park or a pilot dead end leaves."""
 

@@ -9012,10 +9012,11 @@ class SpeedStandingAccept(ForemanTestCase):
                 self.assertIn("hooks.py", blocks[0])
 
     def test_a_module_a_hook_imports_lazily_is_on_the_hook_path(self):
-        # T-6168 review: hooks.py reaches the rest of sampo through lazy imports: a spawn in a reached module blocks
+        # T-6168 review: hooks.py reaches the rest of sampo through lazy imports: a spawn a reached module runs on
+        # import blocks (T-7377: one inside a function of it is a note, below)
+        diff = self.DIFF.replace(b"hooks.py", b"reports.py").replace(b"+    subprocess", b"+subprocess")
         with mock.patch.object(slanes, "hook_reach", lambda: frozenset({"hooks", "reports"})):
-            blocks, notes = slanes.speed_blocks(["plugin/lib/sampo/reports.py"],
-                                                self.DIFF.replace(b"hooks.py", b"reports.py"), "")
+            blocks, notes = slanes.speed_blocks(["plugin/lib/sampo/reports.py"], diff, "")
         self.assertEqual(len(blocks), 1, blocks)
 
     def test_a_builder_start_stall_or_a_full_suite_default_blocks_accept(self):
@@ -9170,14 +9171,18 @@ class SpeedStandingAccept(ForemanTestCase):
                 blocks, notes = slanes.speed_blocks(["plugin/lib/sampo/lanes.py"], head + body, "")
                 self.assertEqual(len(blocks), 1, blocks)
 
-    def test_a_child_process_in_the_builder_start_blocks_even_off_a_hook_path(self):
-        # T-6168 review: a child started on the start path (lanes.py) is a blatant slowdown though no hook reaches it
+    def test_a_child_process_in_a_lane_module_function_is_a_note_not_a_block(self):
+        # T-7377: lanes.py is 10k lines of git calls, most never on a builder's start; a child in one of its functions
+        # is named in a note (the land's hook bench times what merges), never a refusal; a sleep there still blocks
         diff = (b"diff --git a/plugin/lib/sampo/lanes.py b/plugin/lib/sampo/lanes.py\n"
                 b"--- a/plugin/lib/sampo/lanes.py\n+++ b/plugin/lib/sampo/lanes.py\n@@ -1,1 +1,2 @@\n x = 1\n"
                 b"+    subprocess.run(['git', 'status'])\n")
         with mock.patch.object(slanes, "hook_reach", lambda: frozenset({"hooks"})):
             blocks, notes = slanes.speed_blocks(["plugin/lib/sampo/lanes.py"], diff, "")
-        self.assertEqual(len(blocks), 1, blocks)
+        self.assertEqual(blocks, [])
+        self.assertEqual(len(notes), 1, notes)
+        self.assertTrue(notes[0].startswith("speed note:"), notes)
+        self.assertIn("lanes.py", notes[0])
 
     def test_the_full_suite_spelled_as_a_dict_or_an_int_default_blocks(self):
         # T-6168 review: {'full': True} and full=1 make the train run the full suite too
@@ -9199,6 +9204,120 @@ class SpeedStandingAccept(ForemanTestCase):
         with mock.patch.object(slanes, "hook_reach", lambda: frozenset({"hooks"})):
             blocks, notes = slanes.speed_blocks(["plugin/lib/sampo/hooks.py", "plugin/lib/sampo/newmod.py"], diff, "")
         self.assertTrue(any("newmod.py" in b for b in blocks), blocks)
+
+
+class SpeedNarrow(ForemanTestCase):
+    """T-7377: the hook reach is ~190 of 240 modules, so a child process in any function of them refused 32 lanes. A
+    spawn blocks where a hook surely pays it: in a hook or guard file, or at the top level of a module a hook imports
+    (it runs on import). One inside a function of a reached module is a note; the land's hook bench is the backstop."""
+
+    def diff(self, path, line):
+        return (f"diff --git a/{path} b/{path}\n--- a/{path}\n+++ b/{path}\n@@ -1,1 +1,2 @@\n x = 1\n"
+                f"+{line}\n").encode()
+
+    def speed(self, path, line, reach=frozenset({"hooks", "reports"})):
+        with mock.patch.object(slanes, "hook_reach", lambda: reach):
+            return slanes.speed_blocks([path], self.diff(path, line), "")
+
+    def test_a_spawn_inside_a_function_of_a_reached_module_is_a_note(self):
+        blocks, notes = self.speed("plugin/lib/sampo/reports.py", "    subprocess.run(['git', 'status'])")
+        self.assertEqual(blocks, [])
+        self.assertEqual(len(notes), 1, notes)
+        self.assertTrue(notes[0].startswith("speed note:"), notes)
+        self.assertIn("reports.py", notes[0])
+
+    def test_a_spawn_at_the_top_of_a_reached_module_blocks(self):
+        blocks, notes = self.speed("plugin/lib/sampo/reports.py", "subprocess.run(['git', 'status'])")
+        self.assertEqual(len(blocks), 1, blocks)
+
+    def test_a_spawn_anywhere_in_a_hook_or_guard_file_blocks(self):
+        for path in ("plugin/lib/sampo/hooks.py", "plugin/lib/sampo/guards.py", "plugin/lib/fmguard.py"):
+            with self.subTest(path=path):
+                blocks, notes = self.speed(path, "    subprocess.run(['git', 'status'])")
+                self.assertEqual(len(blocks), 1, blocks)
+
+    def test_fmguard_is_traced_for_the_modules_it_imports(self):
+        # fmguard sits beside sampo/, not in it: its imports were read as "" so its reach was empty
+        self.assertTrue(slanes._disk_text("fmguard"), "fmguard's text is read from plugin/lib")
+
+    def test_a_sleep_in_a_lane_module_function_still_blocks(self):
+        blocks, notes = self.speed("plugin/lib/sampo/lanes.py", "    time.sleep(30)")
+        self.assertEqual(len(blocks), 1, blocks)
+
+    def test_a_spawn_outside_any_reach_or_start_file_says_nothing(self):
+        self.assertEqual(self.speed("plugin/lib/sampo/doctor.py", "    subprocess.run(['true'])"), ([], []))
+
+    def in_tree(self, path, old, new, reach=frozenset({"hooks", "reports"})):
+        """T-7377 review: speed_blocks with the lane's tree: `new` written at `path`, the diff from `old` to it."""
+        root = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, root, True)
+        os.makedirs(os.path.join(root, os.path.dirname(path)), exist_ok=True)
+        with open(os.path.join(root, path), "w", encoding="utf-8") as f:
+            f.write(new)
+        d = os.path.join(root, "_d")
+        os.makedirs(d)
+        for name, text in (("a", old), ("b", new)):
+            with open(os.path.join(d, name), "w", encoding="utf-8") as f:
+                f.write(text)
+        body = subprocess.run(["git", "diff", "--no-index", "--no-color", "a", "b"], cwd=d, capture_output=True,
+                              text=True).stdout
+        diff = body.replace("a/a", f"a/{path}").replace("b/b", f"b/{path}")
+        with mock.patch.object(slanes, "hook_reach", lambda: reach):
+            return slanes.speed_blocks([path], diff.encode(), "", root=root)
+
+    def test_an_indented_spawn_at_module_level_of_a_reached_module_blocks(self):
+        # T-7377 review: 'if os.name == "posix":' then an indented run is module level: it runs on import
+        blocks, _ = self.in_tree("plugin/lib/sampo/reports.py", "import os\nx = 1\n",
+                                 "import os\nx = 1\nif os.name == 'posix':\n    subprocess.run(['git', 'status'])\n")
+        self.assertEqual(len(blocks), 1, blocks)
+
+    def test_a_one_line_def_at_column_0_is_a_note(self):
+        # T-7377 review: 'def probe(): return run(...)' starts at column 0 but its call runs only when called
+        blocks, notes = self.in_tree("plugin/lib/sampo/reports.py", "x = 1\n",
+                                     "x = 1\ndef probe(): return subprocess.run(['true'])\n")
+        self.assertEqual(blocks, [])
+        self.assertTrue(notes and notes[0].startswith("speed note:"), notes)
+
+    def test_a_default_value_that_spawns_runs_on_import_and_blocks(self):
+        blocks, _ = self.in_tree("plugin/lib/sampo/reports.py", "x = 1\n",
+                                 "x = 1\ndef f(head=subprocess.check_output(['git', 'rev-parse'])):\n    return head\n")
+        self.assertEqual(len(blocks), 1, blocks)
+
+    def test_a_file_that_does_not_parse_falls_back_to_column_0(self):
+        blocks, notes = self.in_tree("plugin/lib/sampo/reports.py", "x = 1\n",
+                                     "x = 1\ndef f(:\n    subprocess.run(['true'])\n")
+        self.assertEqual(blocks, [])
+        self.assertTrue(notes, notes)
+
+    def test_hook_scripts_seed_the_modules_they_import(self):
+        # T-7377 review: plugin/hooks/statusline imports budget inside a function; 'core as c' names core
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        with open(os.path.join(d, "statusline"), "w", encoding="utf-8") as f:
+            f.write("#!/usr/bin/env python3\ndef main():\n    from sampo import budget\n"
+                    "    from sampo import core as c, bus\n    import sampo.agents\n")
+        os.makedirs(os.path.join(d, "sub"))
+        self.assertEqual(slanes.hook_script_seeds(d), {"budget", "core", "bus", "agents"})
+        self.assertEqual(slanes.hook_script_seeds(os.path.join(d, "missing")), set())
+
+    def test_the_real_hook_scripts_reach_budget(self):
+        self.assertIn("budget", slanes.hook_script_seeds())
+
+    def test_a_module_a_lane_makes_a_hook_script_import_is_hook_side(self):
+        diff = ("diff --git a/plugin/hooks/statusline b/plugin/hooks/statusline\n--- a/plugin/hooks/statusline\n"
+                "+++ b/plugin/hooks/statusline\n@@ -1,1 +1,2 @@\n x = 1\n+    from sampo import newmod\n"
+                "diff --git a/plugin/lib/sampo/newmod.py b/plugin/lib/sampo/newmod.py\nnew file mode 100644\n"
+                "--- /dev/null\n+++ b/plugin/lib/sampo/newmod.py\n@@ -0,0 +1,1 @@\n+subprocess.run(['git', 'status'])\n")
+        files = ["plugin/hooks/statusline", "plugin/lib/sampo/newmod.py"]
+        with mock.patch.object(slanes, "hook_reach", lambda: frozenset({"hooks"})):
+            blocks, _ = slanes.speed_blocks(files, diff.encode(), "")
+        self.assertEqual(len(blocks), 1, blocks)
+        self.assertIn("newmod.py", blocks[0])
+
+    def test_guardrails_is_no_guard_file(self):
+        self.assertIsNone(slanes.SPEED_HOOK.search("plugin/lib/sampo/guardrails.py"))
+        self.assertTrue(slanes.SPEED_HOOK.search("plugin/lib/sampo/guards.py"))
+        self.assertTrue(slanes.SPEED_HOOK.search("plugin/lib/fmguard.py"))
 
 
 class SpeedGetattr(ForemanTestCase):

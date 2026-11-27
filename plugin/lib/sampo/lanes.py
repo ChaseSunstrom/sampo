@@ -1833,10 +1833,11 @@ def _ca_ended(p, b, git, fresh):
     return ok
 
 
-def return_tip(b):
+def return_tip(b, lane=None):
     """T-6305: the lane's tip at the moment its builder returned, stamped beside builder_returned (returned_tip). Commits
-    after it are judged by ancestry (_changes_asked_ended), never by their dates. "" when git can't say."""
-    lane = str(b.meta.get("lane") or "")
+    after it are judged by ancestry (_changes_asked_ended), never by their dates. "" when git can't say. T-7377 review:
+    `lane` names the worktree when the caller has it (read before a mutate, so git never runs under the project lock)."""
+    lane = str(lane or (b.meta.get("lane") if b is not None else "") or "")
     got = _git(lane, "rev-parse", "--verify", "-q", "HEAD", timeout=10) if lane else None
     tip = got.stdout.strip() if got is not None and got.returncode == 0 else ""
     return tip if re.fullmatch(r"[0-9a-f]{40,64}", tip) else ""
@@ -3779,7 +3780,9 @@ LANE_STAGES = ("brief_launch", "brief_return", "return_merged", "brief_merged") 
 LANE_OWN_STAGES = ("brief_launch", "brief_return")  # T-6168 review: the stages a lane's own work sets; the merge side waits on the train
 LANE_SHARED_STAGES = ("precheck", "gate", "land")  # T-6168 review: the train's stages, recorded on each merged lane it waited through
 HUNK_RANGE = re.compile(r"^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@")  # T-6168 review: a hunk's old and new line counts
-SPEED_HOOK = re.compile(r"(?i)(?:^|/)hooks?[a-z_]*\.py$|(?:^|/)hooks/|(?:^|/)guards?[a-z_]*\.py$")
+HUNK_START = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)")  # T-7377 review: a hunk's first line number in the new file
+SPEED_HOOK = re.compile(r"(?i)(?:^|/)hooks?[a-z_]*\.py$|(?:^|/)hooks/|(?:^|/)(?:fm)?guards?\.py$")  # T-7377: fmguard.py is the guard too; review: guardrails.py is not
+SPEED_HOOK_SCRIPTS = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "hooks")  # T-7377 review: plugin/hooks, whose scripts import sampo modules
 SPEED_COST = re.compile(r"(?i)\b(?:cost|tokens?|usd|cpu)\b[^;]*\d|\$\s?\d")  # T-6168: a cost figure on NUMBERS
 SPEED_PAIR = re.compile(r"\d[^;]*(?:→|->)[^;]*\d")  # T-6168: a measured before and after, both figures
 SPEED_BOUND = re.compile(r"(?i)\bbound\b[^.;]*\d[\d.,]*\s*(?:ms|s|secs?|seconds?|%|x|calls?|bytes?|kb|mb|lines?)\b")  # T-6168: a stated bound, with its figure and unit
@@ -3830,11 +3833,13 @@ def speed_review(files, numbers):
 
 def _disk_text(stem):
     """T-6168 review: a lib module's text on disk, '' when no module of the lib has that stem."""
-    try:
-        with open(os.path.join(_LIB, stem + ".py"), encoding="utf-8", errors="replace") as f:
-            return f.read()
-    except OSError:  # a name that is no module of this lib (a name from 'from sampo import x')
-        return ""
+    for d in (_LIB, os.path.dirname(_LIB)):  # T-7377: the guard (fmguard.py) sits one folder up, beside the sampo lib
+        try:
+            with open(os.path.join(d, stem + ".py"), encoding="utf-8", errors="replace") as f:
+                return f.read()
+        except OSError:  # a name that is no module of this lib (a name from 'from sampo import x')
+            continue
+    return ""
 
 
 def _reach_from(seeds, text_of):
@@ -3846,12 +3851,20 @@ def _reach_from(seeds, text_of):
         if stem in seen:
             continue
         seen.add(stem)
-        for m in SPEED_SAMPO_IMPORT.finditer(text_of(stem) or ""):
-            if m.group(3) or m.group(1):
-                todo.append(m.group(3) or m.group(1))
-            else:
-                todo += [x.strip() for x in m.group(2).split(",") if x.strip()]
+        todo += sorted(_sampo_imports(text_of(stem) or ""))
     return frozenset(seen)
+
+
+def _sampo_imports(text):
+    """T-7377 review: the sampo module stems `text` imports ('from sampo import a, b', 'from sampo.x import y',
+    'import sampo.x')."""
+    out = set()
+    for m in SPEED_SAMPO_IMPORT.finditer(text or ""):
+        if m.group(3) or m.group(1):
+            out.add(m.group(3) or m.group(1))
+        else:
+            out.update(x.split()[0] for x in m.group(2).split(",") if x.strip())  # 'core as c' names core
+    return out
 
 
 def hook_reach():
@@ -3859,8 +3872,64 @@ def hook_reach():
     import. Read from the lib on disk, once per process; a lane's own sources are added by _lane_reach."""
     if "stems" not in _REACH:
         have = {f[:-3] for f in os.listdir(_LIB) if f.endswith(".py")}
-        _REACH["stems"] = _reach_from(sorted({s for s in have if SPEED_HOOK.search(s + ".py")} | {"fmguard"}), _disk_text)
+        seeds = {s for s in have if SPEED_HOOK.search(s + ".py")} | {"fmguard"} | hook_script_seeds()
+        _REACH["stems"] = _reach_from(sorted(seeds), _disk_text)
     return _REACH["stems"]
+
+
+def hook_script_seeds(folder=None):
+    """T-7377 review: the sampo modules the hook scripts themselves import (plugin/hooks/hook, statusline, wait-timer:
+    'from sampo import budget' inside a function included), so a module only a hook script imports is hook-side."""
+    folder = folder or SPEED_HOOK_SCRIPTS
+    out = set()
+    try:
+        names = sorted(os.listdir(folder))
+    except OSError:
+        return out
+    for n in names:
+        try:
+            with open(os.path.join(folder, n), encoding="utf-8", errors="replace") as f:
+                text = f.read()
+        except OSError:  # a folder or an unreadable entry
+            continue
+        out |= _sampo_imports(text)
+    return out
+
+
+def _import_time_call_lines(text):
+    """T-7377 review: the line numbers holding a call Python runs on import: outside every function and lambda body (a
+    decorator, a default value, a class body and an indented 'if os.name == ...:' block run on import; a function's
+    body does not, a one-line 'def f(): return run(...)' included). None when the text does not parse."""
+    try:
+        tree = ast.parse(text)
+    except (SyntaxError, ValueError):
+        return None
+    out = set()
+
+    def visit(node, inside):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            for d in node.decorator_list:
+                visit(d, inside)
+            visit(node.args, inside)
+            if node.returns is not None:
+                visit(node.returns, inside)
+            for s in node.body:
+                visit(s, True)
+            return
+        if isinstance(node, ast.Lambda):
+            visit(node.args, inside)
+            visit(node.body, True)
+            return
+        if isinstance(node, ast.Call) and not inside:
+            out.update(range(node.lineno, (node.end_lineno or node.lineno) + 1))
+        for ch in ast.iter_child_nodes(node):
+            visit(ch, inside)
+
+    try:
+        visit(tree, False)
+    except RecursionError:  # a tree nested past the interpreter's limit: the caller falls back to the column-0 proxy
+        return None
+    return out
 
 
 def _lane_reach(files, added):
@@ -3873,6 +3942,9 @@ def _lane_reach(files, added):
             lane_text[stem] = lane_text.get(stem, "") + "\n" + body
     names = {str(f) for f in files or ()} | {cur for cur, _ in added}
     seeds = {os.path.basename(f)[:-3] for f in names if f.endswith(".py") and SPEED_HOOK.search(f)}
+    for cur, body in added:  # T-7377 review: a hook script (plugin/hooks/statusline) the lane makes import a sampo module
+        if "hooks/" in cur and not cur.endswith(".py"):
+            seeds |= _sampo_imports(body)
     return hook_reach() | _reach_from(seeds, lambda stem: _disk_text(stem) + lane_text.get(stem, ""))
 
 
@@ -3886,40 +3958,63 @@ def _hook_side(cur, reach=None):
     return os.path.basename(cur)[:-3] in (hook_reach() if reach is None else reach)
 
 
-def speed_blocks(files, diff, numbers):
+def speed_blocks(files, diff, numbers, root=None):
     """T-6168: (blocking findings, notes) of a lane's diff at accept. Three blatant slowdowns block. (2) and (3) pass with a
     note when the NUMBERS line states a measured cost win (a figure) and a bound (a figure); (1) never passes on the
-    builder's words (T-6168 review). (1) A child process
-    started or waited on in a file a hook can run (subprocess, Popen, os.system, aliases and from-imports of those,
-    communicate(), wait()), detached or not: a hook pays it on every call. (2) A sleep or a child process added to a lane's
-    start (lanes, lanepilot): a builder's start waits on it, on a hook path or not. (3) The full suite made a train's default (full=True in train, run,
-    selfgate): every train runs it. The diff is read by its hunks, so an added line that looks like a file header is
-    body; a noprefix or a coloured header still names its file. `diff` is the lane's diff (bytes)."""
+    builder's words (T-6168 review). (1) A child process started or waited on (subprocess, Popen, os.system, aliases and
+    from-imports of those, communicate(), wait()), detached or not, in a hook or guard file, or at the top level of a
+    module a hook imports: a hook pays it on every call. (2) A sleep added to a lane's start (lanes, lanepilot): a
+    builder's start waits on it. (3) The full suite made a train's default (full=True in train, run, selfgate): every
+    train runs it. T-7377: a child process inside a function of a module a hook reaches, or of a start file, is a
+    'speed note:', not a block: most of those functions no hook calls (a hook reaches ~190 of ~240 modules), and the
+    land's hook bench times the merged hooks and leaves out a lane that slows them. The diff is read by its hunks, so an
+    added line that looks like a file header is body; a noprefix or a coloured header still names its file. `diff` is
+    the lane's diff (bytes). T-7377 review: `root` is the lane's tree the diff ends at; with it, a reached module's
+    import-time lines are read from its parsed source (an indented module-level block runs on import, a one-line def
+    does not); without it, or when the file does not parse, an unindented line stands for one."""
     text = diff.decode("utf-8", "replace") if isinstance(diff, (bytes, bytearray)) else str(diff or "")
-    added, cur, old, new = [], "", 0, 0
+    added, lines_at, cur, old, new, lno = [], [], "", 0, 0, 0
     for ln in text.split("\n"):  # T-6168 review: splitlines also breaks on form feed, so a line git wrote whole was cut in two
         ln = _ANSI.sub("", ln)  # T-6168 review: a coloured diff wraps its lines in colour codes
         if old > 0 or new > 0:  # inside a hunk every line is body (T-6168 review: a '+++ b/x' content line is no header)
             if ln.startswith("+"):
                 new -= 1
                 added.append((cur, ln[1:]))
+                lines_at.append(lno)
+                lno += 1
             elif ln.startswith("-"):
                 old -= 1
             elif not ln.startswith("\\"):  # a context line (a space; an empty one git strips)
-                old, new = old - 1, new - 1
+                old, new, lno = old - 1, new - 1, lno + 1
             continue
         if ln.startswith("@@"):
             m = HUNK_RANGE.match(ln)
             old, new = (int(m.group(1) or 1), int(m.group(2) or 1)) if m else (0, 0)
+            s = HUNK_START.match(ln)
+            lno = int(s.group(1)) if s else 0
         elif ln.startswith("+++ "):
             path = ln[4:].split("\t")[0].strip('"')  # T-6168 review: diff.noprefix drops the b/ prefix
             cur = "" if path == "/dev/null" else (path[2:] if path.startswith("b/") else path)
         elif ln.startswith("diff --git"):
             cur = ""
     reach = _lane_reach(files, added)  # T-6168 review: the hook reach with the lane's own new modules, not the disk's alone
-    body_of = [(cur, body) for cur, body in added if HOT_PATH.search(cur) or _hook_side(cur, reach)]
+    body_of = [(cur, body, at) for (cur, body), at in zip(added, lines_at) if HOT_PATH.search(cur) or _hook_side(cur, reach)]
+    import_lines = {}  # T-7377 review: per file, the lines Python runs on import (None: no tree, or it does not parse)
+
+    def on_import(cur, body, at):
+        if cur not in import_lines:
+            src = None
+            if root and cur.endswith(".py") and not os.path.isabs(cur) and ".." not in cur.split("/"):
+                try:
+                    with open(os.path.join(root, cur), encoding="utf-8", errors="replace") as f:
+                        src = f.read()
+                except OSError:  # a deleted or unreadable file: the column-0 proxy below
+                    src = None
+            import_lines[cur] = _import_time_call_lines(src) if src is not None else None
+        got = import_lines[cur]
+        return body[:1] not in " \t" if got is None else at in got
     mods, names = set(SPEED_MODS), set()  # an alias or a from-import of a spawning module names more calls
-    for _, body in body_of:
+    for _, body, _at in body_of:
         for m in SPEED_IMPORT.finditer(body):
             if m.group(1) and m.group(1) in SPEED_MODS:
                 mods.add(m.group(2))
@@ -3937,21 +4032,30 @@ def speed_blocks(files, diff, numbers):
     if names:
         pats.append(rf"\b(?:{name_alt})\s*\(")
     spawn = re.compile("|".join(pats))
-    hits, stalls = [], []
-    for cur, body in body_of:
-        if spawn.search(body) and _hook_side(cur, reach):
+    hits, stalls, calls = [], [], []
+    for cur, body, at in body_of:
+        hook_file = bool(SPEED_HOOK.search(cur))
+        side = hook_file or _hook_side(cur, reach)
+        spawned = bool(spawn.search(body))
+        # T-7377: a hook file runs its lines on every call; a reached module runs only its import-time lines on import
+        if spawned and (hook_file or (side and on_import(cur, body, at))):
             hits.append(f"{cur}: {c.fit(body.strip(), 80)}")
-        elif (SPEED_STALL.search(body) or spawn.search(body)) and SPEED_START_FILE.search(cur):  # T-6168: a child a start waits on too
+        elif SPEED_STALL.search(body) and SPEED_START_FILE.search(cur):
             stalls.append(f"{cur}: {c.fit(body.strip(), 80)}")
         elif SPEED_SUITE.search(body) and SPEED_TRAIN_FILE.search(cur):
             stalls.append(f"{cur}: {c.fit(body.strip(), 80)}")
+        elif spawned and (side or SPEED_START_FILE.search(cur)):
+            calls.append(f"{cur}: {c.fit(body.strip(), 80)}")
+    call_notes = [f"speed note: {len(calls)} child process call(s) in functions a hook or a builder's start may run: "
+                  f"{'; '.join(calls[:3])} (not blocked: the land's hook bench times the merged hooks and leaves out a "
+                  "lane that slows them)"] if calls else []
     if hits:  # T-6168 review: a child on a hook path is paid on every call, so the builder's own figures never pass it
         return [f"speed: a child process on a hook path blocks accept (a hook pays it on every call): {hits[0]}; move the "
                 "work off the path (in the background, cached per tree, or bounded by a wall cap)"], []
     blocked = stalls
     if not blocked:
-        return [], []
-    what = "a sleep or a child process in a lane module a builder's start runs (lanes, lanepilot), or the full suite as a train default"
+        return [], call_notes
+    what = "a sleep in a lane module a builder's start runs (lanes, lanepilot), or the full suite as a train default"
     numbers = numbers() if callable(numbers) else numbers  # read (git) only once a blatant slowdown is in the diff
     nums = " ".join(str(numbers or "").split())
     # T-6168 review: the figures are the builder's own words, nothing here measures them: the pass is a note the reviewer
@@ -3960,9 +4064,9 @@ def speed_blocks(files, diff, numbers):
     if (any(SPEED_COST.search(cl) and SPEED_PAIR.search(cl) and SPEED_MEASURED.search(cl) for cl in clauses)
             and any(SPEED_BOUND.search(cl) for cl in clauses)):
         return [], [f"speed: {what} passes on its NUMBERS line ({c.fit(nums, 200)}; the figures are the builder's own, "
-                    f"not measured here): {blocked[0]}"]
-    return [f"speed: {what} blocks accept (a hook pays it on every call, a start waits on it, or every train runs the full "
-            f"suite): {blocked[0]}; give a measured cost win and a bound on the NUMBERS line, or move the work off the path"], []
+                    f"not measured here): {blocked[0]}"] + call_notes
+    return [f"speed: {what} blocks accept (a start waits on it, or every train runs the full suite): {blocked[0]}; give a "
+            f"measured cost win and a bound on the NUMBERS line, or move the work off the path"], call_notes
 
 
 def lane_stages(log, launched=None):

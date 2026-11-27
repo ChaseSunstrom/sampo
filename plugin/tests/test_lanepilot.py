@@ -3153,3 +3153,34 @@ class Parked(PilotCase):
         self.assertNotEqual(r["outcome"], "accepted", r)
         self.assertFalse(self.accepted())
         self.assertEqual(self.follow_ups(), [])
+
+
+class AcceptLine(unittest.TestCase):
+    """T-7377: the accept's own words come back, not its footer: a refusal ("T-… not accepted, nothing recorded: …") was
+    hidden behind the trailing "Next: …" line, so 32 refused lanes read as "exception: Next: sampo next"."""
+
+    def accept(self, rc, out, err=""):
+        with mock.patch.object(lanepilot.subprocess, "run", return_value=subprocess.CompletedProcess([], rc, out, err)):
+            return lanepilot._accept("T-0001", "/nonexistent")
+
+    def test_a_refusal_is_returned_over_the_footer(self):
+        rc, last = self.accept(1, "T-0001 not accepted, nothing recorded: the close would refuse this lane: speed: x\n"
+                                  "Next: sampo next\n")
+        self.assertEqual(rc, 1)
+        self.assertTrue(last.startswith("T-0001 not accepted"), last)
+
+    def test_a_refusal_on_stderr_is_returned_over_a_footer_on_stdout(self):
+        rc, last = self.accept(1, "Next: sampo next\n[Sampo: 1 task waits]\n", "sampo: lock busy (holder: fm lane land)\n")
+        self.assertIn("lock busy", last)
+
+    def test_an_accept_returns_its_last_own_line(self):
+        rc, last = self.accept(0, "T-0001 accepted: check started\nNext: sampo next\n")
+        self.assertEqual((rc, last), (0, "T-0001 accepted: check started"))
+
+    def test_a_run_that_printed_only_a_footer_returns_it(self):
+        self.assertEqual(self.accept(2, "Next: sampo next\n"), (2, "Next: sampo next"))
+
+    def test_a_last_stdout_line_with_no_newline_stays_apart_from_stderr(self):
+        # T-7377 review: stdout + stderr glued "…refused: xNext: sampo next" into one line when stdout had no newline
+        rc, last = self.accept(1, "T-0001 not accepted: x", "Next: sampo next\n")
+        self.assertEqual((rc, last), (1, "T-0001 not accepted: x"))

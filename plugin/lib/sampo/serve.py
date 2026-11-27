@@ -719,7 +719,7 @@ def _unlanded(p, every):
     if p.lane:  # only the main checkout merges
         return {}
     ids = set(c.finished_lanes(p, every, quiet_min=0))
-    done = [b for b in every if b.id in ids]
+    done = [b for b in every if b.id in ids and b.status != "blocked"]  # T-7377: a blocked lane lands nothing until unblocked
     if not done:
         return {}
     main = c.main_worktree(p.root) or p.root
@@ -1449,6 +1449,24 @@ def _mark_resume(p, tid, path):
     return c.find_brief(p, tid)
 
 
+RETURN_STAMPS = ("start_refused", "builder_returned", "returned_tip")  # T-7377: what a run's start and return leave on a brief
+
+
+def _clear_return(p, b):
+    """T-7377: clear the last run's start refusal and return stamps from b before a new session starts on it (a new
+    session is a new builder run, as lanes.py's start clears them for a local builder). True when cleared or none were
+    there (no lock taken); False when the project lock is busy, so the pool asks again later."""
+    stale = [k for k in RETURN_STAMPS if b.meta.get(k)]
+    if not stale:
+        return True
+    from sampo import cli
+    try:  # cleared before any lane is made: a busy lock then leaves no lane behind for the retry to duplicate (T-7053)
+        cli.mutate(p, b.id, lambda x: [x.meta.pop(k, None) for k in stale], None)
+    except c.LockTimeout:
+        return False
+    return True
+
+
 def _run_pool(p, args, models, log, skip, told, fit, n, left, fails=0):
     """T-3294: a rolling pool. Up to n tasks work at once, each a fresh session in its own lane (fm lane new); as soon
     as one ends the next compatible queued task starts (_batch with the lanes running), and a finished task's lane is
@@ -1474,11 +1492,8 @@ def _run_pool(p, args, models, log, skip, told, fit, n, left, fails=0):
     def start(b, kept=None):
         """True when b was dealt with (started, or skipped for good); False when the host is too loaded for a lane now.
         kept: the lane b already has with work (T-6442), resumed in place instead of a new one."""
-        if b.meta.get("start_refused"):  # T-7053: a refusal from an earlier run is not this session's
-            try:  # cleared before any lane is made: a busy lock then leaves no lane behind for the retry to duplicate
-                cli.mutate(p, b.id, lambda x: x.meta.pop("start_refused", None), None)
-            except c.LockTimeout:  # the project lock is busy: it keeps its place and the pool asks again, as for load
-                return False
+        if not _clear_return(p, b):  # the project lock is busy: it keeps its place and the pool asks again, as for load
+            return False
         if kept:
             path = lanes[b.id] = kept
         else:
@@ -1859,8 +1874,13 @@ def _via_pilot(p, tid, path, pilotsig, timing=None):
     and removes the lane); anything else keeps the lane and names why."""
     from sampo import cli
 
+    from sampo import lanes as slanes
+
+    tip = slanes.return_tip(None, lane=str(path))  # T-7377 review: read before the mutate, so git never runs under the project lock
+
     def back(x):  # T-6490: the run's session is the builder; only SubagentStop stamped this, so the gate refused every run lane
         x.meta["builder_returned"] = c.now()
+        x.meta["returned_tip"] = tip  # T-7377: the tip a SubagentStop return stamps (T-6305), so a fix round's commits are judged from it
         x.append_log("fm run: its session returned; the lane pilot reviews it")
     try:
         cli.mutate(p, tid, back, "run_return", {"lane": str(path)})

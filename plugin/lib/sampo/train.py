@@ -7197,7 +7197,8 @@ def _accept_gaps(b, path, main, rows, counted=(), p=None, tier_out=None):
     if names is None or diff is None:  # T-6168 review: fail closed: a diff git can't read is a hot path nobody checked
         speed = ["speed: the lane's diff can't be read, so its hot path wasn't checked (T-6168): accept again once git reads it"]
     else:
-        speed, speed_notes = lanes.speed_blocks(sorted(set(names.splitlines())), diff, lambda: lanes.lane_numbers(b))
+        speed, speed_notes = lanes.speed_blocks(sorted(set(names.splitlines())), diff, lambda: lanes.lane_numbers(b),
+                                                root=path)  # T-7377 review: the lane's files, parsed for import-time lines
     if tier_out is not None:
         tier_out["speed_notes"] = speed_notes
     if tier_out is not None:

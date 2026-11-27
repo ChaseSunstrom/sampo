@@ -2057,14 +2057,24 @@ def _hand_back(p, b, tip, asked_at, stuck, fixes, why, done, exc=False, tainted=
 
 
 def _accept(tid, main):
-    """(exit code, the last line the accept printed) of `sampo lane accept` run in the main checkout."""
+    """(exit code, the line that says what the accept did) of `sampo lane accept` run in the main checkout. T-7377: the
+    footer ('Next: …', '[Sampo: …]', '⚠ Needs you: …') is never that line; a failed accept gives its refusal or error
+    line, so a 'not accepted: the close would refuse this lane: speed: …' reaches the pilot's log, not 'Next: sampo next'."""
     try:
         r = subprocess.run([sys.executable, SAMPO, "lane", "accept", tid], cwd=main, capture_output=True, text=True,
                            timeout=ACCEPT_TIMEOUT, env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"})  # T-6194: no bytecode
     except subprocess.TimeoutExpired:
         return 124, f"sampo lane accept ran past {ACCEPT_TIMEOUT} s"
-    lines = [x.strip() for x in (r.stdout + r.stderr).splitlines() if x.strip()]
-    return r.returncode, (lines[-1][:300] if lines else "")
+    lines = [x.strip() for x in ((r.stdout or "") + "\n" + (r.stderr or "")).splitlines() if x.strip()]  # T-7377 review: a last stdout line with no newline stays its own line
+    said = [x for x in lines if not ACCEPT_FOOTER.match(x)] or lines
+    pick = said[-1] if said else ""
+    if r.returncode != 0:
+        pick = next((x for x in said if ACCEPT_REFUSAL.search(x)), pick)
+    return r.returncode, pick[:300]
+
+
+ACCEPT_FOOTER = re.compile(r"^(?:Next:|\[Sampo:|⚠ Needs you:)")  # T-7377: the reply footer every verb prints
+ACCEPT_REFUSAL = re.compile(r"(?i)\bnot accepted\b|\brefus|\berror\b|\bblocked\b|lock busy")  # T-7377: why an accept failed
 
 
 SETTLE_KINDS = ("pilot_review", "pilot_lens", "pilot_changes", "finding", "changes_asked")  # T-6588: the ledger lines a settle reads
