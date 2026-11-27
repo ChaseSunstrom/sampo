@@ -8593,6 +8593,44 @@ class SpeedStandingAccept(ForemanTestCase):
         with mock.patch.object(slanes, "hook_reach", lambda: frozenset({"hooks"})):
             blocks, notes = slanes.speed_blocks(["plugin/lib/sampo/hooks.py", "plugin/lib/sampo/newmod.py"], diff, "")
         self.assertTrue(any("newmod.py" in b for b in blocks), blocks)
+
+
+class SpeedGetattr(ForemanTestCase):
+    """T-7015: getattr on a spawning module refuses only when the attribute is a spawn name (run, Popen, system, spawn*,
+    exec*, fork*) or a name the check cannot read (a variable, a conditional). A constant such as O_NOFOLLOW or DEVNULL
+    is no child process, so a hook may read it."""
+
+    def hook_diff(self, line):
+        return (b"diff --git a/plugin/lib/sampo/hooks.py b/plugin/lib/sampo/hooks.py\n"
+                b"--- a/plugin/lib/sampo/hooks.py\n+++ b/plugin/lib/sampo/hooks.py\n@@ -1,1 +1,2 @@\n x = 1\n"
+                + b"+" + line.encode() + b"\n")
+
+    def test_a_constant_attribute_of_a_spawning_module_passes_the_hook_path(self):
+        for line in ('flags = getattr(os, "O_NOFOLLOW", 0)', 'null = getattr(subprocess, "DEVNULL")',
+                     'flags = getattr(os, "O_NOFOLLOW")'):
+            with self.subTest(line=line):
+                blocks, notes = slanes.speed_blocks(["plugin/lib/sampo/hooks.py"], self.hook_diff(line), "")
+                self.assertEqual(blocks, [], blocks)
+
+    def test_a_spawn_attribute_of_a_spawning_module_refuses(self):
+        for line in ('getattr(subprocess, "run")(["git", "status"])', 'getattr(os, "system")("git status")',
+                     'getattr(subprocess, "Popen")(["true"])', 'getattr(os, "spawnv")',
+                     'getattr(os, "execv")', 'getattr(os, "fork")', 'getattr(subprocess, "check_output")',
+                     'getattr(os, "posix_spawn")', 'getattr(os, "startfile")("x.exe")',
+                     'getattr(multiprocessing, "Manager")()', 'getattr(os, "_execvpe")(None, ["git"])',
+                     'getattr(subprocess, "__dict__")["run"](["git", "status"])'):
+            with self.subTest(line=line):
+                blocks, notes = slanes.speed_blocks(["plugin/lib/sampo/hooks.py"], self.hook_diff(line), "")
+                self.assertEqual(len(blocks), 1, blocks)
+
+    def test_a_dynamic_or_conditional_attribute_name_still_refuses(self):
+        for line in ("getattr(os, name, 0)", "getattr(subprocess, attr)",
+                     'getattr(os, "O_NOFOLLOW" if x else "system")'):
+            with self.subTest(line=line):
+                blocks, notes = slanes.speed_blocks(["plugin/lib/sampo/hooks.py"], self.hook_diff(line), "")
+                self.assertEqual(len(blocks), 1, blocks)
+
+
 class UsageCutoff(ForemanTestCase):
     """T-6221: a brand-new lane is refused when the weekly cap is projected inside the p90 brief-to-merge time plus 30 min;
     urgent work, a recovery or resume, --why, an unknown rate and a far cap still brief."""

@@ -3446,7 +3446,8 @@ SPEED_SPAWN_WORD = re.compile(r"(?:run|call|check_\w+|Popen|system|popen\w*|spaw
 SPEED_SPAWN = re.compile(r"\bsubprocess\.\w+\s*\(|\bPopen\s*\(|\bos\.(?:system|popen|waitpid|wait[34]?|spawn\w*|posix_spawn\w*|exec\w*|fork\w*)\s*\("
                          r"|\b(?:getoutput|getstatusoutput)\s*\(|\.communicate\s*\(|\.wait\s*\("
                          r"|\bmultiprocessing\.(?:Process|Pool)\s*\(|\bcreate_subprocess_\w+\s*\(|\bpty\.spawn\s*\("
-                         r"|\bgetattr\s*\(\s*(?:subprocess|os|multiprocessing|asyncio|pty)\b"  # T-6168 review: getattr(subprocess, 'Popen')
+                         r"|\bgetattr\s*\(\s*(?:subprocess|os|multiprocessing|asyncio|pty)\b\s*,"  # T-6168 review: a getattr of subprocess for Popen; T-7015: a constant name is no spawn
+                         r"(?!\s*[\"'][A-Z][A-Z0-9_]*[\"']\s*[,)])"  # T-7015: only an ALL-CAPS constant (O_NOFOLLOW, DEVNULL) is no child process; any other name refuses (a spawn word, startfile, Manager, _execvpe, __dict__, a variable, a conditional)
                          r"|\b__import__\s*\(\s*[\"'](?:subprocess|os|multiprocessing|asyncio|pty)[\"']"
                          r"|\bimportlib\.import_module\s*\(\s*[\"'](?:subprocess|os|multiprocessing|asyncio|pty)[\"']")  # T-6168: a hook path that starts or waits for a child
 SPEED_IMPORT = re.compile(r"\bimport\s+(\w+)\s+as\s+(\w+)|\bfrom\s+(\w+)\s+import\s+([\w ,*]+)")  # T-6168: an alias or a from-import of a spawning module names calls the pattern misses
