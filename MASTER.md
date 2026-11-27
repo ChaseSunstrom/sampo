@@ -138,6 +138,7 @@ One line per module, so two changes to different modules never touch the same li
 - `fmcore` (state, briefs, queue, intake, ledger, locks, audits; T-2015… [→ files-lib-5](docs/map/files-lib-5.md)
 - `fmcost` (`sampo burden`: Sampo's own cost per session and version from the… [→ files-lib-5](docs/map/files-lib-5.md)
 - `fmcpu` (T-3592: `sampo cpu`, this session's CPU from its cgroup by kind; the 10% goal self-check… [→ files-lib-5](docs/map/files-lib-5.md)
+- `fmcpubudget` (T-5105: shim for the old import path, kept for two releases (T-2742); the module is `sampo.cpubudget`, the 10% goal as data in `plugin/data/cpu_budget.json`) [→ files-lib-5](docs/map/files-lib-5.md)
 - `fmcritique` (T-1642: `sampo critique URL|FILE`, a computed-style census of the… [→ files-lib-5](docs/map/files-lib-5.md)
 - `fmdataproof`… [→ files-lib-5](docs/map/files-lib-5.md)
 - `fmdebug` (`sampo whyred --suspects`, `sampo whyred`, `sampo record`: a red… [→ files-lib-5](docs/map/files-lib-5.md)

@@ -1,0 +1,30 @@
+{
+  "goal_pct": 10,
+  "agents": 100,
+  "cores_basis": 16,
+  "shares": {"hooks": 35, "verbs": 25, "tests": 25, "merge": 10, "ui": 5},
+  "rates": {
+    "pre_tool_use": {"surface": "hooks", "per_agent_hour": 150.2},
+    "post_tool_use": {"surface": "hooks", "per_agent_hour": 32.5},
+    "pre_tool_use_native": {"surface": "hooks", "per_agent_hour": 0.0},
+    "verb": {"surface": "verbs", "per_agent_hour": 15.7},
+    "test_run": {"surface": "tests", "per_agent_hour": 15.1},
+    "lane_verb": {"surface": "merge", "per_agent_hour": 3.6},
+    "statusline": {"surface": "ui", "per_agent_hour": 0.0}
+  },
+  "estimates": {
+    "pre_tool_use": 63,
+    "post_tool_use": 63,
+    "pre_tool_use_native": 4,
+    "verb": 275,
+    "test_run": 330,
+    "lane_verb": 275,
+    "statusline": 575
+  },
+  "hot_verbs": [
+    ["task", "show"], ["task", "list"], ["task", "set"], ["task", "evidence"],
+    ["lane", "list"], ["lease", "take"], ["outline"], ["next"], ["state"], ["status"],
+    ["queue"], ["which"], ["sym"]
+  ],
+  "seeded_from": "events.jsonl 2026-11-22T16:04Z to 2026-11-25T15:20Z (71.3 h): 248.4 agent-hours (168.1 lead session, 80.3 subagent); per agent-hour: PreToolUse 37320 -> 150.2, PostToolUseValidate 8083 -> 32.5, sampo/fm Bash 3900 -> 15.7, run.py Bash 3753 -> 15.1, sampo lane Bash 905 -> 3.6; estimates: PreToolUse 63 ms CPU and sampo next 275 ms CPU and fm ui --json 575 ms CPU and the native PreToolUse 4 ms (T-3571 measured); test_run 330 ms is T-3667's per-test figure as a placeholder until T-5107's run cpu_s; statusline and native rates are 0 (no rows in events yet), so their surfaces have no allowance until measured"
+}
