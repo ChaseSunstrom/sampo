@@ -10,6 +10,7 @@
 - **Moons at scale.** `sampo moons grow` fills a grid of 10,000 candidate moons, and a cheap-first funnel (dedupe, kill test, tier, novelty) and families cut them down to the few worth a moon page.
 
 ### Everything else
+- Model bench: a night run never starts beside a moons grow (it takes the grow's lock too; a busy grow is a skipped row), and its decision and embedding calls take the local GPU turns that chat calls take (T-2886 criterion 5) (T-2886).
 - Accept's speed gate reads a no-start lane from where it left trunk, not origin's main, so trunk's hook-path code no longer refuses it (T-7325).
 - fm claude file no longer hangs on a FIFO swapped in after its check: it opens non-blocking and refuses any non-regular file (T-6328).
 - `card grow` asks the local writer for ideas in chunks of 5 instead of one call for the whole batch, and a proposal call that yields nothing now names its cause (empty list or unparsable reply) in the grow line (T-5863).

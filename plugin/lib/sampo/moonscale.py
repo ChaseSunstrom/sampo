@@ -897,19 +897,20 @@ def _anchor_text(xs):
                    f"{c.fit(_safe(x.get('with_this')), 160)}" for x in xs) + ("\n" if xs else "")
 
 
-def grow(p, target=None, batch=8, seed=0, max_calls=None, workers=None, think=None, local_only=False, keep=None):
+def grow(p, target=None, batch=8, seed=0, max_calls=None, workers=None, think=None, local_only=False, keep=None, _held=False):
     """Ask for `batch` moons per call, one thin cell at a time, until the store holds `target` rows (default: one batch
     more), max_calls calls are made, the budget says no, or FAILS calls in a row fail or bring nothing back.
     T-2893: `workers` calls run at once (default: the local profile's slots, else 1); only this thread writes rows.
     think False/True overrides the local profile's reasoning switch for the run.
-    T-3046 `keep` N: rounds of funnel and grow until N moons are kept at novelty (see _keep)."""
-    if keep is not None:
-        if target is not None:
-            raise ValueError("--keep counts kept moons and --target counts stored rows: give one")
-        return _keep(p, keep, batch=batch, seed=seed, max_calls=max_calls, workers=workers, think=think,
-                     local_only=local_only)
+    T-3046 `keep` N: rounds of funnel and grow until N moons are kept at novelty (see _keep). T-2886: the grow lock is
+    held through all of it, rounds and funnels included (`_held`: a round's own grow, run inside that lock)."""
+    if keep is not None and target is not None:
+        raise ValueError("--keep counts kept moons and --target counts stored rows: give one")
     try:
-        with grow_lock(p):  # one grow at a time; the store lock is then held only around each write (see add)
+        with (contextlib.nullcontext() if _held else grow_lock(p)):  # one grow at a time; the store lock is held only around each write (see add)
+            if keep is not None:
+                return _keep(p, keep, batch=batch, seed=seed, max_calls=max_calls, workers=workers, think=think,
+                             local_only=local_only)
             with store_lock(p, wait=LOCK_WAIT):  # T-3310: a store another funnel holds refuses the run at its start
                 pass
             return _grow(p, target, batch, seed, max_calls, workers, think, local_only)
@@ -1146,7 +1147,7 @@ def _keep(p, keep, **kw):
                     break
                 for wait in (*BACKOFF, None):  # T-3096: a busy local model gets waited out, then asked again
                     g = (funnel(p, max_calls=left, local_only=local_only) if job == "funnel"
-                         else grow(p, r["total"] + ROUND, max_calls=left, **kw))
+                         else grow(p, r["total"] + ROUND, max_calls=left, _held=True, **kw))
                     if job == "grow":  # every attempt's rows count, the failed ones too
                         r["total"] = g["total"]
                         for k in ("added", "kept", "rejected"):

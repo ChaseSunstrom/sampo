@@ -31,6 +31,7 @@ import urllib.parse
 from sampo import budget as sbudget
 from sampo import core as c
 from sampo import killsafe
+from sampo.models import bench_turns  # T-2886: the bench's decision and embedding calls take GPU turns (models.py)
 from sampo.louhi_scratch import _gen_grow, _scratch  # noqa: F401  (T-3290: moved to louhi_scratch; the names stay here)
 
 KINDS = ("bug", "vuln", "untested", "slow", "docs", "flaky", "dep", "vague", "ambiguous", "missing-tool", "none", "clean", "rank",
@@ -1091,7 +1092,7 @@ def _bench_decide(profile, rows, use, timeout, deadline=None):
         if streak >= BENCH_GIVE_UP:  # T-3093: down or hung: stop asking, count the rest as errors
             errors += len(rows) - i
             break
-        t0 = time.monotonic()
+        t0, w0 = time.monotonic(), models.gpu_waited()
         ans = None
         for k in range(BUSY_TRIES):
             try:
@@ -1105,7 +1106,7 @@ def _bench_decide(profile, rows, use, timeout, deadline=None):
             errors, streak = errors + 1, streak + 1
             continue
         streak = 0
-        ms.append(int((time.monotonic() - t0) * 1000))
+        ms.append(int((time.monotonic() - t0 - (models.gpu_waited() - w0)) * 1000))  # T-2886: a GPU-turn wait is not latency
         hit = ans["choice"] == truth
         hits += hit
         brier.append((ans["probability"] - hit) ** 2)
@@ -1130,13 +1131,13 @@ def _bench_embed(profile, pairs, timeout, deadline=None):
     norm = lambda v: sum(x * x for x in v) ** 0.5 or 1.0  # noqa: E731
     for i, (_, title, _) in enumerate(pairs):
         _past(deadline)
-        t0 = time.monotonic()
+        t0, w0 = time.monotonic(), models.gpu_waited()
         try:
             q = models.embed(profile, [title], timeout=timeout)[0]
         except models.ModelError:
             errors += 1
             continue
-        ms.append(int((time.monotonic() - t0) * 1000))
+        ms.append(int((time.monotonic() - t0 - (models.gpu_waited() - w0)) * 1000))  # T-2886: a GPU-turn wait is not latency
         if len(q) != len(docs[0]):
             errors += 1
             continue
@@ -1252,6 +1253,7 @@ def _bench_split(profs, local_only):
                   for x in profs if x not in keep]
 
 
+@bench_turns()
 def bench_models(p, decision=None, embedders=None, cap=BENCH_CAP, serving=None, generators=(), k=GEN_K, grow_fn=None,
                  funnel_fn=None, smith_fn=None, deadline=None, local_only=False):
     """T-2887: the decision arm (intake type and tier, from the raw request of every held-out closed task up to `cap`,
@@ -1864,7 +1866,7 @@ class ExamBusy(Exception):
 def _exam_lock(p, wait=0.0):
     """T-3487: one bench run at a time on this project, a flock on exam.lock with the holder's pid inside; the kernel drops
     it with the process. `wait` is the deadline in seconds to poll for it (0: refuse at once). A moons grow --keep never
-    holds it, so a bench runs beside a grow and the GPU stays busy."""
+    holds it; bench_night also takes the grow's own lock (T-2886 criterion 5), so a night bench never runs beside a grow."""
     os.makedirs(p.dir, exist_ok=True)
     fd = os.open(os.path.join(p.dir, EXAM_LOCK), os.O_CREAT | os.O_RDWR, 0o600)
     try:
@@ -1887,19 +1889,23 @@ def _exam_lock(p, wait=0.0):
 
 def bench_night(p, limit=None, **kw):
     """The $0 nightly rerun: bench_models under the exam lock (T-3487: one bench at a time, never the moons store's, so a
-    grow --keep runs beside it), then the promotion rule. A busy exam lock is a 'skipped' row (the last good rows stay); a
+    T-2886: and never beside a moons grow, which holds its grow lock, so a busy grow is a 'skipped' row, as a busy exam lock
+    is), then the promotion rule. A busy exam lock is a 'skipped' row (the last good rows stay); a
     down or hung backend is already an error row, which never replaces them. T-5377: a wall-clock deadline (`limit`
     seconds, BENCH_DEADLINE by default, under the night job's own timeout) cuts the run: what finished stays, and a
     skipped row names the backends not begun; the exit is clean, so the night's breaker never counts a cut as a failure.
     T-5376: it asks loopback or own=True profiles only (bench_models' local_only); every other one is a named 'skipped'
     row, never called. Returns bench_models' result (with `cut`), or {skipped, rows}."""
+    from sampo import moonscale
     gen = current_gen(p)
     try:
-        with _exam_lock(p):
+        # T-2886 criterion 5: never beside a moons grow, so the grow's own lock is held too (a grow asked meanwhile gets
+        # Busy at once, as a second grow does); a busy grow is a skipped row like a busy exam lock
+        with moonscale.grow_lock(p), _exam_lock(p):
             freeze_set(p)
             res = bench_models(p, deadline=time.monotonic() + (BENCH_DEADLINE if limit is None else limit),
                                **{**kw, "local_only": True})  # T-5376: nobody watches: no task text leaves the box or the user's own servers
-    except ExamBusy as e:
+    except (ExamBusy, moonscale.Busy) as e:
         row = {"run": time.strftime("m%Y%m%d-%H%M%S") + f"{time.time_ns() // 1_000_000 % 1000:03d}", "at": c.now(),
                "arm": "skipped", "use": "*", "backend": "*", "why": c.fit(str(e), 160), "gen": gen}
         path = c.bench_path(p)

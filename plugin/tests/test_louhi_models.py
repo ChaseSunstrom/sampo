@@ -157,6 +157,20 @@ class LouhiModels(ForemanTestCase):
         self.assertEqual(len(ids), len(set(ids)))
         self.assertFalse(os.path.exists(os.path.join(self.p.root, louhi.RETRIEVAL_VECTORS)), "the cache stays out of the repo")
 
+    def test_a_gpu_turn_wait_is_left_out_of_the_bench_latency(self):  # T-2886: the wait is not latency, so p50 goes negative
+        from unittest import mock
+        real = models.systemone
+
+        def waits(pr, *a, **k):  # a call that waited 2 s for a GPU turn, which the bench's timer must subtract
+            models._turns.waited = models.gpu_waited() + 2.0
+            return real(pr, *a, **k)
+
+        self.enterContext(mock.patch.object(models, "systemone", side_effect=waits))
+        self.run_bench()
+        typ = {(r["backend"], r["use"]): r for r in self.rows()}[("kev", "intake-type")]
+        self.assertLess(typ["p50_ms"], -1000)
+        self.assertGreater(typ["p50_ms"], -2001)
+
     def test_a_busy_529_is_retried_then_counted(self):
         self.srv.busy = 4  # models._post retries 3 times; the bench retries after it
         louhi.BUSY_WAIT, was = 0, models._sleep
@@ -265,6 +279,19 @@ class LouhiModels(ForemanTestCase):
             louhi.bench_night(self.p)
         self.assertEqual(asked, [])
         self.assertIn("far", [r["backend"] for r in self.rows() if r["arm"] == "skipped"])
+
+    def test_a_night_bench_never_runs_beside_a_moons_grow_and_logs_a_skipped_row(self):  # T-2886 criterion 5
+        from sampo import moonscale
+        near = self._remote_cast()[0]
+        asked = self._spy()
+        with moonscale.grow_lock(self.p):  # a grow holds its lock: the night's bench must not start beside it
+            res = louhi.bench_night(self.p, decision=[near], embedders=[])
+        self.assertEqual(asked, [])
+        self.assertEqual(res["rows"][0]["arm"], "skipped")
+        self.assertIn("grow", res["rows"][0]["why"])
+        self.assertEqual(self.rows()[-1]["arm"], "skipped")
+        louhi.bench_night(self.p, decision=[near], embedders=[])  # the lock is released with the grow: the bench runs again
+        self.assertIn("near", asked)
 
     def test_a_manual_bench_still_asks_a_remote_profile_and_a_skipped_row_leaves_the_others_fresh(self):  # T-5376
         far = self._remote_cast()[1]

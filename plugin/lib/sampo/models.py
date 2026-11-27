@@ -43,6 +43,7 @@ followed (urllib would carry the key to the new host). The key is read only from
 stripped, refused if it holds control characters, never sent over plain http to a host that isn't loopback, and
 scrubbed from every error; nothing here logs or writes it. A base_url with a user or password in it is refused.
 """
+import contextlib
 import datetime
 import fcntl
 import http.client
@@ -1068,12 +1069,31 @@ def _alive(pid):
     return True
 
 
+_turns = threading.local()  # T-2886: .bench (inside bench_models) and .waited (GPU-turn seconds this thread waited)
+
+
+@contextlib.contextmanager
+def bench_turns():
+    """T-2886 criterion 5: inside the bench, its decision (/systemone) and embedding (/embeddings) calls take GPU turns
+    too; outside it (a moons grow's novelty embeddings) they don't. A decorator too: bench_models wears it."""
+    prev, _turns.bench = getattr(_turns, "bench", False), True
+    try:
+        yield
+    finally:
+        _turns.bench = prev
+
+
+def gpu_waited():
+    """Seconds this thread has waited for a GPU turn so far: a bench latency timer leaves them out (T-2886)."""
+    return getattr(_turns, "waited", 0.0)
+
+
 def _turn_url(url):
     """T-3597: whether url is a chat call to the local Ollama (LOCAL's port on loopback), so it takes GPU turns."""
     try:
         u, port = urllib.parse.urlsplit(url), urllib.parse.urlsplit(dict(LOCAL).get("ollama") or "").port
-        return bool(port) and u.port == port and is_loopback(u.hostname or "") and \
-            u.path.endswith(("/chat/completions", "/api/chat"))
+        paths = ("/chat/completions", "/api/chat") + (("/embeddings", "/systemone") if getattr(_turns, "bench", False) else ())
+        return bool(port) and u.port == port and is_loopback(u.hostname or "") and u.path.endswith(paths)
     except ValueError:
         return False
 
@@ -1197,7 +1217,11 @@ def _post(url, body, headers, timeout, key):
     skipped BAD_S s box-wide (T-3599: each try was a llama-server start)."""
     model = body.get("model") if _turn_url(url) else None
     model = _norm(model) if isinstance(model, str) and model else None
-    me, learn = _gpu_take(url, model, timeout) if model else (None, False)
+    me, learn = None, False
+    if model:
+        t0 = time.monotonic()
+        me, learn = _gpu_take(url, model, timeout)
+        _turns.waited = gpu_waited() + time.monotonic() - t0
     bad = None
     try:
         return _send(url, body, headers, timeout, key)

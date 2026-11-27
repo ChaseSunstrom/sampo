@@ -221,7 +221,12 @@ class Turns(Case):
     def test_other_servers_and_paths_take_no_turns(self):
         self.assertTrue(m._turn_url(self.o.url + "/chat/completions"))
         self.assertTrue(m._turn_url(self.o.url[:-3] + "/api/chat"))
-        self.assertFalse(m._turn_url(self.o.url + "/embeddings"))
+        self.assertFalse(m._turn_url(self.o.url + "/embeddings"))  # T-2886: a moons grow's embeddings take no turn
+        self.assertFalse(m._turn_url(self.o.url[:-3] + "/systemone"))  # ...nor a bench's, outside the bench
+        with m.bench_turns():  # T-2886 criterion 5: inside the bench, its decision and embedding calls take turns
+            self.assertTrue(m._turn_url(self.o.url + "/embeddings"))
+            self.assertTrue(m._turn_url(self.o.url[:-3] + "/systemone"))
+            self.assertTrue(m._turn_url(self.o.url + "/chat/completions"))
         self.assertFalse(m._turn_url("http://127.0.0.1:1/v1/chat/completions"))
         self.assertFalse(m._turn_url("https://api.example.com/v1/chat/completions"))
 

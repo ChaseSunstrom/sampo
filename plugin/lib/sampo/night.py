@@ -136,7 +136,7 @@ def jobs(p, warn=None):
                                    "--local-only"], 0.0))  # kept across the grids, a local writer only, up to 30,000
     from sampo import louhi, models
     if not meta.get("sensitive") and moonscale._local(False) and louhi.bench_due(p):  # T-3093: free: once a Rune generation
-        out.append(("model bench", ["exam", "models", "run", "--night"], 0.0))  # T-3487: its own exam lock; it runs beside a grow
+        out.append(("model bench", ["exam", "models", "run", "--night"], 0.0))  # T-3487: its own exam lock; T-2886: it takes the grow's lock too, so a busy grow skips it
     gap_run = None if meta.get("sensitive") or budget.degrade(p) or not models.claude_on(p) else louhi.gap_pending(p)  # T-5584
     if gap_run:  # T-3930: Haiku on the held-out split a local profile answered, at most weekly (reused inside 7 days)
         out.append(("frontier gap", ["exam", "gap", gap_run, "--ref"], budget.estimate("exam-arm", 3, 0.5)))

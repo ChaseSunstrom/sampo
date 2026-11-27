@@ -1433,6 +1433,28 @@ class KeepGrow(_Moons):  # T-3046: the goal counts kept moons, so grow and the f
             r = self.ms.grow(self.p, keep=100, local_only=True)
         self.assertEqual((r["stopped"], r["survivors"], r["rounds"]), ("stalled", 0, 3))
 
+    def test_keep_holds_the_grow_lock_through_its_rounds(self):  # T-2886: a night bench never runs beside a grow --keep
+        from sampo import models
+        held = []
+
+        def probe(*a, **kw):  # a round's funnel or grow: is the grow lock free to another grow right now?
+            try:
+                with self.ms.grow_lock(self.p):
+                    held.append("free")
+            except self.ms.Busy:
+                held.append("busy")
+            return {"calls": 0, "added": 0, "kept": 0, "rejected": 0, "reasons": {}, "models": {}, "stopped": "",
+                    "error": "", "total": 0}
+
+        def grow_probe(*a, **kw):
+            probe()
+            return {"calls": 1, "added": 0, "kept": 0, "rejected": 0, "reasons": {}, "models": {}, "stopped": "",
+                    "error": "", "total": 0}
+        with mock.patch.object(self.ms, "funnel", side_effect=probe), mock.patch.object(self.ms, "_grow", side_effect=grow_probe), \
+                mock.patch.object(models, "embed", side_effect=AssertionError):
+            self.ms.grow(self.p, keep=1, max_calls=1, local_only=True)
+        self.assertEqual(held, ["busy", "busy"])
+
     def test_keep_with_target_is_refused(self):
         r = self.fm("moons", "grow", "--keep", "5", "--target", "9", check=False)
         self.assertNotEqual(r.returncode, 0)
