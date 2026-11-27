@@ -47,6 +47,7 @@ SCAN_LOCK = "targets.lock"  # the project's: one derive at a time; a refresh tha
 FILED_FILE = "targets-filed.json"  # the project's: when each target last filed a capture (a record, not a brief's title)
 FILED_LOCK = "targets-filed.lock"
 FILE_GAP_S = DAY_S  # a target files at most once in this long, whatever became of its capture (folded, held, refused)
+CPU_PERIOD_S = 3600  # T-5736 review: the CPU reading walks up to 400 run records and 7 days of the ledger: redone this often, reused before
 HEAVY_FILE = "targets-heavy.json"  # the project's: what refresh_heavy() read, each value with the time it was read
 HEAVY_LOCK = "targets-heavy.lock"  # one heavy run at a time per project; a run that finds it held does nothing
 HEAVY_SPAWN = "targets-heavy.spawned"  # when refresh() last started the detached run (a number, the clock it was given)
@@ -56,7 +57,8 @@ READER_BUDGET_S = 90  # one heavy reader's own deadline: a reader still going th
 STALE_X = 4  # a heavy value older than this many of its periods is "unmeasured", not a stale ok
 LIGHT_STALE_S = 6 * 3600  # a derived value (targets.json) older than this is "unmeasured": refresh() redoes them every CACHE_S
 SOURCES = {"accept_to_merge": "the ledger scan", "rework_rounds": "the ledger scan",
-           "tokens_per_change": "the cost cache", "sampo_vs_bare": "the bench results"}  # what each derived value is read from
+           "tokens_per_change": "the cost cache", "sampo_vs_bare": "the bench results",
+           "cpu_per_lane": "the run records and the ledger"}  # what each derived value is read from
 PUSH_MAX = 5000  # git commits push_lag reads (the newest of the trunk's, the oldest of cherry's); more is "at least"
 STEER_FRESH_S = DAY_S  # the steer meter's newest row must be this recent, else its record has stopped and there is no rate
 STEER_MIN_SPAN_S = DAY_S  # a rate over less than a day is no rate: the span is at least this
@@ -94,6 +96,12 @@ def _read(path):
     except (OSError, ValueError):
         return None
     return d if isinstance(d, dict) else None
+
+
+def _values(p):
+    """The project's derived values (targets.json's values), {} when there are none."""
+    v = (_read(os.path.join(p.dir, "targets.json")) or {}).get("values")
+    return v if isinstance(v, dict) else {}
 
 
 def _fresh(d, now):
@@ -447,8 +455,15 @@ def _tokens_reader(p, now):
 
 
 READERS = {"usage_run_out": usage_run_out, "cpu": cpu_pct,
-           **{k: _derived(k) for k in ("accept_to_merge", "rework_rounds", "sampo_vs_bare")},
+           **{k: _derived(k) for k in ("accept_to_merge", "rework_rounds", "sampo_vs_bare", "cpu_per_lane")},
            **{k: _heavy_reader(k) for k in HEAVY}, "tokens_per_change": _tokens_reader}
+
+
+def largest_cpu_share(p):
+    """T-5736: (bucket, % of the recorded plus unattributed CPU per merged lane) from the last refresh, or None: where the
+    pipeline's CPU goes, so a ranking of pipeline fixes can put the biggest share first. One small file, no scan."""
+    v = _values(p).get("cpu_largest")
+    return (v[0], float(v[1])) if isinstance(v, list) and len(v) == 2 and isinstance(v[0], str) and _num(v[1]) else None
 
 
 # ----- refresh: the scans, once per CACHE_S -----
@@ -495,6 +510,26 @@ def _derive(p, now):
             if len(priced) < len(landed):
                 notes["tokens_per_change"] = (f"{len(landed) - len(priced)} of {len(landed)} landed changes had no cost "
                                               "and are left out")
+    try:  # T-5736: core-min per landed lane over 7 days, and the biggest part of it (the run records and the ledger, no transcript scan)
+        from sampo import measure
+        prev = _values(p)
+        if _finite(prev.get("cpu_at")) and 0 <= now - prev["cpu_at"] < CPU_PERIOD_S:  # walked an hour ago: reuse it, not every CACHE_S
+            values.update({k: prev[k] for k in ("cpu_per_lane", "cpu_line", "cpu_largest", "cpu_at") if k in prev})
+            if isinstance(prev.get("notes"), dict) and isinstance(prev["notes"].get("cpu_per_lane"), str):
+                notes["cpu_per_lane"] = prev["notes"]["cpu_per_lane"]
+        else:
+            rep = measure.cpu_per_lane(p, 7, now, turns=False)
+            values["cpu_at"] = now
+            if rep["lanes"]:
+                values["cpu_per_lane"] = rep["core_min_per_lane"]
+                values["cpu_line"] = measure.status_text(rep)
+                if rep["largest"]:
+                    values["cpu_largest"] = [rep["largest"]["name"], rep["largest"]["share_pct"]]
+                    notes["cpu_per_lane"] = (f"largest share: {rep['largest']['name']} {rep['largest']['share_pct']:g}%"
+                                             + (f" (machine total: {rep['total_source']})" if rep["total_source"] else
+                                                " (no machine total, so recorded CPU only)"))
+    except (OSError, ValueError, KeyError, TypeError, ZeroDivisionError, AttributeError):
+        pass  # the reading stays unmeasured
     if notes:
         values["notes"] = notes
     ratio = _bench_ratio(p)
@@ -699,10 +734,12 @@ def evaluate(p, now=None):
         worse = _num(target) and actual is not None and (
             actual > target if r.get("higher_is_worse", True) else actual < target)
         status = "unmeasured" if actual is None else ("regressed" if worse else "ok")
+        # T-5736: the CPU target's largest share is the ranking's input (its title names it)
+        largest = largest_cpu_share(p) if key == "cpu_per_lane" else None
         out.append({"name": r["name"], "label": r.get("label", r["name"]),
                     "actual": None if actual is None else round(actual, 2), "target": target,
                     "unit": r.get("unit", ""), "status": status, "why": r.get("why", ""),
-                    "provisional": bool(r.get("provisional")), "note": note})
+                    "provisional": bool(r.get("provisional")), "note": note, "largest": largest})
     return out
 
 
@@ -713,7 +750,10 @@ def regressed(p, now=None):
 def title(row):
     """The discovered task's title: the target, its numbers, what it should be (and that it is provisional, if it is)."""
     prov = " (provisional)" if row.get("provisional") else ""
-    return f"{PREFIX}{row['name']} {_fmt(row['actual'])} {row['unit']} vs target {_fmt(row['target'])}{prov}"
+    big = row.get("largest")  # T-5736: the largest share (name, %), from largest_cpu_share: which share to cut
+    where = f"; largest share: {big[0]} {big[1]:g}%" if row["name"] == "cpu_per_lane" and isinstance(big, (list, tuple)) \
+        and len(big) == 2 else ""
+    return f"{PREFIX}{row['name']} {_fmt(row['actual'])} {row['unit']} vs target {_fmt(row['target'])}{prov}{where}"
 
 
 def filed_recently(p, name, now):

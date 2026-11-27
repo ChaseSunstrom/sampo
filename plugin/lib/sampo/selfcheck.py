@@ -462,7 +462,8 @@ def watchdog_note(p, briefs, now):
 def targets_regressed(p, briefs, now):
     """T-5709: a firm outcome target (plugin/data/targets.json) past its target files a discovered task with its numbers,
     once a day per target, and leads sampo next. A provisional one only tells (no action, no lead): its target is a
-    starting value. Usage run-out is usage_burn's (it files its own, above)."""
+    starting value, except the CPU one (T-5736), which leads with its largest share as the next fix's pick. Usage run-out
+    is usage_burn's (it files its own, above)."""
     from sampo import targets
     targets.refresh(p, now)
     rows = [r for r in targets.evaluate(p, now)
@@ -472,9 +473,14 @@ def targets_regressed(p, briefs, now):
         worst = max(firm, key=_over)
         title = targets.title(worst)
         return Hit(title, action=_fm("capture", "--source", "discovered", title), lead=True, target=worst["name"])
-    if rows:
-        return Hit(targets.title(max(rows, key=_over)), tell=True)
-    return None
+    # T-5736: the CPU target leads when it is past, its title naming the largest share the next fix should cut: once a day
+    # (claimed like a filing, so every refresh doesn't lead again), and the other provisional rows tell as before
+    cpu = [r for r in rows if r["name"] == "cpu_per_lane" and targets.claim_filing(p, "cpu_per_lane", now)]
+    if cpu:  # a led pick files its fix (a lead with no action is no pick); the title names the share to cut
+        title = targets.title(cpu[0])
+        return Hit(title, action=_fm("capture", "--source", "discovered", title), tell=True, lead=True, target="cpu_per_lane")
+    rest = [r for r in rows if r["name"] != "cpu_per_lane"]
+    return Hit(targets.title(max(rest, key=_over)), tell=True) if rest else None
 
 
 def stale_beats(p, briefs, now):

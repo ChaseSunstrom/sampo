@@ -3,14 +3,16 @@ to --max / --min. A scratch project and hand-written ledger events; no real ledg
 import json
 import os
 import time
+from unittest import mock
 
 from helpers import ForemanTestCase
 
 from sampo import core as c
-from sampo import measure
+from sampo import cost, cpu, measure, selfcheck, targets
 from sampo import train
 
 MIN = 60.0
+REAL_MACHINE, REAL_TURNS = measure.machine_core_s_per_day, measure.turns_by_day  # CpuPerLane patches both; these run the real readers
 
 
 class Measure(ForemanTestCase):
@@ -104,7 +106,7 @@ class Measure(ForemanTestCase):
     def test_unknown_name_is_a_usage_error_listing_the_registered_names(self):
         got = self.run_measure("accept-to-nowhere")
         self.assertEqual(got.returncode, 1)
-        self.assertIn(f"registered: {', '.join(sorted(measure.MEASURES))}", got.stderr)
+        self.assertIn(f"registered: {', '.join(sorted(measure.NAMES))}", got.stderr)
 
     def test_each_registered_name_runs_through_the_verb_under_its_own_name(self):
         for name in measure.MEASURES:
@@ -400,3 +402,358 @@ class ReviewCost(ForemanTestCase):
                 "cache_read": 3, "cache_creation": 2})
         d = self.rows()["days"]
         self.assertEqual((len(d), d[0]["lenses"], d[0]["tokens"], d[0]["usd"]), (1, 2, 20, 0.25))
+
+
+def stamp(at):
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(at))
+
+
+class CpuPerLane(ForemanTestCase):
+    """T-5736: `sampo measure cpu-per-lane`: core-minutes per merged lane for each recent UTC day, split by where the CPU went,
+    from the records that already exist: run records (held_s by kind), close_steps and lane_landed in the ledger, the cost
+    cache and the transcripts. A scratch project; the machine's total and the transcript scan are patched."""
+
+    def setUp(self):
+        super().setUp()
+        self.fm("init")
+        self.p = c.find_project(self.repo)
+        self.now = time.time()
+        today = self.now - self.now % 86400
+        self.d1 = today - 86400 + 12 * 3600  # yesterday noon, UTC
+        self.d0 = today + 3600  # today 01:00 (the fixture never reads past `now` unless the clock is early)
+        cache = os.path.join(self.tmp, "xdg")
+        patches = [mock.patch.dict(os.environ, {"XDG_CACHE_HOME": cache}),
+                   mock.patch.object(measure, "machine_core_s_per_day", return_value=6000.0),
+                   mock.patch.object(measure, "turns_by_day", side_effect=lambda p, days, now=None: {
+                       time.strftime("%Y-%m-%d", time.gmtime(self.d1)): 40}),
+                   mock.patch.object(cost, "cache_as_is", return_value=({"T-0001": 1000, "T-0002": 3000}, 1.0))]
+        for x in patches:
+            x.start()
+            self.addCleanup(x.stop)
+
+    def log(self, at, event, task=None, data=None):
+        with mock.patch.object(c, "now", return_value=stamp(at)):
+            c.log_event(self.p, event, task=task, data=data)
+
+    def run_rec(self, at, held, kind="normal"):
+        import run
+        common = os.path.realpath(c._git(self.repo, "rev-parse", "--path-format=absolute", "--git-common-dir").strip())
+        run.record_run(common, {"t": at, "started": at - 10, "seconds": 10.0, "waited_s": 0.0, "held_s": held, "kind": kind})
+
+    def fixture(self):
+        """Yesterday: 2 lanes landed; 600 s of builder tests, 300 s of a close's run, 1200 s of gates, 900 s of the behind
+        suite: 3000 core-s of the machine's 6000."""
+        self.log(self.d1, "lane_landed", data={"tasks": ["T-0001", "T-0002"]})
+        self.run_rec(self.d1 + 100, 600.0)
+        self.run_rec(self.d1 + 3000, 300.0)
+        self.log(self.d1 + 3010, "close_steps", task="T-0001", data={"s": 100.0, "steps": {"record": 90.0, "other": 10.0}})
+        self.run_rec(self.d1 + 5000, 1200.0, "priority")
+        self.run_rec(self.d1 + 6000, 900.0, "low")
+
+    def day(self, rep, at=None):
+        d = time.strftime("%Y-%m-%d", time.gmtime(self.d1 if at is None else at))
+        return next(x for x in rep["days"] if x["day"] == d)
+
+    def test_cpu_per_lane_splits_the_day_by_where_the_core_seconds_went(self):
+        self.fixture()
+        rep = measure.cpu_per_lane(self.p, 3, now=self.now)
+        d = self.day(rep)
+        self.assertEqual(d["lanes"], 2)
+        self.assertEqual(d["core_min_per_lane"], 25.0)  # 3000 core-s over 2 lanes
+        self.assertEqual(d["core_min"], {"tests": 10.0, "closes": 5.0, "gates": 20.0, "behind": 15.0, "builds": None,
+                                         "hooks": None, "unattributed": 50.0})
+        self.assertEqual(d["share_pct"]["unattributed"], 50.0)
+        self.assertEqual(d["share_pct"]["gates"], 20.0)
+        self.assertEqual((d["turns_per_lane"], d["tokens_per_lane"]), (20.0, 2000))
+        self.assertEqual(rep["largest"], {"name": "gates", "share_pct": 20.0})  # a pipeline part, never unattributed
+        self.assertEqual(rep["total_source"], "uptime average")
+
+    def test_cpu_per_lane_a_day_with_no_lane_has_no_per_lane_number(self):
+        self.fixture()
+        self.run_rec(self.d1 - 86400, 100.0)  # two days back: a run, no landing
+        d = self.day(measure.cpu_per_lane(self.p, 3, now=self.now), self.d1 - 86400)
+        self.assertEqual((d["lanes"], d["core_min_per_lane"]), (0, None))
+
+    def test_cpu_per_lane_without_a_machine_total_says_unattributed_is_unknown(self):
+        self.fixture()
+        with mock.patch.object(measure, "machine_core_s_per_day", return_value=None):
+            rep = measure.cpu_per_lane(self.p, 3, now=self.now)
+        d = self.day(rep)
+        self.assertIsNone(d["core_min"]["unattributed"])
+        self.assertEqual(rep["largest"]["name"], "gates")
+        self.assertIsNone(rep["total_source"])
+
+    def test_cpu_per_lane_prints_each_day_and_json_gives_the_same(self):
+        self.fixture()
+        out = self.fm("measure", "cpu-per-lane", "--window", "3").stdout
+        self.assertIn("core-min per lane", out)
+        self.assertIn(time.strftime("%Y-%m-%d", time.gmtime(self.d1)), out)
+        for word in ("tests", "closes", "gates", "behind", "unattributed", "turns", "tokens"):
+            self.assertIn(word, out)
+        got = json.loads(self.fm("measure", "cpu-per-lane", "--window", "3", "--json").stdout)
+        self.assertEqual(got["name"], "cpu-per-lane")
+        self.assertEqual(self.day(got)["core_min_per_lane"], 25.0)
+        self.assertEqual(got["largest"]["name"], "gates")
+
+    def test_cpu_per_lane_builds_and_hooks_are_named_unrecorded_not_hidden(self):
+        self.fixture()
+        rep = measure.cpu_per_lane(self.p, 3, now=self.now)
+        d = self.day(rep)
+        self.assertIsNone(d["share_pct"]["builds"])  # no record of their CPU: null, never a made-up share
+        self.assertIsNone(d["share_pct"]["hooks"])
+        self.assertIsNone(d["core_min"]["builds"])
+        self.assertIsNone(d["core_min"]["hooks"])
+        self.assertEqual(rep["unrecorded"], ["builds", "hooks"])  # the JSON names them too, not only the text
+        out = self.fm("measure", "cpu-per-lane", "--window", "3").stdout
+        self.assertIn("builds and hooks are not recorded (inside unattributed)", out)
+
+    def test_cpu_per_lane_a_run_record_with_an_out_of_range_t_is_skipped_not_a_traceback(self):
+        import json
+        self.fixture()
+        folder = measure.runs_folder(self.repo)
+        os.makedirs(folder, exist_ok=True)
+        with open(os.path.join(folder, "00000000000000000001-9.json"), "w", encoding="utf-8") as f:
+            json.dump({"t": 1e300, "held_s": 100.0, "kind": "normal"}, f)  # time.gmtime(1e300) overflows: must be skipped
+        with open(os.path.join(folder, "00000000000000000002-9.json"), "w", encoding="utf-8") as f:
+            json.dump({"t": -1e300, "held_s": 100.0, "kind": "normal"}, f)
+        rep = measure.cpu_per_lane(self.p, 3, now=self.now)
+        self.assertEqual(self.day(rep)["core_min"]["tests"], 10.0)  # the fixture's 600 core-s only
+
+    def test_cpu_per_lane_a_run_held_past_any_real_run_is_junk_not_a_trend_overflow(self):
+        self.fixture()
+        d2 = self.d1 - measure.DAY
+        self.log(d2, "lane_landed", data={"tasks": ["T-0004"]})
+        self.run_rec(d2 + 100, 300.0)
+        self.run_rec(d2 + 200, 1.7e308)  # finite, so _isnum takes it; no real run holds this long: skipped, not summed
+        rep = measure.cpu_per_lane(self.p, 3, now=self.now)
+        self.assertEqual(self.day(rep, at=d2)["core_min_per_lane"], 5.0)  # 300 core-s over 1 lane
+        self.assertEqual(rep["trend"], {"direction": "up", "pct": 400})  # 5 then 25 core-min per lane
+
+    def test_cpu_per_lane_is_listed_by_the_usage_error(self):
+        got = self.fm("measure", "nope", check=False)
+        self.assertIn("cpu-per-lane", got.stderr)
+
+    def test_cpu_per_lane_status_one_line_with_trend_and_largest_share(self):
+        self.fixture()
+        self.log(self.d0, "lane_landed", data={"tasks": ["T-0003"]})
+        self.run_rec(self.d0 + 10, 600.0)  # today: 10 core-min for the one lane, the day before 25
+        targets.refresh(self.p, now=self.now, force=True)
+        line = measure.status_line(self.p)
+        self.assertEqual(len(line.splitlines()), 1)
+        self.assertIn("core-min/lane", line)
+        largest = measure.cpu_per_lane(self.p, 7, now=self.now)["largest"]
+        self.assertIn(f"largest {largest['name']} {largest['share_pct']:g}%", line)  # the report's largest pipeline share
+        self.assertNotEqual(largest["name"], "unattributed")
+        self.assertRegex(line, r"(down|up|flat)")
+        self.fm("task", "new", "Anything", "--type", "FEATURE", "--tier", "S", "--ac", "works :: true", "--step", "s")
+        status = self.fm("status", env={"FOREMAN_SENTINEL": "off"}).stdout
+        self.assertIn(line, status)
+
+    def test_cpu_per_lane_status_the_target_ranking_reads_the_largest_share(self):
+        self.fixture()
+        targets.refresh(self.p, now=self.now, force=True)
+        row = next(r for r in targets.evaluate(self.p, now=self.now) if r["name"] == "cpu_per_lane")
+        self.assertIsNotNone(row["actual"])
+        self.assertIn("largest share: gates 20%", row["note"])
+        self.assertEqual(targets.largest_cpu_share(self.p), ("gates", 20.0))
+        # the ranking's input: the row carries the share, and the filed title (what the pick reads) names it
+        self.assertEqual(row["largest"], ("gates", 20.0))
+        self.assertIn("; largest share: gates 20%", targets.title(row))
+
+    def test_cpu_per_lane_title_names_the_largest_share_only_for_its_row(self):
+        row = {"name": "cpu_per_lane", "actual": 200.0, "target": 120, "unit": "core-min", "provisional": True,
+               "largest": ("gates", 20.0), "note": "largest share: gates 20%"}
+        self.assertIn("; largest share: gates 20%", targets.title(row))
+        self.assertNotIn("largest share", targets.title({**row, "name": "tokens_per_change"}))
+        self.assertNotIn("largest share", targets.title({**row, "largest": None}))
+
+    def test_cpu_per_lane_takes_no_max_or_min(self):
+        self.fixture()
+        r = self.fm("measure", "cpu-per-lane", "--max", "5", check=False)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("no --max or --min", r.stderr)
+
+    def test_cpu_per_lane_today_is_scaled_to_the_hours_so_far(self):
+        self.log(self.d0, "lane_landed", data={"tasks": ["T-0003"]})
+        self.run_rec(self.d0 + 10, 600.0)
+        now = self.d0 + 3600  # 02:00 UTC: 2/24 of the machine's 6000 core-s, not the whole day
+        today = time.strftime("%Y-%m-%d", time.gmtime(now))
+        d = next(x for x in measure.cpu_per_lane(self.p, 1, now=now)["days"] if x["day"] == today)
+        self.assertEqual(d["seconds"]["unattributed"], 0.0)
+
+    def test_cpu_per_lane_a_day_whose_run_records_were_pruned_is_unmeasured_not_zero(self):
+        self.fixture()
+        with mock.patch.object(measure, "RUNNER_KEEP", 2):  # the runner kept only the newest two: yesterday's start is gone
+            rep = measure.cpu_per_lane(self.p, 3, now=self.now)
+        d = self.day(rep)
+        self.assertFalse(d["covered"])
+        self.assertEqual((d["lanes"], d["core_min_per_lane"]), (2, None))
+        self.assertIsNone(rep["core_min_per_lane"])
+        self.assertIsNone(rep["largest"])
+
+    def test_a_fresh_run_cache_is_unknown_before_its_first_record_not_zero(self):
+        self.log(self.d1, "lane_landed", data={"tasks": ["T-0001"]})
+        self.run_rec(self.d1 + 100, 600.0)  # the only record: fewer than RUNNER_KEEP, so the runner pruned nothing after it
+        rep = measure.cpu_per_lane(self.p, 3, now=self.now)
+        before = self.day(rep, at=self.d1 - measure.DAY)
+        self.assertFalse(before["covered"], "a day before the cache's first record is unknown, not zero CPU")
+        self.assertTrue(self.day(rep)["covered"], "the day the first record is in is known")
+
+    def test_existing_records_no_sampler_runs_and_nothing_new_is_written(self):
+        self.fixture()
+        before = sorted(os.listdir(self.p.dir))
+        boom = mock.Mock(side_effect=AssertionError("a new sampler ran"))
+        with mock.patch.object(cpu, "sample", boom), mock.patch.object(cpu, "remember", boom):
+            rep = measure.cpu_per_lane(self.p, 3, now=self.now)
+        self.assertEqual(self.day(rep)["lanes"], 2)
+        self.assertEqual(sorted(os.listdir(self.p.dir)), before)
+
+    def test_existing_records_the_run_folder_is_the_runners_own(self):
+        import run
+        common = os.path.realpath(c._git(self.repo, "rev-parse", "--path-format=absolute", "--git-common-dir").strip())
+        self.assertEqual(measure.runs_folder(self.repo), run.runs_dir(common))
+
+    def test_existing_records_junk_in_them_is_skipped(self):
+        self.fixture()
+        folder = measure.runs_folder(self.repo)
+        for name, text in (("00000000000000000001-1.json", "{not json"), ("00000000000000000002-2.json", "[1]"),
+                           ("00000000000000000003-3.json", '{"t": "x", "held_s": "y", "kind": 5}')):
+            with open(os.path.join(folder, name), "w") as f:
+                f.write(text)
+        self.log(self.d1, "close_steps", data={"s": "long", "steps": 3})
+        self.assertEqual(self.day(measure.cpu_per_lane(self.p, 3, now=self.now))["core_min_per_lane"], 25.0)
+
+    def test_existing_records_an_unreadable_run_folder_is_unknown_not_zero(self):
+        self.fixture()
+        gone = os.path.join(self.repo, "no-run-folder-here")
+        with mock.patch.object(measure, "runs_folder", return_value=gone):
+            day = self.day(measure.cpu_per_lane(self.p, 3, now=self.now))
+        self.assertFalse(day["covered"], "a day whose run records can't be read has no CPU known: n/a, not 0")
+        self.assertIsNone(day["core_min_per_lane"])
+
+    def test_existing_records_the_machine_total_is_the_busy_clock_over_the_uptime(self):
+        proc = os.path.join(self.tmp, "proc")
+        os.makedirs(proc)
+        with open(os.path.join(proc, "stat"), "w") as f:
+            f.write("cpu  100 0 100 1000 0 0 0 0\n")  # user nice system idle iowait irq softirq steal: busy = 200 ticks
+        with open(os.path.join(proc, "uptime"), "w") as f:
+            f.write("3600.0 1.0\n")
+        self.assertAlmostEqual(REAL_MACHINE(proc), 200 / cpu.TICK / 3600 * 86400)
+        os.remove(os.path.join(proc, "uptime"))
+        self.assertIsNone(REAL_MACHINE(proc), "no uptime: no machine total, so unattributed is unknown")
+
+    def test_existing_records_turns_are_the_main_sessions_replies_per_day(self):
+        claude = os.path.join(self.tmp, "claude")
+        with mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": claude}):
+            folder = cost.transcripts_dir(self.p.root)
+            os.makedirs(os.path.join(folder, "subagents"))
+            lines = [{"type": "assistant", "timestamp": stamp(self.d1), "message": {"id": "m1", "role": "assistant",
+                      "content": [{"type": "text", "text": "a"}], "usage": {"input_tokens": 1, "output_tokens": 1}}},
+                     {"type": "assistant", "timestamp": stamp(self.d1 + 60), "message": {"id": "m2", "role": "assistant",
+                      "content": [{"type": "text", "text": "b"}], "usage": {"input_tokens": 1, "output_tokens": 1}}},
+                     {"type": "user", "timestamp": stamp(self.d1 + 120), "message": {"role": "user", "content": "typed"}}]
+            with open(os.path.join(folder, "main.jsonl"), "w") as f:
+                f.write("".join(json.dumps(x) + "\n" for x in lines))
+            with open(os.path.join(folder, "subagents", "side.jsonl"), "w") as f:  # a subagent's reply is not a main turn
+                f.write(json.dumps(lines[0]) + "\n")
+            got = REAL_TURNS(self.p, 3, now=self.now)
+        self.assertEqual(got, {time.strftime("%Y-%m-%d", time.gmtime(self.d1)): 2})
+
+    def pipeline_task(self):
+        tid = self.fm_json("task", "new", "Speed the gate", "--type", "FEATURE", "--tier", "S", "--ac", "works :: true",
+                           "--step", "s", "--scope", "plugin/lib/sampo/train.py")["id"]
+        self.fm("focus", tid)
+        folder = os.path.join(self.repo, "plugin", "lib", "sampo")
+        os.makedirs(folder, exist_ok=True)
+        with open(os.path.join(folder, "train.py"), "w") as f:
+            f.write("X = 1\n")
+        return tid
+
+    def test_gain_on_close_a_pipeline_task_carries_a_measured_gain_with_before_and_after(self):
+        d_before = self.d1 - 86400
+        self.log(d_before, "lane_landed", data={"tasks": ["T-0001"]})
+        self.run_rec(d_before + 100, 3000.0)  # 50 core-min for its one lane
+        tid = self.pipeline_task()
+        r = self.fm("task", "finish", tid, "--audit", "self", "--run", "true", check=False, env={"FOREMAN_SENTINEL": "off"})
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("not measurable yet", c.find_brief(self.p, tid).section("Measured gain") or "")  # at close: pre-fix
+        # the real order: the fix lands after its close; the landing records the lane and re-measures the gain (T-5736 review)
+        from sampo import lanes
+        landed_at = time.time()  # after the task was made: the fix's own lane landed then
+        self.run_rec(landed_at, 1200.0)  # 20 core-min for its one lane
+        lanes.log_landed(self.p, tid, "1" * 40, "2" * 40)
+        gain = c.find_brief(self.p, tid).section("Measured gain") or ""
+        self.assertIn("50.0", gain)
+        self.assertIn("20.0", gain)
+        self.assertIn("core-min per lane", gain)
+
+    def test_gain_on_close_a_busy_lock_drops_the_re_measure_and_the_landing_goes_on(self):
+        tid = self.pipeline_task()
+        r = self.fm("task", "finish", tid, "--audit", "self", "--run", "true", check=False, env={"FOREMAN_SENTINEL": "off"})
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.run_rec(time.time(), 1200.0)
+        from sampo import lanes
+        with c.lock(self.p.dir), mock.patch.object(measure, "REGAIN_LOCK_S", 0.05):  # a train holds the lock: every try waits, then the landing goes on
+            lanes.log_landed(self.p, tid, "1" * 40, "2" * 40)  # must not raise
+        self.assertIn("not measurable yet", c.find_brief(self.p, tid).section("Measured gain") or "")
+        self.assertTrue(any(e.get("task") == tid for e in c.ledger_events(self.p, ["gain_failed"])))
+
+    def test_gain_on_close_a_busy_lock_is_tried_again_and_the_re_measure_lands(self):
+        tid = self.pipeline_task()
+        r = self.fm("task", "finish", tid, "--audit", "self", "--run", "true", check=False, env={"FOREMAN_SENTINEL": "off"})
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.run_rec(time.time(), 1200.0)
+        real, busy = c.lock, []
+
+        def held_once(directory, timeout=5.0):  # the first try at the re-measure's wait finds the lock held, the next is free
+            if timeout == measure.REGAIN_LOCK_S and not busy:
+                busy.append(timeout)
+                raise c.LockTimeout("held")
+            return real(directory, timeout=timeout)
+        with mock.patch.object(c, "lock", side_effect=held_once), mock.patch.object(measure, "REGAIN_LOCK_S", 0.05):
+            self.assertTrue(measure.regain(self.p, tid, now=self.now), "a busy try is waited out again, not given up")
+        self.assertEqual(len(busy), 1)
+
+    def test_gain_on_close_a_failed_measure_is_logged_and_the_close_goes_on(self):
+        from sampo import cli
+        tid = self.pipeline_task()
+        b = c.find_brief(self.p, tid)
+        with mock.patch.object(measure, "gain", side_effect=RuntimeError("boom")):
+            self.assertIsNone(cli._close_gain(self.p, b), "a measurement never fails a close: no gain line, no raise")
+        self.assertTrue(any(e.get("task") == tid for e in c.ledger_events(self.p, ["gain_failed"])))
+
+    def test_gain_on_close_the_after_side_starts_on_the_day_the_fix_landed(self):
+        tid = self.pipeline_task()
+        b = c.find_brief(self.p, tid)
+        start = measure._epoch(b.meta["created"]) // 86400 * 86400  # the made day
+        landed = start + 86400  # the fix's lane landed the day after it was made
+        with mock.patch.object(measure, "_landed_day", return_value=landed), \
+                mock.patch("sampo.infra.touched", return_value=["plugin/lib/sampo/train.py"]):
+            g = measure.gain(self.p, b, now=self.now)
+        # the landing day is mixed (pre-fix hours, then the fix): it is in neither side; after starts the day after it
+        self.assertEqual(g["after"]["first"], measure._day(landed + 86400), "the landing day is not after")
+        self.assertEqual(g["before"]["last"], measure._day(start), "the made day is still before, up to the landing day")
+
+    def test_gain_on_close_before_the_fix_lands_the_after_side_has_no_numbers(self):
+        tid = self.pipeline_task()
+        b = c.find_brief(self.p, tid)
+        with mock.patch.object(measure, "_landed_day", return_value=None), \
+                mock.patch("sampo.infra.touched", return_value=["plugin/lib/sampo/train.py"]):
+            g = measure.gain(self.p, b, now=self.now)
+        self.assertIsNone(g["after"]["core_min_per_lane"], "pre-fix lanes are not the fix's after")
+        self.assertIn("not measurable", measure.gain_line(g))
+
+    def test_gain_on_close_a_task_that_touches_no_pipeline_file_gets_none(self):
+        tid = self.fm_json("task", "new", "Plain", "--type", "FEATURE", "--tier", "S", "--ac", "works :: true",
+                           "--step", "s", "--scope", "notes.txt")["id"]
+        self.fm("focus", tid)
+        with open(os.path.join(self.repo, "notes.txt"), "w") as f:
+            f.write("x\n")
+        r = self.fm("task", "finish", tid, "--audit", "self", "--run", "true", check=False, env={"FOREMAN_SENTINEL": "off"})
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertFalse(c.find_brief(self.p, tid).section("Measured gain"))
+
+    def test_gain_on_close_the_line_says_so_when_a_side_has_no_lane(self):
+        d = measure.gain_line({"before": {"lanes": 0, "core_min_per_lane": None}, "after": {"lanes": 1, "core_min_per_lane": 12.0}})
+        self.assertIn("Measured gain", d)
+        self.assertIn("not measurable", d)

@@ -24,8 +24,8 @@ from sampo import cost, cpu, selfcheck, targets
 
 KEYS = ["usage_run_out", "accept_to_merge", "rework_rounds", "tokens_per_change",
         "push_lag", "lead_context", "compactions", "disk_growth", "steers",  # T-5973: what a user steered on
-        "sampo_vs_bare", "cpu"]
-PROVISIONAL = {"accept_to_merge", "tokens_per_change", "disk_growth"}  # starting values, marked provisional in targets.json
+        "sampo_vs_bare", "cpu_per_lane", "cpu"]
+PROVISIONAL = {"accept_to_merge", "tokens_per_change", "disk_growth", "cpu_per_lane"}  # starting values, marked provisional in targets.json
 DAY = 86400
 
 
@@ -240,6 +240,38 @@ class Targets(ForemanTestCase):
         self.assertTrue(firm.lead)
         self.assertIn("sampo_vs_bare", firm.action[-1])
         self.assertNotIn("(provisional)", firm.action[-1])
+
+    def test_derive_reuses_the_cpu_reading_for_an_hour_instead_of_walking_the_run_records_again(self):
+        import json
+        from unittest import mock
+        from sampo import measure
+        calls = []
+
+        def fake(p, days, now=None, turns=True):
+            calls.append(now)
+            return {"lanes": 2, "core_min_per_lane": 5.0, "largest": None, "total_source": None, "trend": None,
+                    "window_days": 7, "days": []}
+        with mock.patch.object(measure, "cpu_per_lane", side_effect=fake):
+            v1 = targets._derive(self.p, self.now)
+            with open(os.path.join(self.p.dir, "targets.json"), "w", encoding="utf-8") as f:
+                json.dump({"ts": self.now, "values": v1}, f)
+            v2 = targets._derive(self.p, self.now + 600)  # 10 min later: inside CPU_PERIOD_S, no second walk
+            v3 = targets._derive(self.p, self.now + targets.CPU_PERIOD_S + 1)  # an hour on: walked again
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(v2["cpu_per_lane"], 5.0)
+        self.assertEqual(v2["cpu_at"], self.now)
+        self.assertEqual(v3["cpu_per_lane"], 5.0)
+
+    def test_regression_cpu_per_lane_leads_with_its_largest_share(self):
+        self.values(accept_to_merge=12.0, rework_rounds=0.5, tokens_per_change=6_000_000, sampo_vs_bare=0.4,
+                    cpu_per_lane=200.0, cpu_largest=["gates", 20.0], notes={"cpu_per_lane": "largest share: gates 20%"})
+        self.write_state("cpu.json", {"samples": {}})
+        hit = selfcheck.targets_regressed(self.p, [], self.now)
+        self.assertTrue(hit.lead, "the CPU target is the next fix's pick: it leads, though provisional")
+        self.assertIsNotNone(hit.action, "a led CPU miss files its fix once: a lead with no action is not a pick")
+        self.assertIn("discovered", hit.action)
+        self.assertIn("cpu_per_lane", hit)
+        self.assertIn("largest share: gates 20%", hit)
 
     def test_regression_leads_the_next_line(self):
         def plain(p, briefs, now):

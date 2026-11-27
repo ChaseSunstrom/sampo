@@ -93,6 +93,16 @@
     "why": "Sampo's cost per landed change against plain Claude Code's (the bench's bare arm); 0.5 is an assumption to confirm (T-5709)"
   },
   {
+    "name": "cpu_per_lane",
+    "label": "CPU per merged lane",
+    "reader": "cpu_per_lane",
+    "target": 120,
+    "unit": "core-min per landed lane, 7 days (sampo measure cpu-per-lane)",
+    "higher_is_worse": true,
+    "provisional": true,
+    "why": "the recorded CPU (builder tests, closes, gates, behind suite) per lane that landed, from the run records and the ledger; its note names the largest share; 120 is a starting value, provisional until the numbers are seen (T-5736)"
+  },
+  {
     "name": "cpu",
     "label": "CPU vs goal",
     "reader": "cpu",

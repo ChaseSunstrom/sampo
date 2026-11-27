@@ -8065,6 +8065,15 @@ def log_landed(p, tid, base, tip):
         c.log_event(p, "lane_landed", task=tid, data={"base": base, "tip": tip, "tasks": [t for t in tid.split(",") if t]})
     except Exception:  # noqa: BLE001
         pass
+    from sampo import measure  # T-5736: a closed pipeline task's Measured gain now has its after side (the fix landed)
+    for t in [t for t in tid.split(",") if t]:
+        try:
+            measure.regain(p, t)
+        except Exception as e:  # noqa: BLE001  a landing never fails on a measurement, nor on the note that it failed
+            try:
+                c.log_event(p, "gain_failed", task=t, data={"error": str(e)[:200]})
+            except Exception:  # noqa: BLE001
+                pass
 
 
 ANDON = "ANDON.md"  # T-6950: a lane's stop-the-line note, at its root: never trunk's, so no merge carries one in

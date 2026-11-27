@@ -269,6 +269,13 @@ def cmd_state(args):
                         print(line)
             except Exception:
                 pass
+            try:  # T-5736: core-min per merged lane, its trend and the largest share (the last refresh's, no scan)
+                from sampo import measure
+                line = measure.status_line(p)
+                if line:
+                    print(line)
+            except Exception:
+                pass
 
 
 def cmd_proof(args):
@@ -1825,6 +1832,21 @@ def _log_steps(p, args):
         pass
 
 
+def _close_gain(p, b):
+    """T-5736: a pipeline task's "Measured gain" line for its close, or None. A measurement never fails a close: an error is
+    logged as gain_failed (the ledger says why the line is missing) and the close goes on."""
+    from sampo import measure
+    try:
+        g = measure.gain(p, b)
+        return measure.gain_line(g) if g else None
+    except Exception as e:  # noqa: BLE001
+        try:
+            c.log_event(p, "gain_failed", task=b.id, data={"error": str(e)[:200]})
+        except Exception:  # noqa: BLE001
+            pass
+        return None
+
+
 def task_finish(p, args):
     """T-3030: the close runs under a `closing` marker (task, pid), so the edit hook attributes nothing made meanwhile."""
     me = str(os.getpid())
@@ -2040,6 +2062,7 @@ def _task_finish(p, args):
     if getattr(args, "defer_changelog", False) and _trunk_unsteady(p, trunk0):  # nothing recorded: the next land closes it on the new trunk
         raise c.PolicyError(f"{b.id} not finished: {TREE_MOVED}; nothing recorded, the next land runs them again")
     tree = c.worktree_id(p.root)
+    gain = _close_gain(p, b)  # T-5736: a pipeline task records its core-min per lane, before and after
 
     def record(x):
         for n in evidenced:
@@ -2061,6 +2084,8 @@ def _task_finish(p, args):
                 x.set_section("Outcome", c.redact(" ".join(args.outcome.split())) + "\n\nRead it: sampo outcomes --silent")
             if getattr(args, "numbers", None):  # T-1956
                 x.set_section("Measurements", c.redact(c.plain(args.numbers).strip()))
+            if gain:  # T-5736
+                x.set_section("Measured gain", gain)
             if getattr(args, "why_not_caught", None):  # T-0598
                 x.set_section("Why not caught", c.redact(args.why_not_caught))
             if getattr(args, "followups", None):  # T-0639: the questions the user will likely ask, answered
@@ -12048,14 +12073,17 @@ def _build_parser(only=None):
                  "first good ship after the merge (the number sampo status shows); review-cost: per day the lanes reviewed, "
                  "lenses run, review tokens and dollars, and the saving against five lenses, no bound (T-5005, T-5843); "
                  "scorecard-past-bar: the median count of measures past their bar per hourly scorecard tick, exit 1 when no "
-                 "tick is in the window (T-5322)")
+                 "tick is in the window (T-5322); "
+                 "cpu-per-lane: core-minutes per merged lane for each recent day, split by tests, closes, gates, behind "
+                 "suite and unattributed, with turns and tokens per lane, read from records that already exist (T-5736)")
     s.add_argument("name", nargs="?", help="accept-to-live (accept to the train's merge) | accept-to-pushed (accept to the end of the first good "
-                                      "ship after the merge: the number sampo status shows) | review-cost (per day: lanes, lenses, "
-                                      "tokens, dollars, the saving against five lenses; takes no --max or --min) | scorecard-past-bar "
-                                      "(the median count past bar per tick, not minutes; --max and --min count measures)")
+                                       "ship after the merge: the number sampo status shows) | review-cost (per day: lanes, lenses, "
+                                       "tokens, dollars, the saving against five lenses; takes no --max or --min) | scorecard-past-bar "
+                                       "(the median count past bar per tick, not minutes; --max and --min count measures) | cpu-per-lane "
+                                       "(core-min per merged lane per day, by where the CPU went)")
     s.add_argument("--max", type=float, metavar="N", help="the median may not exceed N (minutes; measures past bar for scorecard-past-bar)")
     s.add_argument("--min", type=float, metavar="N", help="the median may not fall below N (minutes; measures past bar for scorecard-past-bar)")
-    s.add_argument("--window", type=float, default=1.0, metavar="DAYS", help="landings in the last DAYS days (default 1)")
+    s.add_argument("--window", type=float, default=None, metavar="DAYS", help="landings in the last DAYS days (default 1; 7 for cpu-per-lane)")
 
     s = add("sync", lazy("sampo.sync", "cmd_sync"), tier=("Project and settings", 790),
             help="opt-in mirror of this project's briefs, decisions and research in the repo (.sampo/)")
