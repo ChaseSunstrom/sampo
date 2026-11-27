@@ -339,6 +339,7 @@ One line per module, so two changes to different modules never touch the same li
 - `fmtmuxpane` (T-5769: the one place that types into a tmux pane: idle check, Claude Code check, safe send… [→ files-lib-4](docs/map/files-lib-4.md)
 - `fmwhich` (T-1699: `sampo which TASK`, the skills, playbooks and commands that… [→ files-lib-8](docs/map/files-lib-8.md)
 - `fmwired` (T-5016: `sampo wired`, the public functions no verb or hook reaches, as file:line rows, from a static… [→ files-lib-8](docs/map/files-lib-8.md)
+- `fmrebound` (T-5989, `sampo/rebound.py`): an AST lint for a local name a function rebinds after a closure (a nested def or lambda) reads it, the T-5984 shape where a waiting closure reads the new binding [→ files-lib-5](docs/map/files-lib-5.md)
 - `fmworkflowlint` (T-2564, `sampo/workflowlint.py`): a local actionlint with no install and no network… [→ files-lib-5](docs/map/files-lib-5.md)
 - `fmredfirst` (T-6155: `sampo/redfirst.py`, red tests written ahead of a lane by a detached job… [→ files-lib-8](docs/map/files-lib-8.md)
 - `fmworkset` (T-6062: `sampo/workset.py`, the builder's explore/edit split) [→ files-lib-8](docs/map/files-lib-8.md)

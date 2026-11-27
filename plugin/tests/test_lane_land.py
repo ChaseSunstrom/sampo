@@ -2110,10 +2110,9 @@ class LeftoverBackoff(LandCase):
             self.assertTrue(train._retry_due(p, a), "a landed FIX releases it")
 
 
-class StaleCheckStart(LandCase):
-    """T-5561: a queued lane whose newest affected run predates its tip (a fixer's commit after accept) waited for a
-    hand-run `sampo check` in each lane: 11 lanes sat out a round on 2026-11-22. The land starts that check itself (the
-    accept-check runner, in the lane, niced, at most LAND_CHECKS running at once) and trains the lane when it is green."""
+class _StaleLand(LandCase):
+    """T-5561: the stale lanes' helpers (a check's start replaced by a timer, the land's run, the stale lane's fixture),
+    shared by StaleCheckStart and the classes of the cap and the lock (T-5691), which hold no tests of their own here."""
 
     def setUp(self):
         super().setUp()
@@ -2170,6 +2169,11 @@ class StaleCheckStart(LandCase):
 
     def landed(self, name):
         return os.path.exists(os.path.join(self.repo, name))
+
+class StaleCheckStart(_StaleLand):
+    """T-5561: a queued lane whose newest affected run predates its tip (a fixer's commit after accept) waited for a
+    hand-run `sampo check` in each lane: 11 lanes sat out a round on 2026-11-22. The land starts that check itself (the
+    accept-check runner, in the lane, niced, at most LAND_CHECKS running at once) and trains the lane when it is green."""
 
     def test_stale_lane_gets_its_check_started_by_the_land_and_trains_once_it_is_green(self):
         a, b = self.stale(1, "a.txt"), self.lane(2, "b.txt", when=OLD)
@@ -2264,6 +2268,39 @@ class StaleCheckStart(LandCase):
             log = self.land_here()
         self.assertEqual(self.spawned, [])
         self.assertIn(f"{a}: held: no passing affected check at its tip (its newest affected run is older", log)
+
+
+class StaleRetryAfterCap(_StaleLand):
+    """T-5691: a stale lane the LAND_CHECKS cap held back is started once a running check ends, in a land that trains
+    nothing else (the land waited for no check: it exited after its held line, and the lane waited for the next land)."""
+
+    def test_a_stale_lane_held_by_the_cap_gets_its_check_started_once_a_running_check_ends_in_a_land_that_trains_nothing(self):
+        a = self.stale(1, "a.txt")
+        t0 = time.monotonic()
+        with mock.patch.object(train, "_live_checks",
+                               side_effect=lambda p, briefs=None: 3 if time.monotonic() - t0 < 0.5 else 2):
+            log = self.land_here()
+        self.assertRegex(log, rf"(?m)^sampo lane land: {a}: held: .*checks run already")
+        self.assertEqual([i for i, *_ in self.spawned], [a], f"its check started once one ended: {log}")
+        self.assertTrue(self.landed("a.txt"), log)
+
+
+class StaleCheckLockTimeout(_StaleLand):
+    """T-5691: a stale lane whose check cannot start for its lock (c.LockTimeout) is not started at once again: the
+    land says why and notes the retry time, and the lane is not trained on that check."""
+
+    def test_a_stale_check_whose_start_times_out_on_its_lock_is_said_and_not_tried_again_at_once(self):
+        a = self.stale(1, "a.txt")
+        b, failed = self.brief(a), {}
+        sha = train._lane_tip(self.repo, b)
+        with mock.patch.object(train, "_start_check", side_effect=c.LockTimeout("train lock busy")), \
+                contextlib.redirect_stderr(io.StringIO()) as err:
+            got = train._stale_start(self.p, b, self.repo, sha, failed, lambda: 0)
+        self.assertIsNone(got, "the land holds or trains the lane as before")
+        self.assertIn(a, failed)
+        self.assertGreater(failed[a], time.monotonic() + train.STALE_RETRY_S - 5)
+        self.assertIn("its check did not start: LockTimeout", err.getvalue())
+        self.assertFalse(self.landed("a.txt"))
 
 
 class SummaryCount(LandCase):

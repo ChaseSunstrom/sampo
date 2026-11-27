@@ -5040,6 +5040,7 @@ def _land_trains(p, main, batch, owed, closer=None):
     checking, mine = set(), set()  # T-5561: lanes whose check this land started, and those still running (or waiting for a
     # slot): a land with nothing else to train waits for the second set
     failed, census = {}, []  # T-5561 review: lane -> when a check that would not start may be tried again; the running checks, counted once per poll
+    capped = set()  # T-5691: stale lanes the LAND_CHECKS cap holds back: the land waits and re-polls them, even with nothing to train
 
     def running():
         if not census:
@@ -5056,14 +5057,17 @@ def _land_trains(p, main, batch, owed, closer=None):
             note, reviewing = _review_ask(p, b, sha, background, pilot_asked)
             why += note
         # live mode trains a stale lane at once with its note (sort): the land does not wait hours for a niced check there
+        capped.discard(b.id)
         if (background and not live_mode(p) and failed.get(b.id, 0) <= time.monotonic()
                 and (why is None or why.startswith("held: no passing affected check"))):
             if got := _stale_start(p, b, main, sha, failed, running):
                 mine.add(b.id)  # only the checks this land started are waited for: an accept's check joins by its own queueing
                 if "the land started its check" in got:
                     census[:] = [running() + 1]
+                elif "checks run already" in got:  # T-5691: held by the cap: the wait keeps polling it until a slot frees
+                    capped.add(b.id)
                 why = got
-        if reviewing or (why and b.id in mine and (why.startswith(("held: check running", "held: check queued", "held: shape queued"))
+        if reviewing or b.id in capped or (why and b.id in mine and (why.startswith(("held: check running", "held: check queued", "held: shape queued"))
                                                    or "predates the lane tip" in why)):
             checking.add(b.id)  # T-5968: and a lane whose review is in flight: a land of only those waits for its pilot
         else:
@@ -5137,7 +5141,7 @@ def _land_trains(p, main, batch, owed, closer=None):
         lanes' read (every brief loaded) every STALE_POLL_S."""
         end = time.monotonic() + STALE_WAIT_S
         again = 0.0
-        while checking and time.monotonic() < end and not c.panicked():
+        while (checking or capped) and time.monotonic() < end and not c.panicked():  # T-5691: a cap-held lane is waited for too
             ensure_pm()
             time.sleep(CLOSE_POLL_S)
             if release_waiting():

@@ -8,6 +8,7 @@ The unit cases drive a Run's own methods on a real git tree; the end-to-end one 
 import json
 import os
 import types
+import unittest
 
 from test_code import PLAN, CodeCase, call, plan
 
@@ -124,6 +125,92 @@ class NoPassing(Begun):
     def test_every_test_red_leaves_no_keep_check_and_says_why(self):
         self.assertEqual((self.run_.keep_cmd, self.run_.keep_state), (None, "none"))
         self.assertIn("no test passed", self.run_.keep_why)
+
+
+class NoTestsFound(Begun):
+    """A project with no unittest tests: its discover suite runs none (exit 5 and NO TESTS RAN), which is no red."""
+    repo_seed = ("seed no unittest tests", (("calc.py", CALC),))
+
+    def test_a_suite_that_runs_no_tests_has_no_keep_check_and_says_no_tests_found(self):
+        run = self.run_
+        self.assertEqual((run.keep_cmd, run.keep_state), (None, "none"), run.keep_why)
+        self.assertIn("no tests found", run.keep_why)
+        self.assertNotIn("red before the work", run.keep_why)
+
+
+class PlannedChangeNotKept(Begun):
+    """A plan that names test_mul as expected to change (its plan's own field, read by the keep check at each run, the
+    way a real migration's plan reaches it): breaking that test is the work, so it is not red."""
+
+    def setUp(self):
+        super().setUp()
+        self.run_.plan = {"expect_change": ["test_calc.T.test_mul"]}
+
+    def test_a_planned_change_is_not_held_so_breaking_that_test_stays_green(self):
+        self.edit(MUL_BAD)
+        self.assertEqual(self.run_.keep_run("step")[0], "green")
+
+    def test_the_same_break_is_red_when_the_plan_names_no_change(self):
+        self.run_.plan = {"tier": "S"}
+        self.edit(MUL_BAD)
+        state, out = self.run_.keep_run("step")
+        self.assertEqual(state, "red")
+        self.assertIn("test_mul", out)
+
+    def test_a_bare_test_name_in_the_plan_exempts_nothing(self):
+        self.run_.plan = {"expect_change": ["test_mul"]}
+        self.edit(MUL_BAD)
+        self.assertEqual(self.run_.keep_run("step")[0], "red")
+
+
+class PlanAllPassingNamed(Begun):
+    """A plan that names every test that passed before the work as expected to change would switch the keep check off:
+    then it exempts nothing, and breaking a passing test is still red."""
+
+    def setUp(self):
+        super().setUp()
+        self.run_.plan = {"expect_change": ["test_calc.T.test_zero", "test_calc.T.test_mul"]}
+
+    def test_a_plan_naming_every_passing_test_still_holds_them(self):
+        self.edit(MUL_BAD)
+        state, out = self.run_.keep_run("step")
+        self.assertEqual(state, "red")
+        self.assertIn("test_mul", out)
+
+
+class KeepExemptShare(unittest.TestCase):
+    """T-4501 review: a plan's expect_change list is the model's, and the work's own text can steer it: it exempts at most
+    half the tests that passed before the work. A longer list (a guard test named among many) exempts none."""
+
+    def test_a_share_of_the_passing_tests_is_exempt_and_more_than_half_is_not(self):
+        passed = ["test_a (m.A)", "test_b (m.A)", "test_c (m.A)", "test_d (m.A)"]
+        self.assertEqual(smith._keep_expect({"m.A.test_a"}, passed), {"m.A.test_a"})
+        self.assertEqual(smith._keep_expect({"m.A.test_a", "m.A.test_b"}, passed), {"m.A.test_a", "m.A.test_b"})
+        self.assertEqual(smith._keep_expect({"m.A.test_a", "m.A.test_b", "m.A.test_c"}, passed), set())
+
+
+class PlanAsksForChanges(CodeCase):
+    """The plan's prompt asks for expect_change, so a model writes the names a migration's plan means to alter."""
+
+    def test_the_plan_prompt_asks_for_the_tests_the_change_is_meant_to_alter(self):
+        self.assertIn('"expect_change"', smith.PLAN_PROMPT)
+
+
+class SameNameElsewhere(Begun):
+    """Another module's test with the same bare name is not the one the plan names: breaking it is still red."""
+    repo_seed = ("seed two test_mul", (("calc.py", CALC), ("test_calc.py", TESTS),
+                                       ("test_other.py", "import unittest\nimport calc\n\n\nclass U(unittest.TestCase):\n"
+                                                          "    def test_mul(self):\n        self.assertEqual(calc.neg(1), -1)\n")))
+
+    def setUp(self):
+        super().setUp()
+        self.run_.plan = {"expect_change": ["test_calc.T.test_mul"]}
+
+    def test_breaking_the_other_test_mul_is_red(self):
+        self.edit(CALC.replace("return -a", "return a"))
+        state, out = self.run_.keep_run("step")
+        self.assertEqual(state, "red")
+        self.assertIn("test_other", out)
 
 
 class Green(Begun):

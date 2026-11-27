@@ -100,6 +100,7 @@ DOC_EXT, DOC_MIN, DOC_MAX, DOC_CHARS, DOC_HEADS, DOC_READ = (".md", ".markdown",
 KEEP_TIMEOUT, KEEP_REFUSALS, KEEP_LINES = 120, 3, 30
 KEEP_FLAKY_NAMED = 5  # T-4630: the most flaky held tests a keep check's note names
 KEEP_HELD_MAX = 50000  # T-4629: the most passing tests a red suite's keep check holds (kept in the journal, packed)
+KEEP_EXEMPT_SHARE = 2  # T-4501 review: a plan's expect_change may exempt at most half the passing tests (_keep_expect)
 KEEP_STOP_TIMEOUT = 60  # T-4614: the least a stop's own keep check is given (twice the slowest check so far, to KEEP_TIMEOUT)
 KEEP_OWN_FILES, KEEP_OWN_TREE = 6, 4000  # T-4459: created files tried one by one; the largest tree copied for it
 # T-4590: a criterion's declared proof files (at most PROOF_FILES, each at most PROOF_NAME characters), run on the
@@ -568,6 +569,7 @@ PLAN_PROMPT = """You plan one coding task for Smith's harness. Reply with only o
  "criteria": [{"text": "what is true when it is done", "verify": "a shell command that exits 0 only then",
  "proof": ["path"]}], "steps": ["...", "..."]}
 A criterion's "proof" is optional: the repo-relative paths of the files you write that its verify needs (a new test); leave it out when the verify uses only files already there. The verify is also run on the code as it was before the work with only those files added, and must fail there.
+An optional "expect_change": ["test id", ...] names the existing tests this change is meant to alter, as the runner prints each (mod.Class.name): they are expected to change, not kept passing. Leave it out when no existing test is meant to change.
 If the request only asks a question about the code and needs no change, reply instead with only
 {"answer": "the answer, naming the files and lines it rests on"}.
 Tier S is a small change in one or two files; M is several files or a design choice. An M plan adds:
@@ -2827,6 +2829,8 @@ class Run:
             seen = reader.seen
             took = time.monotonic() - began
             state = "green" if code == 0 else "timeout" if code is None else "red"
+            if state == "red" and kind == "before" and code == NO_TESTS_EXIT and _NO_TESTS.search(out):
+                state = "none"  # T-4437: a runner that ran no test (unittest's NO TESTS RAN, exit 5) is no red to hold
             first = self.keep_held - {t for t, s in seen.items() if s == "PASSED"} if self.keep_held is not None else None
             if state == "red" and kind != "before" and first and not (kind == "stop" and took > bound / 2):
                 # T-4630: a held test that failed is run once more before it counts: only what fails both times does
@@ -2844,7 +2848,10 @@ class Run:
             if code is None:
                 out = f"timed out after {bound} s\n{out}"
             if state == "red" and self.keep_held is not None:  # T-4629: red before the work: held to its passing tests
-                gone = sorted(self.keep_held - {t for t, s in seen.items() if s == "PASSED"})
+                # T-4501: the plan is made after the before-run, so its names are read here, at each run
+                expect = _keep_expect(_expected_change(getattr(self, "plan", None)), self.keep_held)
+                gone = sorted(t for t in self.keep_held - {t for t, s in seen.items() if s == "PASSED"}
+                              if not _exempt(t, expect))
                 if gone:
                     out = (f"{len(gone)} of the {len(self.keep_held)} tests that passed before the work now fail or are "
                            f"gone: {', '.join(gone[:KEEP_LINES])}" + (" ..." if len(gone) > KEEP_LINES else "")
@@ -2876,7 +2883,7 @@ class Run:
                 self.keep_green()
         return state, out
 
-    def keep_hold(self, cmd):
+    def keep_hold(self, cmd, expect_change=()):
         """T-4629: (held, vcmd, why) for a keep command that was red before the work: held, the ids of the tests that
         passed then (read from what the before-run printed, else from one more run of cmd in its verbose form, vcmd,
         which later runs use); why, when none can be held: an unknown runner, a suite too slow to run twice, or no
@@ -2895,7 +2902,10 @@ class Run:
             seen = reader.seen
             if code is None:
                 return None, None, f"`{vcmd}` timed out after {KEEP_TIMEOUT} s"
-        held = frozenset(t for t, s in seen.items() if s == "PASSED")
+        # T-4501: a test the plan names as expected to change is not held: breaking it is the work, not a regression
+        passed = [t for t, s in seen.items() if s == "PASSED"]
+        expect = _keep_expect(expect_change, passed)  # T-4501: a plan that exempts all of them exempts none
+        held = frozenset(t for t in passed if not _exempt(t, expect))
         if not held:
             return None, None, "no test passed before the work, or the runner prints no per-test results the keep check can read"
         if len(held) > KEEP_HELD_MAX:
@@ -9771,6 +9781,8 @@ def _per_test(line):
         return {}
 
 
+NO_TESTS_EXIT = 5  # T-4437: the exit code of a unittest run that found no test to run
+_NO_TESTS = re.compile(r"NO TESTS RAN|^Ran 0 tests\b", re.M)  # the runner said it ran no test: no red, no keep check
 _OPEN_ID = re.compile(r"^(\w+ \([\w.]+\)) \.\.\. ")  # unittest -v: `name (mod.Class.name) ... ` opens a result
 _VERDICT = re.compile(r"^(ok|FAIL|ERROR|skipped\b.*|expected failure|unexpected success)\s*$")  # the line that closes it
 _SUMMARY = re.compile(r"^(?:FAIL|ERROR): (\w+ \([\w.]+\))\s*$")  # unittest's end-of-run `FAIL: name (mod.Class.name)`
@@ -9863,7 +9875,33 @@ def _suite(run):
     return found[0] if found else None
 
 
-def _keep_begin(run, profile, dry=False):
+def _expected_change(plan):
+    """T-4501: the test ids the plan names as expected to change (its expect_change list), as a set; none when the plan
+    names none or the field is not a list."""
+    names = plan.get("expect_change") if isinstance(plan, dict) else None
+    return {str(n) for n in names} if isinstance(names, (list, tuple, set)) else set()
+
+
+def _exempt(t, expect):
+    """T-4501: whether the per-test id `t` ("name (mod.Class)", as the runner prints it) is one the plan names: the full
+    dotted id mod.Class.name, or the id as printed. A bare name is not enough: another class's test of that name is not it."""
+    if t in expect:
+        return True
+    m = re.match(r"^(\S+) \(([\w.]+)\)$", t)
+    return bool(m) and f"{m.group(2)}.{m.group(1)}" in expect
+
+
+def _keep_expect(expect, passed):
+    """T-4501: the names the plan exempts, unless they cover more than their share of the tests that passed: the list is
+    the model's, and the work's own edits can steer it, so a plan naming more than half of them would switch most of the
+    keep check off (a guard test named and broken would go green): then it exempts none (fails closed: every passing test
+    is held). A plan naming all of them is the same case."""
+    names = set(passed)
+    exempt = sum(1 for t in names if _exempt(t, expect))
+    return set() if names and exempt * KEEP_EXEMPT_SHARE > len(names) else expect
+
+
+def _keep_begin(run, profile, dry=False, expect_change=()):
     """T-4425: the project's test command, run once before the plan: the survey's TESTS line, else the suite prove
     finds, judged by Smith's guard like any command and under KEEP_TIMEOUT s. Green: it is the keep check, run after
     each step's done and at the end. Timed out before the work, or none found or allowed: there is no keep check, and
@@ -9899,11 +9937,14 @@ def _keep_begin(run, profile, dry=False):
         run.keep_cmd = None
         if state == "red":
             reds.append((cmd, src, run.keep_seen, len(whys)))
+        if state == "none":  # T-4437: the runner ran no test, so there is nothing red to hold and no check to keep
+            whys.append(f"no tests found: `{cmd}` ({src}) ran none")
+            continue
         whys.append((f"red before the work ({src}): `{cmd}`: " + _one_line(run.keep_tail(out), 200)) if state == "red"
                     else f"`{cmd}` ({src}) timed out after {KEEP_TIMEOUT} s before the work")
     for cmd, src, seen, i in reds:  # T-4629: red before the work: the check is that the tests that passed still do
         run.keep_seen = seen
-        held, vcmd, hwhy = run.keep_hold(cmd)
+        held, vcmd, hwhy = run.keep_hold(cmd, expect_change)
         if held:
             run.keep_cmd, run.keep_held, run.keep_vcmd, run.keep_state = cmd, held, vcmd, "green"
             run.keep_why = (f"{cmd} ({src}): red before the work, so the check is that the {len(held)} tests that passed "
