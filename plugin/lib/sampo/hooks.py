@@ -167,6 +167,7 @@ def _as_loaded(raw):
 
 def _run(event, raw):
     t0 = time.monotonic()
+    os.environ["SAMPO_LOCK_WAIT"] = "5"  # T-3350: every fm a hook spawns fails fast (rc 3) instead of waiting out its kill
     if event in ("PostToolUse", "PostToolUseFailure"):
         _typed_done(raw, event)  # T-4747: first of all: the quiet/lite/paused returns below must not leave a call "running"
     elif event in ("Stop", "SubagentStop", "SessionEnd"):
@@ -2166,7 +2167,9 @@ def _fm_inline(root, sid, *argv):
     import io
     from sampo import cli
     out, err, cwd, had = io.StringIO(), io.StringIO(), os.getcwd(), os.environ.get("FOREMAN_SESSION_ID")
+    waited = os.environ.get("SAMPO_LOCK_WAIT")
     try:
+        os.environ["SAMPO_LOCK_WAIT"] = "1"  # T-3350: inside a hook's 5 s, a held lock fails fast (exit 3), never 60 s
         os.chdir(root)
         os.environ["FOREMAN_SESSION_ID"] = sid or ""
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
@@ -2176,6 +2179,10 @@ def _fm_inline(root, sid, *argv):
                 code = e.code if isinstance(e.code, int) else 1
     finally:
         os.chdir(cwd)
+        if waited is None:
+            os.environ.pop("SAMPO_LOCK_WAIT", None)
+        else:
+            os.environ["SAMPO_LOCK_WAIT"] = waited
         if had is None:
             os.environ.pop("FOREMAN_SESSION_ID", None)
         else:
@@ -8066,9 +8073,13 @@ def _stop(pl):
         try:
             _lock_retry(held, p.dir)
             save = True
-        except c.LockTimeout as e:  # T-1453: busy, the turn is still judged; only its counters go unsaved
-            save = False
-            _lock_busy("Stop", e)  # T-3535: counted in the roll-up
+        except c.LockTimeout as e:  # T-1453: busy, the turn is still judged; its counters are kept unless the lock stays held
+            try:  # T-3350 review: one longer, bounded wait (LOCK_SLOW) before the drive counters are dropped
+                held.enter_context(c.lock(p.dir, timeout=LOCK_SLOW))
+                save = True
+            except c.LockTimeout:
+                save = False
+                _lock_busy("Stop", e)  # T-3535: counted in the roll-up
         mark("lock")
         g = _read_gate(p)
         _scan_notices(pl, g)

@@ -7133,6 +7133,20 @@ class LockRetry(HookCase):  # T-3535: the Stop counters and the SessionStart hea
         self.assertEqual(len(calls), 2, "one retry")
         self.assertIn("s3535", read_json(os.path.join(self.project().dir, "gate.json"))["drive"])
 
+    def test_stop_keeps_its_counters_when_the_lock_stays_busy_past_the_quick_wait(self):  # T-3350 review: not dropped
+        from unittest import mock
+        from sampo import hooks
+        self.fm("init")
+        real, d = c.lock, self.project().dir
+
+        def lock(directory, timeout=5.0):
+            if directory == d and timeout == hooks.LOCK_QUICK:
+                raise c.LockTimeout(f"lock busy: {directory}")
+            return real(directory, timeout=timeout)
+        with mock.patch.object(c, "lock", lock):
+            hooks.stop({"session_id": "s3350", "cwd": self.repo, "last_assistant_message": "Looked around."})
+        self.assertIn("s3350", read_json(os.path.join(self.project().dir, "gate.json"))["drive"])
+
     def test_session_start_records_its_heartbeat_after_one_busy_wait(self):
         from sampo import hooks
         self.fm("init")

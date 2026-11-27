@@ -101,6 +101,7 @@ class _Later:
 
 
 subprocess = _Later("subprocess")
+random = _Later("random")  # T-3350: only a waiter on a busy lock draws from it
 # T-5900: the one os.kill/os.killpg guard. T-2023: killsafe imports subprocess (to record each Popen, T-6095), so it
 # waits for its first kill: a hook that signals nothing never loads subprocess.
 killsafe = _Later("sampo.killsafe")
@@ -3972,6 +3973,27 @@ def write_atomic(path, text, durable=True, mode=0o644):
         raise
 
 
+LOCK_WAIT = 5.0  # T-3350: the default wait; hooks keep it (a hook must never stall a tool call), cli.main raises it
+LOCK_VERB = None  # what this process is doing, written into the lock file for a waiter to name
+LOCK_SLOW_MS = 500  # a hold at least this long is logged to lock-holds.log (the top holders by duration)
+
+
+LOCK_LOG_MAX = 256 * 1024
+
+
+def _log_hold(path, line):
+    """Append a line; past LOCK_LOG_MAX keep the newest half (ponytail: not atomic across writers, a lost line is fine)."""
+    if os.path.exists(path) and os.path.getsize(path) > LOCK_LOG_MAX:
+        with open(path, "rb") as f:
+            f.seek(-LOCK_LOG_MAX // 2, 2)
+            f.readline()
+            keep = f.read()
+        with open(path, "wb") as f:
+            f.write(keep)
+    with open(path, "a") as f:
+        f.write(line)
+
+
 BENCH_REL = os.path.join("research", "models", "bench.jsonl")
 
 
@@ -4005,11 +4027,18 @@ _HELD = {}  # T-3613: (thread, directory) -> projects whose views wait for that 
 
 
 @_contextmanager
-def lock(directory, timeout=5.0):
+def lock(directory, timeout=None, log=None):
     os.makedirs(directory, exist_ok=True)
     # O_NOFOLLOW: the land's lock file (land/.lock) is never followed through a planted symlink (T-5733 review)
     fd = os.open(os.path.join(directory, ".lock"), os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0), 0o600)
     start = time.monotonic()
+    deadline = start + (LOCK_WAIT if timeout is None else timeout)
+    told = False
+    held = None
+    argv = getattr(sys, "argv", None) or ["?"]
+    cmd = f"{os.path.basename(argv[0])} {' '.join(argv[1:])}"
+    if LOCK_VERB and LOCK_VERB not in argv:  # T-3350: an fm run inline in a hook names its verb, not the hook's argv
+        cmd += f" [{LOCK_VERB}]"
     pending, failed = None, False
     try:
         while True:
@@ -4017,18 +4046,22 @@ def lock(directory, timeout=5.0):
                 fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 break
             except BlockingIOError:
-                waited = time.monotonic() - start
-                if waited >= timeout:
-                    who, held = _lock_holder(fd)
+                at = time.monotonic()
+                if at >= deadline:
+                    who, since = _lock_holder(fd)
                     e = LockTimeout(f"lock busy: {directory}{who}")
-                    e.held = held
+                    e.held = since
                     raise e
-                time.sleep(0.02 if waited < 0.2 else 0.1)  # T-3535: backs off, so many waiters on a wedged lock idle
+                if not told and at - start >= 5 and deadline - start > 5.5:
+                    told = True  # T-3350: one line, only for a long wait (a hook's short budget never prints)
+                    print(f"sampo: waiting for the project lock{_lock_holder(fd)[0]}", file=sys.stderr)
+                # T-3350/T-3535: jittered backoff (~0.5 s at most, so many waiters on a wedged lock idle), never past
+                # the deadline
+                time.sleep(min(random.uniform(0.02, 0.05) * min(1 + (at - start), 10), max(deadline - at, 0)))
+        held = time.monotonic()
         with contextlib.suppress(OSError):  # T-3535: who holds it, so a timeout elsewhere names them (a hint: no fsync)
-            argv = getattr(sys, "argv", None) or ["?"]
             os.ftruncate(fd, 0)
-            os.pwrite(fd, f"{os.getpid()} {time.time():.1f} {os.path.basename(argv[0])} {' '.join(argv[1:])}"
-                      .encode("utf-8", "replace")[:300], 0)
+            os.pwrite(fd, f"{os.getpid()} {time.time():.1f} {redact(plain(cmd))}".encode("utf-8", "replace")[:300], 0)
         key = (_thread.get_ident(), os.path.abspath(directory))
         _HELD[key] = pending = []
         try:
@@ -4039,6 +4072,11 @@ def lock(directory, timeout=5.0):
         finally:
             del _HELD[key]
     finally:
+        ms = int((time.monotonic() - held) * 1000) if held else 0
+        if ms >= LOCK_SLOW_MS and (in_state(directory) if log is None else log):  # only Sampo's own folders
+            with contextlib.suppress(Exception):  # held_ms, before the descriptor closes so it is still ours (a log that cannot encode must not skip the close)
+                _log_hold(os.path.join(directory, "lock-holds.log"),
+                          f"{now()} held_ms={ms} pid {os.getpid()} {fit(plain(redact_local(redact(plain(cmd)))), 120)}\n")
         os.close(fd)  # closing the descriptor releases the flock
         if pending:  # T-3613: regen_views asked while held: the views are built now, with the lock free
             if failed:  # the block's own error is on its way: a failed rebuild must not replace it
@@ -4058,7 +4096,7 @@ def _lock_holder(fd):
         pid, at, cmd = os.pread(fd, 300, 0).decode("utf-8", "replace").split(" ", 2)
         held = max(0.0, time.time() - float(at))
         return (f" (last known holder: pid {int(pid)}, took it {held:.1f} s ago: "
-                f"{fit(plain(redact_display(redact(cmd))), 120)})", held)
+                f"{fit(plain(redact_display(redact(plain(cmd)))), 120)})", held)
     except (OSError, ValueError):
         return "", None
 
@@ -8102,7 +8140,7 @@ def add_veto(p, text, words=None, judged=None):
 
 def drop_veto(p, n):
     """Remove the n-th recorded veto (1 = the oldest, as fm vetoes lists them); False when there is none."""
-    with lock(p.dir, timeout=2):
+    with lock(p.dir):
         v = vetoes(p)
         if not 1 <= n <= len(v):
             return False
@@ -8155,7 +8193,7 @@ def lift_vetoes(p, recs, by=""):
 def restore_veto(p, n):
     """T-4577: put the n-th lifted veto (1 = the oldest, as sampo vetoes lists them) back among the vetoes; the record,
     or None when there is none. A veto with the same key words is replaced, so one rule never holds twice."""
-    with lock(p.dir, timeout=2):
+    with lock(p.dir):
         parked = lifted(p)
         if not 1 <= n <= len(parked):
             return None
@@ -8307,7 +8345,7 @@ def add_rule(p, pattern, on, action, why):
     except Exception as e:  # T-4154: re.error, and what it raises past that (OverflowError for a{99999999999}, RecursionError)
         raise ValueError(f"not a regular expression: {type(e).__name__}: {e}")
     rec = {"pattern": pattern, "on": on, "action": action, "why": fit(plain(str(why or "").strip()), 200), "at": now()}
-    with lock(p.dir, timeout=2):
+    with lock(p.dir):
         del RULES_LOST[:]
         have = rules(p, held=True)
         if RULES_LOST:  # storing over a file nothing could read would erase it: the user fixes the file first
@@ -8318,7 +8356,7 @@ def add_rule(p, pattern, on, action, why):
 
 def drop_rule(p, n):
     """Remove the n-th rule (1 = the oldest, as fm rule list numbers them); False when there is none."""
-    with lock(p.dir, timeout=2):
+    with lock(p.dir):
         del RULES_LOST[:]
         v = rules(p, held=True)
         if RULES_LOST:
@@ -8550,7 +8588,7 @@ def note_flakes(p, runs, tree, commands=None):
     """Record each gate's failing tests against (command, tree); the same command passing on the same tree later turns
     them flaky. Returns the lines fm check adds: flakes found now, and known flakes failing again. Never a pass."""
     path = os.path.join(p.dir, "flakes.json")
-    with lock(p.dir, timeout=5):
+    with lock(p.dir):  # T-3350: the default budget (SAMPO_LOCK_WAIT in a hook), so a short hold doesn't drop the flake record
         try:
             with open(path, encoding="utf-8") as f:
                 led = json.load(f)

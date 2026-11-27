@@ -6966,7 +6966,7 @@ def capture_promises(p, text, sid=None):
     if not found:
         return []
     made = []
-    with c.lock(p.dir, timeout=1):  # the Stop hook: a promise lost to a busy lock beats a stalled stop
+    with c.lock(p.dir):  # the Stop hook: the hook's budget (SAMPO_LOCK_WAIT) bounds the wait; a promise is not dropped on a short hold
         have = {b.title.lower() for b in c.load_briefs(p) if b.status not in c.CLOSED}
         for x in found:
             title = _title(f"Promised: {x}")
@@ -6992,7 +6992,7 @@ def capture_friction(p, text, sid=None):
     area; another complaint within 7 days of the last makes it urgent. Returns (area, id, urgent)."""
     area = c.friction_area(text)
     title = _title(f"Improve {area}: sampo mission + sampo ideas from the user's friction")
-    with c.lock(p.dir, timeout=1):  # the prompt hook: a busy lock loses this capture, not the turn
+    with c.lock(p.dir):  # the prompt hook: the hook's budget (SAMPO_LOCK_WAIT) bounds the wait; a busy lock past it loses this capture
         b = next((b for b in c.load_briefs(p) if b.status not in c.CLOSED and b.title.lower() == title.lower()), None)
         if b is None:
             b = _create(p, title, "RESEARCH", "M", "captured", source="self", net=False,
@@ -13827,11 +13827,18 @@ def main(argv=None):
               f"Sampo's state; `fm {' '.join(argv[:2])}` would change it, and that is the user's to do (or sampo code's "  # not a list: the verb words
               "own harness's)", file=sys.stderr)
         return 2
-    if args.cmd != "complete":  # a TAB press reads the briefs, never syncs or locks (round-7 review)
-        _sync_in(args)
     dump_verb = stack_verb(args)  # T-5793: a re-exec'd land comes through here again
     stop = _stack_dumps(dump_verb) if dump_verb else None
+    wait = c.LOCK_WAIT, c.LOCK_VERB
     try:
+        try:  # T-3350: a person or an agent waits for the project lock; a hook sets SAMPO_LOCK_WAIT short (0 = no wait)
+            w = float(os.environ.get("SAMPO_LOCK_WAIT", 60))
+            c.LOCK_WAIT = min(w, 600.0) if w >= 0 else 60.0  # nan fails w >= 0; inf is clamped
+        except ValueError:
+            c.LOCK_WAIT = 60.0
+        c.LOCK_VERB = args.cmd
+        if args.cmd != "complete":  # a TAB press reads the briefs, never syncs or locks (round-7 review)
+            _sync_in(args)  # T-3350: after LOCK_WAIT is set, so the sync's import lock honours SAMPO_LOCK_WAIT
         from sampo import recover  # T-3928: a long job journals itself, so a reboot that kills it is found again
         with recover.around(args, argv):
             rc = args.fn(args)
@@ -13874,5 +13881,6 @@ def main(argv=None):
         print(f"Next: sampo {args.cmd} --help", file=sys.stderr)
         return 1
     finally:
+        c.LOCK_WAIT, c.LOCK_VERB = wait
         if stop:
             stop()

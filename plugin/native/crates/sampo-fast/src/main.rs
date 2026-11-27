@@ -75,7 +75,7 @@ const MS_EPOCH: f64 = 1e11; // T-4669: budget.MS_EPOCH
                             // its GUARDED check; hooks/hook: its event parse and dispatch)
 const MIRRORS: [(&str, &str); 31] = [
     ("hooks.run", "e9a5910273f5"),
-    ("hooks._run", "f17c9b9f44d8"),
+    ("hooks._run", "76bd707f7a3b"),
     ("hooks._pre_tool_use", "6cecd64f4118"),
     ("hooks._credential_like", "08fce2b10d8f"),
     ("hooks._credential_read", "6ed174ed2226"),

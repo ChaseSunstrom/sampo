@@ -120,6 +120,7 @@ OPERATOR_SWITCHES.add("NO_LEFTOVER_SCAN")  # T-4720: the test base sets it itsel
 OPERATOR_SWITCHES.add("CARGO_CAP_BYTES")  # T-4717: the operator's cap on the shared cargo cache; a test sets its own
 OPERATOR_SWITCHES.add("CARGO_FREE_FLOOR_BYTES")  # T-5874: the free-space floor that shrinks that cap; a test sets its own
 OPERATOR_SWITCHES.add("CARGO_SHARED")  # T-4717: the operator's off switch for the shared cargo target; a test sets its own
+OPERATOR_SWITCHES.add("LOCK_WAIT")  # T-3350: how long a write waits for the project lock; a lock test sets its own
 OPERATOR_SWITCHES.add("KNOWN_RED_MIN")  # T-4269: how long a red class's record is believed; a nested run's is its own
 OPERATOR_SWITCHES.add("EVIDENCE_TREE")  # T-3536: the tree an evidence run started on, for the command it runs; a test never inherits it
 OPERATOR_SWITCHES.add("SESSION_SLOTS_DIR")  # T-5386: where an exam's endpoint session slots are locked; a slot test sets its own
