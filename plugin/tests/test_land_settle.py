@@ -3,13 +3,23 @@ a scope reason naming the reviewed lane tip, each open follow-up is captured to 
 command of its own takes the first criterion's run as its evidence. Each settlement is one Log line; the land's summary
 counts the settled closes. A lane with no fresh audit still goes to a hand close, with nothing settled."""
 # map-links: plugin/lib/sampo/train.py
+import json
 import os
+import subprocess
+import time
 import unittest
 
+from helpers import ForemanTestCase
 from test_lane_land import LandCase
 
+from sampo import cli
 from sampo import core as c
+from sampo import lanes
 from sampo import triggers
+
+CALC_TEST = ("import unittest\n\n\nclass Calc(unittest.TestCase):\n    def test_add(self):\n"
+             "        self.assertEqual(1 + 1, 2)\n")
+CALC_RUN = "python3 plugin/tests/run.py test_calc"
 
 
 class Settle(LandCase):
@@ -122,6 +132,98 @@ class SettleNoAudit(Settle):
         self.assertTrue(self.open_follows(tid), "its follow-up is still open")
         self.assertIn("0 closed, 1 left for a hand close", r.stdout + r.stderr)
         self.assertNotIn("settled", r.stdout + r.stderr)
+
+
+class SettleSuiteEvidence(ForemanTestCase):
+    """T-5732: a close takes a covered verify command's evidence from a green post-merge record whose commit contains
+    the task's own merge, after trunk has moved on (the same-tree record of T-5368 no longer matches), and reruns only
+    what no such record covers: a -k run, a narrowed or pending record, a merge a revert undid."""
+
+    def setUp(self):
+        super().setUp()
+        self.fm("init")
+        self.write("plugin/tests/test_calc.py", CALC_TEST)
+        self.write("calc.py", "X = 1\n")
+        self.base = self.commit("base")
+
+    def write(self, rel, text):
+        os.makedirs(os.path.dirname(os.path.join(self.repo, rel)), exist_ok=True)
+        with open(os.path.join(self.repo, rel), "w") as f:
+            f.write(text)
+
+    def commit(self, msg):
+        subprocess.run(["git", "-C", self.repo, "add", "-A"], check=True)
+        subprocess.run(["git", "-C", self.repo, "commit", "-qm", msg], check=True)
+        return subprocess.run(["git", "-C", self.repo, "rev-parse", "HEAD"], capture_output=True, text=True,
+                              check=True).stdout.strip()
+
+    def change(self, text, msg="a commit"):
+        self.write("calc.py", text)
+        return self.commit(msg)
+
+    def seed(self, sha, task, state="green", **kv):
+        """A post-merge record as pm_record and pm_set write it (lanes.pm_records reads these files)."""
+        p = c.find_project(self.repo)
+        os.makedirs(lanes._pm_dir(p), exist_ok=True)
+        rec = {"sha": sha, "task": task, "state": state, "run_at": sha, "n": time.time_ns(), "at": c.now()}
+        rec.update(kv)
+        c.write_atomic(os.path.join(lanes._pm_dir(p), f"{sha}.json"), json.dumps(rec))
+
+    def proof(self, tid, cmd=CALC_RUN):
+        p = c.find_project(self.repo)
+        rec = cli._pm_proof(p, cmd, lambda: c.code_tree(self.repo), tid=tid)
+        return rec and rec["sha"]
+
+    def test_suite_evidence_a_green_record_on_a_later_commit_covers_the_merge_after_trunk_moves(self):
+        merge = self.change("X = 2\n", "the task's merge")
+        self.seed(merge, "T-1", state="pending")
+        later = self.change("X = 3\n", "a train landed another lane")
+        self.seed(later, "T-2")
+        self.change("X = 4\n", "trunk moved on: the tree no record ran on")
+        self.assertEqual(self.proof("T-1"), later)
+
+    def test_suite_evidence_the_task_own_green_record_covers_its_merge(self):
+        merge = self.change("X = 2\n", "the task's merge")
+        self.seed(merge, "T-1")
+        self.change("X = 3\n", "trunk moved on")
+        self.assertEqual(self.proof("T-1"), merge)
+
+    def test_suite_evidence_a_record_whose_commit_lacks_the_merge_covers_nothing(self):
+        merge = self.change("X = 2\n", "the task's merge")
+        self.seed(merge, "T-1", state="pending")
+        self.seed(self.base, "T-0")  # green, but before the merge
+        self.change("X = 3\n", "trunk moved on")
+        self.assertIsNone(self.proof("T-1"))
+        self.assertIsNone(self.proof("T-9"), "a task with no merge record has no evidence to take")
+
+    def test_suite_evidence_a_later_revert_of_the_merge_covers_nothing(self):
+        merge = self.change("X = 2\n", "the task's merge")
+        self.seed(merge, "T-1", state="pending")
+        self.change("X = 1\n", f"Revert the merge\n\nThis reverts commit {merge}.")
+        later = self.change("X = 1\n# later\n", "a later green suite")
+        self.seed(later, "T-2")
+        self.change("X = 5\n", "trunk moved on: the tree is no record's")
+        self.assertIsNone(self.proof("T-1"))
+
+    def test_suite_evidence_a_dash_k_or_env_command_is_uncovered_and_only_the_plain_one_is_covered(self):
+        merge = self.change("X = 2\n", "the task's merge")
+        self.seed(merge, "T-1", state="pending")
+        later = self.change("X = 3\n", "a train landed another lane")
+        self.seed(later, "T-2")
+        self.change("X = 4\n", "trunk moved on")
+        self.assertIsNone(self.proof("T-1", cmd=CALC_RUN + " -k add"), "a -k run is not the suite's run")
+        self.assertIsNone(self.proof("T-1", cmd="FOO=1 " + CALC_RUN), "an env prefix is not the suite's run")
+        self.assertEqual(self.proof("T-1"), later)
+
+    def test_suite_evidence_only_a_green_unnarrowed_record_proves_it(self):
+        merge = self.change("X = 2\n", "the task's merge")
+        self.seed(merge, "T-1", state="pending")
+        later = self.change("X = 3\n", "a later suite")
+        self.seed(later, "T-2", state="pending")
+        self.change("X = 4\n", "trunk moved on")
+        self.assertIsNone(self.proof("T-1"), "a pending record says nothing")
+        self.seed(later, "T-2", state="green", narrowed=True)  # a narrowed run covered classes alone
+        self.assertIsNone(self.proof("T-1"), "a narrowed record says nothing about the rest")
 
 
 if __name__ == "__main__":

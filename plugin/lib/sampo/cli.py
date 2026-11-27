@@ -11,6 +11,7 @@ import hashlib
 import json
 import os
 import re
+import resource
 import shlex
 import subprocess
 import sys
@@ -1921,6 +1922,7 @@ def _task_finish(p, args):
         lenses.append((lens.strip(), result.strip()))
     runs = {}
     args.timings, t_close = [], time.monotonic()  # T-1462: (cmd, seconds) of every run, to name the slowest
+    cpu = [0.0]  # T-5732: CPU seconds this close's own reruns used (its log line: the sweep's CPU per hour)
 
     here = (c.worktree_id(p.root), c.world_here())  # T-2644: the files and the world a reused pass must match
     args.reused = []
@@ -1942,10 +1944,10 @@ def _task_finish(p, args):
             args.reused.append(f"{cmd} ({hit})")  # the summary names the hit, not "this tree and world"
             runs[cmd] = (0, f"✓ gates: reusing the full {hit}")
             print(runs[cmd][1])
-        if cmd not in runs and (rec := _pm_proof(p, cmd, pm_tree)):  # T-5368: the full suite already ran these on this code
+        if cmd not in runs and (rec := _pm_proof(p, cmd, pm_tree, tid=b.id)):  # T-5368: the full suite already ran these on this code
             pm_via[cmd] = rec["sha"][:9]
             args.reused.append(f"{cmd} (post-merge suite {rec['sha'][:9]})")
-            runs[cmd] = (0, f"✓ post-merge full suite green on this code tree (merge {rec['sha'][:9]}): not rerun")
+            runs[cmd] = (0, f"✓ post-merge full suite green on a commit holding this code (record {rec['sha'][:9]}): not rerun")
             print(runs[cmd][1])
         if cmd not in runs and (at := b.passed_here(cmd, *here)):  # T-2644: it just passed on these very files
             args.reused.append(f"{cmd} (this tree and world)")
@@ -1954,11 +1956,12 @@ def _task_finish(p, args):
             if why:  # T-3548: the gates' pass missed: say why before the rerun
                 print(f"gates: no reusable full pass: {why[0]}")
             guard_stored(p, b, cmd)  # T-0901
-            t0 = time.monotonic()
+            t0, cpu0 = time.monotonic(), _children_cpu()
             # T-5792: a close from the main checkout is landing work every lane waits on: its runs take freed test slots
             # ahead of builder runs, as the gates do (a land's closes waited up to 73% of their verify wall for a slot)
             runs[cmd] = c.run_command(p.root, cmd, c.load_scaled(args.timeout), priority=not p.lane)
             args.timings.append((cmd, time.monotonic() - t0))
+            cpu[0] += _children_cpu() - cpu0
         return runs[cmd]
     # T-0142: an open step whose evidence is already recorded (fm task evidence --step) just closes; --run is only for
     # what has neither a verify command nor evidence, and the error names it
@@ -2132,6 +2135,9 @@ def _task_finish(p, args):
         except OSError as e:  # the close has landed; an unreadable archive must not make it look failed
             print(f"Ledger: unreadable ({e.strerror or e})")
     total = time.monotonic() - t_close
+    if args.timings:  # T-5732: the close's reruns' CPU seconds, a Log event the sweep's CPU per hour is summed from
+        c.log_event(p, "close_cpu", task=b.id, data={"cpu_s": round(cpu[0], 2), "reruns": len(args.timings),
+                                                     "reused": len(args.reused), "wall_s": round(total, 2)})
     if not rc and not getattr(args, "json", False) and args.timings and total > float(
             os.environ.get("FOREMAN_SLOW_CLOSE_S") or 60):  # T-1462: which run made the close slow
         cmd, secs = max(args.timings, key=lambda t: t[1])
@@ -2746,22 +2752,58 @@ def _pm_green_rec(p, ctree, own=False, names=()):
     from sampo import lanes
     if not ctree:
         return None
-
-    def proves(r):
-        if r.get("state") != "green" or r.get("after_reverts") or r.get("partial"):  # T-5936: partial = affected classes only
-            return False
-        if not own:
-            return True
-        if r.get("narrowed") or (r.get("covered_by") and r.get("narrowed") is not False):
-            return False
-        if r.get("unrelated"):
-            return False
-        return not {str(k).split(".")[0] for k in r.get("flaky") or ()} & set(names)
-    recs = [r for r in lanes.pm_records(p).values() if proves(r)]
+    recs = [r for r in lanes.pm_records(p).values() if _pm_proves(r, own, names)]
     recs.sort(key=lambda r: str(r.get("at") or ""), reverse=True)
     for r in recs[:PM_LOOK]:
         a = c.age_days(r.get("at"))
         if a is not None and a < CACHE_DAYS and c.code_tree(p.root, r.get("covered_by") or r.get("sha")) == ctree:
+            return r
+    return None
+
+
+def _children_cpu():
+    """T-5732: the user and system CPU seconds of this process's waited-for children so far (a close's reruns)."""
+    r = resource.getrusage(resource.RUSAGE_CHILDREN)
+    return r.ru_utime + r.ru_stime
+
+
+def _pm_proves(r, own, names):
+    """T-4605 / T-5368: does post-merge record `r` prove a run of `names` (with `own`, the narrowed-run rules of
+    _pm_green_rec). Green, not after a revert of its merge, not partial (T-5936)."""
+    if r.get("state") != "green" or r.get("after_reverts") or r.get("partial"):  # T-5936: partial = affected classes only
+        return False
+    if not own:
+        return True
+    if r.get("narrowed") or (r.get("covered_by") and r.get("narrowed") is not False):
+        return False
+    if r.get("unrelated"):
+        return False
+    return not {str(k).split(".")[0] for k in r.get("flaky") or ()} & set(names)
+
+
+def _pm_merge_rec(p, tid, names):
+    """T-5732: the newest green post-merge record that proves `names` (the own rules) and whose commit CONTAINS the
+    task's own merge (its pm record names the task): the full suite ran on a tree that holds the task's code, so its
+    criteria's evidence is that run's, not a rerun. The tree need not match: trunk moves after a train. A merge a later
+    revert undid (lanes._pm_reverted) covers nothing. None when no such record stands (or the task has no merge record)."""
+    from sampo import lanes
+    if tid is None:
+        return None
+    recs = lanes.pm_records(p)
+    merges = [s for s, r in recs.items() if r.get("task") == tid]
+    if not merges:
+        return None
+    reverted = {m for m in merges if lanes._pm_reverted(p.root, m)}
+    if len(reverted) == len(merges):
+        return None
+    good = sorted((r for r in recs.values() if _pm_proves(r, True, names)),
+                  key=lambda r: str(r.get("at") or ""), reverse=True)
+    for r in good[:PM_LOOK]:
+        a = c.age_days(r.get("at"))
+        top = r.get("covered_by") or r.get("sha")
+        if a is None or a >= CACHE_DAYS or not top:
+            continue
+        if any(m not in reverted and lanes._pm_anc(p.root, m, top) for m in merges):
             return r
     return None
 
@@ -2783,12 +2825,13 @@ def _pm_has_tests(path):
         return False
 
 
-def _pm_proof(p, cmd, tree_of):
+def _pm_proof(p, cmd, tree_of, tid=None):
     """T-5368: the post-merge record that proves criterion command `cmd`, else None. Only exactly `python3
     plugin/tests/run.py NAMES` qualifies (no flag, -k, env prefix or shell syntax: a full suite run is not that command),
     each name a plain test module of this repo that holds a test (a dotted Module.Class, or a name matching no test, is
     red when run "no test matches", not covered: it runs for real), and the suite's command not overridden
-    (FM_POSTMERGE_CMD's record is not run.py's). Records a narrowed run covered don't prove it."""
+    (FM_POSTMERGE_CMD's record is not run.py's). Records a narrowed run covered don't prove it. T-5732: with `tid` (the
+    closing task), a record whose commit contains the task's merge proves it too (_pm_merge_rec), on any later tree."""
     m = PM_NAMES.fullmatch(cmd.strip())
     if not m or os.environ.get("FM_POSTMERGE_CMD"):
         return None
@@ -2796,7 +2839,7 @@ def _pm_proof(p, cmd, tree_of):
     names = m.group(1).split()
     if not all(n.startswith("test_") and _pm_has_tests(os.path.join(tests, n + ".py")) for n in names):
         return None
-    return _pm_green_rec(p, tree_of(), own=True, names=names)  # the tree is read only for a command that can qualify
+    return _pm_green_rec(p, tree_of(), own=True, names=names) or _pm_merge_rec(p, tid, names)  # the tree is read only for a command that can qualify
 
 
 def _unlink(path):
