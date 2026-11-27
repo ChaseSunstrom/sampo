@@ -863,6 +863,140 @@ class Lanes(ForemanTestCase):
         self.assertTrue(os.path.exists(os.path.join(c.find_project(self.repo).dir, "audits", f"{big}.builder.md")))
         self.assertNotIn("own sections are", self.fm("lane", "brief", small).stdout)
 
+    def test_AlreadyTrueNeedsOwnTest_a_preexisting_test_is_not_evidence_for_the_close(self):  # T-6361
+        # T-6342's shape: the criterion's verify selected T-6310's LeadContextBudget test, which passed on
+        # HEAD without the cut, so the task closed already-true with no builder. A verify that selects only
+        # tests that existed before the task was created is not evidence the criterion's change landed.
+        # The test is committed to the fixture's main BEFORE the task is created, so the brief's verify (run on HEAD)
+        # finds it green and, unfixed, the task would close already-true with no builder.
+        with open(os.path.join(self.repo, "preexisting_budget_test.py"), "w") as f:
+            f.write("import unittest\n\n\nclass LeadContextBudget(unittest.TestCase):\n"
+                    "    \"\"\"A test that predates the task; passes without the cut.\"\"\"\n"
+                    "    def test_budget_holds(self):\n"
+                    "        self.assertLess(2400, 2600)\n")
+        import subprocess
+        env = {"GIT_AUTHOR_NAME": "fm-test", "GIT_AUTHOR_EMAIL": "fm-test@example.com",
+               "GIT_COMMITTER_NAME": "fm-test", "GIT_COMMITTER_EMAIL": "fm-test@example.com",
+               "HOME": os.path.expanduser("~")}
+        subprocess.run(["git", "-C", self.repo, "add", "preexisting_budget_test.py"], check=True, env=env)
+        subprocess.run(["git", "-C", self.repo, "commit", "-q", "-m",
+                        "add a pre-existing LeadContextBudget test (predates the task)"], check=True, env=env)
+        # The criterion's verify selects the pre-existing test by name (T-6342's shape: -k LeadContextBudget, a test
+        # that predates the task and passes without the cut). On the unfixed trunk this green verify closes the task
+        # already-true with no builder.
+        args = ["task", "new", "Cut skill bodies to 2600", "--type", "FEATURE", "--tier", "S",
+                "--ac", "skill bodies cut to 2600 bytes :: python3 -m unittest preexisting_budget_test -k LeadContextBudget",
+                "--step", "cut skill bodies to 2600 bytes",
+                "--json"]
+        tid = json.loads(self.fm(*args).stdout)["id"]
+        brief = self.fm("lane", "brief", tid, "--json", timeout=120, env={"FOREMAN_BRIEF_VERIFY": "on"})
+        out = brief.stdout + brief.stderr
+        self.assertNotIn("already true", out,
+                         "T-6361: a verify that selects only pre-existing tests is not evidence the criterion's "
+                         "change landed; the task must not close already-true with no builder")
+        self.assertIn("does not encode the change yet", out,
+                      "T-6361: the builder is briefed that the criterion's test does not encode the change yet")
+
+    def _budget_task_brief(self, verify, after_task="", module="preexisting_budget_test"):  # T-6361
+        # The pre-existing budget test (module.py) is committed before the task; `after_task` is appended in a commit after it.
+        import subprocess
+        import time
+        env = {"GIT_AUTHOR_NAME": "fm-test", "GIT_AUTHOR_EMAIL": "fm-test@example.com",
+               "GIT_COMMITTER_NAME": "fm-test", "GIT_COMMITTER_EMAIL": "fm-test@example.com",
+               "HOME": os.path.expanduser("~")}
+        path = os.path.join(self.repo, module + ".py")
+        with open(path, "w") as f:
+            f.write("import unittest\n\n\nclass LeadContextBudget(unittest.TestCase):\n"
+                    "    def test_budget_holds(self):\n        self.assertLess(2400, 2600)\n")
+        subprocess.run(["git", "-C", self.repo, "add", module + ".py"], check=True, env=env)
+        subprocess.run(["git", "-C", self.repo, "commit", "-q", "-m", "add a pre-existing budget test"], check=True, env=env)
+        tid = json.loads(self.fm("task", "new", "Cut skill bodies to 2600", "--type", "FEATURE", "--tier", "S",
+                                 "--ac", f"skill bodies cut to 2600 bytes :: {verify}",
+                                 "--step", "cut skill bodies to 2600 bytes", "--json").stdout)["id"]
+        if after_task:
+            time.sleep(1.1)  # the next commit's stamp is later than the task's created stamp (whole seconds)
+            with open(path, "a") as f:
+                f.write(after_task)
+            subprocess.run(["git", "-C", self.repo, "add", module + ".py"], check=True, env=env)
+            subprocess.run(["git", "-C", self.repo, "commit", "-q", "-m", "extend the budget test (after the task)"],
+                           check=True, env=env)
+        return self.fm("lane", "brief", tid, "--json", timeout=120, env={"FOREMAN_BRIEF_VERIFY": "on"})
+
+    def test_AlreadyTrueNeedsOwnTest_a_test_added_after_the_task_counts_only_if_selected(self):  # T-6361
+        # A commit after the task adds an unrelated test class; the verify selects only the pre-existing one.
+        brief = self._budget_task_brief("python3 -m unittest preexisting_budget_test -k LeadContextBudget",
+                                        after_task="\n\nclass Other(unittest.TestCase):\n    def test_other(self):\n"
+                                                   "        self.assertTrue(True)\n")
+        out = brief.stdout + brief.stderr
+        self.assertNotIn("already true", out, "T-6361: a commit that adds an unselected test does not encode the change")
+        self.assertIn("does not encode the change yet", out)
+
+    def test_AlreadyTrueNeedsOwnTest_a_k_filter_attached_to_its_flag_is_still_read(self):  # T-6361
+        # -kLeadContextBudget (attached) selects the pre-existing test; a commit after the task adds an unselected one.
+        brief = self._budget_task_brief("python3 -m unittest preexisting_budget_test -kLeadContextBudget",
+                                        after_task="\n\nclass Other(unittest.TestCase):\n    def test_other(self):\n"
+                                                   "        self.assertTrue(True)\n")
+        out = brief.stdout + brief.stderr
+        self.assertNotIn("already true", out, "T-6361: an attached -k filter selects the pre-existing test")
+        self.assertIn("does not encode the change yet", out)
+
+    def test_AlreadyTrueNeedsOwnTest_a_keyword_filter_with_equals_is_still_read(self):  # T-6361
+        brief = self._budget_task_brief("python3 -m unittest preexisting_budget_test --keyword=LeadContextBudget",
+                                        after_task="\n\nclass Other(unittest.TestCase):\n    def test_other(self):\n"
+                                                   "        self.assertTrue(True)\n")
+        out = brief.stdout + brief.stderr
+        self.assertNotIn("already true", out, "T-6361: a --keyword=VALUE filter selects the pre-existing test")
+        self.assertIn("does not encode the change yet", out)
+
+    def test_AlreadyTrueNeedsOwnTest_a_pre_existing_module_without_test_in_its_name_is_still_read(self):  # T-6361
+        # A module whose name lacks "test" (budget_check.py) is still the file the verify runs: unread, it would give
+        # no files, and the green verify would close the task already true with no builder.
+        brief = self._budget_task_brief("python3 -m unittest budget_check -k LeadContextBudget", module="budget_check")
+        out = brief.stdout + brief.stderr
+        self.assertNotIn("already true", out, "T-6361: a pre-existing module named without 'test' is still evidence")
+        self.assertIn("does not encode the change yet", out)
+
+    def test_AlreadyTrueNeedsOwnTest_a_dotted_test_id_is_read_as_its_module_file(self):  # T-6361
+        # The verify names the pre-existing test in unittest's dotted form: no file is named by its dots.
+        brief = self._budget_task_brief("python3 -m unittest preexisting_budget_test.LeadContextBudget.test_budget_holds")
+        out = brief.stdout + brief.stderr
+        self.assertNotIn("already true", out, "T-6361: a dotted id naming a pre-existing test is not evidence")
+        self.assertIn("does not encode the change yet", out)
+
+    def test_AlreadyTrueNeedsOwnTest_a_whole_file_run_counts_only_a_commit_that_adds_a_test(self):  # T-6361
+        # A whole-file verify of a pre-existing module: an unrelated later commit that adds no test (a comment) must not
+        # make the file "encode the change"; the green verify would otherwise close the task already true, no builder.
+        brief = self._budget_task_brief("python3 -m unittest preexisting_budget_test",
+                                        after_task="\n# an unrelated edit to the budget test\n")
+        out = brief.stdout + brief.stderr
+        self.assertNotIn("already true", out, "T-6361: a whole-file run is not evidence for a commit that adds no test")
+        self.assertIn("does not encode the change yet", out)
+
+    def test_AlreadyTrueNeedsOwnTest_a_k_filter_with_no_file_token_finds_its_test_at_head(self):  # T-6361
+        # No file or module is named, only -k: the selected test lives in a pre-existing file found at HEAD, so the
+        # task is briefed, not closed already true (the verify returned no files before, so it closed).
+        brief = self._budget_task_brief("python3 -m unittest discover -k LeadContextBudget", module="test_budget_pre")
+        out = brief.stdout + brief.stderr
+        self.assertNotIn("already true", out, "T-6361: a -k-only verify selecting a pre-existing test is not evidence")
+        self.assertIn("does not encode the change yet", out)
+
+    def test_AlreadyTrueNeedsOwnTest_a_comment_naming_the_test_is_not_a_test_change(self):  # T-6361
+        # The -k word appears only in a comment a later commit adds to the pre-existing file: no test changed, so the
+        # task is still briefed, not closed already true (a substring match on every added line said it encoded).
+        brief = self._budget_task_brief("python3 -m unittest preexisting_budget_test -k LeadContextBudget",
+                                        after_task="\n# LeadContextBudget: an unrelated comment\n")
+        out = brief.stdout + brief.stderr
+        self.assertNotIn("already true", out, "T-6361: a comment naming the selected test does not encode the change")
+        self.assertIn("does not encode the change yet", out)
+
+    def test_AlreadyTrueNeedsOwnTest_a_verify_naming_no_file_and_no_filter_is_briefed(self):  # T-6361
+        # A whole-directory run names neither a test file nor a -k word: nothing shows which test encodes the change,
+        # so a green run of it is not evidence the criterion's change landed (it closed already true before).
+        brief = self._budget_task_brief("python3 -m unittest discover -s . -p *budget*")
+        out = brief.stdout + brief.stderr
+        self.assertNotIn("already true", out, "T-6361: a verify that names no test file and no filter is not evidence")
+        self.assertIn("does not encode the change yet", out)
+
     def test_a_task_already_merged_is_not_briefed(self):  # T-3168
         mk = lambda t: json.loads(self.fm("task", "new", t, "--type", "FEATURE", "--tier", "S", "--ac", "ok :: true",  # noqa: E731
                                           "--step", "s", "--json").stdout)["id"]

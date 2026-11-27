@@ -4,6 +4,7 @@ branch foreman/<id>) and gives the task to it; `list` shows them; `rm` removes o
 branch unless it is merged, and puts the task back in the queue."""
 import argparse
 import ast
+import calendar
 import collections
 import contextlib
 import functools
@@ -6159,6 +6160,95 @@ def record_steps(p, b, runs, tree=None):
     cli.mutate(p, b.id, record, "evidence", {"step": [s for s, _ in todo], "via": "lane precheck"})
 
 
+def _encodes_change(main, b, cmd):
+    """T-6361: whether a green verify's test file encodes the change: a test file the command runs (a *.py token, or a
+    test module name as its file, resolved at HEAD) was added or changed by a commit after the task was created. A verify
+    that selects only tests predating the task (T-6342's -k LeadContextBudget: T-6310's test, green without the cut) does
+    not, so the task is briefed, never closed already true. A command naming no test file and no -k filter (a whole-directory
+    run) shows no test that encodes the change, so it is briefed too. Only a commit's added code lines count (a comment
+    naming the test is no test change). Fails closed: a task with no readable created stamp is briefed. No model judges
+    the test text here."""
+    try:
+        started = calendar.timegm(time.strptime(str(b.meta.get("created") or ""), "%Y-%m-%dT%H:%M:%SZ"))
+    except ValueError:
+        return False
+    files, names = _verify_targets(main, cmd)
+    if not files:  # T-6361: a -k filter that names no file selects tests wherever they are at HEAD; none names no test
+        files = _files_with(main, names) if names else []
+        if not files:
+            return False
+    deps = [str(d) for d in b.meta.get("depends_on") or []]
+    for path in files:
+        for line in _git(main, "log", "--format=%ct %H %s", "HEAD", "--", path).stdout.splitlines():
+            stamp, _, rest = line.partition(" ")
+            sha, _, subject = rest.partition(" ")
+            if not stamp.isdigit() or int(stamp) <= started:
+                break  # newest first: the rest predate the task
+            if any(re.search(rf"\b{re.escape(d)}\b", subject) for d in deps):
+                continue  # a dependency's commit: its test needs a model's check, so it does not encode the change here
+            added = [ln for ln in _git(main, "show", "--format=", "-p", sha, "--", path).stdout.splitlines()
+                     if ln.startswith("+") and not ln.startswith("+++")]
+            if names:
+                code = [ln for ln in added if not ln[1:].lstrip().startswith("#")]  # T-6361: a comment changes no test
+                if any(n in ln for ln in code for n in names):
+                    return True  # the commit adds or changes a code line naming a selected test
+            elif any(_TEST_DEF.match(ln) for ln in added):
+                return True  # a whole-file run: a commit after the task encodes it only by adding a test definition
+    return False
+
+
+_TEST_DEF = re.compile(r"\+\s*(?:async\s+)?def\s+test")
+
+
+def _files_with(main, names):
+    """T-6361: the files at HEAD that mention a name a -k filter selects: where such a verify's tests are."""
+    args = [x for n in sorted(names) for x in ("-e", n)]
+    out = _git(main, "grep", "-l", "-F", *args, "HEAD", "--", "*.py").stdout.splitlines()
+    return [ln[len("HEAD:"):] for ln in out if ln.startswith("HEAD:")]
+
+
+def _verify_targets(main, cmd):
+    """T-6361: the test files a verify command runs, as paths at HEAD, and the test names it selects in them: the words of a
+    -k filter, and the parts of a dotted test id past its module (module.Class.test_name). A dotted id is read as its
+    module's file, never as a path made of its dots; a quoted one is unquoted first."""
+    try:
+        toks = shlex.split(cmd)
+    except ValueError:
+        toks = cmd.split()
+    files, names, skip = [], set(), False
+
+    def at_head(path):
+        return _git(main, "cat-file", "-e", f"HEAD:{path}").returncode == 0
+
+    for i, tok in enumerate(toks):
+        if skip:  # the value of a -k filter, read as names above
+            skip = False
+            continue
+        value = None  # T-6361: -k X, -kX, --keyword X and --keyword=X all carry a filter
+        if tok in ("-k", "--keyword"):
+            value = toks[i + 1] if i + 1 < len(toks) else ""
+            skip = True
+        elif tok.startswith("-k"):
+            value = tok[2:].lstrip("=")
+        elif tok.startswith("--keyword="):
+            value = tok.split("=", 1)[1]
+        if value is not None:
+            names.update(w for w in value.split() if w not in ("or", "and", "not"))
+        elif tok.endswith(".py"):
+            if at_head(tok):
+                files.append(tok)
+        elif re.fullmatch(r"[A-Za-z_][\w.]*", tok):  # any module the verify names, not only a "test" one (T-6361)
+            parts = tok.split(".")
+            for k in range(len(parts), 0, -1):  # the longest module prefix that is a test file at HEAD
+                mod = "/".join(parts[:k]) + ".py"
+                hit = next((q for q in (mod, f"plugin/tests/{mod}") if at_head(q)), None)
+                if hit:
+                    files.append(hit)
+                    names.update(parts[k:])
+                    break
+    return list(dict.fromkeys(files)), names
+
+
 def close_already_true(p, b, main, green, tree, sha):
     """T-6063: every criterion's verify was a test run that passed on HEAD: its runs are the task's evidence (stamped with
     the tree of HEAD, so the close reuses them where main is that tree), then `sampo task finish` closes it as it closes
@@ -6240,7 +6330,7 @@ def builder_brief(p, b, args, resume_branch=None, after="", stacked=None, check=
     # T-6063: before any builder is wanted, each open criterion's verify runs on HEAD: all green closes the task (a builder
     # would write nothing), a mix briefs only the red ones. Not for a recovery or resume (its lane has the work), a lane cut
     # from a branch other than HEAD, or a batch host (its members sit hidden under it).
-    true_now, red_now = [], None
+    true_now, red_now, unencoded = [], None, []
     skip = ("a recovery or resume: its lane has the work" if resume_branch is not None or not check
             else "a child of a big task: its lane is cut from the big branch, not HEAD" if anchor
             else "a stacked lane: built on a dependency's unlanded lane, not HEAD" if stack
@@ -6253,6 +6343,13 @@ def builder_brief(p, b, args, resume_branch=None, after="", stacked=None, check=
         main = c.main_worktree(p.root) or p.root
         if (res := verify_at_head(p, b, main, getattr(args, "verify_deadline", None))) is not None:
             true_now, red_now, tree, head = res
+            unencoded = [n for n, cmd, _ in true_now if not _encodes_change(main, b, cmd)]  # T-6361
+            if unencoded:  # green on HEAD, but its tests predate the task: briefed as red, never closed already true
+                red_now = sorted([*red_now, *[(n, cmd, None) for n, cmd, _ in true_now if n in unencoded]])
+                true_now = [x for x in true_now if x[0] not in unencoded]
+                print(f"sampo: {b.id}: criterion {', '.join(str(n) for n in unencoded)}: its verify selects only tests that "
+                      f"predate this task, so the test does not encode the change yet: briefed as red",
+                      file=sys.stderr)
             record_runs(p, b, [(n, cmd, r) for n, cmd, r in red_now if r], "brief-time verify on HEAD")  # T-6158
             if true_now and not red_now:
                 sha = close_already_true(p, b, main, true_now, tree, head)
@@ -6368,6 +6465,10 @@ def builder_brief(p, b, args, resume_branch=None, after="", stacked=None, check=
         body = b.section(name).strip()
         if name == "Acceptance criteria" and true_now and red_now:  # T-6063: the criteria already true on HEAD are not work
             body = reduced
+        if name == "Acceptance criteria" and unencoded:  # T-6361: the builder is told the test does not encode the change
+            body = (f"{body}\n\n(Criterion {', '.join(str(n) for n in unencoded)}: its verify selects only tests that predate "
+                    f"this task, so the test does not encode the change yet: make it assert the criterion's numbers or "
+                    f"behaviour, then make it pass.)").strip()
         if body:
             parts += [f"## {name}", body, ""]
     main = c.main_worktree(p.root) or p.root
