@@ -519,6 +519,34 @@ class MergeTip(AcceptCase):
             self.assertNotIn("hook path blocks accept", str(e),
                              "the child came in with trunk's merge: it is trunk's, not this lane's change")
 
+    def no_start_lane_past_main(self):
+        """T-7325: the main checkout's branch has moved past `main` with a hook child; a lane forks from it and its task
+        keeps no start (captured, then handed a lane: T-7190, T-5851, T-6660)."""
+        self.git("checkout", "-qb", "build")
+        self.hook_child(self.repo, "trunk adds a hook child")
+        tid = self.a_lane(1)
+        b = self.brief(tid)
+        for k in ("base", "base_tree"):
+            b.meta.pop(k, None)
+        c.save_brief(self.p, b)
+        return tid, os.path.join(self.tmp, "lane1")
+
+    def test_a_lane_with_no_start_is_read_from_where_it_left_trunk(self):  # T-7325
+        tid, _ = self.no_start_lane_past_main()
+        try:
+            self.accept(tid)
+        except c.PolicyError as e:
+            self.assertNotIn("hook path blocks accept", str(e),
+                             "trunk's child was on the branch before the lane forked: it isn't the lane's change")
+
+    def test_a_no_start_lanes_own_hook_child_still_blocks(self):  # T-7325
+        tid, lane = self.no_start_lane_past_main()
+        with open(os.path.join(lane, "plugin", "hooks", "probe.py"), "a") as f:
+            f.write("more = subprocess.run(['true'])\n")
+        subprocess.run(["git", "-C", lane, "commit", "-qam", "lane adds a hook child"], check=True, capture_output=True)
+        with self.assertRaisesRegex(c.PolicyError, "hook path blocks accept"):
+            self.accept(tid)
+
     def test_the_lanes_own_hook_child_still_blocks_after_a_trunk_merge(self):  # T-7292
         tid, lane = self.merged_lane()
         self.hook_child(lane, "lane adds a hook child")

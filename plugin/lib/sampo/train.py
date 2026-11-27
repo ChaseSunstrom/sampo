@@ -7175,8 +7175,12 @@ def _accept_gaps(b, path, main, rows, counted=(), p=None, tier_out=None):
     from sampo import foresight
     # T-6168 review: the integration branch this clone names, else the first of main/master that exists (a master-only
     # clone with no origin/HEAD has no 'main' to read the lane against)
-    use = base or next((ref for ref in dict.fromkeys([foresight.default_branch(main), "main", "master"])
-                        if c._git(main, "rev-parse", "--verify", "-q", ref + "^{commit}", fail=None)), "main")
+    # T-7325: a task with no start (captured, then handed a lane) is read from where the lane left the main checkout's
+    # branch (lane_base's merge-base), not from origin's main, which trails trunk: trunk's own hook-path code read as
+    # the lane's and refused T-7190's accept
+    use = base or (c.lane_base(path, b) if tree else None) or next(
+        (ref for ref in dict.fromkeys([foresight.default_branch(main), "main", "master"])
+         if c._git(main, "rev-parse", "--verify", "-q", ref + "^{commit}", fail=None)), "main")
     names = c.task_diff(path, use, "--name-only", "--no-renames") if tree else None
     diff = c.task_diff(path, use, "--no-renames") if names is not None else None  # T-6168 review: a rename adds no lines
     if not base:
