@@ -296,6 +296,7 @@ One line per module, so two changes to different modules never touch the same li
 - `fmgreenref` (T-5082: the last tree whose hook smoke passed, in the local ref refs/sampo/green/hook… [→ files-lib-5](docs/map/files-lib-5.md)
 - `fmlivegate` (T-5084: what a live-mode train runs in front: mode, front/behind split, own green check… [→ files-lib-5](docs/map/files-lib-5.md)
 - `fmcardauthor` (T-4838, T-3157 part 4: `sampo card author "<request>" [--writer local|haiku|sonnet] [--model P]`… [→ files-lib-5](docs/map/files-lib-5.md)
+- `fmworksarm` (T-4997: the local arm gate: a local writer joins a work type only when its gate-pass and pick rates each lead the strongest other writer's by the bar… [→ files-lib-4](docs/map/files-lib-4.md)
 - `fmcardmine` (T-4920, T-4838 part B: `sampo.cardmine.mine(p, write=True, bench=None)` turns Sampo's own records into… [→ files-lib-4](docs/map/files-lib-4.md)
 - `fmexamgrade` (T-5055: `examgrade.grade(result, events)`, the hard exam's grade, pure… [→ files-lib-4](docs/map/files-lib-4.md)
 - `fmcardgap` (T-5133: a card.json's `kinds`, the yardstick task kinds it serves (suite:kind)… [→ files-lib-4](docs/map/files-lib-4.md)
