@@ -646,8 +646,20 @@ class PlanGate(RunCase):  # T-7053: the pool takes only what core.plan_gaps lets
         self.assertEqual([b.id for b in sserve._batch(p, c.find_brief(p, large), set(), 2, [])], [large],
                          "builders take every tier: the pool starts an L task as it does an M one")
         self.assertNotIn("L tier", sserve._held_back(p, set(), []))
+        from unittest import mock
+        with mock.patch("sampo.lanes.route", return_value=("haiku", "M route", False)) as route:
+            sserve._routed(p, c.find_brief(p, large), None, NS(runner=None))
+        self.assertEqual(route.call_args.args[1], "M", "T-7190: an L task takes the M/L route, as an M one does")
         self.assertIn("XL tier", sserve._unplannable(NS(id="T-9", tier="XL", status="planned", meta={})),
                       "a big task is still split into children before a lane takes it")
+
+    def test_LaneTiers_a_head_on_a_running_lanes_files_is_not_yielded_past(self):  # T-7190: a later head waits behind it
+        from types import SimpleNamespace as NS
+        p = c.find_project(self.repo)
+        head, running = NS(id="T-2", meta={"scope": ["lib/w.py"]}), [NS(id="T-1", meta={"scope": ["lib/w.py"]})]
+        self.assertTrue(sserve._file_blocked(p, head, running, []), "the head shares a running lane's file: it stays first")
+        other = NS(id="T-3", meta={"scope": ["lib/other.py"]})
+        self.assertFalse(sserve._file_blocked(p, other, running, []), "a head on other files may yield its slot")
 
     def test_the_pool_takes_a_plan_the_lane_start_takes(self):
         whole = self.task("Whole")

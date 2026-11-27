@@ -535,13 +535,13 @@ LOAD_RETRY_S, LOAD_TRIES = 30, 20  # T-3294: a loaded host holds a lane back: as
 # are not held: what it waits on is not a lane's files); free slots are picked again this often while lanes run, since a
 # land, a closed dependency or an expired planning gap outside the pool frees work that no lane exit announces
 PICK_SCAN_MAX, REPICK_S = 32, 300
+FM_BIN = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(os.path.dirname(__file__)))), "bin", "fm")
 
 
 def _wait_timeout(deferred, free_now):
     """T-7190: how long the pool waits for a lane to end: LOAD_RETRY_S on a loaded host, REPICK_S with a slot free (a
     land or a closed dependency outside the pool frees work no lane exit announces), else until a lane ends (None)."""
     return LOAD_RETRY_S if deferred else REPICK_S if free_now else None
-FM_BIN = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(os.path.dirname(__file__)))), "bin", "fm")
 
 
 def _fm(cwd, *args, timeout=600):
@@ -822,6 +822,16 @@ def _batch(p, head, skip, n, running=None, landing=True):
     if running is not None and not batch and not running and wide:
         return wide[:1]
     return batch
+
+
+def _file_blocked(p, head, running, every):
+    """T-7190: whether a lane that runs or waits to land holds files the head names: the pool waits for those lanes
+    (it does not yield the slot to a later head, which would start on the same files ahead of the head)."""
+    pairs, hubs = _pairs(p), _hubs(p)
+    fp = _footprint(head.meta.get("scope") or [], pairs, hubs)
+    taken = [g for b in running for g in _footprint(b.meta.get("scope") or [], pairs, hubs)]
+    waiting = _waiting(_unlanded(p, every), pairs, hubs)
+    return any(_overlap(g, h) for g in taken for h in fp) or any(_hits(waiting, h) for h in fp)
 
 
 PLAN_TIMEOUT = 120  # seconds: the planning pass's one Haiku call (T-6426)
@@ -1190,12 +1200,14 @@ def _session_cmd(p, b, args, models):
 def _routed(p, b, models, args):
     """T-2353: the models for this one session. --models (or a kept choice) and --runner win untouched (the same dict
     back); else an S or M task goes to the per-tier route's model (fmlanes.route, a probe one down on its hash lanes),
-    stamped on the brief so the session's outcome feeds the route, and printed. L gets no route here (a headless builder then takes the spawn table's model, T-5838)."""
-    if getattr(args, "runner", None) or models or b.tier not in ("S", "M"):
+    stamped on the brief so the session's outcome feeds the route, and printed. T-7190: an L task runs on the M route's
+    pick (the M/L route); its outcome is counted under L, not in M's history."""
+    if getattr(args, "runner", None) or models or b.tier not in LANE_TIERS:
         return models
     from sampo import cli
     from sampo import lanes as slanes
-    model, line, probe = slanes.route(p, b.tier, tid=b.id, racing=bool(b.meta.get("race") or b.meta.get("race_of")))
+    model, line, probe = slanes.route(p, "M" if b.tier == "L" else b.tier, tid=b.id,
+                                      racing=bool(b.meta.get("race") or b.meta.get("race_of")))
 
     def mark(x):
         x.meta["builder_model"] = model
@@ -1707,7 +1719,8 @@ def _run_pool(p, args, models, log, skip, told, fit, n, left, fails=0):
                     print(f"{head.id}: no lane can take it ({gap or 'needs S/M, planned, a scope, nothing pending'}); "
                           + (retry_note if head.id in gapped else "skipped this run"), flush=True)
                     continue
-                if room > 0 and head and not batch and len(yielded) < PICK_SCAN_MAX:
+                if (room > 0 and head and not batch and len(yielded) < PICK_SCAN_MAX
+                        and not _file_blocked(p, head, running, every)):
                     # T-7190: a head no lane takes yet (deps open, or now planned but not free) yields the slot to the
                     # next head, which the planning pass also reaches; before, the pool slept until a lane ended
                     yielded.add(head.id)
@@ -1736,6 +1749,7 @@ def _run_pool(p, args, models, log, skip, told, fit, n, left, fails=0):
                 if idle >= LOAD_TRIES:  # bounded: cmd_run loops after a pool returns, so this must end the run
                     sys.exit(f"fm run: the host stayed loaded for {LOAD_TRIES * LOAD_RETRY_S // 60} min with nothing "
                              f"running; stopping (queued tasks keep their place)")
+                yielded.clear()  # T-7190: no wait ran, so the heads passed over get their next look here
                 time.sleep(LOAD_RETRY_S)
                 continue
             idle = 0
