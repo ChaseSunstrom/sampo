@@ -1959,8 +1959,9 @@ class AffectedGate(AffectedBase):
         self.assertFalse(os.path.exists(os.path.join(self.repo, "b.txt")))
         from sampo import core as c
         row = [e for e in c.ledger_events(self.p, ("check_run",)) if e["data"].get("train")][-1]["data"]["results"][1]
-        self.assertEqual(row["affected"], ["test_doctor", "test_pair", "test_pair.Pair", "test_rename_aliases"],
-                         "T-3602: the batch's modules (passed with every lane in) and what the confirm reran")
+        self.assertEqual(row["affected"], ["test_pair", "test_pair.Pair"],
+                         "T-3602: the batch's modules (passed with every lane in) and what the confirm reran; T-5365: less "
+                         "the left-out lane's reach (the rule tests), which the landed tree does not claim")
 
     def base(self, rel, text):
         with open(os.path.join(self.repo, rel), "w") as f:
@@ -1971,15 +1972,15 @@ class AffectedGate(AffectedBase):
     def test_a_culprit_the_failure_output_names_is_left_out_with_no_bisection(self):
         """T-3602: the red run's own failure text names b.txt, which only lane b changed: b is left out with no gate
         rerun on any prefix; one probe of the red class alone on the red tree (it fails alone, so a narrowed run can
-        see it), then a confirm of that class's module plus what b's diff reaches (the rule tests) and the other gate."""
+        see it), then a confirm of that class alone and the other gate (T-5365: not b's reach, the post-merge verify's)."""
         self.base("plugin/tests/test_rename_scan.py", SCAN)
         z, a, b, d = (self.lane(1, "ban-foo"), self.lane(2, "a.txt", "fine\n"), self.lane(3, "b.txt", "foo\n"),
                       self.lane(4, "d.txt", "fine\n"))
         r = self.train(z, a, b, d)
         out = next(ln for ln in r.stdout.splitlines() if ln.startswith(f"  left out {b}:"))
         self.assertIn("failing test_rename_scan.Foo; blamed: the failure output names b.txt", out)
-        self.assertEqual(self.gate_args()[1:], ["test_rename_scan.Foo"] * 2 + ["test_doctor test_rename_aliases test_rename_scan"],
-                         r.stdout)  # T-4676: alone on the red tree, then alone on the bare base, then the confirm
+        # T-4676: alone on the red tree, then alone on the bare base, then the confirm: its red name only (T-5365)
+        self.assertEqual(self.gate_args()[1:], ["test_rename_scan.Foo"] * 3, r.stdout)
         self.assertEqual(self.gate_runs(), 2, "the other gate: the full run and the confirm")
         self.assertIn("in 2 gate run(s) and 2 probe(s)", r.stdout)
         self.assertIn("the failure output names b.txt", self.fm("task", "show", b).stdout)
@@ -1992,8 +1993,7 @@ class AffectedGate(AffectedBase):
         self.base("plugin/tests/test_rename_aliases.py", PAIR)
         l1, l2, l3, l4 = self.lane(1, "x1"), self.lane(2, "c.txt"), self.lane(3, "x2"), self.lane(4, "d.txt")
         r = self.train(l1, l2, l3, l4)
-        self.assertEqual(self.gate_args()[1:], ["test_rename_aliases.Aliases"] * 4 + ["test_doctor test_rename_aliases"],
-                         r.stdout)
+        self.assertEqual(self.gate_args()[1:], ["test_rename_aliases.Aliases"] * 5, r.stdout)  # T-5365: its red class only
         self.assertIn(f"left out {l3}: its merge turns the gates red", r.stdout)
         self.assertIn("blamed: bisection, 2 probe(s) of only test_rename_aliases.Aliases", r.stdout)
         self.assertIn("4 probe(s)", r.stdout.splitlines()[0])  # alone, two bisection probes, the bare base
@@ -2046,14 +2046,25 @@ class AffectedGate(AffectedBase):
         self.assertIn("the failure output names b.txt", r.stdout)
         self.assertIn(f"left out {ids[3]}: its merge turns the gates red", r.stdout)
         self.assertIn("the failure output names d.txt", r.stdout)
-        self.assertEqual(self.gate_args()[1:], ["test_rename_scan.Bar test_rename_scan.Foo"] * 2 + [
-                                                "test_doctor test_rename_aliases test_rename_scan"], r.stdout)
+        self.assertEqual(self.gate_args()[1:], ["test_rename_scan.Bar test_rename_scan.Foo"] * 3, r.stdout)  # T-5365: no reach
         for name, landed in (("ban-foo", True), ("ban-bar", True), ("e.txt", True), ("b.txt", False), ("d.txt", False)):
             self.assertEqual(os.path.exists(os.path.join(self.repo, name)), landed, name)
 
-    def test_a_lane_needing_a_left_out_lane_is_caught_by_the_confirm(self):
-        """T-3602: lane a is named and left out; lane b only works with a (test_dep, which a's diff reaches): the confirm
-        runs a's reach, goes red on test_dep, and b is left out by its own name in that failure; no full gate reruns."""
+    def test_the_confirm_after_a_left_out_lane_reruns_the_red_names_only(self):  # T-5365
+        """T-5365: lane a is left out for test_rename_scan.Foo; its diff reaches four modules (test_dep links a.txt, and
+        the rule tests). The confirm reruns only the red name, never that reach: the post-merge verify owns the reach."""
+        self.base("plugin/tests/test_rename_scan.py", SCAN)
+        self.base("plugin/tests/test_dep.py", DEP)
+        z, a, b, e = (self.lane(1, "ban-foo"), self.lane(2, "a.txt", "foo\n"), self.lane(3, "b.txt", "fine\n"),
+                      self.lane(4, "e.txt", "fine\n"))
+        r = self.train(z, a, b, e)
+        self.assertIn(f"left out {a}: its merge turns the gates red", r.stdout)
+        self.assertEqual(self.gate_args()[1:], ["test_rename_scan.Foo"] * 3, r.stdout)  # the probe, the base, the confirm
+        self.assertEqual(self.gate_runs(), 2, "the full run and one confirm")
+
+    def test_a_lane_needing_a_left_out_lane_lands_and_the_verify_owns_it(self):  # T-5365 (T-3602 caught it in a confirm)
+        """T-5365: lane a is named and left out; lane b only works with a (test_dep, which a's diff reaches). The confirm
+        no longer reruns a's reach, so b lands; the post-merge verify runs the full suite on that merge and reverts it."""
         self.base("plugin/tests/test_rename_scan.py", SCAN)
         self.base("plugin/tests/test_dep.py", DEP)
         z, a, b, e = (self.lane(1, "ban-foo"), self.lane(2, "a.txt", "foo\n"), self.lane(3, "b.txt", "fine\n"),
@@ -2061,14 +2072,93 @@ class AffectedGate(AffectedBase):
         r = self.train(z, a, b, e)
         self.assertIn(f"left out {a}: its merge turns the gates red", r.stdout)
         self.assertIn("failing test_rename_scan.Foo; blamed: the failure output names a.txt", r.stdout)
-        out = next(ln for ln in r.stdout.splitlines() if ln.startswith(f"  left out {b}:"))
-        self.assertIn("failing test_dep.Dep; blamed: the failure output names b.txt", out)
-        reach = "test_dep test_doctor test_rename_aliases test_rename_scan"  # a's: test_dep links a.txt
-        self.assertEqual(self.gate_args()[1:], ["test_rename_scan.Foo"] * 2 + [reach] + ["test_dep.Dep"] * 2 + [reach],
-                         r.stdout)
-        self.assertEqual(self.gate_runs(), 3, "the full run and two confirms")
-        for name, landed in (("ban-foo", True), ("e.txt", True), ("a.txt", False), ("b.txt", False)):
+        self.assertNotIn(f"left out {b}:", r.stdout)
+        self.assertTrue(self.meta(b)["lane_stop"].startswith("merged"), "b lands: its test_dep is not rerun on its account")
+        self.assertEqual(self.gate_runs(), 2, "the full run and one confirm")
+        for name, landed in (("ban-foo", True), ("e.txt", True), ("a.txt", False), ("b.txt", True)):
             self.assertEqual(os.path.exists(os.path.join(self.repo, name)), landed, name)
+
+    def test_a_confirm_after_a_left_out_lane_claims_no_reach_as_green(self):  # T-5365
+        """T-5365: the train's pass (the suite row's affected, which a close reuses through cli._cached_pass) is the
+        batch's tests with every lane in, less the left-out lane's reach; the confirm's red names are added back. A close
+        naming test_dep then reruns it on the landed tree instead of reading it green."""
+        self.base("plugin/tests/test_rename_scan.py", SCAN)
+        self.base("plugin/tests/test_dep.py", DEP)
+        z, a, b, e = (self.lane(1, "ban-foo"), self.lane(2, "a.txt", "foo\n"), self.lane(3, "b.txt", "fine\n"),
+                      self.lane(4, "e.txt", "fine\n"))
+        r = self.train(z, a, b, e)
+        from sampo import core as c
+        row = [ev for ev in c.ledger_events(self.p, ("check_run",)) if ev["data"].get("train")][-1]["data"]["results"][1]
+        self.assertNotIn("test_dep", row["affected"], r.stdout)
+        self.assertIn("test_rename_scan.Foo", row["affected"], "the red name's confirm ran it")
+
+    def test_a_close_on_the_landed_tree_does_not_reuse_the_pass_for_the_left_out_reach(self):  # T-5365 review
+        """T-5365 review: a close reads the train's pass through cli._cached_pass on the landed tree (lane a is gone from
+        it). Asked for test_dep, the pass must not stand (a miss naming it); the red name alone is covered by the confirm."""
+        self.base("plugin/tests/test_rename_scan.py", SCAN)
+        self.base("plugin/tests/test_dep.py", DEP)
+        z, a, b, e = (self.lane(1, "ban-foo"), self.lane(2, "a.txt", "foo\n"), self.lane(3, "b.txt", "fine\n"),
+                      self.lane(4, "e.txt", "fine\n"))
+        r = self.train(z, a, b, e)
+        self.assertIn(f"left out {a}:", r.stdout)
+        snap = c.worktree_tree(self.repo)
+        checks = list(c.read_meta(self.p).get("checks") or [])
+        why = []
+        got = cli._cached_pass(self.p, checks, snap[:12], (), c.code_tree(self.repo, snap), names=["test_dep"], why=why)
+        if got:  # the post-merge verify may have run the full suite green on this tree: then the claim is its, not the train's
+            self.assertIn("post-merge", got, r.stdout)
+        else:
+            self.assertTrue(any("test_dep" in m for m in why), why)
+        red = cli._cached_pass(self.p, checks, snap[:12], (), c.code_tree(self.repo, snap), names=["test_rename_scan.Foo"])
+        self.assertIsNotNone(red, "the red name's confirm ran on the landed tree: its pass stands")
+
+    def test_a_lane_left_out_by_a_later_gate_claims_no_reach_as_green_either(self):  # T-5365 review: the suite passed first
+        """T-5365 review: the suite is green on the batch, then lint (a later gate) blames lane a, so the suite is not
+        rerun; the pass a close reuses must still drop a's reach (test_dep), since the landed tree lacks a."""
+        self.base("plugin/tests/test_rename_scan.py", SCAN)
+        self.base("plugin/tests/test_dep.py", DEP)
+        self.base("lint.sh", 'if [ -f a.txt ]; then echo "lint: a.txt is not allowed"; exit 1; fi\n')
+        self.fm("check", "add", "sh lint.sh")
+        a, e = self.lane(2, "a.txt", "fine\n"), self.lane(4, "e.txt", "fine\n")
+        r = self.train(a, e)
+        self.assertIn(f"left out {a}:", r.stdout)
+        from sampo import core as c
+        ev = [x for x in c.ledger_events(self.p, ("check_run",)) if x["data"].get("train")][-1]["data"]
+        suite_row = next(x for x in ev["results"] if "suite.sh" in x["cmd"])
+        self.assertNotIn("test_dep", suite_row["affected"], r.stdout)
+
+    def test_a_left_out_reach_covering_the_whole_claim_records_an_empty_claim(self):  # T-5365 review
+        """T-5365 review: when the left-out lane's reach covers every module the batch's suite claims, the train's pass
+        records the claim as an empty list (present, so a close reads it as no pass of its own, never the whole suite)."""
+        self.base("plugin/tests/test_rename_scan.py", SCAN)
+        self.base("plugin/tests/test_dep.py", DEP)
+        z, a = self.lane(1, "ban-foo"), self.lane(2, "a.txt", "foo\n")
+        r = self.train(z, a)
+        self.assertIn(f"left out {a}:", r.stdout)
+        from sampo import core as c
+        ev = [x for x in c.ledger_events(self.p, ("check_run",)) if x["data"].get("train")][-1]["data"]
+        suite_row = next(x for x in ev["results"] if "suite.sh" in x["cmd"])
+        self.assertIn("affected", suite_row, r.stdout)
+        self.assertNotIn("test_dep", suite_row["affected"], r.stdout)
+
+    def test_an_empty_claim_still_owes_the_post_merge_verify(self):  # T-5365 review: [] is present, not absent
+        """T-5365 review: the empty claim (present as []) must not read as no suite run: the landed merges still get
+        their post-merge verify, which is what covers the left-out reach."""
+        self.base("plugin/tests/test_rename_scan.py", SCAN)
+        self.base("plugin/tests/test_dep.py", DEP)
+        z, a = self.lane(1, "ban-foo"), self.lane(2, "a.txt", "foo\n")
+        r = self.train(z, a, env={"FM_POSTMERGE_CMD": "true", "FOREMAN_NO_BACKGROUND": "1"})
+        self.assertIn(f"left out {a}:", r.stdout)
+        self.assertEqual([x["task"] for x in lanes.pm_records(self.p).values()], [z], r.stdout)
+
+    def test_the_confirm_minutes_say_the_left_out_reach_is_left_to_the_verify(self):  # T-5365
+        self.base("plugin/tests/test_rename_scan.py", SCAN)
+        self.base("plugin/tests/test_dep.py", DEP)
+        z, a, b, e = (self.lane(1, "ban-foo"), self.lane(2, "a.txt", "foo\n"), self.lane(3, "b.txt", "fine\n"),
+                      self.lane(4, "e.txt", "fine\n"))
+        r = self.train(z, a, b, e)
+        self.assertIn("the left-out lanes' reach is left to the post-merge verify, which reverts a merge it finds red",
+                      r.stdout)
 
     def test_a_class_green_alone_bisects_with_the_whole_suite_gate(self):
         """T-3602 review: Aliases fails only after Doctor ran in the same process (order): run alone it passes on the

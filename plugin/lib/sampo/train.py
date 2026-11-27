@@ -2353,11 +2353,15 @@ def _run(p, main, ids, defer_verify=False, judged=None):
     base_green, base_bad, confirm_s = set(), set(), [0.0]  # T-4676: classes a run of their own proved green on the bare
     # base (T-4700: red, base_bad); confirm seconds
 
+    diff_failed = set()  # T-5365 review: lanes whose diff could not be listed (git failed): their reach is unknown
+
     def diff(i):
         """The files lane i's branch changed since it left the base."""
         if i not in diffs:
-            diffs[i] = {f for f in _git(main, "diff", "--name-only", "--no-renames", "-z", f"{base}...{tips[i]}")
-                        .stdout.split("\0") if f}
+            r = _git(main, "diff", "--name-only", "--no-renames", "-z", f"{base}...{tips[i]}")
+            if r.returncode:
+                diff_failed.add(i)
+            diffs[i] = {f for f in r.stdout.split("\0") if f}
         return diffs[i]
 
     owned, briefs = {}, {b.id: b for b, _ in cands}
@@ -2387,14 +2391,21 @@ def _run(p, main, ids, defer_verify=False, judged=None):
         r = _git(main, "diff", "--name-only", "--no-renames", "-z", f"{base}...{tips[i]}")
         return None if r.returncode else [f for f in r.stdout.split("\0") if f]
 
+    unreached = set()  # T-5365: the lanes whose reach could not be listed (reach() gives none for them, not "reaches nothing")
+
     def reach(i):
         """The tests lane i's diff reaches, as the probes pick them (cli.affected on the scratch tree); none without
         an affected command or a map."""
         if i not in reaches:
             ensure_wt()  # T-4728: a tree removed since the last step is rebuilt, not read as "reaches nothing"
+            files = diff(i)
+            if i in diff_failed:  # T-5365 review: an empty diff from a failed git is no "reaches nothing": unknown
+                unreached.add(i)
+                return set()  # not cached: a later call may list it
             try:
-                ts = cli.affected(c.Project(p.slug, wt, p.dir, p.lane), since=base, only=sorted(diff(i)))[1]
+                ts = cli.affected(c.Project(p.slug, wt, p.dir, p.lane), since=base, only=sorted(files))[1]
             except Exception:
+                unreached.add(i)
                 return set()  # not cached: a later call, on a sound tree, may know
             reaches[i] = {t for t in ts if not t.endswith(other)}  # another runner's tests: its own gate
         return reaches[i]
@@ -2825,6 +2836,8 @@ def _run(p, main, ids, defer_verify=False, judged=None):
         # cap (the only way a flaky class stops a train) is reached.
         flaked, said, pending, notflaky, cleared = 0, set(), [], set(), set()
         cutoffs = 0  # T-4889: suite gates cut at their deadline with nothing failed, each run once more
+        unrun = set()  # T-5365: the left-out lanes' reach stems: no confirm reruns them, the landed tree claims none green
+        unknown_reach = False  # T-5365: a left-out lane's reach could not be listed
         while not ok or pending:  # T-3602: blame from the red run itself; bisect only what it can't pin on one lane
             if ok:
                 passed.clear()
@@ -2965,9 +2978,10 @@ def _run(p, main, ids, defer_verify=False, judged=None):
                 cli.mutate(p, i, lambda x, w=why: x.append_log("left out of a merge train: " + w), "lane_train_red",
                            {"cmd": red["cmd"], "failing": (own if own is not shown else red).get("failing") or [],
                             "blamed": rule})
-                gone = {_stem(t) for t in reach(i)} if suite else set()  # before the rebuild: its links need its files
-                if gone and need.get(suite, ()) is not None:  # a lane may have needed it: what its diff reaches reruns
-                    need[suite] = (need.get(suite) or set()) | gone
+                if suite:  # T-5365: its reach is not rerun in a confirm (the post-merge verify runs the full suite on the merge)
+                    unrun |= {_stem(t) for t in reach(i)}  # before the rebuild: its links need its files
+                    if i in unreached:
+                        unknown_reach = True  # its reach is unknown: the landed pass claims no affected module
             at = next(n for n, i in enumerate(ids) if i in blamed)
             rest = [(b, tips[b.id]) for b, _ in merged[at:] if b.id not in blamed]
             merged = merged[:at] + build(merged[at - 1][1] if at else base, rest)
@@ -2976,9 +2990,13 @@ def _run(p, main, ids, defer_verify=False, judged=None):
             ok = confirm(need)
             last.update((r["cmd"], r) for r in results if not r["exit"])
         top = next((r for r in first if r["cmd"] == suite and r.get("affected")), None)
-        if merged and top and suite in need:  # what the train landed on: the batch's tests with every lane in, then the
-            # red ones and the left-out lanes' reach here; a close reuses it for those (cli._cached_pass)
-            last[suite] = dict(last[suite], affected=sorted(set(top["affected"]) | set(last[suite].get("affected") or ())))
+        if merged and top and suite in last and (suite in need or unrun or unknown_reach):  # what the train landed on: the batch's tests with every lane in, less the
+            # left-out lanes' reach (T-5365: the landed tree lacks those lanes, so it claims none of it; a later gate may
+            # have left one out with the suite green), then the red ones a confirm reran; a close reuses it (cli._cached_pass)
+            rerun = set(last[suite].get("affected") or ()) if suite in need else set()
+            claimed = set() if unknown_reach else set(top["affected"]) - unrun
+            # an empty claim is kept as an empty list: cli reads the key's presence, so it is no pass of the whole suite
+            last[suite] = dict(last[suite], affected=sorted(claimed | rerun))
         green = [last[g] for g in checks] if merged and not live else []  # T-5444: live ran no gate: no pass to record
         if not merged:
             raise _none("nothing landed: ", left)
@@ -3016,8 +3034,10 @@ def _run(p, main, ids, defer_verify=False, judged=None):
         unions = [(i, kept_maps[i + UNION_KEY]) for i in ids_in if i + UNION_KEY in kept_maps]  # T-5824
         if unions:
             c.log_event(p, "test_union", data={"lanes": {i: fs for i, fs in unions}})
-        part = next((r["affected"] for r in green if r.get("affected")), None) or (live and "live")  # T-5444: verified behind
-        if part:  # T-3544: the full suite the gate skipped verifies each landed merge in the background, newest first
+        # T-5444: verified behind. T-5365 review: an empty claim is present, not absent: it still owes the verify
+        claims = [r["affected"] for r in green if "affected" in r]
+        part = claims[0] if claims else (live and "live")
+        if claims or part:  # T-3544: the full suite the gate skipped verifies each landed merge in the background, newest first
             for i, (b, sha) in enumerate(merged):  # T-4718: a caller that ships next starts the verify after the ship asked
                 pm_record(p, sha, b.id, main, spawn=not defer_verify and i == len(merged) - 1)
         tree = _git(main, "rev-parse", f"{tip}^{{tree}}").stdout.strip()
@@ -3039,8 +3059,9 @@ def _run(p, main, ids, defer_verify=False, judged=None):
                 "gate": round(max(0.0, t2 - t1 - confirm_s[0]) / 60, 1),
                 "confirm": round(confirm_s[0] / 60, 1), "land": round((t3 - t2) / 60, 1)}  # T-4676: gate + confirm = the gates
         return {"merged": ids_in, "left_out": left, "notes": notes, "kept": kept, "map_merged": maps,
-                "test_merged": unions, "map_follow_up": map_task, "gate_runs": runs[0], "verify_owed": bool(part and defer_verify),
+                "test_merged": unions, "map_follow_up": map_task, "gate_runs": runs[0], "verify_owed": bool((claims or part) and defer_verify),
                 "map_moved": [(i, "; ".join(moved_maps[i])) for i in ids_in if moved_maps.get(i)],  # T-5381
+                "reach_left": bool(unrun or unknown_reach),  # T-5365: the left-out lanes' reach (or its unknown one) is left to the post-merge verify
                 "probes": probes[0], "tip": tip, "branch": branch, "affected": part, "minutes": mins, "phases": phases, "classes": {k: round(v, 1) for k, v in classwall.items()}, "probes_skipped": sum(
                     w.startswith(SKIPPED) for _, w in notes), "lanes_probed": len(rows)}
     finally:
@@ -3256,7 +3277,9 @@ def _cmd_report(p, args, main, close, got, owed):
     m = got["minutes"]  # T-3596: where the time went; the serial closes after the train are not in it
     lines.append(f"Minutes: probe {m['probe']}, criteria {m.get('criteria', 0.0)} min, covered {m.get('covered', 0)} of "
                  f"{m.get('criteria_total', 0)}, gate {m['gate']}, confirm {m.get('confirm', 0.0)}, land {m['land']}; "
-                 f"{got['probes_skipped']} of {got['lanes_probed']} probe(s) skipped (a held green run)")
+                 f"{got['probes_skipped']} of {got['lanes_probed']} probe(s) skipped (a held green run)"
+                 + ("; the confirm reran the red names only: the left-out lanes' reach is left to the post-merge verify, "
+                    "which reverts a merge it finds red" if got.get("reach_left") else ""))  # T-5365
     if got["affected"]:
         lines.append(f"The test gate ran {len(got['affected'])} affected test module(s), not the full suite "
                      "(FOREMAN_FULL_GATE=1 runs it); the full suite verifies the landed merges in the background.")

@@ -1365,6 +1365,15 @@ class MapShards(unittest.TestCase):  # T-2915: MASTER.md opens whole in one Read
         mods = [f[:-3] for f in os.listdir(os.path.join(PLUGIN, "lib")) if f.endswith(".py")]  # the fmX names
         self.assertEqual([m for m in sorted(mods) if not re.search(rf"\b{m}\b", text)], [], "MASTER.md itself names each module")
 
+    def test_the_train_entry_says_a_left_out_lanes_reach_is_left_to_the_verify(self):  # T-5365
+        """The train entry (T-3380, files-lib-6.md) and its continuation lines say the confirm reruns the red names only
+        and the left-out lanes' reach is left to the post-merge verify, which reverts a merge it finds red."""
+        text = read_doc(os.path.join(self.root, "docs", "map", "files-lib-6.md"))
+        start = text.index("- `train` (T-3380")
+        entry = text[start:text.index("\n- ", start + 1)]  # its continuation lines run to the next bullet
+        self.assertIn("the left-out lanes' reach is left to the post-merge verify, which reverts a merge it finds red", entry)
+        self.assertNotIn("the suite on those + their reach", entry, "T-5365: the confirm no longer reruns the reach")
+
     def test_the_union_reader_gives_a_check_every_line_it_read_before(self):
         from sampo import core
         union = core.master_text(self.root)

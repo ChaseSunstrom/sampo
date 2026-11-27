@@ -2466,7 +2466,7 @@ def _residual(p, tests, keep):
         if e.get("event") != "check_run" or not d.get("code_tree") or _row_flaw(e, checks, skip) or tried >= 3:
             continue
         tried += 1
-        part = next((r["affected"] for r in d.get("results") or [] if r.get("affected")), None)
+        part = next((r["affected"] for r in d.get("results") or [] if r.get("affected") is not None), None)  # T-5365 review: [] too
         cov, files, reach = set(names) if part is None else set(names) & set(part), [], []
         if d["code_tree"] != ctree:
             r = c._git(p.root, "diff", "--name-only", "--no-renames", d["code_tree"], ctree, timeout=10, proc=True)
@@ -8331,9 +8331,11 @@ def _cached_pass(p, checks, tree, skip=(), ctree=None, names=None, why=None, kee
             bad = _row_flaw(e, checks, skip)
             if bad:
                 return miss(f"{of} {bad}")
-            part = next((r["affected"] for r in rs if r.get("affected")), None)
+            # T-5365 review: a train's empty claim (every module reached by a left-out lane) is [], not no list: a row
+            # whose key is present says what its suite covered, even nothing; only an absent key is the whole suite
+            part = next((r["affected"] for r in rs if r.get("affected") is not None), None)
             post = False
-            if part and names is not None and not set(names) <= set(part):
+            if part is not None and names is not None and not set(names) <= set(part):
                 # T-4605: the full suite after landing covers the rest, when it was green on this very code tree
                 ctree = ctree or c.code_tree(p.root)
                 post = not held and _pm_green_here(p, ctree)  # a held row's suite says nothing of the later code
