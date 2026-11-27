@@ -1095,6 +1095,9 @@ def _via_pilot(p, tid, path, pilotsig, timing=None):
         cli.mutate(p, tid, back, "run_return", {"lane": str(path)})
     except Exception as e:
         return f"kept in {path}: {type(e).__name__} marking its session returned"
+    from sampo import bus  # T-6238: the return drops its task's builder leases, as the SubagentStop return does
+    if not bus.release_return(p, tid):
+        print(f"note: {tid}'s builder leases were not dropped (bus lock busy); they stand until they lapse", file=sys.stderr)
     t_r = time.monotonic()
     try:
         got = pilotsig._verb(p, tid)

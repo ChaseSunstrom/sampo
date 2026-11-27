@@ -2,6 +2,7 @@
 lease the functions they edit, and one conductor lists and steers them all."""
 import json
 import os
+import subprocess
 import time
 
 from test_hooks import HookCase, parse
@@ -10,6 +11,22 @@ from test_keeper import KeeperRig, live_child
 from sampo import bus, core as c
 
 MOD = "def f(x):\n    a = x + 1\n    return a\n\n\ndef g(y):\n    b = y * 2\n    return b\n"
+
+
+def linked_lane(repo, name):
+    """T-6238: a real linked worktree under repo/.claude/worktrees: its .git file names the main checkout's entry, so
+    core.headless_lane reads it as a lane of that project, and main_worktree (git) answers the same main checkout, as it
+    does for a lane a pilot runs in. A folder with a hand-written .git file was no lane to git: find_project gave it a
+    project of its own."""
+    lane = os.path.join(repo, ".claude", "worktrees", name)
+    os.makedirs(os.path.dirname(lane), exist_ok=True)
+    subprocess.run(["git", "-C", repo, "worktree", "add", "-q", "--detach", lane], check=True, capture_output=True)
+    return lane
+
+
+def pilot_env(lane, repo):
+    """T-6238: the environment of a lane's headless pilot: its marker, the lane and the main checkout the pilot pins."""
+    return {c.HEADLESS_ENV: "1", c.PILOT_LANE_ENV: lane, c.PILOT_MAIN_ENV: os.path.realpath(repo)}
 
 
 class Base(HookCase):
@@ -28,6 +45,488 @@ class Base(HookCase):
         with open(os.path.join(d, f"{sid}.json"), "w") as f:
             json.dump(dict({"ts": c.now(), "session_id": sid, "project": self.project().slug, "cwd": self.repo,
                             "context_pct": 30}, **kw), f)
+
+
+class SameTaskLease(Base):  # T-6238: a lease never refuses its own task's lane fix session, nor the session that took it
+    def lane_lease(self):
+        from sampo import bus as sbus
+        p = self.project()
+        lane = linked_lane(self.repo, "agent-t6227")
+        tid = self.task(focus=False)
+        b = c.find_brief(p, tid)
+        b.meta["lane"] = lane
+        c.save_brief(p, b)
+        path = os.path.join(lane, "mod.py")
+        with open(path, "w") as f:
+            f.write(MOD)
+        with c.lock(sbus._dir()):
+            data = sbus._leases()
+            sbus._claim(data, p, "sess-a", tid, os.path.relpath(path, p.root), "f", 600)
+            sbus._write_leases(data)
+        return p, lane, path
+
+    def returned(self, lane):
+        """Records the lane's builder return on its brief (builder_returned), the mark the lane's gates read."""
+        tid = next(b.id for b in c.load_briefs(self.project()) if b.meta.get("lane") == lane)
+        b = c.find_brief(self.project(), tid)
+        b.meta["builder_returned"] = c.now()
+        c.save_brief(self.project(), b)
+        return tid
+
+    def test_a_fix_session_in_the_lane_is_not_refused_by_its_tasks_lease(self):
+        from unittest import mock
+        p, lane, path = self.lane_lease()
+        self.returned(lane)
+        pl = {"tool_name": "Edit", "session_id": "pilot-fix",
+              "tool_input": {"file_path": path, "old_string": "a = x + 1", "new_string": "a = x"}}
+        with mock.patch.dict(os.environ, pilot_env(lane, self.repo)):
+            self.assertIsNone(bus.conflict(pl, p, path))
+
+    def test_a_pilot_is_not_refused_by_its_tasks_lease_while_the_builder_is_still_live(self):  # the request: no time condition
+        from unittest import mock
+        p, lane, path = self.lane_lease()
+        pl = {"tool_name": "Edit", "session_id": "pilot-fix",
+              "tool_input": {"file_path": path, "old_string": "a = x + 1", "new_string": "a = x"}}
+        with mock.patch.dict(os.environ, pilot_env(lane, self.repo)):
+            self.assertIsNone(bus.conflict(pl, p, path), "a lease of the lane's task never holds against its pilot")
+
+    def test_a_persons_take_on_the_task_does_not_refuse_the_pilot_and_the_return_keeps_it(self):  # review: the request's rule
+        from unittest import mock
+        from sampo import bus as sbus
+        p, lane, path = self.lane_lease()
+        tid = self.returned(lane)
+        with c.lock(sbus._dir()):
+            data = sbus._leases()
+            data.clear()
+            sbus._claim(data, p, "sess-a", tid, os.path.relpath(path, p.root), "f", 600, by="take")
+            sbus._write_leases(data)
+        sbus.release_return(p, tid)  # the return drops builder leases only: the person's take stays in the bus
+        tags = [v.get("by") for v in sbus._leases().values() if v["file"] == os.path.relpath(path, p.root)]
+        self.assertEqual(tags, ["take"], "a return leaves a person's take in place")
+        pl = {"tool_name": "Edit", "session_id": "pilot-fix",
+              "tool_input": {"file_path": path, "old_string": "a = x + 1", "new_string": "a = x"}}
+        with mock.patch.dict(os.environ, pilot_env(lane, self.repo)):
+            self.assertIsNone(bus.conflict(pl, p, path), "a lease of the lane's own task never refuses its pilot")
+
+    def test_a_return_with_an_unusable_bus_state_folder_returns_false_and_raises_nothing(self):  # edge: OSError
+        from unittest import mock
+        from sampo import bus as sbus
+        p, lane, path = self.lane_lease()
+        tid = next(b.id for b in c.load_briefs(p) if b.meta.get("lane") == lane)
+        with mock.patch.object(sbus, "release", side_effect=FileExistsError("state/bus is a file")):
+            self.assertFalse(sbus.release_return(p, tid), "an unusable bus folder: the return says so, it does not raise")
+        with mock.patch.object(sbus, "release", side_effect=PermissionError("root-owned")):
+            self.assertFalse(sbus.release_return(p, tid))
+
+    def test_a_take_from_the_main_checkout_is_the_persons_while_a_builder_holds_a_lease(self):  # no lane tag
+        from sampo import bus as sbus
+        p, lane, path = self.lane_lease()
+        tid = next(b.id for b in c.load_briefs(p) if b.meta.get("lane") == lane)
+        with c.lock(sbus._dir()):
+            data = sbus._leases()
+            sbus._claim(data, p, "sess-a", tid, "mod.py", "g", 600, by="scope")  # the builder's live lease, under its task
+            sbus._write_leases(data)
+        self.fm("lease", "take", "notes.py::g", env={"CLAUDE_CODE_SESSION_ID": "sess-a"})  # cwd: the main checkout
+        tags = {v["file"]: v.get("by") for v in sbus._leases().values() if v["file"] == "notes.py"}
+        self.assertEqual(tags, {"notes.py": "take"}, "a lead's take is the lead's: a builder's return keeps it")
+
+    def test_a_lead_take_from_the_main_checkout_is_not_refused_by_its_live_builders_scope_lease(self):  # T-6238: adversary
+        from sampo import bus as sbus
+        p, lane, path = self.lane_lease()
+        focused = c.active_brief(c.load_briefs(p), None)  # the main checkout's task: the one the lead's take leases under
+        with c.lock(sbus._dir()):
+            data = sbus._leases()
+            sbus._claim(data, p, "sess-a", focused.id, "mod.py", "g", 600, by="scope")  # the builder's scope lease, under the lead's session
+            sbus._write_leases(data)
+        r = self.fm("lease", "take", "mod.py::g", check=False, env={"CLAUDE_CODE_SESSION_ID": "sess-a"})  # cwd: the main checkout
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)  # the lead's own session: no overlap with its own take
+        held = [v.get("by") for v in sbus._leases().values() if v["file"] == "mod.py" and v["symbol"] == "g"]
+        self.assertIn("take", held, "the lead's take is the person's: the builder's tag gives way to it")
+
+    def test_a_local_or_resolver_return_drops_its_builders_leases_too(self):  # every return path, one release
+        from sampo import bus as sbus
+        p, lane, path = self.lane_lease()
+        tid = next(b.id for b in c.load_briefs(p) if b.meta.get("lane") == lane)
+        with c.lock(sbus._dir()):
+            data = sbus._leases()
+            sbus._claim(data, p, "sess-a", tid, "mod.py", "g", 600, by="scope")
+            sbus._write_leases(data)
+        self.assertTrue(sbus.release_return(p, tid))
+        left = [v for v in sbus._leases().values() if v.get("task") == tid and v.get("by") in sbus.BUILDER_TAGS]
+        self.assertEqual(left, [], "a return drops the builder-tagged leases of its task, whichever path records it")
+
+    def test_a_resolvers_return_drops_its_builders_leases_at_once(self):  # pilotsig._returned's call site
+        from unittest import mock
+        from sampo import bus as sbus, pilotsig
+        p, lane, path = self.lane_lease()
+        tid = next(b.id for b in c.load_briefs(p) if b.meta.get("lane") == lane)
+        with c.lock(sbus._dir()):
+            data = sbus._leases()
+            sbus._claim(data, p, "sess-a", tid, "mod.py", "g", 600, by="scope")
+            sbus._write_leases(data)
+        with mock.patch("sampo.lanes.return_tip", return_value=None):
+            pilotsig._returned(p, tid, "conflict")
+        self.assertTrue(c.find_brief(p, tid).meta.get("builder_returned"), "the resolver's return is stamped")
+        left = [v for v in sbus._leases().values() if v.get("task") == tid and v.get("by") in sbus.BUILDER_TAGS]
+        self.assertEqual(left, [], "a resolver's return drops its builder's leases, as the SubagentStop return does")
+
+    def test_a_pilot_take_in_the_lane_is_not_refused_by_its_tasks_builder_lease(self):  # cmd_lease's take
+        p, lane, path = self.lane_lease()
+        r = self.fm("lease", "take", "mod.py::f", cwd=lane, env=pilot_env(lane, self.repo), check=False)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("Took 1 lease", r.stdout, "the fix session's own task's lease is no overlap")
+
+    def test_a_lead_edit_over_a_builders_lease_is_the_persons_and_survives_the_return(self):  # adversary, operator
+        from sampo import bus as sbus
+        p, lane, path = self.lane_lease()
+        tid = next(b.id for b in c.load_briefs(p) if b.meta.get("lane") == lane)
+        with c.lock(sbus._dir()):
+            data = sbus._leases()
+            sbus._claim(data, p, "sess-a", tid, "mod.py", "g", 600, by="edit")  # the builder's lane edit
+            sbus._claim(data, p, "sess-a", tid, "mod.py", "g", 600, by="take")  # the lead's main-checkout edit
+            sbus._write_leases(data)
+        sbus.release_return(p, tid)
+        held = [v.get("by") for v in sbus._leases().values() if v["file"] == "mod.py" and v["symbol"] == "g"]
+        self.assertEqual(held, ["take"], "a person's edit is not re-tagged a builder's, so the return keeps it")
+
+    def test_a_return_whose_bus_lock_stays_busy_says_so_in_the_pilots_log(self):  # pilotsig's discarded False
+        import contextlib
+        import io
+        from unittest import mock
+        from sampo import bus as sbus, pilotsig
+        p, lane, path = self.lane_lease()
+        tid = next(b.id for b in c.load_briefs(p) if b.meta.get("lane") == lane)
+        out = io.StringIO()
+        with mock.patch("sampo.lanes.return_tip", return_value=None), \
+                mock.patch.object(sbus, "release", side_effect=c.LockTimeout("busy")), contextlib.redirect_stdout(out):
+            pilotsig._returned(p, tid, "conflict")
+        self.assertIn("stand until they lapse", out.getvalue(), "a return that drops nothing is said, not silent")
+
+    def test_a_lane_take_after_its_builder_returned_claims_nothing_under_its_task(self):  # the take branch
+        from sampo import bus as sbus
+        p, lane, path = self.lane_lease()
+        tid = self.returned(lane)
+        b = c.find_brief(p, tid)
+        b.meta["status"] = "active"  # the lane's task is active while its builder has returned and the pilot reviews
+        c.save_brief(p, b)
+        with c.lock(sbus._dir()):
+            data = sbus._leases()
+            data.clear()  # the return's own lease is gone: only the take below can claim mod.py::f
+            sbus._write_leases(data)
+        r = self.fm("lease", "take", "mod.py::f", cwd=lane, env=pilot_env(lane, self.repo), check=False)
+        self.assertIn("has returned", r.stdout + r.stderr, "the take says its builder has returned, and takes no lease")
+        self.assertNotIn("Took 1 lease", r.stdout, "a skipped target is not reported as taken")
+        held = [v for v in sbus._leases().values() if v["file"] == "mod.py" and v.get("task") == tid]
+        self.assertEqual(held, [], "a lane's take after the return renews nothing under the returned task")
+
+    def test_a_returned_builders_next_edit_takes_no_scope_lease_again(self):  # review: auto_take's return gate has a test
+        from sampo import bus as sbus
+        p = self.project()
+        lane = linked_lane(self.repo, "agent-t6239")
+        tid = self.task(focus=False)
+        rel = os.path.relpath(os.path.join(lane, "mod.py"), p.root)
+        b = c.find_brief(p, tid)
+        b.meta.update({"lane": lane, "status": "active", "scope": [f"{rel}::f"]})
+        c.save_brief(p, b)
+        path = os.path.join(lane, "mod.py")
+        with open(path, "w") as f:
+            f.write(MOD)
+        pl = {"tool_name": "Edit", "session_id": "builder-sess",
+              "tool_input": {"file_path": path, "old_string": "a = x + 1", "new_string": "a = x"}}
+        p.lane = lane
+        sbus.auto_take(pl, p, path)
+        self.assertEqual([v["symbol"] for v in sbus._leases().values()], ["f"], "the live builder's first edit takes its scope")
+        b = c.find_brief(p, tid)
+        b.meta["builder_returned"] = c.now()
+        c.save_brief(p, b)
+        sbus.release(p, tid, by=sbus.BUILDER_TAGS)
+        sbus.auto_take(pl, p, path)
+        self.assertEqual(list(sbus._leases().values()), [], "a returned builder's next edit takes no lease again")
+
+    def test_a_pilot_is_refused_by_its_tasks_lease_on_a_file_outside_its_lane(self):  # review: the path must be in its lane
+        from unittest import mock
+        from sampo import bus as sbus
+        p, lane, path = self.lane_lease()
+        tid = self.returned(lane)
+        main = os.path.join(self.repo, "mod.py")  # the same task's lease, on a file no lane of the task holds
+        with open(main, "w") as f:
+            f.write(MOD)
+        with c.lock(sbus._dir()):
+            data = sbus._leases()
+            sbus._claim(data, p, "sess-a", tid, "mod.py", "f", 600)
+            sbus._write_leases(data)
+        pl = {"tool_name": "Edit", "session_id": "pilot-fix",
+              "tool_input": {"file_path": main, "old_string": "a = x + 1", "new_string": "a = x"}}
+        with mock.patch.dict(os.environ, pilot_env(lane, self.repo)):
+            self.assertIn("leased", bus.conflict(pl, p, main) or "", "the lane's task names no task outside its lane")
+
+    def test_a_closed_task_on_the_lane_names_no_task_for_its_open_successor(self):  # review: the open brief owns the lane
+        from unittest import mock
+        p, lane, path = self.lane_lease()
+        old = next(b.id for b in c.load_briefs(p) if b.meta.get("lane") == lane)
+        b = c.find_brief(p, old)
+        b.meta["status"] = "done"  # closed: its lane now belongs to the open task below
+        c.save_brief(p, b)
+        new = self.task(focus=False)
+        nb = c.find_brief(p, new)
+        nb.meta["lane"] = lane
+        nb.meta["builder_returned"] = c.now()
+        c.save_brief(p, nb)
+        with c.lock(bus._dir()):
+            data = bus._leases()
+            data.clear()
+            bus._claim(data, p, "sess-a", new, os.path.relpath(path, p.root), "f", 600)
+            bus._write_leases(data)
+        pl = {"tool_name": "Edit", "session_id": "pilot-fix",
+              "tool_input": {"file_path": path, "old_string": "a = x + 1", "new_string": "a = x"}}
+        with mock.patch.dict(os.environ, pilot_env(lane, self.repo)):
+            self.assertIsNone(bus.conflict(pl, p, path), "the open task's fix session is not refused by its own lease")
+
+    def test_a_pilot_lane_variable_alone_is_no_pilot(self):  # review: the headless marker and the pin, not the variable
+        from unittest import mock
+        p, lane, path = self.lane_lease()
+        pl = {"tool_name": "Edit", "session_id": "pilot-fix",
+              "tool_input": {"file_path": path, "old_string": "a = x + 1", "new_string": "a = x"}}
+        with mock.patch.dict(os.environ, pilot_env(lane, self.repo)):
+            os.environ.pop(c.HEADLESS_ENV, None)
+            self.assertIn("leased", bus.conflict(pl, p, path) or "")
+
+    def test_a_non_pilot_session_in_the_lane_is_not_refused_by_its_tasks_lease(self):  # review: the lane, pilot or not
+        from unittest import mock
+        p, lane, path = self.lane_lease()
+        self.returned(lane)
+        pl = {"tool_name": "Edit", "session_id": "lane-session",
+              "tool_input": {"file_path": path, "old_string": "a = x + 1", "new_string": "a = x"}}
+        p.lane = lane  # a session whose cwd is task X's lane, with no pilot marker
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop(c.HEADLESS_ENV, None)
+            self.assertIsNone(bus.conflict(pl, p, path))
+
+    def test_a_session_working_another_task_is_still_refused(self):
+        from unittest import mock
+        from sampo import bus as sbus
+        p, lane, path = self.lane_lease()
+        main = os.path.join(self.repo, "mod.py")  # outside every lane: T-6227's lease on it blocks a session of another task
+        with open(main, "w") as f:
+            f.write(MOD)
+        with c.lock(sbus._dir()):
+            data = sbus._leases()
+            sbus._claim(data, p, "sess-a", "T-0002", "mod.py", "f", 600)
+            sbus._write_leases(data)
+        other = linked_lane(self.repo, "agent-t6228")
+        pl = {"tool_name": "Edit", "session_id": "pilot-other",
+              "tool_input": {"file_path": main, "old_string": "a = x + 1", "new_string": "a = x"}}
+        with mock.patch.dict(os.environ, pilot_env(other, self.repo)):
+            self.assertIn("leased", bus.conflict(pl, p, main) or "")
+
+    def test_a_session_is_never_refused_by_a_lease_it_took_itself(self):
+        from unittest import mock
+        from sampo import bus as sbus
+        p = self.project()
+        path = os.path.join(self.repo, "mod.py")
+        with open(path, "w") as f:
+            f.write(MOD)
+        with c.lock(sbus._dir()):
+            data = sbus._leases()
+            sbus._claim(data, p, "sess-a", None, "mod.py", "f", 600)
+            sbus._write_leases(data)
+        pl = {"tool_name": "Edit", "session_id": "sess-a",
+              "tool_input": {"file_path": path, "old_string": "a = x + 1", "new_string": "a = x"}}
+        self.assertIsNone(bus.conflict(pl, p, path), "a session never waits on a lease it took itself")
+
+    def test_a_session_of_another_task_is_refused_by_the_lane_tasks_lease(self):  # review: own is the pilot's task only
+        from unittest import mock
+        p, lane, path = self.lane_lease()
+        tid2 = self.task(focus=False)
+        other = linked_lane(self.repo, "agent-t6229")
+        b2 = c.find_brief(p, tid2)
+        b2.meta["lane"] = other
+        c.save_brief(p, b2)
+        pl = {"tool_name": "Edit", "session_id": "pilot-y",
+              "tool_input": {"file_path": path, "old_string": "a = x + 1", "new_string": "a = x"}}
+        with mock.patch.dict(os.environ, pilot_env(other, self.repo)):
+            self.assertIn("leased", bus.conflict(pl, p, path) or "", "task Y's fix session edits task X's lane: refused")
+
+    def test_a_session_with_no_pilot_is_refused_by_a_lane_lease(self):  # review: a main session is not its lane's task
+        from unittest import mock
+        p, lane, path = self.lane_lease()
+        pl = {"tool_name": "Edit", "session_id": "main-sess",
+              "tool_input": {"file_path": path, "old_string": "a = x + 1", "new_string": "a = x"}}
+        with mock.patch.dict(os.environ, {c.PILOT_LANE_ENV: ""}):
+            self.assertIn("leased", bus.conflict(pl, p, path) or "")
+
+    def test_a_fix_session_after_the_return_takes_no_lease_on_its_task(self):  # nothing renews a return's leases
+        from unittest import mock
+        p, lane, path = self.lane_lease()
+        tid = next(b.id for b in c.load_briefs(p) if b.meta.get("lane") == lane)
+        b = c.find_brief(p, tid)
+        b.meta["builder_returned"] = c.now()
+        b.meta["status"] = "active"  # a fix session runs on its lane's active task (active_brief reads the status)
+        c.save_brief(p, b)
+        with open(path, "w") as f:
+            f.write(MOD.replace("a = x + 1", "a = x"))
+        pl = {"tool_name": "Edit", "session_id": "pilot-fix",
+              "tool_input": {"file_path": path, "old_string": "a = x + 1", "new_string": "a = x"}}
+        p.lane = lane
+        with mock.patch.dict(os.environ, pilot_env(lane, self.repo)):
+            bus.after_edit(pl, p, path)
+        held = [v for v in bus._leases().values() if v["session"] == "pilot-fix"]
+        self.assertEqual(held, [], "a returned task's lane takes no new lease: the return's release stands")
+
+    def test_a_main_session_edit_after_a_refocus_still_leases_under_the_task(self):  # the lane's gate, not the main's
+        p, lane, path = self.lane_lease()
+        tid = self.returned(lane)
+        b = c.find_brief(p, tid)
+        b.meta.pop("lane", None)  # fm focus from the main checkout pops the lane
+        b.meta["status"] = "active"
+        c.save_brief(p, b)
+        main = os.path.join(self.repo, "mod.py")
+        with open(main, "w") as f:
+            f.write(MOD.replace("a = x + 1", "a = x"))
+        pl = {"tool_name": "Edit", "session_id": "main-edit",
+              "tool_input": {"file_path": main, "old_string": "a = x + 1", "new_string": "a = x"}}
+        bus.after_edit(pl, p, main)
+        focused = c.active_brief(c.load_briefs(p), None)  # the main checkout's focused task: the one an edit leases under
+        self.assertIsNotNone(focused)
+        held = [v.get("task") for v in bus._leases().values() if v["session"] == "main-edit"]
+        self.assertEqual(held, [focused.id], "a main session's edit outside the lane is leased as any edit is")
+
+    def test_a_main_edit_takes_its_key_as_the_persons_so_the_return_keeps_it(self):  # T-6238: a person's tag wins its key
+        from sampo import bus as sbus
+        p = self.project()
+        focused = c.active_brief(c.load_briefs(p), None)
+        main = os.path.join(self.repo, "mod.py")
+        with open(main, "w") as f:
+            f.write(MOD)
+        with c.lock(sbus._dir()):
+            data = sbus._leases()
+            sbus._claim(data, p, "main-edit", focused.id, "mod.py", "f", 600, by="scope")
+            sbus._write_leases(data)
+        with open(main, "w") as f:
+            f.write(MOD.replace("a = x + 1", "a = x"))
+        pl = {"tool_name": "Edit", "session_id": "main-edit",
+              "tool_input": {"file_path": main, "old_string": "a = x + 1", "new_string": "a = x"}}
+        bus.after_edit(pl, p, main)
+        held = [v.get("by") for v in bus._leases().values() if v["session"] == "main-edit" and v.get("task") == focused.id]
+        self.assertEqual(held, ["take"], "a main edit is the person's: its tag replaces the builder's, so the return keeps it")
+
+    def test_a_lease_under_an_empty_session_id_still_blocks_a_named_session(self):  # review: the baseline guard, unchanged
+        from unittest import mock
+        p = self.project()
+        path = os.path.join(self.repo, "mod.py")
+        with open(path, "w") as f:
+            f.write(MOD)
+        with c.lock(bus._dir()):
+            data = bus._leases()
+            bus._claim(data, p, "", "T-0002", "mod.py", "f", 600)
+            bus._write_leases(data)
+        pl = {"tool_name": "Edit", "session_id": "sess-b",
+              "tool_input": {"file_path": path, "old_string": "a = x + 1", "new_string": "a = x"}}
+        with mock.patch.dict(os.environ, {c.PILOT_LANE_ENV: ""}):
+            self.assertIn("leased", bus.conflict(pl, p, path) or "", "a named session is refused by any other session's lease")
+
+    def test_a_pilot_lane_without_its_pin_names_no_task(self):  # T-6238: the lane is read through headless_lane, pin and all
+        from unittest import mock
+        p, lane, path = self.lane_lease()
+        pl = {"tool_name": "Edit", "session_id": "pilot-fix",
+              "tool_input": {"file_path": path, "old_string": "a = x + 1", "new_string": "a = x"}}
+        with mock.patch.dict(os.environ, pilot_env(lane, self.repo)):
+            os.environ.pop(c.PILOT_MAIN_ENV, None)
+            self.assertIn("leased", bus.conflict(pl, p, path) or "", "a lane no pin confines names no task of its own")
+
+    def test_the_lane_task_is_read_from_the_briefs_once_per_call(self):  # T-6238: one brief read, not one per lane
+        from unittest import mock
+        p, lane, path = self.lane_lease()
+        with mock.patch.dict(os.environ, pilot_env(lane, self.repo)), \
+                mock.patch.object(c, "load_briefs", wraps=c.load_briefs) as load:
+            bus._own_task(p, path)
+        self.assertEqual(load.call_count, 1)
+
+    def test_a_lane_whose_brief_has_closed_takes_no_edit_lease(self):  # T-6238: a task-less lease is never dropped
+        p, lane, path = self.lane_lease()
+        tid = next(b.id for b in c.load_briefs(p) if b.meta.get("lane") == lane)
+        b = c.find_brief(p, tid)
+        b.meta["status"] = "done"  # closed: no active brief on the lane
+        c.save_brief(p, b)
+        with open(path, "w") as f:
+            f.write(MOD.replace("a = x + 1", "a = x"))
+        pl = {"tool_name": "Edit", "session_id": "late-edit",
+              "tool_input": {"file_path": path, "old_string": "a = x + 1", "new_string": "a = x"}}
+        p.lane = lane
+        bus.after_edit(pl, p, path)
+        self.assertEqual([v for v in bus._leases().values() if v["session"] == "late-edit"], [])
+
+    def test_a_blocked_lane_builder_still_leases_its_edit_under_its_task(self):  # review: a blocked brief's edit is held
+        p, lane, path = self.lane_lease()
+        tid = next(b.id for b in c.load_briefs(p) if b.meta.get("lane") == lane)
+        b = c.find_brief(p, tid)
+        b.meta["status"] = "blocked"  # not active, not closed: its builder may still edit
+        c.save_brief(p, b)
+        with open(path, "w") as f:
+            f.write(MOD.replace("a = x + 1", "a = x"))
+        pl = {"tool_name": "Edit", "session_id": "blocked-edit",
+              "tool_input": {"file_path": path, "old_string": "a = x + 1", "new_string": "a = x"}}
+        p.lane = lane
+        bus.after_edit(pl, p, path)
+        mine = [v for v in bus._leases().values() if v["session"] == "blocked-edit"]
+        self.assertEqual([v.get("task") for v in mine], [tid], "the edit leases under the blocked task, so a return drops it")
+
+    def test_a_blocked_lane_whose_brief_lane_has_a_trailing_slash_still_leases_under_its_task(self):
+        p, lane, path = self.lane_lease()
+        tid = next(b.id for b in c.load_briefs(p) if b.meta.get("lane") == lane)
+        b = c.find_brief(p, tid)
+        b.meta["status"] = "blocked"
+        b.meta["lane"] = lane + "/"  # the brief's lane spelt with a trailing slash, the lane path without one
+        c.save_brief(p, b)
+        with open(path, "w") as f:
+            f.write(MOD.replace("a = x + 1", "a = x"))
+        pl = {"tool_name": "Edit", "session_id": "slash-edit",
+              "tool_input": {"file_path": path, "old_string": "a = x + 1", "new_string": "a = x"}}
+        p.lane = lane
+        bus.after_edit(pl, p, path)
+        mine = [v for v in bus._leases().values() if v["session"] == "slash-edit"]
+        self.assertEqual([v.get("task") for v in mine], [tid], "the slash-spelt lane still names its task, so the return drops it")
+
+    def test_a_plain_worktree_with_no_brief_on_it_still_leases_its_edit(self):  # T-6238: only a lane with a brief is held
+        p, lane, path = self.lane_lease()
+        with open(path, "w") as f:
+            f.write(MOD.replace("a = x + 1", "a = x"))
+        pl = {"tool_name": "Edit", "session_id": "plain-edit",
+              "tool_input": {"file_path": path, "old_string": "a = x + 1", "new_string": "a = x"}}
+        p.lane = os.path.join(self.repo, "plain-worktree")  # a linked worktree no brief names as its lane
+        bus.after_edit(pl, p, path)
+        self.assertEqual(len([v for v in bus._leases().values() if v["session"] == "plain-edit"]), 1)
+
+    def test_a_lane_builders_lease_take_is_tagged_lane_even_when_it_names_the_project(self):  # T-6238: its return drops it
+        lane = linked_lane(self.repo, "agent-t6238")
+        slug = self.project().slug
+        self.fm("lease", "take", "-p", slug, "mod.py::f", env=pilot_env(lane, self.repo))
+        self.fm("lease", "take", "notes.py::g")
+        tags = {v["file"]: v.get("by") for v in bus._leases().values()}
+        self.assertEqual(tags, {"mod.py": "lane", "notes.py": "take"}, "a builder's take is the builder's; a person's is theirs")
+
+    def test_a_persons_take_from_a_linked_worktree_no_brief_names_is_tagged_take(self):  # a lane is a brief's lane
+        import subprocess
+        person = os.path.join(self.repo, ".claude", "worktrees", "person-wt")
+        subprocess.run(["git", "worktree", "add", "-q", person, "-b", "person-wt"], cwd=self.repo, capture_output=True)
+        with open(os.path.join(person, "notes.py"), "w") as f:
+            f.write(MOD)
+        self.fm("lease", "take", "notes.py::g", cwd=person)
+        tags = {v["file"]: v.get("by") for v in bus._leases().values()}
+        self.assertEqual(tags, {"notes.py": "take"}, "no brief names this worktree as a lane: the person's take stays theirs")
+
+    def test_a_lane_builders_take_goes_with_its_return_and_a_persons_take_stays(self):  # T-6238: "lane" is a BUILDER_TAGS tag
+        from sampo import bus as sbus
+        p = self.project()
+        tid = self.task(focus=False)
+        with c.lock(sbus._dir()):
+            data = sbus._leases()
+            sbus._claim(data, p, "sess-a", tid, "mod.py", "f", 600, by="lane")
+            sbus._claim(data, p, "sess-a", tid, "notes.py", "g", 600, by="take")
+            sbus._write_leases(data)
+        sbus.release(p, tid, by=sbus.BUILDER_TAGS)
+        left = {v["file"] for v in sbus._leases().values()}
+        self.assertEqual(left, {"notes.py"}, "the return drops the builder's lane take, never a person's take")
 
 
 class Bus(Base):

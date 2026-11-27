@@ -106,34 +106,68 @@ class BuilderMark(ForemanTestCase):
         hooks._mark_builder(fixer, False)
         self.assertFalse(self.returned())
 
-    def test_a_returned_builder_drops_its_leases_but_only_its_scope_ones(self):  # T-5594: its scope leases end with it
+    def test_a_returned_builder_drops_every_lease_of_its_task(self):  # T-5594; T-6238: scope, edit and explicit alike
         from sampo import bus
         with c.lock(bus._dir()):
             data = bus._leases()
             bus._claim(data, self.p, "builder-session", "T-0001", "scope.py", "*", 600, by="scope")  # taken by lane start
-            bus._claim(data, self.p, "builder-session", "T-0001", "edited.py", "*", 600)  # taken by an edit: not the scope
+            bus._claim(data, self.p, "builder-session", "T-0001", "edited.py", "*", 600, by="edit")  # taken by an edit
             bus._claim(data, self.p, "lane-T-0001", "T-0001", "pre.py", "*", 600)  # the brief's pre-claim
             bus._claim(data, self.p, "builder-session", "T-0002", "other.py", "*", 600, by="scope")  # another task's
             bus._write_leases(data)
         hooks._mark_builder(self.pl, True)
         self.assertTrue(self.returned())
         left = sorted((v["session"], v["file"]) for v in bus._leases().values())
-        self.assertEqual(left, [("builder-session", "edited.py"), ("builder-session", "other.py"),
-                                ("lane-T-0001", "pre.py")])
+        self.assertEqual(left, [("builder-session", "other.py"), ("lane-T-0001", "pre.py")])
         self.assertNotIn("Traceback", self.log())
 
-    def test_the_main_sessions_lease_on_the_task_survives_a_return(self):  # T-5594: a mid-edit lease is not the builder's
+    def test_the_main_sessions_take_on_the_task_stays_past_the_return(self):  # T-6238: a person's take is theirs
         from sampo import bus
         with c.lock(bus._dir()):
             data = bus._leases()
             bus._claim(data, self.p, "builder-session", "T-0001", "scope.py", "*", 600, by="scope")
-            bus._claim(data, self.p, "main-sess", "T-0001", "mid_edit.py", "*", 600)  # the main session, same task
+            bus._claim(data, self.p, "main-sess", "T-0001", "mid_edit.py", "*", 600)  # fm lease take: no "by" tag
             bus._write_leases(data)
         hooks._mark_builder(self.pl, True)
         self.assertTrue(self.returned())
         left = sorted((v["session"], v["file"]) for v in bus._leases().values())
         self.assertEqual(left, [("main-sess", "mid_edit.py")])
         self.assertNotIn("Traceback", self.log())
+
+    def test_a_lead_holding_a_builders_lease_is_not_a_builder_by_its_leases(self):  # T-6238: adversary
+        from sampo import bus
+        with c.lock(bus._dir()):
+            data = bus._leases()
+            bus._claim(data, self.p, "lead-sess", "T-0001", "mod.py", "f", 600, by="scope")  # the builder's lease, shared id
+            bus._write_leases(data)
+        briefs = c.load_briefs(self.p)
+        self.assertFalse(bus._builder_caller(self.p, briefs), "the session's leases never make the caller a builder")  # the lead's take
+
+    def test_a_busy_bus_lock_at_the_return_is_retried_once_with_a_longer_wait(self):  # T-6238
+        from sampo import bus
+        waits, real = [], bus.release
+
+        def busy_once(p, tid, preclaim=True, by=None, wait=5.0):
+            waits.append(wait)
+            if len(waits) == 1:
+                raise c.LockTimeout("bus lock busy")
+            return real(p, tid, preclaim=preclaim, by=by, wait=wait)
+        with mock.patch.object(bus, "release", busy_once):
+            hooks._mark_builder(self.pl, True)
+        self.assertEqual(waits, [5.0, 15.0])
+        self.assertNotIn("builder release", self.log(), "a retry that lands is not a loss")
+
+    def test_a_second_busy_bus_lock_at_the_return_is_logged(self):  # T-6238: a lost release is said, not swallowed
+        from sampo import bus
+        waits = []
+
+        def busy(p, tid, preclaim=True, by=None, wait=5.0):
+            waits.append(wait)
+            raise c.LockTimeout("bus lock busy")
+        with mock.patch.object(bus, "release", busy):
+            hooks._mark_builder(self.pl, True)
+        self.assertEqual(waits, [5.0, 15.0])
+        self.assertIn("builder release", self.log())
 
     def locked(self):
         import fcntl

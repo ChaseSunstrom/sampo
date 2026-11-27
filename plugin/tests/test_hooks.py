@@ -6817,6 +6817,118 @@ class LockBusy(HookCase):  # T-3535: a busy project lock is contention, not a fa
         self.assertEqual(self.hooks_log(), "")
 
 
+class ReturnReleasesLeases(HookCase):  # T-6238: a return drops the task's leases, and nothing renews them after
+    def test_the_return_drops_the_task_leases_and_no_later_edit_leases_them_again(self):
+        from sampo import bus, hooks
+        self.fm("init")
+        tid, p = self.task(), self.project()
+        aid = "a1b2c3d4"
+        lane = os.path.join(self.repo, ".claude", "worktrees", f"agent-{aid}")  # the builder edits inside its own lane
+        os.makedirs(lane, exist_ok=True)
+        b = c.find_brief(p, tid)
+        b.meta["lane"] = lane
+        c.save_brief(p, b)
+        p.lane = lane
+        path = os.path.join(lane, "mod.py")
+        with open(path, "w") as f:
+            f.write("def f(x):\n    a = x + 2\n    return a\n")
+        edit = {"tool_name": "Edit", "session_id": "sess-a",
+                "tool_input": {"file_path": path, "old_string": "a = x + 1", "new_string": "a = x + 2"}}
+        bus.after_edit(edit, p, path)
+        self.assertEqual([v["task"] for v in bus._leases().values()], [tid], "the builder's edit leases under its task")
+        other = {"tool_name": "Edit", "session_id": "sess-b",
+                 "tool_input": {"file_path": path, "old_string": "a = x + 2", "new_string": "a = x + 3"}}
+        import copy
+        main = copy.copy(p)  # another session in the main checkout: no lane, so the lane's lease holds against it
+        main.lane = None
+        self.assertIsNotNone(bus.conflict(other, main, path), "before the return, another session's edit is refused")
+        hooks._mark_builder({"agent_type": "foreman:fm-builder", "agent_id": aid, "cwd": self.repo}, True)
+        self.assertEqual([v for v in bus._leases().values() if v["task"] == tid], [], "the return drops them")
+        self.assertIsNone(bus.conflict(other, main, path), "after the return, another session's edit goes through")
+        bus.after_edit(edit, p, path)
+        self.assertEqual([v for v in bus._leases().values() if v["task"] == tid], [], "nothing renews them after the return")
+
+    def test_an_edit_does_not_retag_a_person_take_so_the_return_keeps_it(self):  # T-6238: an edit never re-tags a take
+        from sampo import bus, hooks
+        self.fm("init")
+        tid, p = self.task(), self.project()
+        aid = "c3d4e5f6"
+        lane = os.path.join(self.tmp, ".claude", "worktrees", f"agent-{aid}")
+        b = c.find_brief(p, tid)
+        b.meta["lane"] = lane
+        c.save_brief(p, b)
+        p.lane = lane
+        path = os.path.join(self.repo, "mod.py")
+        with open(path, "w") as f:
+            f.write("def f(x):\n    a = x + 2\n    return a\n")
+        with c.lock(bus._dir()):
+            data = bus._leases()
+            bus._claim(data, p, "main-sess", tid, "mod.py", "f", 600)  # fm lease take: no "by" tag
+            bus._write_leases(data)
+        edit = {"tool_name": "Edit", "session_id": "main-sess",
+                "tool_input": {"file_path": path, "old_string": "a = x + 1", "new_string": "a = x + 2"}}
+        bus.after_edit(edit, p, path)
+        self.assertEqual([v.get("by") for v in bus._leases().values() if v["session"] == "main-sess"], [None],
+                         "the edit keeps the take's (no) tag")
+        hooks._mark_builder({"agent_type": "foreman:fm-builder", "agent_id": aid, "cwd": self.repo}, True)
+        self.assertEqual([v["symbol"] for v in bus._leases().values() if v["session"] == "main-sess"], ["f"],
+                         "the return keeps the take")
+
+    def test_the_return_keeps_a_lease_a_person_took_on_the_task(self):  # T-6238: a person's take is theirs, not the builder's
+        from sampo import bus, hooks
+        self.fm("init")
+        tid, p = self.task(), self.project()
+        aid = "b2c3d4e5"
+        b = c.find_brief(p, tid)
+        b.meta["lane"] = os.path.join(self.tmp, ".claude", "worktrees", f"agent-{aid}")
+        c.save_brief(p, b)
+        with c.lock(bus._dir()):
+            data = bus._leases()
+            bus._claim(data, p, "main-sess", tid, "notes.py", "*", 600)  # fm lease take in the main session: no "by" tag
+            bus._claim(data, p, "sess-a", tid, "mod.py", "*", 600, by="edit")  # the builder's own edit: dropped
+            bus._write_leases(data)
+        hooks._mark_builder({"agent_type": "foreman:fm-builder", "agent_id": aid, "cwd": self.repo}, True)
+        self.assertEqual([v["file"] for v in bus._leases().values() if v["task"] == tid], ["notes.py"],
+                         "the return drops the builder's edit lease and keeps the person's take")
+
+    def test_a_return_of_another_lane_whose_name_ends_in_the_agent_id_drops_nothing(self):  # T-6238: the folder's name, exact
+        from sampo import bus, hooks
+        self.fm("init")
+        tid, p = self.task(), self.project()
+        aid = "a1b2c3d4"
+        b = c.find_brief(p, tid)
+        b.meta["lane"] = os.path.join(self.tmp, ".claude", "worktrees", f"myagent-{aid}")  # another builder's lane, a suffix match
+        c.save_brief(p, b)
+        with c.lock(bus._dir()):
+            data = bus._leases()
+            bus._claim(data, p, "builder-sess", tid, "mod.py", "f", 600, by="scope")
+            bus._write_leases(data)
+        hooks._mark_builder({"agent_type": "foreman:fm-builder", "agent_id": aid, "cwd": self.repo}, True)
+        self.assertEqual([v["symbol"] for v in bus._leases().values() if v["task"] == tid], ["f"],
+                         "a return of agent-<id> is not a return of myagent-<id>: its scope lease stands")
+        self.assertIsNone(c.find_brief(p, tid).meta.get("builder_returned"))
+
+    def test_the_run_return_on_the_lane_pilot_path_drops_its_builders_leases(self):  # T-6238: serve._via_pilot's return
+        from unittest import mock
+        from sampo import bus, serve
+        self.fm("init")
+        tid, p = self.task(), self.project()
+        lane = os.path.join(self.tmp, ".claude", "worktrees", "agent-d4e5f6a7")
+        b = c.find_brief(p, tid)
+        b.meta["lane"] = lane
+        c.save_brief(p, b)
+        with c.lock(bus._dir()):
+            data = bus._leases()
+            bus._claim(data, p, "builder-sess", tid, "mod.py", "f", 600, by="scope")
+            bus._claim(data, p, "main-sess", tid, "notes.py", "*", 600)  # a person's take on the task: it stays
+            bus._write_leases(data)
+        pilot = mock.Mock()
+        pilot._verb.return_value = {"outcome": "absent"}  # the pilot isn't installed: the run's return is all this checks
+        serve._via_pilot(p, tid, lane, pilot)
+        self.assertEqual(sorted(v["file"] for v in bus._leases().values() if v["task"] == tid), ["notes.py"],
+                         "the run's return drops its builder's scope lease and keeps the person's take")
+
+
 class LockRetry(HookCase):  # T-3535: the Stop counters and the SessionStart heartbeat retry a busy lock once
     def once_busy(self):
         from unittest import mock

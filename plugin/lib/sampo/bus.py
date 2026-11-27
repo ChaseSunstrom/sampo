@@ -42,6 +42,39 @@ def _me(pl):
     return _sid(run if run.startswith("fm-code-") else pl.get("session_id"))
 
 
+BUILDER_TAGS = ("scope", "edit", "lane")  # T-6238: the "by" tags of a builder's leases (its lane's scope, its edits, its takes)
+
+
+def _task_of_lane(briefs, path):
+    """T-6238: the task whose open brief's lane folder holds path, or None. A path in no lane names no task; a closed
+    brief's lane is its successor's (an open brief on the same lane wins)."""
+    if not path:
+        return None
+    want = os.path.normpath(path)
+    for b in briefs:
+        lane = str(b.meta.get("lane") or "").rstrip("/")
+        if b.status not in c.CLOSED and lane and (
+                want == os.path.normpath(lane) or want.startswith(os.path.normpath(lane) + os.sep)):
+            return b.id
+    return None
+
+
+def _own_task(p, path):
+    """T-6238: the task a fix session may edit under: its own lane's task, and only where that lane holds path. The lane is
+    core.headless_lane() for a pilot (the marker, a lane its pinned project owns, read from the lane's .git file), or the
+    session's own lane (p.lane) for any other session in a lane. Another task's session, or a main session in no lane,
+    owns none: the leases on path hold it. One brief read per call. No return gate: a lease of the task never holds
+    against a session working the task's lane (the request), live builder or not."""
+    lane = (c.headless_lane() if c.headless_pilot() else None) or p.lane
+    if not lane:
+        return None
+    briefs = c.load_briefs(p)
+    mine = _task_of_lane(briefs, lane)
+    if not mine or mine != _task_of_lane(briefs, path):
+        return None
+    return mine
+
+
 def drop_session(sid):
     """T-1294: drop every lease a session holds (an fm code run that ended), so its code is free at once."""
     with c.lock(_dir()):
@@ -483,6 +516,25 @@ def _edits(tool, ti):
     return [(ti.get("old_string"), ti.get("new_string"), bool(ti.get("replace_all")))] if tool == "Edit" else []
 
 
+def _builder_caller(p, briefs):
+    """T-6238: whether a verb's caller is a builder: a headless pilot, or a folder a brief names as its lane. A lane
+    shares its lead's session id, so the session alone never says the caller is a builder: a lead's take stays the
+    lead's whatever leases its session holds (its builder's leases included), and a builder's take from the main
+    checkout is the lead's take (a person's, kept past the return). A person's linked worktree that no brief names is no
+    lane, so its takes stay theirs."""
+    if c.headless_pilot():
+        return True
+    try:
+        here = getattr(c.find_project(os.getcwd()), "lane", None)
+    except OSError:
+        here = None
+    if here:
+        want = os.path.realpath(here)
+        if any(b.meta.get("lane") and os.path.realpath(str(b.meta.get("lane"))) == want for b in briefs):
+            return True
+    return False
+
+
 def after_edit(pl, p, path):
     """PostToolUse: lease what this session's edit landed in (a Write leases the file)."""
     sid, tool = _me(pl), pl.get("tool_name")
@@ -497,11 +549,29 @@ def after_edit(pl, p, path):
                  if (r := _region(text, new)) and (n := enclosing(text, r, outer=True))}
     if not names:
         return
-    act = c.active_brief(c.load_briefs(p), p.lane)
-    with c.lock(_dir()):
+    with c.lock(_dir()):  # T-6238: the return's mark precedes its release, which takes this lock: read the mark under it
+        briefs = c.load_briefs(p)
+        act = c.active_brief(briefs, p.lane)
+        # T-6238: a lane whose brief is not active (blocked, deferred, open) leases its edit under that brief's task, so its
+        # return drops it; a closed brief's lane takes none (its successor's, or none); a plain linked worktree that no brief
+        # names as its lane leases its edit as a main session does
+        task = act
+        # T-6238: the lane compares normalized (a brief's lane may carry a trailing slash, as _task_of_lane allows)
+        if act is None and p.lane and any(os.path.normpath(str(b.meta.get("lane") or "")) == os.path.normpath(p.lane)
+                                          for b in briefs):
+            tid = _task_of_lane(briefs, p.lane)
+            task = next((b for b in briefs if b.id == tid), None)
+            if task is None:
+                return
+        # T-6238: a returned task's lane takes no lease from any session (nothing renews the return's release); an edit
+        # outside that lane (a main session after a refocus) is leased under the task as any edit is
+        if task and task.meta.get("builder_returned") and _task_of_lane(briefs, path) == task.id:
+            return
         data = _leases()
+        # T-6238: a lane's edit is tagged "edit" (its return drops it); a main checkout's edit under the focused task is the
+        # person's, tagged "take" (its return keeps it, and it replaces a builder's tag on the same key: _claim)
         for n in names:
-            _claim(data, p, sid, act.id if act else None, rel, n, LEASE_S)
+            _claim(data, p, sid, task.id if task else None, rel, n, LEASE_S, by="edit" if task and p.lane else "take")
         _write_leases(data)
 
 
@@ -552,10 +622,14 @@ def claim_overlaps(p, rel, sym, me, act=None, data=None):
 def _claim(data, p, me, task, rel, sym, seconds, advisory=False, by=None):
     """A claim is keyed per session and task (T-1588: lanes share a session), so claims on one file and symbol coexist
     instead of displacing each other. An advisory one (fm lease take --warn over an overlap) is listed but denies
-    nobody's edit. T-5594: `by` tags who took it ("scope": lane start), and the tag is sticky: an edit that re-claims
-    the same key keeps it, so the return still drops it."""
+    nobody's edit. The tag `by` says who took it: "scope" (lane start), "edit" (a lane's edit), "lane" (a lane builder's
+    `lease take`), or "take" (a person's, in the main checkout). T-6238: the tags a builder's return drops are
+    BUILDER_TAGS; "take" and no tag are the person's and survive it. A person's tag always wins its key (a lead's edit or
+    take replaces a builder's tag); a builder's tag never replaces a person's; no tag keeps the old one."""
     key = f"{p.slug}:{rel}::{sym}@{me}" + (f"#{task}" if task else "")
-    by = by or (data.get(key) or {}).get("by")
+    old_by = (data.get(key) or {}).get("by")
+    if by != "take" and (not by or (key in data and old_by not in BUILDER_TAGS)):
+        by = old_by
     data[key] = {
         "session": me, "task": task, "project": p.slug, "file": rel, "symbol": sym, "until": time.time() + seconds,
         "advisory": advisory, "boot": _boot()}  # T-3928: a lease of an older boot is dropped by sampo recover
@@ -612,7 +686,8 @@ def auto_take(pl, p, path):
     if not p.lane:  # a builder's lane only: the main checkout's focused task is the lead's, and its edits take no lease
         return
     act = c.active_brief_fast(p, p.lane)  # T-6158 speed: only a brief whose frontmatter is active is parsed, never all
-    if not act or not os.path.isfile(path):
+    # a returned builder's brief stays active, so its lane takes no lease after the return (after_edit's gate)
+    if not act or act.meta.get("builder_returned") or not os.path.isfile(path):
         return
     rel = os.path.relpath(path, p.root)
     targets = [(f, s) for f, s in scope_targets(p, act) if f == rel]
@@ -656,21 +731,40 @@ def take_scope(p, task_id, targets, seconds=LEASE_S, me=None):
     return taken, held
 
 
-def release(p, task_id, preclaim=True, by=None):
+def release(p, task_id, preclaim=True, by=None, wait=5.0):
     """T-1068: drop a lane's pre-claims (its lane is merged, removed or being resumed), and (T-1588) the leases its
     builder's edits and takes made under the task. T-3398: only this project's (task ids repeat across projects);
     preclaim=False keeps the lane pre-claim (a blocked lane resumes). T-5594: `by` narrows the task's leases to those
-    taken by that tag (a returned builder drops its "scope" leases, and its session's other leases stay)."""
-    with c.lock(_dir()):
+    taken by one of those tags; T-6238: a builder's return passes BUILDER_TAGS, so a person's take on the task stays.
+    `wait` is the bus lock's wait in seconds."""
+    by = (by,) if isinstance(by, str) else tuple(by or ())
+    with c.lock(_dir(), timeout=wait):
         data = _leases()
         lane = lambda v: v["session"] == f"lane-{task_id}"  # its pre-claim is tagged with the task too
         keep = {k: v for k, v in data.items() if v.get("project") != p.slug
                 or (lane(v) and not preclaim) or (not lane(v) and (v.get("task") != task_id
-                                                                   or (by and v.get("by") != by)))}
+                                                                   or (by and v.get("by") not in by)))}
         gone = [v for k, v in data.items() if k not in keep]
         if gone:
             _write_leases(keep)
     _resolved(p, [v for v in gone if v["project"] == p.slug and not v["session"].startswith("lane-")])  # T-3950
+
+
+def release_return(p, task_id):
+    """A builder's return drops its task's builder leases (BUILDER_TAGS), whichever path records the return
+    (the SubagentStop hook, a local builder, a headless resolver). One try under a 5 s bus-lock wait, one under 15 s.
+    True when dropped; False when both waits timed out or the bus state folder is unusable (the leases stand until
+    they lapse). An OSError from the state folder (a file where it should be, a root-owned folder) never escapes."""
+    try:
+        for wait in (5.0, 15.0):
+            try:
+                release(p, task_id, preclaim=False, by=BUILDER_TAGS, wait=wait)
+                return True
+            except c.LockTimeout:
+                pass
+    except OSError:
+        return False
+    return False
 
 
 NOTE_EVERY_S = 600  # T-3950: one lease-block note per sender and holder in this long
@@ -775,6 +869,12 @@ def conflict(pl, p, path):
     held = [v for v in _leases().values() if v["project"] == p.slug and v["file"] == rel
             and (v["session"] != sid or (act and v.get("task") and v["task"] != act.id))
             and not v.get("advisory") and not v["session"].startswith("lane-")]
+    # T-6238: a lease of the editing pilot's own task is that task's (a fix session of its lane): no block, no holder
+    # note, whoever took it (a builder's or a person's take). Only where its lane holds this edit: a session of another
+    # task is held by the lease. Only a pilot pays for that check (its briefs are read only when a lease stands on the file)
+    if held:
+        own = _own_task(p, path)
+        held = [v for v in held if not (own and v.get("task") == own)]
     if not held:
         return None
     text = _lines(path)
@@ -909,6 +1009,8 @@ def cmd_lease(args):
             for t, v in sibs if args.action == "take" else []:
                 print(f"note: {t} overlaps {_who(v)} in a sibling lane (a lane shares its parent's session id); taken",
                       file=sys.stderr)
+            builder = _builder_caller(p, briefs) if args.action == "take" else False  # T-6238: a person's take is theirs
+            took = []  # T-6238: what was taken, not what was asked: a target a return skips is no take
             for rel, sym in todo:
                 if args.action == "drop":  # T-1216: a file named alone drops each of its symbol leases too
                     hit = lambda v: v["project"] == p.slug and v["file"] == rel and (sym == "*" or v["symbol"] == sym)
@@ -919,8 +1021,13 @@ def cmd_lease(args):
                             else:
                                 print(f"kept: {rel}::{v['symbol']} is held by {_who(v)} (--force drops it)", file=sys.stderr)
                     data = {k: v for k, v in data.items() if not (hit(v) and (args.force or mine(v)))}
+                elif (act is not None and p.lane and act.meta.get("builder_returned")
+                      and _task_of_lane(briefs, os.path.join(p.root, rel)) == act.id):  # T-6238: nothing renews a return
+                    print(f"note: {rel}::{sym} not leased: {act.id}'s builder has returned, its lane takes no lease", file=sys.stderr)
                 else:
+                    took.append(f"{rel}::{sym}")
                     _claim(data, p, me, act.id if act else None, rel, sym, args.minutes * 60,
+                           by="lane" if builder else "take",  # T-6238: a builder's take is its lane's, not a person's
                            advisory=any(not v["session"].startswith("lane-") and not sibling(v)  # T-3283, T-5720: not holds
                                         for v in claim_overlaps(p, rel, sym, me, act, data)))
             _write_leases(data)
@@ -942,7 +1049,6 @@ def cmd_lease(args):
                          + (f"\nstill held: {lane} lane claim(s) of {act.id}, freed when its lane merges or is removed "
                             "(fm lease list)" if lane else ""))  # T-1837: a bare count read as unfinished work
     if args.action == "take":  # T-1748: what this take claimed, only that (overlaps were warned on stderr)
-        took = [f"{rel}::{sym}" for rel, sym in todo]
         return cli.out(args, {"leases": rows, "took": took},
                          f"Took {len(took)} lease(s)." + "".join(f"\ntook: {x}" for x in took[:8])
                          + (f"\n… {len(took) - 8} more" if len(took) > 8 else ""))

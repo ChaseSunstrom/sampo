@@ -1070,6 +1070,9 @@ def _returned(p, tid, what):
         b.append_log(f"lane pilot: a headless agent resolved the {what}; it returns to the review")
         c.save_brief(p, b)
         c.log_event(p, "pilot_resolve", task=tid, data={"what": what, "tries": len(_resolves(b))}, session=session(tid))
+    from sampo import bus  # the return drops its builder's leases, after the lock (bus takes its own)
+    if not bus.release_return(p, tid):  # both bus-lock waits timed out: the leases stand until they lapse, said here
+        print(f"pilot resolve: {tid}: bus lock busy at 5 s and at 15 s, so the returned builder's leases stand until they lapse")
 
 
 def _then_tick(fn):

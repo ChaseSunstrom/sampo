@@ -9406,7 +9406,8 @@ def _mark_builder(pl, returned):
     if pl.get("agent_type") not in c.EDITING_AGENT_NAMES or not re.fullmatch(r"[\w-]{4,64}", aid):
         return
     def mine(b):  # open, and its lane is this builder's worktree
-        return b and b.status not in c.CLOSED and str(b.meta.get("lane") or "").rstrip("/").endswith(f"agent-{aid}")
+        # T-6238: the folder's name, not a suffix: "myagent-<id>" is another lane, not this builder's worktree
+        return b and b.status not in c.CLOSED and os.path.basename(str(b.meta.get("lane") or "").rstrip("/")) == f"agent-{aid}"
 
     tips = {}  # T-6305: each lane's tip at the return, read before the project lock (a git call never holds it)
 
@@ -9432,7 +9433,7 @@ def _mark_builder(pl, returned):
         from sampo import cli
         for tid in todo:
             busy = 0
-            while busy < 3:  # mutate waits up to 5 s for the lock: 15 s at most, in an async hook
+            while busy < 3:  # mutate waits up to 5 s for the lock: 15 s here at most (the return's release waits 20 s more)
                 try:
                     cli.mutate(p, tid, mark, "builder_mark", {"returned": returned, "agent": aid})
                     break
@@ -9442,10 +9443,11 @@ def _mark_builder(pl, returned):
                 log_error("builder mark", f"{tid}: project lock busy {busy}x, "
                                           + ("mark lost" if busy == 3 else "marked on a retry"))
         if returned:  # T-5594: a returned builder's task leases end with it; its lane's pre-claim waits for the merge
-            from sampo import bus
+            from sampo import bus  # T-6238: the task's builder leases (bus.BUILDER_TAGS); a person's take on it stays
             for b in briefs:
-                if mine(b):
-                    bus.release(p, b.id, preclaim=False, by="scope")
+                if mine(b) and not bus.release_return(p, b.id):  # T-6238: the shared return release, two waits
+                    log_error("builder release", f"{b.id}: bus lock busy at 5 s and at 15 s, so the returned "
+                                                 "builder's leases were not dropped and stand until they lapse")
     except Exception:  # bookkeeping: never the subagent's own event
         log_error("builder mark", _tb())
 

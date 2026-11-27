@@ -416,6 +416,19 @@ class LocalFirst(LocalLane):
         (row,) = self.rows()
         self.assertEqual((row["task"], row["outcome"], row["claude_tokens"]), (tid, "landed", 0))
 
+    def test_a_landed_local_return_drops_its_builders_leases_at_once(self):  # local_run's release call
+        from sampo import bus as sbus
+        tid = self.task()
+        self.brief(tid)
+        with c.lock(sbus._dir()):
+            data = sbus._leases()
+            sbus._claim(data, self.p, "sess-a", tid, self.SCOPE_FILE, "*", 600, by="scope")
+            sbus._write_leases(data)
+        rc, pilot = self.run_local(tid, lambda p, b, lane, name: self.commit(tid, lane) or 0)
+        self.assertEqual(rc, 0)
+        left = [v for v in sbus._leases().values() if v.get("task") == tid and v.get("by") in sbus.BUILDER_TAGS]
+        self.assertEqual(left, [], "a local builder's return drops its scope lease, as the SubagentStop return does")
+
     def test_a_lane_touching_a_sensitive_or_guard_path_routes_to_claude(self):
         for scope in ("plugin/lib/sampo/auth_tokens.py", "plugin/hooks/hook", "plugin/lib/fmguard.py",
                       "src/crypto/keys.py", ".github/workflows/ci.yml"):

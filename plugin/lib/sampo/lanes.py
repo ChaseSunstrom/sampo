@@ -6920,6 +6920,9 @@ def local_run(p, b):
         x.append_log("local builder returned: " + (f"close fields from the commit: {', '.join(k for k in CLOSE_KEYS if got.get(k))}"
                                                    if got else "no close lines on the commit (the land reads them there)"))
     cli.mutate(p, b.id, back, "local_return", {"profile": name})
+    from sampo import bus  # the return drops its builder's leases, as the SubagentStop hook does
+    if not bus.release_return(p, b.id):  # both bus-lock waits timed out: the leases stand until they lapse, said here
+        print(f"local builder {b.id}: bus lock busy at 5 s and at 15 s, so the returned builder's leases stand until they lapse")
     pilotsig.spawn(p, b.id)  # as the SubagentStop hook starts it for a Claude builder
     return 0
 
