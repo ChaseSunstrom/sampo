@@ -206,13 +206,27 @@ class Detect(Base):
             s.poll()
         self.assertEqual(self.fake.queue_reads, 0)  # nothing needs the queue while the runner is healthy
         self.fake.unit = "inactive"
-        self.fake.now += S.QUEUE_S  # the unit's state is cached for QUEUE_S too
+        self.fake.now += S.QUEUE_S  # the open queue is cached for QUEUE_S (the unit's state is read every poll)
         for _ in range(5):
             s.poll()
         self.assertEqual(self.fake.queue_reads, 1)  # the stopped state reads it once per queue interval
         self.fake.now += S.QUEUE_S
         s.poll()
         self.assertEqual(self.fake.queue_reads, 2)
+
+    def test_a_runner_that_stops_is_reported_on_the_first_poll_after_it_stops(self):
+        s = self.sentinel()
+        s.poll()                      # healthy: the unit reads active
+        self.fake.unit = "inactive"
+        self.fake.now += 3            # one POLL_S later: a cached unit state would still say active
+        self.assertEqual([k for k, _, _ in s.poll()["found"]], ["runner unit inactive"])
+
+    def test_a_breakage_written_before_a_lost_offset_map_is_read_not_dropped(self):
+        s = self.sentinel()
+        self.append(self.land, BREAK["traceback"])
+        with open(s.state_path, "w") as f:
+            json.dump({"off": []}, f)  # the offsets are lost: the log is read from its start, not from its end
+        self.assertEqual([k for k, _, _ in s.poll()["found"]], ["traceback"])
 
 
 class Dedupe(Base):
@@ -370,7 +384,7 @@ class Wake(Base):
         for i in range(S.MAIL_KIND_BUDGET + 4):  # distinct keys of one kind, all in one window
             self.fake.lines = [f"{chr(65 + i)}Error: boom"]
             s.poll()
-        self.assertLessEqual(sum("error line" in t for _, t in self.fake.sent), S.MAIL_KIND_BUDGET)
+        self.assertLessEqual(sum(t.startswith("Sentinel: error line:") for _, t in self.fake.sent), S.MAIL_KIND_BUDGET)
 
     def test_a_state_file_that_is_json_but_not_an_object_is_started_afresh(self):
         s = self.sentinel()
@@ -422,7 +436,7 @@ class Hardening(Base):
         dead = subprocess.Popen(["true"])
         dead.wait()
         p = types.SimpleNamespace(dir=self.tmp)
-        self.assertIsNone(S._marker_land_alive(p))  # no ship marker: no land to watch
+        self.assertIs(S._marker_land_alive(p), False)  # no ship marker: no land running, so an open queue's lanes wait for one
         os.makedirs(os.path.join(self.tmp, "ship"))
         with open(os.path.join(self.tmp, "ship", "marker.json"), "w") as f:
             json.dump({"pid": 1, "land_pid": dead.pid, "land_ticks": 5}, f)
@@ -547,6 +561,68 @@ class ReviewFixes(Base):
         self.assertGreater(S._disk_free(deep), 0)
         s = S.Sentinel(os.path.join(deep, "sentinel.json"), land_log=self.land, unit_state=lambda u: "active")
         self.assertGreater(s.disk_free(), 0)
+
+
+class PassTwo(Base):
+    """The second headless review's findings, each pinned: C1 control bytes and key=value secrets never reach a mail, an
+    offset that is not an int is repaired, a flood of journal lines keeps every breakage, an unreadable journal or unit
+    is said rather than read as quiet, and a silence clock survives a clock that stepped back."""
+
+    def test_c1_control_characters_never_reach_the_mail(self):
+        s = self.sentinel()
+        self.fake.lines = ["Traceback (most recent call last): \u009b31mred\u009b0m boom"]
+        s.poll()
+        text = self.fake.sent[0][1]
+        self.assertNotIn("\u009b", text)
+        self.assertIn("boom", text)
+
+    def test_a_secret_written_as_key_value_is_redacted_from_the_mail_and_state(self):
+        s = self.sentinel()
+        self.fake.lines = ["FetchError: token=ghp_abc123 password: hunter3 Authorization: Bearer tok9 "
+                           "GITHUB_TOKEN=ghs_zz9 ANTHROPIC_API_KEY=sk-ant-q1 AWS_SECRET_ACCESS_KEY=awsk7"]
+        s.poll()
+        text = self.fake.sent[0][1]
+        for secret in ("ghp_abc123", "hunter3", "tok9", "ghs_zz9", "sk-ant-q1", "awsk7"):
+            self.assertNotIn(secret, text)
+        with open(s.state_path) as f:
+            self.assertNotIn("ghp_abc123", f.read())
+
+    def test_an_offset_that_is_not_an_int_is_repaired_and_its_log_read_from_the_start(self):
+        s = self.sentinel()
+        self.append(self.land, "Traceback (most recent call last):")  # written before the state was damaged
+        with open(s.state_path, "w") as f:
+            json.dump({"off": {"land": "x"}}, f)
+        out = s.poll()  # must not raise
+        self.assertIn("traceback", [k for k, _, _ in out["found"]])
+
+    def test_a_journal_flood_keeps_every_breakage_line(self):
+        state = os.path.join(self.tmp, "sentinel.json")
+        open(state + ".cursor", "w").close()  # the cursor exists: this is a read, not the first call
+        out = types.SimpleNamespace(returncode=0, stderr="", stdout="\n".join([BREAK["trunk red"]] + [ROUTINE[0]] * 2500))
+        with mock.patch.object(S.subprocess, "run", return_value=out):
+            lines = S._journal(state, "unit")
+        self.assertIn(BREAK["trunk red"], lines)
+
+    def test_an_unreadable_journal_is_said_not_read_as_quiet(self):
+        s = self.sentinel()
+
+        def gone(unit):
+            raise OSError("journalctl: not found")
+        s.journal = gone
+        self.assertIn("source unreadable", [k for k, _, _ in s.poll()["found"]])
+
+    def test_an_unknown_unit_state_is_said_not_read_as_healthy(self):
+        s = self.sentinel()
+        s.unit_state = lambda u: "unknown"
+        self.assertIn("source unreadable", [k for k, _, _ in s.poll()["found"]])
+
+    def test_a_silent_runner_is_still_reported_after_the_clock_stepped_back(self):
+        s = self.sentinel()
+        s.poll()                                 # the journal's clock starts here
+        self.fake.now -= 10_000                  # the clock steps back past it
+        s.poll()
+        self.fake.now += S.DEFAULT_QUIET_S + 1   # quiet past the bound, counted from the step
+        self.assertIn("runner silent", [k for k, _, _ in s.poll()["found"]])
 
 
 class RemedySlot(Base):

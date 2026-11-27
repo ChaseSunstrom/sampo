@@ -33,7 +33,6 @@ MAIL_PER_POLL = 3           # fresh breakages mailed (and remedied) per pass; th
 MAIL_KIND_BUDGET = 2        # mails per kind (and per summary) per MAIL_WINDOW_S: a noisy kind cannot spend another kind's mail
 MAIL_WINDOW_S = 300
 READ_MAX = 1024 * 1024      # bytes read from a source per pass: a longer unbroken line is cut here, never read whole
-JOURNAL_MAX = 2000          # journal lines read per pass: the newest kept, so a flood cannot grow the work of a pass
 SEEN_MAX = 200              # folded kinds remembered: the oldest-seen forgotten first, so a flood cannot grow the state
 HELD_MAX = 200              # held (unannounced) kinds kept, the newest
 RESTART_GAP_S = 600         # the remedy restarts a stopped runner unit at most once per this (T-7061; every attempt counts)
@@ -55,8 +54,9 @@ PROGRESS_KINDS = 2          # "no progress" lines before that kind fires (two la
 
 _TS = re.compile(r"^\d{1,2}:\d{2}(:\d{2})? ")
 _NOISE = re.compile(r": model ")  # the runner's per-call model lines: routine, never a breakage
-_CTRL = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b.|[\x00-\x1f\x7f]")  # ANSI escapes and control bytes: never in a mail
+_CTRL = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b.|[\x00-\x1f\x7f-\x9f]")  # ANSI escapes, C0 and C1 controls: never in a mail
 _CRED = re.compile(r"([A-Za-z][A-Za-z0-9+.-]*://)\S*@")  # up to the token's last @: a password may hold a /  # user:password@ in a URL: redacted before a mail or state
+_SECRET = re.compile(r"(?i)([A-Za-z0-9_-]*(?:token|password|passwd|secret|api[_-]?key|access[_-]?key|authorization))(\s*[=:]\s*(?:(?:bearer|basic)\s+)?)\S+")  # key=value credentials, prefixed names too (GITHUB_TOKEN=)
 
 
 def classify(line):
@@ -85,7 +85,7 @@ def _cut(text, limit):
 def _clean(line):
     """A log line with its ANSI escapes and control bytes removed, and any credential in a URL redacted (a mail or a
     state file never carries them)."""
-    return _CRED.sub(r"\1***@", _CTRL.sub("", line))
+    return _SECRET.sub(r"\1\2***", _CRED.sub(r"\1***@", _CTRL.sub("", line)))
 
 
 def _p90(xs):
@@ -95,17 +95,21 @@ def _p90(xs):
 
 def _journal(state_path, unit):
     """The unit's journal lines since the last call (its cursor file beside the state file). The first call only sets
-    the cursor: history before the sentinel started is not a breakage."""
+    the cursor: history before the sentinel started is not a breakage. Every line since the cursor is returned (the
+    cursor moves past all of them, so none may be dropped); a journalctl that cannot run or fails raises OSError."""
     cur = state_path + ".cursor"
     base = ["journalctl", "--user", "-u", unit, f"--cursor-file={cur}", "--no-pager", "-q"]
-    try:
-        if not os.path.exists(cur):
-            subprocess.run(base + ["-n", "0"], capture_output=True, timeout=10)
-            return []
-        out = subprocess.run(base + ["-o", "cat"], capture_output=True, text=True, errors="replace", timeout=10)
-    except (OSError, subprocess.SubprocessError):
+    if not os.path.exists(cur):
+        _journal_ok(subprocess.run(base + ["-n", "0"], capture_output=True, text=True, errors="replace", timeout=10))
         return []
-    return out.stdout.splitlines()[-JOURNAL_MAX:]  # ponytail: the whole output is read first; a cap on the read itself if it ever matters
+    out = subprocess.run(base + ["-o", "cat"], capture_output=True, text=True, errors="replace", timeout=10)
+    _journal_ok(out)
+    return out.stdout.splitlines()
+
+
+def _journal_ok(out):
+    if out.returncode != 0:
+        raise OSError(f"journalctl exit {out.returncode}: {(out.stderr or '').strip()[:200]}")
 
 
 def _unit_state(unit):
@@ -191,7 +195,8 @@ class Sentinel:
         self.quiet_s = quiet_s
         self._last_at = {}     # source -> time of its last line: in memory, so a restarted sentinel starts its clocks afresh
         self._queue = None     # (open?, read at): the open queue is cached for QUEUE_S
-        self._unit = None      # (state, read at): the unit's state is cached for QUEUE_S too (one systemctl per 30 s)
+        self._unit = None      # the unit's state at the last poll: read every poll, so a stop is seen on the poll it happens
+        self._off_lost = False  # the offset map was lost with a corrupt state file: logs are read from their start once
 
     # ------------------------------------------------------------------ state
 
@@ -203,11 +208,21 @@ class Sentinel:
             st = {}
         if not isinstance(st, dict):  # valid JSON, not a state object ([] or null): start afresh
             st = {}
+        # an existing state file whose offset map is lost: its logs are read from their start, so a breakage written
+        # before the reset is not dropped (a first run, with no file, still starts each log at its end)
+        self._off_lost = os.path.exists(self.state_path) and not isinstance(st.get("off"), dict)
         for k, v in (("off", {}), ("gaps", {}), ("seen", {}), ("held", {}), ("noprog", {"n": 0, "at": 0}),
                      ("pending", False), ("last_wake", None), ("remedied", []), ("polls", 0), ("mails", [])):
             st.setdefault(k, v)
             if v is not None and not isinstance(st[k], type(v)):  # a field of the wrong type: started afresh, not raised on
                 st[k] = v
+        if isinstance(st["off"], dict):  # an offset that is not a whole number is lost: its log is read from the start
+            bad = [k for k, v in st["off"].items() if type(v) is not int or v < 0]
+            for k in bad:
+                del st["off"][k]
+            self._off_lost = self._off_lost or bool(bad)
+        for name, gaps in list(st["gaps"].items()):  # p90 inputs that are not numbers are dropped, not sorted
+            st["gaps"][name] = [x for x in gaps if type(x) in (int, float)] if isinstance(gaps, list) else []
         st.pop("last_at", None)  # an old state file's clocks: never trusted across a restart
         return st
 
@@ -229,6 +244,8 @@ class Sentinel:
             return []
         size = os.path.getsize(path)
         off = st["off"].get(name)
+        if off is None and self._off_lost:  # offsets lost with a corrupt state: read from the start, never dropped
+            off = 0
         if off is None:  # first sight: history before the sentinel started is not a breakage
             st["off"][name] = size
             return []
@@ -281,21 +298,27 @@ class Sentinel:
             self._queue = (bool(self.open_queue()), now)
         return self._queue[0]
 
-    def _unit_now(self, now):
-        if self._unit is None or _gap_passed(now, self._unit[1], QUEUE_S):
-            self._unit = (self.unit_state(self.unit), now)
-        return self._unit[0]
+    def _unit_now(self):
+        """The unit's state, read on every poll (one cheap systemctl): a runner that stops is a breakage on that poll. A
+        change of state drops the cached open queue, which was read for the old state."""
+        state = self.unit_state(self.unit)
+        if self._unit != state:
+            self._queue = None
+        self._unit = state
+        return state
 
     def _states(self, st, now, found, read):
         """Unit, land and disk states: kinds with constant lines, so their folded key never changes. A silent runner or
         land is a breakage only while work waits: with an empty queue, quiet is the normal state. The open queue is read
         only once a state says a breakage may be waiting (a healthy poll lists no brief)."""
-        unit = self._unit_now(now)
+        unit = self._unit_now()
 
         def queue_open():
             return self._queue_open(now)
         if unit in ("inactive", "failed") and queue_open():  # activating and reloading are transitions, not breakages
             found[f"runner unit inactive|{self.unit}"] = ("runner unit inactive", f"runner unit {self.unit} is {unit}")
+        if unit == "unknown":  # systemctl gave no state: a blind spot, said rather than read as a healthy unit
+            found["source unreadable|unit"] = ("source unreadable", f"runner unit {self.unit} state unknown")
         if unit == "active" and now - self._last_at["journal"] > self._quiet_bound(st, "journal") and queue_open():
             found["runner silent|"] = ("runner silent", "the runner's journal has been silent past its bound")
         alive = self.land_alive() if self.land_alive is not None else None  # None: no land process to watch
@@ -326,7 +349,12 @@ class Sentinel:
 
     def _read(self, st, now, found, read):
         """The sources of one pass: the journal, land.log and hooks.log (new lines only), then the unit, land and disk."""
-        jl = [ln for ln in self.journal(self.unit) if not _NOISE.search(ln) or classify(_clean(ln))]
+        try:
+            raw = self.journal(self.unit)
+        except (OSError, subprocess.SubprocessError) as e:  # an unreadable journal is said, never read as a quiet one
+            found["source unreadable|journal"] = ("source unreadable", f"journal unreadable: {e}")
+            raw = []
+        jl = [ln for ln in raw if not _NOISE.search(ln) or classify(_clean(ln))]
         if jl:
             self._arrived(st, "journal", now)
         self._detect(st, now, found, read, jl, "journal")
@@ -347,6 +375,9 @@ class Sentinel:
         found, read = {}, {}
         self._last_at.setdefault("journal", now)  # a silent source's clock starts at this sentinel's first poll, not at a line
         self._last_at.setdefault("land", now)
+        for name, last in self._last_at.items():  # the clock stepped back: a silence clock restarts now, not in the future
+            if now < last:
+                self._last_at[name] = now
         try:
             self._read(st, now, found, read)
             paused = bool(self.paused())  # inside the guard: a raise here holds what was found too
@@ -449,7 +480,8 @@ class Sentinel:
         if overflow:
             st["pending"] = True
             if self._mail_ok(st, "summary"):
-                self._mail(lead, f"{len(overflow)} more breakages", f"{len(overflow)} more, see sampo pipewatch status")
+                kinds = ", ".join(sorted(set(overflow)))
+                self._mail(lead, f"{len(overflow)} more breakages", f"{len(overflow)} more ({kinds}), see sampo pipewatch status")
                 st["mails"].append([now, "summary"])
 
         woke = False
@@ -550,11 +582,12 @@ def _pid_alive(pid):
 
 def _marker_land_alive(p):
     """The land that asked for the running ship (its pid and start time in the ship marker): True while it lives, False
-    once it is gone, None when no ship names a land (no land to watch)."""
+    once it is gone or when no ship names a land (none runs, so lanes waiting for one are a breakage: the kind fires
+    only while the queue is open)."""
     from sampo import train
     m = train._read_marker(p)
     if not m or not m.get("land_pid") or not m.get("land_ticks"):
-        return None
+        return False
     return train._land_alive(m)
 
 
@@ -578,8 +611,8 @@ def cmd_pipewatch(args):
     """sampo pipewatch run|once|status: the watcher loop, one pass (prints what it found), or the state it keeps.
     (The verb is pipewatch: `sampo sentinel` is the older re-run-checks verb, T-7060.)"""
     from sampo import cli
-    if args.land_pid is not None and args.land_pid < 1:  # 0 would signal our own process group: not a pid to watch
-        print("sampo pipewatch: --land-pid must be a process id (1 or more)", file=sys.stderr)
+    if args.land_pid is not None and not 1 <= args.land_pid <= 2 ** 22:  # 0 signals our process group; past the pid range is no pid
+        print("sampo pipewatch: --land-pid must be a process id (1 to 4194304)", file=sys.stderr)
         return 2
     p = cli.resolve(args)
     if getattr(args, "service", None):
