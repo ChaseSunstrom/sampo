@@ -10,6 +10,7 @@
 - **Moons at scale.** `sampo moons grow` fills a grid of 10,000 candidate moons, and a cheap-first funnel (dedupe, kill test, tier, novelty) and families cut them down to the few worth a moon page.
 
 ### Everything else
+- The accept speed gate no longer refuses a getattr that reads an ALL-CAPS constant such as os.O_NOFOLLOW on a hook path; any other getattr on a spawn module still refuses (T-7015).
 - Headless builders (sampo run, night, draft) run on the spawn table's builder model when the tier route names none, and sampo usage --agents shows each agent type's spawns per model and how many the table filled (T-5838).
 - A close of a landed task takes its verify evidence from a green post-merge suite record whose commit holds the task's merge, reruns only uncovered commands, and the land reports its close sweep's CPU-seconds per hour (T-5732).
 - `fm lane resume` now stops before its WIP commit, naming the files, when the lane tree has an unfinished merge or conflict-marker lines, so a parked lane never carries unparsable code (T-5865).
