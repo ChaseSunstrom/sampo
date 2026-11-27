@@ -10,6 +10,7 @@
 - **Moons at scale.** `sampo moons grow` fills a grid of 10,000 candidate moons, and a cheap-first funnel (dedupe, kill test, tier, novelty) and families cut them down to the few worth a moon page.
 
 ### Everything else
+- The watchdog measures builder-done to on-trunk hours and lanes landed per hour, counts stalled returns as censored hours, names the stage items sit in (parked, held, land, ship, runner idle) with its fix, and raises the stage's alarm when advice ran without moving the metric (T-6859).
 - The tower page's upload bar takes its duration and easing from the shared tokens, which clears the trunk's red Site and Tokens tests (T-6146).
 - An Agent or Workflow launch that names no type or model runs on Haiku in bypassPermissions (Opus only with a purpose: ui stamp) and is denied with the model to add in other modes (T-6308).
 - Confined builder sessions are refused writes into Sampo's scratch root, fork-server folders and other lanes' worktrees, not only into the main checkout (T-6189).
