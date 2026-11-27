@@ -502,6 +502,12 @@ def _wide(p, b):
     return any(big(_literal(s)) for s in b.meta.get("scope") or ())
 
 
+def _lane_gaps(p, b, autonomy):
+    """T-7053: what keeps b off a lane: core.plan_gaps, the gate the focus that a lane start runs applies (no rival read,
+    no mechanical fill: a lane start does neither). [] when the lane start takes the plan."""
+    return c.plan_gaps(b, autonomy, p.root)
+
+
 def _batch(p, head, skip, n, running=None, landing=True):
     """T-0167: head plus queued tasks that can't collide with it or each other: S or M, planned, explicit scopes that
     are pairwise disjoint, nothing unfinished they depend on, nothing waiting on the user. One task: run as before.
@@ -517,7 +523,9 @@ def _batch(p, head, skip, n, running=None, landing=True):
     def free(b):
         return (b.tier in ("S", "M") and b.status == "planned" and b.meta.get("scope") and b.id not in skip
                 and not c.waits_on_user(b, pending, autonomy, p.root)
-                and all(d in by_id and by_id[d].status in c.CLOSED for d in c._deps(b)))  # T-0383: inferred too
+                and all(d in by_id and by_id[d].status in c.CLOSED for d in c._deps(b))  # T-0383: inferred too
+                # T-7053: a lane takes only a plan its lane start takes; the pool skips the rest, naming the gap
+                and not _lane_gaps(p, b, autonomy))
     if (n < 2 and running is None) or not free(head):
         return [head] if running is None else []
     batch, pairs, hubs, passed = [], _pairs(p), _hubs(p), []
@@ -590,12 +598,16 @@ def _plan_doc(text):
     return doc if isinstance(doc, dict) else {}
 
 
-def _unplannable(b):
-    """T-7054: the gap that keeps b from a planning call (L tier, unplanned), or '' when a call can plan it."""
+def _unplannable(b, p=None):
+    """T-7054: the gap that keeps b from a planning call (L tier, unplanned; with p, a plan gap the lane start would
+    refuse, T-7053: a planner fills a scope, not a plan), or '' when a call can plan it."""
     if b.tier not in ("S", "M"):
         return f"{b.id}: L tier: split it into S or M children before a lane can take it"
     if b.status != "planned":
         return f"{b.id}: unplanned ({b.status}): run sampo task plan {b.id} first"
+    gaps = _lane_gaps(p, b, c.effective_autonomy(p)) if p is not None else []
+    if gaps:
+        return f"{b.id}: plan gap: {c.gap_line(gaps[0])}"
     return ""
 
 
@@ -632,7 +644,7 @@ def plan_head(p, b, ask=None):
     lists, become its scope and its verify commands its plan_verify, so the picker can take it. Returns '' when b has a
     scope now, else the one concrete gap that keeps it off a lane (L tier, unplanned, no tracked file named, a failed
     call). A gap writes nothing."""
-    gap = _unplannable(b)
+    gap = _unplannable(b, p)
     if gap or b.meta.get("scope"):
         return gap
     tracked = [f for f in c._git(p.root, "ls-files", timeout=30).splitlines() if f]  # "" on a failure: no tracked file
@@ -649,7 +661,7 @@ def plan_heads(p, heads, ask=None):
     Returns {task id: gap}: '' when the task is scoped now, else the gap a pool pass names (nothing written for it)."""
     gaps, todo = {}, []
     for b in heads:
-        gap = _unplannable(b)
+        gap = _unplannable(b, p)
         if gap:
             gaps[b.id] = gap
         elif b.meta.get("scope"):
@@ -727,6 +739,7 @@ def _held_back(p, skip, running):
                else "unplanned" if b.status != "planned" else "no scope" if not b.meta.get("scope")
                else "waits on you" if c.waits_on_user(b, pending, autonomy, p.root)
                else "deps open" if not all(d in by_id and by_id[d].status in c.CLOSED for d in c._deps(b))
+               else "plan gap" if _lane_gaps(p, b, autonomy)  # T-7053: the lane start would refuse the plan
                else "files overlap a lane" if any(_overlap(g, h) for g in _footprint(b.meta["scope"], pairs, hubs)
                                                   for h in taken)
                else "waits on an unlanded lane's files" if any(_hits(waiting, g)
@@ -986,6 +999,11 @@ def _run_pool(p, args, models, log, skip, told, fit, n, left, fails=0):
     def start(b, kept=None):
         """True when b was dealt with (started, or skipped for good); False when the host is too loaded for a lane now.
         kept: the lane b already has with work (T-6442), resumed in place instead of a new one."""
+        if b.meta.get("start_refused"):  # T-7053: a refusal from an earlier run is not this session's
+            try:  # cleared before any lane is made: a busy lock then leaves no lane behind for the retry to duplicate
+                cli.mutate(p, b.id, lambda x: x.meta.pop("start_refused", None), None)
+            except c.LockTimeout:  # the project lock is busy: it keeps its place and the pool asks again, as for load
+                return False
         if kept:
             path = lanes[b.id] = kept
         else:
@@ -1035,6 +1053,7 @@ def _run_pool(p, args, models, log, skip, told, fit, n, left, fails=0):
         hit = bool(code and last and USAGE_LIMIT.search(last[0]))
         limited = limited or hit
         after = c.find_brief(p, tid)
+        refused = "" if hit else str(after.meta.get("start_refused") or "")  # T-7053: a gate refused the lane's start
         if after.status == "done":
             fails = 0  # (finished is counted when its lane lands)
             if after.meta.get("run_kept"):
@@ -1043,28 +1062,46 @@ def _run_pool(p, args, models, log, skip, told, fit, n, left, fails=0):
             merging[merge_pool.submit(_timed_land, p, tid, path, ph(tid))] = after
             return
         skip.add(tid)  # not this run again; an empty lane frees the task for the next
+        worked = False
         try:  # T-3294 review: a timeout or OSError here must not end every live pool session (trunk's block() guards too)
-            freed = not _lane_has_work(p, path) and _fm(p.root, "lane", "rm", tid).returncode == 0
+            worked = _lane_has_work(p, path)
+            freed = not worked and _fm(p.root, "lane", "rm", tid).returncode == 0
         except (OSError, subprocess.SubprocessError) as e:
             print(f"fm run: couldn't remove {tid}'s lane: {e}", file=sys.stderr)
             freed = False
-        stuck = freed and not hit and after.status not in ("blocked", "dropped", "deferred")
+        stuck = freed and not hit and not refused and after.status not in ("blocked", "dropped", "deferred")
         # T-6442: a lane kept with work (a timeout, a stall, a session that stopped early) is resumed in place once per
         # run, and by later runs, until lanes.RECOVERIES_MAX: the work is not thrown away nor left for a person
-        resume = (not freed and not hit and tid not in resumed and after.status in ("active", "planned")
+        resume = (not freed and not hit and not refused and tid not in resumed and after.status in ("active", "planned")
                   and len(slanes._recoveries(after)) < slanes.RECOVERIES_MAX)
         if freed and after.meta.get("run_kept"):
             cli.mutate(p, tid, lambda x: x.meta.pop("run_kept", None), None)
         elif not freed and not resume:
             cli.mutate(p, tid, lambda x: x.meta.__setitem__("run_kept", path), None)  # a later run resumes it
-        fails += not hit and not resume  # a usage limit is waited out, a resume is progress: neither is a failure
+        # a usage limit is waited out, a refused start is the plan's gap (blocked below): neither is a failure. Only a
+        # session that left nothing is a miss: a lane kept with work (resumed now, by a later run, or landed by the
+        # pilot) is progress and ends the row as a done task does, else 3 builders that stop before their close end
+        # the run and every live lane drains (the runner exited 1 every 20 to 60 min, 70% of its slot time idle)
+        if worked and resume:  # T-7053: a lane kept with work that a later run resumes is progress, as a done task is
+            fails = 0
+        elif not hit and not refused:  # a kept lane not resumed (blocked, recoveries spent) is a miss, as before
+            fails += 1
         if resume:
             resumes.append((_mark_resume(p, tid, path), path))
             resumed.add(tid)
         print(f"{tid} not finished in its lane ({after.status}, exit {code}); "
-              + ("no progress: blocked" if stuck else "lane removed, back in the queue" if freed
+              + ("lane start refused: blocked" if refused and after.status not in ("blocked", "dropped", "deferred")
+                 else "no progress: blocked" if stuck else "lane removed, back in the queue" if freed
                  else f"resumed in its lane {path}" if resume else f"lane kept with its work: {path}"), flush=True)
-        if stuck:  # T-0968: an empty lane is no progress, quarantined as a single session's is
+        if refused and after.status not in ("blocked", "dropped", "deferred"):  # T-7053: the gate's own reason, not a guess
+            why = f"fm run: its lane start was refused: {refused}"
+            try:
+                r = _fm(p.root, "task", "block", tid, why, timeout=120)
+                if r.returncode:
+                    print(f"fm run: couldn't block {tid}: {(r.stderr or r.stdout).strip()[-200:]}", file=sys.stderr)
+            except (OSError, subprocess.SubprocessError) as e:
+                print(f"fm run: couldn't block {tid}: {e}", file=sys.stderr)
+        elif stuck:  # T-0968: an empty lane is no progress, quarantined as a single session's is
             try:
                 r = _fm(p.root, "task", "block", tid, f"fm run: no progress in its lane (exit {code})", timeout=120)
                 if r.returncode:
@@ -1130,7 +1167,9 @@ def _run_pool(p, args, models, log, skip, told, fit, n, left, fails=0):
                     skip.add(head.id)  # T-7054: a head the pass could not scope waits out this run; the pool goes on
                     print(f"{head.id}: no lane can take it ({gap}); skipped this run", flush=True)
                     continue
-                if head and not batch and serving and not _batch(p, head, avoid, 1, [], landing=False):
+                # T-7053: a plan gap is a head no lane takes here too, serve or not: skipped, or cmd_run calls the pool for it forever
+                gapped = bool(head and not batch and not serving and _lane_gaps(p, head, c.effective_autonomy(p)))
+                if head and not batch and (serving or gapped) and not _batch(p, head, avoid, 1, [], landing=False):
                     # T-6409: a head no lane will ever take (no scope, L, held): beside serve there is no main-checkout
                     # session for it, so skip it and pick again, or the pool returns and is called for it forever
                     skip.add(head.id)

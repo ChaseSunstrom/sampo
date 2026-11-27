@@ -572,6 +572,101 @@ class NightInstall(ServeCase):  # T-2357: night and tick timers staged, asked on
         self.assertIn("/elsewhere/foreman", out)
 
 
+class PlanGate(RunCase):  # T-7053: the pool takes only what core.plan_gaps lets a lane start; the rest is skipped naming the gap
+    def task(self, title, approach=True):
+        from helpers import valid_m_plan
+        interpretation, plan = valid_m_plan()
+        args = ["task", "new", title, "--type", "FEATURE", "--tier", "M", "--interpretation", interpretation,
+                "--ac", "works :: true", "--step", "fix it", "--scope", "x.py", "--json"]
+        if approach:
+            args += ["--approach", plan]
+        return json.loads(self.fm(*args).stdout)["id"]
+
+    def test_the_pool_skips_a_task_the_lane_start_refuses_naming_the_gap(self):
+        gappy = self.task("Gappy", approach=False)  # no Approach: the lane start's plan gate refuses it
+        self.fm("serve", env=self.env())
+        self.stub("claude", self.finisher)
+        p = self.run_fm(check=False)
+        self.assertIn(f"{gappy}: no lane can take it", p.stdout)
+        self.assertIn("Approach", p.stdout)
+        self.assertEqual(len([l for l in self.called().splitlines() if l.startswith("claude ")]), 0)
+        self.assertEqual(c.find_brief(c.find_project(self.repo), gappy).status, "planned")
+
+    def test_a_held_back_tally_names_the_plan_gap(self):
+        gappy = self.task("Gappy", approach=False)
+        whole = self.task("Whole")
+        p = c.find_project(self.repo)
+        self.assertIn("1 plan gap", sserve._held_back(p, set(), []))
+        self.assertEqual([b.id for b in sserve._batch(p, c.find_brief(p, whole), set(), 2, [])], [whole])
+        self.assertEqual([b.id for b in sserve._batch(p, c.find_brief(p, gappy), set(), 2, [])], [])
+        self.assertEqual([b.id for b in sserve._batch(p, c.find_brief(p, whole), set(), 2)], [whole],
+                         "T-7053 review: a gapped task is no batch member, even when the pool's running is omitted")
+
+    def test_the_pool_takes_a_plan_the_lane_start_takes(self):
+        whole = self.task("Whole")
+        self.fm("serve", env=self.env())
+        self.stub("claude", self.finisher)
+        out = self.run_fm(check=False).stdout
+        self.assertNotIn(f"{whole}: no lane can take it", out)
+        self.assertEqual(len([l for l in self.called().splitlines() if l.startswith("claude ")]), 1, out)  # the session ran
+        self.assertNotIn("lane start was refused", c.find_brief(c.find_project(self.repo), whole).section("Log"), out)
+
+    def test_a_gapped_head_beside_a_free_task_is_skipped_without_serve_and_the_run_ends(self):
+        # without `sampo serve` the pool must still skip the gap head: else cmd_run re-picks it and calls the pool forever
+        gappy = self.task("Gappy", approach=False)
+        free = json.loads(self.fm("task", "new", "Free", "--type", "FEATURE", "--tier", "S", "--ac", "works :: true",
+                                  "--step", "fix it", "--scope", "y.py", "--json").stdout)["id"]
+        self.stub("claude", self.finisher)
+        out = self.run_fm("--parallel", "2", check=False).stdout
+        self.assertIn(f"{gappy}: no lane can take it", out)
+        self.assertEqual(c.find_brief(c.find_project(self.repo), gappy).status, "planned")
+        self.assertEqual(len([l for l in self.called().splitlines() if l.startswith("claude ")]), 1, out)  # only free ran
+        self.assertTrue(free)
+
+
+class RefusedStartBlocks(RunCase):  # T-7053: a lane start refused by a gate blocks the task with that gate's reason, uncounted
+    def test_a_refused_lane_start_blocks_each_task_with_its_reason_and_never_trips_the_breaker(self):
+        from helpers import valid_m_plan
+        interpretation, plan = valid_m_plan()
+        ids = [json.loads(self.fm("task", "new", f"Refused {i}", "--type", "FEATURE", "--tier", "M", "--interpretation",
+                                  interpretation, "--approach", plan, "--ac", "works :: true", "--step", "fix it",
+                                  "--scope", "x.py", "--json").stdout)["id"] for i in range(sserve.FAILS_MAX + 1)]
+        fm = f"{sys.executable} {FM}"
+        # a session whose plan is spoiled after the pool picked it, then starts its lane: the start's gate refuses it
+        spoil = (f'{fm} task set $FOREMAN_DRIVE_TASK --section "Approach (options → choice → why)" --text "pending" '
+                 f'>/dev/null 2>&1\n{fm} lane start $FOREMAN_DRIVE_TASK\n')
+        self.fm("serve", env=self.env())
+        self.stub("claude", spoil)
+        out = self.run_fm(check=False).stdout
+        p = c.find_project(self.repo)
+        for tid in ids:
+            b = c.find_brief(p, tid)
+            self.assertEqual(b.status, "blocked", out)
+            self.assertIn("lane start was refused", b.section("Log"), out)  # the block's reason is on its Log
+            self.assertIn("Approach", b.section("Log"), out)
+        self.assertNotIn("breaker", out.lower())
+        self.assertEqual(len([l for l in self.called().splitlines() if l.startswith("claude ")]), len(ids))
+
+    def test_sessions_that_stop_unfinished_with_work_in_their_lanes_never_stop_the_run(self):
+        # a builder that commits its work and stops before its close (it can't close a builder's task in a lane) left
+        # a lane to resume or land: progress, so FAILS_MAX + 1 of them in a row never trip the breaker
+        ids = [json.loads(self.fm("task", "new", f"Kept {i}", "--type", "FIX", "--tier", "S", "--ac", "works :: true",
+                                  "--step", "fix it", "--scope", f"k{i}.py", "--json").stdout)["id"]
+               for i in range(sserve.FAILS_MAX + 1)]
+        work = ('t=$FOREMAN_DRIVE_TASK\necho "$t $$" >> "work-$t.txt"\ngit add "work-$t.txt"\n'
+                'git commit -qm "work $t" >/dev/null 2>&1\ntrue\n')
+        self.fm("serve", env=self.env())
+        self.stub("claude", work)
+        r = self.run_fm(check=False)
+        out = r.stdout + r.stderr
+        self.assertNotIn("in a row ended unfinished", out)
+        self.assertEqual(r.returncode, 0, out)
+        p = c.find_project(self.repo)
+        for tid in ids:
+            self.assertNotEqual(c.find_brief(p, tid).status, "blocked", out)  # kept with its work, not blocked
+            self.assertIn(f"{tid} not finished in its lane (planned, exit 0); lane kept with its work", out)
+
+
 class LaneFiles(ForemanTestCase):
     """T-7048: the pool's view of lanes waiting to land: real repo, real lanes, real git."""
 

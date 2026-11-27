@@ -903,7 +903,42 @@ def repo_rules():
 """
 
 
+class GitFault(c.PolicyError):
+    """T-7053: git could not answer (a base object missing, no git, a timeout): the environment's fault, not a gate's
+    refusal, so it is raised as a PolicyError but never recorded on the task."""
+
+
 def start(p, args):
+    """T-7053: a refused start is recorded on the task (start_refused) so the pool blocks it with that reason, not as
+    a failed session; the refusal itself is raised unchanged. A GitFault is raised unchanged and not recorded."""
+    from sampo import cli
+    try:
+        return _start(p, args)
+    except (c.PolicyError, cli.UsageError) as e:  # the closed-task gate of focus is a UsageError: a gate all the same
+        if not isinstance(e, GitFault):
+            _record_refused(p, args, str(e))
+        raise
+
+
+def _record_refused(p, args, why):
+    from sampo import cli
+    tid = getattr(args, "id", None)
+    if not p.lane or not tid:
+        return
+    try:
+        b = c.find_brief(p, tid)
+        if b is None:
+            return
+        held = str(b.meta.get("lane") or "")
+        if b.meta.get("lane_started") or (held and os.path.realpath(held) != os.path.realpath(p.root)):
+            return  # a start that stood, or another lane's task: not this lane's refusal to record
+        text = c.fit(" ".join(c.redact(why).split()), 400)
+        cli.mutate(p, b.id, lambda x: x.meta.__setitem__("start_refused", text), "lane_start_refused", {"lane": p.root})
+    except (c.LockTimeout, OSError, c.PolicyError, cli.UsageError, SystemExit):
+        return  # the refusal still reaches the caller; a record that can't be written is no worse than none
+
+
+def _start(p, args):
     """T-3958: a builder's opening in one call, run inside its lane: the base its brief names against this worktree's
     HEAD, then `sampo focus ID`, then the task's scope leases (T-5594), then the brief's path and the task's steps.
     A base HEAD lacks is not focused: the
@@ -943,7 +978,7 @@ def start(p, args):
         def ancestor(a, z):  # 0 yes, 1 no; any other code is git's own fault (unknown object, no git, timeout)
             r = _git(p.root, "merge-base", "--is-ancestor", a, z)
             if r.returncode not in (0, 1):
-                raise c.PolicyError(f"could not compare HEAD with base {base}: "
+                raise GitFault(f"could not compare HEAD with base {base}: "
                                     f"{(r.stderr or r.stdout or 'git exit ' + str(r.returncode)).strip()[:200]} "
                                     f"(nothing was focused)")
             return r.returncode == 0
@@ -990,7 +1025,8 @@ def start(p, args):
     text = (seen.getvalue().rstrip() + "\n" if seen.getvalue().strip() else "") + (
         f"Brief: {shown}\n" if shown else "") + "".join(f"{n}\n" for n in notes) + leases + "Steps:\n" + "\n".join(steps)
     stamp = c.now()  # T-6158: the start record: the first call's auto start and an explicit start after it are no-ops
-    cli.mutate(p, b.id, lambda x: x.meta.__setitem__("lane_started", stamp), "lane_start", {"lane": p.root})
+    cli.mutate(p, b.id, lambda x: (x.meta.__setitem__("lane_started", stamp), x.meta.pop("start_refused", None)),
+               "lane_start", {"lane": p.root})
     return cli.out(args, {"id": b.id, "focused": True, "brief": shown, "base": base, "notes": notes, "steps": steps,
                           "leases": taken, "leases_held": [{"file": f, "holder": w} for f, w in leases_held],
                           "leases_error": lease_err,

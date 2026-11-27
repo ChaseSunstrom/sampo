@@ -277,6 +277,7 @@ One line per module, so two changes to different modules never touch the same li
 - `fmselfcheck` (T-3127: self-checks for what the user would otherwise point out, each named with its numbers in… [→ files-lib-4](docs/map/files-lib-4.md)
 - `fmselfgate` (T-2352: the self-change gate `sampo lane merge` and… [→ files-lib-4](docs/map/files-lib-4.md)
 - `fmserve` (`sampo serve` / `sampo run`; `--fit` small tasks first… [→ files-lib-4](docs/map/files-lib-4.md)
+- Plan gate in the pool (T-7053, `fmserve._lane_gaps`): the run pool takes a task only when `core.plan_gaps` lets its lane start, else skips it naming the gap; a refused lane start (`lanes.start` records `start_refused`) blocks the task with that gate's reason and is not a FAILS_MAX failure; a refused lane's own `task plan --file` and `task log` pass (`hooks._plan_file_own`) [→ files-lib-4](docs/map/files-lib-4.md)
 - `fmsession` (`sampo session`: detached agent sessions for claude, codex, gemini (legacy), opencode, agy, cursor… [→ files-lib-8](docs/map/files-lib-8.md)
 - `fmsettings` (T-1496: one schema for every setting the sampo smith app's… [→ files-lib-8](docs/map/files-lib-8.md)
 - `fmsettingsserve` (T-1659: `sampo settings serve`: the settings schema as a… [→ files-lib-8](docs/map/files-lib-8.md)

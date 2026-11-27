@@ -3068,6 +3068,22 @@ class Lanes(ForemanTestCase):
         self.assertEqual(lanes._shown("a\x9bb.py"), "a\\x9bb.py")
 
 
+class StartRefusalRecord(unittest.TestCase):  # T-7053 review: a git fault is no gate's refusal, so it is never recorded
+    def start_with(self, err):
+        p, args = SimpleNamespace(lane="x", root="/r", dir="/d"), SimpleNamespace(id="T-1")
+        with mock.patch.object(slanes, "_start", side_effect=err), \
+                mock.patch.object(slanes, "_record_refused") as rec:
+            with self.assertRaises(type(err)):
+                slanes.start(p, args)
+        return rec
+
+    def test_a_git_fault_is_raised_and_not_recorded(self):
+        self.assertFalse(self.start_with(slanes.GitFault("could not compare HEAD")).called)
+
+    def test_a_gate_refusal_is_raised_and_recorded(self):
+        self.assertTrue(self.start_with(c.PolicyError("nothing was focused")).called)
+
+
 class StaleBuilderStamp(ForemanTestCase):  # T-6977: a stamp days old, no lane, no live builder, never blocks a brief
     def setUp(self):
         super().setUp()

@@ -1993,7 +1993,7 @@ def _lane_start_first(p, pl):
 
 # T-6871: the plan and state verbs a lane whose auto start was refused still runs: the builder fixes the plan that
 # refused the start (Interpretation, Approach, criteria, steps), reads it, or blocks the task. The lane's own tasks only.
-_PLAN_VERBS = ("set", "ac", "step", "show", "block")
+_PLAN_VERBS = ("set", "ac", "step", "show", "block", "plan", "log")  # T-7053: plan --file and log: the lane's own tasks too
 _PLAN_TASK_ID = c.lazy(r"T-\d+")
 _SHELL_OUT = frozenset(";&|<>()*?[]{}~!#\\`$\n\r")  # outside single quotes: an operator, a substitution, a glob, a brace
 _SHELL_DQ = frozenset("`$!\\\n\r")  # inside double quotes: a substitution or an escape
@@ -2002,38 +2002,61 @@ _SHELL_DQ = frozenset("`$!\\\n\r")  # inside double quotes: a substitution or an
 def _plain_words(cmd):
     """T-6871: the words of a command that is one plain invocation, its quotes read, or None when it has shell syntax the
     shell would act on (an operator, a substitution, a glob, a newline, an unterminated quote). Fails closed: a miss refuses."""
-    words, word, quote, have = [], "", None, False
+    words, word, quote, have = [], [], None, False  # word: its characters (a str += copies the word each time: O(n^2))
     for ch in cmd:
         if quote == "'":
             if ch == "'":
                 quote = None
             else:
-                word += ch
+                word.append(ch)
         elif quote == '"':
             if ch == '"':
                 quote = None
             elif ch in _SHELL_DQ:
                 return None
             else:
-                word += ch
+                word.append(ch)
         elif ch in "'\"":
             quote, have = ch, True
         elif ch in " \t":
             if have:
-                words.append(word)
-            word, have = "", False
+                words.append("".join(word))
+            word, have = [], False
         elif ch in _SHELL_OUT:
             return None
         else:
-            word, have = word + ch, True
+            word.append(ch)
+            have = True
     if quote:
         return None
     if have:
-        words.append(word)
+        words.append("".join(word))
     return words
 
 
-_SET_FLAGS = ("--section", "--text", "--file")  # T-6871: `task set` takes these, each with its value; nothing else passes
+_SET_VALUE_FLAGS = ("section", "text", "file")  # T-6871: `task set` takes these, each with its value; nothing else passes
+
+
+def _set_flag(tok):
+    """T-7053: the `task set` option a token names, by name as argparse reads it (abbreviations and --opt=value included),
+    or '' for a word. Abbreviations of --allow count too, so none can slip past the refusal."""
+    key = tok.split("=", 1)[0]
+    if len(key) < 3 or not key.startswith("--"):
+        return ""
+    for name in ("allow", "section", "text", "file"):
+        if ("--" + name).startswith(key):
+            return name
+    return ""
+
+
+def _lane_file(value, cwd):
+    """T-7053: True when value names a regular file inside cwd (the lane's worktree) that is at most 1 MB: the only file
+    `task set --file` may read. Anything else, or no cwd, is False (fails closed)."""
+    if not cwd or not value:
+        return False
+    root = os.path.realpath(cwd)
+    path = os.path.realpath(value if os.path.isabs(value) else os.path.join(root, value))
+    return path.startswith(root + os.sep) and os.path.isfile(path) and os.path.getsize(path) <= 1_000_000
 
 
 def _plan_words(cmd):
@@ -2059,20 +2082,50 @@ def _names_own(words, ids):
     return True
 
 
-def _plan_verb(w, ids):
+def _plan_file_own(words, ids, cwd):
+    """T-7053: True when words is exactly `--file PATH` and that file is a plan document for the lane's own tasks only: a
+    JSON list, or {"plans": [...]}, of entries each naming one of ids. A relative path is read from cwd, the directory the
+    command runs in (the one sampo opens it from). A file that can't be read or parsed, or names any other task, is False
+    (fails closed)."""
+    if len(words) != 2 or words[0] != "--file" or not _lane_file(words[1], cwd):  # the same file gate as task set --file
+        return False
+    root = os.path.realpath(cwd)
+    path = os.path.realpath(words[1] if os.path.isabs(words[1]) else os.path.join(root, words[1]))
+    try:
+        with open(path, encoding="utf-8") as f:
+            doc = json.load(f)
+    except (OSError, ValueError):
+        return False
+    plans = doc if isinstance(doc, list) else doc.get("plans") if isinstance(doc, dict) else None
+    if not isinstance(plans, list) or not plans:
+        return False
+    return all(isinstance(x, dict) and isinstance(x.get("id"), str) and x["id"].strip().upper() in ids for x in plans)
+
+
+def _plan_verb(w, ids, cwd=None):
     """T-6871: True when w (from _plan_words) is one `task set|ac|step|show|block ID ...` on the lane's own tasks only. Another
     task's ID is False; so is a `set` that takes --allow or a standalone key=value word (a field write). Text in a --text
-    (or --section, --file) value is plan text and passes."""
+    (or --section, --file) value is plan text and passes. T-7053: `task plan --file PATH` passes when the file's plans name
+    only the lane's own tasks (_plan_file_own); `task log ID text` is judged like the others."""
+    if w[2] == "plan":
+        return _plan_file_own(w[3:], ids, cwd)
     if w[3].upper() not in ids or not _names_own(w[3:], ids):
         return False
+    if w[2] == "log" and any("\n" in x or "\r" in x for x in w[3:]):
+        return False  # T-7053 review: task log appends its text as is, so a newline would write more than one log line
     if w[2] == "set":
         rest, i = w[4:], 0
         while i < len(rest):
-            if rest[i] in _SET_FLAGS and i + 1 < len(rest):
-                i += 2  # the flag's value is text, whatever it holds
-                continue
-            if rest[i] == "--allow" or re.fullmatch(r"[A-Za-z_][\w.-]*=.*", rest[i], re.S):
+            name = _set_flag(rest[i])
+            if name == "allow" or (not name and re.fullmatch(r"[A-Za-z_][\w.-]*\+?=.*", rest[i], re.S)):  # += is a field write too
                 return False
+            if name in _SET_VALUE_FLAGS:
+                glued = "=" in rest[i]  # --opt=VALUE carries its value; --opt VALUE takes the next token
+                value = rest[i].split("=", 1)[1] if glued else (rest[i + 1] if i + 1 < len(rest) else "")
+                if name == "file" and not _lane_file(value, cwd):
+                    return False  # T-7053: task set reads this path: only a file in the lane may be read
+                i += 1 if glued else 2  # the flag's value is text, whatever it holds
+                continue
             i += 1
     return True
 
@@ -4886,12 +4939,15 @@ def _pre_tool_use(raw):
         refusal, started, start_note = _lane_start_first(p, pl)  # T-6158: a lane's first call starts its lane, before the brief check
         # a refused start (a worktree behind the base) must leave the way out open: the merge and the explicit start
         cmd = str((pl.get("tool_input") or {}).get("command") or "")
-        if refusal and re.match(r"\s*(?:git\s+merge\s+--ff-only\b|(?:sampo|fm|\S*/fm)\s+lane\s+start\b)", cmd):
+        way = _plain_words(cmd)  # T-7053: the whole command is the way out; a chained one (&&, ;, a pipe) is not
+        if refusal and way and (way[:3] == ["git", "merge", "--ff-only"]
+                                or (len(way) >= 3 and (way[0] in ("sampo", "fm") or way[0].endswith("/fm"))
+                                    and way[1:3] == ["lane", "start"])):
             refusal = ""
         if refusal and tool == "Bash":  # T-6871: the plan verbs on the lane's own task fix the plan that refused the start
             w = _plan_words(cmd)  # the word shape first: a call that is no plan verb reads no lane
             own = _lane_tasks(p, p.lane) if w else None  # None when the folder is no worktree's top: then nothing passes
-            if own and _plan_verb(w, own[1]):
+            if own and _plan_verb(w, own[1], str(pl.get("cwd") or p.lane)):  # the directory sampo's own cwd is
                 refusal = ""
                 _lane_start_forget(p, f"{pl.get('session_id') or ''}|{p.lane}|{_lane_head(p.lane)}")  # retried at once
         if refusal:

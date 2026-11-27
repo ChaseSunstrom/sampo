@@ -41,6 +41,7 @@
 - A lane whose auto start is refused still runs its own task's plan commands (set text, ac, step, show, block), so a missing plan can be written instead of deadlocking every tool call (T-6871).
 - Pilot settles a lane parked on its own changes request when its findings are MEDIUM or LOW, and fails closed on a full finding log or on another source's changes request (T-6588).
 - The runner plans an unplanned S/M task on a free slot instead of skipping it, and its summary names each lane's slowest phase (T-6851).
+- The run pool takes a task only when its lane start would take it (`core.plan_gaps`, the gate `sampo focus` runs), and skips the rest naming the gap. A lane start a gate refuses blocks the task with that reason and is not counted as a failed session toward the breaker, and a refused lane's `task plan --file` and `task log` on its own tasks still run (T-7053).
 - Plan-time red tests: each S or M task gets a failing test per criterion, checked red on the base and embedded in the builder brief (T-6155).
 - Art card pair tests: one real Chrome render per card, samples checked without a browser; the class runs in about 5 s, was 63 s (T-6566).
 - test_night.NightGuards and test_second make their CLAUDE_CONFIG_DIR under the headless launcher's safe root (helpers.safe_config_dir) instead of /tmp, which the T-5706 launcher refuses, so the stub claude runs again and the night's spend and usage stops are tested (T-6017).

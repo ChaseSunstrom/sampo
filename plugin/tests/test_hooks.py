@@ -4450,6 +4450,39 @@ class StartRefusedPlanVerbs(HookCase):  # T-6871: a lane whose auto start is ref
             self.assertNotEqual(decision, "deny", (cmd, reason))
             self.assertNotIn("was refused", reason, cmd)
 
+    def test_the_plan_file_and_log_verbs_on_the_lanes_task_pass_a_refused_start(self):  # T-7053
+        # the refusal's own words name `sampo task plan --file` for the skeleton, and `task log` is the steer's record
+        plans = os.path.join(self.tmp, "plans.json")
+        with open(plans, "w") as f:
+            json.dump([{"id": self.tid, "interpretation": "Reading 1: a. Reading 2: b.", "approach": self.PLAN}], f)
+        for cmd in (f"sampo task plan --file {plans}", f"fm task plan --file {plans}",
+                    f"sampo task log {self.tid} 'the plan refused the start'"):
+            decision, reason = self.refusal_of(cmd)
+            self.assertNotEqual(decision, "deny", (cmd, reason))
+            self.assertNotIn("was refused", reason, cmd)
+
+    def test_a_plan_file_naming_another_task_stays_denied(self):  # T-7053: plan --file writes what its file names
+        plans = os.path.join(self.tmp, "other.json")
+        with open(plans, "w") as f:
+            json.dump([{"id": self.other, "interpretation": "Reading 1: a. Reading 2: b.", "approach": self.PLAN}], f)
+        for cmd in (f"sampo task plan --file {plans}", f"sampo task log {self.other} 'x'"):
+            decision, reason = self.refusal_of(cmd)
+            self.assertEqual(decision, "deny", cmd)
+            self.assertIn("was refused", reason, cmd)
+
+    def test_a_plan_file_is_judged_where_its_command_runs_not_in_the_lane_root(self):  # T-7053: sampo opens it from its cwd
+        sub = os.path.join(self.lane, "sub")
+        os.makedirs(sub)
+        plan = lambda tid: [{"id": tid, "interpretation": "Reading 1: a. Reading 2: b.", "approach": self.PLAN}]
+        with open(os.path.join(self.lane, "plans.json"), "w") as f:
+            json.dump(plan(self.tid), f)  # the lane's own file: the one a lane-root lookup would judge
+        with open(os.path.join(sub, "plans.json"), "w") as f:
+            json.dump(plan(self.other), f)  # the file the command in sub reads
+        out = self.out_of(self.hook("PreToolUse", {"tool_name": "Bash", "session_id": "sess-refused", "cwd": sub,
+                                                   "tool_input": {"command": "sampo task plan --file plans.json"}}))
+        self.assertEqual(out.get("permissionDecision"), "deny", out)
+        self.assertIn("was refused", out.get("permissionDecisionReason", ""))
+
     def test_any_other_command_stays_denied_with_the_refusal(self):
         tid, other = self.tid, self.other
         for cmd in (f"sampo task drop {tid} --why nope",
@@ -4483,6 +4516,18 @@ class StartRefusedPlanVerbs(HookCase):  # T-6871: a lane whose auto start is ref
         for cmd in (f"sampo task set {tid} --section x --text y approved=true",
                     f"sampo task set {tid} --allow credentials",
                     f"sampo task set {tid} depends_on=T-999"):
+            decision, reason = self.refusal_of(cmd)
+            self.assertEqual(decision, "deny", cmd)
+            self.assertIn("was refused", reason, cmd)
+
+    def test_task_set_refuses_allow_in_every_spelling_and_a_file_outside_the_lane(self):  # T-7053 review: argparse reads them all
+        tid = self.tid
+        for cmd in (f"sampo task set {tid} --allow=credentials",
+                    f"sampo task set {tid} --al credentials",
+                    f"sampo task set {tid} --section x --text y --allow=credentials",
+                    f"sampo task set {tid} --section Approach --file /etc/passwd",
+                    f"sampo task set {tid} --section Approach --file=/etc/passwd",
+                    f"sampo task set {tid} --section Approach --fi /etc/passwd"):
             decision, reason = self.refusal_of(cmd)
             self.assertEqual(decision, "deny", cmd)
             self.assertIn("was refused", reason, cmd)
@@ -4534,6 +4579,17 @@ class StartRefusedPlanVerbs(HookCase):  # T-6871: a lane whose auto start is ref
                     "sampo task show T-1 *", "sampo task show T-1 'x", "sampo task show T-1\nls", "sampo task show ~",
                     'sampo task show "$HOME"', "sampo task show T-1 \\x"):
             self.assertIsNone(hooks._plain_words(bad), bad)
+
+    def test_a_task_log_whose_text_has_a_newline_is_no_plan_verb(self):  # T-7053 review: one log line, not many
+        from sampo import hooks
+        self.assertTrue(hooks._plan_verb(hooks._plan_words("sampo task log T-1 'a note'"), {"T-1"}))
+        many = hooks._plan_words("sampo task log T-1 'a\nsampo task show T-2'")
+        self.assertFalse(hooks._plan_verb(many, {"T-1"}), many)
+
+    def test_a_long_unquoted_word_reads_whole_in_linear_time(self):  # T-7053 review: the word is built, not re-copied
+        from sampo import hooks
+        word = "a" * 200_000
+        self.assertEqual(hooks._plain_words(f"sampo task show {word}"), ["sampo", "task", "show", word])
 
 
 class HeadlessReadScope(HookCase):  # T-6533 review: a headless pilot session reads only its lane, its scratch and its task's brief
