@@ -303,7 +303,7 @@ class Land(LandCase):
         self.assertEqual(self.gate_runs(), 0, r.stdout)
         self.assertTrue(self.brief(a).meta["lane_stop"].startswith("conflict"))
 
-    def test_a_first_lane_parked_on_a_conflict_says_so_and_lands_once_its_tip_moves_past_it(self):
+    def test_a_first_lane_parked_on_a_conflict_says_so_and_waits_for_review_once_its_tip_moves_past_it(self):
         # T-4013: T-3989 was named --first, parked on a conflict, read "not a finished lane" and stayed parked all land
         with open(os.path.join(self.repo, "same.txt"), "w") as f:
             f.write("main\n")
@@ -323,9 +323,12 @@ class Land(LandCase):
             self.returned(tid, f"Lane {tid}")
         r = self.land("--first", a, "--batch", "1")
         self.assertRegex(r.stderr, rf"--first {a}: parked: conflicts with .*same.txt")
-        # T-5968: the resolving commit moved a's tip past its accept: a waits for a review of the new tip, then lands
+        # T-5968: the resolving commit moved a's tip past its accept: a waits for a review of the new tip, then lands.
+        # T-4013: the --first line names that hold, not the catch-all "not a finished lane waiting on a merge"
         self.assertEqual(self.trains(r), [b], r.stderr)
         self.assertIn(f"{a}: held: not reviewed at this tip", r.stderr)
+        self.assertRegex(r.stderr, rf"--first {a}: held: not reviewed at this tip")
+        self.assertNotIn("not a finished lane", r.stderr)
         self.stamp_accepted(a)
         r = self.land()
         self.assertEqual(self.trains(r), [a], r.stderr)

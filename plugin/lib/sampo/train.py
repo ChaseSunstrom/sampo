@@ -4355,14 +4355,16 @@ def announce_skills(root, before, after):
     return sent
 
 
-def _first_state(b, tid, why, landed):
+def _first_state(b, tid, why, landed, held_why=""):
     """T-4252: what `sampo lane land --first` finds for a lane not waiting on a merge: parked in this land (its why),
-    merged, parked by an earlier land, not a lane, or still building (its builder runs). The catch-all only when none
-    of those can be told from the brief."""
+    held by this land's checks or review (its hold, T-4013), merged, parked by an earlier land, not a lane, or still
+    building (its builder runs). The catch-all only when none of those can be told from the brief."""
     from sampo import bus
     from sampo import lanes
     if why:
         return f"parked: {why}"
+    if held_why:  # T-4013: a held lane is in neither parked nor ready; its hold says what it waits for
+        return held_why
     if b is None:
         return "not a task: no brief has that id"
     if tid in landed or lanes._stop(b)[0] == "merged":
@@ -5096,6 +5098,7 @@ def _land_trains(p, main, batch, owed, closer=None):
 
     pilot_asked, review_memo = set(), {}  # T-5968: lanes whose review the land asked the lane pilot for; one review look per lane and tip
     held = set()  # T-4767: lanes the check hold left out: read again when a train starts or one is named --first
+    held_why = {}  # T-4013: lane -> the hold's line when it was left out (read with `held` only)
     checking, mine = set(), set()  # T-5561: lanes whose check this land started, and those still running (or waiting for a
     # slot): a land with nothing else to train waits for the second set
     failed, census = {}, []  # T-5561 review: lane -> when a check that would not start may be tried again; the running checks, counted once per poll
@@ -5138,6 +5141,7 @@ def _land_trains(p, main, batch, owed, closer=None):
             if why := hold(b):  # T-4286: its check is running, red or cut off at this tip: left out; T-4767: no passing check at the tip at all; T-5561: a stale lane's check is started
                 print(f"sampo lane land: {b.id}: {why}", file=sys.stderr, flush=True)
                 held.add(b.id)
+                held_why[b.id] = why
                 continue
             held.discard(b.id)
             by[b.id], tested[b.id] = b, tip(b)
@@ -5171,6 +5175,7 @@ def _land_trains(p, main, batch, owed, closer=None):
             if b and (why := hold(b)):
                 print(f"sampo lane land: {t}: {why}", file=sys.stderr, flush=True)
                 held.add(t)
+                held_why[t] = why
             else:
                 keep.append(t)
         return keep
@@ -5307,7 +5312,8 @@ def _land_trains(p, main, batch, owed, closer=None):
                 by_id = {b.id: b for b in c.load_briefs(p)}
             for t in (t for t in jump if t not in front):
                 why = next((w for i, w in parked if i == t), "")
-                print(f"sampo lane land: --first {t}: " + _first_state(by_id.get(t), t, why, landed),
+                print(f"sampo lane land: --first {t}: " + _first_state(by_id.get(t), t, why, landed,
+                                                                 held_why.get(t, "") if t in held else ""),
                       file=sys.stderr, flush=True)
         for t in (t for t in ready if t in pipes and t not in alone):  # T-5735: named or not, a pipeline fix is express
             alone.add(t)
