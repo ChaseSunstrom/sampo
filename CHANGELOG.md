@@ -10,6 +10,7 @@
 - **Moons at scale.** `sampo moons grow` fills a grid of 10,000 candidate moons, and a cheap-first funnel (dedupe, kill test, tier, novelty) and families cut them down to the few worth a moon page.
 
 ### Everything else
+- Already-true close: a -k word counts only as an added test or class definition; whole-file runs are judged by a model; -k names are searched in test files only (T-6361).
 - Logo and media claims current: foreman.svg links to the Runestone icon, the orphan poster.jpg goes, and a test pins the pane glyphs, the site asset rules and the README lengths (T-5283).
 - sampo card suggest [N] lists the calling cards whose files match this worktree, best first, at most 10 lines, with --json under 2 KB (T-5610).
 - fm audit prep leaves out the files other tasks' trunk merges brought in from a main-thread task's review diff (T-6313).
