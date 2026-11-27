@@ -6009,6 +6009,9 @@ def cmd_exam(args):
                 return cli.out(args, tr, trend_text(tr))
             run = args.run or next((x["run"] for x in reversed(_gap_lines(p)) if x["agent"] in LOCAL and _held(x)[0]), None)
             ids = local_ids(p, run) if run else []
+            if args.ref:  # T-5584: --ref names a Claude reference run, refused up front even when no local line exists yet
+                from sampo import models
+                models.claude_gate(p, "exam gap --ref (the Claude reference arm)")
             refs = [gap_ref(p, run, m, budget=args.budget, ids=ids) for m in ("haiku", *(("sonnet",) if args.sonnet else ()))] \
                 if args.ref and run and ids else []  # no held-out id a local model answered: the split is not the reference's to run
             rows = gap_rows(p, run) if run else []

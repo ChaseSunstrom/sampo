@@ -1455,6 +1455,9 @@ def cmd_eval(args):
         name = _one(args.name, listed())
         book = load(name)
         default = os.path.join(EVALS, name[len("references/"):-len(".md")] + ".json")
+    if args.real and not local_profile(args.model or "haiku"):  # T-5584: no local profile here, so the eval is a claude -p call
+        from sampo import models
+        models.gate_here("playbooks eval --real")  # refused before any brief file is read or any call is made
     path = args.briefs or default
     if not os.path.isfile(path):
         raise cli.UsageError(f"no held-out briefs for {name}: write {path} "

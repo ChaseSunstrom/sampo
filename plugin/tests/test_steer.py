@@ -51,6 +51,7 @@ class _Steer(ForemanTestCase):
         self.log = os.path.join(self.tmp, "stub.log")
         self.env = {"PATH": bindir + os.pathsep + os.environ["PATH"], "STUB_LOG": self.log}
         self.fm("init")
+        self.fm("claude-bench", "on")  # T-5584: every steer run here is a stubbed claude -p call, which the user's switch lets through
         self.partc = os.path.join(self.tmp, "MOONSHOT.md")
         with open(self.partc, "w") as f:
             f.write(PART_C)

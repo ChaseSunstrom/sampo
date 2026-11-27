@@ -27,6 +27,7 @@ UNGATED = {
     ("serve.py", "_claude_cmd"): "sampo serve's job child, the user's own build",
     ("lanepilot.py", "fix_argv"): "the pilot's fix session, a code fix in the user's lane, not a benchmark, eval or comparison",
     ("lanepilot.py", "judge_declines"): "the pilot's judge of a declined fix round, a read-only code review in the lane (T-6570)",
+    ("lanes.py", "_headless_spawn"): "the recovery's headless builder in its own lane: a code change the user asked for, not a benchmark, eval or comparison (T-6387)",
     ("ideas.py", "child_cmd"):"fm relate's brainstorm child: it writes ideas, it is not a benchmark or eval; exam "
                                "authoring through it is noted for a follow-up (T-5584)",
 }
@@ -75,6 +76,8 @@ def claude_entries(tasks):
         "exam run --agent smith with a Claude model": ["exam", "run", "exam-x", "--agent", "smith", "--model", "anthropic"],
         "exam grade --agent genesis": ["exam", "grade", "exam-x", "--agent", "genesis"],
         "exam gap --ref": ["exam", "gap", "exam-x", "--ref"],
+        "exam steer run on a Claude model": ["exam", "steer", "run"],
+        "playbooks eval --real on a Claude model": ["playbooks", "eval", "references/fix/sql.md", "--real"],
         "exam long run --agent plain": ["exam", "long", "run", "exam-x", "--agent", "plain"],
         "smith bench on a Claude profile": ["smith", "bench", "--model", "anthropic", "--seeds", "rename"],
         "smith bench with the claude worker": ["smith", "bench", "--worker", "claude", "--seeds", "rename"],

@@ -362,6 +362,8 @@ def cmd(p, args):
         held = sum(x["split"] == "holdout" for x in r["cases"])
         return cli.out(args, r, f"{len(r['cases'])} steer case(s), {held} held out ({r['added']} new)")
     if verb == "run":
+        from sampo import models
+        models.claude_gate(p, "exam steer run")  # T-5584: every steer child is a claude -p call (_child), so the eval is Claude
         r = run(p, args.split, args.model or "sonnet", args.limit, 4 if args.jobs is None else args.jobs)
         return cli.out(args, r, text(r["summary"]))
     if verb == "expand" and rest:
