@@ -10,6 +10,7 @@
 - **Moons at scale.** `sampo moons grow` fills a grid of 10,000 candidate moons, and a cheap-first funnel (dedupe, kill test, tier, novelty) and families cut them down to the few worth a moon page.
 
 ### Everything else
+- fm ui --json no longer stats every file of every lane (114k os.stat for 10 lanes): a lane's newest change comes from git status, the last commit and the worktree's creation, and a build lock makes a second caller serve the kept view or wait (T-5789).
 - armpick.pick_arm picks a local model's thinking arm from the local-runs A/B rows, paired on the tasks both arms ran: the arm that finished more of them, at least 2 shared, a tie going to more criteria passed, else no pick (T-5069).
 - Only one land runs per project: every land entry takes the land lock first without waiting and exits at once when it is held, the restart's execv carries the lock in an inherited descriptor, and spawn_land checks the lock (T-5733).
 - A pilot fix session is no longer refused by its own task's leases, and a builder's return drops every lease of its task (T-6238).
