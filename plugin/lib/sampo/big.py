@@ -1489,7 +1489,11 @@ def _merge(p, args, b, head, tip, gate):
                             "so nothing changed")
     cli._changelog_line(p, b, {"changelog": getattr(args, "changelog", None) or ""})  # T-3500: the task's one line, once
     _g(p, "add", "--", "CHANGELOG.md")
-    r = _g(p, *_ident(p), "commit", "-q", "-m", f"Merge {b.id}: {b.title}")
+    try:  # T-5033: the title may hold a private term; unreadable, the commit says the id alone (nothing private)
+        msg = c.redact_local(f"Merge {b.id}: {b.title}")
+    except c.PrivateTermsUnreadable:
+        msg = f"Merge {b.id}: title withheld"  # the colon form: the landing stays visible to _merged_among
+    r = _g(p, *_ident(p), "commit", "-q", "-m", msg)
     if r.returncode:
         raise c.PolicyError(f"{b.id}: the merge commit failed, the merge is still in progress: "
                             f"{(r.stderr or r.stdout).strip()[:300]}. Fix it and run sampo big close {b.id} again.")

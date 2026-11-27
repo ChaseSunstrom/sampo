@@ -3019,7 +3019,7 @@ def cmd_export(args):
     if not ours and not args.force:
         raise cli.UsageError(f"{path} wasn't written by fm export; keep it, or replace it with --force "
                                f"(or write elsewhere with --out PATH)")
-    text = agents_md(p, args.what)
+    text = c.redact_local(agents_md(p, args.what))  # T-5033: the file lands in the repo: no /home/<name>, no private term
     try:
         os.makedirs(os.path.dirname(path), exist_ok=True)
         c.write_atomic(path, text)

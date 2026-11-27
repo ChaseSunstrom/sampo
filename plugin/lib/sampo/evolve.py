@@ -93,6 +93,15 @@ def mutate(p, target, text, cases, model, timeout=600):
     return m.group(1), (why.group(1).strip() if why else "no reason given")
 
 
+def _evolve_msg(target, why):
+    """T-5033: the commit message lands in the repo's history: the model's one-line reason with local paths and private
+    terms out; an unreadable term list leaves the reason out (the target's name is the repo's own path)."""
+    try:
+        return c.redact_local(f"evolve: {target} — {c.fit(c.redact_local(why), 100)}")  # T-5033: redacted before the cut
+    except c.PrivateTermsUnreadable:
+        return f"evolve: {target}"
+
+
 def generation(p, repo, target, plugin_dir="plugin", drop=False, cases=None, live=None, model=None, mutate_model="sonnet",
                runs=1, budget=3.0, timeout=30, quiet=False):
     stamp = time.strftime("%Y%m%d-%H%M%S")
@@ -145,7 +154,7 @@ def generation(p, repo, target, plugin_dir="plugin", drop=False, cases=None, liv
         with open(os.path.join(wt, target), "w", encoding="utf-8") as f:
             f.write(new)
         r = git(wt, "-c", "user.name=Sampo evolve", "-c", "user.email=foreman@localhost", "-c", "commit.gpgsign=false",
-                "commit", "-q", "--no-verify", "-am", f"evolve: {target} — {c.fit(why, 100)}")
+                "commit", "-q", "--no-verify", "-am", _evolve_msg(target, why))
         if r.returncode:
             raise ValueError(f"git commit in {wt}: {(r.stderr or r.stdout).strip()[:200]}")
         if not live:

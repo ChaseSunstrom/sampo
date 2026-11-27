@@ -330,7 +330,11 @@ def cmd_plan(args, root):
     res = plan(root)
     text = json.dumps(res["spec"], indent=2, ensure_ascii=False)
     if args.out:
-        c.write_atomic(os.path.abspath(args.out), text + "\n")
+        try:  # T-5033: the file is for the repo: a private term in it is redacted, unreadable refuses the write
+            body = c.redact_local(text + "\n")
+        except c.PrivateTermsUnreadable as e:
+            raise c.PolicyError(c.PRIVATE_UNREADABLE) from e
+        c.write_atomic(os.path.abspath(args.out), body)
     notes = [f"sampo panels plan: {len(res['spec']['panels'])} panels from {len(res['parts'])} parts in {root}"]
     notes += [f"  left out: {s['part']} ({s['file']}): {s['why']}" for s in res["skipped"]]
     notes += [f"  {res['reason']}"] if res["reason"] else []

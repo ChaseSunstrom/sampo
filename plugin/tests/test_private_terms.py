@@ -141,8 +141,12 @@ DAMAGE = ("dir", "json", "object", "bytes", "mode", "empty", "blank", "mixed", "
 # exists and can't be read as terms (a truncated file is empty or blank; a dangling symlink is a path that is not absent)
 STRICT = {"sync.py", "readme.py", "rune.py", "release.py", "train.py", "profile.py", "draft.py",  # leave the machine, land
           "eco.py", "pr.py",  # T-5288: a ticket comment and a PR comment are outward text, redacted strictly before the send
-          "friction.py"}  # strict already (its failure lines stay local); classified here so the inventory is complete
-# in the repo or another agent's context, or write the list (draft.py: the plan committed to a branch, T-4817)
+          "friction.py",  # strict already (its failure lines stay local); classified here so the inventory is complete
+          "cli.py", "cost.py", "recall.py", "lanes.py", "evolve.py",  # T-5033: cli.py: the CHANGELOG line of a close, cost.py:
+          # fm export's AGENTS.md, recall.py: the lessons' rule files, lanes.py and evolve.py: their commit messages
+          # in the repo or another agent's context, or write the list (draft.py: the plan committed to a branch, T-4817)
+          "big.py", "smith.py",  # T-5033: the merge commit message of a land, the finish commit message of a lane
+          "panelhtml.py", "panels.py"}  # T-5033: a panel file's text, a plan written with --out: both written into the repo
 LENIENT = {"board.py", "watch.py", "hooks.py", "repeats.py", "steermeter.py"}  # local display: they call
 # private_terms_lenient / redact_display, never the strict reading
 STRICT_IN_LENIENT = {("repeats.py", "file"), ("repeats.py", "draft")}  # forge's and the playbook's drafts go to the repo
@@ -156,6 +160,16 @@ REVIEWED_CARRY_ON = {
     ("release.py", "_private_hits"),    # _err(...) raises the refusal; nothing is pushed
     ("release.py", "private_lines"),    # a local diagnostic (line numbers): {} without the list
     ("train.py", "_run"),               # prints one fixed note; every lane is then held by the merge scan
+    ("cli.py", "_changelog_line"),      # T-5033: the task is done by now: says so on stderr, writes no line, a retry adds it
+    ("evolve.py", "_evolve_msg"),       # T-5033: the commit message drops the model's reason, keeps the target's name
+    ("lanes.py", "_merge_msg"),         # T-5033: the merge message drops the title: "Merge T-NNNN: title withheld", nothing private
+    ("train.py", "_merge_msg"),         # T-5033: the same, in the train's scratch merge
+    ("cli.py", "_task_each"),          # says each refusal (the fixed line) and exits 1; its verbs write nothing to the repo
+    # T-5033: each handler below takes the unreadable list as a fixed line or skips the step; nothing unredacted is written
+    # after the failed read
+    ("big.py", "_merge"),               # the merge commit's message falls back to "Merge T-NNNN: title withheld": no title written
+    ("lanes.py", "add_trailers"),       # returns False: no trailers are added (the close asks for them, as before)
+    ("panelhtml.py", "write"),          # the page is not written: the fixed line goes into `failed`
 }
 
 
@@ -237,6 +251,20 @@ class Unreadable(ForemanTestCase):
             c.has_private("wombatcorp")
         self.assertEqual(c.redact_local("wombatcorp", ["wombatcorp"]), "<private>", "terms passed in: no read, no refusal")
         self.assertTrue(c.has_private("wombatcorp", ["wombatcorp"]))
+
+    def test_a_term_that_straddles_the_cut_leaves_no_head_in_a_public_message(self):
+        from sampo import evolve, lanes, train
+        with open(self.path, "w") as f:
+            json.dump([WORD], f)
+        msg = evolve._evolve_msg("T-1", "a" * 95 + " wombatcorp tail")  # the 100-character cut lands inside the term
+        self.assertNotIn("wom", msg, msg)
+        self.assertNotIn("wombat", msg, msg)
+        self.damage("json")
+        b = type("B", (), {"id": "T-0001", "title": "wombatcorp"})()
+        for fn in (lanes._merge_msg, train._merge_msg):  # unreadable: the subject keeps "Merge T-NNNN:" so the landing is seen
+            got = fn(b)
+            self.assertTrue(got.startswith("Merge T-0001: "), got)
+            self.assertNotIn("wombat", got, got)
 
     def test_private_add_and_rm_never_overwrite_a_damaged_list_and_list_says_so(self):
         self.damage("json")
@@ -467,9 +495,12 @@ def _read_findings(trees, lenient, strict, strict_ok=None):
                         a.name in lenient_names for a in n.names):
                     bad.append(f"{f}:{n.lineno}: a strict reader never takes the lenient reading")
             scope = calls
-            strict_fns = {fname(n) for n in calls if called(n) in direct and not explicit(n) and fname(n)}
+            # T-5033: a reviewed carry-on function catches the unreadable list itself and never raises it, so its callers
+            # cannot carry on with it: it does not make them strict (name-based spread would reach the whole land path)
+            absorbed = {fn for g, fn in REVIEWED_CARRY_ON if g == f}
+            strict_fns = {fname(n) for n in calls if called(n) in direct and not explicit(n) and fname(n)} - absorbed
             while True:  # a helper that calls a strict helper is strict too (sync._version reads it for _stamps)
-                more = {fname(n) for n in calls if called(n) in strict_fns and fname(n)} - strict_fns
+                more = {fname(n) for n in calls if called(n) in strict_fns and fname(n)} - strict_fns - absorbed
                 if not more:
                     break
                 strict_fns |= more

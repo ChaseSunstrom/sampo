@@ -217,6 +217,10 @@ def write(root, spec_path, out=None, style=None, feed=None):
     failed = panels._check(svgs) + [f"{a}: {b}" for a, t in svgs for b in k.check_svg(t)]
     out = os.path.abspath(out or os.path.join(root, panels.OUT))
     path = out if out.lower().endswith((".html", ".htm")) else os.path.join(out, PAGE)
+    try:  # T-5033: the page lands in the repo: a private term in a title or path is redacted, unreadable refuses the write
+        text = c.redact_local(text)
+    except c.PrivateTermsUnreadable:
+        failed = failed + [c.PRIVATE_UNREADABLE]
     if not failed:
         os.makedirs(os.path.dirname(path), exist_ok=True)
         c.write_atomic(path, text)

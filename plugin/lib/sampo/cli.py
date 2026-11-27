@@ -2244,6 +2244,12 @@ def _changelog_line(p, b, fields):
         return
     if not line or re.search(rf"(?m)^- .*\({re.escape(b.id)}\)\.?$", text) or "## Unreleased\n" not in text:
         return
+    try:  # T-5033: the CHANGELOG is in the repo: no /home/<name>, no private term
+        line = c.redact_local(line)
+    except c.PrivateTermsUnreadable:  # the task is done by now: say so and leave the line to a retry (--commit re-runs this)
+        print(f"{b.id}: its CHANGELOG line was not written: {c.PRIVATE_UNREADABLE}. Fix the list, then run the close "
+              f"again with --commit to add it", file=sys.stderr)
+        return
     head = text.index("## Unreleased\n")
     end = text.find("\n## ", head)
     sub = text.find("### Everything else\n", head, end if end >= 0 else len(text))
@@ -3535,6 +3541,7 @@ def _commit_task(p, b, message, dry=False, stack=False, check=None, with_=None):
     credential check, before the close, leaving the index as it was."""
     from sampo import map as smap
     import subprocess
+    message = c.redact_local(message)  # T-5033: the commit lands in the repo's history; strict, and the dry check before the close refuses on an unreadable list
     base = c.task_base(p.root, b) if c.git_root(p.root) else None
     if not base:
         if dry:

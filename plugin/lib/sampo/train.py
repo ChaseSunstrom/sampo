@@ -637,6 +637,16 @@ def _union_map(wt, files):
     return doubled
 
 
+def _merge_msg(b):
+    """T-5033: a merge commit's message goes into the repo's history: the task's title with this machine's paths and the
+    user's private terms out. An unreadable term list drops the title (the id alone says nothing private), never the merge;
+    the subject keeps "Merge T-ID:" so _merged_among still sees the landing."""
+    try:
+        return c.redact_local(f"Merge {b.id}: {b.title}")
+    except c.PrivateTermsUnreadable:
+        return f"Merge {b.id}: title withheld"
+
+
 _MARK_LINE = re.compile(rb"(?:<{7}|\|{7}|={7}|>{7})(?: |$)")  # a conflict marker line (after its newline is cut)
 UNION_KEY = "+union"  # T-5824, T-5937: kept[lane id + UNION_KEY] = the .py files the lane's merge resolved by keeping both insertions
 _LIB_PY = re.compile(r"plugin/lib/[^\0]+\.py")  # T-5937: a lib union is proved by the tests the file reaches
@@ -994,7 +1004,7 @@ def _merge_in(wt, b, tip, log, kept=None, moved=None, p=None):
     names, and the files they list now include lib files too. T-5381: map entries moved to keep a file under its cap
     are recorded in `moved` (lane id: [str])."""
     ident = ("-c", "user.name=sampo", "-c", "user.email=sampo@localhost")
-    msg = f"Merge {b.id}: {b.title}"
+    msg = _merge_msg(b)
     if kept is not None:
         kept.pop(b.id, None)
         kept.pop(b.id + UNION_KEY, None)

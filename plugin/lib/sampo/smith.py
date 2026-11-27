@@ -11501,6 +11501,10 @@ def _finish_lane(run, profile):
            f"DOCS: {docs}\n"
            "LESSON: none: local run, not measured\n"
            "NUMBERS: none: local run, not measured\n")
+    try:  # T-5033: the title and docs may hold a private term: the message is redacted, or the commit is refused
+        msg = core.redact_local(msg)
+    except core.PrivateTermsUnreadable:
+        raise Blocked("fm code: --lane: " + core.PRIVATE_UNREADABLE)
     if (r := _git(run.root, "commit", "-q", "-m", msg)).returncode:
         raise Blocked(f"fm code: --lane: git commit failed: {_one_line(os.fsdecode(r.stderr or r.stdout), 300)}")
     run.log(kind="end", status="done")

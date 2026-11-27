@@ -142,12 +142,12 @@ def _read(path):
         return {}
 
 
-def _write(path, data):
+def _write(state_path, data):  # T-5033: only _save and ask call it, with the state folder's cache and asked paths
     try:
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        with open(path + ".tmp", "w", encoding="utf-8") as fh:
+        os.makedirs(os.path.dirname(state_path), exist_ok=True)
+        with open(state_path + ".tmp", "w", encoding="utf-8") as fh:
             json.dump(data, fh)
-        os.replace(path + ".tmp", path)
+        os.replace(state_path + ".tmp", state_path)
     except OSError:
         pass  # a read-only state folder just means every run is cold
 

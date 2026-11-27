@@ -6552,6 +6552,10 @@ def add_trailers(b, lane):
     body = (f"{msg}\n\nCHANGELOG: {ch}\nTITLE: {tl}\nLESSON: none: not stated by the builder\n"
             "NUMBERS: none: not measured by the builder\nDOCS: none: not stated by the builder\n"
             "WHY-NOT-CAUGHT: none: not stated by the builder\n")
+    try:  # T-5033: the title may hold a private term; unreadable, no trailers (the close asks for them, as before)
+        body = c.redact_local(body)
+    except c.PrivateTermsUnreadable:
+        return False
     return _git(lane, "commit", "--amend", "-q", "--no-verify", "-m", body).returncode == 0
 
 
@@ -8307,6 +8311,16 @@ def log_merged(p, tid, main, merge_sha, lane_tip=""):
         log_landed(p, tid, got[0], merge_sha)
 
 
+def _merge_msg(b):
+    """T-5033: a merge commit's message goes into the repo's history: the task's title with this machine's paths and the
+    user's private terms out. An unreadable term list drops the title (the id alone says nothing private), never the merge;
+    the subject keeps "Merge T-ID:" so _merged_among still sees the landing."""
+    try:
+        return c.redact_local(f"Merge {b.id}: {b.title}")
+    except c.PrivateTermsUnreadable:
+        return f"Merge {b.id}: title withheld"
+
+
 def merge(p, b, main, unverified=None):
     """T-0377: merge a reviewed builder branch into the main checkout (--no-ff) through fm. On Sampo's own repo the
     guard refuses `git merge` (a tree write over core); here every file the branch changes must pass the guard as a
@@ -8398,7 +8412,7 @@ def merge(p, b, main, unverified=None):
     mapmerge.ensure(main)  # T-5472: the key-aware map driver .gitattributes names, before a train has written it
     with c.lock(_pm_dir(p)):  # T-3141: checked again right before git merge, and no record turns red between
         _pm_check(p, main)
-        msg = f"Merge {b.id}: {b.title}"
+        msg = _merge_msg(b)
         r = _git(main, "merge", "--no-ff", "-m", msg, tip)
         settled = bool(r.returncode) and andon_settled(main, msg=msg)  # T-6950: a conflict on the lane's ANDON.md alone
         # T-6950: the lane's ANDON.md never lands, set back inside the lock so no other merge sees it on trunk

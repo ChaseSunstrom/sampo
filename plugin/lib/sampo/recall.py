@@ -1131,6 +1131,8 @@ def cmd_recall(args):
             raise cli.UsageError("--retire takes a lesson id as fm recall --lessons prints it, e.g. T-0123.1")
         if not (args.why or "").strip():
             raise cli.UsageError("--retire needs --why \"<why it no longer helps>\"")
+        if os.path.isdir(os.path.join(p.root, ".claude", "rules", "foreman-lessons")):
+            c.private_terms()  # T-5033: the rules are rewritten below: an unreadable list refuses before any state changes
         c.update_meta(p, retired_lessons=dict(retired_lessons(p), **{args.retire: c.redact(args.why)[:200]}))
         write_tripwires(p)
         if os.path.isdir(os.path.join(p.root, ".claude", "rules", "foreman-lessons")):
@@ -1225,6 +1227,9 @@ def export_rules(p):
     tasks = sorted(tasks, key=lambda t: c.id_num(t[0]))[-RULES_MAX:]
     hot = {f for f, n in collections.Counter(f for _, _, fs in tasks for f in set(fs)).items() if n > RULES_HOT}
     folder = os.path.join(p.root, ".claude", "rules", "foreman-lessons")
+    # T-5033: the rules land in the repo: strict, an unreadable list raises before a file is written; read only when
+    # there is a rule to write (nothing to write, nothing to leak), and before the folder or any file is touched
+    terms = c.private_terms() if any(f not in hot for _, _, fs in tasks for f in fs) else []
     os.makedirs(folder, exist_ok=True)
     keep, n, files = set(), 0, set()
     for tid, live, fs in tasks:
@@ -1234,9 +1239,10 @@ def export_rules(p):
         keep.add(f"{tid}.md")
         n += len(live)
         files.update(scope)
-        c.write_atomic(os.path.join(folder, f"{tid}.md"), "---\npaths:\n" + "".join(f"  - {json.dumps(f)}\n" for f in scope)
-                       + f"---\n# Lessons from {tid} (fm recall --export-rules; regenerated, don't edit)\n\n"
-                       + "".join(f"- {c.fit(c.defang(c.redact(c.plain(t))), 300)}\n" for t in live))
+        c.write_atomic(os.path.join(folder, f"{tid}.md"), c.redact_local(
+            "---\npaths:\n" + "".join(f"  - {json.dumps(f)}\n" for f in scope)
+            + f"---\n# Lessons from {tid} (fm recall --export-rules; regenerated, don't edit)\n\n"
+            + "".join(f"- {c.fit(c.redact_local(c.defang(c.redact(c.plain(t))), terms), 300)}\n" for t in live), terms))  # T-5033: a term is out before the cut
     for old in os.listdir(folder):
         if re.fullmatch(r"T-\d+\.md", old) and old not in keep:
             os.remove(os.path.join(folder, old))
