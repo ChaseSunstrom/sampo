@@ -3335,6 +3335,12 @@ class StallRoot(ForemanTestCase):
         self.assertEqual(got, (" [lane pilot: reported exception at this tip; asked again after the cooldown]", False))
         sp.assert_not_called()
 
+    def test_B_a_quiet_lane_whose_builder_never_returned_gets_a_pilot_started_by_the_land(self):
+        # T-6966, the observable: the land starts a pilot for the finished lane (no hold note of "not reviewed")
+        got, sp = self.ask()
+        self.assertEqual(got, (" [lane pilot: asked]", True))
+        sp.assert_called_once()
+
 
 if __name__ == "__main__":
     unittest.main()

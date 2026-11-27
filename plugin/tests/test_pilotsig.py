@@ -685,6 +685,24 @@ class StallRoot(ForemanTestCase):
         self.assertEqual((self.brief().meta.get("pilot_done_tip"), self.brief().meta.get("pilot_exc_tip")),
                          (self.TIP, self.TIP), "the reviewed tip, so the land asks again once the tip moved")
 
+    def test_C_run_with_no_readable_tip_before_its_verb_stamps_no_tip_read_after_it(self):
+        # T-6966: a tip unreadable before the verb is never replaced by the tip read after it (not reviewed by the verb)
+        self.returned()
+        self.set_meta(pilot_for=self.RETURNED)
+        reads = []
+
+        def tip(p, b):
+            reads.append(1)
+            return "" if len(reads) == 1 else self.MOVED  # git fails before the verb; the tip reads again after it
+
+        res = {"outcome": "exception", "why": "boom", "rounds": 0, "seconds": 0.0}
+        with mock.patch.object(pilotsig, "lane_tip", side_effect=tip), \
+                mock.patch.object(pilotsig, "_verb", return_value=res), \
+                mock.patch("sampo.selfcheck.notify_detached"):
+            pilotsig.run(self.p, self.TID)
+        self.assertNotIn(self.brief().meta.get("pilot_done_tip"), (self.MOVED,), "the unreviewed tip is not stamped")
+        self.assertEqual(self.brief().meta.get("pilot_done_tip") or "", "", "an unknown tip stays unknown: the land asks again")
+
     def test_B_the_hold_line_of_a_lane_with_no_return_says_what_became_of_its_pilot(self):
         self.set_meta(pilot_done_for=f"tip:{self.TIP}", pilot_done_tip=self.TIP, pilot_outcome="changes")
         got, sp = self.ask()

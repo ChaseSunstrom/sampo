@@ -364,9 +364,12 @@ def _settle(p, tid, res, served, tip=None):
         if str(b.meta.get("pilot_pid")) == str(os.getpid()):
             b.meta.pop("pilot_pid", None)
         if served:
-            tip = tip or lane_tip(p, b)  # T-6966: the reviewed tip; read here only when it could not be read before
+            if tip is None:
+                tip = lane_tip(p, b)  # a caller that did not read the tip before its verb (T-6966)
             b.meta["pilot_done_for"] = served
-            b.meta["pilot_done_tip"] = tip  # T-5968: the tip it reported at: the land asks again once it moves
+            # T-5968: the tip it reported at: the land asks again once it moves. T-6966: '' when the tip could not be read
+            # before the verb: never the tip read after it (a commit that landed meanwhile was not reviewed); the land asks again
+            b.meta["pilot_done_tip"] = tip or ""
             b.meta["pilot_outcome"] = str(res["outcome"])[:20]
             b.meta["pilot_done_at"] = c.now()  # T-6966: when it settled: an exception is asked again after a cooldown
             if res["outcome"] == "exception":
