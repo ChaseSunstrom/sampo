@@ -4502,11 +4502,22 @@ def plan_model(b):
 ESCALATE_ROUNDS = 2  # T-6101: a Haiku builder's second failed review round on one task briefs sonnet for the next builder
 
 
+# T-6356: a screen, style, mod or panel file. The title's UI word alone is not enough (T-6187's "a UI screenshot" was a
+# lib-only change); the scope or a path the acceptance criteria cite must be one of these.
+_SCREEN_FILE = re.compile(r"(?:^|/)(?:site|mods?|panels?|screens?|styles?|views?|pages?|ui|web|frontend)/"
+                          r"|\.(?:css|scss|sass|less|tsx|jsx|html|svg|vue|svelte)$|(?:^|/)[\w.-]*panel[\w.-]*\.\w+$")
+
+
 def art_purpose(b):
     """T-6101: the purpose that may take opus: "design", "ui" or "panels" when the brief's title asks for a new look, a
-    screen change or a panel (ui_request's classes); "" for any other (a readme or an ordinary change)."""
+    screen change or a panel (ui_request's classes) AND its scope or acceptance criteria name a screen, style, mod or
+    panel file (T-6356); "" for any other (a readme, an ordinary change, a title word with no screen file in play)."""
     k = c.ui_request(b.title)
-    return k if k in ("design", "ui", "panels") else ""
+    if k not in ("design", "ui", "panels"):
+        return ""
+    paths = [str(p).split("::", 1)[0] for p in (b.meta.get("scope") or [])]  # path::symbol scope entries (bus.py)
+    paths += re.findall(r"[\w./-]+\.\w+", b.section("Acceptance criteria") or "")
+    return k if any(_SCREEN_FILE.search(p) for p in paths) else ""
 
 
 def failed_rounds(p, tid):

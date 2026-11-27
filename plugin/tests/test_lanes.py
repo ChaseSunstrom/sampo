@@ -7868,6 +7868,52 @@ class HaikuDefault(RouteBase):
         self.assertTrue(logged and "2 failed rounds" in json.dumps(logged[-1].get("data")), logged)
 
 
+class ArtPurposeNeedsScreenFiles(RouteBase):  # T-6356: a UI word in a title is not a UI purpose; a screen file must be in play
+    """T-6356: art_purpose answers "ui" / "design" / "panels" only when the brief's scope or the paths its acceptance
+    criteria cite include a screen, style, mod or panel file. T-6187's title ("… a UI screenshot") with a lib-only scope
+    went to opus; the same title on site/*.css or a mod's .tsx still does."""
+
+    def brief(self, title, scope, ac="ok :: true"):
+        args = ["task", "new", title, "--type", "FIX", "--tier", "S", "--ac", ac, "--step", "s"]
+        for s in scope:
+            args += ["--scope", s]
+        self.fm(*args)
+        return c.find_brief(self.p, c.load_briefs(self.p)[-1].id)
+
+    def test_a_title_word_alone_is_not_a_ui_purpose(self):
+        b = self.brief("Fix the UI screenshot counting in the hand closes", ["plugin/lib/sampo/lanes.py"])
+        self.assertEqual(slanes.art_purpose(b), "")
+
+    def test_a_screenshot_in_the_title_with_no_screen_file_routes_haiku(self):
+        b = self.brief("Check the 11: a UI screenshot task", ["plugin/lib/sampo/lanes.py"],
+                       ac="the router answers haiku :: python3 plugin/tests/run.py test_lanes")
+        self.assertEqual(slanes.art_purpose(b), "")
+
+    def test_a_css_scope_with_a_look_request_still_routes_opus(self):
+        b = self.brief("Restyle the UI of the dashboard", ["site/app.css"])
+        self.assertEqual(slanes.art_purpose(b), "ui")
+
+    def test_a_mod_tsx_scope_with_a_look_request_still_routes_opus(self):
+        b = self.brief("Restyle the UI of the pane", ["mods/sampo-ui/src/Pane.tsx"])
+        self.assertEqual(slanes.art_purpose(b), "ui")
+
+    def test_a_screen_file_cited_by_the_criteria_counts(self):
+        b = self.brief("Tighten the UI", ["plugin/lib/sampo/lanes.py"],
+                       ac="the page keeps its layout :: python3 tests/check_layout.py site/index.html")
+        self.assertEqual(slanes.art_purpose(b), "ui")
+
+    def test_a_symbol_form_scope_entry_counts_by_its_file(self):
+        # bus.py accepts path::symbol scope entries; the screen-file anchor must see the path, not the ::Symbol suffix
+        b = self.brief("Restyle the UI of the pane", ["mods/sampo-ui/src/Pane.tsx::Pane"])
+        self.assertEqual(slanes.art_purpose(b), "ui")
+        b = self.brief("Restyle the UI of the pane", ["plugin/lib/sampo/lanes.py::art_purpose"])
+        self.assertEqual(slanes.art_purpose(b), "")
+
+    def test_a_new_look_keeps_its_design_purpose_only_with_a_screen_file(self):
+        self.assertEqual(slanes.art_purpose(self.brief("Redesign the landing page", ["site/index.html"])), "design")
+        self.assertEqual(slanes.art_purpose(self.brief("Redesign the landing page", ["plugin/lib/sampo/lanes.py"])), "")
+
+
 class EffortByStep(RouteBase):
     """T-6124: effort follows the step, not the agent. A builder launches at low for an S tier or a light process-tier scope
     and at medium otherwise; each failed review round lifts it one level (capped at high), a HIGH finding on the last round
