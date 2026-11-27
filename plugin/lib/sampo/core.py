@@ -4678,8 +4678,8 @@ def log_event(p, event, task=None, data=None, session=None, seal=None, wait=True
 SPENDING_EVENTS = ("close_affected", "lane_red_after_merge")  # a failed close (exit set) and Sampo's own revert of a red merge
 
 TURN_WASTE_CAUSES = ("refused_command", "guard_refusal", "hook_timeout", "retried_command", "workaround_script")
-TURN_WASTE_VERB = re.compile(r"(?:^|[\s;&|(])(?:sampo|fm)\s+([a-z][a-z-]*)")
-TURN_WASTE_WHAT = re.compile(r"[A-Za-z][\w.:-]{0,39}")  # one word: a verb, a tool, a hook event, a script's git
+TURN_WASTE_VERB = lazy(r"(?:^|[\s;&|(])(?:sampo|fm)\s+([a-z][a-z-]*)")
+TURN_WASTE_WHAT = lazy(r"[A-Za-z][\w.:-]{0,39}")  # one word: a verb, a tool, a hook event, a script's git
 
 
 def turn_waste_verb(text):

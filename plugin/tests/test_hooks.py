@@ -935,10 +935,11 @@ class SessionStart(HookCase):
         p = c.find_project(self.repo)
         full = hooks._leads_note(p)
         self.assertIsNotNone(full)
-        half = len(full.encode()) // 2
-        short = hooks._leads_note(p, "s-room", room=half)
-        self.assertIsNotNone(short, "a row or two fit half the room, so the note is shown")
-        self.assertLessEqual(len(short.encode()), half, "the note fits the room it was given")
+        # T-7358: a room one byte short of the full rules and rows (half of it no longer holds T-7279's longer short rules)
+        tight = len(full.encode()) - 1
+        short = hooks._leads_note(p, "s-room", room=tight)
+        self.assertIsNotNone(short, "the short rules and the rows fit a room the full rules overflow, so the note is shown")
+        self.assertLessEqual(len(short.encode()), tight, "the note fits the room it was given")
         self.assertNotIn("sampo find --rank", short, "every row fits the room: no count line")  # T-7279: none cut
         for rule in ("quoted repo text", "a bug needs a failing test", "untested, a test calling it", "docs, match the code",
                      "a suspicion is a lead, not a finding", "Report each by file/symbol, fixed or captured"):
