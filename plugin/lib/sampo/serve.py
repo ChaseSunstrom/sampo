@@ -695,6 +695,8 @@ def _footprint(scopes, pairs, hubs=("changelog.d", "CHANGELOG.md")):
 
 LANE_FILES = {}  # T-7048: lane tip -> the files its commits change past main (one git call per tip, kept across picks)
 LANE_FILES_MAX = 512
+LANE_HEADS = {}  # T-7467: lane tip -> (its tree id as worktree_id writes it, 12 characters; its commit time): both fixed
+OFF_PATH_GRACE_S = 1800  # T-7467: how long a lane the land refuses still holds its files for its fix or resolve round to start
 
 
 def _lane_files(main, tip):
@@ -724,11 +726,62 @@ def _unlanded(p, every):
         return {}
     main = c.main_worktree(p.root) or p.root
     tips = slanes._lane_tips(main, done)
+    heads = _lane_heads(main, [tips[b.id] for b in done if b.id in tips and (
+        b.meta.get("changes_asked") or (b.meta.get("lane_stop") and not b.meta.get("lane_stop_tip")))])
     out = {}
     for b in done:
-        files = _lane_files(main, tips[b.id]) if b.id in tips else None
-        out[b.id] = files
+        tip = tips.get(b.id, "")
+        if _off_land_path(b, tip, heads.get(tip)):  # T-7467
+            continue
+        out[b.id] = _lane_files(main, tip) if tip else None
     return out
+
+
+def _lane_heads(main, tips):
+    """T-7467: {tip: (tree id, commit time)} for the tips (the tree as worktree_id writes it, 12 characters), one git call
+    for the ones not kept yet. A tip git can't read leaves them all out (each such lane holds, as it did before)."""
+    new = sorted({t for t in tips if t and t not in LANE_HEADS})
+    if new:
+        out = c._git(main, "log", "--no-walk=unsorted", "--format=%H %T %ct", *new, "--", timeout=10, fail=None)
+        got = {}
+        for ln in (out or "").splitlines():
+            parts = ln.split()
+            if len(parts) == 3 and parts[2].isdigit():
+                got[parts[0]] = (parts[1][:12], int(parts[2]))
+        if len(LANE_HEADS) + len(got) > LANE_FILES_MAX:
+            LANE_HEADS.clear()
+        LANE_HEADS.update((t, got[t]) for t in new if t in got)
+    return {t: LANE_HEADS[t] for t in tips if t in LANE_HEADS}
+
+
+def _off_land_path(b, tip, head):
+    """T-7467: True when the land will not take lane `b` at `tip` until something else happens and nothing is under way
+    to make it happen, so its files hold no queued task (as a blocked lane's don't, T-7377). The land's own rules: the
+    pilot gave up on it (resolve_reported: a person reads it); a park on this very tip, or one that names no tip with no
+    commit since it (lanes.parked, whatever the review said); changes asked on this very tree, or on no recorded tree
+    (lanes._pilot_says_changes), and not accepted or reviewed at this tip (lanes._review_hold passes those first). The
+    last two hold for OFF_PATH_GRACE_S after their newest mark; all three hold while a pilot round runs on the lane
+    (pilotsig.held), since that round changes the same files and lands them. `head` is the tip's (tree, commit time),
+    None when git could not read it (an untipped park or an ask then holds)."""
+    from sampo import lanes as slanes
+    from sampo import pilotsig
+    m = b.meta
+    if m.get("resolve_reported"):
+        return not pilotsig.held(b)
+    if not tip:
+        return False
+    marks = []
+    kind, when, _ = slanes._stop(b)
+    stop_tip = m.get("lane_stop_tip")
+    if kind in slanes._STOP_KINDS and (stop_tip == tip or (not stop_tip and head is not None and head[1] <= when + 2)):
+        marks.append(when)
+    if (m.get("changes_asked") and tip not in (str(m.get("accepted_tip") or ""), str(m.get("reviewed_tip") or ""))
+            and head is not None and str(m.get("changes_asked_tree") or "") in ("", head[0])):
+        at = c.parse_ts(str(m.get("changes_asked_at") or ""))
+        marks.append(at.timestamp() if at else 0.0)  # an ask with no date is no fresh round
+    if not marks or c.clock().timestamp() - max(marks) < OFF_PATH_GRACE_S:
+        return False
+    return not pilotsig.held(b)
 
 
 def _waiting(unlanded, pairs, hubs):
@@ -809,14 +862,16 @@ def _batch(p, head, skip, n, running=None, landing=True):
             wide.append(b)
             continue
         # a task passed over for a running lane's files holds its place: a later one on those files waits behind it,
-        # or a stream of them would starve it
+        # or a stream of them would starve it. T-7467: one passed over only for an unlanded lane's files waits on a
+        # land (hours, maybe) and holds no place, or its other files sit idle as long
         taken = batch + list(running or ()) + passed
+        fp = _footprint(b.meta["scope"], pairs, hubs)
         if any(group(b) and group(b) == group(x) for x in taken) or any(
-                _overlap(g, h) for x in taken for g in _footprint(x.meta["scope"], pairs, hubs)
-                for h in _footprint(b.meta["scope"], pairs, hubs)) or any(
-                _hits(waiting, h) for h in _footprint(b.meta["scope"], pairs, hubs)):
+                _overlap(g, h) for x in taken for g in _footprint(x.meta["scope"], pairs, hubs) for h in fp):
             if running is not None:
                 passed.append(b)
+            continue
+        if any(_hits(waiting, h) for h in fp):
             continue
         batch.append(b)
     if running is not None and not batch and not running and wide:

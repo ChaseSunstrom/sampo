@@ -971,6 +971,112 @@ class UnlandedBlocked(LaneFiles):
         self.assertEqual(sserve._unlanded(p, c.load_briefs(p)), {})
 
 
+class UnlandedOffPath(LaneFiles):
+    """T-7467: a lane the land will not take at its tip until something else happens (changes asked on this very tree, a
+    park on this very tip, a pilot that gave up), with no fix or resolve round under way past a grace, holds no queued
+    task's files: 9 such lanes held 127 queued tasks and the pool filled no slot for hours."""
+
+    OLD = "2026-01-01T00:00:00Z"
+    HOLDS = {"T-0001": ["a.py"]}
+
+    def setUp(self):
+        super().setUp()
+        self.task("lane", "z.txt")
+        path = self.lane_with("T-0001", "a.py")
+        git = lambda *a: subprocess.run(["git", "-C", path, *a], capture_output=True, text=True, check=True).stdout.strip()
+        self.tip, self.tree = git("rev-parse", "HEAD"), git("rev-parse", "HEAD^{tree}")[:12]
+        self.ct = int(git("log", "-1", "--format=%ct"))
+
+    def unlanded(self, **meta):
+        p = c.find_project(self.repo)
+        b = c.find_brief(p, "T-0001")
+        b.meta.update(meta)
+        c.save_brief(p, b)
+        sserve.LANE_FILES.clear()
+        sserve.LANE_HEADS.clear()
+        return sserve._unlanded(p, c.load_briefs(p))
+
+    def untipped_park(self, park_s):  # a park from before T-3994 names no tip: lanes.parked dates it against the tip
+        with mock.patch.dict(os.environ, FOREMAN_NOW=c.iso(self.ct + 3600)):
+            return self.unlanded(lane_stop=f"conflict {c.iso(self.ct + park_s)}")
+
+    def asked(self, tree, at=OLD, **meta):
+        return self.unlanded(changes_asked="lane-pilot", changes_asked_at=at, changes_asked_tree=tree, **meta)
+
+    def test_a_lane_with_no_mark_holds_its_files(self):
+        self.assertEqual(self.unlanded(), self.HOLDS)
+
+    def test_changes_asked_on_its_tree_holds_nothing(self):
+        self.assertEqual(self.asked(self.tree), {})
+
+    def test_changes_asked_with_no_tree_holds_nothing(self):  # _pilot_says_changes matches every tree: the land refuses it
+        self.assertEqual(self.asked(""), {})
+
+    def test_changes_asked_on_an_older_tree_holds(self):  # a fix commit since: the land reviews it again
+        self.assertEqual(self.asked("0123456789ab"), self.HOLDS)
+
+    def test_changes_asked_but_accepted_at_this_tip_holds(self):  # the land's _review_hold passes an accepted tip first
+        self.assertEqual(self.asked(self.tree, accepted_tip=self.tip), self.HOLDS)
+
+    def test_a_fresh_ask_holds_while_its_fix_round_may_start(self):
+        self.assertEqual(self.asked(self.tree, at=c.now()), self.HOLDS)
+
+    def test_a_fix_round_under_way_holds(self):  # pilotsig.held: a start claimed, its pid not yet written
+        self.assertEqual(self.asked(self.tree, claude_starting=str(int(time.time()))), self.HOLDS)
+
+    def test_a_pilot_that_gave_up_holds_nothing(self):
+        self.assertEqual(self.unlanded(resolve_reported="cap"), {})
+
+    def test_a_park_on_its_tip_holds_nothing(self):
+        self.assertEqual(self.unlanded(lane_stop=f"conflict {self.OLD}", lane_stop_tip=self.tip), {})
+
+    def test_a_park_on_an_older_tip_holds(self):  # a commit since the park: the next land merges it again
+        self.assertEqual(self.unlanded(lane_stop=f"conflict {self.OLD}", lane_stop_tip="0" * 40), self.HOLDS)
+
+    def test_a_park_with_no_tip_and_no_commit_since_holds_nothing(self):
+        self.assertEqual(self.untipped_park(10), {})
+
+    def test_a_park_with_no_tip_and_a_commit_since_holds(self):  # the tip is newer than the park: the next land merges it
+        self.assertEqual(self.untipped_park(-100), self.HOLDS)
+
+    def test_a_park_of_another_kind_holds(self):
+        self.assertEqual(self.unlanded(lane_stop=f"merged {self.OLD}", lane_stop_tip=self.tip), self.HOLDS)
+
+    def test_a_park_on_an_accepted_tip_holds_nothing(self):  # lanes.parked ignores the review: the land still refuses it
+        self.assertEqual(self.unlanded(lane_stop=f"conflict {self.OLD}", lane_stop_tip=self.tip, accepted_tip=self.tip),
+                         {})
+
+    def test_a_pilot_that_gave_up_but_runs_a_round_again_holds(self):
+        self.assertEqual(self.unlanded(resolve_reported="cap", claude_starting=str(int(time.time()))), self.HOLDS)
+
+
+class HeadYields(LaneFiles):
+    """T-7467: a head a lane's files keep from running gives the pick to later tasks on other files. Behind a running
+    lane it keeps its place on its other files (T-3294). Behind an unlanded lane it waits on a land, which may take
+    hours, so it holds no place (a stream of them reserved 131 queued tasks' files, so 3 of 134 free tasks could start)."""
+
+    def test_a_head_waiting_on_a_land_yields_and_holds_no_files(self):
+        self.task("lane", "z.txt")
+        self.task("head", "a.py")
+        self.fm("task", "set", "T-0002", "scope+=b.py")
+        self.task("its other file", "b.py")
+        self.task("other files", "c.py")
+        self.lane_with("T-0001", "a.py")
+        p = c.find_project(self.repo)
+        got = [b.id for b in sserve._batch(p, c.find_brief(p, "T-0002"), {"T-0001"}, 3, [])]
+        self.assertEqual(got, ["T-0003", "T-0004"], "b.py is free: the head waiting on a.py's land does not hold it")
+
+    def test_a_head_behind_a_running_lane_yields_and_keeps_its_files(self):
+        self.task("running", "a.py")
+        self.task("head", "a.py")
+        self.fm("task", "set", "T-0002", "scope+=b.py")
+        self.task("its other file", "b.py")
+        self.task("other files", "c.py")
+        p = c.find_project(self.repo)
+        got = [b.id for b in sserve._batch(p, c.find_brief(p, "T-0002"), {"T-0001"}, 3, [c.find_brief(p, "T-0001")])]
+        self.assertEqual(got, ["T-0004"], "c.py runs; the head behind a running lane keeps b.py, so T-0003 waits")
+
+
 class LaneResume(RunCase):
     """T-7110 helpers: a task with its own lane holding a commit, and the brief marks a land park or a pilot dead end leaves."""
 
