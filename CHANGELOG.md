@@ -10,6 +10,7 @@
 - **Moons at scale.** `sampo moons grow` fills a grid of 10,000 candidate moons, and a cheap-first funnel (dedupe, kill test, tier, novelty) and families cut them down to the few worth a moon page.
 
 ### Everything else
+- sampo measure cpu-per-lane reports CPU core-minutes per merged lane per day by bucket (tests, closes, gates, behind, unattributed) with turns and tokens per lane from existing records, a sampo status line, a cpu_per_lane target row for the ranking, and a Measured gain section on pipeline tasks at close (T-5736).
 - `sampo card admit DIR...` admits card folders written by any agent (a reused Haiku subagent, a local model, a person) into the authored store through cardauthor's confined gate, with a ledger row, and a repeat admit changes nothing (T-5886).
 - A merge train's confirm reruns only the red names, falls back to the whole suite when no affected set ran, never counts a confirm that ran nothing as a pass, claims no left-out lane's reach as green (leaving that to the post-merge verify), and never counts a pass that claims nothing as an affected module (T-5365).
 - Three skills, train-triage, hand-close and safe-rename, hold the procedures Sampo did by hand on 2026-11-08, and a PostToolUse note loads the first two when a land prints "left out" or "left for a hand close" (T-3857).
