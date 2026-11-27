@@ -1,7 +1,9 @@
 """fm serve / fm run with stub systemctl, journalctl and claude on PATH: no real services, sessions or network."""
 import json
 import os
+import subprocess
 import sys
+from unittest import mock
 
 from helpers import FM, ForemanTestCase, git_repo, read_text
 
@@ -568,3 +570,85 @@ class NightInstall(ServeCase):  # T-2357: night and tick timers staged, asked on
         out = self.fm("doctor", env=self.env(), check=False).stdout
         self.assertIn("foreman-night-old.service", out)
         self.assertIn("/elsewhere/foreman", out)
+
+
+class LaneFiles(ForemanTestCase):
+    """T-7048: the pool's view of lanes waiting to land: real repo, real lanes, real git."""
+
+    def setUp(self):
+        super().setUp()
+        self.fm("init")
+        sserve.LANE_FILES.clear()
+
+    def task(self, title, scope):
+        self.fm("task", "new", title, "--type", "FEATURE", "--tier", "S", "--scope", scope, "--ac", "ok :: true",
+                "--step", "a")
+
+    def lane_with(self, tid, name):
+        path = json.loads(self.fm("lane", "new", tid, "--json").stdout)["path"]
+        with open(os.path.join(path, name), "w") as f:
+            f.write("A = 1\n")
+        subprocess.run(["git", "-C", path, "add", name], check=True)
+        subprocess.run(["git", "-C", path, "commit", "-qm", f"work {tid}"], check=True)
+        return path
+
+
+class UnlandedOverlap(LaneFiles):
+    """T-7048: a queued task whose files a returned lane still waiting to land changes is not picked by the pool; a
+    disjoint one is. The lane's files are what its commits change (not the brief's scope), and the tally says so."""
+
+    def test_a_queued_task_on_a_waiting_lanes_files_is_not_picked_until_it_lands(self):
+        self.task("lane", "z.txt")  # its brief names z.txt, its commit changes a.py: the commit is what counts
+        self.task("clash", "a.py")
+        self.task("clear", "b.py")
+        self.lane_with("T-0001", "a.py")
+        p = c.find_project(self.repo)
+        ids = lambda bs: [b.id for b in bs]
+        skip = {"T-0001"}  # the lane's own task is no candidate
+        self.assertEqual(ids(sserve._batch(p, c.find_brief(p, "T-0002"), skip, 3, [])), ["T-0003"],
+                         "the clashing head waits for the lane; the disjoint task starts")
+        self.assertEqual(ids(sserve._batch(p, c.find_brief(p, "T-0002"), skip, 3, [], landing=False)),
+                         ["T-0002", "T-0003"],
+                         "a skip check asks only whether a lane can ever take the task: the wait is not a skip")
+        held = sserve._held_back(p, skip, [])
+        self.assertIn("1 waits on an unlanded lane's files", held)
+        self.assertIn("1 free", held)
+        merging = [c.find_brief(p, "T-0001")]  # a lane the pool is merging is in its running list, still unlanded
+        self.assertEqual(ids(sserve._batch(p, c.find_brief(p, "T-0002"), skip, 3, merging)), ["T-0003"],
+                         "a lane waiting to merge holds its own files, not only its brief's scope")
+
+class FootprintCache(LaneFiles):
+    """T-7048: a waiting lane's files cost one git call per lane tip, kept across the pool's picks."""
+
+    def test_the_lane_tips_files_are_read_once_and_kept_across_picks(self):
+        self.task("lane", "z.txt")
+        self.lane_with("T-0001", "a.py")
+        p = c.find_project(self.repo)
+        real, reads = c._git, []
+
+        def counted(root, *args, **kw):
+            if "--name-only" in args:
+                reads.append(args)
+            return real(root, *args, **kw)
+        with mock.patch.object(c, "_git", side_effect=counted):
+            first = sserve._unlanded(p, c.load_briefs(p))
+            second = sserve._unlanded(p, c.load_briefs(p))
+        self.assertEqual(first, {"T-0001": ["a.py"]})
+        self.assertEqual(second, first)
+        self.assertEqual(len(reads), 1, "one git call for the lane's tip, none on the next pick")
+
+    def test_a_lane_whose_tip_git_cannot_read_blocks_every_pick_until_it_lands(self):
+        self.task("lane", "z.txt")  # its brief names z.txt: that scope must not stand in for what its commits change
+        self.lane_with("T-0001", "a.py")
+        p = c.find_project(self.repo)
+        real = c._git
+
+        def unreadable(root, *args, **kw):
+            if "--name-only" in args:
+                return None
+            return real(root, *args, **kw)
+        with mock.patch.object(c, "_git", side_effect=unreadable):
+            unlanded = sserve._unlanded(p, c.load_briefs(p))
+        self.assertEqual(unlanded, {"T-0001": None}, "an unreadable tip is unknown, not its brief's scope")
+        self.assertTrue(sserve._hits(sserve._waiting(unlanded, {}, ("changelog.d", "CHANGELOG.md")), "b.py"),
+                        "an unknown footprint overlaps every task: fail closed")

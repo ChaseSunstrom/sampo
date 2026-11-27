@@ -8,6 +8,7 @@ start-limit breaker keeps it up without hammering a login or usage problem, and 
 fm run works the queue in fresh `claude -p` sessions, one task per session (drive is scoped to it through
 FOREMAN_DRIVE_TASK), so a long queue never runs in one ever-growing context.
 """
+import bisect
 import fcntl
 import functools
 import glob
@@ -426,6 +427,65 @@ def _footprint(scopes, pairs, hubs=("changelog.d", "CHANGELOG.md")):
     return [f for f in list(scopes) + [f for s in scopes for f in pairs.get(_literal(s), [])] if not _hub(f, hubs)]
 
 
+LANE_FILES = {}  # T-7048: lane tip -> the files its commits change past main (one git call per tip, kept across picks)
+LANE_FILES_MAX = 512
+
+
+def _lane_files(main, tip):
+    """T-7048: the files the commits of `tip` that the main checkout lacks change: a lane's own footprint, as its diff
+    shows it. One git call per tip; None when git can't read the tip (nothing is kept, so the next pick asks again)."""
+    if tip not in LANE_FILES:
+        out = c._git(main, "log", "--format=", "--name-only", "--no-renames", tip, "--not", "HEAD",
+                     timeout=10, fail=None)
+        if out is None:
+            return None
+        if len(LANE_FILES) >= LANE_FILES_MAX:
+            LANE_FILES.clear()
+        LANE_FILES[tip] = sorted({ln for ln in out.splitlines() if ln.strip()})
+    return LANE_FILES[tip]
+
+
+def _unlanded(p, every):
+    """T-7048: {task id: files} for each lane that has returned and still waits to land (finished_lanes), merging ones
+    included. A lane's files are what its commits change; None when git can't say (fail closed: _waiting treats it as
+    every file, never its brief's scope, which may name other files)."""
+    from sampo import lanes as slanes
+    if p.lane:  # only the main checkout merges
+        return {}
+    ids = set(c.finished_lanes(p, every, quiet_min=0))
+    done = [b for b in every if b.id in ids]
+    if not done:
+        return {}
+    main = c.main_worktree(p.root) or p.root
+    tips = slanes._lane_tips(main, done)
+    out = {}
+    for b in done:
+        files = _lane_files(main, tips[b.id]) if b.id in tips else None
+        out[b.id] = files
+    return out
+
+
+def _waiting(unlanded, pairs, hubs):
+    """T-7048: the literal paths the waiting lanes' footprints name, as (set, sorted list) for _hits. An unknown
+    footprint (None) adds the empty path, a prefix of every glob's literal, so _hits matches every task."""
+    lits = set()
+    for files in unlanded.values():
+        if files is None:
+            lits.add("")
+        else:
+            lits.update(_literal(f) for f in _footprint(files, pairs, hubs))
+    return lits, sorted(lits)
+
+
+def _hits(waiting, glob):
+    """T-7048: whether _overlap(glob, g) holds for some waiting path g, without a pass over every pair: a g that starts
+    with the glob's literal part is one bisect away, and a g the literal part starts with is a set lookup per prefix."""
+    lits, srt = waiting
+    h = _literal(glob)
+    i = bisect.bisect_left(srt, h)
+    return (i < len(srt) and srt[i].startswith(h)) or any(h[:k] in lits for k in range(len(h) + 1))
+
+
 def _pool_cap(p):
     """T-3294: lanes at once at most: fm lane max N when the user set one (up to 100), else PARALLEL_MAX as before."""
     from sampo import lanes as slanes
@@ -442,13 +502,16 @@ def _wide(p, b):
     return any(big(_literal(s)) for s in b.meta.get("scope") or ())
 
 
-def _batch(p, head, skip, n, running=None):
+def _batch(p, head, skip, n, running=None, landing=True):
     """T-0167: head plus queued tasks that can't collide with it or each other: S or M, planned, explicit scopes that
     are pairwise disjoint, nothing unfinished they depend on, nothing waiting on the user. One task: run as before.
     T-3294: with `running` (the briefs already in lanes, maybe none) it is a rolling pool's pick: up to n tasks that
-    also clear every running one, the head only if it does too; a head no lane can take gives []."""
-    briefs = c.lane_view(c.load_briefs(p), p.lane)
-    by_id, meta = {b.id: b for b in c.load_briefs(p)}, c.read_meta(p)
+    also clear every running one, the head only if it does too; a head no lane can take gives [].
+    T-7048: a pool pick also clears the files of every lane that has returned and waits to land; `landing=False` (the
+    skip check) leaves that wait out, since the lane will land and the task can then start."""
+    every = c.load_briefs(p)
+    briefs = c.lane_view(every, p.lane)
+    by_id, meta = {b.id: b for b in every}, c.read_meta(p)
     pending, autonomy = c.pending_tasks(meta), c.effective_autonomy(p, meta)
 
     def free(b):
@@ -458,6 +521,8 @@ def _batch(p, head, skip, n, running=None):
     if (n < 2 and running is None) or not free(head):
         return [head] if running is None else []
     batch, pairs, hubs, passed = [], _pairs(p), _hubs(p), []
+    unlanded = _unlanded(p, every) if running is not None and landing else {}
+    waiting = _waiting(unlanded, pairs, hubs)
     group = lambda b: b.meta.get("group")  # T-0445: fm relate's groups are related work: one at a time
     wide = []  # T-6412: in the pool a wide task waits until no lane runs and nothing narrow fits, and blocks nothing
     for i, b in enumerate([head] + c.order_queue(briefs)[0]):
@@ -471,7 +536,8 @@ def _batch(p, head, skip, n, running=None):
         taken = batch + list(running or ()) + passed
         if any(group(b) and group(b) == group(x) for x in taken) or any(
                 _overlap(g, h) for x in taken for g in _footprint(x.meta["scope"], pairs, hubs)
-                for h in _footprint(b.meta["scope"], pairs, hubs)):
+                for h in _footprint(b.meta["scope"], pairs, hubs)) or any(
+                _hits(waiting, h) for h in _footprint(b.meta["scope"], pairs, hubs)):
             if running is not None:
                 passed.append(b)
             continue
@@ -568,6 +634,7 @@ def _held_back(p, skip, running):
     run_ids = {b.id for b in running}
     pairs, hubs = _pairs(p), _hubs(p)
     taken = [h for b in running for h in _footprint(b.meta.get("scope") or [], pairs, hubs)]
+    waiting = _waiting(_unlanded(p, briefs), pairs, hubs)
     tally = {}
     for b in c.order_queue(c.lane_view(briefs, p.lane))[0]:
         if b.id in run_ids:
@@ -578,6 +645,8 @@ def _held_back(p, skip, running):
                else "deps open" if not all(d in by_id and by_id[d].status in c.CLOSED for d in c._deps(b))
                else "files overlap a lane" if any(_overlap(g, h) for g in _footprint(b.meta["scope"], pairs, hubs)
                                                   for h in taken)
+               else "waits on an unlanded lane's files" if any(_hits(waiting, g)
+                                                               for g in _footprint(b.meta["scope"], pairs, hubs))
                else "free")
         tally[why] = tally.get(why, 0) + 1
     return ", ".join(f"{n} {why}" for why, n in sorted(tally.items(), key=lambda kv: -kv[1]))
@@ -922,7 +991,7 @@ def _run_pool(p, args, models, log, skip, told, fit, n, left, fails=0):
                     ph(head.id)["plan"] += time.monotonic() - t_p  # T-6434: the planning pass's own time
                     head = c.find_brief(p, head.id)  # the pass wrote the scope: pick from the brief as it is now
                     batch = _batch(p, head, avoid, room, running)
-                if head and not batch and serving and not _batch(p, head, avoid, 1, []):
+                if head and not batch and serving and not _batch(p, head, avoid, 1, [], landing=False):
                     # T-6409: a head no lane will ever take (no scope, L, held): beside serve there is no main-checkout
                     # session for it, so skip it and pick again, or the pool returns and is called for it forever
                     skip.add(head.id)

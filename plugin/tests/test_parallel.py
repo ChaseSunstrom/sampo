@@ -279,6 +279,7 @@ class Parallel(ForemanTestCase):
 
         def integrate(p, tid, path, timing=None):  # T-6851: the runner passes its phase timing
             time.sleep(secs)
+            self.fm("lane", "rm", tid, check=False)  # a merge removes the lane it landed (_integrate_lane)
             with open(self.log, "a") as f:
                 f.write(f"merge-end {tid}\n")
             return "merged into main"
