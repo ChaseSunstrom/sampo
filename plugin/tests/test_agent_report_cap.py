@@ -49,6 +49,7 @@ class ReportCap(unittest.TestCase):
         builder = _body(os.path.join(AGENTS, "fm-builder.md"))
         self.assertIn("trailer", builder.split("\n\nReport in")[0], "the close lines go on the tip commit")
         self.assertIn("Evidence already lives in state", builder, "the evidence lives in state")  # T-6158: Sampo records it
+        self.assertIn("one compact ✓/✗ line", _report(builder), "each evidence line is compact: one line per criterion")
 
     def test_the_builder_report_paragraph_still_splits_the_contract(self):
         # lanes.contract and the contract tests cut the rules at "\n\nReport in": the cap line must keep that opening

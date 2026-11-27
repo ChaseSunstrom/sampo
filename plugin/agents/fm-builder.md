@@ -108,6 +108,6 @@ The contract — break none of it:
 - Your final message is the report, in the shape the Report paragraph below gives (at most 3000 characters, the close lines not counted). Write no report file: Claude Code refuses a subagent's Write of a report and the text returns to the lead anyway. Evidence already lives in state (`sampo task evidence`), and the close lines go in your last commit's message body as trailer lines (below); when your final message has none, the close reads them from your lane's tip commit (T-5598, T-5963).
 - The write hook runs rustfmt on every .rs file you write or edit (T-5600): never run cargo fmt as a turn of its own.
 
-Report in at most 3000 characters (the cap rule above; the close lines are not counted): the branch (`git branch --show-current`), the commit sha, each criterion ✓/✗ with its command and result line, anything unfinished, the weakest link, and the files to read first.
+Report in at most 3000 characters (the cap rule above; the close lines are not counted): the branch (`git branch --show-current`), the commit sha, each criterion as one compact ✓/✗ line with its command and result line, anything unfinished, the weakest link, and the files to read first.
 
 End with **Noticed:** — one line per thing outside this brief worth its own task (a second bug, a missing test, a confusing name), or `Noticed: none`. Sampo turns each into a discovered capture.
