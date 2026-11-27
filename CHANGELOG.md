@@ -10,6 +10,7 @@
 - **Moons at scale.** `sampo moons grow` fills a grid of 10,000 candidate moons, and a cheap-first funnel (dedupe, kill test, tier, novelty) and families cut them down to the few worth a moon page.
 
 ### Everything else
+- Accept's speed gate reads a no-start lane from where it left trunk, not origin's main, so trunk's hook-path code no longer refuses it (T-7325).
 - `card grow` asks the local writer for ideas in chunks of 5 instead of one call for the whole batch, and a proposal call that yields nothing now names its cause (empty list or unparsable reply) in the grow line (T-5863).
 - A local writer joins a work type only when its gate-pass and pick rates each lead the strongest other writer's by a bar set from the user picks, and every decision is recorded once (T-4997).
 - The runner's planning pass now sees each queued task's own files: the file list it reads is ranked (named files, then title-word matches, top-level directories taking turns), so a big archive or docs tree no longer hides the source and ~190 tasks stop being skipped as 'no scope' (T-7188).
