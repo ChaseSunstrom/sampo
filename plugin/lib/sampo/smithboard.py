@@ -52,7 +52,7 @@ META = {"lanes": ("LANES", "builders and the files they hold", "cyan"),
         "state": ("STATE", "the files Sampo keeps", "yellow"),
         "tests": ("TESTS", "every module, cached or run", "green")}
 KEYS = list(META)
-LANE_COL = {"building": "cyan", "waiting": "yellow", "parked": "violet", "merged": "green"}
+LANE_COL = {"building": "cyan", "stalled": "orange", "waiting": "yellow", "parked": "violet", "merged": "green"}  # T-7153
 KINDS = ("tests", "claude", "models", "hooks", "other")
 KIND_COL = dict(zip(KINDS, ("yellow", "pink", "cyan", "violet", "dim")))
 TEST_STATES = ("cached", "running", "pass", "fail", "idle")

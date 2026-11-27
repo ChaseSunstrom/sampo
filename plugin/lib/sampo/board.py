@@ -25,6 +25,7 @@ TICK_S = 10  # the CPU ring reads /proc at most this often
 DAY_S = 86400
 CLOSE_WRITE_S = 10  # T-5820: an empty close mark this fresh is a close writing its pid; older, a crash left it
 PARKED = {"conflict", "refused"}  # lane_stop kinds that park a lane until someone acts
+ORPHAN_TTL_S = 60  # T-7153: how long the board keeps its set of lanes their builders left (git status per open lane)
 GROWS = {"cards_grow": "cards", "moons_grow": "moons"}
 MODELS = re.compile(r"ollama|llama-server|llama_server|\bvllm\b|\bjeff\b", re.I)  # local model servers and their runners
 SLOW = {"train": 30, "library": 30, "state": 10, "deps": 5, "tests": 10, "commands": 3, "bigs": 5, "bigs_more": 5,
@@ -75,6 +76,17 @@ def part_lanes(p):
     for v in bus._leases().values():
         if isinstance(v, dict) and v.get("project") == p.slug and v.get("file"):
             held.setdefault(v.get("task"), set()).add(str(v["file"]).partition("::")[0])
+    def orphans():  # T-7153: a lane its builder left reads "stalled", not "building" forever (T-6626 sat at 0/8 for days)
+        open_ = [b for b in briefs if b.meta.get("lane") and b.status in ("active", "planned")
+                 and not b.meta.get("builder_returned") and b.id not in done]
+        if not open_:
+            return set()
+        busy = lanes_mod._cwds()  # every cwd once, and each lane's git status once a minute, never per snapshot
+        return {b.id for b in open_ if lanes_mod.orphaned(b, busy, now)}
+    try:
+        stalled = live._cached(("board-orphans", p.dir), ORPHAN_TTL_S, orphans)
+    except Exception:  # the board never breaks on a lane it can't read
+        stalled = set()
     out = []
     for b in briefs:
         lane = b.meta.get("lane")
@@ -84,7 +96,8 @@ def part_lanes(p):
         if b.status in c.CLOSED and not (kind == "merged" and now - at < DAY_S):
             continue
         state = ("merged" if kind == "merged" else "parked" if kind in PARKED
-                 else "waiting" if b.id in done or b.meta.get("builder_returned") else "building")
+                 else "waiting" if b.id in done or b.meta.get("builder_returned")
+                 else "stalled" if b.id in stalled else "building")
         files = []
         for path in held.get(b.id, ()):
             try:

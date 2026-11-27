@@ -1651,11 +1651,50 @@ def _returned_park_now(b, git):
     return _newest(lane, git) <= c.parse_ts(b.meta["builder_returned"]).timestamp() + 2
 
 
-def resume_cause(p, b):
+ORPHAN_QUIET_S = 1800  # T-7153: an open lane nothing has touched for this long, with no builder alive, was left
+ORPHAN_WHY = "its builder stopped"
+UNREAD = object()  # T-7153 review: `busy` not read yet, so orphaned() reads it; None is read and unreadable (no rescan)
+_git_quick = functools.partial(c._git, timeout=10, proc=True)  # T-7153 review: the orphan test never waits 120 s per lane
+
+
+def _cwds():
+    """T-7153: every process's working directory, or None when they can't be read (lsof failing on a system without
+    /proc): an unread list is no list, so nothing is judged left on it."""
+    return _busy_dirs() if os.path.isdir("/proc/self") else _lsof_paths(["-d", "cwd"], 10)
+
+
+def orphaned(b, busy=UNREAD, now=None):
+    """T-7153: seconds an open lane has sat with its builder gone and never returned, or 0. A builder that stops on an
+    andon, a lease refusal, a crash or a killed session leaves its task active with nothing to take it on: the board read
+    "building 0/8" for days. Gone means all of: no builder_returned (a returned lane is the pilot's and the land's), no
+    live or unknown (other host) builder process, no live pilot or claude holding it, no process standing in the lane
+    (`busy`: every cwd, read once by the caller; None when unreadable: then nothing is gone), and nothing in the lane
+    newer than ORPHAN_QUIET_S (its newest file, commit or .git; a git that fails or passes 10 s reads as now).
+    Not covered: a builder launched by Claude Code's Agent tool records the lead's session as builder_proc, which stays
+    alive, so its lane is never judged left here; the lead sees that builder's return or failure itself."""
+    from sampo import bus, pilotsig
+    lane = b.meta.get("lane") or ""
+    if b.status not in ("active", "planned") or not lane or b.meta.get("builder_returned") or not os.path.isdir(lane):
+        return 0
+    if bus.proc_state(b.meta.get("builder_proc")) in ("alive", "unknown") or pilotsig.held(b):
+        return 0
+    busy = _cwds() if busy is UNREAD else busy
+    if busy is None:
+        return 0
+    root = os.path.realpath(lane)
+    if any(d == root or d.startswith(root + os.sep) for d in busy):
+        return 0
+    quiet = (time.time() if now is None else now) - _newest(lane, _git_quick)
+    return quiet if quiet >= ORPHAN_QUIET_S else 0
+
+
+def resume_cause(p, b, busy=UNREAD):
     """T-7110: why the queue runner takes this lane back on its own, or '': a land park (merge conflict or refused, the tip
     unmoved) or the lane pilot's dead end ('changes needed: waiting for the builder's next commit' after its fix rounds, or
     'resolve gave up'), whatever the task's status. Never while a builder works the lane (a live pilot or claude, or a live
-    builder that has not returned), nor over uncommitted work. The text is the resumed session's park reason and findings."""
+    builder that has not returned), nor over uncommitted work. The text is the resumed session's park reason and findings.
+    T-7153: or an orphan (orphaned(): its builder gone without returning), taken back with its uncommitted work, which is
+    the dead builder's to continue; `busy` is every process's cwd, read once per pass by the caller."""
     from sampo import bus, pilotsig
     lane = b.meta.get("lane") or ""
     if b.status in ("blocked", "dropped") or not lane or not os.path.isdir(lane):
@@ -1668,6 +1707,11 @@ def resume_cause(p, b):
         why = "the lane pilot left it at 'changes needed: waiting for the builder's next commit'"
     elif b.meta.get("resolve_reported") == "cap":
         why = "the lane pilot gave up resolving its park"
+    elif quiet := orphaned(b, busy):
+        andon = dict(c.andons([b])).get(b.id)
+        return (f"{ORPHAN_WHY} with nothing running in its lane for {quiet / 3600:.1f} h and never returned"
+                + (f" (its andon: {andon[:300]})" if andon else "")
+                + "; its uncommitted work, if any, is still in the lane: read `git status` and continue from it")
     else:
         return ""
     if pilotsig.held(b) or (not b.meta.get("builder_returned") and bus.proc_state(b.meta.get("builder_proc")) == "alive"):

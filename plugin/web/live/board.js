@@ -8,7 +8,7 @@
 const SampoBoard = (() => {
   const KINDS = ["tests", "claude", "models", "hooks", "other"];
   const STAGES = ["captured", "planning", "ready", "executing", "verifying", "documenting", "auditing", "closing"];
-  const LANE_STATES = ["building", "waiting", "parked", "merged"];
+  const LANE_STATES = ["building", "stalled", "waiting", "parked", "merged"];  // T-7153: stalled, its builder gone
   const TEST_STATES = ["cached", "running", "pass", "fail", "idle"];
   const PANELS = [
     {key: "lanes", name: "Lanes", what: "builders and the files they hold", accent: "cyan"},
@@ -655,7 +655,7 @@ const SampoBoard = (() => {
     },
   };
 
-  const LANE_COL = (T) => ({building: T.cyan, waiting: T.yellow, parked: T.violet, merged: T.green});
+  const LANE_COL = (T) => ({building: T.cyan, stalled: T.orange, waiting: T.yellow, parked: T.violet, merged: T.green});
   DRAW.lanes = {  // 01: a force cluster per lane, its leased files around a hub, the task as a pill
     base(g, d, w, h, T, mem) {
       const C = d.clusters, col = LANE_COL(T);

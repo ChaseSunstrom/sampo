@@ -106,6 +106,21 @@ class Collect(SampoTestCase):
         self.assertEqual([f["path"] for f in files if f["hot"]], ["plugin/f00.py"])
         self.assertNotIn("x.py", [f["path"] for f in files])
 
+    def test_a_lane_its_builder_left_reads_stalled_not_building_forever(self):
+        """T-7153: an open lane with no live builder, nothing standing in it and nothing new for ORPHAN_QUIET_S is
+        "stalled"; a returned one still waits, and one a process stands in still builds."""
+        lane, busy_lane = os.path.join(self.tmp, "lane"), os.path.join(self.tmp, "busy")
+        os.makedirs(lane)
+        os.makedirs(busy_lane)
+        briefs = [Brief("T-1", lane=lane), Brief("T-2", lane=lane, builder_returned=True), Brief("T-3", lane=busy_lane)]
+        with mock.patch.object(live, "_briefs", return_value=briefs), \
+                mock.patch.object(c, "finished_lanes", return_value=[]), mock.patch("sampo.bus._leases", return_value={}), \
+                mock.patch.object(lanes, "_newest", return_value=time.time() - 7200), \
+                mock.patch.object(lanes, "_busy_dirs", return_value=[os.path.realpath(busy_lane)]):
+            got = {x["task"]: x["state"] for x in board.part_lanes(self.p)}
+        self.assertEqual(got, {"T-1": "stalled", "T-2": "waiting", "T-3": "building"})
+        self.assertIn("stalled", read_text(os.path.join(WEB, "board.js")).split("const LANE_STATES")[1].split(";")[0])
+
     def test_the_cpu_ring_splits_the_machine_into_kinds_each_minute(self):
         proc = os.path.join(self.tmp, "proc")
         tick = board.cpu.TICK

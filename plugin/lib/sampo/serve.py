@@ -901,7 +901,7 @@ def _kept_lanes(p, skip):
                 logged[m[1].decode()] = m[2].decode(errors="replace")
     except OSError:
         pass
-    got = []
+    got, busy = [], False
     for b in c.load_briefs(p):
         if b.id in skip:
             continue
@@ -910,20 +910,23 @@ def _kept_lanes(p, skip):
                 and len(slanes._recoveries(b)) < slanes.RECOVERIES_MAX and _lane_has_work(p, path)):
             got.append((b, path))
             continue
-        why = slanes.resume_cause(p, b)  # T-7110: a land park or a pilot's dead end, whatever the task's status
+        if busy is False and b.status in ("active", "planned") and b.meta.get("lane"):
+            busy = slanes._cwds()  # T-7153: every cwd once per pass, only once an open lane needs the orphan test
+        why = slanes.resume_cause(p, b, slanes.UNREAD if busy is False else busy)  # T-7110: a park or dead end; T-7153: an orphan
         if not why:
             continue
         if len(slanes._recoveries(b)) >= slanes.RECOVERIES_MAX:
             _block_capped(p, b.id, why)  # the diagnosis is the task's block; the pool never starts it again
             continue
-        fresh = _set_resume(p, b.id, why)
+        fresh = _set_resume(p, b.id, why)  # the run's _mark_resume counts the take-back, once
         got.append((fresh, fresh.meta["lane"]))
     return got
 
 
 def _set_resume(p, tid, why):
     """T-7110: a done task whose lane the queue runner takes back is active again, its lane kept (run_kept) and the park
-    reason with its findings on the brief for the resumed session's prompt (_prompt)."""
+    reason with its findings on the brief for the resumed session's prompt (_prompt). The run's _mark_resume counts the
+    take-back toward lanes.RECOVERIES_MAX (T-7153: an orphan's too), so a lane whose builders keep stopping is blocked."""
     from sampo import cli
 
     def put(x):

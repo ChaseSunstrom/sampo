@@ -772,6 +772,80 @@ class ParkedResumeCap(LaneResume):
         self.assertEqual(sserve._kept_lanes(p, set()), [], "the pool never starts it again")
 
 
+class OrphanResume(LaneResume):
+    """T-7153: a lane whose builder is gone without returning (no live builder, no process in the lane, nothing new in it
+    for ORPHAN_QUIET_S) is taken back by the queue runner, uncommitted work and all, and counted as a recovery."""
+
+    def orphan(self, **meta):
+        from sampo import bus
+        tid, path = self.lane("one")
+        p = c.find_project(self.repo)
+        b = c.find_brief(p, tid)
+        b.meta.update(status="active", lane=path, builder_proc=f"{bus.host_id()}|999999999|1", **meta)
+        c.save_brief(p, b)
+        with open(os.path.join(path, "ANDON.md"), "w") as f:
+            f.write("one edit blocked by a lease\n")
+        return p, tid, path
+
+    def kept(self, p, busy=(), quiet=7200):
+        import time
+        from sampo import lanes as slanes
+        with mock.patch.object(slanes, "_busy_dirs", return_value=list(busy)), \
+                mock.patch.object(slanes, "_newest", return_value=time.time() - quiet):
+            return sserve._kept_lanes(p, set())
+
+    def test_OrphanResume_a_lane_its_builder_left_is_taken_back_with_its_andon_and_counted_as_a_recovery(self):
+        p, tid, path = self.orphan()
+        got = self.kept(p)
+        self.assertEqual([(b.id, lane) for b, lane in got], [(tid, path)], "uncommitted work (ANDON.md) does not stop it")
+        b = c.find_brief(p, tid)
+        self.assertEqual((b.status, b.meta.get("run_kept")), ("active", path))
+        for kb, lane in got:  # what the run does with each kept lane (_mark_resume counts the take-back)
+            sserve._mark_resume(p, kb.id, lane)
+        b = c.find_brief(p, tid)
+        self.assertEqual(len(b.meta.get("recoveries") or []), 1, "one take-back is one recovery, not two")
+        prompt = sserve._prompt(p, b)
+        self.assertIn("its builder stopped", prompt)
+        self.assertIn("one edit blocked by a lease", prompt, "the andon names why it stopped")
+
+    def test_OrphanResume_a_process_in_the_lane_a_live_or_returned_builder_or_recent_work_is_not_an_orphan(self):
+        from sampo import bus
+        p, tid, path = self.orphan()
+        self.assertEqual(self.kept(p, busy=[os.path.join(os.path.realpath(path), "src")]), [], "a process stands in it")
+        self.assertEqual(self.kept(p, quiet=60), [], "work a minute old")
+        b = c.find_brief(p, tid)
+        b.meta["builder_proc"] = f"{bus.host_id()}|{os.getpid()}|{bus._proc(os.getpid())[1]}"
+        c.save_brief(p, b)
+        self.assertEqual(self.kept(p), [], "a live builder")
+        b.meta["builder_proc"] = "elsewhere|ns|123|1"
+        c.save_brief(p, b)
+        self.assertEqual(self.kept(p), [], "a builder on another host is not known gone")
+        b.meta.pop("builder_proc")
+        b.meta["builder_returned"] = c.now()
+        c.save_brief(p, b)
+        self.assertEqual(self.kept(p), [], "a returned builder is the pilot's and the land's")
+        self.assertEqual(c.find_brief(p, tid).meta.get("recoveries"), None)
+
+    def test_OrphanResume_an_unread_process_list_is_never_rescanned_per_lane_and_git_waits_10_s_at_most(self):
+        from sampo import lanes as slanes
+        p, tid, path = self.orphan()
+        b = c.find_brief(p, tid)
+        with mock.patch.object(slanes, "_cwds", side_effect=AssertionError("rescanned per lane")):
+            self.assertEqual(slanes.orphaned(b, None), 0, "None: the caller could not read them, so nothing is gone")
+        waits = []
+        with mock.patch.object(slanes, "_newest", side_effect=lambda lane, git: waits.append(git.keywords["timeout"]) or 0.0):
+            slanes.orphaned(b, [])
+        self.assertTrue(waits and max(waits) <= 10, waits)
+
+    def test_OrphanResume_after_recoveries_max_the_orphan_is_blocked_with_the_diagnosis(self):
+        from sampo import lanes as slanes
+        p, tid, path = self.orphan(recoveries=[f"run_unfinished@{c.now()}"] * slanes.RECOVERIES_MAX)
+        self.assertEqual(self.kept(p), [])
+        b = c.find_brief(p, tid)
+        self.assertEqual(b.status, "blocked")
+        self.assertIn("its builder stopped", b.section("Log"))
+
+
 class PlanHeads(RunCase):
     """T-7054: a pool pass with k free slots plans up to min(k, PLAN_MANY_MAX) unscoped planned heads in one model call
     over one tracked-file read; a malformed entry in its reply skips only its own task."""
