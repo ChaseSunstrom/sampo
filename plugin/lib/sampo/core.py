@@ -3965,7 +3965,8 @@ _HELD = {}  # T-3613: (thread, directory) -> projects whose views wait for that 
 @_contextmanager
 def lock(directory, timeout=5.0):
     os.makedirs(directory, exist_ok=True)
-    fd = os.open(os.path.join(directory, ".lock"), os.O_CREAT | os.O_RDWR, 0o600)
+    # O_NOFOLLOW: the land's lock file (land/.lock) is never followed through a planted symlink (T-5733 review)
+    fd = os.open(os.path.join(directory, ".lock"), os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0), 0o600)
     start = time.monotonic()
     pending, failed = None, False
     try:

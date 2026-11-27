@@ -3262,6 +3262,112 @@ LAND_AUDIT = ("sampo lane land: the review recorded on the brief before the merg
               "merged tree")
 
 
+# ---------------------------------------------------------------- the land lock, held first (T-5733)
+
+LAND_HANDOFF_ENV = "SAMPO_LAND_HANDOFF"  # a restart's exec hands the land lock on by the descriptor this variable names
+_LAND = {}  # this process's land lock while it holds one: the descriptor, the c._HELD key, the regen requests it defers
+
+
+def _land_busy(takes):
+    return c.PolicyError(f"a land is already running: another sampo lane land is running; it {takes}")
+
+
+def _hold_land(p, fd):
+    key = (threading.get_ident(), os.path.abspath(p.dir))  # the key regen_views looks up (T-5733 review)
+    prior = c._HELD.get(key)  # a block of this thread that holds the project lock already: put back at the release
+    pending = c._HELD[key] = []  # the views a block asks for while held wait here, as c.lock defers them
+    _LAND.update(fd=fd, key=key, pending=pending, prior=prior)
+
+
+def _take_land_lock(p):
+    """T-5733: the project's land lock (the flock on land/.lock that c.lock takes) on a descriptor of its own, never
+    waited for: LockTimeout while another open holds it, this process's own included."""
+    directory = os.path.join(p.dir, "land")
+    os.makedirs(directory, exist_ok=True)
+    # O_NOFOLLOW: a symlink planted at land/.lock is refused, never opened, truncated or written through (T-5733 review)
+    fd = os.open(os.path.join(directory, ".lock"), os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        who, held = c._lock_holder(fd)
+        os.close(fd)
+        e = c.LockTimeout(f"lock busy: {directory}{who}")
+        e.held = held
+        raise e from None
+    os.ftruncate(fd, 0)  # who holds it, for a timeout elsewhere (the line c.lock writes)
+    os.pwrite(fd, f"{os.getpid()} {time.time():.1f} sampo lane land".encode("utf-8"), 0)
+    _hold_land(p, fd)
+    return fd
+
+
+def _adopt_land_handoff(p):
+    """T-5733: a restart's exec keeps the land lock: the new process adopts the descriptor LAND_HANDOFF_ENV names when it
+    is the lock file's own open (same device and inode) and can take the flock: the inherited descriptor already holds it,
+    and another process's hold refuses it here, so no descriptor is adopted while another land runs. The variable is
+    removed either way, and the descriptor stops being inheritable, so no child of the land holds the lock."""
+    raw = os.environ.pop(LAND_HANDOFF_ENV, None)
+    if raw is None:
+        return False
+    try:
+        fd = int(raw)
+        mine, got = os.stat(os.path.join(p.dir, "land", ".lock")), os.fstat(fd)
+    except (ValueError, OSError):
+        return False
+    if (got.st_dev, got.st_ino) != (mine.st_dev, mine.st_ino):
+        return False
+    try:  # the descriptor must hold the flock: a fresh open of the file holds nothing, and another hold refuses it here
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        return False
+    os.set_inheritable(fd, False)
+    _hold_land(p, fd)
+    return True
+
+
+def _drop_land():
+    """Releases this process's land lock: the descriptor closes, and the views a block asked for while held are built."""
+    held = dict(_LAND)
+    _LAND.clear()
+    if not held:
+        return
+    if held["prior"] is None:
+        c._HELD.pop(held["key"], None)
+    else:  # a c.lock block of this thread still holds the project: its own entry comes back, so its exit finds it
+        c._HELD[held["key"]] = held["prior"]
+    os.close(held["fd"])  # closing the descriptor releases the flock
+    if held["pending"]:
+        c.regen_views(held["pending"][0], mirror=False)
+
+
+def _build_views_before_exec():
+    """T-5733: an exec replaces this process and no _drop_land runs after it: the views a block deferred while the land
+    lock was held are built here, with the lock still held (its descriptor goes through the exec, so there is no window)."""
+    if not _LAND or not _LAND["pending"]:
+        return
+    p = _LAND["pending"][0]
+    _LAND["pending"].clear()
+    c._HELD.pop(_LAND["key"], None)  # the lock's views are no longer deferred: this block builds them now
+    c.regen_views(p, mirror=False)
+
+
+@contextlib.contextmanager
+def _land_lock(p, takes="lands these lanes too"):
+    """T-5733: the land lock, held for the block and taken before any work of a land. A lock this process already holds
+    (cmd_land through land, land through its close sweep) is joined, not taken twice; another process's hold raises
+    PolicyError at once, so a second land exits before it touches a lane."""
+    if _LAND or _adopt_land_handoff(p):
+        yield
+        return
+    try:
+        _take_land_lock(p)
+    except c.LockTimeout:
+        raise _land_busy(takes) from None
+    try:
+        yield
+    finally:
+        _drop_land()
+
+
 def landing(p):
     """T-3500: True while a sampo lane land holds its lock (the drive then names no merge)."""
     try:
@@ -4219,12 +4325,17 @@ def _note_refusal(p, why):
 
 def land(p, main, batch=None):
     """T-6109: the land, then the failure-class pass whatever the land did: a refusal is a failure line too."""
-    before = _pilot_code_blobs(main)
+    sweep = False
     try:
-        return _land_checked(p, main, batch)
+        with _land_lock(p):  # T-5733: the lock before any work; a land that holds it refuses this one at once
+            before = _pilot_code_blobs(main)
+            try:
+                return _land_checked(p, main, batch)
+            finally:
+                _scan_failures(p)
+                sweep = _pilot_code_blobs(main) != before  # T-6226: a merge that changed the pilot's code re-runs the sweep
     finally:
-        _scan_failures(p)
-        if _pilot_code_blobs(main) != before:  # T-6226: a merge that changed the pilot's code re-runs the sweep, once
+        if sweep:  # started after the lock is released: the sweep's own process takes none of this one's
             _start_pilot_sweep(p)
 
 
@@ -4278,11 +4389,7 @@ def _land_checked(p, main, batch=None):
     if why := held_by_active(p, main):  # T-4692: an unrelated focus holds nothing; uncommitted lane files do
         _note_refusal(p, why)
         raise c.PolicyError(why)
-    with contextlib.ExitStack() as held:
-        try:
-            held.enter_context(c.lock(os.path.join(p.dir, "land"), timeout=1))
-        except c.LockTimeout:
-            raise c.PolicyError("another sampo lane land is running; it lands these lanes too") from None
+    with _land_lock(p, "lands these lanes too"):  # T-5733: land() took it already: joined here, never taken twice
         return _land(p, main, batch)  # T-5848: None stays None down to _land_trains: only an explicit --batch caps express lanes
 
 
@@ -5441,18 +5548,12 @@ def land_merged(p, main, drop_empty=False):
         raise c.PolicyError(why)
     # T-5368: the wait for a post-merge verify (up to PM_WAIT_S) comes before the land lock: a land that came meanwhile
     # is not refused for it. The lanes it waits for are read once here; the sweep below reads them again under the lock.
-    try:  # a land that runs is said at once: no wait for a verify first (the lock is taken again below, after the wait)
-        with c.lock(os.path.join(p.dir, "land"), timeout=1):
-            pass
-    except c.LockTimeout:
-        raise c.PolicyError("another sampo lane land is running; it closes the lanes it lands") from None
+    with _land_lock(p, "closes the lanes it lands"):  # T-5733: a land that runs is said at once, before any wait
+        pass
     waiting = _merged_lanes(p, main)[0]
     waited =_wait_pm(p, [t for t, _ in waiting], "sampo lane land --merged") if waiting else ""
     with contextlib.ExitStack() as held:
-        try:
-            held.enter_context(c.lock(os.path.join(p.dir, "land"), timeout=1))
-        except c.LockTimeout:
-            raise c.PolicyError("another sampo lane land is running; it closes the lanes it lands") from None
+        held.enter_context(_land_lock(p, "closes the lanes it lands"))
         on, left, empty = _merged_lanes(p, main)
         settled = []  # T-5535: the closes below that settled a gap of their own
         if on:  # T-4658: the machine before any gate or close, as land() and train() check it. Nothing is checked when no
@@ -6086,6 +6187,12 @@ def cmd_land(p, args, main):
         return cli.out(args, {"land": "started", "pid": pid, "log": log},
                        f"land started in the background (pid {pid}, log {log}); it trains the finished lanes.")
     t_land = time.time()
+    with _land_lock(p, "lands these lanes too"):  # T-5733: taken before the land, and held to a restart's exec
+        return _land_report(p, args, main, t_land)
+
+
+def _land_report(p, args, main, t_land):
+    from sampo import cli
     got = land(p, main, args.batch)
     go = got["restart"] and not os.environ.get("FOREMAN_NO_BACKGROUND") and not c.panicked()
     wait = ""
@@ -6135,18 +6242,28 @@ def cmd_land(p, args, main):
               if go else "The land restarts on new code: a train merged changes to Sampo's modules (run sampo lane land "
                          "again for the lanes still waiting)."] * bool(got["restart"])
     rv = cli.out(args, got, "\n".join(lines))
-    if go:  # the lock is released: the same pid and log carry on under the new code (--first ids persist in first_ids)
+    if go:  # the same pid and log carry on under the new code (--first ids persist in first_ids). The land lock goes with
+        # it: its descriptor is handed through the exec, so no other land starts between the two (T-5733)
+        _build_views_before_exec()  # the views a block deferred under the lock: the exec runs no _drop_land after it
         sys.stdout.flush()
         sys.stderr.flush()
-        os.execv(sys.executable, [sys.executable, os.path.join(c.PLUGIN_ROOT, "bin", "sampo"), "lane", "land",
-                                  *(["--batch", str(args.batch)] if args.batch else [])])
+        fd = _LAND["fd"]
+        os.set_inheritable(fd, True)
+        os.environ[LAND_HANDOFF_ENV] = str(fd)
+        try:
+            os.execv(sys.executable, [sys.executable, os.path.join(c.PLUGIN_ROOT, "bin", "sampo"), "lane", "land",
+                                      *(["--batch", str(args.batch)] if args.batch else [])])
+        finally:  # only a failed exec, or a stub's return, comes back here: the block that took the lock drops it
+            os.environ.pop(LAND_HANDOFF_ENV, None)
+            os.set_inheritable(fd, False)
     return rv
 
 
 def spawn_land(p, main):
     """T-3922: a detached `fm lane land` in its own session, its output appended to the state's land.log; never waited on.
-    None when FOREMAN_NO_BACKGROUND is set (the tests') or sampo is paused (T-0591: paused, it waits)."""
-    if os.environ.get("FOREMAN_NO_BACKGROUND") or c.panicked():
+    None when FOREMAN_NO_BACKGROUND is set (the tests'), sampo is paused (T-0591: paused, it waits) or a land holds the
+    lock (T-5733: a second land starts none)."""
+    if os.environ.get("FOREMAN_NO_BACKGROUND") or c.panicked() or landing(p):
         return None
     log = os.path.join(p.dir, "land.log")
     keep = ("FM_POSTMERGE",)  # the operator's post-merge settings: the land's own process reads them (lanes.py)

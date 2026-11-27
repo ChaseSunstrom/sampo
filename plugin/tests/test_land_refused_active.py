@@ -2,9 +2,13 @@
 names that task as the one thing holding every finished lane (2026-11-12: 15 accepted lanes waited 2 h while the refusal
 went unread and next kept saying to run the land)."""
 # map-links: plugin/lib/sampo/train.py, plugin/lib/sampo/core.py
+import argparse
 import io
 import os
+import subprocess
 import sys
+import time
+from unittest import mock
 
 from test_lane_land import OLD, LandCase
 from test_lane_train import first
@@ -78,3 +82,125 @@ class RefusedWhileActive(LandCase):
         self.assertNotIn("T-0009", self.land_log(), "no line from the detached land itself")
         train._note_refusal(p, "T-0009 is active in the main checkout")
         self.assertIn("T-0009", self.land_log(), "a foreground land writes its refusal")
+
+
+class SingleLand(LandCase):
+    """T-5733: one land runs per project. A land started while another holds the land lock (the first one's close sweep
+    included) is refused at once, before any work; the restart's execv keeps the lock; a new process adopts the lock its
+    parent handed over; spawn_land starts nothing while a land holds it (2026-11-22: two lands ran 12 minutes together)."""
+
+    def held(self):
+        """The first land in its close sweep: the land lock held through an open file, as a land holds it."""
+        return c.lock(os.path.join(c.find_project(self.repo).dir, "land"))
+
+    def test_single_land_a_second_land_during_the_first_close_sweep_exits_within_one_second(self):
+        from sampo import train
+        self.lane(1, "a.txt", when=OLD)
+        p = c.find_project(self.repo)
+        real_close, seen = train._close, []
+
+        def close(p_, main, tid, *a, **k):  # the first land is in its close sweep, holding the land lock in this process
+            # the second land is another process, started now: its own open of the lock file meets the first's hold
+            t0 = time.monotonic()
+            r = self.land(check=False)
+            seen.append((time.monotonic() - t0, r.returncode, r.stdout + r.stderr))
+            return real_close(p_, main, tid, *a, **k)
+
+        with self.in_project(), mock.patch.object(train, "_close", close):
+            train.land(p, self.repo)
+        self.assertTrue(seen, "the first land's close sweep ran, so the second land started inside it")
+        elapsed, rc, out = seen[0]
+        self.assertNotEqual(rc, 0, out)
+        self.assertLess(elapsed, 1.0, "refused at once, not after a wait for the first land")
+        self.assertIn("a land is already running", out)
+
+    def test_single_land_a_symlink_planted_at_the_lock_file_is_refused_and_its_target_kept(self):
+        from sampo import train
+        p = c.find_project(self.repo)
+        target = os.path.join(self.home, "victim.txt")
+        with open(target, "w") as f:
+            f.write("keep me\n")
+        directory = os.path.join(p.dir, "land")
+        os.makedirs(directory, exist_ok=True)
+        os.symlink(target, os.path.join(directory, ".lock"))
+        with self.assertRaises(OSError):  # ELOOP: the symlink is never opened, so nothing is truncated or written
+            train._take_land_lock(p)
+        self.assertEqual(open(target).read(), "keep me\n")
+        self.assertFalse(train._LAND, "no land lock is held after the refusal")
+
+    def test_single_land_a_view_asked_for_while_the_land_holds_the_lock_waits_for_its_release(self):
+        from sampo import train
+        p = c.find_project(self.repo)
+        with train._land_lock(p):
+            c.regen_views(p, mirror=False)  # a block's view request: deferred to the land's release, not built now
+            self.assertEqual(len(train._LAND["pending"]), 1, "the request is recorded on the land's lock")
+
+    def test_single_land_the_command_says_a_land_is_already_running_while_another_holds_the_lock(self):
+        self.lane(1, "a.txt", when=OLD)
+        with self.held():
+            r = self.land(check=False)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("a land is already running", r.stdout + r.stderr)
+
+    def test_single_land_spawn_land_starts_nothing_while_a_land_holds_the_lock(self):
+        from sampo import train
+        p = c.find_project(self.repo)
+        with self.held(), mock.patch.dict(os.environ), mock.patch.object(subprocess, "Popen") as popen:
+            os.environ.pop("FOREMAN_NO_BACKGROUND", None)
+            self.assertIsNone(train.spawn_land(p, self.repo))
+        popen.assert_not_called()
+
+    def test_single_land_the_restart_execs_while_the_lock_is_still_held_by_the_inherited_descriptor(self):
+        from sampo import train
+        p = c.find_project(self.repo)
+        seen = []
+
+        def fake_exec(*_):  # the process is replaced here: the lock must be held with its descriptor inheritable
+            seen.append((train.landing(p), os.get_inheritable(train._LAND["fd"])))
+        got = {"restart": True, "landed": [], "parked": [], "stopped": "", "hand": [], "trains": 0, "lines": [],
+               "closed": [], "ship_grant": None, "ship_asked": False, "ship_failed": None}
+        with mock.patch.object(train, "land", return_value=got), mock.patch("os.execv", side_effect=fake_exec), \
+                mock.patch.dict(os.environ), mock.patch.object(c, "panicked", return_value=False):
+            os.environ.pop("FOREMAN_NO_BACKGROUND", None)
+            train.cmd_land(p, argparse.Namespace(batch=None, first=None, bg=False, json=True), self.repo)
+        self.assertEqual(seen, [(True, True)], "no window: the lock is held at the exec, by the descriptor it hands on")
+        self.assertFalse(train.landing(p), "the lock is released once the land is over")
+
+    def test_single_land_the_restart_builds_the_views_deferred_under_the_lock_before_the_exec(self):
+        from sampo import train
+        p = c.find_project(self.repo)
+        calls, seen = [], []
+        real = c.regen_views
+
+        def spy(p_, *a, **k):
+            calls.append(k)
+            return real(p_, *a, **k)
+
+        def fake_land(*_a, **_k):  # a view asked for while the land holds the lock waits for its release
+            train._LAND["pending"].append(p)
+            return {"restart": True, "landed": [], "parked": [], "stopped": "", "hand": [], "trains": 0, "lines": [],
+                    "closed": [], "ship_grant": None, "ship_asked": False, "ship_failed": None}
+
+        def fake_exec(*_):  # exec replaces the process, so no _drop_land runs: the deferred view is built before it
+            seen.append(list(calls))
+        with mock.patch.object(train, "land", side_effect=fake_land), mock.patch("os.execv", side_effect=fake_exec), \
+                mock.patch.object(c, "regen_views", side_effect=spy), mock.patch.dict(os.environ), \
+                mock.patch.object(c, "panicked", return_value=False):
+            os.environ.pop("FOREMAN_NO_BACKGROUND", None)
+            train.cmd_land(p, argparse.Namespace(batch=None, first=None, bg=False, json=True), self.repo)
+        self.assertEqual(seen, [[{"mirror": False}]], "the view was built once, under the lock, before the exec")
+        self.assertFalse(train.landing(p), "the lock is released once the land is over")
+
+    def test_single_land_a_new_process_adopts_the_lock_its_parent_handed_over(self):
+        from sampo import train
+        p = c.find_project(self.repo)
+        fd = train._take_land_lock(p)
+        os.set_inheritable(fd, True)
+        self.addCleanup(train._drop_land)
+        with mock.patch.dict(os.environ, {train.LAND_HANDOFF_ENV: str(fd)}):
+            self.assertTrue(train._adopt_land_handoff(p))
+            self.assertNotIn(train.LAND_HANDOFF_ENV, os.environ, "the variable does not reach the land's children")
+            self.assertTrue(train.landing(p), "still held")
+            self.assertFalse(os.get_inheritable(fd), "no child inherits the lock")
+        train._drop_land()
+        self.assertFalse(train.landing(p))
