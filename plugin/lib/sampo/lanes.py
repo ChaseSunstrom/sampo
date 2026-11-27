@@ -1651,6 +1651,40 @@ def _returned_park_now(b, git):
     return _newest(lane, git) <= c.parse_ts(b.meta["builder_returned"]).timestamp() + 2
 
 
+def resume_cause(p, b):
+    """T-7110: why the queue runner takes this lane back on its own, or '': a land park (merge conflict or refused, the tip
+    unmoved) or the lane pilot's dead end ('changes needed: waiting for the builder's next commit' after its fix rounds, or
+    'resolve gave up'), whatever the task's status. Never while a builder works the lane (a live pilot or claude, or a live
+    builder that has not returned), nor over uncommitted work. The text is the resumed session's park reason and findings."""
+    from sampo import bus, pilotsig
+    lane = b.meta.get("lane") or ""
+    if b.status in ("blocked", "dropped") or not lane or not os.path.isdir(lane):
+        return ""
+    kind, _, arg = _stop(b)
+    said = str(b.meta.get("pilot_reason") or "")
+    if kind in _STOP_KINDS and parked(b):
+        why = f"the land parked the lane: {_STOP_KINDS[kind]}" + (f" ({str(arg)[:200]})" if arg else "")
+    elif b.meta.get("pilot_outcome") == "exception" and "waiting for the builder's next commit" in said:
+        why = "the lane pilot left it at 'changes needed: waiting for the builder's next commit'"
+    elif b.meta.get("resolve_reported") == "cap":
+        why = "the lane pilot gave up resolving its park"
+    else:
+        return ""
+    if pilotsig.held(b) or (not b.meta.get("builder_returned") and bus.proc_state(b.meta.get("builder_proc")) == "alive"):
+        return ""
+    st = _git(lane, "status", "--porcelain", timeout=10)
+    if st.returncode or st.stdout.strip():  # git failed or timed out (124, 127): not known clean, so not resumed (fails closed)
+        return ""  # uncommitted work in the lane: a person's, or a builder's not yet returned
+    parts = [why]
+    if said:
+        parts.append(f"the pilot's findings: {said[:300]}")
+    if b.meta.get("postmerge_red"):
+        parts.append(f"red classes: {str(b.meta['postmerge_red'])[:200]}")
+    if b.meta.get("resolve_shape"):
+        parts.append(f"conflict shape: {str(b.meta['resolve_shape'])[:60]}")
+    return "; ".join(parts)
+
+
 def _moved_past(b, at, git):
     """T-5765: the lane has a commit the park did not judge: parked()'s test (HEAD off lane_stop_tip, or with no tip a
     last commit after the stop `at`), read with positive evidence only: a git that failed (a timeout is 124, stdout
@@ -1958,6 +1992,11 @@ def awaiting_merge(p, briefs, quiet_min=30, fresh=False):
     merge conflicted or was refused is a recovery or a grant (recovery_line), not another merge to try. `fresh`
     (T-4265): read past finished_lanes' 60 s answer."""
     done = c.finished_lanes(p, briefs, quiet_min, fresh=fresh)
+    git = functools.partial(_git, timeout=10)
+    moved = {b.id for b in briefs if b.meta.get("lane") and b.meta.get("lane_stop_tip")
+             and _stop(b)[0] in _STOP_KINDS and _moved_past(b, _stop(b)[1], git)}
+    if moved and quiet_min:  # T-7110: a park the lane got a commit past is looked at at quiet 0, not after the quiet window
+        done = done + [i for i in c.finished_lanes(p, briefs, 0, fresh=fresh) if i in moved and i not in done]
     if not done:
         return []
     cause = stop_causes(p, briefs)  # every lane, so finished_lanes' cache keeps one key

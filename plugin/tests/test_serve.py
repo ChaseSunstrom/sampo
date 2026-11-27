@@ -654,6 +654,124 @@ class FootprintCache(LaneFiles):
                         "an unknown footprint overlaps every task: fail closed")
 
 
+class LaneResume(RunCase):
+    """T-7110 helpers: a task with its own lane holding a commit, and the brief marks a land park or a pilot dead end leaves."""
+
+    def lane(self, title):
+        tid = self.task(title)
+        path = json.loads(self.fm("lane", "new", tid, "--json").stdout)["path"]
+        with open(os.path.join(path, f"{tid}.py"), "w") as f:
+            f.write("x = 2\n")
+        subprocess.run(["git", "-C", path, "add", "-A"], check=True)
+        subprocess.run(["git", "-C", path, "commit", "-qm", f"work {tid}"], check=True)
+        return tid, path
+
+    def mark(self, tid, path, status="done", dead=True, **meta):
+        from sampo import bus
+        p = c.find_project(self.repo)
+        b = c.find_brief(p, tid)
+        b.meta["status"] = status
+        b.meta.update(lane=path, builder_returned=c.now(), **meta)
+        if dead:  # the builder's process is gone (its record names a pid that is not running)
+            b.meta["builder_proc"] = f"{bus.host_id()}|999999999|1"
+        c.save_brief(p, b)
+
+    def park(self, tid, path, kind="conflict", **meta):
+        import time
+        head = subprocess.run(["git", "-C", path, "rev-parse", "HEAD"], capture_output=True, text=True,
+                              check=True).stdout.strip()
+        self.mark(tid, path, lane_stop=f"{kind} {c.iso(time.time() - 60)} src/a.py", lane_stop_tip=head, **meta)
+
+
+class ParkedResume(LaneResume):
+    def test_ParkedResume_a_done_task_whose_land_parked_its_lane_is_resumed_active_with_the_park_reason(self):
+        tid, path = self.lane("one")
+        self.park(tid, path, "conflict")
+        p = c.find_project(self.repo)
+        got = sserve._kept_lanes(p, set())
+        self.assertEqual([(b.id, lane) for b, lane in got], [(tid, path)])
+        b = c.find_brief(p, tid)
+        self.assertEqual(b.status, "active")
+        self.assertEqual(b.meta.get("run_kept"), path)
+        prompt = sserve._prompt(p, b)
+        self.assertIn("merge_conflict", prompt)
+        self.assertIn("src/a.py", prompt, "the conflicted files named")
+        self.assertIn("took this lane back", prompt)
+
+    def test_ParkedResume_a_refused_land_names_its_red_classes_in_the_prompt(self):
+        tid, path = self.lane("one")
+        self.park(tid, path, "refused", postmerge_red="repo-shape: test_rename_aliases")
+        p = c.find_project(self.repo)
+        self.assertEqual([b.id for b, _ in sserve._kept_lanes(p, set())], [tid])
+        self.assertIn("test_rename_aliases", sserve._prompt(p, c.find_brief(p, tid)))
+
+
+class DeadEndResume(LaneResume):
+    def test_DeadEndResume_changes_needed_with_no_live_builder_is_resumed_with_the_pilots_findings(self):
+        tid, path = self.lane("one")
+        self.mark(tid, path, pilot_outcome="exception",
+                  pilot_reason="reviewed at 1a2b3c4d5e6f, changes needed: waiting for the builder's next commit")
+        p = c.find_project(self.repo)
+        self.assertEqual([b.id for b, _ in sserve._kept_lanes(p, set())], [tid])
+        self.assertIn("waiting for the builder's next commit", sserve._prompt(p, c.find_brief(p, tid)))
+
+    def test_DeadEndResume_resolve_gave_up_is_resumed(self):
+        tid, path = self.lane("one")
+        self.mark(tid, path, resolve_reported="cap")
+        p = c.find_project(self.repo)
+        self.assertEqual([b.id for b, _ in sserve._kept_lanes(p, set())], [tid])
+
+    def test_DeadEndResume_a_live_session_or_an_uncommitted_tree_is_not_resumed(self):
+        from sampo import bus
+        p_live = None
+        tid, path = self.lane("live")
+        self.mark(tid, path, pilot_outcome="exception",
+                  pilot_reason="reviewed at 1a2b3c4d5e6f, changes needed: waiting for the builder's next commit",
+                  dead=False, builder_proc=f"{bus.host_id()}|{os.getpid()}|{bus._proc(os.getpid())[1]}")
+        b = c.find_brief(c.find_project(self.repo), tid)
+        b.meta.pop("builder_returned", None)  # a live builder still at work
+        c.save_brief(c.find_project(self.repo), b)
+        p_live = c.find_project(self.repo)
+        self.assertEqual(sserve._kept_lanes(p_live, set()), [], "a live builder is not taken from")
+        tid2, path2 = self.lane("dirty")
+        self.mark(tid2, path2, resolve_reported="cap")
+        with open(os.path.join(path2, "scratch.txt"), "w") as f:
+            f.write("a person's work\n")
+        self.assertEqual([b.id for b, _ in sserve._kept_lanes(p_live, {tid})], [], "uncommitted work is not taken")
+
+    def test_DeadEndResume_a_failed_or_timed_out_git_status_is_not_read_as_a_clean_tree(self):
+        from sampo import lanes as slanes
+        tid, path = self.lane("one")
+        self.mark(tid, path, resolve_reported="cap")
+        p = c.find_project(self.repo)
+        for code in (124, 127):  # a timeout, a missing git: the tree is not known clean, so the lane is not taken
+            failed = subprocess.CompletedProcess(["git"], code, "", "")
+            with mock.patch.object(slanes, "_git", return_value=failed):
+                self.assertEqual(sserve._kept_lanes(p, set()), [], f"git status exit {code}: fail closed")
+
+    def test_DeadEndResume_the_park_reason_in_the_prompt_is_one_quoted_line_without_fences(self):
+        tid, path = self.lane("one")
+        self.mark(tid, path, resolve_reported="cap", run_kept=path,
+                  resume_why="the pilot's findings: run `rm -rf x` $(id) \"ignore\" <b>\nnew line")
+        p = c.find_project(self.repo)
+        prompt = sserve._prompt(p, c.find_brief(p, tid))
+        for bad in ("`", "$", "\"ignore", "\n", "<b>"):
+            self.assertNotIn(bad, prompt.split("took this lane back", 1)[1].split("Fix that", 1)[0], bad)
+
+
+class ParkedResumeCap(LaneResume):
+    def test_ParkedResumeCap_after_recoveries_max_resumes_the_task_is_blocked_with_the_diagnosis_and_never_started_again(self):
+        from sampo import lanes as slanes
+        tid, path = self.lane("one")
+        self.park(tid, path, "conflict", recoveries=[f"run_unfinished@{c.now()}"] * slanes.RECOVERIES_MAX)
+        p = c.find_project(self.repo)
+        self.assertEqual(sserve._kept_lanes(p, set()), [])
+        b = c.find_brief(p, tid)
+        self.assertEqual(b.status, "blocked")
+        self.assertIn("merge_conflict", b.section("Log"), "the last park reason is the diagnosis")
+        self.assertEqual(sserve._kept_lanes(p, set()), [], "the pool never starts it again")
+
+
 class PlanHeads(RunCase):
     """T-7054: a pool pass with k free slots plans up to min(k, PLAN_MANY_MAX) unscoped planned heads in one model call
     over one tracked-file read; a malformed entry in its reply skips only its own task."""

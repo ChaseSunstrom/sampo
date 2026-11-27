@@ -371,6 +371,7 @@ def _settle(p, tid, res, served, tip=None):
             # before the verb: never the tip read after it (a commit that landed meanwhile was not reviewed); the land asks again
             b.meta["pilot_done_tip"] = tip or ""
             b.meta["pilot_outcome"] = str(res["outcome"])[:20]
+            b.meta["pilot_reason"] = re.sub(r"[\x00-\x1f]", " ", str(res.get("why") or ""))[:300]  # T-7110: this run's reason, not a stale one
             b.meta["pilot_done_at"] = c.now()  # T-6966: when it settled: an exception is asked again after a cooldown
             if res["outcome"] == "exception":
                 tries = exception_tries(b.meta, tip) + 1  # counted before the tip is stamped: the count is per tip

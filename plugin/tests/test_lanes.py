@@ -3882,6 +3882,23 @@ class LaneRecovery(ForemanTestCase):
             self.assertIn(moved, waiting, proc)
             self.assertNotIn(stuck, waiting, proc)
 
+    def test_ParkedFresh_a_parked_lane_with_a_commit_past_its_park_awaits_its_merge_at_quiet_zero(self):
+        """T-7110: a lane the land parked (conflict) that got a new commit after the park is looked at on the pilot's next
+        pass: it awaits a merge at quiet 0 (not after the 30-minute quiet window)."""
+        from sampo import lanes as slanes
+        p = c.find_project(self.repo)
+        self.stall_env()
+        for kind in ("conflict", "refused"):
+            tid, path = self.finished_builder(wip=f"resolved-{kind}.py")
+            tip = self.git("rev-parse", "HEAD", cwd=path).strip()
+            self.mark(tid, kind, ago=60, lane_stop_tip=tip)
+            with open(os.path.join(path, f"resolved-{kind}.py"), "w") as f:
+                f.write("x = 2\n")
+            self.git("add", "-A", cwd=path)
+            self.git("commit", "-qm", "resolved after the park", cwd=path)
+            waiting = slanes.awaiting_merge(p, c.load_briefs(p), fresh=True)  # the pilot's default quiet window
+            self.assertIn(tid, waiting, f"{kind}: a commit past the park awaits its merge at once")
+
     def test_a_recovered_lane_carries_no_report_marks_so_its_new_builder_keeps_the_quiet_rule(self):
         """T-5850 review: resume's reset clears accepted_at, builder_returned and reviewed_tip with the rest of the old
         builder's marks; else a park during the NEW builder's work would be taken at once."""

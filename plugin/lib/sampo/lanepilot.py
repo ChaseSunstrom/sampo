@@ -1920,13 +1920,15 @@ def _spend_retry(p, b, tip):
     cli.mutate(p, b.id, put, "pilot_retry_spent", {"tip": tip[:12], "code": cur})
 
 
-def _record_outcome(p, tid, outcome):
+def _record_outcome(p, tid, outcome, reason=""):
     """T-6226: the brief's pilot_outcome is the outcome of the last pilot run here (the sweep records it too, not only
-    pilotsig's settle)."""
+    pilotsig's settle). T-7110: its reason too (pilot_reason), so the queue runner can tell a dead end it resumes."""
     from sampo import cli
+    said = re.sub(r"[\x00-\x1f]", " ", str(reason or ""))[:300]
 
     def put(x):
         x.meta["pilot_outcome"] = str(outcome)[:20]
+        x.meta["pilot_reason"] = said
     cli.mutate(p, tid, put, "pilot_outcome", {"outcome": str(outcome)[:20]})
 
 
@@ -2527,7 +2529,7 @@ def _sweep(p, main, top):
     for row in batch:  # a child records its own outcome; the sweep records only the rows it made for a child that gave none
         if row["tid"] in made:
             with contextlib.suppress(Exception):
-                _record_outcome(p, row["tid"], row["outcome"])
+                _record_outcome(p, row["tid"], row["outcome"], row.get("reason"))
     return batch
 
 
@@ -2541,7 +2543,7 @@ def _in_process(p, tid, main, run):
         row = _crashed(tid, e)
     if run is pilot and row.get("ran"):
         with contextlib.suppress(Exception):
-            _record_outcome(p, tid, row["outcome"])
+            _record_outcome(p, tid, row["outcome"], row.get("reason"))
     return row
 
 

@@ -903,11 +903,49 @@ def _kept_lanes(p, skip):
         pass
     got = []
     for b in c.load_briefs(p):
+        if b.id in skip:
+            continue
         path = b.meta.get("run_kept") or (logged.get(b.id) if logged.get(b.id) == b.meta.get("lane") else None)
-        if (path and b.id not in skip and b.status in ("active", "planned") and os.path.isdir(path)
+        if (path and b.status in ("active", "planned") and os.path.isdir(path)
                 and len(slanes._recoveries(b)) < slanes.RECOVERIES_MAX and _lane_has_work(p, path)):
             got.append((b, path))
+            continue
+        why = slanes.resume_cause(p, b)  # T-7110: a land park or a pilot's dead end, whatever the task's status
+        if not why:
+            continue
+        if len(slanes._recoveries(b)) >= slanes.RECOVERIES_MAX:
+            _block_capped(p, b.id, why)  # the diagnosis is the task's block; the pool never starts it again
+            continue
+        fresh = _set_resume(p, b.id, why)
+        got.append((fresh, fresh.meta["lane"]))
     return got
+
+
+def _set_resume(p, tid, why):
+    """T-7110: a done task whose lane the queue runner takes back is active again, its lane kept (run_kept) and the park
+    reason with its findings on the brief for the resumed session's prompt (_prompt)."""
+    from sampo import cli
+
+    def put(x):
+        if x.status in c.CLOSED:
+            x.meta["status"] = "active"
+        x.meta["run_kept"] = x.meta.get("lane")
+        x.meta["resume_why"] = why[:600]
+    cli.mutate(p, tid, put, "resume_park", {"why": why[:200]})
+    return c.find_brief(p, tid)
+
+
+def _block_capped(p, tid, why):
+    """T-7110: a lane the queue runner resumed RECOVERIES_MAX times with the same park or dead end is blocked, its last
+    reason and findings as the diagnosis (a person or fm task unblock takes it from there)."""
+    from sampo import cli
+    from sampo import lanes as slanes
+
+    def put(x):
+        x.meta["status"] = "blocked"
+        x.meta["resume_why"] = why[:600]
+        x.append_log(f"blocked: {why[:400]} (resumed {slanes.RECOVERIES_MAX} times by the queue runner: no more resumes)")
+    cli.mutate(p, tid, put, "resume_capped", {"why": why[:200]})
 
 
 def _mark_resume(p, tid, path):
@@ -1363,6 +1401,10 @@ def _prompt(p, b):
     again = (" Your lane already holds a previous session's uncommitted work on it (that session ran out of time or "
              "stopped): read git status and git diff first, keep what is good, and finish from there."
              if b.meta.get("run_kept") else "")  # T-6442
+    if b.meta.get("run_kept") and b.meta.get("resume_why"):  # T-7110: the park or dead end the queue runner resumes it for
+        # brief text is data: one quoted line, no fences or markup the pilot copied from repo content (findings, test names)
+        why = re.sub(r"[\x00-\x1f\"`'$<>\\{}\[\]|;&]", " ", str(b.meta["resume_why"]))[:600]
+        again += f" The queue runner took this lane back because {why}. Fix that in this lane, commit, and finish the task again."
     return (f"Sampo worker (fm run): work task {b.id} (titled \"{title}\") until it is done, following the Sampo rules.{again} "
             f"Autonomy is full: never ask; decide with your default and record it (fm decide). If it can't be "
             f"finished, record why with fm task block {b.id} \"<why>\". Next: {nxt}")
