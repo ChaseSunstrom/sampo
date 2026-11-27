@@ -172,6 +172,16 @@ class Night(ForemanTestCase):
         self.assertIsNone(job)
         self.assertIn("queue", [s["name"] for s in out["skipped"]])  # too small a budget for it
 
+    def test_no_lead_drill_job_only_with_a_ready_small_task(self):  # T-5771
+        def job():
+            out = json.loads(self.fm("night", "--dry-run", "--only", "no-lead drill", "--json").stdout)
+            return next((j for j in out["jobs"] if j["name"] == "no-lead drill"), None)
+        self.assertIsNone(job())  # empty queue
+        self.fm("task", "new", "Big", "--type", "FEATURE", "--tier", "L", "--ac", "ok :: true", "--step", "s")
+        self.assertIsNone(job())  # L is never drilled
+        self.fm("task", "new", "Small", "--type", "FEATURE", "--tier", "S", "--ac", "ok :: true", "--step", "s")
+        self.assertEqual(job()["argv"][:3], ["drill", "no-lead", "--task"])  # pinned to the task the queue then skips
+
     def test_a_night_records_the_tasks_the_queue_closed_and_the_digest_says_so(self):  # T-1046
         import argparse
         from unittest import mock

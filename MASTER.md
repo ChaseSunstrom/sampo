@@ -151,6 +151,7 @@ One line per module, so two changes to different modules never touch the same li
 - `fmdojo` (T-1608: `sampo dojo [--rounds N] [--seed S] [--quiz]`, a drill for… [→ files-lib-5](docs/map/files-lib-5.md)
 - `fmdoors` (T-2342, Mission 5 #8; T-2424: _ambiguous also reads rival_split, so… [→ files-lib-5](docs/map/files-lib-5.md)
 - `fmdraft` (T-1062: `sampo draft`, a headless claude drafts the top queued S… [→ files-lib-5](docs/map/files-lib-5.md)
+- `sampo drill no-lead` (T-5771: `[--task ID] [--dry-run] [--json]`), the no-lead… [→ files-lib-5](docs/map/files-lib-5.md)
 - `fmdrill` (T-1669: `sampo drill [--seed N] [--faults 3-7]`), a scripted day… [→ files-lib-5](docs/map/files-lib-5.md)
 - `fmspar` (T-3281: `sampo spar`), the nightly hook fuzz: mutated payloads through every hook… [→ files-lib-5](docs/map/files-lib-5.md)
 - `fmeco` (`sampo projects --sweep`, `sampo adopt`, `sampo inbox gh`… [→ files-lib-5](docs/map/files-lib-5.md)

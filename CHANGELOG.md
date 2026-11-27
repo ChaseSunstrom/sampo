@@ -15,6 +15,7 @@
 - Kalevala gen now snapshots the held-out scorecard and long-horizon row into the manifest and setup.md, select records the before/after in select.md and lineage, and each tower's pack names the weakest rows (T-5037).
 - Builders return their report as the final message at most 3000 characters, and a Write of a report file is refused with that shape (T-6162).
 - The lane pilot judges a declined fix round with one read-only reviewer: an upheld decline accepts the lane; a rejected one keeps changes_asked with the judge's reason (T-6570).
+- sampo drill no-lead runs one real queued S task headless under SAMPO_NO_LEAD=1, files each point that needed the lead as a deduped no-lead task, runs nightly, and sampo status counts the open stops (T-5771).
 - The review pilot now serves a lane whose task was closed inside the lane but not yet landed, so these lanes stop waiting forever at 'lane pilot: not started' (T-7414).
 - sampo measure cpu-per-lane reports CPU core-minutes per merged lane per day by bucket (tests, closes, gates, behind, unattributed) with turns and tokens per lane from existing records, a sampo status line, a cpu_per_lane target row for the ranking, and a Measured gain section on pipeline tasks at close (T-5736).
 - `sampo card admit DIR...` admits card folders written by any agent (a reused Haiku subagent, a local model, a person) into the authored store through cardauthor's confined gate, with a ledger row, and a repeat admit changes nothing (T-5886).

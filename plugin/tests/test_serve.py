@@ -371,6 +371,15 @@ class Run(RunCase):
         self.run_fm()
         self.assertEqual(len([l for l in self.called().splitlines() if l.startswith("claude ")]), 3)
 
+    def test_task_works_only_the_named_task_and_skip_leaves_one_alone(self):  # T-5771
+        a, b, d = self.task("one"), self.task("two"), self.task("three")
+        self.stub("claude", self.finisher)
+        out = self.run_fm("--task", b).stdout
+        p = c.find_project(self.repo)
+        self.assertEqual([c.find_brief(p, x).status for x in (a, b, d)], ["planned", "done", "planned"], out)
+        self.run_fm("--skip", a)
+        self.assertEqual([c.find_brief(p, x).status for x in (a, d)], ["planned", "done"])
+
     def test_tasks_waiting_on_the_user_are_skipped(self):
         a, b = self.task("one"), self.task("two")
         self.fm_ask(a, "publish")

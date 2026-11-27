@@ -2235,6 +2235,8 @@ def cmd_run(args):
         return _run_all(args)
     _inhibit()
     p = cli.resolve(args)
+    if getattr(args, "task", None) and not c.find_brief(p, args.task):
+        raise cli.UsageError(f"no task {args.task} in {p.slug}")
     if _sandbox_wanted(p, args):  # T-1086: no working sandbox means no run, never a silently open one
         if not _sandbox_available():
             raise c.PolicyError("the sandbox is on but this host can't run it (needs bubblewrap that starts, plus "
@@ -2252,6 +2254,8 @@ def cmd_run(args):
         os.replace(log, log + ".1")
 
     def block(tid, msg):  # T-0955: blocked with the reason, so the next fm run takes the next task instead; fm task
+        from sampo import drill  # T-5771: under SAMPO_NO_LEAD a block waits for the lead's unblock: a recorded stop
+        drill.lead_stop(p, "block", f"fm run blocked a task: {msg}", tid)
         try:  # block itself, so the pause snapshot and the eval case (T-0734) come with it
             r = _fm(p.root, "task", "block", tid, f"fm run: {msg}", timeout=120)
             if r.returncode:
@@ -2268,6 +2272,10 @@ def cmd_run(args):
 
     models = _models(p, args)
     finished, skip, told, sessions, fails = 0, set(), set(), {}, 0  # fails: unfinished sessions in a row (T-0434)
+    if getattr(args, "task", None):  # T-5771: this one task and no other (the no-lead drill's run): the rest are skipped
+        skip = {x.id for x in c.load_briefs(p) if x.id != args.task}
+        args.parallel = 1
+    skip.update(getattr(args, "skip", None) or [])  # T-5771: tasks another job of the night works (a skipped id never runs)
     budget, step = args.wait * 3600, WAIT_FIRST  # usage-limit waiting left for this run, and the next wait
     cap, run_usd, capped = getattr(args, "max_usd", None), 0.0, False
     stall_usd, since_close, stalled_usd = getattr(args, "stall_usd", None), 0.0, False  # T-2669

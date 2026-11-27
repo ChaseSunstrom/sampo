@@ -30,7 +30,7 @@ LAND_POLL_S = 30  # T-4278: how often the wait looks at the land's lock
 HEAVY = ("evolve", "bench", "exam", "sentinel")  # T-4278: a replayed session, exam arms or a bisect's test suites: by a
 # job's first word; such a job never starts while a land runs
 _LEASE = None  # T-0921: the open lock file of a running night
-NAMES = ("scout", "dream", "spar", "cold files", "guard cases", "steer checks", "compost", "consolidate", "sentinel", "moons grow", "moons funnel", "cards grow", "model bench", "long exam", "next request", "smoke", "pre-plan", "model lesion", "second session", "landscape", "research debt", "court", "evolve candidate", "queue", "draft", "kalevala rounds", "fits", "headroom", "census")
+NAMES = ("scout", "dream", "spar", "cold files", "guard cases", "steer checks", "compost", "consolidate", "sentinel", "moons grow", "moons funnel", "cards grow", "model bench", "long exam", "next request", "smoke", "pre-plan", "model lesion", "second session", "landscape", "research debt", "court", "evolve candidate", "no-lead drill", "queue", "draft", "kalevala rounds", "fits", "headroom", "census")
 
 
 GENERATORS = ("moons grow", "moons funnel", "cards grow", "headroom", "census")  # T-3296: the bulk CPU users; they take the project lock only briefly per row; T-3328: headroom's git log and local-model calls, at idle too; T-5239: census parses every module (~10 s of CPU)
@@ -185,9 +185,14 @@ def jobs(p, warn=None):
                                                  f"{max(0.1, est / 4):.2f}"], est))
     briefs = c.load_briefs(p)
     state = {b.id: b.status for b in briefs}
+    from sampo import drill  # T-5771: one real queued S task, run with the lead's tool calls forbidden
+    drilled = drill.ready_s(p)
+    if drilled:  # pinned to this task, which the queue job below then leaves alone
+        out.append(("no-lead drill", ["drill", "no-lead", "--task", drilled.id], budget.estimate("run", 1, 0.5)))
     if any(b.tier in ("S", "M") and all(state.get(d) in c.CLOSED for d in c._deps(b))
            for b in c.order_queue(briefs)[0]):  # T-1046: an unblocked small task is waiting: fm run works it
-        out.append(("queue", ["run", "--fit", "--max", "2", "--wait", "0"], budget.estimate("run", 2, 0.5)))
+        out.append(("queue", ["run", "--fit", "--max", "2", "--wait", "0"] + (["--skip", drilled.id] if drilled else []),
+                    budget.estimate("run", 2, 0.5)))
     from sampo import fits  # T-3499: free: the read-only verbs whose situation holds, and the plain reports
     out += [(f"fits {v}", [v], 0.0) for v in fits.due(p, briefs, time.time())]
     top = draft._top(p)

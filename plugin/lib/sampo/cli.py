@@ -222,6 +222,11 @@ def cmd_state(args):
             sd["self_running"] = triggers.self_running(p)
         except Exception:
             pass
+        try:  # T-5771: the open tasks a lead-less night run filed; the number that falls as each gap is closed
+            from sampo import drill
+            sd["no_lead"] = drill.open_stops(p)
+        except Exception:
+            pass
         try:  # T-4201: what the user is still waiting on; folds the concerns ledger, so never a status bar's poll
             from sampo import concerns
             sd["concerns"] = concerns.summary(p)
@@ -256,6 +261,9 @@ def cmd_state(args):
                     print(line)
             except Exception:
                 pass
+            if sd.get("no_lead"):  # T-5771
+                from sampo import drill
+                print(drill.status_line(p))
             try:  # T-5712: the misses summary, on its own line; a failed misses read never costs the status
                 from sampo import selfaware
                 line = selfaware.status_line(p)
@@ -5645,13 +5653,17 @@ def _focus_refusal(p, target):
         raise UsageError(f"{target.id} is {target.status}")
     if target.meta.get("lane_only") and not p.lane and not target.meta.get("lane"):
         # T-2355: a queue- or lane-routed trigger's work lands on a branch; once briefed, main focuses it to close
-        raise c.PolicyError(f"{target.id} came from a trigger routed to the queue or a lane: it starts in a lane, "
-                            f"never on main: sampo lane brief {target.id}")
+        e = c.PolicyError(f"{target.id} came from a trigger routed to the queue or a lane: it starts in a lane, "
+                          f"never on main: sampo lane brief {target.id}")
+        e.lead_only = True  # T-5771: a lane is the lead's to brief
+        raise e
     gaps = [] if target.status in ("active", "verifying") else c.plan_gaps(target, c.effective_autonomy(p), p.root)
     if gaps:
         c.log_plan_gate_refused(p, gaps, task=target.id, where="focus")  # T-5887
-        raise c.PolicyError(f"{target.id} isn't planned enough to start: missing {', '.join(gaps)} "
-                            f"(sampo task set/ac/step, or /sampo:intake; sampo next says what's next)")
+        e = c.PolicyError(f"{target.id} isn't planned enough to start: missing {', '.join(gaps)} "
+                          f"(sampo task set/ac/step, or /sampo:intake; sampo next says what's next)")
+        e.lead_only = True  # T-5771: a plan is the lead's to write
+        raise e
     if c.held_elsewhere(target, p.lane):  # T-0134: one checkout works a task at a time
         where = target.meta.get("lane") or "the main checkout"
         raise c.PolicyError(f"{target.id} is held by {'lane ' if target.meta.get('lane') else ''}{where}: work on it "
@@ -6308,6 +6320,13 @@ def cmd_ask(args):
     import fmguard
     p = resolve(args)
     cats = list(dict.fromkeys(args.categories))
+    from sampo import drill
+    if drill.no_lead_active():  # T-5771: nobody is there to put the question to the user: a stop, filed
+        drill.lead_stop(p, "ask", f"asks the user for {', '.join(cats)}: {args.why}", getattr(args, "id", None))
+        e = c.PolicyError("no-lead run: sampo ask puts a question to the user through the lead; the stop is recorded and "
+                          "filed as a no-lead task. Carry on without it")
+        e.lead_only = True  # recorded above, under its own point: main's refusal hook leaves a "no-lead run:" text alone
+        raise e
     bad = [x for x in cats if x not in fmguard.CATEGORIES or x in fmguard.NOT_AUTHORIZABLE]
     if bad:
         ok = [x for x in fmguard.CATEGORIES if x not in fmguard.NOT_AUTHORIZABLE]
@@ -12263,6 +12282,12 @@ def _build_parser(only=None):
             "home with faults planted mid-day (torn ledger and journal, stale lock, broken lane, corrupt state file, "
             "unreadable file); passes only when sampo fsck or sampo verify-ledger finds each or the day heals it, and "
             "nothing crashed. Your own home is never touched (T-1669)")
+    s.add_argument("mode", nargs="?", choices=["no-lead"], help="no-lead: instead, run one ready S task with the lead's tool "
+                   "calls forbidden (SAMPO_NO_LEAD=1: headless sampo run, the lane's review and land, the close); each point "
+                   "that needed the lead is filed once as a task tagged no-lead, and sampo status counts the open ones "
+                   "(the night runs it; T-5771)")
+    s.add_argument("--task", metavar="ID", help="no-lead: this task instead of the next ready S task")
+    s.add_argument("--dry-run", action="store_true", help="no-lead: name the task, run nothing")
     s.add_argument("--seed", type=int, help="replay this plan (default: from the clock; the report names it)")
     s.add_argument("--faults", type=int, default=3, help="how many kinds to plant at once, 3 to 7 (default 3)")
     s.add_argument("--restore", nargs="?", const="", metavar="NAME",
@@ -13442,6 +13467,9 @@ def _build_parser(only=None):
                                                            "its own lane, a rolling pool merged back when gated and clean (max 3, or "
                                                            "sampo lane max N up to 100)")
     s.add_argument("--timeout", type=float, default=60, help="minutes per session")
+    s.add_argument("--task", metavar="ID", help="work this one task and no other (the no-lead drill's run, T-5771)")
+    s.add_argument("--skip", metavar="ID", action="append", default=[], help="leave this task alone this run (repeatable; "
+                                                                             "the night's queue skips the drill's task)")
     s.add_argument("--max-usd", type=float, help="stop starting tasks once this run's measured spend reaches it "
                                                  "(one at a time; T-1046)")
     s.add_argument("--stall-usd", type=float, metavar="USD", help="stop starting tasks once the run has spent this "
@@ -13826,6 +13854,21 @@ def _now_sampo():
     print("fm is now sampo: `sampo <command>` runs the same commands (fm stays as its alias)", file=sys.stderr)
 
 
+def _no_lead_refusal(args, e):
+    """T-5771: under SAMPO_NO_LEAD=1 a refusal only the lead can answer is a point the run waited for it: recorded, and
+    filed once as a no-lead task. The refusal says so itself (PolicyError.lead_only, set where the plan gate, a lane
+    brief or ask raise it); a text that names a lead verb (a lane accept, the main thread) is the fallback for the rest.
+    Never costs the refusal itself."""
+    try:
+        from sampo import drill
+        if drill.no_lead_active() and not str(e).startswith("no-lead run:") and (
+                getattr(e, "lead_only", False) or drill.LEAD_VERB.search(str(e))):
+            p = resolve(args, create=False)
+            drill.lead_stop(p, "refusal", f"{getattr(args, 'verb', None) or args.cmd}: {e}", getattr(args, "id", None))
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def main(argv=None):
     if argv is None:  # a command line, not an in-process call (the hooks)
         _now_sampo()
@@ -13870,6 +13913,7 @@ def main(argv=None):
         return rc if isinstance(rc, int) else 0  # evidence --run / check pass on the command's exit code
     except c.PolicyError as e:
         print(f"sampo: refused: {e}", file=sys.stderr)
+        _no_lead_refusal(args, e)
         print(f"Next: {e.then or 'sampo next'}", file=sys.stderr)  # T-2653: the one required action, which names what the
         _turn_lost("refused_command", (argv or [""])[0], str(e))  # T-5731: the turn this refusal cost the lead (the verb)
         return 2  # refusal waits on; T-4606: a refusal that knows the command says it

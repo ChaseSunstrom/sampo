@@ -96,6 +96,7 @@ OPERATOR_SWITCHES.add("TOWER_GAP")  # T-3504: the tower-update push gap; a test 
 OPERATOR_SWITCHES.add("TEST_RUN_ID")  # T-4268: the check's id for its gate's record; a nested run in a class never gets it
 OPERATOR_SWITCHES.add("RUN_ORIGIN")  # T-6006: who started this run (land, verify, ship, probe); a class's own run names its own
 OPERATOR_SWITCHES.add("CACHE_FULL")  # T-5482: a whole run skips its cached classes (the train and the behind verify set it); never a test's
+OPERATOR_SWITCHES.add("NO_LEAD")  # T-5771: the no-lead drill's switch (SAMPO_NO_LEAD=1); a drill test sets its own, a class never inherits it
 OPERATOR_SWITCHES.add("HOLD_JOBS")  # T-5465: how many lane holds run at once; the operator's knob, a test sets its own
 OPERATOR_SWITCHES.add("SHAPE_BATCH_WALL_S")  # T-5380: a shape batch's wall in seconds; the operator's, a test passes its own
 OPERATOR_SWITCHES.add("PILOT_FIX_ROUNDS")  # T-5707: FOREMAN_PILOT_FIX_ROUNDS=1 or 2 sets the lane pilot's fix rounds; a test sets its own

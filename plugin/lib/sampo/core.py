@@ -248,6 +248,7 @@ SENSITIVE_MODES = {"default", "manual", "acceptEdits", "plan", "dontAsk"}
 class PolicyError(Exception):
     """A state change Sampo refuses on principle (e.g. done without evidence). Exit code 2."""
     then = None  # T-4606: the one command to run next, when the refusal knows it (the Next: line says it)
+    lead_only = False  # T-5771: set where only the lead can answer it (the plan gate, a lane brief): the no-lead drill's stop
 
 
 class LockTimeout(Exception):
