@@ -7145,6 +7145,8 @@ def _accept_gaps(b, path, main, rows, counted=(), p=None, tier_out=None):
     from sampo import lanes
     tree = c.worktree_id(path)
     base = c.task_base(main, b)  # the close reads the same start point: a task with none is judged on its audits alone
+    if base:  # T-7292: once the lane merged trunk, its own diff starts at their merge-base: trunk's code isn't its change
+        base = c.lane_base(path, b) or base
     # T-6168 review: a task whose start is pruned (or never kept) is read against main for the speed gate, so a hook-path
     # child can't pass by its base being gone; the audit side keeps the no-base rule
     from sampo import foresight

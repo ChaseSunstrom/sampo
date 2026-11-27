@@ -500,6 +500,31 @@ class MergeTip(AcceptCase):
         self.accept(tid)
         self.assertIsNone(self.spawned[0]["since"])
 
+    def hook_child(self, cwd, msg):
+        os.makedirs(os.path.join(cwd, "plugin", "hooks"), exist_ok=True)
+        with open(os.path.join(cwd, "plugin", "hooks", "probe.py"), "w") as f:
+            f.write("import subprocess\nout = subprocess.run(['true'])\n")
+        subprocess.run(["git", "-C", cwd, "add", "plugin/hooks/probe.py"], check=True, capture_output=True)
+        subprocess.run(["git", "-C", cwd, "commit", "-qm", msg], check=True, capture_output=True)
+
+    def test_trunks_own_hook_child_merged_in_never_blocks_the_lane(self):  # T-7292
+        tid = self.a_lane(1)
+        lane = os.path.join(self.tmp, "lane1")
+        self.hook_child(self.repo, "trunk adds a hook child")
+        subprocess.run(["git", "-C", lane, "merge", "-q", "--no-ff", "-m", "merge main", "main"], check=True,
+                       capture_output=True, env=dict(os.environ, GIT_AUTHOR_DATE=OLD, GIT_COMMITTER_DATE=OLD))
+        try:
+            self.accept(tid)
+        except c.PolicyError as e:
+            self.assertNotIn("hook path blocks accept", str(e),
+                             "the child came in with trunk's merge: it is trunk's, not this lane's change")
+
+    def test_the_lanes_own_hook_child_still_blocks_after_a_trunk_merge(self):  # T-7292
+        tid, lane = self.merged_lane()
+        self.hook_child(lane, "lane adds a hook child")
+        with self.assertRaisesRegex(c.PolicyError, "hook path blocks accept"):
+            self.accept(tid)
+
     def test_the_since_rides_the_started_checks_command_line(self):  # merge_tip
         tid, _ = self.merged_lane()
         argv = train._check_argv(self.brief(tid), "abc123")
