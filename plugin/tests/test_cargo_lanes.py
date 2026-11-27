@@ -479,6 +479,66 @@ class TheGateRunsDoNotShareAFolder(RustProject):
         self.assertRegex(os.path.basename(d2), c.GATE_PRIVATE.pattern)
         self.assertFalse(os.path.lexists(d2), "the second run's folder is gone with its command")
 
+    def inc(self, root, env=None):
+        code, out = c.run_command(root, "echo INC=${CARGO_INCREMENTAL-unset}", timeout=60,
+                                  env={"PATH": os.environ["PATH"], **(env or {})})
+        self.assertEqual(code, 0, out)
+        return out.split("INC=")[1].split()[0]
+
+    def test_a_throwaway_run_builds_without_incremental_and_a_lanes_run_is_unchanged(self):
+        """T-4968: a gate's checkout is new each run, so cargo's incremental folders only pile up (26 GB of kith's 39 GB
+        gate folder); the caller's own choice still wins, and a lane's run is left as it was."""
+        wt = self.throwaway("fm-verify-incr")
+        self.assertEqual(self.inc(wt), "0")
+        self.assertEqual(self.inc(wt, {"CARGO_INCREMENTAL": "1"}), "1", "the caller's choice wins")
+        with c.cargo_gate_slot(self.gate):  # busy: the run builds in a private folder, still a throwaway run
+            self.assertEqual(self.inc(wt), "0")
+        self.assertEqual(self.inc(self.wt("T-22")), "unset")
+
+    def gate_files(self):
+        keep = os.path.join(self.gate, "debug", "deps", "keep.rlib")
+        write(keep, "k")
+        incs = [os.path.join(self.gate, *p, "incremental", "s-1", "x.o")
+                for p in (("debug",), ("release",), ("x86_64-unknown-linux-musl", "debug"))]
+        for f in incs:
+            write(f, "i")
+        return keep, [os.path.dirname(os.path.dirname(f)) for f in incs]
+
+    def test_the_run_holding_the_stable_folder_removes_its_leftover_incremental_folders(self):
+        keep, incs = self.gate_files()
+        outside = os.path.join(self.tmp, "elsewhere")
+        write(os.path.join(outside, "incremental", "precious"), "p")
+        os.symlink(outside, os.path.join(self.gate, "linked"))  # gate/linked/incremental resolves outside: never touched
+        code, out = c.run_command(self.throwaway("fm-verify-trim"), "true", timeout=60, env={"PATH": os.environ["PATH"]})
+        self.assertEqual(code, 0, out)
+        self.assertEqual([p for p in incs if os.path.lexists(p)], [])
+        self.assertTrue(os.path.isfile(keep), "the warm build stays")
+        self.assertTrue(os.path.isfile(os.path.join(outside, "incremental", "precious")))
+        self.assertTrue(os.path.islink(os.path.join(self.gate, "linked")))
+
+    def test_a_run_in_a_private_folder_leaves_the_stable_one_alone(self):
+        keep, incs = self.gate_files()
+        with c.cargo_gate_slot(self.gate):  # another run holds the stable folder
+            code, out = c.run_command(self.throwaway("fm-verify-busy"), "true", timeout=60,
+                                      env={"PATH": os.environ["PATH"]})
+        self.assertEqual(code, 0, out)
+        self.assertEqual([p for p in incs if not os.path.isdir(p)], [], "only the holder trims it")
+
+    def test_over_half_the_lane_cap_the_holder_empties_the_stable_folder(self):
+        """T-4968: the over-cap rule spared a folder used in the last hour, and gates use it every hour, so it only grew
+        (a build per run in deps): the run holding its lock is its only user, so that run holds it to half the cap."""
+        big = os.path.join(self.gate, "debug", "deps", "kithd-0123456789abcdef")
+        write(big, "x" * 40000)
+        os.environ[c.CARGO_CAP_VAR] = "1000000"
+        c.run_command(self.throwaway("fm-verify-small"), "true", timeout=60, env={"PATH": os.environ["PATH"]})
+        self.assertTrue(os.path.isfile(big), "under half the cap: kept warm")
+        os.environ[c.CARGO_CAP_VAR] = "40000"
+        code, out = c.run_command(self.throwaway("fm-verify-big"), "echo DIR=$CARGO_TARGET_DIR", timeout=60,
+                                  env={"PATH": os.environ["PATH"]})
+        self.assertEqual(code, 0, out)
+        self.assertFalse(os.path.lexists(big), "over half the cap: emptied before the build")
+        self.assertEqual(out.split("DIR=")[1].split()[0], self.gate, "and the run still builds in the stable folder")
+
     def test_a_run_in_a_lane_takes_no_gate_lock(self):
         lane = self.wt("T-21")
         code, out = c.run_command(lane, "echo DIR=$CARGO_TARGET_DIR", timeout=60, env={"PATH": os.environ["PATH"]})

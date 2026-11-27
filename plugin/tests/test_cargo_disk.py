@@ -918,6 +918,25 @@ class TheGateFolders(RustCase):
         self.assertFalse(r["removed"])
         self.assertTrue(os.path.isfile(keep))
 
+    def test_a_gate_folder_too_slow_to_size_in_time_is_left_whatever_its_size(self):
+        gate = c.cargo_gate_dir(self.slug)
+        self.fake(os.path.join(gate, "debug", "deps", "x.rlib"), 1)
+        with unittest.mock.patch.object(c, "GATE_SIZE_S", 60.0):
+            c.trim_gate(gate, cap=1 << 40)
+        self.assertTrue(os.path.isdir(gate), "control: sized in time and under the cap, it stays")
+        with unittest.mock.patch.object(c, "GATE_SIZE_S", -1.0):  # the walk passes its deadline at once
+            c.trim_gate(gate, cap=1)  # a size it can't read is not an over-share size: a small folder stays
+        self.assertTrue(os.path.isdir(gate), "a walk too slow to size leaves the folder alone")
+
+    def test_a_gate_folder_over_the_share_is_emptied_when_sized(self):
+        gate = c.cargo_gate_dir(self.slug)
+        self.fake(os.path.join(gate, "debug", "deps", "x.rlib"), 1)
+        with unittest.mock.patch.object(c, "GATE_SIZE_S", 60.0):
+            c.trim_gate(gate, cap=1 << 40)  # control: under the share, it stays
+            self.assertTrue(os.path.isdir(gate))
+            c.trim_gate(gate, cap=1)  # sized, and over half the cap: emptied
+        self.assertFalse(os.path.exists(gate))
+
     def test_tidy_names_it_and_apply_removes_it_with_the_reason_in_the_line(self):
         from sampo import tidy
         gate = self.stable(15 * 24)

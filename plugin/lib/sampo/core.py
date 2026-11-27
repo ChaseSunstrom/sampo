@@ -2320,7 +2320,8 @@ def cargo_gate_dir(slug):
     finds it busy builds into a private gate-p<pid>-<hex> folder that goes when its command ends. Neither name matches
     lanes.LANE_FOLDER (what the prune, the orphan sweep and every removal accept). `sampo tidy` removes this folder
     when no run or process holds it and it is unused for 14 days or over the lane cap, and a private folder whose run
-    died (tidy, and the prune a lane start or focus runs)."""
+    died (tidy, and the prune a lane start or focus runs). The run that takes the lock trims it first (trim_gate,
+    T-4968), since a project that gates every hour is never an hour unused."""
     return os.path.join(cargo_lanes_base(slug), CARGO_GATE)
 
 
@@ -2365,6 +2366,45 @@ def cargo_gate_slot(gate, touch=True):
     finally:
         if GATE_PRIVATE.match(os.path.basename(private)) and os.path.dirname(private) == base:
             shutil.rmtree(private, ignore_errors=True)  # its own exact path: a link inside goes as a link
+
+
+GATE_SHARE = 2  # T-4968: the stable gate folder may hold this fraction (1/GATE_SHARE) of the lane cap before its holder empties it
+GATE_SIZE_S = 3.0  # the sizing's budget: a folder that can't be sized in time is left (trim_gate)
+
+
+def trim_gate(gate, cap=None):
+    """T-4968: hold the gate's stable cargo folder to a bound, called only by the run that holds its lock (cargo_gate_slot:
+    no other Sampo run is in it). The over-cap rule of `sampo tidy` spares a folder used in the last hour, and a project's
+    gates use it every hour, so kith's grew to 39 GB: 26 GB of incremental folders (its checkouts are made fresh each run;
+    run_command now builds them with CARGO_INCREMENTAL=0) and a build of each workspace crate per run in deps. So: the
+    leftover <profile>/incremental and <triple>/<profile>/incremental folders go, and the whole folder is emptied when it
+    is sized and holds more than 1/GATE_SHARE of the lane cap (core.cargo_cap_bytes), costing the next build its warm
+    start. Exact paths only: never a link, never a path that resolves outside the folder (a link inside goes as a link).
+    A folder that can't be sized within GATE_SIZE_S is left as it is: an unknown size is not an over-share size.
+    Never raises."""
+    from sampo import lanes  # lazy: lanes imports this module
+    try:
+        if os.path.islink(gate) or not os.path.isdir(gate):
+            return
+        real = os.path.realpath(gate) + os.sep
+        found = []
+        for e in os.scandir(gate):
+            if not e.is_dir(follow_symlinks=False):
+                continue
+            found.append(os.path.join(e.path, "incremental"))
+            with contextlib.suppress(OSError), os.scandir(e.path) as sub:
+                found += [os.path.join(s.path, "incremental") for s in sub if s.is_dir(follow_symlinks=False)]
+        for path in found:
+            if os.path.isdir(path) and not os.path.islink(path) and os.path.realpath(path).startswith(real):
+                shutil.rmtree(path, ignore_errors=True)
+        # ponytail: the walk's own clock (dir_bytes, WALK_CHECK_EVERY) bounds each run's wait at GATE_SIZE_S. A walk that
+        # runs out is unknown, not over the share: the folder is left (the incremental folders above already went). Ceiling:
+        # a folder over the share is emptied only once a walk fits; add a size cache keyed on the folder's mtime if needed.
+        size = lanes.dir_bytes(gate, time.monotonic() + GATE_SIZE_S)
+        if size is not None and size > (cargo_cap_bytes() if cap is None else cap) // GATE_SHARE:
+            shutil.rmtree(gate, ignore_errors=True)
+    except Exception:
+        return
 
 
 def _head_detached(root):
@@ -3170,7 +3210,9 @@ def run_command(root, cmd, timeout=600, env=None, stdin=None, priority=False, ni
         # T-4764: a throwaway worktree's run builds into the gate's stable folder only while it holds that folder's lock
         # for the whole command; a run that finds it busy (a post-merge verify beside a ship) gets a private one, gone after.
         # A killed Sampo process frees the lock while its children may still run (accepted residual)
-        with cargo_gate_slot(gate) as folder:
+        with cargo_gate_slot(gate) as folder:  # (CARGO_INCREMENTAL=0 comes from cargo_lane_env above, T-4984)
+            if folder == gate:
+                trim_gate(gate)
             return _run_bash(root, cmd, {**env, CARGO_VAR: folder}, stdin, niced, timeout, watch, watch_every, argv0,
                              pipefail)
     return _run_bash(root, cmd, env, stdin, niced, timeout, watch, watch_every, argv0, pipefail)
