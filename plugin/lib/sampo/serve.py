@@ -1096,6 +1096,50 @@ def _new_lane(p, tid):
         time.sleep(1 + i)
 
 
+LANE_START_RUN_S = 120.0  # T-7244: the runner's own lane start, before the session: minutes under load, not the hook's 10 s
+BUSY_STARTS_MAX = 3  # T-7244: lane starts of one task that time out or meet a busy lock in a run before it waits out the run
+
+
+def _start_in_lane(p, tid, path):
+    """T-7244: `sampo lane start TID` run by the runner in the task's lane before its session, as the lane's own
+    pre-claim (session lane-TID), so the session's first call finds the start recorded and never runs its own (the
+    hook's child is capped at 10 s and timed out under load, wasting the session). Returns (kind, why): ("", "") when
+    started (its words kept for the session's first call, as SubagentStart keeps them); ("refused", why) when a gate
+    refused it (lanes.start recorded start_refused); ("busy", why) when it timed out, met a busy lock or could not run:
+    the host's state, not the task's."""
+    from sampo import hooks
+    try:
+        proc = subprocess.Popen([sys.executable, FM_BIN, "lane", "start", tid], cwd=path, stdin=subprocess.DEVNULL,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, errors="replace",
+                                start_new_session=True,
+                                env=dict(os.environ, FOREMAN_SESSION_ID=f"lane-{tid}", SAMPO_LANE_CHILD="1"))
+    except OSError as e:
+        return "busy", f"could not run: {e}"
+    try:
+        out, err = proc.communicate(timeout=LANE_START_RUN_S)
+    except subprocess.TimeoutExpired:
+        c.kill_group(proc, 15)  # TERM first: git removes its index.lock on TERM, not on KILL
+        try:
+            proc.communicate(timeout=hooks.LANE_START_GRACE_S)
+        except subprocess.TimeoutExpired:
+            c.kill_group(proc)
+            proc.communicate()
+            hooks._locks_left_by_kill(path)
+        return "busy", f"did not finish in {LANE_START_RUN_S:g} s"
+    b = c.find_brief(p, tid)
+    if proc.returncode == 0 or (b is not None and b.meta.get("lane_started")):
+        words = c.plain_lines((out or "").strip())
+        if words:
+            hooks._start_words(p, c.git_root(path) or path,
+                               f"Sampo started your lane for {tid} (you run no start call):\n{words}")
+        return "", ""
+    refused = c.plain(str((b.meta.get("start_refused") if b is not None else "") or ""))  # review: gate text is data
+    if refused:
+        return "refused", refused
+    last = (c.plain((err or out or "").strip()).splitlines() or [""])[-1] if (err or out or "").strip() else ""
+    return "busy", c.fit(last, 300) if last else f"exit {proc.returncode}"
+
+
 def _kept_lanes(p, skip):
     """T-6442: (brief, lane path) for each open task an earlier fm run left in its lane with work (run_kept on the brief),
     still under the recovery cap: the pool resumes these in the same worktree before it starts new tasks. T-6444: a lane
@@ -1210,6 +1254,29 @@ def _run_pool(p, args, models, log, skip, told, fit, n, left, fails=0):
                 print(f"{b.id}: no lane ({made.stderr.strip()[:200]}); skipped this run", flush=True)
                 return True
             path = lanes[b.id] = json.loads(made.stdout)["path"]
+        if not (kept and b.meta.get("lane_started")):  # T-7244: the runner starts the lane, not the session's 10 s hook
+            kind, why = _start_in_lane(p, b.id, path)
+            if kind:
+                if not kept and not _lane_has_work(p, path):
+                    _fm(p.root, "lane", "rm", b.id)  # a retry or a later run makes it again
+                    lanes.pop(b.id, None)
+                if kind == "busy":
+                    busy_starts[b.id] = busy_starts.get(b.id, 0) + 1
+                    if busy_starts[b.id] < BUSY_STARTS_MAX:
+                        print(f"{b.id}: its lane start is busy ({why}); asked again shortly", flush=True)
+                        return False  # the host's state, not the task's: it keeps its place, as for load
+                    skip.add(b.id)
+                    print(f"{b.id}: its lane start was busy {BUSY_STARTS_MAX} times ({why}); held this run", flush=True)
+                    return True
+                skip.add(b.id)  # refused: the gate's own reason blocks it, and no session is spent on it
+                print(f"{b.id}: lane start refused: blocked ({why})", flush=True)
+                try:
+                    r = _fm(p.root, "task", "block", b.id, f"fm run: its lane start was refused: {why}", timeout=120)
+                    if r.returncode:
+                        print(f"fm run: couldn't block {b.id}: {(r.stderr or r.stdout).strip()[-200:]}", file=sys.stderr)
+                except (OSError, subprocess.SubprocessError) as e:
+                    print(f"fm run: couldn't block {b.id}: {e}", file=sys.stderr)
+                return True
         out = tempfile.TemporaryFile("w+", errors="replace")
         try:
             proc = subprocess.Popen(_session_cmd(p, b, args, _routed(p, b, models, args)), cwd=path, stdout=out,
@@ -1278,9 +1345,9 @@ def _run_pool(p, args, models, log, skip, told, fit, n, left, fails=0):
         # session that left nothing is a miss: a lane kept with work (resumed now, by a later run, or landed by the
         # pilot) is progress and ends the row as a done task does, else 3 builders that stop before their close end
         # the run and every live lane drains (the runner exited 1 every 20 to 60 min, 70% of its slot time idle)
-        if worked and resume:  # T-7053: a lane kept with work that a later run resumes is progress, as a done task is
-            fails = 0
-        elif not hit and not refused:  # a kept lane not resumed (blocked, recoveries spent) is a miss, as before
+        if worked:  # T-7244: a lane kept with work is progress, resumed or not (blocked, recoveries spent): the pilot
+            fails = 0  # or a person lands it; counting it ended the pool, and every live lane with it, twice an hour
+        elif not hit and not refused:
             fails += 1
         if resume:
             resumes.append((_mark_resume(p, tid, path), path))
@@ -1310,6 +1377,7 @@ def _run_pool(p, args, models, log, skip, told, fit, n, left, fails=0):
     last_held = ""  # T-6487: the last hold-back tally printed
     unlanded, idle = set(), 0  # unlanded: finished tasks whose lane was kept, not merged: what waits on them waits on
     resumes, resumed = [], set()  # T-6442: (brief, kept lane) to start again in place; tasks resumed this run
+    busy_starts = {}  # T-7244: task -> its lane starts this run that timed out or met a busy lock
     phases, first_seen, planned = {}, {}, set()  # T-6434: each lane's phase seconds; T-6426: heads planned this run
     gapped = {}  # T-7148: {task id: when the planning pass left it unscoped}; _replan_due frees it again
     retry_note = f"planned again in {PLAN_RETRY // 60} min, or once it has a scope"
@@ -1330,7 +1398,10 @@ def _run_pool(p, args, models, log, skip, told, fit, n, left, fails=0):
                 while resumes and room > 0:  # T-6442: before any new task, in the lane that holds its work
                     rb, rpath = resumes.pop(0)
                     print(f"{rb.id}: resuming in its lane {rpath}", flush=True)
-                    start(rb, rpath)
+                    if not start(rb, rpath):  # T-7244: its lane start was busy: resumed after the next wakeup
+                        resumes.insert(0, (rb, rpath))
+                        deferred = True
+                        break
                     room -= 1
                 unmerged = {b.id for b in running} | unlanded  # "done" is not landed: its dependents start on a stale base
                 every = c.load_briefs(p)
@@ -1341,7 +1412,7 @@ def _run_pool(p, args, models, log, skip, told, fit, n, left, fails=0):
                 waiting = {b.id for b in every if unmerged & set(c._deps(b))}
                 skip.update(b.id for b in every if unlanded & set(c._deps(b)))  # kept, not merged: held for the run
                 avoid = skip | {b.id for b in running} | done_ids | waiting | resumed
-                head = _next_runnable(p, avoid, told, fit) if room > 0 else None
+                head = _next_runnable(p, avoid, told, fit) if room > 0 and not deferred else None
                 if head:
                     first_seen.setdefault(head.id, time.monotonic())  # T-6434: its wait starts when it first heads the queue
                 batch = _batch(p, head, avoid, room, running) if head else []
@@ -1651,7 +1722,8 @@ def _prompt(p, b):
              if b.meta.get("run_kept") else "")  # T-6442
     if b.meta.get("run_kept") and b.meta.get("resume_why"):  # T-7110: the park or dead end the queue runner resumes it for
         # brief text is data: one quoted line, no fences or markup the pilot copied from repo content (findings, test names)
-        why = re.sub(r"[\x00-\x1f\"`'$<>\\{}\[\]|;&]", " ", str(b.meta["resume_why"]))[:600]
+        # T-7203: an apostrophe stays: the prompt is one argv item (no shell), and the pilot's prose reads "builder's"
+        why = re.sub(r"[\x00-\x1f\"`$<>\\{}\[\]|;&]", " ", str(b.meta["resume_why"]))[:600]
         again += f" The queue runner took this lane back because {why}. Fix that in this lane, commit, and finish the task again."
     return (f"Sampo worker (fm run): work task {b.id} (titled \"{title}\") until it is done, following the Sampo rules.{again} "
             f"Autonomy is full: never ask; decide with your default and record it (fm decide). If it can't be "
@@ -1898,8 +1970,11 @@ def cmd_run(args):
             break
         width = min(args.parallel, _pool_cap(p), args.max - finished)
         batch = _batch(p, b, skip, width) if b else []
+        # T-7259: under --parallel a head no lane takes (a plan gap) goes to the pool, which skips it naming the gap and
+        # runs the rest; alone it would run in the main checkout, past the gate every lane start applies
+        gapped = bool(b and width > 1 and not serving and _lane_gaps(p, b, c.effective_autonomy(p)))
         beat(p, "run", args.timeout * 60, " ".join(x.id for x in batch) or " ".join(x.id for x, _ in kept))
-        if kept or len(batch) > 1 or serving:  # T-0167: independent tasks at once, each in its lane, merged back one by one
+        if kept or len(batch) > 1 or serving or gapped:  # T-0167: independent tasks at once, each in its lane, merged back one by one
             if args.parallel > width < args.max - finished:
                 print(f"lanes at once: {width} (fm lane max N raises it, up to 100)", flush=True)
             try:  # T-3294: a rolling pool: the next task starts when any lane ends

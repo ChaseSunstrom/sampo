@@ -254,7 +254,7 @@ class Parallel(ForemanTestCase):
         self.assertNotEqual(self.fm("lane", "max", "101", check=False).returncode, 0)
         self.assertEqual(serve._pool_cap(p), 100, "a refused number changes nothing")
 
-    def run_pool(self, integrate, n=2, left=3, skip=None, new_lane=None):
+    def run_pool(self, integrate, n=2, left=3, skip=None, new_lane=None, start_in_lane=None):
         """serve._run_pool in-process on the stub claude, with `integrate` standing in for the merge. (finished, out)"""
         import contextlib
         import io
@@ -269,6 +269,8 @@ class Parallel(ForemanTestCase):
             st.enter_context(mock.patch.object(serve, "_integrate", integrate))
             if new_lane:
                 st.enter_context(mock.patch.object(serve, "_new_lane", new_lane))
+            if start_in_lane:
+                st.enter_context(mock.patch.object(serve, "_start_in_lane", start_in_lane))
             st.enter_context(contextlib.redirect_stdout(buf))
             res = serve._run_pool(p, SimpleNamespace(timeout=1), {}, os.path.join(self.tmp, "run.log"),
                                   set() if skip is None else skip, set(), False, n, left)
@@ -347,6 +349,48 @@ class Parallel(ForemanTestCase):
                 self.run_pool(self.slow_merge(0), skip=skip, new_lane=busy)
         self.assertIn("stayed loaded", str(e.exception))
         self.assertEqual(skip, set())
+
+    def test_a_busy_lane_start_is_asked_again_and_the_task_runs(self):
+        # T-7244: a lane start that times out under load is the host's state, not the task's: no block, no session
+        # spent on a lane the hook could not start, and the next ask runs it
+        from unittest import mock
+        from sampo import core as c
+        from sampo import serve
+        self.task("one", "work-T-0001.txt")
+        calls = []
+
+        def start_in_lane(p, tid, path):
+            calls.append(tid)
+            return ("busy", "did not finish in 120 s") if len(calls) == 1 else real(p, tid, path)
+        real, skip = serve._start_in_lane, set()
+        with mock.patch.object(serve, "LOAD_RETRY_S", 0.1):
+            done, out = self.run_pool(self.slow_merge(0), n=2, left=1, skip=skip, start_in_lane=start_in_lane)
+        self.assertIn("T-0001: its lane start is busy (did not finish in 120 s); asked again shortly", out)
+        self.assertEqual((done, skip, len(calls)), (1, set(), 2), out)
+        self.assertEqual([ln.split()[1] for ln in self.sessions() if ln.startswith("start")], ["T-0001"],
+                         "one session, on the start that ran")
+        self.assertNotEqual(c.find_brief(c.find_project(self.repo), "T-0001").status, "blocked", out)
+
+    def test_a_lane_start_that_stays_busy_is_held_this_run_never_blocked(self):
+        from unittest import mock
+        from sampo import core as c
+        from sampo import serve
+        self.task("one", "work-T-0001.txt")
+        calls = []
+
+        def busy(p, tid, path):
+            calls.append(tid)
+            return "busy", "lock busy"
+        skip = set()
+        with mock.patch.object(serve, "LOAD_RETRY_S", 0.05):
+            done, out = self.run_pool(self.slow_merge(0), skip=skip, start_in_lane=busy)
+        self.assertIn(f"T-0001: its lane start was busy {serve.BUSY_STARTS_MAX} times (lock busy); held this run", out)
+        self.assertEqual((done, skip, len(calls)), (0, {"T-0001"}, serve.BUSY_STARTS_MAX), out)
+        self.assertFalse([ln for ln in self.sessions() if ln.startswith("start")], "no session on a lane that never started")
+        p = c.find_project(self.repo)
+        b = c.find_brief(p, "T-0001")
+        self.assertEqual(b.status, "planned", out)
+        self.assertFalse(b.meta.get("lane"), "the empty lane each busy start made is removed")
 
     def test_a_merge_that_raises_is_kept_and_the_others_go_on(self):
         # review: one bad merge must not kill every session; a task that waits on it is held, and only landed ones count

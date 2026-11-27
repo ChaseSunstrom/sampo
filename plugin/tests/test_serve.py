@@ -3,6 +3,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 from unittest import mock
 
 from helpers import FM, ForemanTestCase, git_repo, read_text
@@ -648,27 +649,56 @@ class PlanGate(RunCase):  # T-7053: the pool takes only what core.plan_gaps lets
 
 
 class RefusedStartBlocks(RunCase):  # T-7053: a lane start refused by a gate blocks the task with that gate's reason, uncounted
-    def test_a_refused_lane_start_blocks_each_task_with_its_reason_and_never_trips_the_breaker(self):
-        from helpers import valid_m_plan
-        interpretation, plan = valid_m_plan()
-        ids = [json.loads(self.fm("task", "new", f"Refused {i}", "--type", "FEATURE", "--tier", "M", "--interpretation",
-                                  interpretation, "--approach", plan, "--ac", "works :: true", "--step", "fix it",
-                                  "--scope", "x.py", "--json").stdout)["id"] for i in range(sserve.FAILS_MAX + 1)]
-        fm = f"{sys.executable} {FM}"
-        # a session whose plan is spoiled after the pool picked it, then starts its lane: the start's gate refuses it
-        spoil = (f'{fm} task set $FOREMAN_DRIVE_TASK --section "Approach (options → choice → why)" --text "pending" '
-                 f'>/dev/null 2>&1\n{fm} lane start $FOREMAN_DRIVE_TASK\n')
-        self.fm("serve", env=self.env())
-        self.stub("claude", spoil)
-        out = self.run_fm(check=False).stdout
+    def test_a_refused_lane_start_blocks_each_task_with_its_reason_before_any_session(self):
+        # T-7244: the runner starts each lane itself; a gate's refusal (here: the lane is behind its brief's base) blocks
+        # the task with that reason and spends no session on it, and FAILS_MAX + 1 of them never stop the run
+        from sampo import lanes as slanes
+        ids = [json.loads(self.fm("task", "new", f"Refused {i}", "--type", "FIX", "--tier", "S", "--ac", "works :: true",
+                                  "--step", "fix it", "--scope", f"r{i}.py", "--json").stdout)["id"]
+               for i in range(sserve.FAILS_MAX + 1)]
         p = c.find_project(self.repo)
+        tree = subprocess.run(["git", "-C", self.repo, "rev-parse", "HEAD^{tree}"], capture_output=True, text=True,
+                              check=True).stdout.strip()
+        ahead = subprocess.run(["git", "-C", self.repo, "commit-tree", tree, "-p", "HEAD", "-m", "ahead"],
+                               capture_output=True, text=True, check=True).stdout.strip()  # no branch moves
+        os.makedirs(os.path.join(p.dir, "audits"), exist_ok=True)
+        for tid in ids:
+            with open(os.path.join(p.dir, "audits", f"{tid}.builder.md"), "w") as f:
+                f.write(f"# {tid}\n{slanes.CONTRACT_HEADING}- Start from the main checkout's commit {ahead}.\n")
+        self.fm("serve", env=self.env())
+        self.stub("claude", self.finisher)
+        r = self.run_fm(check=False)
+        out = r.stdout + r.stderr
         for tid in ids:
             b = c.find_brief(p, tid)
             self.assertEqual(b.status, "blocked", out)
             self.assertIn("lane start was refused", b.section("Log"), out)  # the block's reason is on its Log
-            self.assertIn("Approach", b.section("Log"), out)
+            self.assertIn("behind", b.section("Log"), out)
         self.assertNotIn("breaker", out.lower())
-        self.assertEqual(len([l for l in self.called().splitlines() if l.startswith("claude ")]), len(ids))
+        self.assertNotIn("in a row ended unfinished", out)
+        self.assertEqual([l for l in self.called().splitlines() if l.startswith("claude ")], [], out)
+
+    def test_kept_lanes_with_work_that_are_not_resumed_never_stop_the_run(self):
+        # T-7244: a builder that commits its work, then blocks its task (stuck, its diagnosis written): its lane is kept
+        # with the work and not resumed. Each counted as a miss, so FAILS_MAX in a row ended the pool and every live lane
+        ids = [json.loads(self.fm("task", "new", f"Stuck {i}", "--type", "FIX", "--tier", "S", "--ac", "works :: true",
+                                  "--step", "fix it", "--scope", f"s{i}.py", "--json").stdout)["id"]
+               for i in range(sserve.FAILS_MAX + 2)]
+        fm = f"{sys.executable} {FM}"
+        work = ('t=$FOREMAN_DRIVE_TASK\necho "$t $$" >> "work-$t.txt"\ngit add "work-$t.txt"\n'
+                f'git commit -qm "work $t" >/dev/null 2>&1\n{fm} task block $t "stuck: diagnosis" >/dev/null 2>&1\n'
+                'true\n')
+        self.fm("serve", env=self.env())
+        self.stub("claude", work)
+        r = self.run_fm("--parallel", "1", check=False)
+        out = r.stdout + r.stderr
+        self.assertNotIn("in a row ended unfinished", out)
+        self.assertEqual(len([l for l in self.called().splitlines() if l.startswith("claude ")]), len(ids), out)
+        p = c.find_project(self.repo)
+        for tid in ids:
+            b = c.find_brief(p, tid)
+            self.assertEqual(b.status, "blocked", out)
+            self.assertTrue(b.meta.get("lane_started"), out)  # the runner started each lane before its session
 
     def test_sessions_that_stop_unfinished_with_work_in_their_lanes_never_stop_the_run(self):
         # a builder that commits its work and stops before its close (it can't close a builder's task in a lane) left
@@ -687,7 +717,59 @@ class RefusedStartBlocks(RunCase):  # T-7053: a lane start refused by a gate blo
         p = c.find_project(self.repo)
         for tid in ids:
             self.assertNotEqual(c.find_brief(p, tid).status, "blocked", out)  # kept with its work, not blocked
-            self.assertIn(f"{tid} not finished in its lane (planned, exit 0); lane kept with its work", out)
+            # active: the runner's own lane start focused it before the session (T-7244)
+            self.assertIn(f"{tid} not finished in its lane (active, exit 0); lane kept with its work", out)
+
+
+class StartInLane(ServeCase):
+    """T-7244: the runner's own lane start, run in the lane before the session."""
+
+    def lane(self, tid):
+        return json.loads(self.fm("lane", "new", tid, "--json").stdout)["path"]
+
+    def environ(self):
+        return mock.patch.dict(os.environ, dict(self.env(), FOREMAN_HOME=self.home, FOREMAN_INHIBITED="1"))
+
+    def test_a_start_that_runs_is_recorded_and_its_words_kept_for_the_first_call(self):
+        from sampo import hooks
+        tid = json.loads(self.fm("task", "new", "Go", "--type", "FIX", "--tier", "S", "--ac", "works :: true", "--step",
+                                 "fix it", "--scope", "g.py", "--json").stdout)["id"]
+        path = self.lane(tid)
+        p = c.find_project(self.repo)
+        with self.environ():
+            self.assertEqual(sserve._start_in_lane(p, tid, path), ("", ""))
+        self.assertTrue(c.find_brief(p, tid).meta.get("lane_started"))
+        self.assertIn(f"Sampo started your lane for {tid}", hooks._start_words(p, path))
+
+    def test_a_gate_refusal_comes_back_as_refused_with_its_reason(self):
+        from helpers import valid_m_plan
+        interpretation, plan = valid_m_plan()
+        tid = json.loads(self.fm("task", "new", "Plan", "--type", "FEATURE", "--tier", "M", "--interpretation",
+                                 interpretation, "--approach", plan, "--ac", "works :: true", "--step", "fix it",
+                                 "--scope", "x.py", "--json").stdout)["id"]
+        path = self.lane(tid)
+        self.fm("task", "set", tid, "--section", "Approach (options → choice → why)", "--text", "pending")
+        p = c.find_project(self.repo)
+        with self.environ():
+            kind, why = sserve._start_in_lane(p, tid, path)
+        self.assertEqual(kind, "refused", why)
+        self.assertIn("Approach", why)
+        b = c.find_brief(p, tid)
+        self.assertTrue(b.meta.get("start_refused"))
+        self.assertFalse(b.meta.get("lane_started"))
+
+    def test_a_start_that_hangs_is_busy_and_killed(self):
+        hang = os.path.join(self.tmp, "hang.py")
+        with open(hang, "w") as f:
+            f.write("import time\ntime.sleep(30)\n")
+        p = c.find_project(self.repo)
+        t0 = time.monotonic()
+        with self.environ(), mock.patch.object(sserve, "FM_BIN", hang), \
+                mock.patch.object(sserve, "LANE_START_RUN_S", 0.5):
+            kind, why = sserve._start_in_lane(p, "T-0001", self.repo)
+        self.assertEqual(kind, "busy")
+        self.assertIn("did not finish", why)
+        self.assertLess(time.monotonic() - t0, 10)
 
 
 class LaneFiles(ForemanTestCase):
