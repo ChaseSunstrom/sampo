@@ -119,5 +119,20 @@
     "Draw a diagram of how the parts of this repo connect",
     "Show a dashboard of this repo's real parts: services, queues, jobs",
     "Draw an architecture overview of the real parts as panels"
+  ],
+  "train-triage": [
+    "The merge train left lane T-12 out, what do I do with its red classes",
+    "A land left a lane out and its gates are red, merge main and requeue it",
+    "Triage the merge train: classify the red classes and requeue the lane"
+  ],
+  "hand-close": [
+    "The land says a lane is left for a hand close, fill its close fields and finish it",
+    "Hand close T-40: record fresh audits and finish the task",
+    "Close out the lane the land left for a hand close"
+  ],
+  "safe-rename": [
+    "Rename the sampo command to a new name and keep the old one working",
+    "We are renaming the env var, migrate the data with backups",
+    "Rename this module and its folder without breaking users"
   ]
 }

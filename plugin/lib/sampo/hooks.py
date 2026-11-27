@@ -3611,6 +3611,51 @@ def _by_hand_note(pl):
     return c.fit(f"Sampo: that call starts a routine; `sampo do {name}` runs it all in one call ({about}).", 380)
 
 
+_OUT_SKILLS = (  # T-3857: (skill, the words a land prints for a lane it left out), loaded at the moment they print
+    ("train-triage", re.compile(r"\bleft out T-\d+:|\bparked T-\d+: (?:its merge turns the (?:repo-shape )?(?:gates|classes) red|conflicts with )")),
+    ("hand-close", re.compile(r"\b(?:left for a hand close|hand close) T-\d+:")),
+)
+_OUT_CMD = re.compile(  # a land behind a `cd x &&`, env or VAR=… prefix, or a path to sampo/fm, is still that command
+    r"\s*(?:(?:cd\s+\S+\s*(?:&&|;)\s*)?(?:env\s+|[A-Za-z_]\w*=\S*\s+)*(?:\S*/)?(?:sampo|fm)\s+lane\s+(?:land|train|merge)\b"
+    r"|(?:tail|cat)\b[^|;&]*\bland\.log\b)")
+_OUT_NOTE = {
+    "train-triage": "Sampo: a land left a lane out (its merge turned the gates red, or it conflicts). Load "
+                    "`Skill sampo:train-triage` and follow it.",
+    "hand-close": "Sampo: a lane is left for a hand close. Load `Skill sampo:hand-close` and follow it.",
+}
+
+
+def _output_skills(tool, ti, resp):
+    """T-3857: the skills a sampo lane command's own output (or a Read of land.log, which a detached land writes to)
+    calls for, in _OUT_SKILLS order. Only those count: a grep or an echo that shows the same words routes nothing."""
+    if not isinstance(ti, dict) or not resp:
+        return []
+    if tool == "Read":
+        path = ti.get("file_path")
+        if not isinstance(path, str) or not path.endswith("land.log"):
+            return []
+    elif tool == "Bash":
+        cmd = ti.get("command")
+        if not isinstance(cmd, str) or not _OUT_CMD.match(cmd):
+            return []
+    else:
+        return []
+    if isinstance(resp, dict):
+        f = resp.get("file") if isinstance(resp.get("file"), dict) else {}
+        text = " ".join(str(v or "") for v in (resp.get("stdout"), resp.get("stderr"), resp.get("content"), f.get("content")))
+    else:
+        text = str(resp)
+    return [name for name, rx in _OUT_SKILLS if rx.search(text)]
+
+
+def _output_note(pl, ti):
+    """T-3857: one line per skill a land's output calls for, once per session per skill (_first_time), so a re-read of
+    an old land.log does not repeat it."""
+    sid = pl.get("session_id")
+    names = [n for n in _output_skills(pl.get("tool_name"), ti, pl.get("tool_response")) if _first_time(sid, "out-" + n)]
+    return "\n".join(_OUT_NOTE[n] for n in names)
+
+
 def _skill_once(sid, hint, peek=False):
     """T-1697: a SKILL_FOR hint the first time this session (since its last start or compaction) is told it, else "";
     peek: whether it would be, without marking it told."""
@@ -7248,10 +7293,11 @@ def _post_tool_use(pl, ok=True):
         if m:
             _event({"kind": "bg_start", "session_id": pl.get("session_id"), "id": m.group(1), "agent": True})
     nav = _nav_note(pl, ti) if ok and p else None  # T-5592: before the Bash branch, so every call counts in its window
-    if ok and p and tool == "Bash":
+    routed = _output_note(pl, ti) if ok and tool in ("Bash", "Read") else ""  # T-3857: a land's left-out or hand-close line
+    if ok and p and tool == "Bash":  # loads its skill at the moment it prints
         _grant_prompted(pl, p)
         routine = _by_hand_note(pl)  # T-3923: read first, so the session's last call is kept whatever _bash_touches says
-        note = "\n\n".join(filter(None, [_bash_touches(pl, p), routine, nav]))
+        note = "\n\n".join(filter(None, [routed, _bash_touches(pl, p), routine, nav]))
         if note:
             return {"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": note}}
     if ok and p and tool in FILE_TOOLS:
@@ -7278,7 +7324,7 @@ def _post_tool_use(pl, ok=True):
         note = _generated_note(pl, path) or (_thrash_note(pl, p, act, path) if act else None)
         if note:
             return {"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": note}}
-    note = "\n\n".join(filter(None, [_big_read_note(pl, ti) if ok and tool == "Read" else None, nav]))
+    note = "\n\n".join(filter(None, [routed, _big_read_note(pl, ti) if ok and tool == "Read" else None, nav]))
     return {"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": note}} if note else None
 
 

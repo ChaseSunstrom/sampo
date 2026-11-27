@@ -15,7 +15,8 @@ from test_hooks import HookCase  # T-6310: LeadContextBudget runs the real PostT
 
 SKILLS = ["intake", "next", "resume", "status", "capture", "tidy", "doctor", "reflect", "improve", "playbooks", "brainstorm",
           "directions", "design-extract", "ui-design", "genesis", "initiative", "readme-visuals",
-          "skill-writing", "problem-solving", "coverage", "board-panels"]  # T-3855: the category skills, loaded by prompt words, plan stage, failures; T-3733: board-panels
+          "skill-writing", "problem-solving", "coverage", "board-panels",
+          "train-triage", "hand-close", "safe-rename"]  # T-3855: the category skills, loaded by prompt words, plan stage, failures; T-3733: board-panels; T-3857: the three by-hand procedures
 CATEGORY_SKILLS = ("skill-writing", "problem-solving", "coverage")
 # everything else Claude may start itself when the user asks in plain words; design-extract: the 2,000-character
 # listing has no room for it, so Claude reaches its verbs through the directions skill and the UI playbooks (T-1507)
@@ -203,10 +204,11 @@ class Skills(unittest.TestCase):
     def test_the_listing_foreman_adds_stays_small(self):
         # T-1253: Claude Code 2.1.304 sends the skill listing again after every compaction, so Foreman's share of it
         # (model-visible skill and command descriptions, workflow descriptions) is paid once per compaction
-        self.assertLessEqual(listing_bytes(), 2600, "Foreman's part of the skill listing")  # T-1700/T-1701/T-2072: the job skills
+        self.assertLessEqual(listing_bytes(), 3000, "Foreman's part of the skill listing")  # T-1700/T-1701/T-2072: the job skills
         # T-3703: readme-visuals (+110): a README gets its figures unasked
         # T-3855: skill-writing, problem-solving, coverage (+303): each a 100-character router line
         # T-3733: board-panels (+101): a diagram or dashboard is planned from the repo's parts unasked
+        # T-3857: train-triage, hand-close, safe-rename (+~360): a land's left-out line and a hand close load them
 
     def test_the_category_skills_keep_their_core_first_and_stay_short(self):
         # T-3855: a hook may load only the head of a skill, so the core sits in the first 3,000 characters and the
@@ -225,6 +227,15 @@ class Skills(unittest.TestCase):
                 self.assertGreater(after, 0, "the core is a section that something follows")
                 self.assertLessEqual(after, 3000, "the core ends inside the first 3,000 characters")
                 self.assertEqual(fm_mention_problems(body.replace("`sampo ", "`fm ")), [], "names only verbs that exist")
+
+    def test_the_by_hand_skills_name_only_verbs_that_exist(self):
+        # T-3857 review: train-triage, hand-close and safe-rename are in no verb check above (their core sits past the
+        # category shape), so each one's `sampo VERB` mentions are checked here with the same shared checker
+        for name in ("train-triage", "hand-close", "safe-rename"):
+            with self.subTest(skill=name):
+                meta, body = frontmatter(os.path.join(PLUGIN, "skills", name, "SKILL.md"))
+                self.assertEqual(meta.get("name"), name)
+                self.assertEqual(sampo_mention_problems(body), [], "names only verbs that exist")
 
     def test_the_rules_carry_the_reply_format_and_stay_small(self):
         # T-1279: the rules ride once a session; the output style's reminder rode every turn
