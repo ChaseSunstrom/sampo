@@ -20,6 +20,7 @@
 - The queue runner waits up to 5 minutes for the project lock instead of 5 seconds, so a land holding it no longer stops the runner and every live builder (T-7195).
 - Lens reviewers fail closed on refused reads: a denied Read or Grep is retried once, then a failed run; a bare changes-needed is repaired; embedded audits files are labelled (T-7418).
 - The lane pilot's fix-round cap now survives a re-exec or a new sweep: the rounds and the USD cap a lane already spent are read back from the ledger, not reset (T-7144).
+- MASTER.md and docs/map/files-lib-8.md name sampo pulse again, and a test fails the build if any module goes unnamed (T-7516).
 - The self docs check passes: MASTER.md names sampo pulse and its module, so a land close no longer fails on it; this close changes no code (T-5778).
 - The T-6641 batch: the flaky signing stub in test_lanepilot_fix now drains stdin, so the signature test stops failing at random (T-6641). The 'breakage ahead' co-change alarms are not yet resolved: night.py vs cli.py (T-3368), test_guard.py vs fmguard.py (T-4043), test_lanepilot.py vs lanepilot.py (T-6207) and the docs/map/ops-1.md argv check (T-6279) are still open.
 - The runner no longer stalls with free slots: lanes parked, asked for changes or given up by the pilot stop holding their files after 30 minutes, and a queue head held by a lane's files lets later tasks on other files run (T-7467).
