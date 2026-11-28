@@ -10,6 +10,7 @@
 - **Moons at scale.** `sampo moons grow` fills a grid of 10,000 candidate moons, and a cheap-first funnel (dedupe, kill test, tier, novelty) and families cut them down to the few worth a moon page.
 
 ### Everything else
+- A linked .fm-scratch folder (or plans folder) no longer receives the plan draft or the ANDON answer; the write is refused with a message (T-6321).
 - fm lane rm treats a lane whose only uncommitted file is a builder's ANDON.md as a note, copying it to audits/<id>.andon.md and removing the lane instead of refusing (T-5807).
 - Train preflight: regression tests that a test-file pure-insertion clash with main is not refused by _probe (the union from T-5824 already applies) (T-5826).
 - A headless pilot run now removes its transcript folder in the Claude projects folder when it ends, and a sweep at session start prunes pilot folders a day old (T-6350).

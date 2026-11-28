@@ -7893,19 +7893,49 @@ def plan_skeleton(b, gaps):
     return entry, lines, others, rival
 
 
+class ScratchLinked(OSError):
+    """T-6321: the repo's .fm-scratch folder (or one under it) is a link: nothing is written through it."""
+
+
+def _scratch_folder(root, *subs):
+    """T-6321: the repo's .fm-scratch folder, then each sub folder under it, made one level at a time. A cloned repo can
+    commit .fm-scratch (or a sub folder) as a link, so each level is lstat'ed before anything is made or written under
+    it: a link there raises ScratchLinked and is never followed, so no folder or file lands outside the repo."""
+    import stat
+    path = root
+    for name in (".fm-scratch", *subs):
+        path = os.path.join(path, name)
+        with contextlib.suppress(FileExistsError):  # a link or folder already there is judged below, never replaced
+            os.mkdir(path)
+        mode = os.lstat(path).st_mode
+        if not stat.S_ISDIR(mode):
+            what = "is a link" if stat.S_ISLNK(mode) else "is not a folder"
+            raise ScratchLinked(f"{path} {what}: nothing is written through it (replace it with a folder, then rerun)")
+    return path
+
+
 def write_plan_skeleton(p, entries):
     """The skeleton files for the entries (one per task that still has a gap): {id: path}. T-6297: each is a draft in
     the project's .fm-scratch/plans folder, never under state/ (the Ward refuses every write there, so the lead could
     not fill it in). Each task has its own <ID>.PLANS.json, replaced whole on each refusal, so two sessions refused on
-    different tasks never overwrite one shared file."""
+    different tasks never overwrite one shared file. T-6321: raises ScratchLinked when .fm-scratch or plans is a link."""
     out = {}
     for e in entries:
-        path = os.path.join(p.root, ".fm-scratch", "plans", f"{e['id']}.PLANS.json")
+        path = os.path.join(_scratch_folder(p.root, "plans"), f"{e['id']}.PLANS.json")
         write_atomic(path, json.dumps([e], indent=2, ensure_ascii=False) + "\n", durable=False)
         out[e["id"]] = path
     if out:
         _keep_scratch_out_of_git(p.root)
     return out
+
+
+def plan_draft_line(p, entry):
+    """T-6321: the line that tells the lead where the plan draft is, or why there is none (a linked .fm-scratch)."""
+    try:
+        path = write_plan_skeleton(p, [entry])[entry["id"]]
+    except ScratchLinked as e:
+        return str(e)
+    return f"fill every {TODO_MARK} …> in the file, then: sampo task plan --file {path}"
 
 
 SCRATCH_EXCLUDES = ("/.fm-scratch/", "/ANDON.md")

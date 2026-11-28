@@ -5325,8 +5325,7 @@ def _plan_left(p, planned):
             text.append(f"* {c.gap_line(rival[0])} (sampo lane brief {b.id} starts it)" if rival[0].startswith("a cold")
                         else f"* {c.gap_line(rival[0])}")
         if lines:  # one file per task: two sessions never overwrite a shared PLANS.json
-            path = c.write_plan_skeleton(p, [entry])[b.id]
-            text.append(f"fill every {c.TODO_MARK} …> in the file, then: sampo task plan --file {path}")
+            text.append(c.plan_draft_line(p, entry))  # T-6321: a linked .fm-scratch gets no draft; the lead is told why
     return left, ("\n" + "\n".join(text)) if text else ""
 
 

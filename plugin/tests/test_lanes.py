@@ -8049,6 +8049,89 @@ class PlanDraftWritable(_LaneRepo):
         self.assertEqual(self.decision(state_file)[0], "deny", "control: the Ward still refuses a write under state/")
 
 
+class PlanDraftNoLink(_LaneRepo):
+    """T-6321: a cloned repo that commits .fm-scratch (or .fm-scratch/plans) as a link must not get the plan draft, or
+    its makedirs, written through that link: the skeleton is refused and nothing lands outside the repo."""
+
+    def outside(self):
+        out = os.path.join(self.tmp, "outside")
+        os.makedirs(out)
+        return out
+
+    def test_a_scratch_folder_that_is_a_link_gets_no_plan_draft(self):
+        outside = self.outside()
+        os.symlink(outside, os.path.join(self.repo, ".fm-scratch"))
+        tid = json.loads(self.fm("task", "new", "Draft plan", "--type", "FIX", "--tier", "M", "--raw", "draft plan",
+                                 "--ac", "it works", "--step", "do it", "--json").stdout)["id"]
+        r = self.fm("lane", "brief", tid, check=False)
+        self.assertNotEqual(r.returncode, 0, r.stdout)
+        # the refusal's own header is printed only when the handler in _plan_refusal catches the link (not a raw OSError)
+        self.assertIn("isn't planned enough for a builder", r.stdout + r.stderr)
+        self.assertIn("is a link", r.stdout + r.stderr, "the lead is told why, not handed a path through the link")
+        self.assertEqual(os.listdir(outside), [], "no plans folder or draft written through the link")
+
+    def test_a_plans_folder_that_is_a_link_gets_no_plan_draft(self):
+        outside = self.outside()
+        os.makedirs(os.path.join(self.repo, ".fm-scratch"))
+        os.symlink(outside, os.path.join(self.repo, ".fm-scratch", "plans"))
+        tid = json.loads(self.fm("task", "new", "Draft plan", "--type", "FIX", "--tier", "M", "--raw", "draft plan",
+                                 "--ac", "it works", "--step", "do it", "--json").stdout)["id"]
+        r = self.fm("lane", "brief", tid, check=False)
+        self.assertNotEqual(r.returncode, 0, r.stdout)
+        self.assertIn("isn't planned enough for a builder", r.stdout + r.stderr)
+        self.assertIn("is a link", r.stdout + r.stderr)
+        self.assertEqual(os.listdir(outside), [], "no draft written through the plans link")
+
+    def test_a_scratch_that_is_a_plain_file_is_refused_with_its_own_reason(self):
+        with open(os.path.join(self.repo, ".fm-scratch"), "w", encoding="utf-8") as f:
+            f.write("not a folder\n")
+        tid = json.loads(self.fm("task", "new", "Draft plan", "--type", "FIX", "--tier", "M", "--raw", "draft plan",
+                                 "--ac", "it works", "--step", "do it", "--json").stdout)["id"]
+        r = self.fm("lane", "brief", tid, check=False)
+        self.assertNotEqual(r.returncode, 0, r.stdout)
+        self.assertIn("is not a folder", r.stdout + r.stderr)
+
+    def test_an_andon_answer_is_not_moved_through_a_linked_scratch_folder(self):
+        outside = self.outside()
+        os.symlink(outside, os.path.join(self.repo, ".fm-scratch"))
+        andon = os.path.join(self.repo, "ANDON.md")
+        with open(andon, "w", encoding="utf-8") as f:
+            f.write("a question\n")
+        r = self.fm("lane", "andon", check=False)
+        self.assertNotEqual(r.returncode, 0, r.stdout)
+        self.assertEqual(r.returncode, 2, "a policy refusal (PolicyError), not a crash")
+        self.assertNotIn("Traceback", r.stderr)
+        self.assertIn("is a link", r.stdout + r.stderr)
+        self.assertTrue(os.path.isfile(andon), "the andon stays where it is")
+        self.assertEqual(os.listdir(outside), [], "nothing moved through the link")
+
+    def test_an_andon_md_that_is_a_link_is_not_moved(self):
+        target = os.path.join(self.outside(), "answer.md")
+        with open(target, "w", encoding="utf-8") as f:
+            f.write("a question\n")
+        andon = os.path.join(self.repo, "ANDON.md")
+        os.symlink(target, andon)
+        r = self.fm("lane", "andon", check=False)
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertNotIn("Traceback", r.stderr)
+        self.assertTrue(os.path.islink(andon), "the link stays where it is, unmoved")
+        self.assertFalse(os.path.exists(os.path.join(self.repo, ".fm-scratch", "ANDON.answered.md")))
+
+    def test_a_task_plan_file_with_a_linked_scratch_still_succeeds_and_says_why(self):
+        # the `sampo task plan` path (_plan_left): the link is reported as the reason, not raised as a crash
+        outside = self.outside()
+        os.symlink(outside, os.path.join(self.repo, ".fm-scratch"))
+        tid = json.loads(self.fm("task", "new", "Draft plan", "--type", "FIX", "--tier", "M", "--raw", "draft plan",
+                                 "--ac", "it works", "--step", "do it", "--json").stdout)["id"]
+        path = os.path.join(self.tmp, "PLANS.json")
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump([{"id": tid, "interpretation": "a draft", "approach": "do it", "criteria": ["it works"],
+                        "steps": ["do it"], "replan": True}], f)
+        r = self.fm("task", "plan", "--file", path)  # check: exit 0, the plan is written, the gap's draft is refused
+        self.assertIn("is a link", r.stdout + r.stderr, "the lead is told why, not handed a path through the link")
+        self.assertEqual(os.listdir(outside), [], "no draft written through the link")
+
+
 class ResumeCarriesFindings(_LaneRepo):
     """T-6297: a builder sent back after changes_asked gets the review's open findings in full, lens and severity
     included, in its resume brief: the lead no longer pastes `sampo lane fixes` output (that prints 300 characters)."""

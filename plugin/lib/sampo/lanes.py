@@ -1153,10 +1153,14 @@ def cmd_lane(args):
         return cli.out(args, {"mode": now}, f"Landing: {now} (sampo lane mode live|gated; FOREMAN_FULL_GATE=1 forces gated)")
     if args.action == "andon":  # T-3704: answering an andon is a move, so no agent needs an rm (Claude Code asks about each)
         src = os.path.join(p.root, "ANDON.md")
+        if os.path.islink(src):  # T-6321: a committed link is not an answer: it is not moved either
+            raise c.PolicyError(f"{src} is a link: nothing is moved (replace it with a file, then rerun)")
         if not os.path.isfile(src):
             return cli.out(args, {"cleared": False}, "No ANDON.md here: nothing to answer.")
-        dst = os.path.join(p.root, ".fm-scratch", "ANDON.answered.md")
-        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        try:  # T-6321: a linked .fm-scratch is refused, never followed: the andon stays where it is
+            dst = os.path.join(c._scratch_folder(p.root), "ANDON.answered.md")
+        except c.ScratchLinked as e:
+            raise c.PolicyError(str(e))
         os.replace(src, dst)
         return cli.out(args, {"cleared": True}, f"Andon answered: ANDON.md moved to {dst}.")
     if args.action in ("train", "land"):  # T-3380: N reviewed lanes through one gate run; T-3500: all of them, closed
@@ -6641,8 +6645,7 @@ def _plan_refusal(p, b, gaps):
     out = [f"{b.id} isn't planned enough for a builder:"]
     out += lines + [f"* {o}" for o in others] + [f"* {c.gap_line(g)}" for g in rest]
     if lines:
-        path = c.write_plan_skeleton(p, [_entry])[b.id]
-        out.append(f"fill every {c.TODO_MARK} …> in the file, then: sampo task plan --file {path}")
+        out.append(c.plan_draft_line(p, _entry))  # T-6321: a linked .fm-scratch gets no draft; the lead is told why
     if others or rest:
         out.append("(* lines: not in the file; fix them with the command each names: sampo task set/ac/step/ask)")
     if asked and running:
