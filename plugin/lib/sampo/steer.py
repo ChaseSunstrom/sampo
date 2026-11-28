@@ -351,6 +351,59 @@ def live(p, sid, model="sonnet", h=None):
     return b.id, f"{b.id} filed from the expansion (held-out coverage {_pct(score)})"
 
 
+STEER_CAP = 1500  # T-6188: the most characters of a task's steers and decisions the intent reviewer's brief carries
+
+
+def _task_events(p, tid, kinds):
+    """T-6188 review: one task's events of the kinds from the WHOLE ledger, oldest first. A last-n window drops a
+    long-running task's steers on a busy project; only lines naming the task's id are decoded."""
+    needle = json.dumps(tid).encode()
+    rx = re.compile(b"|".join(re.escape(f'"{k}"'.encode()) for k in kinds))
+    out = []
+    try:
+        with open(os.path.join(p.dir, "ledger.jsonl"), "rb") as f:
+            for line in f:
+                if needle not in line or not rx.search(line):
+                    continue
+                try:
+                    e = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(e, dict) and e.get("task") == tid and e.get("event") in kinds:
+                    out.append(e)
+    except OSError:
+        return []
+    return out
+
+
+def task_steers(p, tid, cap=STEER_CAP):
+    """T-6188: the lead's 'steer:' lines logged on a task and the decisions recorded for it, oldest first, as the intent
+    reviewer reads them under the request. Over cap characters the oldest go (the newest words win), and a count of
+    the cut ones leads the list. Read only: [] when the task has neither."""
+    lines = []
+    for e in _task_events(p, tid, ("note", "decision")):
+        d = e.get("data") if isinstance(e.get("data"), dict) else {}
+        if e.get("event") == "note":
+            text = str(d.get("text") or "").strip()
+            if text.startswith("steer:"):
+                lines.append(c.fit(text, 300))
+        else:
+            decision = str(d.get("decision") or "").strip()
+            why = str(d.get("why") or "").strip()
+            if decision:
+                lines.append(c.fit(f"decision: {decision}" + (f" (why: {why})" if why else ""), 300))
+    out, used = [], 0
+    for line in reversed(lines):  # newest first, while they fit
+        if used + len(line) + 3 > cap - 40:  # 40 characters kept for the cut count line
+            break
+        out.append(line)
+        used += len(line) + 3
+    cut = len(lines) - len(out)
+    if cut:
+        out.append(f"({cut} earlier cut to fit)")
+    return list(reversed(out))
+
+
 def cmd(p, args):
     from sampo import cli
     verb, rest = args.run or "status", getattr(args, "rest", None) or []

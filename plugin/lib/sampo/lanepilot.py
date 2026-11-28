@@ -348,24 +348,33 @@ def _prompt_version():
     return h.hexdigest()
 
 
-def _brief_hash(b):
-    """sha256 of what the task asked: id, type, tier, request, criteria, steps and the builder's lens pass. Not its
-    evidence, its ticks or its log, which move after every review."""
+def _brief_hash(b, steers=()):
+    """sha256 of what the task asked: id, type, tier, request, criteria, steps, the builder's lens pass and the steer and
+    decision lines logged on it (T-6188: a new steer is a new ask). Not its evidence, its ticks or its log, which move
+    after every review."""
     from sampo import cli
     doc = [b.id, str(b.type), str(b.tier), b.title, b.section("Raw request"), [a.text for a in b.acceptance()],
-           [s.text for s in b.steps()], cli._builder_lenses(b)]
+           [s.text for s in b.steps()], cli._builder_lenses(b), list(steers)]
     return hashlib.sha256(json.dumps(doc, sort_keys=True).encode()).hexdigest()
 
 
-def cache_key(b, lens, model, raw, effort=""):
+def _inputs(p, b):
+    """T-6188: the digest of everything a review reads beyond the lane's tip: the brief's ask with the steer and decision
+    lines logged on it. A stamp holds only while this is unchanged (_stamped)."""
+    from sampo import steer
+    return _brief_hash(b, steer.task_steers(p, b.id))
+
+
+def cache_key(b, lens, model, raw, effort="", steers=()):
     """The verdict cache's key (T-6044): the diff's bytes the lens reads, the lens, the model, the prompt version and the
-    brief, and the effort the reviewer ran at (T-6124; left out when none, so a no-effort review keeps its key). '' (no
-    key, so no caching) for a diff that was not read or a prompt that can't be versioned."""
+    brief (with its steers, T-6188), and the effort the reviewer ran at (T-6124; left out when none, so a no-effort
+    review keeps its key). '' (no key, so no caching) for a diff that was not read or a prompt that can't be versioned."""
     version = _prompt_version()
     if not raw or not version:
         return ""
     h = hashlib.sha256()
-    for part in (hashlib.sha256(raw).hexdigest(), lens, model, version, _brief_hash(b), *([effort] if effort else [])):
+    for part in (hashlib.sha256(raw).hexdigest(), lens, model, version, _brief_hash(b, steers),
+                 *([effort] if effort else [])):
         h.update(hashlib.sha256(part.encode()).digest())
     return h.hexdigest()
 
@@ -510,7 +519,9 @@ def review_cached(p, b, main, before, lenses, model, scopes, note="", effort="",
     parsed verdict is stored, only while the lane is still at `before`: an unparsed, failed or timed-out lens never is.
     One pilot_lens event per lens says what it read."""
     tree, found, hits, todo = before[1], {}, {}, []
-    keys = {x: cache_key(b, x, model, scopes.get(x, ("", b""))[1], effort) if tree else "" for x in lenses}
+    from sampo import steer  # T-6188: the steers and decisions logged on the task are part of what a verdict read
+    steers = steer.task_steers(p, b.id)
+    keys = {x: cache_key(b, x, model, scopes.get(x, ("", b""))[1], effort, steers) if tree else "" for x in lenses}
     stored = _load(p) if any(keys.values()) else {}
     verdicts, findings, whys, unparsed, failed = {}, [], [], [], []
     own = queue is None
@@ -2037,7 +2048,11 @@ def _stamp_aside(p, tid, tip):
 def _stamped(p, b):
     """The lane tips the pilot already spent its rounds on: the brief's pilot_tip and the out-of-band stamp. T-6226: a
     stamp made under other pilot code is not spent when the lane's last pilot outcome was an exception, so the next run
-    retries that tip once (a stamp the pilot's own bug caused must not hold the lane until its builder commits again)."""
+    retries that tip once (a stamp the pilot's own bug caused must not hold the lane until its builder commits again).
+    T-6188: a stamp whose ask has changed since (a criterion edited, a steer or decision logged) is not spent either, so
+    the pilot reviews the same tip again instead of waiting for a commit that a changed ask never needed."""
+    if b.meta.get("pilot_inputs") and b.meta.get("pilot_inputs") != _inputs(p, b):
+        return set()
     cur, failed = _code_digest(), b.meta.get("pilot_outcome") == "exception"
     return {tip for tip, code in _stamp_pairs(p, b) if tip and not (failed and code != cur)}
 
@@ -2195,9 +2210,11 @@ def _hand_back(p, b, tip, asked_at, stuck, fixes, why, done, exc=False, tainted=
     # `tainted`: the session changed the git config or a hook, so no unhardened git runs in the lane (review_tree would)
     tree = "" if tainted else lanes.review_tree(p, b)
     asked = bool(fixes or exc)
+    inputs = _inputs(p, b)  # T-6188: the ask this stamp reviewed; a changed ask reopens the tip (_stamped)
 
     def mark(x):
         x.meta["pilot_tip"] = tip
+        x.meta["pilot_inputs"] = inputs
         x.meta["pilot_code"] = _code_digest()  # T-6226: the pilot code this stamp ran under
         x.meta["pilot_ok"] = list(clean)  # T-6044: the lenses clean at their tip ("lens:tip"): the next run reads only their fix
         if asked:

@@ -3402,3 +3402,73 @@ class AcceptLine(unittest.TestCase):
         # T-7377 review: stdout + stderr glued "…refused: xNext: sampo next" into one line when stdout had no newline
         rc, last = self.accept(1, "T-0001 not accepted: x", "Next: sampo next\n")
         self.assertEqual((rc, last), (1, "T-0001 not accepted: x"))
+
+
+class IntentReadsSteers(PilotCase):
+    """T-6188: the intent reviewer's brief carries the steer lines the lead logged on the task and the decisions recorded
+    for it, newest last, bounded; a changed ask or a new steer after a changes verdict reopens the tip for review."""
+
+    def steer(self, text):
+        p = c.find_project(self.repo)
+        c.log_event(p, "note", task=self.tid, data={"text": text})
+
+    def decide(self, decision, why):
+        p = c.find_project(self.repo)
+        c.log_event(p, "decision", task=self.tid, data={"decision": decision, "why": why, "rejected": "", "kind": "",
+                                                         "reverses": None})
+
+    def review_text(self):
+        self.fm("audit", "prep", self.tid, env={"SAMPO_REVIEW_DEPTH": "full"})
+        p = c.find_project(self.repo)
+        with open(os.path.join(p.dir, "audits", f"{self.tid}.review.md"), encoding="utf-8") as f:
+            return f.read()
+
+    def stamp(self, tip):
+        p = c.find_project(self.repo)
+        x = c.find_brief(p, self.tid)
+        x.meta["pilot_tip"] = tip
+        x.meta["pilot_inputs"] = lanepilot._inputs(p, x)
+        c.save_brief(p, x)
+
+    def spent(self):
+        p = c.find_project(self.repo)
+        return lanepilot._stamped(p, c.find_brief(p, self.tid))
+
+    def test_a_steer_line_is_in_the_intent_brief_after_the_request_newest_last(self):
+        self.steer("steer: keep the lens names; drop the old alias")
+        self.steer("steer: and log the decision too")
+        text = self.review_text()
+        self.assertIn("steer: keep the lens names; drop the old alias", text)
+        self.assertLess(text.index("The user's request, verbatim:"), text.index("steer: keep the lens names"))
+        self.assertLess(text.index("steer: keep the lens names"), text.index("steer: and log the decision too"))
+
+    def test_a_decision_recorded_for_the_task_is_in_the_intent_brief(self):
+        self.decide("the alias stays until T-0002", "two lanes still import it")
+        self.assertIn("the alias stays until T-0002", self.review_text())
+
+    def test_a_lane_with_no_steer_or_decision_gets_no_steer_block(self):
+        self.assertNotIn("Steers and decisions logged on this task", self.review_text())
+
+    def test_the_steer_block_is_bounded_and_keeps_the_newest(self):
+        for i in range(30):
+            self.steer(f"steer: rule {i:02d} " + "x" * 230)
+        text = self.review_text()
+        start = text.index("Steers and decisions logged on this task")
+        block = text[start:text.index("Acceptance criteria:", start)]
+        self.assertLessEqual(len(block), 1500)
+        self.assertIn("steer: rule 29", block)
+        self.assertNotIn("steer: rule 00", block)
+
+    def test_a_new_steer_after_a_changes_verdict_reopens_the_tip(self):
+        self.stamp("abc123")
+        self.assertIn("abc123", self.spent())  # nothing new since the verdict: still waits
+        self.steer("steer: now also rename it")
+        self.assertNotIn("abc123", self.spent())
+
+    def test_an_edited_criterion_after_a_changes_verdict_reopens_the_tip(self):
+        self.stamp("abc123")
+        p = c.find_project(self.repo)
+        x = c.find_brief(p, self.tid)
+        x.set_section("Raw request", "> the same ask, with one more line of detail")
+        c.save_brief(p, x)
+        self.assertNotIn("abc123", self.spent())

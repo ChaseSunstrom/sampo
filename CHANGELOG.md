@@ -12,6 +12,7 @@
 ### Everything else
 - A linked .fm-scratch folder (or plans folder) no longer receives the plan draft or the ANDON answer; the write is refused with a message (T-6321).
 - Test workers killed at a timeout or run end get their stacks by SIGUSR2, then a SIGKILL: no SIGABRT, so no systemd-coredump helper starts for each one (T-7361).
+- The pilot's intent review now reads the lead's steer lines and the decisions logged on the task, and reviews a lane again when its ask changes (a criterion edit or a new steer) without a new commit (T-6188).
 - fm lane rm treats a lane whose only uncommitted file is a builder's ANDON.md as a note, copying it to audits/<id>.andon.md and removing the lane instead of refusing (T-5807).
 - Train preflight: regression tests that a test-file pure-insertion clash with main is not refused by _probe (the union from T-5824 already applies) (T-5826).
 - A headless pilot run now removes its transcript folder in the Claude projects folder when it ends, and a sweep at session start prunes pilot folders a day old (T-6350).
