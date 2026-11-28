@@ -10,6 +10,7 @@
 - **Moons at scale.** `sampo moons grow` fills a grid of 10,000 candidate moons, and a cheap-first funnel (dedupe, kill test, tier, novelty) and families cut them down to the few worth a moon page.
 
 ### Everything else
+- The runner now restarts itself onto newly landed Sampo code while keeping its running sessions, so fixes are used right away instead of after a manual restart (T-7360).
 - Land restart on new code no longer refuses itself: the exec'd land adopts the land lock, so waiting lanes land after a train merges Sampo modules (T-7189).
 - Kith cost post-mortem: kith's 2.4 GB session cost 6,507 USD, 51% subagents, 49% lead; drivers filed as T-6308..T-6312 and T-7551; kith stays stopped behind a gate (T-6200).
 - sampo lane fixes prints each reported finding as 'SEVERITY file (lens): text', with no '?' placeholders or empty '(?)' rows; reviewer text is marked as data (T-6836).

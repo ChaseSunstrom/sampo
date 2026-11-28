@@ -1549,6 +1549,225 @@ def _clear_return(p, b):
     return True
 
 
+HANDOFF_NAME = "run.handoff.json"  # T-7360: what a re-exec'd `fm run` takes over, in the project's state dir
+HANDOFF_MAX_S = 600  # a handoff older than this belongs to a run that is gone: ignored
+CODE_CHECK_S = 30  # T-7360: with sessions live, the pool's wait ends at least this often to look for changed code
+EXEC_SETTLE_S = 20  # T-7360: the package must have stood still this long before a re-exec (a merge writes file by file)
+_PROBE = "import sys; sys.path.insert(0, sys.argv[1]); import sampo.cli, sampo.serve"
+
+
+def _exec_ready(lib=None, now=None):
+    """T-7360: True when the code a re-exec would load is whole: no module in the package changed in the last
+    EXEC_SETTLE_S seconds (a land's merge writes its files one at a time) and a fresh interpreter imports sampo.cli and
+    sampo.serve from it. An exec into a half-written or broken tree would end the run and, with it, every session it
+    holds; so the run goes on on its loaded code and asks again later. `lib` is the directory that holds the sampo
+    package: this process's own by default. A moved control pin execs a promoted tree, which is checked the same way."""
+    lib = lib or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    pkg = os.path.join(lib, "sampo")
+    try:
+        with os.scandir(pkg) as it:
+            newest = max(e.stat().st_mtime for e in it if e.name.endswith(".py"))
+    except (OSError, ValueError):
+        return False
+    if (time.time() if now is None else now) - newest < EXEC_SETTLE_S:
+        return False
+    try:
+        r = subprocess.run([sys.executable, "-I", "-c", _PROBE, lib], capture_output=True, timeout=120)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    if r.returncode:
+        tail = (r.stderr or b"").decode(errors="replace").strip().splitlines()[-1:] or ["no output"]
+        print(f"fm run: the new code does not import ({c.fit(tail[0], 160)}); going on with the loaded code",
+              file=sys.stderr, flush=True)
+    return r.returncode == 0
+
+
+def _exec_lib():
+    """The lib a re-exec loads: the pinned tree while a control pin exists (py.control_reexec goes there), else ours."""
+    from sampo import py
+    pin = _pin_sha()
+    return os.path.join(py.state_root(), "control", pin, "plugin", "lib") if pin else None
+
+
+def _handoff_path(p):
+    return os.path.join(p.dir, HANDOFF_NAME)
+
+
+def _handoff_write(p, state):
+    """T-7360: the run's state for the image that re-execs it. Written atomically, mode 0600."""
+    return c.write_atomic(_handoff_path(p), json.dumps({"pid": os.getpid(), "at": time.time(), **state}),
+                          durable=True, mode=0o600)
+
+
+def _read_handoff(path):
+    import stat
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)  # a symlink is refused, never followed
+    except OSError:
+        return None
+    with os.fdopen(fd) as f:
+        st = os.fstat(f.fileno())
+        if not stat.S_ISREG(st.st_mode) or st.st_mode & 0o022 or st.st_uid != os.getuid():
+            return None  # someone else's, or writable by another user: not trusted
+        try:
+            state = json.load(f)
+        except ValueError:
+            return None
+    if not isinstance(state, dict) or state.get("pid") != os.getpid():
+        return None  # exec keeps the pid: a handoff any other process wrote is not ours
+    at = state.get("at")
+    if not isinstance(at, (int, float)) or time.time() - at > HANDOFF_MAX_S:
+        return None
+    return state
+
+
+def _handoff_owner(path):
+    """The pid that wrote a handoff file, or None when it can't be read as one."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    except OSError:
+        return None
+    with os.fdopen(fd) as f:
+        try:
+            state = json.load(f)
+        except ValueError:
+            return None
+    return state.get("pid") if isinstance(state, dict) else None
+
+
+def _handoff_take(p):
+    """T-7360: the handoff a re-exec'd image of this run was given, or None. Taken once: the file is removed either way,
+    but only when this process wrote it. Another run's handoff is left alone: its writer may still be on its way to exec
+    (it holds the lock until then), and a second `sampo run` must not delete the sessions' only record."""
+    path = _handoff_path(p)
+    state = _read_handoff(path)
+    if state is None and _handoff_owner(path) != os.getpid():
+        return None
+    try:
+        os.unlink(path)
+    except OSError:
+        pass
+    return state
+
+
+class _Adopted:
+    """T-7360: a session the previous image of this run started. Exec keeps the pid and the parent, so the session is
+    still this process's child, and it is waited for by pid with Popen's exit codes (a killed one is -signal)."""
+
+    def __init__(self, pid):
+        self.pid = pid
+        self.returncode = None
+
+    def wait(self, timeout=None):
+        if self.returncode is not None:
+            return self.returncode
+        deadline = None if timeout is None else time.monotonic() + timeout
+        while True:
+            try:
+                pid, status = os.waitpid(self.pid, os.WNOHANG)
+            except ChildProcessError:  # not ours to wait for: it ends when the pid is gone, never before (T-7360)
+                try:
+                    os.kill(self.pid, 0)
+                    pid = 0
+                except ProcessLookupError:
+                    self.returncode = 0  # the exit is unknown, as Popen reports a child reaped elsewhere
+                    return self.returncode
+                except PermissionError:  # alive, and someone else's: wait on
+                    pid = 0
+            if pid:
+                self.returncode = os.waitstatus_to_exitcode(status)
+                return self.returncode
+            if deadline is not None and time.monotonic() >= deadline:
+                raise subprocess.TimeoutExpired([str(self.pid)], timeout)
+            time.sleep(0.05)
+
+    def poll(self):
+        try:
+            return self.wait(0)
+        except subprocess.TimeoutExpired:
+            return None
+
+    def kill(self):
+        import signal
+        from sampo import killsafe
+        killsafe.kill(self.pid, signal.SIGKILL)
+
+
+def _inherited_lock(p, fd):
+    """T-7360: the run.lock file for an fd the previous image held (exec keeps the fd, and the flock with it), or None
+    when that fd is not run.lock or is not open."""
+    try:
+        st = os.fstat(fd)
+        lock = os.stat(os.path.join(p.dir, "run.lock"))
+    except OSError:
+        return None
+    if fd <= 2 or (st.st_dev, st.st_ino) != (lock.st_dev, lock.st_ino):
+        return None
+    os.set_inheritable(fd, False)  # the sessions this image starts never hold the run's lock
+    return os.fdopen(fd, "w")
+
+
+def _pin_sha():
+    from sampo import py
+    try:
+        return py.control_pin_sha()
+    except Exception:  # an unreadable pin is no pin: the run keeps its code
+        return None
+
+
+def _reexec_due(pin0):
+    """T-7360: a sampo module changed since this process loaded, or the control pin moved since the run started."""
+    return bool(c.code_changed(c.CODE_START)) or _pin_sha() != pin0
+
+
+def _exec_self():
+    """T-7360: replace this process with a fresh image of the same argv. The pid stays, so the sessions it started stay its
+    children, and the new image's `fm run` takes the handoff. Returns False when the exec is refused: this run goes on."""
+    sys.stdout.flush()
+    sys.stderr.flush()
+    try:
+        os.execv(sys.executable, list(getattr(sys, "orig_argv", None) or [sys.executable] + sys.argv))
+    except OSError as e:
+        print(f"fm run: the re-exec was refused ({e}); this run goes on", file=sys.stderr, flush=True)
+        return False
+    return True
+
+
+def _hand_over(p, args, live, skip, told, fails, done, extra=None):
+    """T-7360: at a round boundary the run writes what the next image needs (live sessions by pid with their lane output
+    and start time, the skip and told sets, the counts, the lock fd, and the pool's usage-limit and lane bookkeeping
+    as `extra`) and re-execs. A refused exec withdraws the handoff, closes what it duplicated, and returns False: the
+    run goes on as it was. So does a tree that is still being written or does not import (_exec_ready)."""
+    if not _exec_ready(_exec_lib()):
+        return False
+    lock = getattr(args, "_lock_fd", None)
+    dups = []
+    try:
+        entries = []
+        for b, path, proc, out, t0 in live.values():
+            fd = os.dup(out.fileno())
+            os.set_inheritable(fd, True)
+            dups.append(fd)
+            entries.append({"tid": b.id, "pid": proc.pid, "path": path, "t0": t0, "out": fd})
+        if lock is not None:
+            os.set_inheritable(lock, True)
+        _handoff_write(p, {"live": entries, "skip": sorted(skip), "told": sorted(told), "fails": fails,
+                           "finished": done, "lock": lock, **(extra or {})})
+        if _exec_self():
+            return True  # not reached: the exec replaced this image
+    except OSError as e:
+        print(f"fm run: couldn't hand over ({e}); this run goes on", file=sys.stderr, flush=True)
+    _handoff_take(p)
+    for fd in dups:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+    if lock is not None:
+        os.set_inheritable(lock, False)
+    return False
+
+
 def _run_pool(p, args, models, log, skip, told, fit, n, left, fails=0):
     """T-3294: a rolling pool. Up to n tasks work at once, each a fresh session in its own lane (fm lane new); as soon
     as one ends the next compatible queued task starts (_batch with the lanes running), and a finished task's lane is
@@ -1719,7 +1938,33 @@ def _run_pool(p, args, models, log, skip, told, fit, n, left, fails=0):
 
     def ph(tid):
         return phases.setdefault(tid, dict.fromkeys(PHASES, 0.0))
-    for b, path in _kept_lanes(p, skip):  # lanes earlier runs kept with work go first
+    hand = getattr(args, "_handoff", None) or {}  # T-7360: the previous image's live sessions, adopted by pid once
+    args._handoff = None
+    # T-7360: the bookkeeping a re-exec must not forget: a usage limit stays hit, a kept lane's dependents stay held
+    limited = limited or bool(hand.get("limited"))
+    for cur, key in ((unlanded, "unlanded"), (resumed, "resumed"), (planned, "planned"), (yielded, "yielded")):
+        cur.update(hand.get(key) or ())
+    busy_starts.update(hand.get("busy_starts") or {})
+    gapped.update(hand.get("gapped") or {})
+    for h in hand.get("live") or []:
+        try:  # the lane output the last image wrote to; the sessions this image starts must not inherit it
+            os.set_inheritable(h["out"], False)
+            out = os.fdopen(h["out"], "w+", errors="replace")
+        except (OSError, TypeError, ValueError):  # a lost fd loses the output's head, never the session
+            import tempfile
+            out = tempfile.TemporaryFile("w+", errors="replace")
+        proc = _Adopted(h["pid"])
+        b = c.find_brief(p, h["tid"])
+        if b is None:  # no brief to land: its session is stopped, as a run's own is
+            _stop(proc, signal)
+            out.close()
+            continue
+        live[watch_pool.submit(watch, proc, h["path"], h["t0"] + args.timeout * 60)] = (b, h["path"], proc, out, h["t0"])
+    pin0 = _pin_sha()  # T-7360: a control pin that moves while this run goes on is a reason to re-exec too
+    retry_at = 0.0  # T-7360: a refused re-exec is asked again after CODE_CHECK_S, not every wake
+    base = getattr(args, "max", left) - left  # the tasks this run's earlier images finished: a handoff carries the total
+    # lanes earlier runs kept with work go first; after a re-exec, never one already live or resumed (T-7360)
+    for b, path in _kept_lanes(p, set(skip) | resumed | {lb.id for lb, *_ in live.values()}):
         resumes.append((_mark_resume(p, b.id, path), path))
         resumed.add(b.id)
     try:
@@ -1826,8 +2071,19 @@ def _run_pool(p, args, models, log, skip, told, fit, n, left, fails=0):
             # T-7190: with a slot free, pick again every REPICK_S: a land, a closed dependency or an expired planning
             # gap frees work that no lane exit announces (before, a free slot slept until a lane ended)
             free_now = min(n - len(live), left - finished - len(live) - len(merging)) > 0
-            done, _ = wait(list(live) + list(merging), timeout=_wait_timeout(deferred, free_now),
-                           return_when=FIRST_COMPLETED)
+            # T-7360: changed code (or a moved pin) is taken on at a round boundary: no merge under way and no finished
+            # watcher waiting to be processed (exec ends the watcher threads), so nothing is lost by the new image
+            if (live and not merging and not any(f.done() for f in live) and time.monotonic() >= retry_at
+                    and _reexec_due(pin0)):
+                carried = {"limited": limited, "unlanded": sorted(unlanded), "resumed": sorted(resumed),
+                           "planned": sorted(planned), "yielded": sorted(yielded), "busy_starts": busy_starts,
+                           "gapped": gapped}
+                if not _hand_over(p, args, live, skip, told, fails, base + finished, extra=carried):
+                    retry_at = time.monotonic() + CODE_CHECK_S
+            wait_s = _wait_timeout(deferred, free_now)
+            if live:  # T-7360: with sessions live the wait ends at least every CODE_CHECK_S, so a change is seen
+                wait_s = CODE_CHECK_S if wait_s is None else min(wait_s, CODE_CHECK_S)
+            done, _ = wait(list(live) + list(merging), timeout=wait_s, return_when=FIRST_COMPLETED)
             yielded.clear()  # the heads passed over are looked at again after each wakeup
             dt = time.monotonic() - t_w  # T-6434: the slots' time over this wait, and the part no session held
             slot_s += n * dt
@@ -2278,11 +2534,17 @@ def _cmd_run(args):
                                 "socat; or sandbox-exec): fm sandbox off, or fm run --no-sandbox")
         print(f"sandbox: on ({', '.join(_sandbox_domains(p)) or 'no network'})")
     serving = bool(c.read_meta(p).get("serve"))  # T-6399: the Remote Control session owns the main checkout
-    lockf = open(os.path.join(p.dir, "run.lock"), "w")
-    try:
-        fcntl.flock(lockf, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except BlockingIOError:
-        raise cli.UsageError(f"another fm run is already working on {p.slug}")
+    hand = _handoff_take(p)  # T-7360: a run that re-exec'd itself with sessions in flight picks them up here
+    if hand:
+        args._handoff = hand
+    lockf = _inherited_lock(p, hand["lock"]) if hand and hand.get("lock") is not None else None
+    if lockf is None:
+        lockf = open(os.path.join(p.dir, "run.lock"), "w")
+        try:
+            fcntl.flock(lockf, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise cli.UsageError(f"another fm run is already working on {p.slug}")
+    args._lock_fd = lockf.fileno()  # the lock travels across a re-exec on this fd (T-7360)
     log = os.path.join(c.state_dir(), "logs", f"run-{p.slug}.log")
     os.makedirs(os.path.dirname(log), exist_ok=True)
     if os.path.exists(log) and os.path.getsize(log) > RUN_LOG_MAX:
@@ -2307,6 +2569,9 @@ def _cmd_run(args):
 
     models = _models(p, args)
     finished, skip, told, sessions, fails = 0, set(), set(), {}, 0  # fails: unfinished sessions in a row (T-0434)
+    if hand:  # T-7360: the counts and sets the previous image of this run had when it re-exec'd
+        finished, skip, told = int(hand.get("finished") or 0), set(hand.get("skip") or ()), set(hand.get("told") or ())
+        fails = int(hand.get("fails") or 0)
     if getattr(args, "task", None):  # T-5771: this one task and no other (the no-lead drill's run): the rest are skipped
         skip = {x.id for x in c.load_briefs(p) if x.id != args.task}
         args.parallel = 1
@@ -2325,6 +2590,7 @@ def _cmd_run(args):
         raise c.PolicyError(f"fm serve is running Remote Control for {p.slug}, so fm run works beside it only in lanes, "
                             f"and a measured run (--max-usd, --stall-usd or a USD contract) works the main checkout: "
                             f"drop the cap, or fm serve stop first")
+    pin0, retry_at = _pin_sha(), 0.0  # T-7360: the control pin the run started on; a refused re-exec is asked again later
     while finished < args.max:
         if c.panicked():  # T-0436: before the first session and between every two
             fail(c.PAUSED, code=STOPPED_EXIT)
@@ -2342,11 +2608,15 @@ def _cmd_run(args):
                   f"${stall_usd:.2f}); no more tasks started", flush=True)
             stalled_usd = True
             break
+        if _reexec_due(pin0) and time.monotonic() >= retry_at:  # T-7360: a serial run takes changed code here too
+            if not _hand_over(p, args, {}, skip, told, fails, finished):  # no session is live between serial rounds
+                retry_at = time.monotonic() + CODE_CHECK_S
         fit = args.fit or bool(_ahead_of_pace(p))
         b = _next_runnable(p, skip, told, fit=fit)
         kept = args.parallel > 1 or serving  # T-6442: lanes an earlier run kept with work are resumed by the pool
         kept = kept and _kept_lanes(p, skip)
-        if not b and not kept:
+        handed = bool((getattr(args, "_handoff", None) or {}).get("live"))  # T-7360: sessions a re-exec left go to the pool
+        if not b and not kept and not handed:
             break
         width = min(args.parallel, _pool_cap(p), args.max - finished)
         batch = _batch(p, b, skip, width) if b else []
@@ -2355,7 +2625,7 @@ def _cmd_run(args):
         gapped = bool(b and width > 1 and not serving and _lane_gaps(p, b, c.effective_autonomy(p)))
         # T-7319: kept is False (not a list) when no lane is kept, and batch is empty for a head that waits on a dependency
         beat(p, "run", args.timeout * 60, " ".join(x.id for x in batch) or " ".join(x.id for x, _ in kept or ()))
-        if kept or len(batch) > 1 or serving or gapped:  # T-0167: independent tasks at once, each in its lane, merged back one by one
+        if kept or len(batch) > 1 or serving or gapped or handed:  # T-0167: independent tasks at once, each in its lane, merged back one by one
             if args.parallel > width < args.max - finished:
                 print(f"lanes at once: {width} (fm lane max N raises it, up to 100)", flush=True)
             try:  # T-3294: a rolling pool: the next task starts when any lane ends
@@ -2363,6 +2633,7 @@ def _cmd_run(args):
             except FileNotFoundError:
                 raise cli.UsageError("claude isn't on PATH")
             finished += done
+            args._handoff = None  # T-7360: consumed by this pool call; never offered to a second one
             if fails >= FAILS_MAX:
                 fail(f"{fails} sessions in a row ended unfinished; stopping")
             if limited:

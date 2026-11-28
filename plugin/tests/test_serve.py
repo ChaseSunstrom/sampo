@@ -1787,3 +1787,350 @@ class MergeHubs(RunCase):
         self.assertIn("docs/map/*.md", sserve._hubs(p))
         self.assertEqual(sserve._footprint(["src/y.py"], {"src/y.py": ["MASTER.md", "docs/map/a.md", "src/x.py"]}, hubs),
                          ["src/y.py", "src/x.py"], "a map companion never keeps two tasks apart")
+
+
+class ReexecHandoff(ForemanTestCase):
+    """T-7360: sampo run never loaded landed code. Its pick loop now hands its live sessions to a re-exec'd image between
+    rounds (never during a merge, never with a finished watcher unprocessed); the new image adopts them by pid and goes
+    on, and a refused exec keeps the run as it was. The stub claude is the one test_parallel uses."""
+
+    def setUp(self):
+        from unittest import mock
+        from sampo import core as c
+        super().setUp()
+        from sampo import serve
+        # Default: the code has not changed, so no test execs the test runner. Re-exec tests patch it to True.
+        patch = mock.patch.object(c, "code_changed", return_value=False)
+        patch.start()
+        self.addCleanup(patch.stop)
+        # The checkout under test is whole: the settle and import probe have their own tests (self.exec_ready).
+        self.exec_ready = serve._exec_ready
+        ready = mock.patch.object(serve, "_exec_ready", return_value=True)
+        ready.start()
+        self.addCleanup(ready.stop)
+        self.uhome, self.bin, self.log = (os.path.join(self.tmp, x) for x in ("uhome", "bin", "sessions.log"))
+        os.makedirs(self.uhome)
+        os.makedirs(self.bin)
+        fm = f"{sys.executable} {FM}"
+        self.stub("claude", f't=$FOREMAN_DRIVE_TASK\necho "start $t $PWD" >> {self.log}\n{fm} focus $t >/dev/null\n'
+                            f'echo "$t" > "work-$t.txt"\nsleep 1\n'
+                            f'{fm} task finish $t --run true --audit "self check" --commit "work $t" >/dev/null\n'
+                            f'echo "end $t" >> {self.log}\n')
+        self.fm("init")
+
+    def stub(self, name, body):
+        path = os.path.join(self.bin, name)
+        with open(path, "w") as f:
+            f.write("#!/usr/bin/env bash\n" + body)
+        os.chmod(path, 0o755)
+
+    def env(self):
+        return {"HOME": self.uhome, "PATH": self.bin + os.pathsep + os.environ["PATH"]}
+
+    def task(self, title, scope):
+        self.fm("task", "new", title, "--type", "FEATURE", "--tier", "S", "--scope", scope, "--ac", "ok :: true",
+                "--step", "a")
+
+    def events(self):
+        if not os.path.exists(self.log):
+            return []
+        with open(self.log) as f:
+            return f.read().splitlines()
+
+    def live(self):
+        ev = self.events()
+        return sum(1 for ln in ev if ln.startswith("start ")) - sum(1 for ln in ev if ln.startswith("end "))
+
+    def merge_open(self):
+        last = [ln for ln in self.events() if ln.startswith("merge-")][-1:]
+        return bool(last) and last[0].startswith("merge-start")
+
+    def merging(self, secs=0):
+        """An integrate stand-in that logs its window (a merge in flight is open between merge-start and merge-end)."""
+        def integrate(p, tid, path, timing=None):
+            with open(self.log, "a") as f:
+                f.write(f"merge-start {tid}\n")
+            time.sleep(secs)
+            self.fm("lane", "rm", tid, check=False)  # a merge removes the lane it landed (_integrate_lane)
+            with open(self.log, "a") as f:
+                f.write(f"merge-end {tid}\n")
+            return "merged into main"
+        return integrate
+
+    def pool(self, integrate, n=2, left=2, handoff=None):
+        """serve._run_pool in-process on the stub claude. Returns (tasks finished, the pool's stdout)."""
+        import contextlib
+        import io
+        from types import SimpleNamespace
+        from unittest import mock
+        from sampo import core as c
+        from sampo import serve
+        p = c.find_project(self.repo)
+        buf = io.StringIO()
+        args = SimpleNamespace(timeout=1, _handoff=handoff)
+        with contextlib.ExitStack() as st:
+            st.enter_context(mock.patch.object(serve, "_claude_cmd", lambda *a: [os.path.join(self.bin, "claude")]))
+            st.enter_context(mock.patch.object(serve, "_integrate", integrate))
+            st.enter_context(contextlib.redirect_stdout(buf))
+            res = serve._run_pool(p, args, {}, os.path.join(self.tmp, "run.log"), set(), set(), False, n, left)
+        return res[0], buf.getvalue()
+
+    def test_the_handoff_is_written_at_a_round_boundary_never_during_a_merge(self):
+        from unittest import mock
+        from sampo import core as c
+        from sampo import serve
+        self.task("one", "work-T-0001.txt")
+        self.task("two", "work-T-0002.txt")
+        p = c.find_project(self.repo)
+        seen = []
+
+        def refused():  # the exec: what the run looks like at the moment it would hand over
+            seen.append({"merge": self.merge_open(), "live": self.live(),
+                         "handoff": os.path.exists(serve._handoff_path(p))})
+            return False
+
+        with mock.patch.object(c, "code_changed", return_value=True), mock.patch.object(serve, "_exec_self", refused):
+            finished, _ = self.pool(self.merging(secs=2))
+        self.assertEqual(finished, 2)
+        self.assertTrue(seen, "the pool asked to hand over once code changed")
+        self.assertFalse(any(s["merge"] for s in seen), f"no hand-over while a merge is in flight: {seen}")
+        self.assertTrue(any(s["live"] > 0 for s in seen), f"a session was live at a hand-over: {seen}")
+        self.assertTrue(all(s["handoff"] for s in seen), f"the handoff is on disk before the exec: {seen}")
+
+    def test_a_refused_exec_keeps_the_sessions_and_removes_the_handoff(self):
+        import errno
+        from unittest import mock
+        from sampo import core as c
+        from sampo import serve
+        self.task("one", "work-T-0001.txt")
+        self.task("two", "work-T-0002.txt")
+        p = c.find_project(self.repo)
+        seen = []
+
+        def refuse(*a, **k):  # os.execv says no: the handoff must not outlive the attempt
+            seen.append(os.path.exists(serve._handoff_path(p)))
+            raise OSError(errno.EPERM, "refused")
+
+        with mock.patch.object(c, "code_changed", return_value=True), mock.patch("os.execv", side_effect=refuse):
+            finished, _ = self.pool(self.merging(secs=0))
+        self.assertEqual(finished, 2, "the sessions went on in this process")
+        self.assertTrue(seen and all(seen), "the handoff was written before the exec was tried")
+        self.assertFalse(os.path.exists(serve._handoff_path(p)), "a refused exec removes its handoff")
+        self.assertEqual(sum(1 for ln in self.events() if ln.startswith("end ")), 2)
+
+    def test_an_adopted_session_is_watched_by_pid_like_a_child(self):
+        from sampo import serve
+        proc = subprocess.Popen(["sleep", "30"], start_new_session=True)
+        self.addCleanup(proc.wait)
+        self.addCleanup(lambda: proc.poll() is None and proc.kill())
+        adopted = serve._Adopted(proc.pid)
+        self.assertEqual(adopted.pid, proc.pid)
+        with self.assertRaises(subprocess.TimeoutExpired):
+            adopted.wait(timeout=0.2)
+        proc.kill()
+        self.assertEqual(adopted.wait(timeout=5), -9, "its exit code, as a Popen would give it")
+
+    def test_an_adopted_pid_that_is_not_our_child_is_waited_on_until_it_is_gone(self):
+        from sampo import serve
+        alive = serve._Adopted(os.getppid())  # alive, and never our child: waitpid refuses it
+        with self.assertRaises(subprocess.TimeoutExpired, msg="a live non-child is not reported as exited"):
+            alive.wait(timeout=0.3)
+        self.assertIsNone(alive.poll())
+        gone = subprocess.Popen(["true"])
+        gone.wait()  # reaped here: its pid now names no process
+        self.assertEqual(serve._Adopted(gone.pid).wait(timeout=1), 0, "a pid that is gone ends the wait")
+
+    def test_exec_ready_needs_a_settled_tree_that_imports(self):
+        lib = os.path.join(self.tmp, "lib")
+        pkg = os.path.join(lib, "sampo")
+        os.makedirs(pkg)
+
+        def tree(serve_src, age):
+            for name, src in (("__init__.py", ""), ("cli.py", "X = 1\n"), ("serve.py", serve_src)):
+                path = os.path.join(pkg, name)
+                with open(path, "w") as f:
+                    f.write(src)
+                os.utime(path, (time.time() - age, time.time() - age))
+
+        tree("Y = 2\n", age=0)
+        self.assertFalse(self.exec_ready(lib), "a file written just now: a merge may still be writing the rest")
+        tree("Y = 2\n", age=3600)
+        self.assertTrue(self.exec_ready(lib), "settled and imports: safe to exec")
+        tree("def (:\n", age=3600)
+        self.assertFalse(self.exec_ready(lib), "a tree that does not import is never exec'd")
+        self.assertFalse(self.exec_ready(os.path.join(self.tmp, "nowhere")), "no package: no exec")
+
+    def test_a_handed_over_session_kept_for_resume_is_not_resumed_beside_itself(self):
+        from sampo import core as c
+        from sampo import serve
+        self.task("one", "work-T-0001.txt")
+        p = c.find_project(self.repo)
+        path = json.loads(serve._new_lane(p, "T-0001").stdout)["path"]
+        with open(os.path.join(path, "work-T-0001.txt"), "w") as f:
+            f.write("partial\n")  # the lane has work, so _kept_lanes would hand it back for a resume
+        serve._mark_resume(p, "T-0001", path)  # an earlier image resumed it: run_kept is on the brief
+        out = open(os.path.join(self.tmp, "session.out"), "w+", errors="replace")
+        self.addCleanup(out.close)
+        proc = subprocess.Popen([os.path.join(self.bin, "claude")], cwd=path, start_new_session=True,
+                                env=dict(os.environ, **self.env(), FOREMAN_DRIVE_TASK="T-0001"),
+                                stdout=out, stderr=out)
+        self.addCleanup(proc.wait)
+        self.addCleanup(lambda: proc.poll() is None and proc.kill())
+        handoff = {"live": [{"tid": "T-0001", "pid": proc.pid, "path": path, "t0": time.monotonic(),
+                             "out": os.dup(out.fileno())}], "resumed": ["T-0001"], "skip": [], "told": [],
+                   "fails": 0, "finished": 0}
+        finished, _ = self.pool(self.merging(secs=0), n=2, left=2, handoff=handoff)
+        starts = [ln for ln in self.events() if ln.startswith("start ")]
+        self.assertEqual(len(starts), 1, f"one session in the lane, never a resume beside the adopted one: {starts}")
+        self.assertEqual(len(c.find_brief(p, "T-0001").meta.get("recoveries") or []), 1, "no extra recovery counted")
+
+    def test_an_adopted_session_that_already_exited_reports_its_code(self):
+        from sampo import serve
+        proc = subprocess.Popen(["true"], start_new_session=True)
+        self.addCleanup(proc.wait)
+        time.sleep(0.3)  # exited while the handoff was being read: a zombie until someone waits
+        self.assertEqual(serve._Adopted(proc.pid).wait(timeout=1), 0)
+
+    def test_a_handoff_is_taken_once_and_only_when_it_is_ours_fresh_and_private(self):
+        from sampo import core as c
+        from sampo import serve
+        p = c.find_project(self.repo)
+        path = serve._handoff_path(p)
+
+        serve._handoff_write(p, {"live": [], "skip": ["T-0009"], "fails": 1, "finished": 2})
+        got = serve._handoff_take(p)
+        self.assertEqual((got["skip"], got["fails"], got["finished"]), (["T-0009"], 1, 2))
+        self.assertIsNone(serve._handoff_take(p), "taken once: the file is gone")
+
+        def raw(**over):
+            state = {"pid": os.getpid(), "at": time.time(), "live": [], "skip": []}
+            state.update(over)
+            with open(path, "w") as f:
+                json.dump(state, f)
+            os.chmod(path, 0o600)
+
+        raw(pid=os.getpid() + 1)
+        self.assertIsNone(serve._handoff_take(p), "another process's handoff is never taken")
+        self.assertTrue(os.path.exists(path), "and it is left alone: its writer may still be on its way to exec")
+        os.unlink(path)
+
+        raw(at=time.time() - 3600)
+        self.assertIsNone(serve._handoff_take(p), "a stale handoff is ignored")
+        self.assertFalse(os.path.exists(path))
+
+        serve._handoff_write(p, {"live": []})
+        os.chmod(path, 0o664)
+        self.assertIsNone(serve._handoff_take(p), "a group-writable handoff is not trusted")
+        self.assertFalse(os.path.exists(path))
+
+        real = os.path.join(self.tmp, "real.json")
+        with open(real, "w") as f:
+            json.dump({"pid": os.getpid(), "at": time.time(), "live": []}, f)
+        os.symlink(real, path)
+        self.assertIsNone(serve._handoff_take(p), "a symlinked handoff is not followed")
+
+    def test_the_inherited_lock_is_the_run_lock_or_nothing(self):
+        from sampo import core as c
+        from sampo import serve
+        p = c.find_project(self.repo)
+        fd = os.open(os.path.join(p.dir, "run.lock"), os.O_RDWR | os.O_CREAT, 0o644)
+        f = serve._inherited_lock(p, fd)
+        self.assertIsNotNone(f, "the run.lock fd the old image held")
+        self.addCleanup(f.close)
+        self.assertEqual(f.fileno(), fd)
+        other = os.open(os.path.join(self.tmp, "other.lock"), os.O_RDWR | os.O_CREAT, 0o644)
+        self.addCleanup(os.close, other)
+        self.assertIsNone(serve._inherited_lock(p, other), "any other file's fd is refused")
+        self.assertIsNone(serve._inherited_lock(p, 999999), "a closed fd is refused")
+
+    def test_a_handed_over_session_is_adopted_and_finished_not_started_again(self):
+        from sampo import core as c
+        from sampo import serve
+        self.task("one", "work-T-0001.txt")
+        p = c.find_project(self.repo)
+        path = json.loads(serve._new_lane(p, "T-0001").stdout)["path"]
+        out = open(os.path.join(self.tmp, "session.out"), "w+", errors="replace")
+        self.addCleanup(out.close)
+        proc = subprocess.Popen([os.path.join(self.bin, "claude")], cwd=path, start_new_session=True,
+                                env=dict(os.environ, **self.env(), FOREMAN_DRIVE_TASK="T-0001"),
+                                stdout=out, stderr=out)
+        self.addCleanup(proc.wait)
+        self.addCleanup(lambda: proc.poll() is None and proc.kill())
+        handoff = {"live": [{"tid": "T-0001", "pid": proc.pid, "path": path, "t0": time.monotonic(),
+                             "out": os.dup(out.fileno())}], "skip": [], "told": [], "fails": 0, "finished": 0}
+        finished, _ = self.pool(self.merging(secs=0), n=1, left=1, handoff=handoff)
+        self.assertEqual(finished, 1, "the adopted session's task landed")
+        starts = [ln for ln in self.events() if ln.startswith("start ")]
+        self.assertEqual(len(starts), 1, f"the pool did not start the task a second time: {starts}")
+        self.assertEqual(sum(1 for ln in self.events() if ln == "end T-0001"), 1)
+
+    def test_cmd_run_takes_a_handoff_with_no_live_session_and_stops_when_nothing_is_queued(self):
+        import argparse
+        from unittest import mock
+        from sampo import core as c
+        from sampo import serve
+        p = c.find_project(self.repo)
+        serve._handoff_write(p, {"live": [], "skip": ["T-0009"], "told": [], "fails": 1, "finished": 2})
+        args = argparse.Namespace(all_projects=False, task=None, sandbox=False, no_sandbox=True, project=p.slug,
+                                  runner=None, wait=1.0, stall_usd=None, max_usd=None, parallel=2, max=5, timeout=1,
+                                  stall=20, models=None, fit=False, once=False, serve=False)
+        seen = []
+
+        def pool(p_, a, models, log, skip, told, fit, n, left, fails=0):
+            seen.append({"skip": set(skip), "fails": fails, "handoff": a._handoff})
+            return 0, 0, False
+
+        cwd = os.getcwd()
+        os.chdir(self.repo)
+        self.addCleanup(os.chdir, cwd)
+        # _inhibit re-execs the run under systemd-inhibit (T-0955): this test is no run, so it must not exec the runner
+        with mock.patch.object(serve, "_inhibit"), mock.patch.object(serve, "_run_pool", side_effect=pool):
+            serve._cmd_run(args)
+        # a handoff with no live session is not pool work: nothing is queued, so the run ends without the pool
+        self.assertEqual(seen, [], "no live session and nothing queued: the pool is not entered")
+        self.assertFalse(os.path.exists(serve._handoff_path(p)), "taken, so not read again")
+
+    def test_a_moved_control_pin_is_a_reason_to_hand_over_on_its_own(self):
+        from unittest import mock
+        from sampo import serve
+        with mock.patch.object(serve, "_pin_sha", return_value="new"):
+            self.assertTrue(serve._reexec_due("old"), "the pin moved since the run started")
+            self.assertFalse(serve._reexec_due("new"), "the pin is the one the run started on, and no code changed")
+
+    def test_a_serial_run_takes_changed_code_before_its_first_session(self):
+        import argparse
+        import contextlib
+        import io
+        from unittest import mock
+        from sampo import core as c
+        from sampo import serve
+        self.task("one", "work-T-0001.txt")
+        self.task("two", "work-T-0002.txt")
+        p = c.find_project(self.repo)
+        seen = []
+
+        def refused():  # the exec attempt: the default run (one at a time) asks before any session starts
+            seen.append(len(self.events()))
+            return False
+
+        args = argparse.Namespace(all_projects=False, task=None, sandbox=False, no_sandbox=True, project=p.slug,
+                                  runner=None, wait=1.0, stall_usd=None, max_usd=None, parallel=1, max=5, timeout=1,
+                                  stall=20, models=None, fit=False, once=False, serve=False)
+        cwd = os.getcwd()
+        os.chdir(self.repo)
+        self.addCleanup(os.chdir, cwd)
+        with mock.patch.object(c, "code_changed", return_value=True), mock.patch.object(serve, "_exec_self", refused), \
+                mock.patch.object(serve, "_inhibit"), \
+                mock.patch.object(serve, "_claude_cmd", lambda *a: [os.path.join(self.bin, "claude")]), \
+                contextlib.redirect_stdout(io.StringIO()):
+            serve._cmd_run(args)
+        self.assertEqual(seen, [0], "asked once, before the first session")
+        self.assertEqual(sum(1 for ln in self.events() if ln.startswith("end ")), 2, "refused: the run went on serially")
+
+    def test_a_handed_over_pool_keeps_its_usage_limit(self):
+        self.task("one", "work-T-0001.txt")
+        self.task("two", "work-T-0002.txt")
+        finished, _ = self.pool(self.merging(), n=2, left=2, handoff={"live": [], "limited": True, "finished": 0})
+        self.assertEqual(finished, 0)
+        self.assertEqual([ln for ln in self.events() if ln.startswith("start ")], [],
+                         "a usage limit hit before the re-exec still holds: no session starts")
