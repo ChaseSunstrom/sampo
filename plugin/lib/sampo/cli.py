@@ -10778,6 +10778,8 @@ def _build_parser(only=None):
     s.add_argument("target", nargs="?", metavar="SPEC.json|ROOT")
     s.add_argument("--root", metavar="DIR", help="the repo (default: the git checkout around the working folder)")
     s.add_argument("--style", choices=["board", "blueprint", "paper"], help="the look (default: the spec's, else board)")
+    s.add_argument("--treatment", choices=["sketch", "isometric", "blueprint", "flat", "editorial", "shaded"],
+                   help="one drawing treatment over every panel (T-6516; default: none, the drawing as it is)")
     s.add_argument("--out", metavar="DIR|STEM", help="render: docs/assets/panels/; sheet: the file stem; plan: the spec file")
     s.add_argument("--html", action="store_true", help="render: one self-contained animated page (packets run, clusters "
                    "drift, the globe turns; 30 fps at most, still under reduced motion), --out FILE.html or DIR (T-3734)")

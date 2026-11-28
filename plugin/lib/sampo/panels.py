@@ -6,14 +6,16 @@ pairs. The drawing lives in plugin/cards/_lib/panelkit.py, stdlib only, so the 2
 (plugin/cards/panel-KIND) run the same code confined; this module is the project
 side: it loads the kit, applies a repo's own colours, checks the gates and writes the files.
 
-  sampo panels render SPEC.json [--style board|blueprint|paper] [--out DIR]   one NN-KIND-dark/light.svg pair per panel
+  sampo panels render SPEC.json [--style board|blueprint|paper] [--treatment T] [--out DIR]   one NN-KIND-dark/light.svg pair per panel
   sampo panels sheet SPEC.json [--out STEM]                                    every panel in one STEM-dark/light.svg
+                                                                               (refuses a spec holding private text, as render does)
   sampo panels sample [--style S]                                              a spec with one panel of every kind
   sampo panels plan [ROOT] [--out FILE]                                        a spec of a repo's real parts (T-3733)
   sampo panels kinds                                                           the kinds and what each draws"""
 import importlib.util
 import json
 import os
+import random
 import re
 import sys
 import threading
@@ -67,9 +69,80 @@ def _check(files):
             for g in works.inspect(text.encode(), "figure")["gates"] if g["ok"] is False]
 
 
-def render(root, spec_path, out=None, style=None):
+# ---------------------------------------------------------------- drawing treatments (T-6516)
+# A treatment is laid over a panel's finished svg, so every kind gets all of them with no change to its drawing. Each one
+# uses only the theme's colours and no url(), so the kit's own gates still pass. flat is the drawing as it is.
+
+TREATMENTS = ("sketch", "isometric", "blueprint", "flat", "editorial", "shaded")
+_VIEW = re.compile(r'viewBox="0 0 ([\d.]+) ([\d.]+)"')
+_LABELS = re.compile(r'\s*(<title\b[^>]*>[^<]*</title>)?\s*(<desc\b[^>]*>[^<]*</desc>)?\s*')
+
+
+def _sketch(W, H, T, ident, inner):
+    """A pencil hatch over the drawing: fine diagonal strokes in the line colour, each nudged by the seed, each cut to
+    the frame (T-6855: an uncut stroke ran outside the viewBox and the work check failed clip)."""
+    rnd, d = random.Random("sketch" + ident), []
+    for x in range(-int(H), int(W), 14):
+        x0 = x + rnd.uniform(-1.2, 1.2)  # the stroke starts at (x0, H) and climbs to the right at 45 degrees
+        lo, hi = max(0.0, H + x0 - W), min(H, H + x0)  # the y span where the stroke is inside the frame
+        if lo < hi:
+            d.append(f"M{kit().N(x0 + H - hi)} {kit().N(hi)}L{kit().N(x0 + H - lo)} {kit().N(lo)}")
+    return inner + f'<path d="{"".join(d)}" fill="none" stroke="{T.line}" stroke-width=".6" opacity=".28"/>'
+
+
+def _isometric(W, H, T, ident, inner):
+    """The drawing seen isometrically: the frame tilted onto the plane and scaled to fit, on the same ground."""
+    cx, cy = kit().N(W / 2), kit().N(H / 2)
+    # the largest scale at which the rotated frame's corners stay inside the viewBox (T-6855: a fixed .68 clipped a sheet)
+    s = int(min(W / (.87 * (W + H)), H / (.5 * (W + H))) * 1000) / 1000  # truncated, so the rounding never overflows
+    return (kit().rect(0, 0, W, H, T.bg) + f'<g transform="translate({cx} {cy}) matrix(.87 .5 -.87 .5 0 0) '
+            f'scale({s}) translate(-{cx} -{cy})">{inner}</g>')
+
+
+def _blueprint(W, H, T, ident, inner):
+    """A technical grid over the drawing: a fine line every 16 units, faint, as on squared paper."""
+    d = [f"M0 {y}H{int(W)}" for y in range(16, int(H), 16)] + [f"M{x} 0V{int(H)}" for x in range(16, int(W), 16)]
+    return inner + f'<path d="{"".join(d)}" fill="none" stroke="{T.line}" stroke-width=".5" opacity=".22"/>'
+
+
+def _editorial(W, H, T, ident, inner):
+    """A magazine's furniture: an accent rule along the top and a hairline along the foot."""
+    return inner + (f'<rect x="0" y="0" width="{kit().N(W)}" height="3" fill="{T.a(0)}"/>'
+                    f'<rect x="0" y="{kit().N(H - 1)}" width="{kit().N(W)}" height="1" fill="{T.line}"/>')
+
+
+def _shaded(W, H, T, ident, inner):
+    """Shadow falling toward the foot: six bands over the lower half, each darker than the last."""
+    edge = [round(H * (0.5 + 0.5 * k / 6), 1) for k in range(6)] + [H]  # shared edges: the bands tile with no gap or overlap
+    bands = [f'<rect x="0" y="{kit().N(edge[k])}" width="{kit().N(W)}" height="{kit().N(round(edge[k + 1] - edge[k], 1))}" '
+             f'fill="{T.ink}" opacity="{kit().N(0.04 + 0.04 * k)}"/>'
+             for k in range(6)]
+    return inner + "".join(bands)
+
+
+_LAYERS = {"sketch": _sketch, "isometric": _isometric, "blueprint": _blueprint, "editorial": _editorial,
+           "shaded": _shaded}
+
+
+def treat(text, treatment, T, ident=""):
+    """The panel's svg text with one drawing treatment over it (T-6516). None and flat leave it as drawn; a name not in
+    TREATMENTS is a ValueError. ident seeds the sketch's strokes, so one panel's hatch is the same every render."""
+    if treatment is None or treatment == "flat":
+        return text
+    if treatment not in TREATMENTS:
+        raise ValueError(f"a treatment is one of {', '.join(TREATMENTS)}, not {treatment!r}")
+    m = _VIEW.search(text)
+    if not m:
+        raise ValueError("a treatment needs a panel svg with a viewBox")
+    W, H = float(m.group(1)), float(m.group(2))
+    start, end = text.index(">", text.index("<svg")) + 1, text.rindex("</svg>")
+    labels = _LABELS.match(text, start, end).group(0)  # the title and desc stay the root's own children
+    return text[:start] + labels + _LAYERS[treatment](W, H, T, ident, text[start + len(labels):end]) + text[end:]
+
+
+def render(root, spec_path, out=None, style=None, treatment=None):
     """{files, snippets, source, failed}: NN-KIND-dark.svg and -light.svg per panel, written only after every one is drawn
-    and the whole spec (and its words) passed."""
+    and the whole spec (and its words) passed. treatment (T-6516) lays one drawing treatment over every panel."""
     from sampo import readme
     k, spec = kit(), load(spec_path)
     hits = readme.private_hits(json.dumps(spec, ensure_ascii=False))
@@ -81,7 +154,8 @@ def render(root, spec_path, out=None, style=None):
     for i, p in enumerate(spec["panels"], 1):
         stem = f"{i:02d}-{p['kind']}"
         for s in ("dark", "light"):
-            made.append((os.path.join(out, f"{stem}-{s}.svg"), k.panel_svg(p, th[s], i, f"p{i}")))
+            text = treat(k.panel_svg(p, th[s], i, f"p{i}"), treatment, th[s], f"p{i}")
+            made.append((os.path.join(out, f"{stem}-{s}.svg"), text))
     failed = _check(made) + [f"{os.path.basename(a)}: {b}" for a, t in made for b in k.check_svg(t)]
     if not failed:
         os.makedirs(out, exist_ok=True)
@@ -93,15 +167,20 @@ def render(root, spec_path, out=None, style=None):
     return {"files": [p for p, _ in made], "snippets": snippets, "source": source, "failed": failed}
 
 
-def sheet(root, spec_path, stem, style=None):
-    """{files, source}: every panel in one grid svg, STEM-dark.svg and STEM-light.svg."""
+def sheet(root, spec_path, stem, style=None, treatment=None):
+    """{files, source}: every panel in one grid svg, STEM-dark.svg and STEM-light.svg; treatment lays one over the sheet.
+    Refused, as render refuses, when the spec holds private text. The sheet's own size and figure gates are not run yet."""
+    from sampo import readme
     k, spec = kit(), load(spec_path)
+    hits = readme.private_hits(json.dumps(spec, ensure_ascii=False))
+    if hits:
+        raise ValueError(f"the spec holds private text: {readme._said(hits)}")
     th, source = themes(root, style or spec.get("style") or "board")
     files = []
     for s in ("dark", "light"):
         path = os.path.abspath(f"{stem}-{s}.svg")
         os.makedirs(os.path.dirname(path), exist_ok=True)
-        c.write_atomic(path, k.sheet_svg(spec["panels"], th[s]))
+        c.write_atomic(path, treat(k.sheet_svg(spec["panels"], th[s]), treatment, th[s], "sheet"))
         files.append(path)
     return {"files": files, "source": source}
 
@@ -352,6 +431,10 @@ def cmd_plan(args, root):
 
 def cmd_panels(args):
     from sampo import cli, readme
+    if getattr(args, "treatment", None) and (args.action in ("plan", "kinds", "sample") or getattr(args, "html", False)
+                                             or getattr(args, "term", False)):
+        raise cli.UsageError("--treatment lays over the SVG files of render and sheet: it does nothing with "
+                             f"{args.action}, --html or --term")  # T-6855: refused rather than silently dropped
     k, root = kit(), os.path.abspath(args.root) if args.root else readme.repo_root()
     if args.action == "plan":
         return cmd_plan(args, os.path.abspath(args.target) if args.target else root)
@@ -369,13 +452,13 @@ def cmd_panels(args):
                              "data}]}}; sampo panels sample prints one")
     try:
         if args.action == "sheet":
-            res = sheet(root, os.path.abspath(args.target), args.out or "panels-sheet", args.style)
+            res = sheet(root, os.path.abspath(args.target), args.out or "panels-sheet", args.style, args.treatment)
             cli.out(args, res, f"sampo panels sheet: drawn in {res['source']}:\n" + "\n".join(f"  {p}" for p in res["files"]))
             return None
         from sampo import panelhtml
         if panelhtml.dispatch(args, root):  # T-3734: --html (an animated page) and --term (drawn in the terminal)
             return None
-        res = render(root, os.path.abspath(args.target), args.out, args.style)
+        res = render(root, os.path.abspath(args.target), args.out, args.style, args.treatment)
     except ValueError as e:
         raise cli.UsageError(f"sampo panels {args.action}: {e}") from None
     text = "\n".join([f"sampo panels render: {len(res['files'])} files, drawn in {res['source']}:"]

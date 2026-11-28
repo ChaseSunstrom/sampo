@@ -22,11 +22,12 @@ RUN_READS = ["plugin/cards/art-abstract/", "plugin/cards/art-landscape/", "plugi
              "plugin/lib/sampo/works.py", "plugin/lib/sampo/shot.py"]
 # every enum value of each card's own slots, and every style and motion, at least once
 SAMPLES = {
-    "art-abstract": [dict(composition=c, density=d, accent=a, seed=s, motion=m, style=st) for c, d, a, s, m, st in (
-        ("orbits", 12, 0, 7, "24s", "board"), ("drift", 6, 2, 41, "48s", "blueprint"), ("grid", 24, 4, 1234, "12s",
+    "art-abstract": [dict(composition=c, density=d, seed=s, motion=m, style=st) for c, d, s, m, st in (
+        ("orbits", 12, 7, "24s", "board"), ("drift", 6, 41, "48s", "blueprint"), ("grid", 24, 1234, "12s",
                                                                                           "paper"),
-        ("burst", 3, 5, 9999, "none", "board"), ("drift", 24, 1, 5, "12s", "board"), ("burst", 24, 2, 6, "12s", "paper"), ("grid", 3, 1, 0, "none", "blueprint"), ("orbits", 24, 3, 77, "12s",
-                                                                                        "paper"))],
+        ("burst", 3, 9999, "none", "board"), ("drift", 24, 5, "12s", "board"), ("burst", 24, 6, "12s", "paper"), ("grid", 3, 0, "none", "blueprint"), ("orbits", 24, 77, "12s",
+                                                                                        "paper"),
+        ("engine", 12, 3, "none", "board"))],  # T-6855: the engine composition, a still picture
     "art-landscape": [dict(time=t, terrain=r, layers=n, seed=s, motion=m, style=st) for t, r, n, s, m, st in (
         ("dawn", "hills", 3, 5, "24s", "board"), ("day", "mountains", 6, 812, "48s", "blueprint"),
         ("dusk", "dunes", 2, 31, "12s", "paper"), ("night", "sea", 4, 9999, "24s", "board"), ("night", "sea", 6, 3, "12s", "blueprint"),

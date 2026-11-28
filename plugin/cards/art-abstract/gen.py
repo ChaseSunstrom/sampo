@@ -2,7 +2,7 @@
 a tile weave or a burst of rays. Seeded, so the same slots draw the same bytes; looping when motion is a duration."""
 import math
 
-from artkit import H, W, anim, art_main, el, glow, ramp, seq, smooth
+from artkit import ENGINE_KINDS, H, W, anim, art_main, el, engine_body, glow, ramp, seq, smooth
 from panelkit import N
 
 
@@ -112,14 +112,23 @@ def burst(s, T, cs, r):
     return "".join(out), defs, used, f"{n * 3} rays bursting from a core"
 
 
-COMPOSITIONS = {"orbits": orbits, "drift": drift, "grid": grid, "burst": burst}
+def engine(s, T, cs, r):
+    """The procedural engine (T-6515): one picture from the title and seed; the seed picks the kind, density 3-24 maps to 1-8."""
+    kind = ENGINE_KINDS[s["seed"] % len(ENGINE_KINDS)]
+    subject = s.get("subject") or s["title"]  # the subject's own text when given; the title otherwise (T-6855 intent review)
+    body, what = engine_body(kind, f"{subject} {s['seed']}", T, density=max(1, min(8, s["density"] // 3)))
+    return body, "", set(), what
+
+
+COMPOSITIONS = {"orbits": orbits, "drift": drift, "grid": grid, "burst": burst, "engine": engine}
 
 
 def draw(s, T):
     r = seq(s, "composition", "density", "seed")
-    cs = [T.a(s["accent"] + k) for k in range(3)]
+    cs = [T.a(s["seed"] % 6 + k) for k in range(3)]  # the first accent follows the seed: 8 slots at most (T-3311)
     body, defs, used, what = COMPOSITIONS[s["composition"]](s, T, cs, r)
-    still = "still" if s["motion"] == "none" else f"looping every {s['motion']}"
+    # the engine moves nothing (T-6855 intent review): its alt text never claims a loop
+    still = "still" if s["motion"] == "none" or s["composition"] == "engine" else f"looping every {s['motion']}"
     return body, defs, used, f"Abstract art: {what}, in the {s['style']} colours, {still}."
 
 

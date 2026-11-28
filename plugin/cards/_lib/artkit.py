@@ -10,8 +10,11 @@ check.py: art_check() runs the source gates the card jail can judge itself, then
 sampo.works (the headless browser of `sampo works check`). Unrendered is never green: no browser on the box, or the
 callcards jail (no socket, no read of Sampo's library), exits 1 with `environment: missing a render: not rendered`,
 which callcards reports as status environment, not as the card's failure."""
+import hashlib
 import json
+import math
 import os
+import random
 import re
 import sys
 import xml.etree.ElementTree as ET
@@ -123,6 +126,229 @@ def ramp(gid, stops, x2=0, y2=1, frame=False):
             + "".join(f'<stop offset="{N(st[0])}" stop-color="{st[1]}"'
                       + (f' stop-opacity="{N(st[2])}"' if len(st) > 2 else "") + "/>" for st in stops)
             + "</linearGradient>")
+
+
+# ---------------------------------------------------------------- procedural engine (T-6515)
+# Five generators, each one picture from a seed taken from its subject's own text: the same subject and density draw
+# the same bytes, another subject draws another picture, and nothing is a fixed template with a value swapped in.
+# Every colour is a theme token (T.a(i) for the accents, the line and ink), so a dark and a light scheme are one design.
+
+ENGINE_KINDS = ("flow", "terrain", "lsystem", "voronoi", "particles", "isometric", "mechanism")
+LSYSTEM_CHARS = 2600  # the rewritten string's cap: a rule is applied only while its next string stays this short
+
+
+def subject_seed(subject):
+    """A 63-bit seed from a subject's text (case and spacing ignored): the same subject, the same picture."""
+    norm = " ".join(str(subject).lower().split())
+    if not norm:
+        raise ValueError("a subject is text")
+    return int.from_bytes(hashlib.sha256(norm.encode("utf-8")).digest()[:8], "big") >> 1
+
+
+class _Noise:
+    """Smooth value noise on a seeded lattice: noise(x, y) in [0, 1), the same for the same seed everywhere."""
+
+    def __init__(self, rnd):
+        self.table = [rnd.random() for _ in range(256)]
+
+    def __call__(self, x, y):
+        xi, yi = math.floor(x), math.floor(y)
+        fx, fy = x - xi, y - yi
+        u, v = fx * fx * (3 - 2 * fx), fy * fy * (3 - 2 * fy)
+
+        def h(i, j):
+            return self.table[((i * 73856093) ^ (j * 19349663)) & 255]
+        top = h(xi, yi) + (h(xi + 1, yi) - h(xi, yi)) * u
+        bottom = h(xi, yi + 1) + (h(xi + 1, yi + 1) - h(xi, yi + 1)) * u
+        return top + (bottom - top) * v
+
+
+def _check_density(density):
+    if not isinstance(density, int) or isinstance(density, bool) or not 1 <= density <= 9:
+        raise ValueError("density is a whole number from 1 to 9")
+
+
+def _flow(rnd, W, H, T, n):
+    """Streamlines through a noise-driven angle field: each line starts at a random point and follows the field."""
+    noise, scale = _Noise(rnd), 0.008 + 0.006 * rnd.random()
+    out = []
+    for i in range(10 + 4 * n):
+        x, y = rnd.uniform(0, W), rnd.uniform(0, H)
+        pts = [(x, y)]
+        for _ in range(40):
+            a = noise(x * scale, y * scale) * 4 * math.pi
+            x, y = x + 2.2 * math.cos(a), y + 2.2 * math.sin(a)
+            if not (0 <= x <= W and 0 <= y <= H):
+                break
+            pts.append((x, y))
+        if len(pts) > 2:
+            out.append(f'<path d="{smooth(pts)}" fill="none" stroke="{T.a(i)}" stroke-width="1" opacity=".75"/>')
+    return out
+
+
+def _terrain(rnd, W, H, T, n):
+    """Stacked ridgelines, far to near: each ridge is a noise profile that fills down to the frame's foot."""
+    noise, rows, amp = _Noise(rnd), 8 + 2 * n, H * 0.22
+    out = []
+    for r in range(rows):
+        base = H * (0.25 + 0.7 * r / max(1, rows - 1)) - amp * 0.5
+        pts = [(x, base - amp * noise(x * 0.02, r * 0.61)) for x in [W * k / 24 for k in range(25)]]
+        out.append(f'<path d="{smooth(pts, close=H)}" fill="{T.bg}" stroke="{T.a(r)}" stroke-width="1.2"/>')
+    return out
+
+
+_RULES = ("F[+F]F[-F]F", "FF-[-F+F]+[+F-F]", "F+F-F[+F]F")  # three branching rules; the seed picks one
+
+
+def _lsystem(rnd, W, H, T, n):
+    """A branching L-system: F rewritten by the seed's rule, drawn by a turtle and fitted into the frame."""
+    rule, s = _RULES[rnd.randrange(len(_RULES))], "F"
+    depth = 0
+    cap = LSYSTEM_CHARS * n / 9  # density scales how far the rule is applied: 1 is sparse, 9 the full string
+    while depth < 6 and len(s) * len(rule) <= cap:
+        s, depth = "".join(rule if ch == "F" else ch for ch in s), depth + 1
+    x, y, a, stack, segs = 0.0, 0.0, -math.pi / 2, [], []
+    turn = math.radians(25 + 10 * rnd.random())
+    for ch in s:
+        if ch == "F":
+            nx, ny = x + math.cos(a), y + math.sin(a)
+            segs.append(((x, y), (nx, ny)))
+            x, y = nx, ny
+        elif ch == "+":
+            a += turn
+        elif ch == "-":
+            a -= turn
+        elif ch == "[":
+            stack.append((x, y, a))
+        elif ch == "]" and stack:
+            x, y, a = stack.pop()
+    if not segs:
+        return []
+    xs = [p for seg in segs for p in (seg[0][0], seg[1][0])]
+    ys = [p for seg in segs for p in (seg[0][1], seg[1][1])]
+    k = min((W * 0.9) / max(1e-9, max(xs) - min(xs)), (H * 0.9) / max(1e-9, max(ys) - min(ys)))
+    ox, oy = W / 2 - k * (max(xs) + min(xs)) / 2, H / 2 - k * (max(ys) + min(ys)) / 2
+    d = "".join(f"M{N(ox + k * p[0][0])} {N(oy + k * p[0][1])}L{N(ox + k * p[1][0])} {N(oy + k * p[1][1])}"
+                for p in segs)
+    return [f'<path d="{d}" fill="none" stroke="{T.a(0)}" stroke-width="1" opacity=".85"/>']
+
+
+def _voronoi(rnd, W, H, T, n):
+    """Nearest-site cells on a coarse grid, runs of one colour merged into one rect; a dot marks each site."""
+    sites = [(rnd.uniform(0, W), rnd.uniform(0, H), i) for i in range(6 + 3 * n)]
+    cell = 20.0
+    cols, rows = int(W // cell), int(H // cell)
+    out = []
+    for j in range(rows):
+        cy = (j + 0.5) * cell
+        run, start = None, 0
+        for i in range(cols + 1):
+            owner = None
+            if i < cols:
+                cx = (i + 0.5) * cell
+                owner = min(sites, key=lambda s: (s[0] - cx) ** 2 + (s[1] - cy) ** 2)[2]
+            if owner != run:
+                if run is not None:
+                    out.append(f'<rect x="{N(start * cell)}" y="{N(j * cell)}" width="{N((i - start) * cell)}" '
+                               f'height="{N(cell)}" fill="{T.a(run)}" opacity=".8"/>')
+                run, start = owner, i
+    out += [f'<circle cx="{N(x)}" cy="{N(y)}" r="2.5" fill="{T.ink}"/>' for x, y, _ in sites]
+    return out
+
+
+def _particles(rnd, W, H, T, n):
+    """Short trails that start at random points and bend with a noise field, each one thinner and fainter."""
+    noise, scale = _Noise(rnd), 0.01 + 0.008 * rnd.random()
+    out = []
+    for i in range(30 + 10 * n):
+        x, y = rnd.uniform(0, W), rnd.uniform(0, H)
+        pts = [(x, y)]
+        for _ in range(12):
+            a = noise(x * scale, y * scale) * 2 * math.pi
+            x, y = x + 4 * math.cos(a), y + 4 * math.sin(a)
+            pts.append((x, y))
+        out.append(f'<path d="{smooth(pts)}" fill="none" stroke="{T.a(i)}" stroke-width="{N(0.6 + rnd.random())}" '
+                   f'opacity="{N(0.35 + 0.5 * rnd.random())}"/>')
+    return out
+
+
+def _isometric(rnd, W, H, T, n):
+    """An isometric block scene: a grid of extruded columns, heights from noise, painted back to front, fitted to the frame."""
+    noise, g, c30 = _Noise(rnd), 4 + n // 2, math.cos(math.pi / 6)
+    cols = []
+    for i in range(g):
+        for j in range(g):
+            z = 0.5 + 2.5 * noise(i * 0.9, j * 0.9)  # column height, in tile units
+            cols.append((i, j, z))
+    cols.sort(key=lambda c: c[0] + c[1])  # back to front: a column never paints over one in front of it
+
+    def corners(i, j, z):  # the tile's diamond, lifted by z: top (A, B, C, D) and the foot (same order)
+        cx, cy = (i - j) * c30, (i + j) * 0.5
+        top = [(cx, cy - z), (cx + c30, cy + 0.5 - z), (cx, cy + 1 - z), (cx - c30, cy + 0.5 - z)]
+        foot = [(cx, cy), (cx + c30, cy + 0.5), (cx, cy + 1), (cx - c30, cy + 0.5)]
+        return top, foot
+
+    xs, ys = [], []
+    for i, j, z in cols:
+        top, foot = corners(i, j, z)
+        for x, y in top + foot:
+            xs.append(x)
+            ys.append(y)
+    k = min((W * 0.9) / max(1e-9, max(xs) - min(xs)), (H * 0.9) / max(1e-9, max(ys) - min(ys)))
+    ox, oy = W / 2 - k * (max(xs) + min(xs)) / 2, H / 2 - k * (max(ys) + min(ys)) / 2
+
+    def pts(ps):
+        return " ".join(f"{N(ox + k * x)},{N(oy + k * y)}" for x, y in ps)
+    out = []
+    for i, j, z in cols:
+        top, foot = corners(i, j, z)
+        left = [top[3], top[2], foot[2], foot[3]]
+        right = [top[2], top[1], foot[1], foot[2]]
+        out.append(f'<polygon points="{pts(left)}" fill="{T.ink}" opacity=".16" stroke="{T.line}" stroke-width=".6"/>')
+        out.append(f'<polygon points="{pts(right)}" fill="{T.ink}" opacity=".3" stroke="{T.line}" stroke-width=".6"/>')
+        out.append(f'<polygon points="{pts(top)}" fill="{T.a(i + j)}" opacity=".75" stroke="{T.line}" stroke-width=".6"/>')
+    return out
+
+
+def _mechanism(rnd, W, H, T, n):
+    """An illustrated mechanism: a train of gears on one row, the last crank driving a slider along a guide, with pivots."""
+    count, y = 2 + n // 3, H * 0.5  # 2 to 5 gears
+    base = min(H * 0.16, W * 0.45 / (2 * (count - 1)))  # the train spans about half the frame, whatever its size
+    gears, x = [], None
+    for g in range(count):
+        r = base * (0.85 + 0.3 * rnd.random())
+        x = W * 0.04 + r if x is None else x + gears[-1][2] + r  # meshing gears: centres one pitch radius apart
+        gears.append((x, y + H * 0.06 * (rnd.random() - 0.5), r, max(8, int(r // 4)), rnd.random() * math.pi))
+    out = []
+    for g, (cx, cy, r, teeth, phase) in enumerate(gears):
+        pts = [(cx + (r if t % 2 == 0 else r * 0.82) * math.cos(phase + t * math.pi / teeth),
+                cy + (r if t % 2 == 0 else r * 0.82) * math.sin(phase + t * math.pi / teeth)) for t in range(teeth * 2)]
+        out.append(f'<path d="{poly(pts, close=None)}Z" fill="{T.bg}" stroke="{T.a(g)}" stroke-width="1.2"/>')
+        out.append(f'<circle cx="{N(cx)}" cy="{N(cy)}" r="{N(r * 0.22)}" fill="{T.ink}" opacity=".7"/>')
+    gx, gy, gr, _, _ = gears[-1]
+    a, rod = rnd.random() * 2 * math.pi, W * 0.22  # the crank pin sits on the last gear; the rod is a fixed length
+    px, py = gx + 0.6 * gr * math.cos(a), gy + 0.6 * gr * math.sin(a)
+    sx = px + math.sqrt(max(0.0, rod * rod - (py - gy) ** 2))  # the slider meets the rod on the crank's own row
+    out.append(f'<line x1="{N(gx + gr)}" y1="{N(gy)}" x2="{N(W * 0.97)}" y2="{N(gy)}" stroke="{T.line}" '
+               f'stroke-width=".8" stroke-dasharray="3 3"/>')
+    out.append(f'<line x1="{N(px)}" y1="{N(py)}" x2="{N(sx)}" y2="{N(gy)}" stroke="{T.ink}" stroke-width="2"/>')
+    out.append(f'<rect x="{N(sx - 9)}" y="{N(gy - 6)}" width="18" height="12" rx="2" fill="{T.panel}" stroke="{T.a(0)}"/>')
+    out.append(f'<circle cx="{N(px)}" cy="{N(py)}" r="3" fill="{T.a(1)}"/>')
+    return out
+
+
+_GEN = {"flow": _flow, "terrain": _terrain, "lsystem": _lsystem, "voronoi": _voronoi, "particles": _particles,
+        "isometric": _isometric, "mechanism": _mechanism}
+
+
+def engine_body(kind, subject, T, W=W, H=H, density=5):
+    """(body, desc): one engine picture inside the frame, drawn from subject; ValueError on a kind or density not listed."""
+    if kind not in _GEN:
+        raise ValueError(f"an engine kind is one of {', '.join(ENGINE_KINDS)}, not {kind!r}")
+    _check_density(density)
+    rnd = random.Random(subject_seed(subject))
+    body = "".join(_GEN[kind](rnd, W, H, T, density))
+    return body, f"{kind} drawn from {' '.join(str(subject).split())}"
 
 
 def document(slots, T, body, defs, style, desc):
