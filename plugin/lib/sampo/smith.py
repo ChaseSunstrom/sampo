@@ -2266,6 +2266,8 @@ def complete_retrying(run, profile, messages, decides=False, **kw):
     n, off, asked = 0, False, messages
     while True:
         t = ladder[n]
+        if n or off:  # T-6744 (T-4361): a retry re-bills the prompt: none starts once the run has spent its --max-usd
+            run.check_cap("a retry of the model call")
         try:
             got = m.complete(run.capped(profile), asked, timeout=t, **(dict(kw, think=False) if off else kw))
             if not (off or default_off or "think" in kw or kw.get("think_budget")) and m.profile_local(profile):

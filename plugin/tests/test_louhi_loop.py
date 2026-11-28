@@ -1,6 +1,7 @@
 """T-3484: the exam loop. Each round runs the smith arm on unseen holdout scenarios per local profile, the failure taxonomy
 over those answers, and appends one row per failure class to research/local-loop.jsonl. The arm is a stub that writes the
 event logs a Smith run would leave; the answers, grade and taxonomy are the real ones."""
+import argparse
 import fcntl
 import json
 import os
@@ -92,6 +93,66 @@ class ExamLoop(ForemanTestCase):
         self.assertEqual(("skipped" in rows[0], rows[0]["model"]), (True, "bad"))
         self.assertEqual(calls, self.held[:1], "the failed round's scenario is answered again, not counted as seen")
         self.assertEqual({r["round"] for r in rows if "ids" in r}, {2})
+
+
+class SmithFindingsThinkingBudget(ForemanTestCase):
+    """T-6744 (T-4347): the findings call is one tool-less ask capped at 1024 tokens with its thinking off (T-4427), so a
+    reasoning-default profile cannot spend the whole cap thinking. Pinned so neither the cap nor the off switch drifts."""
+
+    def test_smith_findings_thinking_budget(self):
+        work = os.path.join(self.tmp, "work")
+        os.makedirs(work)
+        with open(os.path.join(work, "a.py"), "w", encoding="utf-8") as f:
+            f.write("x = 1\n")
+        evs = [{"event": "action", "action": "edit", "target": "a.py", "result": "ok"},
+               {"event": "closed", "text": "fixed a.py"}]
+        reply = '{"findings": [], "done": true}'
+        with mock.patch.object(models, "complete", return_value={"text": reply}) as complete:
+            louhi._smith_findings({"name": "fake"}, work, evs, work)
+        self.assertEqual(complete.call_count, 1, "one call")
+        kw = complete.call_args.kwargs
+        self.assertEqual((kw.get("max_tokens"), kw.get("think")), (1024, False))
+
+
+class CompleteRetryingCost(ForemanTestCase):
+    """T-6744 (T-4361): a retry re-bills the prompt, so no retry of a model call starts once the run has spent its
+    --max-usd (the first try is _ask's check, as before)."""
+
+    def test_complete_retrying_cost_stops_a_retry_past_the_cap(self):
+        from sampo import smith
+        run = smith.Run(argparse.Namespace(max_usd=1.0), self.tmp, self.tmp)
+        run.usd = 1.0  # spent to the cap by earlier calls
+        profile = {"name": "cloud", "kind": "openai", "model": "m", "base_url": "http://127.0.0.1:9"}
+        calls = []
+
+        def flaky(prof, messages, **kw):
+            calls.append(kw)
+            raise models.ModelError("timed out", transient=True)
+        with mock.patch.object(models, "complete", side_effect=flaky), mock.patch.object(models, "profile_local",
+                                                                                         return_value=False), \
+                mock.patch.object(smith, "_wait"):
+            with self.assertRaises(smith.CodeError) as cm:
+                smith.complete_retrying(run, profile, [{"role": "user", "content": "findings?"}])
+        self.assertEqual(len(calls), 1, "the first try runs; the retry does not start past the cap")
+        self.assertIn("before a retry of the model call", str(cm.exception))
+
+    def test_complete_retrying_retries_while_under_the_cap(self):
+        from sampo import smith
+        run = smith.Run(argparse.Namespace(max_usd=1.0), self.tmp, self.tmp)
+        run.usd = 0.2
+        profile = {"name": "cloud", "kind": "openai", "model": "m", "base_url": "http://127.0.0.1:9"}
+        answers = [models.ModelError("timed out", transient=True), {"text": "ok", "usage": {"in": 1, "out": 1}}]
+
+        def flaky(prof, messages, **kw):
+            got = answers.pop(0)
+            if isinstance(got, Exception):
+                raise got
+            return got
+        with mock.patch.object(models, "complete", side_effect=flaky), mock.patch.object(models, "profile_local",
+                                                                                         return_value=False), \
+                mock.patch.object(smith, "_wait"):
+            got = smith.complete_retrying(run, profile, [{"role": "user", "content": "findings?"}])
+        self.assertEqual(got["text"], "ok", "a retry under the cap still happens")
 
 
 if __name__ == "__main__":
