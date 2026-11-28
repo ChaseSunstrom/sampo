@@ -5,7 +5,7 @@ description: Use whenever you debug, a test fails, a run crashes or a bug comes 
 
 # Sampo: debug a failure
 
-Root cause before any fix: the iron law of `../intake/references/debugging.md`. No brief yet? This is a FIX: `/sampo:intake` first (the hooks refuse edits without one).
+Root cause before any fix: the iron law of `../intake/references/debugging.md`. A failed command gets the same: its root cause (wrong flag, path, env or cwd) before any rerun, and no helper script to route around it (T-5727). No brief yet? This is a FIX: `/sampo:intake` first (the hooks refuse edits without one).
 
 1. **Read the failure, not the whole log.** Pipe the run into `sampo fail` (the test, the error, the repo frames, the failing source), a stack trace into `sampo trace`, a long log into `sampo logs` (`--since-good` shows what's new against a good run).
 2. **Reproduce** with one command that fails the same way every time. It passes and fails with no code change → `../playbooks/references/fix/flaky-tests.md` first. Hard to pin down → one `sampo:fm-reproducer` (brief from `sampo lane brief ID`) commits the smallest failing test.

@@ -3313,7 +3313,7 @@ class GenesisRead(ForemanTestCase):
         self.assertIn("NEVER: lower the guard.", log.split("</gen-0>")[0])
         self.assertIn("coverage cells name a file", log.split("<user-steers>")[1].split("</user-steers>")[0])
         intent = log.split("<standing-intent>")[1].split("</standing-intent>")[0]  # T-2191: under gen-0, over the steers
-        self.assertIn("9. Never trade safety for autonomy", intent)
+        self.assertIn("10. Never trade safety for autonomy", intent)  # T-6607: item 9 is the new "build on what exists"
         self.assertEqual(log.count("</standing-intent>"), 1)  # the file can't close it either
         from sampo import rune
         self.assertIn("what the user would say", rune.READ_CHILD)

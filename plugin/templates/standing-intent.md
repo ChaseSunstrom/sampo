@@ -8,4 +8,5 @@ A harness that figures out and does everything itself. The user's only jobs are 
 6. Truth over self-image: signals Sampo didn't author; a check that measures format instead of substance is a bug.
 7. Spend where it decides something.
 8. Every lesson becomes code: a rule plus an automatic check, in the same task.
-9. Never trade safety for autonomy.
+9. Build on what exists: find the existing code, tools and catalog rows before adding anything new, and write each change to how Sampo thinks into the genesis, so the next generation builds on it.
+10. Never trade safety for autonomy.

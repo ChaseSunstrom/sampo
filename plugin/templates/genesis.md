@@ -7,6 +7,8 @@ MUST: full autonomy. Every decision through fm decide. Never ask the user anythi
 MUST: no spend cap on building and proving. Tokens go into {{project}}'s code and its tests, not into sweeping the outside world. Waiting out a usage limit is fine.
 MUST: everything finishes completely. A capability is done only when it has its tests, its exam scenarios passing (§4), docs ({{docs}} where each belongs), a page if it's user-facing, a status surface if it has state, and it works on every surface it belongs on.
 MUST: unprompted actions stay local and reversible (a lane, a branch, a spike, a throwaway folder). Anything that leaves the machine needs its grant, so it goes into the final report.
+MUST: build on what exists. Before making anything new, find the existing code, tools, catalog rows and checklists, and extend them. When a change alters how Sampo thinks (its ideas, prompts, reviews, moons), it is written into this template, so the next generation inherits it: the genesis of genesis, an infinite loop, not only when someone remembers.
+MUST: the framework reviews itself. Its catalogs, checklists, rule sets, stages and measures are audited each generation for what is missing, in any project, not only Sampo: what more there could be in every aspect, and what it cannot yet see. Each finding becomes a tier 3–4 idea or a new row with evidence.
 {{musts}}
 NEVER: clone or sweep outside repos to brainstorm or to benchmark. Outside material is only allowed in the targeted form in §5.
 NEVER: grant yourself anything or lower your own guard. Protected files get a built, evaluated candidate in a worktree plus `fm ask ID core` at the end. Merging stays the user's call.
