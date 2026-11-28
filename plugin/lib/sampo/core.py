@@ -9411,6 +9411,10 @@ def finished_lanes(p, briefs, quiet_min=30, fresh=False):
         # (the sha, not a time: a commit in the same second as the review still un-finishes it)
         if sha and b.meta.get("reviewed_tip") == sha:
             return True
+        # T-7510: the trailers' amend (T-6158) commits after the return and _restamp_return points returned_tip at it: the
+        # tip its return stamped is returned whatever its commit time; a task closed in its lane has nothing more coming
+        if (at and sha and b.meta.get("returned_tip") == sha) or b.status == "done":
+            return True
         try:  # T-4365: sampo lane accept at or after the last commit says the same of a lane with no builder
             return float(b.meta.get("accepted_at") or 0) >= ct
         except (TypeError, ValueError):

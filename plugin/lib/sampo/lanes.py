@@ -1775,7 +1775,24 @@ def _returned_park_now(b, git):
             return False  # a timeout (124, stdout empty) is not a clean tree
         if not status.stdout.strip():
             return True
-    return _newest(lane, git) <= c.parse_ts(b.meta["builder_returned"]).timestamp() + 2
+    return _newest(lane, git) <= c.parse_ts(b.meta["builder_returned"]).timestamp() + 2 or (
+        not tip and _at_returned_tip(b, git))
+
+
+def _at_returned_tip(b, git):
+    """T-7510: HEAD is still the tip the builder's return stamped (returned_tip) and the tree is clean. T-6158's trailers'
+    amend commits after the return and _restamp_return points returned_tip at that commit, so by time alone the lane read
+    as worked on for 30 min more. A commit past the tip, an uncommitted or untracked file, or a git that failed reads
+    False."""
+    tip, lane = str(b.meta.get("returned_tip") or ""), b.meta["lane"]
+    if not re.fullmatch(r"[0-9a-f]{40,64}", tip):
+        return False
+    # the tree first, then HEAD: a commit made between the reads moves HEAD and reads False (HEAD first passed it)
+    status = git(lane, "status", "--porcelain")
+    if status.returncode or status.stdout.strip():
+        return False
+    head = git(lane, "rev-parse", "HEAD")
+    return not head.returncode and head.stdout.strip() == tip
 
 
 ORPHAN_QUIET_S = 1800  # T-7153: an open lane nothing has touched for this long, with no builder alive, was left
@@ -1964,7 +1981,7 @@ def _returned_quiet(b, git):
         return False
     if b.meta.get("pilot_done_for") == b.meta["builder_returned"] and not _pilot_has_b(b):
         return True  # T-6548: the work after the return was this return's pilot fix round, and that pilot is gone
-    return _newest(b.meta["lane"], git) <= c.parse_ts(b.meta["builder_returned"]).timestamp() + 2
+    return _newest(b.meta["lane"], git) <= c.parse_ts(b.meta["builder_returned"]).timestamp() + 2 or _at_returned_tip(b, git)
 
 
 def _pilot_has_b(b):

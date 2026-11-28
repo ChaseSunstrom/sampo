@@ -337,6 +337,33 @@ class ParkedReturned(ForemanTestCase):
             self.assertFalse(slanes._returned_park_now(b, stub(failing)), failing)
         self.assertEqual(slanes._newest(path, stub(("status",))), float("inf"))
 
+    def at_returned_tip(self):
+        """T-7510: a lane whose builder returned 10 min ago and whose tip was made after it (T-6158's trailers' amend),
+        with returned_tip pointed at that tip (_restamp_return) and no park tip."""
+        tid, path = self.parked(returned=-600)
+        self.git("add", "-A", cwd=path)
+        self.git("commit", "-qm", "built", cwd=path)
+        self.mark(tid, None, returned_tip=self.git("rev-parse", "HEAD", cwd=path).strip())
+        return c.find_brief(c.find_project(self.repo), tid), path
+
+    def quiet(self, b):
+        git = functools.partial(lanes._git, timeout=10)
+        return lanes._returned_quiet(b, git), lanes._returned_park_now(b, git)
+
+    def test_ReturnedTip_a_lane_at_its_returned_tip_committed_after_the_return_is_quiet(self):
+        b, path = self.at_returned_tip()
+        self.assertEqual(self.quiet(b), (True, True))
+        b.meta.pop("returned_tip")
+        self.assertEqual(self.quiet(b), (False, False), "control: by time alone the amended tip postdates the return")
+
+    def test_ReturnedTip_an_edit_or_a_later_commit_is_still_work(self):
+        b, path = self.at_returned_tip()
+        with open(os.path.join(path, "conflict.py"), "w") as f:
+            f.write("x = 3\n")
+        self.assertEqual(self.quiet(b), (False, False), "an uncommitted edit at the returned tip")
+        self.git("commit", "-qam", "more", cwd=path)
+        self.assertEqual(self.quiet(b), (False, False), "a commit past the returned tip")
+
     def test_launcher_alive_is_not_a_live_builder_once_the_conflict_park_has_its_return(self):
         tid, path = self.parked()
         r = self.recover(tid)

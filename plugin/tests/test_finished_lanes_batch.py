@@ -183,6 +183,38 @@ class FinishedLanesBatch(unittest.TestCase):
         dirty.meta.update(builder_proc=alive, accepted_at=round(time.time() + 1, 1))
         self.assertNotIn("dirty", ask(), "an uncommitted tree is still work in hand")
 
+    def returned_young(self, **meta):
+        """T-7510: the young lane's builder returned 10 min before the lane's tip was made: the trailers' amend
+        (T-6158) commits after the return and _restamp_return points returned_tip at that commit."""
+        young = next(b for b in self.briefs if b.id == "young")
+        young.meta.update(builder_returned=c.iso(time.time() - 600), **meta)
+        return young
+
+    def finished(self):
+        return c.finished_lanes(self.p, self.briefs, quiet_min=30, fresh=True)
+
+    def test_ReturnedTip_a_lane_at_its_returned_tip_amended_after_the_return_is_finished_at_once(self):
+        self.returned_young()
+        self.assertNotIn("young", self.finished(), "control: by time alone the amended tip postdates the return")
+        self.returned_young(returned_tip=git(self.paths["young"], "rev-parse", "HEAD").strip())
+        self.assertIn("young", self.finished(), "its tip is the one its return stamped: no 30 min quiet wait")
+
+    def test_ReturnedTip_another_tip_still_waits_its_quiet(self):
+        self.returned_young(returned_tip="0" * 40)
+        self.assertNotIn("young", self.finished())
+
+    def test_ReturnedTip_a_dirty_tree_at_its_returned_tip_still_waits(self):
+        with open(os.path.join(self.paths["young"], "wip.py"), "w") as f:
+            f.write("w = 1\n")
+        self.returned_young(returned_tip=git(self.paths["young"], "rev-parse", "HEAD").strip())
+        self.assertNotIn("young", self.finished(), "an uncommitted file is work in hand")
+
+    def test_ReturnedTip_a_task_closed_in_its_lane_is_finished_at_once(self):
+        young = next(b for b in self.briefs if b.id == "young")
+        self.assertNotIn("young", self.finished(), "control: a young open lane waits its quiet")
+        young.status = "done"  # sampo task finish in the lane: the close is its return, nothing more comes
+        self.assertIn("young", self.finished())
+
     def test_fresh_awaiting_merge_hands_it_on(self):
         from sampo import lanes
         with mock.patch.object(c, "finished_lanes", return_value=[]) as asked:

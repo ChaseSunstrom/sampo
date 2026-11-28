@@ -418,8 +418,10 @@ def gate(p, b, main):
         return f"reviewed at {tip[:12]}, changes needed: waiting for the builder's next commit"
     if c.is_big(b):
         return c.big_refusal(b)
-    # T-6496: fresh: the 60 s answer may predate the lane's last commit (sampo run reads it while its session works)
-    if b.id not in lanes.awaiting_merge(p, c.load_briefs(p), fresh=True):
+    # T-6496: fresh: the 60 s answer may predate the lane's last commit (sampo run reads it while its session works).
+    # T-7510: quiet 0, as the accept (train) and the land's --first ask: at 30 the gate refused a lane the land picked, and
+    # the exception's cooldown held it 45 min more
+    if b.id not in lanes.awaiting_merge(p, c.load_briefs(p), 0, fresh=True):
         return "not awaiting a merge (still running, parked, or its last merge failed)"
     why = contract.over(p)
     if why:

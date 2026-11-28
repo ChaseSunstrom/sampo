@@ -3127,6 +3127,14 @@ class StallRoot(ForemanTestCase):
             self.assertEqual(self.gate(), "")
         self.assertTrue(aw.call_args.kwargs.get("fresh"), "the gate reads the awaiting set fresh (T-6496)")
 
+    def test_B_GateQuiet_the_gate_asks_at_quiet_0_as_the_accept_and_the_lands_first_do(self):
+        # T-7510: at quiet 30 the gate refused a lane the land's --first picked at quiet 0, the pilot stamped an exception
+        # and its 45 min cooldown held the lane (T-7678, T-7702)
+        with self.awaiting([self.TID]) as aw:
+            self.gate()
+        a = aw.call_args
+        self.assertEqual(a.args[2] if len(a.args) > 2 else a.kwargs.get("quiet_min", 30), 0)
+
     def test_B_a_lane_whose_builder_never_returned_and_not_awaiting_a_merge_says_so(self):
         with self.awaiting([]):
             self.assertTrue(self.gate().startswith("not awaiting a merge"), self.gate())
