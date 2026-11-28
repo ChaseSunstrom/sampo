@@ -4438,7 +4438,8 @@ def _review_ask(p, b, sha, background, asked):
             if outcome != "exception":
                 return f" [lane pilot: reported {outcome} at this tip and recorded no review]", False
             # T-6966: an exception is not final: asked again after a cooldown, EXCEPTION_TRIES tries at a tip at most
-            tries = pilotsig.exception_tries(m, sha)
+            from sampo import lanepilot  # T-7740: per pilot code, as the sweep and the settle count
+            tries = pilotsig.exception_tries(m, sha, lanepilot._code_digest())
             if tries >= EXCEPTION_TRIES:
                 return f" [lane pilot: reported exception at this tip {tries} times; not asked again]", False
             since = _seconds_since(m.get("pilot_done_at"))

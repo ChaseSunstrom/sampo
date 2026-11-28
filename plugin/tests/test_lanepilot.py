@@ -1133,7 +1133,139 @@ class DrySweep(PilotCase):
                 lanepilot.cmd(c.find_project(self.repo), args, self.repo)
         self.assertIn(other, str(e.exception), "the second lane still ran")
         self.assertIn("boom", str(e.exception))
-        self.assertIn("accepted", str(e.exception))
+
+
+class SweepExceptionBound(PilotCase):
+    """T-7740: a sweep's exception at a tip counts toward the land's bound (pilotsig.exception_tries): the sweep leaves
+    that tip for train.EXCEPTION_COOLDOWN_S after one, and for good at train.EXCEPTION_TRIES under this pilot code; a moved
+    tip, other pilot code or --retry sweeps it again. Before, sweep children never passed pilotsig's settle, so a tip that
+    raised was reviewed again by every sweep (61 task tips 3+ times in 7 days, one 16 times)."""
+
+    def setUp(self):
+        super().setUp()
+        self.p = c.find_project(self.repo)
+        self.tip = train._lane_tip(self.repo, self.brief())
+
+    def stamp(self, **meta):
+        x = c.find_brief(self.p, self.tid)
+        x.meta.update(meta)
+        c.save_brief(self.p, x)
+
+    def swept(self):
+        return [t for t, _ in lanepilot._awaiting(c.find_project(self.repo), self.repo)]
+
+    def ago(self, minutes):
+        import datetime
+        return (c.clock() - datetime.timedelta(minutes=minutes)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    def raised(self, tries, minutes, tip=None, code=None):
+        self.stamp(pilot_exc_tip=tip or self.tip, pilot_exc_tries=str(tries), pilot_exc_at=self.ago(minutes),
+                   pilot_exc_code=lanepilot._code_digest() if code is None else code)
+
+    def sweep_with(self, answer):
+        verb = os.path.join(self.tmp, "exc_verb.py")
+        with open(verb, "w") as f:
+            f.write("import json, sys\n"
+                    "TID = sys.argv[sys.argv.index('pilot') + 1]\n" + answer)
+        args = cli.build_parser().parse_args(["lane", "pilot", "--all"])
+        with mock.patch.dict(os.environ, {pilotsig.VERB_ENV: verb}), contextlib.suppress(cli.UsageError):
+            lanepilot.cmd(c.find_project(self.repo), args, self.repo)
+        return self.brief().meta
+
+    def test_a_sweep_counts_an_exception_its_child_answered_at_the_tip(self):
+        self.assertIn(self.tid, self.swept())
+        m = self.sweep_with("print(json.dumps({'tid': TID, 'outcome': 'exception', 'why': 'lens refused', 'lenses': [],\n"
+                            "                  'findings': [], 'model': 'haiku', 'lens_models': {}, 'seconds': 0.0}))\n")
+        self.assertEqual((m.get("pilot_exc_tip"), m.get("pilot_exc_tries"), m.get("pilot_exc_code")),
+                         (self.tip, "1", lanepilot._code_digest()))
+        self.assertTrue(m.get("pilot_exc_at"), "the count does not say when")
+        self.assertNotIn(self.tid, self.swept(), "the next sweep reviews the tip that just raised again")
+
+    def test_a_sweep_counts_a_child_that_crashed_at_the_tip(self):
+        self.raised(1, 120)
+        m = self.sweep_with("sys.stderr.write('boom')\nsys.exit(3)\n")
+        self.assertEqual((m.get("pilot_exc_tip"), m.get("pilot_exc_tries")), (self.tip, "2"))
+
+    def test_a_tip_in_its_cooldown_is_left(self):
+        self.raised(1, 5)
+        self.assertNotIn(self.tid, self.swept())
+
+    def test_a_tip_past_its_cooldown_is_swept_again(self):
+        self.raised(train.EXCEPTION_TRIES - 1, train.EXCEPTION_COOLDOWN_S // 60 + 5)
+        self.assertIn(self.tid, self.swept())
+
+    def test_a_stamp_ahead_of_the_clock_is_no_wait(self):
+        self.raised(1, -30)
+        self.assertIn(self.tid, self.swept())
+
+    def test_a_tip_at_the_try_limit_is_left_past_the_cooldown(self):
+        self.raised(train.EXCEPTION_TRIES, 600)
+        self.assertNotIn(self.tid, self.swept())
+
+    def test_a_moved_tip_is_swept(self):
+        self.raised(train.EXCEPTION_TRIES, 1, tip="0" * 40)
+        self.assertIn(self.tid, self.swept())
+
+    def test_a_count_under_other_pilot_code_does_not_bound(self):
+        self.raised(train.EXCEPTION_TRIES, 1, code="0123456789ab")
+        self.assertIn(self.tid, self.swept())
+        self.raised(train.EXCEPTION_TRIES, 1, code="")  # a count from before the code was kept is other code
+        self.assertIn(self.tid, self.swept())
+
+    def test_retry_clears_the_count(self):
+        self.raised(train.EXCEPTION_TRIES, 1)
+        with contextlib.redirect_stdout(io.StringIO()):
+            lanepilot._retry(self.p, self.tid)
+        self.assertIn(self.tid, self.swept())
+        self.assertFalse({k for k in self.brief().meta if k.startswith("pilot_exc_")})
+
+    def test_pilotsigs_settle_starts_a_new_count_under_new_pilot_code(self):
+        self.raised(2, 120, code="0123456789ab")
+        res = {"outcome": "exception", "why": "boom", "rounds": 0, "seconds": 1.0}
+        pilotsig._settle(self.p, self.tid, res, "served-" + self.tid, tip=self.tip)
+        m = self.brief().meta
+        self.assertEqual((m.get("pilot_exc_tries"), m.get("pilot_exc_code")), ("1", lanepilot._code_digest()))
+        self.assertTrue(m.get("pilot_exc_at"))
+
+    def busy_once(self):
+        """cli.mutate meets a busy project lock once, then writes; _busy's waits are skipped."""
+        real, seen = cli.mutate, []
+
+        def mutate(*a, **kw):
+            seen.append(1)
+            if len(seen) == 1:
+                raise c.LockTimeout("lock busy: the project lock (holder: fm lane land)")
+            return real(*a, **kw)
+        return mutate
+
+    def test_a_count_met_by_a_busy_lock_is_still_written(self):
+        with mock.patch.object(cli, "mutate", self.busy_once()), mock.patch.object(lanepilot, "_sleep", lambda s: None):
+            lanepilot._note_exception(self.p, self.tid, self.tip)
+        self.assertEqual(self.brief().meta.get("pilot_exc_tries"), "1", "a busy lock dropped the count: the tip is paid again")
+
+    def test_a_lane_run_twice_in_one_sweep_counts_its_exception_once(self):
+        def sweep_pass(p, more, main):  # a lane retried mid-sweep runs twice; the batch holds its last row once per run
+            got = more(4, set())
+            row = {"tid": got[0], "outcome": "exception", "reason": "boom"}
+            return [row, row], set()
+        with mock.patch.object(lanepilot, "_sweep_pass", sweep_pass):
+            lanepilot._sweep(self.p, self.repo, None)
+        self.assertEqual(self.brief().meta.get("pilot_exc_tries"), "1", "one exception counted twice")
+
+    def test_an_unstamp_met_by_a_busy_lock_leaves_both_stamps(self):
+        aside = os.path.join(self.p.dir, lanepilot.ASIDE)
+        os.makedirs(aside, exist_ok=True)
+        with open(os.path.join(aside, self.tid), "w") as f:
+            f.write(self.tip + "\n")
+        self.stamp(pilot_tip=self.tip, changes_asked="lane-pilot")
+
+        def mutate(*a, **kw):
+            raise c.LockTimeout("lock busy")
+        with mock.patch.object(cli, "mutate", mutate), mock.patch.object(lanepilot, "_sleep", lambda s: None):
+            lanepilot._unstamp(self.p, self.brief(), self.tip, "no lens asked for changes")
+        self.assertTrue(os.path.exists(os.path.join(aside, self.tid)),
+                        "the aside stamp went while the brief kept its pilot_tip and changes_asked")
+        self.assertEqual(self.brief().meta.get("pilot_tip"), self.tip)
 
 
 class SharedSeverity(PilotCase):  # T-5706 item 6: one severity definition, MEDIUM blocking

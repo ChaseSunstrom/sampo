@@ -600,10 +600,11 @@ class StallRoot(ForemanTestCase):
 
     def exception(self, tries=1, minutes=0, tip=None):
         """A pilot that settled an exception at `tip` (this test's tip by default) `minutes` ago, `tries` times there."""
+        from sampo import lanepilot
         tip = tip or self.TIP
         self.set_meta(builder_returned=self.RETURNED, pilot_done_for=self.RETURNED, pilot_done_tip=tip,
                       pilot_outcome="exception", pilot_done_at=self.ago(minutes), pilot_exc_tip=tip,
-                      pilot_exc_tries=str(tries))
+                      pilot_exc_tries=str(tries), pilot_exc_code=lanepilot._code_digest())
 
     def ask(self, sha=None):
         with mock.patch.object(pilotsig, "held", return_value=False), \
@@ -756,6 +757,14 @@ class StallRoot(ForemanTestCase):
         got, sp = self.ask()
         self.assertEqual(got, (" [lane pilot: reported exception at this tip 3 times; not asked again]", False))
         sp.assert_not_called()
+
+    def test_C_three_tries_under_other_pilot_code_do_not_bound_the_land(self):
+        # T-7740 review: the land counts per pilot code as the sweep and the settle do; new pilot code is asked again
+        self.exception(tries=3, minutes=600)
+        self.set_meta(pilot_exc_code="0123456789ab")
+        got, sp = self.ask()
+        self.assertTrue(got[1], got)
+        self.assertTrue(self.again(sp))
 
     def test_C_an_exception_settled_before_the_tries_were_counted_is_asked_again(self):
         self.set_meta(builder_returned=self.RETURNED, pilot_done_for=self.RETURNED, pilot_done_tip=self.TIP,

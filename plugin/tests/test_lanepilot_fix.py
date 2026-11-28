@@ -496,6 +496,23 @@ class SpentRounds(FixCase):
         self.assertEqual(self.kinds("fix"), [], r)
         self.assertNotEqual(r["outcome"], "accepted", r)
 
+    def test_a_later_pilot_whose_re_review_heard_no_verdict_strands_nothing(self):
+        """T-7740, T-7678's shape: the fix round is the ledger's (an earlier process), this pilot only reviews, and its
+        reviewer is refused. No stamp and no changes_asked; the next pilot reviews again and starts no fix round."""
+        self.log_round(0.01)
+        refused = lambda *a, **kw: ({}, [], "refused: its Read or Grep was denied again", [], [])  # noqa: E731
+        with mock.patch.object(lanepilot, "review", refused):
+            r = self.pilot()
+        self.assertEqual(r["outcome"], "exception", r)
+        p, b = c.find_project(self.repo), self.brief()
+        tip = train._lane_tip(self.repo, b)
+        self.assertNotIn(tip, [t for t, _ in lanepilot._stamp_pairs(p, b)], r)
+        self.assertNotIn("changes_asked", b.meta)
+        again = self.pilot()
+        self.assertTrue(self.kinds("review"), "the next pilot reads the tip")
+        self.assertEqual(self.kinds("fix"), [], again)
+        self.assertIn(tip, [t for t, _ in lanepilot._stamp_pairs(p, self.brief())], "a red heard after the spent round is stamped")
+
     def test_a_round_logged_before_the_builders_return_is_an_earlier_builders_and_does_not_count(self):
         self.log_round(0.4, ts="2000-01-01T00:00:00Z")
         r = self.pilot()
@@ -1315,6 +1332,25 @@ class Busy(FixCase):
             self.assertEqual(lanepilot._accept_busy(self.tid, self.repo), (0, "accepted"))
         self.assertEqual(self.slept, [lanepilot.LOCK_BACKOFF[0]])
 
+    def test_awaiting_leaves_out_a_lane_whose_branch_tip_cannot_be_read(self):
+        # T-7740 fix round: a missing or unreadable lane branch reads as tip '' and is never a tip to review
+        b = mock.Mock(id="T-1", meta={})
+        p = mock.Mock(dir=self.repo)
+        with mock.patch.object(c, "load_briefs", return_value=[b]), \
+                mock.patch.object(lanes, "awaiting_merge", return_value=["T-1"]), \
+                mock.patch.object(train, "_lane_tip", return_value=""):
+            self.assertEqual(lanepilot._awaiting(p, self.repo), [])
+
+    def test_a_busy_lock_through_every_unstamp_try_is_logged_and_retried_later(self):
+        # T-7740 fix round: the stamps stay when the project lock never frees, and that is said in the ledger
+        b = mock.Mock(id="T-1", meta={"pilot_tip": "a" * 40, "pilot_code": "x"})
+        p = mock.Mock(dir=self.repo)
+        logged = []
+        with mock.patch.object(lanepilot, "_busy", side_effect=c.LockTimeout("lock busy")), \
+                mock.patch.object(lanepilot, "_log", lambda p, ev, tid, data: logged.append((ev, tid))):
+            lanepilot._unstamp(p, b, "a" * 40, "tip moved")
+        self.assertEqual(logged, [("pilot_unstamp_busy", "T-1")])
+
 
 class Drivers(FixCase):
     """Round 4 item 3: a filter, textconv or merge driver the repo's config defines and a .gitattributes names runs on the
@@ -1668,8 +1704,11 @@ class AsideStamp(FixCase):
 
 
 class LoopExits(FixCase):
-    """Round 4 item 4: every exit of the pilot loop after a paid fix round is stamped on the brief, so no later sweep runs a
-    second paid review or fix on a tip the pilot already spent its rounds on."""
+    """Round 4 item 4: an exit of the pilot loop after a paid fix round that heard a lens ask for changes, or whose accept
+    refused, is stamped on the brief, so no later sweep runs a second paid review or fix on a tip the pilot already spent
+    its rounds on. T-7740: a re-review that heard no lens ask for changes (no verdict, a refused or unparsed lens) or a tip
+    that moved under it gave no verdict on the tip: nothing is stamped or marked changes_asked (the gate would wait for a
+    builder commit nobody asked for), and the next sweep reads the tip again with no second fix round."""
 
     def run_with(self, *, review=None, accept=None):
         real = lanepilot.review
@@ -1698,19 +1737,61 @@ class LoopExits(FixCase):
         self.assertEqual((len(self.kinds("fix")), len(self.kinds("review"))), (fixes, reviews),
                          "a second pilot run pays for nothing")
 
-    def test_a_re_review_that_gave_no_verdict_after_a_fix_is_stamped(self):
+    def unstamped(self, r):
+        """T-7740: no stamp and no pilot changes_asked at the lane's tip; the next pilot reads the (fixed) tip again, runs no
+        second fix round and accepts it."""
+        self.assertEqual(r["outcome"], "exception", r)
+        p, b = c.find_project(self.repo), self.brief()
+        tip = train._lane_tip(self.repo, b)
+        self.assertNotIn(tip, [t for t, _ in lanepilot._stamp_pairs(p, b)], "nothing asked for changes: no stamp")
+        self.assertNotIn("changes_asked", b.meta, "no changes_asked: no relay, no recover for findings nobody reported")
+        fixes, reviews = len(self.kinds("fix")), len(self.kinds("review"))
+        again = self.pilot()
+        self.assertEqual(again["outcome"], "accepted", again)
+        self.assertGreater(len(self.kinds("review")), reviews, "the tip is read again")
+        self.assertEqual(len(self.kinds("fix")), fixes, "no second fix round: the ledger's rounds are spent")
+
+    def test_a_re_review_that_gave_no_verdict_after_a_fix_is_not_stamped(self):
         r = self.run_with(review=lambda real, *a, **kw: ({}, [], "a reviewer gave no verdict", [], []))
         self.assertIn("no verdict", r["reason"])
+        self.unstamped(r)
+
+    def test_a_re_review_whose_read_was_refused_after_a_fix_is_not_stamped(self):
+        why = "refused: its Read or Grep was denied again"
+        r = self.run_with(review=lambda real, *a, **kw: ({"edge": "ok"}, [], why, [], []))
+        self.assertIn("denied again", r["reason"])
+        self.unstamped(r)
+
+    def test_a_re_review_that_heard_changes_and_a_missing_verdict_after_a_fix_is_stamped(self):
+        r = self.run_with(review=lambda real, *a, **kw: ({"edge": "changes needed"}, [], "a reviewer gave no verdict", [], []))
         self.stamped(r)
 
-    def test_a_tip_that_moved_during_the_re_review_after_a_fix_is_stamped(self):
+    def test_a_tip_that_moved_during_the_re_review_after_a_fix_is_not_stamped(self):
         def moved(real, *a, **kw):
             out = real(*a, **kw)
             self.lgit("commit", "-q", "--allow-empty", "-m", "a late commit")
             return out
         r = self.run_with(review=moved)
         self.assertIn("tip moved during review", r["reason"])
-        self.stamped(r)
+        self.unstamped(r)
+
+    def test_a_stale_pilot_changes_asked_goes_when_a_re_review_hears_no_changes(self):
+        """T-7740: a mark an earlier pilot left (its stamp cleared by --retry) is not held by a re-review that heard none."""
+        p = c.find_project(self.repo)
+        x = c.find_brief(p, self.tid)
+        x.meta.update({"changes_asked": "lane-pilot", "changes_asked_at": c.now(), "changes_asked_tree": "0" * 40})
+        c.save_brief(p, x)
+        r = self.run_with(review=lambda real, *a, **kw: ({}, [], "a reviewer gave no verdict", [], []))
+        self.unstamped(r)
+
+    def test_a_changes_asked_another_source_made_is_kept(self):
+        p = c.find_project(self.repo)
+        x = c.find_brief(p, self.tid)
+        x.meta["changes_asked"] = "lead"
+        c.save_brief(p, x)
+        r = self.run_with(review=lambda real, *a, **kw: ({}, [], "a reviewer gave no verdict", [], []))
+        self.assertEqual(r["outcome"], "exception", r)
+        self.assertEqual(self.brief().meta.get("changes_asked"), "lead", "only the pilot's own mark is the pilot's to clear")
 
     def test_an_accept_that_refused_after_a_fix_is_stamped(self):
         r = self.run_with(accept=lambda tid, main: (1, "the lane's check is red"))

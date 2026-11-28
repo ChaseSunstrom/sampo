@@ -3523,8 +3523,9 @@ class StallRoot(ForemanTestCase):
 
     def exception(self, tries, minutes, returned=True):
         """An exception settled at this tip `minutes` ago, `tries` times there."""
+        from sampo import lanepilot
         meta = dict(pilot_done_tip=self.TIP, pilot_outcome="exception", pilot_done_at=self.ago(minutes),
-                    pilot_exc_tip=self.TIP, pilot_exc_tries=str(tries))
+                    pilot_exc_tip=self.TIP, pilot_exc_tries=str(tries), pilot_exc_code=lanepilot._code_digest())
         if returned:
             meta.update(builder_returned=self.RETURNED, pilot_done_for=self.RETURNED)
         else:

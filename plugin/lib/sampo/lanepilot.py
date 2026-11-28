@@ -2117,6 +2117,39 @@ def _record_outcome(p, tid, outcome, reason=""):
     cli.mutate(p, tid, put, "pilot_outcome", {"outcome": str(outcome)[:20]})
 
 
+EXC_KEYS = ("pilot_exc_tip", "pilot_exc_tries", "pilot_exc_code", "pilot_exc_at")  # T-7740: an exception count's fields
+
+
+def _note_exception(p, tid, tip):
+    """T-7740: a sweep's exception at `tip` counts as pilotsig's settle counts one (pilotsig.exception_tries, per tip and
+    pilot code), so _awaiting leaves that tip for its cooldown and, at train.EXCEPTION_TRIES, until the tip or the pilot
+    code moves or --retry clears it. Only the sweep's parent counts: a sweep child skips pilotsig's settle, and a hand
+    `sampo lane pilot ID` run is not bounded."""
+    from sampo import cli
+    code = _code_digest()
+    said = {}
+
+    def put(x):
+        said["tries"] = pilotsig.exception_tries(x.meta, tip, code) + 1
+        x.meta.update(pilot_exc_tip=tip, pilot_exc_tries=str(said["tries"]), pilot_exc_code=code, pilot_exc_at=c.now())
+    # through _busy's backoff: a count a busy lock dropped is a tip the next sweep pays to review again
+    _busy(cli.mutate, p, tid, put, "pilot_exception", {"tip": tip[:12], "code": code})
+    return said.get("tries", 0)
+
+
+def _exception_wait(b, tip):
+    """T-7740: why the sweep leaves `b` at `tip` after exceptions there under this pilot code, or None: train's bound."""
+    tries = pilotsig.exception_tries(b.meta, tip, _code_digest())
+    if not tries:
+        return None
+    if tries >= train.EXCEPTION_TRIES:
+        return f"{tries} exceptions at this tip"
+    since = train._seconds_since(b.meta.get("pilot_exc_at"))
+    if since is not None and 0 <= since < train.EXCEPTION_COOLDOWN_S:  # a stamp ahead of the clock is no wait (skew)
+        return "an exception at this tip, in its cooldown"
+    return None
+
+
 def _retry(p, tid):
     """T-6226: `sampo lane pilot ID --retry`: clear one lane's stamp (the brief's and the out-of-band one) and log it, so
     the next sweep reviews that tip again. Runs nothing itself."""
@@ -2126,8 +2159,8 @@ def _retry(p, tid):
     cli.need_brief(p, tid)  # the task must exist before anything is removed
 
     def clear(x):
-        x.meta.pop("pilot_tip", None)
-        x.meta.pop("pilot_code", None)
+        for k in ("pilot_tip", "pilot_code", *EXC_KEYS):  # T-7740: the exception count too, so the sweep takes it again
+            x.meta.pop(k, None)
     d = os.path.realpath(os.path.join(p.dir, ASIDE))
     path = os.path.join(d, tid)
     if os.path.islink(path):  # a symlink is never followed or removed: its target is not the pilot's file
@@ -2137,6 +2170,40 @@ def _retry(p, tid):
             os.remove(path)
     cli.mutate(p, tid, clear, "pilot_retry", {"by": "sampo lane pilot --retry"})
     print(f"{tid}: the pilot's stamp is cleared; the next sweep reviews it again")
+
+
+def _unstamp(p, b, tip, why):
+    """T-7740: a re-review after a paid fix round that heard no lens ask for changes (a refused, busy, unparsed or
+    no-verdict lens), or whose tip moved under it, gave no verdict on `tip`. The pilot's own stamps at `tip` (the brief's
+    and the out-of-band one) and its lane-pilot changes_asked go, so neither the gate, pilotsig's relay nor the lanes
+    sweep waits on a builder commit nobody asked for, and the next sweep reads the tip again. No second fix round follows:
+    the ledger's rounds since the return bound them (T-7144). Another source's changes_asked is not the pilot's to clear."""
+    from sampo import cli
+    d = os.path.realpath(os.path.join(p.dir, ASIDE))
+    path = os.path.join(d, b.id)
+    try:
+        with open(path) as f:
+            held = f.read().split()[:1]
+    except OSError:
+        held = []
+
+    def clear(x):
+        if x.meta.get("pilot_tip") == tip:
+            x.meta.pop("pilot_tip", None)
+            x.meta.pop("pilot_code", None)
+        if x.meta.get("changes_asked") == "lane-pilot":
+            for k in ("changes_asked", "changes_asked_at", "changes_asked_tree"):
+                x.meta.pop(k, None)
+    try:  # the brief first: a busy lock leaves both stamps as they were (the outcome still says why), never one of them
+        _busy(cli.mutate, p, b.id, clear, "pilot_unstamp", {"tip": tip[:12], "why": c.redact(why)[:200]})
+    except c.LockTimeout:  # T-7740 fix round: said in the ledger, so the lane's stamp is seen as held, not silently kept
+        with contextlib.suppress(c.LockTimeout):
+            _log(p, "pilot_unstamp_busy", b.id, {"tip": tip[:12]})
+        return
+    # as _retry: a symlink is never followed or removed, and only a file in the pilot's own folder is
+    if held == [tip] and not os.path.islink(path) and os.path.realpath(os.path.dirname(path)) == d:
+        with contextlib.suppress(OSError):
+            os.remove(path)
 
 
 DEFERRABLE = ("MEDIUM", "LOW")  # T-6576: the severities a spent pilot files as a follow-up instead of holding the lane
@@ -2419,8 +2486,8 @@ def pilot(p, tid, main):
         if now != before:  # T-5706: a commit or an edit that landed while the reviewers read is not what they reviewed
             moved = (f"tip moved during review (lane was at {before[0][:12] or 'no commit'}, now "
                      f"{now[0][:12] or 'no commit'}); nothing accepted, rerun the pilot")
-            if fixes:  # a paid fix ran: stamp the tip, so no sweep pays for a second review or fix of this lane
-                return _hand_back(p, b, now[0] or before[0], asked_at, lenses, fixes, moved, done, True, tainted=True)
+            if fixes:  # T-7740: nobody read the new tip and no lens asked for changes: no stamp, no changes_asked (the
+                _unstamp(p, b, before[0], moved)  # ledger's rounds hold back a second fix; the next sweep reads the new tip)
             return done("exception", moved)
         for x, (verdict, found) in settled.items():  # T-6089: a settled local answer is recorded as a review is, on this tree
             if verdict == "ok":
@@ -2436,8 +2503,12 @@ def pilot(p, tid, main):
         if unparsed:  # T-6042: an exception, never a changes round
             why = f"reply unparsed: {', '.join(unparsed)}" + (f"; {why}" if why else "")
         if why:
-            if fixes:
-                return _hand_back(p, b, now[0] or before[0], asked_at, lenses, fixes, why, done, True)
+            red = [x for x in lenses if verdicts.get(x) == "changes needed"]
+            if fixes and red:  # a lens asked for changes after a paid fix: stamped, the builder's next commit is awaited
+                return _hand_back(p, b, now[0] or before[0], asked_at, red, fixes, why, done, True)
+            if fixes:  # T-7740: no lens asked for changes, so nothing is stamped or marked changes_asked
+                _unstamp(p, b, before[0], why)
+                why += f"; no lens asked for changes, so nothing is stamped: the next sweep reads {before[0][:12]} again"
             return done("exception", why)
         stuck = [x for x in lenses if verdicts.get(x) != "ok"]  # a settled local lens counts too: its verdict stands or fails
         clean = [f"{x}:{before[0]}" for x in lenses if verdicts.get(x) == "ok"]  # T-6044: the lenses clean at this tip
@@ -2624,6 +2695,10 @@ def _awaiting(p, main):
         if b.id not in awaiting:  # T-6966: a lane with no return is listed too, as the land holds it
             continue
         tip = train._lane_tip(main, b)
+        if not tip:  # T-7740: a missing or unreadable lane branch has no tip to review (train._lane_tip gives '')
+            continue
+        if _exception_wait(b, tip):  # T-7740: a tip that raised waits out its cooldown, and is left at the try limit
+            continue
         settles = (tip in _stamped(p, b) and b.meta.get("reviewed_tip") != tip  # T-6588: a spent tip that settles (the gate's
                    and _settle_plan(p, b, main, tip) is not None)  # "reviewed and not accepted" check still comes first)
         if tip not in {b.meta.get("reviewed_tip"), *_stamped(p, b)} or settles:
@@ -2737,7 +2812,7 @@ def _sweep(p, main, top):
     while it runs, so a lane returned or retried during the sweep is reviewed before the sweep ends. A run is keyed by its
     task and tip (round 2): a lane retried at a new tip mid-sweep is reviewed again once its running review ends, and a
     tip is reviewed once per sweep, which is what ends it; --max N caps the sweep's runs."""
-    ran = set()
+    ran, at = set(), {}
 
     def more(n, busy):
         if top is not None:
@@ -2751,13 +2826,23 @@ def _sweep(p, main, top):
             if tid in busy or (tid, tip) in ran:  # a lane already queued or running waits for its end, then its new tip
                 continue
             ran.add((tid, tip))
+            at[tid] = tip
             got.append(tid)
         return got
     batch, made = _sweep_pass(p, more, main)
+    # A lane run twice in one sweep (retried at a new tip) has one row, its last run's, listed once per run: each tid is
+    # recorded once, and its exception counted once, at its last run's tip (at[tid]). Writes go through _busy's backoff.
+    seen = set()
     for row in batch:  # a child records its own outcome; the sweep records only the rows it made for a child that gave none
+        if row["tid"] in seen:
+            continue
+        seen.add(row["tid"])
         if row["tid"] in made:
             with contextlib.suppress(Exception):
-                _record_outcome(p, row["tid"], row["outcome"], row.get("reason"))
+                _busy(_record_outcome, p, row["tid"], row["outcome"], row.get("reason"))
+        if row.get("outcome") == "exception" and row["tid"] in at:  # T-7740: counted at the tip it was swept at
+            with contextlib.suppress(Exception):
+                _note_exception(p, row["tid"], at[row["tid"]])
     return batch
 
 

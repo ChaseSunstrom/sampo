@@ -365,10 +365,13 @@ def lane_tip(p, b):
         return ""
 
 
-def exception_tries(meta, tip):
+def exception_tries(meta, tip, code=None):
     """T-6966: how many exception outcomes the pilot settled at this tip (a legacy exception, stamped before the count
-    existed, counts as none: it is asked again)."""
+    existed, counts as none: it is asked again). T-7740: with `code` (the pilot's code digest), only a count made under
+    that code: new pilot code starts a new count, as it voids the pilot's stamps (T-6226)."""
     if not tip or meta.get("pilot_exc_tip") != tip:
+        return 0
+    if code is not None and meta.get("pilot_exc_code") != code:
         return 0
     try:
         return int(meta.get("pilot_exc_tries") or 0)
@@ -399,9 +402,13 @@ def _settle(p, tid, res, served, tip=None):
             b.meta["pilot_reason"] = re.sub(r"[\x00-\x1f]", " ", str(res.get("why") or ""))[:300]  # T-7110: this run's reason, not a stale one
             b.meta["pilot_done_at"] = c.now()  # T-6966: when it settled: an exception is asked again after a cooldown
             if res["outcome"] == "exception":
-                tries = exception_tries(b.meta, tip) + 1  # counted before the tip is stamped: the count is per tip
+                from sampo import lanepilot
+                code = lanepilot._code_digest()  # T-7740: the count is per tip and pilot code, as the sweep's is
+                tries = exception_tries(b.meta, tip, code) + 1  # counted before the tip is stamped: the count is per tip
                 b.meta["pilot_exc_tip"] = tip
                 b.meta["pilot_exc_tries"] = str(tries)
+                b.meta["pilot_exc_code"] = code
+                b.meta["pilot_exc_at"] = b.meta["pilot_done_at"]
         if res["outcome"] == "exception":
             b.append_log(f"lane pilot: {res['why']}")
         c.save_brief(p, b)
