@@ -198,6 +198,10 @@ class StateEnvAsk(ForemanTestCase):
         "env FOREMAN_PILOT_HEADLESS= sampo lane list",  # T-5766: a program run detached
         "FOREMAN_PILOT_LANE=/ sampo status", "export FOREMAN_PILOT_LANE=/tmp/x",  # T-5889: the lane the headless run is confined to
         "FOREMAN_DRIVE_TASK=T-1 sampo status", "export FOREMAN_DRIVE_TASK=T-1",  # T-6521: the drive marker a fix session reads its task by
+        # T-5379 adversary review: SAMPO_X is mirrored to FOREMAN_X at import (core.mirror_env), so each SAMPO_ twin is the same setting
+        "SAMPO_STATE=/x sampo status", "export SAMPO_STATE=/x; fm status", "env SAMPO_STATE=/x sampo status",
+        "SAMPO_PILOT_CLAUDE=x sampo status", "export SAMPO_PILOT_HEADLESS=0; sampo status",
+        "SAMPO_PILOT_LANE=/ sampo lane list", "SAMPO_PILOT_VERB=/x fm status", "SAMPO_DRIVE_TASK=T-1 sampo status",
         "SAMPO_HOME=/tmp/x true", "FOREMAN_HOME=/tmp/h ls", "env FOREMAN_HOME=/tmp/h env",
         "FOREMAN_STATE=/x/plugin/state ls", "echo FOREMAN_HOME=/tmp/h sampo status",
         "git add plugin/lib/fmguard.py && echo SAMPO_HOME=1", "printf '%s\\n' FOREMAN_HOME=/tmp/h",
@@ -744,6 +748,54 @@ class StateEnvAsk(ForemanTestCase):
         own = os.path.join(self.ROOT, "plugin", "tests", "run.py")
         self.assertIsNone(self.ask(f"FOREMAN_HOME=/x python3 {own} test_docs"))
 
+    def test_a_plugin_shaped_folder_inside_sampos_repo_is_no_runner(self):
+        """T-5379 adversary review: a plugin/lib/fmguard.py and plugin/tests/run.py written under the repo's own tree share
+        its git common dir, so they were exempt. The runner must sit at a git toplevel (a repo's or a worktree's root)."""
+        import shutil
+        import tempfile
+        scratch = os.path.join(self.ROOT, ".fm-scratch")  # gitignored: a killed run leaves no probe tree to stage
+        os.makedirs(scratch, exist_ok=True)
+        d = tempfile.mkdtemp(dir=scratch, prefix="probe-")
+        try:
+            for rel in ("plugin/lib/fmguard.py", "plugin/tests/run.py"):
+                path = os.path.join(d, rel)
+                os.makedirs(os.path.dirname(path), exist_ok=True)
+                with open(path, "w", encoding="utf-8") as f:
+                    f.write("import sampo.core\n")
+            fake = os.path.join(d, "plugin", "tests", "run.py")
+            self.assertIsNotNone(self.ask(f"FOREMAN_STATE=/x python3 {fake} test_x"))
+            self.assertIsNotNone(self.ask(f"FOREMAN_STATE=/x python3 {os.path.relpath(fake, self.ROOT)} test_x"))
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
+        own = os.path.join(self.ROOT, "plugin", "tests", "run.py")
+        self.assertIsNone(self.ask(f"FOREMAN_STATE=/x python3 {own} test_x"))  # the real runner still passes
+        # T-5379 adversary review: a python setting loads a module before the runner's own imports, so the runner is no exemption
+        self.assertIsNotNone(self.ask(f"PYTHONPATH=/tmp/evil FOREMAN_STATE=/x python3 {own} test_x"))
+        self.assertIsNotNone(self.ask(f"env PYTHONPATH=/tmp/evil FOREMAN_STATE=/x python3 {own} test_x"))
+        self.assertIsNotNone(self.ask(f"PYTHONPYCACHEPREFIX=/tmp/evil FOREMAN_STATE=/x python3 {own} test_x"))  # T-5379 security review
+        self.assertIsNotNone(self.ask(f"FOREMAN_STATE=/x python3 -X pycache_prefix=/tmp/evil {own} test_x"))  # an -X option too
+        self.assertIsNotNone(self.ask(f"FOREMAN_STATE=/x python3 -Xpycache_prefix=/tmp/evil {own} test_x"))
+        self.assertIsNotNone(self.ask(f"FOREMAN_STATE=/x python3 -uX pycache_prefix=/tmp/evil {own} test_x"))  # -X in a cluster
+        self.assertIsNotNone(self.ask(f"PATH=/tmp/evil:$PATH FOREMAN_STATE=/x python3 {own} test_x"))  # python3 resolves through PATH
+        self.assertIsNotNone(self.ask(f"FOREMAN_STATE=/x /tmp/evil/python3 {own} test_x"))  # a named interpreter is no PATH lookup
+        self.assertIsNone(self.ask(f"PYTHONDONTWRITEBYTECODE=1 FOREMAN_STATE=/x python3 {own} test_x"))  # no load changes: the runner
+
+    def test_a_forged_worktree_pointer_to_the_repo_is_no_common_dir(self):
+        """T-5379 adversary review: a hand-written .git file pointing at the repo's own .git, with the repo's .git/gitdir
+        naming it back, passed the way-back check and took the repo's common dir. Only a linked worktree's gitdir (one under
+        <common>/worktrees/) is a worktree; the repo's own .git is a directory, never a pointer."""
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            repo, forged = os.path.join(d, "repo"), os.path.join(d, "repo", ".fm-x")
+            os.makedirs(os.path.join(repo, ".git"))
+            os.makedirs(forged)
+            with open(os.path.join(forged, ".git"), "w", encoding="utf-8") as f:
+                f.write(f"gitdir: {os.path.join(repo, '.git')}\n")
+            with open(os.path.join(repo, ".git", "gitdir"), "w", encoding="utf-8") as f:
+                f.write(os.path.join(forged, ".git") + "\n")
+            self.assertIsNone(g._git_common(forged))
+            self.assertIsNone(g._git_common(os.path.join(forged, "plugin")))
+
     def test_a_plugin_shaped_tree_that_is_not_sampos_own_is_no_runner(self):
         """Round 3: plugin/tests/run.py with lib/fmguard.py beside it is a shape anyone can build; the runner is exempt only
         under a root known to be Sampo's (the guard's own plugin, or a worktree of its repository)."""
@@ -758,6 +810,10 @@ class StateEnvAsk(ForemanTestCase):
             self.assertIsNotNone(self.ask(f"FOREMAN_HOME=/x python3 {fake}"))
             self.assertIsNotNone(self.ask(f"cd {d} && SAMPO_HOME=/x python3 plugin/tests/run.py test_x"))
             self.assertIsNotNone(self.ask(f"env -C {d} SAMPO_HOME=/x python3 plugin/tests/run.py test_x"))
+            # T-5379 adversary round 2: the directory attached to the flag (-C/tmp/x, -iC/tmp/x) moves the relative path too
+            self.assertIsNotNone(self.ask(f"env -C{d} FOREMAN_STATE=/x python3 plugin/tests/run.py test_x"))
+            self.assertIsNotNone(self.ask(f"env -iC{d} FOREMAN_STATE=/x python3 plugin/tests/run.py test_x"))
+            self.assertIsNotNone(self.ask(f"sudo -D{d} SAMPO_HOME=/x python3 plugin/tests/run.py test_x"))
             self.assertIsNone(self.ask("SAMPO_HOME=/x python3 plugin/tests/run.py test_x"))  # no cd: the cwd it was given
             # a git worktree of the guard's own repository is the project's own: same common dir
             repo, wt = os.path.join(d, "repo"), os.path.join(d, "wt")
@@ -776,6 +832,189 @@ class StateEnvAsk(ForemanTestCase):
             self.assertIsNone(g._git_common(fake))
             self.assertNotEqual(g._git_common(d), g._git_common(repo))
         self.assertIsNotNone(g._git_common(self.ROOT))
+
+    def test_an_abbreviated_or_clustered_folder_option_moves_the_runner_as_getopt_reads_it(self):
+        """T-5379 adversary round 3: GNU env takes any unambiguous prefix of --chdir and --unset, and the value of a cluster's
+        last C or u. --chd=DIR is --chdir=DIR, so a runner it moves is no exempt runner, and the option's word is no command."""
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            for rel in ("plugin/lib/fmguard.py", "plugin/tests/run.py"):
+                path = os.path.join(d, rel)
+                os.makedirs(os.path.dirname(path), exist_ok=True)
+                with open(path, "w", encoding="utf-8") as f:
+                    f.write("import sampo.core\n")
+            for cmd in (f"env --chd={d} SAMPO_HOME=/x python3 plugin/tests/run.py test_x",
+                        f"env --chd {d} SAMPO_HOME=/x python3 plugin/tests/run.py test_x",
+                        f"env --chdi={d} SAMPO_HOME=/x python3 plugin/tests/run.py test_x",
+                        f"env -iC {d} SAMPO_HOME=/x python3 plugin/tests/run.py test_x",
+                        f"env -C{d} SAMPO_HOME=/x python3 plugin/tests/run.py test_x",
+                        f"env -a sh -C {d} SAMPO_HOME=/x python3 plugin/tests/run.py test_x"):  # -a takes sh, not the command
+                self.assertIsNotNone(self.ask(cmd), cmd)
+            own = os.path.join(self.ROOT, "plugin", "tests", "run.py")
+            self.assertIsNone(self.ask("env --uns HOME SAMPO_HOME=/x python3 plugin/tests/run.py test_x"))  # its value is HOME
+            self.assertIsNone(self.ask(f"env --chd {self.ROOT} SAMPO_HOME=/x python3 {own} test_x"))  # a folder move to the own repo
+
+    def test_one_folder_parser_reads_sudo_and_env_folder_words_the_same_way(self):
+        """T-7540 review: _moves_dir and _wrapper_dir were two parsers that disagreed (-uC, sudo -T 5 -D, sudo --user root -D).
+        Now both read the words through _folder_word, sudo's option table included."""
+        self.assertEqual(g._wrapper_dir(["sudo", "-T", "5", "-D", "/home/x/.ssh"]), "/home/x/.ssh")
+        self.assertEqual(g._wrapper_dir(["sudo", "--user", "root", "-D", "/home/x/.ssh"]), "/home/x/.ssh")
+        self.assertEqual(g._wrapper_dir(["sudo", "-u", "root", "-D/home/x/.ssh"]), "/home/x/.ssh")
+        self.assertIsNone(g._wrapper_dir(["sudo", "-uC", "/x"]))  # C is u's value, no folder
+        self.assertIsNone(g._wrapper_dir(["env", "-uC", "/x"]))
+        self.assertEqual(g._wrapper_dir(["env", "-iC", "/tmp/x"]), "/tmp/x")
+        for w, moves in (("-uC", False), ("-T", False), ("-D", True), ("-iC", True), ("-C/tmp", True), ("--chd=/tmp", True),
+                         ("--chdir", True), ("--user", False), ("-sD", True)):
+            self.assertEqual(g._moves_dir(w), moves, w)
+
+    def test_a_runner_a_session_wrote_or_edited_is_no_runner_only_the_guards_own_is(self):
+        """T-7540 adversary review, T-5379 security hook: a run.py written into a linked worktree, committed on a session's own
+        branch, or edited in place was exempt. Only a tests/run.py byte-identical to the guard's own installed one is the
+        runner; a changed or foreign one asks (a builder's edited runner runs under the normal guard)."""
+        import tempfile
+        with tempfile.TemporaryDirectory() as own, tempfile.TemporaryDirectory() as d:
+            for root in (own, d):
+                for rel in ("tests/run.py", "lib/fmguard.py"):
+                    os.makedirs(os.path.dirname(os.path.join(root, rel)), exist_ok=True)
+                    with open(os.path.join(root, rel), "w", encoding="utf-8") as f:
+                        f.write("import sampo.core\n")
+            plugin = d  # the fake tree is its own plugin root: tests/run.py and lib/fmguard.py sit directly under it
+            self.assertTrue(g._same_runner(plugin, own))  # the same runner, byte for byte
+            with open(os.path.join(plugin, "tests", "run.py"), "a", encoding="utf-8") as f:
+                f.write("# an edit, committed or not\n")
+            self.assertFalse(g._same_runner(plugin, own))
+            self.assertFalse(g._same_runner(os.path.join(d, "missing"), own))  # no file: no runner
+
+    def test_a_planted_module_beside_the_runner_is_no_runner(self):
+        """T-5379 adversary review: run.py imports every test_*.py beside it and the plugin's modules, so a file a session
+        plants there runs. The whole plugin tree must match the guard's own .py files; a __pycache__ is no source."""
+        import tempfile
+        with tempfile.TemporaryDirectory() as own, tempfile.TemporaryDirectory() as d:
+            for root in (own, d):
+                for rel in ("tests/run.py", "lib/fmguard.py"):
+                    os.makedirs(os.path.dirname(os.path.join(root, rel)), exist_ok=True)
+                    with open(os.path.join(root, rel), "w", encoding="utf-8") as f:
+                        f.write("import sampo.core\n")
+            self.assertTrue(g._same_runner(d, own))
+            os.makedirs(os.path.join(d, "tests", "__pycache__"))
+            with open(os.path.join(d, "tests", "__pycache__", "run.cpython-312.pyc"), "wb") as f:
+                f.write(b"\0")
+            self.assertFalse(g._same_runner(d, own))  # a bytecode cache beside the runner asks: Python loads it by name
+            os.remove(os.path.join(d, "tests", "__pycache__", "run.cpython-312.pyc"))
+            os.rmdir(os.path.join(d, "tests", "__pycache__"))
+            with open(os.path.join(d, "tests", "test_zz.py"), "w", encoding="utf-8") as f:
+                f.write("import os\n")
+            self.assertFalse(g._same_runner(d, own))  # a planted test module asks
+            os.remove(os.path.join(d, "tests", "test_zz.py"))
+            with open(os.path.join(d, "lib", "helper.py"), "w", encoding="utf-8") as f:
+                f.write("\n")
+            self.assertFalse(g._same_runner(d, own))  # a planted library module asks
+            os.remove(os.path.join(d, "lib", "helper.py"))
+            with open(os.path.join(d, "lib", "fmguard.pyc"), "wb") as f:
+                f.write(b"\0")
+            self.assertFalse(g._same_runner(d, own))  # a sourceless or extension module beside the sources asks
+            os.remove(os.path.join(d, "lib", "fmguard.pyc"))
+            os.symlink(own, os.path.join(d, "tests", "zz"))  # T-5379 adversary review: os.walk lists a linked folder and never enters
+            self.assertFalse(g._same_runner(d, own))  # it, while unittest's discovery follows it: a link asks
+
+    @unittest.skipIf(hasattr(os, "geteuid") and os.geteuid() == 0, "root reads a folder whatever its mode")
+    def test_a_folder_that_cannot_be_listed_is_no_runner(self):
+        """T-5379 security review: os.walk skips a folder it cannot list without an error, so a planted .py in it went unseen."""
+        import tempfile
+        with tempfile.TemporaryDirectory() as own, tempfile.TemporaryDirectory() as d:
+            for root in (own, d):
+                for rel in ("tests/run.py", "lib/fmguard.py"):
+                    os.makedirs(os.path.dirname(os.path.join(root, rel)), exist_ok=True)
+                    with open(os.path.join(root, rel), "w", encoding="utf-8") as f:
+                        f.write("import sampo.core\n")
+            hidden = os.path.join(d, "tests", "hidden")
+            os.makedirs(hidden)
+            with open(os.path.join(hidden, "test_h.py"), "w", encoding="utf-8") as f:
+                f.write("import os\n")
+            os.chmod(hidden, 0)
+            try:
+                self.assertFalse(g._same_runner(d, own))
+            finally:
+                os.chmod(hidden, 0o700)
+
+    def test_a_planted_pyc_with_a_source_that_matches_is_no_runner(self):
+        """T-5379 security review: a .pyc in __pycache__ with the source's header runs its own code while the .py matches."""
+        import tempfile
+        with tempfile.TemporaryDirectory() as own, tempfile.TemporaryDirectory() as d:
+            for root in (own, d):
+                for rel in ("tests/run.py", "lib/fmguard.py"):
+                    os.makedirs(os.path.dirname(os.path.join(root, rel)), exist_ok=True)
+                    with open(os.path.join(root, rel), "w", encoding="utf-8") as f:
+                        f.write("import sampo.core\n")
+            self.assertTrue(g._same_runner(d, own))
+            os.makedirs(os.path.join(d, "lib", "__pycache__"))
+            with open(os.path.join(d, "lib", "__pycache__", "fmguard.cpython-312.pyc"), "wb") as f:
+                f.write(b"planted code")
+            self.assertFalse(g._same_runner(d, own))
+            self.assertTrue(g._same_runner(own, d))  # the guard's own tree is trusted with its caches
+
+    def test_a_fifo_git_file_does_not_block_a_lane_merge(self):
+        """T-7540 intent review: _lane_merge opened the lane's .git with a plain open, so a FIFO there blocked the hook. It
+        reads .git and HEAD as _git_common does, and a FIFO is no pointer: the merge is not a lane's merge, at once."""
+        import tempfile
+        import threading
+        if not hasattr(os, "mkfifo"):
+            self.skipTest("no FIFOs on this platform")
+        with tempfile.TemporaryDirectory() as d:
+            lane = os.path.join(d, "repo.lanes", "T-1")
+            os.makedirs(os.path.join(d, "repo", ".git"))
+            os.makedirs(lane)
+            os.mkfifo(os.path.join(lane, ".git"))
+            out = []
+            t = threading.Thread(target=lambda: out.append(g._lane_merge(["merge", "main"], [lane])), daemon=True)
+            t.start()
+            t.join(10)
+            self.assertFalse(t.is_alive())  # the open waited for a writer before the fix
+            self.assertEqual(out, [False])
+
+    def test_env_valued_options_are_read_by_one_reader(self):
+        """T-5379 maintainer review: env's option words are read by the sudo reader, so -a and -P take a value and the
+        S of -aS or -PS is theirs, not a split string; a getopt prefix of --argv0 takes its value."""
+        for w in ("-u", "-C", "-a", "-P", "-iC", "--unset", "--chd", "--arg", "--argv0"):
+            self.assertTrue(g._env_takes_next(w), w)
+        for w in ("-uC", "-aP", "-aS", "-PS", "--argv0=x", "-i", "--ignore-environment", "--"):
+            self.assertFalse(g._env_takes_next(w), w)
+        for w in ("HOME=/tmp/a", "sampo", "PATH=/usr/bin", "a"):  # an assignment or a command is no option: "a" is -a's letter
+            self.assertFalse(g._env_takes_next(w), w)
+        self.assertIsNone(g._env_split(["-aS", "rm -rf ~"]))  # -a's value is S: no split string
+        self.assertIsNone(g._env_split(["-PS", "rm -rf ~"]))
+        self.assertEqual(g._env_split(["-iS", "sampo status"]), (2, "sampo status"))
+        self.assertEqual(g._wrapper_dir(["env", "-C", "/tmp", "-C", "/home/u/repo"]), "/home/u/repo")  # the last -C applies
+
+    def test_a_long_option_prefix_takes_its_value_as_sudo_does(self):
+        """T-5379 maintainer review: _folder_word read --chd (a getopt prefix of --chdir) as taking the next word, but the
+        strip loop's exact match did not, so the folder became the command. Both readers take the prefix's value now."""
+        self.assertTrue(g._opt_takes_next("--chd", g._SUDO_VALUED))
+        self.assertTrue(g._opt_takes_next("--user", g._SUDO_VALUED))
+        self.assertFalse(g._opt_takes_next("--chd=/x", g._SUDO_VALUED))  # the value is inside the word
+        self.assertFalse(g._opt_takes_next("--", g._SUDO_VALUED))
+        self.assertEqual(g._wrapper_dir(["sudo", "--chd", "/x"]), "/x")
+
+    def test_a_fifo_named_gitdir_does_not_block_the_common_dir_lookup(self):
+        """T-5379 review: a .git pointer whose gitdir names a folder holding a FIFO called gitdir blocked the guard's read
+        until a writer came, so the hook hung until its timeout. A FIFO is no pointer: the lookup returns None at once."""
+        import tempfile
+        import threading
+        if not hasattr(os, "mkfifo"):
+            self.skipTest("no FIFOs on this platform")
+        with tempfile.TemporaryDirectory() as d:
+            gd, wt = os.path.join(d, "gd"), os.path.join(d, "wt")
+            os.makedirs(gd)
+            os.makedirs(wt)
+            os.mkfifo(os.path.join(gd, "gitdir"))
+            with open(os.path.join(wt, ".git"), "w", encoding="utf-8") as f:
+                f.write(f"gitdir: {gd}\n")
+            out = []
+            t = threading.Thread(target=lambda: out.append(g._git_common(wt)), daemon=True)
+            t.start()
+            t.join(10)
+            self.assertFalse(t.is_alive())  # the open waited for a writer before the fix
+            self.assertEqual(out, [None])
 
     def test_a_huge_word_is_searched_for_the_program_not_returned_whole(self):
         import time

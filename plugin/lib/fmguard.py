@@ -3518,10 +3518,14 @@ _CDS = ("cd", "pushd", "popd")  # T-1923: the builtins that move the shell
 
 
 def _opt_takes_next(w, valued):
-    """Whether option word w takes the next word as its value: a long option named in valued, or a cluster whose valued
-    letter is its last (sudo -iu USER: -u takes USER; sudo -uroot: the value is inside the word, getopt's rule)."""
+    """Whether option word w takes the next word as its value: a long option named in valued (or an unambiguous getopt
+    prefix of one, as _folder_word reads --chd), or a cluster whose valued letter is its last (sudo -iu USER: -u takes
+    USER; sudo -uroot: the value is inside the word, getopt's rule). T-5379 maintainer review: one reader for both.
+    T-5379 security review: a word that is no option (HOME=/tmp/a, a command) takes nothing; its letters are not flags."""
+    if not w.startswith("-"):
+        return False
     if w.startswith("--"):
-        return w in valued
+        return "=" not in w and len(w) > 2 and any(v.startswith("--") and v.startswith(w) for v in valued)
     for k, ch in enumerate(w[1:], 1):
         if "-" + ch in valued:
             return k == len(w) - 1
@@ -3635,7 +3639,7 @@ def _strip_wrappers(argv, dropped=None):
                         words = text.split()
                     argv = argv[:i] + words + argv[i + took:]
                     continue
-                i += 2 if argv[i] in ("-u", "-C", "--unset", "--chdir") else 1
+                i += 2 if _env_takes_next(argv[i]) else 1  # T-5379: getopt's prefixes and a cluster's last u or C take the next word
         elif base == "xargs":
             i += 1 + _xargs_opts(argv[i + 1:])[0]
         elif base == "rustup" and argv[i + 1:i + 2] == ["run"]:  # T-3607 review: rustup run [--install] TOOLCHAIN CMD…
@@ -3652,7 +3656,8 @@ def _strip_wrappers(argv, dropped=None):
 
 def _env_split(words):
     """T-3600: (words taken, string) for env's -S/--split-string (-S STR, -iS STR, -SSTR, --split-string[=]STR, a
-    getopt abbreviation of it), else None. In a cluster -u and -C take the rest, so an S after them is their value."""
+    getopt abbreviation of it), else None. In a cluster a value letter (_ENV_VALUED: u, C, a, P) takes the rest, so an S
+    after one of them is its value, not the split option (T-7540: -a and -P take a value too)."""
     w, nxt = words[0], words[1] if len(words) > 1 else ""
     if not w.startswith("-"):  # NAME=value
         return None
@@ -3660,10 +3665,10 @@ def _env_split(words):
         flag, eq, v = w.partition("=")
         return ((1, v) if eq else (2, nxt)) if len(flag) > 2 and "--split-string".startswith(flag) else None
     for k, ch in enumerate(w[1:], 1):
-        if ch in "uC":
-            return None
         if ch == "S":
             return (1, w[k + 1:]) if w[k + 1:] else (2, nxt)
+        if ch in _ENV_VALUED:  # T-5379: a value letter before S takes the S as its value (-uS, -aS)
+            return None
     return None
 
 
@@ -4994,6 +4999,15 @@ _PY_PURE = {"re": (set("sub subn search match fullmatch findall finditer split c
             "sys": ({"exit"}, {"argv", "stdin"})}  # T-0344: reading stdin writes nothing
 _FRAME_ATTR = lazy(r"(?:gi|cr|ag|f|tb)_")
 _PY_PATH_VARS = ("PYTHONPATH", "PYTHONHOME", "PYTHONUSERBASE", "PYTHONPLATLIBDIR", "PYTHONSTARTUP")  # what imports load
+# T-5379 security review: the PYTHON* names that change no import, bytecode location or startup (output, checks, a no-write flag)
+_PY_INERT = frozenset({"PYTHONDONTWRITEBYTECODE", "PYTHONUNBUFFERED", "PYTHONIOENCODING", "PYTHONUTF8", "PYTHONWARNINGS",
+                       "PYTHONHASHSEED", "PYTHONVERBOSE", "PYTHONDEVMODE", "PYTHONFAULTHANDLER", "PYTHONTRACEMALLOC",
+                       "PYTHONPROFILEIMPORTTIME", "PYTHONASYNCIODEBUG", "PYTHONDEBUG", "PYTHONMALLOC", "PYTHONNOUSERSITE"})
+
+
+def _py_loads(name):
+    """Whether a PYTHON* variable name can change what the runner loads: every one but the _PY_INERT set (T-5379 review)."""
+    return name.startswith("PYTHON") and name not in _PY_INERT
 # review: the only builtins a proved script may name (not type: type(f.buffer.raw) is FileIO, which opens files; not
 # locals: locals()['__builtins__'].open, or a name rebound behind the binding count)
 _PY_BUILTINS = set("""print len str int float bool bytes bytearray list dict set frozenset tuple range enumerate zip
@@ -6763,23 +6777,47 @@ _UNBOUND = ("system", "interpreter code writes through a function parameter the 
             "out): call it with literal paths, or map it over a list written in the code")
 
 
+_NO_FOLDER = object()  # _folder_word's answer for a word that sets no folder (None: a folder word whose value is missing)
+_SUDO_SHORT_VALUED = "".join(v[1] for v in _SUDO_VALUED if len(v) == 2)  # T-7540: the letters of the sudo table above
+
+
 def _wrapper_dir(prefix):
-    """T-4673 round 3: the folder word a wrapper before a command sets (env -C DIR, env --chdir DIR or --chdir=DIR, sudo -D
-    DIR), None when there is none. `prefix` is the words _strip_wrappers dropped."""
+    """T-4673 round 3, T-5379, T-7540: the folder word a wrapper before a command sets (env -C DIR or -C/DIR or -iC DIR, env
+    --chd=DIR or --chd DIR, sudo -D DIR, sudo -T 5 -D DIR, sudo --user root -D DIR), None when there is none. `prefix` is the
+    words _strip_wrappers dropped. The last folder word wins: env applies each -C in turn, so the command runs there."""
+    found = None
     for i, a in enumerate(prefix):
         base = os.path.basename(a)
         if base not in ("env", "sudo", "doas"):
             continue
-        short, valued = ("-C", ("-u", "--unset")) if base == "env" else ("-D", ("-u", "-g", "-C", "-h", "-p", "-r", "-t", "-U"))
+        env = base == "env"
+        short, takes = _FOLDER_FLAGS["env" if env else "sudo"]
         j = i + 1
         while j < len(prefix) and (prefix[j].startswith("-") or "=" in prefix[j]):
             w = prefix[j]
-            if w.startswith("--chdir="):
-                return w[8:]
-            if w in ("--chdir", short):
-                return prefix[j + 1] if j + 1 < len(prefix) else None
-            j += 2 if w in valued else 1
-    return None
+            got = _folder_word(w, prefix[j + 1] if j + 1 < len(prefix) else None, short, takes)
+            if got is not None and got is not _NO_FOLDER:
+                found = got
+            j += 2 if (_env_takes_next(w) if env else _opt_takes_next(w, _SUDO_VALUED)) else 1
+    return found
+
+
+def _folder_word(w, nxt, short, takes):
+    """T-5379: the folder a wrapper's option word w sets, read as getopt reads it: --chdir by any unambiguous prefix (--chd=DIR,
+    or --chd then DIR, which is nxt), or the short letter in a cluster (-C/DIR, or -iC then DIR, which is nxt). A cluster
+    stops at a letter that takes a value first (-uC: C is u's value). _NO_FOLDER when w sets no folder; None when it sets
+    one whose value is missing."""
+    if not w.startswith("-"):
+        return _NO_FOLDER
+    if w.startswith("--"):
+        name, eq, val = w[2:].partition("=")
+        return (val if eq else nxt) if name and "chdir".startswith(name) else _NO_FOLDER
+    for k, ch in enumerate(w[1:], 1):
+        if ch == short:
+            return w[k + 1:] or nxt
+        if ch in takes:
+            return _NO_FOLDER
+    return _NO_FOLDER
 
 
 def _cd_union(text, ctx):
@@ -8183,7 +8221,10 @@ def _may_set(text):
         text = re.sub(r"[\"'\\]", "", text)
     return any(h in text for h in _STATE_HINTS)
 _SAMPO_PROGS = ("sampo", "fm")
-_SAMPO_NAMES = "FOREMAN_STATE|FOREMAN_HOME|SAMPO_HOME|FOREMAN_PILOT_CLAUDE|FOREMAN_PILOT_VERB|FOREMAN_PILOT_HEADLESS|FOREMAN_PILOT_LANE|FOREMAN_PILOT_MAIN|FOREMAN_LAND_STANDING_SHIP|SAMPO_LAND_STANDING_SHIP|FOREMAN_DRIVE_TASK"  # T-5938: the land's ship marker is the land's alone. T-5766 (T-5889: the lane too, T-5706: and its project): the programs the lane pilot runs detached, unseen by this guard. T-6521: the drive marker a fix session reads its own done task by
+_SAMPO_BASE = "FOREMAN_STATE|FOREMAN_HOME|SAMPO_HOME|FOREMAN_PILOT_CLAUDE|FOREMAN_PILOT_VERB|FOREMAN_PILOT_HEADLESS|FOREMAN_PILOT_LANE|FOREMAN_PILOT_MAIN|FOREMAN_LAND_STANDING_SHIP|SAMPO_LAND_STANDING_SHIP|FOREMAN_DRIVE_TASK"  # T-5938: the land's ship marker is the land's alone. T-5766 (T-5889: the lane too, T-5706: and its project): the programs the lane pilot runs detached, unseen by this guard. T-6521: FOREMAN_DRIVE_TASK, the drive marker a fix session reads its own done task by, is listed too.
+# T-5379 adversary review: core.mirror_env moves every SAMPO_X to FOREMAN_X at import, so each name's twin is the same setting
+# (SAMPO_STATE and the SAMPO_PILOT_* / SAMPO_DRIVE_TASK twins were missed). Both spellings are listed, in one sorted order.
+_SAMPO_NAMES = "|".join(sorted({n for b in _SAMPO_BASE.split("|") for n in (b, ("SAMPO_" + b.removeprefix("FOREMAN_")) if b.startswith("FOREMAN_") else ("FOREMAN_" + b.removeprefix("SAMPO_")))}))
 _SAMPO_LIST = tuple(_SAMPO_NAMES.split("|"))
 _GEN_NAMES = r"HOME|TMPDIR|TMP|TEMP|XDG_\w+"
 _STATE_UNQUOTE = lazy(r"\\\n|[\"'\\]")  # the shell joins FOREMAN_"STATE" and FOREMAN_\STATE into one word
@@ -8410,9 +8451,15 @@ def _state_walk(cmd, facts, depth):
                 targets = args[:1]
             for a in targets:
                 _state_setter_word(facts, a)
-        if name in ("cd", "pushd", "popd") or any(w in ("-C", "--chdir", "-D") or w.startswith("--chdir=") for w in dropped):
+        if name in ("cd", "pushd", "popd") or any(_moves_dir(w) for w in dropped):
             facts["moved"] = True  # a relative path after this is no longer read from the cwd the hook was given
-        if _plugin_runner(argv, facts["cwd"], facts["moved"]):  # the test runner gives each class its own home
+        # T-5379 adversary review: a python setting (PYTHONPATH loads a module before the runner's own imports) set in the
+        # command or inherited makes the runner load code that is not Sampo's, so the exemption needs none (T-1204's rule)
+        # T-5379 security review: any PYTHON* setting that can change a load counts, inherited or in the command (a fixed list
+        # missed PYTHONPYCACHEPREFIX; _PY_PATH_VARS stays as smith.WORKER_LOADS' names)
+        py_set = any(_py_loads(w.partition("=")[0]) or w.partition("=")[0] == "PATH" for w in dropped) or any(
+            _py_loads(k) and os.environ.get(k) for k in os.environ)
+        if not py_set and _plugin_runner(argv, facts["cwd"], facts["moved"]):  # the test runner gives each class its own home
             facts["runner"] = True
             facts["a"].intersection_update(a_before)  # its own words are no Rule A set (the runner alone passes it)
             continue
@@ -8616,8 +8663,9 @@ def _script_path(args, code="cemE"):
 
 
 def _git_common(start):
-    """The common git dir of the repository holding start (a worktree's points back to its main repository's), or None
-    outside one or when the .git is not what git writes: a link, or a worktree file whose gitdir does not point back."""
+    """The common git dir of the repository holding start (a linked worktree's points back to its main repository's), or None
+    outside one, or when the .git is not what git writes: a link, a file that is no regular file or names no gitdir, a gitdir
+    that does not point back, or one not under <common>/worktrees/ (the repository's own .git is a folder, never a pointer)."""
     try:
         d = os.path.realpath(start)
         for _ in range(64):
@@ -8626,18 +8674,17 @@ def _git_common(start):
                 return None
             if os.path.isdir(dot):
                 return os.path.realpath(dot)
-            if os.path.isfile(dot):
-                with open(dot, encoding="utf-8", errors="replace") as f:
-                    m = re.match(r"gitdir:\s*(.+)", f.read(1024))
+            if os.path.exists(dot):  # a file: git's pointer, read without blocking (a FIFO is no pointer)
+                m = re.match(r"gitdir:\s*(.+)", _read_small(dot) or "")
                 if not m:
                     return None
                 gd = m.group(1).strip()
                 gd = os.path.realpath(gd if os.path.isabs(gd) else os.path.join(d, gd))
-                with open(os.path.join(gd, "gitdir"), encoding="utf-8", errors="replace") as f:
-                    if os.path.realpath(f.read(1024).strip()) != os.path.realpath(dot):  # git writes this beside it
-                        return None
-                parent = os.path.dirname(gd)
-                return os.path.dirname(parent) if os.path.basename(parent) == "worktrees" else gd
+                back = _read_small(os.path.join(gd, "gitdir"))  # git writes this beside it
+                if back is None or os.path.realpath(back.strip()) != os.path.realpath(dot):
+                    return None
+                parent = os.path.dirname(gd)  # T-5379 adversary review: only a linked worktree's gitdir (<common>/worktrees/X)
+                return os.path.dirname(parent) if os.path.basename(parent) == "worktrees" else None  # is a way back, never a repo
             up = os.path.dirname(d)
             if up == d:
                 return None
@@ -8647,14 +8694,42 @@ def _git_common(start):
     return None
 
 
+def _read_small(path):
+    """T-5379: the first 1024 characters of a regular file, None for anything else. Opened without blocking and checked
+    before the read: a FIFO named gitdir would otherwise wait for a writer that never comes. Raises OSError when unreadable."""
+    fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+    with os.fdopen(fd, encoding="utf-8", errors="replace") as f:
+        return f.read(1024) if stat.S_ISREG(os.fstat(fd).st_mode) else None
+
+
+_ENV_VALUED = "uCaPS"  # T-5379: env's short options that take a value: -u NAME, -C DIR, -a ARG (GNU), -P PATH (BSD), -S STRING
+_ENV_VALUED_OPTS = ("-u", "--unset", "-C", "--chdir", "-a", "--argv0", "-P", "-S")  # the same, short and long, for _opt_takes_next
+# T-7540: the one table of the folder letter each wrapper reads and the letters that take a value (_wrapper_dir, _moves_dir)
+_FOLDER_FLAGS = {"env": ("C", _ENV_VALUED), "sudo": ("D", _SUDO_SHORT_VALUED)}
+
+
+def _env_takes_next(w):
+    """T-5379: whether env's option word w takes the next word as its value: the one reader, _opt_takes_next, over env's table."""
+    return _opt_takes_next(w, _ENV_VALUED_OPTS)
+
+
+def _moves_dir(w):
+    """T-5379 adversary round 2, round 3, T-7540: a wrapper word that changes the directory, read by the same parser as
+    _wrapper_dir (_folder_word): -C (env) or -D (sudo) alone, attached or in a cluster, and --chdir by any getopt prefix.
+    Dropped words carry no tool, so either tool's reading counts: fails closed (a word that only looks like one asks)."""
+    return any(_folder_word(w, None, s, t) is not _NO_FOLDER for s, t in _FOLDER_FLAGS.values())
+
+
 def _plugin_runner(argv, cwd, moved=False):
     """argv is an interpreter running the plugin's own tests/run.py: the file, resolved from cwd, is named
     plugin/tests/run.py in a Sampo plugin tree (lib/fmguard.py beside it) that is known to be Sampo's: this guard's own
     plugin, or one in the same repository (a worktree of it). A tree anyone can shape (a plugin/lib/fmguard.py and a
     plugin/tests/run.py in /tmp) is not. Not sampo prove tests/run.py, not another project's tests/run.py, not a written
     one."""
-    if not _STATE_INTERP.match(os.path.basename(argv[0])):
+    if "/" in argv[0] or not _STATE_INTERP.match(os.path.basename(argv[0])):  # T-5379 security review: a named path is no PATH lookup
         return False
+    if any(w.startswith("-") and not w.startswith("--") and "X" in w for w in argv[1:]):  # T-5379 security review: -X (alone, in a cluster
+        return False  # like -uX, or attached) takes pycache_prefix=DIR, which moves the bytecode as the env does
     path = _script_path(argv[1:])
     if not path or (moved and not os.path.isabs(path)):  # after a cd the relative path may be another tree's
         return False
@@ -8669,10 +8744,50 @@ def _plugin_runner(argv, cwd, moved=False):
         own = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))  # lib/fmguard.py -> plugin
         if plugin == own:
             return True
+        # T-5379 adversary review: a plugin/ folder anywhere under the repo (.fm-scratch/…) shares its git common dir, so the
+        # repo's own root must be the plugin's parent: a worktree or the repo itself, with its own .git
+        if not os.path.exists(os.path.join(os.path.dirname(plugin), ".git")):
+            return False
         common = _git_common(plugin)
-        return common is not None and common == _git_common(own)
+        return common is not None and common == _git_common(own) and _same_runner(plugin, own)
     except OSError:
         return False
+
+
+def _same_runner(plugin, own):
+    """T-7540, T-5379 security review: a worktree's plugin is Sampo's only when every .py file under it is byte-identical to
+    the guard's own installed one (plugin = its tree). The runner imports every test_*.py beside it and the plugin's modules,
+    so a planted or edited file runs too; git state is no proof (a session can edit a tracked file, or move a branch). An
+    edited or extra file asks under the normal guard. Fails closed (no file, or unreadable: not the runner)."""
+    import filecmp
+
+    def sources(root, strict):
+        """The .py files under root; strict (the tree being judged) returns None at any bytecode or extension module: Python
+        loads a .pyc by name, and one whose header matches a same-size, same-mtime source runs its own code (T-5379 security
+        review), so a cache beside the runner is no proof. The guard's own tree keeps its caches: they are not judged."""
+        found = {}
+
+        def unreadable(err):  # T-5379 security review: os.walk skips a folder it cannot list, so its planted .py would be unseen
+            raise err
+        for dp, dns, fns in os.walk(root, onerror=unreadable):
+            if strict and ("__pycache__" in dns or any(fn.endswith(_COMPILED_EXTS) for fn in fns)
+                           or any(os.path.islink(os.path.join(dp, n)) for n in dns + fns)):  # os.walk lists a symlinked dir, never enters it
+                return None  # T-5379 adversary review: a link is no proof, and unittest's discovery follows one
+            dns[:] = [d for d in dns if d != "__pycache__"]
+            for fn in fns:
+                if fn.endswith(".py"):
+                    found[os.path.relpath(os.path.join(dp, fn), root)] = os.path.join(dp, fn)
+        return found
+    try:
+        mine, theirs = sources(plugin, True), sources(own, False)
+        if mine is None or not theirs:
+            return False
+        return mine.keys() == theirs.keys() and all(filecmp.cmp(mine[k], theirs[k], shallow=False) for k in mine)
+    except OSError:
+        return False
+
+
+_COMPILED_EXTS = (".pyc", ".pyo", ".pyd", ".so")  # bytecode and extension modules an import can load by name
 
 
 def is_rule_list(cmd):
@@ -12552,11 +12667,9 @@ def _lane_merge(args, cwds):
         if not m:
             return False
         repo = m[1] or m[2]
-        try:
-            with open(os.path.join(real, ".git")) as f:
-                link = f.read().strip()
-            with open(os.path.join(repo, ".git", "HEAD")) as f:
-                head = f.read().strip()
+        try:  # T-5379 intent review: read as _git_common reads, so a FIFO named .git or HEAD cannot block the hook
+            link = (_read_small(os.path.join(real, ".git")) or "").strip()
+            head = (_read_small(os.path.join(repo, ".git", "HEAD")) or "").strip()
         except OSError:  # no .git file (the main checkout has a folder) or no HEAD: no lane
             return False
         gitdir = os.path.realpath(os.path.join(real, link.removeprefix("gitdir: ")))
