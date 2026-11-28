@@ -235,6 +235,61 @@ class ShapeKnownRed(unittest.TestCase):
             self.assertEqual((len(got), bool(asked)), (parked, parked == 0), own)
 
 
+class ShapeExtraRed(unittest.TestCase):
+    """T-7756: a red only the live gate's extra modules gave (T-7666) needs no repo-shape verdict of the base: every land
+    from 12:58 on 2026-11-28 stopped with "the repo-shape run of the base ... has no verdict" for a red extra, because the
+    split's guard read a cached base verdict only a repo-shape red writes."""
+
+    def verdict(self, merged, classes=None, base=()):
+        with mock.patch.object(train, "_shape_tree", return_value=True), \
+                mock.patch.object(train, "_shape_run", return_value=("red", merged)), \
+                mock.patch.object(train, "_base_shape_red", return_value=list(base)) as asked, \
+                mock.patch.object(train, "_trunk_red_capture"):
+            return train._repo_shape_verdict("wt", object(), "main", "base", classes=classes), asked
+
+    def test_a_narrowed_run_red_only_on_extra_modules_asks_no_base_run(self):
+        got, asked = self.verdict("test_suite_hygiene.SuiteHygiene", classes="test_suite_hygiene.SuiteHygiene")
+        asked.assert_not_called()
+        self.assertEqual((got.verdict, got.names, got.repo_reds), ("red", "test_suite_hygiene.SuiteHygiene", ""))
+
+    def test_a_narrowed_run_red_on_a_repo_shape_class_asks_the_base_and_names_only_that_class(self):
+        merged = "test_docs.PluginFiles, test_suite_hygiene.SuiteHygiene"
+        got, asked = self.verdict(merged, classes=merged)
+        asked.assert_called_once()
+        self.assertEqual(got.repo_reds, "test_docs.PluginFiles")
+
+    def test_a_whole_run_red_names_all_its_reds_as_repo_shape_and_a_green_none(self):
+        got, asked = self.verdict("test_left_out.LeftOut")
+        asked.assert_called_once()
+        self.assertEqual(got.repo_reds, "test_left_out.LeftOut")
+        with mock.patch.object(train, "_shape_tree", return_value=True), \
+                mock.patch.object(train, "_shape_run", return_value=("green", "")):
+            self.assertEqual(train._repo_shape_verdict("wt").repo_reds, "")
+
+    def test_live_shape_an_extra_only_red_carries_no_repo_shape_reds_and_a_mixed_red_its_repo_shape_ones(self):
+        def live(rep):
+            with mock.patch.object(train, "_repo_shape_verdict", return_value=rep), \
+                    mock.patch.object(train, "_live_extra_names", return_value=["test_suite_hygiene"]), \
+                    mock.patch.object(train.os.path, "isfile", return_value=True), \
+                    mock.patch.object(train, "_extra_run", return_value=(["test_suite_hygiene.SuiteHygiene"], [], 1.0)), \
+                    mock.patch.object(train, "_base_extra_red", return_value=([], [])), \
+                    mock.patch.object(train, "_live_unrun"), mock.patch.object(train, "_trunk_red_capture"):
+                return train._live_shape("wt", object(), "main", "base", files=["plugin/lib/sampo/x.py"], own=[])
+        got = live(train.ShapeVerdict("green", "", 1.0))
+        self.assertEqual((got.verdict, got.names, got.repo_reds), ("red", "test_suite_hygiene.SuiteHygiene", ""))
+        got = live(train.ShapeVerdict("red", "test_docs.PluginFiles", 1.0, "test_docs.PluginFiles"))
+        self.assertEqual((got.names, got.repo_reds), ("test_docs.PluginFiles, test_suite_hygiene.SuiteHygiene",
+                                                     "test_docs.PluginFiles"))
+
+    def test_the_maps_test_paths_become_run_py_modules_and_a_test_run_py_cannot_run_is_no_extra(self):
+        # the map names tests by path: read as modules, every affected module was "no such module" and never ran
+        linked = ["plugin/tests/test_bx.py", "plugin/tests/test_docs.py", "web/tests/test_ui.py",
+                  "plugin/tests/helpers.py", "plugin/tests/test_notes.md"]
+        with mock.patch("sampo.map.load", return_value={"tests": {}}), mock.patch("sampo.map.tests_for", return_value=linked):
+            got = train._live_extra_names(object(), ["plugin/lib/sampo/x.py"])
+        self.assertEqual(got, [*(m for m in train.LIVE_SCANS if m not in c.repo_shape_modules()), "test_bx"])
+
+
 PIPE_FILE = "plugin/lib/sampo/train.py"
 
 
@@ -2351,6 +2406,8 @@ class ExcuseSitesKnownRed(unittest.TestCase):
         ("train.py", "_union_proof"): "'based' here is a git base, not an excuse",
         ("train.py", "base_check"): "delegates to base_split, which takes the lane's own set",
         ("train.py", "shape_split"): "calls _live_shape/_shape_cull with own=own_tests",
+        ("train.py", "base_judged"): "nested in shape_split: refuses a repo-shape red whose base run has no verdict; "
+                                     "it stops the land and forgives nothing",
         ("train.py", "split"): "calls the shape split with own=own_tests",
         ("train.py", "_known_red"): "asks run.py which classes are red on trunk; _red_waiting removes the lane's own first",
         ("lanes.py", "merge"): "'based' here is a git base, not an excuse",

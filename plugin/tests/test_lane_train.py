@@ -313,7 +313,7 @@ class Train(TrainCase):
         out = r.stdout + r.stderr
         self.assertTrue(os.path.exists(os.path.join(self.repo, "c.txt")), out)
         self.assertTrue(os.path.exists(os.path.join(self.repo, "plugin", "lib", "sampo", "y.py")), f"the base-red lane landed: {out}")
-        self.assertFalse(os.path.exists(os.path.join(self.repo, "RED-test_bx.New")), "trunk never gets the new red")
+        self.assertFalse(os.path.exists(os.path.join(self.repo, "RED-test_bx.New")), f"trunk never gets the new red: {out}")
         self.assertRegex(out, rf"left out {bad}: .*test_bx")
         self.assertNotRegex(out, rf"left out ({a}|{c3})")
 
@@ -635,6 +635,20 @@ class Train(TrainCase):
         self.assertEqual(self.git("rev-parse", "HEAD"), head, "nothing landed")
         self.assertRegex(out, r"base .*no verdict")
         self.assertNotRegex(out, rf"left out {bad}")
+
+    def test_live_shape_an_extra_module_only_red_on_a_base_with_no_verdict_carries_no_repo_reds_and_is_not_refused(self):
+        # T-7756: the symptom "the repo-shape run of the base ... has no verdict" came from a red of the extra modules alone;
+        # the batch's guard refuses only a red with repo_reds, so this red must carry none (test_train.ShapeExtraRed covers the split)
+        rep = train.ShapeVerdict("green", "", 1.0)
+        with mock.patch.object(train, "_repo_shape_verdict", return_value=rep), \
+                mock.patch.object(train, "_live_extra_names", return_value=["test_suite_hygiene"]), \
+                mock.patch.object(train.os.path, "isfile", return_value=True), \
+                mock.patch.object(train, "_extra_run", return_value=(["test_suite_hygiene.SuiteHygiene"], [], 1.0)), \
+                mock.patch.object(train, "_base_extra_red", return_value=([], [])), \
+                mock.patch.object(train, "_base_shape_cached", return_value=None), \
+                mock.patch.object(train, "_live_unrun"), mock.patch.object(train, "_trunk_red_capture"):
+            got = train._live_shape(self.repo, object(), "main", "base", files=["plugin/lib/sampo/x.py"], own=[])
+        self.assertEqual((got.verdict, got.repo_reds), ("red", ""), got)
 
     def test_live_mode_is_a_project_switch_and_full_gate_forces_gated(self):
         from sampo import train

@@ -1538,10 +1538,13 @@ def _hook_smoke(wt, main=None, base=None):
 
 class ShapeVerdict(typing.NamedTuple):
     """T-5806: a repo-shape run's result: verdict 'green' | 'red' | 'cut' (no verdict), names the red classes joined (for a
-    cut built by the search: why there is no verdict), secs the seconds a fresh run took (0 for a verdict from the cache)."""
+    cut built by the search: why there is no verdict), secs the seconds a fresh run took (0 for a verdict from the cache).
+    T-7756: repo_reds, of a red, the names its repo-shape run gave: only those need the base's repo-shape verdict to be
+    blamed on a lane ('' for a red only the live gate's extra modules gave, which _live_shape judged on the base itself)."""
     verdict: str
     names: str = ""
     secs: float = 0.0
+    repo_reds: str = ""
 
     @property
     def why(self):
@@ -1590,9 +1593,13 @@ def _repo_shape_verdict(wt, p=None, main=None, base=None, classes=None, files=No
     T-5935: `files` (the train's changed files) runs only the modules whose inputs changed (shape_classes): none for a
     train that changed no input of any, which is green with no run.
     T-5982: `own` (c.own_test_modules of the batch's lanes; None: unknown, () none) names the tests a lane changed or
-    whose criterion names them: such a class is the lane's even when the base is red on it, and is never forgiven."""
+    whose criterion names them: such a class is the lane's even when the base is red on it, and is never forgiven.
+    T-7756: a narrowed run (`classes`, a subset tree) whose reds are no repo-shape class asks no base run: they are the
+    live gate's extra modules, judged on the base already (a whole repo-shape run of the base there was minutes for no
+    verdict it could use)."""
     if not _shape_tree(wt):
         return ShapeVerdict("green")
+    narrowed = bool(classes)
     if not classes and (sub := shape_classes(files)) is not None:
         if not sub:
             return ShapeVerdict("green")
@@ -1600,7 +1607,7 @@ def _repo_shape_verdict(wt, p=None, main=None, base=None, classes=None, files=No
     t0 = time.monotonic()
     verdict, names = _shape_run(wt, shape_batch_wall(), classes) if classes else _shape_run(wt, shape_batch_wall())
     secs = time.monotonic() - t0
-    if verdict == "red" and p is not None and main and base:
+    if verdict == "red" and p is not None and main and base and (not narrowed or _repo_shape_reds(names)):
         try:
             old = _base_shape_red(p, main, base)
         except Exception:  # noqa: BLE001: no base verdict forgives nothing
@@ -1612,7 +1619,16 @@ def _repo_shape_verdict(wt, p=None, main=None, base=None, classes=None, files=No
                 _trunk_red_capture(p, base, old)
                 return ShapeVerdict("green", "", secs)
             names = ", ".join(new)
-    return ShapeVerdict(verdict, names, secs)
+    if verdict != "red":
+        return ShapeVerdict(verdict, names, secs)
+    return ShapeVerdict(verdict, names, secs, ", ".join(_repo_shape_reds(names)) if narrowed else names)
+
+
+def _repo_shape_reds(names):
+    """T-7756: the red names (joined) whose module is a repo-shape module (core.repo_shape_modules); the live gate's
+    extra modules never are one (_live_extra_names leaves them out)."""
+    mods = set(c.repo_shape_modules())
+    return [n for n in re.split(r"[,\s]+", names or "") if n and _mod(n.partition("::")[0]) in mods]
 
 
 SHAPE_CULL_WALLS = 2  # T-5806: the fresh shape seconds one cull may spend, in batch walls (shape_batch_wall()); cache hits are free
@@ -1743,14 +1759,19 @@ def _live_shape(wt, p=None, main=None, base=None, classes=None, files=None, own=
     names = list(dict.fromkeys(names + new))
     if not names:
         return ShapeVerdict("green", "", rep.secs + secs)
-    return ShapeVerdict("red", ", ".join(names), rep.secs + secs)
+    return ShapeVerdict("red", ", ".join(names), rep.secs + secs, rep.repo_reds if rep.verdict == "red" else "")
 
 
 def _live_extra_names(p, files):
     """T-7666: the live gate's extra modules for a merged tree that changed `files`: LIVE_SCANS, then the modules the map
-    links to them (the batch's affected behavioural ones), each once, minus the repo-shape modules (run already)."""
+    links to them (the batch's affected behavioural ones), each once, minus the repo-shape modules (run already).
+    T-7756: the map names a test by its path (plugin/tests/test_x.py): run.py's name for it is the module (test_x). A
+    path read as a module named no file, so every affected module was left unrun ("the tree has no such module") and
+    a class a lane turned red landed; a test run.py does not run (outside plugin/tests, not Python) is no extra."""
     from sampo import map as smap
-    affected = smap.tests_for(smap.load(p), files) if p is not None and files else []
+    linked = smap.tests_for(smap.load(p), files) if p is not None and files else []
+    affected = [_stem(t) for t in linked if os.path.dirname(t).replace(os.sep, "/") == "plugin/tests"
+                and t.endswith(".py") and _stem(t).startswith("test_")]
     skip = set(c.repo_shape_modules())
     return [m for m in dict.fromkeys((*LIVE_SCANS, *affected)) if m not in skip]
 
@@ -2852,13 +2873,19 @@ def _run(p, main, ids, defer_verify=False, judged=None):
         T-5853: a subset tree runs only the red classes (`first.names`: seconds, where the whole set took minutes under
         load); the kept build then gets one whole run before it lands (none when it is the batch's own tree, whose
         narrowed rerun cleared its red). A class red only there (a subset never ran it) gets one more split on it; a
-        red again, or a cut, ends the land with nothing parked: the lanes are marked only once the build is green."""
+        red again, or a cut, ends the land with nothing parked: the lanes are marked only once the build is green.
+        T-7756: only a red the repo-shape run gave needs the base's repo-shape verdict (a red of the extra modules alone
+        was judged on the base by _live_shape, and left the cached verdict another base's), checked on each round's red."""
         if first.verdict != "red":
             raise c.PolicyError("the merged batch's repo-shape run did not pass, nothing landed: " + first.why)
-        if _base_shape_cached(p, base) is None:  # _live_shape ran the base for this red and got no verdict
-            raise c.PolicyError(f"the repo-shape run of the base {base[:9]} has no verdict (cut at {SHAPE_BATCH_WALL_ENV}="
-                                f"{shape_batch_wall()} s, or its tree would not build), so no lane can be blamed for a class "
-                                f"the base may carry: nothing landed and no lane parked ({first.why})")
+
+        def base_judged(first):
+            if first.repo_reds and _base_shape_cached(p, base) is None:  # _live_shape ran the base for this red: no verdict
+                raise c.PolicyError(f"the repo-shape run of the base {base[:9]} has no verdict (cut at {SHAPE_BATCH_WALL_ENV}="
+                                    f"{shape_batch_wall()} s, or its tree would not build), so no lane can be blamed for a "
+                                    f"class the base may carry: nothing landed and no lane parked ({first.why})")
+
+        base_judged(first)
 
         def split(first, pool):
             """(parked {id: (why, classes)}, the kept build, its whole-set ShapeVerdict, trees judged) for one red."""
@@ -2910,6 +2937,7 @@ def _run(p, main, ids, defer_verify=False, judged=None):
             if full.verdict == "cut" or rnd == 2:
                 raise c.PolicyError(full.why + (f" (the split of {classes[-1]} left it red)" if full.verdict == "red" else "")
                                     + ": nothing landed and no lane parked")
+            base_judged(full)
             first = full
         for i in (i for i in ids_m if i in parked):
             left.append((i, parked[i][0]))
