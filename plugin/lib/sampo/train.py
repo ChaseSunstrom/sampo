@@ -1578,7 +1578,7 @@ def shape_classes(files):
     return [m for m in c.repo_shape_modules() if m in SHAPE_ALWAYS or docs and m == "test_docs"]
 
 
-def _live_shape(wt, p=None, main=None, base=None, classes=None, files=None, own=()):
+def _repo_shape_verdict(wt, p=None, main=None, base=None, classes=None, files=None, own=()):
     """T-5590: the live train's one repo-shape run on the merged tree, before anything lands (a module, an env name or a
     help position a lane adds is red here, not on trunk). T-5806: a ShapeVerdict, so _run splits a red batch by lane:
     green when the tree is green or not a Sampo tree (_shape_tree).
@@ -1698,6 +1698,85 @@ def _shape_cull(ids, shape, suspects=(), budget=None, base_rerun=None, notes=Non
                 else:
                     del parked[i]
     return parked
+
+
+def _live_shape(wt, p=None, main=None, base=None, classes=None, files=None, own=()):
+    """T-7666: the live gate's verdict on the merged tree: the repo-shape run (_repo_shape_verdict) and, on a whole run
+    (`files` given, no narrowing `classes`), the extra modules: LIVE_SCANS (the whole-tree scans) and the modules the map
+    links to the batch's changed files (its affected behavioural ones), run by _extra_run under LIVE_EXTRA_WALL_S. A red
+    extra is the batch's unless the base is red on it too (forgiven, as a repo-shape class is); what the wall leaves
+    unrun is named in the land log and left to the post-merge verify, never blamed on a lane."""
+    rep = _repo_shape_verdict(wt, p, main, base, classes, files, own)
+    if files is None or classes:
+        return rep
+    extra = _live_extra_names(p, files)
+    if rep.verdict == "cut":  # T-7666: a cut repo-shape run leaves the extras unrun too: named, not run
+        _live_unrun(p, extra, 0, "the repo-shape run was cut")
+        return rep
+    # T-7666: a module the lane deleted or renamed is no verdict: its run said "no test matches" and read green
+    gone = [m for m in extra if not os.path.isfile(os.path.join(wt, "plugin", "tests", m.partition(".")[0] + ".py"))]
+    if gone:
+        _live_unrun(p, gone, 0, "the tree has no such module")
+    extra = [m for m in extra if m not in gone]
+    if not extra:
+        return rep
+    red, unrun, secs = _extra_run(wt, extra, LIVE_EXTRA_WALL_S)
+    if unrun:
+        _live_unrun(p, unrun, secs, f"the {LIVE_EXTRA_WALL_S} s wall ran out")
+    old, unknown = [], set()
+    if red and p is not None and main and base:
+        try:  # the base's verdict on the modules the merged tree turned red (a base with none forgives nothing), on what
+            # the merged tree's runs left of the one wall: T-7666, the live gate's extra work stays within LIVE_EXTRA_WALL_S
+            old, unrun_base = _base_extra_red(main, base, sorted({n.partition(".")[0] for n in red}),
+                                              max(0.0, LIVE_EXTRA_WALL_S - secs)) or ([], [])
+            unknown = {n.partition(".")[0] for n in unrun_base}
+        except Exception:  # noqa: BLE001: no base verdict forgives nothing
+            old, unknown = [], set()
+    if unknown:  # the base could not judge these modules: their reds are named and left to the verify, blamed on no lane
+        _live_unrun(p, sorted(unknown), 0, "the base's run had no time left, so its red is not judged")
+    own_now = (own() if callable(own) else own) if red else ()
+    judged = [n for n in red if n.partition(".")[0] not in unknown]
+    new = [n for n in judged if n not in old or c.is_own_test(n, own_now)]
+    if old and p is not None:
+        _trunk_red_capture(p, base, [n for n in judged if n not in new])
+    names = [n for n in (x.strip() for x in (rep.names if rep.verdict == "red" else "").split(",")) if n]
+    names = list(dict.fromkeys(names + new))
+    if not names:
+        return ShapeVerdict("green", "", rep.secs + secs)
+    return ShapeVerdict("red", ", ".join(names), rep.secs + secs)
+
+
+def _live_extra_names(p, files):
+    """T-7666: the live gate's extra modules for a merged tree that changed `files`: LIVE_SCANS, then the modules the map
+    links to them (the batch's affected behavioural ones), each once, minus the repo-shape modules (run already)."""
+    from sampo import map as smap
+    affected = smap.tests_for(smap.load(p), files) if p is not None and files else []
+    skip = set(c.repo_shape_modules())
+    return [m for m in dict.fromkeys((*LIVE_SCANS, *affected)) if m not in skip]
+
+
+def _base_extra_red(main, base, modules, wall):
+    """T-7666: (red, unrun): the classes red on `base` in `modules` (a fresh tree of the base, the same runs as the merged
+    tree's extras) within `wall` seconds, and the names the wall left unrun; None with no base tree."""
+    wt = c.scratch_tree("sampo-shape-base-", main)
+    try:
+        if _git(main, "worktree", "add", "-q", "--detach", wt, base).returncode or not _shape_tree(wt):
+            return None
+        red, unrun, _secs = _extra_run(wt, modules, wall)
+    finally:
+        _git(main, "worktree", "remove", "--force", wt)
+        shutil.rmtree(wt, ignore_errors=True)
+        c.scratch_release(wt)
+    return red, unrun
+
+
+def _live_unrun(p, names, secs, why):
+    """T-7666: the live gate's extra modules it did not run (`why` says which): named in the land log, left to the
+    post-merge verify, logged on the project when there is one."""
+    print(f"sampo lane land: the live gate's extra modules, left to the post-merge verify ({why}): {', '.join(names)}",
+          file=sys.stderr, flush=True)
+    if p is not None:
+        c.log_event(p, "lane_train_shape_unrun", data={"modules": c.fit(", ".join(names), 300), "secs": int(secs)})
 
 
 LIVE_SHAPE_BASE = "live_shape_base"  # T-5805: meta key: {"sha": base, "red": [classes red on it]} (one entry, the last base run)
@@ -7289,7 +7368,35 @@ def shape_batch_wall():
     return got if got > 0 else SHAPE_BATCH_WALL_S
 
 
-_SHAPE_CLASS_ID = re.compile(r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)?")  # a failing class as the run record names it: module[.Class]
+LIVE_SCANS = ("test_state_write_inventory", "test_guard_option_inventory", "test_outward_sink_inventory",  # T-7666: the
+              "test_private_sink_inventory", "test_code_write_hygiene", "test_crash_hygiene", "test_suite_hygiene",  # whole-tree
+              "test_budget", "test_cpu_budget", "test_smith_budget", "test_map_room", "test_private_terms")  # scans
+LIVE_EXTRA_CHUNK = 4  # T-7666: the extra modules or classes one run names
+LIVE_EXTRA_WALL_S = SHAPE_WALL_S  # T-7666: the live gate's extra runs in all: past it, the rest are named, not run
+
+
+def _extra_run(path, names, wall):
+    """T-7666: (red, unrun, secs) for the extra modules or classes `names` run in `path`, LIVE_EXTRA_CHUNK a run, `wall`
+    seconds in all. A cut chunk's names are unrun (no verdict: neither red nor forgiven); a spent wall leaves the rest
+    unrun. Red is the failing classes a run named (its chunk's names when it named none)."""
+    bad = [n for n in names if not _SHAPE_CLASS_ID.fullmatch(n)]  # no run takes it: unrun, never the default set
+    names = [n for n in names if n not in bad]
+    red, unrun, t0 = [], list(bad), time.monotonic()
+    for k in range(0, len(names), LIVE_EXTRA_CHUNK):
+        chunk = names[k:k + LIVE_EXTRA_CHUNK]
+        left = wall - (time.monotonic() - t0)
+        if left <= 0:
+            unrun += names[k:]
+            break
+        verdict, got = _shape_run(path, left, ", ".join(n.replace(".", "::", 1) for n in chunk))
+        if verdict == "red":
+            red += [n.strip() for n in (got or "").split(",") if n.strip()] or chunk
+        elif verdict == "cut":
+            unrun += chunk
+    return red, unrun, time.monotonic() - t0
+
+
+_SHAPE_CLASS_ID = re.compile(r"[A-Za-z_]\w*(?:(?:\.|::)[A-Za-z_]\w*)?")  # a failing class as the run record names it: module[.Class]
 _NO_TEST_MATCHES = re.compile(r"(?m)^run\.py: no test matches ([^\n;]*)")  # run.py's own line, as its early exit prints it
 _TESTS_RAN = re.compile(r"(?m)^Ran [1-9]\d* tests?\b")  # a run that ran tests did not end for want of a match
 

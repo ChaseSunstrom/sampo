@@ -248,6 +248,119 @@ class Train(TrainCase):
                     self.assertIn("was cut", out)
                     self.assertIn("SAMPO_SHAPE_BATCH_WALL_S", out)
 
+    def add_to_lane(self, n, name, text="x\n"):
+        """T-7666: a second commit in lane n's worktree (a lane that changes two files, as one review covers)."""
+        path = os.path.join(self.tmp, f"lane{n}")
+        with open(os.path.join(path, name), "w") as f:
+            f.write(text)
+        self.git("add", name, cwd=path)
+        subprocess.run(["git", "-C", path, "commit", "-qm", f"lane {n}: {name}"], check=True, capture_output=True)
+
+    def scan_trunk(self, base_red=()):
+        """T-7666: a live project whose trunk has a stand-in repo-shape runner. It fails each class `RED-<module>.<Class>`
+        marker file at the root names, when its module is on its argv (the classes a run names). The whole-tree scans and
+        two behavioural modules (test_bx, linked to x.py; test_by, linked to y.py) are in the tree; `base_red` markers
+        are on trunk."""
+        self.fm("lane", "mode", "live")
+        tests = os.path.join(self.repo, "plugin", "tests")
+        os.makedirs(tests)
+        os.makedirs(os.path.join(self.repo, "plugin", "lib", "sampo"))
+        runner = ("import os, sys\n"
+                  "argv = ' '.join(sys.argv[1:])\n"
+                  "red = [f[len('RED-'):] for f in sorted(os.listdir('.')) if f.startswith('RED-')\n"
+                  "       and f[len('RED-'):].partition('.')[0] in argv]\n"
+                  "for cls in red:\n    print('  failed class: ' + cls)\n"
+                  "sys.exit(1 if red else 0)\n")
+        with open(os.path.join(tests, "run.py"), "w") as f:
+            f.write(runner)
+        for name in ("test_state_write_inventory.py", "test_docs.py"):
+            open(os.path.join(tests, name), "w").close()
+        for mod, src in (("test_bx", "x.py"), ("test_by", "y.py")):
+            with open(os.path.join(tests, mod + ".py"), "w") as f:
+                f.write(f"# map-links: plugin/lib/sampo/{src}\n")
+        for src in ("x.py", "y.py"):
+            open(os.path.join(self.repo, "plugin", "lib", "sampo", src), "w").close()
+        for mark in base_red:
+            open(os.path.join(self.repo, mark), "w").close()
+        self.git("add", "-A")
+        self.git("commit", "-qm", "a Sampo tree with its stand-in runner and its scans")
+        return os.path.join(self.repo, "plugin", "tests")
+
+    def test_live_shape_a_whole_tree_scan_class_red_only_on_the_merged_tree_culls_its_lane_and_trunk_never_gets_it(self):
+        # T-7666: a combined merge turns the whole-tree scan red although each lane is green alone: the scan culls the lane
+        self.scan_trunk()
+        env = {"FM_POSTMERGE_CMD": "true", "FOREMAN_NO_BACKGROUND": "1"}
+        a, bad, b = self.lane(1, "a.txt"), self.lane(2, "RED-test_state_write_inventory.StateWriteInventory"), self.lane(3, "b.txt")
+        r = self.train(a, bad, b, env=env)
+        out = r.stdout + r.stderr
+        for name in ("a.txt", "b.txt"):
+            self.assertTrue(os.path.exists(os.path.join(self.repo, name)), f"{name} landed: {out}")
+        self.assertFalse(os.path.exists(os.path.join(self.repo, "RED-test_state_write_inventory.StateWriteInventory")),
+                         "trunk never gets the scan's red")
+        self.assertRegex(out, rf"left out {bad}: .*test_state_write_inventory")
+        self.assertNotRegex(out, rf"left out ({a}|{b})")
+
+    def test_live_shape_an_affected_class_red_only_on_the_merged_tree_culls_its_lane_and_a_class_red_on_the_base_blames_none(self):
+        # T-7666: the batch's affected behavioural classes (the map's links of the changed files) gate the merge; a class
+        # red on the base (test_by, linked to y.py) is forgiven and blames no lane; a class new on the merged tree culls
+        self.scan_trunk(base_red=("RED-test_by.Old",))
+        env = {"FM_POSTMERGE_CMD": "true", "FOREMAN_NO_BACKGROUND": "1"}
+        a = self.lane(1, os.path.join("plugin", "lib", "sampo", "y.py"), "y\n")
+        bad = self.lane(2, os.path.join("plugin", "lib", "sampo", "x.py"), "x\n")
+        self.add_to_lane(2, "RED-test_bx.New")
+        c3 = self.lane(3, "c.txt")
+        r = self.train(a, bad, c3, env=env)
+        out = r.stdout + r.stderr
+        self.assertTrue(os.path.exists(os.path.join(self.repo, "c.txt")), out)
+        self.assertTrue(os.path.exists(os.path.join(self.repo, "plugin", "lib", "sampo", "y.py")), f"the base-red lane landed: {out}")
+        self.assertFalse(os.path.exists(os.path.join(self.repo, "RED-test_bx.New")), "trunk never gets the new red")
+        self.assertRegex(out, rf"left out {bad}: .*test_bx")
+        self.assertNotRegex(out, rf"left out ({a}|{c3})")
+
+    def test_live_shape_extra_run_names_what_its_cap_leaves_unrun_and_runs_in_chunks(self):
+        # T-7666: the extra classes run LIVE_EXTRA_CHUNK at a time; a chunk cut names its classes, a spent wall names the rest
+        from sampo import train
+        names = ["test_a.A", "test_b", "test_c", "test_d", "test_e", "test_f"]
+        with mock.patch.object(train, "_shape_run", return_value=("green", "")) as run:
+            self.assertEqual(train._extra_run("wt", names, 0)[:2], ([], names), "a spent wall runs none, names all")
+            run.assert_not_called()
+        with mock.patch.object(train, "_shape_run", side_effect=[("green", ""), ("cut", "")]) as run:
+            red, unrun, _secs = train._extra_run("wt", names, 1000)
+        self.assertEqual((red, unrun), ([], ["test_e", "test_f"]), "a cut chunk is named, not forgiven, not blamed")
+        self.assertEqual([call.args[2] for call in run.call_args_list], ["test_a::A, test_b, test_c, test_d", "test_e, test_f"],
+                         "the classes run in chunks of LIVE_EXTRA_CHUNK, in the order given")
+        with mock.patch.object(train, "_shape_run", return_value=("red", "test_b")):
+            self.assertEqual(train._extra_run("wt", names[:2], 1000)[0], ["test_b"])
+
+    def test_live_shape_names_what_a_cut_run_or_a_deleted_module_leaves_unrun_and_the_base_gets_the_rest_of_the_wall(self):
+        # T-7666: a cut repo-shape run names its extras unrun; a module the lane deleted is named unrun, never run green;
+        # the base's re-run gets what the merged tree's extras left of the one wall, and a red it could not judge is
+        # named and blamed on no lane
+        from sampo import train
+        files = ["plugin/lib/sampo/x.py"]
+        self.scan_trunk()  # test_budget (a whole-tree scan) is not in this tree
+        with mock.patch.object(train, "_repo_shape_verdict", return_value=train.ShapeVerdict("cut", "", 0)), \
+                mock.patch.object(train, "_live_unrun") as unrun, mock.patch.object(train, "_extra_run") as run:
+            self.assertEqual(train._live_shape(self.repo, None, None, None, files=files).verdict, "cut")
+        run.assert_not_called()
+        self.assertEqual(list(unrun.call_args.args[1]), list(train._live_extra_names(None, files)), "a cut run names its extras")
+        with mock.patch.object(train, "_repo_shape_verdict", return_value=train.ShapeVerdict("green", "", 0)), \
+                mock.patch.object(train, "_live_unrun") as unrun, \
+                mock.patch.object(train, "_extra_run", return_value=([], [], 0)) as run:
+            self.assertEqual(train._live_shape(self.repo, None, None, None, files=files).verdict, "green")
+        self.assertIn("test_state_write_inventory", run.call_args.args[1])
+        self.assertNotIn("test_budget", run.call_args.args[1], "a module the tree lacks is not run green")
+        self.assertIn("test_budget", unrun.call_args_list[0].args[1], "and it is named unrun")
+        with mock.patch.object(train, "_repo_shape_verdict", return_value=train.ShapeVerdict("green", "", 0)), \
+                mock.patch.object(train, "_live_extra_names", return_value=["test_state_write_inventory"]), \
+                mock.patch.object(train, "_live_unrun") as unrun, \
+                mock.patch.object(train, "_extra_run", return_value=(["test_state_write_inventory.X"], [], 40)), \
+                mock.patch.object(train, "_base_extra_red", return_value=([], ["test_state_write_inventory"])) as base:
+            got = train._live_shape(self.repo, object(), "main", "base", files=files)
+        self.assertEqual(base.call_args.args[3], train.LIVE_EXTRA_WALL_S - 40, "the base re-run gets what the merged extras left")
+        self.assertEqual(got.verdict, "green", "a red the base could not judge is left to the verify, blamed on no lane")
+        self.assertIn("test_state_write_inventory", unrun.call_args.args[1])
+
     def shape_trunk(self, red_when):
         """T-5806: a live project whose trunk has a stand-in shape runner: red (class test_docs) when `red_when(files)` holds
         of the data files present in its tree. Returns the file that counts each run."""
