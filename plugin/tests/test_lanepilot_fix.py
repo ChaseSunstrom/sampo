@@ -1893,7 +1893,8 @@ class Round6(FixCase):
             self.assertIn(want, pairs)
 
     def test_a_signature_check_runs_no_program_in_a_lane_read(self):
-        fake = self.script("gpg", f'case "$*" in *--verify*) touch {self.marker};; esac\n'
+        fake = self.script("gpg", "cat >/dev/null\n"  # drain the payload git writes: exiting first races git's write (flaky EPIPE)
+                           f'case "$*" in *--verify*) touch {self.marker};; esac\n'
                            "echo '[GNUPG:] SIG_CREATED ' >&2\necho '-----BEGIN PGP SIGNATURE-----'\necho fake\n"
                            "echo '-----END PGP SIGNATURE-----'")
         with open(os.path.join(self.lane_path, "signed.txt"), "w") as f:
