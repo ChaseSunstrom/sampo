@@ -162,6 +162,11 @@ class ThisRepo(unittest.TestCase):
         # the text half only: an age check here would turn red with the calendar on a lane that changed nothing
         self.assertEqual(d.recording_problems(ROOT, age=False), ([], []))
 
+    def test_the_claude_code_still_remake_is_one_command_not_a_prose_step(self):
+        # T-4006: the still comes out of record_live.py itself (T-4008), so the remake line is that command alone
+        remake = next(r for g, _, r in d.RECORDINGS if g == "docs/assets/screens/claude-code.png")
+        self.assertEqual(remake, "python3 demo/record_live.py")
+
 
 class VideoProbe(unittest.TestCase):
     def setUp(self):

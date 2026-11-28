@@ -10765,6 +10765,12 @@ def _build_parser(only=None):
     s.add_argument("--wait-for", metavar="TEXT", help="shots: wait until each page shows TEXT")
     s.add_argument("--timeout", type=int, default=60, metavar="S", help="shots: seconds for the app to answer")
     s.add_argument("--out", metavar="DIR", help="shots: docs/assets/screens/; diagram: docs/assets/diagrams/")
+    s.add_argument("--size", metavar="WxH", help="shots: the desktop view's width and height (default 1440x900; the "
+                   "phone view stays 390x844)")
+    s.add_argument("--full", action="store_true", help="shots: each shot is the whole page, below the fold, not the "
+                   "viewport (T-6029's shot --full)")
+    s.add_argument("--fixture", metavar="TEXT", help="shots: what the app was fed (a snapshot file, a seed), written "
+                   "into each shot's record in docs/assets/screens/shots.json")
     s.add_argument("--brief", nargs="?", const="", metavar="ID", help="plan: write the figures into the task's brief "
                    "(default: the active one)")
     s.add_argument("--prose", action="store_true", help="check PATH: only its walls of text, by its kind's limits "

@@ -14,7 +14,10 @@ parts, a chart of a measured number. The prose itself follows `../write-docs/SKI
    Keep the ones a reader needs: the product first (top, under the title), then how it works, then what it costs.
 2. **Shoot the real app.** `sampo readme shots --cmd "<start command>" --routes /,/settings` (or `--url` for one
    already running; `--wait-for TEXT` when data loads late) starts it, waits until it answers, shoots each route at
-   desktop and phone width, light and dark, writes PNGs under docs/assets/screens/ and stops it. Seed realistic demo
+   desktop and phone width, light and dark, writes PNGs under docs/assets/screens/ and stops it. `--size WxH` sets the
+   desktop view (a tall board: 1440x1200), `--full` shoots the whole page below the fold, and `--fixture TEXT` names the
+   data the app was fed. Each shot's record (route, view size, the command that remakes it) lands in
+   docs/assets/screens/shots.json beside it, so a remake is a command. Seed realistic demo
    data first: an empty screen sells nothing. A page whose text shows a private string (a home path, a private IP, an
    internal host, an email, a token, the login) is refused and named; fix the data, or `sampo private add` a term
    that is fine to show. The scan reads page text, not pixels: look at each shot before it ships.

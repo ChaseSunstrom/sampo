@@ -987,9 +987,11 @@ RECORDINGS = [
     ("demo/live.*", "mods/sampo-ui", "python3 demo/record_live.py"),
     ("demo/examples/*", None, "edit its events (the site draws each one's last screen)"),
     ("demo/figures/*", None, "python3 demo/readme_figures.py --refresh"),
-    ("docs/assets/screens/board-*", "plugin/web/live", "sampo readme shots of plugin/web/live fed "
-     "plugin/tests/fixtures/live/snap-5.json (README, Testing)"),
-    ("docs/assets/screens/claude-code.png", "mods/sampo-ui", "a still from python3 demo/record_live.py's video"),
+    ("docs/assets/screens/board-*", "plugin/web/live", "sampo watch --web fed plugin/tests/fixtures/live/snap-5.json "
+     "(no --snapshot flag yet: the test's stand-in serves it), then sampo readme shots --url <that page> --routes / "
+     "--size 1440x1200 --full --fixture plugin/tests/fixtures/live/snap-5.json --out docs/assets/screens"),
+    ("docs/assets/screens/claude-code.png", "mods/sampo-ui", "python3 demo/record_live.py"),
+    ("docs/assets/screens/shots.json", None, "sampo readme shots (it rewrites this record with each shot)"),
     ("docs/assets/screens/smith-tui-*", "plugin/lib/sampo/smithtui.py", "sampo smith tui --events "
      "demo/examples/feature.jsonl --snapshot docs/assets/screens/smith-tui-dark.svg (and -light)"),
 ]
@@ -1016,6 +1018,23 @@ def _recording_text(path):
         import html
         raw = html.unescape(re.sub(r"<[^>]+>", " ", raw))
     return re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", raw)
+
+
+def _recipe(root, f):
+    """T-4006: the command the record beside a docs/assets/screens shot (its shots.json entry, which sampo readme
+    shots writes) says makes it again; None without one."""
+    from sampo import readme
+    prefix = readme.SCREENS.replace(os.sep, "/") + "/"
+    if not f.startswith(prefix):
+        return None
+    try:
+        with open(os.path.join(root, readme.SCREENS, readme.RECORD), encoding="utf-8") as fh:
+            rec = json.load(fh)
+    except (OSError, ValueError):
+        return None
+    got = rec.get(f[len(prefix):]) if isinstance(rec, dict) else None
+    cmd = got.get("cmd") if isinstance(got, dict) else None
+    return cmd if isinstance(cmd, str) and cmd else None
 
 
 def recording_problems(root, age=True, now=None):
@@ -1054,6 +1073,7 @@ def recording_problems(root, age=True, now=None):
             out.append(f"{f}: no doctor.RECORDINGS entry says what it shows")
             continue
         _, module, remake = hit
+        remake = _recipe(root, f) or remake  # T-4006: the command its shot's record says made it
         said = []
         for m in re.finditer(r"\b(fm|sampo)\s+([a-z][\w-]*)|\b(Sampo|Foreman)\b", _recording_text(os.path.join(root, f))):
             prog, verb, name = m.groups()

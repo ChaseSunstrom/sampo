@@ -11,6 +11,7 @@ import html
 import json
 import os
 import re
+import shlex
 import shutil
 import signal
 import struct
@@ -27,6 +28,7 @@ from sampo import killsafe
 
 VIEWS = (("desktop", (1440, 900)), ("phone", (390, 844)))
 SCREENS, DIAGRAMS = os.path.join("docs", "assets", "screens"), os.path.join("docs", "assets", "diagrams")
+RECORD = "shots.json"  # T-4006: in SCREENS, each shot's route, view size, scheme and the command that remakes it
 RASTER_KB, SVG_KB = 400, 150  # check's budgets per file
 READY_S, WAIT_FOR_S = 60, 15
 MAX_ROUTES, MAX_NODES, MAX_EDGES, MAX_GROUPS = 12, 80, 160, 12
@@ -720,39 +722,100 @@ def picture(rel_dark, rel_light, alt, width=None):
             f'  <img alt="{alt}" src="{rel_light}"{w}>\n</picture>')
 
 
-def shots(root, cmd=None, url=None, routes=None, wait_for=None, timeout=READY_S, out=None):
+def shots(root, cmd=None, url=None, routes=None, wait_for=None, timeout=READY_S, out=None, size=None, full=False,
+          fixture=None):
     """{url, shots, snippets, refused, failed, notes}. Each route at each view, light then dark; one file per view when
-    the two match (no dark scheme). A route whose text holds a private string is refused, and nothing of it written."""
+    the two match (no dark scheme). A route whose text holds a private string is refused, and nothing of it written.
+    size: the desktop view's (width, height), 1440×900 by default; full: each shot is the whole page, below the fold
+    (shot.py's --full, T-6029). fixture: what the app was fed, as the user names it. Each shot's record (route, view,
+    size, scheme, the command that remakes it) goes in docs/assets/screens/shots.json beside the shots (T-4006)."""
     from sampo import shot
     out = os.path.abspath(out or os.path.join(root, SCREENS))
     routes = routes or scan(root)["pages"][:6] or ["/"]
     path, why = shot.find_browser("sampo readme shots")
     if not path:
         raise RuntimeError(why)
+    views = [(VIEWS[0][0], tuple(size) if size else VIEWS[0][1])] + list(VIEWS[1:])
     res = {"url": None, "shots": [], "snippets": [], "refused": [], "failed": [], "notes": [] if not why else [why]}
     app = App(cmd, root) if cmd else None
+    src = f"--cmd {shlex.quote(cmd)}" if cmd else f"--url {shlex.quote(url or '')}"
     try:
         with shot.killable():
             res["url"] = base = ready(app, url, timeout)
             os.makedirs(out, exist_ok=True)
-            b = shot.Browser(path, VIEWS[0][1], 1, reduced=True)
+            b = shot.Browser(path, views[0][1], 1, reduced=True)
             try:
                 taken = set()
                 for route in routes:
-                    _route(b, base, route, slug(route, taken), out, root, wait_for, res)
+                    recs = []
+                    _route(b, base, route, slug(route, taken), out, root, wait_for, res, views, full, recs)
+                    for name, rec in recs:  # T-4006: the command that makes this shot again, route by route
+                        rec.update(fixture=fixture or None, cmd=_recipe(src, route, rec, wait_for, fixture, views[0][1]))
+                        res.setdefault("records", {})[name] = rec
             finally:
                 b.close()
     finally:
         if app:
             app.stop()
+    if res.get("records"):  # the record is committed beside the shots: its command text gets the same scan
+        try:
+            hits = private_hits(json.dumps(res["records"], ensure_ascii=False))
+        except c.PrivateTermsUnreadable:  # T-4804: not scanned, so not written
+            res["notes"].append(f"{RECORD} not written: the private-term list cannot be read (sampo doctor)")
+        else:
+            if hits:
+                res["notes"].append(f"{RECORD} not written: the command or fixture holds private text ({_said(hits)}); "
+                                    "name a path or a fixture that is fine to show")
+            else:
+                _write_records(out, res["records"])
     return res
 
 
-def _route(b, base, route, name, out, root, wait_for, res):
-    """One route at every view, light then dark; written only once every view has passed the privacy scan."""
+def parse_size(raw):
+    """(width, height) from WxH (x or ×): ValueError unless both are whole numbers within the viewport caps."""
+    from sampo import shot
+    m = re.fullmatch(r"\s*(\d+)\s*[x×X]\s*(\d+)\s*", raw or "")
+    if not m or not (1 <= int(m[1]) <= shot.MAX_WIDTH and 1 <= int(m[2]) <= shot.MAX_HEIGHT):
+        raise ValueError(f"WIDTHxHEIGHT, each a whole number (width 1 to {shot.MAX_WIDTH}, height 1 to "
+                         f"{shot.MAX_HEIGHT}): {raw!r}")
+    return int(m[1]), int(m[2])
+
+
+def _recipe(src, route, rec, wait_for, fixture, desktop):
+    """The command that makes one shot again: a run remakes every view, so it names the run's desktop size (--size
+    sizes the desktop view only; the phone view is always 390x844)."""
+    w, h = desktop
+    parts = ["sampo readme shots", src, f"--routes {shlex.quote(route)}", f"--size {w}x{h}"]
+    if rec["full"]:
+        parts.append("--full")
+    if wait_for:
+        parts.append(f"--wait-for {shlex.quote(wait_for)}")
+    if fixture:
+        parts.append(f"--fixture {shlex.quote(fixture)}")
+    return " ".join(parts)
+
+
+def _write_records(out, records):
+    """docs/assets/screens/shots.json: each shot's record, merged with the earlier runs' and without the shots
+    no longer on disk (a rerun replaces the shots it made, so its record replaces theirs)."""
+    path = os.path.join(out, RECORD)
+    old = {}
+    try:
+        with open(path, encoding="utf-8") as f:
+            old = json.load(f)
+    except (OSError, ValueError):
+        pass
+    kept = {k: v for k, v in (old.items() if isinstance(old, dict) else []) if os.path.isfile(os.path.join(out, k))}
+    kept.update(records)
+    c.write_atomic(path, json.dumps(dict(sorted(kept.items())), indent=1, ensure_ascii=False) + "\n")
+
+
+def _route(b, base, route, name, out, root, wait_for, res, views=VIEWS, full=False, recs=None):
+    """One route at every view, light then dark; written only once every view has passed the privacy scan.
+    recs gets (file name, {route, view, size, scheme, full, ...}) for each file written (T-4006)."""
     from sampo import shot
     at, taken = target(base, route), []
-    for view, size in VIEWS:
+    for view, size in views:
         pngs, title = {}, ""
         for scheme in ("light", "dark"):
             try:
@@ -768,15 +831,20 @@ def _route(b, base, route, name, out, root, wait_for, res):
                                            "kinds": [k for k, _ in hits], "found": _said(hits)})
                     return  # nothing of the route is written
                 title = title or " ".join(text.split("\n", 1)[0].split())[:80]  # TEXT_JS puts document.title first
-                pngs[scheme] = b.png()
+                if full:
+                    pngs[scheme], note = b.full()
+                    if note:
+                        res["notes"].append(f"{route} {view} {scheme}: {note}")
+                else:
+                    pngs[scheme] = b.png()
             except c.PrivateTermsUnreadable:  # T-4804: not scanned, so nothing is written; a status of its own
                 res["failed"].append({"route": route, "error": c.PRIVATE_UNREADABLE, "private_list": "unreadable"})
                 return
             except (OSError, RuntimeError, EOFError, ValueError) as e:
                 res["failed"].append({"route": route, "error": shot.safe(str(e))[:300]})
                 return
-        taken.append((view, pngs, title))
-    for view, pngs, title in taken:
+        taken.append((view, pngs, title, size))
+    for view, pngs, title, size in taken:
         one = pngs["light"] == pngs["dark"]  # ponytail: an animated page without a dark scheme keeps two near twins
         names = {None: f"{name}-{view}.png"} if one else {s: f"{name}-{view}-{s}.png" for s in ("light", "dark")}
         for stale in {f"{name}-{view}.png", f"{name}-{view}-light.png", f"{name}-{view}-dark.png"} - set(names.values()):
@@ -786,6 +854,9 @@ def _route(b, base, route, name, out, root, wait_for, res):
             dest = os.path.join(out, fname)
             c.write_atomic(dest, optimise(pngs[scheme or "light"]))
             res["shots"].append(dest)
+            if recs is not None:
+                recs.append((fname, {"route": route, "view": view, "size": list(size),
+                                     "scheme": scheme or "light and dark", "full": bool(full)}))
         rel = lambda f: os.path.relpath(os.path.join(out, f), root).replace(os.sep, "/")  # noqa: E731
         res["snippets"].append(picture(None if one else rel(names["dark"]), rel(names[None] if one else names["light"]),
                                        f"{title or name}: {route}, {view}", None if view == "desktop" else 300))
@@ -1463,7 +1534,12 @@ def cmd_readme(args):
         if routes and len(routes) > MAX_ROUTES:
             raise cli.UsageError(f"--routes takes up to {MAX_ROUTES} routes a run ({len(routes)} given): split them")
         try:
-            res = shots(root, args.cmd, args.url, routes, args.wait_for, args.timeout, args.out)
+            size = parse_size(args.size) if args.size else None
+        except ValueError as e:
+            raise cli.UsageError(f"--size {e}") from None
+        try:
+            res = shots(root, args.cmd, args.url, routes, args.wait_for, args.timeout, args.out, size, args.full,
+                        args.fixture)
         except RuntimeError as e:
             cli.out(args, {"error": str(e)}, f"✗ sampo readme shots: {e}")
             raise SystemExit(1)

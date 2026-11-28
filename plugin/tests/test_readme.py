@@ -4,6 +4,7 @@ is named when a prompt or an edit is about a README."""
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 import unittest
@@ -135,7 +136,7 @@ class Shots(SampoTestCase):
         screens = os.path.join(self.repo, "docs", "assets", "screens")
         made = sorted(os.listdir(screens))
         self.assertEqual(made, ["home-desktop-dark.png", "home-desktop-light.png", "home-phone-dark.png",
-                                "home-phone-light.png", "plain-desktop.png", "plain-phone.png"])
+                                "home-phone-light.png", "plain-desktop.png", "plain-phone.png", "shots.json"])
         for name, size in (("home-desktop-dark.png", (1440, 900)), ("plain-phone.png", (390, 844))):
             info = simg.info(os.path.join(screens, name))
             self.assertEqual((info["width"], info["height"]), size, name)
@@ -146,6 +147,42 @@ class Shots(SampoTestCase):
         with self.assertRaises(OSError):  # stopped: nothing answers there any more
             urllib.request.urlopen(data["url"], timeout=3)
         self.assertEqual(self.fm("readme", "check", check=False).returncode, 0, "no README image yet: nothing to flag")
+
+    def test_size_and_full_shoot_the_board_height_and_each_shot_records_how_it_was_made(self):  # T-3871, T-4006
+        write(self.repo, "tall.html", "<!doctype html><title>Tall</title><div style='height:2000px'>Bottom row</div>\n")
+        cmd = "python3 -m http.server 0 --bind 127.0.0.1"
+        got = self.fm("readme", "shots", "--cmd", cmd, "--routes", "/tall.html,/plain.html", "--size", "1000x700",
+                      "--full", "--fixture", "demo snapshot", "--json", timeout=240)
+        screens = os.path.join(self.repo, "docs", "assets", "screens")
+        tall = simg.info(os.path.join(screens, "tall-desktop.png"))  # no dark scheme: one file for both
+        self.assertEqual(tall["width"], 1000)
+        self.assertGreaterEqual(tall["height"], 2000, "--full shoots below the fold, not the 700 px viewport")
+        self.assertEqual(simg.info(os.path.join(screens, "plain-phone.png"))["width"], 390, "phone stays 390 wide")
+        with open(os.path.join(screens, "shots.json"), encoding="utf-8") as f:
+            record = json.load(f)
+        made = record["tall-desktop.png"]
+        self.assertEqual((made["route"], made["view"], made["size"], made["scheme"], made["full"], made["fixture"]),
+                         ("/tall.html", "desktop", [1000, 700], "light and dark", True, "demo snapshot"))
+        self.assertEqual(made["cmd"], "sampo readme shots --cmd " + shlex.quote(cmd) + " --routes /tall.html "
+                         "--size 1000x700 --full --fixture 'demo snapshot'", "pastes back as the same shot")
+        phone = record["plain-phone.png"]
+        self.assertEqual((phone["view"], phone["size"], phone["full"]), ("phone", [390, 844], True))
+        self.assertIn("--size 1000x700 --full", phone["cmd"], "a run remakes both views at the run's desktop size")
+        from sampo import doctor  # the recording's remake line is the record's command, not a pointer
+        self.assertEqual(doctor._recipe(self.repo, "docs/assets/screens/tall-desktop.png"), made["cmd"])
+
+    def test_a_record_holding_private_text_is_not_written(self):  # T-4006: shots.json is committed beside the shots
+        got = self.fm("readme", "shots", "--cmd", "python3 -m http.server 0 --bind 127.0.0.1", "--routes", "/plain.html",
+                      "--fixture", "http://192.168.1.5/snap.json", "--json", timeout=240)
+        screens = os.path.join(self.repo, "docs", "assets", "screens")
+        self.assertFalse(os.path.exists(os.path.join(screens, "shots.json")), "a LAN address is private: no record")
+        self.assertTrue(os.path.exists(os.path.join(screens, "plain-phone.png")), "the shots themselves still write")
+        self.assertIn("shots.json not written", got.stdout + got.stderr)
+
+    def test_a_bad_size_is_named_before_anything_starts(self):
+        got = self.fm("readme", "shots", "--url", "http://127.0.0.1:9", "--size", "wide", check=False)
+        self.assertNotEqual(got.returncode, 0)
+        self.assertIn("--size", got.stdout + got.stderr)
 
 
 SPEC = {"title": "How the demo works",
