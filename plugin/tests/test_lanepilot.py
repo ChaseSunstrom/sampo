@@ -1004,6 +1004,25 @@ class Unparsed(PilotCase):
         self.assertEqual(r["outcome"], "changes", r)
 
 
+class DeniedLens(PilotCase):
+    """T-6296: a lens whose Read and Grep were denied reviewed nothing: a failed run (retried, then escalated), never
+    'changes needed' and never an accepted lane."""
+    tier = "M"
+
+    def test_a_lens_that_read_nothing_is_an_exception_never_changes_needed(self):
+        def denied(p, args):
+            print(json.dumps({"verdicts": {}, "findings": {}, "typed": {}, "unparsed": [],
+                              "failed": {x: "Read and Grep were denied (dontAsk)" for x in args.lens}}))
+            raise cli.UsageError("fm audit run: no verdict for " + ", ".join(args.lens))
+        with mock.patch.object(auditrun, "run", denied):
+            r = self.pilot()
+        self.assertEqual(r["outcome"], "exception", r)
+        self.assertNotIn("changes needed", r["reason"])
+        self.assertNotIn("pilot_tip", self.brief().meta, "no changes round was stamped")
+        self.assertEqual(c.ledger_events(c.find_project(self.repo), ("pilot_changes",)), [])
+        self.assertFalse(self.accepted())
+
+
 class ExceptionLines(PilotCase):
     tier = "M"
 

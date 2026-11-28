@@ -272,6 +272,24 @@ class AuditRun(AuditBase):
             with self.subTest(body=body):
                 self.assertEqual(auditrun.parse("edge", f"## edge: ok\n{body}\n"), ("ok", []), body)
 
+    def test_a_sentence_that_says_there_is_no_finding_names_no_severity(self):  # T-6037 intent: 'No finding here is HIGH'
+        from sampo import auditrun
+        for body in ("No finding here is HIGH.", "- no findings; the bar is HIGH", "None found at HIGH or above"):
+            with self.subTest(body=body):
+                self.assertEqual(auditrun.parse("intent", f"## intent: ok\n{body}\n"), ("ok", []), body)
+
+    def test_a_no_issues_phrase_in_a_finding_line_keeps_its_severity(self):  # T-6836 review: the phrase drops its clause only
+        from sampo import auditrun
+        for body in ("- x.py:4 — HIGH — no problems with EOF handling", "Route /x lacks a token check (HIGH), no other issues",
+                     "- a.py:3 —, MEDIUM plugin/x.py: no issues found elsewhere",
+                     "No issues in the parser; HIGH: /x has no token check.",
+                     "No issues in the parser—HIGH: /x has no token check.",
+                     "No issues in the parser: HIGH: /x has no token check."):
+            with self.subTest(body=body):
+                v, found = auditrun.parse("edge", f"## edge: ok\n{body}\n")
+                self.assertEqual(v, "changes needed", body)
+                self.assertTrue(found, body)
+
     def test_a_lane_is_read_through_add_dir_and_never_loaded_as_configuration(self):  # T-5706 round 3 (security)
         import subprocess
         lane = os.path.join(self.repo, ".claude", "worktrees", "lanec")  # where lanes live: inside the repo

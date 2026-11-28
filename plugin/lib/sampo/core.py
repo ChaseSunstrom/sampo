@@ -5231,12 +5231,31 @@ _SEVERITY_LINE = lazy(r"^(?:#+\s*)?(?:[-+*]|\d+[.)])?\s*(?:finding\s*\d*\s*[:.)-
 _SEVERITY_TOKEN = lazy(r"(?<![\w-])(CRITICAL|CRIT|HIGH|MEDIUM|MED|LOW)(?![\w-])(?!" + _COUNT_TAIL + r")")
 
 
+# T-6037 intent review: a sentence that says there is no finding ('No finding here is HIGH', 'None found at HIGH') names
+# a severity it does not report; the backstop skips such a line
+_NO_FINDING = re.compile(r"(?i)\b(?:no|zero)\s+(?:\w+\s+)?(?:findings?|issues?|problems?|defects?)\b|"
+                         r"\b(?:none|nothing)\s+(?:found|reported|here|at\s+all|to\s+report)\b")
+
+
+# T-6836 review: the clause breaks (commas, parentheses, pipes, sentence-ending periods, dash separators) bound what a
+# 'no issues' phrase can silence: only the severity words after it in the same clause, so a HIGH written before it counts
+_CLAUSE_BREAK = re.compile(r"[,()|]|\.\s|[—–]|\s-+\s")
+# T-6836 review: a severity word followed by a label colon and text ('HIGH: /x has no token check') is a finding even after
+# a 'no issues' phrase in its clause; a bare 'the bar is HIGH' is not
+_FINDING_LABEL = re.compile(r"\s*:\s*\S")
+
+
 def finding_severity_anywhere(line):
     """T-5706 round 3: the worst severity a line names as a delimited upper-case token anywhere in it ('- a.py:3 — HIGH —
     x', 'Finding 1 — HIGH: x'), or None. The backstop behind finding_severity, which reads a line's start: it scans a reply
-    whole, so a finding in a form or a section the start rule does not read still keeps a lens from being clean."""
+    whole, so a finding in a form or a section the start rule does not read still keeps a lens from being clean. A severity
+    word after a 'no findings' phrase in its clause ('No finding here is HIGH') names none; one before it still counts."""
     text = re.sub(r"[`*\[\]]", " ", str(line))
-    found = [SEVERITY_ALIAS.get(m.group(1), m.group(1)) for m in _SEVERITY_TOKEN.finditer(text)]
+    found = []
+    for clause in _CLAUSE_BREAK.split(text):
+        cut = _NO_FINDING.search(clause)
+        found += [SEVERITY_ALIAS.get(m.group(1), m.group(1)) for m in _SEVERITY_TOKEN.finditer(clause)
+                  if cut is None or m.start() < cut.start() or _FINDING_LABEL.match(clause, m.end())]
     return min(found, key=SEVERITIES.index) if found else None
 
 
