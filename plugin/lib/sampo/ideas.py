@@ -436,14 +436,23 @@ def run_child(feature, system, prompt, model, timeout, project=None, detail="", 
 
 def _usage_row(so, usd):
     """T-5842: {usd, input, output, cache_read, cache_creation} from claude -p's json; zeros where it says nothing (an
-    older claude, plain text, a timeout), usd 0 when it gave no cost."""
+    older claude, plain text, a timeout), usd 0 when it gave no cost. T-7418: denied, the tool calls the harness refused
+    (permission_denials), so a reviewer whose reads were refused is known from its envelope, not its words."""
     try:
-        u = json.loads(so).get("usage") or {}
+        d = json.loads(so)
+    except (ValueError, TypeError):
+        d = {}
+    try:
+        u = d.get("usage") or {}
         n = lambda k: int(u.get(k) or 0)  # noqa: E731
         row = {"input": n("input_tokens"), "output": n("output_tokens"), "cache_read": n("cache_read_input_tokens"),
                "cache_creation": n("cache_creation_input_tokens")}
     except (ValueError, TypeError, AttributeError):
         row = {"input": 0, "output": 0, "cache_read": 0, "cache_creation": 0}
+    try:
+        row["denied"] = len(d.get("permission_denials") or []) if isinstance(d, dict) else 0
+    except (TypeError, AttributeError):
+        row["denied"] = 0
     try:
         row["usd"] = float(usd or 0)
     except (TypeError, ValueError):

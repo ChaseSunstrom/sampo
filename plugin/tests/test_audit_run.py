@@ -40,6 +40,11 @@ elif lens in os.environ.get("STUB_NO_HEADER", "").split(","):  # T-6042: a reply
     text = "Looked it over, all fine, nothing to report."
 else:
     text = json.dumps({"lens": lens, "verdict": "ok", "findings": [], "not_checked": []})
+retry = "A retry of this review" in stdin  # T-7418: the one retry a reviewer whose Read was refused gets
+refused = os.environ.get("STUB_DENIED") in ("always", "once") and (os.environ["STUB_DENIED"] == "always" or not retry)
+if refused:  # T-7418: its own Read was refused (STUB_DENIED=once: the retry reads clean), so its reply is a finding it could not check
+    text = json.dumps({"lens": lens, "verdict": "changes needed", "findings": [
+        {"severity": "HIGH", "file": "a.py", "line": 3, "text": "could not read it"}], "not_checked": []})
 if os.environ.get("STUB_REPLY") and not repair:
     text = os.environ["STUB_REPLY"].replace("<lens>", lens)
 if os.environ.get("STUB_REPAIRED") and repair:
@@ -48,6 +53,8 @@ if os.environ.get("STUB_JSON"):  # T-5842: claude -p --output-format json, with 
     env = {"result": text, "total_cost_usd": 0.25, "usage": {
         "input_tokens": 100, "output_tokens": 10, "cache_read_input_tokens": 1000,
         "cache_creation_input_tokens": 50}}
+    if refused:  # T-7418: claude -p's record of a tool call the permission rules refused
+        env["permission_denials"] = [{"tool_name": "Read", "tool_use_id": "t1", "tool_input": {"file_path": "audits/x.md"}}]
     if "--json-schema" in args:  # T-6084: a claude held to the schema answers in structured_output (when the reply is one object)
         try:
             if isinstance(json.loads(text), dict):
@@ -83,6 +90,19 @@ class AuditBase(HookCase):
 
     def audits(self):
         return sorted({x[0] for x in next(b for b in c.load_briefs(self.project()) if b.id == self.tid).audits()})
+
+    def spilled_lane(self):
+        """A lane whose brief spills to ID.context-*.md: twelve changed files each with a kill, earlier findings per lens."""
+        for n in range(12):
+            with open(os.path.join(self.repo, f"mod_{n}.py"), "w") as f:
+                f.write(f"import os\n\n\ndef stop_{n}(proc):\n    os.killpg(proc.pid, 9)  # TODO tidy {n}\n")
+        os.makedirs(os.path.join(self.project().dir, "research"), exist_ok=True)
+        for lens in ("intent", "adversary", "edge"):
+            with open(os.path.join(self.project().dir, "research", f"t0001-r1-{lens}.md"), "w") as f:
+                f.write("\n".join(f"HIGH mod_{k}.py:{k + 3} — the {lens} weakness {k}: " + "a long reason " * 12
+                                  for k in range(6)) + "\n")
+        for k in range(12):
+            self.fm("task", "finding", self.tid, "edge", "confirmed", f"mod_{k}.py: an earlier nit {k} " + "with a long reason " * 12)
 
 
 class AuditRun(AuditBase):
@@ -353,19 +373,6 @@ class AuditRun(AuditBase):
         self.assertEqual([(s, at) for s, at, _ in found], [("HIGH", "a.py:3"), ("LOW", "b.py:1")])
         self.assertEqual(auditrun.parse("intent", edge_reply), (None, []), "a reply with no section for its lens")
 
-    def spilled_lane(self):
-        """A lane whose brief spills to ID.context-*.md: twelve changed files each with a kill, earlier findings per lens."""
-        for n in range(12):
-            with open(os.path.join(self.repo, f"mod_{n}.py"), "w") as f:
-                f.write(f"import os\n\n\ndef stop_{n}(proc):\n    os.killpg(proc.pid, 9)  # TODO tidy {n}\n")
-        os.makedirs(os.path.join(self.project().dir, "research"), exist_ok=True)
-        for lens in ("intent", "adversary", "edge"):
-            with open(os.path.join(self.project().dir, "research", f"t0001-r1-{lens}.md"), "w") as f:
-                f.write("\n".join(f"HIGH mod_{k}.py:{k + 3} — the {lens} weakness {k}: " + "a long reason " * 12
-                                  for k in range(6)) + "\n")
-        for k in range(12):
-            self.fm("task", "finding", self.tid, "edge", "confirmed", f"mod_{k}.py: an earlier nit {k} " + "with a long reason " * 12)
-
     def test_a_spilled_briefs_context_and_checklists_are_in_each_reviewers_prompt(self):  # T-6005 review item 2
         """claude -p runs in an empty folder with --add-dir <lane> and never reads audits/: what the brief names by path
         there (the context file, the checklists) is appended to the prompt, bounded and named; --add-dir stays the lane."""
@@ -559,6 +566,108 @@ MD_REPLY = "## <lens>: changes needed\n- HIGH a.py:3 the loop never ends on empt
 
 def typed(lens, verdict="ok", findings=()):
     return json.dumps({"lens": lens, "verdict": verdict, "findings": list(findings), "not_checked": []})
+
+
+class DeniedLens(AuditBase):
+    """T-7418: a lens whose own Read, Grep or Glob was refused reviewed nothing. Its run is a failed one, retried once with a
+    note that names what is embedded and the lane; a second refusal is no verdict, never changes needed and never ok."""
+
+    def test_a_refused_lens_is_retried_once_and_refused_again_is_a_failed_run(self):
+        p = self.run_audit("--json", "--lens", "edge", env={"STUB_DENIED": "always", "STUB_JSON": "1"}, check=False)
+        calls = self.calls()
+        self.assertEqual([x["lens"] for x in calls], ["edge", "edge"], "the review, then one retry")
+        self.assertIn("A retry of this review", calls[1]["stdin"])
+        self.assertIn(os.path.realpath(self.repo), calls[1]["stdin"], "the retry names the lane")
+        data = json.loads(p.stdout)
+        self.assertEqual(data["verdicts"], {}, "no verdict: not changes needed (its findings are dropped), not ok")
+        self.assertEqual(data["findings"], {})
+        self.assertIn("refused", data["failed"]["edge"])
+        self.assertEqual(self.audits(), [])
+        self.assertEqual([e for e in c.ledger_tail(self.project(), 200) if e.get("event") == "finding"], [])
+        self.assertNotEqual(p.returncode, 0)
+
+    def test_a_refusal_the_retry_clears_is_read(self):
+        p = self.run_audit("--json", "--lens", "edge", env={"STUB_DENIED": "once", "STUB_JSON": "1"})
+        self.assertEqual(len(self.calls()), 2)
+        self.assertEqual(json.loads(p.stdout)["verdicts"], {"edge": "ok"})
+        self.assertEqual(self.audits(), ["edge"])
+
+    def test_a_refusal_named_in_the_reply_text_is_a_refused_run(self):
+        p = self.run_audit("--json", "--lens", "edge", check=False,
+                           env={"STUB_REPLY": "Read was denied for audits/T.diff, so I could not review the change."})
+        self.assertEqual(len(self.calls()), 2, "the review, then one retry")
+        self.assertIn("refused", json.loads(p.stdout)["failed"]["edge"])
+        self.assertEqual(self.audits(), [])
+
+    def test_a_typed_ok_that_names_a_denied_read_in_not_checked_is_a_refused_run(self):  # T-7418 review: not_checked says what it never read
+        reply = json.dumps({"lens": "edge", "verdict": "ok", "findings": [], "not_checked": ["Read was denied for the cred path"]})
+        p = self.run_audit("--json", "--lens", "edge", check=False, env={"STUB_REPLY": reply})
+        self.assertEqual(len(self.calls()), 2, "a typed ok that could not read: the review, then one retry")
+        self.assertIn("refused", json.loads(p.stdout)["failed"]["edge"])
+        self.assertEqual(self.audits(), [], "an ok on what it never saw is no audit")
+
+    def test_a_typed_ok_that_names_a_denied_read_in_an_extra_key_is_a_refused_run(self):  # T-7418 review: an extra key is dropped by the parse, not by the refusal check
+        reply = json.dumps({"lens": "edge", "verdict": "ok", "findings": [], "not_checked": [], "summary": "Read was denied for the cred path"})
+        p = self.run_audit("--json", "--lens", "edge", check=False, env={"STUB_REPLY": reply})
+        self.assertEqual(len(self.calls()), 2, "a typed ok whose extra key says its read was denied: the review, then one retry")
+        self.assertIn("refused", json.loads(p.stdout)["failed"]["edge"])
+        self.assertEqual(self.audits(), [], "an ok on what it never saw is no audit")
+
+    def test_a_typed_finding_that_quotes_a_denied_read_is_still_a_finding(self):  # reviewer finding: text in a typed reply is data
+        finding = {"severity": "HIGH", "file": "a.py", "line": 3, "text": "Read of the cred path is denied by the guard", "fix": "x"}
+        p = self.run_audit("--json", "--lens", "edge", env={"STUB_REPLY": typed("edge", "changes needed", [finding])})
+        self.assertEqual(len(self.calls()), 1, "a typed reply that reads is not refused, so no retry")
+        self.assertEqual(json.loads(p.stdout)["verdicts"], {"edge": "changes needed"})
+
+
+class BareVerdict(AuditBase):
+    """T-7418: a typed changes-needed reply that names no finding is no verdict: it gets the one repair, and a repair that is
+    still bare is no verdict either."""
+
+    def test_a_bare_changes_needed_is_repaired_once_and_the_repair_decides(self):
+        p = self.run_audit("--json", "--lens", "edge", env={"STUB_REPLY": typed("edge", "changes needed"),
+                                                            "STUB_REPAIRED": typed("edge", "ok")})
+        calls = self.calls()
+        self.assertEqual([x["lens"] for x in calls], ["edge", "edge"], "the review, then one repair")
+        self.assertIn("Repair the reply for the lens: edge", calls[1]["stdin"])
+        self.assertEqual(json.loads(p.stdout)["verdicts"], {"edge": "ok"})
+        self.assertEqual(self.audits(), ["edge"])
+
+    def test_a_bare_changes_needed_still_bare_after_the_repair_is_no_verdict(self):
+        p = self.run_audit("--json", "--lens", "edge", check=False,
+                           env={"STUB_REPLY": typed("edge", "changes needed"), "STUB_REPAIRED": typed("edge", "changes needed")})
+        self.assertEqual(len(self.calls()), 2)
+        data = json.loads(p.stdout)
+        self.assertEqual(data["verdicts"], {})
+        self.assertIn("edge", data["failed"])
+        self.assertEqual(self.audits(), [])
+        self.assertNotEqual(p.returncode, 0)
+
+
+class ReadsWhatItIsGiven(AuditBase):
+    """T-7418: the lens prompt names no audits/ file it is not given. Each file it embeds is marked embedded where the brief
+    names it, so a reviewer never sees a path it would be refused on."""
+
+    def test_the_brief_names_no_audits_file_outside_the_ones_the_prompt_embeds(self):
+        from sampo import auditrun
+        self.spilled_lane()
+        self.run_audit("--lens", "edge", env={"SAMPO_REVIEW_DEPTH": "full"})
+        audits = os.path.realpath(os.path.join(self.project().dir, "audits"))
+        calls = self.calls()
+        self.assertTrue(calls)
+        for call in calls:
+            prompt = call["stdin"]
+            # the embedded blocks are the only place a path may stand; what is left is the brief, the format and the lens
+            body = re.sub(r"\n\n=== [^\n]*?: the file the brief names[^\n]*?===\n.*?\n=== end of [^\n]*? ===", "", prompt, flags=re.S)
+            self.assertNotIn(os.path.join(audits, self.tid) + ".", body, "the brief names an audits/ file it does not embed")
+            # every file the prompt embeds is labelled where the brief names it: which spilled files a run carries varies
+            # with the lenses it runs, so the check is the rule, not a fixed list
+            embedded = re.findall(r"^=== (.+?)(?: \(cut at [^)]*\))?: the file the brief names", prompt, flags=re.M)
+            self.assertTrue(embedded, "the prompt embeds at least one file the brief names")
+            for path in embedded:
+                kind = os.path.basename(path)[len(self.tid) + 1:]
+                self.assertIn(f"(embedded below: {kind})", body, f"{kind} is embedded but not marked in the brief")
+            self.assertTrue(prompt.endswith(auditrun.CLOSING.format(lens=call["lens"])))
 
 
 class TypedReply(AuditBase):

@@ -11,6 +11,7 @@
 
 ### Everything else
 - The queue runner waits up to 5 minutes for the project lock instead of 5 seconds, so a land holding it no longer stops the runner and every live builder (T-7195).
+- Lens reviewers fail closed on refused reads: a denied Read or Grep is retried once, then a failed run; a bare changes-needed is repaired; embedded audits files are labelled (T-7418).
 - The runner no longer stalls with free slots: lanes parked, asked for changes or given up by the pilot stop holding their files after 30 minutes, and a queue head held by a lane's files lets later tasks on other files run (T-7467).
 - Clear pass: a bytecode file or folder removed mid-clear counts as cleared; the depth refusal names one 300-character folder the same from walk and delete; running out of file descriptors names the fd limit (T-6239).
 - Kalevala gen now snapshots the held-out scorecard and long-horizon row into the manifest and setup.md, select records the before/after in select.md and lineage, and each tower's pack names the weakest rows (T-5037).

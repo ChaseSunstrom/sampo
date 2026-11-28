@@ -1250,7 +1250,8 @@ class PilotAnswer(PilotCase):
         with mock.patch.object(ideas, "run_children", return_value=[(reply, None)]):
             r = self.pilot()
         self.assertEqual(r["outcome"], "exception", r)
-        self.assertIn("no verdict for intent", r["reason"])
+        self.assertIn("intent (", r["reason"], "the lens with the reply names its failure")
+        self.assertIn("adversary (no reply", r["reason"], "T-7418: a lens the child returned nothing for fails, never drops out")
         self.assertIn("Destructive sinks", r["reason"], "what the reviewer ended on")
         self.assertNotIn("A" * 40, r["reason"], "a key in the reply is redacted")
         self.assertLess(len(r["reason"]), 400, "bounded: the tail of the reply, not the reply")
@@ -1273,7 +1274,7 @@ class PilotAnswer(PilotCase):
         self.assertIn(c.DEFANGED.strip(), why, "instruction-like text carries the marker")
         for bad in ("\x1b", "\x07", "\u202e"):
             self.assertNotIn(bad, why)
-        self.assertIn("no verdict for intent", why)
+        self.assertIn("intent (", why)
         got = pilotsig._answer(json.dumps({"tid": self.tid, "outcome": "exception", "why": reply}), self.tid)
         self.assertIn(c.DEFANGED.strip(), got["why"], "the trigger's reading of an answer defangs it too")
         self.assertNotIn("\x1b", got["why"])
