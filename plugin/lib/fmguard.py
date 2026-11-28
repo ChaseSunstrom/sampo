@@ -1718,7 +1718,7 @@ def _trusted_tree(p, main):
     root (named, or through a link: verify, brief, ship and train trees), a fallback root or a fork server's folder (both
     named in the temp root by prefix), or another lane's worktree (main's lanes folder). A builder's own scratchpad and
     other temp files stay scratch. Pure path checks, the scratch root cached per process."""
-    import tempfile  # T-3577: lazy, so the hooks that never reach this check load no tempfile (shutil, bz2, lzma, random)
+    import tempfile  # T-3577, T-6231: lazy, loaded on the first call only, so the hooks that never reach this check load no tempfile (shutil, bz2, lzma, random)
     tmp = tempfile.gettempdir()
     uid = getattr(os, "getuid", lambda: 0)()
     key = (os.environ.get("FOREMAN_SCRATCH_ROOT"), tmp)

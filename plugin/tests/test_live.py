@@ -1324,7 +1324,9 @@ class Act(ForemanTestCase):  # T-3026: POST /api/act, with the same-uid peer the
     def test_a_timeout_kills_the_whole_process_group(self):
         child = mock.Mock(pid=4242)
         child.wait.side_effect = [live.subprocess.TimeoutExpired("x", 1), 0]
-        from sampo import killsafe  # T-6095: the guard refuses a pid not started here; the stub declares its child started (T-6183)
+        # T-6095: killsafe.killpg signals only a pid a real Popen of this process started, and a Mock(pid=N) never is, so
+        # the stub declares its child started (T-6183) and the guard stays in the path; os.killpg is the layer patched
+        from sampo import killsafe
         with mock.patch.dict(killsafe._STARTED, {4242: None}), \
                 mock.patch.object(live.subprocess, "Popen", return_value=child) as popen, mock.patch.object(live.os, "killpg") as kill:
             self.assertEqual(live._run(["resume", "-p", "x"], self.p), 124)
@@ -1379,7 +1381,8 @@ class IdleCost(ForemanTestCase):  # T-6013: an idle sampo watch --web costs next
         n, real = {"n": 0}, c.load_briefs
 
         def counted(*a, **k):
-            n["n"] += 1
+            if not k.get("include_archive"):  # the page's own read (live._briefs); the native trend's archive read
+                n["n"] += 1                    # runs in its own background thread, on its own clock (T-4071)
             return real(*a, **k)
         return n, mock.patch.object(c, "load_briefs", counted)
 

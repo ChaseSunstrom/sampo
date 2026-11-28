@@ -252,23 +252,41 @@ def proc_table(root=None, uid=None):
     return table
 
 
+_PS_PARENTS = {}  # T-6231: {"pid": this process, "table": {pid: ppid}} from one good ps -A, read once per process (see _ps_table)
+
+
+def _ps_table():
+    """T-6231: {pid: ppid} from one `ps -A` for this process; None when ps gives nothing. A failed read is never cached: the
+    next walk asks again, so one timeout does not leave every later ancestor unknown for the rest of the process."""
+    # ponytail: known ceiling: one ps -A per process, not per call: a stale parent table only over-protects (a reparented
+    # pid stays in the family). Per-call ps would be 325 spawns.
+    if _PS_PARENTS.get("pid") != os.getpid():
+        out = _tool(["ps", "-A", "-o", "pid=,ppid="])
+        if out is None:
+            return None
+        table = {}
+        for line in out.splitlines():
+            a = line.split()
+            if len(a) == 2 and a[0].isdecimal() and a[1].isdecimal():
+                table[int(a[0])] = int(a[1])
+        _PS_PARENTS.update(pid=os.getpid(), table=table)
+    return _PS_PARENTS["table"]
+
+
 def _family():
     """This process and its ancestors: never ended, whatever folder they stand in. Through /proc one stat read per
-    ancestor; without it (macOS) one `ps -A` for them all."""
-    fam, pid = {os.getpid(), os.getppid()}, os.getpid()
-    parents = None
+    ancestor; without it (macOS) one `ps -A` for them all. None when an ancestor can't be read at all (no /proc and no
+    ps): the family is then unknown, and the caller refuses (still_ours) or lists nothing (holders)."""
+    fam, pid = {os.getpid(), os.getppid()}, os.getppid()  # the walk starts at the parent (it read from this process: no skip)
     for _ in range(64):
         try:
             with open(f"{PROC}/{pid}/stat") as f:
                 pid = int(f.read().rsplit(")", 1)[1].split()[1])
         except (OSError, ValueError, IndexError):
-            if parents is None:
-                parents = {}
-                for line in (_tool(["ps", "-A", "-o", "pid=,ppid="]) or "").splitlines():
-                    a = line.split()
-                    if len(a) == 2 and a[0].isdecimal() and a[1].isdecimal():
-                        parents[int(a[0])] = int(a[1])
-            pid = parents.get(pid, 0)
+            table = _ps_table()
+            if table is None:
+                return None
+            pid = table.get(pid, 0)
         if not pid or pid in fam:
             break
         fam.add(pid)
@@ -317,7 +335,7 @@ def proc_facts(pids, proc=None):
         for fd in (0, 1, 2) if not tty else ():
             with contextlib.suppress(OSError):
                 tty = tty or _terminal(os.readlink(f"{d}/fd/{fd}"))
-        try:
+        try:  # an unreadable namespace of this process signs every pid as ours (as before T-6231); still_ours refuses instead
             same = mine is None or os.readlink(d + "/ns/mnt") == mine
         except OSError:
             same = False
@@ -344,6 +362,8 @@ def holders(match, table=None, facts=None, ns=False, note=None):
     if table is None:
         return []
     skip = _family()
+    if skip is None:  # the family can't be read: nothing is named, as with an unreadable table
+        return []
     hits = [(pid, path) for pid, path in table if pid not in skip and match(path)]
     if not hits:
         return []
@@ -387,24 +407,67 @@ def deleted_test_procs(table=None, facts=None, note=None):
     a tidy or doctor test red)."""
     if os.environ.get("FOREMAN_NO_LEFTOVER_SCAN"):
         return []
-
-    def gone(path):
-        top = test_folder(path)
-        return top is not None and not os.path.isdir(top)
-    return holders(gone, table, facts=facts, ns=True, note=note)
+    return holders(gone_test_folder, table, facts=facts, ns=True, note=note)
 
 
-def end_procs(find, grace=3.0, poll=0.1, sleep=time.sleep, kill=killsafe.kill_other):
+def gone_test_folder(path):
+    """T-4720, T-6231: a path in a test folder (<temp root>/fmtest-*) whose folder no longer exists: a leftover's folder.
+    The match deleted_test_procs names by and tidy's --apply re-reads (still_ours) before each signal."""
+    top = test_folder(path)
+    return top is not None and not os.path.isdir(top)
+
+
+def still_ours(pid, match, uid=None, proc=None, facts=None):
+    """T-6231: holders' checks for one pid, read again just before its signal: above pid 1, not this process or an
+    ancestor, this user's, its working folder matched, no terminal, the same mount namespace. False on any miss or
+    unreadable fact, and when this process's own mount namespace is unreadable (proc_facts then signs every pid as ours,
+    so nothing is signed here). proc is a /proc-style folder path (for tests); facts is a function of pids (for tests); None reads the machine.
+    A missing fact refuses here, where holders keeps the pid: a signal needs proof, a listing only needs no proof against it."""
+    if pid <= 1:
+        return False
+    fam = _family()
+    if fam is None or pid in fam:  # an unknown family refuses: no proof that the pid is not an ancestor
+        return False
+    proc = PROC if proc is None else proc
+    uid = os.getuid() if uid is None else uid
+    if proc == PROC and not os.path.isdir(PROC + "/self"):  # T-6231: no /proc (macOS): lsof for this pid and user alone, read now
+        # (the whole-user table per pid was a listing per signal; -u keeps the owner check, -p the one process)
+        out = _tool(["lsof", "-a", "-u", str(uid), "-p", str(pid), "-d", "cwd", "-Fn"], timeout=10, ok=(0, 1))
+        path = next((line[1:] for line in (out or "").splitlines() if line[:1] == "n"), None)
+        if path is None:
+            return False
+    else:
+        try:
+            os.readlink(f"{proc}/self/ns/mnt")  # T-6231: proc_facts signs every pid as ours when this one is unreadable: refuse
+            if os.stat(f"{proc}/{pid}").st_uid != uid:
+                return False
+            path = _undeleted(os.readlink(f"{proc}/{pid}/cwd"))
+        except OSError:
+            return False
+    if not match(path):
+        return False
+    tty, same, _ = ((proc_facts if facts is None else facts)([pid]) or {}).get(pid, (True, False, ""))
+    return not tty and same
+
+
+def end_procs(find, grace=3.0, poll=0.1, sleep=time.sleep, kill=killsafe.kill, ok=None):
     """T-4720: SIGTERM what find() names, SIGKILL what is left after grace s, reading afresh each round so a gone or reused
     pid is not signalled from an old list; bounded. Returns the pids signalled; find() None ends nothing.
-    kill_other, not kill: T-6095 made killsafe.kill refuse a pid this process didn't start, and a lane's or a deleted test
-    folder's leftovers never are; find() is the checked record (holders: this user's, no terminal, never us or an
-    ancestor, read afresh each round)."""
+    The default kill is killsafe.kill (this process's own children only: a signal default, not a change in what is ended
+    here). A caller passes kill=killsafe.kill_other only for a pid an earlier command started, and then with an ok
+    (kill_other signals nothing without one: fail closed).
+    ok(pid) (still_ours for a lane) is asked before each signal, not once per round: a pid that fails it is not signalled.
+    kill_other, not kill (T-6095 made killsafe.kill refuse a pid this process did not start; a lane's or a deleted test
+    folder's leftovers never are): find() is the checked record, and kill_other with no ok signals nothing."""
     sent = set()
 
     def signal_all(sig):
         found = find()
         for pid, _ in found or ():
+            if ok is None and kill is killsafe.kill_other:
+                continue
+            if ok is not None and not ok(pid):
+                continue
             with contextlib.suppress(OSError):
                 if kill(pid, sig) is not False:  # T-5900: killsafe says False for a pid it won't signal; a test's kill says None
                     sent.add(pid)
@@ -430,15 +493,22 @@ def end_lane_procs(path):
     terminal is ended; a person's (a shell, an editor, a claude session started there) is left and listed. Returns
     {"ended": [command names], "count": N, "kept": [(pid, command)]}."""
     res = {"ended": [], "count": 0, "kept": []}
-    if not path:
+    if not path or os.path.islink(os.path.normpath(path)):  # T-6231 (normpath: "L/" is the link too): a symlink that was the lane names another folder: its target's processes are not the lane's
         return res
     note = {}
     with contextlib.suppress(Exception):
-        sent = end_procs(lambda: holders(under(path), note=note))
+        match = under(path)  # T-6231: each pid is checked again just before its signal (still_ours), mount namespace too
+        # T-6231: ns=True, so a process in another mount namespace is not found (still_ours would refuse it every round)
+        # kill_other (T-6231): a lane's leftovers are started by an earlier command, never by the fm that removes the lane, so
+        # killsafe.kill (this process's own children, T-6095) refused every one (T-4720 ends them). holders and still_ours
+        # prove each pid first, and kill_other with no ok signals nothing (fail closed)
+        sent = end_procs(lambda: holders(match, note=note, ns=True), kill=killsafe.kill_other,
+                         ok=lambda pid: still_ours(pid, match))
         res["count"] = len(sent)
         res["ended"] = sorted({note[pid][1] or str(pid) for pid in sent if pid in note})
         left = {}
-        holders(under(path), note=left)  # afresh: what still stands there, after the ending
+        # afresh: what still stands there, after the ending. ns off: a terminal in another mount namespace is still kept, and told
+        holders(under(path), note=left, ns=False)
         res["kept"] = sorted((pid, comm or "?") for pid, (_, comm, tty) in left.items() if tty)
     return res
 
@@ -9884,7 +9954,7 @@ def _reexec_if_code_changed(p=None):
     this process started gives up its runner claim (p's, when this process holds it) and re-execs with the same argv: the
     new process runs the code now on disk, and the work is kept (a pending merge record stays pending for it). Returns only
     when the code is unchanged. The exec keeps the pid, so the claim's stale-check still names the same process."""
-    if not c.code_changed(c.CODE_START):
+    if not c.code_changed():
         return
     released = False
     if p is not None:

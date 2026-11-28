@@ -324,7 +324,9 @@ sys.meta_path.insert(0, _Who())
 class HotPathImports(unittest.TestCase):  # T-3577
     """PreToolUse and PostToolUse run on every tool call of every agent: a Bash allow and an edit's PostToolUse load
     none of these (each costs a hook 0.5-3 ms of CPU; tempfile brings shutil and its compression modules)."""
-    HEAVY = ("tempfile", "shutil", "hashlib", "threading", "subprocess", "statistics", "socket", "bz2", "lzma",
+    # threading is not listed: T-5731's watchdog (hooks._watch_hook) imports it on every PreToolUse by design, about 1.7 ms
+    # (python3 -X importtime); a signal-based watchdog would need `signal`, which is listed, and re-enters the hook's writes
+    HEAVY = ("tempfile", "shutil", "hashlib", "subprocess", "statistics", "socket", "bz2", "lzma",
              "random", "signal", "heapq", "string", "contextlib")
 
     def test_the_hot_events_load_no_heavy_module(self):

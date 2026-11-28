@@ -32,15 +32,20 @@ class Base(ForemanTestCase):
 
 class OutlineFirst(Base):
     def test_a_first_full_read_of_a_big_file_gets_its_outline(self):
+        # T-6231: T-6125's whole-read denial answers a source file over the lead's cap every time (asked again too, the
+        # T-6179 refused-again pin in test_hooks.py), so the outline is the answer, not a first-ask-only pointer; 80 defs
+        # fit its 2800-character outline, so each is named (the production outline; the old assertion of a first ask only
+        # was the wrong one, not the outline)
         out = self.pre({"file_path": self.big})
         self.assertEqual(out.get("permissionDecision"), "deny")
         reason = out["permissionDecisionReason"]
         self.assertIn("1 handler_0 · ", reason)  # T-3670: names packed several per line, no def prefix
+        self.assertIn("handler_79", reason, "80 defs fit the outline's character cap: each is named")
         self.assertIn("more", reason, "400 defs don't fit: the rest are counted")
         self.assertLessEqual(len(reason.splitlines()), 8, "T-3670: the terminal shows it as an error block")
         self.assertIn("offset", reason)
         self.assertEqual(self.pre({"file_path": self.big}).get("permissionDecision"), "deny",
-                         "T-6125: denied every time, not once: a range or limit is the way in")
+                         "T-6125: denied every time, not once (asked again too): a range or limit is the way in")
 
     def test_a_range_a_small_file_or_another_agent_reads(self):
         self.assertEqual(self.pre({"file_path": self.big, "offset": 100, "limit": 50}), {})

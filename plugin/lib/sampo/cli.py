@@ -13918,7 +13918,7 @@ def main(argv=None):
               "own harness's)", file=sys.stderr)
         return 2
     dump_verb = stack_verb(args)  # T-5793: a re-exec'd land comes through here again
-    stop = _stack_dumps(dump_verb) if dump_verb else None
+    stop =_stack_dumps(dump_verb) if dump_verb else None
     wait = c.LOCK_WAIT, c.LOCK_VERB
     try:
         try:  # T-3350: a person or an agent waits for the project lock; a hook sets SAMPO_LOCK_WAIT short (0 = no wait)

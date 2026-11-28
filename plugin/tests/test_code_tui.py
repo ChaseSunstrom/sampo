@@ -1561,7 +1561,9 @@ class Review(Classic, unittest.TestCase):
         for e in RUN[:5]:
             app.feed(e)
         killed = []
-        from sampo import killsafe  # T-6095: the guard refuses a pid not started here; the stub's pid is declared started (T-6183)
+        # T-6095: the stop goes through killsafe.killpg, which refuses a pid this process did not start (a fake Child is
+        # never one), so the stub's pid is declared started (T-6183) and os.killpg is the layer patched
+        from sampo import killsafe
         with unittest.mock.patch.dict(killsafe._STARTED, {999999: None}), \
                 unittest.mock.patch.object(os, "killpg", lambda pid, sig: killed.append(pid)):
             app.key("s")

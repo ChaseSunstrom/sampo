@@ -374,25 +374,6 @@ def _run_unit_ours(text):
     return bool(text) and RUN_MARK in text and f"\n{HOME_TAG}{c.foreman_home()}\n" in text
 
 
-def _run_flags():
-    """The fm run options as typed after `run`, minus --service and its value: the unit runs the queue, not the switch.
-    Global options (-p SLUG) come before the verb, so the verb is the first word that isn't one of them."""
-    argv, i = sys.argv[1:], 0
-    while i < len(argv) and argv[i].startswith("-"):
-        i += 2 if argv[i] in ("-p", "--project") else 1
-    toks = argv[i + 1:] if i < len(argv) and argv[i] == "run" else []
-    out, i = [], 0
-    while i < len(toks):
-        if toks[i] == "--service":
-            i += 2 if i + 1 < len(toks) and toks[i + 1] in ("on", "off", "status") else 1
-        elif toks[i].startswith("--service="):
-            i += 1
-        else:
-            out.append(toks[i])
-            i += 1
-    return out
-
-
 def run_service_on(p, flags):
     """Write, enable and start the project's run unit with these flags. Refused while one is active."""
     from sampo import cli

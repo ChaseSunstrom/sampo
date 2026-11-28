@@ -1671,7 +1671,7 @@ class LocalParity(unittest.TestCase):
         self.assertEqual(seen["builders"], rows)
 
 
-class TurnWaste(PerLane):
+class TurnWaste(LaneCostBase):
     """T-5731: each cause of a wasted lead turn writes a turn_waste row; `sampo cost --turns` ranks the causes by count
     times the median turn's tokens and names the verb or gap behind each; T-5709 targets read the top cause."""
 

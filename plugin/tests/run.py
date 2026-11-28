@@ -2980,8 +2980,9 @@ def proc_table(root=None, uid=None):
 
 def _family():
     """This process and its ancestors: never ended, whatever folder they stand in. Through /proc one stat read per
-    ancestor; without it (macOS) one `ps -A` for them all."""
-    fam, pid = {os.getpid(), os.getppid()}, os.getpid()
+    ancestor; without it (macOS) one `ps -A` for them all. None when an ancestor can't be read at all (no /proc and no
+    ps): the family is then unknown, and holders names nothing, as lanes._family does."""
+    fam, pid = {os.getpid(), os.getppid()}, os.getppid()  # T-6231: the walk starts at the parent, as lanes._family does
     parents = None
     for _ in range(64):
         try:
@@ -2989,8 +2990,11 @@ def _family():
                 pid = int(f.read().rsplit(")", 1)[1].split()[1])
         except (OSError, ValueError, IndexError):
             if parents is None:
+                out = _tool(["ps", "-A", "-o", "pid=,ppid="])
+                if out is None:  # T-6231: an unreadable ps is not the end of the chain: the family is unknown
+                    return None
                 parents = {}
-                for line in (_tool(["ps", "-A", "-o", "pid=,ppid="]) or "").splitlines():
+                for line in out.splitlines():
                     a = line.split()
                     if len(a) == 2 and a[0].isdecimal() and a[1].isdecimal():
                         parents[int(a[0])] = int(a[1])
@@ -3074,6 +3078,8 @@ def holders(match, table=None, facts=None, fds=False, ns=False, note=None):
     if table is None:
         return []
     skip = _family()
+    if skip is None:  # the family can't be read: nothing is named, as lanes.holders does
+        return []
     found = {pid: path for pid, path in table if pid not in skip and match(path)}
     if fds and live and HAS_PROC:  # a process that left the folder but still holds a file in it
         for pid, _ in table:

@@ -463,6 +463,11 @@ class CodeStampReexec(unittest.TestCase):
             self.assertTrue(train.CodeWatch(at_import).changed(), "the code on disk moved after this process loaded")
         self.assertIsNotNone(train._BOOT_STAMP, "taken when train.py was imported")
 
+    def test_code_stamp_an_unreadable_sampo_folder_is_no_change_for_the_watch(self):  # T-6231: None, never a dict with None
+        with mock.patch.object(train.c, "PLUGIN_ROOT", os.path.join(tempfile.mkdtemp(), "nope")):
+            self.assertIsNone(train.CodeWatch._read())
+            self.assertFalse(train.CodeWatch(stamp={"": ()}).changed(), "a stamp that can't be read is asked again, no change")
+
     def _pm_run_with_probe(self, merges):
         """pm_run over `merges` pending merges (two or more: a HEAD probe is made) with the code changed all along and
         execv stubbed: how many times it exec'd."""

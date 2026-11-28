@@ -829,9 +829,13 @@ def leftover_findings(apply, actions, reader=None, kept=None):
         out.append(finding(None, "leftover_procs", "action",
                            f"{n} process{'es' if n > 1 else ''} standing in {len(folders)} deleted test folder"
                            f"{'s' if len(folders) > 1 else ''}", "end them (SIGTERM, then SIGKILL)", auto=True))
-        if apply:
-            slanes.end_procs(read)
-            actions.append(("global", "leftover_procs"))
+        if apply:  # T-6231: a leftover an earlier run started is not this process's child, so kill_other signals it, and only
+            # while still_ours approves it, read again before each signal (kill_other with no ok signals nothing: fail closed)
+            from sampo import killsafe
+            sent = slanes.end_procs(read, kill=killsafe.kill_other,
+                                    ok=lambda pid: slanes.still_ours(pid, slanes.gone_test_folder))
+            if sent:  # the record names only what was signalled: a pid still_ours refused is not an action taken
+                actions.append(("global", "leftover_procs"))
     if kept:
         shown = ", ".join(f"{pid} {comm}".strip() for pid, _, comm in kept[:5]) + (", ..." if len(kept) > 5 else "")
         out.append(finding(None, "leftover_procs_kept", "info",
