@@ -2521,11 +2521,13 @@ def _by_effort(p, args, cli):
     finish) and the review rounds each failed (lanes.rounds_all) read over the landed lanes only, since a lane that never
     landed has no outcome to read them against."""
     from sampo import lanes, outcomes
-    since, groups, landed = _since(args.days), {}, set()
+    since, groups, landed, classes = _since(args.days), {}, set(), {}
     for e in c.ledger_tail(p, 50000, kinds=("lane_effort",)):
         d = e.get("data") if isinstance(e.get("data"), dict) else {}
         if e.get("task") and d.get("role") and d.get("effort") and str(e.get("ts", ""))[:19] >= since:
             groups.setdefault((str(d["role"]), str(d["effort"])), set()).add(e["task"])
+            if d.get("class"):  # T-6466: the class each effort ran, so a low-vs-medium read can see what it confounds
+                classes.setdefault((str(d["role"]), str(d["effort"])), set()).add(str(d["class"]))
     for e in c.ledger_tail(p, 50000, kinds=("lane_landed",)):  # a lane_landed task may name several, comma-joined
         landed.update(t for t in str(e.get("task") or "").split(",") if t)
     shares, first, rounds = per_lane(p, args.days).get("lanes") or {}, outcomes._first_finish(p), lanes.rounds_all(p)
@@ -2538,7 +2540,8 @@ def _by_effort(p, args, cli):
         rows.append({"role": role, "effort": effort, "launched": len(tids), "landed": len(won),
                      "thinking": round(sum(r.get("thinking_out", 0) for r in recs) / out, 3) if out else None,
                      "first_pass": round(sum(known) / len(known), 3) if known else None,
-                     "rounds": round(sum(rounds.get(t, (0, ""))[0] for t in won) / len(won), 2) if won else None})
+                     "rounds": round(sum(rounds.get(t, (0, ""))[0] for t in won) / len(won), 2) if won else None,
+                     "classes": sorted(classes.get((role, effort), ()))})
 
     def pct(x):
         return "-" if x is None else f"{x:.0%}"
@@ -2550,7 +2553,15 @@ def _by_effort(p, args, cli):
     def rounds(x):
         return "-" if x is None else f"{x:.2f}"
     lines += [f"  {r['role']:<9} {r['effort']:<7} {r['launched']:>8}  {r['landed']:>6}  thinking {pct(r['thinking']):>4}  "
-              f"first-pass {pct(r['first_pass']):>4}  rounds {rounds(r['rounds']):>4}" for r in rows]
+              f"first-pass {pct(r['first_pass']):>4}  rounds {rounds(r['rounds']):>4}  "
+              f"classes {','.join(r['classes']) or '-'}" for r in rows]
+    for role in sorted({r["role"] for r in rows}):  # T-6466: efforts on disjoint classes cannot be told apart from difficulty
+        per = {r["effort"]: set(r["classes"]) for r in rows if r["role"] == role and r["classes"]}
+        sets = list(per.values())
+        if len(sets) > 1 and all(not a & b for i, a in enumerate(sets) for b in sets[i + 1:]):
+            lines.append(f"  {role}: effort and class are confounded (" + ", ".join(
+                f"{e} ran {'/'.join(sorted(cl))} only" for e, cl in sorted(per.items())) + "): a difference between these "
+                "efforts is not a difficulty-free comparison")
     return cli.out(args, {"days": args.days, "by_effort": rows}, "\n".join(lines))
 
 

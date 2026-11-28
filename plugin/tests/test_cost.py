@@ -837,6 +837,27 @@ class ByEffort(LaneCostBase):
         self.assertIn("landed", text.splitlines()[1], text)
 
 
+class T6466EffortClassConfound(LaneCostBase):
+    """T-6466: `cost --by-effort` names the classes each effort ran, and says when a role's efforts ran disjoint classes
+    (low on small only, medium on normal only), so a low-vs-medium read is not taken as a difficulty-free comparison."""
+
+    def test_each_effort_row_lists_its_classes_and_disjoint_classes_are_named_confounded(self):
+        self.ev(0, "lane_effort", "T-0001", {"role": "builder", "effort": "low", "class": "small"})
+        self.ev(0, "lane_effort", "T-0002", {"role": "builder", "effort": "medium", "class": "normal"})
+        text = self.fm("cost", "--by-effort", env={"CLAUDE_CONFIG_DIR": self.cfg}).stdout
+        rows = {(ln.split()[0], ln.split()[1]): ln.split() for ln in text.splitlines() if len(ln.split()) > 3}
+        self.assertEqual(rows[("builder", "low")][-1], "small", text)
+        self.assertEqual(rows[("builder", "medium")][-1], "normal", text)
+        self.assertTrue(any("confounded" in ln and "builder" in ln for ln in text.splitlines()), text)
+
+    def test_efforts_that_share_a_class_are_not_named_confounded(self):
+        self.ev(0, "lane_effort", "T-0001", {"role": "builder", "effort": "low", "class": "normal"})
+        self.ev(0, "lane_effort", "T-0002", {"role": "builder", "effort": "medium", "class": "normal"})
+        self.ev(0, "lane_effort", "T-0003", {"role": "builder", "effort": "medium", "class": "small"})
+        text = self.fm("cost", "--by-effort", env={"CLAUDE_CONFIG_DIR": self.cfg}).stdout
+        self.assertNotIn("confounded", text, text)
+
+
 class VsNative(HookCase):
     """T-6060: `sampo cost --vs-native`: dollars per landed lane by role (each token kind at its model family's price, a
     local model at zero), the plain Claude Code reference with its source and n, the ratio and the 10x line."""
