@@ -851,6 +851,29 @@ class Train(TrainCase):
         self.assertIn(f"left out {b}: conflicts with an earlier lane in the train", r.stdout)
         self.assertEqual(self.git("ls-files", "-u"), "")
 
+    def test_probe_does_not_park_a_test_class_that_clashes_with_main_by_insertion(self):
+        """T-5826: a lane appending a test class to a test file that main also appended a class to at the same spot is
+        a pure insertion the train unions (T-5824), so the preflight _probe names no refusal for it."""
+        self.tbase()
+        a = self.lane(1, self.TESTF, self.TBASE + self.tcls("LaneOne"))
+        with open(os.path.join(self.repo, self.TESTF), "w") as f:
+            f.write(self.TBASE + self.tcls("Trunk"))
+        self.git("commit", "-qam", "trunk adds a class")
+        from sampo import core as c
+        p, base = c.find_project(self.repo), self.git("rev-parse", "HEAD")
+        why = train._probe(p, self.repo, base, None, self.git("rev-parse", f"foreman/lane{1}"), [], tests=False)
+        self.assertEqual(why, "", why)
+
+    def test_probe_insertion_train_lands_a_test_class_that_clashes_with_main_by_insertion(self):
+        self.tbase()
+        a = self.lane(1, self.TESTF, self.TBASE + self.tcls("LaneOne"))
+        with open(os.path.join(self.repo, self.TESTF), "w") as f:
+            f.write(self.TBASE + self.tcls("Trunk"))
+        self.git("commit", "-qam", "trunk adds a class")
+        r = self.train(a, check=False)
+        self.assertNotIn("left out", r.stdout)
+        self.assertTrue(self.meta(a)["lane_stop"].startswith("merged"), r.stdout)
+
     def test_map_only_conflict_keeps_both(self):
         """T-4375: two lanes that each add a sentence to the same docs/map entry both land; T-5472: the key-aware map
         merge puts both sentences on the one entry line, so there is no copy to read and no follow-up."""
