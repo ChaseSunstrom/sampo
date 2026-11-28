@@ -3432,5 +3432,62 @@ class StallRoot(ForemanTestCase):
         sp.assert_called_once()
 
 
+class RegistryNoConflict(TrainCase):
+    """T-6304 (T-5513 part 2): two lanes that each add a CHANGELOG line and a MASTER.md and docs/map entry merge with no
+    conflict: CHANGELOG by union, the map files by their key-aware driver. The lanes' second file is committed after
+    lane() and accepted at its new tip, so the review hold sees the tip the train merges."""
+    ATTRS = "CHANGELOG.md merge=union\nMASTER.md merge=sampo-map\ndocs/map/*.md merge=sampo-map\n"
+    CL = "# Changelog\n\n## Unreleased\n\n- old line\n"
+    MASTER = "# Map\n\n- `ops.py` ops [→ ops](docs/map/ops.md)\n"
+    OPS = "# Ops\n\n- `ops.py`: does the work.\n"
+
+    def setUp(self):
+        super().setUp()
+        self.base("CHANGELOG.md", self.CL)
+        self.base("MASTER.md", self.MASTER)
+        self.base("docs/map/ops.md", self.OPS)
+        self.base(".gitattributes", self.ATTRS)
+
+    def base(self, rel, text):
+        os.makedirs(os.path.dirname(os.path.join(self.repo, rel)), exist_ok=True)
+        with open(os.path.join(self.repo, rel), "w") as f:
+            f.write(text)
+        subprocess.run(["git", "-C", self.repo, "add", rel], check=True, capture_output=True)
+        subprocess.run(["git", "-C", self.repo, "commit", "-qm", f"base: {rel}"], check=True, capture_output=True)
+
+    def read(self, name):
+        with open(os.path.join(self.repo, name)) as f:
+            return f.read()
+
+    def add(self, n, tid, rel, text):
+        """The lane's second file: committed in its worktree, then accepted at the tip that now holds both."""
+        path = os.path.join(self.tmp, f"lane{n}")
+        os.makedirs(os.path.dirname(os.path.join(path, rel)), exist_ok=True)
+        with open(os.path.join(path, rel), "w") as f:
+            f.write(text)
+        subprocess.run(["git", "-C", path, "add", rel], check=True, capture_output=True)
+        subprocess.run(["git", "-C", path, "commit", "-qm", f"lane {n}: {rel}"], check=True, capture_output=True)
+        self.stamp_accepted(tid, path)
+
+    def test_T6304_RegistryNoConflict_two_lanes_each_adding_a_changelog_line_and_map_entries_merge_clean(self):
+        a = self.lane(1, "CHANGELOG.md", self.CL.replace("- old line", "- lane one line\n- old line"), reviewed=False)
+        self.add(1, a, "MASTER.md", self.MASTER + "- `n1.py` lane one [→ ops](docs/map/ops.md)\n")
+        self.add(1, a, "docs/map/ops.md", self.OPS + "- `m1.py`: lane one's module.\n")
+        b = self.lane(2, "CHANGELOG.md", self.CL.replace("- old line", "- lane two line\n- old line"), reviewed=False)
+        self.add(2, b, "MASTER.md", self.MASTER + "- `n2.py` lane two [→ ops](docs/map/ops.md)\n")
+        self.add(2, b, "docs/map/ops.md", self.OPS + "- `m2.py`: lane two's module.\n")
+        r = self.train(a, b)
+        self.assertNotIn("left out", r.stdout)
+        for tid in (a, b):
+            self.assertTrue(self.meta(tid)["lane_stop"].startswith("merged"), r.stdout)
+        self.assertIn("- lane one line", self.read("CHANGELOG.md"))
+        self.assertIn("- lane two line", self.read("CHANGELOG.md"))
+        self.assertIn("- `n1.py` lane one", self.read("MASTER.md"))
+        self.assertIn("- `n2.py` lane two", self.read("MASTER.md"))
+        self.assertIn("- `m1.py`: lane one's module.", self.read("docs/map/ops.md"))
+        self.assertIn("- `m2.py`: lane two's module.", self.read("docs/map/ops.md"))
+        self.assertEqual(self.git("ls-files", "-u"), "", "no unmerged path left behind")
+
+
 if __name__ == "__main__":
     unittest.main()
