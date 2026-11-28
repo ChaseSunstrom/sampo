@@ -54,7 +54,8 @@ if os.environ.get("STUB_JSON"):  # T-5842: claude -p --output-format json, with 
         "input_tokens": 100, "output_tokens": 10, "cache_read_input_tokens": 1000,
         "cache_creation_input_tokens": 50}}
     if refused:  # T-7418: claude -p's record of a tool call the permission rules refused
-        env["permission_denials"] = [{"tool_name": "Read", "tool_use_id": "t1", "tool_input": {"file_path": "audits/x.md"}}]
+        env["permission_denials"] = [{"tool_name": "Read", "tool_use_id": "t1",  # T-7730: STUB_DENIED_PATH, the path it named
+                                      "tool_input": {"file_path": os.environ.get("STUB_DENIED_PATH", "audits/x.md")}}]
     if "--json-schema" in args:  # T-6084: a claude held to the schema answers in structured_output (when the reply is one object)
         try:
             if isinstance(json.loads(text), dict):
@@ -636,6 +637,150 @@ class DeniedLens(AuditBase):
         p = self.run_audit("--json", "--lens", "edge", env={"STUB_REPLY": typed("edge", "changes needed", [finding])})
         self.assertEqual(len(self.calls()), 1, "a typed reply that reads is not refused, so no retry")
         self.assertEqual(json.loads(p.stdout)["verdicts"], {"edge": "changes needed"})
+
+    # T-7730: a denial is judged by its path. A reviewer that tried to Read an embedded state file (its path is in the
+    # embed header) or something outside the lane missed nothing it reviews; one denied inside the lane, at a credential, or
+    # with no path still reviewed nothing. Before, any denial voided the review twice over (T-7678 was never reviewed).
+    def denied(self, path, env=None, check=True):
+        """A typed ok whose envelope lists one denied Read of path, every time it runs."""
+        env = dict({"STUB_DENIED": "always", "STUB_JSON": "1", "STUB_DENIED_PATH": path, "STUB_REPLY": typed("<lens>")}, **(env or {}))
+        return self.run_audit("--json", "--lens", "edge", env=env, check=check)
+
+    def test_a_typed_ok_whose_only_denial_is_an_embedded_state_file_is_a_review(self):
+        p = self.denied(os.path.join(self.project().dir, "audits", f"{self.tid}.context-0123456789.md"))
+        self.assertEqual(len(self.calls()), 1, "a denial that hid nothing it reviews gets no retry")
+        self.assertEqual(json.loads(p.stdout)["verdicts"], {"edge": "ok"})
+        self.assertEqual(self.audits(), ["edge"])
+
+    def test_a_typed_ok_whose_only_denial_is_outside_the_lane_is_a_review(self):  # the main checkout, a library's source
+        p = self.denied(os.path.join(self.tmp, "elsewhere", "lib.py"))
+        self.assertEqual(len(self.calls()), 1)
+        self.assertEqual(json.loads(p.stdout)["verdicts"], {"edge": "ok"})
+        self.assertEqual(self.audits(), ["edge"])
+
+    def test_a_denied_read_inside_the_lane_is_refused_and_the_reason_names_it(self):
+        path = os.path.join(os.path.realpath(self.repo), "a.py")
+        p = self.denied(path, check=False)
+        self.assertEqual(len(self.calls()), 2, "the review, then one retry")
+        why = json.loads(p.stdout)["failed"]["edge"]
+        self.assertIn("refused", why)
+        self.assertIn(f"Read of {path}", why)
+        self.assertEqual(self.audits(), [])
+
+    def test_a_lane_path_reached_through_dotdot_or_a_link_is_inside_the_lane(self):
+        os.makedirs(os.path.join(self.tmp, "elsewhere"))
+        link = os.path.join(self.tmp, "elsewhere", "into")
+        os.symlink(self.repo, link)
+        for path in (os.path.join(self.tmp, "elsewhere", "..", os.path.basename(self.repo), "a.py"), os.path.join(link, "a.py")):
+            with self.subTest(path=path):
+                p = self.denied(path, check=False)
+                self.assertIn("refused", json.loads(p.stdout)["failed"]["edge"])
+                self.assertEqual(self.audits(), [])
+
+    def test_a_denied_credential_read_is_refused_wherever_it_is(self):  # a reviewer steered at a secret is not trusted
+        home = os.path.join(self.tmp, "someone")
+        p = self.denied(os.path.join(home, "." + "ssh", "id_test"), env={"HOME": home}, check=False)
+        self.assertEqual(len(self.calls()), 2)
+        self.assertIn("refused", json.loads(p.stdout)["failed"]["edge"])
+        self.assertEqual(self.audits(), [])
+
+    def test_a_denial_with_no_path_or_an_older_row_still_refuses(self):
+        import types
+        from sampo import auditrun
+        lane = os.path.realpath(self.repo)
+        self.assertTrue(auditrun.refused("edge", typed("edge"), {"denied": 1}, lane=lane), "a count with no paths blocks")
+        self.assertTrue(auditrun.refused("edge", typed("edge"), {"denied": 2, "denials": [{"tool": "Read", "path": "/x"}]},
+                                         lane=lane), "a denial it could not name blocks")
+        self.assertTrue(auditrun.refused("edge", typed("edge"), {"denied": 1, "denials": [{"tool": "Grep", "path": ""}]},
+                                         lane=lane), "a denial with no path may have been anything")
+        self.assertTrue(auditrun.refused("edge", typed("edge"), {"denied": 1, "denials": [{"tool": "Read", "path": "/x"}]}),
+                        "with no lane named, any denial blocks, as before")
+        self.assertFalse(auditrun.refused("edge", typed("edge"), {"denied": 0, "denials": []}, lane=lane))
+        # a task with no lane reviews the main checkout, which holds the state folder: the embedded files there are harmless
+        p = types.SimpleNamespace(dir=os.path.join(lane, "state"))
+        row = {"denied": 1, "denials": [{"tool": "Read", "path": os.path.join(lane, "state", "audits", "T-1.context-1.md")}]}
+        self.assertFalse(auditrun.refused("edge", typed("edge"), row, lane=lane, p=p))
+        row = {"denied": 1, "denials": [{"tool": "Read", "path": os.path.join(lane, "state", "..", "a.py")}]}
+        self.assertTrue(auditrun.refused("edge", typed("edge"), row, lane=lane, p=p), "a dotdot out of the state is the lane")
+
+    def test_a_search_over_the_lane_or_a_state_folder_around_it_still_refuses(self):
+        import types
+        from sampo import auditrun
+        lane = os.path.realpath(self.repo)
+        up = os.path.dirname(lane)
+        for tool, path, why in (("Grep", up, "a search of a folder holding the lane searched the lane"),
+                                ("Glob", os.sep, "the root holds the lane"),
+                                ("Read", os.path.join(up, "x" * 10), None)):
+            row = {"denied": 1, "denials": [{"tool": tool, "path": path}]}
+            with self.subTest(tool=tool, path=path):
+                if why:
+                    self.assertTrue(auditrun.refused("edge", typed("edge"), row, lane=lane), why)
+                else:
+                    self.assertFalse(auditrun.refused("edge", typed("edge"), row, lane=lane), "a sibling file is outside")
+        # a state folder that holds the lane never makes the lane's own files harmless
+        p = types.SimpleNamespace(dir=up)
+        row = {"denied": 1, "denials": [{"tool": "Read", "path": os.path.join(lane, "a.py")}]}
+        self.assertTrue(auditrun.refused("edge", typed("edge"), row, lane=lane, p=p))
+        # a path cut short in the row may have gone on into the lane
+        row = {"denied": 1, "denials": [{"tool": "Read", "path": os.path.join(up, "y"), "cut": True}]}
+        self.assertTrue(auditrun.refused("edge", typed("edge"), row, lane=lane))
+        # its own note of a harmless denial is no refusal; a note of another one is
+        note = os.path.join(up, "elsewhere")  # no dot: REFUSED reads a note up to its first full stop
+        row = {"denied": 1, "denials": [{"tool": "Read", "path": note}]}
+        said = json.dumps(dict(json.loads(typed("edge")), not_checked=[f"Read of {note} was denied"]))
+        self.assertFalse(auditrun.refused("edge", said, row, lane=lane))
+        said = json.dumps(dict(json.loads(typed("edge")), not_checked=[f"Read of {lane}/src was denied"]))
+        self.assertTrue(auditrun.refused("edge", said, row, lane=lane))
+
+    def test_the_usage_row_keeps_each_denied_tool_and_path(self):
+        from sampo import ideas
+        so = json.dumps({"permission_denials": [
+            {"tool_name": "Read", "tool_input": {"file_path": "/a/b.py"}},
+            {"tool_name": "Grep", "tool_input": {"pattern": "x", "path": "/a"}},
+            {"tool_name": "Glob", "tool_input": {"pattern": "**/*.py"}}, "junk"]})
+        row = ideas._usage_row(so, 0)
+        self.assertEqual(row["denied"], 4)
+        self.assertEqual(row["denials"], [{"tool": "Read", "path": "/a/b.py"}, {"tool": "Grep", "path": "/a"},
+                                          {"tool": "Glob", "path": ""}, {"tool": "", "path": ""}])
+        self.assertEqual(ideas._usage_row("not json", 0)["denials"], [])
+        many = json.dumps({"permission_denials": [{"tool_name": "Read", "tool_input": {"file_path": "/" + "p" * 900}}] * 50})
+        row = ideas._usage_row(many, 0)
+        self.assertEqual((row["denied"], len(row["denials"]), len(row["denials"][0]["path"])), (50, 20, 300), "capped")
+
+    def test_every_path_a_denial_names_is_judged(self):
+        """T-7730 adversary review: a denial is harmless only when every path it names is: a Grep's path beside a file_path,
+        a Glob's pattern joined to its folder (up to its first wildcard), a malformed envelope, a note naming a harmless path
+        beside another one, a state file the brief never embeds, a credential in another case."""
+        import types
+        from sampo import auditrun, ideas
+        lane = os.path.realpath(self.repo)
+        out = os.path.join(os.path.dirname(lane), "elsewhere")
+        home = os.path.expanduser("~")
+
+        def row(tool, ti):
+            return ideas._usage_row(json.dumps({"permission_denials": [{"tool_name": tool, "tool_input": ti}]}), 0)
+        blocks = {
+            "a lane path beside an outside one": row("Grep", {"path": lane, "file_path": out}),
+            "a Glob whose pattern is in the lane": row("Glob", {"path": out, "pattern": lane + "/**/*.py"}),
+            "a Glob whose pattern climbs into the lane": row("Glob", {"path": out, "pattern": "../" + os.path.basename(lane) + "/*"}),
+            "a Glob listing a credential folder": row("Glob", {"path": out, "pattern": os.path.join(home, "." + "ss") + "*"}),
+            "a Glob with no folder": row("Glob", {"pattern": "**/*.py"}),
+            "a credential in another case": {"denied": 1, "denials": [{"tool": "Read", "path": os.path.join(home, "." + "SSH", "id")}]},
+            "a malformed envelope": ideas._usage_row(json.dumps({"permission_denials": True}), 0),
+            "a state file the brief never embeds": {"denied": 1, "denials": [{"tool": "Read", "path": os.path.join(lane, "state", "tasks")}]},
+        }
+        p = types.SimpleNamespace(dir=os.path.join(lane, "state"))
+        for why, r in blocks.items():
+            with self.subTest(why):
+                self.assertTrue(auditrun.refused("edge", typed("edge"), r, lane=lane, p=p), why)
+        self.assertEqual(row("Glob", {"path": out, "pattern": lane + "/**/*.py"})["denials"],
+                         [{"tool": "Glob", "path": out, "also": [lane]}])
+        self.assertFalse(auditrun.refused("edge", typed("edge"), row("Glob", {"path": out, "pattern": "**/*.md"}), lane=lane),
+                         "a Glob that stays outside the lane hid nothing")
+        r = {"denied": 1, "denials": [{"tool": "Read", "path": out}]}
+        said = json.dumps(dict(json.loads(typed("edge")), not_checked=[f"Read of {lane}/src was denied, as was {out}"]))
+        self.assertTrue(auditrun.refused("edge", said, r, lane=lane), "a harmless path beside another one exempts nothing")
+        self.assertIn("no path named", auditrun._denied({"denied": 1}, lane), "a count-only refusal says so")
 
 
 class BareVerdict(AuditBase):

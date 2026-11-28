@@ -493,6 +493,42 @@ def run_child(feature, system, prompt, model, timeout, project=None, detail="", 
     return text
 
 
+_GLOB_MAGIC = re.compile(r"[*?\[{]")
+
+
+def _glob_reach(pattern, folder):
+    """T-7730: the folder a Glob pattern searches: the pattern joined to its folder (an absolute one as is), cut at its first
+    wildcard (to the folder holding a part the wildcard sits in), with its ".." resolved; "" when no folder is known."""
+    if not isinstance(pattern, str) or not pattern:
+        return ""
+    full = pattern if os.path.isabs(pattern) else (os.path.join(folder, pattern) if folder else "")
+    m = _GLOB_MAGIC.search(full)
+    if m:
+        head = full[:m.start()]
+        full = head if head.endswith(os.sep) else os.path.dirname(head)
+    return os.path.normpath(full) if full else ""
+
+
+def _denial(x):
+    """T-7730: one permission_denials entry as {tool, path, also?}: the file or folder it named ("" when it named none), and
+    each other one it reached (a Grep's file_path beside its path, a Glob's pattern joined to its folder), so a denial is
+    judged by every place it would have read."""
+    if not isinstance(x, dict):
+        return {"tool": "", "path": ""}
+    ti = x.get("tool_input") if isinstance(x.get("tool_input"), dict) else {}
+    tool = str(x.get("tool_name") or "")[:40]
+    paths = [v for v in (ti.get("file_path"), ti.get("path"), ti.get("notebook_path")) if isinstance(v, str) and v]
+    if tool == "Glob":
+        paths.append(_glob_reach(ti.get("pattern"), ti.get("path") if isinstance(ti.get("path"), str) else ""))
+    paths = list(dict.fromkeys(v for v in paths if v))[:4]
+    out = {"tool": tool, "path": paths[0][:300] if paths else ""}
+    if len(paths) > 1:
+        out["also"] = [v[:300] for v in paths[1:]]
+    if any(len(v) > 300 for v in paths):
+        out["cut"] = True  # its tail is unknown, so it is never judged harmless
+    return out
+
+
 def _usage_row(so, usd):
     """T-5842: {usd, input, output, cache_read, cache_creation} from claude -p's json; zeros where it says nothing (an
     older claude, plain text, a timeout), usd 0 when it gave no cost. T-7418: denied, the tool calls the harness refused
@@ -509,9 +545,13 @@ def _usage_row(so, usd):
     except (ValueError, TypeError, AttributeError):
         row = {"input": 0, "output": 0, "cache_read": 0, "cache_creation": 0}
     try:
-        row["denied"] = len(d.get("permission_denials") or []) if isinstance(d, dict) else 0
+        got = d.get("permission_denials") if isinstance(d, dict) else None
+        # T-7730: a list counts its entries; any other truthy value is a denial of unknown shape, counted once (never zero)
+        row["denied"] = len(got) if isinstance(got, list) else int(bool(got))
+        # T-7730: and what each was (the first 20, paths to 300 characters), so a denial is judged by what it would have read
+        row["denials"] = [_denial(x) for x in (got if isinstance(got, list) else [])[:20]]
     except (TypeError, AttributeError):
-        row["denied"] = 0
+        row["denied"], row["denials"] = 0, []
     try:
         row["usd"] = float(usd or 0)
     except (TypeError, ValueError):
