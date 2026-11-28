@@ -467,6 +467,41 @@ class SpendCap(FixCase):
         self.assertFalse(self.accepted())
 
 
+class SpentRounds(FixCase):
+    """T-7144: the rounds and the USD cap a lane's pilot already spent are the ledger's (its pilot_fix events since the
+    builder's last return), so a pilot that re-execs or is swept again starts no round the lane has used up."""
+    fix = "fix"
+
+    def log_round(self, usd, ts=None):
+        p = c.find_project(self.repo)
+        data = {"round": 1, "findings": 1, "ok": False, "why": "", "answer": "", "usd": usd}
+        if ts is None:
+            lanepilot._log(p, "pilot_fix", self.tid, data)
+        else:  # a round logged before the builder's return belongs to an earlier builder
+            with mock.patch.object(c, "now", return_value=ts):
+                lanepilot._log(p, "pilot_fix", self.tid, data)
+
+    def test_a_re_exec_after_the_spent_round_starts_no_second_fix_round(self):
+        self.log_round(0.01)
+        r = self.pilot()
+        self.assertEqual(self.kinds("fix"), [], r)
+        self.assertNotEqual(r["outcome"], "accepted", r)
+        self.assertFalse(self.accepted())
+        self.assertIn("fix round", r["reason"], r)
+
+    def test_the_usd_the_spent_round_cost_counts_against_the_lane_cap(self):
+        self.log_round(0.4)
+        with mock.patch.object(lanepilot, "fix_cap", return_value=0.4):
+            r = self.pilot()
+        self.assertEqual(self.kinds("fix"), [], r)
+        self.assertNotEqual(r["outcome"], "accepted", r)
+
+    def test_a_round_logged_before_the_builders_return_is_an_earlier_builders_and_does_not_count(self):
+        self.log_round(0.4, ts="2000-01-01T00:00:00Z")
+        r = self.pilot()
+        self.assertEqual(len(self.kinds("fix")), 1, r)
+
+
 class Argv(FixCase):
     def test_argv_runs_in_the_lane_with_the_drive_task_a_cap_and_no_push_merge_or_close(self):
         self.pilot()
@@ -1697,6 +1732,23 @@ class SafeRecords(FixCase):
             r = self.pilot()
         self.assertEqual(r["outcome"], "accepted", r)
         self.assertEqual(len(self.kinds("fix")), 1)
+
+    def test_a_pilot_fix_event_met_by_a_busy_lock_through_every_try_is_written_later(self):
+        """T-7144 review: the project lock stayed busy for _busy's whole ~60 s at the fix round's write; the line used to be
+        swallowed, so the lane's spent cap (read back from pilot_fix) lost the round's cost. The line now waits for the
+        round's next ledger write and lands there."""
+        real = c.log_event
+        busy = {"n": 0}
+
+        def log_event(p, event, *a, **kw):
+            if event == "pilot_fix" and busy["n"] < 4:  # the first four tries (one non-blocking, three backed off) all miss
+                busy["n"] += 1
+                raise c.LockTimeout("lock busy: the project lock (holder: fm lane land)")
+            return real(p, event, *a, **kw)
+        with mock.patch.object(c, "log_event", log_event):
+            r = self.pilot()
+        self.assertEqual(r["outcome"], "accepted", r)
+        self.assertEqual(len(self.events("pilot_fix")), 1, "the busy-lock line is kept, not dropped")
 
     def test_a_budget_record_that_raises_still_counts_the_rounds_cost(self):
         from sampo import budget

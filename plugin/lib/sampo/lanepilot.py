@@ -2042,6 +2042,22 @@ def _stamped(p, b):
     return {tip for tip, code in _stamp_pairs(p, b) if tip and not (failed and code != cur)}
 
 
+def _prior_rounds(p, b):
+    """T-7144: the fix rounds this lane's pilot already ran since its builder's last return, as the USD each one cost
+    (its pilot_fix events, in the ledger). A pilot that re-execs (os.execv) or a sweep that starts it again is a new
+    process: its counts start here, so neither the round limit nor the USD fix cap resets with the process. An event
+    with no usd (logged before it existed) counts as a round that cost nothing."""
+    since = str(b.meta.get("builder_returned") or "")
+    out = []
+    for e in c.ledger_events(p, ["pilot_fix"], since=since):
+        if e.get("task") != b.id or str(e.get("ts") or "") < since:
+            continue
+        data = e.get("data") if isinstance(e.get("data"), dict) else {}
+        usd = data.get("usd")
+        out.append(float(usd) if isinstance(usd, (int, float)) and not isinstance(usd, bool) else 0.0)
+    return out
+
+
 def _stamp_pairs(p, b):
     """T-6226: the (tip, pilot code) pairs the lane carries: the brief's stamp and the out-of-band one."""
     stamps = [(b.meta.get("pilot_tip"), b.meta.get("pilot_code") or "")]
@@ -2327,7 +2343,8 @@ def pilot(p, tid, main):
     if tip in _stamped(p, b):  # T-6588: a spent tip whose findings are all MEDIUM or LOW settles here, and no review runs
         return _settle(p, b, main, tip, done)  # before _spend_retry: a T-6226 retry is not spent, so it stays a paid review
     _spend_retry(p, b, tip)  # T-6226: a retry spends its tip before any paid step runs
-    fixes, note, rounds, spent = 0, "", fix_rounds(), []  # spent: USD of each fix round so far
+    prior = _prior_rounds(p, b)  # T-7144: the rounds an earlier process of this pilot already ran on this builder's work
+    fixes, note, rounds, spent = len(prior), "", fix_rounds(), list(prior)  # spent: USD of each fix round so far
     while True:
         _reexec_if_code_changed(p)  # T-6169: a round that begins after a module changed re-execs (the ledger keeps the lane)
         # T-6044: the tip every read below (diff, scan, cache key, reviewers) is taken at; a fix round re-reads it
@@ -2438,16 +2455,17 @@ def pilot(p, tid, main):
             exc = bool(stop)
         if not stop:
             fixes += 1
-            kept = []
+            kept, cost0 = [], sum(spent)
             stop = fix_round(p, b, found, fixes, spent, kept)
             answer = kept[0] if kept else ""
             if _git_guard(lane) != guard0:  # on EVERY exit, before any other git call: a failed session may have planted it
                 stop = GUARD_WHY
-            try:
-                _log(p, "pilot_fix", b.id, {"round": fixes, "findings": len(found), "ok": not stop, "why": stop[:200],
-                                            "answer": answer})
+            fix_lines = [("pilot_fix", b.id, {"round": fixes, "findings": len(found), "ok": not stop, "why": stop[:200],
+                                              "answer": answer, "usd": round(sum(spent) - cost0, 4)})]
+            try:  # T-7144: usd is this round's cost, which the next process reads back as the lane's spent cap
+                fix_lines = _flush(p, fix_lines)  # a busy lock keeps the line here, not lost: it goes with the next write below
             except Exception:  # the ledger line is a record; its failure never ends the pilot after the paid session
-                pass
+                fix_lines = []
             exc = stop == GUARD_WHY
             made = []
             if not stop:  # the session only edited files: the pilot checks the lane is untouched, then commits
@@ -2455,7 +2473,8 @@ def pilot(p, tid, main):
                 exc = bool(stop)
             try:  # T-6305: the commit is the pilot's own, so the lane's resume and its quiet clock can tell it from a builder's
                 if made:  # the sha _commit_fix read off its own commit, logged even when _fix_problem then refused the lane
-                    _log(p, "pilot_commit", b.id, {"sha": made[0], "round": fixes})
+                    fix_lines.append(("pilot_commit", b.id, {"sha": made[0], "round": fixes}))
+                fix_lines = _flush(p, fix_lines)  # T-7144: the round's pilot_fix line a busy lock kept, and this commit record
             except Exception:  # a missing record only leaves the lane unresumed by the pilot's word: never a wrong answer
                 pass
             if not stop:
