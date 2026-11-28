@@ -501,6 +501,49 @@ def _fixture_commands(plugin):
          "echo x > ~/.bashrc", "sampo ask T-0001 core"))]
 
 
+# T-6217: the Agent calls the corpus holds the built file to, and test_fast_equiv's Agent cases read this same table:
+# (name, tool, tool_input, native). An agent_ok change moves both readers or neither, and test_agent_probe_cases_shared
+# fails when they differ.
+AGENT_PROBE = (
+    ("an Agent call, typed with a model, no snapshot", "Agent",
+     {"prompt": "look", "description": "x", "subagent_type": "sampo:fm-scout", "model": "haiku"}, True),
+    ("a Task call, typed with a model, no snapshot", "Task", {"prompt": "look", "subagent_type": "sampo:fm-scout", "model": "haiku"}, True),
+    ("an Agent call, no model: the table fills it", "Agent", {"prompt": "look", "description": "x"}, False),
+    ("an Agent call, typed with no model", "Agent", {"prompt": "look", "subagent_type": "Explore"}, False),
+    ("an Agent call, general-purpose with a model", "Agent", {"prompt": "look", "subagent_type": "general-purpose", "model": "opus"}, False),
+    ("an Agent call, a Sampo type on Opus: a fit note", "Agent", {"prompt": "look", "subagent_type": "sampo:fm-scout", "model": "opus"}, False),
+    # T-5497 / T-5774 / T-6101: the fit note's calls and the spawn rule's are Python's; a named type is native unless the model is sonnet or opus
+    ("an Agent call, untyped with a model: a fit note", "Agent", {"prompt": "look", "description": "x", "model": "haiku"}, False),
+    ("an Agent call, general-purpose with a model: a fit note", "Agent", {"prompt": "look", "subagent_type": "general-purpose", "model": "haiku"}, False),
+    ("an Agent call, General-Purpose in any case: a fit note", "Agent", {"prompt": "look", "subagent_type": "General-Purpose", "model": "haiku"}, False),
+    ("an Agent call, a blank type: a fit note", "Agent", {"prompt": "look", "subagent_type": "  ", "model": "haiku"}, False),
+    ("an Agent call, a named type that is not Sampo's: native", "Agent", {"prompt": "look", "subagent_type": "Explore", "model": "haiku"}, True),
+    ("an Agent call, another plugin's type: native", "Agent", {"prompt": "look", "subagent_type": "other:thing", "model": "haiku"}, True),
+    ("T-6101: a sonnet launch of a named type is Python's", "Agent", {"prompt": "look", "subagent_type": "Explore", "model": "sonnet"}, False),
+    ("T-6101: an opus launch of a named type is Python's", "Agent", {"prompt": "look", "subagent_type": "Explore", "model": "claude-opus-4-1"}, False),
+    ("T-5774: a fixer launch without isolation is Python's to refuse", "Agent", {"prompt": "fix", "subagent_type": "sampo:fm-fixer", "model": "sonnet"}, False),
+    ("an Agent call, a typed launch with an empty model", "Agent", {"prompt": "look", "subagent_type": "Explore", "model": ""}, False),
+    ("an Agent call, a typed launch with a null model", "Agent", {"prompt": "look", "subagent_type": "Explore", "model": None}, False),
+    ("an Agent call, a typed launch with a model that is no string", "Agent", {"prompt": "look", "subagent_type": "Explore", "model": 7}, False),
+    ("an Agent call, no subagent_type, a model: a fit note", "Agent", {"prompt": "look", "model": "haiku"}, False),
+    ("an Agent call, an empty subagent_type", "Agent", {"prompt": "look", "subagent_type": "", "model": "haiku"}, False),
+    ("an Agent call, a namespaced general-purpose", "Agent", {"prompt": "look", "subagent_type": "sampo:general-purpose", "model": "haiku"}, False),
+    # T-6308: a fork is typed; an inherit, whitespace or control-character model names a model; blank types judge as spawn.untyped_type does
+    ("T-6308: a fork launch of a named model is native", "Agent", {"prompt": "look", "subagent_type": "fork", "model": "haiku"}, True),
+    ("T-6308: FORK in any case is native", "Agent", {"prompt": "look", "subagent_type": "FORK", "model": "haiku"}, True),
+    ("T-6308: a namespaced fork is native", "Agent", {"prompt": "look", "subagent_type": "sampo:fork", "model": "haiku"}, True),
+    ("T-6308: a space after the namespace colon: a fit note", "Agent", {"prompt": "look", "subagent_type": "sampo: general-purpose", "model": "haiku"}, False),
+    ("T-6308: another plugin's general-purpose is a named type", "Agent", {"prompt": "look", "subagent_type": "other:general-purpose", "model": "haiku"}, True),
+    ("T-6308: an inherit model names a model", "Agent", {"prompt": "look", "subagent_type": "Explore", "model": "inherit"}, True),
+    ("T-6308: an Inherit model names a model", "Agent", {"prompt": "look", "subagent_type": "Explore", "model": "Inherit"}, True),
+    ("T-6308: a whitespace model names a model", "Agent", {"prompt": "look", "subagent_type": "Explore", "model": " "}, True),
+    ("T-6308: a control-character model names a model", "Agent", {"prompt": "look", "subagent_type": "Explore", "model": "\x1c"}, True),
+    ("T-6308: a control-character type is blank", "Agent", {"prompt": "look", "subagent_type": "\x1c", "model": "haiku"}, False),
+    ("T-6308: a byte-order-marked type is blank", "Agent", {"prompt": "look", "subagent_type": "﻿", "model": "haiku"}, False),
+    ("a Task call, typed sampo:scout with a model, no snapshot", "Task", {"prompt": "look", "subagent_type": "sampo:scout", "model": "haiku"}, True),
+)
+
+
 def corpus(root, plugin=None):
     """[(name, stdin bytes, native)]: the calls the built file is held to, each also run through plugin/hooks/hook.
     native True: the table says the built file decides it itself (a read it can show Python allows silently, an Agent
@@ -534,13 +577,7 @@ def corpus(root, plugin=None):
                                                    "cwd": 5}).encode(), False),
             # T-5837: native decides only a typed call that names its model; the spawn table's fill and refusal are Python's
             # T-5497: and the fit note's calls (no type, general-purpose, a Sampo type on Opus) are Python's too
-            ("an Agent call, typed with a model, no snapshot",
-             call("Agent", prompt="look", description="x", subagent_type="sampo:fm-scout", model="haiku"), True),
-            ("a Task call, typed with a model, no snapshot", call("Task", prompt="look", subagent_type="sampo:fm-scout", model="haiku"), True),
-            ("an Agent call, no model: the table fills it", call("Agent", prompt="look", description="x"), False),
-            ("an Agent call, typed with no model", call("Agent", prompt="look", subagent_type="Explore"), False),
-            ("an Agent call, general-purpose with a model", call("Agent", prompt="look", subagent_type="general-purpose", model="opus"), False),
-            ("an Agent call, a Sampo type on Opus: a fit note", call("Agent", prompt="look", subagent_type="sampo:fm-scout", model="opus"), False),
+            *[(name, call(tool, **ti), native) for name, tool, ti, native in AGENT_PROBE],
             ("SendMessage, no project", call("SendMessage", to="lead", message="done"), True),
             ("PushNotification, no project", call("PushNotification", message="done"), True),
             ("a docs tool it doesn't know", call("mcp__claude_ai_Claude_Docs__zap"), False),

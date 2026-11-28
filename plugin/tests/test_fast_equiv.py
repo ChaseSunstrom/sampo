@@ -430,71 +430,12 @@ class Reads(Base):
 class Agents(Base):
     def test_budget_cases(self):
         far = 9e9
-        # T-5837: only a typed call that names its model is native; the rest meet the spawn rule in Python
-        scout_in = {"prompt": "look", "description": "x", "subagent_type": "sampo:fm-scout", "model": "haiku"}  # T-5497: typed
-        agent = {"payload": {"tool_name": "Agent", "tool_input": scout_in}}
-        task = {"payload": {"tool_name": "Task", "tool_input": {"prompt": "look", "subagent_type": "sampo:scout",
-                                                                  "model": "haiku"}}}
-        self.cases([("no snapshot", agent, True), ("Task, no snapshot", task, True)])
-        untyped = {"payload": {"tool_name": "Agent", "tool_input": {"prompt": "look", "description": "x", "model": "haiku"}}}
-        general = {"payload": {"tool_name": "Agent", "tool_input": {"prompt": "look", "subagent_type": "general-purpose",
-                                                                      "model": "haiku"}}}
-        on_opus = {"payload": {"tool_name": "Agent", "tool_input": dict(scout_in, model="Opus")}}
-        mixed = {"payload": {"tool_name": "Agent", "tool_input": {"prompt": "look", "subagent_type": "General-Purpose",
-                                                                    "model": "haiku"}}}
-        blank = {"payload": {"tool_name": "Agent", "tool_input": {"prompt": "look", "subagent_type": "  ",
-                                                                    "model": "haiku"}}}
-        explore = {"payload": {"tool_name": "Agent", "tool_input": {"prompt": "look", "subagent_type": "Explore",
-                                                                      "model": "haiku"}}}
-        other = {"payload": {"tool_name": "Agent", "tool_input": {"prompt": "look", "subagent_type": "other:thing",
-                                                                    "model": "haiku"}}}
-        self.cases([("T-5497: an untyped launch gets a fit note from Python", untyped, False),
-                    ("general-purpose gets one", general, False), ("any case of it too", mixed, False),
-                    ("a blank type gets one", blank, False), ("a Sampo type on Opus gets one", on_opus, False),
-                    ("a named type that is not Sampo's has no note: native", explore, True),
-                    ("another plugin's type is native", other, True)])
-        # T-6101: a typed call that names sonnet or opus is Python's (the spawn rule rewrites it), whatever the type
-        sonnet_explore = {"payload": {"tool_name": "Agent", "tool_input": {"prompt": "look", "subagent_type": "Explore",
-                                                                            "model": "sonnet"}}}
-        opus_explore = {"payload": {"tool_name": "Agent", "tool_input": {"prompt": "look", "subagent_type": "Explore",
-                                                                         "model": "claude-opus-4-1"}}}
-        self.cases([("T-6101: a sonnet launch of a named type is Python's", sonnet_explore, False),
-                    ("T-6101: an opus launch of a named type is Python's", opus_explore, False)])
-        fixer = {"payload": {"tool_name": "Agent", "tool_input": {"prompt": "fix", "subagent_type": "sampo:fm-fixer",
-                                                                   "model": "sonnet"}}}
-        scout = {"payload": {"tool_name": "Agent", "tool_input": {"prompt": "look", "subagent_type": "sampo:fm-scout",
-                                                                   "model": "haiku"}}}
-        spawn = lambda **ti: {"payload": {"tool_name": "Agent", "tool_input": dict({"prompt": "look"}, **ti)}}
-        self.cases([("T-5774: a fixer launch without isolation is Python's to refuse", fixer, False),
-                    ("a scout launch that names its model is still native", scout, True),
-                    ("T-5837: no model: the table fills it", spawn(subagent_type="Explore"), False),
-                    ("an empty model", spawn(subagent_type="Explore", model=""), False),
-                    ("a null model", spawn(subagent_type="Explore", model=None), False),
-                    ("a model that is no string", spawn(subagent_type="Explore", model=7), False),
-                    ("no subagent_type", spawn(model="haiku"), False),
-                    ("an empty subagent_type", spawn(subagent_type="", model="haiku"), False),
-                    ("general-purpose: a lookup is refused", spawn(subagent_type="general-purpose", model="haiku"), False),
-                    ("a namespaced general-purpose", spawn(subagent_type="sampo:general-purpose", model="haiku"), False),
-                    ("a tool_input that is no object", {"payload": {"tool_name": "Agent", "tool_input": "x"}}, False),
+        # T-6217: the input-only Agent cases the corpus shares are fastbuild.AGENT_PROBE rows (test_agent_probe_native_agrees
+        # runs them, the corpus reads them); the snapshot-dependent calls below reuse its first row, a typed scout with a
+        # model. The malformed inputs written out here are this test's own and stay literal.
+        agent = {"payload": {"tool_name": "Agent", "tool_input": fastbuild.AGENT_PROBE[0][2]}}
+        self.cases([("a tool_input that is no object", {"payload": {"tool_name": "Agent", "tool_input": "x"}}, False),
                     ("no tool_input", {"payload": {"tool_name": "Task"}}, False)])
-        # T-6308: the native gate judges "untyped" as spawn.untyped_type does (blank or general-purpose, either namespace, any
-        # case, a space after the colon, a byte-order mark or a control character around it); a fork is typed, and an
-        # `inherit` or whitespace model names a model (as before T-6308), so those are native: the same answers as Python's
-        self.cases([("T-6308: a fork launch of a named model is native (a fork is typed)", spawn(subagent_type="fork",
-                                                                                              model="haiku"), True),
-                    ("T-6308: FORK in any case is native", spawn(subagent_type="FORK", model="haiku"), True),
-                    ("T-6308: a namespaced fork is native", spawn(subagent_type="sampo:fork", model="haiku"), True),
-                    ("T-6308: a space after the namespace colon", spawn(subagent_type="sampo: general-purpose",
-                                                                        model="haiku"), False),
-                    ("T-6308: another plugin's general-purpose is a named type", spawn(subagent_type="other:general-purpose",
-                                                                                      model="haiku"), True),
-                    ("T-6308: an inherit model names a model", spawn(subagent_type="Explore", model="inherit"), True),
-                    ("T-6308: an Inherit model names a model", spawn(subagent_type="Explore", model="Inherit"), True),
-                    ("T-6308: a whitespace model names a model", spawn(subagent_type="Explore", model=" "), True),
-                    ("T-6308: a control-character model names a model", spawn(subagent_type="Explore", model="\x1c"), True),
-                    ("T-6308: a control-character type is blank", spawn(subagent_type="\x1c", model="haiku"), False),
-                    ("T-6308: a byte-order-marked type is blank", spawn(subagent_type="﻿", model="haiku"), False),
-                    ("T-6308: a named type with a named model is native", spawn(subagent_type="Explore", model="haiku"), True)])
         self.snapshot(five_hour={"used_percentage": 40, "resets_at": far},
                       seven_day={"used_percentage": 30.5, "resets_at": far})
         self.cases([("under the pace", agent, True), ("FOREMAN_FAULT_LANE", agent, False,
@@ -521,6 +462,20 @@ class Agents(Base):
         for s in snaps:
             shutil.copy2(s, os.path.join(self.home, "state", "sessions"))
         self.pair({"tool_name": "Agent", "tool_input": {"prompt": "x", "subagent_type": "sampo:fm-scout"}})
+
+    def test_agent_probe_cases_shared(self):
+        """T-6217: fastbuild.corpus and this class read one table, fastbuild.AGENT_PROBE. Every probe row is a corpus row
+        with the same native answer. No binary needed: this is the sharing check, the agreement check is below."""
+        with tempfile.TemporaryDirectory() as root:
+            got = {name: native for name, _, native in fastbuild.corpus(root)}
+        for name, _tool, _ti, native in fastbuild.AGENT_PROBE:
+            with self.subTest(name=name):
+                self.assertEqual(got.get(name), native, f"{name}: the corpus does not read AGENT_PROBE")
+
+    def test_agent_probe_native_agrees(self):
+        """T-6217: the Python hook and sampo-fast agree on every AGENT_PROBE row (skips without the binary, as the class does)."""
+        self.cases([(name, {"payload": {"tool_name": tool, "tool_input": ti}}, native)
+                    for name, tool, ti, native in fastbuild.AGENT_PROBE])
 
 
 class Outward(Base):

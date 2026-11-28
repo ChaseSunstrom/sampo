@@ -358,7 +358,7 @@ def scan(folder, since, share=None, sidechains=True, entries=None, ctx=None, kin
     return list(msgs.values()), tools
 
 
-_WRAPPERS = {"timeout", "nice", "env", "time", "stdbuf", "ionice", "command", "exec"}
+_WRAPPERS = c.WRAPPER_NAMES  # T-5383: the one table (core.WRAPPER_NAMES)
 _LEAD_SKIP = {"cd", "set", "export"}
 _SHELL_ARG = re.compile(r"-\S*|\d+[smhd]?|[A-Za-z_]\w*=\S*")  # a wrapper's options, its numbers, an env assignment
 _WORD = re.compile(r"[\w][\w.+-]{0,39}")

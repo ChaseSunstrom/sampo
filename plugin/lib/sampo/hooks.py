@@ -8448,7 +8448,7 @@ def drive_waits_on(age_s, kind, mine=False, limit=LONG_JOB_S):
 
 
 _CMD_OPS = frozenset(("&&", "||", "|", "|&", ";", "&", "(", ")"))   # after one of these a new command begins
-_CMD_WRAPPERS = frozenset(("nohup", "setsid", "time", "exec", "env", "nice", "command", "stdbuf", "timeout"))
+_CMD_WRAPPERS = c.WRAPPER_NAMES  # T-5383: the one table (core.WRAPPER_NAMES)
 _JOB_CMD_MAX = 4000   # a longer command is not read: a bounded parse
 
 

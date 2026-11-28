@@ -7549,28 +7549,85 @@ _RUNS_ONE_WAY_RE = lazy(r"(?i)\b(?:(?:sampo|fm)\s+(?:ship|release|publish|deploy
 _TEST_PATH = lazy(r"(?:^|/)(?:tests?|__tests__|spec)/|(?:^|/)test_[^/]*$|_test\.\w+$|\.test\.\w+$")
 _TEST_SCRIPT = lazy(r"(?:^|/)(?:tests?/\S*run\.py|run_tests?\.\w+)$")
 _CMD_SPLIT = lazy(r"&&|\|\||[;|&\n`()]|\$\(")  # the parts of a shell line: a chain, a pipe, a background, a substitution
-_WRAPPERS = frozenset(("nice", "time", "env", "ionice", "timeout"))
+# T-5383: the command wrappers every sampo scan skips to reach the command it runs: fmguard._WRAPPER_SPEC's names but the
+# runners (ssh, su, docker… run the words after them, so skipping one reads the wrong command) and rustup (it strips only
+# `rustup run TOOLCHAIN`; as a plain prefix it would make `run` the command word). Spelled once, here; the scans read this
+# object, and test_wrapper_sets fails when it and the spec drift apart.
+WRAPPER_NAMES = frozenset(("sudo", "doas", "nohup", "command", "builtin", "noglob", "chronic", "setsid", "busybox", "unbuffer",
+                           "npx", "bunx", "time", "exec", "stdbuf", "nice", "ionice", "timeout", "env", "xargs"))
+# flock is not here: its lock file is its first operand, which a plain prefix skip would read as the command (T-6797 review)
+
+
+# T-6797: the flags of a wrapper that take NO value, by wrapper (a letter cluster `-nE` counts letter by letter, a long
+# flag by its name; a table mixes both kinds, each spelled as the wrapper's own option). A flag after a wrapper that is not
+# listed here may take the next word as its value (sudo -u USER,
+# env -u X, xargs -I R), so the command word is unknown and the part is no test run: that fails closed.
+_WRAPPER_BOOL_FLAGS = {
+    "sudo": frozenset("AbEHiPnSs"),
+    "env": frozenset(("i", "0", "v", "--ignore-environment", "--null")),
+    "time": frozenset("pv"),
+    "timeout": frozenset(("--foreground", "--preserve-status", "v")),
+    "exec": frozenset("cl"),
+    "setsid": frozenset("cfw"),
+    "xargs": frozenset("0prtx"),
+    "ionice": frozenset("t"),
+}
+
+
+# python's single-letter options that take no value (-c, -m, -W, -X and any other valued letter are not here): the script
+# named after them is the file that runs
+_PY_BOOL_FLAGS = frozenset("bBdEiIOPqRsSuvx")
+
+
+def _wrapper_flag_takes_no_value(wrapper, flag):
+    """Whether a wrapper's flag takes no value, so the word after it is still the command: a boolean flag, or nice's
+    `-10` (its priority, not a flag with a value)."""
+    if wrapper == "nice" and re.fullmatch(r"-\d+", flag):
+        return True
+    table = _WRAPPER_BOOL_FLAGS.get(wrapper, frozenset())
+    if flag.startswith("--"):
+        return flag in table
+    return len(flag) > 1 and set(flag[1:]) <= table
 
 
 def _is_test_run(part):
-    """Whether one part of a shell line RUNS tests: its command word (past `VAR=x`, `nice`, `time`…) is pytest, python -m
-    pytest|unittest, or a tests/…run.py script. The word itself, not any word of the part: `sampo ship --tag pytest` and
-    `git push origin HEAD:pytest` run something else."""
-    w, i = part.split(), 0
-    while i < len(w) and (re.fullmatch(r"\w+=\S*", w[i]) or w[i] in _WRAPPERS or (
-            i and w[i - 1] in _WRAPPERS and (w[i].startswith("-") or w[i].isdigit()))):
-        i += 1
-    if i >= len(w):
-        return False
+    """Whether one part of a shell line RUNS tests: its command word (past `VAR=x`, wrappers and their boolean flags, `nice`
+    `-10`, `timeout 10`…) is pytest, python -m pytest|unittest, or a tests/…run.py script. The word itself, not any word of
+    the part: `sampo ship --tag pytest` and `git push origin HEAD:pytest` run something else."""
+    w, i, wrapper, duration = part.split(), 0, None, False
+    while i < len(w):
+        word = w[i]
+        if re.fullmatch(r"\w+=\S*", word):
+            i += 1
+        elif word in WRAPPER_NAMES:
+            wrapper, duration = word, False
+            i += 1
+        elif wrapper is not None and word.startswith("-"):
+            if duration or not _wrapper_flag_takes_no_value(wrapper, word):
+                return False  # a flag after timeout's DURATION, or a valued flag: no command word we can read
+            i += 1
+        elif wrapper == "timeout" and not duration and word.isdigit():
+            duration = True  # timeout's DURATION, the first word after timeout and its boolean flags
+            i += 1
+        else:
+            break
+    if i >= len(w) or any(x in ("npx", "bunx") for x in w[:i]):
+        return False  # npx and bunx (even under another wrapper) run the npm package of that name, not the command word
     first = w[i].rsplit("/", 1)[-1]
     if first in ("pytest", "py.test"):
         return True
     if re.fullmatch(r"python[\d.]*", first):
-        rest = w[i + 1:]
-        if rest[:1] == ["-m"]:
-            return rest[1:2] in (["pytest"], ["unittest"])
-        script = next((x for x in rest if not x.startswith("-")), "")
-        return bool(_TEST_SCRIPT.search(script))
+        rest, k = w[i + 1:], 0
+        while k < len(rest) and rest[k].startswith("-"):
+            x = rest[k]
+            if x == "-m":
+                return rest[k + 1:k + 2] in (["pytest"], ["unittest"])
+            if x == "-" or x.startswith("--") or not set(x[1:]) <= _PY_BOOL_FLAGS:
+                # python -c (also -Bc), -W and -X take the word after them, `-` reads stdin, `--` ends the options: the
+                # script named later is not the file that runs (security review, T-6797: `python -W tests/run.py evil.py`)
+                return False
+            k += 1
+        return bool(_TEST_SCRIPT.search(rest[k] if k < len(rest) else ""))
     return bool(_TEST_SCRIPT.search(w[i]))
 
 

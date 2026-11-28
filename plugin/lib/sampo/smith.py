@@ -929,7 +929,7 @@ def _never_fails(verify):
 # T-4292: programs that name no tool (they print, exit or start another shell): a self-check built of them shares nothing
 _GENERIC = frozenset("echo printf true false cat exit cd export test [ : sleep env sh bash dash zsh ksh read set unset "
                      "tee head tail grep sed awk ls pwd".split())
-_WRAPPERS = frozenset("env sudo time nice nohup timeout command exec stdbuf".split())
+_WRAPPERS = core.WRAPPER_NAMES  # T-5383: the one table (core.WRAPPER_NAMES)
 _INTERPRETERS = re.compile(r"(?:python[\d.]*|node|nodejs|ruby|perl|php|bash|sh|dash|zsh|ksh)\Z")
 
 
