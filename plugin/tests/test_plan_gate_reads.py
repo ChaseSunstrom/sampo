@@ -83,6 +83,34 @@ class OptionSplit(unittest.TestCase):
         self.assertIn("1 'a first thing'", g)
 
 
+class NumberBeforeMarker(unittest.TestCase):  # T-5798, T-6209: a number's full stop must not eat the space the next marker needs
+    T5789 = ("Approach (options → choice → why): 1) use what exists: the run's timing log. Likely outcome: under 57 s wall "
+             "at load 35. 2) do less: a line in the docs. fails if: the gate reads 35. 3) a queue at 3.4 s CPU. "
+             "Likely outcome: none. Choice 1 (80%): why")
+
+    def test_a_number_before_marker_keeps_all_three_options(self):  # T-5798: '35.' is text, '2)' is the next option
+        parts = c._split_options(self.T5789)
+        self.assertEqual(len(parts), 3, parts)
+        self.assertTrue(parts[0].rstrip().endswith("at load 35."), parts[0])  # 35. ends option 1; '2)' opens option 2
+        self.assertIn("fails if: the gate reads 35.", parts[1])
+        self.assertEqual(c._count_options(self.T5789), 3)
+        self.assertEqual(c.plan_gaps(brief(ap=self.T5789), "full"), [])
+
+    def test_NUM_RE_leaves_the_space_for_the_next_marker(self):  # T-6209: 'at load 35. 2) do less' reads 35. as text
+        self.assertEqual(c._NUM_RE.findall("at load 35. 2) do less"), ["35", "2"])  # 2 is found: 35. ate no space
+        self.assertEqual(c._NUM_RE.findall("1) use it 2) do less"), ["1", "2"])
+        self.assertEqual(c._NUM_RE.findall("(1)use it (2)do less"), ["1", "2"])
+
+    def test_LET_RE_keeps_the_space_after_a_letter_full_stop(self):  # review of T-6825: 'A. B)' has the same shape
+        self.assertEqual(c._LET_RE.findall("A. B) do less"), ["A", "B"])
+
+    def test_a_long_run_of_spaces_before_a_choice_still_cuts_the_last_option(self):  # review of T-6825: parts stay unpadded
+        ap = "1) reuse it; fails if: p 2) do less; likely outcome: q 3)" + " " * 10 + "Choice 1 (80%): c"
+        parts = c._split_options(ap)
+        self.assertEqual(len(parts), 3, parts)
+        self.assertEqual(parts[-1], "")  # the cut at 'Choice' leaves option 3 empty, as it did before the lookahead
+
+
 class OneWayByStructure(unittest.TestCase):
     def setUp(self):
         env = mock.patch.dict(os.environ, {"FOREMAN_NO_RIVAL": "0"})

@@ -7220,8 +7220,8 @@ def waits_on_user(b, pending, autonomy="standard", root=None):
 
 
 # followed by text (a word, a flag, `code`, a quote; T-2285); "1) …" is hollow
-_NUM_RE = lazy(r"(?:^|[\s(*#])(\d{1,3})[.)][ \t]*(?=[^\s…])")  # "1)" "(1)" "2." (3 digits: int() of a pulled brief's 5,000 digits raises)
-_LET_RE = lazy(r"(?:^|[\s(*#])([A-Za-z])[.)][ \t]*(?=[^\s…])")  # "A)" "(B)" "C."
+_NUM_RE = lazy(r"(?:^|[\s(*#])(\d{1,3})[.)](?=[ \t]*[^\s…])")  # "1)" "(1)" "2." (3 digits: int() of a pulled brief's 5,000 digits raises); T-5798: the space stays for the next marker
+_LET_RE = lazy(r"(?:^|[\s(*#])([A-Za-z])[.)](?=[ \t]*[^\s…])")  # "A)" "(B)" "C." (T-6825: the space stays for the next marker)
 _WORD_RE = lazy(r"\b(?:option|approach|reading)\s+(\w)\b[\s:.)*\-]*(?!(?:option|approach|reading)\s+\w\b)(?=\w)", re.I)  # "Option A: x", "**Reading 1** x"
 _BULLET_RE = lazy(r"^\s*[-*]\s+(?=\w)", re.M)
 _CHOICE_RE = lazy(r"\b(?:choice|choose|chose|chosen|decision|decided)\b|\bgo(?:ing)? with\b", re.I)
@@ -7397,7 +7397,7 @@ def _split_options(text, bullets=True):
         if len(bul) > len(best):
             best = bul
     best = best[:40]  # _distinct compares pairs: a pulled brief's 5,000 bullets stay cheap, and 40 is plenty
-    parts = [text[e:(best[i + 1][0] if i + 1 < len(best) else len(text))] for i, (_, e) in enumerate(best)]
+    parts = [text[e:(best[i + 1][0] if i + 1 < len(best) else len(text))].lstrip() for i, (_, e) in enumerate(best)]  # T-6825: no padding
     if parts:
         cut = _CHOICE_AT_RE.search(parts[-1])
         parts[-1] = parts[-1][:cut.start()] if cut else parts[-1]
