@@ -104,6 +104,67 @@ class StaticGates(unittest.TestCase):
             with self.subTest(name):
                 self.assertIn("safe", failed(works.inspect(svg.encode(), "icon")))
 
+    def test_style_text_and_xml_base_cannot_reach_out_unnoticed(self):  # T-7306
+        # A self-closing <style/> is an open style in HTML: its tags and text are CSS, and HTML leaves a char ref in
+        # style text undecoded, so the rule text must be checked as written. xml:base re-roots every relative URL.
+        for dirty in ('<style/><div title="\n{}*{background:image(http://x.test/a.png)}"></div>',
+                      '<svg><style>rect{fill:im&#97;ge(http://x.test/a.png)}</style></svg>',
+                      '<style>a{background:red}'):
+            with self.subTest(dirty=dirty):
+                clean, offences = works.sanitise_html(dirty)
+                self.assertTrue(offences, clean)
+                self.assertNotIn("image", clean.lower())
+                self.assertNotIn("fill:", clean)
+                self.assertNotIn("<div", clean)
+        svg = f'<svg {NS} xml:base="http://x.test/" viewBox="0 0 24 24"><use href="#r"/><rect id="r" width="9" height="9"/></svg>'
+        self.assertIn("safe", failed(works.inspect(svg.encode(), "icon")))
+
+    def test_feimage_image_and_smil_targets_in_any_spelling_are_refused(self):  # T-7306
+        # XML names are case-sensitive, but an SMIL target or an attribute can still be spelt another way (the
+        # Clark form {ns}href, an upper-case HREF or xlink:HREF): every spelling is refused, none is kept in the render.
+        xl = 'xmlns:xlink="http://www.w3.org/1999/xlink"'
+        filt = '<filter id="f"><feImage {}/></filter><rect width="9" height="9" filter="url(#f)"/>'
+        anim = '<rect width="9" height="9"><animate {}/></rect>'
+        refused = {
+            "feImage href": f'<svg {NS} viewBox="0 0 24 24">' + filt.format('href="http://x.test/a.png"') + '</svg>',
+            "feImage xlink:href": f'<svg {NS} {xl} viewBox="0 0 24 24">'
+                                  + filt.format('xlink:href="http://x.test/a.png"') + '</svg>',
+            "feImage xlink:HREF": f'<svg {NS} {xl} viewBox="0 0 24 24">'
+                                  + filt.format('xlink:HREF="http://x.test/a.png"') + '</svg>',
+            "feImage data uri": f'<svg {NS} viewBox="0 0 24 24">'
+                                + filt.format('href="data:image/svg+xml;base64,PHN2Zy8+"') + '</svg>',
+            "SMIL HREF": f'<svg {NS} viewBox="0 0 24 24">'
+                         + anim.format('attributeName="HREF" values="http://x.test/"') + '</svg>',
+            "SMIL Clark href": f'<svg {NS} {xl} viewBox="0 0 24 24"><a>' + anim.format(
+                'attributeName="{http://www.w3.org/1999/xlink}href" to="javascript:alert(1)"') + '</a></svg>',
+            "SMIL xlink:HREF": f'<svg {NS} {xl} viewBox="0 0 24 24"><a>' + anim.format(
+                'attributeName="xlink:HREF" to="javascript:alert(1)"') + '</a></svg>',
+            "SMIL OnClick": f'<svg {NS} viewBox="0 0 24 24">'
+                            + anim.format('attributeName="OnClick" values="alert(1)"') + '</svg>',
+            "image() in a rule": f'<svg {NS} viewBox="0 0 24 24"><style>rect{{fill:image(http://x.test/a.png)}}'
+                                 '</style><rect width="9" height="9"/></svg>',
+            "image-set() in a rule": f'<svg {NS} viewBox="0 0 24 24"><style>rect{{fill:-webkit-image-set('
+                                     'url(http://x.test/a.png) 1x)}}</style><rect width="9" height="9"/></svg>',
+            "image() in an attribute": f'<svg {NS} viewBox="0 0 24 24"><rect width="9" height="9" '
+                                       'fill="image(http://x.test/a.png)"/></svg>',
+            "SCRIPT element": f'<svg {NS} viewBox="0 0 24 24"><SCRIPT>alert(1)</SCRIPT><rect width="9" height="9"/></svg>',
+            "STYLE element": f'<svg {NS} viewBox="0 0 24 24"><STYLE>rect{{fill:url(http://x.test/a.png)}}</STYLE>'
+                             '<rect width="9" height="9"/></svg>',
+            "no-break space before #": f'<svg {NS} viewBox="0 0 24 24"><use href=" #r"/>'
+                                       '<rect id="r" width="9" height="9"/></svg>',
+            "no-break space before url()": f'<svg {NS} viewBox="0 0 24 24"><style>rect{{fill:url( #r)}}'
+                                           '</style><rect width="9" height="9"/></svg>',
+        }
+        for name, svg in refused.items():
+            with self.subTest(name):
+                got = works.inspect(svg.encode(), "icon")
+                self.assertIn("safe", failed(got))
+                for what in ("x.test", "javascript", "data:", "alert"):
+                    self.assertNotIn(what, got["svg"])
+        kept = works.inspect((f'<svg {NS} viewBox="0 0 24 24"><filter id="f"><feImage href="#r"/></filter>'
+                              '<rect id="r" width="9" height="9" filter="url(#f)"/></svg>').encode(), "icon")
+        self.assertNotIn("safe", failed(kept))  # a reference inside the work is not an outside one
+
     def test_entities_are_never_expanded(self):
         bomb = '<?xml version="1.0"?><!DOCTYPE svg [<!ENTITY a "aaaaaaaaaa"><!ENTITY b "&a;&a;&a;&a;&a;">]>' \
                f'<svg {NS} viewBox="0 0 24 24"><text>&b;</text></svg>'

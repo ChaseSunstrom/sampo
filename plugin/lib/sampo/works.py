@@ -24,6 +24,7 @@ SVG_NS, XLINK_NS, XML_NS = "http://www.w3.org/2000/svg", "http://www.w3.org/1999
     "http://www.w3.org/XML/1998/namespace"
 FOREIGN = {"http://www.w3.org/1999/xhtml", "http://www.w3.org/1998/Math/MathML"}
 SMIL = {"animate", "animateTransform", "animateMotion", "animateColor", "set"}
+SMIL_LOWER = {s.lower() for s in SMIL}
 SHAPES = {"path", "rect", "circle", "ellipse", "line", "polyline", "polygon", "text", "use", "image"}
 PAINTS = ("fill", "stroke", "stop-color", "flood-color", "lighting-color", "color")
 NOT_COLOURS = {"none", "currentcolor", "transparent", "inherit", "initial", "unset", "context-fill", "context-stroke"}
@@ -54,7 +55,8 @@ BAR = 4
 XML_BAR = "bar an SVG with a viewBox"
 STATIC_CSS = "*{animation:none!important;transition:none!important}"
 CSP = "default-src 'none'; img-src data:; style-src 'unsafe-inline'"
-CSS_URL = re.compile(r"url\(\s*['\"]?\s*([^'\")\s]*)", re.I)
+CSS_URL = re.compile(r"url\([ \t\r\n\f]*['\"]?[ \t\r\n\f]*([^'\")\s]*)", re.I)  # CSS space only: no NBSP (T-7306)
+URL_LEAD = "".join(map(chr, range(0x21)))  # what a browser's URL parser drops from the front of a URL (T-7306)
 URL_REF = re.compile(r"url\(\s*['\"]?\s*#([^'\")\s]+)", re.I)  # T-3198: what a reference copies, for _uses
 CSS_RULE, CSS_WORD = re.compile(r"([^{}]*)\{([^{}]*)\}"), re.compile(r"([.#]?)(-?[_a-zA-Z][\w-]*)")
 NUMBER = re.compile(r"[-+]?(?:\d*\.\d+|\d+\.?)(?:[eE][-+]?\d+)?")
@@ -147,7 +149,7 @@ def _refs(el, rules):
     out = []
     for k, v in decls:
         if k == "href":
-            out += [(v.strip()[1:], 1)] if local != "a" and v.strip().startswith("#") else []
+            out += [(v.lstrip(URL_LEAD)[1:], 1)] if local != "a" and v.lstrip(URL_LEAD).startswith("#") else []
         elif k != "style":
             out += [(i, mid if k in ("marker-mid", "marker") else 1) for i in URL_REF.findall(v)]
     return out
@@ -203,6 +205,11 @@ def _bad_css(text):
     return None if out is None else f"url {_say(out) or '(empty)'}"
 
 
+def _plain(name):
+    """An attribute name as its lower-case local part: "{ns}HREF", "xlink:HREF" and "href" are all "href" (T-7306)."""
+    return name.strip().rsplit("}", 1)[-1].rsplit(":", 1)[-1].strip().lower()
+
+
 def _bad_element(el):
     """None to keep, "" to drop quietly (an editor's metadata), else why it is dropped."""
     local, ns = _local(el.tag)
@@ -210,12 +217,13 @@ def _bad_element(el):
         return f"{local} element (HTML or MathML)"
     if ns != SVG_NS:
         return ""
-    if local in ("script", "foreignObject"):
+    low = local.lower()  # an HTML parser folds case, so SCRIPT and ANIMATE must be caught as well (T-7306)
+    if low in ("script", "foreignobject"):
         return f"{local} element"
-    target = el.get("attributeName", "").strip()
-    if local in SMIL and (target.rsplit(":", 1)[-1] == "href" or target.lower().startswith("on")):
-        return f"{local} of {_say(target)}"
-    if local == "style":
+    target = el.get("attributeName", "")
+    if low in SMIL_LOWER and (_plain(target) == "href" or _plain(target).startswith("on")):
+        return f"{local} of {_say(target.strip())}"
+    if low == "style":
         why = _bad_css("".join(el.itertext()))
         return f"style element: {why}" if why else None
     return None
@@ -228,9 +236,11 @@ def _clean_attrs(el, offences):
         if ns not in (None, XLINK_NS, XML_NS):
             del el.attrib[name]  # inkscape:label and the like
             continue
-        if local.lower().startswith("on"):
+        if ns == XML_NS and local not in ("lang", "space"):  # xml:base re-roots every relative URL (T-7306)
+            why = f"xml:{local} attribute"
+        elif local.lower().startswith("on"):
             why = f"{local} handler"
-        elif local == "href" and not value.strip().startswith("#"):
+        elif _plain(name) == "href" and not value.lstrip(URL_LEAD).startswith("#"):
             why = f"href {_say(value) or '(empty)'}"
         else:
             bad = _bad_css(value)  # presentation attributes are CSS values: url(), escapes
@@ -742,14 +752,16 @@ def sanitise_html(text):
                 if name not in HTML_QUIET:
                     offences.append(f"{_say(name, 40)} element (unknown)")
                 return
+            if name == "style":  # HTML has no self-closing style: its text is CSS up to </style>, tags and all (T-7306)
+                close = False
             kept = []
             for k, v in attrs:
                 v = v or ""
                 if k.startswith("on"):
                     offences.append(f"{_say(k, 40)} handler")
                 elif k in HTML_URLS:
-                    ok = v.strip().startswith("#") and k in ("href", "xlink:href") or \
-                        k == "src" and name == "img" and v.strip().lower().startswith("data:image/")
+                    ok = v.lstrip(URL_LEAD).startswith("#") and k in ("href", "xlink:href") or \
+                        k == "src" and name == "img" and v.lstrip(URL_LEAD).lower().startswith("data:image/")
                     if ok:
                         kept.append((k, v))
                     else:
@@ -764,6 +776,7 @@ def sanitise_html(text):
                        + ("/>" if close and name not in HTML_VOID else ">"))
             if name == "style":
                 self.style = []
+                self.set_cdata_mode("style")  # the parser reads the rest as raw text, as a browser does
 
         def handle_starttag(self, name, attrs):
             self.tag(name, attrs, False)
@@ -778,7 +791,8 @@ def sanitise_html(text):
                 return
             if name == "style" and getattr(self, "style", None) is not None:
                 css, self.style = "".join(self.style), None
-                why = "a < in it" if "<" in css else _bad_css(css)
+                # HTML leaves a char ref in style text undecoded, so "&" is refused rather than decoded by hand
+                why = "a < in it" if "<" in css else "a & in it" if "&" in css else _bad_css(css)
                 if why:  # the open tag goes too: an empty element is harmless, its rules are what reach out
                     offences.append(f"style element: {why}")
                     out.append("</style>")
@@ -799,7 +813,8 @@ def sanitise_html(text):
     p.style = None
     p.feed(text)
     p.close()
-    if getattr(p, "style", None) is not None:  # a style never closed
+    if getattr(p, "style", None) is not None:  # a style never closed: its text may be lost, so it is an offence
+        offences.append("style element: never closed")
         p.handle_endtag("style")
     return "".join(out), offences
 
