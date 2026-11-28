@@ -20,11 +20,11 @@ SLEEPER = ("import os, subprocess, time, unittest\n"
            "        os.replace('kid.tmp', 'kid.pid')  # T-4828: whole or absent, never an empty file\n"
            "        time.sleep(60)\n")
 QUICK = "import unittest\nclass Q(unittest.TestCase):\n    def test_q(self):\n        pass\n"
-# a class that shrugs off the run's SIGABRT (faulthandler's stack dump is then not written), so the run waits its 5 s
-# before SIGKILL: the window a second signal must end in at once
+# a class that shrugs off the run's stack signal (SIGUSR2, T-7361: faulthandler's stack dump is then not written), so
+# the run waits its STACK_WAIT_S before SIGKILL: the window a second signal must end in at once
 STUBBORN = "import signal\n" + SLEEPER.replace(
     "        kid = subprocess.Popen",
-    "        signal.signal(signal.SIGABRT, signal.SIG_IGN)\n        kid = subprocess.Popen")
+    "        signal.signal(signal.SIGUSR2, signal.SIG_IGN)\n        kid = subprocess.Popen")
 # a red class whose failure message quotes the deadline's kill line: a real failure, not a stop (T-4399)
 QUOTES = ("import unittest\nclass R(unittest.TestCase):\n    def test_r(self):\n        self.fail(\"run.py: test_c_quotes.R "
           "still running at the run's deadline (5s in): killed (T-1809)\")\n")
@@ -140,7 +140,7 @@ class SigtermRun(unittest.TestCase):
         self.assertIn("not run class: test_b_quick.Q", err)
 
     def test_second_signal_ends_at_once(self):  # second_signal
-        # the class ignores SIGABRT, so the run would wait its 5 s before SIGKILL: a second signal must cut that wait
+        # the class ignores SIGUSR2, so the run waits its STACK_WAIT_S before SIGKILL: a second signal must end it at once
         with tempfile.TemporaryDirectory() as d:
             _folder(d, stubborn=True)
             p = _run(d)

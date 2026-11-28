@@ -134,6 +134,7 @@ PARENT_POLL_S = 1.0  # T-4538: how often a run checks that the process which sta
 ENDED = []  # T-4399: the signal (SIGTERM, SIGINT) that ended this run from outside, set by its handler; the waits read it
 ENDED_TEXT = "ended from outside"  # what a class killed by such an end, and the summary, say: 'not run', never 'failed'
 ENDPOLL_S = 0.5  # T-4399: how often a class's wait reads whether the run was ended (a few wake-ups a second, not more)
+STACK_WAIT_S = 1.0  # T-7361: how long a timed-out class gets to write its stacks (SIGUSR2) before its group is SIGKILLed
 
 
 def _env(name):
@@ -2788,8 +2789,10 @@ except Exception:
     pass
 if sys.argv[1] != '0' and os.getppid() != int(sys.argv[1]):
     os._exit(1)  # run.py was gone before the prctl
+import faulthandler  # T-7361: the timeout's stacks come by SIGUSR2, which dumps and goes on (SIGABRT made a core)
+faulthandler.register(signal.SIGUSR2, all_threads=True)
 _cpu = os.environ.pop('RUNPY_CPU', '')
-try:  # T-6926: the class and what it starts get RUNPY_MEM MB of data a process and dump no core (1: a piped core_pattern starts no helper; faulthandler printed the stack)
+try:  # T-6926: the class and what it starts get RUNPY_MEM MB of data a process and dump no core (T-7361: 1 does not stop a piped core_pattern's helper; no SIGABRT is sent)
     import resource
     _mem = int(os.environ.pop('RUNPY_MEM', '') or 0) << 20
     _caps = ((resource.RLIMIT_DATA, _mem), (resource.RLIMIT_CORE, 1))
@@ -2830,12 +2833,12 @@ if _cpu:
     if kid:
         import faulthandler
         faulthandler.disable()
-        def _abort(*_):  # run.py's timeout: the class's stack
+        def _stacks(*_):  # run.py's timeout: the kid dumps its stacks (SIGUSR2 is its handler too, T-7361)
             try:
-                os.kill(kid, signal.SIGABRT)
+                os.kill(kid, signal.SIGUSR2)
             except OSError:
                 pass
-        signal.signal(signal.SIGABRT, _abort)
+        signal.signal(signal.SIGUSR2, _stacks)
         code = 1
         while True:
             try:
@@ -3235,8 +3238,8 @@ def _wait_class(p, timeout):
 
 def _run_one(cid, k, timeout, deadline, slot):
     """T-1808: a class still running after timeout s is killed and fails by name, with every thread's stack
-    (faulthandler on SIGABRT); its own session, so a child holding the pipes dies with it. T-1809: the run's deadline
-    (an epoch) shortens that, and a class not started by then fails as NOT_STARTED."""
+    (faulthandler's stacks on SIGUSR2, T-7361); its own session, so a child holding the pipes dies with it. T-1809: the run's
+    deadline (an epoch) shortens that, and a class not started by then fails as NOT_STARTED."""
     t0 = time.time()
     why = f"still running after {timeout}s: killed (T-1808)"
     if ENDED:  # T-4399: the run was ended from outside: this class is not started
@@ -3292,11 +3295,10 @@ def _run_one(cid, k, timeout, deadline, slot):
     except subprocess.TimeoutExpired:
         if ENDED:  # T-4399: named as the end's, not as a timeout's: 'not run', never 'failed'
             why = f"still running when the run was {ENDED_TEXT} ({signal.Signals(ENDED[0]).name}): killed (T-4399)"  # ended_stop reads this line
-        p.send_signal(signal.SIGABRT)  # the stack, to stderr
-        try:
-            p.wait(5)
-        except subprocess.TimeoutExpired:
-            pass
+        # T-7361: the stacks by SIGUSR2 (the class goes on), then SIGKILL. SIGABRT made a core dump, and systemd-coredump
+        # started a helper for each one (2012 in 6 h); a SIGKILL makes none
+        p.send_signal(signal.SIGUSR2)
+        time.sleep(STACK_WAIT_S)  # the handler writes the stacks to stderr before it returns; the kill waits for that
         kill_group(p.pid)
         p.wait()
         tail = f"\nrun.py: {cid} {why}\n"
@@ -3592,7 +3594,7 @@ def main():
 
 
 def _run_main():
-    try:  # T-3503: a worker killed with SIGABRT must not leave a core dump; children inherit the limit
+    try:  # T-3503: no core dump from a worker (the kill paths send no SIGABRT since T-7361); children inherit the limit
         import resource
         resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
     except (ImportError, ValueError, OSError):
