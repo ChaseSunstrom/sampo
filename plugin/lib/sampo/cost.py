@@ -404,42 +404,46 @@ def _bash_kind(cmd):
     """T-4825: what a Bash command ran, as a short kind: leading cd/set/export segments, env assignments and wrappers
     (timeout, nice, …, with their numbers) dropped; the tests runner, a sampo verb, a git subcommand, python's inline or
     script use, else the program's basename. Never more than the program and a verb: no path, argument or text."""
-    for seg in re.split(r"&&|;|\n", cmd or ""):
-        words = _words(seg)
-        while words and (os.path.basename(words[0]) in _WRAPPERS or re.fullmatch(r"[A-Za-z_]\w*=.*", words[0])):
-            wrapper = os.path.basename(words[0]) in _WRAPPERS
+    kinds = [k for k in (_seg_kind(seg) for seg in re.split(r"&&|;|\n", cmd or "")) if k]
+    return "tests" if "tests" in kinds else kinds[0] if kinds else "shell"  # T-6459: a test run after a leading echo or script still counts
+
+
+def _seg_kind(seg):
+    """T-6459: the kind of one command segment; None for one of only cd/set/export, env assignments or a comment."""
+    words = _words(seg)
+    while words and (os.path.basename(words[0]) in _WRAPPERS or re.fullmatch(r"[A-Za-z_]\w*=.*", words[0])):
+        wrapper = os.path.basename(words[0]) in _WRAPPERS
+        words = words[1:]
+        while wrapper and words and _SHELL_ARG.fullmatch(words[0]):
             words = words[1:]
-            while wrapper and words and _SHELL_ARG.fullmatch(words[0]):
-                words = words[1:]
-        if not words or words[0].startswith("#") or os.path.basename(words[0]) in _LEAD_SKIP:
-            continue
-        prog = os.path.basename(words[0])
-        rest = words[1:]
-        if re.fullmatch(r"python[0-9.]*", prog):
-            i = 0
-            while i < len(rest) and rest[i].startswith("-") and rest[i] != "-":  # interpreter options before the script
-                if rest[i] == "-c":
-                    return "python3 inline"
-                if rest[i] == "-m":
-                    return "tests" if rest[i + 1:i + 2] in (["unittest"], ["pytest"]) else "python3 module"
-                i += 2 if rest[i] in ("-W", "-X") else 1
-            first = rest[i] if i < len(rest) else ""
-            if first == "-":
+    if not words or words[0].startswith("#") or os.path.basename(words[0]) in _LEAD_SKIP:
+        return None
+    prog = os.path.basename(words[0])
+    rest = words[1:]
+    if re.fullmatch(r"python[0-9.]*", prog):
+        i = 0
+        while i < len(rest) and rest[i].startswith("-") and rest[i] != "-":  # interpreter options before the script
+            if rest[i] == "-c":
                 return "python3 inline"
-            if first.endswith("tests/run.py"):
-                return "tests"
-            if os.path.basename(first) in ("sampo", "fm"):
-                return _sampo_kind(rest[i + 1:])
-            return "python3 script" if first.endswith(".py") else "python3"
-        if prog in ("sampo", "fm"):
-            return _sampo_kind(rest)
-        if prog == "git":
-            verb = _after_options(rest, ("-C", "-c"))
-            return f"git {verb}" if _WORD.fullmatch(verb) else "git"
-        if prog in ("bash", "sh"):
-            return "bash inline" if "-c" in rest else "bash script" if _after_options(rest) else prog
-        return prog if _WORD.fullmatch(prog) else "other"
-    return "shell"
+            if rest[i] == "-m":
+                return "tests" if rest[i + 1:i + 2] in (["unittest"], ["pytest"]) else "python3 module"
+            i += 2 if rest[i] in ("-W", "-X") else 1
+        first = rest[i] if i < len(rest) else ""
+        if first == "-":
+            return "python3 inline"
+        if first.endswith("tests/run.py"):
+            return "tests"
+        if os.path.basename(first) in ("sampo", "fm"):
+            return _sampo_kind(rest[i + 1:])
+        return "python3 script" if first.endswith(".py") else "python3"
+    if prog in ("sampo", "fm"):
+        return _sampo_kind(rest)
+    if prog == "git":
+        verb = _after_options(rest, ("-C", "-c"))
+        return f"git {verb}" if _WORD.fullmatch(verb) else "git"
+    if prog in ("bash", "sh"):
+        return "bash inline" if "-c" in rest else "bash script" if _after_options(rest) else prog
+    return prog if _WORD.fullmatch(prog) else "other"
 
 
 def _tool_kind(name, inp):

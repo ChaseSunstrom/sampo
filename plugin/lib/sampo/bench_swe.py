@@ -346,7 +346,8 @@ def solve(inst, profile, out_dir, harnesses=HARNESSES, max_steps=30, seconds=150
                     turns, tokens, edited, err, traj = (agent_bare if h == "bare" else agent)(
                         box, inst, profile, max_steps, seconds)
                     res.update(turns=turns, tokens=tokens, error=err)
-                    _, diff = box.exec("git add -A && git diff --cached HEAD", seconds=120)
+                    # T-3861: tracked files only (git add -u): a model's untracked scratch files are not its patch
+                    _, diff = box.exec("git add -u && git diff --cached HEAD", seconds=120)
                     res["patch"] = diff[:PATCH_CAP]
                     if not diff.strip():
                         res.update(f2p=[0, len(tests_of(inst["FAIL_TO_PASS"]))],

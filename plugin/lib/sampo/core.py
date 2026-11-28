@@ -11013,13 +11013,44 @@ def scope_drift(b, files):
 
 
 _LINKS = {}  # T-6299: map.json path -> ((mtime_ns, size), its file links or None): re-read when the file changes, per process
+_MAP_MAX_BYTES = 4 << 20  # T-6341: a bigger map.json is not read on the hook path (its globs still decide)
+
+
+def _git_head(root):
+    """T-6341: the commit the repo at root has checked out, read from its files (a loose or packed ref; a linked
+    worktree's HEAD and common dir too), so a hook needs no git child process. None when it can't be read."""
+    try:
+        gd = os.path.join(root, ".git")
+        if os.path.isfile(gd):  # a linked worktree: "gitdir: PATH"
+            with open(gd, encoding="utf-8") as f:
+                gd = os.path.normpath(os.path.join(root, f.readline().split(":", 1)[1].strip()))
+        with open(os.path.join(gd, "HEAD"), encoding="utf-8") as f:
+            head = f.read().strip()
+        if not head.startswith("ref: "):
+            return head
+        ref, common = head[5:], gd
+        if os.path.isfile(os.path.join(gd, "commondir")):
+            with open(os.path.join(gd, "commondir"), encoding="utf-8") as f:
+                common = os.path.normpath(os.path.join(gd, f.read().strip()))
+        for base in (gd, common):
+            if os.path.isfile(os.path.join(base, ref)):
+                with open(os.path.join(base, ref), encoding="utf-8") as f:
+                    return f.read().strip()
+        with open(os.path.join(common, "packed-refs"), encoding="utf-8") as f:
+            for ln in f:
+                sha, _, name = ln.strip().partition(" ")
+                if name == ref:
+                    return sha
+    except (OSError, ValueError, IndexError):
+        return None
+    return None
 
 
 def _map_links(b):
     """T-6299: the file links of the project's repo map (test file -> the source files it names), read from the map.json
     beside the brief's folder (tasks/T-x.md). A folder link ("plugin/") names no scoped file, and an entry of the wrong
     shape is skipped; None when there is no readable map of this version (map.load rebuilds one). A hook runs this: no
-    child process."""
+    child process. T-6341: None too for a map over _MAP_MAX_BYTES, or one stamped with a HEAD other than the repo's now."""
     path = getattr(b, "path", None)
     if not path:
         return None
@@ -11028,20 +11059,27 @@ def _map_links(b):
         st = os.stat(mp)
     except OSError:
         return None
+    if st.st_size > _MAP_MAX_BYTES:
+        return None
     key = (st.st_mtime_ns, st.st_size)
     if mp not in _LINKS or _LINKS[mp][0] != key:
         from sampo import map as smap  # imports core: at call time, not at load
-        links = None
+        parsed = None
         try:
             with open(mp, encoding="utf-8") as f:
                 m = json.load(f)
             if isinstance(m, dict) and m.get("version") == smap.VERSION and isinstance(m.get("tests"), dict):
                 links = {t: [s for s in srcs if isinstance(s, str) and s and not s.endswith("/")]
                          for t, srcs in m["tests"].items() if isinstance(t, str) and isinstance(srcs, list)}
+                parsed = (links, m.get("head"), m.get("root"))
         except (OSError, ValueError):
-            links = None
-        _LINKS[mp] = (key, links)
-    return _LINKS[mp][1]
+            parsed = None
+        _LINKS[mp] = (key, parsed)
+    parsed = _LINKS[mp][1]
+    if not parsed or not parsed[1] or not isinstance(parsed[2], str):
+        return None
+    links, head, root = parsed
+    return links if _git_head(root) == head else None  # T-6341: a branch switch makes the map stale until fm rebuilds it
 
 
 def _test_dirs(cmds):

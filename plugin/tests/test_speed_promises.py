@@ -269,5 +269,25 @@ class Live(unittest.TestCase):
             timer("no such verb")
 
 
+class LiveRetryMoreRuns(unittest.TestCase):
+    """T-4101: one 5-run p95 decides nothing. An over-budget hook is measured again with more runs (SECOND_RUNS), and
+    only a row over in both windows fails. The first window's own 5 runs never decide alone."""
+
+    def test_an_over_budget_hook_is_measured_again_with_more_runs_and_passes_there(self):
+        with mock.patch.dict(os.environ, {"GITHUB_ACTIONS": ""}), \
+                mock.patch.object(bench_hooks, "run_bench", side_effect=[hook_run(184), hook_run(140)]) as bench:
+            Live("test_the_hook_budgets_hold_in_the_live_bench").test_the_hook_budgets_hold_in_the_live_bench()
+        self.assertEqual([c.args[0] for c in bench.call_args_list], [5, sp.SECOND_RUNS],
+                         "the second window runs more times than the first")
+        self.assertGreater(sp.SECOND_RUNS, 5)
+
+    def test_a_hook_over_in_both_windows_still_fails_with_both_numbers(self):
+        with mock.patch.dict(os.environ, {"GITHUB_ACTIONS": ""}), \
+                mock.patch.object(bench_hooks, "run_bench", side_effect=[hook_run(184), hook_run(170)]):
+            with self.assertRaises(AssertionError) as caught:
+                Live("test_the_hook_budgets_hold_in_the_live_bench").test_the_hook_budgets_hold_in_the_live_bench()
+        self.assertIn("184 ms, then 170 ms", str(caught.exception))
+
+
 if __name__ == "__main__":
     unittest.main()

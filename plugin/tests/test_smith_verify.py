@@ -397,5 +397,18 @@ class BaseWorktree(Verbs):
         self.assertEqual(len(self.worktrees()), 1)
 
 
+class NoPycWrites(Verbs):
+    def test_a_check_that_imports_the_work_leaves_no_pycache_in_the_worked_tree(self):
+        # T-4580: the task-evidence fm call ran the check without PYTHONDONTWRITEBYTECODE, so `import calc` left
+        # __pycache__ in the worked tree and the next patch carried it
+        f = self.serve("openai", plan(dict(test_code.PLAN, criteria=[{"text": "calc.add adds", "verify": RIGHT}])),
+                       *FIX)
+        r, ev = self.go(f)
+        self.assertEqual(self.task()["status"], "done", r.stdout + r.stderr)
+        pycs = [os.path.join(d, n) for d, dirs, names in os.walk(self.repo) if ".git" not in d.split(os.sep)
+                for n in dirs + names if n == "__pycache__" or n.endswith(".pyc")]
+        self.assertEqual(pycs, [])
+
+
 if __name__ == "__main__":
     unittest.main()

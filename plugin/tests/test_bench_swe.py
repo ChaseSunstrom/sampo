@@ -30,7 +30,8 @@ if a[0] == "exec":
     if cmd[0] == "timeout":  # GNU timeout is the container's: the host (macOS) may have none, so the fake keeps the limit
         secs, cmd = float(cmd[3]), cmd[4:]
     try:
-        p = subprocess.run(cmd, cwd=root, stdin=sys.stdin, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=secs)
+        # real docker exec keeps the container's stderr on the client's stderr, apart from its stdout (T-6686)
+        p = subprocess.run(cmd, cwd=root, stdin=sys.stdin, stdout=subprocess.PIPE, timeout=secs)
     except subprocess.TimeoutExpired:
         sys.exit(124)
     sys.stdout.buffer.write(p.stdout); sys.exit(p.returncode)
@@ -60,7 +61,7 @@ def unittest_cmd(inst, files):
     return "python3 -m unittest -v test_calc"
 
 
-class SweBench(unittest.TestCase):
+class FakeDocker(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="sweb-")
         self.root, self.log = os.path.join(self.tmp, "ctr"), os.path.join(self.tmp, "docker.log")
@@ -86,6 +87,13 @@ class SweBench(unittest.TestCase):
         p = mock.patch.object(bench_swe, "profile_for", lambda name: self.profile)
         p.start(); self.addCleanup(p.stop)
 
+    def path(self, rel):
+        return os.path.join(self.root, rel)
+
+    def text(self, rel):
+        with open(self.path(rel)) as f:
+            return f.read()
+
     def logged(self):
         with open(self.log) as f:
             return f.read()
@@ -100,6 +108,8 @@ class SweBench(unittest.TestCase):
     FIX = reply(tc("edit", file="calc.py", old="a - b", new="a + b"))
     DONE = reply(tc("done", summary="fixed"))
 
+
+class SweBench(FakeDocker):
     def test_a_fixed_instance_is_resolved_and_a_do_nothing_one_is_not(self):
         res = self.run_swe([self.FIX, self.DONE, self.DONE, self.DONE, self.DONE], n=2)
         by = {r["instance_id"]: r for r in res["results"]}
@@ -228,6 +238,69 @@ class SweBench(unittest.TestCase):
             bench_swe.run(model="fake", n=1, rows=ROWS, out_dir=self.out, runner=unittest_cmd, harnesses=("sampo",))
         self.assertIn("subtracts instead of adding", json.dumps(seen[0]))
         self.assertIn("one action at a time", seen[0][0]["content"])  # Smith's ACT_PROMPT
+
+
+class DjangoClobber(FakeDocker):
+    """T-3775 / T-3860: the shim's edit and write must never put a notice or a half-read file into a package file."""
+
+    def test_a_shell_notice_on_stderr_is_not_written_into_the_file(self):
+        # the image's activation prefix prints to stderr; fetch read that notice as the file's text and edit wrote it back
+        with dockershim.Container("sampo-bench-t", "img", workdir="/testbed", prefix="echo 'conda notice' >&2; ") as c:
+            self.assertTrue(c.edit("calc.py", "return a - b", "return a + b").startswith("edited"))
+        self.assertEqual(self.text("calc.py"), "def add(a, b):\n    return a + b\n")
+
+    def test_stderr_from_any_container_shell_is_not_read_as_file_text(self):
+        # T-6686 review: fetch's shell is a plain bash -c with no prefix; docker() joined its stderr into the read, and
+        # edit wrote that back. BASH_ENV makes every container bash print a notice to stderr, as a locale warning would.
+        notice = os.path.join(self.tmp, "notice.sh")
+        with open(notice, "w") as f:
+            f.write("echo 'container notice' >&2\n")
+        with mock.patch.dict(os.environ, {"BASH_ENV": notice}):
+            with dockershim.Container("sampo-bench-t", "img", workdir="/testbed") as c:
+                self.assertTrue(c.edit("calc.py", "return a - b", "return a + b").startswith("edited"))
+        self.assertEqual(self.text("calc.py"), "def add(a, b):\n    return a + b\n")
+
+    def test_a_package_file_that_cannot_be_read_is_not_overwritten(self):
+        with dockershim.Container("sampo-bench-t", "img", workdir="/testbed") as c:  # its start cleans the tree
+            with open(self.path("pkg_init.py"), "w") as f:
+                f.write("VERSION = (1, 0)\n\ndef f():\n    return VERSION\n")
+            with mock.patch.object(dockershim.Container, "fetch", lambda self, rel: None):  # the read timed out
+                out = c.write("pkg_init.py", "VERSION = (1, 0)\n")  # a truncated rewrite
+        self.assertTrue(out.startswith("refused"), out)
+        self.assertIn("def f", self.text("pkg_init.py"))
+
+    def test_a_new_file_can_still_be_written_when_the_read_finds_nothing(self):
+        with dockershim.Container("sampo-bench-t", "img", workdir="/testbed") as c:
+            with mock.patch.object(dockershim.Container, "fetch", lambda self, rel: None):
+                out = c.write("newmod.py", "X = 1\n")
+        self.assertTrue(out.startswith("wrote"), out)
+        self.assertEqual(self.text("newmod.py"), "X = 1\n")
+
+
+class TrackedDiffOnly(FakeDocker):
+    """T-3861: a model's scratch files are not part of its patch; only the tracked source changes are graded."""
+
+    def test_an_untracked_scratch_file_stays_out_of_the_patch(self):
+        script = [reply(tc("edit", file="calc.py", old="a - b", new="a + b"),
+                        tc("write", file="scratch_notes.txt", content="my notes\n")), self.DONE]
+        res = self.run_swe(script, n=1)
+        patch = res["results"][0]["patch"]
+        self.assertIn("+    return a + b", patch)
+        self.assertNotIn("scratch_notes.txt", patch)
+
+
+class VersionImport(FakeDocker):
+    """T-3860: after the agent's edit a package file still imports its VERSION."""
+
+    def test_an_edit_to_a_package_init_keeps_it_importable(self):
+        with dockershim.Container("sampo-bench-t", "img", workdir="/testbed", prefix="echo 'notice' >&2; ") as c:
+            os.makedirs(self.path("pkg"))  # after the start: the fake's start cleans untracked files
+            with open(self.path("pkg/__init__.py"), "w") as f:
+                f.write("VERSION = (1, 0)\nNAME = 'pkg'\n")
+            self.assertTrue(c.edit("pkg/__init__.py", "NAME = 'pkg'", "NAME = 'pkg2'").startswith("edited"))
+        r = subprocess.run(["python3", "-c", "from pkg import VERSION; print(VERSION)"], cwd=self.root,
+                           capture_output=True, text=True)
+        self.assertEqual((r.returncode, r.stdout.strip()), (0, "(1, 0)"), r.stderr)
 
 
 if __name__ == "__main__":

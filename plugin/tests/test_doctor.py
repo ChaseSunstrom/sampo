@@ -973,6 +973,29 @@ class CardLine(ForemanTestCase):  # T-5613: one "calling cards:" line: real call
         self.assertNotIn("lowest pass rate", r.detail)
 
 
+class StagedHunkHygiene(_TmpDir):  # T-3892: the staged-secret scan reads the lines a change adds, and only those
+    def test_only_added_lines_are_scanned(self):
+        repo = git_repo(self.t, "r")
+        key = "API_KEY = 'sk-ant-api03-abcdefghijklmnopqrstu'"  # pragma: allowlist secret
+        self.write("r/hooks.py", f'"""Docstring: the {key} note lives in the secret store."""\nX = 1\n')
+        subprocess.run(["git", "-C", repo, "add", "hooks.py"], check=True)
+        subprocess.run(["git", "-C", repo, "commit", "-qm", "docstring"], check=True)
+        self.write("r/hooks.py", f'"""Docstring: the {key} note lives in the secret store."""\nX = 2\n')
+        subprocess.run(["git", "-C", repo, "add", "hooks.py"], check=True)
+        self.assertEqual(d.check_git_hygiene(repo).status, "PASS", "a line already in HEAD isn't this change's")
+
+    def test_an_added_line_that_starts_with_plus_signs_is_still_scanned(self):
+        repo = git_repo(self.t, "r")
+        self.write("r/core.py", "X = 1\n")
+        subprocess.run(["git", "-C", repo, "add", "core.py"], check=True)
+        subprocess.run(["git", "-C", repo, "commit", "-qm", "base"], check=True)
+        self.write("r/core.py", "X = 1\n++ API_KEY = 'sk-ant-api03-abcdefghijklmnopqrstu'\n")  # pragma: allowlist secret
+        subprocess.run(["git", "-C", repo, "add", "core.py"], check=True)
+        r = d.check_git_hygiene(repo)
+        self.assertEqual(r.status, "FAIL", r.detail)
+        self.assertIn("core.py", r.detail)
+
+
 if __name__ == "__main__":
     unittest.main()
 

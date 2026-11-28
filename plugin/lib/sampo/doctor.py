@@ -1285,6 +1285,20 @@ def check_core_integrity(home, task=None):
                   else "protected core matches the last commit")
 
 
+def _staged_added_lines(repo, path):
+    """T-3892: the lines a staged change adds to one file: the '+' lines after its first hunk header, so a line whose
+    text starts with '++ ' (a '+++ ' in the diff) is still read, and the file header is not (T-3989: decoded with
+    errors=replace, so a staged video can't crash the doctor)."""
+    out, in_hunk = [], False
+    for l in _run(["git", "-C", repo, "diff", "--cached", "-U0", "--no-renames", "--", path],
+                  errors="replace").stdout.splitlines():
+        if l.startswith("@@"):
+            in_hunk = True
+        elif in_hunk and l[:1] == "+":
+            out.append(l)
+    return out
+
+
 def check_git_hygiene(repo):
     tracked = _run(["git", "-C", repo, "ls-files", "-ci", "--exclude-standard"]).stdout.split()
     # T-0382: --no-renames, or a staged rename that also adds a secret (R, not A or M) is never scanned
@@ -1292,9 +1306,7 @@ def check_git_hygiene(repo):
                                "-z"]).stdout.split("\0") if f]
     # T-3892: only the lines the change adds (a new file: all of them), so a file that already held one isn't blocked;
     # T-3989: decoded with errors="replace", so a staged video can't crash the doctor
-    added = lambda p: "\n".join(l[1:] for l in _run(["git", "-C", repo, "diff", "--cached", "-U0", "--no-renames", "--",
-                                                       p], errors="replace").stdout.splitlines()
-                                if l[:1] == "+" and l[:4] != "+++ ")
+    added = lambda p: "\n".join(l[1:] for l in _staged_added_lines(repo, p))
     secrets = [p for p in staged if (lambda t: c.redact(t) != t)(added(p))]
     bad = [f"ignored but tracked: {', '.join(tracked)}"] if tracked else []
     bad += [f"secret-like content staged in: {', '.join(secrets)}"] if secrets else []

@@ -95,7 +95,7 @@ def build(p):
         if srcs:
             links[t] = srcs
     lib = _lib(root, files)
-    return {"version": VERSION, "head": _git(root, "rev-parse", "HEAD").strip(), "gates": _gates(root, files, c.read_meta(p).get("checks") or []),
+    return {"version": VERSION, "head": _git(root, "rev-parse", "HEAD").strip(), "root": root, "gates": _gates(root, files, c.read_meta(p).get("checks") or []),
             "layout": layout.most_common(12), "entry": [f for f in files if _ENTRY.search(f)][:8],
             "hot": [f for f, _ in churn.most_common(HOT)], "tests": links, "files": len(files),
             "ci": _ci(root, files), "pairs": _co_change(root, set(files)), "fixy": _fixy(root, set(files)),
@@ -251,7 +251,7 @@ def _source(root, rel):
         return ""
 
 
-VERSION = 13  # bump when build() changes, so older maps are rebuilt
+VERSION = 14  # bump when build() changes, so older maps are rebuilt (14: the map names its repo root, T-6341)
 
 
 def load(p, rebuild=False):

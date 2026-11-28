@@ -2091,6 +2091,19 @@ class TurnWaste(PerLane):
                          [("refused_command", "cost")], "an argparse refusal costs the turn too")
 
 
+class SemicolonTail(unittest.TestCase):  # T-6459: a ';' tail can't hide a test run, nor make an fm call look like none
+    def test_a_test_run_after_a_semicolon_is_the_kind_of_the_command(self):
+        from sampo import cost
+        self.assertEqual(cost._bash_kind("echo start; python3 -m pytest -q"), "tests")
+        self.assertEqual(cost._bash_kind("./setup.sh; python3 plugin/tests/run.py test_x"), "tests")
+        self.assertEqual(cost._bash_kind("echo $(whoami)"), "echo", "a lone segment keeps its own kind")
+
+    def test_a_non_fm_tail_after_a_semicolon_means_no_fm_call_and_no_bookkeeping(self):
+        from sampo import cost
+        self.assertIsNone(cost._fm_verb("fm task log T-1 x; python3 -m unittest"))
+        self.assertFalse(cost._only_bookkeeping("fm task log T-1 x; python3 -m unittest"))
+
+
 if __name__ == "__main__":
     import unittest
     unittest.main()

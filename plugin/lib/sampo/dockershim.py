@@ -26,8 +26,9 @@ def binary():
     return os.environ.get("SAMPO_DOCKER") or "docker"
 
 
-def docker(*args, stdin=None, timeout=300):
-    """(exit code, stdout+stderr). DockerError when the binary is missing or docker hangs past `timeout`."""
+def docker(*args, stdin=None, timeout=300, out_only=False):
+    """(exit code, stdout+stderr, or stdout alone with out_only). DockerError when the binary is missing or docker hangs
+    past `timeout`."""
     try:
         p = subprocess.run([binary(), *args], input=stdin, capture_output=True, text=True, errors="replace",
                            timeout=timeout)
@@ -35,6 +36,8 @@ def docker(*args, stdin=None, timeout=300):
         raise DockerError(f"docker is not installed here ({binary()} not found)") from None
     except subprocess.TimeoutExpired:
         raise DockerError(f"docker {args[0]} took over {timeout} s") from None
+    if out_only:
+        return p.returncode, p.stdout or ""
     return p.returncode, (p.stdout or "") + (p.stderr or "")
 
 
@@ -158,9 +161,27 @@ class Container:
                               seconds=60)
         return "no match" if not out.strip() else "\n".join(row[:LINE_MAX] for row in out.splitlines())
 
+    def _sh(self, script, seconds=60):
+        """(exit code, stdout) of `bash -c script` in the workdir, no activation prefix and stderr dropped: the
+        shell's and docker's notices are not file text (T-3775, T-6686). DockerError when docker fails."""
+        return docker("exec", "-w", self.workdir, self.name, "bash", "-c", script, timeout=seconds + 30, out_only=True)
+
     def fetch(self, rel):
-        code, out = self.exec(f"test -f {shlex.quote(rel)} && cat {shlex.quote(rel)}", seconds=30)
+        """The file's text, or None when it can't be read: missing, or docker failed (T-3775)."""
+        q = shlex.quote(rel)
+        try:
+            code, out = self._sh(f"test -f {q} && cat {q} 2>/dev/null")
+        except DockerError:
+            return None
         return out if code == 0 else None
+
+    def exists(self, rel):
+        """True when the path is there, or when docker can't say (a file we can't see may still be there, T-3775)."""
+        try:
+            code, _ = self._sh(f"test -e {shlex.quote(rel)}", seconds=30)
+        except DockerError:
+            return True
+        return code == 0
 
     def store(self, rel, text):
         d = os.path.dirname(rel)
@@ -201,7 +222,11 @@ class Container:
         rel = self.rel(path)
         if rel is None:
             return f"refused: {path}: outside the project"
-        have = self.fetch(rel) or ""
+        have = self.fetch(rel)
+        if have is None:
+            if self.exists(rel):  # a file that's there but can't be read: a rewrite could truncate it (T-3860)
+                return f"refused: {path} exists but could not be read; nothing changed"
+            have = ""
         mark = smith.elided(content, have)
         if mark:
             return f"refused: the content elides code ({mark!r}): write the whole file; nothing changed"

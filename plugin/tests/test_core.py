@@ -2417,9 +2417,12 @@ class ScopeCoversOwnTests(ForemanTestCase):  # T-6299: a task's scope covers the
         crit = "".join(f"- [ ] it works — verify with `{v}`\n" if v else "- [ ] it works\n" for v in verifies)
         return c.Brief({"scope": scope}, [], "", [["Acceptance criteria", crit]], os.path.join(d, "tasks", "T-1.md"))
 
-    def write_map(self, d, tests, version):
+    def write_map(self, d, tests, version):  # T-6341: the map names its repo, and its HEAD is the repo's HEAD
+        os.makedirs(os.path.join(self.repo, ".git"), exist_ok=True)
+        with open(os.path.join(self.repo, ".git", "HEAD"), "w") as f:
+            f.write("a" * 40 + "\n")
         with open(os.path.join(d, "map.json"), "w") as f:
-            json.dump({"version": version, "tests": tests}, f)
+            json.dump({"version": version, "head": "a" * 40, "root": self.repo, "tests": tests}, f)
 
     def test_a_criterion_named_test_module_is_in_scope_and_a_test_of_unscoped_code_is_not(self):
         b = self.brief(["plugin/lib/sampo/hooks.py"], "python3 plugin/tests/run.py test_hooks -k Scope")
@@ -2521,6 +2524,41 @@ class ScopeCoversOwnTests(ForemanTestCase):  # T-6299: a task's scope covers the
         self.assertEqual(c.scope_drift(b, ["plugin/lib/sampo/hooks.py", "plugin/tests/test_hooks.py",
                                            "plugin/tests/test_core.py", "plugin/lib/sampo/core.py"]),
                          ["plugin/tests/test_core.py", "plugin/lib/sampo/core.py"])
+
+
+class MapLinksBounded(ForemanTestCase):  # T-6341: the hook's map read is size-capped and only uses a map of the repo's HEAD
+    HEAD = "a" * 40
+
+    def setUp(self):
+        super().setUp()
+        self.repo_root = os.path.join(self.repo, "scoped-repo")
+        os.makedirs(os.path.join(self.repo_root, ".git", "refs", "heads"))
+        with open(os.path.join(self.repo_root, ".git", "HEAD"), "w") as f:
+            f.write("ref: refs/heads/main\n")
+        with open(os.path.join(self.repo_root, ".git", "refs", "heads", "main"), "w") as f:
+            f.write(self.HEAD + "\n")
+
+    def brief(self, head, name):
+        from sampo import map as smap
+        d = os.path.join(self.repo, name)
+        os.makedirs(os.path.join(d, "tasks"))
+        m = {"version": smap.VERSION, "head": head, "root": self.repo_root,
+             "tests": {"plugin/tests/test_hooks.py": ["plugin/lib/sampo/hooks.py"]}}
+        with open(os.path.join(d, "map.json"), "w") as f:
+            json.dump(m, f)
+        return c.Brief({"scope": ["plugin/lib/sampo/hooks.py"]}, [], "", [], os.path.join(d, "tasks", "T-1.md"))
+
+    def test_an_oversized_map_yields_no_links_and_the_scope_globs_still_decide(self):
+        b = self.brief(self.HEAD, "big")
+        with mock.patch.object(c, "_MAP_MAX_BYTES", 64):
+            self.assertTrue(c.in_scope(b, "plugin/lib/sampo/hooks.py"))
+            self.assertFalse(c.in_scope(b, "plugin/tests/test_hooks.py"), "a map over the cap is not read")
+
+    def test_a_map_stamped_with_another_head_is_not_used(self):
+        other = self.brief("b" * 40, "other")
+        self.assertFalse(c.in_scope(other, "plugin/tests/test_hooks.py"), "the map is of another commit")
+        same = self.brief(self.HEAD, "same")
+        self.assertTrue(c.in_scope(same, "plugin/tests/test_hooks.py"), "the map of this HEAD counts")
 
 
 class TestIdsCached(ForemanTestCase):  # T-6335: a verify command's test ids are read once per file, not once per call
