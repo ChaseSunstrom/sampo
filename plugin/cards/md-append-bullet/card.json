@@ -1,0 +1,14 @@
+{
+  "name": "md-append-bullet",
+  "kind": "py",
+  "kinds": ["exam:docs"],
+  "deterministic": true,
+  "purpose": "Append '- TEXT' as the last bullet of the section under one heading of a Markdown file (before the next heading of the same or a higher level), leaving every other line untouched.",
+  "examples": ["add an entry under Unreleased in CHANGELOG.md", "append a bullet to the Notes section", "add a line to the Todo list in the README", "log a change under the Changelog heading", "add an item to the section"],
+  "inputs": {"type": "object", "required": ["path", "heading", "text"], "properties": {
+    "path": {"type": "string", "format": "path", "pattern": ".*\\.md", "description": "the Markdown file, relative to the worktree"},
+    "heading": {"type": "string", "maxLength": 200, "description": "the heading's text without its # marks, e.g. Unreleased"},
+    "text": {"type": "string", "pattern": "[^\\r\\n]{1,300}", "description": "the bullet's text on one line, without the leading '- '"}
+  }},
+  "files": ["$path"]
+}

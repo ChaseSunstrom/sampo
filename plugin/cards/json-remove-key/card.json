@@ -1,0 +1,13 @@
+{
+  "name": "json-remove-key",
+  "kind": "py",
+  "kinds": ["exam:config"],
+  "deterministic": true,
+  "purpose": "Remove one dotted key from a JSON file's object (scripts.old, or a top-level key), keeping the other keys in their order; the key must exist.",
+  "examples": ["remove a script from package.json", "delete a stale key from the JSON config", "drop the deprecated setting", "remove the old scripts.lint entry", "delete a key from the settings file"],
+  "inputs": {"type": "object", "required": ["path", "key"], "properties": {
+    "path": {"type": "string", "format": "path", "pattern": ".*\\.json", "description": "the JSON file, relative to the worktree"},
+    "key": {"type": "string", "pattern": "[^.\\r\\n]+(\\.[^.\\r\\n]+)*", "maxLength": 200, "description": "the dotted key path to remove, e.g. scripts.lint"}
+  }},
+  "files": ["$path"]
+}

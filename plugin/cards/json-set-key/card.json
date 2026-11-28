@@ -1,0 +1,14 @@
+{
+  "name": "json-set-key",
+  "kind": "py",
+  "kinds": ["exam:config"],
+  "deterministic": true,
+  "purpose": "Set one dotted key of a JSON file's top-level object to a JSON value (scripts.test, or a new top-level key at the end), keeping the key order; the parent objects must already exist.",
+  "examples": ["set the test script in package.json", "change a value in the JSON config", "add a key to the settings file", "turn a flag on in a JSON config", "set scripts.build in package.json"],
+  "inputs": {"type": "object", "required": ["path", "key", "value"], "properties": {
+    "path": {"type": "string", "format": "path", "pattern": ".*\\.json", "description": "the JSON file, relative to the worktree"},
+    "key": {"type": "string", "pattern": "[^.\\r\\n]+(\\.[^.\\r\\n]+)*", "maxLength": 200, "description": "the dotted key path, e.g. scripts.test"},
+    "value": {"type": "string", "maxLength": 2000, "description": "the new value as JSON text: \"text\" in quotes, true, false, null, 3, [1, 2] or {\"a\": 1}"}
+  }},
+  "files": ["$path"]
+}

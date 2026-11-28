@@ -667,13 +667,13 @@ class Calls(Base):
 
     def test_no_card_fits_is_said_and_filed_as_a_card_request(self):
         self.card("shout")
-        r = callcards.pick("compose a sonnet about oolong tea for the release notes")
+        r = callcards.pick("compose a sonnet about oolong tea")
         self.assertEqual(r["status"], "no_card", r)
         self.assertEqual(r["cards"], [])
         with open(callcards.requests_path()) as f:
             rows = [json.loads(x) for x in f]
-        self.assertEqual(rows[-1]["text"], "compose a sonnet about oolong tea for the release notes")
-        callcards.pick("compose a sonnet about oolong tea for the release notes")
+        self.assertEqual(rows[-1]["text"], "compose a sonnet about oolong tea")
+        callcards.pick("compose a sonnet about oolong tea")
         with open(callcards.requests_path()) as f:
             self.assertEqual(len(f.readlines()), 2, "every miss is filed")
 
@@ -1675,6 +1675,19 @@ class Seeds(Steps):
         self.assertEqual({k: v for k, v in broken.items() if "function" in k}, {})
         self.assertEqual((found["pick-function"]["kind"], found["locate-function"]["kind"]), ("model", "chain"))
         for name in ("pick-function", "locate-function"):
+            res = callcards.run_tests(found[name])
+            self.assertTrue(res, f"{name} has test cases")
+            self.assertEqual([(n, why) for n, why in res if why], [], name)
+
+    def test_the_ten_seed_cards_across_code_svg_docs_config_and_git_load_and_pass_their_tests(self):
+        """T-3157 part 1: the repo seeds cover code, SVG, docs, config and a git operation, each with passing tests."""
+        seeds = ("py-none-guard", "py-outline", "py-callers", "art-abstract", "art-landscape",
+                 "panel-tiles", "md-append-bullet", "json-set-key", "json-remove-key", "git-ignore-add")
+        found, broken = callcards.cards(self.repo)
+        self.assertEqual({k: v for k, v in broken.items() if k in seeds}, {})
+        missing = [n for n in seeds if n not in found]
+        self.assertEqual(missing, [])
+        for name in seeds:
             res = callcards.run_tests(found[name])
             self.assertTrue(res, f"{name} has test cases")
             self.assertEqual([(n, why) for n, why in res if why], [], name)
