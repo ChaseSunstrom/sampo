@@ -5256,6 +5256,7 @@ def _pre_tool_use(raw):
     try:
         _record_asks(pl, p, guard)
         decision = _ask_prompt(pl, p, guard) or (_taint_check(pl, p) if tool == "Bash" else None) or _gate_pipe_deny(pl) or _builder_check_deny(pl, guard) or _wait_loop(pl) or _rm_var(pl) or _self_match(pl) or _stdin_hang(pl) or _state_env_ask(pl, guard, p)
+        decision = _ward_tighten(pl, p, decision)  # T-2981: after every rule, and only an allow can become an ask
     except Exception:
         log_error("PreToolUse", _tb())
         decision = None
@@ -6795,6 +6796,22 @@ def _big_read_rewrite(pl):
     trailer = (f"Sampo: {count} lines, showing 1-{READ_SHOWN}; sampo outline {shown} lists definitions; "
                f"next offset={READ_SHOWN + 1}, or allow_large: true")
     return dict(ti, limit=READ_SHOWN), trailer
+
+
+def _ward_tighten(pl, p, decision):
+    """T-2981: the Ward risk head may turn the rules' allow (decision None) into an ask and nothing else: a deny or an ask
+    passes unchanged. Off by default (project setting ward_head): then this reads one flag and loads nothing. Any failure
+    leaves the rules' allow; the score is never shown."""
+    if decision is not None or not p or pl.get("tool_name") != "Bash":
+        return decision
+    try:
+        if not c.read_meta(p).get("ward_head"):
+            return None
+        from sampo import wardhead
+        return wardhead.tighten(p, "Bash", (pl.get("tool_input") or {}).get("command") or "")
+    except Exception:
+        log_error("PreToolUse", _tb())
+        return None
 
 
 def _ask_prompt(pl, p, fmguard):

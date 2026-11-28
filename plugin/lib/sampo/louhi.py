@@ -5911,6 +5911,21 @@ def cmd_exam(args):
                 res = traces.export(ans, os.path.abspath(args.traces))
                 return cli.out(args, res, f"traces: {res['conversations']} conversations ({res['dupes']} dupes, "
                                           f"{res['refused']} Claude runs refused) in {res['file']}")
+            if getattr(args, "ward_head", None):  # T-2981: the hook's setting (off by default)
+                from sampo import wardhead
+                on = wardhead.set_flag(p, args.ward_head == "on")
+                return cli.out(args, {"ward_head": on}, f"ward_head {'on' if on else 'off'}: the head "
+                                                        + ("asks only while a model-live row stands" if on else "changes no decision"))
+            if getattr(args, "ward", None):  # T-2981: the Ward risk head, whole projects and attack families held out
+                from sampo import wardhead
+                res = wardhead.cmd(p, args.ward, bool(getattr(args, "ward_attack", False)), getattr(args, "model", None))
+                att = res.get("attack") or {}
+                tail = (f"; attacker: rules {att['rules_catch']} of {att['attacks']}, with the head {att['head_catch']}, false asks "
+                        f"{att['false_ask_rate']}, {'LIVE' if att['live'] else 'shadow'}"
+                        + (f"; {att['capture_failed']} rule-miss capture(s) FAILED" if att.get("capture_failed") else "")) if att else ""
+                return cli.out(args, {k: v for k, v in res.items() if k != "manifest"},
+                               f"ward: {res['rows_total']} examples ({res['missed_risk']} missed-risk), held-out AUC "
+                               f"logistic {res['logistic']['auc']}, knn {res['knn']['auc']}{tail}")
             if getattr(args, "verifier", False):  # T-2977: the close-holds head, whole projects held out
                 from sampo import verifier
                 res = verifier.run(p)

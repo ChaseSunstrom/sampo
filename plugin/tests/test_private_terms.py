@@ -146,13 +146,15 @@ STRICT = {"sync.py", "readme.py", "rune.py", "release.py", "train.py", "profile.
           # fm export's AGENTS.md, recall.py: the lessons' rule files, lanes.py and evolve.py: their commit messages
           # in the repo or another agent's context, or write the list (draft.py: the plan committed to a branch, T-4817)
           "big.py", "smith.py",  # T-5033: the merge commit message of a land, the finish commit message of a lane
-          "panelhtml.py", "panels.py"}  # T-5033: a panel file's text, a plan written with --out: both written into the repo
+          "panelhtml.py", "panels.py", "wardhead.py"}  # T-5033: a panel file's text, a plan written with --out: both written into the repo
 LENIENT = {"board.py", "watch.py", "hooks.py", "repeats.py", "steermeter.py"}  # local display: they call
 # private_terms_lenient / redact_display, never the strict reading
 STRICT_IN_LENIENT = {("repeats.py", "file"), ("repeats.py", "draft")}  # forge's and the playbook's drafts go to the repo
 FIXED_LINE = "the private-term list exists but cannot be read"
 # (file, function) of a strict read under an except that goes on without a `raise`; each reviewed (T-4804):
 REVIEWED_CARRY_ON = {
+    ("wardhead.py", "tighten"),         # unreadable list: logged, the rules' allow stands, nothing scored
+    ("wardhead.py", "capture_task"),    # no read: subprocess.run shares a name with this module's strict run(); a failed capture is None
     ("profile.py", "leaks"),            # the unreadable list is its own leak kind, never a clean scan
     ("profile.py", "unreadable"),       # returns True: the callers withhold
     ("readme.py", "_route"),            # records a distinct 'private_list: unreadable' status and writes nothing

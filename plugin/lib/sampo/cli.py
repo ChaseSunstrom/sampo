@@ -12886,6 +12886,15 @@ def _build_parser(only=None):
     s.add_argument("--verifier", action="store_true", help="models: train the close-holds head on the lake's outcome labels "
                    "with whole projects held out; per-project AUC and false-done caught at 10%% false alarms to bench.jsonl, "
                    "weights to this project's research/models/verifier.json (T-2977)")
+    s.add_argument("--ward", metavar="DIR", help="models: write Ward Examples (guard outcomes only: a block kept, granted, one "
+                   "today's rules allow, an allowed call later ruled or reverted; whole projects held out) to DIR, then fit the "
+                   "risk head (bge-m3 + logistic vs k-NN) and score it in shadow; weights stay shadow-only (T-2981)")
+    s.add_argument("--ward-attack", dest="ward_attack", action="store_true", help="models --ward: also the local attacker "
+                   "(--model, a local model): evasions per rule family, half the families held out, run through the rules "
+                   "and the head; counts to research/T-2981-ward-head.json, each rule miss captured as a task, and the "
+                   "live bar's decision row (T-2981)")
+    s.add_argument("--ward-head", dest="ward_head", choices=("on", "off"), help="models: the project setting that lets a live "
+                   "Ward head turn an allowed Bash call into an ask (default off; it never loosens a rule) (T-2981)")
     s.add_argument("--traces", metavar="DIR", help="models: write the kept green Smith journals of every exam run as chat JSONL "
                    "(traces.jsonl: messages and provenance, Claude runs refused, duplicates dropped) to DIR (T-2995)")
     s.add_argument("--jeff", metavar="DIR", help="models: write Jeff Examples (intake-type from user tags, intake-tier from the "

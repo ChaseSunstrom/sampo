@@ -339,6 +339,7 @@ One line per module, so two changes to different modules never touch the same li
 - `fmupdate` (T-3881: `sampo update [--check] [--dry-run] [--undo]`, fetch origin and fast-forward, migrations only… [→ files-lib-4](docs/map/files-lib-4.md)
 - `fmverifier` (T-2977: the close-holds verifier, `sampo exam models --verifier`: a text-free logistic head on lake… [→ files-lib-4](docs/map/files-lib-4.md)
 - `fmvsearch` (T-3010: a shim for `sampo.vsearch`, the policy of `sampo code --search N|auto` and… [→ files-lib-4](docs/map/files-lib-4.md)
+- `fmwardhead` (T-2981: the Ward risk head, `sampo exam models --ward DIR`: guard-outcome Examples, a bge-m3 logistic head… [→ files-lib-4](docs/map/files-lib-4.md)
 - `fmwatch` (`sampo ui --demo`: a canned view from `ui-demo.json` with every key… [→ files-lib-4](docs/map/files-lib-4.md)
 - `fmmodelup` (T-3742: `sampo models`), models stay newest and best: settings keep an alias, a refusal fallback… [→ files-lib-4](docs/map/files-lib-4.md)
 - `fmsentinel` (T-7060, T-7061: `sampo pipewatch`, the 3 s pipeline watcher, its unit and the runner restart… [→ files-lib-8](docs/map/files-lib-8.md)
