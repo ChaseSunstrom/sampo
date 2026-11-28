@@ -115,6 +115,14 @@ class Variant(unittest.TestCase):
         self.assertIn("q-4b-32k", note)
         self.assertIn("unknown", note)  # T-2947: the base stated no num_ctx; the variant is made anyway
 
+    def test_a_llama_cpp_server_serving_less_gets_no_ollama_variant(self):  # T-4518: /props says 8192, no /api/ps
+        f = self.fake()
+        with mock.patch.object(m, "_ollama_ps", return_value=None):
+            p, note = m.context_variant(f.profile(), served=8192)
+        self.assertIsNone(note)
+        self.assertEqual(p["model"], "q:4b")
+        self.assertEqual(f.calls(), [])
+
     def test_an_existing_variant_is_reused_and_ollama_is_not_run(self):
         f = self.fake()
         with open(os.path.join(f.dir, "q-4b-32k.mf"), "w") as mf:  # already made: listed by tags, serving 32768

@@ -10,6 +10,7 @@
 - **Moons at scale.** `sampo moons grow` fills a grid of 10,000 candidate moons, and a cheap-first funnel (dedupe, kill test, tier, novelty) and families cut them down to the few worth a moon page.
 
 ### Everything else
+- sampo check --hold streams one progress line per finished class; the short-run default deadline is 100 s with a rerun hint; the deadline line names slow and running classes; the budget reserve reads 200k ledger lines; sampo code budgets against a llama.cpp server's /props context (T-6677).
 - A linked .fm-scratch folder (or plans folder) no longer receives the plan draft or the ANDON answer; the write is refused with a message (T-6321).
 - Test workers killed at a timeout or run end get their stacks by SIGUSR2, then a SIGKILL: no SIGABRT, so no systemd-coredump helper starts for each one (T-7361).
 - The pilot's intent review now reads the lead's steer lines and the decisions logged on the task, and reviews a lane again when its ask changes (a criterion edit or a new steer) without a new commit (T-6188).

@@ -546,14 +546,31 @@ def _native(body, context=None):
     return out
 
 
+def _props_context(profile):
+    """T-4518: the context a llama.cpp server serves: GET /props's n_ctx of its default slot (the per-request one), else
+    the top-level n_ctx; None when it says nothing usable, is down, or is not a loopback openai-kind profile."""
+    base = str(profile.get("base_url") or "")
+    if profile.get("kind") != "openai" or not is_loopback(urllib.parse.urlsplit(base).hostname or ""):
+        return None
+    root = base[:-3] if base.endswith("/v1") else base
+    try:
+        with _LOCAL_OPENER.open(root.rstrip("/") + "/props", timeout=1.0) as r:
+            d = json.loads(r.read(1 << 20))
+        n = ((d.get("default_generation_settings") or {}).get("n_ctx") or d.get("n_ctx")) if isinstance(d, dict) else None
+    except (ModelError, *_TRANSPORT, ValueError, AttributeError, TypeError, RecursionError):
+        return None
+    return n if type(n) is int and 512 <= n <= 10_000_000 else None
+
+
 def served_context(profile):
     """T-2935: the context an Ollama server really serves profile's model with: /api/ps context_length while it is
-    loaded (that is the number in use), else /api/show's num_ctx; None (unknown) when neither says. None for a profile that isn't openai-kind
-    on a loopback host, or whose server has no Ollama /api/ps (it is not Ollama, or is down)."""
+    loaded (that is the number in use), else /api/show's num_ctx; None (unknown) when neither says. T-4518: a server
+    without Ollama's /api/ps (llama.cpp) answers with its /props n_ctx. None for a profile that isn't openai-kind on a
+    loopback host, or whose server says nothing usable (it is not Ollama or llama.cpp, or is down)."""
     model = profile.get("model")
     got = _ollama_ps(profile)
     if got is None:
-        return None
+        return _props_context(profile)
     root, rows = got
     for x in rows:
         if isinstance(x, dict) and model in (x.get("name"), x.get("model")):
@@ -588,6 +605,8 @@ def context_variant(profile, served=False):
             and _ollama_ps(profile) is not None:
         served = 0  # unknown on a live Ollama (likely its 4096 default): an explicit num_ctx variant is right either way
     if served is None or type(want) is not int or want < 1024 or served >= want:
+        return profile, None
+    if _ollama_ps(profile) is None:  # T-4518: llama.cpp's /props answer is no Ollama model to make a variant of
         return profile, None
     base = profile["model"]
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:/-]{0,127}", base):

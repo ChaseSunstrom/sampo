@@ -240,6 +240,30 @@ class Marker(unittest.TestCase):
         one.close()
         two.close()
 
+    def test_two_runs_selecting_other_tests_of_one_class_never_join(self):  # T-4446: same count, other tests
+        same = run.selection_digest(["m.A.test_x"])
+        one = self.joins(ids={"m.A": run.selection_digest(["m.A.test_x"])}, want={"m.A": 1})
+        two = self.joins(ids={"m.A": run.selection_digest(["m.A.test_y"])}, want={"m.A": 1})
+        self.assertNotEqual(same, run.selection_digest(["m.A.test_y"]))
+        self.assertTrue(one.start("m.A"))
+        one.done(("m.A", 0, "OK", 1, 0.1))  # green, finished after two began
+        self.assertEqual(run.read_marker(one.path("m.A"))["state"], "green")
+        self.assertTrue(two.start("m.A"), "test_y was never run: this run runs it, it is not joined")
+        one.close()
+        two.close()
+
+    def test_a_run_selecting_the_same_tests_joins_the_green(self):  # T-4446: the control for the test above
+        ids = {"m.A": run.selection_digest(["m.A.test_x"])}
+        one = self.joins(ids=ids, want={"m.A": 1})
+        two = self.joins(ids=dict(ids), want={"m.A": 1})
+        one.start("m.A")
+        one.done(("m.A", 0, "OK", 1, 0.1))
+        self.assertFalse(two.start("m.A"))
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(two.wait(time.time() + 60), {"m.A": 1})
+        one.close()
+        two.close()
+
     def test_a_class_with_no_inputs_digest_runs_unmarked(self):
         one = run.Joins(self.cache, {}, lambda p: "", lambda j: j, ["m.A"], {})
         self.assertTrue(one.start("m.A"))

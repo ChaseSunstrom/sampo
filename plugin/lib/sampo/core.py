@@ -3178,7 +3178,7 @@ def cargo_drop_parent_config(parent):
 
 
 def run_command(root, cmd, timeout=600, env=None, stdin=None, priority=False, niced=False, run_id=None, watch=None,
-                watch_every=30.0, low=False, argv0=None, pipefail=False, origin=None):
+                watch_every=30.0, low=False, argv0=None, pipefail=False, origin=None, echo=None):
     """Run a verification command (bash -c, in the repo root) for evidence: (exit code, redacted output). pipefail
     (T-3383): bash -o pipefail, set only where a user's --run string is recorded as evidence, so `<cmd> | tail` fails
     with the command; other callers keep a pipe's last-stage exit, as a configured gate like `grep x | head` expects.
@@ -3191,7 +3191,8 @@ def run_command(root, cmd, timeout=600, env=None, stdin=None, priority=False, ni
     waiting run for a bounded time (T-4570: the post-merge verify, which no one waits on), unless it is a priority run.
     origin (T-6006): who starts the command (land, verify, ship, probe): its tests/run.py meters its CPU under it, and
     the land alone takes a reuse of classes green at the same code from it (run.py's REUSING; the verify has its own
-    SAMPO_CACHE_FULL, the ship's run stays full); None leaves the run a builder's."""
+    SAMPO_CACHE_FULL, the ship's run stays full); None leaves the run a builder's. echo (T-4479): called with each output
+    line as it arrives, so a caller that waits (sampo check --hold) shows progress; the result is the same either way."""
     stdin = subprocess.DEVNULL if stdin is None else stdin
     root, cmd, _ = normalize_verify(root, cmd)  # T-3411
     if root and os.path.isdir(root):
@@ -3221,11 +3222,11 @@ def run_command(root, cmd, timeout=600, env=None, stdin=None, priority=False, ni
             if folder == gate:
                 trim_gate(gate)
             return _run_bash(root, cmd, {**env, CARGO_VAR: folder}, stdin, niced, timeout, watch, watch_every, argv0,
-                             pipefail)
-    return _run_bash(root, cmd, env, stdin, niced, timeout, watch, watch_every, argv0, pipefail)
+                             pipefail, echo)
+    return _run_bash(root, cmd, env, stdin, niced, timeout, watch, watch_every, argv0, pipefail, echo)
 
 
-def _run_bash(root, cmd, env, stdin, niced, timeout, watch, watch_every, argv0=None, pipefail=False):
+def _run_bash(root, cmd, env, stdin, niced, timeout, watch, watch_every, argv0=None, pipefail=False, echo=None):
     """run_command's process: `bash -c cmd` in `root` under `env`: (exit code, redacted output). argv0 is the $0 the
     text sees (T-4139: a script's own path, so `cd "$(dirname "$0")"` works as it does under bash FILE)."""
     try:  # its own process group, so a timeout kills the servers and workers it started too; no stdin to wait on
@@ -3236,13 +3237,17 @@ def _run_bash(root, cmd, env, stdin, niced, timeout, watch, watch_every, argv0=N
     except OSError as e:  # no bash on PATH, or the repo root is gone
         return 127, f"could not run bash: {e}"
     try:
-        out = _wait_out(pr, timeout, watch, watch_every)
+        out = _wait_out(pr, timeout, watch, watch_every) if echo is None else _wait_echoed(pr, timeout, watch, watch_every, echo)
         code, out = judged(pr.returncode, redact(out))
         if pipefail and code == 141:  # T-3383: a later stage (| head) closed early; named, not a plain failure
             out += "\nfm: exit 141 is SIGPIPE: a later stage (| head) closed the pipe early; use | tail or drop the pipe"
         return code, out
-    except subprocess.TimeoutExpired:
+    except subprocess.TimeoutExpired as e:
         kill_group(pr)
+        if echo is not None:  # T-4479: the reader thread holds the pipe; its lines are what it read (_wait_echoed)
+            why = (f"timed out after {e.timeout:g}s" if e.timeout
+                   else "its output pipe stayed open after it ended (a background child kept it)")
+            return 124, redact((e.output or "") + f"\n{why}")
         try:
             out, _ = pr.communicate(timeout=10)
         except subprocess.TimeoutExpired:  # a grandchild kept the pipe open after leaving the group
@@ -3255,6 +3260,48 @@ def _run_bash(root, cmd, env, stdin, niced, timeout, watch, watch_every, argv0=N
         with contextlib.suppress(subprocess.TimeoutExpired):
             pr.communicate(timeout=10)
         raise
+
+
+def _wait_echoed(pr, timeout, watch, every, echo):
+    """T-4479: _wait_out, but a reader thread hands each output line to echo as it arrives (a caller's progress). Its
+    text is joined and returned; past timeout the run is killed and TimeoutExpired carries the text read so far."""
+    import threading  # lazy: only a streamed run needs it
+    lines = []
+
+    def pump():
+        for line in pr.stdout:
+            lines.append(line)
+            with contextlib.suppress(Exception):  # a broken echo (a closed stderr) never stops the run's own output
+                echo(line)
+
+    reader = threading.Thread(target=pump, daemon=True)
+    reader.start()
+    end = None if not timeout else time.monotonic() + timeout
+    try:
+        while True:
+            left = None if end is None else max(0.0, end - time.monotonic())
+            try:
+                pr.wait(timeout=every if left is None else min(every, left))
+                break
+            except subprocess.TimeoutExpired:
+                if end is not None and time.monotonic() >= end:
+                    raise
+                if watch is not None:
+                    watch()
+    except subprocess.TimeoutExpired:  # past the timeout: the group goes; the text read so far rides on the exception
+        kill_group(pr)
+        reader.join(10)
+        raise subprocess.TimeoutExpired(pr.args, timeout, output="".join(lines)) from None
+    except BaseException:  # watch() stopped the run (T-4540): its group goes, and the pipe ends with it
+        kill_group(pr)
+        reader.join(10)
+        raise
+    reader.join(10)
+    if reader.is_alive():  # a background child kept the pipe open after the shell exited: the text is cut short, so no green
+        kill_group(pr)
+        reader.join(10)
+        raise subprocess.TimeoutExpired(pr.args, None, output="".join(lines))  # no timeout: the pipe, not the clock, ended it
+    return "".join(lines)
 
 
 def _wait_out(pr, timeout, watch, every):
@@ -4983,10 +5030,11 @@ _TAIL_MEMO = {}  # T-1082: path -> ((inode, size, mtime_ns), [record or None per
 TAIL_MEMO_MAX, TAIL_MEMO_FILES = 20000, 8
 
 
-def tail_jsonl(path, n=200):
+def tail_jsonl(path, n=200, raw=False):
     """The last n records of a JSONL file; reads backwards in growing chunks, so n is honoured however long the
     lines are. T-1082: a process asking again of an unchanged file gets the lines it already parsed (fresh top-level
-    copies), so fm ui's five ledger reads are one."""
+    copies), so fm ui's five ledger reads are one. raw keeps an unreadable line as None, so len() of the result still
+    counts the lines read (a caller that asks whether it reached the start of the file)."""
     try:
         st = os.stat(path)
     except FileNotFoundError:
@@ -4997,7 +5045,7 @@ def tail_jsonl(path, n=200):
     hit = _TAIL_MEMO.get(path)
     if key and hit and hit[0] == key and (hit[2] or len(hit[1]) >= n):
         # ponytail: top-level copies only; a caller that mutated an event's nested data would leak it into later reads
-        return [dict(e) if isinstance(e, dict) else e for e in hit[1][-n:] if e is not None]
+        return [dict(e) if isinstance(e, dict) else e for e in hit[1][-n:] if raw or e is not None]
     rows = _tail_rows(path, n)
     if key and n <= TAIL_MEMO_MAX:
         with _TAIL_LOCK:
@@ -5005,8 +5053,8 @@ def tail_jsonl(path, n=200):
             while len(_TAIL_MEMO) >= TAIL_MEMO_FILES:
                 _TAIL_MEMO.pop(next(iter(_TAIL_MEMO)))
             _TAIL_MEMO[path] = (key, rows, len(rows) < n)  # fewer lines than asked: the whole file
-        return [dict(e) if isinstance(e, dict) else e for e in rows if e is not None]
-    return [e for e in rows if e is not None]  # not kept: nobody else holds these
+        return [dict(e) if isinstance(e, dict) else e for e in rows if raw or e is not None]
+    return [e for e in rows if raw or e is not None]  # not kept: nobody else holds these
 
 
 def _tail_rows(path, n, keep=(), rx=None):

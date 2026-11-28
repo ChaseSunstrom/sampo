@@ -699,5 +699,22 @@ class KnownRed(Fixture):
         self.assertEqual(self.known("test_zlate.Late")[:2], (0, {}), "red once, then green: flaky, not known red")
 
 
+class RunOk(unittest.TestCase):
+    def test_an_all_joined_green_run_records_ok(self):  # T-4446: its exit code and OK line count joined classes
+        self.assertTrue(run.run_ok([], [], 0, {}, {"m.A": 3}, None))
+        self.assertTrue(run.run_ok([], [], 0, {"m.B": 2}, {}, None), "a cached run is green, as before")
+
+    def test_a_run_that_ran_nothing_or_failed_is_not_ok(self):
+        self.assertFalse(run.run_ok([], [], 0, {}, {}, None))
+        self.assertFalse(run.run_ok([("m.A", 1, "x", 1, 0.1)], [], 3, {}, {"m.B": 2}, None))
+        self.assertFalse(run.run_ok([], [], 3, {}, {"m.B": 2}, 143), "ended from outside")
+
+
+class SelectionIdentity(unittest.TestCase):
+    def test_the_selection_digest_tells_tests_apart_and_ignores_their_order(self):  # T-4446
+        self.assertEqual(run.selection_digest(["m.A.t2", "m.A.t1"]), run.selection_digest(["m.A.t1", "m.A.t2"]))
+        self.assertNotEqual(run.selection_digest(["m.A.t1"]), run.selection_digest(["m.A.t2"]))
+
+
 if __name__ == "__main__":
     unittest.main()

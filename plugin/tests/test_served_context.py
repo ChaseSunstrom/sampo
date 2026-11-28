@@ -16,8 +16,9 @@ from test_code_truncation import LONG
 class Ollama:
     """A fake Ollama: GET /api/ps lists `loaded`, POST /api/show answers `show`; chat requests are recorded in .chat."""
 
-    def __init__(self, loaded=(), show=None, ps=True):
+    def __init__(self, loaded=(), show=None, ps=True, props=None):
         self.loaded, self.show, self.chat, self.ps_hits = list(loaded), show or {}, [], 0
+        self.props = props  # T-4518: a llama.cpp server's GET /props body, when it serves one
         o = self
 
         class H(http.server.BaseHTTPRequestHandler):
@@ -33,6 +34,8 @@ class Ollama:
 
             def do_GET(self):
                 o.ps_hits += self.path == "/api/ps"
+                if o.props is not None and self.path == "/props":
+                    return self.reply(200, o.props)
                 self.reply(200, {"models": o.loaded}) if ps and self.path == "/api/ps" else self.reply(404, {})
 
             def do_POST(self):
@@ -77,6 +80,30 @@ class ServedContext(unittest.TestCase):
         self.assertIsNone(m.served_context(o.profile(kind="anthropic")))
 
 
+class LlamaCppProps(unittest.TestCase):
+    """T-4518: sampo code budgets against the context a llama.cpp server really serves (GET /props, n_ctx of its
+    default slot), asked once per run, not the profile's context (24,576 in the profile this was seen with)."""
+
+    def test_sampo_code_prompt_budget_reads_the_props_context_of_a_llamacpp_server(self):
+        o = Ollama(ps=False, props={"default_generation_settings": {"n_ctx": 8192}, "n_ctx": 8192})
+        self.addCleanup(o.close)
+        self.assertEqual(m.served_context(o.profile(context=24576)), 8192)
+
+    def test_sampo_code_prompt_budget_unknown_props_is_none_not_the_profile(self):
+        o = Ollama(ps=False, props={"default_generation_settings": {}})
+        self.addCleanup(o.close)
+        self.assertIsNone(m.served_context(o.profile(context=24576)))
+        o = Ollama(ps=False, props={"default_generation_settings": {"n_ctx": 3}})  # under 512: no answer
+        self.addCleanup(o.close)
+        self.assertIsNone(m.served_context(o.profile(context=24576)))
+
+    def test_sampo_code_prompt_budget_a_remote_props_host_is_never_asked(self):
+        o = Ollama(ps=False, props={"default_generation_settings": {"n_ctx": 8192}})
+        self.addCleanup(o.close)
+        self.assertIsNone(m.served_context(o.profile(context=24576, base_url="https://api.example.com/v1")))
+        self.assertEqual(o.ps_hits, 0)
+
+
 class Smith(CodeCase):
     def run_code(self, o):
         path = os.path.join(self.home, "models.json")
@@ -95,6 +122,23 @@ class Smith(CodeCase):
         self.assertIn("serves 1024", out)
         self.assertIn("num_ctx", out)  # the variant to use
         self.assertEqual(o.chat, [])  # stopped before the first model call
+
+    def test_sampo_code_prompt_budget_a_llamacpp_props_context_below_the_profile_shrinks_it(self):
+        o = Ollama(ps=False, props={"default_generation_settings": {"n_ctx": 1024}})
+        self.addCleanup(o.close)
+        r = self.run_code(o)
+        out = r.stdout + r.stderr
+        self.assertIn("profile says 32768", out)
+        self.assertIn("serves 1024", out)
+        self.assertEqual(o.chat, [])
+
+    def test_sampo_code_prompt_budget_a_llamacpp_props_context_above_the_profile_is_the_budget(self):
+        o = Ollama(ps=False, props={"default_generation_settings": {"n_ctx": 65536}})
+        self.addCleanup(o.close)
+        r = self.run_code(o)
+        out = r.stdout + r.stderr
+        self.assertIn("serves 65536", out)  # the real context, not the profile's 32768, is what the run budgets against
+        self.assertNotIn("Traceback", out)
 
     def test_an_unknown_served_context_neither_shrinks_the_profile_nor_refuses_and_is_probed_once(self):
         o = Ollama()  # empty /api/ps, no num_ctx in /api/show

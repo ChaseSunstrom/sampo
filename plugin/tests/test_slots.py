@@ -202,6 +202,34 @@ class Slots(ForemanTestCase):
         self.assertRegex(lines[0], r"^run\.py: waiting for a CPU slot, \d+ s$")
         self.assertRegex(lines[1], r"^run\.py: got a CPU slot after \d+ s$")
 
+    def test_slot_wait_once_per_run_py_however_many_classes_wait(self):
+        # T-3639: a busy pool drew one 'waiting' line per waiting test class (dozens); one per run.py invocation is the ask
+        import io
+        held, buf = threading.Event(), io.StringIO()
+
+        def first():
+            with run.cpu_slot():
+                held.set()
+                time.sleep(0.6)
+
+        t = threading.Thread(target=first)
+        t.start()
+        held.wait(5)
+
+        def waiter():
+            with run.cpu_slot(wait=10, poll=0.01):
+                pass
+        with mock.patch.object(run, "SAY_WAIT", 0.05), mock.patch.object(run.sys, "stderr", buf):
+            waiters = [threading.Thread(target=waiter) for _ in range(8)]
+            for w in waiters:
+                w.start()
+            for w in waiters:
+                w.join()
+        t.join()
+        lines = buf.getvalue().splitlines()
+        self.assertEqual(sum("waiting for a CPU slot" in x for x in lines), 1, lines)
+        self.assertEqual(sum("got a CPU slot" in x for x in lines), 1, lines)
+
     def test_a_short_wait_is_silent(self):
         import io
         held, buf = threading.Event(), io.StringIO()

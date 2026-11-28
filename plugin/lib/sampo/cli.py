@@ -9298,6 +9298,14 @@ def _gate_text(rows, error=None):
     return shown + (f"\n  … {len(rows) - GATE_LINES} more gate(s)" if len(rows) > GATE_LINES else "")
 
 
+def _hold_progress(line):
+    """T-4479: a held check (sampo check --hold) shows how far its run got while it runs: run.py's progress lines pass
+    to stderr, the rest of its output stays in the captured text only."""
+    if line.startswith("run.py: progress"):
+        sys.stderr.write(line)
+        sys.stderr.flush()
+
+
 def deadline_line(timeout, limit, rec, hold=False, evidence=None, code=124):
     """T-4491: the one line an affected check stopped at its deadline prints: its time limit (`limit` seconds, scaled from
     `timeout`; None is 'no limit'), the classes that ran of how many (the run's record; 'not recorded' without one), and
@@ -9318,7 +9326,24 @@ def deadline_line(timeout, limit, rec, hold=False, evidence=None, code=124):
     # T-4892 review: twice the deadline it really had (a sized one is larger than the --timeout asked for)
     bigger = 2 * max(timeout if timeout and timeout > 0 else 600, round(limit or 0))
     at = "no limit" if limit is None else f"{limit:g} s"
-    return f"stopped at its deadline ({at}): {ran}; rerun with a larger one: sampo check --affected --timeout {bigger:g}{tail}"
+    names = _deadline_names(rec)
+    return (f"stopped at its deadline ({at}): {ran}{'; ' + names if names else ''}; rerun with a larger one: "
+            f"sampo check --affected --timeout {bigger:g}{tail}")
+
+
+def _deadline_names(rec):
+    """T-4253: the classes still running at the deadline (killed there), the ones not started and the slowest finished,
+    named on the deadline line: a bare timeout named none, so the builder who got one could not tell which class to rerun."""
+    if not rec:
+        return ""
+    running = dict.fromkeys(f["class"] for f in rec.get("failed") or []
+                            if f.get("class") and "still running" in str(f.get("first") or ""))
+    not_run = [str(n) for n in rec.get("not_run") or []]
+    slow = [f"{n} {float(s):.0f}s" for n, s in (rec.get("slow") or [])[:3]]
+    parts = ([f"still running: {', '.join(list(running)[:3])}"] if running else []) \
+        + ([f"not run: {', '.join(not_run[:3])}{' …' if len(not_run) > 3 else ''}"] if not_run else []) \
+        + ([f"slowest finished: {', '.join(slow)}"] if slow else [])
+    return "; ".join(parts)
 
 
 SIZED_MARGIN = 1.5  # T-4892: the recorded seconds are one quiet run's; a loaded machine's try takes longer
@@ -9426,8 +9451,10 @@ def _check_affected(p, args):
     limit = c.load_scaled(args.timeout if args.timeout > 0 else None)
     if hold or getattr(args, "timeout_sized", False):  # T-4892: the lane's own check is sized; T-4864: so is any run asked with no --timeout
         limit = sized_limit(limit, _estimate(p.root, cmd, env))
-    code, output = c.run_command(p.root, cmd, limit, env=env, niced=bool(p.lane),
-                                 run_id=run_id)  # T-4197: a lane's affected tests
+    if hold:  # T-4479: a held run's tests/run.py prints a line per finished class, streamed to the caller as it runs
+        env = {**env, "FM_RUN_PROGRESS": "1"}
+    code, output = c.run_command(p.root, cmd, limit, env=env, niced=bool(p.lane), run_id=run_id,
+                                 echo=_hold_progress if hold else None)  # T-4197: a lane's affected tests
     exit_code = code or int(bool(sd_fail))
     named = _named(p.root, cmd, run_id, code, output)  # a deadline or a pipe lost the names: the record has them
     rec = c.run_record(p.root, cmd, run_id) if code else None  # T-4286: sampo lane accept reads these, never the text

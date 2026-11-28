@@ -8690,7 +8690,7 @@ def cmd_code(args):
                 raise CodeError(str(e))
             if variant_note:
                 served = None  # the variant serves what the profile asks
-            if served and served < profile.get("context", 0):
+            if served and served != profile.get("context", 0):  # T-4518: the budget is the server's, either way
                 served_note = (f"{profile['name']}: profile says {profile['context']} tokens of context, server serves "
                                f"{served}: using {served}")
                 profile = dict(profile, context=served, served=served)

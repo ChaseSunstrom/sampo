@@ -188,10 +188,25 @@ def spent(day_rows=None):
             sum(e.get("tokens") or 0 for e in rows if str(e.get("feature", "")).startswith("subagent")))
 
 
+RECENT_RUNS, LEDGER_SCAN = 20, 200_000  # T-3984: a feature's runs averaged, and the ledger lines read back to find them
+
+
+def _recent_runs(feature):
+    """T-3984: the feature's last RECENT_RUNS recorded runs, read back through the ledger in growing windows as far as
+    LEDGER_SCAN lines. The last 5000 lines alone missed a busy ledger's exam records (35k lines, none of them in that
+    window), so the reserve fell back to a flat 0.50 per scenario against plain sessions that cost 0.006 to 0.135."""
+    path, n = _path("spend.jsonl"), 5000
+    while True:
+        rows = c.tail_jsonl(path, n, raw=True)  # a torn line counts as read: only a short file ends the search
+        found = [e for e in rows if isinstance(e, dict) and e.get("feature") == feature and e.get("usd") and e.get("runs")][-RECENT_RUNS:]
+        if len(found) >= RECENT_RUNS or len(rows) < n or n >= LEDGER_SCAN:
+            return found
+        n = min(n * 4, LEDGER_SCAN)
+
+
 def estimate(feature, runs, fallback):
     """USD for `runs` more runs of a feature: its recent mean cost per run, else the fallback per run."""
-    recent = [e for e in c.tail_jsonl(_path("spend.jsonl"), 5000) if e.get("feature") == feature and e.get("usd")
-              and e.get("runs")][-20:]
+    recent = _recent_runs(feature)
     per = sum(e["usd"] for e in recent) / sum(e["runs"] for e in recent) if recent else fallback
     return round(per * runs, 4)
 

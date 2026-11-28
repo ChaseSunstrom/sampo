@@ -138,6 +138,15 @@ class SizedDeadline(unittest.TestCase):
         self.assertIn("--timeout 6000", cli.deadline_line(600, 3000, None))
         self.assertIn("--timeout 1200", cli.deadline_line(600, 540, None))
 
+    def test_deadline_detail_names_the_classes_still_running_and_the_slowest_finished(self):  # T-4253: a bare timeout named none
+        rec = {"classes": 5, "classes_not_run": 2, "not_run": ["tests.test_b.B", "tests.test_c.C"],
+               "failed": [{"class": "tests.test_a.A", "test": "", "first": "still running at the run's deadline (600s in): killed"}],
+               "slow": [["test_d.D", 41.0], ["test_e.E", 12.0]]}
+        line = cli.deadline_line(600, 600, rec)
+        self.assertIn("still running: tests.test_a.A", line)
+        self.assertIn("slowest finished: test_d.D 41s, test_e.E 12s", line)
+        self.assertIn("not run: tests.test_b.B, tests.test_c.C", line)
+
     def test_the_limit_is_sized_from_the_estimate_never_under_the_fixed_one(self):
         need = {"seconds": 6000.0, "known": 1100, "slots": 8}  # a 1,100-class selection: 750 s of wall on 8 slots
         sized = cli.sized_limit(600.0, need)
@@ -147,6 +156,76 @@ class SizedDeadline(unittest.TestCase):
         self.assertIsNone(cli.sized_limit(None, need), "no limit stays no limit")
         self.assertLessEqual(cli.sized_limit(600.0, {"seconds": 10 ** 7, "known": 9, "slots": 1}),
                              train.CHECK_WALL_S, "never past the wall the accept runner kills at")
+
+
+class HoldProgress(unittest.TestCase):
+    """T-4479: sampo check --hold wrote nothing until it exited; a builder waiting 25 minutes saw no line. Now one line
+    per class as it finishes (run.py), and the command's output streams line by line to the caller as it arrives."""
+
+    def test_hold_progress_one_line_per_finished_class(self):
+        import concurrent.futures as cf
+        import io
+        done = []
+        for _ in range(3):
+            f = cf.Future()
+            f.set_result(("x", 0, "passed", "", 2.0))
+            done.append(f)
+        pairs = [("test_a.One", done[0]), ("test_a.Two", done[1]), ("test_b.Three", done[2])]
+        out = io.StringIO()
+        runpy.progress_lines(pairs, lambda j: j.split(".")[0], out)
+        lines = out.getvalue().splitlines()
+        self.assertEqual(len(lines), 2, lines)  # two classes: test_a (two jobs, one line) and test_b
+        self.assertTrue(all(l.startswith("run.py: progress: ") for l in lines), lines)
+        self.assertIn("2 of 2 classes finished", lines[-1])
+
+    def test_hold_progress_echo_streams_each_line_and_keeps_the_output(self):
+        from sampo import core
+        got = []
+        with tempfile.TemporaryDirectory() as d:
+            code, out = core.run_command(d, "printf 'one\\n'; printf 'two\\n'", timeout=60, echo=got.append)
+        self.assertEqual(code, 0)
+        self.assertEqual(out, "one\ntwo\n")
+        self.assertEqual(got, ["one\n", "two\n"])
+
+    def test_hold_progress_echo_run_past_its_timeout_keeps_the_lines_read(self):
+        from sampo import core
+        got = []
+        with tempfile.TemporaryDirectory() as d:
+            code, out = core.run_command(d, "echo first; sleep 30", timeout=2, echo=got.append)
+        self.assertEqual(code, 124)
+        self.assertEqual(got, ["first\n"])
+        self.assertIn("first", out)
+        self.assertIn("timed out after 2s", out)
+
+    def test_hold_progress_echo_run_whose_background_child_keeps_the_pipe_is_not_green(self):
+        from sampo import core
+        with tempfile.TemporaryDirectory() as d:
+            code, out = core.run_command(d, "echo first; sleep 60 &", timeout=60, echo=lambda line: None)
+        self.assertEqual(code, 124, "the output was cut short by a held pipe: never judged green")
+        self.assertIn("first", out)
+        self.assertIn("pipe stayed open", out)
+
+    def test_hold_progress_passes_only_the_progress_lines_to_stderr(self):
+        import contextlib
+        import io
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            cli._hold_progress("run.py: progress: 1 of 2 classes finished\n")
+            cli._hold_progress("ordinary test output\n")
+        self.assertEqual(err.getvalue(), "run.py: progress: 1 of 2 classes finished\n")
+
+
+class ShortRunDeadline(unittest.TestCase):
+    def test_short_run_deadline_stops_a_run_of_two_classes_near_100_s(self):  # T-4262: the Bash tool kills at 120 s
+        self.assertEqual(runpy.default_deadline(1, 75), 100)
+        self.assertEqual(runpy.default_deadline(2, 75), 100)
+        self.assertEqual(runpy.default_deadline(0, 75), 100)
+        self.assertEqual(runpy.default_deadline(3, 75), 600, "a bigger run keeps the 8-timer default, at least 600 s")
+        self.assertEqual(runpy.default_deadline(3, 200), 1600)
+        self.assertLess(runpy.SHORT_RUN_S, 120)
+
+    def test_short_run_deadline_says_how_to_rerun_it_longer(self):
+        self.assertEqual(runpy.rerun_hint(100), "run.py: rerun with --deadline 200 to let the classes it stopped finish (T-4262)\n")
 
 
 if __name__ == "__main__":

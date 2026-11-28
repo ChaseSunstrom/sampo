@@ -2762,3 +2762,18 @@ class SessionSlots(ForemanTestCase):
             with self.subTest(text=text[:40]):
                 script = f"import json\nprint(json.dumps({{'event': 'error', 'text': {text!r}}}))\n"
                 self.assertIsNone(self.arm(script, {"base_url": "http://h/v1"})["error"])
+
+
+class ExamReserve(ForemanTestCase):
+    def test_exam_reserve_follows_recent_costs_beyond_the_last_5000_ledger_lines(self):
+        # T-3984: plain sessions cost 0.006 to 0.135, but a busy ledger's exam records sat past the last 5000 lines, so the
+        # reserve fell back to a flat 0.50 per scenario and blocked the ladder A/B at the cap
+        from sampo import budget as bud
+        path = bud._path("spend.jsonl")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        rows = [{"feature": "exam-arm", "usd": 0.02, "runs": 1, "day": "2026-11-20"} for _ in range(20)]
+        rows += [{"feature": "oracle", "usd": 0.001, "runs": 1, "day": "2026-11-28"} for _ in range(6000)]
+        with open(path, "w") as f:
+            f.write("".join(json.dumps(r) + "\n" for r in rows))
+        self.assertAlmostEqual(bud.estimate("exam-arm", 1, fallback=0.5), 0.02)
+        self.assertEqual(bud.estimate("never-ran", 2, fallback=0.5), 1.0)  # no history: the fallback still holds

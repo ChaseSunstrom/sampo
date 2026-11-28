@@ -70,6 +70,16 @@ class Budget(ForemanTestCase):
         self.assertAlmostEqual(bud.estimate("research", 3, fallback=9), 0.9)
         self.assertEqual(bud.estimate("never-ran", 2, fallback=0.5), 1.0)
 
+    def test_a_torn_ledger_line_in_the_window_does_not_end_the_estimate_search(self):
+        # 30 runs of research sit before 5,000 other lines, one of them torn: the window reads 5,000 lines, not fewer
+        path = os.path.join(c.state_dir(), "spend.jsonl")
+        rows = [json.dumps({"feature": "research", "usd": 0.2, "runs": 1}) for _ in range(30)]
+        rows += [json.dumps({"feature": "other", "usd": 0.01, "runs": 1}) for _ in range(4999)]
+        rows.insert(4000, '{"feature": "oth')  # a torn line
+        with open(path, "w") as f:
+            f.write("\n".join(rows) + "\n")
+        self.assertAlmostEqual(bud.estimate("research", 1, fallback=9), 0.2, 3)
+
     def test_caps_halve_when_weekly_usage_is_high(self):
         bud.set_caps(day=10, run=8)
         folder = os.path.join(c.state_dir(), "sessions")

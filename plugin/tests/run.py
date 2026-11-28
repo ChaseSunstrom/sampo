@@ -2000,6 +2000,18 @@ def joined_note(joined, own):
             f"({shown}: {sum(own.get(c, 0) for c in joined)} of this run's tests)")
 
 
+def selection_digest(ids):
+    """T-4446: the identity of the tests a run selected from one class (its test ids, sorted, hashed): a -k or a
+    test name can pick part of a class, so two runs' greens for one class are the same result only for the same ids."""
+    return hashlib.sha1("\n".join(sorted(ids)).encode("utf-8", "surrogateescape")).hexdigest()[:24]
+
+
+def run_ok(failed, cpu_red, total, skip, joined, ended):
+    """T-4446: the run record's ok: a run whose every class was joined (another run's green) is green too, as its exit
+    code and its OK line say; nothing red and something ran, from the cache or the join."""
+    return not failed and not cpu_red and bool(total or skip or joined) and not ended
+
+
 class Joins:
     """T-4267 (part A of T-4266): two runs never run one test class on the same inputs at once. A class's inputs
     identity is the digest, on this tree, of the paths its newest cache record read (ident: class -> digest; a class
@@ -2018,8 +2030,10 @@ class Joins:
     what is older than SWEEP_S. Two waiters replacing one stale marker at once can both run the class: a duplicate,
     never a wrong result."""
 
-    def __init__(self, cache, ident, value, owner, jobs, times, want=None, paths=None, read=None, fresh=None, t0=None):
+    def __init__(self, cache, ident, value, owner, jobs, times, want=None, paths=None, read=None, fresh=None, t0=None,
+                 ids=None):
         self.cache, self.ident, self.value, self.owner, self.times, self.want = cache, ident, value, owner, times, want
+        self.ids = ids or {}  # T-4446: class -> selection_digest of the tests this run selected from it
         # paths: class -> what its newest record read (ident digests them); read(jobs): the sorted paths those jobs
         # read in this run, None when nothing recorded it (without read: the record's); fresh(): the tree's values
         # now, None when it can't be read (without fresh: nothing to read again)
@@ -2069,6 +2083,8 @@ class Joins:
         if not isinstance(n, int) or isinstance(n, bool) or not self._fit(c, n):
             return None
         if not isinstance(read, list) or not all(isinstance(p, str) for p in read) or not isinstance(m.get("sum"), str):
+            return None
+        if m.get("ids") != self.ids.get(c):  # T-4446: another selection of the class (same count, other tests)
             return None
         return n if digest(read, self.value) == m["sum"] else None
 
@@ -2134,7 +2150,8 @@ class Joins:
                 self._say(c, "red")
                 return
             cpu = class_cpu(rs, self.owner).get(c)
-            self.pend[c] = {"n": sum(r[3] for r in rs), "read": read, **({"cpu": cpu} if cpu else {})}
+            self.pend[c] = {"n": sum(r[3] for r in rs), "read": read, "ids": self.ids.get(c),
+                            **({"cpu": cpu} if cpu else {})}
             later = self.fresh is not None and self.flusher is None
             if later:
                 self.flusher = threading.Thread(target=self._later, daemon=True)
@@ -2165,7 +2182,7 @@ class Joins:
                     if c not in self.made:  # closed meanwhile
                         continue
                     if same:
-                        self._say(c, "green", n=d["n"], sum=total, **({"cpu": d["cpu"]} if "cpu" in d else {}),
+                        self._say(c, "green", n=d["n"], sum=total, ids=d["ids"], **({"cpu": d["cpu"]} if "cpu" in d else {}),
                                   **({} if d["read"] == self.paths.get(c, []) else {"paths": d["read"]}))
                     else:
                         self._say(c, "red")
@@ -3218,6 +3235,38 @@ def ended_stop(r):
     return bool(ENDED) and _last_line(r).startswith(f"run.py: {r[0]} still running when the run was {ENDED_TEXT} ")
 
 
+SHORT_RUN_S, SHORT_RUN_CLASSES = 100, 2  # T-4262: under the Bash tool's 120 s limit, which killed such runs with no output
+
+
+def default_deadline(classes, cap):
+    """T-4262: the deadline a run gets when none is asked for: 8 class timers, at least 600 s; a run of at most two
+    classes gets SHORT_RUN_S, so it finishes or says what it did inside the harness's limit (its output is kept)."""
+    return SHORT_RUN_S if classes <= SHORT_RUN_CLASSES else max(8 * cap, 600)
+
+
+def progress_lines(pairs, owner, out):
+    """T-4479: one line as each class finishes (its last job's: 'run.py: progress: N of M classes finished'), so a
+    caller that streams the run sees it move; the results themselves keep their order (the caller reads them after)."""
+    jobs = {f: j for j, f in pairs}
+    left = {}
+    for j, _ in pairs:
+        left[owner(j)] = left.get(owner(j), 0) + 1
+    secs, done = {}, 0
+    for fut in concurrent.futures.as_completed(jobs):
+        c = owner(jobs[fut])
+        secs[c] = secs.get(c, 0.0) + fut.result()[4]
+        left[c] -= 1
+        if left[c] == 0:
+            done += 1
+            out.write(f"run.py: progress: {done} of {len(left)} classes finished (last: {c}, {secs[c]:.0f} s)\n")
+            out.flush()
+
+
+def rerun_hint(deadline):
+    """T-4262: the line a stopped run without --deadline prints: the flag that lets the classes it cut finish."""
+    return f"run.py: rerun with --deadline {2 * deadline} to let the classes it stopped finish (T-4262)\n"
+
+
 def deadline_stop(r):
     """T-1809 (T-4399: matched on the last line, as ended_stop is): whether the run's --deadline killed this class."""
     return _last_line(r).startswith(f"run.py: {r[0]} still running at the run's deadline ")
@@ -3751,7 +3800,9 @@ def _suite(a):
     cap = round(a.timeout * busy)  # a loaded host's class runs slower; the deadline still clamps
     # T-3338 review: --deadline, else the gate's (core.run_command sets FM_RUN_DEADLINE under its own timeout), else
     # 8 class timers: the scaled timers never outlast the caller's, so a kill names the class
-    dl = a.deadline if a.deadline is not None else int(os.environ.get("FM_RUN_DEADLINE") or 0) or max(8 * cap, 600)
+    dl = a.deadline if a.deadline is not None else int(os.environ.get("FM_RUN_DEADLINE") or 0) \
+        or default_deadline(len({owner(j) for j in todo}), cap)
+    unasked = a.deadline is None and not os.environ.get("FM_RUN_DEADLINE")  # T-4262: the run's own default, not asked for
     a.deadline, end = dl, t0 + dl
     # T-3541: the whole suite (the gate: no names, -k or -p) waits for any other on the machine, at most half its deadline
     slot = suite_slot(t0 + dl / 2, suite_rank(origin)) if not (a.names or a.k or a.p) else contextlib.nullcontext()
@@ -3772,7 +3823,8 @@ def _suite(a):
             again = tree()
             return values(*again[:2]) if again and again[0] == got[0] else None
         joins = Joins(cache, ident, value, owner, todo, times, {c: len(parts.get(c, ())) for c in ident},
-                      {c: recs[c][0][2] for c in ident}, read, fresh, t0)
+                      {c: recs[c][0][2] for c in ident}, read, fresh, t0,
+                      ids={c: selection_digest(parts.get(c, ())) for c in ident})  # T-4446: which tests, not how many
     with slot, burn(a.load), concurrent.futures.ThreadPoolExecutor(max(1, a.j)) as ex:
         told, told_lock = set(), threading.Lock()  # T-4269: the known-red classes whose second red was said (once each)
 
@@ -3789,7 +3841,10 @@ def _suite(a):
                 sys.stderr.write(f"run.py: known red again: {f['class']}{'.' + f['test'] if f['test'] else ''}"
                                  f"{': ' + f['first'] if f['first'] else ''}\n")
             return r
-        results = list(ex.map(go, todo))
+        futs = [(j, ex.submit(go, j)) for j in todo]
+        if _env("FM_RUN_PROGRESS"):  # T-4479: a held run (sampo check --hold) prints a line as each class finishes
+            progress_lines(futs, owner, sys.stderr)
+        results = [f.result() for _, f in futs]
         if joins:
             theirs = joins.deferred()
             results = [r for r in results if r[2] != DEFERRED]
@@ -3936,18 +3991,24 @@ def _suite(a):
             sel = " ".join(sys.argv[1:]) + (f" (left out: {', '.join(sorted(skipped()))})" if skipped() else "")
             end_tree = end_tree or (tree() if rtree else None)  # the tree after the run: a test may leave a file
             ents = fail_entries(real, owner, cpu_red)
-            ents = safe_entries(ents, _redactor() if any(e["text"] or e["first"] for e in ents if not e.get("own")) else None)
+            red = _redactor()
+            ents = safe_entries(ents, red if any(e["text"] or e["first"] for e in ents if not e.get("own")) else None)
+            # T-4446: argv and the selection hold a test name or a token pasted by mistake: through the redactor, or not kept
+            shown = (lambda s: red(s) if red else "")
             made = {"at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "t": round(time.time(), 3),
                     "worktree": where[0], "tree": tree_id(rtree[1]) if rtree else "",
                     "tree_end": tree_id(end_tree[1]) if end_tree else "", "run_id": run_id or "",
-                    "argv": sys.argv[1:], "whole": entire, "selection": "" if entire else sel.strip(),
-                    "ok": not failed and not cpu_red and bool(total or skip or joined) and not ENDED, "ran": total,
+                    "argv": [shown(x) for x in sys.argv[1:]], "whole": entire,
+                    "selection": "" if entire else shown(sel.strip()),
+                    "ok": run_ok(failed, cpu_red, total, skip, joined, ENDED), "ran": total,  # T-4446: joined is green
                     "cached": sum(skip.values()), "joined": len(joined),  # T-5557: a run whose every class was joined is green
                     "n_failed": len(names), "n_not_run": len(stopped), **slot_fields(t0, time.time()),
                     "classes": len({owner(r[0]) for r in results}),  # T-4491: the deadline line says 'N of M classes ran'
                     "classes_not_run": len({owner(r[0]) for r in stopped}),
                     "failed": ents[:FAILS_MAX],
                     "not_run": [r[0] for r in stopped][:NOT_RUN_MAX],
+                    # T-4253: the slowest finished classes, named on the deadline line with the still-running ones
+                    "slow": [[r[0], round(r[4], 1)] for r in sorted(results, key=lambda r: -r[4])[:3]],
                     "origin": origin, "cpu_s": round(spent, 2), "saved_cpu_s": round(saved, 2),  # T-6006
                     "reused": sorted(skip)[:NAMED_MAX * 8]}
             if rtree:  # T-4269: what each red class read, so a later run on the same inputs knows it red; and the flaky ones
@@ -3970,6 +4031,8 @@ def _suite(a):
     if stopped:
         sys.stderr.write(f"not run ({ENDED_TEXT if ENDED else 'deadline'}): {len(stopped)}\n"
                          + "".join(f"  not run class: {r[0]}\n" for r in stopped))
+        if unasked and not ENDED:  # T-4262: the rerun line a short run's default needs
+            sys.stderr.write(rerun_hint(a.deadline))
     if ENDED:  # T-4399: the exit code says how the run ended (143 SIGTERM, 130 SIGINT, as the shell's own), never 124
         return 128 + ENDED[0]
     # T-2944: stopped at its own deadline with nothing really failed: exit 124 and say so last, so a caller (the
