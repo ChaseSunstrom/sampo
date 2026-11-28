@@ -10,6 +10,7 @@
 - **Moons at scale.** `sampo moons grow` fills a grid of 10,000 candidate moons, and a cheap-first funnel (dedupe, kill test, tier, novelty) and families cut them down to the few worth a moon page.
 
 ### Everything else
+- Kalevala gains `sampo.levelcache`, a (setup, scenario) result cache that never reruns a graded pair, with a geometric level budget (each level a fixed fraction of the one below, total under twice the top level) and a tick rule of once per several rounds of the level below (T-5043).
 - The queue runner waits up to 5 minutes for the project lock instead of 5 seconds, so a land holding it no longer stops the runner and every live builder (T-7195).
 - Lens reviewers fail closed on refused reads: a denied Read or Grep is retried once, then a failed run; a bare changes-needed is repaired; embedded audits files are labelled (T-7418).
 - The lane pilot's fix-round cap now survives a re-exec or a new sweep: the rounds and the USD cap a lane already spent are read back from the ledger, not reset (T-7144).
