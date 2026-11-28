@@ -12098,6 +12098,11 @@ def _build_parser(only=None):
     s.add_argument("--sequences", action="store_true", help="routines of 3-6 calls the sessions repeat (main and "
                                                             "subagents, and the event log), ranked by calls saved (T-3921)")
     s.add_argument("--days", type=float, help="--sequences: the window, in days, above 0 and at most 3650 (default 7)")
+    s.add_argument("--all-projects", dest="all_projects", action="store_true",
+                   help="every project's transcripts in one report: failed calls by tool and error, interrupted turns, "
+                        "API errors and routines of 3-5 calls (T-6388); --days is the window")
+    s.add_argument("--file", action="store_true", help="--all-projects: a task per failure class and routine seen in "
+                                                       "2+ sessions, and a cardmine request per routine (T-6388)")
 
     s = add("misses", lazy("sampo.selfaware", "cmd_misses"), tier=("Reports", 1032),
             help="what the user had to point out: logged misses by class and per day (T-3126)")

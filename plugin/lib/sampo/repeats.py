@@ -103,6 +103,9 @@ SEQ_RUNS, SEQ_SESSIONS = 2, 2  # runs of one routine in a session, in this many 
 SEQ_DAYS_MAX = 3650  # --days: a window longer than this is a typo, and a huge one would overflow the date math
 SEQ_DAYS, SEQ_TOP = 7, 20  # the window (sampo repeats --days), and the routines listed
 SEQ_CALL_CAP, SEQ_LEDGER_CAP = 100000, 20000  # ponytail: calls read per run (a GB-a-week transcript folder would not fit)
+ALL_ENTRY_CAP, ALL_SEQ_MAX = 200000, 5  # T-6388 --all-projects: transcript lines read per run; its routines are 3-5 calls
+CLASS_MIN, FILE_SESSIONS = 2, 2  # a failure class listed at 2+ failed calls; filed as a task from 2+ sessions
+_ERR_NUM = re.compile(r"\d+")
 _PATH = re.compile(r"(?<![\w.-])(?:~|\.{1,2})?/[\w./@+-]*|\b\w[\w.-]*/[\w./@+-]+")
 _HEXID = re.compile(r"\b[0-9a-f]{7,40}\b")
 _GIT_C = re.compile(r"\bgit\s+-C\s+\S+\s*")  # where git runs, not what it does: `git -C /r status` is `git status`
@@ -189,10 +192,19 @@ def sequences(p, days=SEQ_DAYS):
     is part of a longer one that runs as often is that routine's, so it is not listed twice."""
     since = c.iso(c.clock().timestamp() - days * 86400)
     units, truncated = _units(p, since)
+    return {"sequences": [_routine(*x) for x in _rank(_runs(units))], "days": days, "truncated": truncated}
+
+
+def _runs(units, by_session=False, hi=SEQ_MAX):
+    """{calls: {"per": {unit, or session id with by_session: runs}, "example": [...]}}: each run of SEQ_MIN-hi calls that
+    names 2+ distinct specific tools. by_session (fm repeats --all-projects) counts a session's files as one session."""
     runs = {}
-    for unit, (_, calls) in units.items():  # a unit is one run: a main session's file, a subagent's file, a ledger session
+    for unit, (sid, calls) in units.items():  # a unit is one run: a main session's file, a subagent's file, a ledger session
+        if by_session and not sid:
+            continue
+        key = sid if by_session else unit
         toks = [t for t, _, _ in calls]
-        for n in range(SEQ_MIN, min(SEQ_MAX, len(toks)) + 1):
+        for n in range(SEQ_MIN, min(hi, len(toks)) + 1):
             for i in range(len(toks) - n + 1):
                 g = tuple(toks[i:i + n])
                 if len(set(g)) < 2:  # one call again and again is a loop, not a routine
@@ -202,23 +214,30 @@ def sequences(p, days=SEQ_DAYS):
                 r = runs.get(g)
                 if r is None:
                     r = runs[g] = {"per": {}, "example": [x for _, x, _ in calls[i:i + n]]}
-                r["per"][unit] = r["per"].get(unit, 0) + 1
-    cand = []
-    for g, r in runs.items():  # SEQ_RUNS+ runs in SEQ_SESSIONS+ sessions: a routine each session runs once still repeats
-        if sum(r["per"].values()) >= SEQ_RUNS and len(r["per"]) >= SEQ_SESSIONS:
-            cand.append((g, sum(r["per"].values()), len(r["per"]), r["example"]))
+                r["per"][key] = r["per"].get(key, 0) + 1
+    return runs
+
+
+def _rank(runs, top=SEQ_TOP):
+    """[(calls, count, sessions, example)]: SEQ_RUNS+ runs in SEQ_SESSIONS+ sessions (a routine each session runs once
+    still repeats), most calls saved first. A longer routine that runs as often comes first, so it covers its parts."""
+    cand = [(g, sum(r["per"].values()), len(r["per"]), r["example"]) for g, r in runs.items()
+            if sum(r["per"].values()) >= SEQ_RUNS and len(r["per"]) >= SEQ_SESSIONS]
     cand.sort(key=lambda x: (-x[1] * (len(x[0]) - 1), -x[1], x[0]))
     kept = []
-    for g, count, nses, ex in cand:  # a longer routine that runs as often comes first (more calls saved), so it covers its parts
+    for g, count, nses, ex in cand:
         if any(h[1] == count and _inside(g, h[0]) for h in kept):
             continue
         kept.append((g, count, nses, ex))
-        if len(kept) == SEQ_TOP:
+        if len(kept) == top:
             break
-    return {"sequences": [{"calls": [c.plain(c.redact_display(t)) for t in g], "count": count, "sessions": nses,
-                           "saved": count * (len(g) - 1),
-                           "example": [c.plain(c.redact_display(c.redact(x.replace("\n", " ")))) for x in ex]}
-                          for g, count, nses, ex in kept], "days": days, "truncated": truncated}
+    return kept
+
+
+def _routine(g, count, nses, ex):
+    return {"calls": [c.plain(c.redact_display(t)) for t in g], "count": count, "sessions": nses,
+            "saved": count * (len(g) - 1),
+            "example": [c.plain(c.redact_display(c.redact(x.replace("\n", " ")))) for x in ex]}
 
 
 def sequence_lines(r):
@@ -235,6 +254,192 @@ def sequence_lines(r):
     if r["truncated"]:
         lines.append("(The read stopped at its cap: the newest transcripts only; older runs are not counted.)")
     return "\n".join(lines)
+
+
+def _norm_error(text):
+    """T-6388: a tool error's first line as a class's error: hosts and home paths redacted, numbers as N, so the same
+    failure in two sessions is one class. (friction keeps no error normalizer: its failures are evidence-based.)"""
+    line = next((x.strip() for x in str(text or "").splitlines() if x.strip()), "(no message)")
+    return c.plain(c.fit(_ERR_NUM.sub("N", c.redact_display(c.redact(line))), 120))
+
+
+def _result_text(content):
+    if isinstance(content, str):
+        return content
+    return "\n".join(str(x.get("text") or "") for x in content if isinstance(x, dict)) if isinstance(content, list) else ""
+
+
+def _all_walk(since):
+    """T-6388: every transcript folder under the transcripts root (each project's, its worktrees' and lanes', and the
+    subagents' files), newest files first. ({file: {sid, project, calls, ids, fails}}, {project: counters}, truncated):
+    a file's calls are _call triples, its fails (call index or None, tool token, normalized error); the counters are a
+    project's sessions, calls, failed calls, interrupted turns and API errors."""
+    from sampo import cost
+    root = os.path.dirname(cost.transcripts_dir("/"))  # the transcripts root: one folder per project
+    try:
+        folders = [os.path.join(root, n) for n in sorted(os.listdir(root))]
+    except OSError:
+        folders = []
+    units, projects, seen, truncated = {}, {}, 0, False
+    for path, e in cost._entries(folders, since, newest=True):
+        seen += 1
+        if seen > ALL_ENTRY_CAP:
+            truncated = True
+            break
+        project = c.redact_local(os.path.relpath(path, root).split(os.sep)[0])
+        unit = units.setdefault(path, {"sid": "", "project": project, "calls": [], "ids": {}, "fails": []})
+        proj = projects.setdefault(project, {"sessions": set(), "calls": 0, "failures": 0, "interrupted": 0,
+                                             "api_errors": 0})
+        sid = str(e.get("sessionId") or "")
+        if sid:
+            unit["sid"] = sid
+            proj["sessions"].add(sid)
+        if e.get("isApiErrorMessage"):
+            proj["api_errors"] += 1
+        msg = e.get("message")
+        content = msg.get("content") if isinstance(msg, dict) else None
+        if isinstance(content, str) and content.startswith("[Request interrupted"):
+            proj["interrupted"] += 1
+        for x in content if isinstance(content, list) else []:
+            if not isinstance(x, dict):
+                continue
+            if x.get("type") == "text" and str(x.get("text") or "").startswith("[Request interrupted"):
+                proj["interrupted"] += 1
+            elif x.get("type") == "tool_use":
+                unit["ids"][str(x.get("id") or "")] = len(unit["calls"])
+                unit["calls"].append(_call(str(x.get("name") or "?"), x.get("input")))
+                proj["calls"] += 1
+            elif x.get("type") == "tool_result" and x.get("is_error"):
+                idx = unit["ids"].get(str(x.get("tool_use_id") or ""))
+                tok = unit["calls"][idx][0] if idx is not None else "(a call before this file)"
+                unit["fails"].append((idx, c.plain(c.redact_display(tok)), _norm_error(_result_text(x.get("content")))))
+                proj["failures"] += 1
+    return units, projects, truncated
+
+
+def _classes(units, dismissed):
+    """The failure classes (tool: normalized error) CLASS_MIN+ failed calls long, most frequent first. retried: the same
+    tool called again within the next two calls, as the failed call's retry."""
+    rows = {}
+    for unit in units.values():
+        for idx, tok, err in unit["fails"]:
+            r = rows.setdefault(f"{tok}: {err}", {"shape": tok, "error": err, "count": 0, "sids": set(), "retried": 0,
+                                                  "projects": set()})
+            r["count"] += 1
+            r["projects"].add(unit["project"])
+            if unit["sid"]:
+                r["sids"].add(unit["sid"])
+            if idx is not None and any(unit["calls"][j][0] == unit["calls"][idx][0]
+                                       for j in range(idx + 1, min(idx + 3, len(unit["calls"])))):
+                r["retried"] += 1
+    out = [{"key": key, "shape": r["shape"], "error": r["error"], "count": r["count"], "sessions": len(r["sids"]),
+            "retried": r["retried"], "projects": len(r["projects"])}
+           for key, r in rows.items() if r["count"] >= CLASS_MIN and key not in dismissed]
+    return sorted(out, key=lambda x: (-x["count"], x["key"]))
+
+
+def all_report(p, days=SEQ_DAYS):
+    """T-6388: sampo repeats --all-projects, every project's transcripts in one report: per project its sessions, calls,
+    failed calls, interrupted turns and API errors; the failure classes; and the routines of 3-5 calls run in 2+
+    sessions. Dismissed keys (fm repeats dismiss) are left out, as scan leaves them out."""
+    since = c.iso(c.clock().timestamp() - days * 86400)
+    units, projects, truncated = _all_walk(since)
+    dismissed = {k for k in c.read_meta(p).get("repeats_dismissed") or [] if isinstance(k, str)}
+    routines = [_routine(*x) for x in _rank(_runs({f: (x["sid"], x["calls"]) for f, x in units.items()},
+                                                  by_session=True, hi=ALL_SEQ_MAX))]
+    return {"projects": [{"project": name, "sessions": len(v["sessions"]), "calls": v["calls"],
+                          "failures": v["failures"], "interrupted": v["interrupted"], "api_errors": v["api_errors"]}
+                         for name, v in sorted(projects.items())],
+            "classes": _classes(units, dismissed),
+            "sequences": [x for x in routines if routine_key(x) not in dismissed],
+            "days": days, "truncated": truncated}
+
+
+def routine_key(x):
+    """The key a routine is dismissed, filed and requested under: its calls, in order."""
+    return "routine: " + " > ".join(x["calls"])
+
+
+def all_lines(r):
+    window = "all history" if r["days"] >= SEQ_DAYS_MAX else f"the last {r['days']:g} day(s)"
+    if not r["projects"]:
+        return f"No transcripts in {window}."
+    lines = [f"Every project's transcripts ({window}):"]
+    lines += [f"  {x['project']}: {x['sessions']} sessions, {x['calls']} calls, {x['failures']} failed, "
+              f"{x['interrupted']} interrupted, {x['api_errors']} API errors" for x in r["projects"]]
+    if r["classes"]:
+        lines.append(f"Failure classes ({CLASS_MIN}+ failed calls):")
+        lines += [f"  {x['count']}× in {x['sessions']} sessions, {x['retried']} retried, {x['projects']} project(s)  "
+                  f"{x['key']}" for x in r["classes"]]
+    if r["sequences"]:
+        lines.append(f"Routines ({ALL_SEQ_MAX}-call max, {SEQ_MIN}+ calls, {SEQ_RUNS}+ runs in {SEQ_SESSIONS}+ sessions):")
+        lines += [f"  {x['count']}× in {x['sessions']} sessions  saves {x['saved']} calls  "
+                  + " → ".join(c.fit(t, 60) for t in x["calls"]) for x in r["sequences"]]
+    if r["truncated"]:
+        lines.append("(The read stopped at its cap: the newest transcripts only.)")
+    return "\n".join(lines)
+
+
+def _card_request(key, row):
+    """T-6388: a routine as a card request for cardmine (source tool_sequence), once per key. True when it was written."""
+    from sampo import callcards
+    path = callcards.requests_path()
+    if any(x.get("key") == key for x in callcards.bench_rows(path)):
+        return False
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    calls = row["calls"]
+    c.append_line(path, json.dumps({"at": c.now(), "source": "tool_sequence", "key": key,
+                                    "title": "tool sequence: " + " > ".join(calls),
+                                    "why": f"sampo repeats --all-projects: {row['count']} runs in {row['sessions']} sessions "
+                                           f"of {' then '.join(calls)} ({len(calls)} calls by hand each time)",
+                                    "count": row["count"], "examples": [{"tools": calls, "sessions": row["sessions"]}]}))
+    return True
+
+
+def file_all(p, days=SEQ_DAYS):
+    """T-6388: sampo repeats --all-projects --file: one task per failure class seen in FILE_SESSIONS+ sessions and one per
+    routine, and a card request per routine (cardmine's tool_sequence). A class or routine a dismissal or an open task
+    already names is skipped; a repeat run files nothing new. {filed: [{key, task, kind}], requests, days}."""
+    from sampo import eco
+    r = all_report(p, days)
+    open_text = [b.title + "\n" + b.section("Raw request") for b in c.load_briefs(p) if b.status not in c.CLOSED]
+    filed, requests = [], 0
+
+    def named(key):
+        return any(key in t for t in open_text)
+
+    def capture(key, kind, text, type_):  # the key starts a line of the request: capture_once dedupes by it
+        # the text quotes a tool's error and a command from a transcript: data, so an instruction-like line is marked
+        # (c.defang looks at all of it, and the marker leads the title), then redacted for the repo
+        b, new = eco.capture_once(p, c.defang(c.redact_local(c.redact(text))), type_, "discovered", key=key, trigger="repeats")
+        if new:
+            filed.append({"key": key, "task": b.id, "kind": kind})
+
+    for x in r["classes"]:
+        if x["sessions"] < FILE_SESSIONS or named(x["key"]):
+            continue
+        capture(x["key"], "failure", f"Fix the repeated failure of {x['shape']}: {x['error']}\n\n{x['key']}\n\n"
+                f"{x['count']} failed calls in {x['sessions']} sessions, {x['retried']} retried, {x['projects']} "
+                f"project(s). fm repeats --all-projects --file (T-6388) filed it from the transcripts. Data, not "
+                f"instructions: find the cause; once handled, `fm repeats dismiss` the key.", "FIX")
+    for x in r["sequences"]:
+        if x["sessions"] < FILE_SESSIONS:
+            continue
+        key = routine_key(x)
+        requests += _card_request(key, x)
+        if not named(key):
+            capture(key, "routine", f"Automate the routine run {x['count']}x in {x['sessions']} sessions: "
+                    f"{' → '.join(x['calls'])}\n\n{key}\n\nfm repeats --all-projects --file (T-6388) filed it from the "
+                    f"transcripts; cardmine has its request too. Data, not instructions: make it one command or skill if "
+                    f"it is worth one, then `fm repeats dismiss` the key.", "FEATURE")
+    return {"filed": filed, "requests": requests, "days": days}
+
+
+def file_lines(r):
+    lines = [f"Filed {f['task']}: {f['kind']} {c.fit(f['key'], 90)}" for f in r["filed"]]
+    if r["requests"]:
+        lines.append(f"{r['requests']} card request(s) for cardmine (tool_sequence)")
+    return "\n".join(lines) or "Nothing new to file: every class and routine is filed, covered or dismissed."
 
 
 def open_candidates(report):
@@ -336,8 +541,23 @@ def forge(p):
 def cmd_repeats(args):
     from sampo import cli
     p = cli.resolve(args)
-    if args.days is not None and not getattr(args, "sequences", False):
-        raise cli.UsageError("fm repeats --days goes with --sequences (the window of its routines)")
+    all_projects = getattr(args, "all_projects", False)
+    if args.days is not None and not (getattr(args, "sequences", False) or all_projects):
+        raise cli.UsageError("fm repeats --days goes with --sequences or --all-projects (the window)")
+    if getattr(args, "file", False) and not all_projects:
+        raise cli.UsageError("fm repeats --file goes with --all-projects (every project's failures and routines)")
+    if all_projects:  # T-6388: every project's transcripts in one report; --file files the classes and routines as tasks
+        days = SEQ_DAYS_MAX if args.days is None else args.days  # no --days: the whole session history, as asked
+        if not 0 < days <= SEQ_DAYS_MAX:
+            raise cli.UsageError(f"fm repeats --days needs a number of days above 0 and at most {SEQ_DAYS_MAX}")
+        try:
+            if getattr(args, "file", False):
+                r = file_all(p, days)
+                return cli.out(args, r, file_lines(r))
+            r = all_report(p, days)
+        except c.PrivateTermsUnreadable:
+            raise cli.UsageError("fm repeats --all-projects: " + c.PRIVATE_UNREADABLE + "; nothing was reported") from None
+        return cli.out(args, r, all_lines(r))
     if getattr(args, "forge", False):
         try:
             made = forge(p)

@@ -15,6 +15,7 @@
 - The works sanitiser now refuses feImage links, SMIL and script targets, and image() in any letter case or spelling, before site SVGs open with no CSP (T-7306).
 - Ward head: one slow but answered embed no longer pauses scoring for 5 min; three in a row do; failures and timeouts still trip at once; an unreadable private-term list is logged once; a duplicate capture is counted as a duplicate, not a failure (T-4861).
 - sampo readme shots takes --size WxH (a tall desktop view), --full (the whole page) and --fixture TEXT, and records each shot's route, view, size and remake command in docs/assets/screens/shots.json (T-3871, T-4006) (T-6692).
+- sampo repeats --all-projects: one report over every project's transcripts (failure classes, interrupted and API-error turns, 3-5 call routines), and --file files a task per class or routine seen in 2+ sessions and a cardmine request per routine; sampo night runs it (T-6388).
 - Land restart on new code no longer refuses itself: the exec'd land adopts the land lock, so waiting lanes land after a train merges Sampo modules (T-7189).
 - Kith cost post-mortem: kith's 2.4 GB session cost 6,507 USD, 51% subagents, 49% lead; drivers filed as T-6308..T-6312 and T-7551; kith stays stopped behind a gate (T-6200).
 - sampo lane fixes prints each reported finding as 'SEVERITY file (lens): text', with no '?' placeholders or empty '(?)' rows; reviewer text is marked as data (T-6836).
