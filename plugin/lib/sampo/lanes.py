@@ -3058,7 +3058,7 @@ def resume(p, b, main, args, ended=False, recover=None, after=""):
                  {"path": path, "branch": branch if have else None, "forced": why or None, **(recover or {})})
     bus.release(p, b.id)  # T-1068: the fresh brief claims again
     return builder_brief(p, c.find_brief(p, b.id), args, resume_branch=branch if have else None, after=after, check=False,
-                         findings=found)
+                         findings=found, resumed=True)
 
 
 def _sides(p, b):
@@ -6962,7 +6962,8 @@ def close_already_true(p, b, main, green, tree, sha):
     return sha
 
 
-def builder_brief(p, b, args, resume_branch=None, after="", stacked=None, check=True, single=False, findings=None):
+def builder_brief(p, b, args, resume_branch=None, after="", stacked=None, check=True, single=False, findings=None,
+                  resumed=False):
     """T-0234: a self-contained brief for one S/M task worked by a sampo:fm-builder subagent in its own worktree
     (Agent isolation "worktree"; its `fm focus` binds the task there), and the Agent call that launches it. The main
     thread reviews the branch, merges it, refocuses the task here, re-runs its criteria and closes it."""
@@ -7352,10 +7353,14 @@ def builder_brief(p, b, args, resume_branch=None, after="", stacked=None, check=
     if esc:  # the Haiku builder failed two review rounds on this task: sonnet for the next one (local-first may still take it)
         chosen, route, probe = "sonnet", f"escalated to sonnet after {esc[1]} on this task's review (T-6101)", False
     local, fell = None, ""
-    if getattr(args, "model", None) == LOCAL:  # T-5884: a JARVIS profile that answers, else sonnet with the reason logged
+    # T-5906: a resumed or recovered lane briefed local stays local: its stopped run is relaunched as `sampo lane local`,
+    # never handed to a Claude agent (a lane the local run gave up on carries local_escalated, and takes the Claude path)
+    keep_local = resumed and b.meta.get("builder_model") == LOCAL and not b.meta.get("local_escalated")
+    if getattr(args, "model", None) == LOCAL or keep_local:  # T-5884: a JARVIS profile that answers, else sonnet with the reason logged
         local = local_profile(p)
         if local:
-            chosen, route, probe = LOCAL, f"--model local: sampo code on {local}", False
+            chosen, route, probe = LOCAL, (f"--model local: sampo code on {local}" if getattr(args, "model", None) == LOCAL
+                                           else f"resumed local run: sampo code on {local}"), False
         else:
             fell = "no JARVIS profile answers (none configured, its key unset, or its server is down)"
             chosen, route, probe = "sonnet", f"--model local fell back to sonnet: {fell}", False

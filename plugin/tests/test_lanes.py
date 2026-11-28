@@ -7157,7 +7157,8 @@ class LocalBuilder(ForemanTestCase):
         base = git("rev-parse", "HEAD").strip()
         with open(os.path.join(d, "made.txt"), "w", encoding="utf-8") as f:
             f.write("x\n")
-        run = mock.Mock(root=d, tid="T-9999", plan={"title": "Make the thing"}, worker=None, tokens=0, usd=None)
+        run = mock.Mock(root=d, tid="T-9999", plan={"title": "Make the thing"}, worker=None, usd=None, check_secs=None,
+                        first_red=None, turns=0, tokens=[0, 0], count={"first_edit": None})
         env = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}
         with mock.patch.dict(os.environ, env):
             smith._finish_lane(run, {"name": "jarvis"})
@@ -7178,7 +7179,8 @@ class LocalBuilder(ForemanTestCase):
 
     def finish(self, d):
         from sampo import smith
-        run = mock.Mock(root=d, tid="T-9999", plan={"title": "Make the thing"}, worker=None, tokens=0, usd=None)
+        run = mock.Mock(root=d, tid="T-9999", plan={"title": "Make the thing"}, worker=None, usd=None, check_secs=None,
+                        first_red=None, turns=0, tokens=[0, 0], count={"first_edit": None})
         env = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}
         with mock.patch.dict(os.environ, env):
             smith._finish_lane(run, {"name": "jarvis"})
@@ -7209,8 +7211,8 @@ class LocalBuilder(ForemanTestCase):
         self.finish(d)
         got = slanes.lane_trailers(d, base, "T-9999")
         self.assertEqual(got.get("docs"), "README.md, docs/guide.md", "the diff's doc files are the DOCS line")
-        self.assertEqual(got.get("lesson"), "none: local run, not measured")
-        self.assertEqual(got.get("numbers"), "none: local run, not measured")
+        self.assertEqual(got.get("lesson"), "none: every criterion passed on the run's first check")
+        self.assertEqual(got.get("numbers"), "0 turns, no edit, tokens 0 in / 0 out")
         d2, git2 = self.lane_repo()
         base2 = git2("rev-parse", "HEAD").strip()
         with open(os.path.join(d2, "only.py"), "w", encoding="utf-8") as f:

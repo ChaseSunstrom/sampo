@@ -2387,6 +2387,7 @@ class Run:
         # T-4292: criterion -> {probe, line}: waived (the tool fails here; probe is the harness's self-check that showed it);
         # criterion -> (cmd, output) of its verify command's last failure; the claims that reached a self-check so far
         self.waived, self.last_fail, self.waive_tries = {}, {}, 0
+        self.first_red = None  # T-5906: (criterion, verify cmd) of the first criterion a check found red
         # T-4425: the files the model opened (read tool, repo-relative), the document map, and the keep check: its command
         # (set while it is on), state (green|red|none), the reason, the tree it was last green on, and the refusals per phase
         self.opened, self.docs, self.survey_tests = set(), None, None
@@ -3723,6 +3724,8 @@ class Run:
                 self.last_fail.pop(n, None)
             else:
                 self.last_fail[n] = (cmd, self.redact(out or ""))
+                if code is not None and self.first_red is None:  # T-5906: the LESSON names the first red check
+                    self.first_red = (n, cmd)
 
     def _brief(self):
         try:
@@ -11496,12 +11499,21 @@ def _finish_lane(run, profile):
     docs = [f for f in paths if f.lower().endswith(DOC_EXT)]
     docs = (", ".join(docs[:5]) + (f" (+{len(docs) - 5} more)" if len(docs) > 5 else "")) if docs else \
         "none: local run, no document changed; the review checks"
+    # T-5906: the trailers come from the run's own record, never a bare none: its first red check (the lesson the run
+    # learned), and its turns, first edit, tokens and check time (the numbers)
+    first = getattr(run, "first_red", None)
+    lesson = (f"criterion {first[0]} went red on its first check ({_one_line(first[1], 120)}); the run fixed it before "
+              "the commit") if first else "none: every criterion passed on the run's first check"
+    edit = run.count.get("first_edit")
+    numbers = (f"{run.turns} turns, " + (f"first edit on turn {edit}" if edit is not None else "no edit")
+               + f", tokens {run.tokens[0]} in / {run.tokens[1]} out"
+               + (f", checks {run.check_secs:.0f} s" if run.check_secs is not None else ""))
     msg = (f"{title} ({run.tid})\n\nBuilt headless by fm code on {_who(run, None if run.worker else profile)}; the "
            f"harness ran every criterion's check green.\n\n"
            f"CHANGELOG: {title} ({run.tid}).\nTITLE: {title} ({run.tid})\n"
            f"DOCS: {docs}\n"
-           "LESSON: none: local run, not measured\n"
-           "NUMBERS: none: local run, not measured\n")
+           f"LESSON: {lesson}\n"
+           f"NUMBERS: {numbers}\n")
     try:  # T-5033: the title and docs may hold a private term: the message is redacted, or the commit is refused
         msg = core.redact_local(msg)
     except core.PrivateTermsUnreadable:
