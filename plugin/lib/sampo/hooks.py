@@ -7438,9 +7438,12 @@ def _post_tool_use(pl, ok=True):
         rec["ok"] = False  # kind stays "tool": the call itself succeeded; only the panel's verdict reads ok
     if pl.get("agent_type"):
         rec["agent_type"] = pl["agent_type"]
-    if tool != "Bash" and isinstance(ti, dict) and re.search(r"/scratchpad(/|$)", f"{ti.get('file_path') or ''} "
-                                                              f"{ti.get('path') or ''}"):  # T-4403: a scratchpad's call, by its
-        rec["scratch"] = True  # whole path (the target is cut to 120 characters, and a search's target is its pattern)
+    if pl.get("agent_id"):  # T-4403: parallel subagents of one type are told apart by their own id (retry pairing)
+        rec["agent_id"] = str(pl["agent_id"])[:64]
+    full = f"{ti.get('file_path') or ''} {ti.get('path') or ''}".strip() if isinstance(ti, dict) and tool != "Bash" else ""
+    m = re.search(r"/claude-\d+/[^/\s]+/([^/\s]+)/scratchpad(?:/|$)", full)  # T-4403: a Claude Code scratchpad's call, by
+    if m:  # its whole path (the target is cut to 120 characters, and a search's is its pattern): the session it names
+        rec["scratch"] = m.group(1)  # the friction digest compares that with the caller's
     book = str(ti.get("file_path") or "") if tool == "Read" and isinstance(ti, dict) else ""
     if "/skills/playbooks/references/" in book and book.endswith(".md"):  # T-1702: a lane's path outruns the cut
         rec["book"] = book.rsplit("/skills/playbooks/references/", 1)[1][:-3][:200]  # target, so fm usage lost it

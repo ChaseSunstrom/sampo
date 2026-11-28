@@ -237,37 +237,57 @@ def _syntax_rechecks(errs):
     return out
 
 
-LANE_TREE = ".lanes/"  # T-4403: a lane's own worktree (<repo>.lanes/T-NNNN, whatever the repo is called), where a hook error mid-edit is the lane's to fix
-LEFT_OUT = ("a retry fixed it", "a scratchpad path", "a lane worktree mid-edit", "gates slowed by the machine")  # T-4403
+# T-4403: the noise labels, each counted in the digest's "left out" line
+RETRY, SCRATCH, MID_EDIT, MACHINE = ("a retry fixed it", "a scratchpad path", "a lane worktree mid-edit",
+                                     "gates slowed by the machine")
+LEFT_OUT = (RETRY, SCRATCH, MID_EDIT, MACHINE)
+# a lane's own worktree, where a hook error mid-edit is the lane's to fix: core.py's two lane homes, <repo>.lanes/T-NNNN
+# (whatever the repo is called) and a Claude Code worktree under <repo>/.claude/worktrees/
+# a lane is a folder directly under one of core.py's two lane homes: <repo>.lanes/<lane> and <repo>/.claude/worktrees/<lane>
+_LANE = re.compile(r"\.lanes/[^/\s]+|/\.claude/worktrees/[^/\s]+")
+FILE_TOOLS = ("Read", "Edit", "Write", "MultiEdit", "NotebookEdit")  # a lane's mid-edit is a file call on its worktree
+_FRAME = re.compile(r'File "([^"]+)", line (\d+)')  # a traceback's frames, outermost first
+
+
+def _in_lane_path(path):
+    return bool(_LANE.search(path))
+
+
+def _other_scratch(e):
+    """T-4403: a scratchpad call the hook marked with the session its path names; another session's when that is not
+    the caller's. An unmarked path (a project's own folder named scratchpad) is no scratchpad."""
+    s = e.get("scratch")
+    return bool(s) and s != e.get("session_id")
+
+
+def _frames(err):
+    return _FRAME.findall("\n".join(err))
 
 
 def _fixed_by_retry(events):
-    """T-4403: the indexes of failed calls that one retry fixed: the same session's next tool call is the same tool and
-    passed (a mistyped path, read again right after). Subagents share their parent's session, so the pairing is per
-    agent: a parallel subagent's read never fixes the main thread's failed call."""
+    """T-4403: the indexes of failed calls that one retry fixed: the same session's next tool call is the same tool
+    (a Bash call's program too, so a failed pytest is not 'fixed' by a git status) and passed. The pairing is per agent,
+    so a parallel subagent's read never fixes another's failed call, even one of the same type (agent_id tells them
+    apart; the main thread has none)."""
     pending, fixed = {}, set()
     for i, e in enumerate(events):
         if e.get("kind") not in ("tool", "tool_fail"):
             continue
-        who = (e.get("session_id"), e.get("agent_type") or "")
+        who = (e.get("session_id"), e.get("agent_type") or "", e.get("agent_id") or "")
         was = pending.pop(who, None)
-        if was is not None and e.get("kind") == "tool" and _tool(events[was]) == _tool(e):
+        passed = e.get("kind") == "tool" and e.get("ok") is not False  # a refused sampo call exits 0 but is no pass
+        if was is not None and passed and _tool(events[was]) == _tool(e):
             fixed.add(was)
         if e.get("kind") == "tool_fail":
             pending[who] = i
     return fixed
 
 
-def _scratch(e):
-    """T-4403: a call on a scratchpad (the hook marks it by its whole path, before the target is cut short)."""
-    return bool(e.get("scratch"))
-
-
 def _in_lane(err):
     """T-4403: a swallowed traceback whose innermost frame is in a lane's own worktree: that lane was mid-edit. An
     outer frame alone (shared code the lane's hook called) is Foreman's error."""
-    at = re.findall(r'File "([^"]+)", line (\d+)', "\n".join(err))
-    return bool(at) and LANE_TREE in at[-1][0]
+    at = _frames(err)
+    return bool(at) and _in_lane_path(at[-1][0])
 
 
 def digest(p, recheck=True):
@@ -306,11 +326,12 @@ def digest(p, recheck=True):
         if e.get("kind") != "tool_fail" or _a_no(e):
             continue
         if i in retried:
-            noise["a retry fixed it"] += 1
-        elif _scratch(e):
-            noise["a scratchpad path"] += 1
-        elif LANE_TREE in str(e.get("target") or ""):  # a call on a lane's own worktree: mid-edit, the lane's to fix
-            noise["a lane worktree mid-edit"] += 1
+            noise[RETRY] += 1
+        elif _other_scratch(e):  # another session's scratchpad (the hook marks it by its whole path)
+            noise[SCRATCH] += 1
+        elif e.get("tool") in FILE_TOOLS and _in_lane_path(str(e.get("target") or "")):
+            # a file call on a lane's own worktree: mid-edit, the lane's to fix (a Bash command or a search's pattern is no path)
+            noise[MID_EDIT] += 1
         else:
             failed.append(e)  # T-0301: grouped by why
     why = lambda e: (_tool(e), c.fit(c.plain(str(e.get("error") or "no error recorded")), 90))
@@ -347,7 +368,7 @@ def digest(p, recheck=True):
     mach = [x for x in slow if per_run[x[1][1]] > 1 or (x[1][2] or 0) > 1]  # together, or the box was over one per core
     lines = [f"{cmd}: {last[0]:.0f}s vs usual {med:.0f}s" for cmd, last, med in slow if (cmd, last, med) not in mach]
     if mach:  # T-4403: the machine's slowness is noise, counted in the left-out line, never a gate's own line
-        noise["gates slowed by the machine"] += len(mach)
+        noise[MACHINE] += len(mach)
     out["slow gates (latest vs usual)"] = lines[:MAX_LINES]
 
     ms = sorted(e["ms"] for e in events if e.get("kind") == "hook_ms" and isinstance(e.get("ms"), (int, float)))
@@ -366,11 +387,11 @@ def digest(p, recheck=True):
     if errs:
         lane = [e for e in errs if _in_lane(e)]  # T-4403: a lane's own worktree mid-edit: noise, not Foreman's error
         if lane:
-            noise["a lane worktree mid-edit"] += len(lane)
+            noise[MID_EDIT] += len(lane)
         errs = [e for e in errs if not _in_lane(e)]
     if errs:
         top = collections.Counter((e[0].split(" ") + ["?"])[1] for e in errs).most_common(1)[0]
-        at = re.findall(r'File "([^"]+)", line (\d+)', "\n".join(errs[-1]))  # the innermost frame is the last
+        at = _frames(errs[-1])  # the innermost frame is the last
         where = f"{c.plain(os.path.basename(at[-1][0]))}:{at[-1][1]}, " if at else ""
         out["errors the hooks swallowed"] = [f"{len(errs)} in the last 24 h, most in {top[0]} ({top[1]}); latest: "
                                              f"{c.fit(c.plain(errs[-1][-1].strip()), 160)} ({where}state/logs/hooks.log)"]

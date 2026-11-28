@@ -26,7 +26,7 @@ class RunResult(ForemanTestCase):
         slowest = ", ".join(f"test_package.test_module_{i}.TestClass{i}.test_method_name {9.5 - i / 10:.1f}s"
                             for i in range(3))
         ran = (f"Ran 1234 tests in 312.4s (420 jobs, 4 at a time; slowest: {slowest}; cpu 1234.5 s; waited 12.0s); "
-               f"245 more green in the cache; joined 3 (120 tests green in a run beside this one)")
+               f"245 more green in the cache; joined 3 classes from a run beside this one (pkg.a, pkg.b, pkg.c: 120 of this run's tests)")
         res = c.run_result(0, noise + ran + "\n\nOK\n")
         self.assertTrue(res.startswith("exit 0 · "), res)
         self.assertIn("245 more green in the cache", res)
@@ -80,7 +80,7 @@ class RunResult(ForemanTestCase):
         slowest = ", ".join(f"test_package.test_module_{i}.TestClass{i}.test_method_name {9.5 - i / 10:.1f}s"
                             for i in range(3))
         ran = (f"Ran 0 tests in 0.0s (0 jobs, 4 at a time; slowest: {slowest}; cpu 0.1 s); 1234 more green in the cache; "
-               f"joined 9 (900 tests green in a run beside this one)")
+               f"joined 9 classes from a run beside this one (pkg.a, pkg.b, +7 more: 900 of this run's tests)")
         res = c.run_result(0, ran + "\n\nOK\n")
         self.assertIsNone(c._NO_TEST.search(res), res)
         self.assertIn("1234 more green", res)

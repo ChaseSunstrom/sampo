@@ -192,7 +192,12 @@ class Join(Fixture):
         self.assertEqual(rec["failed"], [])
         self.assertRegex(rec["lines"][0], r"^green at \S+ \(0 tests, joined 1[;)]")
         self.assertRegex(self.text(e2), r"(?m)^OK$")
-        self.assertRegex(self.text(e2), r"; joined 1 class from a run beside this one \(")  # T-4406: the summary's wiring
+
+    def test_run_joined_count_summary_names_the_joined_class_and_counts_this_runs_own_tests(self):  # T-4406
+        p1, e1, p2, e2 = self.two("b")
+        self.assertTrue(self.second_waits(e2), self.text(e2))
+        self.finish((p1, e1), (p2, e2))
+        self.assertRegex(self.text(e2), r"; joined 1 class from a run beside this one \(\S+: \d+ of this run's tests\)")
 
 
 class JoinedNote(unittest.TestCase):  # T-4406: the summary names the joined classes and counts only this run's own tests
@@ -201,6 +206,12 @@ class JoinedNote(unittest.TestCase):  # T-4406: the summary names the joined cla
         self.assertEqual(note, "; joined 2 classes from a run beside this one (pkg.mod.Big, pkg.mod.Small: 13 of this run's tests)")
         self.assertEqual(run.joined_note({}, {}), "")
         self.assertRegex(run.joined_note({"pkg.mod.One": 5}, {"pkg.mod.One": 5}), r"^; joined 1 class from ")
+
+    def test_run_joined_count_names_three_classes_and_says_how_many_more(self):  # T-4406: the '+N more' branch
+        joined = {f"pkg.mod.C{i}": 10 + i for i in range(5)}
+        note = run.joined_note(joined, {k: 1 for k in joined})
+        self.assertEqual(note, "; joined 5 classes from a run beside this one (pkg.mod.C0, pkg.mod.C1, pkg.mod.C2, +2 more: "
+                               "5 of this run's tests)")
 
 
 class Marker(unittest.TestCase):

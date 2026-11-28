@@ -420,6 +420,75 @@ class FrictionRetryRule(ForemanTestCase):  # T-4403: a retry fixes only a failed
         self.assertNotIn("1× Read:", out, "a lane's own worktree mid-edit is the lane's to fix")
         self.assertIn("1 a lane worktree mid-edit", out)
 
+    def test_a_failed_read_followed_by_a_passing_grep_is_still_friction(self):  # T-4403: same tool, or no retry
+        self.hook("PostToolUseFailure", {"tool_name": "Read", "tool_input": {"file_path": "/x/gone.md"},
+                                         "session_id": "s10", "error": "File does not exist."})
+        self.hook("PostToolUse", {"tool_name": "Grep", "tool_input": {"pattern": "needle"}, "session_id": "s10"})
+        out = self.fm("friction").stdout
+        self.assertIn("1× Read:", out, "a grep passing is no retry of a read")
+
+    def test_a_refused_sampo_retry_is_no_pass_and_the_failure_stays_friction(self):  # T-4403: a refusal exits 0 but is no fix
+        self.hook("PostToolUseFailure", {"tool_name": "Bash", "tool_input": {"command": "sampo task evidence T-1 --run x"},
+                                         "session_id": "s19", "error": "exit status 1"})
+        self.hook("PostToolUse", {"tool_name": "Bash", "tool_input": {"command": "sampo task evidence T-1 --run x"},
+                                  "session_id": "s19", "tool_response": {"stdout": "fm: refused: T-1 has no evidence\n"}})
+        out = self.fm("friction").stdout
+        self.assertIn("1× Bash", out, "a refused retry is no pass: the first failure is still friction")
+
+    def test_parallel_subagents_of_one_type_do_not_fix_each_other(self):  # T-4403: agent_id tells them apart
+        self.hook("PostToolUseFailure", {"tool_name": "Read", "tool_input": {"file_path": "/x/one-missing.md"},
+                                         "session_id": "s11", "agent_type": "fm-scout", "agent_id": "a1",
+                                         "error": "File does not exist."})
+        self.hook("PostToolUse", {"tool_name": "Read", "tool_input": {"file_path": "/x/two-ok.md"},
+                                  "session_id": "s11", "agent_type": "fm-scout", "agent_id": "a2"})
+        out = self.fm("friction").stdout
+        self.assertIn("1× Read:", out, "the other subagent's read is no retry of this one's failed read")
+
+    def test_a_claude_code_worktree_lane_is_left_out_as_mid_edit(self):  # T-4403: both lane homes core.py names
+        self.hook("PostToolUseFailure", {"tool_name": "Edit", "tool_input": {"file_path": "/home/u/app/.claude/worktrees/T-9/a.py"},
+                                         "session_id": "s12", "error": "File does not exist."})
+        out = self.fm("friction").stdout
+        self.assertNotIn("1× Edit:", out)
+        self.assertIn("1 a lane worktree mid-edit", out)
+
+    def test_a_failed_search_whose_pattern_names_a_lane_is_still_friction(self):  # T-4403: a pattern is no path
+        self.hook("PostToolUseFailure", {"tool_name": "Grep", "tool_input": {"pattern": "foreman.lanes/T-9", "path": "/x"},
+                                         "session_id": "s13", "error": "No such file or directory"})
+        out = self.fm("friction").stdout
+        self.assertIn("1× Grep:", out, "a search for the text of a lane path is no lane's mid-edit")
+
+    def test_the_callers_own_scratchpad_failure_is_friction_another_sessions_is_noise(self):  # T-4403
+        path = "/tmp/claude-1000/-x/s14/scratchpad"
+        self.hook("PostToolUseFailure", {"tool_name": "Read", "tool_input": {"file_path": path + "/a.md"},
+                                         "session_id": "s14", "error": "File does not exist."})
+        self.hook("PostToolUseFailure", {"tool_name": "Read", "tool_input": {"file_path": path + "/b.md"},
+                                         "session_id": "s15", "error": "File does not exist."})
+        out = self.fm("friction").stdout
+        self.assertIn("1× Read:", out, "the session's own scratchpad is still friction")
+        self.assertIn("1 a scratchpad path", out, "another session's scratchpad is left out")
+
+    def test_a_failed_search_of_the_callers_own_scratchpad_is_friction_its_pattern_hides_no_path(self):  # T-4403
+        path = "/tmp/claude-1000/-x/s16/scratchpad"  # the search's target is its pattern: the hook reads the path itself
+        self.hook("PostToolUseFailure", {"tool_name": "Grep", "tool_input": {"pattern": "needle", "path": path},
+                                         "session_id": "s16", "error": "No such file or directory"})
+        out = self.fm("friction").stdout
+        self.assertIn("1× Grep:", out, "a search of the session's own scratchpad is still friction")
+        self.assertNotIn("a scratchpad path", out)
+
+    def test_a_failed_bash_command_naming_a_lane_path_is_still_friction(self):  # T-4403: mid-edit is a file call
+        self.hook("PostToolUseFailure", {"tool_name": "Bash", "tool_input": {"command": "git -C /home/u/app.lanes/T-9 merge main"},
+                                         "session_id": "s17", "error": "exit status 1"})
+        out = self.fm("friction").stdout
+        self.assertIn("Bash git", out, "a land's git command failing in a lane is no lane's mid-edit")
+        self.assertNotIn("a lane worktree mid-edit", out)
+
+    def test_a_projects_own_scratchpad_folder_is_friction_not_a_scratchpad_path(self):  # T-4403: the Claude Code shape only
+        self.hook("PostToolUseFailure", {"tool_name": "Read", "tool_input": {"file_path": "/home/u/app/scratchpad/config.md"},
+                                         "session_id": "s18", "error": "File does not exist."})
+        out = self.fm("friction").stdout
+        self.assertIn("1× Read:", out, "a project's own folder named scratchpad is no session's scratch")
+        self.assertNotIn("a scratchpad path", out)
+
 
 class HookSyntaxHealed(ForemanTestCase):  # T-4260: a swallowed SyntaxError says whether its file healed since
     def setUp(self):
