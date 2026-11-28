@@ -34,6 +34,8 @@ def report(tid, what="Lane work"):
 class LandCase(TrainCase):
     def setUp(self):
         super().setUp()
+        self.addCleanup(train._own.update, dict(train._own))  # restored after: no close clock leaks into a later test
+        train._own["end"] = 0.0  # a close commit that let go within 2 s of an earlier test here leaks into this one's retries
         os.environ["FM_STALL_CACHE_S"] = "0"
         self.addCleanup(os.environ.pop, "FM_STALL_CACHE_S", None)
         self.changelog = os.path.join(self.repo, "CHANGELOG.md")
