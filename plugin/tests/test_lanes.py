@@ -771,6 +771,61 @@ class Lanes(ForemanTestCase):
         self.fm("lane", "rm", tid)
         self.assertFalse(os.path.exists(path))
 
+    def test_rm_andon_note_is_kept_beside_the_brief_and_the_lane_goes(self):
+        # T-5807: a builder's untracked ANDON.md is a note, not work: lane rm copies it to audits/<id>.andon.md and
+        # removes the lane; any other uncommitted file beside it still refuses, and the note stays untouched then
+        from sampo import core as c
+        tid = self.new("Andon lane", self.repo, focus=False)
+        path = json.loads(self.fm("lane", "new", tid, "--json").stdout)["path"]
+        note = os.path.join(path, "ANDON.md")
+        with open(note, "w") as f:
+            f.write("Question: which way?\n")
+        with open(os.path.join(path, "other.txt"), "w") as f:
+            f.write("work\n")
+        p = self.fm("lane", "rm", tid, check=False)
+        self.assertNotEqual(p.returncode, 0, "another uncommitted file still refuses the removal")
+        self.assertTrue(os.path.exists(note), "a refused removal leaves the note where it was")
+        os.remove(os.path.join(path, "other.txt"))
+        self.fm("lane", "rm", tid)
+        self.assertFalse(os.path.exists(path))
+        kept = os.path.join(c.find_project(self.repo).dir, "audits", f"{tid}.andon.md")
+        with open(kept) as f:
+            self.assertEqual(f.read(), "Question: which way?\n")
+
+    def test_rm_andon_note_never_overwrites_an_earlier_one(self):
+        from sampo import core as c
+        tid = self.new("Andon twice", self.repo, focus=False)
+        audits = os.path.join(c.find_project(self.repo).dir, "audits")
+        os.makedirs(audits, exist_ok=True)
+        with open(os.path.join(audits, f"{tid}.andon.md"), "w") as f:
+            f.write("first\n")
+        path = json.loads(self.fm("lane", "new", tid, "--json").stdout)["path"]
+        with open(os.path.join(path, "ANDON.md"), "w") as f:
+            f.write("second\n")
+        self.fm("lane", "rm", tid)
+        with open(os.path.join(audits, f"{tid}.andon.md")) as f:
+            self.assertEqual(f.read(), "first\n")
+        with open(os.path.join(audits, f"{tid}.andon.2.md")) as f:
+            self.assertEqual(f.read(), "second\n")
+
+    def test_rm_andon_note_copy_never_follows_a_link(self):
+        # T-5807 review: a note swapped for a link after the check is never read through: the copy refuses, and the
+        # user's file behind the link is neither read into audits nor touched
+        tid = self.new("Andon link", self.repo, focus=False)
+        path = json.loads(self.fm("lane", "new", tid, "--json").stdout)["path"]
+        outside = tempfile.mkdtemp()
+        target = os.path.join(outside, "user-notes.md")
+        with open(target, "w") as f:
+            f.write("private\n")
+        os.symlink(target, os.path.join(path, "ANDON.md"))
+        p = c.find_project(self.repo)
+        with self.assertRaises(c.PolicyError):
+            slanes._keep_andon(p, SimpleNamespace(id=tid), path)
+        with open(target) as f:
+            self.assertEqual(f.read(), "private\n")
+        self.assertTrue(os.path.islink(os.path.join(path, "ANDON.md")), "the link stays where it was")
+        self.assertFalse(os.path.exists(os.path.join(p.dir, "audits", f"{tid}.andon.md")))
+
     def test_rm_discards_a_folder_holding_only_the_guard_script_cache(self):
         # T-1685: a Foreman lane's guard writes state/guard-scripts.json in its own worktree; that alone never blocks rm
         tid = self.new("Cached", self.repo, focus=False)

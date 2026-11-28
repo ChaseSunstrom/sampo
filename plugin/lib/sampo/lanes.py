@@ -2864,6 +2864,64 @@ def _drop_untracked_fast(path, status):
                 os.unlink(full)
 
 
+_ANDON_MAX = 1 << 20  # a note, not a dump: a bigger ANDON.md is kept as work (the removal refuses)
+
+
+def _andon_note(path):
+    """T-5807: whether the lane's ANDON.md is a note a removal may keep: a regular file (never a link), small."""
+    full = os.path.join(path, "ANDON.md")
+    try:
+        return os.path.isfile(full) and not os.path.islink(full) and os.path.getsize(full) <= _ANDON_MAX
+    except OSError:
+        return False
+
+
+def _open_note(src):
+    """T-5807 review: open the note without following a link (a swap after the check) or blocking on a FIFO; the
+    fstat re-checks what was opened: anything but a small regular file is an OSError."""
+    fd = os.open(src, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        st = os.fstat(fd)
+        if not _stat.S_ISREG(st.st_mode) or st.st_size > _ANDON_MAX:
+            raise OSError(f"{src} is not a small regular file")
+        return os.fdopen(fd, "rb")
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+def _restore_andon(kept, path):
+    """T-5807 review: a removal that refused puts the note back beside the lane's files (the copy in audits/ stays)."""
+    try:
+        with open(kept, "rb") as f, open(os.path.join(path, "ANDON.md"), "xb") as out:
+            shutil.copyfileobj(f, out)
+    except OSError:
+        pass  # the copy in audits/ still holds the note; the removal's own error is what the caller raises
+
+
+def _keep_andon(p, b, path):
+    """T-5807: copy the lane's untracked ANDON.md to audits/<id>.andon.md (.andon.2.md ... when one is there: an
+    earlier note is never overwritten), then unlink it so git will remove the lane. The copy comes first: if it
+    fails, the lane and its note stay (OSError becomes a refusal)."""
+    src = os.path.join(path, "ANDON.md")
+    audits = os.path.join(p.dir, "audits")
+    try:
+        os.makedirs(audits, exist_ok=True)
+        n = 1
+        while True:
+            dst = os.path.join(audits, f"{b.id}.andon{'' if n == 1 else f'.{n}'}.md")
+            try:
+                with _open_note(src) as f, open(dst, "xb") as out:  # "x": never over an existing note
+                    shutil.copyfileobj(f, out)
+                break
+            except FileExistsError:
+                n += 1
+        os.unlink(src)
+    except OSError as e:
+        raise c.PolicyError(f"lane {path} has an ANDON.md that could not be kept as a note ({e}): copy it out "
+                            f"there first; fm lane rm never discards anything")
+    return dst
+
 
 def _own_cargo_config(path, rel):
     """T-4764: the lane's own `.cargo/config.toml` that Sampo wrote (its mark on the first line; core.lane_cargo_config):
@@ -10380,6 +10438,10 @@ def remove(p, b, main, drop=None, keep=False, ended=None):
         left = [ln for ln in st.stdout.splitlines() if not _cache_line(path, ln)]
         left += [f"!! {x}" for ln in st.stdout.splitlines() if ln.startswith("!! ") and _BUILD.search(ln[3:])
                  for x in _secretish(path, ln[3:])]  # T-0839: build output is rebuilt; a key kept in it isn't
+        # T-5807: a lone andon is a note, whether git lists it untracked or (T-6950's info/exclude) as ignored
+        note = left in (["?? ANDON.md"], ["!! ANDON.md"]) and not st.returncode and _andon_note(path)
+        if note:
+            left = []
         if st.returncode or left:  # T-0377/T-0408: caches are rebuilt on the next run, never anyone's work
             ignored = [ln[3:] for ln in left if ln.startswith("!! ")]
             raise c.PolicyError(f"lane {path} has " + (f"ignored files ({', '.join(ignored[:5])}) that removing it would "
@@ -10388,18 +10450,26 @@ def remove(p, b, main, drop=None, keep=False, ended=None):
                                                        "uncommitted work: commit it (fm task finish --commit) or remove it")
                                 + " there first; fm lane rm never discards anything")
         _drop_untracked_fast(path, st.stdout)  # T-5078: git refuses to remove untracked files, these are caches
-        r = _git(main, "worktree", "remove", path)
-        if r.returncode and "claude agent" in r.stderr and "locked" in r.stderr:
-            # T-0725: Claude Code keeps a finished builder's worktree locked; once its work is in main it can go
-            tip = _git(path, "rev-parse", "HEAD").stdout.strip()
-            if drop is None and (not tip or _git(main, "merge-base", "--is-ancestor", tip, "HEAD").returncode):
-                raise cli.UsageError(f"lane {path} is locked by a Claude Code agent and its branch isn't merged: "
-                                       f"merge it first (fm lane merge {b.id}), drop it (fm lane rm {b.id} --why "
-                                       f"\"<reason>\"; its branch is kept), or let the agent finish")
-            _git(main, "worktree", "unlock", path)
+        # T-5807: the note is copied beside the brief, then unlinked (git refuses untracked files); a removal that
+        # refuses puts it back, so the kept lane still holds its open question
+        kept = _keep_andon(p, b, path) if note else None
+        try:
             r = _git(main, "worktree", "remove", path)
-        if r.returncode:
-            raise cli.UsageError(f"git worktree remove failed: {r.stderr.strip()[:300]}")
+            if r.returncode and "claude agent" in r.stderr and "locked" in r.stderr:
+                # T-0725: Claude Code keeps a finished builder's worktree locked; once its work is in main it can go
+                tip = _git(path, "rev-parse", "HEAD").stdout.strip()
+                if drop is None and (not tip or _git(main, "merge-base", "--is-ancestor", tip, "HEAD").returncode):
+                    raise cli.UsageError(f"lane {path} is locked by a Claude Code agent and its branch isn't merged: "
+                                           f"merge it first (fm lane merge {b.id}), drop it (fm lane rm {b.id} --why "
+                                           f"\"<reason>\"; its branch is kept), or let the agent finish")
+                _git(main, "worktree", "unlock", path)
+                r = _git(main, "worktree", "remove", path)
+            if r.returncode:
+                raise cli.UsageError(f"git worktree remove failed: {r.stderr.strip()[:300]}")
+        except BaseException:
+            if kept:
+                _restore_andon(kept, path)
+            raise
     from sampo import landlock
     landlock.forget_anchor(path)  # T-5974: the lane's record of its git layout goes with its worktree, and any left by one gone
     landlock.prune_anchors()
