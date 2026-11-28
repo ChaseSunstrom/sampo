@@ -835,13 +835,20 @@ def _lane_gaps(p, b, autonomy):
 LANE_TIERS = ("S", "M", "L")  # T-7190: builders take every tier; only a big one (XL and up) is split into children first
 
 
+def _open_dep(b, by_id):
+    """T-7319: the first dependency of b that is still open, or "". A dependency that isn't a task in by_id (archived,
+    or never made) is satisfied, as order_queue treats it; one that is open but not runnable (blocked) still holds b."""
+    return next((d for d in c._deps(b) if d in by_id and by_id[d].status not in c.CLOSED), "")
+
+
 def _batch(p, head, skip, n, running=None, landing=True):
     """T-0167: head plus queued tasks that can't collide with it or each other: S or M, planned, explicit scopes that
     are pairwise disjoint, nothing unfinished they depend on, nothing waiting on the user. One task: run as before.
     T-3294: with `running` (the briefs already in lanes, maybe none) it is a rolling pool's pick: up to n tasks that
     also clear every running one, the head only if it does too; a head no lane can take gives [].
     T-7048: a pool pick also clears the files of every lane that has returned and waits to land; `landing=False` (the
-    skip check) leaves that wait out, since the lane will land and the task can then start."""
+    skip check) leaves that wait out, since the lane will land and the task can then start.
+    T-7319: with no `running` (the serial path) a head that waits on an open dependency gives [], never [head]."""
     every = c.load_briefs(p)
     briefs = c.lane_view(every, p.lane)
     by_id, meta = {b.id: b for b in every}, c.read_meta(p)
@@ -853,6 +860,8 @@ def _batch(p, head, skip, n, running=None, landing=True):
                 and all(d in by_id and by_id[d].status in c.CLOSED for d in c._deps(b))  # T-0383: inferred too
                 # T-7053: a lane takes only a plan its lane start takes; the pool skips the rest, naming the gap
                 and not _lane_gaps(p, b, autonomy))
+    if running is None and _open_dep(head, by_id):
+        return []
     if (n < 2 and running is None) or not free(head):
         return [head] if running is None else []
     batch, pairs, hubs, passed = [], _pairs(p), _hubs(p), []
@@ -2344,7 +2353,8 @@ def _cmd_run(args):
         # T-7259: under --parallel a head no lane takes (a plan gap) goes to the pool, which skips it naming the gap and
         # runs the rest; alone it would run in the main checkout, past the gate every lane start applies
         gapped = bool(b and width > 1 and not serving and _lane_gaps(p, b, c.effective_autonomy(p)))
-        beat(p, "run", args.timeout * 60, " ".join(x.id for x in batch) or " ".join(x.id for x, _ in kept))
+        # T-7319: kept is False (not a list) when no lane is kept, and batch is empty for a head that waits on a dependency
+        beat(p, "run", args.timeout * 60, " ".join(x.id for x in batch) or " ".join(x.id for x, _ in kept or ()))
         if kept or len(batch) > 1 or serving or gapped:  # T-0167: independent tasks at once, each in its lane, merged back one by one
             if args.parallel > width < args.max - finished:
                 print(f"lanes at once: {width} (fm lane max N raises it, up to 100)", flush=True)
@@ -2358,6 +2368,11 @@ def _cmd_run(args):
             if limited:
                 args.parallel = 1  # one at a time from here, which waits a usage limit out
                 print("usage limit hit: no more lanes this run; one task at a time from here", flush=True)
+            continue
+        if b and not batch:  # T-7319: the serial path never starts a head that waits on an open dependency alone here
+            by_id = {x.id: x for x in c.load_briefs(p)}
+            skip.add(b.id)
+            print(f"{b.id} waits on {_open_dep(b, by_id)} (open); skipped", flush=True)
             continue
         sess = _routed(p, b, models, args)
         if sess is not models:

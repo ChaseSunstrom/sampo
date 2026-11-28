@@ -388,6 +388,17 @@ class Parallel(ForemanTestCase):
         self.assertEqual(done, 1, out)
         self.assertEqual([t for mark, t in self.order() if mark == "start"], ["T-0002"], out)
 
+    def test_serial_head_with_an_open_dependency_is_never_started(self):
+        # T-7319: the serial path ran a head whose dependency is still open (here blocked, so never runnable) alone in
+        # the main checkout: _batch with no running lanes returned [head] for any head it could not batch
+        self.task("needs base", "work-T-0001.txt")
+        self.task("base", "work-T-0002.txt")
+        self.fm("task", "set", "T-0001", "depends_on=T-0002")
+        self.fm("task", "block", "T-0002", "waits on a vendor fix")
+        out = self.fm("run", env=self.env()).stdout
+        self.assertEqual(self.sessions(), [], out)
+        self.assertFalse(os.path.exists(os.path.join(self.repo, "work-T-0001.txt")), out)
+
     def test_a_free_slot_is_picked_again_on_a_timer_while_lanes_run(self):
         # T-7190: a land or a closed dependency outside the pool frees work no lane exit announces
         from sampo import serve
