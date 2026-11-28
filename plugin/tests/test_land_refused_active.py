@@ -204,3 +204,29 @@ class SingleLand(LandCase):
             self.assertFalse(os.get_inheritable(fd), "no child inherits the lock")
         train._drop_land()
         self.assertFalse(train.landing(p))
+
+    def test_single_land_a_restart_on_new_code_lands_the_waiting_lane_with_no_refusal(self):
+        # T-7189: the real exec is stubbed into a child that inherits the lock's descriptor and the handoff variable, as
+        # execv does; the exec'd land must adopt the lock and land the second lane, never "a land is already running"
+        from sampo import train
+        self.lane(1, "a.txt", when=OLD)
+        second = self.lane(2, "b.txt", when=OLD)
+        p = c.find_project(self.repo)
+        children = []
+
+        def fake_exec(_exe, argv):
+            fd = int(os.environ[train.LAND_HANDOFF_ENV])
+            r = subprocess.run([sys.executable, os.path.join(c.PLUGIN_ROOT, "bin", "sampo"), "lane", "land"], cwd=self.repo,
+                               env=dict(os.environ), pass_fds=(fd,), capture_output=True, text=True, timeout=300)
+            children.append(r)
+        got = {"restart": True, "landed": [], "parked": [], "stopped": "", "hand": [], "trains": 0, "lines": [],
+               "closed": [], "ship_grant": None, "ship_asked": False, "ship_failed": None}
+        with self.in_project(), mock.patch.object(train, "land", return_value=got), mock.patch("os.execv", side_effect=fake_exec), \
+                mock.patch.object(c, "panicked", return_value=False):
+            os.environ.pop("FOREMAN_NO_BACKGROUND", None)
+            train.cmd_land(p, argparse.Namespace(batch=None, first=None, bg=False, json=True), self.repo)
+        self.assertEqual(len(children), 1, "the restart execs once")
+        out = children[0].stdout + children[0].stderr
+        self.assertNotIn("a land is already running", out)
+        self.assertEqual(children[0].returncode, 0, out)
+        self.assertIn(second, out, "the waiting lane is landed by the exec'd land")

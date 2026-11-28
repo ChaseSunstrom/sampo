@@ -3361,7 +3361,9 @@ LAND_AUDIT = ("sampo lane land: the review recorded on the brief before the merg
 
 # ---------------------------------------------------------------- the land lock, held first (T-5733)
 
-LAND_HANDOFF_ENV = "SAMPO_LAND_HANDOFF"  # a restart's exec hands the land lock on by the descriptor this variable names
+LAND_HANDOFF_ENV = "FOREMAN_LAND_HANDOFF"  # a restart's exec hands the land lock on by the descriptor this variable names
+# T-7189: not SAMPO_*: core.mirror_env runs at import and moves every SAMPO_* name to FOREMAN_* and drops the SAMPO_ one, so
+# the exec'd land read no handoff and refused itself ("a land is already running") while its parent's lock was inherited
 _LAND = {}  # this process's land lock while it holds one: the descriptor, the c._HELD key, the regen requests it defers
 
 
@@ -3408,7 +3410,7 @@ def _adopt_land_handoff(p):
     try:
         fd = int(raw)
         mine, got = os.stat(os.path.join(p.dir, "land", ".lock")), os.fstat(fd)
-    except (ValueError, OSError):
+    except (ValueError, OverflowError, OSError):  # T-7189: an fd past C int is refused here, not raised
         return False
     if (got.st_dev, got.st_ino) != (mine.st_dev, mine.st_ino):
         return False

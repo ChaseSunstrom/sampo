@@ -10,6 +10,7 @@
 - **Moons at scale.** `sampo moons grow` fills a grid of 10,000 candidate moons, and a cheap-first funnel (dedupe, kill test, tier, novelty) and families cut them down to the few worth a moon page.
 
 ### Everything else
+- Land restart on new code no longer refuses itself: the exec'd land adopts the land lock, so waiting lanes land after a train merges Sampo modules (T-7189).
 - Kalevala gains `sampo.levelcache`, a (setup, scenario) result cache that never reruns a graded pair, with a geometric level budget (each level a fixed fraction of the one below, total under twice the top level) and a tick rule of once per several rounds of the level below (T-5043).
 - fm run no longer starts a task whose dependency is still open in the main checkout: it is skipped for the run, naming the dependency (T-7319).
 - The queue runner waits up to 5 minutes for the project lock instead of 5 seconds, so a land holding it no longer stops the runner and every live builder (T-7195).
