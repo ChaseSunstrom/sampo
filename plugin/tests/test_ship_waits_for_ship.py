@@ -466,6 +466,7 @@ PID_ONLY = {
     ("hooks.py", "_closing"): "a close marker (pid only): not a ship or verify wait",
     ("jobsreg.py", "_alive"): "a job's registry line, for display",
     ("lanes.py", "agent_lock_dead"): "a start-time check's fallback for a host that can't read /proc",
+    ("hooks.py", "_sweep_killed"): "a PreToolUse watch marker's sweep: a reused pid only defers its one hook_timeout row, nothing waits on it",
     ("lanes.py", "_pid_alive"): "a gate folder's leftover check: a wrong guess keeps a folder one pass longer",
     ("lib.py", "_recover_sources"): "which source tree a dead process left, not a wait",
     ("models.py", "_alive"): "a model server's pid file: a wrong guess restarts it",

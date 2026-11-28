@@ -5233,16 +5233,16 @@ _SEVERITY_TOKEN = lazy(r"(?<![\w-])(CRITICAL|CRIT|HIGH|MEDIUM|MED|LOW)(?![\w-])(
 
 # T-6037 intent review: a sentence that says there is no finding ('No finding here is HIGH', 'None found at HIGH') names
 # a severity it does not report; the backstop skips such a line
-_NO_FINDING = re.compile(r"(?i)\b(?:no|zero)\s+(?:\w+\s+)?(?:findings?|issues?|problems?|defects?)\b|"
-                         r"\b(?:none|nothing)\s+(?:found|reported|here|at\s+all|to\s+report)\b")
+_NO_FINDING = lazy(r"(?i)\b(?:no|zero)\s+(?:\w+\s+)?(?:findings?|issues?|problems?|defects?)\b|"
+                   r"\b(?:none|nothing)\s+(?:found|reported|here|at\s+all|to\s+report)\b")
 
 
 # T-6836 review: the clause breaks (commas, parentheses, pipes, sentence-ending periods, dash separators) bound what a
 # 'no issues' phrase can silence: only the severity words after it in the same clause, so a HIGH written before it counts
-_CLAUSE_BREAK = re.compile(r"[,()|]|\.\s|[—–]|\s-+\s")
+_CLAUSE_BREAK = lazy(r"[,()|]|\.\s|[—–]|\s-+\s")
 # T-6836 review: a severity word followed by a label colon and text ('HIGH: /x has no token check') is a finding even after
 # a 'no issues' phrase in its clause; a bare 'the bar is HIGH' is not
-_FINDING_LABEL = re.compile(r"\s*:\s*\S")
+_FINDING_LABEL = lazy(r"\s*:\s*\S")
 
 
 def finding_severity_anywhere(line):

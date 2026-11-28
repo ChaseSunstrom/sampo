@@ -569,17 +569,6 @@ class Sentinel:
                 "remedied": st["remedied"], "lead": self.lead()}
 
 
-def _pid_alive(pid):
-    """True while the process exists (signal 0 sends nothing; a process we may not signal still exists)."""
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
-    return True
-
-
 def _marker_land_alive(p):
     """The land that asked for the running ship (its pid and start time in the ship marker): True while it lives, False
     once it is gone or when no ship names a land (none runs, so lanes waiting for one are a breakage: the kind fires
@@ -596,12 +585,15 @@ def default_sentinel(p, unit=UNIT, lead=None, land_pid=None):
     given, else the one the running ship's marker names), and the bus to its lead."""
     from sampo import bus, core as c
     logs = c.state_dir()
+    land_ticks = c.proc_ticks(land_pid) if land_pid else 0  # T-5985: pid AND start time, a reused pid is not the land
+    # a land that is not running when the sentinel starts (ticks 0) is not alive: same_process would fall back to the pid alone
     return Sentinel(
         os.path.join(logs, "sentinel", f"{p.slug}.json"),
         land_log=os.path.join(p.dir, "land.log"), hooks_log=os.path.join(logs, "logs", "hooks.log"), unit=unit,
         paused=lambda: bool(c.panicked() or c.read_meta(p).get("paused")),
         open_queue=lambda: any(b.status not in c.CLOSED for b in c.load_briefs(p)),
-        land_alive=(lambda: _pid_alive(land_pid)) if land_pid else (lambda: _marker_land_alive(p)),
+        land_alive=(lambda: land_ticks > 0 and c.same_process(land_pid, land_ticks)) if land_pid
+        else (lambda: _marker_land_alive(p)),
         lead=lead or (lambda: lead_sid(p.slug)),
         send=lambda to, text: bus.send(to, text, kind="note", sender="sentinel"),
         wake=bus.wake)  # the runner-unit remedy is the Sentinel default: _restart_runner (T-7061)

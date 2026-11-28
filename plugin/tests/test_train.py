@@ -2324,7 +2324,9 @@ class ExcuseSitesKnownRed(unittest.TestCase):
     """T-5982: every function of train.py, lanes.py and cli.py that excuses or forgives a red (inherited, base red,
     known red, baseline, forgiven) consults the lane's own tests, or is listed here with the reason it need not. A new
     excuse site fails this until it does one or the other, so a lane's own tests are never excused by a path nobody swept."""
-    EXCUSE = re.compile(r"inherit|base_red|known_red|base_bad|base_green|base_shape|forgiv|excus|trunk_red|based\b|"
+    # inherit(?!able): os.set_inheritable (an fd's flag, T-5733's land handoff) is no excuse; every other name with
+    # "inherit" in it still is (inherited, inherit_ldd, _inherit_lane)
+    EXCUSE = re.compile(r"inherit(?!able)|base_red|known_red|base_bad|base_green|base_shape|forgiv|excus|trunk_red|based\b|"
                         r"known_bad|baseline|known_flaky")
     OWN = re.compile(r"is_own_test|own_test_modules|_lane_own|owned_of|own_tests|_known_own|_pm_own_mods|_pm_own_files|"
                      r"^owns?$")
@@ -2690,7 +2692,7 @@ class EveryPathToTrunkIsReviewed(unittest.TestCase):
         ("big.py", "_merge"): "task_close's merge of big/ID",
         ("pr.py", "train"): "pull requests are reviewed on GitHub, not as lanes (review=False)",
         ("pr.py", "_retest"): "a scratch worktree testing a PR head, nothing reaches a trunk",
-        ("lanes.py", "start"): "fast-forwards the lane's own new branch to its base",
+        ("lanes.py", "_start"): "fast-forwards the lane's own new branch to its base (T-7053 moved it from start to _start)",
         ("louhi.py", "_lanes_drill.do"): "a drill's scratch repo",
         ("mapmerge.py", "main"): "merges map files, not lane commits",
         ("release.py", "_push"): "fast-forwards a release branch from trunk",

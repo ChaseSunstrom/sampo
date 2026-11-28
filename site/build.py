@@ -378,6 +378,7 @@ def _n(v):
 # T-5385 step 5: the arm names the exam writes, read as the page's roles (any other arm shows its own name)
 PROVING_ROLES = {"plain": "Claude alone", "foreman": "Claude in Sampo", "smith": "local model in Sampo",
                  "oracle": "ceiling", "empty": "floor"}
+PROVING_NAMES = {"foreman": "sampo"}  # the arm's data key keeps its name; the page shows the product's name
 
 
 def _count(n, word):
@@ -408,7 +409,7 @@ def proving_html(data):
     share = lambda r: round(100 * _n(r.get("done")) / _n(r.get("scenarios"))) if _n(r.get("scenarios")) else 0
     order = sorted(arms.items(), key=lambda kv: (-(kv[1]["done"] / kv[1]["scenarios"]) if kv[1]["scenarios"] else 0, kv[0]))
     bars = "".join(f'<li style="--w:{min(100, round(100 * a["done"] / a["scenarios"]) if a["scenarios"] else 0)}%">'
-                   f'<b>{esc(name)}</b><span class="prove-track"><i></i></span>'
+                   f'<b>{esc(PROVING_NAMES.get(name, name))}</b><span class="prove-track"><i></i></span>'
                    f'<em>{esc(PROVING_ROLES.get(name, name))} · {a["done"]} of {a["scenarios"]} done · '
                    f'{a["false_done"]} false done · {_count(a["runs"], "run")}'
                    + (f' · ${a["cost"]:.2f}' if a["cost"] > 0 else "") + '</em></li>'

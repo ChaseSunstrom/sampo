@@ -447,6 +447,13 @@ class Hardening(Base):
         found = s.poll()["found"]
         self.assertIn("land process gone", [k for k, _, _ in found])
 
+    def test_a_land_pid_that_is_not_running_at_start_is_never_alive(self):  # T-6184: ticks 0 would fall back to the pid alone
+        dead = subprocess.Popen(["true"])
+        dead.wait()
+        p = types.SimpleNamespace(slug="t", dir=self.tmp)
+        self.assertIs(S.default_sentinel(p, land_pid=dead.pid).land_alive(), False)
+        self.assertIs(S.default_sentinel(p, land_pid=os.getpid()).land_alive(), True)
+
     def test_the_runner_unit_remedy_is_the_restart_by_default(self):  # T-7061 replaced the T-7060 placeholder; RunnerRemedy runs it
         s = S.Sentinel(os.path.join(self.tmp, "sentinel.json"))  # no remedies given: the default applies
         self.assertEqual(s.remedies["runner unit inactive"], s._restart_runner)

@@ -441,8 +441,8 @@ PROVING_EXAM = "\n".join([
     '[{"id": "T-1", "true_done": true, "false_done": null, "cost": 0.4}, {"id": "T-2", "true_done": false, "false_done": true, "cost": 0.6}]}',
     '{"run": "s9-001", "agent": "plain", "keyed": 3}',  # no goal-set grade: not a goal-set run
     "not json", ""])
-PROVING_PARITY = [{"class": "S/FEATURE", "tests_pass": True, "claude_pass": True, "model": {"family": "qwen", "size": "27b"},
-                   "week": "2026-W47"}] * 5
+PROVING_PARITY = [{"class": "S/FEATURE", "tests_pass": True, "claude_pass": True, "graded": True,  # T-7026: only a graded verdict counts
+                   "model": {"family": "qwen", "size": "27b"}, "week": "2026-W47"}] * 5
 
 
 class ProvingData(unittest.TestCase):

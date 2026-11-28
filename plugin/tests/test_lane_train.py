@@ -17,7 +17,7 @@ from unittest import mock
 from helpers import ForemanTestCase
 
 from sampo import core as c
-from sampo import cli, pilotsig, train
+from sampo import cli, lanes, pilotsig, train
 
 first = lambda text: json.JSONDecoder().raw_decode(text)[0]  # noqa: E731
 
