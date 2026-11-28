@@ -10,6 +10,7 @@
 - **Moons at scale.** `sampo moons grow` fills a grid of 10,000 candidate moons, and a cheap-first funnel (dedupe, kill test, tier, novelty) and families cut them down to the few worth a moon page.
 
 ### Everything else
+- fm lane rm treats a lane whose only uncommitted file is a builder's ANDON.md as a note, copying it to audits/<id>.andon.md and removing the lane instead of refusing (T-5807).
 - The runner now restarts itself onto newly landed Sampo code while keeping its running sessions, so fixes are used right away instead of after a manual restart (T-7360).
 - Tests pin that two lanes adding lines to MASTER.md, docs/map and CHANGELOG.md merge without conflict (T-3295, T-6304) (T-6632).
 - The works sanitiser now refuses feImage links, SMIL and script targets, and image() in any letter case or spelling, before site SVGs open with no CSP (T-7306).
