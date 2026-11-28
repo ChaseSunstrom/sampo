@@ -172,7 +172,8 @@ class Friction(ForemanTestCase):
         usual = [(("doctor", 10), ("roundtrip", 10), ("bench", 10), ("lone", 10))] * 3
         self._runs([(r, 0.2) for r in usual] + [((("doctor", 40), ("roundtrip", 50), ("bench", 60), ("lone", 10)), 2.5)])
         out = self.fm("friction").stdout
-        self.assertIn("3 gates slow together under load (doctor, roundtrip, bench)", out)
+        self.assertNotIn("slow under load", out)  # T-4403: the machine's slowness is noise, counted in the left-out line
+        self.assertIn("3 gates slowed by the machine", out)
         self.assertNotIn("doctor: 40s", out)
 
     def test_a_lone_slow_gate_on_a_quiet_machine_stays_a_slow_gate_line(self):
@@ -360,6 +361,64 @@ class Friction(ForemanTestCase):
             shown = friction._example({"cmd": f"{word} edit f.py <<'EOF'\nkept body\nEOF"}, {})[0]
             self.assertIn("kept body", shown, word)
         self.assertNotIn("dropped body", friction._example({"cmd": "cat f <<'EOF'\ndropped body\nEOF"}, {})[0])
+
+    def test_friction_digest_noise_leaves_out_retried_lane_scratch_and_load_lines_and_counts_them(self):  # T-4403
+        # a mistyped Read that the next call fixed, a Grep on a scratchpad, a hook error from a lane worktree mid-edit,
+        # and a gate slow under load: none is the pass's friction; the digest says how many were left out
+        self.hook("PostToolUseFailure", {"tool_name": "Read", "tool_input": {"file_path": "/x/mispelt.md"},
+                                         "session_id": "s1", "error": "File does not exist."})
+        self.hook("PostToolUse", {"tool_name": "Read", "tool_input": {"file_path": "/x/misspelt.md"}, "session_id": "s1"})
+        self.hook("PostToolUseFailure", {"tool_name": "Grep", "tool_input": {"pattern": "needle",
+                                         "path": "/tmp/claude-1000/-x/s9/scratchpad"}, "session_id": "s2",
+                                         "error": "No such file or directory"})
+        import time
+        from sampo import core as c
+        log = os.path.join(c.state_dir(), "logs", "hooks.log")
+        os.makedirs(os.path.dirname(log), exist_ok=True)
+        now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        with open(log, "w") as f:
+            f.write(f"{now} PreToolUse Traceback (most recent call last):\n"
+                    f"  File \"/home/chase/.claude/foreman.lanes/T-9/plugin/lib/fmhooks.py\", line 9, in run\n"
+                    f"SyntaxError: '(' was never closed\n")
+        self._runs([((("doctor", 10), ("lone", 10)), 0.2)] * 3 + [((("doctor", 40), ("lone", 10)), 2.5)])
+        out = self.fm("friction").stdout
+        self.assertNotIn("1× Read:", out)  # one retry fixed it
+        self.assertNotIn("1× Grep:", out)  # a scratchpad is not the pass's friction
+        self.assertNotIn("swallowed", out)  # a lane worktree mid-edit
+        self.assertNotIn("under load", out)  # the machine, not the code
+        self.assertNotIn("doctor: 40s", out)  # ...which is no slow-gate line either
+        self.assertIn("left out as noise (not counted above):", out)
+        self.assertIn("1 a retry fixed it · 1 a scratchpad path · 1 a lane worktree mid-edit · "
+                      "1 gates slowed by the machine", out)
+
+
+class FrictionRetryRule(ForemanTestCase):  # T-4403: a retry fixes only a failed call of the same tool and program
+    def setUp(self):
+        super().setUp()
+        self.fm("init")
+
+    def test_a_failed_command_followed_by_a_different_passing_command_is_still_friction(self):
+        self.hook("PostToolUseFailure", {"tool_name": "Bash", "tool_input": {"command": "python3 -m pytest"},
+                                         "session_id": "s3", "error": "Exit code 1"})
+        self.hook("PostToolUse", {"tool_name": "Bash", "tool_input": {"command": "git status"}, "session_id": "s3"})
+        out = self.fm("friction").stdout
+        self.assertIn("Bash python3", out, "git status passing is no retry of pytest")
+        self.assertNotIn("a retry fixed it", out)
+
+    def test_a_subagents_passing_read_does_not_hide_the_main_threads_failed_read(self):  # T-4403: pairing is per agent
+        self.hook("PostToolUseFailure", {"tool_name": "Read", "tool_input": {"file_path": "/x/main-missing.md"},
+                                         "session_id": "s6", "error": "File does not exist."})
+        self.hook("PostToolUse", {"tool_name": "Read", "tool_input": {"file_path": "/x/sub-ok.md"},
+                                  "session_id": "s6", "agent_type": "fm-scout"})
+        out = self.fm("friction").stdout
+        self.assertIn("1× Read:", out, "a subagent's pass is no retry of the main thread's failed read")
+
+    def test_a_failed_call_under_another_projects_lane_is_left_out_as_mid_edit(self):  # T-4403: any repo's lanes
+        self.hook("PostToolUseFailure", {"tool_name": "Read", "tool_input": {"file_path": "/home/u/myapp.lanes/T-9/src/app.py"},
+                                         "session_id": "s7", "error": "File does not exist."})
+        out = self.fm("friction").stdout
+        self.assertNotIn("1× Read:", out, "a lane's own worktree mid-edit is the lane's to fix")
+        self.assertIn("1 a lane worktree mid-edit", out)
 
 
 class HookSyntaxHealed(ForemanTestCase):  # T-4260: a swallowed SyntaxError says whether its file healed since

@@ -237,6 +237,39 @@ def _syntax_rechecks(errs):
     return out
 
 
+LANE_TREE = ".lanes/"  # T-4403: a lane's own worktree (<repo>.lanes/T-NNNN, whatever the repo is called), where a hook error mid-edit is the lane's to fix
+LEFT_OUT = ("a retry fixed it", "a scratchpad path", "a lane worktree mid-edit", "gates slowed by the machine")  # T-4403
+
+
+def _fixed_by_retry(events):
+    """T-4403: the indexes of failed calls that one retry fixed: the same session's next tool call is the same tool and
+    passed (a mistyped path, read again right after). Subagents share their parent's session, so the pairing is per
+    agent: a parallel subagent's read never fixes the main thread's failed call."""
+    pending, fixed = {}, set()
+    for i, e in enumerate(events):
+        if e.get("kind") not in ("tool", "tool_fail"):
+            continue
+        who = (e.get("session_id"), e.get("agent_type") or "")
+        was = pending.pop(who, None)
+        if was is not None and e.get("kind") == "tool" and _tool(events[was]) == _tool(e):
+            fixed.add(was)
+        if e.get("kind") == "tool_fail":
+            pending[who] = i
+    return fixed
+
+
+def _scratch(e):
+    """T-4403: a call on a scratchpad (the hook marks it by its whole path, before the target is cut short)."""
+    return bool(e.get("scratch"))
+
+
+def _in_lane(err):
+    """T-4403: a swallowed traceback whose innermost frame is in a lane's own worktree: that lane was mid-edit. An
+    outer frame alone (shared code the lane's hook called) is Foreman's error."""
+    at = re.findall(r'File "([^"]+)", line (\d+)', "\n".join(err))
+    return bool(at) and LANE_TREE in at[-1][0]
+
+
 def digest(p, recheck=True):
     """{section: [lines]} of what went wrong or slow since the last pass, newest kinds first, each line bounded, and the
     window's counts (kept at --mark for the next digest's trend)."""
@@ -266,7 +299,20 @@ def digest(p, recheck=True):
         out["guard rules by fire count (a rule that fires often on harmless work is the one to look at)"] = [
             f"{n}× {r}" for r, n in rules.most_common(MAX_LINES)]
 
-    failed = [e for e in events if e.get("kind") == "tool_fail" and not _a_no(e)]  # T-0301: grouped by why
+    retried = _fixed_by_retry(events)  # T-4403: noise, counted in the left-out line below
+    noise = collections.Counter()
+    failed = []
+    for i, e in enumerate(events):
+        if e.get("kind") != "tool_fail" or _a_no(e):
+            continue
+        if i in retried:
+            noise["a retry fixed it"] += 1
+        elif _scratch(e):
+            noise["a scratchpad path"] += 1
+        elif LANE_TREE in str(e.get("target") or ""):  # a call on a lane's own worktree: mid-edit, the lane's to fix
+            noise["a lane worktree mid-edit"] += 1
+        else:
+            failed.append(e)  # T-0301: grouped by why
     why = lambda e: (_tool(e), c.fit(c.plain(str(e.get("error") or "no error recorded")), 90))
     fails = collections.Counter(why(e) for e in failed)
     target = {why(e): c.fit(c.plain(str(e.get("target") or "")), 90) for e in failed}  # the newest example
@@ -300,9 +346,8 @@ def digest(p, recheck=True):
     per_run = collections.Counter(x[1][1] for x in slow)  # T-2763: gates slow in the same run
     mach = [x for x in slow if per_run[x[1][1]] > 1 or (x[1][2] or 0) > 1]  # together, or the box was over one per core
     lines = [f"{cmd}: {last[0]:.0f}s vs usual {med:.0f}s" for cmd, last, med in slow if (cmd, last, med) not in mach]
-    if mach:
-        lines.insert(0, f"{len(mach)} gate{'s slow together' if len(mach) != 1 else ' slow'} under load "
-                        f"({', '.join(x[0] for x in mach)}): likely the machine, not the code")
+    if mach:  # T-4403: the machine's slowness is noise, counted in the left-out line, never a gate's own line
+        noise["gates slowed by the machine"] += len(mach)
     out["slow gates (latest vs usual)"] = lines[:MAX_LINES]
 
     ms = sorted(e["ms"] for e in events if e.get("kind") == "hook_ms" and isinstance(e.get("ms"), (int, float)))
@@ -318,6 +363,11 @@ def digest(p, recheck=True):
     slow = _slow_hooks(timings)
     if slow:
         out["slow hook calls"] = [slow]
+    if errs:
+        lane = [e for e in errs if _in_lane(e)]  # T-4403: a lane's own worktree mid-edit: noise, not Foreman's error
+        if lane:
+            noise["a lane worktree mid-edit"] += len(lane)
+        errs = [e for e in errs if not _in_lane(e)]
     if errs:
         top = collections.Counter((e[0].split(" ") + ["?"])[1] for e in errs).most_common(1)[0]
         at = re.findall(r'File "([^"]+)", line (\d+)', "\n".join(errs[-1]))  # the innermost frame is the last
@@ -422,6 +472,9 @@ def digest(p, recheck=True):
     if skipped:
         out["dead ends (fm friction --reject)"] = [f"{skipped} line(s) skipped: " + "; ".join(
             f"\"{d['text']}\" ({d.get('why') or 'no reason given'})" for d in dead[:5])]
+    if noise:  # T-4403: how many were left out, so the digest never hides them silently
+        out["left out as noise (not counted above)"] = [" · ".join(
+            f"{n} {k}" for k, n in ((k, noise[k]) for k in LEFT_OUT) if n)]
     kinds_ev = collections.Counter(e.get("kind") for e in events)
     counts = {"tool calls": kinds_ev["tool"], "guard blocks": kinds_ev["guard_block"],
               "failed tool calls": len(failed),  # T-4999: an answer (grep's no match, a wait still running) isn't one

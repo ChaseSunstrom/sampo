@@ -552,6 +552,21 @@ def gap(b, x, y):
     return math.hypot(x - min(max(x, b[0]), b[2]), y - min(max(y, b[1]), b[3]))
 
 
+class LayersTopFace(unittest.TestCase):  # T-5374: a layer's top face is one path, so its .3 fill is not doubled
+    def test_panelkit_layer_top_face_once(self):
+        d = kit.KINDS["layers"]["sample"]
+        for style in kit.STYLES_NAMES:
+            for scheme in ("dark", "light"):
+                T = kit.theme(style, scheme)
+                text = kit.panel_svg(dict(kind="layers", title="LAYERS", stat="s", foot="shop-api", data=d), T, 1, "p")
+                ds = [p.get("d") for p in ET.fromstring(text).iter(SVG + "path")]
+                twice = sorted({x for x in ds if ds.count(x) > 1})
+                self.assertEqual(twice, [], f"{style} {scheme}: a face drawn twice")
+                self.assertEqual(len(ds), len(set(ds)), style)
+                tops = [x for x in ds if re.fullmatch(r"M[-\d.]+ [-\d.]+L[-\d.]+ [-\d.]+H[-\d.]+L[-\d.]+ [-\d.]+Z", x)]
+                self.assertEqual(len(tops), len(d["layers"]), f"{style} {scheme}: one top face per layer")
+
+
 class Specs(unittest.TestCase):
     def bad(self, spec, *want):
         errs = kit.check_spec(spec)

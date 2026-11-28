@@ -68,6 +68,13 @@ class RunResult(ForemanTestCase):
         self.assertIsNone(c._NO_TEST.search("Ran 0 tests in 0.0s; 2 more green in the cache"))
         self.assertIsNotNone(c._NO_TEST.search("Ran 0 tests in 0.0s\n\nNO TESTS RAN"), "a run of nothing still says so")
 
+    def test_a_run_whose_every_class_was_joined_is_not_a_run_of_nothing(self):  # T-4406: run.py's joined_note wording
+        c = _lib()
+        out = ("Ran 0 tests in 0.0s; joined 1 class from a run beside this one (pkg.mod.Big: 9 of this run's tests)"
+               "\n\nOK\n")
+        self.assertEqual(c.judged(0, out)[0], 0, "the joined note names the classes a run beside this one ran")
+        self.assertIsNone(c._NO_TEST.search(out))
+
     def test_the_cached_count_survives_a_long_ran_line(self):
         c = _lib()
         slowest = ", ".join(f"test_package.test_module_{i}.TestClass{i}.test_method_name {9.5 - i / 10:.1f}s"

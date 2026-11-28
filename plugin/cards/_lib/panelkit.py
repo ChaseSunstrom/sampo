@@ -1438,7 +1438,7 @@ def _layers(d, W, H, T):
         fx1 = x1 - dx
         out += [line(rl, mid, x0, mid, T.a(0), 1, .5, "2 3"), line(x1 - dx / 2, mid, rr, mid, T.a(3), 1, .5, "2 3"),
                 circ(rl, mid, 3, T.bg, T.a(0), 1.25), circ(rr, mid, 3, T.bg, T.a(3), 1.25),
-                path(f"M{N(x0)} {N(y + dy)}L{N(x0 + dx)} {N(y)}H{N(x1)}L{N(fx1)} {N(y + dy)}Z", c, 1, c, .3),path(f"M{N(x0)} {N(y + dy)}L{N(x0 + dx)} {N(y)}H{N(x1)}L{N(fx1)} {N(y + dy)}Z", c, 1, c, .3),
+                path(f"M{N(x0)} {N(y + dy)}L{N(x0 + dx)} {N(y)}H{N(x1)}L{N(fx1)} {N(y + dy)}Z", c, 1, c, .3),  # T-5374: one top face
                 path(f"M{N(fx1)} {N(y + dy)}L{N(x1)} {N(y)}V{N(y + th)}L{N(fx1)} {N(y + dy + th)}Z", c, 1, c, .5),
                 rect(x0, y + dy, fx1 - x0, th, T.panel, c, 2, 1.25)]
         kt, kv = _keys([(0, 0), (fd[i] - .02, 0), (fd[i], .5), (fd[i] + .08, 0), (fu[i] - .02, 0), (fu[i], .5), (fu[i] + .08, 0), (1, 0)])

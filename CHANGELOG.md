@@ -29,6 +29,7 @@
 - Sampo's test runs no longer leak a state-fallback marker into the real home; the retry asks once more when a thinking-off reply is all reasoning; the planner's second chance is judged on free profiles (T-6698).
 - Kalevala gains `sampo.levelcache`, a (setup, scenario) result cache that never reruns a graded pair, with a geometric level budget (each level a fixed fraction of the one below, total under twice the top level) and a tick rule of once per several rounds of the level below (T-5043).
 - fm run no longer starts a task whose dependency is still open in the main checkout: it is skipped for the run, naming the dependency (T-7319).
+- The friction digest leaves out retried, scratchpad, lane mid-edit and machine-slow noise and says how many; run.py names joined classes with its own counts; panelkit layers draw each top face once (T-6748).
 - The queue runner waits up to 5 minutes for the project lock instead of 5 seconds, so a land holding it no longer stops the runner and every live builder (T-7195).
 - Lens reviewers fail closed on refused reads: a denied Read or Grep is retried once, then a failed run; a bare changes-needed is repaired; embedded audits files are labelled (T-7418).
 - The lane pilot's fix-round cap now survives a re-exec or a new sweep: the rounds and the USD cap a lane already spent are read back from the ledger, not reset (T-7144).

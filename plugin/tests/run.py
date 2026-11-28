@@ -1988,6 +1988,17 @@ def read_marker(path):
     return d if isinstance(d, dict) else {}
 
 
+def joined_note(joined, own):
+    """T-4406: the summary's join clause: which classes another run's green vouched for, and the tests of them this run
+    itself asked for (own: class -> this run's count), not the other run's totals (joined: class -> its count)."""
+    if not joined:
+        return ""
+    names = sorted(joined)
+    shown = ", ".join(names[:3]) + (f", +{len(names) - 3} more" if len(names) > 3 else "")
+    return (f"; joined {len(joined)} class{'es' if len(joined) != 1 else ''} from a run beside this one "
+            f"({shown}: {sum(own.get(c, 0) for c in joined)} of this run's tests)")
+
+
 class Joins:
     """T-4267 (part A of T-4266): two runs never run one test class on the same inputs at once. A class's inputs
     identity is the digest, on this tree, of the paths its newest cache record read (ident: class -> digest; a class
@@ -3901,7 +3912,7 @@ def _suite(a):
         print("\n".join(summary_notes(results, time.time() - t0, a.deadline)), flush=True)
     total = sum(r[3] for r in results)
     cached = f"; {sum(skip.values())} more green in the cache" if skip else ""  # T-3502: core._SOME_TESTS reads it
-    cached += f"; joined {len(joined)} ({sum(joined.values())} tests green in a run beside this one)" if joined else ""  # T-4267: so does it
+    cached += joined_note(joined, joins.want if joins else {})  # T-4267: so does it; T-4406: which classes, this run's count
     cached += f"; flaky {len(flaky)} (red before on these inputs, green now)" if flaky else ""  # T-4269
     slow = slowest(results, 3)
     if skipped():

@@ -192,6 +192,15 @@ class Join(Fixture):
         self.assertEqual(rec["failed"], [])
         self.assertRegex(rec["lines"][0], r"^green at \S+ \(0 tests, joined 1[;)]")
         self.assertRegex(self.text(e2), r"(?m)^OK$")
+        self.assertRegex(self.text(e2), r"; joined 1 class from a run beside this one \(")  # T-4406: the summary's wiring
+
+
+class JoinedNote(unittest.TestCase):  # T-4406: the summary names the joined classes and counts only this run's own tests
+    def test_run_joined_count(self):
+        note = run.joined_note({"pkg.mod.Big": 578, "pkg.mod.Small": 211}, {"pkg.mod.Big": 9, "pkg.mod.Small": 4})
+        self.assertEqual(note, "; joined 2 classes from a run beside this one (pkg.mod.Big, pkg.mod.Small: 13 of this run's tests)")
+        self.assertEqual(run.joined_note({}, {}), "")
+        self.assertRegex(run.joined_note({"pkg.mod.One": 5}, {"pkg.mod.One": 5}), r"^; joined 1 class from ")
 
 
 class Marker(unittest.TestCase):
