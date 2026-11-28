@@ -4030,6 +4030,7 @@ def bench_path(p):
 
 
 _HELD = {}  # T-3613: (thread, directory) -> projects whose views wait for that lock's release
+_TAKEN = set()  # T-7195: (thread, directory) this thread holds through lock() itself (a land's _HELD entry is not a flock here)
 
 
 @_contextmanager
@@ -4038,6 +4039,7 @@ def lock(directory, timeout=None, log=None):
     # O_NOFOLLOW: the land's lock file (land/.lock) is never followed through a planted symlink (T-5733 review)
     fd = os.open(os.path.join(directory, ".lock"), os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0), 0o600)
     start = time.monotonic()
+    # the default wait is LOCK_WAIT (T-3350; the CLI and the runner raise it), not a LOCK_TIMEOUT symbol
     deadline = start + (LOCK_WAIT if timeout is None else timeout)
     told = False
     held = None
@@ -4046,6 +4048,8 @@ def lock(directory, timeout=None, log=None):
     if LOCK_VERB and LOCK_VERB not in argv:  # T-3350: an fm run inline in a hook names its verb, not the hook's argv
         cmd += f" [{LOCK_VERB}]"
     pending, failed = None, False
+    # T-7195: this thread already holds it (a nested take): no wait can end, so it fails at once, never after the wait
+    own = (_thread.get_ident(), os.path.realpath(directory)) in _TAKEN
     try:
         while True:
             try:
@@ -4053,7 +4057,7 @@ def lock(directory, timeout=None, log=None):
                 break
             except BlockingIOError:
                 at = time.monotonic()
-                if at >= deadline:
+                if own or at >= deadline:
                     who, since = _lock_holder(fd)
                     e = LockTimeout(f"lock busy: {directory}{who}")
                     e.held = since
@@ -4068,14 +4072,16 @@ def lock(directory, timeout=None, log=None):
         with contextlib.suppress(OSError):  # T-3535: who holds it, so a timeout elsewhere names them (a hint: no fsync)
             os.ftruncate(fd, 0)
             os.pwrite(fd, f"{os.getpid()} {time.time():.1f} {redact(plain(cmd))}".encode("utf-8", "replace")[:300], 0)
-        key = (_thread.get_ident(), os.path.abspath(directory))
+        key = (_thread.get_ident(), os.path.realpath(directory))  # T-7195: a symlinked project keys as its real path
         _HELD[key] = pending = []
+        _TAKEN.add(key)
         try:
             yield
         except BaseException:
             failed = True
             raise
         finally:
+            _TAKEN.discard(key)
             del _HELD[key]
     finally:
         ms = int((time.monotonic() - held) * 1000) if held else 0
@@ -10178,7 +10184,7 @@ def regen_views(p, briefs=None, mirror=True, concerns=None):
     T-4217: concerns, {task: link} as concerns.queue_links gives it, puts the user's open concerns first in STATE.md;
     None reads the links a verb saved (state_dict)."""
     p = main_view(p)
-    held = _HELD.get((_thread.get_ident(), os.path.abspath(p.dir)))
+    held = _HELD.get((_thread.get_ident(), os.path.realpath(p.dir)))
     if held is not None and briefs is None:  # T-3613: this thread holds the project lock: every brief re-read waits for
         if mirror:  # its release (lock() builds them); the mirror export stays under it, as T-3556 needs
             export_mirror(p)

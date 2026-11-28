@@ -3370,7 +3370,7 @@ def _land_busy(takes):
 
 
 def _hold_land(p, fd):
-    key = (threading.get_ident(), os.path.abspath(p.dir))  # the key regen_views looks up (T-5733 review)
+    key = (threading.get_ident(), os.path.realpath(p.dir))  # the key regen_views looks up (T-5733 review)
     prior = c._HELD.get(key)  # a block of this thread that holds the project lock already: put back at the release
     pending = c._HELD[key] = []  # the views a block asks for while held wait here, as c.lock defers them
     _LAND.update(fd=fd, key=key, pending=pending, prior=prior)

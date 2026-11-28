@@ -27,6 +27,11 @@ HOME_TAG = "# foreman-home: "  # which Foreman install owns the unit (another in
 SESSIONS_PER_TASK = 3  # fresh sessions fm run gives one task before it stops
 RESTART = {"burst": 5, "window_s": 600, "delay_s": 30}  # a login/usage failure stops after 5 tries, not forever
 RUN_LOG_MAX = 1_000_000  # bytes; the run log rotates to .1 past this
+# T-7195: the project lock wait in sampo run. A land holds that lock for seconds at a time; at the 5 s default one busy
+# lock raised out of the pool, whose cleanup stopped every live builder (10 at 00:22 on 2026-11-27). 300 s is the cap:
+# a wedged holder still ends the wait, so the runner never hangs silently on it
+RUN_LOCK_WAIT_S = 300.0
+RUN_LOCK_TRIES = 12  # T-7195: a pool bookkeeping write waits this many RUN_LOCK_WAIT_S windows (an hour) for the lock
 # Claude Code's own usage-limit wording, matched on the last line a failed session printed
 USAGE_LIMIT = re.compile(r"You've hit your|You've reached your|You're out of usage|out of usage|usage limit reached", re.I)
 WAIT_FIRST, WAIT_STEP_MAX = 300, 3600  # seconds; a usage-limit wait doubles per hit in a row, capped per wait
@@ -1639,7 +1644,7 @@ def _run_pool(p, args, models, log, skip, told, fit, n, left, fails=0):
         if after.status == "done":
             fails = 0  # (finished is counted when its lane lands)
             if after.meta.get("run_kept"):
-                cli.mutate(p, tid, lambda x: x.meta.pop("run_kept", None), None)
+                _mutate_waiting(p, tid, lambda x: x.meta.pop("run_kept", None))
             beat(p, "run", 2 * 3600, f"{tid}: merging its lane")  # gates may take an hour
             merging[merge_pool.submit(_timed_land, p, tid, path, ph(tid))] = after
             return
@@ -1657,9 +1662,9 @@ def _run_pool(p, args, models, log, skip, told, fit, n, left, fails=0):
         resume = (not freed and not hit and not refused and tid not in resumed and after.status in ("active", "planned")
                   and len(slanes._recoveries(after)) < slanes.RECOVERIES_MAX)
         if freed and after.meta.get("run_kept"):
-            cli.mutate(p, tid, lambda x: x.meta.pop("run_kept", None), None)
+            _mutate_waiting(p, tid, lambda x: x.meta.pop("run_kept", None))
         elif not freed and not resume:
-            cli.mutate(p, tid, lambda x: x.meta.__setitem__("run_kept", path), None)  # a later run resumes it
+            _mutate_waiting(p, tid, lambda x: x.meta.__setitem__("run_kept", path))  # a later run resumes it
         # a usage limit is waited out, a refused start is the plan's gap (blocked below): neither is a failure. Only a
         # session that left nothing is a miss: a lane kept with work (resumed now, by a later run, or landed by the
         # pilot) is progress and ends the row as a done task does, else 3 builders that stop before their close end
@@ -2228,7 +2233,28 @@ def _check_run_args(args):
         raise cli.UsageError("--max-usd must be a number ≥ 0")
 
 
+def _mutate_waiting(p, tid, fn):
+    """T-7195: a pool bookkeeping write waits on a land's project lock rather than raising out of the pool loop, where
+    its cleanup would stop every live builder. The last try raises: a lock held for an hour is not a wait to keep."""
+    from sampo import cli
+    for attempt in range(1, RUN_LOCK_TRIES):
+        try:
+            return cli.mutate(p, tid, fn, None)
+        except c.LockTimeout:
+            print(f"fm run: {tid}: waiting for the project lock (window {attempt})", file=sys.stderr)
+    return cli.mutate(p, tid, fn, None)
+
+
 def cmd_run(args):
+    saved = c.LOCK_WAIT
+    c.LOCK_WAIT = max(saved, RUN_LOCK_WAIT_S)  # T-7195: a daemon waits out a land's lock, never exits on it
+    try:
+        return _cmd_run(args)
+    finally:
+        c.LOCK_WAIT = saved  # an in-process caller keeps its own wait (cli.main restores the same way)
+
+
+def _cmd_run(args):
     from sampo import cli
     _check_run_args(args)
     if getattr(args, "all_projects", False):  # T-1782
