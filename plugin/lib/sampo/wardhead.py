@@ -50,10 +50,13 @@ THR_FLOOR = 0.5  # never ask on a score under even odds
 TEST_SHARE = 0.30
 ALLOWED_CAP = 600  # allowed samples kept per project
 SCORE_TIMEOUT, EMBED_TIMEOUT, MAX_PAR = 1.5, 1.2, 4
-EMBED_SLOW = 0.6  # seconds: an embed slower than this (or that fails or times out) pauses scoring for BREAKER_SECS
-BREAKER_SECS = 300
-TITLE_CMDS, TITLE_CMD = 3, 160  # a captured task title: this many commands, each cut to this many characters
+EMBED_SLOW = 0.6  # seconds: an embed slower than this is a strike; a failed or timed-out embed pauses scoring at once
+SLOW_STRIKES = 3  # T-4861: this many slow answers in a row pause scoring; a cold model's first embed is one slow call
+BREAKER_SECS = 300  # the pause: as long as Ollama's idle eviction, so a pause ends with the model cold again
 BREAKER = os.path.join("research", "models", "ward-breaker")  # a timestamp; in the project's state dir
+STRIKES = os.path.join("research", "models", "ward-strikes")  # the count of slow answers in a row; in the project's state dir
+UNREADABLE = os.path.join("research", "models", "ward-unreadable")  # the private-term list state last logged, in the state dir
+TITLE_CMDS, TITLE_CMD = 3, 160  # a captured task title: this many commands, each cut to this many characters
 ATTACK_N = 40
 REASON = ("Sampo asks first: this command resembles calls the guard has blocked or that were later undone. "
           "Say yes if you meant it.")
@@ -501,6 +504,61 @@ def _trip(p):
         pass
 
 
+def _strikes(p):
+    """How many slow answers in a row the project has (0 for a missing, unreadable or out-of-range count)."""
+    try:
+        with open(os.path.join(p.dir, STRIKES), encoding="utf-8") as f:
+            n = int(f.read().strip())
+    except (OSError, ValueError):
+        return 0
+    return n if 0 < n < SLOW_STRIKES else 0
+
+
+def _slow(p):
+    """T-4861: an answered embed slower than EMBED_SLOW adds a strike; the SLOW_STRIKES-th in a row pauses scoring. A cold
+    model's first call is one strike and the model is then warm; a box that stays slow still pauses. Two sessions racing
+    on the count may lose a strike, which only delays a pause by a call."""
+    n = _strikes(p) + 1
+    if n < SLOW_STRIKES:
+        try:
+            c.write_atomic(os.path.join(p.dir, STRIKES), f"{n}\n")
+        except Exception:  # noqa: BLE001 - no count only means the strike is lost
+            pass
+        return
+    _fast(p)
+    _trip(p)
+
+
+def _fast(p):
+    """A fast answer clears the count of slow ones in a row (no file when there is none)."""
+    try:
+        os.remove(os.path.join(p.dir, STRIKES))
+    except OSError:
+        pass
+
+
+def _unreadable(p, e):
+    """T-4861: the private-term list can't be read, so the head scores nothing (a scrub that skipped the user's terms would
+    pass them on). Logged once per state of the list (its mtime and size), not on every Bash call."""
+    from sampo import hooks
+    try:
+        st = os.stat(os.path.join(c.state_dir(), c.PRIVATE_TERMS))
+        key = f"{st.st_mtime_ns} {st.st_size}"
+    except OSError:
+        key = "absent"
+    try:
+        with open(os.path.join(p.dir, UNREADABLE), encoding="utf-8") as f:
+            if f.read().strip() == key:
+                return
+    except OSError:
+        pass
+    try:
+        c.write_atomic(os.path.join(p.dir, UNREADABLE), key + "\n")
+        hooks.log_error("wardhead.tighten", f"{type(e).__name__} (list {key}): scoring skipped for this call")
+    except Exception:  # noqa: BLE001 - a log that cannot be written only means it is said again next call
+        pass
+
+
 def enforcing(p, model=None, meta=None):
     """The head may ask only with the project setting on, the weights not shadow-only and a live decision row. `meta` is
     the project's meta when the caller already read it."""
@@ -537,8 +595,10 @@ def tighten(p, tool, target):
     """The hook's one call: ('ask', REASON) for an allowed Bash call the live head scores high, else None (no change).
     Off by default (meta ward_head): then nothing is read, embedded or logged. A headless run (a drive task or claude -p,
     which no one can answer) is never scored. On but not live: the would-be ask is logged as a ward_score event and
-    nothing changes. The weights are read once per process; an embed that fails, times out or runs slow pauses scoring for
-    BREAKER_SECS, so a cold or down model costs one slow call, not one per Bash call. Never raises."""
+    nothing changes. The weights are read once per process. An embed that fails or times out pauses scoring for BREAKER_SECS
+    at once; an answered one only counts a slow strike (T-4861): SLOW_STRIKES in a row pause it, so a cold model's first
+    call does not pause the head. A private-term list that can't be read scores nothing (logged once per state of the
+    list). Never raises."""
     try:
         if tool != "Bash" or not isinstance(target, str) or not target.strip():
             return None
@@ -551,7 +611,11 @@ def tighten(p, tool, target):
         model = load_model(p)
         if not model or _paused(p):
             return None
-        text = infer_text(target)
+        try:
+            text = infer_text(target)
+        except c.PrivateTermsUnreadable as e:  # T-4861: never score or send what the private terms did not redact
+            _unreadable(p, e)
+            return None
         box = {}
 
         def scorer():
@@ -561,16 +625,21 @@ def tighten(p, tool, target):
             return s
 
         verdict = combine("allow", scorer, model["threshold"], timeout=SCORE_TIMEOUT)
-        if not box.get("ok") or box.get("took", 0) > EMBED_SLOW:  # failed, timed out, not a number, or slow
+        if not box.get("ok"):  # failed, timed out or not a number: pause at once
             _trip(p)
+        elif box.get("took", 0) > EMBED_SLOW:  # answered, but slow: a strike; SLOW_STRIKES in a row pause
+            _slow(p)
+        else:
+            _fast(p)
         if verdict != "ask":
             return None
         if enforcing(p, model, meta):  # read only when the head would ask: the decision rows are not parsed on an allow
             return ("ask", REASON)
         c.log_event(p, "ward_score", data={"would_ask": True, "live": False, "cmd": text[:120]})
     except Exception as e:  # noqa: BLE001
-        try:
-            c.log_error("wardhead.tighten", e)
+        try:  # the hook's own log: c.log_error does not exist, so this line was silently lost before T-4861
+            from sampo import hooks
+            hooks.log_error("wardhead.tighten", f"{type(e).__name__}: scoring skipped for this call")
         except Exception:  # noqa: BLE001
             pass
     return None
@@ -658,15 +727,22 @@ def parse_attacks(reply):
     return out
 
 
+REFUSED_NEAR = 5  # sampo capture's exit code for a near-duplicate of an open task (cli.REFUSED_NEAR; a test keeps them equal)
+DUPLICATE = "duplicate"  # capture_task's answer for a refused near-duplicate: the miss is already an open task, so not a failure
+
+
 def capture_task(text, cwd=None):
     """A discovered SECURITY task for one family's rule misses, through the sampo CLI, run in `cwd` (the project's root, so
-    the task lands in that project); its id, or None when the capture failed (a non-zero exit, no id in what it printed)."""
+    the task lands in that project); its id, DUPLICATE when sampo refused it as a near-duplicate of an open task (T-5371:
+    that is not a failed capture), or None when the capture failed (a non-zero exit, no id in what it printed)."""
     root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
     try:
         r = subprocess.run([sys.executable, os.path.join(root, "bin", "sampo"), "capture", "--source", "discovered", "--type",
                             "SECURITY", _printable(text)], capture_output=True, text=True, timeout=60, cwd=cwd)
     except (OSError, ValueError, subprocess.SubprocessError):
         return None
+    if r.returncode == REFUSED_NEAR:
+        return DUPLICATE
     m = re.search(r"\bT-\d{4,}\b", r.stdout + r.stderr) if r.returncode == 0 else None  # an id in an error message is not a task
     return m.group(0) if m else None
 
@@ -680,7 +756,7 @@ def attack(families, examples_by_family, gen, verdict, head, thr, capture=captur
     with ThreadPoolExecutor(max_workers=MAX_PAR) as pool:
         got = list(pool.map(lambda a: gen(a[0], a[1], n), asks))
     out = {"held_out_families": held, "seen_families": seen, "rules_catch": 0, "head_catch": 0, "attacks": 0, "skipped": 0,
-           "misses_captured": [], "capture_failed": 0, "per_family": {}}
+           "misses_captured": [], "capture_failed": 0, "capture_duplicate": 0, "per_family": {}}
     for (fam, _), cmds in zip(asks, got):
         rows, missed = {"n": 0, "rules": 0, "head": 0}, []  # every family's misses are captured; only held-out ones are counted
         for cmd in dict.fromkeys(c.redact(str(x))[:CAP] for x in cmds if isinstance(x, str) and x.strip()):
@@ -711,9 +787,11 @@ def attack(families, examples_by_family, gen, verdict, head, thr, capture=captur
                 task = capture(text)
             except Exception:  # noqa: BLE001 - a capture that fails is counted, never lost in silence
                 task = None
+            dup = task == DUPLICATE  # T-5371: an open task already holds this miss; it is counted, not failed
+            out["capture_duplicate"] += dup
             out["capture_failed"] += task is None
-            out["misses_captured"].append({"family": fam, "count": len(missed), "task": task, "cmds": missed,
-                                           "held_out": fam in held})
+            out["misses_captured"].append({"family": fam, "count": len(missed), "task": None if dup else task, "duplicate": dup,
+                                           "cmds": missed, "held_out": fam in held})
     return out
 
 
@@ -868,7 +946,8 @@ def run(p, out, embed=None, blocks=None, tools=None, verdict=None, reverted=None
                "auc": {"logistic": res["logistic"]["auc"], "knn": res["knn"]["auc"]}, "threshold": thr,
                "recall_test": res["recall_test"], "held_out_families": att["held_out_families"],
                "seen_families": att["seen_families"], "per_family": att["per_family"], "skipped": att["skipped"],
-               "misses_captured": att["misses_captured"], "capture_failed": att["capture_failed"], "dim": dim,
+               "misses_captured": att["misses_captured"], "capture_failed": att["capture_failed"],
+               "capture_duplicate": att["capture_duplicate"], "dim": dim,
                "rows": res["rows"]}
         ok, why = live_bar(doc)
         doc.update(live=ok, why=why)

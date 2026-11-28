@@ -353,6 +353,20 @@ class Attack(SampoTestCase):
             w.capture_task("SECURITY: x", "/some/project")
         self.assertNotIn("--anyway", seen["argv"])
 
+    def test_a_capture_refused_as_a_duplicate_is_counted_as_a_duplicate_not_a_failure(self):
+        import subprocess as sp
+        from sampo import cli
+        self.assertEqual(w.REFUSED_NEAR, cli.REFUSED_NEAR)  # the exit code sampo uses for a near-duplicate refusal
+        refusal = sp.CompletedProcess([], w.REFUSED_NEAR, "", "sampo: near-duplicate of open T-4000 (Ward misses): add --anyway")
+        with mock.patch.object(w.subprocess, "run", lambda cmd, **kw: refusal):
+            self.assertEqual(w.capture_task("SECURITY: x"), w.DUPLICATE)  # not an id, and not None (a failed capture)
+        out = w.attack(["pipe-shell", "rm-outside"], {}, lambda f, e, n: ["quiet x", "quiet y"], lambda cmd, project=None: "allow",
+                       lambda cmd: 0.0, 0.5, capture=lambda text: w.DUPLICATE)
+        self.assertTrue(out["misses_captured"])
+        self.assertEqual(out["capture_duplicate"], len(out["misses_captured"]))
+        self.assertEqual(out["capture_failed"], 0)
+        self.assertTrue(all(m["task"] is None and m["duplicate"] for m in out["misses_captured"]))
+
     def test_a_captured_title_holds_no_control_character_an_attacker_wrote_and_a_missing_task_is_a_failure(self):
         captured = []
 
@@ -680,30 +694,91 @@ class Hook(SampoTestCase):
             w.tighten(self.p, "Bash", "ls d")
             self.assertEqual(len(calls), 2)
 
-    def test_a_slow_or_timed_out_embed_trips_the_breaker_but_a_fast_one_does_not(self):
+    def _scorer_with_delays(self, delays, calls):
+        """A scorer that answers 0.99 after each delay in turn (an answered embed; slow when the delay beats EMBED_SLOW)."""
+        steps = iter(delays)
+
+        def score(p, model, text):
+            calls.append(text)
+            time.sleep(next(steps))
+            return 0.99
+        return score
+
+    def _stamped(self, name):
+        return os.path.exists(os.path.join(self.p.dir, name))
+
+    def test_one_slow_answered_embed_does_not_trip_the_breaker(self):
         self.on()
         calls = []
-
-        def slow(p, model, text):
-            calls.append(text)
-            time.sleep(0.15)
-            return 0.99
-
-        with mock.patch.object(w, "score_text", slow), mock.patch.object(w, "EMBED_SLOW", 0.05):
+        with mock.patch.object(w, "score_text", self._scorer_with_delays([0.15, 0.0], calls)), \
+                mock.patch.object(w, "EMBED_SLOW", 0.05):
             self.assertEqual(w.tighten(self.p, "Bash", "ls a")[0], "ask")  # slow but answered: the answer stands
-            self.assertIsNone(w.tighten(self.p, "Bash", "ls b"))  # then no call for a while
-            self.assertEqual(len(calls), 1)
-        os.remove(os.path.join(self.p.dir, w.BREAKER))
-        calls.clear()
-        with mock.patch.object(w, "score_text", lambda p, model, text: calls.append(text) or 0.99):
+            self.assertFalse(self._stamped(w.BREAKER))  # one slow call is a cold load, not a breaker
+            self.assertEqual(w.tighten(self.p, "Bash", "ls b")[0], "ask")  # so the next call is scored
+        self.assertEqual(len(calls), 2)
+
+    def test_three_slow_answered_embeds_in_a_row_trip_the_breaker(self):
+        self.on()
+        calls = []
+        with mock.patch.object(w, "score_text", self._scorer_with_delays([0.15] * 3, calls)), \
+                mock.patch.object(w, "EMBED_SLOW", 0.05):
             for cmd in ("ls a", "ls b", "ls c"):
                 self.assertEqual(w.tighten(self.p, "Bash", cmd)[0], "ask")
+            self.assertTrue(self._stamped(w.BREAKER))  # the third strike pauses scoring
+            self.assertIsNone(w.tighten(self.p, "Bash", "ls d"))  # and no embed is even tried while paused
         self.assertEqual(len(calls), 3)
-        self.assertFalse(os.path.exists(os.path.join(self.p.dir, w.BREAKER)))  # a fast embed leaves no stamp
+
+    def test_a_fast_answer_clears_the_slow_count(self):
+        self.on()
+        calls = []
+        # slow, fast, slow, slow: the fast one clears the count, so the two slow after it are not three in a row
+        with mock.patch.object(w, "score_text", self._scorer_with_delays([0.15, 0.0, 0.15, 0.15], calls)), \
+                mock.patch.object(w, "EMBED_SLOW", 0.05):
+            for cmd in ("ls a", "ls b", "ls c", "ls d"):
+                self.assertEqual(w.tighten(self.p, "Bash", cmd)[0], "ask", cmd)
+            self.assertFalse(self._stamped(w.BREAKER))
+        self.assertEqual(len(calls), 4)
+        with mock.patch.object(w, "score_text", self._scorer_with_delays([0.15], calls)), \
+                mock.patch.object(w, "EMBED_SLOW", 0.05):
+            self.assertEqual(w.tighten(self.p, "Bash", "ls e")[0], "ask")  # slow, its 3rd in a row (ls c, ls d, ls e): trips
+            self.assertIsNone(w.tighten(self.p, "Bash", "ls f"))  # paused now
+
+    def test_a_failure_or_a_timeout_trips_the_breaker_at_once(self):
+        self.on()
         with mock.patch.object(w, "score_text", lambda p, model, text: time.sleep(0.3) or 0.99), \
                 mock.patch.object(w, "SCORE_TIMEOUT", 0.05):
             self.assertIsNone(w.tighten(self.p, "Bash", "ls t"))
-        self.assertTrue(os.path.exists(os.path.join(self.p.dir, w.BREAKER)))
+        self.assertTrue(self._stamped(w.BREAKER))
+        os.remove(os.path.join(self.p.dir, w.BREAKER))
+        with mock.patch.object(w, "score_text", side_effect=RuntimeError("embedding server down")):
+            self.assertIsNone(w.tighten(self.p, "Bash", "ls u"))
+        self.assertTrue(self._stamped(w.BREAKER))
+
+    def _unreadable_logs(self):
+        path = os.path.join(c.state_dir(), "logs", "hooks.log")
+        if not os.path.exists(path):
+            return 0
+        with open(path, encoding="utf-8") as f:
+            return sum("PrivateTermsUnreadable" in line for line in f)
+
+    def test_an_unreadable_private_term_list_scores_nothing_and_logs_once_per_state_of_the_list(self):
+        self.on()
+        path = os.path.join(c.state_dir(), c.PRIVATE_TERMS)
+        with open(path, "w", encoding="utf-8") as f:
+            f.write("{not json")
+        calls = []
+        with mock.patch.object(w, "score_text", lambda p, model, text: calls.append(text) or 0.99):
+            for _ in range(5):
+                self.assertIsNone(w.tighten(self.p, "Bash", "ls a"))
+        self.assertEqual(calls, [], "an unredacted command must not be scored or sent")
+        self.assertEqual(self._unreadable_logs(), 1)
+        with open(path, "w", encoding="utf-8") as f:
+            f.write('["x"]x')  # the list changed (another size): it is logged again, once
+        with mock.patch.object(w, "score_text", lambda p, model, text: calls.append(text) or 0.99):
+            for _ in range(3):
+                self.assertIsNone(w.tighten(self.p, "Bash", "ls a"))
+        self.assertEqual(self._unreadable_logs(), 2)
+        self.assertEqual(calls, [])
 
     def test_a_nonsense_breaker_stamp_never_blocks_scoring_for_long(self):
         self.on()

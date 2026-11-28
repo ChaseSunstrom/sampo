@@ -13,6 +13,7 @@
 - The runner now restarts itself onto newly landed Sampo code while keeping its running sessions, so fixes are used right away instead of after a manual restart (T-7360).
 - Tests pin that two lanes adding lines to MASTER.md, docs/map and CHANGELOG.md merge without conflict (T-3295, T-6304) (T-6632).
 - The works sanitiser now refuses feImage links, SMIL and script targets, and image() in any letter case or spelling, before site SVGs open with no CSP (T-7306).
+- Ward head: one slow but answered embed no longer pauses scoring for 5 min; three in a row do; failures and timeouts still trip at once; an unreadable private-term list is logged once; a duplicate capture is counted as a duplicate, not a failure (T-4861).
 - Land restart on new code no longer refuses itself: the exec'd land adopts the land lock, so waiting lanes land after a train merges Sampo modules (T-7189).
 - Kith cost post-mortem: kith's 2.4 GB session cost 6,507 USD, 51% subagents, 49% lead; drivers filed as T-6308..T-6312 and T-7551; kith stays stopped behind a gate (T-6200).
 - sampo lane fixes prints each reported finding as 'SEVERITY file (lens): text', with no '?' placeholders or empty '(?)' rows; reviewer text is marked as data (T-6836).
