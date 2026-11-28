@@ -1024,6 +1024,59 @@ class VsNative(HookCase):
         self.assertEqual((ref["usd_per_task"], ref["n"], ref["measured"]), (0.93, 1, False))
         self.assertIn("s8-049", ref["source"])
 
+    def review(self, hours, task, usd, model=None, tokens=(100, 10, 0, 0)):
+        """A review_cost event as `fm audit run` writes it (T-5842): one per run, the usd and the tokens of its lenses."""
+        i, o, cr, cw = tokens
+        self.ev(hours, "review_cost", task, {"model": model or self.HAIKU, "lenses": ["edge"], "usd": usd,
+                                             "input": i, "output": o, "cache_read": cr, "cache_creation": cw})
+
+    def test_review_cost_events_add_their_usd_to_the_reviewer_share(self):  # T-7146: pilot reviewers leave no subagent run
+        self.rig()  # T-0001's reviewer is one subagent run at $0.000235; T-0002's is sonnet at $0.00141
+        self.review(3.1, "T-0001", 0.02)
+        self.review(3.2, "T-0001", 0.03, tokens=(200, 20, 5, 0))
+        self.merge("Merge T-0003: lane C", 5)
+        self.ev(5, "lane_landed", "T-0003", {"tasks": ["T-0003"]})
+        self.review(4.5, "T-0003", 0.04)  # a landed lane whose only reviewer is a `fm audit run`: no builder, no lead share
+        self.review(4.6, "T-0009", 0.5)  # a task that never landed in the window: counted nowhere
+        got = self.vs()
+        a = got["lanes"]["T-0001"]["reviewer"]
+        self.assertAlmostEqual(a["usd"], 0.000235 + 0.05, places=8, msg="the subagent run plus both review_cost events")
+        self.assertEqual(a["tokens"]["input"], 10 + 100 + 200, "the reviews' input tokens join the subagent reviewer's")
+        self.assertAlmostEqual(got["lanes"]["T-0002"]["reviewer"]["usd"], 0.00141, places=8, msg="no review events: unchanged")
+        self.assertEqual(set(got["lanes"]["T-0003"]), {"reviewer"})
+        self.assertAlmostEqual(got["lanes"]["T-0003"]["reviewer"]["usd"], 0.04, places=8)
+        self.assertNotIn("T-0009", got["lanes"])
+        lane = self.fm_json("cost", "--per-lane", env={"CLAUDE_CONFIG_DIR": self.cfg})["lanes"]
+        self.assertEqual(set(lane["T-0003"]), {"reviewer"}, "a lane only the pilot reviewed is still shown per lane")
+        self.assertEqual(lane["T-0003"]["reviewer"]["input"], 100, "its review tokens are in the per-lane reviewer share")
+
+    def test_per_lane_text_shows_each_lanes_summed_review_cost_usd(self):  # T-7146: the usd was in the JSON, not the text
+        self.rig()
+        self.review(3.1, "T-0001", 0.02)
+        self.review(3.2, "T-0001", 0.03, tokens=(200, 20, 5, 0))
+        self.merge("Merge T-0003: lane C", 5)
+        self.ev(5, "lane_landed", "T-0003", {"tasks": ["T-0003"]})
+        self.review(4.5, "T-0003", 0.04)
+        text = self.fm("cost", "--per-lane", env={"CLAUDE_CONFIG_DIR": self.cfg}).stdout
+        self.assertIn("review_cost $0.0500 (2 run(s))", text, "T-0001's two reviews, summed")
+        self.assertIn("review_cost $0.0400 (1 run(s))", text, "a lane only the pilot reviewed shows it too")
+
+    def test_review_cost_overflowing_usd_is_unknown_not_a_crash_or_infinity(self):  # T-7146: two 1e308 runs sum to inf
+        self.rig()
+        self.review(3.1, "T-0001", 1e308)
+        self.review(3.2, "T-0001", 1e308)
+        got = self.vs()  # must not raise OverflowError
+        self.assertIsNone(got["lanes"]["T-0001"]["reviewer"]["usd"], "the lane's dollars are unknown, not inf")
+        self.assertIn("review_cost", got["no_price"])
+        self.assertAlmostEqual(got["lanes"]["T-0002"]["reviewer"]["usd"], 0.00141, places=8, msg="other lanes unchanged")
+
+    def test_review_cost_a_non_numeric_usd_makes_the_lane_unknown_not_zero(self):  # T-7146: "0.05" was counted as $0
+        self.rig()
+        self.review(3.1, "T-0001", "0.05")
+        got = self.vs()
+        self.assertIsNone(got["lanes"]["T-0001"]["reviewer"]["usd"], "a run with no finite price leaves the share unknown")
+        self.assertIn("review_cost", got["no_price"])
+
 
 class CpuOrigin(HookCase):
     """T-6006: `sampo cost --cpu` prints the CPU-seconds the test runs of the window cost, by the origin that started

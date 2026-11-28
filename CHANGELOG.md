@@ -15,6 +15,7 @@
 - Kith cost post-mortem: kith's 2.4 GB session cost 6,507 USD, 51% subagents, 49% lead; drivers filed as T-6308..T-6312 and T-7551; kith stays stopped behind a gate (T-6200).
 - sampo lane fixes prints each reported finding as 'SEVERITY file (lens): text', with no '?' placeholders or empty '(?)' rows; reviewer text is marked as data (T-6836).
 - Bus sends say when the target was not seen alive and where the note waits; after a compaction the resumed session is pointed at the stack cards its task already applied (T-6706).
+- sampo cost --vs-native: a lane's pilot reviews (review_cost events) now add their usd to its reviewer share, so lanes reviewed only by fm audit run show one (T-7146).
 - Kalevala gains `sampo.levelcache`, a (setup, scenario) result cache that never reruns a graded pair, with a geometric level budget (each level a fixed fraction of the one below, total under twice the top level) and a tick rule of once per several rounds of the level below (T-5043).
 - fm run no longer starts a task whose dependency is still open in the main checkout: it is skipped for the run, naming the dependency (T-7319).
 - The queue runner waits up to 5 minutes for the project lock instead of 5 seconds, so a land holding it no longer stops the runner and every live builder (T-7195).

@@ -6,6 +6,7 @@ import datetime
 import hashlib
 import itertools
 import json
+import math
 import os
 import re
 import statistics
@@ -1588,17 +1589,22 @@ def per_lane(p, days, now=None, lead_replies=None):
     since = _since(days + PER_LANE_LOOKBACK_DAYS)
     floor = _since(days)
     kinds = ("lane_landed", "lane_new", "lane_builder", "focus", "builder_mark", "subagent", "reviewer_bound",
-             "lane_workset")
+             "lane_workset", "review_cost")
     events = [e for e in c.ledger_events(p, kinds, since=since) if isinstance(e, dict)]
     root = c.main_worktree(p.root) or p.root  # the lead's transcripts and the trunk are the main checkout's, not a lane's
     ledger, ledger_events, start, bound, began = {}, 0, {}, {}, set()
     explorer, reads = {}, {}  # T-6062: each lane's last `lane_workset` event, and its builders' Read paths
+    reviews = {}  # T-7146: each task's `review_cost` events (the pilot's reviewers, run as `claude -p`)
     for e in events:
         ts, d, kind = str(e.get("ts") or "")[:19], e.get("data") if isinstance(e.get("data"), dict) else {}, e.get("event")
         tids = _tids(e.get("task"))
         if kind == "lane_workset":  # the explorer's own record: it neither starts a lane nor binds a run
             for t in tids:
                 explorer[t] = d
+            continue
+        if kind == "review_cost":  # T-7146: no subagent transcript holds these runs, so they join the reviewer share here
+            for t in tids:
+                _review_add(reviews.setdefault(t, _review_new()), d)
             continue
         if kind == "lane_landed":
             for t in tids:
@@ -1676,6 +1682,15 @@ def per_lane(p, days, now=None, lead_replies=None):
             _share_add(lanes[t].setdefault("lead", _share_new()), usage, model, 1 / len(open_))
         if not open_ and ts[:19] >= floor:
             _share_add(unattr["lead"], usage, model)
+    base_rev = {}  # T-7146: a lane's subagent reviewer share before its pilot reviews, which vs_native prices apart
+    for t, rv in reviews.items():
+        if t not in lanes:  # a task that never landed in the window is counted nowhere
+            continue
+        if "reviewer" in lanes[t]:
+            base_rev[t] = {**lanes[t]["reviewer"], "models": dict(lanes[t]["reviewer"]["models"])}
+        rec = lanes[t].setdefault("reviewer", _share_new())  # a lane only `fm audit run` reviewed still gets its share
+        for k in PER_LANE_KINDS:  # the pilot reviews' tokens join the reviewer share: shown, and in the medians
+            rec[k] += rv["tokens"][k]
     lanes = {t: r for t, r in sorted(lanes.items()) if r}
     from sampo import workset  # T-6062: the explorer's tokens and the explore share, apart from the roles' above
     ws = {t: w for t in lanes if (w := workset.row(explorer.get(t), reads.get(t)))}
@@ -1684,7 +1699,9 @@ def per_lane(p, days, now=None, lead_replies=None):
     return {"days": days, "landed": len(landed), "git": git,
             "ledger": {"tasks": len(ledger), "events": ledger_events},
             "lanes": lanes, "median": _medians(lanes), "unattributed": unattr, "workset": ws, "redfirst": rf,
-            "landed_at": {t: landed[t] for t in lanes}}  # T-6060: the day a lane's dollars belong to
+            "landed_at": {t: landed[t] for t in lanes},  # T-6060: the day a lane's dollars belong to
+            "review": {t: reviews[t] for t in landed if t in reviews},  # T-7146: the landed lanes' pilot reviews
+            "review_base": base_rev}  # T-7146: their reviewer share without those reviews (vs_native prices it)
 
 
 def _medians(lanes):
@@ -1720,6 +1737,9 @@ def _per_lane_text(r, base=None):
         out.append(f"  {t} (≈ {_human(sum(equiv(s) for s in roles.values()))}):")
         out += [f"    {role}: {fmt(roles[role])} · ≈ {_human(equiv(roles[role]))}"
                 for role in PER_LANE_ROLES if role in roles]
+        if t in r.get("review", {}):  # T-7146: the pilot reviews' summed usd, shown beside the reviewer's tokens
+            rv = r["review"][t]
+            out.append("    review_cost " + ("unpriced" if rv["unpriced"] else f"${rv['usd']:.4f}") + f" ({rv['runs']} run(s))")
         if t in r.get("workset", {}):  # T-6062: the explorer's own line, never added into the builder's
             from sampo import workset
             out.append(workset.line(r["workset"][t]))
@@ -1892,6 +1912,46 @@ def priced_lanes(r, table=None):
     return {t: {role: usd(rec, table) for role, rec in roles.items()} for t, roles in r["lanes"].items()}
 
 
+REVIEW_TOKENS = (("input", "input"), ("output", "output"), ("cache_read", "cache_read"), ("cache_write", "cache_creation"))
+
+
+def _review_new():
+    return {"usd": 0.0, "unpriced": False, "runs": 0, "models": {}, "tokens": {k: 0.0 for k in PER_LANE_KINDS}}
+
+
+def _finite(v):
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+
+
+def _review_add(rv, d):
+    """T-7146: one review_cost event (one `fm audit run`, T-5842) into a task's pilot reviews: its usd as the run priced it,
+    its tokens, and its model (a model name, counted per run)."""
+    if _finite(d.get("usd")) and math.isfinite(rv["usd"] + d["usd"]):
+        rv["usd"] += d["usd"]
+    else:  # T-7146: no finite price for this run (missing, a string, NaN, or the sum overflows): unknown, not $0
+        rv["unpriced"] = True
+    rv["runs"] += 1
+    m = str(d.get("model") or "")
+    rv["models"][m] = rv["models"].get(m, 0) + 1
+    for kind, field in REVIEW_TOKENS:  # ponytail: a token sum that overflows is skipped; no real run gets near 1e308 tokens
+        if _finite(d.get(field)) and math.isfinite(rv["tokens"][kind] + d[field]):
+            rv["tokens"][kind] += d[field]
+
+
+def _with_review(share, rv, table):
+    """T-7146: a lane's reviewer share with its pilot reviews added: the reviews' usd and tokens. `share` is the subagent
+    reviewers' priced share, or None when no subagent reviewed the lane; the lane is local only when every run was."""
+    base = share or usd(_share_new(), table)
+    is_local = all(model_family(m, table)[0] == "local" for m in rv["models"])
+    total = base["usd"] + rv["usd"] if base["usd"] is not None else None
+    if total is not None and not math.isfinite(total):  # T-7146: an overflowing sum is unknown, never inf in the JSON
+        total = None
+    unpriced = sorted(set(base.get("unpriced", [])) | ({"review_cost"} if rv["unpriced"] else set()))
+    return {**base, "usd": None if rv["unpriced"] or total is None else round(total, 8), "unpriced": unpriced,
+            "local": (base["local"] and is_local) if share else is_local,
+            "tokens": {k: round(base["tokens"].get(k, 0) + rv["tokens"][k]) for k in PER_LANE_KINDS}}
+
+
 def _lane_usd(roles):
     """A lane's dollars, its roles summed; None when any of them has no price."""
     got = [x["usd"] for x in roles.values()]
@@ -1903,10 +1963,15 @@ def vs_native(p, days, r=None):
     {task: {role: {usd, local, assumed, tokens}}}, median: {role: {n, usd}}, lane_usd_median (of each lane's roles summed),
     builder_usd_median (the builder alone: a native session's proxy), reference, ratio (lane_usd_median / the
     reference's dollars; None with none), builder_ratio, target_ratio (0.1), target_usd, landed_at, unpriced}.
-    `r` is a per_lane() result a caller already read."""
+    `r` is a per_lane() result a caller already read. T-7146: each landed lane's pilot reviews (review_cost) are added to
+    its reviewer share, so a lane reviewed only by `fm audit run` still has one."""
     r = r if r is not None else per_lane(p, days)
     table = prices()
     lanes = priced_lanes(r, table)
+    for t, rv in (r.get("review") or {}).items():
+        sub = (r.get("review_base") or {}).get(t)  # the subagent reviewer alone, priced; None when none reviewed
+        roles = lanes.setdefault(t, {})
+        roles["reviewer"] = _with_review(usd(sub, table) if sub else None, rv, table)
     no_price = sorted({f for roles in lanes.values() for x in roles.values() for f in x["unpriced"]})
     # one share with no price makes every aggregate unknown: a median of the lanes that do have one is a half truth
     med = {role: {"n": len(rows), "usd": None if no_price else _med([x["usd"] for x in rows])} for role in PER_LANE_ROLES
