@@ -76,8 +76,9 @@ class Survey(SurveyCase):
         f, r, ev = self.go(wants(True), *READ_ALL, SURVEY_DONE, plan(PLAN), FIX_EDIT, DONE, CLOSE)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         first = f.seen[1]
-        self.assertEqual({t["function"]["name"] for t in first["tools"]}, {"read", "search", "done", "lib"},
-                         "the survey can't change a file (the lib tool, T-4443, only reads a stack card)")
+        self.assertEqual({t["function"]["name"] for t in first["tools"]}, {"read", "search", "done", "lib", "card"},
+                         "the survey can't change a file (the lib tool, T-4443, only reads a stack card; a card call in a "
+                         "read-only run is refused unless the card is marked read: smith.py card())")
         said = json.dumps(first["messages"])
         for doc in ("README.md", "docs/rules.md", "docs/notes.md", "Changelog policy", "Rounding"):
             self.assertIn(doc, said, "the document map: each document and its headings")
