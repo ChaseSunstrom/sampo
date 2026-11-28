@@ -153,13 +153,6 @@ class Retry(unittest.TestCase):
         self.assertEqual(mc.call_count, 2)
         self.assertEqual(self.wait.call_count, 0)
 
-    def test_a_reasoning_failure_from_a_call_with_thinking_off_is_not_asked_again(self):  # T-4210
-        spent = models.ModelError("local: reasoning used the whole budget", reasoning=True)
-        with mock.patch.object(models, "complete", side_effect=[spent, OK]) as mc:
-            with self.assertRaises(models.ModelError):
-                smith.complete_retrying(self.run, LOCAL, MSG, max_tokens=BIG, think=False)
-        self.assertEqual(mc.call_count, 1)
-
     def test_the_retry_of_an_all_reasoning_reply_is_written_from_its_own_notes(self):  # T-4358
         # live (exam s8-047): 8 of 12 plans thought for 250 to 530 s, were cut with no text, and were asked again from
         # nothing; the server had handed the reasoning back each time
@@ -220,6 +213,47 @@ class Retry(unittest.TestCase):
         out, timeouts = self.complete(LOCAL, spent, err, OK)
         self.assertIs(out, OK)
         self.assertEqual(timeouts, [300, 300, 600])
+
+
+class AllReasoningRetry(unittest.TestCase):
+    """T-4367: a local call sent with thinking off whose reply is all reasoning is asked once more, as it was sent when
+    the server handed no notes back. It used to end the run there, with no text. Its own state, as Retry has."""
+
+    def setUp(self):
+        self.run = Run()
+        state = tempfile.TemporaryDirectory()
+        self.addCleanup(state.cleanup)
+        mock.patch.dict(os.environ, {"FOREMAN_STATE": state.name}).start()
+        mock.patch.object(smith, "_wait").start()
+        self.addCleanup(mock.patch.stopall)
+
+    def test_an_all_reasoning_reply_with_thinking_off_and_no_notes_is_asked_once_more(self):
+        spent = models.ModelError("local: reasoning used the whole budget", reasoning=True)
+        with mock.patch.object(models, "complete", side_effect=[spent, OK]) as mc:
+            out = smith.complete_retrying(self.run, LOCAL, MSG, max_tokens=BIG, think=False)
+        self.assertIs(out, OK)
+        self.assertEqual(mc.call_count, 2)
+        self.assertIs(mc.call_args_list[1].kwargs.get("think"), False)
+        self.assertEqual(mc.call_args_list[1].args[1], MSG, "no notes: the same request")
+        self.assertFalse(any("notes" in text for _, text in self.run.notes), self.run.notes)
+        self.assertTrue(any("asking again" in text for _, text in self.run.notes), "sent with thinking off: said so")
+        self.assertEqual(self.run.logs[-1]["kind"], "retry")
+        self.assertEqual(self.run.logs[-1]["model"], "local", "the journal says which model reasoned")
+
+    def test_a_second_all_reasoning_reply_with_thinking_off_stops_the_run_once(self):
+        spent = models.ModelError("local: reasoning used the whole budget", reasoning=True)
+        with mock.patch.object(models, "complete", side_effect=[spent, spent, OK]) as mc:
+            with self.assertRaises(models.ModelError) as cm:
+                smith.complete_retrying(self.run, LOCAL, MSG, max_tokens=BIG, think=False)
+        self.assertIs(cm.exception, spent)
+        self.assertEqual(mc.call_count, 2, "once, never a loop")
+
+    def test_a_budgeted_call_is_still_not_asked_again(self):
+        spent = models.ModelError("local: reasoning used the whole budget", reasoning=True)
+        with mock.patch.object(models, "complete", side_effect=[spent, OK]) as mc:
+            with self.assertRaises(models.ModelError):
+                smith.complete_retrying(self.run, LOCAL, MSG, max_tokens=BIG, think=True, think_budget=64)
+        self.assertEqual(mc.call_count, 1)
 
 
 if __name__ == "__main__":

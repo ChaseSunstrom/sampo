@@ -456,6 +456,35 @@ LADDER_M_ONE = ("FIX", "M", "Make calc.add add", "calc.add adds two numbers :: p
                 "the failing test names the operator")
 
 
+class WantsWorkLocality(unittest.TestCase):  # T-4389: the second chance is judged on a free profile, guided or not
+    LOCAL = {"name": "l", "kind": "openai", "base_url": "http://127.0.0.1:8080/v1"}
+
+    def gate(self, profile, guided, plan_=None, judged=False):
+        r = types.SimpleNamespace(plan=plan_ or {"answer": "fix the sum"}, ask=False, guided=guided)
+        with mock.patch.object(smith, "wants_change", return_value=False) as wc:
+            got = smith._wants_work(r, profile, [], None)
+        self.assertIsNone(got)
+        self.assertEqual(wc.called, judged)
+
+    def test_a_free_local_profile_is_judged_whether_the_run_is_guided_or_not(self):
+        self.gate(self.LOCAL, guided=False, judged=True)
+        self.gate(self.LOCAL, guided=True, judged=True)
+        self.gate(dict(self.LOCAL, base_url="http://localhost:8080/v1"), guided=False, judged=True)
+
+    def test_a_free_own_endpoint_is_judged(self):
+        self.gate({"name": "o", "kind": "openai", "base_url": "https://lab.example/v1", "own": True}, False, judged=True)
+
+    def test_a_priced_or_cloud_or_cli_planner_is_not_judged_and_its_plan_stands(self):
+        cloud = {"name": "c", "kind": "openai", "base_url": "https://api.example.com/v1"}
+        self.gate(cloud, guided=True)
+        self.gate(dict(self.LOCAL, price=0.5), guided=True)
+        self.gate({"name": "k", "kind": "cli"}, guided=True)
+        self.gate(dict(self.LOCAL, kind="cli"), guided=True)
+
+    def test_a_research_plan_on_a_free_profile_is_judged_as_before(self):
+        self.gate(self.LOCAL, guided=False, plan_=dict(RESEARCH_S), judged=True)
+
+
 class PlanForm(CodeCase):
     """T-4282: a plan that is sound work in an imperfect form never ends the run (exam s8-041 goal-rust-ea4f63: 50,288
     tokens and nothing built for 'Interpretation names 1 distinct reading'; s8-042 goal-ruby-f44b59 and s8-043

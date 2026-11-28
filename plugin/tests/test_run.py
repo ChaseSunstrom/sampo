@@ -217,6 +217,8 @@ class Load(unittest.TestCase):
                 self.assertAlmostEqual(got, want, msg=text)
         case = helpers.ForemanTestCase()
         case.home, case.repo = "/nonexistent-home", "/"
+        case.tmp = tempfile.mkdtemp(prefix="fmtest-t3914-")  # T-3914: the case's own XDG_STATE_HOME is under it, never the real one
+        self.addCleanup(shutil.rmtree, case.tmp, True)
         import forkcli  # T-3297: fm() runs through the fork server; T-3572: hooks too
         with mock.patch.object(helpers, "busy_factor", return_value=3.0), \
                 mock.patch.object(helpers.subprocess, "run") as run_, mock.patch.object(forkcli, "run") as fork_:
@@ -1326,3 +1328,82 @@ LISTED_GIVEN = (
     ("prove.py", "_pick"), ("prove.py", "_untested"), ("prove.py", "_parses"), ("prove.py", "_flaky"), ("prove.py", "_recheck"),
     ("prove.py", "_written"), ("prove.py", "docs_proof"),
     ("lanes.py", "verify_at_head"))  # T-6063: a task's own criteria, run on a clean HEAD checkout when a brief is written
+
+
+class KillPathErrors(unittest.TestCase):
+    """T-4897: a class's process group is killed by kill_group: ESRCH and EPERM mean nothing is left to kill and say
+    nothing; any other errno is said on stderr with the pgid and never raised or swallowed."""
+
+    def kill(self, err):
+        from unittest import mock
+        with mock.patch.object(run.os, "killpg", side_effect=err) as kp, contextlib.redirect_stderr(io.StringIO()) as e:
+            run.kill_group(4242)
+        self.assertEqual(kp.call_args.args, (4242, run.signal.SIGKILL))
+        return e.getvalue()
+
+    def test_a_group_already_gone_or_not_ours_says_nothing(self):
+        import errno
+        self.assertEqual(self.kill(OSError(errno.ESRCH, "No such process")), "")
+        self.assertEqual(self.kill(PermissionError(errno.EPERM, "Operation not permitted")), "")
+
+    def test_any_other_errno_is_said_with_its_pgid_and_not_raised(self):
+        import errno
+        for code in (errno.EINVAL, errno.EACCES, errno.EIO):
+            said = self.kill(OSError(code, os.strerror(code)))
+            self.assertIn("killpg(4242, SIGKILL) failed: errno %d" % code, said)
+
+    def test_a_killed_class_group_takes_the_same_rule(self):
+        import errno
+        from unittest import mock
+        with mock.patch.object(run.os, "killpg", side_effect=OSError(errno.EIO, "io")), \
+                contextlib.redirect_stderr(io.StringIO()) as e:
+            run.kill_group(7)
+        self.assertIn("errno %d" % errno.EIO, e.getvalue())
+
+
+class FallbackMarkerLeak(unittest.TestCase):
+    """T-4941: a run that creates, removes or changes a real-home state-fallback marker fails and names it; a run that
+    leaves them alone is judged by its own result."""
+
+    def setUp(self):
+        from unittest import mock
+        self.tmp = tempfile.mkdtemp(prefix="fmtest-t4941-")
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        env = mock.patch.dict(os.environ, {"XDG_STATE_HOME": os.path.join(self.tmp, "xdg")})
+        env.start()
+        self.addCleanup(env.stop)
+        self.marker = os.path.join(self.tmp, "xdg", "foreman", ".foreman-state.json")
+
+    def run_with(self, body, code=0):
+        from unittest import mock
+        with mock.patch.object(run, "_run_main", side_effect=lambda: (body(), code)[1]), \
+                contextlib.redirect_stderr(io.StringIO()) as e:
+            got = run.main()
+        return got, e.getvalue()
+
+    def write(self):
+        os.makedirs(os.path.dirname(self.marker), exist_ok=True)
+        with open(self.marker, "w") as f:
+            f.write('{"default": "/nonexistent-home/state"}')
+
+    def test_a_run_that_creates_the_marker_fails_and_names_it(self):
+        got, err = self.run_with(self.write)
+        self.assertEqual(got, 1)
+        self.assertIn(self.marker, err)
+        self.assertIn("created by this run (T-4941)", err)
+
+    def test_a_run_that_changes_an_existing_marker_fails(self):
+        self.write()
+        def touch():
+            with open(self.marker, "w") as f:
+                f.write('{"default": "/other/state"}')
+        got, err = self.run_with(touch)
+        self.assertEqual(got, 1)
+        self.assertIn("changed by this run", err)
+
+    def test_a_run_that_leaves_the_markers_alone_keeps_its_own_result(self):
+        self.write()
+        self.assertEqual(self.run_with(lambda: None, code=0)[0], 0)
+        self.assertEqual(self.run_with(lambda: None, code=1)[0], 1)
+        got, err = self.run_with(lambda: None, code=2)
+        self.assertEqual((got, err), (2, ""))

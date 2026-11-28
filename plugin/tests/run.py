@@ -11,6 +11,7 @@ import atexit
 import builtins
 import concurrent.futures
 import contextlib
+import errno
 import hashlib
 import importlib.util
 import json
@@ -2657,9 +2658,24 @@ def values(repo, blobs):
     return value
 
 
+def _runner_sum():
+    """T-4897: this runner's own bytes. A class's record is keyed on the files the class read, which never include run.py
+    (the parent that runs it): a change to the runner's helpers left every class green at the same code. Keyed here, a
+    changed runner makes every record stale."""
+    try:
+        with open(os.path.abspath(__file__), "rb") as f:
+            return hashlib.sha1(f.read()).hexdigest()
+    except OSError:
+        return "unreadable"
+
+
+RUNNER_SUM = _runner_sum()
+
+
 def digest(paths, value):
-    """T-3593: one hash of the paths' values (sorted paths), Python's version, --sandbox and the local-models switch."""
-    h = hashlib.sha1(f"{sys.version}\0{bool(SANDBOX)}\0{os.environ.get('FOREMAN_NO_LOCAL_MODELS', '1')}".encode())
+    """T-3593: one hash of the paths' values (sorted paths), Python's version, --sandbox, the local-models switch and
+    the runner's own bytes (T-4897)."""
+    h = hashlib.sha1(f"{sys.version}\0{bool(SANDBOX)}\0{os.environ.get('FOREMAN_NO_LOCAL_MODELS', '1')}\0{RUNNER_SUM}".encode())
     for p in paths:
         h.update(f"{p}\0{value(p)}\0".encode("utf-8", "surrogateescape"))  # T-3651: a name with a stray byte
     return h.hexdigest()
@@ -3270,13 +3286,11 @@ def _run_one(cid, k, timeout, deadline, slot):
             p.wait(5)
         except subprocess.TimeoutExpired:
             pass
-        with contextlib.suppress(ProcessLookupError):
-            os.killpg(p.pid, signal.SIGKILL)
+        kill_group(p.pid)
         p.wait()
         tail = f"\nrun.py: {cid} {why}\n"
     else:  # passed or failed on its own: what it left in its process group goes now (no subreaper to sweep it on macOS)
-        with contextlib.suppress(ProcessLookupError, PermissionError):
-            os.killpg(p.pid, signal.SIGKILL)
+        kill_group(p.pid)
     finally:
         LIVE_CLASSES.discard(p.pid)  # T-4538: after p.wait reaped it, so the pid cannot name another group
         if COVER_PY:
@@ -3300,6 +3314,19 @@ def _run_one(cid, k, timeout, deadline, slot):
     err = tail
     m = re.search(r"Ran (\d+) tests?", err)
     return cid, p.returncode, err, int(m.group(1)) if m else 0, time.time() - t0  # killed: negative
+
+
+def kill_group(pid):
+    """T-4897: SIGKILL a class's process group. Only ESRCH (the group is already gone) and EPERM (no group of ours to
+    kill) mean there is nothing to do; any other errno is said on stderr with the pgid, as kill_orphans says it (T-4829),
+    never swallowed. Never raises: a run's own cleanup must not stop the run's report."""
+    try:
+        os.killpg(pid, signal.SIGKILL)
+    except OSError as e:
+        if e.errno in (errno.ESRCH, errno.EPERM):
+            return
+        sys.stderr.write(f"run.py: killpg({pid}, SIGKILL) failed: errno {e.errno} ({e.strerror})\n")
+        sys.stderr.flush()
 
 
 def kill_orphans():
@@ -3519,7 +3546,41 @@ def parse(argv=None):
     return a
 
 
+def _marker_paths():
+    """T-4941: the state-fallback markers the real home would hold (the operator's XDG_STATE_HOME, else ~/.local/state),
+    one for each name Sampo's fallback uses."""
+    base = os.environ.get("XDG_STATE_HOME") or os.path.join(os.path.expanduser("~"), ".local", "state")
+    return [os.path.join(base, d, ".foreman-state.json") for d in ("foreman", "sampo")]
+
+
+def real_markers():
+    """T-4941: {path: (size, mtime_ns, first bytes)} for each real-home marker that exists now."""
+    out = {}
+    for path in _marker_paths():
+        try:
+            st = os.stat(path)
+            with open(path, "rb") as f:
+                out[path] = (st.st_size, st.st_mtime_ns, f.read(4096))
+        except OSError:
+            pass
+    return out
+
+
 def main():
+    """T-4941: a run that creates or changes a real-home state-fallback marker (a test leaking into the machine's own
+    state, the way T-3914's did) fails, and says which."""
+    before = real_markers()
+    code = _run_main()
+    after = real_markers()
+    moved = sorted(p for p in set(before) | set(after) if before.get(p) != after.get(p))
+    for p in moved:
+        sys.stderr.write(f"run.py: the real state-fallback marker {p} was {'created' if p not in before else 'removed' if p not in after else 'changed'} by this run (T-4941): a test leaked into the real home\n")
+    if moved and not code:
+        return 1
+    return code
+
+
+def _run_main():
     try:  # T-3503: a worker killed with SIGABRT must not leave a core dump; children inherit the limit
         import resource
         resource.setrlimit(resource.RLIMIT_CORE, (0, 0))

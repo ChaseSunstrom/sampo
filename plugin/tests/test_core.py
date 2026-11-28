@@ -2622,3 +2622,31 @@ class TestIdsCached(ForemanTestCase):  # T-6335: a verify command's test ids are
                 c._lint_once({"shared": {}, "p": types.SimpleNamespace(root=self.repo)}, cmd)
         self.assertEqual(lv.call_count, 1, "a verdict is kept for a minute per process, not per rollup")
 
+
+class StateFallbackIsolated(ForemanTestCase):
+    """T-3914: a process a test starts gets an XDG_STATE_HOME of the test's own. A test that runs Sampo with FOREMAN_HOME
+    faked, without a setUp, had its read-only fake home fall back into the machine's real ~/.local/state/foreman."""
+
+    def test_a_started_process_gets_its_own_xdg_state_home_whatever_the_machine_has(self):
+        real = os.path.join(os.path.expanduser("~"), ".local", "state")
+        e = {"XDG_STATE_HOME": real}
+        self._isolate_state(e)
+        self.assertTrue(e["XDG_STATE_HOME"].startswith(self.tmp + os.sep), e["XDG_STATE_HOME"])
+        mine = os.path.join(self.tmp, "mine")
+        e = {"XDG_STATE_HOME": mine}
+        self._isolate_state(e)
+        self.assertEqual(e["XDG_STATE_HOME"], mine, "a value the test set under its folder stands")
+
+    def test_a_fake_home_run_with_no_setup_writes_no_marker_into_the_machine_state(self):
+        import shutil
+        import tempfile
+        machine = tempfile.mkdtemp(prefix="fmtest-machine-")  # stands for the machine's own XDG_STATE_HOME, outside the test's folder
+        self.addCleanup(shutil.rmtree, machine, True)
+        bare = ForemanTestCase()  # no setUp: its environment is the machine's, and its home is not writable
+        bare.tmp, bare.home, bare.repo = self.tmp, "/nonexistent-home", self.repo
+        with mock.patch.dict(os.environ, {"XDG_STATE_HOME": machine}):
+            bare.fm("status", check=False)
+        for d in ("foreman", "sampo"):
+            self.assertFalse(os.path.exists(os.path.join(machine, d, ".foreman-state.json")),
+                             "a fake home's marker reached the machine's state")
+

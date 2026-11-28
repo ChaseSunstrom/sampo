@@ -2276,9 +2276,9 @@ def complete_retrying(run, profile, messages, decides=False, **kw):
             return got
         except m.ModelError as e:
             thought = (getattr(e, "thought", "") or "").strip()
-            # T-4367: a call sent with thinking off that reasoned all the same is worth one more ask only when its
-            # reasoning came back: with those notes in the prompt the second ask is not the first one again
-            if e.reasoning and not off and not kw.get("think_budget") and (kw.get("think") is not False or thought):
+            # T-4367: a call sent with thinking off that reasoned all the same is asked once more too (it used to end
+            # the run there, with no text): from its notes when the server handed them back, else as it was sent
+            if e.reasoning and not off and not kw.get("think_budget"):
                 # T-4290: a local call that started on by default and spent its budget thinking is kept for its size
                 # (never one the caller asked to think: that is its choice, and no lesson for the default calls)
                 if decides and m.profile_local(profile) and "think" not in kw:
@@ -2299,10 +2299,13 @@ def complete_retrying(run, profile, messages, decides=False, **kw):
                 # T-4210: once, with thinking off, and said (a think_budget call already closed its thinking itself).
                 # T-4358: the thinking it did is not thrown away: its end rides the second ask as the model's own notes
                 off, asked = True, m.with_thought(messages, thought)
-                run.emit("note", "  the model spent its whole output budget thinking, no text: trying again with "
-                                 "thinking off" + (f", from its notes ({min(len(thought), m.THOUGHT_KEPT)} characters "
-                                                   f"of them)" if thought else ""))
-                run.log(kind="retry", timeout=t, think=False, reason="reasoning", attempt=n + 1, notes=len(thought))
+                said = ("  the model reasoned with thinking off too and gave no text: asking again"
+                        if kw.get("think") is False else "  the model spent its whole output budget thinking, no text: "
+                        "trying again with thinking off")  # T-4367: a call sent with thinking off says what it was
+                run.emit("note", said + (f", from its notes ({min(len(thought), m.THOUGHT_KEPT)} characters "
+                                         f"of them)" if thought else ""))
+                run.log(kind="retry", timeout=t, think=False, reason="reasoning", attempt=n + 1, notes=len(thought),
+                        model=str(profile.get("name") or ""))
                 continue
             if n == len(ladder) - 1 or not transient(e):
                 raise
@@ -8915,10 +8918,11 @@ def _wants_work(run, profile, msgs, word):
     judgment says wants a change goes back once for a plan that changes files, the reply fenced as its seed; a second
     answer or RESEARCH plan is refused by check_plan(v, change). Returns the check the new plan was held to, or None when
     the plan stands: no --ask (it answers only), no change word already deciding (small mode's check refuses both),
-    no change wanted, or no valid plan on the second ask (the first stands, as T-4294's)."""
+    no change wanted, or no valid plan on the second ask (the first stands, as T-4294's). T-4389: the judgment is a call,
+    so only a profile _free (T-4362) is asked, guided or not; a paid or cloud planner's plan stands as it was."""
     v = run.plan
     answer = is_answer(v)
-    if word or getattr(run, "ask", False) or not run.guided or profile.get("kind") == "cli" or not (
+    if word or getattr(run, "ask", False) or not _free(profile) or not (
             answer or (isinstance(v, dict) and v.get("type") == "RESEARCH")):  # a cloud or CLI planner pays no call
         return None
     if not wants_change(run, profile):

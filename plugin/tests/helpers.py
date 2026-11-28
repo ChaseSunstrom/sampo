@@ -488,6 +488,14 @@ class SampoTestCase(unittest.TestCase):
         self.addCleanup(shutil.rmtree, d, ignore_errors=True)
         return d
 
+    def _isolate_state(self, e):
+        """T-3914: a process this test starts gets an XDG_STATE_HOME under the test's own folder. A test that runs Sampo
+        with FOREMAN_HOME faked but no setUp (its XDG the machine's own) had a read-only fake home fall back into the real
+        ~/.local/state/foreman. A value already under the test's folder stands (a test that set its own)."""
+        xdg = str(e.get("XDG_STATE_HOME") or "")
+        if not xdg.startswith(self.tmp + os.sep):
+            e["XDG_STATE_HOME"] = os.path.join(self.tmp, "xdg")
+
     def fm(self, *args, cwd=None, check=True, env=None, input=None, timeout=30, real_state=False):
         # T-2282: real_state=True runs bin/fm itself: its prove trust file is read only from the user's own state
         # (fixtures/fm_trusting.py, the default, makes a test's home count as that)
@@ -500,6 +508,7 @@ class SampoTestCase(unittest.TestCase):
             e.pop(k, None)
         e.pop("CLAUDE_CODE_SESSION_ID", None)  # tests may run inside a live Claude Code session
         e.pop("CLAUDE_CODE_BRIDGE_SESSION_ID", None)  # T-2443: its commits would carry this session's link
+        self._isolate_state(e)  # T-3914: a state fallback marker never lands in the real home
         if args[:1] == ("which",):  # T-2371: fm which reads ~/.claude.json and bin folders: never this machine's
             e.update(HOME=os.path.join(self.tmp, "nohome"), CLAUDE_CONFIG_DIR=os.path.join(self.tmp, "nocc"))
         if args[:1] == ("doctor",) and {"--repair", "--fix"} & set(args):  # T-4935: its model fix writes ~/.claude, ~/.codex
@@ -551,6 +560,7 @@ class SampoTestCase(unittest.TestCase):
         e = dict(os.environ, FOREMAN_HOME=self.home, FOREMAN_HOOK_SLACK=str(busy_factor()),  # T-3366
                  FOREMAN_NO_PROMPT_MAC="1")  # T-4844: a hook process in a test never opens the account's real MAC key
         e.pop("SAMPO_HOOK_SLACK", None)  # core.mirror_env would let it win over the value above
+        self._isolate_state(e)  # T-3914: a hook's state fallback never lands in the real home either
         e.pop("CLAUDECODE", None)  # T-4747: Claude Code's marker in a child's environment: a suite run under it is no nest
         e.update(env or {})
         payload = dict({"session_id": "sess-1", "cwd": self.repo, "hook_event_name": event}, **payload)
