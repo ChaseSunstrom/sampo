@@ -10,6 +10,7 @@
 - **Moons at scale.** `sampo moons grow` fills a grid of 10,000 candidate moons, and a cheap-first funnel (dedupe, kill test, tier, novelty) and families cut them down to the few worth a moon page.
 
 ### Everything else
+- Review briefs cap past findings and past nits by size; audit prep refuses non-T-NNNN ids; lanes read git archives through the capped reader (T-6832).
 - sampo check --hold streams one progress line per finished class; the short-run default deadline is 100 s with a rerun hint; the deadline line names slow and running classes; the budget reserve reads 200k ledger lines; sampo code budgets against a llama.cpp server's /props context (T-6677).
 - sampo lane new stamps the lane's start commit on the brief, so sampo task prove no longer refuses with 'no start commit on record' (T-7390).
 - A linked .fm-scratch folder (or plans folder) no longer receives the plan draft or the ANDON answer; the write is refused with a message (T-6321).

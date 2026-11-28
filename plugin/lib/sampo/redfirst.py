@@ -375,13 +375,13 @@ def _copy_within(src, dst, deadline):
             shutil.copyfile(s, os.path.join(dst, rel, name))
 
 
-def _archive(main, base, timeout):
+def _archive(main, base, timeout, env=None):
     """The base's git archive as tar bytes, or None when git has none. git's output is read in chunks from a pipe, so the
     read stops and git is killed as soon as ARCHIVE_MAX plus TAR_SLACK bytes have come, or timeout seconds have passed:
-    nothing past the cap is written to disk or held in memory."""
+    nothing past the cap is written to disk or held in memory. env: the environment git runs in (None: this one)."""
     cap, deadline = ARCHIVE_MAX + TAR_SLACK, time.monotonic() + timeout
     proc = subprocess.Popen(["git", "-C", main, "archive", "--format=tar", base], stdout=subprocess.PIPE,
-                            stderr=subprocess.DEVNULL)
+                            stderr=subprocess.DEVNULL, env=env)
     buf, poller = bytearray(), select.poll()  # poll, not select: no descriptor-number limit on a busy process
     poller.register(proc.stdout.fileno(), select.POLLIN)
     try:

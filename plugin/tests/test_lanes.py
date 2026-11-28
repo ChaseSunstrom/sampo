@@ -11692,5 +11692,56 @@ class LaneNewBase(ForemanTestCase):  # T-7390: `sampo lane new` stamps the lane'
         self.assertNotIn("no start commit on record", r.stdout + r.stderr, "prove has the start commit it needs")
 
 
+class ArchiveCapped(unittest.TestCase):  # T-6329: lanes' git archive reads are capped like redfirst's: past the cap, cut and killed
+    def setUp(self):
+        self.repo = tempfile.mkdtemp(prefix="fm-archive-capped-")
+        self.addCleanup(shutil.rmtree, self.repo, ignore_errors=True)
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        self.git = lambda *a: subprocess.run(["git", "-C", self.repo, "-c", "user.name=t", "-c", "user.email=t@t", *a],
+                                             check=True, capture_output=True, env=env)
+        self.git("init", "-q")
+        with open(os.path.join(self.repo, "small.txt"), "w") as f:
+            f.write("small\n")
+        with open(os.path.join(self.repo, "big.bin"), "wb") as f:
+            f.write(os.urandom(300 << 10))  # incompressible: the tar is well past a 4 KiB cap
+        self.git("add", "-A")
+        self.git("commit", "-qm", "base")
+
+    def test_a_tree_under_the_cap_extracts_whole(self):
+        dst = tempfile.mkdtemp(prefix="fm-archive-dst-")
+        self.addCleanup(shutil.rmtree, dst, ignore_errors=True)
+        slanes._extract_archive(self.repo, "HEAD", dst)
+        self.assertEqual(open(os.path.join(dst, "small.txt")).read(), "small\n")
+        self.assertTrue(os.path.getsize(os.path.join(dst, "big.bin")) == 300 << 10)
+
+    def test_a_tree_past_the_cap_is_refused_and_nothing_is_extracted(self):
+        from sampo import redfirst
+        dst = tempfile.mkdtemp(prefix="fm-archive-dst-")
+        self.addCleanup(shutil.rmtree, dst, ignore_errors=True)
+        with mock.patch.object(redfirst, "ARCHIVE_MAX", 4 << 10), mock.patch.object(redfirst, "TAR_SLACK", 0):
+            with self.assertRaises((OSError, ValueError)):
+                slanes._extract_archive(self.repo, "HEAD", dst)
+        self.assertEqual(os.listdir(dst), [], "no part of a tree past the cap is written")
+
+    def test_the_cap_kills_git_the_read_stops_at_the_cap(self):  # edge: git writes past the cap, the stream stops there
+        from sampo import redfirst
+        endless = "import sys\nwhile True:\n    sys.stdout.buffer.write(b'x' * 65536)\n    sys.stdout.flush()\n"
+        real, started = subprocess.Popen, []
+
+        def popen(argv, **kw):  # a git that never ends
+            proc = real([sys.executable, "-c", endless], **kw)
+            started.append(proc)
+            return proc
+
+        dst = tempfile.mkdtemp(prefix="fm-archive-dst-")
+        self.addCleanup(shutil.rmtree, dst, ignore_errors=True)
+        with mock.patch.object(redfirst.subprocess, "Popen", side_effect=popen), \
+                mock.patch.object(redfirst, "ARCHIVE_MAX", 10), mock.patch.object(redfirst, "TAR_SLACK", 0):
+            with self.assertRaises((OSError, ValueError)):
+                slanes._extract_archive(self.repo, "HEAD", dst)
+        self.assertEqual(len(started), 1, "one git archive was started")
+        self.assertIsNotNone(started[0].poll(), "the git archive was killed once the cap was passed")
+
+
 if __name__ == "__main__":
     unittest.main()

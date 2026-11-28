@@ -2377,15 +2377,22 @@ def named_by(where, files):
     return any(where == f or f.endswith("/" + where) or where.endswith("/" + f) for f in files)
 
 
+NITS_CHARS = 2400  # T-5971: characters of past nits a brief carries (the real briefs ran 1,757 to 2,066): a long history is cut to the newest that fit
+
+
 def _past_nits(p, files, tid=None, most=12):
-    """T-1547, the pre-review checklist: what reviews of earlier tasks found in these files, newest first."""
+    """T-1547, the pre-review checklist: what reviews of earlier tasks found in these files, newest first, up to `most`
+    lines and NITS_CHARS characters."""
     want = set(files)
-    out = []
+    out, size = [], 0
     for where, text, lens, task in past_findings(p, tid):
         if named_by(where, want):
             line = f"{where}: {c.fit(text, 160)} ({lens}, {task})"
             if line not in out:
+                if out and size + len(line) > NITS_CHARS:
+                    break
                 out.append(line)
+                size += len(line)
         if len(out) >= most:
             break
     return out
@@ -9514,6 +9521,7 @@ BRIEF_SPILL = ("past", "nits", "steps", "fns", "lens", "sinks", "pre")  # T-6005
 _FINDING = re.compile(r"(?mi)^[ \t]*(?:[-*]|\d+[.)]?)?[ \t]*(?:\*\*|#+[ \t]*)?\[?(?:" + c.BLOCKING_WORDS
                       + r")\b[\s*:—–\]-]*(.+)$")  # T-5706: the one severity set (core), any case; LOW is no past finding
 PAST_FINDINGS = 6  # per lens, newest reviews first
+PAST_CHARS = 1000  # T-5971: characters of a lens's past findings a brief carries; past it, the older ones are left out
 
 
 def _past_findings(p, lens):
@@ -9526,7 +9534,7 @@ def _past_findings(p, lens):
         names.sort(key=lambda n: os.path.getmtime(os.path.join(folder, n)), reverse=True)
     except OSError:
         return []
-    seen = []
+    seen, size = [], 0
     for n in names:
         try:
             report = _agent_report(os.path.join(folder, n))
@@ -9539,7 +9547,10 @@ def _past_findings(p, lens):
             text = m.group(1).replace("**", "").replace("`", "").replace(p.root + os.sep, "")
             line = c.fit(c.plain(text).strip(), 200)
             if line and line not in seen:
+                if seen and size + len(line) > PAST_CHARS:  # T-5971: the size cap, as the count cap
+                    return seen
                 seen.append(line)
+                size += len(line)
             if len(seen) >= PAST_FINDINGS:
                 return seen
     return seen
@@ -9880,6 +9891,8 @@ def cmd_audit(args):
         return objections.ahead(p, need_brief(p, args.id), args)
     if not args.id:
         raise UsageError("sampo audit prep needs a task id")
+    if not re.fullmatch(r"T-\d+", args.id.upper()):  # T-5971: refused before any id is joined into a path
+        raise UsageError(f"{args.id[:40]!r} is not a task id (T-NNNN)")
     b = need_brief(p, args.id)
     if getattr(args, "forge", False):  # T-0652: try to break the checks before trusting them
         return _forge_brief(p, b, args)
@@ -10047,7 +10060,7 @@ def cmd_audit(args):
     else:  # an earlier prep's bodies would send the reviewer to stale text
         try:  # T-5972 review: one try, not exists-then-unlink: a second prep at once finds it gone
             os.unlink(bodies_path)
-        except FileNotFoundError:
+        except OSError:  # T-5971: a path that won't unlink (a directory, no permission) is a stale file left, not a stopped audit
             pass
     sunk, sink_text, sink_error = _sinks(p, zeros, [z for _, z in pairs])  # T-5902: every destructive call with a computed target, for any language
     lens_text = _builder_lenses(b)  # T-5724
@@ -10216,8 +10229,16 @@ def cmd_audit(args):
         except OSError:
             pass
     briefs = [pth for pth, _ in written]
-    for pth, text in written:
-        c.write_atomic(pth, text)
+    try:
+        for pth, text in written:
+            c.write_atomic(pth, text)
+    except OSError:  # T-5971: a review an earlier prep left names another diff: no reviewer may read it as this one's
+        for pth in briefs:
+            try:
+                os.unlink(pth)
+            except OSError:
+                pass
+        raise
     if not getattr(args, "rehearse", False):  # T-5972: a builder's own pass before it returns is no review round and binds no reviewer
         with c.lock(p.dir):  # T-5516: the tree these reviews are briefed on; a reviewer's stop records only while it still is
             fresh = need_brief(p, b.id)

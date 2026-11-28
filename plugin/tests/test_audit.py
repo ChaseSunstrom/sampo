@@ -7,6 +7,7 @@ import os
 import subprocess
 import time
 import unittest
+from unittest import mock
 
 from helpers import ForemanTestCase
 from test_hooks import HookCase
@@ -1142,7 +1143,7 @@ class BriefSizeReal(HookCase):
         with open(path, "w") as f:
             f.write(text)
 
-    def lane(self, tier, files, big, nits, past, security, only_lenses=(), extra=()):
+    def lane(self, tier, files, big, nits, past, security, only_lenses=(), extra=(), reason=12):
         """One lane as the real ones were: `files` changed source files (each with a destructive sink and a TODO), `big`
         files past 200 KB, `nits` earlier findings on its files, `past` earlier findings per lens. -> the prep's json."""
         self.fm("init")
@@ -1170,7 +1171,7 @@ class BriefSizeReal(HookCase):
                                  "--step", "x", "--json").stdout)["id"]
         for k in range(nits):
             self.fm("task", "finding", old, "edge", "confirmed", f"plugin/lib/sampo/mod_{k % max(files, 1)}.py: "
-                    + f"an earlier nit number {k} " + "with a long reason " * 12)
+                    + f"an earlier nit number {k} " + "with a long reason " * reason)
         self.fm("task", "set", tid, "--section", "Close fields", "--text", LENS_PASS)
         only = [x for n in only_lenses for x in ("--lens", n)]
         return json.loads(self.fm("audit", "prep", tid, "--json", *only, *extra,
@@ -1310,6 +1311,62 @@ class BriefSizeReal(HookCase):
         self.assertIn("Destructive sinks (mechanical, from the diff: each added", brief)
         self.assertEqual(data["context"], "")
         self.assertEqual([x for x in os.listdir(os.path.join(project.dir, "audits")) if ".context" in x], [])
+
+    def test_a_long_history_is_capped_by_size_and_every_brief_stays_under_8000(self):  # T-5971: 150 nits, 40 findings a lens
+        # 12 nits of ~450 characters: uncapped they come to ~5,400, past the 2,400 cap, so the bound below is the size cap's
+        data, tid, project = self.lane("M", files=6, big=3, nits=150, past=40, security=True, reason=24)
+        self.assertLessEqual(data["part_chars"]["nits"], 2400 + 60, "past nits are capped by size (2,400 characters), not only by count")
+        self.assertLessEqual(data["part_chars"]["past"], 5 * (1000 + 120), "each lens's past findings are capped at 1,000 characters")
+        for path in data["briefs"]:
+            with open(path, encoding="utf-8") as f:
+                self.assertLess(len(f.read()), 8000, os.path.basename(path))
+
+    def test_an_unremovable_touched_file_path_does_not_stop_the_prep(self):  # T-5971: unlink fails with a non-missing error
+        self.fm("init")
+        self.write("README.md", "base\n")
+        subprocess.run(["git", "-C", self.repo, "add", "-A"], check=True)
+        subprocess.run(["git", "-C", self.repo, "commit", "-qm", "base"], check=True)
+        tid = self.task(tier="S", scope=["plugin/tests/test_mod.py"], steps=("add a test",))
+        self.write("plugin/tests/test_mod.py", "import unittest\n\n\nclass T(unittest.TestCase):\n    def test_a(self):\n"
+                   "        self.assertTrue(True)\n")
+        project = c.find_project(self.repo)
+        os.makedirs(os.path.join(project.dir, "audits", f"{tid}.touched.md"))  # a directory: os.unlink refuses it
+        old = os.getcwd()
+        os.chdir(self.repo)
+        try:
+            with mock.patch.dict(os.environ, {"FOREMAN_HOME": self.home, "FOREMAN_INHIBITED": "1", "SAMPO_REVIEW_DEPTH": "full"}), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                cli.main(["audit", "prep", tid, "--json"])  # no exception: the stale path is a notice, not a stop
+        finally:
+            os.chdir(old)
+
+    def test_a_task_id_that_is_not_t_nnnn_is_refused_before_any_path_is_joined(self):  # T-5971
+        self.fm("init")
+        r = self.fm("audit", "prep", "../../escape", check=False)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("is not a task id", r.stdout + r.stderr)
+
+    def test_a_failed_brief_write_drops_the_review_an_earlier_prep_left(self):  # T-5971: that review names another diff
+        data, tid, project = self.lane("S", files=2, big=0, nits=0, past=0, security=False)
+        review = os.path.join(project.dir, "audits", f"{tid}.review.md")
+        self.assertTrue(os.path.exists(review), "an earlier prep wrote the review")
+        real = c.write_atomic
+
+        def failing(path, text, *a, **k):
+            if path == review:
+                raise OSError("no space left on device")
+            return real(path, text, *a, **k)
+
+        old = os.getcwd()
+        os.chdir(self.repo)
+        try:
+            with mock.patch.dict(os.environ, {"FOREMAN_HOME": self.home, "FOREMAN_INHIBITED": "1", "SAMPO_REVIEW_DEPTH": "full"}), \
+                    mock.patch.object(c, "write_atomic", side_effect=failing), contextlib.redirect_stdout(io.StringIO()):
+                with self.assertRaises(OSError):
+                    cli.main(["audit", "prep", tid, "--json"])
+        finally:
+            os.chdir(old)
+        self.assertFalse(os.path.exists(review), "the review an earlier prep left is dropped, not read as this diff's")
 
 
 # T-5954: sampo task audit T-X --from-review FILE records one audit per '## lens:' section of a reviewer's report: how =

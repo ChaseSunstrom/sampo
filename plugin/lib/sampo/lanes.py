@@ -3447,6 +3447,18 @@ _TEST_RE = re.compile(r"(?:.*/)?(?:test_\w+|\w+_test)\.py", re.ASCII)  # fullmat
 CROSS_FILES, CROSS_SECS, CROSS_TOTAL = 5, 120, 300  # per side: test files it may bring; one run's timeout; all runs'
 
 
+def _extract_archive(main, rev, dst, timeout=120, env=None):
+    """T-6329: rev's tree unpacked into dst, read through redfirst's capped archive stream: past its cap git is killed and
+    nothing more is read (ValueError); a rev git has no archive of raises OSError. The data filter: no link or path
+    leaves dst."""
+    from sampo import redfirst
+    data = redfirst._archive(main, rev, timeout, env=env)
+    if data is None:
+        raise OSError(f"git has no archive of {rev[:12]}")
+    with tarfile.open(fileobj=io.BytesIO(data), mode="r:") as t:
+        t.extractall(dst, filter="data")
+
+
 def _cross(p, xs, rows, main):
     """T-2339: each started side's added python test files (test_*.py, *_test.py; at most CROSS_FILES) run on every
     started side's committed tree, unpacked to a temp dir so no builder's lane is touched. A pair counts when the
@@ -3475,12 +3487,9 @@ def _cross(p, xs, rows, main):
             dest = os.path.join(tmp, x.id)
             os.makedirs(dest)
             try:
-                with subprocess.Popen(["git", "-C", main, "archive", "--format=tar", r["branch"]], stdout=subprocess.PIPE,
-                                      stderr=subprocess.DEVNULL, env=git_env) as pr, \
-                        tarfile.open(fileobj=pr.stdout, mode="r|") as t:
-                    t.extractall(dest, filter="data")  # the data filter: no link or path leaves dest
+                _extract_archive(main, r["branch"], dest, env=git_env)
                 trees[x.id] = dest
-            except (OSError, tarfile.TarError):
+            except (OSError, ValueError, tarfile.TarError):  # ValueError: past the archive cap (T-6329)
                 pass  # that side has no tree to examine; it neither catches nor is caught
 
         def run(owner, r, tid):
@@ -7982,13 +7991,11 @@ def _return_shape(wt, branch, trunk, tid):
     git_env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
     tmp = tempfile.mkdtemp(prefix="fm-return-")
     try:
-        with subprocess.Popen(["git", "-C", wt, "archive", "--format=tar", tree], stdout=subprocess.PIPE,
-                              stderr=subprocess.DEVNULL, env=git_env) as pr, \
-                tarfile.open(fileobj=pr.stdout, mode="r|") as t:
-            t.extractall(tmp, filter="data")  # the data filter: no link or path leaves tmp
+        try:
+            _extract_archive(wt, tree, tmp, env=git_env)
+        except (OSError, ValueError, tarfile.TarError):  # ValueError: past the archive cap (T-6329)
+            return ""  # no tree to examine here: the land's gate runs the same classes
         verdict, names = train._shape_run(tmp, _RETURN_SHAPE_WALL_S, " ".join(_RETURN_SHAPE))
-    except (OSError, tarfile.TarError):
-        return ""  # no tree to examine here: the land's gate runs the same classes
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     if verdict != "red":
