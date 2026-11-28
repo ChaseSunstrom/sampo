@@ -179,6 +179,12 @@ class SelfDocsModules(Base):
         self.assertEqual(doctor.missing_modules(home), ["fmguard", "new"])
         self.assertEqual(doctor.missing_modules(home, master="fmguard sampo/new fmcore sampo/core fmviaslash sampo.viadot"), [])
 
+    def test_repo_master_names_every_real_module(self):
+        # T-7516: the shipped MASTER.md and its docs/map shards name every plugin/lib/sampo module (a deleted line fails the self-docs check)
+        from sampo import doctor
+        home = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+        self.assertEqual(doctor.missing_modules(home), [])
+
 
 class CalibrationLedger(Base):
     """T-1061: closes that keep missing their plan slow the project to approval for M."""
