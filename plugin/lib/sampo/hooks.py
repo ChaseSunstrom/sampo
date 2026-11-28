@@ -1284,6 +1284,12 @@ def session_start(pl):
         if sd["active"]:  # T-6125: a compaction at a task boundary resumes from sampo next, not from the summary alone
             out["additionalContext"] += ("\n\nResume: the Active line above is where the window was cut; sampo next "
                                          "gives the step to take from there.")
+            applied = _cards_applied(p, sd["active"]["id"])  # T-3985: each card's note was in the cut window: name them
+            if applied:
+                shown = applied[:8]  # review: the cut is said, not silent; the marker sits after the command
+                more = f" (+{len(applied) - len(shown)} more)" if len(applied) > len(shown) else ""
+                out["additionalContext"] += (f"\nStack cards already applied to {sd['active']['id']}; their Avoid "
+                                             f"again: sampo lib show {' '.join(shown)} --section avoid{more}")
         try:
             # bytes: the note takes what the core and resume leave, less the addons' first forms (review: they keep their room)
             room = CTX_BUDGET - _size(out["additionalContext"]) - 2 - _addon_reserve(pieces)
@@ -5594,6 +5600,18 @@ def _card_injected(p, tid, name):
     except (OSError, ValueError):
         return False
     return isinstance(seen, dict) and name in (seen.get(tid) or [])
+
+
+def _cards_applied(p, tid):
+    """T-3985: the stack cards whose Avoid note this task already got, sorted (its cards.json list). A compaction names
+    them, since the notes went with the window. ':'-prefixed entries are hook markers (':test-first'), not lib cards."""
+    try:
+        with open(os.path.join(p.dir, "cards.json"), encoding="utf-8") as f:
+            seen = json.load(f)
+    except (OSError, ValueError):
+        return []
+    names = seen.get(tid) if isinstance(seen, dict) else None
+    return sorted(x for x in (names or []) if isinstance(x, str) and x and not x.startswith(":"))
 
 
 def _card_mark(p, tid, name):

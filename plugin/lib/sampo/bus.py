@@ -100,9 +100,13 @@ def send(to, text, kind="note", sender=None):
     return msg
 
 
+def _addressed(to, sid):
+    """Whether a message addressed to `to` (a full id or a 6+ char prefix, as fm bus list shows it) reaches session sid."""
+    return to == "all" or (bool(to) and len(to) >= 6 and bool(sid) and sid.startswith(to))
+
+
 def _for(msg, sid):
-    to = msg.get("to") or ""
-    return msg.get("from") != sid and (to == "all" or (len(to) >= 6 and sid.startswith(to)))
+    return msg.get("from") != sid and _addressed(msg.get("to") or "", sid)
 
 
 def unread(sid, mark=True):
@@ -178,6 +182,12 @@ def _snapshot(sid):
     except (OSError, ValueError):
         return None
     return s if isinstance(s, dict) else None  # T-1097: side files share the folder (sid.outlined-<agent>.json)
+
+
+def _last_seen(sid):
+    """T-3978: the time of a session's last beat (its snapshot's ts), or None when no session by that id ever beat."""
+    s = _snapshot(sid)
+    return (str(s.get("ts") or "") or None) if s else None
 
 
 def _proc(pid):
@@ -929,8 +939,15 @@ def cmd_bus(args):
         msg = send(args.words[0], " ".join(args.words[1:]), args.type, me)
         woke = [s for s in ([x["session_id"] for x in live()] if msg["to"] == "all" else [msg["to"]])
                 if args.wake and wake(s)]
-        return cli.out(args, dict(msg, woke=woke), f"Sent to {msg['to']}" + (f"; woke {len(woke)}" if woke else "")
-                         + ".")
+        # review: a 6+ char prefix delivers (_for), so it is alive too
+        alive = msg["to"] == "all" or any(_addressed(msg["to"], x.get("session_id") or "") for x in live())
+        seen = None if alive else _last_seen(msg["to"])  # T-3978: a dead target is said so, never taken silently
+        text = f"Sent to {msg['to']}" + (f"; woke {len(woke)}" if woke else "") + "."
+        if not alive:
+            text += (f" {msg['to']} has not been seen alive in the last {LIVE_S // 60} min"
+                     + (f" (last seen {seen})" if seen else " (no session by that id)")
+                     + "; the note waits in the bus and is shown on its next tool call or stop.")
+        return cli.out(args, dict(msg, woke=woke, alive=alive, last_seen=seen), text)
     if args.action == "watch":
         import signal
         import sys

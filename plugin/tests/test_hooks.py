@@ -1956,6 +1956,35 @@ class NoTaskGateClose(NoTaskGateKit, HookCase):
         self.assertEqual([status[t.id] for t in tasks], ["done"])
         self.assertEqual([status[t] for t in ids], ["done", "done", "planned"], self.hooks_log()[-800:])
 
+    def test_after_a_compaction_the_stack_cards_the_task_got_are_named(self):
+        # T-3985: a card's Avoid note goes once per task, and a compaction drops it from the window: the resumed session
+        # got no pointer, so it lost which stack cards applied. It is pointed at the task's cards again, by name.
+        from sampo import hooks
+        self.fm("init")
+        self.task("Fix login")
+        act = c.active_brief(c.load_briefs(self.project()))
+        hooks._card_mark(self.project(), act.id, "zzlib-card")
+        ctx = self.ctx_of(self.hook("SessionStart", {"source": "compact"}))
+        self.assertIn("zzlib-card", ctx, "the resumed session knows which cards applied")
+        self.assertIn("sampo lib show zzlib-card --section avoid", ctx)
+        self.assertNotIn("zzlib-card", self.ctx_of(self.hook("SessionStart", {"source": "startup"})),
+                         "a compaction's pointer only")
+
+    def test_after_a_compaction_the_pointer_skips_hook_markers_and_says_how_many_it_left_out(self):
+        # review: ':test-first' and the like are hook markers, not lib cards; 9 cards name 8 and say '+1 more'
+        from sampo import hooks
+        self.fm("init")
+        self.task("Fix login")
+        act = c.active_brief(c.load_briefs(self.project()))
+        hooks._card_mark(self.project(), act.id, ":test-first")
+        for i in range(1, 10):
+            hooks._card_mark(self.project(), act.id, f"zz-card-{i:02d}")
+        ctx = self.ctx_of(self.hook("SessionStart", {"source": "compact"}))
+        self.assertNotIn(":test-first", ctx, "a hook marker is not a lib card to show")
+        self.assertIn("zz-card-08", ctx)
+        self.assertNotIn("zz-card-09", ctx)
+        self.assertIn("+1 more", ctx, "the ninth card is said to exist, not silently dropped")
+
     def test_after_a_compaction_the_open_requests_come_back_word_for_word(self):
         # T-1242 smoke: after a compaction the agent wrote three modules "from the summary, which gives only their
         # signatures", and failed 61 of 105 hidden tests; each task held the request's text and nobody read it

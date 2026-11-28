@@ -567,6 +567,23 @@ class Bus(Base):
         self.assertNotIn("readme-visuals", self.note("sess-7")[1].get("additionalContext", ""), "once")
         self.assertEqual(train.announce_skills(self.repo, before, before), [], "nothing added: nothing sent")
 
+    def test_a_send_to_a_session_not_seen_alive_says_so_and_where_the_note_went(self):
+        # T-3978: a note to a dead or closed session was accepted with no signal, so nobody knew it was never read; the
+        # sender is told the target was not seen alive (its last beat, or none) and that the note waits in the bus
+        env = {"CLAUDE_CODE_SESSION_ID": "sess-1"}
+        self.snap("sess-live1")
+        self.assertNotIn("not been seen alive", self.fm("bus", "send", "sess-live1", "fine", env=env).stdout)
+        dead = self.fm("bus", "send", "sess-gone1", "use the new parser", env=env).stdout
+        self.assertIn("sess-gone1 has not been seen alive", dead)
+        self.assertIn("no session by that id", dead)
+        self.assertIn("waits in the bus", dead)
+        self.snap("sess-old1", ts="2020-01-01T00:00:00Z")
+        old = self.fm("bus", "send", "sess-old1", "hi", env=env).stdout
+        self.assertIn("last seen 2020-01-01T00:00:00Z", old)
+        self.assertFalse(json.loads(self.fm("bus", "send", "sess-gone1", "x", "--json", env=env).stdout)["alive"])
+        # review: the 8-char id that fm bus list shows (a 6+ char prefix) is delivered, so it must be reported alive too
+        self.assertTrue(json.loads(self.fm("bus", "send", "sess-live", "x", "--json", env=env).stdout)["alive"])
+
     def test_a_send_without_its_text_says_how_instead_of_crashing(self):
         p = self.fm("bus", "send", "sess-2", check=False)
         self.assertNotIn("Traceback", p.stderr)
