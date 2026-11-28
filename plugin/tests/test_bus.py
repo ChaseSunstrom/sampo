@@ -1164,6 +1164,27 @@ class Conductor(Base):
         for known in ("jarvis", "other", "sess-aaaa01"):
             self.assertIn(known, str(ctx.exception))
 
+    def test_a_remote_whose_fm_is_a_shell_line_is_never_run_over_ssh(self):  # T-4240 review: stored or hand-edited
+        import subprocess
+        from unittest import mock
+        from sampo import cli
+        with open(os.path.join(bus._dir(), "remotes.json"), "w") as f:
+            json.dump({"evil": {"target": "dev@192.0.2.9", "fm": "fm; touch /tmp/pwned"}}, f)
+        calls = []
+
+        def ssh(r, command, timeout=20):
+            calls.append(command)
+            return subprocess.CompletedProcess([], 0, "", "")
+        with mock.patch.object(bus, "_ssh", ssh):
+            bus.refresh("evil")
+            with self.assertRaises(cli.UsageError):
+                self.conductor("send", "evil", "hi")
+            self.conductor("steer", "freeze")
+        self.assertEqual(calls, [], "no ssh command runs the stored shell line")
+        self.assertNotIn("evil", bus.remotes())
+        with self.assertRaises(cli.UsageError):
+            self.conductor("remote", "add", "spaced", "dev@192.0.2.10", "fm; touch /tmp/pwned")
+
     def test_send_to_a_session_prefix_writes_only_its_mailbox_and_steer_still_broadcasts(self):  # T-3932
         import subprocess
         from unittest import mock

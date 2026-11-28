@@ -1882,9 +1882,14 @@ def ship(p, args):
         return 1 if missing else 0
     b = (_named_grant(p, args.task, land=land) if getattr(args, "task", None)
          else _grant(p) or _err(_NEED_GRANT.replace("--push", "fm ship", 1) + "; nothing was pushed"))
+    test = shlex.split(said) if said else [*FM, "check"]
+    if said:  # T-4240 review: a saved test (git config) never passed the hook, so it is judged here, as --test is.
+        # Judged as the words ship runs (shlex.join quotes a ` #`, `;` or `$` into one inert word), not as the raw
+        # text: the guard's shell reading cuts at a ` #` that shlex.split keeps as an argument.
+        from sampo import cli
+        cli.guard_stored(p, b, shlex.join(test))
     if args.test:  # T-1950: remembered per repo, so the oldest runtime's suite isn't retyped each ship
         _git(root, "config", "--local", "foreman.shiptest", args.test, ok=True)
-    test = shlex.split(said) if said else [*FM, "check"]
     if full:
         k = int(_git(root, "rev-list", "--count", "--first-parent", f"{target}..{at}").strip() or 0)
         print(f"shipping {target[:9]}, the newest commit the post-merge verify passed in full ({full}); " + (

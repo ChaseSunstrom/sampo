@@ -1110,12 +1110,18 @@ def rows(sessions=None):
     return out
 
 
+def _fm_ok(fm):
+    """T-4240 review: an fm path is a plain path, never a shell line: every ssh command runs it unquoted on the remote."""
+    return isinstance(fm, str) and bool(re.fullmatch(r"[\w./$~-]{1,200}", fm))
+
+
 def remotes():
-    """{name: {"target": ssh target, "fm": its fm path}}: only machines the user added (fm conductor remote add)."""
+    """{name: {"target": ssh target, "fm": its fm path}}: only machines the user added (fm conductor remote add).
+    An entry whose fm isn't a plain path (stored before the add check, or edited by hand) is left out, so no ssh runs it."""
     try:
         with open(os.path.join(_dir(), "remotes.json")) as f:
             data = json.load(f)
-        return {k: v for k, v in data.items() if isinstance(v, dict) and v.get("target")}
+        return {k: v for k, v in data.items() if isinstance(v, dict) and v.get("target") and _fm_ok(v.get("fm") or REMOTE_FM)}
     except (OSError, ValueError):
         return {}
 
@@ -1173,9 +1179,10 @@ def cmd_conductor(args):
         data = remotes()
         if args.words[:1] == ["add"] and len(args.words) in (3, 4):
             name, target = args.words[1], args.words[2]
-            if not re.fullmatch(r"[\w.-]{1,40}", name) or not re.fullmatch(r"[\w.@:-]{1,200}", target):
+            fm = args.words[3] if len(args.words) == 4 else REMOTE_FM
+            if not re.fullmatch(r"[\w.-]{1,40}", name) or not re.fullmatch(r"[\w.@:-]{1,200}", target) or not _fm_ok(fm):
                 raise cli.UsageError("fm conductor remote add NAME [user@]host [FM_PATH]")
-            data[name] = {"target": target, "fm": args.words[3] if len(args.words) == 4 else REMOTE_FM}
+            data[name] = {"target": target, "fm": fm}
         elif args.words[:1] == ["rm"] and len(args.words) == 2:
             data.pop(args.words[1], None)
             try:

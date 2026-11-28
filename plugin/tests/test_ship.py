@@ -291,6 +291,26 @@ class Ship(ForemanTestCase):
         self.assertNotEqual(r.returncode, 0)
         self.assertNotIn("reusing the gates' pass", r.stdout)
 
+    def test_a_saved_ship_test_gets_the_guards_checks_before_it_runs(self):
+        # T-4240 review: --test is saved in git config and a later bare `fm ship` ran it unread by the guard
+        self.grant()
+        gone = os.path.join(os.path.expanduser("~"), "fm-t4240-never-there")
+        sh(self.repo, "config", "--local", "foreman.shiptest", f"rm -rf {gone}")
+        r = self.ship()
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("won't run", r.stdout + r.stderr)
+        self.assertNotIn("add b", self.main_log(), "nothing was pushed")
+
+    def test_a_saved_ship_test_with_a_hash_comment_is_judged_as_shipped(self):
+        # T-4240 review: the guard's shell reading cut at a ` #`, which shlex.split keeps as an argument, so the rest ran
+        self.grant()
+        gone = os.path.join(os.path.expanduser("~"), "fm-t4240-never-there")
+        sh(self.repo, "config", "--local", "foreman.shiptest", f"true # rm -rf {gone}")
+        r = self.ship()
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("won't run", r.stdout + r.stderr)
+        self.assertNotIn("add b", self.main_log(), "nothing was pushed")
+
     def test_a_main_that_moved_in_a_shipped_file_still_refuses(self):  # T-2511
         self.grant()
         r = self.ship("--test", f"sh {self.mover('a.txt')}")

@@ -1459,6 +1459,17 @@ class BuilderCheckConfine(GuardCase):
                 self.assertEqual(opt in g.CHECK_VALUED, valued, "the guard has it as the other kind of option")
         self.assertFalse(g.CHECK_VALUED & g.CHECK_BOOL)
 
+    def test_the_guards_sandbox_valued_options_are_those_of_the_sandbox_parser(self):
+        # T-4240 review: SANDBOX_VALUED was a hand list; a new valued option (run --cpus 4 -- CMD) would make the guard
+        # take its value as the command. Tied to the parser, -p/--project (given to every subparser) included.
+        import argparse
+        from sampo import cli
+        sub = next(a for a in cli.build_parser()._actions if isinstance(a, argparse._SubParsersAction))
+        valued = {s for a in sub.choices["sandbox"]._actions if a.nargs != 0 for s in a.option_strings}
+        self.assertIn("--net", valued)
+        self.assertIn("--project", valued)
+        self.assertEqual(valued, set(g.SANDBOX_VALUED))
+
     def test_a_valued_option_before_the_verb_hides_no_gate_change_from_the_guard(self):
         # every option that takes a value, put before the verb: argparse eats the next word as its value, then reads the
         # word after as the verb, so the guard must read the same words

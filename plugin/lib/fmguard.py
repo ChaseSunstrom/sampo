@@ -107,7 +107,8 @@ FM_CMD_FLAGS = {"task": ("--bench", "--probe"), "capture": ("--signal",), "readm
                 "decide": ("--check",), "code": ("--worker",)}  # T-5345: verb -> its options whose value sampo stores or runs as
 # a command (_fm_stored reads each, in both spellings). A new such option adds its verb and flag here; a test walks sampo's
 # parser for every option that takes a command and fails on one neither read here nor exempted with a reason
-FM_STORING = tuple(dict.fromkeys(("task", "intake", "check", "smoke", "notify", "record", "whyred", "sandbox") + FM_TRAILING
+FM_STORING = tuple(dict.fromkeys(("task", "intake", "check", "smoke", "notify", "record", "whyred", "sandbox", "conductor")
+                                 + FM_TRAILING
                                  + tuple(FM_CMD_FLAGS)))  # the verbs _fm_stored and
 # _fm_runs read a command from: a new one adds its verb here. With USER_ONLY_FM and FM_GATED they make _NET_VERBS, and a
 # test scans the sources for a verb literal missing from it
@@ -13366,29 +13367,42 @@ def _fm_stored(sub, rest, fm_args):
         out.append(re.sub(r"\$\{?1\}?", NOTIFY_PROBE, " ".join(words)))
     if sub in ("record", "whyred") and words:
         out.append(words[0])
+    if sub == "conductor" and words[:2] == ["remote", "add"]:  # T-4240 review: FM_PATH is a shell line that every
+        out.extend(rest)  # `conductor refresh` runs on the remote over ssh. Its place in argv isn't known exactly (argparse
+        # takes a dash-led word holding a space as a positional, _fm_words skips it as an option), so every raw word is judged
     return [x for x in dict.fromkeys(out) if x.strip()]
+
+
+SANDBOX_VALUED = ("--net", "--allow", "--write", "--root", "--image", "-p", "--project")  # T-4240: tied to the parser by a test
 
 
 def _fm_sandbox_cmd(rest):
     """T-5345 review: the command words of `sampo sandbox run [OPTIONS] [--] CMD…` ([] for any other action). bwrap
     confines the run, but the project folder and each --write folder stay writable inside it, so the words are judged
-    like quiet's. Options (and their values) may stand before the action word and between it and the command."""
-    valued = ("--net", "--allow", "--write", "--root", "--image", "-p", "--project")
-    i, seen_run = 0, False
+    like quiet's. Options (and their values) may stand before the action word and between it and the command. T-4240: a
+    `--` before the action makes the next word the action (`sandbox -- run CMD`, which the parser takes), and a `--` after
+    it makes the rest the command (a leading `--` of its own dropped, as the handler does)."""
+    action = False
+    i = 0
     while i < len(rest):
         a = rest[i]
         if a == "--":
-            return rest[i + 1:] if seen_run else []
-        if a in valued:
+            words = rest[i + 1:]
+            words = words if action else words[1:] if words[:1] == ["run"] else []
+            while words[:1] == ["--"]:  # T-4240 review: argparse and the handler each drop one `--`; judge what follows all of them
+                words = words[1:]
+            return words
+        if a in SANDBOX_VALUED:
             i += 2
         elif a.startswith("-") and len(a) > 1:
             i += 1
-        elif not seen_run:
-            if a != "run":
-                return []
-            seen_run, i = True, i + 1
-        else:
+        elif action:
             return rest[i:]
+        elif a == "run":
+            action = True
+            i += 1
+        else:
+            return []
     return []
 
 
