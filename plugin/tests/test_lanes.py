@@ -11668,5 +11668,29 @@ class DerivedChangelog(unittest.TestCase):
         self.assertEqual(f2.get("changelog"), "Make the thing (T-9999).", "a lane with no refused report still derives it")
 
 
+class LaneNewBase(ForemanTestCase):  # T-7390: `sampo lane new` stamps the lane's start commit on the brief (prove needs it)
+    def setUp(self):
+        super().setUp()
+        self.fm("init")
+        with open(os.path.join(self.repo, "app.txt"), "w") as f:
+            f.write("old\n")
+        subprocess.run(["git", "-C", self.repo, "add", "-A"], check=True)
+        subprocess.run(["git", "-C", self.repo, "commit", "-qm", "base"], check=True)
+
+    def test_lane_new_records_the_lane_start_commit_as_base(self):
+        from sampo import core as c
+        tid = json.loads(self.fm("task", "new", "fix app", "--type", "FIX", "--tier", "S", "--ac", "ok :: true",
+                                 "--step", "s", "--json").stdout)["id"]
+        path = json.loads(self.fm("lane", "new", tid, "--json").stdout)["path"]
+        head = subprocess.run(["git", "-C", path, "rev-parse", "HEAD"], capture_output=True, text=True,
+                              check=True).stdout.strip()
+        b = c.find_brief(c.find_project(self.repo), tid)
+        self.assertEqual(b.meta.get("base"), head, "the brief's base is the commit the lane starts from")
+        self.assertEqual(b.meta.get("base_tree"), subprocess.run(["git", "-C", path, "rev-parse", "HEAD^{tree}"],
+                         capture_output=True, text=True, check=True).stdout.strip())
+        r = self.fm("task", "prove", tid, "--run", "true", cwd=path, check=False)
+        self.assertNotIn("no start commit on record", r.stdout + r.stderr, "prove has the start commit it needs")
+
+
 if __name__ == "__main__":
     unittest.main()

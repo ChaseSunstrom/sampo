@@ -1118,13 +1118,20 @@ def _new_lane(p, b, main, branch, spike=False):
     from sampo import landlock
     landlock.refresh_anchor(path)  # T-5974: Sampo's own record of the new worktree's git layout, before any worker runs in it
     pruned = lane_new_cargo(p, path)  # T-4717, T-4764: a Rust lane's own cargo commands reach its own target folder (a hint)
+    # T-7390: the lane's start point is the commit it was made on (its HEAD, as focus would read it: a fresh lane is clean,
+    # so its tree is that commit's tree); sampo task prove refuses a brief with no base
+    start = (c._git(path, "rev-parse", "HEAD", fail=None, timeout=10) or "").strip()
+    start_tree = (c._git(path, "rev-parse", "HEAD^{tree}", fail=None, timeout=10) or "").strip()
+    start_ok = re.fullmatch(r"[0-9a-f]{40,64}", start) and re.fullmatch(r"[0-9a-f]{40,64}", start_tree)
 
     def give(x):
         x.meta["lane"] = path
         if spike:
             x.meta["lane_spike"] = True
-        for k in ("base", "base_tree", "paused_tree", "lane_started"):  # its start point is taken in the lane, at focus
+        for k in ("base", "base_tree", "paused_tree", "lane_started"):  # the start point is restamped below, if git gave one
             x.meta.pop(k, None)
+        if start_ok:
+            x.meta.update(base=start, base_tree=start_tree)  # T-7390: focus keeps these (a repeat focus takes none)
         x.append_log(f"lane: {path} on {branch}")
     cli.mutate(p, b.id, give, "lane_new", {"path": path, "branch": branch})
     return path, pruned
