@@ -251,7 +251,8 @@ class Brief(_Tasks):
         self.assertNotIn("Before editing, claim what you plan to change", flat)
         self.assertIn("its start took the leases on your scope files", flat)  # T-6158: the first call's start
         self.assertIn("your first edit of one of its symbols takes that symbol's lease (T-6158)", flat)  # review: in scope only
-        self.assertIn("A file outside the scope is not taken for you: take it first with the lease call the brief names for it (T-1068)", flat)  # T-6158 round 2
+        self.assertIn("A file outside the scope is not taken for you (T-1068): before you edit one, take its lease with `sampo lease take FILE[::SYMBOL]`", flat)  # T-7447 wording
+        self.assertIn("or raise an andon when the brief names none", flat)
         copy = " ".join(slanes.contract("T-9", "abc123", "/main").split())
         self.assertNotIn("Before editing, claim what you plan to change", copy)
         self.assertIn("its start took the leases on your scope files", copy)

@@ -1824,7 +1824,7 @@ def _lane_start_memo(p, key, entry=None):
 
     def fresh(v):
         try:
-            return isinstance(v, dict) and now - float(v["at"]) < LANE_START_RETRY_S
+            return isinstance(v, dict) and 0 <= now - float(v["at"]) < LANE_START_RETRY_S  # T-6158 review: a future stamp expires too
         except (KeyError, TypeError, ValueError):
             return False
     if entry is None:
@@ -5038,7 +5038,9 @@ def _pre_tool_use(raw):
         refusal, started, start_note = _lane_start_first(p, pl)  # T-6158: a lane's first call starts its lane, before the brief check
         # a refused start (a worktree behind the base) must leave the way out open: the merge and the explicit start
         cmd = str((pl.get("tool_input") or {}).get("command") or "")
-        way = _plain_words(cmd)  # T-7053: the whole command is the way out; a chained one (&&, ;, a pipe) is not
+        # T-7053: the whole command is the way out; a chained one (&&, ;, a pipe) is not. The same intent as the T-6158
+        # review's chain check, so the trunk's _plain_words form stands.
+        way = _plain_words(cmd)
         if refusal and way and (way[:3] == ["git", "merge", "--ff-only"]
                                 or (len(way) >= 3 and (way[0] in ("sampo", "fm") or way[0].endswith("/fm"))
                                     and way[1:3] == ["lane", "start"])):

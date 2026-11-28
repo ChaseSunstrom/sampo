@@ -6466,7 +6466,7 @@ class LaneStart(_LaneRepo):
     def test_the_builder_contract_names_lane_start(self):
         from sampo import lanes as slanes
         flat = " ".join(slanes.contract("T-9", "abc123", "/main").split())
-        self.assertIn("Your first call starts the lane", flat)  # T-6158: Sampo runs the start, the rules name no start call
+        self.assertIn("Sampo started the lane at launch", flat)  # T-6158: Sampo runs the start at launch, the rules name no start call
         self.assertNotIn("sampo lane start T-9", flat)
 
 
@@ -10254,6 +10254,32 @@ class BuilderChores(HookCase):  # T-6158: Sampo does a builder's bookkeeping; th
         self.assertNotEqual(self.tip(lane), before)
         self.assertFalse(slanes.add_trailers(b, lane))  # a second call finds them
 
+    def test_the_return_records_its_green_runs_and_trailers_with_no_precheck(self):  # review: the pilot's return, no precheck
+        tid, lane = self.started_lane("Return record chore")
+        self.commit_work(lane)
+        p = c.find_project(lane)
+        slanes.record_at_return(p, c.find_brief(p, tid))
+        self.assertTrue(any("(ac 1)" in ln and "exit 0" in ln for ln in self.ev_lines(tid)), self.ev_lines(tid))
+        msg = subprocess.run(["git", "-C", lane, "log", "-1", "--format=%B"], capture_output=True, text=True).stdout
+        self.assertIn("CHANGELOG:", msg)
+        self.assertNotIn("WHY-NOT-CAUGHT:", msg, "a default would pass the M or L FIX gate unread")
+
+    def test_a_dry_pilot_records_nothing_at_the_return(self):  # T-6158 review: --dry runs no verify and writes no evidence
+        from unittest import mock
+        from sampo import lanepilot
+        tid, lane = self.started_lane("Dry pilot chore")
+        self.commit_work(lane)
+        p = c.find_project(lane)
+        b = c.find_brief(p, tid)
+        b.meta["returned_tip"] = self.tip(lane)
+        c.save_brief(p, b)
+        ns = types.SimpleNamespace(action="pilot", id=tid, dry=True, retry=False, all=False, more=[], json=False)
+        with mock.patch.object(slanes_cli, "resolve", return_value=p), mock.patch.object(slanes, "record_at_return") as rec, \
+                mock.patch.object(lanepilot, "cmd") as pilot_cmd:
+            slanes.cmd_lane(ns)
+        rec.assert_not_called()
+        pilot_cmd.assert_called_once()
+
     def test_add_trailers_never_amends_an_accepted_or_reviewed_lane(self):  # accepted_tip / reviewed_tip name the judged commit
         for key in ("accepted_at", "accepted_tip", "reviewed_tip"):
             tid, lane = self.started_lane(f"Judged {key} chore")
@@ -10272,6 +10298,32 @@ class BuilderChores(HookCase):  # T-6158: Sampo does a builder's bookkeeping; th
         self.assertIn("CHANGELOG: ", subprocess.run(["git", "-C", lane, "log", "-1", "--format=%B"], capture_output=True,
                                                     text=True).stdout)
 
+    def test_add_trailers_keeps_a_key_the_builder_wrote_and_fills_the_rest(self):  # T-7447 review: the `have` filter
+        tid, lane = self.started_lane("Builder lesson chore")
+        self.commit_work(lane, msg=f"Make the thing ({tid})\n\nLESSON: real lesson")  # a LESSON, no CHANGELOG
+        self.assertTrue(slanes.add_trailers(self.brief_of(tid), lane))
+        msg = subprocess.run(["git", "-C", lane, "log", "-1", "--format=%B"], capture_output=True, text=True).stdout
+        self.assertEqual(msg.count("LESSON:"), 1, msg)
+        self.assertIn("LESSON: real lesson", msg)
+        self.assertNotIn("LESSON: none", msg)
+        self.assertIn("CHANGELOG: ", msg)
+
+    def test_the_pilot_in_a_lane_folder_records_nothing_before_its_refusal(self):  # T-7447 review: p.lane is refused first
+        from unittest import mock
+        from sampo import lanepilot
+        tid, lane = self.started_lane("Lane folder pilot chore")
+        self.commit_work(lane)
+        p = c.find_project(lane)
+        b = c.find_brief(p, tid)
+        b.meta["returned_tip"] = self.tip(lane)
+        c.save_brief(p, b)
+        ns = types.SimpleNamespace(action="pilot", id=tid, dry=False, retry=False, all=False, more=[], json=False)
+        with mock.patch.object(slanes_cli, "resolve", return_value=p), mock.patch.object(slanes, "record_at_return") as rec, \
+                mock.patch.object(lanepilot, "cmd") as pilot_cmd:
+            slanes.cmd_lane(ns)
+        rec.assert_not_called()
+        pilot_cmd.assert_called_once()
+
     def test_a_precheck_adds_the_close_trailers_when_the_builder_wrote_none(self):  # item 4
         tid, lane = self.started_lane("Trailer chore")
         self.commit_work(lane)
@@ -10283,6 +10335,17 @@ class BuilderChores(HookCase):  # T-6158: Sampo does a builder's bookkeeping; th
         self.fm("lane", "precheck", tid)  # a second precheck leaves the commit alone and records no ✗ step line
         self.assertEqual(tip, subprocess.run(["git", "-C", lane, "rev-parse", "HEAD"], capture_output=True, text=True).stdout)
         self.assertFalse(any("not run at precheck" in ln for ln in self.ev_lines(tid)), self.ev_lines(tid))
+
+    def test_a_precheck_amend_moves_the_return_stamp_with_the_tip(self):  # T-6158 review: the trailers' amend replaces the stamped commit
+        tid, lane = self.started_lane("Stamp chore")
+        self.commit_work(lane)
+        stamped = self.tip(lane)
+        slanes_cli.mutate(c.find_project(self.repo), tid, lambda x: x.meta.__setitem__("returned_tip", stamped), "test_stamp", {})
+        self.fm("lane", "precheck", tid)
+        after = self.tip(lane)
+        self.assertNotEqual(after, stamped, "the precheck amended the trailers onto the tip")
+        self.assertEqual(self.brief_of(tid).meta.get("returned_tip"), after,
+                         "an ancestry check of the return stamp would find the amended-away commit and never resume the lane")
 
     def test_a_no_test_run_on_the_base_is_no_red_proof(self):  # exit 5: the test is not written yet there
         b = c.Brief.__new__(c.Brief)
@@ -10302,7 +10365,9 @@ class BuilderChores(HookCase):  # T-6158: Sampo does a builder's bookkeeping; th
         agent = " ".join(read_text(os.path.join(os.path.dirname(__file__), "..", "agents", "fm-builder.md")).split())
         rules = agent.split("break none of it:")[1].split("Report in")[0]
         for verb in self.BOOKKEEPING:
-            self.assertNotIn(verb, rules)
+            if verb != "sampo lease take":  # T-1068: an out-of-scope file's take is the builder's own step, checked below
+                self.assertNotIn(verb, rules)
+        self.assertEqual(rules.count("sampo lease take"), 1, "only the out-of-scope take names it (T-1068)")
 
     def test_a_brief_records_each_criterion_red_on_base_as_evidence(self):
         tid = first(self.fm("task", "new", "Red chore", "--type", "FEATURE", "--tier", "S", "--ac",
@@ -10501,6 +10566,23 @@ class BuilderChores(HookCase):  # T-6158: Sampo does a builder's bookkeeping; th
         for part in ("Brief: /x/T-1.builder.md", "main moved on", "Leases: none", "1. [ ] s"):
             self.assertIn(part, notes)
 
+    def test_a_refused_start_stays_refused_for_a_chained_command(self):  # the exemption is the start verb alone, not its prefix
+        tid = self.lane_task("Chained chore")
+        old = subprocess.run(["git", "-C", self.repo, "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+        subprocess.run(["git", "-C", self.repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "--allow-empty", "-qm",
+                        "main moves on"], check=True)
+        head = subprocess.run(["git", "-C", self.repo, "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+        self.fm("lane", "brief", tid, check=False)
+        lane = json.loads(self.fm("lane", "new", tid, "--json").stdout)["path"]
+        subprocess.run(["git", "-C", lane, "reset", "-q", "--hard", old], check=True)
+        call = lambda cmd: self.hook("PreToolUse", {"tool_name": "Bash", "session_id": "sess-chain", "cwd": lane,
+                                                    "tool_input": {"command": cmd}})
+        for cmd in (f"git merge --ff-only {head} && rm -f app.py", f"sampo lane start {tid}; echo x > app.py"):
+            with self.subTest(cmd=cmd):
+                out = self.out_of(call(cmd))
+                self.assertEqual(out.get("permissionDecision"), "deny", cmd)  # the chain's tail does not ride on the exemption
+                self.assertIn("was refused", out.get("permissionDecisionReason", ""))
+
     def test_a_refused_start_denies_the_call_but_leaves_the_merge_open_and_the_next_start_shows_its_notes(self):
         tid = self.lane_task("Behind chore")
         old = subprocess.run(["git", "-C", self.repo, "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
@@ -10607,6 +10689,34 @@ class BuilderChores(HookCase):  # T-6158: Sampo does a builder's bookkeeping; th
             hooks._lane_start_first(p, pl)
         self.assertFalse(any(os.path.exists(os.path.join(gd, n)) for n in ("index.lock", "HEAD.lock")))
 
+    def test_a_lock_is_removed_only_when_no_git_works_in_the_lane(self):  # review: a live git keeps its lock
+        from sampo import hooks, lanes as slanes
+        _, p, _ = self.lane_and_project("Lock sweep chore")
+        gd = slanes._gitdir_of(p.lane)
+        locks = [os.path.join(gd, n) for n in ("index.lock", "HEAD.lock")]
+        for path in locks:
+            with open(path, "w") as f:
+                f.write("")
+        with mock.patch.object(slanes, "git_pids", return_value=[4242]):
+            hooks._locks_left_by_kill(p.lane)
+        self.assertTrue(all(os.path.exists(x) for x in locks), "a live git's lock stays")
+        with mock.patch.object(slanes, "git_pids", return_value=[]):
+            hooks._locks_left_by_kill(p.lane)
+        self.assertFalse(any(os.path.exists(x) for x in locks), "no git works there: both locks go")
+
+    def test_a_memo_stamped_in_the_future_expires(self):  # review: a clock set back must not keep a refusal memoed
+        import time
+        from sampo import hooks
+        _, p, _ = self.lane_and_project("Future memo chore")
+        hooks._lane_start_memo(p, "k|lane|x", {"refusal": "r"})
+        path = os.path.join(p.dir, "lane-start-memo.json")
+        with open(path) as f:
+            memo = json.load(f)
+        memo["k|lane|x"]["at"] = time.time() + 3600
+        with open(path, "w") as f:
+            json.dump(memo, f)
+        self.assertIsNone(hooks._lane_start_memo(p, "k|lane|x"))
+
     def test_a_file_past_the_read_cap_with_a_lease_held_on_its_symbol_is_a_conflict(self):  # review: no pass on unseen text
         from sampo import bus
         tid, lane = self.started_lane("Big chore")
@@ -10618,6 +10728,25 @@ class BuilderChores(HookCase):  # T-6158: Sampo does a builder's bookkeeping; th
         edit = {"tool_name": "Edit", "session_id": "sess-a", "tool_input": {
             "file_path": path, "old_string": "a = x + 1", "new_string": "a = x + 2"}}
         self.assertIsNotNone(bus.conflict(edit, p, path))
+
+    def test_a_multiedit_whose_later_old_text_is_not_in_the_file_is_a_conflict(self):  # review: no pass on text an edit writes
+        from sampo import bus
+        tid, lane = self.started_lane("Multi chore")
+        path = os.path.join(lane, "mod.py")
+        with open(path, "w") as f:
+            f.write(self.MOD)
+        p = c.find_project(lane)
+        bus.take_scope(p, "T-0099", [("mod.py", "g")], me="sess-b")  # the held symbol is g; the first edit is in f
+        edit = {"tool_name": "MultiEdit", "session_id": "sess-a", "tool_input": {"file_path": path, "edits": [
+            {"old_string": "a = x + 1", "new_string": "zz = 0"},  # the second edit's old text exists only after this one
+            {"old_string": "zz = 0", "new_string": "b = y * 3"}]}}
+        self.assertIsNotNone(bus.conflict(edit, p, path))
+        self.assertTrue(bus._unseen(self.MOD, bus._edits("MultiEdit", edit["tool_input"])))
+        self.assertFalse(bus._unseen(self.MOD, [("a = x + 1", "q", False)]))
+        # T-7447 review: two edits to different symbols, both old texts in the file as read, are no cut (no refusal)
+        self.assertFalse(bus._unseen(self.MOD, [("a = x + 1", "q", False), ("b = y * 3", "r", False)]))
+        # T-7447 review: the second's old text is written by the first edit, so its first match may move: a cut
+        self.assertTrue(bus._unseen(self.MOD, [("a = x + 1", "b = y * 3", False), ("b = y * 3", "r", False)]))
 
     def test_every_occurrence_of_a_replace_all_is_a_region(self):  # review: no 1000-occurrence cap on the regions
         from sampo import bus
@@ -10707,10 +10836,12 @@ class BuilderChores(HookCase):  # T-6158: Sampo does a builder's bookkeeping; th
         self.assertTrue(any("(ac 1)" in ln and "✗ exit 1" in ln for ln in self.ev_lines(tid)), self.ev_lines(tid))
         self.assertNotIn("sampo task prove", self.brief_text(tid))
 
-    def test_a_fix_with_no_brief_time_red_keeps_the_prove_line(self):  # item 3: nothing for Sampo to record
+    def test_a_fix_with_no_brief_time_red_is_not_asked_to_prove_it(self):  # T-6158 review: no red for Sampo, so no prove ask
         tid = self.lane_task("Unproved chore", type_="FIX", ac="fixed :: sh -c 'test -f work.txt'", steps=("Write the note",))
         self.fm("lane", "brief", tid, check=False, env={"FOREMAN_BRIEF_VERIFY": "off"})
-        self.assertIn("sampo task prove", self.brief_text(tid))
+        text = self.brief_text(tid)
+        self.assertNotIn("sampo task prove", text)
+        self.assertIn("no red→green proof", text)
 
     def test_a_lead_edit_never_loads_briefs(self):  # item 1: the speed gate
         from sampo import bus

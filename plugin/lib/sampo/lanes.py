@@ -1232,6 +1232,13 @@ def cmd_lane(args):
         return train.cmd(p, args, main, close=True)  # T-4596: what the train lands closes too (the close a land makes)
     if args.action == "pilot":  # T-5706: a returned lane reviewed headless and accepted, with no lead turn
         from sampo import lanepilot
+        pb = c.find_brief(p, args.id) if getattr(args, "id", None) else None
+        # T-6158 review: the return's record before the review reads the tip (its amend moves it). Only a returned lane's
+        # pilot writes it: a --dry plan or a --retry runs no verify and writes nothing, a lane not yet returned is no record.
+        # T-7447 review: never from inside a lane folder (lanepilot.cmd refuses that run; the record must not run first)
+        if pb and pb.meta.get("lane") and pb.meta.get("returned_tip") and not p.lane and not (
+                getattr(args, "dry", False) or getattr(args, "retry", False)):
+            record_at_return(p, pb)
         return lanepilot.cmd(p, args, main)
     if not args.id:
         raise cli.UsageError(f"fm lane {args.action} needs a task id")
@@ -1399,8 +1406,9 @@ def brief_contract(id, base, main, steps=(), covered=(), proof=None):
     lines = ["The rules are the agent definition's (sampo:fm-builder, your system prompt): they are not repeated here. "
              "This task's values for them:",
              f"- <ID> = {id}", f"- <BASE> = {base}", f"- <MAIN> = {main}",
-             f"- Start from the main checkout's commit {base}, in your worktree (the folder you start in). Sampo starts "
-             f"the lane at your first call, and checks the base then: you run no start call."]
+             f"- Start from the main checkout's commit {base}, in your worktree (the folder you start in). Sampo started "
+             f"the lane at launch (your first call does it only if that start did not run), and checked the base then: "
+             f"you run no start call."]
     if covered:
         lines.append(f"- Sampo records the evidence of step{'s' if len(covered) > 1 else ''} "
                      f"{', '.join(map(str, covered))}, each from the criteria it names (their verify runs at precheck): "
@@ -1413,8 +1421,10 @@ def brief_contract(id, base, main, steps=(), covered=(), proof=None):
         lines.append("- Sampo records this FIX's proof (its red on the base at brief time, its green at precheck): no "
                      "prove is needed from you.")
     elif proof is False:
-        lines.append(f"- This FIX's proof: `sampo task prove {id} --run \"<your test cmd>\"` once the fix is in (red on "
-                     f"the base, green here).")
+        # T-6158 review: no brief-time run on the base means no red for Sampo to record, so the builder is not asked to
+        # prove it (its own prove call is still accepted); the proof is the main thread's to record before the close
+        lines.append("- Sampo recorded no red→green proof for this FIX (its criteria weren't run on the base at brief time): "
+                     "you run no prove call; the main thread records the proof before the close.")
     return CONTRACT_HEADING + "\n".join(lines) + "\n" + (repo_rules() if repo_here(main) else "")
 
 
@@ -6599,7 +6609,7 @@ def verify_at_head(p, b, main, deadline=None):
 
 def add_trailers(b, lane):
     """T-6158: when no commit of the lane carries this task's close lines, its tip commit is amended with them, built from
-    the brief (its title; LESSON, WHY-NOT-CAUGHT, NUMBERS and DOCS say the builder gave none), so the builder writes none and the land closes
+    the brief (its title; LESSON, NUMBERS and DOCS say the builder gave none; WHY-NOT-CAUGHT is never written), so the builder writes none and the land closes
     from them. True when written; False when the builder's own are there, the lane is gone or the amend failed (the
     close then asks for them as before). Idempotent: a second precheck finds them. Refused (False) when the lane has no
     commit of its own past its recorded base (the tip would be trunk's), when its tip is a merge, when tracked files are
@@ -6623,16 +6633,32 @@ def add_trailers(b, lane):
     tl, why2 = close_line(b.title, "title", b.id)
     if not msg or why or why2:
         return False
-    # T-6158 review: the brief no longer asks the builder for LESSON or WHY-NOT-CAUGHT (Sampo can't know them from the
-    # diff), so their defaults are written here too; a builder's own lines in the commit it made are kept as they are
-    body = (f"{msg}\n\nCHANGELOG: {ch}\nTITLE: {tl}\nLESSON: none: not stated by the builder\n"
-            "NUMBERS: none: not measured by the builder\nDOCS: none: not stated by the builder\n"
-            "WHY-NOT-CAUGHT: none: not stated by the builder\n")
+    # T-6158 review: a key the builder's commit already carries is never written twice, and WHY-NOT-CAUGHT has no default:
+    # it is the gate's answer for an M or L FIX, and a "none" default would pass that gate unread, so the builder gives it
+    have = set(re.findall(r"^([A-Z][A-Z-]*):", msg, re.M))
+    lines = [("CHANGELOG", ch), ("TITLE", tl), ("LESSON", "none: not stated by the builder"),
+             ("NUMBERS", "none: not measured by the builder"), ("DOCS", "none: not stated by the builder")]
+    body = msg + "\n\n" + "".join(f"{k}: {v}\n" for k, v in lines if k not in have)
     try:  # T-5033: the title may hold a private term; unreadable, no trailers (the close asks for them, as before)
         body = c.redact_local(body)
     except c.PrivateTermsUnreadable:
         return False
     return _git(lane, "commit", "--amend", "-q", "--no-verify", "-m", body).returncode == 0
+
+
+def _restamp_return(p, b):
+    """T-6158 review: the trailers' amend replaces the commit the return stamped (returned_tip), and _changes_asked_ended
+    reads that stamp by ancestry, so a stale stamp never resumes the lane. The stamp follows the amended tip. git runs
+    before the project lock is taken (T-7377), and only a lane that returned is restamped."""
+    from sampo import cli
+    if not b.meta.get("returned_tip"):
+        return
+    tip = return_tip(b)
+
+    def restamp(x):
+        if x.meta.get("returned_tip"):
+            x.meta["returned_tip"] = tip
+    cli.mutate(p, b.id, restamp, "return_tip", {"tip": tip})
 
 
 def record_runs(p, b, runs, via, tree=None):
@@ -6641,7 +6667,8 @@ def record_runs(p, b, runs, via, tree=None):
     and the builder never writes them. `tree` stamps a green run with the tree it passed on, as close_already_true does."""
     from sampo import cli
     if via == "lane precheck":  # the green precheck is where Sampo also writes the commit's close trailers
-        add_trailers(b, b.meta.get("lane"))
+        if add_trailers(b, b.meta.get("lane")):
+            _restamp_return(p, b)
     runs = [r for r in runs if not _recorded(b, f"(ac {r[0]}) ", r[1], r[2], tree)]
     if not runs:
         return
@@ -6701,6 +6728,26 @@ def record_steps(p, b, runs, tree=None):
             for n, cmd, result in items:
                 x.add_evidence(cmd, result, step=s, tree=tree, ran=True)
     cli.mutate(p, b.id, record, "evidence", {"step": [s for s, _ in todo], "via": "lane precheck"})
+
+
+def record_at_return(p, b):
+    """T-6158 review: the return's record, as precheck writes it, for a lane no precheck ran on: each criterion's verify runs
+    in the lane (a pass the lane already holds is reused), the green runs and the steps they verify are recorded, and the
+    close trailers are added to the lane's own commit. The pilot calls it before its review reads the tip, since the
+    trailers' amend moves the tip and accept's clean-run check reads it. A red criterion records its ✗ and returns (the
+    pilot's own check says the rest); a refused verify (no criteria, no lane) records nothing."""
+    from sampo import cli
+    runs = []
+    branch = b.meta.get("lane_branch") or f"foreman/{b.id}"
+    try:
+        tree = _verify(b, p, runs=runs)
+    except CriterionRed:
+        record_steps(p, b, runs, _lane_tree(b.meta.get("lane") or "", branch))
+        return
+    except (c.PolicyError, cli.UsageError):
+        return
+    record_runs(p, b, runs, "lane precheck", tree)
+    record_steps(p, b, runs, tree)
 
 
 def _encodes_change(main, b, cmd):

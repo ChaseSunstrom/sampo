@@ -252,6 +252,20 @@ class ContractAsksForTrailers(ForemanTestCase):
         has Sampo write the close trailers on the builder's commit (T-6158: 22c01dd33 moved the bookkeeping from the builder
         to Sampo), and the builder's LESSON and WHY-NOT-CAUGHT lines ride its final report instead."""
         flat = " ".join(lanes.contract("T-9", "abc123", "/main").split())
-        self.assertIn("Write no commit trailers (T-6158)", flat)
-        self.assertIn("Sampo writes the close trailers on your commit (CHANGELOG, TITLE, LESSON, NUMBERS, DOCS and WHY-NOT-CAUGHT", flat)
-        self.assertIn("End your final report with a `LESSON:` line", flat)
+        self.assertIn("Write no commit trailers", flat)  # T-6158: Sampo writes them at return
+        self.assertIn("Sampo writes the close trailers on your", flat)
+        self.assertIn("WHY-NOT-CAUGHT has no default", flat)
+        self.assertIn("End your final report with a `LESSON:` line", flat)  # T-6158 round 2: the lesson rides the report
+        self.assertIn("`sampo lease drop` when", flat)  # T-7447: the contract names the lease command a builder drops
+        self.assertIn("`sampo lease take FILE", flat)  # T-7447 review: and the one it takes an out-of-scope file with
+        self.assertNotIn("the brief gives the prove call", flat)  # T-7447 review: no prove call where Sampo records none
+        self.assertNotIn("in your last commit's message body", flat)  # T-7447 review: the close lines ride the report
+
+    def test_the_brief_contract_a_builder_receives_says_what_it_drops_and_who_records_the_proof(self):  # T-7447 review
+        """brief_contract is the text a live builder gets (contract() is only the fallback): its proof line and its lease
+        drop must be there, not just contract()'s."""
+        flat = " ".join(lanes.brief_contract("T-9", "abc123", "/main", steps=[1], covered=[1], proof=False).split())
+        self.assertIn("you run no prove call; the main thread records the proof before the close.", flat)
+        self.assertIn("`sampo lease drop` when", flat)
+        self.assertIn("`sampo lease take FILE", flat)
+        self.assertNotIn("in your last commit's message body", flat)

@@ -470,6 +470,19 @@ def _regions(text, snippet, every=False):
     return out
 
 
+def _unseen(text, edits):
+    """T-6158 review: a multi-edit call (MultiEdit) whose later edit's old text is not in the file as read may match what an
+    earlier edit of the same call writes, so it has no place in the file as read: True, and the caller counts it as a cut
+    (a lease on any symbol there is a hit), never as a pass."""
+    # T-7447 review: a later edit whose old text an earlier edit of the call writes can first match in that new text, a
+    # place _regions (which reads only the unedited text) never sees: that is a cut too, so the check fails closed
+    for i in range(1, len(edits)):
+        old = edits[i][0] or ""
+        if old not in text or any(old in (edits[j][1] or "") for j in range(i)):
+            return True
+    return False
+
+
 def _indent(s):
     return len(s) - len(s.lstrip())
 
@@ -699,7 +712,8 @@ def auto_take(pl, p, path):
     elif (text := _lines(path)) is None or len(text) >= LINES_MAX:
         names = {"*"}  # T-6158 review: cut at LINES_MAX or unreadable: the symbol the edit replaces is past what we read
     else:
-        names = {n for old, _, every in _edits(pl.get("tool_name"), ti)  # the text the edit replaces: still in the file
+        edits = list(_edits(pl.get("tool_name"), ti))  # the text the edit replaces: still in the file
+        names = {"*"} if _unseen(text, edits) else {n for old, _, every in edits  # T-6158 review: a later MultiEdit edit's text
                  for r in _regions(text, old, every) if (n := enclosing(text, r, outer=True))}
     want = [(f, s) for f, s in targets if s in names or s == "*" or "*" in names]
     if want:
@@ -882,7 +896,9 @@ def conflict(pl, p, path):
     # it counts as a conflict with any lease held on it, never as a pass
     cut = text is None or len(text) >= LINES_MAX
     text = text or ""
-    regions = [r for old, _, every in _edits(tool, pl.get("tool_input") or {}) for r in _regions(text, old, every)]
+    edits = list(_edits(tool, pl.get("tool_input") or {}))
+    cut = cut or _unseen(text, edits)  # T-6158 review: a MultiEdit's later edit can match text its earlier one writes
+    regions = [r for old, _, every in edits for r in _regions(text, old, every)]
     for v in held:
         s = None if v["symbol"] == "*" else span(text, v["symbol"])
         hit = tool in ("Write", "NotebookEdit") or v["symbol"] == "*" or cut or (
