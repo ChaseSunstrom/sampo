@@ -12,6 +12,7 @@
 ### Everything else
 - fm lane rm treats a lane whose only uncommitted file is a builder's ANDON.md as a note, copying it to audits/<id>.andon.md and removing the lane instead of refusing (T-5807).
 - Train preflight: regression tests that a test-file pure-insertion clash with main is not refused by _probe (the union from T-5824 already applies) (T-5826).
+- A headless pilot run now removes its transcript folder in the Claude projects folder when it ends, and a sweep at session start prunes pilot folders a day old (T-6350).
 - The runner now restarts itself onto newly landed Sampo code while keeping its running sessions, so fixes are used right away instead of after a manual restart (T-7360).
 - Tests pin that two lanes adding lines to MASTER.md, docs/map and CHANGELOG.md merge without conflict (T-3295, T-6304) (T-6632).
 - The works sanitiser now refuses feImage links, SMIL and script targets, and image() in any letter case or spelling, before site SVGs open with no CSP (T-7306).

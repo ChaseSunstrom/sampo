@@ -6,7 +6,9 @@ imported the lane's own conflicted modules (py.lane_reexec hands a bare `sampo` 
 The pilot now loads the main checkout's plugin, and sets SAMPO_LANE_CHILD while the lane has unmerged paths; the guard
 still confines the session to the lane."""
 import os
+import re
 import subprocess
+import time
 from unittest import mock
 
 from helpers import ForemanTestCase
@@ -781,3 +783,67 @@ class KillGroupPid(ForemanTestCase):
             killpg.assert_not_called()
             pilotsig._kill_group(mock.Mock(pid=4242))
             killpg.assert_called_once_with(4242, pilotsig.signal.SIGKILL)
+
+
+class PilotFolderPruned(ForemanTestCase):
+    """T-6350: a headless pilot run leaves its transcript folder in the user's Claude projects folder (one per run, named
+    for its scratch cwd: 7 on 2026-11-25, 2.7 MB). The run removes its own folder when it ends, and a sweep prunes the
+    pilot folders older than a day. Only fm-pilot-* folders are touched."""
+
+    def setUp(self):
+        super().setUp()
+        self.cfg = os.path.join(self.tmp, "claude")
+        self.projects = os.path.join(self.cfg, "projects")
+        os.makedirs(self.projects)
+        env = mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": self.cfg})
+        env.start()
+        self.addCleanup(env.stop)
+
+    def folder_of(self, cwd):
+        """Claude Code's name for a session folder: the cwd with every character but a letter or digit made a dash."""
+        return os.path.join(self.projects, re.sub(r"[^A-Za-z0-9]", "-", cwd))
+
+    def test_an_ended_pilot_run_leaves_no_transcript_folder(self):
+        from sampo import ideas
+        made = []
+
+        def claude_writes_its_transcript(argv, **kw):
+            if "--agent" not in argv:
+                return subprocess.Popen(argv, **kw)
+            os.makedirs(self.folder_of(kw["cwd"]))  # what a real claude -p leaves for its cwd
+            with open(os.path.join(self.folder_of(kw["cwd"]), "session.jsonl"), "w", encoding="utf-8") as f:
+                f.write("{}\n")
+            made.append(kw["cwd"])
+            proc = mock.Mock(pid=4242)
+            proc.wait.return_value = 0
+            return proc
+
+        lane = os.path.join(self.tmp, "lane")
+        os.makedirs(lane)
+        with mock.patch.object(ideas, "_unsafe_ancestor", return_value=""), \
+                mock.patch.object(ideas, "config_dir_problem", return_value=""), \
+                mock.patch.object(pilotsig, "_guard_denies", return_value=True), \
+                mock.patch.object(pilotsig, "_note_claude", return_value=True), \
+                mock.patch.object(pilotsig, "_kill_group"), mock.patch.object(os, "killpg"), mock.patch.object(os, "kill"), \
+                mock.patch.object(pilotsig.subprocess, "Popen", side_effect=claude_writes_its_transcript):
+            pilotsig._headless(None, "T-0001", lane, "sampo:fm-resolver", "go", 30.0)
+        self.assertEqual(len(made), 1, "the stub claude was started once, in its own scratch folder")
+        self.assertFalse(os.path.exists(self.folder_of(made[0])), "the ended run's transcript folder is removed")
+        self.assertFalse(os.path.exists(made[0]), "and so is its scratch folder")
+
+    def test_the_sweep_prunes_pilot_folders_older_than_a_day_and_nothing_else(self):
+        from sampo import ideas
+        day_ago = time.time() - 2 * 86400
+        stale = self.folder_of(os.path.join(ideas.safe_root(), "fm-pilot-old1"))
+        fresh = self.folder_of(os.path.join(ideas.safe_root(), "fm-pilot-new2"))
+        other = os.path.join(self.projects, "-home-chase-old-project")
+        for d in (stale, fresh, other):
+            os.makedirs(d)
+            with open(os.path.join(d, "session.jsonl"), "w", encoding="utf-8") as f:
+                f.write("{}\n")
+        for d in (stale, other):
+            os.utime(d, (day_ago, day_ago))
+        self.assertEqual(ideas.prune_pilot_transcripts(), 1)
+        self.assertFalse(os.path.exists(stale), "a pilot folder older than a day is pruned")
+        self.assertTrue(os.path.exists(fresh), "a recent pilot folder is kept: its run may still be going")
+        self.assertTrue(os.path.exists(other), "a folder that is not a pilot run's is never touched")

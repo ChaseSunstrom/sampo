@@ -1087,7 +1087,10 @@ def _headless(p, tid, lane, agent, prompt, left):
             bad = ideas.config_dir_problem()
             if bad:
                 raise OSError(f"CLAUDE_CONFIG_DIR {bad} can be written by someone else or is not ours")
-            return _run_headless(p, tid, lane, agent, argv, scratch, left)
+            try:
+                return _run_headless(p, tid, lane, agent, argv, scratch, left)
+            finally:  # T-6350: the run's transcript folder goes once the run has ended and its output is read
+                ideas.drop_transcript(scratch)
     except OSError as e:
         _note_claude(p, tid, None)
         print(f"pilot resolve: no private scratch folder for claude: {e}")

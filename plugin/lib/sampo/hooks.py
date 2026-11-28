@@ -1095,6 +1095,7 @@ def session_start(pl):
         try:
             from sampo import ideas
             reaped = ideas.sweep_orphans()
+            ideas.prune_pilot_transcripts()  # T-6350: the pilot runs' transcript folders a day old or more
         except Exception:  # a sweep that fails must never cost the session its start
             log_error("SessionStart", _tb())
     if pl.get("source") in (None, "startup", "resume"):  # T-4988: a new process may sit in a new scope; idle priority,

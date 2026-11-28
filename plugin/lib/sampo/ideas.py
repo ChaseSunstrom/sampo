@@ -9,7 +9,9 @@ import json
 import os
 import re
 import shlex
+import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -250,6 +252,63 @@ def fresh_cwd(feature):
         finally:
             shutil.rmtree(d, ignore_errors=True)
     return made()
+
+
+def _encoded(cwd):
+    """T-6350: the name Claude Code gives a cwd's transcript folder: every character but a letter or digit made a dash
+    (/run/user/1000/fm-pilot-ab_c -> -run-user-1000-fm-pilot-ab-c)."""
+    return re.sub(r"[^A-Za-z0-9]", "-", cwd)
+
+
+def _session_folder(cwd):
+    """T-6350: the folder under the config dir's projects that holds a session's transcript for this cwd."""
+    from sampo import claude
+    return os.path.join(claude.config_dir(), "projects", _encoded(cwd))
+
+
+def drop_transcript(scratch):
+    """T-6350: the transcript folder a headless run left for its scratch cwd, removed when the run has ended and its output
+    is read. A link or anything that is not a folder is left alone."""
+    d = _session_folder(scratch)
+    try:
+        if stat.S_ISDIR(os.lstat(d).st_mode):
+            shutil.rmtree(d, ignore_errors=True)
+    except OSError:  # no folder: the run left none (or it is already gone)
+        pass
+
+
+def _pilot_prefixes():
+    """T-6350: the encoded names every pilot scratch folder starts with: under each root a pilot's fresh_cwd may use."""
+    roots = [os.path.join(os.path.expanduser("~"), ".cache", "sampo", "children")]
+    run = os.environ.get("XDG_RUNTIME_DIR") or ""
+    if os.path.isabs(run):
+        roots.append(run)
+    return tuple(_encoded(os.path.join(os.path.realpath(r), "fm-pilot-")) for r in roots)
+
+
+def prune_pilot_transcripts(max_age=86400):
+    """T-6350: the pilot runs' transcript folders older than max_age (by mtime) removed: a run that is still going writes
+    its folder, so a stale one belongs to a run that has ended. Only folders named for a pilot scratch cwd are touched,
+    never a link. The count removed."""
+    from sampo import claude
+    projects = os.path.join(claude.config_dir(), "projects")
+    try:
+        names = os.listdir(projects)
+    except OSError:
+        return 0
+    prefixes, now, n = _pilot_prefixes(), time.time(), 0
+    for name in names:
+        if not name.startswith(prefixes):
+            continue
+        d = os.path.join(projects, name)
+        try:
+            st = os.lstat(d)
+        except OSError:
+            continue
+        if stat.S_ISDIR(st.st_mode) and now - st.st_mtime >= max_age:
+            shutil.rmtree(d, ignore_errors=True)
+            n += 1
+    return n
 
 
 def sanitize_env(env, read_only=True):
