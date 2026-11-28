@@ -144,7 +144,7 @@ class Run(CodeCase):
     def test_the_overlay_names_only_the_declared_files(self):
         """A file the run wrote that the plan did not name is not laid over: its test file fails there as the old tree does."""
         other = call("write", file="extra_note.py", content="X = 1\n")
-        f, r = self.go(one(proof=("extra_note.py",)), write(WEAK), FIX_CALC, other, DONE)
+        f, r = self.go(one(proof=("extra_note.py",)), write(WEAK), FIX_CALC, other, DONE, GAP)  # T-6158/T-6869: a red proof asks for its regression test
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual({n["proof"] for n in self.notes(r)}, {"red"},
                          "proof_add.py was not named, so the copy lacks it and its verify fails there: not a pass")

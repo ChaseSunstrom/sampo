@@ -10,6 +10,7 @@ import os
 import re
 import shlex
 import subprocess
+import time
 import types
 import unittest
 from unittest import mock
@@ -53,8 +54,10 @@ class FnOverlap(ForemanTestCase):
 
 
 def real(n):
-    """A verify command whose output is a test runner's own ("Ran N tests"): the one kind of run that counts as proof."""
-    return f"python3 -c 'print(\"Ran {n} tests in 0.1s\"); print(\"OK\")'"
+    """A verify command that names test_real_N with -k, so the T-6361 gate reads a selected test, and that prints a canned
+    "Ran N tests" line (python3 -c ignores -k; it proves nothing about the run). AlreadyTrue.encode commits test_real_N
+    so the test is real in the repo (T-6361: a run naming no test encodes no change, so it is briefed, never closed)."""
+    return f"python3 -c 'print(\"Ran {n} tests in 0.1s\"); print(\"OK\")' -k test_real_{n}"
 
 
 RED = "python3 -c 'import sys; sys.exit(3)'"
@@ -76,8 +79,24 @@ class AlreadyTrue(ForemanTestCase):
         acs = []
         for i, v in enumerate(verifies, 1):
             acs += ["--ac", f"criterion {i} holds :: {v}"]
-        return json.loads(self.fm("task", "new", "Already true work", "--type", "FEATURE", "--tier", tier, *acs,
-                                  "--step", "build it", "--json").stdout)["id"]
+        tid = json.loads(self.fm("task", "new", "Already true work", "--type", "FEATURE", "--tier", tier, *acs,
+                                 "--step", "build it", "--json").stdout)["id"]
+        self.encode(*verifies)
+        return tid
+
+    def encode(self, *verifies):
+        """T-6361: a green verify closes a task only when its test was added after the task was created. Commit each
+        test_real_N that a verify selects now, dated a minute ahead so its commit is after the task's created stamp."""
+        for n in sorted({int(m) for v in verifies for m in re.findall(r"-k test_real_(\d+)", v)}):
+            name = f"test_real_{n}.py"
+            if os.path.exists(os.path.join(self.repo, name)):  # committed for an earlier task of this test
+                continue
+            with open(os.path.join(self.repo, name), "w") as f:
+                f.write(f"def test_real_{n}():\n    pass\n")
+            when = f"{int(time.time()) + 60} +0000"
+            env = {**os.environ, "GIT_AUTHOR_DATE": when, "GIT_COMMITTER_DATE": when}
+            subprocess.run(G + ["add", name], cwd=self.repo, check=True, env=env)
+            subprocess.run(G + ["commit", "-qm", f"{name}: the criterion's test (T-6361)"], cwd=self.repo, check=True, env=env)
 
     def brief(self, tid, env=None, *flags):
         r = self.fm("lane", "brief", tid, *flags, "--json", env={**self.ON, **(env or {})}, check=False)
@@ -186,6 +205,7 @@ class AlreadyTrue(ForemanTestCase):
                  "1) a; fails if: x 2) use what exists: b; fails if: y 3) do less: c; fails if: z Choice 1 (80%): a"]
         tid = json.loads(self.fm("task", "new", "Already true M", "--type", "FEATURE", "--tier", "M", "--ac",
                                  f"it holds :: {real(1)}", "--step", "build it", *extra, "--json").stdout)["id"]
+        self.encode(real(1))
         r, out = self.brief(tid)
         self.assertTrue(out.get("closed"), (r.stderr, out))
         self.assertEqual(self.stored(tid).status, "done")
@@ -277,7 +297,9 @@ class AlreadyTrue(ForemanTestCase):
         args = ["task", "new", "Big already true", "--type", "FEATURE", "--tier", "S", "--step", "build it", "--json"]
         for i, v in enumerate(verifies, 1):
             args += ["--ac", f"criterion {i} " + "word " * 250 + f":: {v}"]
-        return json.loads(self.fm(*args).stdout)["id"]
+        tid = json.loads(self.fm(*args).stdout)["id"]
+        self.encode(*verifies)
+        return tid
 
     def test_an_all_green_task_past_the_size_cap_closes_and_is_never_size_checked(self):
         tid = self.big(*[real(n) for n in range(1, 9)])

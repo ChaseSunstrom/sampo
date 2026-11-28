@@ -357,8 +357,10 @@ class PostMergeProof(ForemanTestCase):
         tid = self.fm_json("task", "new", "Change add", "--type", "FEATURE", "--tier", "S", "--ac", f"works :: {cmd}",
                            "--step", "s", "--scope", "calc.py")["id"]
         self.fm("focus", tid)
+        # SAMPO_NO_SUITE_SLOT: a bare `run.py` criterion (exact-names test) is a full suite over this one-test fixture; it
+        # must not queue on the machine's suite slot behind a ship's full suite (it waited 20+ min and timed out the finish)
         r = self.fm("task", "finish", tid, "--audit", "self", "--run", "true", *extra, check=False,
-                    env={"FOREMAN_SENTINEL": "off"})
+                    env={"FOREMAN_SENTINEL": "off", "SAMPO_NO_SUITE_SLOT": "1"})
         ev = "\n".join(c.find_brief(self.p, tid).evidence())
         return r, ev, os.path.exists(marker)
 
@@ -392,7 +394,9 @@ class PostMergeProof(ForemanTestCase):
         old = self.head()
         self.write("calc.py", SRC + "# changed\n")
         subprocess.run(["git", "-C", self.repo, "commit", "-qam", "change"], check=True)
-        r, ev, ran = self.close(self.CMD, (old, "green", {}))
+        # T-5732: a green record of THIS task's own merge proves its criterion on a later tree (test_land_settle), so the
+        # other-tree record here belongs to another task: only the T-5368 same-tree rule judges it.
+        r, ev, ran = self.close(self.CMD, (old, "green", {"task": "T-9999"}))
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertTrue(ran, "an older code tree: the criterion runs")
         r, ev, ran = self.close(self.CMD, (self.head(), "green", {"at": "2020-01-01T00:00:00Z"}))
