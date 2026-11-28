@@ -1462,7 +1462,7 @@ class GenesisStep(ForemanTestCase):
         self.put("gen-1/mission-exam.md", f"Task: {a}, {t}\n")
         self.at("build", f"fm focus {t}")  # deferred with no revisit date: still unfinished work
         self.fm("task", "set", t, "status=planned")
-        self.fm("task", "defer", t, "--until", "2026-12-01", "revives at the first failure")
+        self.fm("task", "defer", t, "--until", "2099-12-01", "revives at the first failure")
         s = self.at("critique", "gen-1/critique-exam.md")
         self.assertIn("carried", s["action"])
         self.assertIn(t, s["action"])
@@ -3614,7 +3614,7 @@ class GenesisSweep(ForemanTestCase):
     def test_a_mission_task_deferred_with_a_revisit_is_carried_not_open(self):  # T-2603
         from sampo import rune
         carried = self.fm_json("task", "new", "brief one", "--type", "FIX", "--tier", "S", "--step", "x")["id"]
-        self.fm("task", "defer", carried, "--until", "2026-12-01", "revive when the data exists")
+        self.fm("task", "defer", carried, "--until", "2099-12-01", "revive when the data exists")
         rune.put(self.p, "gen-1/mission-x.md", f"# Mission\ngen-0\nTask: {carried} (brief 1)\n")
         row = {x["check"]: x for x in self.sweep()["rows"]}["mission tasks"]
         self.assertTrue(row["ok"], row)
