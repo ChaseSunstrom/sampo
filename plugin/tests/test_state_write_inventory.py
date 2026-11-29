@@ -51,6 +51,7 @@ REVIEWED = {
               "fmguard.py::_script_text", "fmguard.py::_script_verdict", "fmguard.py::_writes_unrun_draft",
               "fmguard.py::check_bash", "sampo/hooks.py::_cd_path", "sampo/hooks.py::_credential_read",
               "sampo/hooks.py::_search_like", "sampo/hooks.py::_root_hit",
+              "sampo/hooks.py::_prompt_outline",  # T-5607: expands a prompt-named path to test it lies in the repo
               "sampo/hooks.py::_abs_path", "sampo/hooks.py::_headless_paths", "sampo/hooks.py::_read_range", "sampo/hooks.py::_guard_ctx", "sampo/hooks.py::_rule_hits", "sampo/hooks.py::_ui_changed",
               "sampo/cli.py::_argv", "sampo/cli.py::_guard_ctx", "sampo/cli.py::_queue_preview",
               "sampo/core.py::_until_path", "sampo/core.py::lint_verify",

@@ -433,6 +433,12 @@
 ],
 1
 ],
+"sampo/hooks.py::_prompt_outline": [
+[
+"expanduser"
+],
+1
+],
 "sampo/hooks.py::_read_range": [
 [
 "expanduser"

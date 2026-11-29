@@ -4,6 +4,7 @@ import glob
 import json
 import os
 import subprocess
+import tempfile
 import sys
 import time
 import re
@@ -1505,6 +1506,125 @@ class UserPromptSubmit(HookCase):
         self.assertTrue(c.read_meta(self.project())["paused"])
         self.hook("UserPromptSubmit", {"prompt": "resume"})
         self.assertFalse(c.read_meta(self.project())["paused"])
+
+
+class PromptOutline(HookCase):  # T-5607: a prompt that names a big source file arrives with its outline, once per file a session
+    def big_file(self, name="big_module.py", n=150):
+        """n functions of 5 lines each: 750 lines at n=150, over the 600-line floor."""
+        src = "".join(f"def func_{i}(x):\n    y = x + {i}\n    return y\n\n\n" for i in range(n))
+        with open(os.path.join(self.repo, name), "w", encoding="utf-8") as f:
+            f.write(src)
+
+    def ups(self, prompt, sid="sess-outline"):
+        return self.ctx_of(self.hook("UserPromptSubmit", {"prompt": prompt, "session_id": sid}))
+
+    def note_of(self, ctx, name):
+        """The outline note's lines from its header to the end: the note is appended last to the context."""
+        lines = ctx.splitlines()
+        start = next((i for i, l in enumerate(lines) if l.startswith(f"Sampo: {name} is ")), None)
+        return lines[start:] if start is not None else []
+
+    def test_prompt_outline_a_named_big_file_arrives_with_at_most_25_lines(self):
+        self.fm("init")
+        self.big_file()
+        note = self.note_of(self.ups("add a retry to big_module.py"), "big_module.py")
+        self.assertTrue(note, "the outline note is in the context")
+        self.assertLessEqual(len(note), 25, "at most 25 lines")
+        self.assertTrue(any("def func_0" in l for l in note), "the top-level definitions are listed")
+        self.assertTrue(any("sampo outline big_module.py" in l for l in note), "the note names the outline command")
+
+    def test_prompt_outline_the_second_prompt_naming_the_file_adds_nothing(self):
+        self.fm("init")
+        self.big_file()
+        self.assertTrue(self.note_of(self.ups("add a retry to big_module.py"), "big_module.py"), "the first prompt")
+        again = self.ups("add a timeout to big_module.py")
+        self.assertEqual(self.note_of(again, "big_module.py"), [], "once per file per session")
+        self.assertNotIn("sampo outline big_module.py", again)
+
+    def test_prompt_outline_the_read_nudge_is_not_repeated_for_that_file(self):
+        self.fm("init")
+        self.big_file()
+        path = os.path.join(self.repo, "big_module.py")
+        read = lambda sid: self.ctx_of(self.hook("PostToolUse", {"tool_name": "Read", "tool_input": {"file_path": path},
+                                                                 "tool_response": "", "session_id": sid}))
+        self.assertIn("sampo outline", read("sess-read-plain"), "control: a Read with no prompt naming the file gets the nudge")
+        self.ups("add a retry to big_module.py", sid="sess-read-named")
+        self.assertNotIn("sampo outline", read("sess-read-named"), "the prompt already gave the outline")
+
+    def test_prompt_outline_a_small_missing_or_slash_prompt_adds_nothing(self):
+        self.fm("init")
+        with open(os.path.join(self.repo, "small_tool.py"), "w", encoding="utf-8") as f:
+            f.write("def run():\n    return 1\n")
+        self.big_file()
+        for prompt in ("tidy up small_tool.py", "add a retry to missing_module.py",
+                       "/sampo:status big_module.py"):
+            self.assertNotIn("sampo outline", self.ups(prompt), prompt)
+
+    def test_prompt_outline_a_question_naming_a_big_file_gets_its_outline(self):
+        self.fm("init")
+        self.big_file()
+        note = self.note_of(self.ups("how does big_module.py build its outline?", sid="sess-question"), "big_module.py")
+        self.assertTrue(note, "a question is a prompt too: the file's outline arrives")
+        self.assertLessEqual(len(note), 25, "at most 25 lines")
+
+    def test_prompt_outline_a_path_out_of_the_root_adds_nothing(self):
+        self.fm("init")
+        outside = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, outside, True)
+        with open(os.path.join(outside, "outside_big.py"), "w", encoding="utf-8") as f:
+            f.write("".join(f"def f_{i}(x):\n    return x\n\n\n" for i in range(300)))
+        os.symlink(os.path.join(outside, "outside_big.py"), os.path.join(self.repo, "link_big.py"))
+        for prompt in ("add a retry to ../outside_big.py", f"add a retry to {outside}/outside_big.py",
+                       "add a retry to link_big.py"):
+            self.assertNotIn("sampo outline", self.ups(prompt, sid="sess-escape"), prompt)
+
+    def test_prompt_outline_three_named_files_get_two_notes(self):
+        self.fm("init")
+        for name in ("one_big.py", "two_big.py", "three_big.py"):
+            self.big_file(name)
+        ctx = self.ups("add a retry to one_big.py, two_big.py and three_big.py")
+        self.assertEqual(ctx.count("sampo outline "), 2, "two files a prompt")
+        self.assertTrue(self.note_of(ctx, "one_big.py"))
+        self.assertTrue(self.note_of(ctx, "two_big.py"))
+        self.assertEqual(self.note_of(ctx, "three_big.py"), [], "the third waits for a later prompt")
+        self.assertTrue(self.note_of(self.ups("add a timeout to three_big.py"), "three_big.py"), "then it gets its note")
+
+    def test_prompt_outline_a_big_file_with_no_definitions_adds_nothing_and_keeps_its_claim(self):
+        self.fm("init")
+        with open(os.path.join(self.repo, "data_big.py"), "w", encoding="utf-8") as f:
+            f.write("".join(f"VALUE_{i} = {i}\n" for i in range(700)))
+        self.assertNotIn("sampo outline", self.ups("add a retry to data_big.py", sid="sess-nodefs"),
+                         "no definitions, no rows: no note")
+        self.big_file()
+        self.assertTrue(self.note_of(self.ups("add a retry to big_module.py", sid="sess-nodefs"), "big_module.py"),
+                        "a later big file still gets its note")
+
+    def test_prompt_outline_an_agent_prompt_adds_nothing(self):
+        self.fm("init")
+        self.big_file()
+        ctx = self.ctx_of(self.hook("UserPromptSubmit", {"prompt": "add a retry to big_module.py",
+                                                         "session_id": "sess-agent", "agent_id": "a1b2c3d4"}))
+        self.assertNotIn("sampo outline", ctx, "a subagent's prompt is not the lead's to be told")
+
+    def test_prompt_outline_a_compaction_rearms_the_note(self):
+        self.fm("init")
+        self.big_file()
+        self.assertTrue(self.note_of(self.ups("add a retry to big_module.py", sid="sess-compact"), "big_module.py"))
+        self.hook("SessionStart", {"source": "compact", "session_id": "sess-compact"})
+        self.assertTrue(self.note_of(self.ups("add a timeout to big_module.py", sid="sess-compact"), "big_module.py"),
+                        "after compaction the prompt restates the outline")
+
+    def test_prompt_outline_the_notes_stay_within_their_own_budget(self):
+        from sampo import hooks
+        self.fm("init")
+        for name in ("wide_one.py", "wide_two.py"):  # 150 definitions each, 90-character names: 23 long rows a note
+            with open(os.path.join(self.repo, name), "w", encoding="utf-8") as f:
+                f.write("".join(f"def {'w' * 80}_{i}(x):\n    return x\n\n\n" for i in range(150)))
+        ctx = self.ups("add a retry to wide_one.py and wide_two.py", sid="sess-wide")
+        outline = "\n".join(self.note_of(ctx, "wide_one.py"))
+        self.assertTrue(outline, "the first file's note is in the context")
+        self.assertLessEqual(len(outline), hooks.PROMPT_OUTLINE_BUDGET, "the outline text has a ceiling of its own")
+        self.assertEqual(self.note_of(ctx, "wide_two.py"), [], "a note that does not fit waits for a later prompt")
 
 
 class AutonomyWords(HookCase):

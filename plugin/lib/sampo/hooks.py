@@ -3552,6 +3552,12 @@ def user_prompt_submit(pl):
             c.log_event(p, "lib_named", data={"cards": named}, session=sid)
     except Exception:
         log_error("UserPromptSubmit", _tb())
+    outline = ""
+    try:  # T-5607: a big source file the request names arrives with its outline; not a subagent's or a builder lane's
+        if not pl.get("agent_id") and not re.fullmatch(r"agent-[\w-]{4,64}", os.path.basename(_cwd(pl).rstrip("/"))):
+            outline = _prompt_outline(text, p.root, sid)
+    except Exception:
+        log_error("UserPromptSubmit", _tb())
     a, state, hint = sd["active"], [], ""
     if a:
         state.append(f"Active: {a['id']} {a['type']} " + (f"step {a['step']['n']}/{a['step']['of']}" if a["step"]
@@ -3619,9 +3625,12 @@ def user_prompt_submit(pl):
             and room(len(WHICH_HINT) + 2) and _skill_once(sid, WHICH_HINT):
         parts.append(WHICH_HINT)
     out = {"terminalSequence": _title_seq(sd)}
-    if parts:
+    if parts or outline:
+        # T-5607: the outline comes after the budget's cut, whole and under its own PROMPT_OUTLINE_BUDGET: 25 lines are
+        # more than PROMPT_BUDGET by themselves, so the per-prompt ceiling is PROMPT_BUDGET + PROMPT_OUTLINE_BUDGET at most
+        body = ("Sampo: " + ". ".join(parts) + ".")[:PROMPT_BUDGET] if parts else ""
         out["hookSpecificOutput"] = {"hookEventName": "UserPromptSubmit",
-                                     "additionalContext": ("Sampo: " + ". ".join(parts) + ".")[:PROMPT_BUDGET]}
+                                     "additionalContext": "\n".join(x for x in (body, outline) if x)}
     name = _session_title(pl.get("session_id"), sd)
     if name:  # T-0781: the focus moved since this session was last named
         out.setdefault("hookSpecificOutput", {"hookEventName": "UserPromptSubmit"})["sessionTitle"] = name
@@ -3917,21 +3926,94 @@ def _thrash_note(pl, p, act, path):
 BIG_READ = 600  # lines
 
 
+def _outlined_at_prompt(sid, path):
+    """T-5607: whether a prompt this session named the file and was given its outline (peeked, never claimed)."""
+    if not sid or not re.fullmatch(r"[\w-]{1,100}", sid):
+        return False
+    return os.path.exists(os.path.join(c.state_dir(), "sessions", f"{sid}.{_outline_key(path)}"))
+
+
+def _line_count(path):
+    """The newlines in a file, read in chunks so a big file is never held whole; None when it can't be read."""
+    try:
+        with open(path, "rb") as f:
+            return sum(chunk.count(b"\n") for chunk in iter(lambda: f.read(1 << 16), b""))
+    except OSError:
+        return None
+
+
 def _big_read_note(pl, ti):
     """A whole-file Read of a big source file: say once per session that fm outline gives its map (T-0067)."""
     path = os.path.join(_cwd(pl), str(ti.get("file_path") or ""))
     if ti.get("offset") or ti.get("limit") or not path.endswith((".py", ".js", ".ts", ".tsx", ".go", ".rs", ".java",
                                                                    ".rb", ".c", ".cc", ".cpp", ".kt", ".swift", ".php")):
         return None
-    try:
-        with open(path, "rb") as f:
-            n = sum(chunk.count(b"\n") for chunk in iter(lambda: f.read(1 << 16), b""))
-    except OSError:
-        return None
-    if n < BIG_READ or not _first_time(pl.get("session_id"), "outline"):
+    n = _line_count(path)
+    if n is None or n < BIG_READ or _outlined_at_prompt(pl.get("session_id"), path) or not _first_time(pl.get("session_id"), "outline"):
         return None
     return (f"Sampo: {os.path.basename(path)} is {n} lines. For big files, `sampo outline PATH` lists definitions with "
             f"line ranges; then Read only the range you need (offset/limit).")
+
+
+PROMPT_OUTLINE_ROWS = 23  # T-5607: a prompt's outline note is a header, these rows and a tail: 25 lines at most
+PROMPT_OUTLINE_FILES = 2  # T-5607: notes a prompt
+PROMPT_OUTLINE_MAX = 1 << 20  # T-5607: a named file bigger than this is never read for its outline
+PROMPT_OUTLINE_BUDGET = 2500  # T-5607: all of a prompt's outline text, its own ceiling beside PROMPT_BUDGET; a note that won't fit waits
+_PROMPT_PATH = c.lazy(r"(?<![\w/.~-])((?:~/|/)?(?:[\w.-]+/)*[\w.-]+\.\w{1,5})(?![\w/-]|\.\w)")
+
+
+def _outline_key(path):
+    """T-5607: the once-a-session marker for a file's outline: the prompt's note, and the Read nudge's check."""
+    return "outline-p-" + c.sha1(os.path.realpath(path).encode()).hexdigest()[:10]
+
+
+def _prompt_outline(text, root, sid):
+    """T-5607: a prompt that names an existing source file of BIG_READ lines or more under the project root gets
+    that file's outline, questions included, built in process from map.outline (the py-outline card prints ten times
+    the bytes): at most PROMPT_OUTLINE_FILES files a prompt, once a session each, at most 25 lines each and
+    PROMPT_OUTLINE_BUDGET characters in all. A slash command is silent. A path that resolves out of the
+    root (a symlink included), or a missing one, is silent."""
+    if not sid or not re.fullmatch(r"[\w-]{1,100}", sid) or text.lstrip().startswith("/"):
+        return ""
+    from sampo import map as smap
+    root = os.path.realpath(root)
+    notes, used = [], 0
+    for tok in dict.fromkeys(_PROMPT_PATH.findall(text)):
+        if len(notes) == PROMPT_OUTLINE_FILES:
+            break
+        if os.path.splitext(tok)[1] not in _SOURCE_EXT:
+            continue
+        path = os.path.realpath(os.path.join(root, os.path.expanduser(tok)))
+        if not _within(path, root) or path == root or not os.path.isfile(path):
+            continue
+        if _outlined_at_prompt(sid, path):  # checked before the file is read
+            continue
+        try:
+            if os.path.getsize(path) > PROMPT_OUTLINE_MAX:
+                continue
+        except OSError:
+            continue
+        n = _line_count(path)
+        if n is None or n < BIG_READ:
+            continue
+        try:
+            defs, total = smap.outline(path)
+        except (OSError, ValueError, RecursionError):  # one file's parse never costs the other file's note
+            continue
+        if not defs:
+            continue
+        rel = c.plain(os.path.relpath(path, root))
+        lines = [f"Sampo: {rel} is {total} lines; its outline (Read a range with offset/limit):"]
+        lines += [c.fit(c.plain(f"{a:>6}-{b:<6} {'  ' * d}{name}"), 100) for a, b, d, name in defs[:PROMPT_OUTLINE_ROWS]]
+        more = len(defs) - PROMPT_OUTLINE_ROWS
+        lines.append(f"{str(more) + ' more; ' if more > 0 else ''}sampo outline {shlex.quote(rel)} --grep RE filters them")
+        note = "\n".join(lines)
+        # claimed only once the note is known to fit the prompt's outline ceiling and to be built
+        if used + len(note) + 1 > PROMPT_OUTLINE_BUDGET or not _first_time(sid, _outline_key(path)):
+            continue
+        used += len(note) + 1
+        notes.append(note)
+    return "\n".join(notes)
 
 
 NAV_RUN = 3  # T-5592: single-read turns in a row before the lead is told to batch its reads
