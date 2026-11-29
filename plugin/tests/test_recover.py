@@ -126,6 +126,32 @@ class Recover(RecoverFixture):
             raise ValueError("an error exit")
         self.assertEqual(recover.entries(self.p), [])
 
+    def test_a_job_journals_its_start_ticks_so_a_reused_pid_is_not_taken_for_it(self):
+        """T-8137: a record holds the pid and the start ticks of the job that wrote it, so a pid reused within the same
+        boot can be told apart from the job still running."""
+        with recover.journal(self.p, "land", ["lane", "land"]):
+            (e,) = recover.entries(self.p)
+            self.assertEqual(e["ticks"], c.proc_ticks(os.getpid()), "the start time of the pid that wrote the record")
+
+    def test_a_record_whose_pid_was_reused_this_boot_is_pruned_and_a_live_job_keeps_its_record(self):
+        """T-8137: the pid of a dead job may now be a live process that began at another time (a reused pid). Its record
+        is pruned by the ticks, not kept because the pid answers; a record whose ticks match a live process stays."""
+        boot = "22222222-new-boot"
+        me = os.getpid()
+        ticks = c.proc_ticks(me)
+        self.assertTrue(ticks, "this host reads start ticks")
+        reused = self.old_entry("run", ("run", "--max", "1"), boot=boot, name="reused", pid=me)
+        live = self.old_entry("lane", ("lane", "land"), boot=boot, name="live", pid=me)
+        for path, t in ((reused, ticks + 1), (live, ticks)):
+            with open(path, encoding="utf-8") as f:
+                e = json.load(f)
+            e["ticks"] = t
+            with open(path, "w", encoding="utf-8") as f:
+                json.dump(e, f)
+        with recover.journal(self.p, "run", ["run"]):
+            self.assertFalse(os.path.exists(reused), "a live pid that began at another time is a reused pid: pruned")
+            self.assertTrue(os.path.exists(live), "a live job's record, its ticks matching, stays")
+
     def test_only_the_long_verbs_are_journaled(self):
         ns = lambda **k: type("A", (), k)  # noqa: E731
         self.assertEqual(recover._kind(ns(verb="lane", action="land")), "land")

@@ -173,7 +173,8 @@ def journal(p, kind, argv, cwd=None):
     try:
         os.makedirs(_dir(p), exist_ok=True)
         c.write_atomic(path, json.dumps({"kind": kind, "argv": list(argv), "cwd": cwd or os.getcwd(), "pid": os.getpid(),
-                                         "boot": boot(), "project": p.slug, "start": time.time()}))
+                                         "boot": boot(), "project": p.slug, "start": time.time(),
+                                         "ticks": c.proc_ticks(os.getpid())}))  # T-8137: pid AND start time, for _alive
         _OWN.append(path)
     except OSError:
         path = None
@@ -196,7 +197,12 @@ def forget():
     _OWN.clear()
 
 
-def _alive(pid):
+def _alive(pid, ticks=0):
+    """Whether a journaled job's process still runs (T-8137). A record with its start ticks is that process only when the
+    pid AND the ticks match (core.same_process): a reused pid is another process. A record without ticks (written before
+    journal() kept them) gets the pid answering: _prune reads this boot's records only, so no reboot is in question."""
+    if isinstance(pid, int) and not isinstance(pid, bool) and pid > 1 and isinstance(ticks, int) and ticks > 0:
+        return c.same_process(pid, ticks)
     try:
         os.kill(int(pid), 0)
     except (ProcessLookupError, OverflowError):  # T-7999: a pid past the kernel's range names no process
@@ -208,13 +214,14 @@ def _alive(pid):
 
 def _prune(p):
     """Remove this boot's records whose process is gone (T-7793): a job killed this boot (SIGKILL, an OOM kill) never
-    ran its finally, and the next reboot would restart a job that ended hours before it. A reused pid keeps its
-    record (alive); a hand-registered job is a record, not a command, and stays."""
+    ran its finally, and the next reboot would restart a job that ended hours before it. A reused pid is another
+    process, so its record goes too (T-8137: the start ticks tell them apart); a hand-registered job is a record, not a
+    command, and stays."""
     now = boot()
     if not now:
         return
     for e in entries(p):
-        if e.get("boot") == now and e.get("pid") and not _alive(e["pid"]):
+        if e.get("boot") == now and e.get("pid") and not _alive(e["pid"], e.get("ticks") or 0):
             with contextlib.suppress(OSError):
                 os.remove(e["file"])
 
