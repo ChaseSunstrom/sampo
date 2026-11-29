@@ -283,7 +283,7 @@ class OneRound(FixCase):
 class DeclinedAll(FixCase):
     """T-6570 (T-6524): a fix session that makes no commit and declines every finding in its words. One judge reads the
     findings and the declines in the lane; an upheld decline of every finding accepts the lane, anything else keeps
-    changes_asked with the judge's line (nothing relays it otherwise)."""
+    escalated with the judge's line in its reason (T-7667: a round that made no commit is not left changes_asked)."""
     fix = "decline"
 
     def judged(self, verdict):
@@ -309,23 +309,25 @@ class DeclinedAll(FixCase):
         self.assertNotIn("changes_asked", self.brief().meta)
         self.assertEqual([e["data"]["verdict"] for e in self.events("pilot_judge")], ["upheld"])
 
-    def test_a_rejected_decline_keeps_changes_asked_with_the_judges_reason(self):
+    def test_a_rejected_decline_escalates_with_the_judges_reason(self):
         with self.judged("REJECTED"):
             r = self.pilot()
         self.assertEqual(r["outcome"], "exception", r)
         self.assertIn("the judge did not uphold F1: the a.py:3 check still fails on empty input", r["reason"])
         self.assertEqual(len(self.kinds("judge")), 1)
         self.assertFalse(self.accepted())
-        self.assertEqual(self.brief().meta.get("changes_asked"), "lane-pilot")
+        self.assertNotIn("changes_asked", self.brief().meta, "T-7667: a no-commit round is escalated, not changes_asked")
+        self.assertTrue(self.brief().meta.get("pilot_escalated"))
         self.assertEqual([e["data"]["verdict"] for e in self.events("pilot_judge")], ["rejected"])
 
-    def test_a_judge_that_gives_no_verdict_on_a_decline_keeps_changes_asked(self):
+    def test_a_judge_that_gives_no_verdict_on_a_decline_escalates(self):
         with self.judged("none"):
             r = self.pilot()
         self.assertEqual(r["outcome"], "exception", r)
         self.assertIn("the judge gave no verdict for finding F1", r["reason"])
         self.assertFalse(self.accepted())
-        self.assertEqual(self.brief().meta.get("changes_asked"), "lane-pilot")
+        self.assertNotIn("changes_asked", self.brief().meta, "T-7667: a no-commit round is escalated, not changes_asked")
+        self.assertTrue(self.brief().meta.get("pilot_escalated"))
 
     def test_a_rejection_then_an_upheld_line_for_a_decline_is_not_upheld(self):
         # the judge's last word must not overrule its rejection: a conflicting pair fails closed
@@ -334,7 +336,9 @@ class DeclinedAll(FixCase):
         self.assertEqual(r["outcome"], "exception", r)
         self.assertIn("the judge did not uphold F1", r["reason"])
         self.assertFalse(self.accepted())
-        self.assertEqual(self.brief().meta.get("changes_asked"), "lane-pilot")
+        self.assertNotIn("changes_asked", self.brief().meta, "T-7667: a no-commit round is escalated, not changes_asked")
+        self.assertTrue(self.brief().meta.get("pilot_escalated"))
+        self.assertEqual([e["data"]["verdict"] for e in self.events("pilot_judge")], ["rejected"])
         self.assertEqual([e["data"]["verdict"] for e in self.events("pilot_judge")], ["rejected"])
 
 
@@ -349,13 +353,14 @@ class DeclinedWithALowOnlyLens(FixCase):
             r = self.pilot()
         self.assertNotEqual(r["outcome"], "accepted", r)
         self.assertFalse(self.accepted())
-        self.assertEqual(self.brief().meta.get("changes_asked"), "lane-pilot")
+        self.assertNotIn("changes_asked", self.brief().meta, "T-7667: a no-commit round is escalated, not changes_asked")
+        self.assertTrue(self.brief().meta.get("pilot_escalated"))
         self.assertEqual(self.kinds("judge"), [], "no judge for findings it cannot see whole")
 
 
 class DeclinedWithAMixedLens(FixCase):
     """T-6570: a stuck lens with a MEDIUM and a LOW finding. The judge reads blocking findings only, so the LOW one would
-    be accepted unread: no judge, no ok audit, the lane stays changes_asked."""
+    be accepted unread: no judge, no ok audit, the lane is escalated (T-7667), not accepted."""
     fix = "decline"
     bad = "mixed:edge"
 
@@ -365,7 +370,8 @@ class DeclinedWithAMixedLens(FixCase):
         self.assertNotEqual(r["outcome"], "accepted", r)
         self.assertFalse(self.accepted())
         self.assertEqual(self.kinds("judge"), [], "the judge never reads the LOW finding, so it is not asked")
-        self.assertEqual(self.brief().meta.get("changes_asked"), "lane-pilot")
+        self.assertNotIn("changes_asked", self.brief().meta, "T-7667: a no-commit round is escalated, not changes_asked")
+        self.assertTrue(self.brief().meta.get("pilot_escalated"))
 
 
 class DeclinedPastTheFindingCap(FixCase):

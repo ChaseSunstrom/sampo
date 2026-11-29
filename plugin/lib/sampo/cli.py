@@ -2061,6 +2061,14 @@ def _task_finish(p, args):
         guard_stored(p, b, cmd)
     with _span(args, "verify"):  # T-4600: the criteria's and steps' own commands (and a reused full gate pass)
         results = [(kind, n, cmd, *run(cmd)) for kind, n, cmd in todo]
+    # T-7667: a baseline task's criterion red only in classes red on the base that it was not filed for passes; the close names them
+    forgiven = {(kind, n): f for kind, n, _, code, output in results if code and kind == "ac" and b.meta.get("baseline")
+                for f in [_baseline_forgiven(p, b, output, code)] if f}
+    scope = (_baseline_scope(p, b, forgiven, results)  # T-7667: the close names what it forgives, and why a red one isn't
+             if b.meta.get("baseline") and any(code for kind, _, _, code, _ in results if kind == "ac") else [])
+    if scope and not getattr(args, "json", False):
+        for line in scope:
+            print(line)
     from sampo import infra as sinfra  # T-2385: the infra files the task touched, each through its own validator (a missing one is said, not run)
     infra = sinfra.for_task(p, b)
     if infra:
@@ -2086,7 +2094,9 @@ def _task_finish(p, args):
                            **({} if kind == "final" else {kind: n}))
             if not code and kind != "final":
                 x.check_ac(n) if kind == "ac" else x.mark_step(n)
-        if not any(code for *_, code, _ in results):
+            elif (kind, n) in forgiven:  # T-7667: its newest run is the red one: check_ac would refuse it, so tick past it
+                x._tick(n)
+        if not any(code and (kind, n) not in forgiven for kind, n, _, code, _ in results):
             small = _self_alone(b, ptier) and all(lens != "self" for lens, _ in lenses)  # T-0129: --audit is the self audit
             for lens, result in lenses + ([("self", args.result)] if small else []):
                 x.add_audit(lens, args.audit, result, tree=tree)
@@ -2114,11 +2124,13 @@ def _task_finish(p, args):
                 x.set_section("Would do differently", c.redact(c.plain(args.differently).strip()))
     with _span(args, "record"):
         mutate(p, b.id, record, "finish", {"runs": len(runs), "failed": sum(1 for r in results if r[3]),
-                                           "ran": [[c.cmd_for_log(r[2], 200), r[3]] for r in results][:20]})  # T-0749: catch rates
+                                           "ran": [[c.cmd_for_log(r[2], 200), r[3]] for r in results][:20],
+                                           "forgiven": [[n, f] for (_, n), f in forgiven.items()],
+                                           "scope": scope[:20]})  # T-0749: catch rates; T-7667: the close's own scope lines
     failed = [f"{kind}{f' {n}' if n else ''}: {cmd} → " + (  # T-2385: every failing infra file, not only the last output lines
         " / ".join(l for l in output.splitlines() if l.startswith("fail"))[:600] if cmd == "fm prove --infra" else
         c.run_result(code, output) + "".join("\n" + x for x in c.class_lines(c.failed_classes(output), "      "))  # T-3397
-        ) for kind, n, cmd, code, output in results if code]
+        ) for kind, n, cmd, code, output in results if code and (kind, n) not in forgiven]
     if failed:
         raise c.PolicyError(f"{b.id} not finished; failing (recorded):\n  - " + "\n  - ".join(failed))
     with _span(args, "affected"):  # T-4600: the step that held 8 to 18 minutes of a land's closes
@@ -2138,6 +2150,8 @@ def _task_finish(p, args):
     args.not_verified = ([f"affected tests skipped: {c.fit(args.waived_affected, 90)}"]  # T-1159
                          if getattr(args, "waived_affected", None) else []) + [
         f"claim ({t}): {c.fit(x, 90)}" for t, x, _ in claims if t != "checked"]
+    args.not_verified += [f"outside its scope, red on the base: criterion {n}: {', '.join(f)}"  # T-7667: the close record names them
+                          for (_, n), f in forgiven.items()]
     with _span(args, "done"):
         rc = cmd_task(args)
     why = (getattr(args, "why_not_caught", None) or "").strip()
@@ -2684,7 +2698,8 @@ def _close_affected(p, b, runs, args):
     n4, left4 = c.more(names, 4)
     n6, left6 = c.more(names, 6)
     try:  # T-5982: a test the task itself added or changed, or its criteria run, is never its baseline's: red there refuses
-        mine = c.own_test_modules(list(changed or ()), [x for _, x in b.verify_cmds() if x])
+        # T-7667: a baseline's criteria name its filed classes; their whole module is not its own (the base-red siblings are)
+        mine = c.own_test_modules(list(changed or ()), () if b.meta.get("baseline") else [x for _, x in b.verify_cmds() if x])
     except Exception:  # noqa: BLE001 — criteria that can't be read leave the diff's own tests
         mine = c.own_test_modules(list(changed or ()), ())
     own_red = [n for n in names if c.is_own_test(n, mine)]
@@ -7583,11 +7598,13 @@ def _cmd_check(args):
     except Exception:
         pass  # failure memory is a hint; the gate's verdict stands either way
     c.log_event(p, "check_run", task=act.id if act else None, session=session(),
-                data={"tree": tree, "env": c.env_id(), "code_tree": ctree, "changelog": _changelog_hash(p.root),  # T-3120: a later close that changes only CHANGELOG/mirrors reuses this pass
+                data={"tree": tree, "env": c.env_id(), "code_tree": ctree, "changelog": _changelog_hash(p.root),
+                      "clean": bool(ctree) and ctree == c.code_tree(p.root, "HEAD"),  # T-7667: no uncommitted edits, a base candidate  # T-3120: a later close that changes only CHANGELOG/mirrors reuses this pass
                       **({"load": round(os.getloadavg()[0] / (os.cpu_count() or 1), 2)} if hasattr(os, "getloadavg") else {}),
                       "results": [{"cmd": cmd, "exit": code, "s": round(s, 1), "note": notes.get(cmd),
                                                                      **({"wait_s": w} if (w := c.slot_wait(out_)) else {}),
-                                                                     **({"failing": c.failing_tests(out_)[:50]} if code else {}),
+                                                                     **({"failing": (fl := c.failing_tests(out_, limit=None))[:200],
+                                                                         "failing_n": len(fl)} if code else {}),  # T-7667: a cut list is no base
                                                                      **skipped.get(cmd, {})} for cmd, code, out_, s in results],
                       **({"failed": c.more(sorted({n for _, code, out_, _ in results if code for n in c.failed_classes(out_)}), 200)[0],
                           "failed_n": len({n for _, code, out_, _ in results if code for n in c.failed_classes(out_)})}
@@ -7706,7 +7723,7 @@ def _baseline(p, results):
             lines += [f"baseline is green again: {b.id} (sampo task finish {b.id} once its criterion runs green)"
                       for b in open_ if f"`{cmd}`" in b.section("Raw request")]
             continue
-        names = c.failing_tests(output)
+        names = c.failing_tests(output, limit=None)  # T-7667: every class red here is filed, none cut
         if not names or failure_class(output) or set(names) <= _known_flaky(p):  # a flake under load isn't a baseline
             continue
         names = [c.fit(c.plain(n), 200) for n in names]  # T-2255: names are the run's output, untrusted
@@ -7715,12 +7732,133 @@ def _baseline(p, results):
         same = next((b for b in open_ if head in b.section("Raw request")), None)
         b, new = (same, False) if same else eco.capture_once(p, text, "FIX", "baseline")
         if new:
-            mutate(p, b.id, lambda x: x.meta.update(priority="urgent", baseline=True), "baseline_red",
-                   {"cmd": c.cmd_for_log(cmd, 200), "failing": names[:20]})
+            classes = list(dict.fromkeys(k for k in map(_class_of, names) if k))  # T-7667: the classes it proves, no module
+            takes_ids = re.search(r"\brun\.py\b|\bunittest\b", cmd)  # a runner that selects by class id; make and the like don't
+
+            def file(x):
+                x.meta.update(priority="urgent", baseline=True, filed_classes=", ".join(classes))  # all of them, not a ledger window
+                if classes and not takes_ids:  # a gate that selects no class runs whole: its close forgives what it wasn't filed for
+                    x.add_ac(f"the classes red on the base pass: {', '.join(classes)} (this gate runs whole: the close forgives "
+                             "the classes red on the base that were not filed here)", verify=cmd)
+                # T-7667: its criteria name those classes only, never their whole modules; a bounded argv and criteria count
+                kept = classes[:_BASELINE_CLASSES_MAX]
+                parts = [kept[i:i + _BASELINE_CLASSES_PER_CRITERION] for i in range(0, len(kept), _BASELINE_CLASSES_PER_CRITERION)]
+                for k, part in enumerate(parts if takes_ids else []):
+                    more = (f" (+{len(classes) - len(kept)} more filed, not run as criteria)"
+                            if k == len(parts) - 1 and len(classes) > len(kept) else "")
+                    x.add_ac(f"the classes red on the base pass: {', '.join(part)}{more}", verify=f"{cmd} {' '.join(part)}")
+            mutate(p, b.id, file, "baseline_red", {"cmd": c.cmd_for_log(cmd, 200), "failing": names})
             lines.append(f"baseline red: captured {b.id} (urgent): {c.fit(text, 160)}")
         else:
             lines.append(f"baseline still red: {b.id}")
     return lines
+
+
+_CLASS_PART = re.compile(r"[A-Za-z_]\w*")
+_BASELINE_CLASSES_PER_CRITERION = 25  # T-7667: a baseline's verify names at most this many classes (a bounded argv)
+_BASELINE_CLASSES_MAX = 1000  # ... and at most this many classes in all; the rest stay filed, named in the criterion text
+
+
+def _class_of(name):
+    """T-7667: the Class id of a unittest-style test name (`pkg.mod.Class.test` keeps its package: `python3 -m unittest`
+    imports it from the root), or '' for a name that is no such id: a pytest `::` id, a module-level test, or text that
+    is not a plain dotted name (it never reaches a verify command)."""
+    parts = str(name or "").split(".")
+    if "::" in str(name or "") or len(parts) < 3 or not all(_CLASS_PART.fullmatch(x) for x in parts):
+        return ""
+    return ".".join(parts[:-1])
+
+
+def _baseline_red(p, b):
+    """T-7667: (the failing test ids red on the base, the classes this baseline was filed for). The base is the failing
+    tests of the last run that was not this task's, was not cut short (no skipped tests), was clean (its tree is HEAD's:
+    the check_run's `clean`), and that no open task made (_settled_run): another open task's red run is its own in-flight
+    work, not the base. The filed classes live on the brief; a baseline filed before that reads its baseline_red events
+    over the whole ledger, and filed is None when none is found (then nothing is forgiven)."""
+    if "filed_classes" in b.meta:
+        filed = set(str(b.meta["filed_classes"]).split(", ")) - {""}
+    else:
+        evs = [e for e in c.ledger_events(p, ["baseline_red"]) if e.get("task") == b.id]
+        # T-7667 review: a baseline filed before filed_classes kept 20 names an event: a cut list is no full filed set
+        cut = any(len((e.get("data") or {}).get("failing") or []) >= 20 for e in evs)
+        filed = None if cut else {_class_of(n) for e in evs for n in (e.get("data") or {}).get("failing") or []} - {""}
+    base = None
+    for window in (3000, 30000):  # T-7667 review: a busy ledger puts the clean base run past its last 3000 events
+        base, seen = _base_in(p, b, c.ledger_tail(p, window))
+        if seen:
+            break
+    return base, (filed or None)
+
+
+def _base_in(p, b, events):
+    """T-7667: (the failing ids of the newest clean settled check_run in these events, whether one was seen). None for the
+    ids when that run's failing list was cut (it counted more than it kept): the base is unknown, so nothing is forgiven."""
+    for e in reversed(events):
+        d = e.get("data") or {}
+        if not (e.get("event") == "check_run" and e.get("task") != b.id and d.get("clean") and not d.get("skip_tests")
+                and _settled_run(p, e)):
+            continue
+        rows = d.get("results") or []
+        if any(int(r.get("failing_n") or 0) > len(r.get("failing") or []) for r in rows):
+            return None, True
+        return {n for r in rows for n in r.get("failing") or []}, True
+    return None, False
+
+
+def _baseline_scope(p, b, forgiven, results):
+    """T-7667: what the close says about a baseline's red criteria: each forgiven criterion's classes, named as outside its
+    scope; the classes red on the base that this baseline was not filed for, named as outside its scope too (its criteria
+    may not run them); and a red criterion with no clean base run in the ledger, which forgives nothing."""
+    lines = [f"{b.id}: criterion {n} is red only in {', '.join(f)}: red on the base and not this baseline's to prove, "
+             "outside its scope" for (_, n), f in forgiven.items()]
+    # T-7667 review: a red criterion not forgiven says why, so the refusal is never silent
+    lines += [f"{b.id}: criterion {n} is red and not forgiven: its red tests must be red on the base and outside the classes "
+              "this baseline was filed for, and its run must exit 1 and print a `FAILED (` summary counting exactly the tests it names"
+              for kind, n, _, code, _ in results if code and kind == "ac" and (kind, n) not in forgiven]
+    base, filed = _baseline_red(p, b)
+    if base is None:
+        return lines + [f"{b.id}: no usable clean base run in the ledger (none, or one whose red list was cut): a red criterion is not forgiven"]
+    if filed is not None:
+        outside = sorted({_class_of(n) for n in base} - filed - {""})
+        if outside:
+            lines.append(f"{b.id}: red on the base and outside its scope: {c.joinmore(outside, 10)}")
+    return lines
+
+
+def _settled_run(p, e):
+    """T-7667: a check run no open task made: one with no task, or one of a closed task (its work is merged or dropped)."""
+    tid = e.get("task")
+    other = c.find_brief(p, tid) if tid else None
+    return not tid or (other is not None and other.status in c.CLOSED)
+
+
+_SUMMARY_FAILED = re.compile(r"FAILED \((?:failures=(\d+))?(?:, )?(?:errors=(\d+))?")
+
+
+def _summed(output, n):
+    """T-7667 review: the run's own summary counts exactly the n red tests named, so a red one with no line (its process
+    killed, a line cut) refuses the forgiveness."""
+    counts = _SUMMARY_FAILED.findall(output or "")
+    return bool(counts) and sum(int(a or 0) + int(b or 0) for a, b in counts) == n
+
+
+def _baseline_forgiven(p, b, output, code=1):
+    """T-7667: the Module.Class ids a baseline task's criterion run shows red, when every red test is red on the base (the
+    test itself, not its class: the verify's class match runs the whole class) and the baseline was not filed for its
+    class: forgiven at its close and named as outside its scope. [] otherwise: a filed class red refuses, and so does a
+    new red, a red name that is no test id, a run whose summary counts more reds than it names, a cut list, or a run
+    that did not exit 1 (its test failure's own code): a run killed at its cap or by a signal proves nothing, though its
+    printed output may look complete."""
+    if not b.meta.get("baseline") or code != 1:
+        return []
+    names = c.failing_tests(output)
+    reds = {_class_of(n) for n in names}
+    if not names or "" in reds or len(names) >= 200 or not _summed(output, len(names)):  # failing_tests cuts at 200
+        return []
+    base, filed = _baseline_red(p, b)
+    if base is None or filed is None or not set(names) <= base or reds & filed:
+        return []
+    return sorted(reds)
 
 
 # ponytail: a denylist over declared checks only (criteria's verify commands); an allowlist if one ever slips through
@@ -10365,6 +10503,9 @@ def cmd_next(args):
         over += f" · {b.meta['base_note']}"
     for asked in [x for x in briefs if x.meta.get("changes_asked") and x.status == "active"][:2]:  # T-5516 item 5
         over += f" · {_changes_relay(p, asked)}"
+    for esc in [x for x in briefs if x.meta.get("pilot_escalated") and x.status == "active"][:2]:  # T-7667: no relay, a named escalation
+        over += (f" · {esc.id} escalated by the lane pilot: {c.fit(str(esc.meta['pilot_escalated']), 160)}; "
+                 f"a new fix needs its own findings (sampo lane fixes {esc.id}), or fix it by hand")
     if b and b.status == "active":  # T-0631: beliefs still open, each with what would kill it
         beliefs = [f"A{n} {t.split(' — kill: ')[0]} (dead if {t.split(' — kill: ')[1]})"
                    for n, tag, _, t in b.assumptions() if tag in (None, "assumed") and " — kill: " in t]

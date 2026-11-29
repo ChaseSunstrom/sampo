@@ -2191,6 +2191,7 @@ def _unstamp(p, b, tip, why):
         if x.meta.get("pilot_tip") == tip:
             x.meta.pop("pilot_tip", None)
             x.meta.pop("pilot_code", None)
+            x.meta.pop("pilot_escalated", None)  # T-7667 review: an escalation goes with the stamp it sits on
         if x.meta.get("changes_asked") == "lane-pilot":
             for k in ("changes_asked", "changes_asked_at", "changes_asked_tree"):
                 x.meta.pop(k, None)
@@ -2290,14 +2291,19 @@ def _file_deferred(p, b, mine, tree):
 def _hand_back(p, b, tip, asked_at, stuck, fixes, why, done, exc=False, tainted=False, clean=()):
     """The lane stays red. Its tip is stamped (the sweep waits for a new commit). With no fix round run it is the legacy
     changes line; after one, or with `exc` (a refusal the lead must read: the lane's config, an unreadable ref), it is an
-    exception, and the task is marked changes_asked so `sampo next` names the relay."""
+    exception, and the task is marked changes_asked so `sampo next` names the relay. T-7667: a fix round that made no commit
+    is escalated instead (an exception, no changes_asked mark: the relay has no session to relay to)."""
     from sampo import cli
     # `tainted`: the session changed the git config or a hook, so no unhardened git runs in the lane (review_tree would)
     tree = "" if tainted else lanes.review_tree(p, b)
-    asked = bool(fixes or exc)
+    escalate = bool(fixes) and why.startswith(NO_COMMIT_WHY)  # T-7667: a round that changed nothing is not relayed again
+    asked = bool(fixes or exc) and not escalate
     inputs = _inputs(p, b)  # T-6188: the ask this stamp reviewed; a changed ask reopens the tip (_stamped)
 
+    marked = []  # T-7667 review: the escalation says sampo next names the lane only once its mark is written
+
     def mark(x):
+        marked.append(True)
         x.meta["pilot_tip"] = tip
         x.meta["pilot_inputs"] = inputs
         x.meta["pilot_code"] = _code_digest()  # T-6226: the pilot code this stamp ran under
@@ -2306,6 +2312,13 @@ def _hand_back(p, b, tip, asked_at, stuck, fixes, why, done, exc=False, tainted=
             x.meta["changes_asked"] = "lane-pilot"
             x.meta["changes_asked_at"] = asked_at
             x.meta["changes_asked_tree"] = tree
+        if escalate:  # T-7667: sampo next names the escalated lane from this mark (no relay: nothing to relay to)
+            if x.meta.get("changes_asked") == "lane-pilot":  # an earlier relay's mark goes: an escalation is not changes_asked
+                for k in ("changes_asked", "changes_asked_at", "changes_asked_tree"):
+                    x.meta.pop(k, None)
+            x.meta["pilot_escalated"] = f"{fixes} fix round{'s' * (fixes != 1)} made no commit: {', '.join(stuck)}"
+        else:
+            x.meta.pop("pilot_escalated", None)
     if fixes:  # round 5: a paid fix ran, so the tip is held out of band first (no lock): a busy lock below leaves a row, never
         _stamp_aside(p, b.id, tip)  # a lane whose next sweep pays a second fix
     try:
@@ -2314,6 +2327,12 @@ def _hand_back(p, b, tip, asked_at, stuck, fixes, why, done, exc=False, tainted=
         if not fixes:
             raise
         why += "; the stamp on the brief waited on a busy project lock, so the tip is held out of band"
+    if escalate and not marked:  # the stamp waited on a busy lock: no mark, so sampo next does not name the lane yet
+        return done("exception", f"changes needed: {', '.join(stuck)} after {fixes} fix round{'s' * (fixes != 1)} ({why}); "
+                                 "escalated, but its mark waited on a busy project lock, so sampo next does not name it yet")
+    if escalate:
+        return done("exception", f"changes needed: {', '.join(stuck)} after {fixes} fix round{'s' * (fixes != 1)} ({why}); "
+                                 "escalated, not marked changes_asked: sampo next names it, and a new fix needs its own findings")
     if not asked:
         return done("changes", f"changes needed: {', '.join(stuck)} (not accepted; its clean lenses are recorded)")
     try:
@@ -2587,7 +2606,7 @@ def pilot(p, tid, main):
                 note = rereview_note(main, before[0], _tip(main, b), found)  # the next round reads every lens at the new tip
                 continue
             # T-6570: the session declined in words: one judge reads the declines, only when it can read every finding behind
-            # the stuck lenses (judge_reads_all); otherwise the lane stays changes_asked with the session's own words
+            # the stuck lenses (judge_reads_all); otherwise the round is escalated with the session's own words (T-7667)
             if stop.startswith(NO_COMMIT_WHY) and answer and judge_reads_all(found, findings, stuck):
                 upheld, verdict_why = judge_declines(p, b, found, answer)
                 try:

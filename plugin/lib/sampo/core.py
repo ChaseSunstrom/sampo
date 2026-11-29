@@ -8681,8 +8681,9 @@ def slot_wait(output):
     return sum(int(s) for s in re.findall(r"; waited (\d+) s of \d+ s wall for a slot", output or ""))
 
 
-def failing_tests(output):
-    return sorted({next(g for g in m.groups() if g) for m in _FAILING_TEST.finditer(output or "")})[:200]
+def failing_tests(output, limit=200):
+    """The failing test names of a run's output, sorted; `limit` None keeps every one (T-7667: a baseline files every class)."""
+    return sorted({next(g for g in m.groups() if g) for m in _FAILING_TEST.finditer(output or "")})[:limit]
 
 
 def failed_classes(output):
