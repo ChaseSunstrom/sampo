@@ -4422,9 +4422,13 @@ def speed_blocks(files, diff, numbers, root=None):
     the lane's diff (bytes). T-7377 review: `root` is the lane's tree the diff ends at; with it, a reached module's
     import-time lines are read from its parsed source (an indented module-level block runs on import, a one-line def
     does not); without it, or when the file does not parse, an unindented line stands for one. T-7835: in a .py hook file
-    that parses, a spawn counts only on a line inside an ast.Call node (a docstring or a comment naming it blocks nothing)."""
+    that parses, a spawn counts only on a line inside an ast.Call node (a docstring or a comment naming it blocks nothing).
+    T-8156: (1) nets per hook or guard file: its added child-process lines minus its removed ones. A net increase blocks;
+    a spawn moved or replaced within its file (net 0 or less) is a 'speed note:'; a spawn removed from one file and added
+    in another blocks at the file it was added to."""
     text = diff.decode("utf-8", "replace") if isinstance(diff, (bytes, bytearray)) else str(diff or "")
     added, lines_at, cur, old, new, lno = [], [], "", 0, 0, 0
+    removed = []  # T-8156: (file, text) of each removed line, netted against the added spawn lines of its file
     for ln in text.split("\n"):  # T-6168 review: splitlines also breaks on form feed, so a line git wrote whole was cut in two
         ln = _ANSI.sub("", ln)  # T-6168 review: a coloured diff wraps its lines in colour codes
         if old > 0 or new > 0:  # inside a hunk every line is body (T-6168 review: a '+++ b/x' content line is no header)
@@ -4435,6 +4439,7 @@ def speed_blocks(files, diff, numbers, root=None):
                 lno += 1
             elif ln.startswith("-"):
                 old -= 1
+                removed.append((cur, ln[1:]))
             elif not ln.startswith("\\"):  # a context line (a space; an empty one git strips)
                 old, new, lno = old - 1, new - 1, lno + 1
             continue
@@ -4499,6 +4504,20 @@ def speed_blocks(files, diff, numbers, root=None):
     if names:
         pats.append(rf"\b(?:{name_alt})\s*\(")
     spawn = re.compile("|".join(pats))
+    frag = re.compile(r"(?:^|[=(\[{,;:]|\b(?:return|await|yield)\s)\s*(?:" + "|".join(pats) + ")")  # T-8156: a call's first line, cut off
+
+    def removed_spawn(body):  # T-8156: a removed line that starts a child process; a comment or prose naming one is none
+        s = body.strip()
+        if not s or s.startswith("#") or not spawn.search(s):
+            return False
+        try:
+            tree = ast.parse(s)
+        except (SyntaxError, ValueError, RecursionError):  # a fragment of a call across lines: its text decides
+            code = re.split(r"\s#", s, 1)[0].rstrip()  # T-8156 fix: a trailing comment is no code
+            return bool(frag.search(code)) and code.endswith(("(", "[", "{", ","))  # an open call, not prose after a spawn
+        ann = {id(sub) for n in ast.walk(tree) if isinstance(n, ast.AnnAssign) for sub in ast.walk(n.annotation)}  # T-8156 fix: 'See: subprocess.run(..)' is prose
+        return any(isinstance(n, ast.Call) and id(n) not in ann and spawn.search(ast.unparse(n.func) + "(")
+                   for n in ast.walk(tree))  # the callee only
     hits, stalls, calls = [], [], []
     for cur, body, at in body_of:
         hook_file = bool(SPEED_HOOK.search(cur))
@@ -4508,7 +4527,7 @@ def speed_blocks(files, diff, numbers, root=None):
             spawned = False  # T-7835: a docstring or a comment naming a spawn is no child process (T-7801)
         # T-7377: a hook file runs its lines on every call; a reached module runs only its import-time lines on import
         if spawned and (hook_file or (side and on_import(cur, body, at))):
-            hits.append(f"{cur}: {c.fit(body.strip(), 80)}")
+            hits.append((cur, f"{cur}: {c.fit(body.strip(), 80)}"))
         elif SPEED_STALL.search(body) and SPEED_START_FILE.search(cur):
             stalls.append(f"{cur}: {c.fit(body.strip(), 80)}")
         elif SPEED_SUITE.search(body) and SPEED_TRAIN_FILE.search(cur):
@@ -4518,9 +4537,18 @@ def speed_blocks(files, diff, numbers, root=None):
     call_notes = [f"speed note: {len(calls)} child process call(s) in functions a hook or a builder's start may run: "
                   f"{'; '.join(calls[:3])} (not blocked: the land's hook bench times the merged hooks and leaves out a "
                   "lane that slows them)"] if calls else []
+    moved = []  # T-8156: a hit in a file with no net new spawn: the spawn moved or was replaced there
     if hits:  # T-6168 review: a child on a hook path is paid on every call, so the builder's own figures never pass it
-        return [f"speed: a child process on a hook path blocks accept (a hook pays it on every call): {hits[0]}; move the "
-                "work off the path (in the background, cached per tree, or bounded by a wall cap)"], []
+        added_n = collections.Counter(cur for cur, _ in hits)
+        removed_n = collections.Counter(cur for cur, body in removed if removed_spawn(body))  # T-8156: per file
+        blocking = [text for cur, text in hits if added_n[cur] > removed_n[cur]]
+        moved = [text for cur, text in hits if added_n[cur] <= removed_n[cur]]
+        if blocking:
+            return [f"speed: a child process on a hook path blocks accept (a hook pays it on every call): {blocking[0]}; "
+                    "move the work off the path (in the background, cached per tree, or bounded by a wall cap)"], []
+    if moved:  # T-8156: a moved or replaced spawn is a note the reviewer reads, not a block
+        call_notes = [f"speed note: {len(moved)} child process line(s) moved or replaced within their file (net 0 or less "
+                      f"there, not blocked): {'; '.join(moved[:3])}"] + call_notes
     blocked = stalls
     if not blocked:
         return [], call_notes
