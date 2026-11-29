@@ -2742,6 +2742,8 @@ def _inhibit():
             return
     except (OSError, subprocess.TimeoutExpired):
         return
+    from sampo import recover
+    recover.forget()  # T-7793: the run under systemd-inhibit journals itself under its own pid; this one's would leak
     os.execvpe("systemd-inhibit", ["systemd-inhibit", "--what=sleep:idle", "--who=Sampo", "--why=fm run",
                                    sys.executable, os.path.abspath(sys.argv[0]), *sys.argv[1:]],
                dict(os.environ, FOREMAN_INHIBITED="1"))

@@ -18,6 +18,10 @@ from sampo import core as c
 from sampo.core import subprocess
 
 KINDS = ("land", "train", "run", "night", "ship")  # the journaled verbs
+# T-7793: the kinds that take one project lock and exit when another holds it: restarting several after a reboot makes
+# the one that runs a race (a --max 1 run won it and the runner stopped after one task), so only the newest comes back
+LOCK_GROUP = {"run": "run", "land": "train", "train": "train", "ship": "ship"}
+_OWN = []  # the journal records this process wrote and still owns (T-7793: forget() drops them before an exec)
 _QUICK_NIGHT = ("stage", "install", "uninstall", "tick", "dry_run")  # night's one-shot flags: not a long job
 
 
@@ -165,18 +169,54 @@ def journal(p, kind, argv, cwd=None):
     error, a KeyboardInterrupt) removes it, a SIGKILL or a power cut leaves it. A journal that can't be written never
     stops the job."""
     path = os.path.join(_dir(p), f"{boot()[:8] or 'noboot'}-{os.getpid()}.json")
+    _prune(p)
     try:
         os.makedirs(_dir(p), exist_ok=True)
         c.write_atomic(path, json.dumps({"kind": kind, "argv": list(argv), "cwd": cwd or os.getcwd(), "pid": os.getpid(),
                                          "boot": boot(), "project": p.slug, "start": time.time()}))
+        _OWN.append(path)
     except OSError:
         path = None
     try:
         yield
     finally:
-        if path:
+        if path in _OWN:  # a record forget() dropped before an exec is gone already
+            _OWN.remove(path)
             with contextlib.suppress(OSError):
                 os.remove(path)
+
+
+def forget():
+    """Drop this process's journal records just before an exec replaces it (T-7793): the exec'd command journals
+    itself, under its own pid when a wrapper (systemd-inhibit) runs it, and the finally that removes these never runs,
+    so each fm run left a record the next reboot restarted. An exec that keeps the pid rewrites the same file."""
+    for path in _OWN:
+        with contextlib.suppress(OSError):
+            os.remove(path)
+    _OWN.clear()
+
+
+def _alive(pid):
+    try:
+        os.kill(int(pid), 0)
+    except (ProcessLookupError, OverflowError):  # T-7999: a pid past the kernel's range names no process
+        return False
+    except (OSError, TypeError, ValueError):  # another user's process (EPERM) is alive; a bad pid is not ours to judge
+        return True
+    return True
+
+
+def _prune(p):
+    """Remove this boot's records whose process is gone (T-7793): a job killed this boot (SIGKILL, an OOM kill) never
+    ran its finally, and the next reboot would restart a job that ended hours before it. A reused pid keeps its
+    record (alive); a hand-registered job is a record, not a command, and stays."""
+    now = boot()
+    if not now:
+        return
+    for e in entries(p):
+        if e.get("boot") == now and e.get("pid") and not _alive(e["pid"]):
+            with contextlib.suppress(OSError):
+                os.remove(e["file"])
 
 
 @contextlib.contextmanager
@@ -228,16 +268,19 @@ def entries(p):
 
 
 def interrupted(p):
-    """Journal entries from an older boot, one per distinct (kind, argv, cwd): a job listed twice is restarted once."""
+    """Journal entries from an older boot, one per distinct (kind, argv, cwd): a job listed twice is restarted once.
+    The lock-taking kinds (LOCK_GROUP: run, land, train, ship) come back once per project, the newest: the others would
+    exit on the lock, and which one ran would be a race (T-7793). Oldest first."""
     now, seen, out = boot(), set(), []
-    for e in entries(p):
+    for e in reversed(entries(p)):  # newest first, so a lock group keeps its newest entry
         if not now or e.get("boot") in (now, "", None):
             continue
-        key = (e["kind"], tuple(e["argv"]), e.get("cwd"))
+        # one per project lock, the newest (T-7999): a run and a land hold different locks, so both come back
+        key = ("lock", LOCK_GROUP[e["kind"]]) if e["kind"] in LOCK_GROUP else (e["kind"], tuple(e["argv"]), e.get("cwd"))
         if key not in seen:
             seen.add(key)
             out.append(e)
-    return out
+    return out[::-1]
 
 
 # ---------------------------------------------------------------- what a hard stop leaves

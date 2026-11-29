@@ -33,13 +33,83 @@ class RecoverFixture(ForemanTestCase):
             patch.start()
             self.addCleanup(patch.stop)
 
-    def old_entry(self, kind="lane", argv=("lane", "land", "--first", "T-0001"), boot=OLD, name="a"):
+    def old_entry(self, kind="lane", argv=("lane", "land", "--first", "T-0001"), boot=OLD, name="a", ago=9000, pid=1):
         os.makedirs(recover._dir(self.p), exist_ok=True)
         path = os.path.join(recover._dir(self.p), f"{boot[:8]}-{name}.json")
         with open(path, "w") as f:
-            json.dump({"kind": {"lane": "land"}.get(kind, kind), "argv": list(argv), "cwd": self.repo, "pid": 1,
-                       "boot": boot, "project": self.p.slug, "start": time.time() - 9000}, f)
+            json.dump({"kind": {"lane": "land"}.get(kind, kind), "argv": list(argv), "cwd": self.repo, "pid": pid,
+                       "boot": boot, "project": self.p.slug, "start": time.time() - ago}, f)
         return path
+
+    def test_a_run_that_re_execs_under_systemd_inhibit_leaves_no_record_behind(self):
+        """T-7793: the exec'd fm run journals itself under its new pid; the record the first process wrote had no
+        finally to remove it, so each fm run left one, and the next reboot restarted every one of them."""
+        from sampo import serve
+        seen = []
+
+        def execvpe(*a):
+            seen.append(recover.entries(self.p))
+            raise KeyboardInterrupt("the exec")
+
+        env = {k: v for k, v in os.environ.items() if k != "FOREMAN_INHIBITED"}
+        with mock.patch.dict(os.environ, env, clear=True), \
+                mock.patch.object(serve.shutil, "which", lambda n: "/usr/bin/" + n), \
+                mock.patch.object(serve.subprocess, "run", lambda *a, **k: types.SimpleNamespace(returncode=0)), \
+                mock.patch.object(serve.os, "execvpe", execvpe), self.assertRaises(KeyboardInterrupt):
+            with recover.journal(self.p, "run", ["run", "--parallel", "6"]):
+                serve._inhibit()
+        self.assertEqual(seen, [[]], "the record is gone before the exec replaces the process")
+        with recover.journal(self.p, "run", ["run"]):
+            recover.forget()
+            self.assertEqual(recover.entries(self.p), [])
+        self.assertEqual(recover.entries(self.p), [], "a forgotten record's finally removes nothing twice")
+
+    def test_recover_restarts_one_run_per_project_the_newest_and_drops_the_rest(self):
+        """T-7793: one run holds a project's run lock and the others exit, so restarting 24 of them made the winner a
+        race: a --max 1 run won and the runner stopped after one task. Lands and trains share the train lock."""
+        older = [self.old_entry("run", ("run", "--parallel", "6", "--max", "1"), name="r1", ago=9000),
+                 self.old_entry("run", ("run", "--fit", "--max", "2"), name="r2", ago=8000),
+                 self.old_entry("lane", ("lane", "land", "--dry"), name="l1", ago=7000)]
+        newest = self.old_entry("run", ("run", "--parallel", "6", "--max", "60"), name="r3", ago=500)
+        land = self.old_entry("train", ("lane", "train"), name="l2", ago=600)
+        self.assertEqual([e["argv"] for e in recover.interrupted(self.p)],
+                         [["lane", "train"], ["run", "--parallel", "6", "--max", "60"]])
+        started = []
+        with mock.patch.object(recover, "spawn", lambda p, e: started.append(e["argv"]) or 4242):
+            recover.recover(self.p)
+        self.assertEqual(started, [["lane", "train"], ["run", "--parallel", "6", "--max", "60"]])
+        self.assertFalse(any(os.path.exists(x) for x in [*older, newest, land]), "the dropped records go too")
+
+    def test_each_project_lock_restarts_its_own_newest_job(self):
+        """T-7999: run, train and ship take different locks, so each comes back once; a land shares the train lock."""
+        self.old_entry("run", ("run", "--max", "1"), name="r1", ago=9000)
+        self.old_entry("run", ("run", "--parallel", "6"), name="r2", ago=800)
+        self.old_entry("land", ("lane", "land"), name="l1", ago=700)
+        self.old_entry("train", ("lane", "train"), name="t1", ago=600)
+        self.old_entry("ship", ("ship",), name="s1", ago=500)
+        self.assertEqual([e["argv"] for e in recover.interrupted(self.p)],
+                         [["run", "--parallel", "6"], ["lane", "train"], ["ship"]])
+
+    def test_an_out_of_range_pid_is_not_alive_and_does_not_raise(self):
+        """T-7999: os.kill raises OverflowError past the C int range; a record holding such a pid names no process, and
+        journal() (which prunes the running/ records) must neither raise on it nor keep the record."""
+        boot = "22222222-new-boot"
+        huge = self.old_entry("run", ("run", "--max", "1"), boot=boot, name="huge", pid=2 ** 70)
+        with recover.journal(self.p, "run", ["run"]):
+            self.assertFalse(os.path.exists(huge), "a record whose pid is out of range is pruned, not kept")
+        self.assertFalse(recover._alive(2 ** 70))
+
+    def test_a_record_whose_job_died_this_boot_is_pruned_when_the_next_job_journals(self):
+        """T-7793: a job killed this boot (SIGKILL, OOM) left its record, and the next reboot restarted a job that had
+        ended hours before it. A live job's record stays."""
+        boot = "22222222-new-boot"
+        dead = subprocess.Popen(["true"])
+        dead.wait()
+        gone = self.old_entry("run", ("run", "--max", "1"), boot=boot, name="dead", pid=dead.pid)
+        live = self.old_entry("lane", ("lane", "land"), boot=boot, name="live", pid=os.getpid())
+        with recover.journal(self.p, "run", ["run"]):
+            self.assertFalse(os.path.exists(gone))
+            self.assertTrue(os.path.exists(live))
 
     def age(self, path):
         os.utime(path, (time.time() - 3600,) * 2)

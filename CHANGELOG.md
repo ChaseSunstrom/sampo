@@ -15,6 +15,7 @@
 - The runner's planning pass now fills L plans' Risks and rollback, answers open cold-read lines from the same fill reply, and starts the cold rival read a planned task waits on, so gapped L and M tasks get scoped instead of held in silence; a refused fill or a read that can't start says why (T-7608).
 - The defect section's rejected-finding filter skips junk-length texts, so a rejected word such as 'race' no longer hides every confirmed finding containing it (T-5723).
 - The lane pilot's judge of declined fix findings now runs: it launches without --agent (the plugin agent was not found under --setting-sources user), with the reviewer role in its system prompt, the read-only child env and its own 5 min timeout (T-8028).
+- sampo recover restarts one fm run per project, the newest, instead of every leaked run record (a --max 1 one won the run lock after the power cut); fm run no longer leaks its journal record when it re-execs under systemd-inhibit, and a dead job's record is pruned when the next long job starts (T-7793).
 - close (T-8020).
 - close (T-8015).
 - Trunk red: test_parallel resumes a never-finishing lane 4 times where the cap is 1 + RECOVERIES_MAX = 3 (T-7986).
