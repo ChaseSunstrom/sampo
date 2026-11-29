@@ -10,6 +10,7 @@
 - **Moons at scale.** `sampo moons grow` fills a grid of 10,000 candidate moons, and a cheap-first funnel (dedupe, kill test, tier, novelty) and families cut them down to the few worth a moon page.
 
 ### Everything else
+- only evidence/prove flags that run nothing, with a number or id value, keep the reads-only waiver (--bench, --same, --run-file, abbreviations, command-shaped values void it) (T-8041).
 - A builder's return now registers its worktree as the task's lane when no edit did, so `lane accept` finds a resume that only fast-forwarded the kept branch (T-5864).
 - Trunk's known-red suite-hygiene and skill-route tests are green: selfcheck binds re, the rerun classes say why, the shadowing fail helper is renamed, dead live_subagents is gone, and a Next line the 400-character cap already cut now keeps its skill hint (T-5911).
 - A lane whose conflicts are pure insertions in any .py file (plugin/lib code too, mixed with test and map files) now merges in the train keeping both sides when the union compiles and repeats no top-level name, instead of parking for a resolver (T-5937).
