@@ -3006,11 +3006,22 @@ class OverlapSplitKeepsOthers(unittest.TestCase):
     a train of its own (T-6183 waited behind T-6310). lane_overlap.overlap caps its rows at MAX_PAIRS, so the split must
     test each pair itself, not read the capped list."""
 
-    def split(self, ids, facts):
+    def split(self, ids, facts, fold=None, pairs=None, unreadable=()):
+        """T-7134: fold {lane: status} is a lane folded onto the running tip (default clean); pairs {(lane, lane): status}
+        merges two kept lanes (default clean); unreadable lanes have no tip. A tip is the lane's name here."""
         from sampo import lane_overlap
+        fold, pairs = fold or {}, pairs or {}
         by = {t: mock.Mock(meta={"lane": t}) for t in ids}
+
+        def fake_fold(repo, run, tip):
+            st = fold.get(tip, "clean")
+            return st, {"clean": run + "+" + tip, "union": run, "conflict": run, "error": None}[st]
+
         with mock.patch.object(c, "_git", return_value="base\n"), \
-                mock.patch.object(lane_overlap, "facts", side_effect=lambda lane, base: facts[lane]):
+                mock.patch.object(lane_overlap, "facts", side_effect=lambda lane, base: facts[lane]), \
+                mock.patch.object(train, "_lane_head", side_effect=lambda lane: None if lane in unreadable else lane), \
+                mock.patch.object(train, "_fold", side_effect=fake_fold), \
+                mock.patch.object(train, "_merge_status", side_effect=lambda repo, a, b: pairs.get((a, b), "clean")):
             return train._overlap_split("/nowhere", ids, by)
 
     def test_b_waits_and_c_trains_now_in_batch_order(self):
@@ -3032,8 +3043,99 @@ class OverlapSplitKeepsOthers(unittest.TestCase):
     def test_more_overlapping_pairs_than_the_listed_cap_still_defer_every_one(self):
         ids = [f"L{i}" for i in range(10)]
         facts = {t: {"defs": [], "files": ["shared.py"]} for t in ids}
-        self.assertEqual(self.split(ids, facts), (["L0"], ids[1:]))
+        self.assertEqual(self.split(ids, facts, fold={t: "conflict" for t in ids[1:]}), (["L0"], ids[1:]))
 
     def test_no_overlap_keeps_the_whole_batch(self):
         facts = {"A": {"defs": ["f"], "files": []}, "B": {"defs": ["g"], "files": []}}
         self.assertEqual(self.split(["A", "B"], facts), (["A", "B"], []))
+
+    # T-7134: a file-only overlap rides the train when its tip merges onto the running train tip (fold) and onto each
+    # kept lane it shares a file with (pairs); a def overlap, a real conflict and a git error still defer.
+    def test_a_file_overlap_that_merges_clean_onto_the_train_tip_stays(self):
+        facts = {"A": {"defs": ["f"], "files": ["cli.py"]}, "B": {"defs": ["g"], "files": ["cli.py"]}}
+        self.assertEqual(self.split(["A", "B"], facts, fold={"B": "clean"}), (["A", "B"], []))
+
+    def test_a_file_overlap_the_train_unions_stays(self):
+        facts = {"A": {"defs": ["f"], "files": ["cli.py"]}, "B": {"defs": ["g"], "files": ["cli.py"]}}
+        self.assertEqual(self.split(["A", "B"], facts, fold={"B": "union"}), (["A", "B"], []))
+
+    def test_a_file_overlap_that_conflicts_on_the_train_tip_defers(self):
+        facts = {"A": {"defs": ["f"], "files": ["cli.py"]}, "B": {"defs": ["g"], "files": ["cli.py"]}}
+        self.assertEqual(self.split(["A", "B"], facts, fold={"B": "conflict"}), (["A"], ["B"]))
+
+    def test_a_git_error_defers_a_file_overlap(self):
+        facts = {"A": {"defs": ["f"], "files": ["cli.py"]}, "B": {"defs": ["g"], "files": ["cli.py"]}}
+        self.assertEqual(self.split(["A", "B"], facts, fold={"B": "error"}), (["A"], ["B"]))
+
+    def test_a_lane_whose_tip_git_cannot_read_defers_a_file_overlap(self):
+        facts = {"A": {"defs": ["f"], "files": ["cli.py"]}, "B": {"defs": ["g"], "files": ["cli.py"]}}
+        self.assertEqual(self.split(["A", "B"], facts, fold={"B": "clean"}, unreadable=("B",)), (["A"], ["B"]))
+
+    def test_a_def_overlap_defers_even_when_the_merge_is_clean(self):
+        facts = {"A": {"defs": ["f"], "files": ["cli.py"]}, "B": {"defs": ["f"], "files": ["cli.py"]}}
+        self.assertEqual(self.split(["A", "B"], facts, fold={"B": "clean"}), (["A"], ["B"]))
+
+    def test_a_file_overlap_that_conflicts_with_a_kept_lane_defers(self):
+        facts = {"A": {"defs": ["f"], "files": ["cli.py"]}, "B": {"defs": ["g"], "files": ["cli.py"]}}
+        self.assertEqual(self.split(["A", "B"], facts, fold={"B": "clean"}, pairs={("A", "B"): "conflict"}),
+                         (["A"], ["B"]))
+
+    def test_clean_file_overlaps_keep_the_batch_order(self):
+        facts = {"A": {"defs": ["f"], "files": []}, "B": {"defs": ["f"], "files": []},
+                 "C": {"defs": [], "files": ["x.py"]}, "D": {"defs": [], "files": ["x.py"]}}
+        self.assertEqual(self.split(["A", "B", "C", "D"], facts, fold={"D": "clean"}), (["A", "C", "D"], ["B"]))
+
+
+class OverlapSplitMergeStatus(unittest.TestCase):
+    """T-7134: _merge_status, _fold and _lane_tip on a real git repo: a clean merge, a conflict, a commit git can't read,
+    and the merge commit _fold makes for a clean lane."""
+
+    def setUp(self):
+        self.repo = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.repo, True)
+        self.git("init", "-q")
+        self.base = self.commit("1\n2\n3\n4\n5\n6\n7\n8\n9\n")
+
+    def git(self, *args):
+        return subprocess.run(["git", "-C", self.repo, "-c", "user.name=t", "-c", "user.email=t@t", *args],
+                              capture_output=True, text=True, check=True).stdout.strip()
+
+    def commit(self, text, parent=None):
+        if parent:
+            self.git("checkout", "-q", "--detach", parent)
+        with open(os.path.join(self.repo, "x.txt"), "w") as fh:
+            fh.write(text)
+        self.git("add", "x.txt")
+        self.git("commit", "-q", "-m", "edit")
+        return self.git("rev-parse", "HEAD")
+
+    def test_edits_to_different_lines_merge_clean(self):
+        a = self.commit("one\n2\n3\n4\n5\n6\n7\n8\n9\n", self.base)
+        b = self.commit("1\n2\n3\n4\n5\n6\n7\n8\nnine\n", self.base)
+        self.assertEqual(train._merge_status(self.repo, a, b), "clean")
+
+    def test_edits_to_the_same_line_conflict(self):
+        a = self.commit("one\n2\n3\n4\n5\n6\n7\n8\n9\n", self.base)
+        c = self.commit("uno\n2\n3\n4\n5\n6\n7\n8\n9\n", self.base)
+        self.assertEqual(train._merge_status(self.repo, a, c), "conflict")
+
+    def test_a_commit_git_cannot_read_is_an_error(self):
+        self.assertEqual(train._merge_status(self.repo, self.base, "0" * 40), "error")
+
+    def test_fold_makes_a_merge_commit_of_a_clean_lane(self):
+        a = self.commit("one\n2\n3\n4\n5\n6\n7\n8\n9\n", self.base)
+        b = self.commit("1\n2\n3\n4\n5\n6\n7\n8\nnine\n", self.base)
+        st, new = train._fold(self.repo, a, b)
+        self.assertEqual(st, "clean")
+        self.assertEqual(self.git("rev-parse", new + "^1"), a)
+        self.assertEqual(self.git("rev-parse", new + "^2"), b)
+
+    def test_fold_keeps_the_running_tip_on_a_conflict(self):
+        a = self.commit("one\n2\n3\n4\n5\n6\n7\n8\n9\n", self.base)
+        c = self.commit("uno\n2\n3\n4\n5\n6\n7\n8\n9\n", self.base)
+        self.assertEqual(train._fold(self.repo, a, c), ("conflict", a))
+
+    def test_lane_head_is_the_folder_head_or_none(self):
+        self.assertEqual(train._lane_head(self.repo), self.git("rev-parse", "HEAD"))
+        self.assertIsNone(train._lane_head(""))
+        self.assertIsNone(train._lane_head(os.path.join(self.repo, "nope")))

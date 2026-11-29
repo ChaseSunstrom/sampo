@@ -4446,24 +4446,94 @@ def clash_files(why):
     return [n.strip() for n in names if n.strip() and not re.match(r"\d+ left out", n.strip())][:50]
 
 
+_RIDES = ("clean", "union")  # T-7134: merge statuses a file-only overlap may ride a train with (see _merge_status)
+
+
+def _lane_head(lane):
+    """T-7134: the commit a lane folder's HEAD is at, or None when git can't read it (no folder, no commit)."""
+    if not lane:
+        return None
+    try:
+        r = subprocess.run(["git", "-C", lane, "rev-parse", "--verify", "-q", "HEAD^{commit}"], capture_output=True,
+                           text=True, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if r.returncode != 0 or not r.stdout.strip():
+        return None
+    return r.stdout.strip()
+
+
+def _merge_status(repo, a, b):
+    """T-7134: how git merges commit b onto a, as the train would: 'clean'; 'union' (its only conflicts are ones the train
+    resolves itself, _clash's why is None); 'conflict' (a real one); or 'error' (any other git exit, a timeout, a commit
+    git can't read). Only clean and union let a file-only overlap ride a train: anything else fails closed."""
+    try:
+        r = subprocess.run(["git", "-C", repo, "merge-tree", "--write-tree", "-z", "--no-messages", a, b],
+                           capture_output=True, text=True, errors="surrogateescape", timeout=60)
+        if r.returncode == 0:
+            return "clean"
+        if r.returncode != 1 or r.stderr.strip():  # exit 1 with a message: a commit git can't read ("not something we can merge")
+            return "error"
+        got = _clash(repo, a, b, timeout=60)
+    except (OSError, subprocess.SubprocessError):
+        return "error"
+    if got is None:
+        return "error"
+    return "union" if got[1] is None else "conflict"
+
+
+def _fold(main, run, tip):
+    """T-7134: (status, tip): the running train tip after lane commit `tip` merges onto it. A clean merge makes a merge
+    commit of the two (None when git can't write it); any other status keeps `run` as it is."""
+    st = _merge_status(main, run, tip)
+    if st != "clean":
+        return st, run
+    try:
+        tree = subprocess.run(["git", "-C", main, "merge-tree", "--write-tree", "-z", "--no-messages", run, tip],
+                              capture_output=True, text=True, errors="surrogateescape", timeout=60).stdout.split("\0", 1)[0]
+        r = subprocess.run(["git", "-C", main, "-c", "user.name=sampo", "-c", "user.email=sampo@localhost",
+                            "commit-tree", tree, "-p", run, "-p", tip, "-m", "train tip"],
+                           capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.SubprocessError):
+        return st, None
+    sha = r.stdout.strip()
+    return st, (sha if r.returncode == 0 and sha else None)
+
+
 def _overlap_split(main, ids, by):
     """T-6102, T-6360: (kept, late): each lane of `ids` that overlaps no lane already kept goes in `kept` (greedy, in batch
     order); a lane that overlaps a kept lane goes in `late`, in order, and trains in the next pass. So batch [A, B, C] with
     B overlapping A trains A and C now and B next (it used to cut at B, parking C behind it: T-6183). lane_overlap's
-    overlap (both add a def, or both touch a file, hub files aside). A lane git can't read is paired with nothing, as
+    overlap (both add a def, or both touch a file, hub files aside). T-7134: a lane whose overlap with the kept lanes is
+    files only stays in the batch when its tip merges clean (or with only the conflicts the train unions) onto the running
+    train tip and onto each kept lane it shares a file with; a def overlap, a real conflict or a git error defers it. A
+    lane git can't read is paired with nothing, as
     lane list pairs it (lane_overlap.facts); a batch with no overlap is (ids, [])."""
     if len(ids) < 2:
         return ids, []
     from sampo import lane_overlap
     base = c._git(main, "rev-parse", "HEAD", timeout=10).strip()
-    fx = {t: lane_overlap.facts(str((by[t].meta or {}).get("lane") or ""), base) for t in ids}
+    lanes = {t: str((by[t].meta or {}).get("lane") or "") for t in ids}
+    fx = {t: lane_overlap.facts(lanes[t], base) for t in ids}
     kept, late = [], []
+    # T-7134: each kept lane's tip, and the running train tip: main plus the kept lanes folded into it (None: unknown)
+    tips, run = {}, base
     for t in ids:
         # one pair at a time: overlap over the whole batch would cap its rows at MAX_PAIRS and miss the rest
-        if any(lane_overlap.overlap({k: fx[k], t: fx[t]}) for k in kept):
-            late.append(t)
-        else:
-            kept.append(t)
+        rows = {k: lane_overlap.overlap({k: fx[k], t: fx[t]}) for k in kept}
+        if any(r["defs"] for rs in rows.values() for r in rs):
+            late.append(t)  # a shared added def: git merges it silently, so it never shares a train
+            continue
+        shared = [k for k in kept if rows[k]]
+        tip = _lane_head(lanes[t]) if run else None
+        st, nxt = _fold(main, run, tip) if tip else ("error", None)
+        if shared and (st not in _RIDES or any(tips[k] is None or _merge_status(main, tips[k], tip) not in _RIDES
+                                               for k in shared)):
+            late.append(t)  # a file overlap that conflicts, or that git can't read: the next pass
+            continue
+        kept.append(t)
+        tips[t] = tip
+        run = nxt if st in _RIDES else None
     return kept, late
 
 
