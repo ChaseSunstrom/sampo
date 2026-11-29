@@ -1710,15 +1710,23 @@ def _stop(b):
     return (kind, at.timestamp(), arg.strip()) if at else (None, 0.0, "")
 
 
-def landed(main, b):
+def landed(main, b, unknown=False):
     """T-7964 (T-5861): whether the task's lane is in trunk. Its last merge left 'merged', or its reviewed tip (reviewed_tip)
     is the lane branch's tip and that tip is an ancestor of main's HEAD: a stacked lane's merge carried it, with no lane_stop
     of its own. The tip must be the reviewed one: a fresh lane's tip (its base) is on trunk as well. Asked of the main
-    checkout `main`; a lane with no branch or no tip is not landed. train's merged() is this with the lane meta required."""
-    t = _git(main, "rev-parse", "--verify", "-q", f"{b.meta.get('lane_branch') or 'foreman/' + b.id}^{{commit}}").stdout.strip()
-    if not t or not (_stop(b)[0] == "merged" or b.meta.get("reviewed_tip") == t):
+    checkout `main`; a lane with no branch or no tip is not landed. train's merged() is this with the lane meta required.
+    unknown (T-8015): the answer when git cannot tell: a read that failed (a timeout, git not run) or a lane stamped
+    'merged' whose branch is gone. The fix-session gate, which admits an edit on 'not landed', passes True and fails
+    closed; the train and the pilot keep False, so a failed read never closes or skips a lane."""
+    stamped = _stop(b)[0] == "merged"
+    r = _git(main, "rev-parse", "--verify", "-q", f"{b.meta.get('lane_branch') or 'foreman/' + b.id}^{{commit}}")
+    t = r.stdout.strip()
+    if not t:
+        return unknown if (r.returncode not in (0, 1) or stamped) else False
+    if not (stamped or b.meta.get("reviewed_tip") == t):
         return False
-    return not _git(main, "merge-base", "--is-ancestor", t, "HEAD").returncode
+    rc = _git(main, "merge-base", "--is-ancestor", t, "HEAD").returncode
+    return unknown if rc not in (0, 1) else not rc
 
 
 def _recoveries(b):

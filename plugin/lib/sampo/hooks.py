@@ -5936,7 +5936,7 @@ def _drive_lane_brief(p):
     """T-6521: the lane's own finished (done or blocked), unlanded task, named by FOREMAN_DRIVE_TASK, for the lane
     pilot's fix session (a claude -p worker that edits the lane its task built). A done task is not active, so the brief gate refused the
     session's edits there. Read only (no focus: that would reopen the task), and only when the task's lane is the lane
-    `p` is in and the task is neither landed (lane_stop 'merged…') nor closed: never another lane, never the main checkout.
+    `p` is in and the task is neither landed (lanes.landed: its tip on trunk) nor closed: never another lane, never the main checkout.
     T-6521 round 2: the env name alone is no proof (a builder can set it in any shell): the lane pilot's marker must name
     this same lane (headless_pilot, and headless_lane() is the lane it pinned to its own main checkout). So the brief's
     criterion reads: env alone is refused; env with the pilot marker for this lane is allowed (T-6521 round 3 review).
@@ -5953,12 +5953,14 @@ def _drive_lane_brief(p):
     if c.headless_lane() != os.path.realpath(lane):
         return None
     b = c.find_brief(p, tid)
-    if (not b or b.status not in DRIVE_LANE_STATUSES or b.meta.get("lane") != lane
-            or str(b.meta.get("lane_stop") or "").startswith("merged")):
+    if not b or b.status not in DRIVE_LANE_STATUSES or b.meta.get("lane") != lane:
         return None
     from sampo import lanes as slanes
-    main = c.main_worktree(os.path.realpath(lane))  # T-7964 (T-5861): a stacked lane's merge landed it with no lane_stop
-    if not main or slanes.landed(main, b):
+    # T-7964 (T-5861): a stacked lane's merge landed it with no lane_stop. T-8015: and a lane reopened before T-7964 keeps
+    # its old landing's lane_stop 'merged' with its new work off trunk: the stamp alone decides nothing, the tip does.
+    # unknown=True: a git read that fails, or a 'merged' stamp whose branch is gone, refuses (this gate admits edits).
+    main = c.main_worktree(os.path.realpath(lane))
+    if not main or slanes.landed(main, b, unknown=True):
         return None
     return b
 

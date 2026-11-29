@@ -2301,9 +2301,21 @@ class MetaLessLaneRefused(FixSessionCase):
         self.assertUnpinned(self.repair())
 
     def test_a_landed_task_is_not_pinned(self):
+        """T-8015: landed means the lane tip is on trunk (lanes.landed), whatever the stop says."""
         self.strand()
         self.set_meta(lane_stop=f"merged {c.now()}")
+        subprocess.run(["git", "-C", self.repo, "-c", "user.name=t", "-c", "user.email=t@t", "merge", "-q", "--no-ff",
+                        "-m", "landed", f"foreman/{self.tid}"], check=True, capture_output=True)
         self.assertUnpinned(self.repair())
+
+    def test_a_stale_merged_stop_with_work_off_trunk_is_pinned(self):
+        """T-8015: a lane reopened before T-7964 keeps its old landing's lane_stop 'merged'; its tip is not on trunk, so
+        the lane is the task's own unlanded work and is pinned like any other."""
+        self.strand()
+        self.set_meta(lane_stop=f"merged {c.now()}")
+        meta = self.repair()
+        self.assertEqual(os.path.realpath(meta.get("lane") or ""), os.path.realpath(self.lane_path))
+        self.assertEqual(meta.get("lane_branch"), f"foreman/{self.tid}")
 
     def test_a_missing_lane_folder_is_not_pinned(self):
         self.set_meta(lane=None, lane_branch=None)  # no folder at <main>.lanes/<id>: nothing to pin

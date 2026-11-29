@@ -2445,8 +2445,9 @@ def _repair_lane_meta(p, b, main):
     standard folder, on branch foreman/<id>) gets that lane pinned back before the review, with a story line. The gate
     then reads the lane as the pilot does. Any other task, folder or branch is left alone: the gate refuses it as before."""
     from sampo import cli, lanes
-    # the pilot reviews every status but dropped (finished_lanes); a landed task is not reviewed again
-    if b.meta.get("lane") or b.status == "dropped" or str(b.meta.get("lane_stop") or "").startswith("merged"):
+    # the pilot reviews every status but dropped (finished_lanes); a landed task (lanes.landed below: its tip on trunk) is
+    # not reviewed again. T-8015: a lane_stop 'merged' alone is no landing: a lane reopened before T-7964 keeps it.
+    if b.meta.get("lane") or b.status == "dropped":
         return b
     lane = os.path.realpath(os.path.join(os.path.dirname(main), os.path.basename(main) + ".lanes", b.id))
     if not os.path.isdir(lane):

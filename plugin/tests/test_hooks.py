@@ -4550,6 +4550,63 @@ class DriveTaskLane(HookCase):  # T-6521: the lane pilot's fix session edits its
         self.assertEqual(p.returncode, 2, p.stdout + p.stderr)
 
 
+class StaleMergedDriveLane(HookCase):
+    """T-8015: a lane reopened before T-7964 still carries its old landing's lane_stop 'merged'. The stamp alone no
+    longer refuses the pilot's fix session: lanes.landed (the lane tip on trunk) decides, as the train reads it."""
+    lane_task, edit, pilot = DriveTaskLane.lane_task, DriveTaskLane.edit, DriveTaskLane.pilot
+
+    def setUp(self):
+        super().setUp()
+        self.fm("init")
+
+    def committed_lane(self):
+        """A done task whose lane holds a commit trunk lacks, under a stale 'merged' stop from an earlier landing."""
+        tid, lane = self.lane_task(status="done", lane_stop=f"merged {c.now()}")
+        git = ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-C", lane]
+        subprocess.run([*git, "add", "x.py"], check=True, capture_output=True)
+        subprocess.run([*git, "commit", "-q", "-m", "the reopened lane's work"], check=True, capture_output=True)
+        return tid, lane
+
+    def test_a_stale_merged_stop_with_the_tip_off_trunk_lets_the_fix_session_edit(self):
+        tid, lane = self.committed_lane()
+        p = self.edit(os.path.join(lane, "x.py"), self.pilot(tid, lane), lane)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertEqual(c.find_brief(self.project(), tid).status, "done", "no focus: the session leaves the status alone")
+
+    def test_a_merged_stop_with_the_tip_on_trunk_is_still_refused(self):
+        tid, lane = self.committed_lane()
+        subprocess.run(["git", "-C", self.repo, "-c", "user.name=t", "-c", "user.email=t@t", "merge", "-q", "--no-ff",
+                        "-m", "landed", f"foreman/{tid}"], check=True, capture_output=True)
+        p = self.edit(os.path.join(lane, "x.py"), self.pilot(tid, lane), lane)
+        self.assertEqual(p.returncode, 2, p.stdout + p.stderr)
+        self.assertIn("no active task", p.stdout)
+
+    def test_a_merged_stop_whose_branch_is_gone_is_refused(self):
+        """T-8015 review: with the branch deleted nothing proves the work is off trunk: the stamp stands, the gate fails closed."""
+        tid, lane = self.committed_lane()
+        subprocess.run(["git", "-C", lane, "checkout", "-q", "--detach"], check=True, capture_output=True)
+        subprocess.run(["git", "-C", self.repo, "branch", "-q", "-D", f"foreman/{tid}"], check=True, capture_output=True)
+        p = self.edit(os.path.join(lane, "x.py"), self.pilot(tid, lane), lane)
+        self.assertEqual(p.returncode, 2, p.stdout + p.stderr)
+        self.assertIn("no active task", p.stdout)
+
+    def test_a_git_read_that_fails_is_unknown_and_the_gate_reads_it_as_landed(self):
+        """T-8015 review: a timed-out or failed git read is no 'not landed': the gate passes unknown=True and refuses,
+        the train and the pilot keep False and never close or skip a lane on a failed read."""
+        from sampo import lanes
+        import types
+        b = types.SimpleNamespace(id="T-0001", meta={"lane_stop": f"merged {c.now()}"})
+        for code in (124, 127):
+            failed = subprocess.CompletedProcess(["git"], code, "", "timed out")
+            with mock.patch.object(lanes, "_git", return_value=failed):
+                self.assertTrue(lanes.landed(self.repo, b, unknown=True), code)
+                self.assertFalse(lanes.landed(self.repo, b), code)
+        tip = subprocess.CompletedProcess(["git"], 0, "abc123\n", "")
+        with mock.patch.object(lanes, "_git", side_effect=[tip, subprocess.CompletedProcess(["git"], 124, "", "")] * 2):
+            self.assertTrue(lanes.landed(self.repo, b, unknown=True))
+            self.assertFalse(lanes.landed(self.repo, b))
+
+
 class StartRefusedPlanVerbs(HookCase):  # T-6871: a lane whose auto start is refused still runs its plan verbs, and nothing else
     """The start's refusal (here a missing Approach) denies every Bash call, so the builder could not fix the plan that
     refused it. The plan and state verbs on the lane's own task pass; a chained, substituted, globbed or other-task
