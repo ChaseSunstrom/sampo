@@ -10,6 +10,7 @@
 - **Moons at scale.** `sampo moons grow` fills a grid of 10,000 candidate moons, and a cheap-first funnel (dedupe, kill test, tier, novelty) and families cut them down to the few worth a moon page.
 
 ### Everything else
+- The defect section's rejected-finding filter skips junk-length texts, so a rejected word such as 'race' no longer hides every confirmed finding containing it (T-5723).
 - close (T-8020).
 - close (T-8015).
 - Trunk red: test_parallel resumes a never-finishing lane 4 times where the cap is 1 + RECOVERIES_MAX = 3 (T-7986).

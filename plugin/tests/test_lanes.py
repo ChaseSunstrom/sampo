@@ -6910,6 +6910,16 @@ class DefectClassesCached(ForemanTestCase):
             out = "\n".join(slanes.defect_classes(self.p, ["a.py"]))
         self.assertIn("race or stale capture: 1", out)
 
+    def test_defect_classes_a_short_rejected_word_rejects_no_longer_finding(self):
+        # T-5723 review: a rejected "race" (a junk-length text) used to drop every confirmed finding containing "race"
+        self.says = {"lock": "race"}
+        self.finding("a lock that is never released, and a race on the capture, long enough to keep")
+        self.finding("race", verdict="rejected")
+        with self.online():
+            slanes.classify_run(self.p)
+            out = "\n".join(slanes.defect_classes(self.p, ["a.py"]))
+        self.assertIn("race or stale capture: 1", out)
+
     def test_defect_classes_a_hand_edited_cache_heals(self):
         self.says = {"lock": "race"}
         self.finding("a lock that is never released, long enough to keep")

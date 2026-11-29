@@ -5157,7 +5157,8 @@ def _finding_rows(p, days=30):
         if lead:  # "app.css: the hover colour…": the path its text starts with, said once
             where, text = lead.group(1), text[lead.end():].strip()
         if d.get("verdict") == "rejected":
-            no.append(text.lower())
+            if not _junk_finding(text):  # T-5723: a short word ("race") must not reject every finding that contains it
+                no.append(text.lower())
         elif d.get("verdict") in ("confirmed", "reported") and where and not _junk_finding(text):
             rows[text.lower()] = (where, text)  # T-1181: a reported one counts until the main thread rejects it
     return [(w, t) for low, (w, t) in rows.items() if not any(r in low or low in r for r in no)]
