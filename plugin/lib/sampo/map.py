@@ -927,12 +927,46 @@ def outline(path):
             for i, line in enumerate(lines) if (m := _DEF.match(line))]
     indents = sorted({h[1] for h in hits})
     out = []
+    braces = path.endswith(_BRACE_LANGS)
     for k, (n, ind, name) in enumerate(hits):
         end = next((h[0] - 1 for h in hits[k + 1:] if h[1] <= ind), len(lines))
         while end > n and not lines[end - 1].strip():
             end -= 1
+        if braces and (close := _brace_close(lines, n)) is not None:  # T-5626: the brace that closes it, not the indent
+            end = close
         out.append((n, end, indents.index(ind), name))
     return out, len(lines)
+
+
+_BRACE_LANGS = (".rs", ".js", ".jsx", ".ts", ".tsx", ".mjs", ".go", ".java", ".c", ".h", ".cc", ".cpp", ".hpp", ".cs",
+                ".swift", ".kt")
+_BRACE_CODE = re.compile(r'/\*.*?\*/|"(?:\\.|[^"\\])*"|`[^`]*`|\'(?:\\.|[^\'\\])\'|//.*')
+
+
+def _brace_close(lines, start):
+    """T-5626: the 1-based line whose '}' closes the brace-delimited definition that starts on line START, from its
+    own line on; None for a bodiless one (a trait method, a declaration ended by ';' before any '{'). Strings,
+    comments and char literals are read past; a Rust lifetime ('a) is not a char literal."""
+    depth, opened, nest = 0, False, 0  # nest: the ( and [ still open, a signature's parameters (their { } and ; are none of the body's)
+    for i in range(start - 1, len(lines)):
+        for ch in _BRACE_CODE.sub(" ", lines[i]):
+            if ch in "([":
+                nest += 1
+            elif ch in ")]":
+                nest = max(nest - 1, 0)
+            elif nest:
+                continue
+            elif ch == "{":
+                depth, opened = depth + 1, True
+            elif ch == "}":
+                depth -= 1
+            elif ch == ";" and not opened:
+                return None
+            if opened and depth == 0:
+                return i + 1
+        if not opened and not nest and i >= start + 1:
+            break  # no body opened on the signature's lines: a bodiless one, not the next definition's brace
+    return None
 
 
 def cmd_outline(args):

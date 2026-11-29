@@ -26,7 +26,7 @@ DAY_S = 86400
 CLOSE_WRITE_S = 10  # T-5820: an empty close mark this fresh is a close writing its pid; older, a crash left it
 PARKED = {"conflict", "refused"}  # lane_stop kinds that park a lane until someone acts
 ORPHAN_TTL_S = 60  # T-7153: how long the board keeps its set of lanes their builders left (git status per open lane)
-GROWS = {"cards_grow": "cards", "moons_grow": "moons"}
+GROWS = {"cards_grow": "cards", "moons_grow": "moons", "cards_author": "calling cards"}  # T-5642: an author run's admits
 MODELS = re.compile(r"ollama|llama-server|llama_server|\bvllm\b|\bjeff\b", re.I)  # local model servers and their runners
 SLOW = {"train": 30, "library": 30, "state": 10, "deps": 5, "tests": 10, "commands": 3, "bigs": 5, "bigs_more": 5,
         "sessions": 2, "asks": 10, "ship": 10, "usage": 10, "guard": 5}  # seconds a part is kept
@@ -194,7 +194,8 @@ def part_library(p):
     now, hourly, recent = time.time(), [0] * 24, []
     for e in c.ledger_events(p, list(GROWS), c.iso(now - DAY_S)):
         t, data = _epoch(e.get("ts")), e.get("data") if isinstance(e.get("data"), dict) else {}
-        kept = data.get("kept") if isinstance(data.get("kept"), int) else 0
+        admitted = data.get("admitted") if isinstance(data.get("admitted"), list) else []  # cards_author: its admits
+        kept = data.get("kept") if isinstance(data.get("kept"), int) else len(admitted)
         if t is None or e.get("event") not in GROWS:
             continue
         h = 23 - int((now - t) // 3600)

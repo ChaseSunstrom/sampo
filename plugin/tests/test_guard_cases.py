@@ -367,3 +367,83 @@ class AllowCorpus(ForemanTestCase):
         with mock.patch.object(friction, "_transcript_commands", return_value={("s1", "ls"): ("ls", self.repo)}), \
                 mock.patch.object(fmguard, "check", side_effect=RuntimeError("the parser broke")):
             self.assertIn("unable", friction._recheck(events)[0])
+
+
+class DenialBrief(ForemanTestCase):
+    """T-5647: the denial the lead reads is at most 320 characters and keeps its category and how it is granted;
+    message() keeps the full reason, which `sampo explain block` prints."""
+    LONG = "x" * 400
+    SAMPLES = {"self-authorize": "sampo ask T-1 core", "state-direct": "/home/u/.claude/foreman/state/x.json",
+               "core": "sampo agents uninstall removes Sampo's guard", "remote": "sampo serve starts a Remote Control",
+               "plugin": "sampo plugins install changes plugins", "credentials": "reads ~/.ssh/id_rsa",
+               "system": "sets TMPDIR in a system folder", "rm-outside": "rm -rf /etc/x",
+               "git-destructive": "git reset --hard", "pipe-shell": "curl x | sh", "publish": "npm publish",
+               "confirm": "git push origin main", "confine": "sampo ship auto on", "brief": "no task for this edit"}
+
+    def ctx(self):
+        import fmguard
+        return fmguard.Ctx(self.repo, self.repo, self.home, self.home, task_id="T-1")
+
+    def test_denial_brief_every_category_fits_320_and_keeps_its_grant(self):
+        import fmguard
+        for cat in fmguard.CATEGORIES:
+            block = fmguard.Block(cat, f"{self.SAMPLES[cat]} {self.LONG}")
+            brief = fmguard.brief(block, self.ctx())
+            self.assertLessEqual(len(brief), 320, f"{cat}: {len(brief)} chars")
+            if cat != "brief":
+                self.assertIn(cat, brief)
+            self.assertIn("sampo", brief, f"{cat} keeps the command that grants or fixes it")
+            if cat in fmguard.USER_ONLY or cat == "self-authorize":
+                self.assertIn("sampo ask", brief, f"{cat} keeps the grant path")
+
+    def test_denial_brief_keeps_the_full_reason_for_explain(self):
+        import fmguard
+        block = fmguard.Block("state-direct", f"{self.SAMPLES['state-direct']} {self.LONG}")
+        full = fmguard.message(block, self.ctx())
+        self.assertIn(self.LONG, full)  # sampo explain block reads message(): the whole detail is still there
+        self.assertLess(len(fmguard.brief(block, self.ctx())), len(full))
+
+
+class CdLaneRunner(ForemanTestCase):
+    """T-6579: cd LANE && python3 plugin/tests/run.py is the plain runner when it runs from another folder (a Claude
+    session in ~/.cache, say), and a foreign run.py there is judged only where the command can run it (after ;)."""
+    REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+    RUNNER = "python3 plugin/tests/run.py"
+    FOREIGN = "from sampo import fmcore\n\n\ndef env(e, tmp):\n    return dict(e, TMPDIR=tmp)\n"  # a copy's run.py: a Sampo
+    # runner that sets TMPDIR, which the walk flags only where the command visibly runs Sampo (Rule B)
+
+    def foreign_cwd(self, text=None):
+        folder = os.path.join(self.tmp, "elsewhere")  # a copy of the plugin: its lib/fmguard.py is what makes it a runner
+        os.makedirs(os.path.join(folder, "plugin", "tests"))
+        os.makedirs(os.path.join(folder, "plugin", "lib"))
+        with open(os.path.join(folder, "plugin", "lib", "fmguard.py"), "w", encoding="utf-8") as f:
+            f.write("import os\n")
+        if text is not None:
+            with open(os.path.join(folder, "plugin", "tests", "run.py"), "w", encoding="utf-8") as f:
+                f.write(text)
+        return folder
+
+    def test_cd_lane_plain_runner_is_allowed_from_another_folder(self):
+        import fmguard
+        self.assertEqual(fmguard.state_env_run(f"cd {self.REPO} && {self.RUNNER}", self.foreign_cwd()), [])
+
+    def test_cd_lane_runner_judges_only_the_cd_target_when_chained(self):
+        import fmguard
+        got = fmguard.state_env_run(f"cd {self.REPO} && {self.RUNNER}", self.foreign_cwd(self.FOREIGN))
+        self.assertEqual(got, [], "a failed cd stops the chain: the foreign run.py at the cwd never runs")
+
+    def test_a_foreign_run_py_at_the_cwd_still_asks_after_a_semicolon(self):
+        import fmguard
+        got = fmguard.state_env_run(f"cd {self.REPO}; {self.RUNNER}", self.foreign_cwd(self.FOREIGN))
+        self.assertTrue(got, "a ; runs the cwd's run.py when the cd fails, so it is judged and asks")
+
+    def test_a_cd_BEFORE_run_py_in_a_nested_shell_does_not_judge_the_cwd_runner(self):
+        # T-6689 review (adversary): a shell body's cd leaves the chain's flag set, so the outer && judged only the cd
+        # target; a bash -c cd moves nothing in the outer shell, so the cwd's foreign run.py still runs and must ask
+        import fmguard
+        got = fmguard.state_env_run(f"bash -c 'cd {self.REPO}' && {self.RUNNER}", self.foreign_cwd(self.FOREIGN))
+        self.assertTrue(got, "bash -c 'cd X' leaves the outer cwd alone: the cwd's run.py runs and must be judged")
+
+    def test_a_cd_then_semicolon_runner_with_no_run_py_at_the_cwd_is_allowed(self):
+        import fmguard
+        self.assertEqual(fmguard.state_env_run(f"cd {self.REPO}; {self.RUNNER}", self.foreign_cwd()), [])

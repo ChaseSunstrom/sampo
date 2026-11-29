@@ -4706,6 +4706,83 @@ def _credential_search(pl):
     return guard.message(block, ctx) if block else None
 
 
+_FIXABLE_RULES = frozenset({"system:in-fm-command-named", "system:in-fm-command-filled"})  # T-5500
+_ASSIGN_LITERAL = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)=([A-Za-z0-9_.,:/@%+-]+)")
+_VAR_USE = re.compile(r"\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))")
+_STATEMENT_SPLIT = re.compile(r"(\s*(?:&&|\|\||;|\||\n)\s*)")
+
+
+def _subst_known(seg, env):
+    """T-5500: seg with each $NAME or ${NAME} that env knows replaced by its literal; single quotes are left alone."""
+    out, quote, i = [], "", 0
+    while i < len(seg):
+        ch = seg[i]
+        if ch == "\\" and quote != "'":
+            out.append(seg[i:i + 2])
+            i += 2
+            continue
+        if ch in "'\"" and quote in ("", ch):
+            quote = "" if quote else ch
+            out.append(ch)
+            i += 1
+            continue
+        m = _VAR_USE.match(seg, i) if quote != "'" else None
+        if m and (m.group(1) or m.group(2)) in env:
+            out.append(env[m.group(1) or m.group(2)])
+            i = m.end()
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def rewrite_known_var(cmd):
+    """T-5500: the command with each $NAME a plain-literal assignment earlier in the same command set replaced by
+    its literal; None when there is nothing to rewrite. A heredoc is never rewritten, and a name nothing sets stays
+    as typed (the guard then decides the rewritten command, so this only has to be right about what it rewrites)."""
+    if "<<" in cmd:
+        return None
+    env, out, changed = {}, [], False
+    for i, seg in enumerate(_STATEMENT_SPLIT.split(cmd)):
+        if i % 2:  # a separator between statements
+            out.append(seg)
+            continue
+        new = _subst_known(seg, env)  # uses are read before this statement's own assignment (bash order)
+        changed = changed or new != seg
+        out.append(new)
+        m = _ASSIGN_LITERAL.fullmatch(seg.strip())
+        if m:
+            env[m.group(1)] = m.group(2)
+    return "".join(out) if changed else None
+
+
+_SAMPO_STATEMENT = re.compile(r"(?:sampo|fm)(?:\s[^|<>`$()&;\n]*)?")
+
+
+def _plain_shape(cmd):
+    """T-5500: the only shape a fix may allow: literal assignments and exactly one sampo or fm statement, joined by
+    ';' or '&&'. A pipe, a redirect, a substitution, another program or a subshell is never fixed."""
+    parts = _STATEMENT_SPLIT.split(cmd)
+    if any(sep.strip() not in (";", "&&") for sep in parts[1::2]):
+        return False
+    runs = [s.strip() for s in parts[::2] if not _ASSIGN_LITERAL.fullmatch(s.strip())]
+    return len(runs) == 1 and bool(_SAMPO_STATEMENT.fullmatch(runs[0]))
+
+
+def fix_for(pl, guard, block):
+    """T-5500: the command the hook may run in place of a blocked one: the block is one of the $VAR rules, the
+    rewritten command has the plain shape, and it passes the guard on its own. None when the block stands."""
+    if getattr(block, "rule", None) not in _FIXABLE_RULES:
+        return None
+    ti = pl.get("tool_input") or {}
+    new = rewrite_known_var(str(ti.get("command") or ""))
+    if not new or new == ti.get("command") or not _plain_shape(new):
+        return None
+    if _guard_decision(dict(pl, tool_input=dict(ti, command=new)), guard)[4] is not None:
+        return None
+    return new
+
+
 def _guard_decision(pl, guard, lanes=(), inline=False):
     # T-4930: in the hook (5 s, refused on timeout) the Ward's writer index is never built inline: a cold tree starts one
     # detached build and its Sampo imports are refused until it is there; `sampo guard try` builds it (inline=True). On
@@ -5184,6 +5261,23 @@ def _pre_tool_use(raw):
                 "retry the edit (or start one: sampo task new … --focus)." + (f" Cause: {why}" if why else ""))}}))
             return 0
     if block:
+        fixed = fix_for(pl, guard, block) if tool == "Bash" and p else None  # T-5500: a $VAR the command set is run as its literal
+        if fixed:
+            ti = pl.get("tool_input") or {}
+            _event({"kind": "guard_block", "session_id": pl.get("session_id"), "category": block.category,
+                    "rule": block.rule, "tool": tool, "via": pl.get("via"), "target": str(block.detail)[:120],
+                    "project": p.slug, "fixed": True, "cmd": c.cmd_for_log(_target(ti), 1 << 20)})
+            try:
+                c.log_event(p, "guard_block", task=act.id if act else None,
+                            data={"category": block.category, "detail": str(block.detail)[:200], "rule": block.rule,
+                                  "via": pl.get("via"), "fixed": True}, session=pl.get("session_id"))
+            except Exception:
+                log_error("PreToolUse", _tb())
+            print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "allow",
+                                                     "updatedInput": dict(ti, command=fixed),
+                                                     "additionalContext": f"Sampo ran `{fixed}`: the variable was set "
+                                                                          "earlier in the same command."}}))
+            return 0
         if block.category == "brief" and p:
             try:  # T-3534: a path in a lane: the lane's task and the command that focuses it there, not a new task
                 lane = _lane_dir(p, p.lane + "/" if getattr(p, "lane", None) else str(block.detail))
@@ -5192,7 +5286,7 @@ def _pre_tool_use(raw):
                     ctx.lane = (lane, lane_hint or _lane_hint(lane, *tasks))
             except Exception:
                 log_error("PreToolUse", _tb())
-        reason = guard.message(block, ctx)
+        reason = guard.brief(block, ctx)  # T-5647: the lead reads at most 320 characters; explain keeps the full reason
         long_cmd = str((pl.get("tool_input") or {}).get("command") or "") if tool == "Bash" else ""
         if len(long_cmd) > 160:  # T-0500: in a long command, quote the part that matched
             reason += f"\nin: {c.redact(_window(long_cmd, block.detail))}"

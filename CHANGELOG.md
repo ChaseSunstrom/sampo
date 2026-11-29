@@ -14,6 +14,7 @@
 - FIX: trunk red test_ship_waits_for_ship.Liveness: recover._alive (T-7793/T-7999) is a pid-only check outside PID_ONLY (T-8110).
 - FIX: a file lease never blocks a lane from resolving its own merge conflict: an edit to a file unmerged in the editing worktree's index passes, and takes no lease (T-8101).
 - take back only a machine cap block (_capped), never a guard park; read cwds again before the worktree goes (T-8072).
+- Guard denials are shorter and name the fix; known-safe guard blocks are rewritten by the hook; sampo outline ends Rust, JS and Go definitions at the closing brace; plain cd-lane commands and --help on guarded verbs are no longer refused; the Bash output hook elides long explicit code reads; a JSONDecodeError from an ad-hoc heredoc no longer gets an unrelated known-fix hint (T-6689).
 - FIX: the fill names the repo's own runners, takes loosely worded dissent, retries the cold read, and shares big files with passed heads (T-8057).
 - only evidence/prove flags that run nothing, with a number or id value, keep the reads-only waiver (--bench, --same, --run-file, abbreviations, command-shaped values void it) (T-8041).
 - A builder's return now registers its worktree as the task's lane when no edit did, so `lane accept` finds a resume that only fast-forwarded the kept branch (T-5864).

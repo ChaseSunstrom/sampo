@@ -35,6 +35,12 @@ class GuardTry(ForemanTestCase):
         ok = json.loads(self.fm("guard", "try", "--tool", "Edit", "--path", os.path.join(self.repo, "a.txt"), "--json").stdout)
         self.assertEqual(ok["decision"], "allow")
 
+    def test_help_on_serve_is_allowed_and_serve_stays_denied(self):  # T-5647: --help runs nothing
+        self.assertIn("allow", self.try_("sampo serve --help").stdout.splitlines())
+        self.assertIn("allow", self.try_("sampo serve -h").stdout.splitlines())
+        self.assertTrue(self.try_("sampo serve").stdout.startswith("deny "))
+        self.assertTrue(self.try_("sampo serve -- --help").stdout.startswith("deny "))  # review: after -- it is a positional
+
 
 if __name__ == "__main__":
     unittest.main()

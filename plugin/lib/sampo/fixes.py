@@ -271,12 +271,17 @@ def _losing(st, fid):
     return x.get("misses", 0) >= x.get("worked", 0) + 2
 
 
-def best(p, sig, st=None):
+def best(p, sig, st=None, file=""):
     """The fix to offer for a failure's signature: an exact match first, then a stored signature found inside it (a
-    hand-written one, 'cargo: command not found'); this project's before others; never one that keeps missing."""
+    hand-written one, 'cargo: command not found'); this project's before others; never one that keeps missing.
+    T-3804: a generic signature (recall.generic_shape: a message that names nothing of its own) is offered only to a
+    fix learned on the same failing file; the shape alone is one of many causes."""
+    from sampo import recall  # T-2023: imported on first use (recall imports this module's neighbours)
     st = _load(_stats_path()) if st is None else st
     # T-1865: a signature with under two words ('assertionerror: 0') tells no failure from another: never offered
     fixes = [f for f in known(p, st) if not _losing(st, f["id"]) and len(re.findall(r"[a-z]{3,}", f["sig"], re.I)) >= 2]
+    if recall.generic_shape(sig):
+        fixes = [f for f in fixes if file and f.get("file") == file]
     exact = [f for f in fixes if f["sig"] == sig]
     # inside: hand-taught only; a learned one (it has `failed`) is a whole failure's text, so whole or nothing
     inside = [f for f in fixes if f["trusted"] and not f.get("failed") and len(f["sig"]) >= 12 and f["sig"] in sig]
@@ -308,8 +313,9 @@ def on_failure(p, sid, cmd, err):
     if sig in offered:  # offered, and the same failure again: it didn't work
         _bump(offered.pop(sig), misses=1)
     st = _bump(sig=sig, seen=1)
-    sess["fail"] = {"sig": sig, "cmd": c.cmd_for_log(_norm(cmd), 300), "left": WINDOW, "at": time.time()}
-    f = best(p, sig, st)
+    sess["fail"] = {"sig": sig, "cmd": c.cmd_for_log(_norm(cmd), 300), "left": WINDOW, "at": time.time(),
+                    "file": recall.failing_file(err)}
+    f = best(p, sig, st, sess["fail"]["file"])
     note = None
     if f:
         offered[sig] = f["id"]
@@ -358,7 +364,7 @@ def on_success(p, sid, cmd):
         if fail["sig"] in offered:
             _bump(offered.pop(fail["sig"]), worked=1)
         add(p, {"sig": fail["sig"], "do": f"run `{c.cmd_for_log(norm, 200)}` instead of `{c.cmd_for_log(fail['cmd'], 120)}`", "cmd": norm,
-                "failed": fail["cmd"], "from": p.slug if p else ""})
+                "failed": fail["cmd"], "from": p.slug if p else "", "file": fail.get("file", "")})
         sess.pop("fail", None)
         paired = fail["cmd"]
     else:

@@ -130,24 +130,17 @@ def _code(line, py):
 
 
 def _brace_end(lines, start, end):
-    """The line closing the brace a definition opens on its first lines; outline's indentation guess otherwise."""
-    depth, opened = 0, False
-    for i in range(start - 1, len(lines)):
-        for ch in _code(lines[i], False):
-            if ch in "{}":
-                depth += 1 if ch == "{" else -1
-                opened = True
-        if opened and depth <= 0:
-            return i + 1
-        if not opened and i >= start + 1:
-            break
-    return end
+    """The line closing the brace a definition opens (T-5626: the same matcher outline uses); outline's indentation
+    guess for a bodiless one."""
+    from sampo import map as smap
+    close = smap._brace_close(lines, start)
+    return end if close is None else close
 
 
 def _defs(path, lines):
     from sampo import map as smap
     quals = _qualify(smap.outline(path)[0])
-    if not path.endswith(".py"):
+    if path.endswith(smap._BRACE_LANGS):  # T-5626: only a brace language's definition ends at its brace (Ruby: indentation)
         quals = [(q, a, _brace_end(lines, a, b), k) for q, a, b, k in quals]
     return quals
 

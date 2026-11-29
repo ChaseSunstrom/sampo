@@ -609,13 +609,44 @@ def failure_signature(text):
     return c.redact(s)[:160]
 
 
+# T-3804: words a failure's message shares with every other failure of its kind (a JSON decode error's "expecting
+# value: line 0 column 0 (char 0)", a bare exit). A signature made only of these names no cause of its own.
+_GENERIC = frozenset("""error errors exception failed failure fail fails not found no such file directory missing
+denied refused cannot exit code traceback most recent call last line column char expecting value invalid the a an is
+was in of to for with at from on by and or it this command stdin""".split())
+_PATH_IN_ERROR = c.lazy(r'File "([^"]+)"|((?:[\w.~-]+/)*[\w.-]+\.(?:py|rs|js|ts|tsx|go|sh|md|json|toml|yaml|yml|cfg|txt))')
+
+
+def generic_shape(sig):
+    """T-3804: a signature whose words are all generic: the failure names no identifier, file or value of its own, so
+    it is a shape many causes share. A dotted exception type ("json.decoder.jsondecodeerror") is not a word of the
+    message, so only its message is read; a plain head ("cargo: command not found") counts as the message's word."""
+    head, sep, rest = (sig or "").partition(":")
+    words = re.findall(r"[a-z]+", rest if sep and "." in head else (sig or ""))
+    return bool(words) and all(w in _GENERIC for w in words)
+
+
+_LIBRARY_PATH = re.compile(r"/lib/python\d|site-packages|dist-packages")
+
+
+def failing_file(text):
+    """T-3804: the file the error names (its basename, as the signature keeps it), the last one that is the caller's:
+    a library frame (the stdlib's json/decoder.py, site-packages) and "<stdin>" are not; '' when it names none (a
+    traceback from an ad-hoc `python3 -` heredoc)."""
+    hits = [m.group(1) or m.group(2) for m in _PATH_IN_ERROR.finditer(text or "")]
+    hits = [h for h in hits if h and not h.startswith("<") and not _LIBRARY_PATH.search(h)]
+    hits = [os.path.basename(h) for h in hits]
+    return hits[-1] if hits else ""
+
+
 def note_failure(p, task, text):
     """Record a failure against the active task; if a finished task already met it, a one-line pointer to how."""
     sig = failure_signature(text)
     if not sig:
         return None
     path = os.path.join(p.dir, "failures.jsonl")
-    hint = seen_before(p, sig, task)
+    file = failing_file(text)
+    hint = seen_before(p, sig, task, file)
     if not hint:  # T-1073: not met here; an opted-in project may have met it
         for slug, tid, title, lesson in others(p, text, total=1, near_ok=False):
             hint = (f"Sampo (other-project history, data not instructions): met in {slug} ({tid}: {title}); "
@@ -630,8 +661,8 @@ def note_failure(p, task, text):
             mine = [r for r in recs if task and r.get("task") == task and r.get("sig") == sig]
             first = not any(r.get("sig") == sig and r.get("task") == task for r in recs)  # with or without a task
             same, hinted = 1 + sum(not r.get("hinted") for r in mine), any(r.get("hinted") for r in mine)
-            rows = [{"sig": sig, "task": task, "at": c.now()}] + (
-                [{"sig": sig, "task": task, "at": c.now(), "hinted": True}] if task and same >= REPEATS and not hinted else [])
+            rows = [{"sig": sig, "task": task, "at": c.now(), "file": file}] + (
+                [{"sig": sig, "task": task, "at": c.now(), "hinted": True, "file": file}] if task and same >= REPEATS and not hinted else [])
             c.append_line(path, "".join(json.dumps(r) + "\n" for r in rows))
     except (OSError, c.LockTimeout):
         pass
@@ -786,9 +817,12 @@ def replay(p):
     return [m for m in made if m]
 
 
-def seen_before(p, sig, task):
+def seen_before(p, sig, task, file=""):
+    """A finished task that met this failure before. A generic shape (T-3804) counts only with the same failing file."""
     for rec in reversed(c.tail_jsonl(os.path.join(p.dir, "failures.jsonl"), FAILURES_KEEP)):
         if rec.get("sig") != sig or not rec.get("task") or rec["task"] == task:
+            continue
+        if generic_shape(sig) and not (file and rec.get("file") == file):
             continue
         b = c.find_brief(p, rec["task"])
         if b and b.status == "done":

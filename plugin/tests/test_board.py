@@ -221,6 +221,18 @@ class Collect(SampoTestCase):
                          {"test_a": "cached", "test_b": "fail", "test_c": "running", "test_d": "idle"})
         self.assertEqual((got["done"], got["total"], got["running"]), (1, 2, 1))
 
+    def test_cards_author_admitted_cards_count_in_the_hour_and_the_row_reads_calling_cards(self):  # T-5642
+        from sampo import live
+        now = time.time()
+        ts = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now - 30))
+        with open(os.path.join(self.p.dir, "ledger.jsonl"), "a") as f:
+            f.write(json.dumps({"ts": ts, "event": "cards_author", "data": {"admitted": ["a", "b"], "rejected": 1}}) + "\n")
+        with mock.patch("sampo.callcards.cards", return_value=({}, {})):
+            lib = board.part_library(self.p)
+        self.assertEqual(lib["hourly"][-1], 2)
+        self.assertEqual([r["grid"] for r in lib["recent"]], ["calling cards"])
+        self.assertEqual(live.FLOW_OF["cards_author"][0], "calling cards")
+
     def test_train_library_state_and_deps_read_the_ledger_and_the_state_folder(self):
         now = time.time()
         ts = lambda ago: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now - ago))

@@ -479,6 +479,40 @@ def message(block, ctx):
     return msg
 
 
+BRIEF = 320  # T-5647: the most characters of a denial the lead reads (sampo explain block reads the full message)
+_GRANT = re.compile(r"To authorize|sampo |/fm-trust|grants? it")
+
+
+def _mid_cut(s, room):
+    """T-5647: s at most room characters with its middle cut: its first words name the path or the rule, its last words
+    often say the way out (split it into smaller scripts...), so both ends stay."""
+    if len(s) <= room:
+        return s
+    keep = max(room - 1, 0)
+    head_n = keep * 3 // 5
+    return s[:head_n] + "…" + (s[len(s) - (keep - head_n):] if keep > head_n else "")
+
+
+def brief(block, ctx):
+    """T-5647: the denial the lead reads, at most BRIEF characters: the category and the detail first (its middle cut),
+    then the sentence(s) that say how it is granted, each clipped. A lane's
+    refusal is returned whole: its one line is the focus command, and a cut would lose the lane it names."""
+    msg = message(block, ctx)
+    if len(msg) <= BRIEF or getattr(ctx, "lane", None):
+        return msg
+    lead = f"Ward: blocked {block.category}: "
+    sents = msg.split(". ")
+    if len(sents) == 1:
+        return _mid_cut(msg, BRIEF)
+    tail = ". ".join(s for s in sents[1:] if _GRANT.search(s)) or sents[-1]
+    if len(tail) > BRIEF // 2 - 10:  # the grant's first words name the path; the rest is the reason it exists
+        tail = tail[:BRIEF // 2 - 11] + "…"
+    head = lead + str(block.detail) if msg.startswith(lead) else sents[0]
+    room = BRIEF - len(tail) - 2  # the ". " that joins them; the category always fits in the head
+    out = _mid_cut(head, room) + ". " + tail
+    return out if len(out) <= BRIEF else out[:BRIEF - 1] + "…"
+
+
 def _message(block, ctx):
     cat, detail = block.category, block.detail
     tid = ctx.task_id or "<ID>"
@@ -8511,7 +8545,9 @@ def _state_walk(cmd, facts, depth):
     cmds = _split(_tokens(_lines(text)))
     mine = {}  # the test runner's runs in this text (state_env_run's rewrite check)
     outer = None  # T-5547 round 8: a top-level simple command's sets and Sampo word are its own; a nested body (a shell's
+    prev_cd = False  # T-6579: the command before this one was a static cd; local, so a nested body's cd never reaches this chain
     for x in cmds:  # -c text, a script, a heredoc) is one unit with the command that holds it, so it keeps its frame
+        after_cd, prev_cd = prev_cd, False
         if depth == 0:
             if outer is not None:
                 _state_close(facts, outer)
@@ -8556,6 +8592,7 @@ def _state_walk(cmd, facts, depth):
             # runner path is read from next, unless the cd fails; so the runner is judged from both folders (each must
             # find the runner, each text plain) rather than refused as unreadable
             facts["cwds"].append(os.path.normpath(args[0]))
+            prev_cd = True
         elif name in ("cd", "pushd", "popd") or any(_moves_dir(w) for w in dropped):
             facts["moved"] = True  # a relative path after this is no longer read from the cwd the hook was given
         # T-5379 adversary review: a python setting (PYTHONPATH loads a module before the runner's own imports) set in the
@@ -8564,7 +8601,10 @@ def _state_walk(cmd, facts, depth):
         # missed PYTHONPYCACHEPREFIX; _PY_PATH_VARS stays as smith.WORKER_LOADS' names)
         py_set = any(_py_loads(w.partition("=")[0]) or w.partition("=")[0] == "PATH" for w in dropped) or any(
             _py_loads(k) and os.environ.get(k) for k in os.environ)
-        reals = [] if py_set else [_runner_path(argv, c, facts["moved"]) for c in (facts.get("cwds") or [facts["cwd"]])]
+        # T-6579: cd DIR && python3 run.py runs only if the cd succeeded, so the folder it names is the one the runner is read
+        # from (the folder the cwd was in runs nothing); any other order judges every folder a cd may have left it in
+        cands = [facts["cwds"][-1]] if after_cd and x.op == "&&" else _runner_cwds(argv, facts)
+        reals = [] if py_set else [_runner_path(argv, c, facts["moved"]) for c in cands]
         real = reals[0] if reals and all(reals) else None  # T-8041: found from every folder a cd may have left it in
         if real:  # the test runner gives each class its own home
             facts["runner"] = True
@@ -8970,7 +9010,7 @@ def _reads_only_seg(words, k, facts, depth):
         argv = argv[2:]
     if not argv or not any(os.path.basename(v) == "run.py" for v in argv[1:]):
         return False
-    reals = [_runner_path(argv, c, facts["moved"]) for c in (facts.get("cwds") or [facts["cwd"]])]
+    reals = [_runner_path(argv, c, facts["moved"]) for c in _runner_cwds(argv, facts)]  # T-6579: as _state_walk's
     return all(reals) and all(_plain_runner(r) for r in set(reals))
 
 
@@ -9177,6 +9217,20 @@ def _plugin_runner(argv, cwd, moved=False):
     runs, never -O /tmp/e.py's e.py taken for a flag's value, and no -i (stdin read after it) or -X."""
     real = _runner_path(argv, cwd, moved)
     return bool(real) and _plain_runner(real)
+
+
+def _runner_cwds(argv, facts):
+    """T-6579: the folders a relative runner path is read from. A folder where that file is absent runs no code (python
+    exits 2 and opens nothing), so it is no folder to judge: cd LANE && python3 plugin/tests/run.py run from another cwd
+    judges LANE's run.py alone. The folders stay all when none has the file, so the refusal the caller gives stands."""
+    cwds = facts.get("cwds") or [facts["cwd"]]
+    if not argv or not _PY_NAMES.match(os.path.basename(argv[0])):
+        return cwds
+    kind, path, _ = _py_args(argv[1:])
+    if kind != "file" or not path or os.path.isabs(path):
+        return cwds
+    here = [c for c in cwds if os.path.exists(os.path.join(c, path))]
+    return here or cwds
 
 
 def _runner_path(argv, cwd, moved=False):
@@ -11234,7 +11288,10 @@ def check_bash(cmd, ctx, depth=0, tails=True, at=False):
                                         "type them literally"))
             if sub == "agents" and "uninstall" in rest[:2]:  # T-0340: it takes the guard out of another agent
                 found.append(("core", "sampo agents uninstall removes Sampo's guard from another coding agent"))
-            if sub == "serve" and _fm_subcommand(rest, takes_value=("--permission-mode",))[0] not in ("status", "stop"):
+            _serve_sub = _fm_subcommand(rest, takes_value=("--permission-mode",))[0]
+            if sub == "serve" and _serve_sub not in ("status", "stop") \
+                    and not (_serve_sub is None and any(a in ("-h", "--help") for a in rest[:(rest + ["--"]).index("--")])):
+                # T-5647: --help runs nothing; after -- a --help is a positional the serve starts on
                 found.append(("remote", "sampo serve starts a persistent Remote Control session reachable from the "
                                         "user's claude.ai account"))
             # T-3592: the action is a choice, matched whole, so any word cap is it wherever options put it (-p x cap);

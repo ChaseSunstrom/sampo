@@ -100,5 +100,51 @@ class OutlineGrep(ForemanTestCase):
         self.assertIn("--grep", p.stdout + p.stderr)
 
 
+class OutlineBrace(ForemanTestCase):
+    """T-5626: a Rust, JS or Go definition ends at the line its own brace closes on, and `sym` agrees with `outline`
+    for every definition. The JS `outer` ends where indentation would not: its brace is at line 5, not line 6."""
+    FIXTURES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures", "outline_brace")
+
+    def ranges(self, name):
+        from sampo import instr, map as smap
+        path = os.path.join(self.FIXTURES, name)
+        with open(path, encoding="utf-8") as f:
+            lines = f.read().splitlines()
+        defs = smap.outline(path)[0]
+        self.assertEqual([(a, b) for a, b, _d, _n in defs],
+                         [(a, b) for _q, a, b, _k in instr._defs(path, lines)])
+        return {n: (a, b) for a, b, _d, n in defs}
+
+    def test_brace_rs_a_rust_definition_ends_at_its_closing_brace(self):
+        got = self.ranges("sample.rs")
+        self.assertEqual(got["struct Point"], (2, 4))
+        self.assertEqual(got["fn main"], (10, 15))
+
+    def test_brace_js_a_js_definition_ends_at_its_brace_not_the_next_indent(self):
+        got = self.ranges("sample.js")
+        self.assertEqual(got["function outer"], (2, 5))
+        self.assertEqual(got["class Box"], (7, 14))
+
+    def test_brace_go_a_go_definition_ends_at_its_closing_brace(self):
+        got = self.ranges("sample.go")
+        self.assertEqual(got["func add"], (5, 7))
+        self.assertEqual(got["func main"], (9, 11))
+
+    def test_brace_params_braces_in_a_parameter_list_are_not_the_body(self):  # review: { } in the signature
+        got = self.ranges("params.tsx")
+        self.assertEqual(got["function Comp"], (1, 3))
+        self.assertEqual(got["function f"], (4, 6))
+
+    def test_brace_semicolon_in_a_type_is_not_a_bodiless_end(self):  # review: [u8; 4] before the body brace
+        got = self.ranges("sig.rs")
+        self.assertEqual(got["fn f"], (2, 4))
+        self.assertEqual(got["fn g"], (5, 7))
+
+    def test_brace_ruby_a_def_takes_no_brace_from_a_later_line(self):  # review: Ruby is indentation, not braces
+        got = self.ranges("ruby.rb")
+        self.assertEqual(got["def a"], (1, 3))
+        self.assertEqual(got["def b"], (4, 6))
+
+
 if __name__ == "__main__":
     unittest.main()

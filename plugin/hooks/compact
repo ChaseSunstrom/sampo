@@ -63,6 +63,20 @@ def shadow(pl, out, err, folder):
     return 0
 
 
+CODE_READ = 400  # T-6580: an explicit read of a source range (or file) this many lines or fewer is never cut
+CODE_READ_CHARS = 60_000  # ponytail: a minified bundle is one long line; past this many characters it is cut like any output
+_RANGE_READ = re.compile(r"sed\s+-n\s+(?:'\d+(?:,\d+)?p'|\"\d+(?:,\d+)?p\"|\d+(?:,\d+)?p)\s+\S+")
+_FILE_READ = re.compile(r"cat\s+(?:-n\s+)?\S+")
+
+
+def explicit_read(command):
+    """T-6580: the command only reads a source range (sed -n A,Bp FILE) or a file (cat FILE), after any cd: a re-read
+    of the elided lines costs a turn, so the output passes through. A pipe or a second command makes it no read."""
+    segs = [s.strip() for s in re.split(r"&&|;", str(command or ""))]
+    segs = [s for s in segs if s and not s.startswith("cd ")]
+    return len(segs) == 1 and bool(re.fullmatch(_RANGE_READ, segs[0]) or re.fullmatch(_FILE_READ, segs[0]))
+
+
 def home_dir():
     """T-5060: core.foreman_home's rule, mirrored (this hook imports nothing of Sampo's); test_home_slug pins them equal."""
     h = os.environ.get("FOREMAN_HOME")
@@ -84,6 +98,9 @@ def main():
     out, err = str(r.get("stdout") or ""), str(r.get("stderr") or "")
     if len(out) + len(err) <= LIMIT:
         return 0
+    if explicit_read((pl.get("tool_input") or {}).get("command")) and (out + err).count("\n") + 1 <= CODE_READ \
+            and len(out + err) <= CODE_READ_CHARS:
+        return 0  # T-6580: the lines the user asked to read stay whole
     home = home_dir()
     # T-0821: FOREMAN_STATE as fmcore.state_dir reads it. ponytail: state_dir's fallback for an unwritable default
     # isn't mirrored (that case passes through below); import its logic if sandboxed sessions need compacting

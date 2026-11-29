@@ -59,6 +59,7 @@ JOBS = ((r"(?:moons|genesis moonshot) funnel", "funnel"), (r"(?:playbooks small|
         (r"(?:exam|louhi) run|(?:genesis|rune) exam", "exam"), (r"(?:exam|louhi) models", "bench"),
         (r"\bcheck\b", "check"))  # T-3044: each loop by its verb and its old name (louhi, rune, moons)
 FLOW_OF = {"cards_grow": ("card grow", "write"), "moons_grow": ("moon grow", "write"),
+           "cards_author": ("calling cards", "write"),  # T-5642: the calling-card authoring run
            "moons_funnel": ("moon funnel", "judge"), "run_session": ("session run", "act"),
            "genesis_confirm": ("genesis", "review"), "genesis_review": ("genesis", "review")}
 CALL_KINDS = ((r"grow|card|write", "write"), (r"funnel|judge|moon", "judge"), (r"embed", "embed"), (r"train", "train"),
