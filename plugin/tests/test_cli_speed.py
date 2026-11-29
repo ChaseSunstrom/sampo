@@ -321,7 +321,7 @@ class UsageExample(ForemanTestCase):
         self.assertEqual(cli._typed_words(["-p", "SLUG", "task", "finish", "T-1"]), ["task", "finish", "T-1"])
         self.assertEqual(cli._typed_words(["task", "finish", "--project", "SLUG", "T-1"]), ["task", "finish", "T-1"])
         self.assertIn("--audit", cli.usage_example("task finish"))
-        self.assertIn("<how the audits ran>", cli.usage_example("task finish"))  # a placeholder, not a ready audit
+        self.assertNotIn("<", cli.usage_example("task finish"))  # a filled-in call, not a placeholder (round 1)
 
 
 if __name__ == "__main__":
