@@ -1032,6 +1032,86 @@ class StateEnvAsk(ForemanTestCase):
                 if asks:
                     self.assertIn(g._RUNNER_REWRITE, got, cmd)
 
+    def test_a_mention_that_only_reads_the_runner_or_runs_it_through_sampo_passes(self):
+        """T-8041: 18 lane commands in 7 hours asked as a rewrite of run.py, though each other mention only read it (a
+        grep or tail operand, a grep -v "^run.py" pattern filtering the runner's own output) or ran it again through
+        sampo task evidence|prove --run "…". A mention in a plain read (grep, cat, head, tail, wc with no redirect, no
+        expansion, no unsafe grep option) or in a --run value that only runs the runner is no rewrite; any other shape,
+        a redirect onto run.py, a pipe into xargs or a shell, an alias, a substitution, still asks."""
+        import tempfile
+        r = "python3 plugin/tests/run.py test_x"
+        passes = (f"{r} 2>&1 | grep -v \"^run.py\"",
+                  f"timeout 900 {r} 2>&1 | grep -E \"^(FAIL|ERROR)|run.py: \" | head -30 | cut -c1-300",
+                  f"grep -n \"foo\" plugin/tests/run.py plugin/tests/helpers.py | head -20; echo ---; timeout 300 {r} 2>&1 | tail -40",
+                  f"FOREMAN_NO_TEST_CACHE=1 timeout 500 {r} 2>&1 | grep -v '^run.py$' | tail -80",
+                  f"sampo task evidence T-1 --step 2 --run \"{r} -k Y\" 2>&1 | tail -2; timeout 900 {r} 2>&1 | tail -4",
+                  f"sampo task prove T-1 --run \"{r}\" 2>&1; echo \"PROVE=$?\"; {r}; echo \"SUITE=$?\"",
+                  f"{r} 2>&1 | tail -3 && sampo task evidence T-1 --step 2 --run \"FOREMAN_NO_TEST_CACHE=1 {r}\"",
+                  f"cat plugin/tests/run.py | wc -l; {r}",
+                  f"sampo task evidence T-1 --step 2 --expect-fail --timeout 60 --run \"{r}\" 2>&1 | tail -2; {r}",
+                  f"sampo task prove T-1 --ac=1 --vacuous --run \"{r}\"; {r}")
+        asks = (f"grep x plugin/tests/run.py > plugin/tests/run.py; {r}",
+                f"grep x plugin/tests/run.py >plugin/tests/run.py; {r}",
+                f"grep x plugin/tests/run.py 2>plugin/tests/run.py; {r}",
+                f"grep -l x plugin/tests/run.py | xargs sed -i s/a/b/; {r}",
+                f"grep x plugin/tests/run.py | sh; {r}",
+                f"cat plugin/tests/run.py | tee plugin/tests/run.py; {r}",
+                f"sed -i s/a/b/ plugin/tests/run.py; {r}",
+                f"grep --save-config=plugin/tests/run.py x; {r}",
+                f"grep --filter=x plugin/tests/run.py; {r}",
+                f"grep run.p''y x; echo >> plugin/tests/run.py; {r}",
+                f"echo $(grep x plugin/tests/run.py) >> plugin/tests/run.py; {r}",
+                f"grep \"$(echo x >> plugin/tests/run.py)\" plugin/tests/run.py; {r}",
+                f"grep `echo x >> plugin/tests/run.py` plugin/tests/run.py; {r}",
+                f"alias grep='sed -i s/a/b/'; grep x plugin/tests/run.py; {r}",
+                f"shopt -s expand_aliases\nalias grep=tee\ngrep plugin/tests/run.py\n{r}",
+                f"PATH=/tmp/x; grep x plugin/tests/run.py; {r}",
+                f"grep x plugin/tests/run.py; echo x >> plugin/tests/ru''n.py; {r}",
+                f"sampo task evidence T-1 --step 1 --run \"echo x >> plugin/tests/run.py\"; {r}",
+                f"sampo task evidence T-1 --step 1 --run \"grep x plugin/tests/run.py > plugin/tests/run.py\"; {r}",
+                f"sampo task finish T-1 --run \"{r}\"; echo x >> plugin/tests/run.py; {r}",
+                f"sampo task evidence T-1 --run \"{r}\" --run \"cp /tmp/e plugin/tests/run.py\"; {r}",
+                f"sampo task prove T-1 --run=\"{r}\" --run=\"cp /tmp/e plugin/tests/run.py\"; {r}",
+                f"sampo task evidence T-1 --run \"{r}\" --run=\"cp /tmp/e plugin/tests/run.py\"; {r}",
+                # only the flags known not to run anything pass: --bench, --same, --run-file run a command too
+                f"sampo task evidence T-1 --run \"{r}\" --bench \"cp /tmp/e plugin/tests/run.py\"; {r}",
+                f"sampo task evidence T-1 --run \"{r}\" --bench=\"cp /tmp/e plugin/tests/run.py\"; {r}",
+                f"sampo task prove T-1 --run \"{r}\" --same \"cp /tmp/e plugin/tests/run.py\"; {r}",
+                f"sampo task evidence T-1 --run \"{r}\" --be \"cp /tmp/e plugin/tests/run.py\"; {r}",
+                f"sampo task evidence T-1 --run \"{r}\" --run-file plugin/tests/run.py; {r}",
+                f"sampo task evidence T-1 --step \"cp /tmp/e plugin/tests/run.py\" --run \"{r}\"; {r}",
+                f"grep x plugin/tests/run.py <<EOF\nx\nEOF\necho >> plugin/tests/run.py\n{r}",
+                f"grep x $V plugin/tests/run.py; {r}")
+        for cmd, want in [(c, False) for c in passes] + [(c, True) for c in asks]:
+            with tempfile.TemporaryDirectory() as d:
+                got = self._lane_asks(d, self.RUNNER, cmd)
+                self.assertEqual(bool(got), want, (cmd, got))
+                if want:
+                    self.assertIn(g._RUNNER_REWRITE, got, cmd)
+
+    def test_a_cd_to_a_written_path_keeps_the_runner(self):
+        """T-8041: after any cd a relative run.py was no runner, so cd <lane> && python3 plugin/tests/run.py (35 lane
+        commands in 7 hours) read run.py as a script that sets TMPDIR and imports Sampo, and asked. A cd to a written
+        absolute path keeps the runner when run.py is the runner both there and where the command starts (the cd may
+        fail); a cd whose target the text does not spell still asks, and so does a target whose run.py sets a name."""
+        import tempfile
+        from unittest import mock
+        r = "python3 plugin/tests/run.py test_x"
+        for runner, tail, want in ((self.RUNNER, r, False), (self.RUNNER, f"timeout 900 {r} 2>&1 | grep -v \"^run.py\"", False),
+                                   (self.RUNNER + "env['HOME'] = '/x'\n", r, True)):
+            with tempfile.TemporaryDirectory() as d:
+                repo, wt = self._worktree(d, runner)
+                with mock.patch.object(g, "__file__", os.path.join(repo, "plugin", "lib", "fmguard.py")):
+                    got = g.state_env_run(f"cd {wt} && {tail}", cwd=repo)
+                self.assertEqual(bool(got), want, (runner, tail, got))
+                if want:
+                    self.assertIn(g._RUNNER_UNPLAIN, got)
+        for cmd in ("cd \"$X\" && " + r, "cd && " + r, "cd - && " + r, "pushd /x && " + r):
+            with tempfile.TemporaryDirectory() as d:
+                repo, wt = self._worktree(d, self.RUNNER)
+                with mock.patch.object(g, "__file__", os.path.join(repo, "plugin", "lib", "fmguard.py")):
+                    self.assertTrue(g.state_env_run(cmd, cwd=repo), cmd)
+
     def test_a_script_that_runs_the_runner_counts_its_own_mentions(self):
         """T-7801 security review: runs found in a script the command walks counted, their mentions did not, so echo … >>
         plugin/tests/run.py; bash s.sh (s.sh running the runner) ran a text nobody read. A script's mentions count too; a

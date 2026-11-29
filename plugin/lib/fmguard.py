@@ -8551,7 +8551,12 @@ def _state_walk(cmd, facts, depth):
                 targets = args[:1]
             for a in targets:
                 _state_setter_word(facts, a)
-        if name in ("cd", "pushd", "popd") or any(_moves_dir(w) for w in dropped):
+        if name == "cd" and not dropped and len(args) == 1 and _static_abs(args[0]) and "cwds" in facts:
+            # T-8041: cd /abs/wt && python3 plugin/tests/run.py: a static absolute cd names the one folder a relative
+            # runner path is read from next, unless the cd fails; so the runner is judged from both folders (each must
+            # find the runner, each text plain) rather than refused as unreadable
+            facts["cwds"].append(os.path.normpath(args[0]))
+        elif name in ("cd", "pushd", "popd") or any(_moves_dir(w) for w in dropped):
             facts["moved"] = True  # a relative path after this is no longer read from the cwd the hook was given
         # T-5379 adversary review: a python setting (PYTHONPATH loads a module before the runner's own imports) set in the
         # command or inherited makes the runner load code that is not Sampo's, so the exemption needs none (T-1204's rule)
@@ -8559,15 +8564,16 @@ def _state_walk(cmd, facts, depth):
         # missed PYTHONPYCACHEPREFIX; _PY_PATH_VARS stays as smith.WORKER_LOADS' names)
         py_set = any(_py_loads(w.partition("=")[0]) or w.partition("=")[0] == "PATH" for w in dropped) or any(
             _py_loads(k) and os.environ.get(k) for k in os.environ)
-        real = None if py_set else _runner_path(argv, facts["cwd"], facts["moved"])
+        reals = [] if py_set else [_runner_path(argv, c, facts["moved"]) for c in (facts.get("cwds") or [facts["cwd"]])]
+        real = reals[0] if reals and all(reals) else None  # T-8041: found from every folder a cd may have left it in
         if real:  # the test runner gives each class its own home
             facts["runner"] = True
             facts["a"].intersection_update(a_before)  # its own words are no Rule A set (the runner alone passes it)
             # T-7801 round 2: a generic name set on it (HOME=/x python3 plugin/tests/run.py) moves where its Sampo imports
             # read, as a state name does: it asks (TMPDIR passes: the runner sets each class's own)
             facts["a"] |= {m.group(1) for w in dropped if "=" in w for m in [_GEN_SET.match(w)] if m} - {"TMPDIR"}
-            if not _plain_runner(real):  # an edit that sets a name, or a text not read whole (unreadable, a FIFO, past
-                facts["a"].add(_RUNNER_UNPLAIN)  # _STATE_SCRIPT_MAX): its Sampo imports may read another state
+            if not all(_plain_runner(r) for r in set(reals)):  # an edit that sets a name, or a text not read whole
+                facts["a"].add(_RUNNER_UNPLAIN)  # (unreadable, a FIFO, past _STATE_SCRIPT_MAX): its Sampo imports may read another state
             key = (cmd, tuple(argv))  # each runner run, counted per text it sits in: a text walked twice (a trap's text,
             # walked again inside each script and body) counts once; the command's, a substitution's and a script's are
             # each their own (T-7801 security review round 2). The rest of a text after <( repeats commands the text's
@@ -8746,6 +8752,227 @@ def _runner_code(name, args, i):
 
 _FUNC_DEF = lazy(r"(?:^|[\s;&|(])(?:function\s+\w|\w+\s*\(\s*\))")  # a shell function: its body runs when called
 
+_STATIC_BAD = frozenset("$`*?[]{}~")
+
+
+def _static_abs(w):
+    """T-8041: an absolute folder spelled with no expansion, glob or brace (cd's one argument, already unquoted)."""
+    return w.startswith("/") and not (set(w) & _STATIC_BAD)
+
+
+# T-8041: the words that may stand beside the test runner in one command without changing what it runs (they read,
+# count or print, and write no file): a pipeline's readers, echo, a static cd, sampo's own evidence or prove --run
+_RRO_READERS = frozenset(("grep", "egrep", "fgrep", "cat", "head", "tail", "wc", "cut"))
+_RRO_GREPS = frozenset(("grep", "egrep", "fgrep"))  # grep here may be ugrep: --filter runs commands, --save-config, ---FILE,
+_GREP_LONG = frozenset((  # --pager, --view and -Q open other programs; only these options are read
+    "include", "exclude", "exclude-dir", "color", "colour", "line-number", "count", "invert-match",
+    "files-with-matches", "ignore-case", "recursive", "extended-regexp", "fixed-strings", "no-filename",
+    "with-filename", "quiet", "silent", "word-regexp", "only-matching", "max-count", "context", "after-context",
+    "before-context", "regexp", "text", "null", "perl-regexp"))
+_READS_STOP = lazy(r"<<|\b(?:alias|hash|enable|shopt|function|eval|source|exec|BASH_ENV|PATH)\b")
+_DUP_REDIR = lazy(r"\d?>&\d$")
+_PIPE_STATUS = lazy(r"\$\?|\$\{PIPESTATUS\[\d+\]\}")
+_FM_SET = lazy(r"FOREMAN_[A-Z0-9_]*=")
+_RAW_BAD = frozenset("<>(){}$`*?[]\\&;|!")  # unquoted: a redirect, group, expansion, glob or escape
+_DQ_BAD = frozenset("$`")  # inside "…": an expansion
+
+
+def _raw_segments(text):
+    """T-8041: text cut, quote-aware, into its pipelines (at a newline, ;, &&, || or a lone &), each the list of its
+    elements' raw texts (at | and |&); 2>&1 stays one word. None when a quote is left open or an unquoted $'…' appears
+    ('^run.py$' is a plain single-quoted pattern)."""
+    out, pipe, cur, q, i = [], [], [], None, 0
+    while i < len(text):
+        ch = text[i]
+        if q is None and text[i:i + 2] in ("$'", '$"'):  # an ANSI-C or locale quote: read by no rule here
+            return None
+        if q == "'":
+            q = None if ch == "'" else q
+        elif q == '"':
+            if ch == "\\":
+                cur.append(text[i:i + 2])
+                i += 2
+                continue
+            q = None if ch == '"' else q
+        elif ch in "'\"":
+            q = ch
+        elif ch == "\\":
+            cur.append(text[i:i + 2])
+            i += 2
+            continue
+        elif text[i:i + 2] in ("&&", "||") or ch in "\n;" or (
+                ch == "&" and (i == 0 or text[i - 1] not in "<>") and text[i + 1:i + 2] != ">"):
+            pipe.append("".join(cur))
+            out.append(pipe)
+            pipe, cur = [], []
+            i += 2 if text[i:i + 2] in ("&&", "||") else 1
+            continue
+        elif ch == "|":
+            pipe.append("".join(cur))
+            cur = []
+            i += 2 if text[i:i + 2] == "|&" else 1
+            continue
+        cur.append(ch)
+        i += 1
+    if q:
+        return None
+    pipe.append("".join(cur))
+    out.append(pipe)
+    out = [[s.strip() for s in p] for p in out]
+    return [p for p in out if p != [""]]
+
+
+def _raw_words(seg):
+    """T-8041: one element's words, each (its raw text, its shlex reading), or None when its text can't be read so."""
+    raw, cur, q, i = [], [], None, 0
+    while i < len(seg):
+        ch = seg[i]
+        if q is None and ch in " \t":
+            if cur:
+                raw.append("".join(cur))
+                cur = []
+            i += 1
+            continue
+        if q is None and ch in "'\"":
+            q = ch
+        elif q == ch:
+            q = None
+        elif ch == "\\" and q != "'":
+            cur.append(seg[i:i + 2])
+            i += 2
+            continue
+        cur.append(ch)
+        i += 1
+    if q:
+        return None
+    if cur:
+        raw.append("".join(cur))
+    try:
+        return [(w, (shlex.split(w) or [""])[0]) for w in raw]
+    except ValueError:
+        return None
+
+
+# T-8041: the sampo task evidence|prove flags that run nothing (each value a plain number or id); every other flag,
+# --bench, --same, --run-file or an argparse abbreviation of one, may run a command and voids the reads-only waiver
+_WAIVER_VALUE_FLAGS = frozenset({"--step", "--ac", "--timeout", "--repeat", "--under", "--max"})
+_WAIVER_BOOL_FLAGS = frozenset({"--inconclusive", "--expect-fail", "--background", "--vacuous", "--hunks"})
+_WAIVER_VALUE = re.compile(r"[A-Za-z0-9][\w.:-]*")  # a value flag's number or id; a command-shaped value asks
+
+
+def _plain_word(w):
+    """T-8041: a raw word with no expansion, redirect, group, glob or escape outside single quotes."""
+    q, i = None, 0
+    while i < len(w):
+        ch = w[i]
+        if q == "'":
+            q = None if ch == "'" else q
+        elif q == '"':
+            if ch == "\\":
+                if set(w[i:i + 2]) & _DQ_BAD:
+                    return False
+                i += 2
+                continue
+            if ch in _DQ_BAD:
+                return False
+            q = None if ch == '"' else q
+        elif ch in "'\"":
+            q = ch
+        elif ch in _RAW_BAD:
+            return False
+        i += 1
+    return q is None
+
+
+def _grep_args_read(words):
+    """T-8041: a grep-family reader's options are only the read ones (no -Q, ---FILE, --filter, --save-config, --pager,
+    a bare -- that would make an option look like a pattern)."""
+    for w in words:
+        if w == "--" or w.startswith("---"):
+            return False
+        if w.startswith("--"):
+            if w[2:].partition("=")[0] not in _GREP_LONG:
+                return False
+        elif w.startswith("-") and len(w) > 1 and (not re.fullmatch(r"-[A-Za-z0-9]+", w) or "Q" in w):
+            return False
+    return True
+
+
+def _runner_reads_only(cmd, facts, depth=0):
+    """T-8041: every command in cmd only reads the test runner's text or runs it: the runner itself (FOREMAN_* settings,
+    timeout N and a 2>&1 at most), a pipeline of readers after it, echo, a static absolute cd, and sampo task evidence or
+    prove --run of a text that passes the same test. Nothing here can write run.py before the runner reads it, so the
+    command's other mentions of run.py are reads (T-7801's rewrite check need not ask). Fails closed: a heredoc, function,
+    alias, eval, source, exec, PATH or BASH_ENV anywhere, an expansion, redirect, glob or group, or any other program."""
+    if depth > 2 or _READS_STOP.search(cmd) or _FUNC_DEF.search(cmd):
+        return False
+    pipes = _raw_segments(_strip_comments(cmd))
+    if pipes is None:
+        return False
+    for pipe in pipes:
+        for k, seg in enumerate(pipe):
+            words = _raw_words(seg)
+            if not words or not _reads_only_seg(words, k, facts, depth):
+                return False
+    return True
+
+
+def _reads_only_seg(words, k, facts, depth):
+    """T-8041: one pipeline element of _runner_reads_only (k its place in the pipeline: only a reader follows a pipe)."""
+    head = words[0][1]
+    if head in _RRO_READERS:
+        return all(_plain_word(w) for w, _ in words) and (head not in _RRO_GREPS or _grep_args_read([v for _, v in words[1:]]))
+    if k:
+        return False
+    if head in ("sampo", "fm") and len(words) > 3 and words[1][1] == "task" and words[2][1] in ("evidence", "prove"):
+        run, i = None, 3
+        while i < len(words):
+            w, v = words[i]
+            if (v == "--run" or v.startswith("--run=")) and run is not None:
+                return False  # argparse keeps the last --run: a second value is what runs, never the one judged here
+            if v == "--run" and i + 1 < len(words):
+                run, i = words[i + 1][1], i + 2
+                continue
+            if v.startswith("--run="):
+                run = v[len("--run="):]
+            elif _DUP_REDIR.fullmatch(w):
+                pass
+            elif not _plain_word(w):
+                return False
+            elif v.startswith("-"):  # only flags known to run nothing; --bench, --same, --run-file, an abbreviation all run
+                name, eq, val = v.partition("=")
+                if name in _WAIVER_VALUE_FLAGS and eq:
+                    if not _WAIVER_VALUE.fullmatch(val):
+                        return False
+                elif name in _WAIVER_VALUE_FLAGS:
+                    if (i + 1 >= len(words) or not _plain_word(words[i + 1][0])
+                            or not _WAIVER_VALUE.fullmatch(words[i + 1][1])):
+                        return False
+                    i += 1
+                elif eq or name not in _WAIVER_BOOL_FLAGS:
+                    return False
+            i += 1
+        return run is not None and _runner_reads_only(run, facts, depth + 1)
+    if head == "echo":
+        return all(_plain_word(_PIPE_STATUS.sub("", w)) for w, _ in words)
+    if head == "cd":
+        return len(words) == 2 and _plain_word(words[1][0]) and _static_abs(words[1][1])
+    argv = []
+    for w, v in words:  # FOREMAN_X=1 timeout 900 python3 plugin/tests/run.py … 2>&1
+        if _DUP_REDIR.fullmatch(w):
+            continue
+        if not _plain_word(w):
+            return False
+        argv.append(v)
+    while argv and _FM_SET.match(argv[0]):
+        argv.pop(0)
+    if len(argv) > 2 and argv[0] == "timeout" and argv[1].isdigit():
+        argv = argv[2:]
+    if not argv or not any(os.path.basename(v) == "run.py" for v in argv[1:]):
+        return False
+    reals = [_runner_path(argv, c, facts["moved"]) for c in (facts.get("cwds") or [facts["cwd"]])]
+    return all(reals) and all(_plain_runner(r) for r in set(reals))
+
 
 def state_env_run(cmd, cwd=None):
     """T-5379 (slice B of T-5372), revised T-5547 round 6: whether a Bash command moves where Sampo reads its state, so
@@ -8761,6 +8988,7 @@ def state_env_run(cmd, cwd=None):
         facts["later"].append(cmd)  # text is judged as one (the walk below reads the same text too)
     try:
         facts["cwd"] = facts["cwd"] or os.getcwd()
+        facts["cwds"] = [facts["cwd"]]
         _state_walk(cmd, facts, 0)
     except Exception:  # an odd command: the text as a quote-blind scan reads it, with every name it sets
         facts["other"] = True
@@ -8773,7 +9001,10 @@ def state_env_run(cmd, cwd=None):
     # (echo … >> plugin/tests/run.py; python3 plugin/tests/run.py, a cp, tee, sed -i or heredoc onto it) may run a text
     # nobody read: it asks. A glob or a variable spelling the path is the residual _plain_runner names (lane code unread)
     # A script the command runs counts its own mentions (echo … >> plugin/tests/run.py; bash s.sh, s.sh running the runner)
-    if facts["runner"] and cmd.count("run.py") + sum(facts["mentions"].values()) > sum(facts["runners"].values()):
+    # T-8041: a mention in the command's own text that only reads the runner (grep, cat, tail of the output; a sampo task
+    # evidence or prove --run that runs it) passes; a mention from a script it runs still counts
+    if facts["runner"] and cmd.count("run.py") + sum(facts["mentions"].values()) > sum(facts["runners"].values()) and not (
+            sum(facts["mentions"].values()) == 0 and _runner_reads_only(cmd, facts)):
         facts["a"].add(_RUNNER_REWRITE)
     if facts["runner"]:  # T-7801 security review: export HOME=/x; or a bare HOME=/x; before the runner outlives that
         # command and moves where the runner's Sampo imports read: it asks. Round 2: a nested body or script (bash -c
