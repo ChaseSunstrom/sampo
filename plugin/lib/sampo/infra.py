@@ -216,7 +216,7 @@ def touched(p, b):
     may be a folder in it)."""
     from sampo import map as smap
     top = c.git_root(p.root)
-    base = c.task_base(p.root, b) if top else None
+    base = c.lane_base(p.root, b) if top else None  # T-7297: a lane that merged trunk: its own change only
     prefix = os.path.relpath(p.root, top).replace(os.sep, "/") if top else "."
     return [f[len(prefix) + 1:] if prefix != "." and f.startswith(prefix + "/") else f
             for f in (smap.changed(p.root, base) if base else [])]

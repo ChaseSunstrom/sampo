@@ -1225,7 +1225,7 @@ def cmd_task(args):
         owed = c.owes_close_fields(ptier, pre.tier)
         # T-6026: the docs the task touched are its own changes since its start (a lane commits them), and the impact
         # text keeps the path each bare name resolved to
-        drift, notes, impact = sdocs.check_docs(p.root, pre.section("Docs impact"), c.task_base(p.root, pre)) \
+        drift, notes, impact = sdocs.check_docs(p.root, pre.section("Docs impact"), c.lane_base(p.root, pre)) \
             if owed else ([], [], None)
 
         lesson = c.plain(args.lesson or "").strip()
@@ -2983,7 +2983,7 @@ def _closed(p, tid):
 def _landed(p, b):
     """T-0956: the close's last line: where the task's own files ended up — committed (sha, pushed or not) or not.
     Another task's files are left out, as the commit leaves them out; git that can't answer says unknown."""
-    base = c.task_base(p.root, b) if c.git_root(p.root) else None
+    base = c.lane_base(p.root, b) if c.git_root(p.root) else None  # T-7297: a lane that merged trunk: its own change only
     if not base:
         return "Landed: unknown (no git start point on record)"
     changed = _own_view(p, b, base).files  # T-4632: a task the trunk holds is judged by its own landing, as the scope check is
@@ -3092,7 +3092,7 @@ def _task_tier(p, b, touches, diff):
 def _task_view(p, b):
     """_task_files' three, and the diff text (None when it can't be read): the one read of the task's own change."""
     touches, gone = c.task_touches(p, b.id), set()
-    base = c.task_base(p.root, b) if c.git_root(p.root) else None
+    base = c.lane_base(p.root, b) if c.git_root(p.root) else None  # T-7297: a lane that merged trunk: its own change only
     tip = _merged_lane_tip(p, b) if base else None
     lo, hi = _lane_merge(p, base, tip) if tip else (base, None)
     # T-3968: a lane already merged is judged on its own commits (the span); later merges by others aren't its change.
@@ -3146,7 +3146,7 @@ def _owed_companions(p, b, outside):
     """T-4080: the files in outside that a file the task's scope names and the task added is owed, by how earlier files
     of its shape were added (sampo shape: its fm alias, test, MASTER.md line; with MASTER.md its docs/map shards):
     adding the file adds them. T-3273, T-3275, T-3276 and T-3285 were left for hand closes for them."""
-    base = c.task_base(p.root, b)
+    base = c.lane_base(p.root, b)  # T-7297: a lane that merged trunk: its own change only
     named = [s for s in b.meta.get("scope") or [] if not any(ch in s for ch in "*?[")]
     if not base or not named:
         return set()
@@ -3344,7 +3344,7 @@ def _done_only_gaps(p, b, args, ptier=None):
     gaps = []
     if c.owes_close_fields(ptier or c.ptier_now(b)[0], b.tier):  # T-5715: normal and risky only
         impact = c.redact(args.docs) if args.docs else b.section("Docs impact")
-        gaps += sdocs.task_docs(p.root, impact, c.task_base(p.root, b))[0]  # T-6026: the same base as fm task done
+        gaps += sdocs.task_docs(p.root, impact, c.lane_base(p.root, b))[0]  # T-6026: the same base as fm task done
     return gaps + _child_gaps(p, b) + _kind_gaps(b, c.first_touch(p, b.id))
 
 
@@ -3352,7 +3352,7 @@ def _self_docs_gaps(p, b):
     """CLEAN T-0764: a close that touches fmcli.py or plugin/skills must leave Sampo's own docs naming real commands
     and skills (fm doctor's self docs check), so the close is refused, not caught later."""
     from sampo import doctor
-    base = c.task_base(p.root, b) if c.git_root(p.root) else None  # T-4635: the task's own change, not base..tree
+    base = c.lane_base(p.root, b) if c.git_root(p.root) else None  # T-7297: a lane that merged trunk: its own change only
     if not base or not any(f == "plugin/lib/sampo/cli.py" or f.startswith("plugin/skills/")
                            for f in _own_view(p, b, base).files):
         return []
@@ -3369,7 +3369,7 @@ def _proved_gaps(p, b, then=()):
             globs = [x.strip() for x in f if x.strip() and not x.lstrip().startswith("#")]
     except OSError:
         return []
-    base = c.task_base(p.root, b) if globs and b.type != "FIX" and c.git_root(p.root) else None
+    base = c.lane_base(p.root, b) if globs and b.type != "FIX" and c.git_root(p.root) else None  # T-7297
     mine = _own_view(p, b, base).files if base else []  # T-4635: the task's own change, not base..tree
     mine = sorted(set(mine) - set(_theirs(p, b, mine)))  # T-2791: other lanes' merges aren't this task's change
     hit = sorted(x for x in mine if any(fnmatch.fnmatch(x, g) for g in globs))
@@ -3381,7 +3381,7 @@ def _proved_gaps(p, b, then=()):
 def _file_map_gaps(p, b):
     """T-1179: a close that adds a plugin/<entry> MASTER.md's file map doesn't list is refused, not left for release-check."""
     from sampo import doctor
-    base = c.task_base(p.root, b) if c.git_root(p.root) else None
+    base = c.lane_base(p.root, b) if c.git_root(p.root) else None  # T-7297: a lane that merged trunk: its own change only
     master = os.path.join(p.root, "MASTER.md")
     if not base or not os.path.exists(master):
         return []
@@ -3403,7 +3403,7 @@ def _tests_only_gaps(p, b):
     verb = b.meta.get("tests_only")
     if not verb or b.meta.get("rival_at") or os.environ.get("FOREMAN_NO_RIVAL", "0") not in ("", "0"):
         return []
-    base = c.task_base(p.root, b) if c.git_root(p.root) else None
+    base = c.lane_base(p.root, b) if c.git_root(p.root) else None  # T-7297: a lane that merged trunk: its own change only
     if not base:  # fail closed: a claim the close can't check is not one it may wave through
         return [f"its plan was let through as test-only despite the one-way word {verb!r}, but the close could not read "
                 f"what it changed (no git root or start point): a cold rival read first (sampo second rival {b.id})"]
@@ -3569,7 +3569,7 @@ def _commit_task(p, b, message, dry=False, stack=False, check=None, with_=None):
     from sampo import map as smap
     import subprocess
     message = c.redact_local(message)  # T-5033: the commit lands in the repo's history; strict, and the dry check before the close refuses on an unreadable list
-    base = c.task_base(p.root, b) if c.git_root(p.root) else None
+    base = c.lane_base(p.root, b) if c.git_root(p.root) else None  # T-7297: a lane that merged trunk: its own change only
     if not base:
         if dry:
             return
@@ -4970,7 +4970,7 @@ def _not_verified(p, b, files):
 def _tier_drift(p, b, files):
     """T-0488: the diff's size against the planned tier (S: a few files and lines; M: up to a large batch), so the
     next plan of this kind is sized from what it really took."""
-    base = c.task_base(p.root, b) if files and c.git_root(p.root) else None
+    base = c.lane_base(p.root, b) if files and c.git_root(p.root) else None  # T-7297: its own change on a lane
     if not base:
         return None
     view = _own_view(p, b, base, changed=())  # T-4635: the task's own landing's lines, not base..tree's
@@ -10017,7 +10017,7 @@ def cmd_audit(args):
     b = need_brief(p, args.id)
     if getattr(args, "forge", False):  # T-0652: try to break the checks before trusting them
         return _forge_brief(p, b, args)
-    base = args.base or c.task_base(p.root, b)
+    base = args.base or c.lane_base(p.root, b)  # T-7297: the audit's diff is the lane's own change
     if not base:
         raise UsageError(f"{b.id} has no start commit on record (focused before sampo kept one): "
                          f"sampo audit prep {b.id} --base <rev>")

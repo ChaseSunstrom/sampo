@@ -1899,11 +1899,29 @@ def lane_base(root, b):
     from where it left the main checkout's branch, not HEAD, which would count nothing as changed."""
     start, main = b.meta.get("base"), main_worktree(root)
     tip = _git(main, "rev-parse", "HEAD", timeout=10).strip() if main else ""
+    head = _git(root, "rev-parse", "HEAD", timeout=10).strip()
     mb = _git(root, "merge-base", "HEAD", tip, timeout=10).strip() if tip else ""
     if mb and start and mb != start and _git(root, "merge-base", "--is-ancestor", start, mb, timeout=10,
                                              proc=True).returncode == 0:
-        return mb
+        if mb != head:
+            return mb
+        # T-7297: the lane's HEAD is main's ancestor (landed), so the merge-base is HEAD itself: the trunk point its
+        # landing merge brought it up to is where its own changes start, not the task's start (trunk's commits)
+        landed = _landed_base(root, head, tip)
+        if landed:
+            return landed
     return task_base(root, b) or mb or None  # T-4908: no start left (none recorded, or pruned): the merge-base
+
+
+def _landed_base(root, head, tip):
+    """T-7297: the trunk point a landed lane merged from: the merge-base of its HEAD and the first parent of the merge
+    that landed it on main (the merge whose second parent is HEAD). None when no merge landed it (a fast-forward)."""
+    for line in _git(root, "rev-list", "--merges", "--parents", "--ancestry-path", f"{head}..{tip}",
+                     timeout=30).splitlines():
+        sha, *parents = line.split()
+        if len(parents) == 2 and parents[1] == head:
+            return _git(root, "merge-base", head, parents[0], timeout=10).strip() or None
+    return None
 
 
 def merged_in(root, b):
@@ -1961,7 +1979,7 @@ def audit_tree_past_merges(p, b, tree):
     trees = {tree}
     touched = set(task_touches(p, b.id))
     merged = set(merged_in(p.root, b)) - touched
-    base = task_base(p.root, b)
+    base = lane_base(p.root, b)  # T-7297: a lane that merged trunk: trunk's files since the start are not the lane's
     # the uncommitted working files (edited or untracked, against HEAD): a file a script wrote in the lane without a
     # recorded touch is still the task's own change. A commit already on HEAD is not (another lane's close lives there)
     dirty = None

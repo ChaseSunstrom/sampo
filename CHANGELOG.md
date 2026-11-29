@@ -20,6 +20,7 @@
 - The lane pilot's fix session can now edit a lane whose task is blocked, so fix rounds on recovered or parked lanes commit their work (T-7309).
 - Tests: the smith survey test expects the read-only card tool too (a card call in a read-only run is allowed only for read cards) (T-6712).
 - Lands no longer stop with 'the repo-shape run of the base has no verdict' when only the live gate's extra scans are red, and the tests a lane's changed files map to now really run in the live gate (they were skipped as 'no such module') (T-7756).
+- Close gates judge a lane's own change after it merged trunk: a landed lane reads from the trunk point its landing merge brought it up to (T-7297).
 - Review briefs cap past findings and past nits by size; audit prep refuses non-T-NNNN ids; lanes read git archives through the capped reader (T-6832).
 - Plan gate: '35. 2) do less' no longer drops option 2; a number or letter's full stop no longer eats the space the next option marker needs (T-6825).
 - A returned lane still at its returned tip with a clean tree, or with its task closed in the lane, is finished at once: the trailers' amend no longer makes it wait 30 min, and the pilot gate asks at quiet 0 like the accept and the land, so it stops refusing finished lanes as 'not awaiting a merge' (T-7510).

@@ -1,5 +1,6 @@
 """T-1117: Foreman keeps the suite green itself. A close runs the tests linked to what it changed and refuses a new
-failure; a red full-gate run becomes one urgent baseline task; full runs start in the background after closes."""
+failure; a red full-gate run becomes one urgent baseline task; full runs start in the background after closes.
+reruns: python3 plugin/tests/run.py test_close_gates test_accept_check test_ptier_audits (MergedTrunkLaneGates needs test_close_gates named in the AC)"""
 import inspect
 import json
 import os
@@ -11,8 +12,11 @@ import unittest
 from unittest import mock
 
 from helpers import ForemanTestCase, valid_m_plan
+from test_lane_train import TrainCase
 
+from sampo import cli
 from sampo import core as c
+from sampo import doctor
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SRC = "def add(a, b):\n    return a + b\n"
@@ -907,6 +911,185 @@ class GateEvidence(ForemanTestCase):
         self.assertLessEqual(len(gates[2]), 60)
         self.assertNotIn("\x1b", gates[2])
         self.assertFalse(hasattr(c, "close_gate_id"), "the text guess is gone")
+
+
+class MergedTrunkLaneGates(TrainCase):
+    """T-7297: a lane that merged trunk is judged by its close gates on its own change. task_base is where the task
+    started, so trunk's commits since then read as the lane's; lane_base is the merge-base with trunk, and the gates
+    that diff from the task's start must read from it."""
+
+    def merged_lane(self, tid, trunk_file, trunk_text):
+        """Trunk moves (trunk_file), then the lane merges trunk. Returns the lane's project and its brief."""
+        lane = c.find_brief(c.find_project(self.repo), tid).meta["lane"]
+        path = os.path.join(self.repo, trunk_file)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as f:
+            f.write(trunk_text)
+        self.git("add", trunk_file)
+        self.git("commit", "-qm", f"trunk: {trunk_file}")
+        subprocess.run(["git", "-C", lane, "merge", "-q", "--no-ff", "-m", "merge main", "main"], check=True,
+                       capture_output=True)
+        lp = c.find_project(lane)
+        return lp, c.find_brief(lp, tid)
+
+    def test_the_own_change_leaves_out_the_files_trunk_changed_after_the_start(self):
+        tid = self.lane(1, "lane1.txt")
+        lp, b = self.merged_lane(tid, "trunk/t.txt", "trunk\n")
+        files = cli._own_view(lp, b, c.lane_base(lp.root, b)).files  # the base the closing gates read from
+        self.assertIn("lane1.txt", files)
+        self.assertNotIn("trunk/t.txt", files, "trunk's file is not the lane's change")
+
+    def test_the_tests_only_gate_judges_the_lanes_tests_not_trunks_code(self):
+        tid = self.lane(1, "tests/test_lane1.py")  # the lane's own change: a test file
+        lp, b = self.merged_lane(tid, "calc.py", "X = 1\n")
+        b.meta["tests_only"] = "fix"  # the plan let the change through as test-only
+        c.save_brief(lp, b)
+        with mock.patch.dict(os.environ, {"FOREMAN_NO_RIVAL": "0"}):  # the gate is off when the env says so
+            self.assertEqual(cli._tests_only_gaps(lp, b), [])
+
+    def test_the_self_docs_gate_ignores_the_cli_change_trunk_made(self):
+        tid = self.lane(1, "lane1.txt")
+        lp, b = self.merged_lane(tid, "plugin/lib/sampo/cli.py", "# trunk\n")
+        with mock.patch.object(doctor, "check_self_docs", return_value=mock.Mock(status="FAIL", detail="stale")):
+            self.assertEqual(cli._self_docs_gaps(lp, b), [])
+
+    def test_the_self_docs_gate_still_counts_the_lanes_own_cli_change(self):
+        tid = self.lane(1, "plugin/lib/sampo/cli.py")
+        lp, b = self.merged_lane(tid, "trunk.txt", "x\n")
+        with mock.patch.object(doctor, "check_self_docs", return_value=mock.Mock(status="FAIL", detail="stale")):
+            self.assertEqual(len(cli._self_docs_gaps(lp, b)), 1)
+
+    def test_the_file_map_gate_ignores_a_plugin_entry_only_trunk_added(self):
+        self.write_master()
+        tid = self.lane(1, "lane1.txt")
+        lp, b = self.merged_lane(tid, "plugin/trunkpkg/mod.py", "x = 1\n")
+        detail = "on disk but not in the map: plugin/trunkpkg"
+        with mock.patch.object(doctor, "check_file_map", return_value=mock.Mock(status="FAIL", detail=detail)):
+            self.assertEqual(cli._file_map_gaps(lp, b), [])
+
+    def test_the_task_view_diff_leaves_out_the_files_trunk_changed(self):
+        tid = self.lane(1, "lane1.txt")
+        lp, b = self.merged_lane(tid, "trunk/t.txt", "trunk\n")
+        touches, risky, gone, diff = cli._task_view(lp, b)
+        self.assertIn("lane1.txt", diff or "")
+        self.assertNotIn("trunk/t.txt", diff or "", "trunk's file is not in the lane's diff")
+
+    def test_the_tier_drift_gate_does_not_size_a_trunk_file_as_the_lanes(self):
+        tid = self.lane(1, "lane1.txt")
+        lp, b = self.merged_lane(tid, "trunk/big.txt", "x\n" * 2000)  # a large file trunk added, not the lane
+        self.assertIsNone(cli._tier_drift(lp, b, ["lane1.txt", "trunk/big.txt"]))
+
+    def test_the_proof_gate_ignores_a_fmproved_path_only_trunk_changed(self):
+        tid = self.lane(1, "lane1.txt")
+        lp, b = self.merged_lane(tid, "trunk/t.txt", "trunk\n")
+        with open(os.path.join(lp.root, ".fmproved"), "w") as f:
+            f.write("trunk/*\n")
+        self.assertEqual(cli._proved_gaps(lp, b), [])
+
+    def test_the_infra_gate_lists_only_the_lanes_own_files(self):
+        from sampo import infra
+        tid = self.lane(1, "lane1.txt")
+        lp, b = self.merged_lane(tid, "infra/main.tf", "# trunk\n")
+        self.assertNotIn("infra/main.tf", infra.touched(lp, b), "trunk's infra file is not the lane's to validate")
+        self.assertIn("lane1.txt", infra.touched(lp, b))
+
+    def test_the_done_gate_docs_check_judges_the_lanes_own_docs_base(self):
+        tid = self.lane(1, "lane1.txt", tier="M")  # an M close owes its docs impact
+        lp, b = self.merged_lane(tid, "docs/trunk.md", "# Trunk\n")
+        from sampo import docs as sdocs
+        with mock.patch.object(sdocs, "task_docs", wraps=sdocs.task_docs) as spy:
+            cli._done_only_gaps(lp, b, mock.Mock(docs="docs/trunk.md"))
+        trunk_head = subprocess.run(["git", "-C", self.repo, "rev-parse", "main"], capture_output=True, text=True,
+                                    check=True).stdout.strip()
+        self.assertEqual(spy.call_args.args[2], trunk_head, "the docs check diffs from the trunk the lane merged")
+
+    def test_the_landed_line_names_no_trunk_file_once_the_lane_merged_trunk(self):
+        tid = self.lane(1, "lane1.txt")
+        lp, b = self.merged_lane(tid, "trunk/t.txt", "trunk\n")
+        landed = cli._landed(lp, b)
+        self.assertNotIn("trunk/t.txt", landed)
+        self.assertNotIn("unknown", landed, "the lane's start point still reads from its merge with trunk")
+
+    def test_the_done_verb_docs_check_diffs_from_the_trunk_the_lane_merged(self):
+        tid = self.lane(1, "lane1.txt", tier="M")  # an M close owes its docs impact
+        lp, b = self.merged_lane(tid, "docs/trunk.md", "# Trunk\n")
+        import contextlib
+        import io
+        from sampo import docs as sdocs
+        trunk_head = subprocess.run(["git", "-C", self.repo, "rev-parse", "main"], capture_output=True, text=True,
+                                    check=True).stdout.strip()
+        env = {"FOREMAN_HOME": self.home, "FOREMAN_INHIBITED": "1", "FOREMAN_DOCTOR_BENCH": "0",
+               "FOREMAN_DOCTOR_BUILD": "0", "FOREMAN_SENTINEL": "off"}
+        here, err = os.getcwd(), io.StringIO()
+        os.chdir(lp.root)
+        try:
+            with mock.patch.dict(os.environ, env), mock.patch.object(sdocs, "check_docs", wraps=sdocs.check_docs) as spy, \
+                    contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
+                cli.main(["task", "done", tid])
+        finally:
+            os.chdir(here)
+        self.assertTrue(spy.called, err.getvalue())
+        self.assertEqual(spy.call_args.args[2], trunk_head, "the docs check diffs from the trunk the lane merged")
+
+    def test_owed_companions_do_not_claim_a_trunk_file_for_the_lane(self):
+        tid = self.lane(1, "lane1.txt")
+        lp, b = self.merged_lane(tid, "plugin/lib/sampo/trunkmod.py", "x = 1\n")
+        self.assertEqual(cli._owed_companions(lp, b, {"plugin/lib/sampo/trunkmod.py"}), set())
+
+    def test_commit_task_commits_only_the_lanes_own_uncommitted_file(self):
+        tid = self.lane(1, "lane1.txt")
+        lp, b = self.merged_lane(tid, "trunk/t.txt", "trunk\n")
+        with open(os.path.join(lp.root, "extra.txt"), "w") as f:
+            f.write("extra\n")
+        cli._commit_task(lp, b, "lane extra")
+        files = subprocess.run(["git", "-C", lp.root, "show", "--name-only", "--format=", "HEAD"], capture_output=True,
+                               text=True, check=True).stdout.split()
+        self.assertEqual(files, ["extra.txt"])
+
+    def test_a_lane_the_trunk_already_holds_still_names_its_own_files(self):
+        """A lane merged into main with no later commit: its tip is main's ancestor, so lane_base is the tip itself,
+        and a read from it found nothing. Its own files are what the lane brought in."""
+        tid = self.lane(1, "lane1.txt")
+        subprocess.run(["git", "-C", self.repo, "merge", "-q", "--no-ff", "-m", f"Merge {tid}: lane 1", "foreman/lane1"],
+                       check=True, capture_output=True)
+        lp = c.find_project(c.find_brief(c.find_project(self.repo), tid).meta["lane"])
+        b = c.find_brief(lp, tid)
+        self.assertNotIn("no file changes", cli._landed(lp, b))
+        self.assertIn("lane1.txt", cli._task_files(lp, b)[0])
+
+    def test_a_landed_lane_names_no_trunk_file_trunk_changed_after_its_merge_with_trunk(self):
+        """The lane merged trunk, then trunk moved on, then the lane landed in main: its tip is main's ancestor, so
+        the base must still be the trunk point the lane merged, not its start (which counts trunk's commits)."""
+        tid = self.lane(1, "lane1.txt")
+        lp, b = self.merged_lane(tid, "trunk/t.txt", "trunk\n")  # lane merged trunk's first change
+        self.git("commit", "-q", "--allow-empty", "-m", "trunk: later")
+        self.git("merge", "-q", "--no-ff", "-m", f"Merge {tid}: lane 1", "foreman/lane1")  # the lane lands in main
+        files = cli._own_view(lp, b, c.lane_base(lp.root, b)).files  # the base the closing gates read from
+        self.assertIn("lane1.txt", files)
+        self.assertNotIn("trunk/t.txt", files, "trunk's file is not the lane's change, even after the landing")
+
+    def test_audit_prep_diff_leaves_out_the_files_trunk_changed(self):
+        tid = self.lane(1, "lane1.txt")
+        lp, b = self.merged_lane(tid, "trunk/t.txt", "trunk\n")
+        out = self.fm("audit", "prep", tid, cwd=lp.root).stdout
+        diff_path = next(line.split("Diff: ", 1)[1] for line in out.splitlines() if line.startswith("Diff: "))
+        with open(diff_path) as f:
+            diff = f.read()
+        self.assertIn("lane1.txt", diff)
+        self.assertNotIn("trunk/t.txt", diff, "trunk's file is not the lane's audit diff")
+
+    def test_audit_tree_past_merges_keeps_the_lanes_tree_when_trunk_only_moved(self):
+        tid = self.lane(1, "lane1.txt")
+        lp, b = self.merged_lane(tid, "trunk/t.txt", "trunk\n")
+        tree = subprocess.run(["git", "-C", lp.root, "rev-parse", "HEAD^{tree}"], capture_output=True, text=True,
+                              check=True).stdout.strip()
+        self.assertIn(tree, c.audit_tree_past_merges(lp, b, tree))
+
+    def write_master(self):
+        with open(os.path.join(self.repo, "MASTER.md"), "w") as f:
+            f.write("# Master\n")
+        self.git("add", "MASTER.md")
+        self.git("commit", "-qm", "master")
 
 
 if __name__ == "__main__":
