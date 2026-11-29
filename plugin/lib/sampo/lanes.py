@@ -1877,7 +1877,7 @@ def _finding_lines(p, b, room):
     out, used, more = [], 0, len(f"+{len(found)} more findings (sampo task show {b.id})") + 3
     for i, d in enumerate(found):
         line = re.sub(r"\s+", " ", f"{d.get('severity') or ''} {str(d.get('file') or '')[:120]} "
-                                   f"({str(d.get('lens') or '')[:40]}): {str(d.get('text') or '')[:FINDING_TEXT_MAX]}").strip()
+                                   f"({_finding_lens(d)[:40]}): {_finding_text(d)[:FINDING_TEXT_MAX]}").strip()
         if used + len(line) + 3 + (more if i < len(found) - 1 else 0) > room:
             if out or room >= more:
                 out.append(f"+{len(found) - i} more findings (sampo task show {b.id})")
@@ -2458,12 +2458,12 @@ def _fix_rows(p, b):
     return c.ledger_events(p, FIXES_KINDS, since=c.iso(floor))
 
 
-def fixes_for(p, b):
+def fixes_for(p, b, cap=None):
     """T-5477: who applies a review round's fixes, as a dict: `agent` (the lane's builder agent id: its worktree's
     agent-<id> name, else the newest fm-builder `subagent` row the task's ledger has), `ended` (it returned: its
     `subagent` row or the brief's builder_returned mark), `transcript` (that row's path, or None) and `findings` (the
-    reported ones, deduped, at most FIXES_MAX: all of them while the builder runs, those logged after its last return
-    or last pilot fix round (pilot_commit, T-6305) once it ended). Findings and the transcript come from the ledger rows SubagentStop wrote; nothing is stored."""
+    reported ones, deduped: all of them while the builder runs, those logged after its last return or last pilot fix
+    round (pilot_commit, T-6305) once it ended; T-6320: no cap unless `cap` is given, which keeps the newest `cap`). Findings and the transcript come from the ledger rows SubagentStop wrote; nothing is stored."""
     rows = [e for e in _fix_rows(p, b) if e.get("task") == b.id]
     m = _BUILDER_LANE.fullmatch(os.path.basename(str(b.meta.get("lane") or "").rstrip("/")))
     subs = [e for e in rows if e.get("event") == "subagent"
@@ -2482,23 +2482,34 @@ def fixes_for(p, b):
             at = c.parse_ts(e.get("ts"))
             if at is None or at < ret:  # logged before the return the pilot now reviews, or unreadable: not this round's
                 continue
-        key = (d.get("severity"), d.get("file"), d.get("lens"), d.get("text"))  # T-6037 review: a lens's own no-text row stays
+        key = (d.get("severity"), d.get("file"), d.get("lens"), d.get("text"), d.get("kind"), d.get("flag"))  # T-6037 review: a lens's own no-text row stays; T-6327: two tripwire flags are two
         if key not in seen:
             seen.add(key)
             found.append(d)
     return {"agent": agent, "ended": bool(last or b.meta.get("builder_returned")),
             "transcript": str((last.get("data") or {}).get("transcript") or "") or None if last else None,
-            "findings": found[-FIXES_MAX:]}
+            "findings": found[-cap:] if cap else found}
+
+
+def _finding_text(d):
+    """T-6327: a finding's text; a tripwire finding (kind tripwire) has its text in `flag`."""
+    return str(d.get("text") or d.get("flag") or "")
+
+
+def _finding_lens(d):
+    """T-6327: a finding's lens; a tripwire finding has no lens, so its kind names it."""
+    return str(d.get("lens") or d.get("kind") or "")
 
 
 def _fix_line(d):
     """T-6037: one reported finding as a line for the builder: 'SEVERITY file (lens): text'. A field the reviewer left out
-    is left out of the line, never shown as '?' or an empty '(?)' (a finding with no text still says so)."""
+    is left out of the line, never shown as '?' or an empty '(?)' (a finding with no text still says so). T-6320: the
+    text is whole, never cut to a terminal's width."""
     head = " ".join(x for x in (c.plain(str(d.get("severity") or "")), c.fit(c.plain(str(d.get("file") or "")), 120)) if x)
-    lens = c.plain(str(d.get("lens") or ""))
+    lens = c.plain(_finding_lens(d))
     if lens:
         head = f"{head} ({lens})".strip()
-    text = c.defang(c.fit(c.plain(str(d.get("text") or "")), 300)) or "(no text recorded)"  # reviewer text is data
+    text = c.defang(" ".join(c.plain(_finding_text(d)).split())) or "(no text recorded)"  # reviewer text is data
     return f"- {head}: {text}" if head else f"- {text}"
 
 
@@ -2528,6 +2539,8 @@ def fixes(p, b, args):
                 + f". Then send it:\n{msg}")
     else:
         text = f"SendMessage to {got['agent']}: {msg}"
+    # T-6320: the count is named and nothing is dropped (no cap), so the count line says so
+    text = f"{len(got['findings'])} reported finding(s) in this round, none dropped.\n{text}"
     return cli.out(args, {"id": b.id, **got, "message": msg}, text)
 
 
@@ -2537,12 +2550,12 @@ FINDINGS_MAX_CHARS = 6000  # T-6297: the open review findings a resume brief car
 def _findings_section(b, found):
     """T-6297: a resume brief's "Review findings to fix": each open finding in full (severity, file, lens, text on one
     line, untrusted text marked as data), up to FINDINGS_MAX_CHARS. What doesn't fit is named with the command that
-    prints every one. `fm lane fixes` cuts each text to 300 characters for a terminal; a brief has room for the lot."""
+    prints every one. `fm lane fixes` prints each text whole (T-6320); a brief has room for the lot."""
     rows, used = [], 0
     for i, d in enumerate(found):
-        text = c.defang(c.plain(" ".join(str(d.get("text") or "").split())))
+        text = c.defang(c.plain(" ".join(_finding_text(d).split())))
         row = (f"- {_one(d.get('severity') or '?', 12)} {_one(d.get('file') or '?', 200)} "
-               f"({_one(d.get('lens') or '?', 40)}): {text}")
+               f"({_one(_finding_lens(d) or '?', 40)}): {text}")
         if len(row) > FINDINGS_MAX_CHARS:  # one finding never takes the whole brief (the first row is always kept)
             row = row[:FINDINGS_MAX_CHARS - 4] + " ..."
         if rows and used + len(row) > FINDINGS_MAX_CHARS:
@@ -2606,7 +2619,7 @@ def _data(s, n):
 def _say_row(d):
     """A finding event's data as the one-line, control-free row `say` prints and puts in --json."""
     return {"severity": _one(d.get("severity") or "?", 10), "file": _one(d.get("file") or "?", 120),
-            "lens": _one(d.get("lens") or "?", 20), "text": _data(d.get("text"), 300), "fix": _data(d.get("fix"), 300)}
+            "lens": _one(_finding_lens(d) or "?", 20), "text": _data(_finding_text(d), 300), "fix": _data(d.get("fix"), 300)}
 
 
 def _say_finding(d):

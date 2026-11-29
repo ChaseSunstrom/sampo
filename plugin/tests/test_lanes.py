@@ -8202,10 +8202,58 @@ class ResumeCarriesFindings(_LaneRepo):
         section = brief[brief.index("## Review findings to fix"):]
         section = section[:section.index("\n## ") if "\n## " in section[1:] else len(section)]
         self.assertLessEqual(len(section), slanes.FINDINGS_MAX_CHARS + 1000, "the section is bounded")
-        # fixes_for keeps the newest FIXES_MAX (20) of the 30: f0..f9 are not in the brief, f10 leads it
-        self.assertNotIn("f0.py:1", section, "the oldest findings fall past the newest-20 window")
-        self.assertIn("f10.py:1", section, "the first kept finding is always in")
+        # T-6320: no 20-finding cap drops one: the brief takes the oldest that fit and names the count left out, so the
+        # rows and the named count add up to all 30 (nothing vanishes), and `sampo lane fixes` prints the rest
+        self.assertIn("f0.py:1", section, "the oldest finding leads the brief")
+        rows = sum(1 for line in section.splitlines() if line.startswith("- "))
+        left = int(re.search(r"(\d+) more are left out", section).group(1))
+        self.assertEqual(rows + left, 30, "every finding is in the brief or named as left out")
         self.assertIn(f"`sampo lane fixes {tid}` prints them", section, "the rest are named, with the command")
+        b = c.find_brief(p, tid)
+        self.assertEqual(len(slanes.fixes_for(p, b)["findings"]), 30, "the ledger's findings are all read, none capped")
+
+
+class _FixesRound(_LaneRepo):
+    """T-6320/T-6327: the fixtures of `sampo lane fixes` (a briefed builder lane, its reported findings), shared with Lanes."""
+    stopped_builder = Lanes.stopped_builder
+    fixes_lane = Lanes.fixes_lane
+
+
+class FixesInFull(_FixesRound):
+    """T-6320: `sampo lane fixes` prints each open finding whole, and no 20-finding cap drops one."""
+
+    def test_lane_fixes_prints_every_finding_in_full_with_no_cap(self):
+        # T-6320: 25 long findings: each is printed whole (no 300-character cut) and none is dropped by a 20-finding cap
+        tid, p = self.fixes_lane(findings=False)
+        texts = [f"{i:02d} " + "y" * 400 + f" END{i:02d}" for i in range(25)]
+        for i, text in enumerate(texts):
+            c.log_event(p, "finding", task=tid, data={"lens": "edge", "severity": "MED", "file": f"f{i}.py:1",
+                                                      "text": text, "verdict": "reported"})
+        out = self.fm("lane", "fixes", tid).stdout
+        for text in texts:
+            self.assertIn(c.defang(text), out, "the whole finding text, not a cut")
+        self.assertIn("f0.py:1", out, "the oldest finding is not dropped by a cap")
+        self.assertIn("25 reported finding(s) in this round, none dropped", out, "the count of findings is named")
+        got = json.loads(self.fm("lane", "fixes", tid, "--json").stdout)
+        self.assertEqual(len(got["findings"]), 25, "every reported finding is in the message")
+
+
+class FixesTripwire(_FixesRound):
+    """T-6327: a tripwire finding (a flag, its kind, no lens) prints its flag text and kind in `sampo lane fixes`."""
+
+    def test_lane_fixes_prints_a_tripwire_flag_and_its_kind(self):
+        # T-6327: a tripwire finding has a flag, not text, and no lens: its flag text and kind are what the builder gets
+        tid, p = self.fixes_lane(findings=False)
+        flags = ["the return claims tests passed but no test command ran", "the return names a file it never touched"]
+        for flag in flags:
+            c.log_event(p, "finding", task=tid, data={"kind": "tripwire", "flag": flag, "agent_type": "fm-builder",
+                                                      "agent_id": "abc12345", "verdict": "reported"})
+        out = self.fm("lane", "fixes", tid).stdout
+        for flag in flags:
+            self.assertIn(f"(tripwire): {flag}", out, "the flag text and its kind, not a placeholder")
+        self.assertNotIn("(no text recorded)", out)
+        got = json.loads(self.fm("lane", "fixes", tid, "--json").stdout)
+        self.assertEqual(len(got["findings"]), 2, "two distinct flags are two findings, not one dedupe key")
 
 
 class PatchIdentity(unittest.TestCase):  # T-6025: a review is carried by the exact bytes of a commit's change, whitespace included
