@@ -22,6 +22,8 @@ FORMS = [
     "for f in a; do {p}; done", "if true; then {p}; fi", "if false; then :; else {p}; fi", "if false; then :; elif true; then {p}; fi",
     "while true; do {p}; break; done", "until false; do {p}; break; done", "{ {p}; }", "( {p} )", "! {p}",
     "case a in a) {p};; esac", "f() { {p}; }; f", "coproc {p}",
+    # T-3538: a python heredoc after cd DIR; that names Sampo only in its strings is still judged; the payload after it runs
+    "cd /tmp; python3 - <<'EOF'\nprint('plugin/lib/fmguard.py')\nEOF\n{p}",
     "echo $({p})", "echo \"$({p})\"", "echo `{p}`", "echo \"`{p}`\"", "x=$({p})", "echo $(echo $({p}))",
     "echo \"$(true; {p})\"", "echo $(( 1 )) $({p})",
     # T-4931: a closed $((…)) is arithmetic (no tail read): what follows or nests in it is still read

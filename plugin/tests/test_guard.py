@@ -1914,8 +1914,9 @@ class DataPythonAfter(GuardCase):
                 with self.subTest(cmd=cmd):
                     self.assertIsNone(g.check("Bash", {"command": cmd}, ctx))
             for cmd in refused:
-                with self.subTest(cmd=cmd):
-                    self.assertBlocked(g.check("Bash", {"command": cmd}, ctx), "pipe-shell")
+                with self.subTest(cmd=cmd):  # T-5547: BASH_ENV= is a code-loading variable, refused as system first
+                    self.assertBlocked(g.check("Bash", {"command": cmd}, ctx),
+                                       "system" if cmd.startswith("BASH_ENV=") else "pipe-shell")
 
 
 class InterpreterCd(GuardCase):
@@ -2772,6 +2773,23 @@ class InterpreterWrites(GuardCase):
                     f"cat x.py - <<'EOF' | python3\n{body}EOF", f"python3 - <<'EOF'\n{body}EOF"):
             self.assertTrue(driving(cmd), cmd)  # still refused: the split is the only way through
         self.assertNotIn("in the next", str(self.bash(f"python3 - <<'EOF'\n{body}EOF")), "no file written: no hint")
+
+    def test_the_hint_says_split_when_the_refusal_does(self):
+        # T-3554: a scratch script written and run in one command got "write and run in two commands" in the refusal and
+        # "Write tool, then sampo edit < draft" in the hint after it; the draft route is for source edits only
+        body = "import fmcore\nfmcore.write_meta(p, {{}})\n"
+        for cmd in (f"cat > x.py <<'EOF'\n{body}EOF\npython3 x.py", f"tee s.py <<'E' >/dev/null\n{body}E\npython3 s.py"):
+            said = g.message(self.bash(cmd), self.ctx())
+            self.assertIn("run it in the next", said, cmd)
+            self.assertNotIn("sampo edit < draft", said, cmd)
+        self.assertIn("sampo edit < draft", g.message(self.bash(f"python3 - <<'EOF'\n{body}EOF"), self.ctx()))
+
+    def test_a_python_heredoc_after_cd_that_names_sampo_only_in_strings_passes(self):
+        # T-3538: the pass half of the FORMS row (test_guard_diff): a heredoc after `cd DIR;` judged by its code, so a
+        # string-only mention passes, and the command's payload after it is still judged
+        body = "p = '{repo}/out.txt'\nprint('plugin/lib/fmguard.py', p)\n".replace("{repo}", self.repo)
+        self.assertIsNone(self.bash(f"cd {self.repo}; python3 - <<'EOF'\n{body}EOF", cwd=self.repo))
+        self.assertIsNotNone(self.bash(f"cd {self.repo}; python3 - <<'EOF'\n{body}EOF\nrm -rf ~", cwd=self.repo))
 
     def test_a_script_written_and_run_in_one_command_is_told_to_split(self):
         # T-1289: still refused, and the refusal ends with the way forward, not only the --allow route
