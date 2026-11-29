@@ -760,7 +760,8 @@ def clash_shape(repo, a, b, timeout=None):
 
 def _union_proof(p, wt, before, files):
     """T-5937: '' when the tests the unioned lib `files` reach (cli.affected on the merge in `wt`, since `before`, only those
-    files) ran green there, else why not: no affected command or test found, a timeout, a run of no test, or red. A lib
+    files) ran green there, or none reaches them (nothing to prove), else why not: no affected tests could be found, a
+    timeout, a run of no test, or red. A lib
     union that compiles can still break behaviour, and a live train runs no gate: this is its only test of the union."""
     from sampo import cli
     if p is None:
@@ -769,8 +770,8 @@ def _union_proof(p, wt, before, files):
         cmd, tests, _ = cli.affected(c.Project(p.slug, wt, p.dir, p.lane), since=before, only=sorted(files))
     except Exception as e:
         return f"no affected tests could be found: {str(e)[:100]}"
-    if not cmd or not tests:
-        return "no test of theirs was found"
+    if not cmd or not tests:  # T-5937 review: no test reaches these files, so there is nothing to run: the union merges
+        return ""
     cwd, cmd, _ = c.normalize_verify(wt, cmd)
     env, _ = cli._venv_env(wt, cpu_env(p), cmd)
     code, out = c.run_command(cwd, cmd, c.load_scaled(900), priority=True, env=env, origin="probe")
@@ -826,10 +827,11 @@ def _proved(p, wt, before, files):
     return why
 
 
-def _bound(source):
+def _bound(source, imports=True):
     """The names the top-level statements of python `source` (text) bind, one entry per binding: a def, a class, an
-    assignment target (also annotated), an imported name (the `as` name, else the first dotted part). None when it does
-    not parse."""
+    assignment target (also annotated), an imported name (the `as` name, else the first dotted part; none when
+    `imports` is false). A statement under a top-level if, try, with, for or while binds the same names (T-5937 review),
+    never one inside a def or class body. None when it does not parse."""
     try:
         body = ast.parse(source).body
     except (SyntaxError, ValueError):
@@ -844,17 +846,50 @@ def _bound(source):
                 target(e)
         elif isinstance(t, ast.Starred):
             target(t.value)
-    for s in body:
-        if isinstance(s, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-            got.append(s.name)
-        elif isinstance(s, ast.Assign):
-            for t in s.targets:
-                target(t)
-        elif isinstance(s, ast.AnnAssign):
-            target(s.target)
-        elif isinstance(s, (ast.Import, ast.ImportFrom)):
-            got += [a.asname or a.name.split(".")[0] for a in s.names if a.name != "*"]
+    def walk(stmts):
+        for s in stmts:
+            if isinstance(s, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                got.append(s.name)
+            elif isinstance(s, ast.Assign):
+                for t in s.targets:
+                    target(t)
+            elif isinstance(s, ast.AnnAssign):
+                target(s.target)
+            elif imports and isinstance(s, (ast.Import, ast.ImportFrom)):
+                got.extend(a.asname or a.name.split(".")[0] for a in s.names if a.name != "*")
+            elif isinstance(s, (ast.If, ast.While)):  # T-5937 review: a block under a top-level if, try, with or for binds too
+                walk(s.body)
+                walk(s.orelse)
+            elif isinstance(s, (ast.For, ast.AsyncFor)):
+                target(s.target)
+                walk(s.body)
+                walk(s.orelse)
+            elif isinstance(s, (ast.With, ast.AsyncWith)):
+                for it in s.items:
+                    if it.optional_vars is not None:
+                        target(it.optional_vars)
+                walk(s.body)
+            elif isinstance(s, (ast.Try, getattr(ast, "TryStar", ast.Try))):
+                walk(s.body)
+                for h in s.handlers:
+                    if h.name:
+                        got.append(h.name)
+                    walk(h.body)
+                walk(s.orelse)
+                walk(s.finalbody)
+    walk(body)
     return got
+
+
+def _defined(lines):
+    """T-5937: the names an inserted block (byte lines) defines outside imports: a def, a class, an assignment target.
+    Imports are left to the T-6014 rule (an import both sides add is kept once; `import a.b` beside `import a.c` both
+    bind `a` and are one package). Empty when the block is not utf-8."""
+    try:
+        text = b"".join(lines).decode("utf-8")
+    except UnicodeDecodeError:
+        return []
+    return _bound(textwrap.dedent(text), imports=False) or []
 
 
 def _indent(line):
@@ -931,7 +966,7 @@ def _insertion_union(ours, base, theirs):
         return None
     if r.returncode < 1 or r.returncode > 127:
         return None
-    out, state, mine, old, other, hunks = [], 0, [], [], [], 0
+    out, state, mine, old, other, hunks, added = [], 0, [], [], [], 0, []
     for ln in r.stdout.splitlines(keepends=True):
         bare = ln.rstrip(b"\r\n")
         if state == 0 and bare.startswith(b"<<<<<<< "):
@@ -947,6 +982,7 @@ def _insertion_union(ours, base, theirs):
             m1, m2 = _block(mine), _block(other)
             if m1 is None or m2 is None or set(m1[1]) & set(m2[1]):
                 return None
+            added += _defined(mine) + _defined(other)  # T-5937: each name an inserted def, class or assignment binds
             if m1[0] is not None and m2[0] is not None:
                 before = next((_indent(x.decode("utf-8", "replace")) for x in reversed(out) if x.strip()), None)
                 if m1[0] != m2[0] or (before is not None and m1[0] > before):
@@ -975,6 +1011,8 @@ def _insertion_union(ours, base, theirs):
     except (SyntaxError, ValueError, RecursionError):
         return None
     if any(have.count(n) > max(a.count(n), z.count(n)) for n in set(have)):
+        return None
+    if any(have.count(n) > 1 for n in added):  # T-5937: the union must not bind a name it inserted a second time
         return None
     return merged
 

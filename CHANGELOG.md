@@ -11,6 +11,7 @@
 
 ### Everything else
 - Trunk's known-red suite-hygiene and skill-route tests are green: selfcheck binds re, the rerun classes say why, the shadowing fail helper is renamed, dead live_subagents is gone, and a Next line the 400-character cap already cut now keeps its skill hint (T-5911).
+- A lane whose conflicts are pure insertions in any .py file (plugin/lib code too, mixed with test and map files) now merges in the train keeping both sides when the union compiles and repeats no top-level name, instead of parking for a resolver (T-5937).
 - red-first ship: the sweep names _red_first an origin site, the uncapped classes are the classes (not their modules), the failfast test imports helpers first; the phase test expects rerun (T-7502).
 - Guard tests scrub the runner's PYTHON* variables; the shape cull judges named classes by their base verdict; exam --model reads as a profile name (T-7857).
 - The runner's planning pass now fills L plans' Risks and rollback, answers open cold-read lines from the same fill reply, and starts the cold rival read a planned task waits on, so gapped L and M tasks get scoped instead of held in silence; a refused fill or a read that can't start says why (T-7608).

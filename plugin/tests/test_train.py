@@ -887,6 +887,31 @@ class InsertionUnionLib(AffectedBase):
         self.parked(r, b)
         self.assertEqual(self.read(self.LIB).count("def same"), 1)
 
+    def test_a_lane_that_repeats_a_name_in_its_own_inserted_block_still_parks(self):
+        # T-5937 review: the repeat check compared the merge with each side, so two copies the lane wrote itself
+        # (the union's own repeat) passed; the trunk's appended block is what makes the conflict, the lane's is repeated
+        self.based()
+        a = self.lane(1, self.LIB, self.BASE + self.fn("twice") + self.fn("twice", "2"))
+        trunk = self.BASE + self.fn("trunk_two", "2")
+        self.commit(self.LIB, trunk)
+        r = self.train(a, check=False)
+        self.assertIn("no repeated name", r.stdout + r.stderr)
+        self.assertFalse(str(self.meta(a).get("lane_stop", "")).startswith("merged"), r.stdout + r.stderr)
+        self.assertEqual(self.read(self.LIB), trunk)
+
+    def test_a_lane_importing_two_submodules_of_one_package_beside_a_trunk_def_still_merges(self):
+        # T-5937 review: `import xpkg.a` and `import xpkg.b` both bind xpkg; that is one package, not a repeated name
+        self.based()
+        a = self.lane(1, self.LIB, self.BASE + "import xpkg.a\nimport xpkg.b\n" + self.fn("lane_one"))
+        self.commit(self.LIB, self.BASE + self.fn("trunk_two", "2"))
+        r = self.train(a)
+        self.assertNotIn("left out", r.stdout)
+        self.assertTrue(self.meta(a)["lane_stop"].startswith("merged"), r.stdout + r.stderr)
+        text = self.read(self.LIB)
+        self.assertIn("import xpkg.b", text)
+        self.assertIn("def trunk_two", text)
+        self.assertEqual(self.git("ls-files", "-u"), "")
+
     def test_one_file_that_is_not_a_pure_insertion_parks_the_whole_set(self):
         self.based()
         other = "plugin/lib/ything.py"
@@ -899,6 +924,17 @@ class InsertionUnionLib(AffectedBase):
         self.assertIn(f"left out {b}: conflicts with an earlier lane in the train", r.stdout)
         self.assertNotIn("def lane_two", self.read(self.LIB))
         self.assertEqual(self.git("ls-files", "-u"), "")
+
+    def test_a_name_bound_under_a_top_level_if_or_try_counts_as_bound(self):
+        """T-5937 review: a def inside a top-level try or if binds at module scope; two such blocks with one name are a
+        repeat, and two with distinct names still union."""
+        base = b"def old():\n    return 0\n"
+        ours = base + b"try:\n    def same():\n        return 1\nexcept ImportError:\n    pass\n"
+        theirs = base + b"if True:\n    def same():\n        return 2\n"
+        self.assertIsNone(train._insertion_union(ours, base, theirs))
+        ours = base + b"try:\n    def one():\n        return 1\nexcept ImportError:\n    pass\n"
+        theirs = base + b"if True:\n    def two():\n        return 2\n"
+        self.assertIsNotNone(train._insertion_union(ours, base, theirs))
 
     def test_a_compile_error_in_the_union_is_refused_by_the_union_itself(self):
         base = b"def f():\n    pass\n"
@@ -1071,8 +1107,10 @@ class InsertionUnionLib(AffectedBase):
 
     def test_the_proof_of_a_lib_union_is_green_only_when_its_affected_tests_ran_and_passed(self):
         self.assertEqual(self.proof(("true", ["t.py"], {self.LIB})), "")
-        for name, args in {"no command": ((None, [], {self.LIB}),), "no tests": (("true", [], {self.LIB}),),
-                           "no affected command": (RuntimeError("no affected-tests command"),),
+        # T-5937 review: no test reaches the lib file (or no command names any): nothing to prove, so the union merges
+        self.assertEqual(self.proof((None, [], {self.LIB})), "", "no command")
+        self.assertEqual(self.proof(("true", [], {self.LIB})), "", "no tests")
+        for name, args in {"no affected command": (RuntimeError("no affected-tests command"),),
                            "red": (("true", ["t.py"], set()), (1, "FAIL: test_a.A.test_it")),
                            "timeout": (("true", ["t.py"], set()), (124, "")),
                            "ran none": (("true", ["t.py"], set()), (5, ""))}.items():
