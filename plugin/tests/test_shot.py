@@ -231,6 +231,71 @@ class FullPage(ForemanTestCase):
         self.assertIn("content size", json.loads(r.stdout)["failed"][0]["error"])
 
 
+class ConsoleErrors(ForemanTestCase):
+    """T-3759: sampo shot names what the page logged as an error while it loaded and shot (console.error, an uncaught
+    exception, a failed request), with the screenshot: a generated page whose script throws still paints, so the
+    picture alone can't catch it. A real Chromium, a page with one of each, and a clean one."""
+
+    def setUp(self):
+        super().setUp()
+        from helpers import headless_chrome
+        self.chrome = headless_chrome()
+        self.fm("init")
+        self.out = os.path.join(self.tmp, "shots")
+        self.bad = os.path.join(self.repo, "bad.html")
+        with open(self.bad, "w") as f:
+            f.write("<p>still paints</p><script>console.error('boom from console')</script>"
+                    "<script>throw new Error('uncaught boom')</script><img src='missing.png'>")
+        self.clean = os.path.join(self.repo, "clean.html")
+        with open(self.clean, "w") as f:
+            f.write("<p>fine</p><script>console.log('just a log')</script>")
+
+    def shoot(self, *args, page=None, out=None, json_out=True):
+        if not self.chrome:
+            self.skipTest("no headless Chromium")
+        flags = ["--json"] if json_out else []
+        r = self.fm("shot", page or self.bad, "--out", out or self.out, "--frames", "0", *flags, *args, check=False)
+        return r, (json.loads(r.stdout)["pages"] if json_out else None)
+
+    def test_each_error_the_page_logged_is_named_with_its_kind(self):
+        r, [p] = self.shoot()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        found = {(c["kind"], c["text"]) for c in p["console"]}
+        self.assertTrue(any(k == "error" and "boom from console" in t for k, t in found), found)
+        self.assertTrue(any(k == "exception" and "uncaught boom" in t for k, t in found), found)
+        self.assertTrue(any(c["kind"] == "failed" and "missing.png" in str(c["url"]) for c in p["console"]), found)
+        self.assertTrue(os.path.exists(p["shots"][0]))  # the screenshot is still there with them
+
+    def test_a_clean_page_logs_none(self):
+        r, [p] = self.shoot(page=self.clean)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(p["console"], [])
+
+    def test_the_terminal_line_says_how_many_and_quotes_them(self):
+        r, _ = self.shoot(json_out=False)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("note: console: 3 logged errors", r.stdout)
+        self.assertIn('"boom from console" (error)', r.stdout)
+
+    def test_a_logged_error_is_a_report_and_does_not_fail_a_diff(self):
+        base = os.path.join(self.tmp, "base")
+        self.shoot(out=base)  # the baseline: the same page, shot the same way
+        r, [p] = self.shoot("--diff", base, out=os.path.join(self.tmp, "again"))
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertTrue(p["console"])
+
+    def test_more_than_the_cap_says_how_many_were_left_out(self):
+        many = os.path.join(self.repo, "many.html")
+        with open(many, "w") as f:
+            f.write("".join(f"<img src='missing{i}.png'>" for i in range(55)))
+        r, [p] = self.shoot(page=many)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(len(p["console"]), 50)
+        self.assertEqual(p["console_more"], 5)
+        r, _ = self.shoot(page=many, json_out=False)
+        self.assertIn("note: console: 55 logged errors", r.stdout)
+
+
 class Trust(unittest.TestCase):
     """T-1032: the harness stalled at Claude Code's folder-trust prompt on every new folder (each demo recording); it
     answers it itself, but only for a folder Foreman made (a temp or scratch folder, its own repo): trusting a cloned

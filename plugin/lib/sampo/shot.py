@@ -5,8 +5,9 @@ PATH, or Playwright's download; nothing is ever installed). fm shot URL|FILE... 
 most painted pixels (those off the frame's commonest colour). --height H sets the viewport's height (1 to 10000) and
 --full shoots the whole page, below the fold, in every one of them (T-6029). --frozen applies fm smoke's frozen profile first (the
 clock fixed at 2026-01-15 10:00 UTC, CSS animations and transitions paused), so the frames should match. Shots go in
-<project state>/shots/<page>/ unless --out names a folder (never a link); a rerun replaces its own files. Without a
-browser it exits 0 and says why.
+<project state>/shots/<page>/ unless --out names a folder (never a link); a rerun replaces its own files. Each page
+also lists the errors it logged while it loaded (console.error, uncaught exceptions, failed requests; T-3759); a
+report, not a failure: --json has them under "console". Without a browser it exits 0 and says why.
 
 The browser is driven over --remote-debugging-pipe (fd 3 in, fd 4 out, NUL-separated JSON): stdlib only, the way
 test_site_hero's devtools() does (T-1610)."""
@@ -42,6 +43,9 @@ NOISY = 0.05  # a baseline floor over this share of the page's pixels: an animat
 MAX_MSG = 64 << 20  # one DevTools message: a screenshot's base64 is a few MB at most
 LOCK_S, CLOSE_S = 120, 5
 WATCH = {"Page.loadEventFired"}  # the only events kept (a page can send endless others)
+# T-3759: what the page logged as an error while it loaded and shot; each one's text cut, at most MAX_LOGGED a page
+LOGGED = ("Runtime.exceptionThrown", "Runtime.consoleAPICalled", "Log.entryAdded")
+MAX_LOGGED, LOGGED_CHARS = 50, 300
 FROZEN_MS = 1768471200000  # 2026-01-15T10:00:00Z, smoke_web.cjs's NOW
 # smoke_web.cjs's freeze(): CSS animations and transitions held still (test_fmshot keeps the two in step)
 FREEZE_CSS = ("*, *::before, *::after { animation-play-state: paused !important; transition: none !important; "
@@ -473,40 +477,90 @@ def load(b, url):
     return notes
 
 
+def _log_errors(b, found):
+    """T-3759: the page's own errors, added to `found` ({"errors": one entry per distinct error, "more": how many
+    distinct ones came past MAX_LOGGED}) as the browser sends them: uncaught exceptions (kind exception), console.error
+    and console.assert (error), and a network failure or other error the browser logs (failed, or error). Logs from
+    javascript and console are the two above, not twice. The domains are enabled once a session: a second enable
+    would replay the last page's messages onto this one."""
+    if getattr(b, "watching", None) != b.sid:
+        b.call("Runtime.enable", b.sid)
+        b.call("Log.enable", b.sid)
+        b.watching = b.sid
+
+    def add(kind, text, url=None, line=None):
+        text = " ".join(str(text or kind).split())[:LOGGED_CHARS]
+        key = (kind, text, url, line)
+        if key in found["errors"]:
+            return
+        if len(found["errors"]) < MAX_LOGGED:
+            found["errors"][key] = {"kind": kind, "text": text, "url": url, "line": line}
+        else:
+            found["more"] += 1
+
+    def exception(p):
+        d = p.get("exceptionDetails") or {}
+        add("exception", (d.get("exception") or {}).get("description") or d.get("text"), d.get("url"), d.get("lineNumber"))
+
+    def console(p):
+        if p.get("type") in ("error", "assert"):
+            text = " ".join(str(a["value"]) if "value" in a else str(a.get("description", "")) for a in p.get("args") or [])
+            frame = ((p.get("stackTrace") or {}).get("callFrames") or [{}])[0]
+            add("error", text, frame.get("url") or None, frame.get("lineNumber"))
+
+    def entry(p):
+        e = p.get("entry") or {}
+        if e.get("level") == "error" and e.get("source") not in ("javascript", "console"):
+            add("failed" if e.get("source") == "network" else "error", e.get("text"), e.get("url") or None,
+                e.get("lineNumber"))
+
+    b.on.update({"Runtime.exceptionThrown": exception, "Runtime.consoleAPICalled": console, "Log.entryAdded": entry})
+
+
 def shoot(b, url, folder, frames, every, frozen, full=False):
-    """One page: {url, folder, shots, animated, poster_of, fallback_fonts, notes}. full: every shot (the viewport
-    one, each frame, so the poster) is the whole page, not the viewport (T-6029). ponytail: the poster's decode is
-    pure Python, about a second a megapixel a frame: a 16,000 px page at 1280 wide is 20 s a frame."""
-    notes = load(b, url)
-    fell = fonts(b)
-    if frozen:
-        b.call("Runtime.evaluate", b.sid, expression=HOLD)
-
-    def snap():
-        if not full:
-            return b.png()
-        data, note = b.full()
-        if note and note not in notes:
-            notes.append(note)
-        return data
-
-    shots = [_write(folder, "viewport.png", snap())]
-    pngs, start = [], time.monotonic()
-    for i in range(frames):
-        time.sleep(max(0.0, start + i * every / 1000 - time.monotonic()))
-        pngs.append(snap())
-        shots.append(_write(folder, f"frame-{i:02d}.png", pngs[-1]))
-    animated, poster_of = len(set(pngs)) > 1, None
-    if animated:  # ponytail: pure-Python decode, about a second a megapixel per frame; fine at a viewport's size
-        counts = [painted(simg.decode(x)) for x in pngs]
-        best = counts.index(max(counts))
-        poster_of = f"frame-{best:02d}.png"
-        shots.append(_write(folder, "poster.png", pngs[best]))
+    """One page: {url, folder, shots, animated, poster_of, fallback_fonts, notes, console}. full: every shot (the
+    viewport one, each frame, so the poster) is the whole page, not the viewport (T-6029). console: the errors the
+    page logged while it loaded and shot (T-3759). ponytail: the poster's decode is pure Python, about a second a
+    megapixel a frame: a 16,000 px page at 1280 wide is 20 s a frame."""
+    found = {"errors": {}, "more": 0}
+    _log_errors(b, found)
+    try:
+        notes = load(b, url)
+        fell = fonts(b)
         if frozen:
-            notes.append("still moves with the clock frozen and CSS animations paused (a canvas, video, timer or "
-                         "requestAnimationFrame loop)")
+            b.call("Runtime.evaluate", b.sid, expression=HOLD)
+
+        def snap():
+            if not full:
+                return b.png()
+            data, note = b.full()
+            if note and note not in notes:
+                notes.append(note)
+            return data
+
+        shots = [_write(folder, "viewport.png", snap())]
+        pngs, start = [], time.monotonic()
+        for i in range(frames):
+            time.sleep(max(0.0, start + i * every / 1000 - time.monotonic()))
+            pngs.append(snap())
+            shots.append(_write(folder, f"frame-{i:02d}.png", pngs[-1]))
+        animated, poster_of = len(set(pngs)) > 1, None
+        if animated:  # ponytail: pure-Python decode, about a second a megapixel per frame; fine at a viewport's size
+            counts = [painted(simg.decode(x)) for x in pngs]
+            best = counts.index(max(counts))
+            poster_of = f"frame-{best:02d}.png"
+            shots.append(_write(folder, "poster.png", pngs[best]))
+            if frozen:
+                notes.append("still moves with the clock frozen and CSS animations paused (a canvas, video, timer or "
+                             "requestAnimationFrame loop)")
+        b.call("Runtime.evaluate", b.sid, expression="0", awaitPromise=True, returnByValue=True)  # its answer reads
+        # the events sent before it
+    finally:
+        for name in LOGGED:
+            b.on.pop(name, None)
     return {"url": url, "folder": folder, "shots": shots, "animated": animated, "poster_of": poster_of,
-            "fallback_fonts": fell, "notes": notes}
+            "fallback_fonts": fell, "notes": notes, "console": list(found["errors"].values()),
+            "console_more": found["more"]}
 
 
 def height(args):
@@ -645,6 +699,12 @@ def cmd_shot(args):
         elif pg["fallback_fonts"]:
             lines.append(mark + "fonts fell back: " + ", ".join(
                 f"{_safe(f['family'])} ({_safe(f['status'])})" for f in pg["fallback_fonts"]))
+        logged, more = pg.get("console") or [], pg.get("console_more", 0)
+        if logged:  # T-3759: the page's own errors, the first three, quoted: it is the page's text, not ours
+            total = len(logged) + more
+            lines.append(f"  note: console: {total} logged error{'s' if total != 1 else ''}: "
+                         + "; ".join(f'"{_safe(e["text"][:100])}" ({e["kind"]})' for e in logged[:3])
+                         + (" …" if len(logged) > 3 or more else ""))
         d = pg.get("diff")
         if d and "error" in d:
             lines.append(f"  ✗ diff: no usable baseline: {_safe(d['error'])}")
