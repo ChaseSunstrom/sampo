@@ -17,7 +17,10 @@ from sampo import core as c
 OLD = "11111111-old-boot"
 
 
-class Recover(ForemanTestCase):
+class RecoverFixture(ForemanTestCase):
+    """The project, boot id and old-entry helpers the recover tests share. No test_ methods here: a class that inherits
+    them would run them again (T-3815)."""
+
     def setUp(self):
         super().setUp()
         self.fm("init")
@@ -41,6 +44,8 @@ class Recover(ForemanTestCase):
     def age(self, path):
         os.utime(path, (time.time() - 3600,) * 2)
 
+
+class Recover(RecoverFixture):
     def test_a_job_journals_itself_and_clears_on_any_exit(self):
         with recover.journal(self.p, "land", ["lane", "land"]):
             (e,) = recover.entries(self.p)
@@ -760,7 +765,7 @@ class RecoverApplySpeed(unittest.TestCase):
         self.assertIn("a child process on a hook path blocks accept", lines[0])
 
 
-class StuckRevert(Recover):
+class StuckRevert(RecoverFixture):
     """T-7750: a post-merge revert git could not abort (exit 128 across a folder that became a symlink) left main
     mid-revert on 2026-11-28, conflict markers in its code. Sampo finds its own stuck revert, any boot, and undoes only
     that revert's paths; a person's revert is left alone."""
