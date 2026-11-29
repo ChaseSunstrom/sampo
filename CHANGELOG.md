@@ -10,6 +10,7 @@
 - **Moons at scale.** `sampo moons grow` fills a grid of 10,000 candidate moons, and a cheap-first funnel (dedupe, kill test, tier, novelty) and families cut them down to the few worth a moon page.
 
 ### Everything else
+- Speed gate ignores spawns named in docstrings, a stale lane registration is pruned, audit prep diffs a landed lane's merge, a guard park is never resumed, a plan gap refuses before the criteria run (T-7835).
 - The lane pilot's fix sessions work again on lanes whose task meta was lost or whose landing came by a stacked merge: the pilot pins a removed-then-remade lane back, and the drive gate refuses a lane already on trunk (T-7964).
 - The queue runner plans the unscoped backlog when a free slot has no head to fill, once per task per run, never ahead of a busy resume, so free slots fill instead of idling behind a scoped or file-blocked head (T-7119).
 - A closed task whose lane meta is gone closes as already closed, and lanes.remove raises UsageError, not KeyError 'lane' (T-7987).
