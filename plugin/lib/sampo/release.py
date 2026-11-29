@@ -1093,6 +1093,73 @@ def _rerun_red(wt, out, code, env, said=None):
     return classes
 
 
+def _prior_red(p):
+    """T-7502: the classes the newest ship that ran a suite named red (ship_done's uncapped `classes`). [] when that ship
+    was green, or red without a class to name (a refusal for a gate, a push that failed)."""
+    for e in reversed(c.ledger_tail(p, 400, ["ship_done"]) or []):
+        d = e.get("data") if isinstance(e, dict) else None
+        if not isinstance(d, dict):
+            continue
+        if not d.get("exit"):
+            return []
+        return [k for k in d.get("classes") or [] if isinstance(k, str) and re.fullmatch(r"[\w.]+", k)]
+    return []
+
+
+def _red_first(p, wt, test, env):
+    """T-7502: before the suite on a red trunk, the classes the newest red ship named. run.py's records show them red on the
+    inputs this tree gives (all of them, unchanged): refuse now, no run. Any moved: they run alone first; still red refuses
+    without the suite, all green returns None (the suite runs as it does on a green trunk). None too when nothing is known
+    of a red ship's classes, or when the rerun can't tell (it timed out, or can't run alone). Returns the refusal text.
+    The classes go out as `failed class:` lines, so the ship_done record of this refusal keeps them for the next ship."""
+    from sampo import lanes, train
+    t0 = time.monotonic()
+    try:
+        classes = _prior_red(p)
+        if not classes:
+            return None
+        known = train._known_red(wt, set(classes))
+        moved = [k for k in classes if k not in known]
+        carried = "".join(f"\n  failed class: {k}" for k in classes)
+        if not moved:
+            why = (f"the last red ship's {len(classes)} class{'es' if len(classes) > 1 else ''} "
+                   f"({c.joinmore(classes, 6)}) are still red on unchanged inputs: refused without the suite (T-7502), "
+                   f"in {time.monotonic() - t0:.0f}s; rerun: {lanes.pm_rerun_cmd(wt, classes) or 'the suite'}")
+            _failfast_log(p, classes, moved, False, "refused", t0)
+            return why + carried
+        again = lanes.pm_rerun_cmd(wt, classes)
+        if not again:
+            return None
+        c.wait_for_load("sampo ship", out=sys.stdout)
+        print(f"{c.joinmore(moved, 4)} moved since their red record: rerunning {len(classes)} red class"
+              f"{'es' if len(classes) > 1 else ''} alone before the suite", flush=True)
+        code, out = c.run_command(wt, again, _rerun_timeout(), env=env, niced=True, origin="ship")
+    except Exception as e:  # a convenience: the suite runs
+        print(f"red-first skipped: {c.fit(c.plain(str(e)), 120)}", flush=True)
+        return None
+    if code in (124, 143):  # a cut is no verdict: the suite decides
+        _failfast_log(p, classes, moved, True, "cut", t0)
+        return None
+    if not code:
+        print(f"all {len(classes)} red class{'es' if len(classes) > 1 else ''} green alone: the suite runs", flush=True)
+        _failfast_log(p, classes, moved, True, "green", t0)
+        return None
+    still = [k for k in lanes.pm_classes(out, code) if not k.startswith("suite exit")] or classes
+    why = (f"still red alone after their inputs moved: {c.joinmore(still, 6)}; refused without the suite (T-7502), "
+           f"in {time.monotonic() - t0:.0f}s; rerun: {again}")
+    _failfast_log(p, classes, moved, True, "still red", t0)
+    return why + "".join(f"\n  failed class: {k}" for k in still)
+
+
+def _failfast_log(p, classes, moved, rerun, outcome, t0):
+    """T-7502: the ledger's ship_failfast row: the classes, which moved, whether they ran, the outcome and the seconds."""
+    try:
+        c.log_event(p, "ship_failfast", data={"classes": classes, "moved": moved, "rerun": rerun, "outcome": outcome,
+                                              "seconds": round(time.monotonic() - t0, 1)})
+    except Exception:  # noqa: BLE001 — a row that can't be written never changes the verdict
+        pass
+
+
 RESUME_MAX = 1500  # T-6097: classes a cut run may leave for the next ship to run alone: more is a whole run's work
 
 
@@ -1941,6 +2008,10 @@ def ship(p, args):
             _phase(args, "gates")
             c.wait_while(lambda: c.gates_live(p) or ambient.running(p),  # T-1978: never two suites at once
                          "a running fm check or ambient test run", "fm ship", limit=GATES_WAIT, out=sys.stdout)
+            _phase(args, "rerun")  # T-7502: a red trunk's last red classes first, alone: their own bound, not the suite's
+            why = _red_first(p, wt, test, {k: v for k, v in os.environ.items() if not k.startswith("GIT_")})
+            if why:  # still red (or unchanged since its red record): refused in minutes, the full suite never starts
+                _err(why)
             _phase(args, "suite")  # T-5985: the suite's own clock starts here: its cap counts this run alone
             print(f"testing {n} on {remote} main, a snapshot of the head at {at[:9]} (a later head is never in it): "
                   f"{shlex.join(test)}", flush=True)

@@ -3681,13 +3681,15 @@ def _ship_end(p, tid, head, rc, out, t0, t1):
     sha = (SHIPPED_AT.findall(out) or [head])[-1]
     from sampo import release
     red = _failed(out) if rc and release.SLOTS_CUT not in out else []  # T-4718: a wait for slots names no failing test; T-4889: nor a cut
+    # T-7502: every red class, uncapped (`red` keeps 20 tests): the next ship on a red trunk runs these first
+    classes = sorted({*_LISTED.findall(out), *red}) if rc else []  # _failed's names are already the classes
     lines = out.splitlines()
     mine = [i for i, ln in enumerate(lines) if ln.startswith(("fm: ", "sampo: "))]  # T-4739: the refusal, not the run's start
     why = _why("\n".join(lines[mine[-1]:]) if mine else out, REFUSAL_ROOM)  # T-5046: a full refusal names its failing tests, then the path
     line = ((out.strip().splitlines() or ["shipped"])[-1] if not rc else
             "refused: " + why + (f"; failing {c.joinmore(red, 8)}" if red and not any(k in why for k in red) else ""))
     data = {"head": head, "sha": sha, "seconds": round(t1 - t0, 1), "exit": rc, "start": round(t0, 1),
-            "end": round(t1, 1), "red": red[:20],
+            "end": round(t1, 1), "red": red[:20], "classes": classes,
             "outcome": "exception" if rc else "ok", "why": why if rc else ""}  # T-6180: a refusal's reason, counted by repeat_check
     try:
         c.log_event(p, "ship_done", task=tid, data=data)

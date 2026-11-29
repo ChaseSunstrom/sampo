@@ -286,7 +286,7 @@ class Phases(ShipFixture):
         proc, out = self.start("--test", suite, env={release.PHASE_ENV: pf})
         self.assertEqual(proc.wait(timeout=120 * busy_factor()), 0, self.text(out))
         names = self.text(pf).split()
-        self.assertEqual(names, ["prepare", "hold", "gates", "suite", "finish"], names)
+        self.assertEqual(names, ["prepare", "hold", "gates", "rerun", "suite", "finish"], names)  # T-7502: rerun is the red-first
         self.assertEqual(self.text(self.seen).strip(), "unset", "the suite's env has no phase file to write to")
         self.assertNotIn("ship phase", self.text(out), "a hand ship prints no phase line: only the land's run does")
 
@@ -304,7 +304,7 @@ class Phases(ShipFixture):
         names = self.text(pf).split()
         at = names.index("wait")
         self.assertEqual(names[at + 1], "prepare", f"the replan's fetch runs under prepare, not wait: {names}")
-        self.assertEqual(names[-3:], ["gates", "suite", "finish"], names)
+        self.assertEqual(names[-4:], ["gates", "rerun", "suite", "finish"], names)  # T-7502: rerun is the red-first
 
 
 GATE = """

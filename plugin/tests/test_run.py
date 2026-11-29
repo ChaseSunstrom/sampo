@@ -1273,7 +1273,8 @@ class ClosureReuse(unittest.TestCase):
                  ("train.py", "_base_red_once"): "probe", ("train.py", "_union_proof"): "probe", ("train.py", "_probe_once"): "probe",
                  ("lanes.py", "pm_verify"): "verify", ("lanes.py", "_pm_green_at"): "verify",
                  ("lanes.py", "_pm_cmd_green_at"): "verify", ("lanes.py", "_pm_judge"): "verify",
-                 ("release.py", "_rerun_red"): "ship", ("release.py", "_affected_first"): "ship"}
+                 ("release.py", "_rerun_red"): "ship", ("release.py", "_affected_first"): "ship",
+                 ("release.py", "_red_first"): "ship"}  # T-7502: a red trunk's last red classes run alone before the suite
         found, bad = {}, []
         for path in sorted(glob.glob(os.path.join(lib, "*.py"))):
             with open(path, encoding="utf-8") as f:
