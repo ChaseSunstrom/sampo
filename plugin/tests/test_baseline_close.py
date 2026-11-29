@@ -7,7 +7,7 @@ import os
 import types
 from unittest import mock
 
-from helpers import ForemanTestCase
+from helpers import ForemanTestCase, valid_m_plan
 
 from sampo import cli
 from sampo import core as c
@@ -237,6 +237,11 @@ class CloseThroughFinish(ForemanTestCase):
         os.makedirs(os.path.join(self.repo, "tests"), exist_ok=True)
         with open(os.path.join(self.repo, "tests", "run.py"), "w") as f:
             f.write(FAKE_GATE)
+        interp, approach = valid_m_plan()  # T-8020: a baseline brief is an M fix; focus needs its plan
+        self.fm("task", "set", self.b.id, "--section", "Interpretation", "--text", interp)
+        self.fm("task", "set", self.b.id, "--section", "Approach (options → choice → why)", "--text", approach)
+        self.fm("task", "step", self.b.id, "add", "re-run the gate")
+        self.fm("task", "set", self.b.id, "--section", "Regression test", "--text", "none: the filed classes are its tests")
         self.fm("focus", self.b.id)
 
     def reds(self, *names):
@@ -244,8 +249,10 @@ class CloseThroughFinish(ForemanTestCase):
             f.write("\n".join(names) + "\n")
 
     def close(self):
+        # T-8020: every other close field given, so only the baseline's own criteria decide the close
         return self.fm("task", "finish", self.b.id, "--audit", "self check", "--docs", "none: test only",
-                       "--lesson", "none: test only", *LENS, check=False)
+                       "--lesson", "none: test only", "--why-not-caught", "none: test only", "--run", "true",
+                       *LENS, check=False)
 
     def test_a_close_forgives_a_base_red_class_outside_the_filed_ones_and_names_it(self):
         self.reds("test_extra.Extra.test_x")
@@ -258,6 +265,7 @@ class CloseThroughFinish(ForemanTestCase):
         self.reds("test_calc.Calc.test_add")
         r = self.close()
         self.assertNotEqual(c.find_brief(self.p, self.b.id).status, "done", r.stdout + r.stderr)
+        self.assertIn("test_calc.Calc", r.stdout + r.stderr, "refused for the red filed class, not a missing field")
 
 
 class BaselineCutsNever(ForemanTestCase):
