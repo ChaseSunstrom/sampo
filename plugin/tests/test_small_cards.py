@@ -1167,8 +1167,42 @@ class ExamplesRendered(_Cards):
                 self.assertEqual([g for g, v in got.items() if g != "h" and not v["ok"]], [], got)
                 self.assertEqual(kit[comp]["h"], got["h"], "kit() reports the rendered height, not a hand-set one")
 
-    def test_kit_markers_carry_no_height(self):
+class KitWithoutBrowser(_Cards):
+    """The kit's structure, checked on every machine (the render check above is skipped without Chromium)."""
+
+    def test_every_component_has_a_kit_entry_and_markers_carry_no_height(self):
+        self.assertEqual(set(self.sc.kit()), set(self.sc.values("ui", "component")))
         with open(self.sc.KIT, encoding="utf-8") as f:
             marks = re.findall(r"<!-- kit: (.*?) -->", f.read())
         self.assertEqual(len(marks), len(self.sc.values("ui", "component")))
         self.assertTrue(all(re.fullmatch(r"[a-z ]+", m) for m in marks), marks)
+
+
+class FillToThirtyThousand(unittest.TestCase):
+    """T-3100: the committed card library (site/cards/index.json: the Cards page's and the live page's count) holds at
+    least 30,000 kept cards across at least 8 grids, each grid's count in the index matching its own pages."""
+
+    def test_the_committed_export_counts_at_least_30000_cards_across_8_grids(self):
+        from helpers import PLUGIN
+        with open(os.path.join(os.path.dirname(PLUGIN), "site", "cards", "index.json"), encoding="utf-8") as f:
+            idx = json.load(f)
+        grids = {g: v.get("count", 0) for g, v in idx["grids"].items() if v.get("count", 0) > 0}
+        self.assertGreaterEqual(idx["count"], 30000, f"{idx['count']} cards kept")
+        self.assertGreaterEqual(len(grids), 8, grids)
+        self.assertEqual(sum(grids.values()), idx["count"], "the grids' counts add up to the total")
+        pages = {g: sum(p.get("grids", {}).get(g, 0) for p in idx["pages"]) for g in grids}
+        self.assertEqual(pages, grids, "each grid's count matches its own pages")
+
+    def test_the_cards_page_labels_every_grid_the_index_counts(self):
+        # the live page's LABELS map (site/cards.js) names each grid the committed index counts, so no grid shows raw
+        from helpers import PLUGIN
+        root = os.path.dirname(PLUGIN)
+        with open(os.path.join(root, "site", "cards.js"), encoding="utf-8") as f:
+            js = f.read()
+        labels = js[js.index("var LABELS = bare({"):]
+        labels = labels[:labels.index("});")]
+        shown = set(re.findall(r'[{,\s"]([a-z][a-z-]*)"?\s*:', labels))
+        with open(os.path.join(root, "site", "cards", "index.json"), encoding="utf-8") as f:
+            idx = json.load(f)
+        counted = {g for g, v in idx["grids"].items() if v.get("count", 0) > 0}
+        self.assertLessEqual(counted, shown, "the page's labels miss a grid the index counts")

@@ -418,7 +418,8 @@ class CardsExport(unittest.TestCase):
         build = site("build")
         with tempfile.TemporaryDirectory() as d:
             for name, text in (("ui-9.json", "{}"), ("index.7.json", "{}"), ("gen-1.json", "{}"), ("notes.txt", "mine"),
-                               ("index.json", '{"v":2,"files":{"ui-9":"0","index.7":"0","../x":"0"}}')):
+                               ("data-ml-1.json", "{}"),
+                               ("index.json", '{"v":2,"files":{"ui-9":"0","index.7":"0","data-ml-1":"0","../x":"0"}}')):
                 with open(os.path.join(d, name), "w") as f:  # ui-9, index.7: files the last export wrote, now unfilled
                     f.write(text)
             n, wrote = build.export_cards(CARDS, d, block=1, page=4)
@@ -446,6 +447,7 @@ class CardsExport(unittest.TestCase):
             names = set(os.listdir(d))
             self.assertNotIn("ui-9.json", names, "a stale shard goes")
             self.assertNotIn("index.7.json", names, "a stale page goes")
+            self.assertNotIn("data-ml-1.json", names, "a stale hyphenated grid shard goes")
             self.assertLessEqual({"notes.txt", "gen-1.json"}, names, "a file the export never wrote stays, shard-like or not")
             self.assertEqual(set(index["files"]), {x[:-5] for x in names - {"notes.txt", "gen-1.json", "index.json"}})
             for name in names - {"notes.txt", "gen-1.json"}:
@@ -502,18 +504,42 @@ class CardsExport(unittest.TestCase):
                              {card_pages(d)[1][-1]["shard"] + ".json"},
                              "a new card rewrites the manifest, the last page and its own body shard, nothing else")
 
-    def test_the_cli_exports_the_store_and_an_empty_store_says_so(self):
+    def test_a_grid_name_as_long_as_the_store_allows_is_kept_not_filed_as_other(self):
+        build = site("build")
+        cards = [_card(1, "Long grid", "When", ["run"], cell={"grid": "small-model-grid-number1", "kind": "x"})]  # 24 chars
+        with tempfile.TemporaryDirectory() as d:
+            build.export_cards(cards, d)
+            _, got = card_pages(d)
+            self.assertEqual(got[0]["grid"], "small-model-grid-number1")
+            self.assertIn("small-model-grid-number1-1.json", os.listdir(d))
+
+    def test_the_grid_name_rule_is_the_stores_rule(self):
+        from sampo import smallcards  # the store's name rule, which the export's copy must match
+        build = site("build")
+        for name in ("a", "a" * 31, "a" * 32, "small-model-grid-number1", "ops-", "1grid", "Grid", "a--b", "a_b", "../x", "all"):
+            grid = build._card({"id": "K-000001", "title": "t", "cell": {"grid": name, "kind": "x"}})[0]
+            self.assertEqual(grid, name if smallcards._NAME.fullmatch(name) else "other", name)
+
+    def test_the_cli_exports_the_store_and_refuses_a_store_with_no_cards(self):
         with tempfile.TemporaryDirectory() as d:
             store, dest = os.path.join(d, "store"), os.path.join(d, "out")
             os.makedirs(store)
             env = dict(os.environ, SAMPO_CARDS=store)
             run = lambda: subprocess.run([sys.executable, os.path.join(ROOT, "site", "build.py"), "--cards", dest],  # noqa: E731
                                          capture_output=True, text=True, timeout=120, env=env)
-            p = run()
-            self.assertEqual(p.returncode, 0, p.stderr)
-            self.assertIn("0 cards", p.stdout)
-            index = json.loads(read_text(os.path.join(dest, "index.json")))
-            self.assertEqual((index["count"], index["pages"]), (0, []))
+            for body in (None, "", "not json\nnot json\n", '{"x":1}\n{"note":"x"}\n', '{"id":"K-1234567890","title":"t"}\n'):  # no cards.jsonl, an empty one, unparseable lines, JSON that no card passes
+                if body is not None:
+                    with open(os.path.join(store, "cards.jsonl"), "w", encoding="utf-8") as f:
+                        f.write(body)
+                p = run()
+                self.assertNotEqual(p.returncode, 0, f"{body!r}: a store with no cards must not export zero cards")
+                self.assertFalse(os.path.exists(dest), f"{body!r}: nothing exported")
+            os.makedirs(dest)  # an earlier export's shard: a refused export removes nothing
+            with open(os.path.join(dest, "ui-9.json"), "w", encoding="utf-8") as f:
+                f.write("{}")
+            p = run()  # the store is still all-corrupt
+            self.assertNotEqual(p.returncode, 0, "a refused export still exits nonzero")
+            self.assertEqual(os.listdir(dest), ["ui-9.json"], "a refused export removes nothing")
             with open(os.path.join(store, "cards.jsonl"), "w", encoding="utf-8") as f:
                 f.write("".join(json.dumps(c) + "\n" for c in CARDS) + "not json\n")
             p = run()

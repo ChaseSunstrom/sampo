@@ -735,7 +735,7 @@ CARD_BLOCK = 250
 CARD_PAGE = 2000
 CARD_GRIDS = {"general": ("kind", "stack", "stage", "surface"), "ui": ("component", "platform", "concern", "stage"),
               "variants": ("playbook", "profile")}
-CARD_FILE = re.compile(r"(?:[a-z0-9]+-|index\.)\d+|kit")  # what the export writes, the only names it ever removes
+CARD_FILE = re.compile(r"(?:[a-z0-9-]+-|index\.)\d+|kit")  # the names the export writes; removal also needs the previous manifest to list them
 
 
 def _card(r):
@@ -745,7 +745,7 @@ def _card(r):
     cell = r.get("cell")
     if isinstance(cell, dict):
         grid = str(cell.get("grid") or "general")
-        grid = grid if re.fullmatch(r"[a-z0-9]{1,20}", grid) else "other"  # it names files: never a path
+        grid = grid if re.fullmatch(r"[a-z][a-z0-9-]{0,30}", grid) else "other"  # it names files: never a path; = smallcards._NAME, the store's rule
         cell = {str(k): str(v) for k, v in cell.items() if k != "grid"}
     elif r.get("playbook"):  # T-2917: a playbook's small-model variant fills no cell; its playbook by name, never a path
         book = str(r["playbook"]).replace("\\", "/")
@@ -1023,8 +1023,11 @@ if __name__ == "__main__":
     if sys.argv[1:2] == ["--cards"] and len(sys.argv) <= 3:  # T-3101: the card store → site/cards, committed for CI
         sys.path.insert(0, os.path.join(ROOT, "plugin", "lib"))
         from sampo import smallcards
+        store, rows = os.path.join(smallcards.home(), smallcards.CARDS), smallcards.rows()
+        if not any(_card(r) for r in rows):  # a missing, empty or no-card store reads as zero cards: the export would delete every shard
+            sys.exit(f"build.py: no cards read from {store} (set SAMPO_CARDS); nothing exported, nothing removed")
         dest = sys.argv[2] if len(sys.argv) == 3 else os.path.join(HERE, "cards")
-        n, wrote = export_cards(smallcards.rows(), dest, examples=smallcards.examples(), kit=smallcards.kit(),
+        n, wrote = export_cards(rows, dest, examples=smallcards.examples(), kit=smallcards.kit(),
                                 frame=smallcards.doc("", "light"))
         print(f"{dest}: {n} cards, {wrote} files written")
         sys.exit()

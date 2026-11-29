@@ -16,7 +16,9 @@
   // every map keyed by card data has no prototype: a cell or grid named "constructor" is just a name
   var bare = function (o) { return Object.assign(Object.create(null), o); };
   var obj = function (o) { return o && typeof o === "object" && !Array.isArray(o) ? o : {}; };
-  var LABELS = bare({ all: "All", general: "General", ui: "UI", variants: "Variants", other: "Other" });
+  var LABELS = bare({ all: "All", general: "General", ui: "UI", variants: "Variants", other: "Other",
+    languages: "Languages", "ops-infra": "Ops & infra", "data-ml": "Data & ML", security: "Security",
+    "writing-research": "Writing & research", design: "Design", "product-planning": "Product & planning", sampo: "Sampo" });
   var man = null, total = 0, files = bare(), pages = [], byId = bare(), grid = "all", picks = bare(), limit = PAGE,
       hits = [], shards = bare(), timer = 0, busy = null, opening = null;
 
