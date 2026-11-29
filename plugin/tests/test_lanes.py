@@ -9291,6 +9291,67 @@ class SpeedStub:
         return self._log if name == "Log" else ""
 
 
+class SpeedBrief(unittest.TestCase):
+    """T-8158: the Speed section names the hot-path paths. _scope_files hands speed_brief (path, lines, defs) tuples, and
+    str() of a whole tuple dumped every scope file's text into one brief line (T-8155's brief: 949 KB)."""
+
+    def test_tuples_from_scope_files_name_only_their_paths(self):
+        big = [f"    x = {i}" for i in range(10000)]
+        files = [("plugin/lib/sampo/hooks.py", big, [("f", 1)]), ("docs/map.md", ["a"], [])]
+        text = "\n".join(slanes.speed_brief(files))
+        self.assertIn("plugin/lib/sampo/hooks.py", text)
+        self.assertLess(len(text), 1000, "a 10,000-line hot file costs its path, not its text")
+        self.assertNotIn("x = 5", text)
+        self.assertNotIn("(", slanes.hot_path_files(files)[0], "a path, not the tuple's repr")
+
+    def test_plain_paths_are_unchanged(self):
+        self.assertEqual(slanes.hot_path_files(["plugin/lib/sampo/hooks.py", "docs/map.md"]),
+                         ["plugin/lib/sampo/hooks.py"])
+        self.assertEqual(slanes.speed_brief(["plugin/lib/sampo/hooks.py"]),
+                         slanes.speed_brief([("plugin/lib/sampo/hooks.py", [], [])]))
+
+
+class BriefSize(unittest.TestCase):
+    """T-8158: a builder brief's section line over BRIEF_LINE_MAX is cut with a note naming the section, and a brief over
+    BRIEF_TOTAL_MAX is refused with each section's size (the cap only warned before)."""
+
+    def test_a_long_line_is_cut_with_a_note_naming_its_section(self):
+        text = "## Speed (T-6168)\n" + "y" * 10000 + "\n## Your report\nshort\n"
+        cut = slanes.brief_line_cut(text)
+        lines = cut.splitlines()
+        self.assertLessEqual(max(len(x) for x in lines), slanes.BRIEF_LINE_MAX + 200)
+        self.assertIn("Speed (T-6168)", lines[1], "the note names the section the line sits in")
+        self.assertIn("cut", lines[1])
+        self.assertEqual(lines[3:], ["short"], "the other lines are left as they were")
+        self.assertEqual(slanes.brief_line_cut("## A\nshort\n"), "## A\nshort\n", "a brief within the bound is unchanged")
+
+    def test_a_brief_over_the_total_cap_is_refused_with_each_section_size(self):
+        text = "## Code to start from\n" + "z" * 160000 + "\n## Your report\nok\n"
+        with self.assertRaises(c.PolicyError) as e:
+            slanes.brief_size_check("T-1", text)
+        said = str(e.exception)
+        self.assertIn("Code to start from", said)
+        self.assertIn("160", said, "the section's size is named")
+        self.assertIn("Your report", said)
+        self.assertEqual(slanes.brief_size_check("T-1", "## A\nsmall\n"), "## A\nsmall\n")
+
+
+class BriefOversizeRefused(ForemanTestCase):  # T-8158 review: the observable is `sampo lane brief`, not the helper
+    def test_lane_brief_refuses_an_oversize_brief_and_leaves_no_file(self):
+        mk = lambda t: first(self.fm("task", "new", t, "--type", "FEATURE", "--tier", "S", "--ac", "ok :: true",  # noqa: E731
+                                     "--step", "a" * 100000, "--step", "b" * 100000, "--scope",
+                                     "plugin/lib/sampo/x.py", "--json").stdout)["id"]
+        tid = mk("Oversize")
+        p = c.find_project(self.repo)
+        path = os.path.join(p.dir, "audits", f"{tid}.builder.md")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        open(path, "w").write("## Stale\nbuilt before the cap\n")  # a brief from before the cap must not survive a refusal
+        r = self.fm("lane", "brief", tid, check=False)
+        self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("past the", r.stdout + r.stderr)
+        self.assertFalse(os.path.exists(path), "a refused brief writes no file, and the stale one is gone")
+
+
 class SpeedStanding(ForemanTestCase):
     """T-6168: speed is a standing criterion. A hot-path file gets the speed lines in its brief, the performance note and
     an empty NUMBERS line as a finding in review prep; a docs-only lane gets neither. The train record carries each

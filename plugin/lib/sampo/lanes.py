@@ -2305,7 +2305,9 @@ def _recovery_line(p, briefs, full):
             pipe.append(text.replace("fm lane recover", "sampo lane recover"))
         else:
             parts.append(text)
-        if cause in ("uncommitted", "merge_conflict", "red_after_merge") and used < RECOVERIES_MAX:
+        brief_file = os.path.join(p.dir, "audits", f"{tid}.builder.md")  # T-8158 review: no launch of a refused brief
+        if (cause in ("uncommitted", "merge_conflict", "red_after_merge") and used < RECOVERIES_MAX
+                and os.path.exists(brief_file)):
             launch.append(f"{AGENT_HEAD}, {agent_prompt(os.path.join(p.dir, 'audits', f'{tid}.builder.md'))}")
     if not parts and not grants and not pipe:
         return ""
@@ -3252,6 +3254,10 @@ def resume(p, b, main, args, ended=False, recover=None, after="", unowned=False)
         raise c.PolicyError(f"{b.id}'s builder isn't known to be stopped ({state or 'no process recorded'}"
                             f"{', recorded on another host' if state == 'unknown' else ''}): resuming would remove a "
                             f"worktree it may be using. fm lane recover {b.id} says what to do when it is gone")
+    stale = os.path.join(p.dir, "audits", f"{b.id}.builder.md")
+    if os.path.exists(stale):  # T-8158 review: an oversize brief is refused before the lane is removed, not after
+        with open(stale, encoding="utf-8", errors="replace") as f:
+            brief_size_check(b.id, f.read())
     path, branch = b.meta.get("lane"), f"foreman/{b.id}"
     if path and os.path.isdir(path):
         # T-6982 review: a returned builder's process lives on, so the return alone can't prove the lane is idle; a git
@@ -4230,8 +4236,44 @@ SPEED_NOTE = ("performance lens (T-6168): this diff touches the hot path {hot}. 
 
 def hot_path_files(files):
     """T-6168: the hot-path files among these (a hook, the guard, the CLI verbs, lane, train and land code, selfgate,
-    run.py): the code every hook call, verb or train runs. [] for a docs or tests-only lane."""
-    return sorted({str(f) for f in files or () if HOT_PATH.search(str(f))})
+    run.py): the code every hook call, verb or train runs. [] for a docs or tests-only lane. T-8158: an entry is a path
+    or a (path, lines, defs) tuple (_scope_files' shape); its path is named, never the tuple's text."""
+    paths = (f[0] if isinstance(f, (tuple, list)) and f else f for f in files or ())
+    return sorted({str(f) for f in paths if HOT_PATH.search(str(f))})
+
+
+BRIEF_LINE_MAX = 4000  # T-8158: a brief line past this is cut with a note naming its section (the speed line was 929 KB)
+BRIEF_TOTAL_MAX = 150000  # T-8158: a builder brief past this is refused with each section's size (T-7964's was 3 MB)
+
+
+def brief_line_cut(text):
+    """T-8158: the brief text with each line over BRIEF_LINE_MAX cut to that many characters and a note naming the
+    section the line sits in (the last '## ' heading above it; the brief's top when none)."""
+    out, sec = [], "the brief's top"
+    for line in text.split("\n"):
+        if line.startswith("## "):
+            sec = line[3:].strip()
+        if len(line) > BRIEF_LINE_MAX:
+            line = (f"{line[:BRIEF_LINE_MAX]} [cut: {len(line) - BRIEF_LINE_MAX} more characters on this line, "
+                    f"section {sec}, T-8158]")
+        out.append(line)
+    return "\n".join(out)
+
+
+def brief_size_check(tid, text):
+    """T-8158: the brief text when it is within BRIEF_TOTAL_MAX; else a PolicyError naming each section's size, the
+    largest first. The brief is refused, not warned: a builder reads megabytes of noise or a truncated brief."""
+    if len(text) <= BRIEF_TOTAL_MAX:
+        return text
+    sizes, sec = {}, "the brief's top"
+    for line in text.split("\n"):
+        if line.startswith("## "):
+            sec = line[3:].strip()
+        sizes[sec] = sizes.get(sec, 0) + len(line) + 1
+    listed = ", ".join(f"{name} {n} chars" for name, n in sorted(sizes.items(), key=lambda x: -x[1]))
+    raise c.PolicyError(f"{tid}: the builder brief is {len(text)} characters, past the {BRIEF_TOTAL_MAX} cap; each section: "
+                        f"{listed}. Shorten the section that is largest, or split the task (sampo lane brief {tid} --oversize "
+                        "does not lift this cap)")
 
 
 def speed_brief(files):
@@ -7681,7 +7723,14 @@ def builder_brief(p, b, args, resume_branch=None, after="", stacked=None, check=
                      f"merge the builder rules allow for a Built on line, T-5725); a conflict stops it: report both "
                      f"commits.")
     path =os.path.join(p.dir, "audits", f"{b.id}.builder.md")
-    text = c.redact("\n".join(parts)) + "\n"
+    text = brief_line_cut(c.redact("\n".join(parts)) + "\n")  # T-8158: cut lines, refuse an oversize brief
+    try:
+        text = brief_size_check(b.id, text)
+    except c.PolicyError:  # T-8158 review: a refused brief leaves no stale file for a recovery launch to read
+        with c.lock(p.dir):
+            if os.path.exists(path):
+                os.remove(path)
+        raise
     with c.lock(p.dir):
         os.makedirs(os.path.dirname(path), exist_ok=True)
         c.write_atomic(path, text)
