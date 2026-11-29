@@ -5888,7 +5888,9 @@ def _close_record(b, path, tid):
     brief = lanes.close_fields(b.section(lanes.CLOSE_FIELDS)) or {}
     if brief.get("changelog"):
         return brief, brief
-    return {**lanes.lane_trailers(path, b.meta.get("base") or "", tid), **brief}, brief
+    # a refused builder report (its Log says the close lines were not stored) takes the trailers only, never a subject line
+    refused = "close lines not stored" in b.section("Log")
+    return {**lanes.lane_trailers(path, b.meta.get("base") or "", tid, from_subject=not refused), **brief}, brief
 
 
 def _brief_hash(b):

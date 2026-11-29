@@ -220,7 +220,7 @@ class Lanes(ForemanTestCase):
                        check=True)
         trail = os.path.join(self.tmp, f"{aid}.jsonl")
         with open(trail, "w", encoding="utf-8") as f:
-            f.write(json.dumps({"type": "user", "message": f"Read {p.dir}/audits/{tid}.builder.md and run sampo lane start {tid}"}) + "\n")
+            f.write(json.dumps({"type": "user", "message": {"role": "user", "content": f"Read {p.dir}/audits/{tid}.builder.md and run sampo lane start {tid}"}}) + "\n")
         return wt, trail
 
     def test_a_builder_return_with_a_lane_without_edit_registers_the_worktree_as_the_tasks_lane(self):  # T-5864
@@ -247,7 +247,7 @@ class Lanes(ForemanTestCase):
         other.meta["builder"] = c.now()
         c.save_brief(p, other)
         with open(trail, "w", encoding="utf-8") as f:
-            f.write(json.dumps({"type": "user", "message": f"Read {p.dir}/audits/T-0002.builder.md"}) + "\n")
+            f.write(json.dumps({"type": "user", "message": {"role": "user", "content": f"Read {p.dir}/audits/T-0002.builder.md"}}) + "\n")
         stop = {"agent_type": "sampo:fm-builder", "agent_id": "a1b2c3d4e5f6", "agent_transcript_path": trail, "cwd": wt,
                 "last_assistant_message": "Nothing to do. Noticed: T-0001 and T-0002 both look odd."}
         self.assertEqual(self.hook("SubagentStop", stop).returncode, 0)
@@ -270,7 +270,7 @@ class Lanes(ForemanTestCase):
         wt, trail = self.builder_worktree("a1b2c3d4e5f6", "T-0001")
         p = c.find_project(self.repo)
         with open(trail, "w", encoding="utf-8") as f:  # the one prompt is longer than 64 KiB; its brief is named last
-            f.write(json.dumps({"type": "user", "message": "x" * 70000 + f" Read {p.dir}/audits/T-0001.builder.md"}) + "\n")
+            f.write(json.dumps({"type": "user", "message": {"role": "user", "content": "x" * 70000 + f" Read {p.dir}/audits/T-0001.builder.md"}}) + "\n")
         stop = {"agent_type": "sampo:fm-builder", "agent_id": "a1b2c3d4e5f6", "agent_transcript_path": trail, "cwd": wt,
                 "last_assistant_message": "Nothing to change."}
         self.assertEqual(self.hook("SubagentStop", stop).returncode, 0)
@@ -280,8 +280,8 @@ class Lanes(ForemanTestCase):
         wt, trail = self.builder_worktree("a1b2c3d4e5f6", "T-0001")
         p = c.find_project(self.repo)
         with open(trail, "w", encoding="utf-8") as f:
-            f.write(json.dumps({"type": "user", "isMeta": True, "message": "context " * 10000}) + "\n")
-            f.write(json.dumps({"type": "user", "message": f"Read {p.dir}/audits/T-0001.builder.md"}) + "\n")
+            f.write(json.dumps({"type": "user", "isMeta": True, "message": {"role": "user", "content": "context " * 10000}}) + "\n")
+            f.write(json.dumps({"type": "user", "message": {"role": "user", "content": f"Read {p.dir}/audits/T-0001.builder.md"}}) + "\n")
         stop = {"agent_type": "sampo:fm-builder", "agent_id": "a1b2c3d4e5f6", "agent_transcript_path": trail, "cwd": wt,
                 "last_assistant_message": "Nothing to change."}
         self.assertEqual(self.hook("SubagentStop", stop).returncode, 0)
@@ -309,7 +309,7 @@ class Lanes(ForemanTestCase):
         other.meta["builder"] = c.now()
         c.save_brief(p, other)
         with open(trail, "a", encoding="utf-8") as f:
-            f.write(json.dumps({"type": "user", "message": f"Then read {p.dir}/audits/T-0002.builder.md"}) + "\n")
+            f.write(json.dumps({"type": "user", "message": {"role": "user", "content": f"Then read {p.dir}/audits/T-0002.builder.md"}}) + "\n")
         stop = {"agent_type": "sampo:fm-builder", "agent_id": "a1b2c3d4e5f6", "agent_transcript_path": trail, "cwd": wt,
                 "last_assistant_message": "Fast-forwarded the kept branch; nothing to change."}
         self.assertEqual(self.hook("SubagentStop", stop).returncode, 0)
@@ -325,7 +325,7 @@ class Lanes(ForemanTestCase):
         c.save_brief(p, other)
         subprocess.run(["git", "-C", self.repo, "update-ref", "refs/heads/foreman/T-0002", "HEAD"], check=True)  # merged too
         with open(trail, "a", encoding="utf-8") as f:
-            f.write(json.dumps({"type": "user", "message": f"Then read {p.dir}/audits/T-0002.builder.md"}) + "\n")
+            f.write(json.dumps({"type": "user", "message": {"role": "user", "content": f"Then read {p.dir}/audits/T-0002.builder.md"}}) + "\n")
         stop = {"agent_type": "sampo:fm-builder", "agent_id": "a1b2c3d4e5f6", "agent_transcript_path": trail, "cwd": wt,
                 "last_assistant_message": "Fast-forwarded the kept branch; nothing to change."}
         self.assertEqual(self.hook("SubagentStop", stop).returncode, 0)
@@ -340,9 +340,9 @@ class Lanes(ForemanTestCase):
         other.meta["builder"] = c.now()
         c.save_brief(p, other)
         with open(trail, "w", encoding="utf-8") as f:
-            f.write(json.dumps({"type": "user", "isMeta": True, "message": "Context: T-0002 is open"}) + "\n")
-            f.write(json.dumps({"type": "user", "message": "<system-reminder>Also see T-0002</system-reminder>\n"
-                                                           f"Read {p.dir}/audits/T-0001.builder.md and run sampo lane start T-0001"}) + "\n")
+            f.write(json.dumps({"type": "user", "isMeta": True, "message": {"role": "user", "content": "Context: T-0002 is open"}}) + "\n")
+            f.write(json.dumps({"type": "user", "message": {"role": "user", "content": "<system-reminder>Also see T-0002</system-reminder>\n"
+                                                           f"Read {p.dir}/audits/T-0001.builder.md and run sampo lane start T-0001"}}) + "\n")
         stop = {"agent_type": "sampo:fm-builder", "agent_id": "a1b2c3d4e5f6", "agent_transcript_path": trail, "cwd": wt,
                 "last_assistant_message": "Fast-forwarded the kept branch; nothing to change."}
         self.assertEqual(self.hook("SubagentStop", stop).returncode, 0)
@@ -352,7 +352,7 @@ class Lanes(ForemanTestCase):
     def test_a_transcript_naming_the_brief_by_id_alone_binds_it(self):  # T-5864: no .builder.md name in the opening
         wt, trail = self.builder_worktree("a1b2c3d4e5f6", "T-0001")
         with open(trail, "w", encoding="utf-8") as f:
-            f.write(json.dumps({"type": "user", "message": "Read T-0001 and run sampo lane start T-0001"}) + "\n")
+            f.write(json.dumps({"type": "user", "message": {"role": "user", "content": "Read T-0001 and run sampo lane start T-0001"}}) + "\n")
         stop = {"agent_type": "sampo:fm-builder", "agent_id": "a1b2c3d4e5f6", "agent_transcript_path": trail, "cwd": wt,
                 "last_assistant_message": "Fast-forwarded the kept branch; nothing to change."}
         self.assertEqual(self.hook("SubagentStop", stop).returncode, 0)
@@ -377,7 +377,7 @@ class Lanes(ForemanTestCase):
         c.save_brief(p, other)
         with open(trail, "a", encoding="utf-8") as f:
             f.write(json.dumps({"type": "assistant", "message": "Reading the brief."}) + "\n")
-            f.write(json.dumps({"type": "user", "message": f"Tool result: {p.dir}/audits/T-0002.builder.md"}) + "\n")
+            f.write(json.dumps({"type": "user", "message": {"role": "user", "content": f"Tool result: {p.dir}/audits/T-0002.builder.md"}}) + "\n")
         stop = {"agent_type": "sampo:fm-builder", "agent_id": "a1b2c3d4e5f6", "agent_transcript_path": trail, "cwd": wt,
                 "last_assistant_message": "Fast-forwarded the kept branch; nothing to change."}
         self.assertEqual(self.hook("SubagentStop", stop).returncode, 0)
@@ -392,8 +392,8 @@ class Lanes(ForemanTestCase):
         other.meta["builder"] = c.now()
         c.save_brief(p, other)
         with open(trail, "w", encoding="utf-8") as f:
-            f.write(json.dumps({"type": "user", "message": "<SYSTEM-REMINDER>Also see T-0002\n</SYSTEM-REMINDER>\n"
-                                                           f"Read {p.dir}/audits/T-0001.builder.md"}) + "\n")
+            f.write(json.dumps({"type": "user", "message": {"role": "user", "content": "<SYSTEM-REMINDER>Also see T-0002\n</SYSTEM-REMINDER>\n"
+                                                           f"Read {p.dir}/audits/T-0001.builder.md"}}) + "\n")
         stop = {"agent_type": "sampo:fm-builder", "agent_id": "a1b2c3d4e5f6", "agent_transcript_path": trail, "cwd": wt,
                 "last_assistant_message": "Fast-forwarded the kept branch; nothing to change."}
         self.assertEqual(self.hook("SubagentStop", stop).returncode, 0)
@@ -4250,7 +4250,11 @@ class RecoverAfterStop(ForemanTestCase):
         touched, tpath = self.returned_builder(committed=True)
         import time
         later = time.time() + 60
-        os.utime(os.path.join(tpath, "wip.py"), (later, later))  # written after the return: a resumed builder may be at work
+        # written after the return, uncommitted: a resumed builder may be at work. T-5789 made _newest read `git status`, so a
+        # committed file whose mtime moved is clean (its content is its commit's) and no longer counts: the change must show there
+        with open(os.path.join(tpath, "wip.py"), "a") as fh:
+            fh.write("# a resumed builder's edit\n")
+        os.utime(os.path.join(tpath, "wip.py"), (later, later))
         resumed, rpath = self.returned_builder(committed=True)
         b = c.find_brief(p, resumed)
         b.meta.pop("builder_returned", None)  # a resume clears the stamp (hooks._mark_builder, returned False)
@@ -10956,9 +10960,9 @@ class BuilderChores(HookCase):  # T-6158: Sampo does a builder's bookkeeping; th
         self.assertTrue(bus._unseen(self.MOD, bus._edits("MultiEdit", edit["tool_input"])))
         self.assertFalse(bus._unseen(self.MOD, [("a = x + 1", "q", False)]))
         # T-7447 review: two edits to different symbols, both old texts in the file as read, are no cut (no refusal)
-        self.assertFalse(bus._unseen(self.MOD, [("a = x + 1", "q", False), ("b = y * 3", "r", False)]))
+        self.assertFalse(bus._unseen(self.MOD, [("a = x + 1", "q", False), ("b = y * 2", "r", False)]))
         # T-7447 review: the second's old text is written by the first edit, so its first match may move: a cut
-        self.assertTrue(bus._unseen(self.MOD, [("a = x + 1", "b = y * 3", False), ("b = y * 3", "r", False)]))
+        self.assertTrue(bus._unseen(self.MOD, [("a = x + 1", "b = y * 2", False), ("b = y * 2", "r", False)]))
 
     def test_every_occurrence_of_a_replace_all_is_a_region(self):  # review: no 1000-occurrence cap on the regions
         from sampo import bus

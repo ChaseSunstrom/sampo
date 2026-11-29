@@ -4787,6 +4787,8 @@ def _subject_changelog(msgs, tid):
         stripped = re.sub(rf"\s*\({re.escape(tid)}\)\W*$", "", subject)
         if not stripped or _SUBJECT_SKIP.match(stripped):
             continue
+        if re.match(r"\s*none\b", stripped, re.I):  # a subject that starts with 'None' is a refusal, not a changelog line
+            return {}
         line, why = close_line(subject, "changelog", tid)
         # T-6524: markup and instruction-like text are refused on the line close_line writes (escapes and spaces gone), never the raw
         # subject; markup is refused here only, since close_line's explicit callers may hold angle brackets
