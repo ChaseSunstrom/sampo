@@ -46,7 +46,7 @@ def _slack(raw):
 SLACK = _slack(os.environ.get("FOREMAN_HOOK_SLACK"))
 LONG_JOB_S = 20 * 60   # T-0415: a background job running longer no longer holds the drive
 FINISH_JOB_S = 2 * 3600  # T-4644: ... except the job that holds the active task's own close (queued behind CI): to here
-JOB_TYPICAL_MIN = {"close": 60, "ci": 30, "train": 60}  # T-4670: minutes a queued close, a CI watch or (T-4692) a train is known to take; stuck at twice that (within the timer hook's 7500 s)
+JOB_TYPICAL_MIN = {"close": 60, "ci": 30, "train": 60, "builder": 30}  # T-4670: minutes a queued close, a CI watch, (T-4692) a train or (T-6311) a builder is known to take; stuck at twice that (within the timer hook's 7500 s)
 CONTEXT_NOTE_PCT = 60     # context use at a task boundary worth mentioning (context rot)
 CONTEXT_NOTE_TOKENS = 200_000  # T-0703: every turn re-reads the context, so past this a 1M window costs at 20%
 FILE_TOOLS = {"Write", "Edit", "MultiEdit", "NotebookEdit"}
@@ -8738,6 +8738,7 @@ def _stop(pl):
 WAIT_SETTLE_S = 6      # the drive hook runs beside the timer: its wait_jobs is read after it has had time to write
 WAIT_FRESH_S = 30      # a wait_jobs written this long before the timer started is from this Stop or its close neighbour
 WAIT_TRAIN_POLL_S = 15  # T-4692: how often the timer reads a waited train's lock (one flock try)
+WAIT_BUILDER_POLL_S = 30  # T-6311: how often the timer reads the events tail for a builder's stop (it may run in another session)
 _WAIT_DIR = "waitwake"
 
 
@@ -8836,7 +8837,7 @@ def wait_wake(since, armed_at, turn_at, now, woken=(), limit=LONG_JOB_S, kinds=N
     if not stale:
         return None
     kinds = kinds if isinstance(kinds, dict) else {}
-    kind_of = {"close": "a queued close", "ci": "a CI watch", "train": "a train"}
+    kind_of = {"close": "a queued close", "ci": "a CI watch", "train": "a train", "builder": "a builder"}
 
     def name(age, k):
         m = JOB_TYPICAL_MIN.get(kinds.get(k))
@@ -8937,11 +8938,30 @@ def wait_timer(raw):
         kinds = w.get("kinds") if isinstance(w.get("kinds"), dict) else {}  # T-4670: a queued close, a CI watch: own time
         deadline = min(t + job_limit(kinds.get(k), limit) for k, t in since.items())
         cap = max(job_limit(kinds.get(k), limit) for k in since) + 60
-        waits_train = kinds.get("train") == "train" and "train" in since
-        if waits_train:  # T-4692: no notification ends a train (not this session's job): its lock is read, to the deadline
+        # T-4692: no notification ends a train (not this session's job): its lock is read, to the deadline. T-6311: a land
+        # is timed as a train (kind "train"), so its lock is read the same way (the train's lock or the land's, per job)
+        lock_jobs = [k for k in ("train", "land") if k in since and kinds.get(k) == "train"]
+        waits_train = bool(lock_jobs)
+        builder_jobs = [k for k in since if kinds.get(k) == "builder"]
+
+        def lock_held():
+            return ("train" in lock_jobs and _train_live(p)) or ("land" in lock_jobs and _land_live(p))
+        if waits_train:
             poll = _wait_env("FOREMAN_WAIT_TRAIN_POLL_S", WAIT_TRAIN_POLL_S, 0.05, 120)
-            while time.time() < deadline and _train_live(p):
+            while time.time() < deadline and lock_held():
                 time.sleep(min(poll, max(deadline - time.time(), 0.01)))
+        elif builder_jobs:  # T-6311 (review): a builder may run in another session, whose notification never reaches this
+            # one: the tail is read each poll, and the wait ends at the builder's stop, not at its deadline
+            poll = _wait_env("FOREMAN_WAIT_BUILDER_POLL_S", WAIT_BUILDER_POLL_S, 0.05, 600)
+            while time.time() < deadline:
+                time.sleep(min(poll, max(deadline - time.time(), 0.01)))
+                d, w = state()
+                if not w or w["at"] != armed:
+                    return 0
+                seen, halted = {}, set()
+                _running(None, every=seen, stopped=halted)
+                if any(k in halted and k not in seen for k in builder_jobs):
+                    break
         else:
             for _ in range(3):  # one sleep; again only when the clock moved under it
                 rest = deadline - time.time()
@@ -8953,14 +8973,27 @@ def wait_timer(raw):
             return 0
         now = time.time()
         if waits_train and now < deadline and (not d.get("turn_at") or d["turn_at"] <= armed) \
-                and not _train_live(p) and _wait_claim(folder, key, f"train-end-{int(armed)}"):
-            print("Sampo: the train that held the checkout has ended: go on with the queued work (sampo next).",
+                and not lock_held() and _wait_claim(folder, key, f"train-end-{int(armed)}"):
+            who = "land" if lock_jobs == ["land"] else "train"  # T-6311: a land's end is said as the land's
+            print(f"Sampo: the {who} that held the checkout has ended: go on with the queued work (sampo next).",
                   file=sys.stderr)
             return 2
         since = {str(k): t for k, t in w["since"].items() if isinstance(t, (int, float))}
         stale = _stale_jobs(since, armed, d.get("turn_at"), now, limit=limit, kinds=kinds)
-        mine = [k for _, k in stale if _wait_claim(folder, key, k)]
-        text = wait_wake({k: since[k] for k in mine}, armed, d.get("turn_at"), now, limit=limit, kinds=kinds) if mine else None
+        builders = [k for k in since if kinds.get(k) == "builder"]  # T-6311: each builder waited on, stale or not
+        ran, stopped = {}, set()  # T-6311: the builders still running in any session, and those whose stop the tail shows
+        if builders:
+            _running(None, every=ran, stopped=stopped)
+        # T-6311: a builder is ended when the tail shows its stop and no session runs it, and the session took no turn since
+        # the wait (its own notification then came); it wakes the session whatever its deadline. One the tail doesn't show
+        # (its start fell out of it, or its session died with no stop row) is past its limit: named as maybe stuck
+        fresh = not d.get("turn_at") or d["turn_at"] <= armed
+        ended = [k for k in builders if k not in ran and k in stopped and fresh and _wait_claim(folder, key, k)]
+        stuck = [k for _, k in stale if k not in ended and _wait_claim(folder, key, k)]
+        text = wait_wake({k: since[k] for k in stuck}, armed, d.get("turn_at"), now, limit=limit, kinds=kinds) if stuck else None
+        if ended:
+            text = (f"Sampo: {c.joinmore(ended, 3)} finished, and its notification did not come here: "
+                    f"go on with the queued work (sampo next)." + (f" {text}" if text else ""))
         if not text:
             return 0
         print(text, file=sys.stderr)
@@ -9397,6 +9430,17 @@ def _context(sid):
 BG_WAIT_S = 2 * 3600  # backstop: a start older than this is assumed finished (T-0096: 6 h stalled a 5-day session)
 
 
+def _first_three(names):
+    """T-6311: the first three waits named, then how many are left out (waiting_on's form, and the systemMessage's)."""
+    return list(names[:3]) + ([f"{len(names) - 3} left out"] if len(names) > 3 else [])
+
+
+def _engine_agents(bg):
+    """T-6311: the ids of the subagents the engine's own background list (the Stop payload's background_tasks) still
+    runs; none when the payload sends no list."""
+    return {str(t.get("id")) for t in bg if isinstance(t, dict) and t.get("type") == "agent"} if isinstance(bg, list) else set()
+
+
 _CLOSE_VERB = c.lazy(r"(?i)\b(?:finish|done|close)\b")  # (T-2020: lazy, a hook compiles only what it uses)
 _TASK_ID = c.lazy(r"(?<![\w-])T-\d+(?![\w-])")
 
@@ -9440,25 +9484,49 @@ def _live_close(p, tid):
     return False
 
 
-def _running(sid, agents=None, closes=None, cis=None, since=None):
+def _running(sid, agents=None, closes=None, cis=None, since=None, every=None, builders=None, stopped=None):
     """Background agents and commands of this session still running: their completion notification wakes the
     session, so drive waits instead of pushing busywork. agents, a set, gets the ids that are subagents (a start or a
     SendMessage resume), which never turn into a service past LONG_JOB_S (T-2872). closes, a dict, gets each running
     job's task ids its start recorded as closing (T-4644: the PostToolUse hook stores the ids, never the command).
-    since, a datetime (T-6057): only the starts at or after it count (the work of a step that began then)."""
+    since, a datetime (T-6057): only the starts at or after it count (the work of a step that began then).
+    every, a dict (T-6311): sid is not checked; it gets each builder subagent (EDITING_AGENT_NAMES) still running in any
+    session, agent id -> its start's ts. builders, a dict (T-6311): this session's builder subagents still running, the
+    same form. stopped, a set (T-6311): the agent ids whose last row in the tail is a stop, so a caller can tell a
+    builder that ended from one whose start is older than the tail (neither running nor stopped: unknown).
+    All come from the one pass over the tail, so no second parser reads it."""
     state = {}
     shut = {}
     watch = set()
-    keep =(json.dumps(sid, ensure_ascii=False),) if isinstance(sid, str) and sid else ()  # T-2033: decode its lines only
+    editing = {}  # T-6311: the builder starts, by agent id (every, or builders)
+    types = {}  # T-6311: each subagent start's type, by agent id: a SendMessage resume is a builder only if its start was one
+    builder_mode = every is not None or builders is not None  # T-6311: the builder waits read starts dated ahead of the clock as none
+    keep =(json.dumps(sid, ensure_ascii=False),) if isinstance(sid, str) and sid and every is None else ()  # T-2033: decode its lines only
     # T-2873: the file is every session's; 1,500 lines was under an hour of a busy one, short of BG_WAIT_S
-    for e in c._tail_rows(os.path.join(c.state_dir(), "events.jsonl"), 6000, keep):
-        if not isinstance(e, dict) or e.get("session_id") != sid or (c.age_days(e.get("ts")) or 0) * 86400 > BG_WAIT_S:
+    # T-6311: only the lines holding a kind this reads are decoded (the every-session pass has no sid to key on)
+    rows = re.compile(b'"(subagent_start|subagent_stop|bg_start|bg_done)"')
+    path = os.path.join(c.state_dir(), "events.jsonl")
+    # T-6311: the builder waits read the last 6000 matching rows, not the last 6000 lines of every session's events
+    tail = c._tail_matches(path, 6000, rows) if builder_mode else c._tail_rows(path, 6000, keep, rx=rows)
+    for e in tail:
+        if not isinstance(e, dict) or (e.get("session_id") != sid and every is None):
+            continue
+        age = (c.age_days(e.get("ts")) or 0) * 86400
+        if age > BG_WAIT_S:  # T-6311: a start ahead of the clock (set back) is still running: its stop is what ends it
             continue
         kind, key = e.get("kind"), e.get("agent_id") or e.get("id")
+        if kind == "subagent_start":
+            types[key] = e.get("agent_type")
         if kind in ("subagent_start", "bg_start"):
             if since is not None and (c.parse_ts(e.get("ts")) or since) < since:
                 continue
             state[key] = True
+            if builder_mode and (
+                    kind == "subagent_start" and types.get(key) in c.EDITING_AGENT_NAMES
+                    or kind == "bg_start" and e.get("agent") and types.get(key) in c.EDITING_AGENT_NAMES):
+                # T-6311: a SendMessage resume is a start (its own clock: the original start may be old),
+                # but a builder only when the agent it resumes was started as one (the bg_start names no type)
+                editing[key] = e.get("ts")
             if agents is not None and (kind == "subagent_start" or e.get("agent")):
                 agents.add(key)
             if isinstance(e.get("closes"), list):
@@ -9469,6 +9537,12 @@ def _running(sid, agents=None, closes=None, cis=None, since=None):
             state[key] = False
     if closes is not None:
         closes.update({k: v for k, v in shut.items() if state.get(k)})
+    if stopped is not None:  # T-6311: the agents whose last row here is a stop (a start older than the tail is not seen)
+        stopped.update(k for k, live in state.items() if live is False)
+    if every is not None:  # T-6311: the builders still running, whichever session started them
+        every.update({k: ts for k, ts in editing.items() if state.get(k)})
+    if builders is not None:  # T-6311: this session's builders still running (the sid filter above applies)
+        builders.update({k: ts for k, ts in editing.items() if state.get(k)})
     if cis is not None:     # T-4670: the running jobs whose start recorded a CI watch
         cis.update(k for k in watch if state.get(k))
     return [k for k, on in state.items() if on]
@@ -9627,15 +9701,27 @@ def _drive_push(p, sd, briefs, pl, g, saved=True):
             scanned = set()  # T-2872: the event scan's agents (a subagent start or a resume), as the engine list marks them
             closes = {}  # T-4644: job id -> the task ids its own text closes (the engine's record, else its start's)
             cis = set()  # T-4670: jobs whose start recorded a CI watch
-            found = _running(sid, scanned, closes, cis)
+            builders = {}  # T-3539, T-6311: this session's builder starts still running, agent id -> its start's ts (T-4522: a reviewer is pushed)
+            found = _running(sid, scanned, closes, cis, builders=builders)
+            # T-6311: a builder is never taken as crashed by its age or by the engine's list: the list can omit a live
+            # subagent (T-2873), so a builder with no SubagentStop keeps its wait up to the BG_WAIT_S backstop
             for t in bg if isinstance(bg, list) else ():
                 if _job_closes(t):
                     closes[str(t.get("id"))] = _job_closes(t)
             live = scanned & set(found)  # the scan's agents still running (scanned holds every agent it saw start)
             running = sorted({str(t.get("id")) for t in bg if isinstance(t, dict)} | live) if isinstance(bg, list) else \
                 sorted(found)  # T-2873: the engine's list can omit running subagents; the scan's live ones join it
-            scans.append((running, scanned, closes, cis))
+            scans.append((running, scanned, closes, cis, builders))  # (five: the wait's builders are read at 9565 and 9656)
         return scans[0]
+
+    def builder_elsewhere(lanes):
+        """T-6311: a held lane whose builder runs in another session is a wait too: scan() reads this session's agents
+        only, while held is every session's. The builders still running (no stop) for lanes are waits: their agent ids
+        are returned. This session has no engine list for another session, so the drive times each one by the tail
+        (the timer ends it when the tail shows its stop and no session runs it; BG_WAIT_S backstops the rest)."""
+        started = {}
+        _running(None, every=started)  # (one pass over the tail: its state machine, age cut, every session's starts)
+        return [aid for aid in started if f"agent-{aid}" in lanes]
 
     now, since = time.time(), d.setdefault("since", {})
     # T-1083, T-1127: a task whose cap was hit (cap_hit on its brief) isn't pushed or offered until its cost_cap changes
@@ -9652,9 +9738,11 @@ def _drive_push(p, sd, briefs, pl, g, saved=True):
     if not work and full and not scope:  # T-0097: in full autonomy the user's captured requests are work too
         work = next((w for w in sd["inbox"] if w["id"] not in waiting and w["id"] not in held and w["id"] not in blocked), None)
     from sampo import lanes as slanes
+    from sampo import train as strain  # (hoisted: the held branch and the done check both read it)
     # T-4692: a train of this project runs (its own lock, read here, never a process name) and no task is in hand: the
     # train holds the checkout, so nothing is told to focus (a focus made during a train left two lanes for hand closes)
-    train = bool(not sd["active"] and not _headless() and _train_live(p))
+    live = bool(not _headless() and _train_live(p))  # T-6311: a train holds the checkout with or without a focus
+    train = live and not sd["active"]
     if not work and (bg or since):  # T-3540: the running set is dated at this Stop with no work to push too (a session
         # waiting on its builders is when one lingers); selfcheck.long_background reads since only while since_at is
         # fresh. A Stop with nothing listed and nothing dated skips the scan: it has nothing to date
@@ -9679,7 +9767,6 @@ def _drive_push(p, sd, briefs, pl, g, saved=True):
     except Exception:
         done = [] if work else c.finished_lanes(p, briefs)
     if done:
-        from sampo import train as strain
         if strain.landing(p) or train:  # T-3500: a land under way takes these; a merge named beside it would race it
             done = []
     if not work:  # T-5793: a train past twice its typical time is said once, with the lanes and its age
@@ -9687,6 +9774,34 @@ def _drive_push(p, sd, briefs, pl, g, saved=True):
         if late:
             return late
     if not work and (held or done):  # said once per set of lanes; each builder's notification wakes the session
+        # T-6311: the waits come first, each dated and named in waiting_on, and each ends the turn: a builder still running
+        # (its notification wakes the session; not recorded in d["lanes"], so a builder gone without one is named), a held
+        # lane's builder in another session, a train or a land under way (done is [] then). Only with none is the block
+        running_now, scanned_now, _closes, _cis, builders_now = scan()  # (scan's five, in its order)
+        agents_now = _engine_agents(bg) | set(scanned_now)
+        elsewhere = [] if done else builder_elsewhere({os.path.basename(str(b.meta.get("lane") or "").rstrip("/"))
+                                                       for b in briefs if b.id in held})
+        waits = [] if done else [k for k in running_now if k in agents_now]
+        waits += [a for a in elsewhere if a not in waits]
+        if live:
+            waits.append("train")  # T-4525: its wait is dated, so the timer wakes an idle session when it ends
+        if strain.landing(p):
+            waits.append("land")  # (a land and a train can both run: the timer reads both locks)
+        d.pop("wait_jobs", None)
+        if waits:
+            kinds = {k: "builder" for k in waits if k in builders_now or k in elsewhere}  # a builder's wait has its own typical time
+            if "train" in waits:
+                kinds["train"] = "train"
+            if "land" in waits:
+                kinds["land"] = "train"  # T-6311: a land runs as long as a train (its typical time), not the plain 20 min
+            timed = [k for k in waits if k in kinds]  # (a plain agent is no timed job: its notification ends it)
+            d["since"] = {k: since.get(k, now) for k in waits}
+            d["since_at"] = now
+            d["waiting_on"] = _first_three(waits)
+            if timed:
+                d["wait_jobs"] = {"since": {k: d["since"][k] for k in timed}, "at": now,
+                                  "kinds": {k: kinds[k] for k in timed if k in kinds}}
+            return None
         if d.get("lanes") == held + ["done"] + done or not saved:
             return None
         d["lanes"] = held + ["done"] + done
@@ -9753,7 +9868,7 @@ def _drive_push(p, sd, briefs, pl, g, saved=True):
                          [f" (they raise it: sampo task set {wb.id} cost_cap=…)"])
     if c.waits_on_user(wb, waiting, sd.get("autonomy") or "standard", p.root):  # T-1061: "slow" gates M too
         return None  # waiting on the user's approval (AUTONOMY standard)
-    running, scanned, closes, cis = scan()
+    running, scanned, closes, cis, builders = scan()  # (builders: this session's builder starts still running, T-6311)
     if sd["active"] and not _headless() and not any(work["id"] in ids for k, ids in closes.items() if k in running) \
             and _live_close(p, work["id"]):  # T-4670: a detached close no job list holds waits as a job does
         running = sorted(set(running) | {f"close-{work['id']}"})
@@ -9763,8 +9878,7 @@ def _drive_push(p, sd, briefs, pl, g, saved=True):
     d["since"] = since = {k: since.get(k, now) for k in running}  # (the close and train jobs above are dated too)
     d["since_at"] = now  # T-3540: when `since` was last true (selfcheck.long_background)
     # T-0415: a job running for LONG_JOB_S is a service (a workflow, a watch, a server), not something to wait for
-    agents = ({str(t.get("id")) for t in bg if isinstance(t, dict) and t.get("type") == "agent"} if isinstance(bg, list)
-              else set()) | scanned  # T-0575: a subagent (a builder can take 30 min) is work that ends, never a service
+    agents = _engine_agents(bg) | scanned  # T-0575: a subagent (a builder can take 30 min) is work that ends, never a service
     # T-4644: the job that holds this task's own close (a script waiting behind CI, then `sampo task finish ID`) is a wait,
     # not a service, for up to FINISH_JOB_S: past LONG_JOB_S it fell out of `running` and the finish push came each Stop
     mine = {k for k, ids in closes.items() if work["id"] in ids and k not in agents and not _headless()}  # (an agent ends)
@@ -9774,13 +9888,16 @@ def _drive_push(p, sd, briefs, pl, g, saved=True):
     kinds = {} if _headless() else {k: v for k, v in kinds.items() if v}  # (a headless run is as before)
     if train:
         kinds["train"] = "train"
+    kinds.update({k: "builder" for k in running if k in builders})  # T-6311: a builder is timed as one (its typical time)
     # T-4679: a job past its kind's time (the timer's table, job_limit) is a service; no kind, the plain LONG_JOB_S
     running = [k for k in running if k in agents or drive_waits_on(now - since[k], kinds.get(k), k in mine)]
     closing = any(k in mine for k in running)
-    # T-4525: the jobs a turn ending here waits on (not agents: they end), for the timer hook that wakes an idle session
+    # T-4525: the jobs a turn ending here waits on (not agents: they end), for the timer hook that wakes an idle session;
+    # T-6311: and a builder still running, which is timed too (it is the one agent the timer may wake for)
     jobs = {k: since[k] for k in running if k not in agents}
-    d.pop("wait_jobs", None) if not jobs else d.update(wait_jobs={"since": jobs, "at": now, "kinds": {
-        k: v for k, v in kinds.items() if k in jobs}})
+    timed = {**jobs, **{k: since[k] for k in running if k in builders}}
+    d.pop("wait_jobs", None) if not timed else d.update(wait_jobs={"since": timed, "at": now, "kinds": {
+        k: v for k, v in kinds.items() if k in timed}})
     act = sd["active"]
     if running:  # background work is out; its notification wakes the session. T-3539: with no active task too (a
         # session keeping the main checkout unfocused for lane merges got 361 pushes to focus one): the wait is said
@@ -9798,7 +9915,8 @@ def _drive_push(p, sd, briefs, pl, g, saved=True):
         if d.get("offered_for") != work["id"]:  # T-2507: a new background set isn't a new round of offers; a new
             d.update(offered=[], offered_for=work["id"], started=[])  # active task is (a lane offer once per task)
         # said on screen: a silent end reads as a stall; unfocused, once a wait ([]: still not an idle Stop)
-        d["waiting_on"] = running[:3] if act or first else []
+        # T-6311: the wait alone ends the turn, so its systemMessage names the waits, the count of those it leaves out too
+        d["waiting_on"] = _first_three(running) if act or first else []
         jm = [f". Waiting on {c.joinmore(running, 3)}", f". Waiting on {c.joinmore(running, 1)}"]
         if "train" in running and train:  # T-4692: one line says why nothing is focused
             jm = [". A train holds the checkout; waiting on it", ". A train holds the checkout"]
@@ -9807,7 +9925,7 @@ def _drive_push(p, sd, briefs, pl, g, saved=True):
         offered = d.get("offered") or []
         made, st = set(d.get("made") or []), {b.id: b.status for b in briefs}  # T-2513: "id:status" offered this
         # session: each stage of a task (a captured one's plan, a planned one's draft) is offered once per session
-        skip = offered + [i for i, s in st.items() if f"{i}:{s}" in made]
+        skip = offered + waiting + [i for i, s in st.items() if f"{i}:{s}" in made]  # (waiting: capped, or asked)
         pace = _pace(p)  # T-0449: while usage runs ahead of pace, no side work (each would be a builder or a plan)
         offer = (_side_work(sd, briefs, work if act else {"id": None}, full, skip, p, lane_only=not act)
                  if len(offered) < OFFERS_MAX and not pace else None)
@@ -9821,7 +9939,7 @@ def _drive_push(p, sd, briefs, pl, g, saved=True):
             # once-per-task skip: a session that answered the offer with "after the log" is told again at each Stop of
             # the wait, until the task is focused, blocked or deferred (the drive's count limit bounds it)
             # (unfocused: a task offered as a builder lane stays offered once, T-3539: the session keeps the checkout for merges)
-            kept = [] if act else [i for i in offered if i not in (d.get("started") or [])]
+            kept = ([] if act else [i for i in offered if i not in (d.get("started") or [])]) + waiting  # (capped: no start)
             offer = _side_work(sd, briefs, work if act else {"id": None}, full, kept, p, startable=True)
             started = bool(offer)
         if offer:  # T-0401: a concrete next task, a new one each Stop, instead of one generic push and then idling
@@ -9848,25 +9966,28 @@ def _drive_push(p, sd, briefs, pl, g, saved=True):
         if not first or not act or closing:  # T-4644: a task waiting on its own queued close has no side work to name
             return None
         # T-0364: once per running set, work on what doesn't need it instead of idling (357 waits vs 11 pushes)
-        d.update(count=d.get("count", 0) + 1, marks=_marks(p))
+        # (T-6311: the count and marks move to the lines below: a wait that pushes nothing spends none of DRIVE_MAX)
         # the queue and inbox are the user's own requests, never optional: only side offers wait on pace (review)
-        more = [x["id"] for x in sd["queue"] + (sd["inbox"] if full else []) if x["id"] != work["id"] and x["id"] not in blocked][:SIDE_PLAN_READ]
+        pool = [x["id"] for x in sd["queue"] + (sd["inbox"] if full else []) if x["id"] != work["id"] and x["id"] not in blocked]
+        more = pool[:SIDE_PLAN_READ]  # (each list below filters first, then cuts: a capped head never empties the others)
         if not more and full and any(k in closes for k in running):  # T-4670: a close is under way (this task's or another's):
             return None  # not "check the product end to end" yet (the close ends the wait; the pass comes after it)
-        if not more and full and d.get("drained") != len(briefs) and not c._round_first(p):  # T-0415: nothing queued: find
-            # the next (T-2466: not while fm drive --round-first holds new work for the Genesis round)
-            d["drained"] = len(briefs)  # work rather than wait; once per drain, as below, not once per set of jobs
-            return _line("Sampo drive: nothing else is queued: check the product end to end as its user does, sampo "
-                         "capture each gap, then work the first", jm)
+        # (T-6311: no product check here: it is work the lead can do, but a wait's Stop must not block for it. The drained
+        # check below runs at the Stop after the wait ends, once per drain, with the queue empty and nothing running)
         # the pace note rides the head, never cut by the line's limit: it is why no side task is offered (T-1969)
         lead = "Sampo drive: background work runs" + (
             f". Optional work is dropped ({pace.split(' (')[0].split(' with ')[0]}): do" if pace else "; meanwhile do")
         # T-4853: name only what a builder's brief would still refuse (the lane brief's plan_gaps rule): a fully planned
-        # item is no planning, and named on every stop it cost the session a turn each; none left: the step's own work
-        # (while usage runs ahead of pace no side offer is made, so the queue is the only "what comes next": named as is)
-        more = more[:3] if pace else _unplanned(more, briefs, p)
-        return _line(f"{lead} what doesn't need it" + (f", like planning {', '.join(more)}" if more else ""),
-                     [] if more else [": the next step's test, sampo audit prep, docs", ": the next step's test"],
+        # item is no planning, and named on every stop it cost the session a turn each; none left: the wait alone ends the
+        # turn (T-6311). Usage ahead of pace drops the side offers above and the "meanwhile" lead, never this naming.
+        startable = [i for i in pool if i not in held and i not in waiting][:SIDE_PLAN_READ]  # (a builder lane's task is its lane's; waiting: none)
+        more = _unplanned([i for i in pool if i not in waiting][:SIDE_PLAN_READ], briefs, p)  # (the pace note too: a planned task is no
+        # optional work to name; a capped or asked one is named nowhere, though it counts as queued above)
+        if not more and not startable:  # T-6311: nothing a brief would refuse or the lead could start: the wait alone ends
+            return None  # the turn (its notification wakes it); a planned queued task is still one the lead can start
+        what = f"planning {', '.join(more)}" if more else f"starting {c.joinmore(startable, 3)}"
+        d.update(count=d.get("count", 0) + 1, marks=_marks(p))
+        return _line(f"{lead} what doesn't need it, like {what}",
                      [f". Its notification wakes you ({c.joinmore(running, 3)})"] + jm)
     if pl.get("stop_hook_active") and d.get("marks") and not _progressed(p, d["marks"], sid):
         return None  # no progress since the last continuation: let the turn end
@@ -9927,14 +10048,25 @@ def _drive_push(p, sd, briefs, pl, g, saved=True):
     return reason
 
 
-def _train_live(p):
-    """T-4692: whether a train of this project runs now (train.train_live: its own lock, not a hand close's commit)."""
+def _lock_live(p, check):
+    """T-4692, T-6311: check(train module, p) reads one of the project's train locks; a lock that can't be read never
+    traps the drive (it reads as not live, and the error is logged)."""
     try:
         from sampo import train as strain
-        return strain.train_live(p)
-    except Exception:  # a lock that can't be read never traps the drive
+        return check(strain, p)
+    except Exception:
         log_error("Stop", _tb())
     return False
+
+
+def _train_live(p):
+    """T-4692: whether a train of this project runs now (train.train_live: its own lock, not a hand close's commit)."""
+    return _lock_live(p, lambda strain, p: strain.train_live(p))
+
+
+def _land_live(p):
+    """T-6311: whether a sampo lane land runs now (train.landing: its own lock, as the train's is read)."""
+    return _lock_live(p, lambda strain, p: strain.landing(p))
 
 
 def _overdue_push(p, d, saved):

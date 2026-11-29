@@ -402,7 +402,7 @@ flowchart TD
     C -->|Bash / Write / Edit| PTU[PreToolUse hook<br/>guard: deny + how to authorize<br/>scope note]
     PTU -->|allowed| T[Tool runs]
     T --> POST[PostToolUse: sync for writes, async otherwise<br/>write validators block<br/>touched files → ledger<br/>timeline → events.jsonl]
-    C -->|turn ends| STOP[Stop hook<br/>evidence gate: block once per step<br/>drive: continue while work remains,<br/>while background work runs: once, work on what doesn't need it, then wait,<br/>end the turn once when this session's dev-mods changed]
+    C -->|turn ends| STOP[Stop hook<br/>evidence gate: block once per step<br/>drive: continue while work remains that the lead can do now,<br/>while only background waits are open (agents, a train or land, monitors): the turn ends, a builder's notification or the wait timer wakes it (a train or land sends no notification: the timer sees its lock end),<br/>a queued item the lead can start or plan still blocks once: work on it, then wait,<br/>end the turn once when this session's dev-mods changed]
     STOP -->|block reason| C
     TC[TaskCompleted hook] -->|refuse step without evidence| C
     PC[PreCompact hook] -->|sampo checkpoint --auto| ST

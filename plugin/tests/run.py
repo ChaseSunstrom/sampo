@@ -109,7 +109,7 @@ OPERATOR_SWITCHES.update({"BRIEF_VERIFY", "BRIEF_VERIFY_S", "BRIEF_SWEEP_S"})  #
 OPERATOR_SWITCHES.update({"SHIP_AT", "SHIP_TIMEOUT_S", "LAND_SHIP_WAIT_S", "LAND_STAMP", "LAND_STANDING_SHIP"})  # T-5938: the last is the land's marker on its standing ship
 OPERATOR_SWITCHES.update({"SHIP_HOLD_TIMEOUT_S", "SHIP_STEP_TIMEOUT_S", "SHIP_PHASE_FILE"})  # T-5985: a land's ship's per-phase bounds and the file it names its phases in
 OPERATOR_SWITCHES.add("BIG_HOLD_S")  # T-4223: an operator's turn budget for a big task; a hold test sets its own
-OPERATOR_SWITCHES.update({"WAIT_LIMIT_S", "WAIT_SETTLE_S", "WAIT_TRAIN_POLL_S"})  # T-4525, T-4692: the wait timer's limits; its tests set their own
+OPERATOR_SWITCHES.update({"WAIT_LIMIT_S", "WAIT_SETTLE_S", "WAIT_TRAIN_POLL_S", "WAIT_BUILDER_POLL_S"})  # T-4525, T-4692, T-6311: the wait timer's limits; its tests set their own
 OPERATOR_SWITCHES.add("LANE_CHECKS")  # T-4491: how many lane checks run at once; an accept test sets its own
 OPERATOR_SWITCHES.add("NO_PROMPT_MAC")  # T-4844: leaves prompt events unmarked; the hook tests set it themselves, a signing test clears it
 OPERATOR_SWITCHES.add("KEEP_ORPHAN")  # T-4538: a detached run that outlives its starter; a test that needs it sets it itself

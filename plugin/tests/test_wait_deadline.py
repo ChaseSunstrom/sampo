@@ -88,7 +88,7 @@ class Timer(ForemanTestCase):
         self.fm("init")
         self.p = c.find_project(self.repo)
 
-    def arm(self, since=None, at=None, turn_at=None, sid=SID):
+    def arm(self, since=None, at=None, turn_at=None, sid=SID, kinds=None):
         """The drive state a Stop leaves: gate.json's drive[sid] with its wait_jobs (and turn_at, as a prompt writes)."""
         gate = os.path.join(self.p.dir, "gate.json")
         try:
@@ -98,12 +98,17 @@ class Timer(ForemanTestCase):
             g = {}
         d = g.setdefault("drive", {}).setdefault(sid, {"count": 0})
         d["wait_jobs"] = {"since": since or {}, "at": at if at is not None else time.time()}
+        if kinds is not None:
+            d["wait_jobs"]["kinds"] = kinds
         if turn_at is not None:
             d["turn_at"] = turn_at
         c.write_atomic(gate, json.dumps(g))
 
-    def env(self, limit=2, settle=0):
-        return dict(os.environ, FOREMAN_HOME=self.home, SAMPO_WAIT_SETTLE_S=str(settle), SAMPO_WAIT_LIMIT_S=str(limit))
+    def env(self, limit=2, settle=0, poll=None, bpoll=None):
+        extra = {"SAMPO_WAIT_TRAIN_POLL_S": str(poll)} if poll is not None else {}
+        if bpoll is not None:  # T-6311 review: a builder's stop is read at this poll, not at the deadline
+            extra["SAMPO_WAIT_BUILDER_POLL_S"] = str(bpoll)
+        return dict(os.environ, FOREMAN_HOME=self.home, SAMPO_WAIT_SETTLE_S=str(settle), SAMPO_WAIT_LIMIT_S=str(limit), **extra)
 
     def start(self, **kw):
         payload = {"session_id": kw.pop("sid", SID), "cwd": self.repo, "hook_event_name": "Stop"}
@@ -197,12 +202,96 @@ class Timer(ForemanTestCase):
                 old.send_signal(signal.SIGKILL)
         self.assertEqual(old.stderr.read(), "")
 
+    def event(self, row):  # T-6311: a row of the shared events file, as the hooks write it
+        row.setdefault("ts", c.now())
+        with open(os.path.join(c.state_dir(), "events.jsonl"), "a") as f:
+            f.write(json.dumps(row) + "\n")
+
+    def test_a_builder_that_ended_elsewhere_wakes_the_session_at_once(self):  # T-6311: its stop is in the tail
+        self.event({"kind": "subagent_stop", "agent_id": "a1", "session_id": "other"})
+        self.arm(since={"a1": time.time() - 5}, kinds={"a1": "builder"})
+        code, out, err = self.run_timer(limit=1)
+        self.assertEqual(code, 2, err)
+        self.assertIn("a1 finished, and its notification did not come here", err)
+
+    def test_a_builder_whose_start_fell_out_of_the_tail_is_not_called_ended(self):  # T-6311: unseen is not ended
+        self.arm(since={"a2": time.time() - 5}, kinds={"a2": "builder"})
+        code, out, err = self.run_timer(limit=1)
+        self.assertEqual(code, 2, err)  # past its limit and never seen to end: named as maybe stuck
+        self.assertIn("a2", err)
+        self.assertNotIn("finished, and its notification", err)
+
+    def test_a_builder_still_running_past_its_limit_is_named_as_maybe_stuck(self):  # T-6311: no stop row, no wait forever
+        self.event({"kind": "subagent_start", "agent_id": "a3", "agent_type": c.EDITING_AGENT_NAMES[0], "session_id": SID})
+        self.arm(since={"a3": time.time() - 5}, kinds={"a3": "builder"})
+        code, out, err = self.run_timer(limit=1)
+        self.assertEqual(code, 2, err)
+        self.assertIn("may be stuck", err)
+
+    def test_a_builder_in_another_session_that_ends_wakes_before_its_deadline(self):  # T-6311: its notification never comes here
+        self.event({"kind": "subagent_start", "agent_id": "a4", "agent_type": c.EDITING_AGENT_NAMES[0], "session_id": "other"})
+        t = time.time()
+        self.arm(since={"a4": t}, at=t, kinds={"a4": "builder"})
+        proc, payload = self.start(limit=60, bpoll=0.2)  # (a builder's deadline here: 3 min)
+        proc.stdin.write(payload)
+        proc.stdin.close()
+        time.sleep(1)
+        self.event({"kind": "subagent_stop", "agent_id": "a4", "session_id": "other"})
+        released = time.monotonic()
+        code = proc.wait(timeout=60)
+        err = proc.stderr.read()
+        self.assertEqual(code, 2, err)
+        self.assertLess(time.monotonic() - released, 20, "the stop is polled: the wake is not at the 3 min deadline")
+        self.assertIn("a4 finished, and its notification did not come here", err)
+
+    def test_a_land_under_way_wakes_the_session_when_it_ends(self):  # T-6311: its lock is read as a train's is
+        t = time.time()
+        self.arm(since={"land": t}, at=t, kinds={"land": "train"})
+        proc, payload = self.start(limit=2, poll=0.1)  # (a land's deadline: a train's typical time, 12 s at limit 2)
+        proc.stdin.write(payload)
+        proc.stdin.close()
+        with c.lock(os.path.join(self.p.dir, "land"), timeout=1):
+            time.sleep(1)
+        released = time.monotonic()
+        code = proc.wait(timeout=30)
+        err = proc.stderr.read()
+        self.assertEqual(code, 2, err)
+        self.assertLess(time.monotonic() - released, 5, "a land that ends wakes at once, not at its deadline")
+        self.assertIn("land that held the checkout has ended", err)
+
     def test_a_broken_state_or_payload_never_wakes_or_fails(self):
         c.write_atomic(os.path.join(self.p.dir, "gate.json"), "{not json")
         self.assertEqual(self.run_timer()[0], 0)
         proc = subprocess.run([sys.executable, TIMER], input="not json", text=True, capture_output=True,
                               env=self.env(), cwd=self.repo, timeout=30)
         self.assertEqual((proc.returncode, proc.stderr), (0, ""))
+
+
+class BuilderWindow(ForemanTestCase):  # T-6311: the builder waits read the matching rows, and a start ahead of the clock is no live one
+    def setUp(self):
+        super().setUp()
+        self.fm("init")
+        self.path = os.path.join(c.state_dir(), "events.jsonl")
+
+    def start(self, agent_id, ts, session="other"):
+        row = {"kind": "subagent_start", "agent_id": agent_id, "agent_type": c.EDITING_AGENT_NAMES[0],
+               "session_id": session, "ts": ts}
+        with open(self.path, "a") as f:
+            f.write(json.dumps(row) + "\n")
+
+    def test_a_builder_start_is_found_past_6000_rows_of_other_lines(self):
+        self.start("a6", c.now())
+        with open(self.path, "a") as f:
+            f.write((json.dumps({"kind": "tool", "session_id": "other", "ts": c.now()}) + "\n") * 7000)
+        every = {}
+        hooks._running(None, every=every)
+        self.assertIn("a6", every, "the start is counted: the window is matching rows, not every line")
+
+    def test_a_builder_start_dated_ahead_of_the_clock_is_still_running(self):
+        self.start("a7", c.iso(time.time() + 3600))
+        every = {}
+        hooks._running(None, every=every)
+        self.assertIn("a7", every, "a start ahead of the clock (set back) is still running: its stop ends it")
 
 
 class DriveWrites(ForemanTestCase):

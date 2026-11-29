@@ -144,7 +144,10 @@ class QueuedFinish(HookCase):
         agent = {"id": "abuild1", "type": "agent", "status": "running", "description": f"Review and finish {self.tid}"}
         self.fm("task", "set", self.queued, f"depends_on={self.tid}")  # nothing independent to offer
         out = self.stop(agent)
-        self.assertIn("meanwhile do", out.get("reason", ""), "the generic side-work push stays for an agent's wait")
+        # T-6311: the only queued task waits on this one, so nothing is left to do meanwhile: the wait alone ends the turn
+        self.assertIsNone(out.get("decision"), out)
+        self.assertNotIn("task finish", out.get("systemMessage", ""), out)
+        self.assertIn("abuild1", out.get("systemMessage", ""), "the wait is said on screen")
 
     def test_a_young_job_that_names_no_close_waits_as_before(self):
         out = self.stop(self.CI)

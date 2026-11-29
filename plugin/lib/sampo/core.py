@@ -5112,6 +5112,45 @@ def _tail_rows(path, n, keep=(), rx=None):
     return out
 
 
+def _tail_matches(path, n, rx, cap=16 << 20):
+    """T-6311: the records of the last n lines rx matches, whatever the other lines hold: _tail_rows counts every line,
+    so one busy session's rows push another session's start out of its window. Reads back in pieces until n matches
+    show or cap bytes are read (ponytail: the byte cap is the ceiling; a match older than it is not seen). Only the
+    matching lines are decoded."""
+    try:
+        with open(path, "rb") as f:
+            f.seek(0, os.SEEK_END)
+            size = f.tell()
+            floor, start, pieces, found = max(0, size - cap), size, [], 0
+            while start > floor and found <= n:
+                step = min(256 * 1024, start - floor)
+                start -= step
+                f.seek(start)
+                piece = f.read(step)
+                found += len(rx.findall(piece))
+                pieces.append(piece)  # (read backward; one join below, not a copy of the buffer per piece)
+            data = b"".join(reversed(pieces))
+    except FileNotFoundError:
+        return []
+    lines, seen = [], set()
+    for m in reversed(list(rx.finditer(data))):
+        ls = data.rfind(b"\n", 0, m.start()) + 1
+        if (ls == 0 and start > 0) or ls in seen:  # the first line of a partial read may be cut
+            continue
+        seen.add(ls)
+        le = data.find(b"\n", m.start())
+        lines.append(data[ls:len(data) if le < 0 else le])
+        if len(lines) == n:
+            break
+    out = []
+    for raw in reversed(lines):
+        try:
+            out.append(json.loads(raw))
+        except ValueError:
+            out.append(None)
+    return out
+
+
 def _kept(data, skip, keys, rx=None):
     """T-2025: the records of data's lines, after the first skip, that hold every key (and match rx); found in the bytes,
     so only those lines are decoded (decoding and splitting a 4.7 MB tail was 12 of its 15 ms, to find 23 lines)."""

@@ -409,6 +409,378 @@ class HookCase(ForemanTestCase):
             return [json.loads(l) for l in f]
 
 
+class StopOnlyWaits(HookCase):  # T-6311: a Stop whose only open work is a background wait ends the turn; the notification wakes it
+    def stop(self, *jobs, msg="Waiting on the builders."):
+        pl = {"stop_hook_active": False, "last_assistant_message": msg, "session_id": "sess-1"}
+        if jobs:
+            pl["background_tasks"] = list(jobs)
+        return parse(self.hook("Stop", pl)) or {}
+
+    def held_lane(self, title="Build the parser"):
+        """A builder lane: an unfocused task the builder meta holds (the held branch of the drive)."""
+        self.fm("init")
+        tid = self.task(title, focus=False)
+        p = self.project()
+        for b in c.load_briefs(p):
+            if b.id == tid:
+                b.meta["builder"] = "worktree"
+                c.save_brief(p, b)
+        return tid
+
+    def builder(self, aid="a1"):
+        self.hook("SubagentStart", {"agent_id": aid, "agent_type": "sampo:fm-builder", "session_id": "sess-1"})
+
+    def usage_ahead_of_pace(self):
+        """Weekly usage past the week's share gone (budget.subagent_pause): optional side work is dropped (the pace note)."""
+        import time
+        d = os.path.join(self.home, "state", "sessions")
+        os.makedirs(d, exist_ok=True)
+        with open(os.path.join(d, "snap.json"), "w") as f:  # 85% with six days left: 14% of the week gone, over the 75% floor
+            json.dump({"rate_limits": {"seven_day": {"used_percentage": 85, "resets_at": time.time() + 6 * 86400}}}, f)
+
+    def held_planned(self, n, unplanned=0):
+        """n planned queued tasks a builder lane holds, then `unplanned` plan-less ones held the same way, behind a focused
+        task and a running builder: the side-work line names only what a brief would still refuse (T-4853)."""
+        self.fm("init")
+        self.fm("autonomy", "full")
+        ids = [self.task(f"Planned {i}", focus=False) for i in range(n)]
+        rough = [json.loads(self.fm("task", "new", f"Rough {i}", "--type", "FIX", "--tier", "S", "--json").stdout)["id"]
+                 for i in range(unplanned)]
+        self.task("Current work")
+        p = self.project()
+        for b in c.load_briefs(p):
+            if b.id in ids + rough:
+                b.meta["builder"] = "worktree"
+                c.save_brief(p, b)
+        self.builder()
+        return ids, rough
+
+    def test_a_wait_that_pushes_nothing_spends_none_of_the_drive_count(self):
+        # T-6311: the drive's count caps its pushes (DRIVE_MAX); a wait that ends the turn pushes nothing, so spends none
+        self.fm("init")
+        self.task()
+        self.builder()
+        self.assertIsNone(self.stop().get("decision"))
+        gate = os.path.join(c.find_project(self.repo).dir, "gate.json")
+        with open(gate) as f:
+            self.assertEqual(json.load(f)["drive"]["sess-1"].get("count", 0), 0)
+
+    def lane_of(self, tid, aid):
+        """The lane's worktree is agent-<aid>: _mark_builder maps a builder's start to the brief whose lane it is."""
+        p = self.project()
+        for b in c.load_briefs(p):
+            if b.id == tid:
+                b.meta["lane"] = os.path.join(self.home, "worktrees", f"agent-{aid}")
+                c.save_brief(p, b)
+
+    def test_builders_running_with_nothing_queued_end_the_turn(self):  # red on trunk: "builder lanes hold …" blocked
+        self.held_lane()
+        self.builder()
+        out = self.stop()
+        self.assertIsNone(out.get("decision"), out)
+        self.assertNotIn("builder lanes hold", json.dumps(out))
+        self.assertIn("a1", self.drive_of().get("waiting_on", []))  # the wait ran: a crash also yields no decision
+
+    def test_the_builder_wait_is_timed_so_its_end_wakes_the_session(self):  # T-6311: the timer reads this record to wake it
+        self.held_lane()
+        self.builder()
+        self.assertIsNone(self.stop().get("decision"))
+        self.assertEqual(self.drive_of()["wait_jobs"]["kinds"].get("a1"), "builder")
+
+    def test_a_queued_task_it_can_start_still_blocks(self):
+        small = self.task("Small fix", focus=False)
+        self.builder()
+        out = self.stop()
+        self.assertEqual(out.get("decision"), "block", out)
+        self.assertIn(f"sampo lane brief {small}", out.get("reason", ""))
+
+    def test_a_held_lane_whose_builder_is_gone_is_still_named(self):  # nothing would wake the session: the lane is named
+        tid = self.held_lane()
+        self.builder()
+        self.assertIsNone(self.stop().get("decision"), "the builder runs: a wait, said by nothing")
+        self.hook("SubagentStop", {"agent_id": "a1", "agent_type": "sampo:fm-builder", "session_id": "sess-1"})
+        out = self.stop()
+        self.assertEqual(out.get("decision"), "block", out)
+        self.assertIn("builder lanes hold", out.get("reason", ""))
+        self.assertIn(tid, out["reason"])
+
+    def test_a_monitor_armed_with_nothing_queued_ends_the_turn(self):  # red on trunk: a focused task reaches the side-work line
+        self.fm("init")
+        self.task("Current work")  # without a focus the drive returns before the side-work line that names the wait
+        out = self.stop({"id": "bmon1", "type": "shell", "status": "running", "description": "watch the pipeline"})
+        self.assertIsNone(out.get("decision"), out)
+        self.assertIn("bmon1", self.drive_of().get("waiting_on", []))  # the wait ran: a crash also yields no decision
+
+    def test_a_train_under_way_with_a_held_lane_whose_builder_is_gone_ends_the_turn(self):  # T-6311: the train is the wait
+        self.held_lane()
+        with c.lock(os.path.join(self.project().dir, "train"), timeout=1):
+            out = self.stop()
+        self.assertIsNone(out.get("decision"), out)
+        self.assertNotIn("builder lanes hold", json.dumps(out))
+
+    def drive_of(self, sid="sess-1"):
+        """The gate's drive record of one session: what the Stop dated and named (T-6311)."""
+        with open(os.path.join(self.project().dir, "gate.json")) as f:
+            return json.load(f)["drive"][sid]
+
+    def backdate(self, aid, age_s, kinds=("subagent_start",)):
+        """The events of agent aid of these kinds get a ts age_s seconds back (T-6311: a start, or a resume's bg_start)."""
+        import time
+        path = os.path.join(c.state_dir(), "events.jsonl")
+        with open(path) as f:
+            rows = [json.loads(x) for x in f if x.strip()]
+        for e in rows:
+            if e.get("kind") in kinds and aid in (e.get("agent_id"), e.get("id")):
+                e["ts"] = c.iso(time.time() - age_s)
+        with open(path, "w") as f:
+            f.write("".join(json.dumps(e) + "\n" for e in rows))
+
+    def other_session_builder(self, aid, age_s=0, sid="sess-2", agent_type="sampo:fm-builder"):
+        """A builder started in another session (sess-2, or sid), its start backdated age_s seconds (T-6311)."""
+        self.hook("SubagentStart", {"agent_id": aid, "agent_type": agent_type, "session_id": sid})
+        if age_s:
+            self.backdate(aid, age_s)
+
+    def test_a_builder_running_in_another_session_is_a_wait(self):  # T-6311: its notification wakes this session
+        tid = self.held_lane()
+        self.lane_of(tid, "a9")
+        self.other_session_builder("a9")
+        self.assertIsNone(self.stop().get("decision"))
+
+    def test_a_crashed_builder_in_another_session_is_named_past_its_cut(self):  # no notification will reach this one
+        tid = self.held_lane()
+        self.lane_of(tid, "a9")
+        self.other_session_builder("a9", age_s=3 * 3600)  # past the BG_WAIT_S backstop: no SubagentStop, so no wait
+        out = self.stop()
+        self.assertEqual(out.get("decision"), "block", out)
+        self.assertIn(tid, out["reason"])
+
+    def test_a_builder_running_in_another_session_is_timed_as_a_builder(self):  # T-6311: its stop ends the wait via the timer
+        tid = self.held_lane()
+        self.lane_of(tid, "a9")
+        self.other_session_builder("a9")
+        self.stop()
+        self.assertEqual(self.drive_of()["wait_jobs"]["kinds"].get("a9"), "builder")
+
+    def test_a_builder_dated_ahead_of_the_clock_is_still_a_live_wait(self):  # T-6311: a set-back clock leaves it running
+        tid = self.held_lane()
+        self.lane_of(tid, "a9")
+        self.other_session_builder("a9", age_s=-600)
+        out = self.stop()
+        self.assertIsNone(out.get("decision"), out)
+        self.assertNotIn(tid, out.get("reason", ""))
+        self.assertEqual(self.drive_of()["wait_jobs"]["kinds"].get("a9"), "builder")
+
+    def test_a_start_ahead_of_the_clock_still_counts_for_the_shared_callers(self):  # T-6311: only builder waits drop it
+        from sampo import hooks as hk
+        self.hook("SubagentStart", {"agent_id": "g2", "agent_type": "general-purpose", "session_id": "sess-1"})
+        self.backdate("g2", -120)
+        self.assertIn("g2", hk._running("sess-1"))
+
+    def test_a_train_and_a_land_both_under_way_are_both_waits(self):  # T-6311: the timer reads both locks, not one
+        self.held_lane()
+        with c.lock(os.path.join(self.project().dir, "train"), timeout=1):
+            with c.lock(os.path.join(self.project().dir, "land"), timeout=1):
+                self.stop()
+        self.assertEqual(self.drive_of()["wait_jobs"]["kinds"], {"train": "train", "land": "train"})
+
+    def test_a_builder_resumed_in_another_session_is_a_wait_past_its_original_start(self):  # T-6311: a resume is a start too
+        tid = self.held_lane()
+        self.lane_of(tid, "a9")
+        self.other_session_builder("a9", age_s=3600)  # the original start is past BUILDER_WAIT_S
+        self.hook("PostToolUse", {"tool_name": "SendMessage", "tool_input": {"to": "a9"}, "session_id": "sess-2",
+                                  "tool_response": {"message": "Resuming agent a9", "resumedAgentId": "a9"}})
+        out = self.stop()
+        self.assertIsNone(out.get("decision"), out)
+        self.assertNotIn("builder lanes hold", json.dumps(out))
+
+    def test_a_land_under_way_with_a_held_lane_whose_builder_is_gone_ends_the_turn(self):  # T-6311: the land is the wait
+        self.held_lane()
+        with c.lock(os.path.join(self.project().dir, "land"), timeout=1):
+            out = self.stop()
+        self.assertIsNone(out.get("decision"), out)
+        self.assertNotIn("builder lanes hold", json.dumps(out))
+
+    def test_a_land_under_way_is_timed_as_a_train_not_a_plain_job(self):  # T-6311: 20 min is no limit for a land
+        self.held_lane()
+        with c.lock(os.path.join(self.project().dir, "land"), timeout=1):
+            self.stop()
+        self.assertEqual(self.drive_of()["wait_jobs"]["kinds"].get("land"), "train")
+
+    def test_a_builder_past_its_cut_that_the_engine_still_runs_is_a_wait(self):  # T-6311: the engine's list outranks the cut
+        self.held_lane()
+        self.other_session_builder("a1", age_s=35 * 60, sid="sess-1")  # past BUILDER_WAIT_S, but the engine lists it running
+        out = self.stop({"id": "a1", "type": "agent", "status": "running", "description": "build the parser"})
+        self.assertIsNone(out.get("decision"), out)
+        self.assertNotIn("builder lanes hold", json.dumps(out))
+
+    def test_a_resumed_agent_that_was_no_builder_is_no_builder(self):  # T-6311: a resume is a builder only when its start was one
+        self.held_lane()
+        self.other_session_builder("g1", age_s=40 * 60, sid="sess-1", agent_type="general-purpose")
+        self.hook("PostToolUse", {"tool_name": "SendMessage", "tool_input": {"to": "g1"}, "session_id": "sess-1",
+                                  "tool_response": {"message": "Resuming agent g1", "resumedAgentId": "g1"}})
+        self.backdate("g1", 40 * 60, kinds=("bg_start",))  # the resume itself is 40 min old too
+        out = self.stop()
+        self.assertIsNone(out.get("decision"), out)
+        self.assertNotIn("builder lanes hold", json.dumps(out))
+
+    def test_a_pace_stop_with_only_planned_work_queued_still_blocks_to_start_it(self):  # T-6311: the queue is no optional work
+        self.fm("init")
+        self.usage_ahead_of_pace()
+        planned = self.task("Planned work", focus=False)
+        self.task("Current work")
+        self.builder()
+        out = self.stop()
+        self.assertEqual(out.get("decision"), "block", out)
+        self.assertIn(planned, out.get("reason", ""))
+        self.assertNotIn("like planning", json.dumps(out))
+
+    def test_a_builder_wait_with_only_planned_queued_tasks_ends_the_turn(self):  # red on trunk: "…: the next step's test" blocked
+        self.held_planned(2)
+        out = self.stop()
+        self.assertIsNone(out.get("decision"), out)
+
+    def test_a_builder_wait_with_a_planned_queued_task_it_can_start_still_blocks(self):  # T-6311: a plan is no reason to end the turn
+        self.fm("init")
+        self.fm("autonomy", "full")
+        small = self.task("Planned small", focus=False)
+        self.task("Current work")
+        self.builder()
+        out = self.stop()
+        self.assertEqual(out.get("decision"), "block", out)
+        self.assertIn(small, out.get("reason", ""))
+
+    def test_a_builder_wait_still_blocks_for_a_queued_task_with_no_plan(self):
+        ids, rough = self.held_planned(2, unplanned=1)
+        out = self.stop()
+        self.assertEqual(out.get("decision"), "block", out)
+        self.assertIn(f"like planning {rough[0]}", out.get("reason", ""))
+        self.assertNotIn(ids[0], out["reason"], "the planned ones before it are passed over")
+
+    def test_a_held_lane_whose_builder_runs_in_another_session_is_a_wait(self):  # red on trunk: the scan reads this session only
+        tid = self.held_lane()
+        self.lane_of(tid, "a2")
+        self.hook("SubagentStart", {"agent_id": "a2", "agent_type": "sampo:fm-builder", "session_id": "sess-2"})
+        out = self.stop()
+        self.assertIsNone(out.get("decision"), out)
+        self.assertNotIn("builder lanes hold", json.dumps(out))
+
+    def test_a_builder_in_another_session_running_forty_minutes_still_holds_its_lane(self):  # T-6311: 30 min is no cut for a wait
+        tid = self.held_lane()
+        self.lane_of(tid, "a3")
+        self.other_session_builder("a3", age_s=40 * 60)  # no SubagentStop yet: still a wait, not taken as crashed
+        out = self.stop()
+        self.assertIsNone(out.get("decision"), out)
+        self.assertNotIn(tid, out.get("reason", ""), "still running: its lane is not named as crashed")
+
+    def test_a_train_under_way_with_a_focused_held_task_ends_the_turn(self):  # red on trunk: the train check read the focus first
+        self.fm("init")
+        tid = self.task("Current work")
+        p = self.project()
+        for b in c.load_briefs(p):
+            if b.id == tid:
+                b.meta["builder"] = "worktree"
+                c.save_brief(p, b)
+        with c.lock(os.path.join(p.dir, "train"), timeout=1):
+            out = self.stop()
+        self.assertIsNone(out.get("decision"), out)
+        self.assertNotIn("builder lanes hold", json.dumps(out))
+
+    def test_a_long_builder_the_engine_list_omits_still_holds_its_lane(self):  # T-6311: the list omits live agents too (T-2873)
+        self.held_lane()
+        self.other_session_builder("a1", age_s=45 * 60, sid="sess-1")  # 45 min, no SubagentStop, the list is sent and omits it
+        out = parse(self.hook("Stop", {"stop_hook_active": False, "last_assistant_message": "Waiting on the builders.",
+                                       "session_id": "sess-1", "background_tasks": []})) or {}
+        self.assertIsNone(out.get("decision"), out)
+        self.assertNotIn("builder lanes hold", json.dumps(out))
+
+    def test_a_long_builder_with_no_engine_list_still_holds_its_lane(self):  # T-6311: no list is no crash signal
+        tid = self.held_lane()
+        self.other_session_builder("a1", age_s=31 * 60, sid="sess-1")  # past BUILDER_WAIT_S, the payload sends no list
+        out = self.stop()
+        self.assertIsNone(out.get("decision"), out)
+        self.assertNotIn(tid, out.get("reason", ""), "still running: its lane is not named as crashed")
+
+    def test_a_crashed_builder_in_this_session_does_not_hold_a_focused_task(self):  # T-6311: past the backstop, the drive goes on
+        self.fm("init")
+        self.task("Current work")
+        self.other_session_builder("a1", age_s=3 * 3600, sid="sess-1")  # past BG_WAIT_S (2 h): assumed finished
+        out = self.stop()
+        self.assertEqual(out.get("decision"), "block", out)
+
+    def test_a_builder_wait_is_timed_as_a_builder_so_a_crashed_one_wakes_the_session(self):  # T-6311: the timer's kind
+        self.held_lane()
+        self.builder()
+        self.stop()
+        self.assertEqual(self.drive_of().get("wait_jobs", {}).get("kinds"), {"a1": "builder"})
+
+    def test_a_capped_queued_task_is_no_start_for_a_builder_wait(self):  # T-6311: the cap-hit ids are waiting, not startable
+        self.fm("init")
+        self.fm("autonomy", "full")
+        capped = self.task("Planned capped", focus=False)
+        self.task("Current work")
+        p = self.project()
+        for b in c.load_briefs(p):
+            if b.id == capped:
+                b.meta["cost_cap"] = "1"
+                b.meta["cap_hit"] = "1"
+                c.save_brief(p, b)
+        self.builder()
+        out = self.stop()
+        self.assertIsNone(out.get("decision"), out)
+        self.assertNotIn(capped, json.dumps(out))
+
+    def test_capped_queued_tasks_do_not_hide_a_startable_one_past_the_cut(self):  # T-6311: filter first, then cut at 8
+        self.fm("init")
+        self.fm("autonomy", "full")
+        capped = [self.task(f"Capped {i}", focus=False) for i in range(8)]  # eight: the side-work read's cut (SIDE_PLAN_READ)
+        last = self.task("Last one", focus=False)  # the ninth queued task: startable, so the wait must still block for it
+        self.task("Current work")
+        p = self.project()
+        for b in c.load_briefs(p):
+            if b.id in capped:
+                b.meta["cost_cap"] = "1"
+                b.meta["cap_hit"] = "1"
+                c.save_brief(p, b)
+        self.builder()
+        out = self.stop()
+        self.assertIsNotNone(out.get("decision"), out)
+        self.assertIn(last, json.dumps(out), "the capped head must not empty the list the ninth is read from")
+        for cid in capped:
+            self.assertNotIn(cid, json.dumps(out))
+
+    def test_a_wait_on_more_than_three_jobs_names_the_count_left_out(self):  # T-6311: the systemMessage says how many
+        self.fm("init")
+        self.task("Current work")
+        jobs = [{"id": f"bmon{i}", "type": "shell", "status": "running", "description": "watch the pipeline"} for i in range(4)]
+        out = self.stop(*jobs)
+        self.assertIsNone(out.get("decision"), out)
+        self.assertIn("1 left out", out.get("systemMessage", ""))
+
+    def test_a_builder_in_another_session_on_a_held_lane_is_dated_and_named(self):  # T-6311: as the train wait is
+        tid = self.held_lane()
+        self.lane_of(tid, "a9")
+        self.other_session_builder("a9")
+        out = self.stop()
+        self.assertIsNone(out.get("decision"), out)
+        self.assertIn("(a9)", out.get("systemMessage", ""))
+        self.assertIn("since_at", self.drive_of())
+        # timed like a local builder: the tail shows its stop, and the timer ends the wait when no session runs it (T-6311)
+        self.assertEqual(self.drive_of().get("wait_jobs", {}).get("kinds"), {"a9": "builder"})
+
+    def test_a_train_under_way_with_a_held_lane_is_said_and_dated(self):  # T-6311: the train wait is named as the builders are
+        self.held_lane()
+        with c.lock(os.path.join(self.project().dir, "train"), timeout=1):
+            out = self.stop()
+        self.assertIn("train holds the checkout", out.get("systemMessage", ""))
+        self.assertEqual(self.drive_of().get("wait_jobs", {}).get("kinds"), {"train": "train"})
+
+    def test_a_crashed_builder_timer_line_names_its_kind(self):  # T-6311: the timer's line for a builder: no KeyError, its typical time
+        from sampo import hooks as h
+        line = h.wait_wake({"a1": 0}, 0, 0, 7200, kinds={"a1": "builder"})
+        self.assertIn("typical 30 min for a builder", line or "")
+
+
 class SparCrashes(HookCase):  # T-3324: the two crashes T-3281's fuzzer found
     def test_malformed_stdin_is_a_one_line_refusal_not_a_traceback(self):
         self.fm("init")
@@ -5848,7 +6220,7 @@ class Stop(HookCase):
         self.fm("init")
         tid = self.task(steps=("reproduce the expired-token login failure with the retry helper off and the cache "
                                "cold, then pin it in a test", "fix"))
-        self.task("Other", focus=False)
+        other = self.task("Other", focus=False)
         for msg in ("Continuing with the retry helper next.", "Still going."):
             self.read_a_file()  # T-3539: work on the active task between pushes, else the same push isn't repeated
             reason = parse(self.stop(msg))["reason"]
@@ -5869,11 +6241,16 @@ class Stop(HookCase):
         self.assertIn("sampo task block", offer)
         self.assertIsNone(self.decision(self.stop("Waiting on the builders.")), "the same wait: said once")
         self.age_wait(601)
-        wait = parse(self.stop("Waiting on the builders."))["reason"]
-        self.assertIn("background work runs", wait)
-        for r in (offer, wait):
-            self.assertNotIn("\n", r)
-            self.assertLessEqual(len(r), 160, r)
+        # T-6311: the queued task the lead can plan now blocks once, naming it; the next Stop of the same wait ends the turn
+        plan = parse(self.stop("Waiting on the builders."))["reason"]
+        self.assertIn(other, plan, "the queued unplanned task is named once")
+        self.assertLessEqual(len(plan), 160, plan)
+        wait = parse(self.stop("Waiting on the builders."))  # T-6311: only waits are left, so the turn ends
+        self.assertIsNone(wait.get("decision"), "the wait alone ends the turn; its notification wakes the session")
+        self.assertIn("waits for background work", wait["systemMessage"])
+        self.assertNotIn("\n", wait["systemMessage"])
+        self.assertNotIn("\n", offer)
+        self.assertLessEqual(len(offer), 160, offer)
 
     def age_wait(self, s):
         gate = os.path.join(c.find_project(self.repo).dir, "gate.json")
@@ -5894,14 +6271,16 @@ class Stop(HookCase):
             return self.hook("Stop", {"stop_hook_active": False, "last_assistant_message": "Waiting on the builds.",
                                       "session_id": "sess-1", "background_tasks": [agent(i) for i in ids]})
         waits = lambda: sum(e["kind"] == "drive_wait" for e in self.events())
-        self.assertEqual(self.decision(stop(1)), "block")
+        p = stop(1)  # T-6311: only waits are open, so the turn ends; the wait is said in the systemMessage
+        self.assertIsNone(self.decision(p))
+        self.assertIn("aw1", parse(p)["systemMessage"])
         self.assertIsNone(self.decision(stop(1, 2)), "another running set on the same task: not again")
         self.assertEqual(waits(), 1)
         self.age_wait(601)
-        self.assertEqual(self.decision(stop(2)), "block", "past WAIT_REPUSH_S: said again")
+        self.assertIsNone(self.decision(stop(2)), "past WAIT_REPUSH_S: recorded again")
         self.assertEqual(waits(), 2)
-        self.task("Next current task")
-        self.assertEqual(self.decision(stop(2)), "block", "a new active task: said at once")
+        self.task("Next current task")  # the first task is queued and unplanned: a real next action, so this one blocks
+        self.assertEqual(self.decision(stop(2)), "block", "a new active task: recorded at once")
         self.assertEqual(waits(), 3)
 
     def test_a_busy_project_lock_never_repeats_a_said_once_push(self):
@@ -5919,8 +6298,10 @@ class Stop(HookCase):
         self.assertEqual([self.decision(o) for o in outs], [None, None], "its record can't be saved: not pushed")
         self.assertIn("waits for background work (aw1)", outs[1].stdout, "the wait still said on screen")
         self.assertEqual(sum(e["kind"] == "drive_wait" for e in self.events()), 0)
-        self.assertEqual(self.decision(stop()), "block", "the lock free again: said, once")
+        self.assertIsNone(self.decision(stop()), "the lock free again: a wait alone ends the turn")
+        self.assertEqual(sum(e["kind"] == "drive_wait" for e in self.events()), 1, "the lock free again: recorded once")
         self.assertIsNone(self.decision(stop()))
+        self.assertEqual(sum(e["kind"] == "drive_wait" for e in self.events()), 1, "the same wait: not recorded again")
 
     def test_drive_does_not_block_without_a_next_action(self):
         self.fm("init")
@@ -5986,16 +6367,16 @@ class Stop(HookCase):
         p = self.stop("All steps are verified. Next: T-0002.")
         self.assertNotIn("AskUserQuestion", (parse(p) or {}).get("reason", ""))
 
-    def test_drive_keeps_working_while_background_work_runs(self):
+    def test_drive_lets_the_turn_end_while_background_work_runs(self):
         # T-0364: 357 waits vs 11 pushes in a week; turns ended on "the gate is running (35 min)" and the user had to
-        # say "keep working on stuff while tests run". Once per running set: work on what doesn't need it, then wait.
+        # say "keep working on stuff while tests run". T-6311: with nothing queued that a brief would refuse, the wait
+        # alone ends the turn (its notification wakes the session); the "doesn't need it" push waits for such work
         self.fm("init")
         self.task()
         self.hook("SubagentStart", {"agent_id": "a1", "agent_type": "sampo:fm-reviewer"})
         p = self.stop("Waiting for the audit.")
-        self.assertEqual(self.decision(p), "block")
-        self.assertIn("a1", parse(p)["reason"])
-        self.assertIn("doesn't need", parse(p)["reason"])
+        self.assertIsNone(self.decision(p), "a wait alone ends the turn")
+        self.assertIn("a1", parse(p)["systemMessage"])
         again = parse(self.stop("Nothing else is independent of the audit."))
         self.assertIsNone(again.get("decision"), "one push per running set, never a loop")
         self.assertIn("a1", again.get("systemMessage", ""))
@@ -6210,25 +6591,24 @@ class Stop(HookCase):
                 b.meta["builder"] = "worktree"
                 c.save_brief(p, b)
         self.hook("SubagentStart", {"agent_id": "a1", "agent_type": "sampo:fm-reviewer"})
-        reason = parse(self.stop("Waiting on the review.")).get("reason", "")
-        self.assertIn("meanwhile do", reason)
-        return reason, ids, rough
+        return parse(self.stop("Waiting on the review.")).get("reason", ""), ids, rough
 
     def test_side_work_planning_names_no_planned_task(self):  # T-4853
-        # the line said "like planning T-4404, T-4546, T-4735" on every stop after all three were planned
+        # the line said "like planning T-4404, T-4546, T-4735" on every stop after all three were planned; T-6311: with no
+        # unplanned task left the wait says nothing (the "next step's test" line was a turn with no work in it)
         reason, ids, _ = self._side_work_line(4, 0)
-        self.assertFalse(any(i in reason for i in ids), reason)
-        self.assertNotIn("planning", reason)
-        self.assertIn("next step's test", reason, "no planning left: the next step's own work")
+        self.assertEqual(reason, "", reason)
 
     def test_side_work_planning_names_the_task_with_plan_gaps(self):  # T-4853
         reason, ids, rough = self._side_work_line(3, 1)
+        self.assertIn("meanwhile do", reason)
         self.assertIn(f"like planning {rough[0]}", reason)
         self.assertFalse(any(i in reason for i in ids), "the planned ones before it are passed over")
 
     def test_side_work_planning_cap_reads_eight_briefs(self):  # T-4853
         # 7 planned, then two plan-less: the 8th read is named, the 9th is beyond the cap of 8 briefs per stop
         reason, ids, rough = self._side_work_line(7, 2)
+        self.assertIn("meanwhile do", reason)
         self.assertIn(rough[0], reason)
         self.assertNotIn(rough[1], reason)
 
@@ -6247,9 +6627,9 @@ class Stop(HookCase):
         self.assertEqual(r.get("decision"), "block", "no active task: the jobs don't hold the next one back")
         self.assertIn(f"sampo lane brief {queued}", r["reason"], "T-3539: as a builder lane, never a focus here")
         self.fm("focus", queued)
-        r = stop(ci)
-        self.assertIn("nothing else is queued", r["reason"])  # full autonomy: find the next work, don't wait
-        self.assertIn("end to end", r["reason"])
+        r = stop(ci)  # T-6311 review: a monitor still armed is a wait, not a block: the product check comes once it ends
+        self.assertIsNone(r.get("decision"), r)
+        self.assertNotIn("end to end", json.dumps(r))
         self.assertIsNone(stop(ci).get("decision"), "then it may wait on the fresh job")
         r = stop(ci, dict(ci, id="bci2"))
         self.assertNotIn("end to end", r.get("reason", ""), "a new set of jobs doesn't repeat the product check")
@@ -6382,7 +6762,7 @@ class Stop(HookCase):
         self.hook("PostToolUse", {"tool_name": "Bash", "tool_input": {"command": "sleep 60", "run_in_background": True},
                                   "tool_response": "Command running in background with ID: bx7k2. Output is being "
                                                    "written to: /tmp/x.output"})
-        self.assertEqual(self.decision(self.stop("Waiting for the eval.")), "block")  # T-0364: work meanwhile first
+        self.assertIsNone(self.decision(self.stop("Waiting for the eval.")))  # T-6311: only the wait is open: it ends
         waiting = parse(self.stop("Waiting for the eval."))
         self.assertIsNone(waiting.get("decision"))
         # T-0145 live: the turn ended with no word of why; a never-ending loop then left the session idle
@@ -6482,21 +6862,22 @@ class Stop(HookCase):
         shell = {"id": "bz9", "type": "shell", "status": "running", "description": "Run tests", "command": "cargo test"}
         p = self.hook("Stop", {"stop_hook_active": False, "last_assistant_message": "Waiting on the tests.",
                                "session_id": "sess-1", "background_tasks": [shell]})
-        self.assertIn("bz9", parse(p)["reason"], "a shell the events never saw (ctrl+b) counts as running")
+        self.assertIn("bz9", parse(p)["systemMessage"], "a shell the events never saw (ctrl+b) counts as running")
         p = self.hook("Stop", {"stop_hook_active": True, "last_assistant_message": "Waiting on the tests.",
                                "session_id": "sess-1", "background_tasks": [shell]})
         self.assertIsNone(self.decision(p), "then it holds drive")
 
     def test_the_still_running_line_says_how_many_it_left_out(self):
-        # T-2883: running[:3] cut a fourth builder silently, and the reader took it for dropped
+        # T-2883: running[:3] cut a fourth builder silently, and the reader took it for dropped (T-6311: the wait's
+        # systemMessage, which now carries the wait alone, says how many it left out)
         self.fm("init")
         self.task()
         shells = [{"id": f"bz{i}", "type": "shell", "status": "running", "description": "Run", "command": "sleep 9"}
                   for i in range(5)]
         p = self.hook("Stop", {"stop_hook_active": False, "last_assistant_message": "Waiting on the tests.",
                                "session_id": "sess-1", "background_tasks": shells})
-        reason = parse(p)["reason"]
-        self.assertIn("bz0, bz1, bz2, 2 left out", reason)
+        self.assertIsNone(parse(p).get("decision"))
+        self.assertIn("bz0, bz1, bz2, 2 left out", parse(p)["systemMessage"])
 
     def test_a_start_older_than_two_hours_no_longer_holds_drive(self):
         self.fm("init")
@@ -6514,10 +6895,11 @@ class Stop(HookCase):
         shell = lambda i: {"id": f"bs{i}", "type": "shell", "status": "running", "description": "Run", "command": "x"}
         p = self.hook("Stop", {"stop_hook_active": False, "last_assistant_message": "Waiting on the build.",
                                "session_id": "sess-1", "background_tasks": [agent, shell(1)]})
-        self.assertEqual(self.decision(p), "block")
+        self.assertIsNone(self.decision(p), "T-6311: only the wait is open, so the turn ends")
         p = self.hook("Stop", {"stop_hook_active": False, "last_assistant_message": "Waiting on the build.",
                                "session_id": "sess-1", "background_tasks": [agent, shell(2), shell(3)]})
         self.assertIsNone(self.decision(p), "the same agent with other shells is the same wait")
+        self.assertEqual(sum(e["kind"] == "drive_wait" for e in self.events()), 1, "one wait event, not one per shell")
 
     def test_a_resumed_session_closes_what_its_dead_process_left_running(self):
         # T-2900: the terminal closed; the resumed session's drive waited on a builder that had died with it
