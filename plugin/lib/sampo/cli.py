@@ -1436,6 +1436,10 @@ def cmd_task(args):
         status = {"block": "blocked", "drop": "dropped", "defer": "deferred"}[sub]
         mistake = status == "dropped" and bool(getattr(args, "mistake", False))
         reason = getattr(args, "reason", None) or ("raised by mistake" if mistake else "")
+        if status == "blocked" and reason:
+            from sampo import lanes as slanes
+            if slanes.reads_as_cap(reason):  # T-8126 review: a person's block never reads as the queue runner's cap
+                raise UsageError("a block reason may not end in the queue runner's cap wording (or recover's stop mark): reword it")
 
         def change(b):
             if status == "dropped" and b.status in ("active", "verifying") and not getattr(args, "force", False):

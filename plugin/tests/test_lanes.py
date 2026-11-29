@@ -8476,6 +8476,41 @@ class ResumeUnowned(_LaneRepo):
         self.assertIn("work", log.splitlines(), "the branch keeps the lane's commit")
         self.assertFalse(c.find_brief(p, tid).meta.get("lane"), "the task is free for the new builder")
 
+    def test_an_unowned_lane_capped_in_the_older_wording_is_taken_back(self):
+        # T-8126: the queue runner's older cap line ends '(resumed 2 times by the queue runner: no more resumes)', with no
+        # ', the last on <model>' part; 8 finished lanes sat blocked forever because only the newer wording was matched
+        tid, path, p = self.unowned(block="the cap is lost (resumed 2 times by the queue runner: no more resumes)")
+        out = self.fm("lane", "resume", tid).stdout
+        brief = open(re.search(r"builder brief (\S+\.builder\.md)", out).group(1), encoding="utf-8").read()
+        self.assertIn("the cap is lost before the call reads it", brief, "the findings are carried into the new builder")
+        self.assertFalse(os.path.isdir(path), "the older cap's lane is taken back like the newer one's")
+        self.assertFalse(c.find_brief(p, tid).meta.get("lane"), "the task is free for the new builder")
+
+    def test_a_persons_block_that_quotes_the_queue_runner_is_refused_and_kept(self):
+        # T-8126: a person's block line that merely mentions the queue runner is not a machine cap
+        tid, path, p = self.unowned(block="the queue runner keeps resuming it: the user decides the schema first")
+        r = self.fm("lane", "resume", tid, check=False)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertTrue(os.path.isdir(path), "a person's block that names the queue runner is their decision: the lane stays")
+        self.assertEqual(c.find_brief(p, tid).meta.get("lane"), path)
+
+    def test_a_persons_block_that_quotes_the_older_cap_wording_mid_line_is_refused_and_kept(self):
+        # T-8126: the cap wording must end the line; a person quoting it and writing more after it is not capped
+        tid, path, p = self.unowned(block="the user reads '(resumed 2 times by the queue runner: no more resumes)' and decides")
+        r = self.fm("lane", "resume", tid, check=False)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertTrue(os.path.isdir(path), "a quoted cap wording that is not the line's end does not free the lane")
+        self.assertEqual(c.find_brief(p, tid).meta.get("lane"), path)
+
+    def test_a_persons_task_block_ending_in_the_cap_wording_is_refused(self):
+        # T-8126 review: a person's fm task block whose reason ends with the queue runner's cap wording must not become
+        # a machine cap that fm lane resume takes back: the block is refused, so the task stays as it was
+        tid, path, p = self.unowned(status="active")
+        r = self.fm("task", "block", tid, "the user reads it (resumed 2 times by the queue runner: no more resumes)", check=False)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertNotEqual(c.find_brief(p, tid).meta.get("status"), "blocked", "a forged cap is not written")
+        self.assertTrue(os.path.isdir(path), "the lane stays")
+
     def test_a_lane_a_process_stands_in_is_refused_and_kept(self):
         tid, path, p = self.unowned()
         sleeper = subprocess.Popen(["sleep", "60"], cwd=path)

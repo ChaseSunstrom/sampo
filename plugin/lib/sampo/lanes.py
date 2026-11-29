@@ -1885,14 +1885,23 @@ def _unowned(b, busy=UNREAD):
     return busy is not None and not _occupied(path, busy)
 
 
-_CAP_MARKS = ("by the queue runner, the last on", " recoveries: attempt 1 at ")
+_CAP_MARKS = (" recoveries: attempt 1 at ",)  # recover's third stop (lanes.recover)
+# T-8126: the queue runner's cap line (serve._block_capped) in both wordings, the newer ', the last on <model>' and the
+# older one without it; anchored at the line's end so a person's block that merely quotes it is not a machine cap
+_CAP_END = re.compile(r"\(resumed \d+ times by the queue runner(?:, the last on [^)]+)?: no more resumes\)\s*$")
+
+
+def reads_as_cap(text):
+    """T-8126 review: whether text reads as a machine cap (the queue runner's cap wording at its end, or recover's stop
+    mark). fm task block refuses a reason that does, so a person's block is never taken for a cap by _capped."""
+    return bool(_CAP_END.search(text)) or any(m in text for m in _CAP_MARKS)
 
 
 def _capped(b):
     """T-8072 review: the lane's last block is a machine cap (serve._block_capped's queue-runner line, or recover's third
     stop), never a person's fm task block or a worker's refusal: a take-back must not undo those decisions."""
     last = [ln for ln in (b.section("Log") or "").splitlines() if re.match(r"- \S+ blocked: ", ln)]
-    return bool(last) and any(m in last[-1] for m in _CAP_MARKS)
+    return bool(last) and reads_as_cap(last[-1])
 
 
 def _occupied(lane, busy):
