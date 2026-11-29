@@ -10,6 +10,7 @@
 - **Moons at scale.** `sampo moons grow` fills a grid of 10,000 candidate moons, and a cheap-first funnel (dedupe, kill test, tier, novelty) and families cut them down to the few worth a moon page.
 
 ### Everything else
+- close (T-8015).
 - Trunk red: test_parallel resumes a never-finishing lane 4 times where the cap is 1 + RECOVERIES_MAX = 3 (T-7986).
 - A land drafts a lane's missing docs, lesson and why-not-caught lines and takes its CHANGELOG line from its commit subjects, and retries a cached refusal for only such lines at once on new code, so a lane whose builder wrote no close lines closes on its own instead of waiting for a hand close (T-7957).
 - FIX: test_serve.StartInLane.test_a_gate_refusal_comes_back_as_refused_with_its_reason… (T-7919).
