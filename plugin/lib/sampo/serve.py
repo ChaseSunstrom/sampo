@@ -923,7 +923,11 @@ def _batch(p, head, skip, n, running=None, landing=True, past=False, trace=None)
             note(b, "its group runs one at a time" if clash else "waits behind the queue's head")
             if running is not None:
                 passed.append(b)
-                _hold(held, b.meta["scope"], {}, hubs)  # T-8108: a passed task holds its own files, no pair companions
+                # T-8214: a task on a running lane's files (or a group clash) holds its own files; one passed only
+                # behind another passed task's files holds nothing, so a chain of holds cannot idle the free slots
+                if clash or any(_hits(run, h) for h in fp):
+                    # T-8108: a passed task holds its own files, no pair companions
+                    _hold(held, b.meta["scope"], {}, hubs)
             continue
         if any(_hits(waiting, h) for h in fp):
             if running is not None and any(_hits(run, h) for h in fp):

@@ -1300,6 +1300,39 @@ class FillStarve(LaneFiles):
         self.assertNotIn("waits behind the queue's head", held)
 
 
+class HoldCascade(LaneFiles):
+    """T-8214: a task passed over only because it waits behind another passed task's files held its own files too, so
+    one lane overlap spread holds down the whole queue and free slots sat empty. A passed task holds its files only when
+    it directly overlaps a running lane (T-7190 keeps that), so a task on a second-hand waiter's files starts."""
+
+    def test_HoldCascade_a_task_whose_files_meet_only_a_passed_over_task_holds_nothing(self):
+        self.task("running", "x.py")
+        self.task("head", "x.py")
+        self.fm("task", "set", "T-0002", "scope+=y.py")
+        # B (T-0003) is passed over only because the head holds y.py; its scope is y.py + w.py, so it meets C (T-0004)
+        self.task("passed", "y.py")
+        self.fm("task", "set", "T-0003", "scope+=w.py")
+        self.task("free", "w.py")
+        p = c.find_project(self.repo)
+        head, running = c.find_brief(p, "T-0002"), [c.find_brief(p, "T-0001")]
+        self.assertEqual([b.id for b in sserve._batch(p, head, {"T-0001"}, 3, running)], ["T-0004"],
+                         "B waits behind the head's y.py but holds nothing, so C on w.py starts")
+
+    def test_HoldCascade_a_task_directly_blocked_by_a_running_lane_still_holds(self):
+        self.task("running", "x.py")
+        self.task("head", "x.py")
+        self.fm("task", "set", "T-0002", "scope+=y.py")
+        self.task("blocked", "w.py")
+        self.fm("task", "set", "T-0003", "scope+=q.py")
+        self.task("behind it", "q.py")
+        self.task("other running", "w.py")
+        p = c.find_project(self.repo)
+        head = c.find_brief(p, "T-0002")
+        running = [c.find_brief(p, "T-0001"), c.find_brief(p, "T-0005")]
+        self.assertEqual([b.id for b in sserve._batch(p, head, {"T-0001", "T-0005"}, 3, running)], [],
+                         "B overlaps the running w.py, so it holds its q.py: C waits")
+
+
 class LaneResume(RunCase):
     """T-7110 helpers: a task with its own lane holding a commit, and the brief marks a land park or a pilot dead end leaves."""
 
