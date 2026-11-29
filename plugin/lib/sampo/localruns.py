@@ -401,10 +401,12 @@ def _changes(lane, base):
     return list(dict.fromkeys(f for f in files if f)), list(dict.fromkeys(links)), loose
 
 
-def _nobodys(f, loose):
-    """An untracked build or cache leftover (what a test or build run makes: caches, build output, the builder's scratch)."""
+def _nobodys(lane, f, loose):
+    """An untracked leftover nobody wrote on purpose: a regenerable cache (__pycache__, .pytest_cache, ...), the lane's own
+    cargo config or guard cache, the builder's scratch, a build output folder. T-7834 review: the scope gate keeps its
+    pre-T-7834 reading (build output is a leftover here); only lanes' removal judges untracked build output as work."""
     from sampo import lanes
-    return f in loose and bool(lanes._CACHE.search(f) or f.startswith(".fm-scratch/"))
+    return f in loose and bool(lanes._cache_name(lane, f) or f.startswith(".fm-scratch/"))
 
 
 def check_bounds(b, lane, base, seen=None):
@@ -422,7 +424,7 @@ def check_bounds(b, lane, base, seen=None):
         head = _must_git(lane, "rev-parse", "HEAD").strip()
     except Exception as e:  # noqa: BLE001 — what the lane changed can't be read: nothing of it stands
         return [inert(f"its change could not be read ({e})", 120)], None
-    kept = [f for f in files if not _nobodys(f, loose)]
+    kept = [f for f in files if not _nobodys(lane, f, loose)]
     state = (head, tuple(sorted(kept)), tuple(sorted(links)), hashlib.sha256(full.encode("utf-8", "replace")).hexdigest())
     scope = [str(s).partition("::")[0].strip() for s in b.meta.get("scope") or []]
     scope = [s for s in scope if s]

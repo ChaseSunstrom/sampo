@@ -48,6 +48,16 @@ class ShadowSkip(unittest.TestCase):
 class ShadowRun(unittest.TestCase):
     VERIFY = "python3 plugin/tests/run.py test_local_shadow -k Record"
 
+    def setUp(self):  # the child's env reads the state dir: a test never resolves the real one (T-4941)
+        from unittest import mock
+        patch = mock.patch.object(shadow.c, "state_dir", return_value="/nonexistent/state")
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.real_identity = shadow._git_identity  # the identity read is a git subprocess through the Popen these tests mock
+        patch = mock.patch.object(shadow, "_git_identity", return_value={})
+        patch.start()
+        self.addCleanup(patch.stop)
+
     def test_a_busy_server_starts_no_child(self):
         from unittest import mock
         with mock.patch.object(shadow.subprocess, "Popen", side_effect=AssertionError("no child")):
@@ -72,7 +82,105 @@ class ShadowRun(unittest.TestCase):
         env = popen.call_args.kwargs["env"]
         self.assertNotIn("ANTHROPIC_API_KEY", env)
         self.assertNotIn("GH_TOKEN", env)
-        self.assertLessEqual(set(env), {"PATH", "HOME", "LANG", "LC_ALL", "TMPDIR"})
+        self.assertLessEqual(set(env), {"PATH", "HOME", "LANG", "LC_ALL", "TMPDIR", "XDG_CONFIG_HOME", "XDG_CACHE_HOME",
+                                        "XDG_DATA_HOME"})  # the child's home only: no FOREMAN_* path, no link into the install
+
+    def test_the_child_runs_under_a_fresh_temp_home_never_the_users(self):  # T-7829: model-written code reads no ~/.config
+        import tempfile
+        from unittest import mock
+        with mock.patch.dict(os.environ, {"HOME": "/home/someone"}), \
+                mock.patch.object(shadow, "throwaway", return_value="/tmp/shadow-T-1/wt"), \
+                mock.patch.object(shadow.subprocess, "Popen") as popen:
+            proc, reason = shadow.run("T-1", "/lane", "S", self.VERIFY, "idle")
+        env = popen.call_args.kwargs["env"]
+        home = env["HOME"]
+        self.addCleanup(shutil.rmtree, home, True)
+        self.assertIsNone(reason)
+        self.assertNotEqual(home, "/home/someone")
+        self.assertTrue(os.path.realpath(home).startswith(os.path.realpath(tempfile.gettempdir())), home)
+        self.assertTrue(os.path.isdir(home))
+        for key in ("XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME"):
+            self.assertTrue(os.path.realpath(env[key]).startswith(os.path.realpath(home)), key)
+        self.assertIs(proc.home, home, "the watcher drops the temp home with the worktree")
+
+    def test_the_child_commits_under_the_lanes_git_identity_its_temp_home_hides(self):  # T-7834 review: no ~/.gitconfig in its HOME
+        import tempfile
+        from unittest import mock
+        lane = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, lane, True)
+        subprocess.run(["git", "init", "-q", lane], check=True)
+        subprocess.run(["git", "-C", lane, "config", "user.name", "Ada Test"], check=True)
+        subprocess.run(["git", "-C", lane, "config", "user.email", "ada@example.test"], check=True)
+        with mock.patch.dict(os.environ, {"HOME": "/home/someone"}):
+            for k in ("GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL"):
+                os.environ.pop(k, None)
+            ident = self.real_identity(lane)  # the real git read, before the child's Popen is mocked
+            self.assertEqual(ident["GIT_AUTHOR_NAME"], "Ada Test")
+            self.assertEqual(ident["GIT_COMMITTER_EMAIL"], "ada@example.test")
+            with mock.patch.object(shadow, "throwaway", return_value="/tmp/shadow-T-1/wt"), \
+                    mock.patch.object(shadow, "_git_identity", return_value=ident), \
+                    mock.patch.object(shadow.subprocess, "Popen") as popen:
+                shadow.run("T-1", lane, "S", self.VERIFY, "idle")
+                env = popen.call_args.kwargs["env"]
+                self.addCleanup(shutil.rmtree, env["HOME"], True)
+                self.assertEqual(env["GIT_AUTHOR_NAME"], "Ada Test")
+                self.assertEqual(env["GIT_COMMITTER_EMAIL"], "ada@example.test")
+            self.assertEqual(self.real_identity("/no/such/lane"), {})  # no repo to ask: no identity, no crash
+
+    def test_the_child_is_pointed_at_no_foreman_folder_and_no_link_reaches_the_install(self):  # T-7834 review: the env named the real install
+        import tempfile
+        from unittest import mock
+        install = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, install, True)
+        real = os.path.join(install, "state")
+        os.makedirs(real)
+        with open(os.path.join(real, "trust.json"), "w") as f:
+            f.write('{"on": true}')
+        with open(os.path.join(install, "models.json"), "w") as f:
+            f.write("{}")
+        with mock.patch.dict(os.environ, {"HOME": "/home/someone", "FOREMAN_STATE": real, "FOREMAN_HOME": install}), \
+                mock.patch.object(shadow.c, "state_dir", return_value=real), \
+                mock.patch.object(shadow, "throwaway", return_value="/tmp/shadow-T-1/wt"), \
+                mock.patch.object(shadow.subprocess, "Popen") as popen:
+            proc, reason = shadow.run("T-1", "/lane", "S", self.VERIFY, "idle")
+        env = popen.call_args.kwargs["env"]
+        self.addCleanup(shutil.rmtree, env["HOME"], True)
+        self.assertIsNone(reason)
+        self.assertNotIn("FOREMAN_HOME", env, "the child is pointed at no install folder")
+        self.assertNotIn("FOREMAN_STATE", env, "the child is pointed at no state folder")
+        for root, dirs, files in os.walk(env["HOME"]):
+            for name in dirs + files:
+                self.assertFalse(os.path.islink(os.path.join(root, name)), "no link in the child's home reaches a real path")
+
+    def test_the_child_env_names_no_foreman_key_and_its_foreman_home_is_under_its_temp_home(self):  # T-7834 review: pins the env-only limit
+        import tempfile
+        from unittest import mock
+        home = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, home, True)
+        env = shadow._child_env(home)
+        self.assertEqual([k for k in env if k.startswith("FOREMAN_")], [], "no FOREMAN_* key reaches the child")
+        with mock.patch.dict(os.environ, env, clear=True):
+            self.assertTrue(shadow.c.foreman_home().startswith(home), "the child's foreman home resolves under its temp home")
+
+    def test_no_temp_home_drops_the_tree_and_starts_no_child(self):  # T-7834 review: the mkdtemp failure path
+        from unittest import mock
+        with mock.patch.object(shadow, "throwaway", return_value="/tmp/shadow-T-1/wt"), \
+                mock.patch.object(shadow, "_drop") as drop, \
+                mock.patch.object(shadow.tempfile, "mkdtemp", side_effect=OSError("read-only")), \
+                mock.patch.object(shadow.subprocess, "Popen", side_effect=AssertionError("no child")):
+            self.assertEqual(shadow.run("T-1", "/lane", "S", self.VERIFY, "idle"), (None, "skipped: no temp home"))
+        drop.assert_called_once_with("/lane", "/tmp/shadow-T-1/wt")
+
+    def test_an_env_that_cannot_be_built_drops_the_tree_and_home_and_names_the_env(self):  # T-7834 review: the env's failure read as "no child"
+        from unittest import mock
+        with mock.patch.object(shadow, "throwaway", return_value="/tmp/shadow-T-1/wt"), \
+                mock.patch.object(shadow, "_drop") as drop, \
+                mock.patch.object(shadow, "_child_env", side_effect=OSError("unreadable")), \
+                mock.patch.object(shadow.subprocess, "Popen", side_effect=AssertionError("no child")):
+            self.assertEqual(shadow.run("T-1", "/lane", "S", self.VERIFY, "idle"), (None, "skipped: no child env"))
+        drop.assert_called_once()
+        self.assertEqual(drop.call_args.args[:2], ("/lane", "/tmp/shadow-T-1/wt"))
+        self.addCleanup(shutil.rmtree, drop.call_args.args[2], True)  # the temp home the run made; _drop is mocked, so the test removes it
 
     def test_no_throwaway_worktree_starts_no_child(self):
         from unittest import mock
@@ -93,9 +201,11 @@ class ShadowRun(unittest.TestCase):
         from unittest import mock
         with mock.patch.object(shadow, "throwaway", return_value="/tmp/shadow-T-1/wt"), \
                 mock.patch.object(shadow, "_drop") as drop, \
-                mock.patch.object(shadow.subprocess, "Popen", side_effect=FileNotFoundError("nice")):
+                mock.patch.object(shadow.subprocess, "Popen", side_effect=FileNotFoundError("nice")) as popen:
             self.assertEqual(shadow.run("T-1", "/lane", "S", self.VERIFY, "idle"), (None, "skipped: no child"))
-        drop.assert_called_once_with("/lane", "/tmp/shadow-T-1/wt")
+        home = popen.call_args.kwargs["env"]["HOME"]  # the temp home made for the child that never started
+        self.addCleanup(shutil.rmtree, home, True)
+        drop.assert_called_once_with("/lane", "/tmp/shadow-T-1/wt", home)
 
     def test_the_child_stdout_goes_to_the_watchers_file(self):
         from unittest import mock
@@ -104,6 +214,18 @@ class ShadowRun(unittest.TestCase):
                 mock.patch.object(shadow.subprocess, "Popen") as popen:
             shadow.run("T-1", "/lane", "S", self.VERIFY, "idle", out=out)
         self.assertIs(popen.call_args.kwargs["stdout"], out)
+
+    def test_drop_removes_the_temp_home_with_the_tree(self):  # T-7834 review: a removed shadow leaves no temp home behind
+        import tempfile
+        from unittest import mock
+        base = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, base, True)
+        home = tempfile.mkdtemp()
+        with mock.patch("sampo.lanepilot._g") as g:
+            shadow._drop("/lane", os.path.join(base, "wt"), home)
+        g.assert_called_once()
+        self.assertFalse(os.path.exists(home), "the child's temp home is removed with the tree")
+        self.assertFalse(os.path.exists(base), "the tree's folder is removed")
 
 
 class ShadowGrade(unittest.TestCase):
@@ -290,7 +412,8 @@ class Launch(unittest.TestCase):
         self.assertEqual(argv[1:], ["plugin/tests/run.py", "test_local_shadow", "-k", "Record"])
         self.assertEqual(po.call_args.kwargs["cwd"], "/wt")
         self.assertTrue(po.call_args.kwargs["start_new_session"])
-        self.assertLessEqual(set(po.call_args.kwargs["env"]), {"PATH", "HOME", "LANG", "LC_ALL", "TMPDIR"})
+        self.assertLessEqual(set(po.call_args.kwargs["env"]), {"PATH", "HOME", "LANG", "LC_ALL", "TMPDIR", "XDG_CONFIG_HOME",
+                                                               "XDG_CACHE_HOME", "XDG_DATA_HOME"})
         self.assertNotEqual(po.call_args.kwargs["env"]["HOME"], os.environ.get("HOME"))  # the build's tests never see the user's home
 
     def test_a_parity_row_reads_back_from_the_ledger(self):
@@ -408,6 +531,24 @@ class WatchProbe(unittest.TestCase):
         self.assertEqual(rn.call_args.args[4], "absent")
         ev.assert_called_once_with("P", "local_build_skipped", task="T-1",
                                    data={"reason": "skipped: absent", "class": "S/FEATURE"})
+
+    def test_a_graded_build_drops_its_worktree_and_its_temp_home_together(self):  # T-7834 review: the finally that drops the home had no test
+        from types import SimpleNamespace
+        from unittest import mock
+        b = SimpleNamespace(id="T-1", tier="S", type="FEATURE")
+        proc = SimpleNamespace(worktree="/tmp/shadow-T-1/wt", home="/tmp/shadow-home-T-1")
+        with mock.patch.object(shadow, "served_model", return_value="m"), \
+                mock.patch.object(shadow, "server_state", return_value="idle"), \
+                mock.patch.object(shadow, "run", return_value=(proc, None)), \
+                mock.patch.object(shadow, "_reap_group"), \
+                mock.patch.object(shadow, "grade", return_value=(True, "")), \
+                mock.patch.object(shadow, "review", return_value=None), \
+                mock.patch.object(shadow, "files_overlap", return_value=[]), \
+                mock.patch.object(shadow, "claude_grade", return_value=None), \
+                mock.patch.object(shadow, "record", return_value="recorded"), \
+                mock.patch.object(shadow, "_drop") as drop:
+            self.assertEqual(shadow._watch("P", b, "/main", "abc", "V"), "recorded")
+        drop.assert_called_once_with("/main", "/tmp/shadow-T-1/wt", "/tmp/shadow-home-T-1")
 
 
 class ShadowLeftovers(unittest.TestCase):

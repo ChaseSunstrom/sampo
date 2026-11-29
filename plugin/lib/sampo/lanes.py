@@ -2057,7 +2057,8 @@ def _changes_asked_ended(p, b, git=None):
     git = git or functools.partial(_git, timeout=10)
     lane = b.meta["lane"]
     st = git(lane, "status", "--porcelain", "-z", "--ignored")  # untracked folders and ignored ones come collapsed
-    if st.returncode or any(not x.startswith("!! ") or not _is_cache(lane, x[3:]) for x in st.stdout.split("\0") if x):
+    base = str(b.meta.get("base") or "")
+    if st.returncode or any(not x.startswith("!! ") or not _is_cache(lane, x[3:], base=base) for x in st.stdout.split("\0") if x):
         return False  # a tracked or untracked change, or an ignored path that is no cache: the builder's or a person's work
     anc = git(lane, "merge-base", "--is-ancestor", tip, "HEAD").returncode
     if anc != 0:  # 1 is "moved off its return", any other code is git's fault: both read False (T-6482)
@@ -2239,7 +2240,7 @@ def _recovery_line(p, briefs, full):
         if cause == "guard_refused":  # a grant is the user's, and a rebuild would meet the same refusal
             grants.append(text)
             continue
-        if _ignored(by[tid].meta["lane"]):  # recover can't free a lane holding ignored files: fm lane recover says so
+        if _ignored(by[tid].meta["lane"], str(by[tid].meta.get("base") or "")):  # recover can't free a lane holding ignored files: fm lane recover says so
             continue
         if cause in ("uncommitted", "merge_conflict") and _pilot_has(p, tid):
             continue  # T-5766: a headless resolver or builder holds the lane: a second recovery would race it
@@ -2412,9 +2413,9 @@ def recover(p, b, main, args):
         return cli.out(args, {"id": b.id, "blocked": True, "reason": why},
                          f"{b.id} blocked: {why}. Its lane {path} is left as it is; a person reads it, then "
                          f"fm task unblock {b.id}")
-    ignored = _ignored(path)
+    ignored = _ignored(path, str(b.meta.get("base") or ""))
     if ignored:  # recover never forces: the person moves them, then recovers
-        raise c.PolicyError(f"{b.id}'s lane {path} has ignored files ({c.joinmore(ignored, 5)}) that removing it would "
+        raise c.PolicyError(f"{b.id}'s lane {path} has ignored files ({c.joinmore([_shown(x) for x in ignored], 5)}) that removing it would "
                             f"delete: move them out, then fm lane recover {b.id}")
     args.force = None  # never --force over a process that might be alive
     if cause == "merge_conflict":
@@ -2949,25 +2950,95 @@ def _headless_spawn(p, b, path, brief):
     return proc.pid
 
 
-def _ignored(path):
-    """Ignored files in a worktree that removing it would delete (build caches excepted, as in remove())."""
+def _ignored(path, base=""):
+    """Ignored files in a worktree that removing it would delete (build caches excepted, as in remove()). base: the lane's
+    recorded fork commit (_trunk_forks)."""
     out = _git(path, "status", "--porcelain", "--ignored=matching").stdout.splitlines()
-    return [ln[3:] for ln in out if ln.startswith("!! ") and not _is_cache(path, ln[3:])]
+    return [ln[3:] for ln in out if ln.startswith("!! ") and not _is_cache(path, ln[3:], base=base)]
 
 
-def _is_cache(path, rel):
+def _is_cache(path, rel, build=True, base=""):
     """T-1685: a cache removing the lane may delete: a known cache path, or an ignored folder git lists whole that
     holds nothing else (a Sampo lane's state/ with only the guard's script cache in it). T-6305: a cache-named folder is
-    read file by file too, since a build/ holding a .env or a key is other work; a secret-named file is never a cache."""
+    read file by file too, since a build/ holding a .env or a key is other work; a secret-named file is never a cache.
+    T-7834: build=False judges an untracked path, whose build-output names (build/, dist/) are someone's work (_cache_name)."""
+    if build and _BUILD_OUT.search(rel) and _ignore_rules_changed(path, rel, base):
+        build = False  # T-7834 review: the lane's own .gitignore hides it, so its files are the lane's work, not a rebuild
     full = os.path.join(path, rel)
     if not rel.endswith("/") or os.path.islink(full.rstrip("/")) or not os.path.isdir(full):
-        return _cache_name(path, rel) and not _SECRET_NAME.search(rel)
-    for root, _, files in os.walk(full):
+        return _cache_name(path, rel, build) and not _SECRET_NAME.search(rel)
+    for root, dirs, files in os.walk(full):
+        # T-7834 review: os.walk lists a link to a folder under dirs, never files; a link is someone's work, not a cache
+        if any(os.path.islink(os.path.join(root, d)) for d in dirs):
+            return False
         for f in files:
             r = os.path.relpath(os.path.join(root, f), path)
-            if not _cache_name(path, r) or _SECRET_NAME.search(r):
+            if not _cache_name(path, r, build) or _SECRET_NAME.search(r):
                 return False
     return True
+
+
+def _ignore_rules_changed(path, rel, base=""):
+    """T-7834 review: whether the ignore that hides rel is the lane's, not the repo's committed rule, so an ignored
+    build-output folder is work. True (keep it) when git names no .gitignore for it: the clone's .git/info/exclude and a
+    global excludesFile count as the lane's too, since Sampo writes build patterns into the clone's exclude itself, and
+    an unknown source fails closed. True as well when the lane added or changed that .gitignore (committed or not) against
+    any fork point (_trunk_forks). A builder's build/ hides its own work as `!! build/`, so an ignored build-output folder
+    is a cache only when the repo's committed rules made it so."""
+    r = _git(path, "check-ignore", "-v", "--", rel)  # the trailing slash keeps a dir-only rule (build/) matching a path not on disk
+    src = r.stdout.split("\t", 1)[0].split(":", 2)[0] if r.returncode == 0 and "\t" in r.stdout else ""
+    if not src or os.path.isabs(src) or os.path.basename(src) != ".gitignore":
+        return True
+    forks = _trunk_forks(path, base)
+    if not forks:
+        return True
+    for fork in forks:
+        if _git(path, "cat-file", "-e", f"{fork}:{src}").returncode:  # a .gitignore the trunk never held is the lane's
+            return True
+        d = _git(path, "diff", "--name-only", "-z", "--no-renames", fork, "--")
+        if d.returncode or any(os.path.basename(n) == ".gitignore" for n in d.stdout.split("\0")):
+            return True
+    return False
+
+
+_FORKS_MEMO = {}  # T-7834 review: (path, base, HEAD) -> (monotonic time, forks); the removal asks once per ignored line
+_FORKS_TTL = 5.0  # ponytail: a 5 s memo covers one removal; a ref moved mid-removal is read on the next one
+
+
+def _trunk_forks(path, base=""):
+    """T-7834 review: the forks of the lane (_trunk_forks_raw), memoised for _FORKS_TTL seconds: ~6 git spawns per ignored
+    line otherwise."""
+    now = time.monotonic()
+    head = _git(path, "rev-parse", "HEAD").stdout.strip()  # T-7834 review: a lane's own commit changes the forks: keyed on HEAD
+    hit = _FORKS_MEMO.get((path, base, head))
+    if hit and now - hit[0] < _FORKS_TTL:
+        return list(hit[1])
+    forks = _trunk_forks_raw(path, base)
+    for key in [k for k, v in _FORKS_MEMO.items() if now - v[0] >= _FORKS_TTL]:  # expired entries go: the memo stays bounded
+        del _FORKS_MEMO[key]
+    _FORKS_MEMO[(path, base, head)] = (now, forks)
+    return list(forks)
+
+
+def _trunk_forks_raw(path, base=""):
+    """T-7834 review: the commit the lane forked from. base, the brief's recorded fork commit, comes first: a builder can
+    move every trunk ref to its own HEAD, never the brief. Then the merge-base with each trunk name (fmguard's defaults and
+    origin's HEAD, origin/ and local), so one moved ref never decides alone; the root commit when none resolves."""
+    import fmguard
+    forks = {base} if base and not base.startswith("-") else set()  # T-7834 review: a dash is a git option, never a commit
+    for b in sorted(fmguard._defaults(path)):
+        for ref in (f"origin/{b}", b):
+            r = _git(path, "merge-base", "HEAD", ref)
+            if r.returncode == 0 and r.stdout.strip():
+                forks.add(r.stdout.strip())
+    head = _git(path, "rev-parse", "HEAD").stdout.strip()
+    # T-7834 review: a lane merged into trunk has its own HEAD as the merge-base, so its fork is unknown and its .gitignore
+    # would read as the trunk's; without a recorded base the root commit stands in too (more forks only keep more)
+    if not forks or (not base and head in forks):
+        r = _git(path, "rev-list", "--max-parents=0", "HEAD")
+        if r.returncode == 0:
+            forks.update(r.stdout.split())
+    return sorted(forks)
 
 
 # T-6305: names that hold credentials, never a cache whatever folder they sit in (a build/.env is the lane's work)
@@ -2975,28 +3046,31 @@ _SECRET_NAME = re.compile(r"(?i)(^|/)(\.env([.\w-]*)?|\.netrc|\.npmrc|\.pypirc|i
                           r"credentials([.\w-]*)?|[^/]*\.(key|pem|p12|pfx|kdbx|jks|keystore))$")
 
 
-def _cache_name(path, rel):
-    """A path the lane's removal may delete without asking: a known cache name, the guard's cache, the fast build's
-    outputs (T-5078), or the lane's own cargo config."""
-    return bool(_CACHE.search(rel) or _LANE_CACHE.search(rel) or _FAST_BUILD.search(rel)
-                or _own_cargo_config(path, rel))
+def _cache_name(path, rel, build=True):
+    """A path the lane's removal may delete without asking: a regenerable cache name, the guard's cache, the fast build's
+    outputs (T-5078), or the lane's own cargo config. A build-output name (build/, dist/, target/, node_modules/) counts
+    only when build is set and the file is not source code: T-7834, an untracked one is kept (git lists it only because
+    nothing ignores it), and a source file under an ignored build/ is someone's work the .gitignore merely hides."""
+    return bool(_REGEN_CACHE.search(rel) or (build and _BUILD_OUT.search(rel) and (_NODE_TREE.search(rel) or not _SOURCE_NAME.search(rel)))
+                or _LANE_CACHE.search(rel)
+                or _FAST_BUILD.search(rel) or _own_cargo_config(path, rel))
 
 
-def _cache_line(path, ln):
-    """T-5078/T-5907: whether one `git status --porcelain --ignored=matching` line is a cache a removal may drop. An
-    ignored one is judged by _is_cache; an untracked one (a base .gitignore doesn't name it, so git lists it) when it
-    is a known build cache too — T-5907: __pycache__, *.pyc, target, and the like are rebuilds, never work to commit.
-    Both are rebuildable, so _is_cache judges both (it covers the fast build's own output, T-5078)."""
+def _cache_line(path, ln, base=""):
+    """T-5078/T-5907/T-7834: whether one `git status --porcelain --ignored=matching` line is a cache a removal may drop.
+    An ignored one (!!) is judged by _is_cache, build output included: git itself reports it ignored. An untracked one
+    (??, a base .gitignore doesn't name it) is a cache only by a regenerable name (__pycache__, *.pyc, the fast build's
+    own outputs): an untracked build/main.c or dist/ is someone's work, so the removal refuses and names it."""
     if ln.startswith("!! "):
-        return _is_cache(path, ln[3:])
-    return ln.startswith("?? ") and _is_cache(path, ln[3:])
+        return _is_cache(path, ln[3:], base=base)
+    return ln.startswith("?? ") and _is_cache(path, ln[3:], build=False)
 
 
-def _drop_untracked_fast(path, status):
+def _drop_untracked_fast(path, status, base=""):
     """T-5078: unlink the lane's untracked fast-build outputs (_cache_line's `??` lines) before git removes the lane:
     git refuses a worktree holding any untracked file. Only regular files named by _FAST_BUILD, never a link."""
     for ln in status.splitlines():
-        if ln.startswith("?? ") and _cache_line(path, ln):
+        if ln.startswith("?? ") and _cache_line(path, ln, base):
             full = os.path.join(path, ln[3:])
             if os.path.isdir(full) and not os.path.islink(full):  # T-5907: a cache directory (__pycache__, target)
                 shutil.rmtree(full, ignore_errors=True)
@@ -3131,9 +3205,9 @@ def resume(p, b, main, args, ended=False, recover=None, after=""):
             raise c.PolicyError(f"lane {path} is in use: a git operation holds its index ({lock}). Wait for it to end, "
                                 f"then fm lane resume {b.id} again; a stale lock from a killed git: fm lane resume "
                                 f"{b.id} --force \"<why>\"")
-        ignored = _ignored(path)
+        ignored = _ignored(path, str(b.meta.get("base") or ""))
         if ignored and not why:  # any git-ignored file (not a cache) is refused without --force, pilot's lane or not
-            raise c.PolicyError(f"lane {path} has ignored files ({c.joinmore(ignored, 5)}) that removing it would "
+            raise c.PolicyError(f"lane {path} has ignored files ({c.joinmore([_shown(x) for x in ignored], 5)}) that removing it would "
                                 f"delete: move them, or fm lane resume {b.id} --force \"<why>\"")
         branch = _git(path, "rev-parse", "--abbrev-ref", "HEAD").stdout.strip() or branch
         unfinished = _unfinished(path)  # T-5865: judged before `add -A`, which would mark a conflicted file resolved
@@ -7995,11 +8069,18 @@ def local_run(p, b):
 
 # what a build or test run leaves and rebuilds, never anyone's work (T-0377: python's; T-0408: the test, lint, package
 # and bundler caches builders' runs leave, which JARVIS deleted by hand before each fm lane rm)
-_CACHE = re.compile(r"(^|/)(__pycache__|\.pytest_cache|\.mypy_cache|\.ruff_cache|\.hypothesis|\.tox|\.nox|node_modules|"
-                    r"\.vite|\.svelte-kit|\.next|\.turbo|\.parcel-cache|\.gradle|\.kotlin|htmlcov|"
-                    # T-0833: build output; a lane starts with no ignored files, so these are its own builds
-                    r"target|build|dist|zig-out|\.zig-cache|zig-cache|cmake-build-[\w-]+)(/|$)|\.py[co]$|"
-                    r"(^|/)\.coverage(\.[\w.-]+)?$")
+_REGEN_CACHE = re.compile(r"(^|/)(__pycache__|\.pytest_cache|\.mypy_cache|\.ruff_cache|\.hypothesis|\.tox|\.nox|htmlcov)(/|$)|"
+                          r"\.py[co]$|(^|/)\.coverage(\.[\w.-]+)?$")
+# T-0833 / T-7834: build output (a lane starts with no ignored files, so these are its own builds). A person or a builder
+# may write an untracked file in one of these folders (build/main.c), so an untracked path there is kept: only what git
+# itself reports ignored (!!) is dropped as build output (_cache_name, build=False for a ?? line)
+_BUILD_OUT = re.compile(r"(^|/)(node_modules|\.vite|\.svelte-kit|\.next|\.turbo|\.parcel-cache|\.gradle|\.kotlin|"
+                        r"target|build|dist|zig-out|\.zig-cache|zig-cache|cmake-build-[\w-]+)(/|$)")
+# T-7834 review: code a build folder holds is work, never a rebuild (.d.ts and READMEs under node_modules stay droppable)
+_SOURCE_NAME = re.compile(r"(?i)\.(c|cc|cpp|cxx|h|hh|hpp|rs|py|go|java|kt|zig|swift|rb|php|cs|sh|"
+                          r"js|mjs|cjs|jsx|ts|tsx|html|json)$")  # T-7834 review: web source a build/ or dist/ may hold too
+# T-7834 review: node_modules is a package install's tree, rebuilt by npm, so its web sources are cache like the rest of it
+_NODE_TREE = re.compile(r"(^|/)node_modules(/|$)")
 # T-1685: the guard's script verdicts, rebuilt on use; T-2289: a builder's scratch folder, throwaway by contract (T-2259);
 # T-5529: the guard's ward index (fmguard's ward-index-<20 hex>.json, its .failed/.building marks and the
 # .json.<pid>.tmp a write leaves), rebuilt on use the same way; any other file under state/ still blocks
@@ -10805,7 +10886,8 @@ def remove(p, b, main, drop=None, keep=False, ended=None):
         wreck = _wreck_aside(p, b, main, path, branches)
     if os.path.isdir(path):
         st = _git(path, "status", "--porcelain", "--ignored=matching")  # ignored files (.env, builds) go with it too
-        left = [ln for ln in st.stdout.splitlines() if not _cache_line(path, ln)]
+        base = str(b.meta.get("base") or "")  # T-7834: the brief's fork commit, which a builder cannot move
+        left = [ln for ln in st.stdout.splitlines() if not _cache_line(path, ln, base)]
         left += [f"!! {x}" for ln in st.stdout.splitlines() if ln.startswith("!! ") and _BUILD.search(ln[3:])
                  for x in _secretish(path, ln[3:])]  # T-0839: build output is rebuilt; a key kept in it isn't
         # T-5807: a lone andon is a note, whether git lists it untracked or (T-6950's info/exclude) as ignored
@@ -10814,12 +10896,15 @@ def remove(p, b, main, drop=None, keep=False, ended=None):
             left = []
         if st.returncode or left:  # T-0377/T-0408: caches are rebuilt on the next run, never anyone's work
             ignored = [ln[3:] for ln in left if ln.startswith("!! ")]
-            raise c.PolicyError(f"lane {path} has " + (f"ignored files ({', '.join(ignored[:5])}) that removing it would "
+            # T-7834: an untracked build folder is named, not just counted; a builder-chosen name is quoted and cut, never raw
+            named = ", ".join(f'"{c.fit(_shown(ln[3:]), 80)}"' for ln in left[:5])
+            raise c.PolicyError(f"lane {path} has " + (f"ignored files ({', '.join(_shown(x) for x in ignored[:5])}) that removing it would "
                                                        f"delete: move or delete them" if ignored and len(ignored) ==
                                                        len(left) else
-                                                       "uncommitted work: commit it (fm task finish --commit) or remove it")
+                                                       (f"uncommitted work ({named})" if named else "uncommitted work")
+                                                       + ": commit it (fm task finish --commit) or remove it")
                                 + " there first; fm lane rm never discards anything")
-        _drop_untracked_fast(path, st.stdout)  # T-5078: git refuses to remove untracked files, these are caches
+        _drop_untracked_fast(path, st.stdout, base)  # T-5078: git refuses to remove untracked files, these are caches
         # T-5807: the note is copied beside the brief, then unlinked (git refuses untracked files); a removal that
         # refuses puts it back, so the kept lane still holds its open question
         kept = _keep_andon(p, b, path) if note else None
@@ -11131,13 +11216,14 @@ def _left(deadline):
     return deadline - time.monotonic()
 
 
-def _left_work(path, timeout=30):
+def _left_work(path, timeout=30, base=""):
     """What removing the lane would lose, as remove() counts it: anything uncommitted, and ignored files that aren't
-    a rebuildable cache. Empty is clean; an unreadable status is not."""
+    a rebuildable cache. Empty is clean; an unreadable status is not. base: the lane's recorded fork commit, as remove()
+    reads it (T-7834 review: finished() passes it too)."""
     st = _git(path, "--no-optional-locks", "status", "--porcelain", "--ignored=matching", timeout=timeout)
     if st.returncode:
         return ["status failed"]
-    left = [ln for ln in st.stdout.splitlines() if not _cache_line(path, ln)]
+    left = [ln for ln in st.stdout.splitlines() if not _cache_line(path, ln, base=base)]
     left += [f"!! {x}" for ln in st.stdout.splitlines() if ln.startswith("!! ") and _BUILD.search(ln[3:])
              for x in _secretish(path, ln[3:])]
     return left
@@ -11170,6 +11256,7 @@ def finished(p, briefs, budget=SIZE_BUDGET_S, now=None, busy=None):
         if b.meta.get("lane"):
             named[real(b.meta["lane"])].append(b)
     rows = []
+    bases = {}  # T-7834 review: a row's recorded fork commit, from the briefs that name it
     for w in _worktrees(main)[1:]:  # the first is the main checkout itself
         if _left(deadline) <= 0:
             break
@@ -11194,13 +11281,15 @@ def finished(p, briefs, budget=SIZE_BUDGET_S, now=None, busy=None):
             continue
         rows.append({"path": path, "branch": w["branch"], "tip": w["head"], "kind": kind, "bytes": None,
                      "lock": w["lock"]})
+        bases[path] = next((str(b.meta["base"]) for b in mine if b.meta.get("base")), "")
     if rows:
         busy = _busy_dirs() if busy is None else busy
         kept = []
         for r in rows:
             if _left(deadline) <= 0:
                 break  # unverified rows are dropped, not listed
-            if not _in_use(r["path"], busy) and not _left_work(r["path"], max(1, min(30, _left(deadline)))):
+            if not _in_use(r["path"], busy) and not _left_work(r["path"], max(1, min(30, _left(deadline))),
+                                                               base=bases.get(r["path"], "")):
                 kept.append(r)
         rows = kept
     for r in rows:

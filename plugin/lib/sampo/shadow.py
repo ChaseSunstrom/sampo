@@ -243,21 +243,35 @@ def run(tid, lane_dir, tier, verify, server, rev="HEAD", out=None):
     except (OSError, subprocess.SubprocessError):
         return None, "skipped: no throwaway worktree"
     try:
-        proc = subprocess.Popen(argv(tid, sys.executable, c.PLUGIN_ROOT), cwd=wt, env=_clean_env(), stdin=subprocess.DEVNULL,
+        home = tempfile.mkdtemp(prefix="shadow-home-")  # T-7829: the child's HOME and XDG dirs, a fresh redirect, never the user's home
+    except OSError:
+        _drop(lane_dir, wt)
+        return None, "skipped: no temp home"
+    try:  # the env is read before the child: a failure there is the env's, named as such, never a child that never started
+        env = _child_env(home, _git_identity(lane_dir))
+    except OSError:
+        _drop(lane_dir, wt, home)
+        return None, "skipped: no child env"
+    try:
+        proc = subprocess.Popen(argv(tid, sys.executable, c.PLUGIN_ROOT), cwd=wt, env=env,
+                                stdin=subprocess.DEVNULL,
                                 stdout=out if out is not None else subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                                 start_new_session=True)
-    except OSError:  # the child never started: its tree is dropped here, not left for a reaper
-        _drop(lane_dir, wt)
+    except OSError:  # the child never started: its tree and temp home are dropped here, not left for a reaper
+        _drop(lane_dir, wt, home)
         return None, "skipped: no child"
     proc.worktree = wt  # the shadow's tree, read back by the watcher that grades it
+    proc.home = home  # the child's temp home, removed with the tree once graded
     return proc, None
 
 
-def _drop(lane_dir, wt):
-    """Remove the shadow's worktree and its temp folder (the lane's own tree is never touched)."""
+def _drop(lane_dir, wt, home=None):
+    """Remove the shadow's worktree, its temp folder and its temp home (the lane's own tree is never touched)."""
     from sampo import lanepilot
     lanepilot._g(lane_dir, "worktree", "remove", "--force", wt, proc=True)
     shutil.rmtree(os.path.dirname(wt), ignore_errors=True)
+    if home:
+        shutil.rmtree(home, ignore_errors=True)
 
 
 def tokens_used(path):
@@ -289,6 +303,45 @@ def _count(v):
 def _clean_env():
     """The environment a shadow's tests run in: the path and locale only, no token or key the user's shell holds."""
     return {k: os.environ[k] for k in ("PATH", "HOME", "LANG", "LC_ALL", "TMPDIR") if k in os.environ}
+
+
+def _home_env(home):
+    """_clean_env with HOME and the XDG config, cache and data dirs under home, a fresh temp folder (T-7829). That is a
+    redirect of the env vars, not a sandbox: code that asks the passwd database or opens an absolute path still reaches
+    the user's files. Only an OS sandbox closes that. ponytail: env redirect, upgrade to unshare/bwrap when it must hold."""
+    return dict(_clean_env(), HOME=home, XDG_CONFIG_HOME=os.path.join(home, ".config"),
+                XDG_CACHE_HOME=os.path.join(home, ".cache"), XDG_DATA_HOME=os.path.join(home, ".local", "share"))
+
+
+_IDENTITY_KEYS = (("user.name", "NAME"), ("user.email", "EMAIL"))
+
+
+def _git_identity(lane_dir):
+    """T-7834 review: the name and email the child's git commit needs. Its HOME is a temp folder, so the user's ~/.gitconfig
+    is gone; the identity is read here instead, from the lane's repo config (global included), and passed as GIT_AUTHOR_* and
+    GIT_COMMITTER_* unless the caller's environment already sets them. A repo that cannot be asked gives none."""
+    ident = {}
+    for role in ("AUTHOR", "COMMITTER"):
+        for var in ("NAME", "EMAIL"):
+            if f"GIT_{role}_{var}" in os.environ:
+                ident[f"GIT_{role}_{var}"] = os.environ[f"GIT_{role}_{var}"]
+    for key, var in _IDENTITY_KEYS:
+        val = c._git(lane_dir, "config", "--get", key, fail="").strip()  # core's git runner: no repo or a timeout reads as no value
+        for role in ("AUTHOR", "COMMITTER"):
+            if val:
+                ident.setdefault(f"GIT_{role}_{var}", val)
+    return ident
+
+
+def _child_env(home, ident=None):
+    """The build child's environment: _home_env, plus the git identity _git_identity read (ident), so its commit still
+    carries the user's name. Only HOME and the XDG dirs are redirected. FOREMAN_HOME and FOREMAN_STATE are not set and no
+    link or copy of the real state is made (T-7834 review: a link let model code reach the real trust record), so the
+    child's foreman home resolves under its temp HOME, with no Sampo project in it: it cannot read its task until a seeded
+    state exists (follow-up). ponytail: an env redirect, not a sandbox: code that asks the passwd database or opens an
+    absolute path still reaches the real state; upgrade to
+    unshare/bwrap when it must hold."""
+    return dict(_home_env(home), **(ident or {}))
 
 
 def _rm_at(dfd, name):
@@ -383,9 +436,9 @@ def _run_named(wt, verify, tip):
         args.append(w)
     if not lane_tests(wt, tip):
         return False, "tests not restored"
-    home = tempfile.mkdtemp(prefix="shadow-home-")  # ponytail: the build's code runs unsandboxed; a fresh HOME keeps the user's secrets out of reach, a sandbox is the upgrade path
+    home = tempfile.mkdtemp(prefix="shadow-home-")  # ponytail: the build's code runs unsandboxed; a fresh HOME redirects the env-based lookups only (not absolute paths or the passwd db), a sandbox is the upgrade path
     try:
-        proc = subprocess.Popen([sys.executable, "plugin/tests/run.py"] + args, cwd=wt, env=dict(_clean_env(), HOME=home),
+        proc = subprocess.Popen([sys.executable, "plugin/tests/run.py"] + args, cwd=wt, env=_home_env(home),
                                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                                 start_new_session=True)
         try:
@@ -505,7 +558,7 @@ def _watch(p, b, main, tip, verify):
                               claude_pass=claude, week=week_of(), why=why)
             return record(p, data)
         finally:
-            _drop(main, wt)
+            _drop(main, wt, proc.home)
     finally:
         try:
             os.remove(out)

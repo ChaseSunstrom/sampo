@@ -618,6 +618,21 @@ class LocalFirstBounds(LocalLane):
         pilot.assert_called_once()
         self.assertEqual([r["outcome"] for r in self.rows()], ["landed"])
 
+    def test_an_untracked_build_output_is_nobodys_leftover_as_before_t7834(self):
+        """T-7834 review: the local run's scope gate is not part of this change; an untracked build folder stays the
+        leftover it was (_nobodys, build output included), so the run lands as it did before."""
+        tid = self.task()
+        self.brief(tid)
+
+        def code(p, b, lane, name):
+            self.commit(b.id, lane)
+            self.write(lane, "plugin/lib/sampo/build/widgets.txt", "bytes")
+            return 0
+        rc, pilot = self.run_local(tid, code)
+        self.assertEqual(rc, 0)
+        pilot.assert_called_once()
+        self.assertEqual([r["outcome"] for r in self.rows()], ["landed"])
+
     def test_a_verify_that_writes_a_guard_file_and_commits_is_refused(self):
         """The model's own in-scope test runs unsandboxed in the lane: what it does is judged after it, not before."""
         tid = self.task()
