@@ -101,6 +101,8 @@ class WaitEnv(unittest.TestCase):
                 mock.patch.object(cli, "_options_first", side_effect=lambda p, a: a), \
                 mock.patch.object(cli, "_sync_in"), \
                 mock.patch.dict(os.environ, dict(env, FOREMAN_WORKER_OF="")):
+            for k in {"SAMPO_LOCK_WAIT", "FOREMAN_LOCK_WAIT"} - set(env):  # never this runner's own budget
+                os.environ.pop(k, None)
             cli.main(["x"])
         self.assertEqual(c.LOCK_WAIT, 5.0)  # put back
         return seen[0]
@@ -112,6 +114,12 @@ class WaitEnv(unittest.TestCase):
         self.assertEqual(self.main_wait({"SAMPO_LOCK_WAIT": "inf"}), 600.0)
         self.assertEqual(self.main_wait({"SAMPO_LOCK_WAIT": "nan"}), 60.0)
         self.assertEqual(self.main_wait({"SAMPO_LOCK_WAIT": "junk"}), 60.0)
+
+    def test_a_spawned_fm_keeps_the_hooks_short_wait(self):
+        # T-7866: a child's sampo.core moves SAMPO_LOCK_WAIT to FOREMAN_LOCK_WAIT at import (mirror_env); main read
+        # only SAMPO_LOCK_WAIT, so every fm a hook spawned waited 60 s on a held lock instead of the hook's 5 s
+        self.assertEqual(self.main_wait(c.mirror_env({"SAMPO_LOCK_WAIT": "5"})), 5.0)
+        self.assertEqual(self.main_wait({"FOREMAN_LOCK_WAIT": "0"}), 0.0)
 
     def test_inline_fm_in_a_hook_keeps_a_short_wait(self):
         seen = []

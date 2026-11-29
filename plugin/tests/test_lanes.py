@@ -6556,8 +6556,8 @@ class LaneStart(_LaneRepo):
         self.fm("task", "set", "T-0001", "scope=plugin/a.py")
         held = c.lock_hold(os.path.join(sbus._dir(), ".lock"))  # another process's project lock: the take times out
         self.assertIsNotNone(held)
-        try:
-            r = self.fm("lane", "start", "T-0001", cwd=path)
+        try:  # T-7866: a 1 s lock budget, not the CLI's 60 s default, which outlasted the 30 s fm timeout
+            r = self.fm("lane", "start", "T-0001", cwd=path, env={"SAMPO_LOCK_WAIT": "1"})
         finally:
             held.close()
         self.assertEqual(self.active(path), "T-0001")
@@ -9473,8 +9473,9 @@ class SpeedNarrow(ForemanTestCase):
         for name, text in (("a", old), ("b", new)):
             with open(os.path.join(d, name), "w", encoding="utf-8") as f:
                 f.write(text)
-        body = subprocess.run(["git", "diff", "--no-index", "--no-color", "a", "b"], cwd=d, capture_output=True,
-                              text=True).stdout
+        # bytes, not text=True: universal newlines read git's lone \r as a line break and shifted the hunk (T-7866)
+        body = subprocess.run(["git", "diff", "--no-index", "--no-color", "a", "b"], cwd=d,
+                              capture_output=True).stdout.decode("utf-8")
         diff = body.replace("a/a", f"a/{path}").replace("b/b", f"b/{path}")
         with mock.patch.object(slanes, "hook_reach", lambda: reach):
             return slanes.speed_blocks([path], diff.encode(), "", root=root)

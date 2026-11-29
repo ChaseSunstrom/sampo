@@ -14113,7 +14113,8 @@ def main(argv=None):
     wait = c.LOCK_WAIT, c.LOCK_VERB
     try:
         try:  # T-3350: a person or an agent waits for the project lock; a hook sets SAMPO_LOCK_WAIT short (0 = no wait)
-            w = float(os.environ.get("SAMPO_LOCK_WAIT", 60))
+            # T-7866: a spawned fm's core import moved SAMPO_LOCK_WAIT to FOREMAN_LOCK_WAIT (mirror_env); read both
+            w = float(os.environ.get("SAMPO_LOCK_WAIT") or os.environ.get("FOREMAN_LOCK_WAIT") or 60)
             c.LOCK_WAIT = min(w, 600.0) if w >= 0 else 60.0  # nan fails w >= 0; inf is clamped
         except ValueError:
             c.LOCK_WAIT = 60.0
