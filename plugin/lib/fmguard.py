@@ -20,7 +20,9 @@ Accepted residuals (each passes the guard, by design or by limit; tests in test_
 - a program on stdin or from a glob: echo sampo | xargs, sam?o; a shell or interpreter argument naming a script that is
   not read here (bash none.sh plugin/bin/sampo);
 - a script that another command in the same line writes at run time (cp src s.sh; bash s.sh): the guard reads it as it is;
-- a script file missing or unreadable when the guard runs; a python environ or setdefault assignment.
+- a script file missing or unreadable when the guard runs; a python environ or setdefault assignment;
+- the modules a linked worktree's plugin/tests/run.py imports: its own text is judged (T-7801), what it imports is not,
+  as python3 -m unittest plugin.tests.X runs lane code unread.
 """
 import ast
 import collections
@@ -8240,7 +8242,8 @@ _STATE_SET_WORD = lazy(rf"^({_SAMPO_NAMES})\+?=")  # a word that assigns a state
 _STATE_BARE_WORD = lazy(rf"^({_SAMPO_NAMES})$")  # a bare state name: export or printf -v names it
 _GEN_SET = lazy(rf"({_GEN_NAMES})(?:\+?=|$)")  # a word that sets a generic name: NAME=…, or a bare NAME (export, printf -v)
 _GEN_CODE = lazy(rf"(?<!\w)(?:{_GEN_NAMES})\+?=|environ\W{{0,3}}(?:{_GEN_NAMES})\b|['\"](?:{_GEN_NAMES})['\"]\s*:|"
-                 rf"\b(?:putenv|setenv)\W{{0,3}}(?:{_GEN_NAMES})\b")  # os.environ['HOME'] = …, env={'HOME': …}
+                 rf"\b(?:putenv|setenv)\W{{0,3}}(?:{_GEN_NAMES})\b")
+_GEN_PAIR = lazy(rf"['\"](?:{_GEN_NAMES})['\"]\s*[,\])]")  # T-7801: a quoted generic name ending an item; _gen_pairs reads before it
 _SAMPO_CODE = lazy(r"(?:(?<![\w./-])|(?<=\\[nt]))(?:sampo|fm)(?![\w-])")  # a word that runs Sampo, in code or in shell text
 _STATE_SETTERS = ("export", "readonly", "declare", "typeset", "local", "for")
 _STATE_READERS = ("read", "mapfile", "readarray")  # T-5547 round 9: read NAME and mapfile NAME set the names they are given
@@ -8255,22 +8258,26 @@ def _state_computed(w):
     return i > 0 and re.search(r"[$`{]", w[:i]) is not None
 
 
-def _add_set(facts, name):
+def _add_set(facts, name, valued=True):
     """A generic name set by the text: in the current simple command's frame, and in the whole text's list (allsets),
-    which a substitution's body is judged against (its command is not known)."""
+    which a substitution's body is judged against (its command is not known). valued: the name gets a value (all but a
+    bare operand among a command's dropped words, env -u HOME's), which the test runner's check reads (T-7801 round 2)."""
     facts["sets"].add(name)
     facts["allsets"].add(name)
+    if valued:
+        facts["valued"].add(name)
 
 
-def _state_word(facts, w):
+def _state_word(facts, w, named=True):
     """A word that may set a name: NAME=… (a prefix assignment, a setter's operand), a bare generic NAME that export or
-    printf -v names, or a computed name. A Sampo state name assigned by such a word is Rule A (T-5547 final round)."""
+    printf -v names, or a computed name. A Sampo state name assigned by such a word is Rule A (T-5547 final round).
+    named=False: a word among a command's dropped words, where a bare NAME is env -u's operand (unset, no value)."""
     m = _STATE_SET_WORD.match(w)
     if m:
         facts["a"].add(m.group(1))
     m = _GEN_SET.match(w)
     if m:
-        _add_set(facts, m.group(1))
+        _add_set(facts, m.group(1), valued=named or "=" in w)
     elif _state_computed(w):
         _add_set(facts, _STATE_COMPUTED)
 
@@ -8294,7 +8301,14 @@ def _is_sampo(argv):
         i = args.index("-m")
         if i + 1 >= len(args):
             return False
-        return args[i + 1] in _SAMPO_PROGS or args[i + 1].split(".")[0] in ("sampo", "fmguard")  # -m sampo.cli too
+        if args[i + 1] in _SAMPO_PROGS or args[i + 1].split(".")[0] in ("sampo", "fmguard"):  # -m sampo.cli too
+            return True
+    if _PY_NAMES.match(name):  # T-7801 round 1: CPython's own parse too (-Im sampo, -O sampo), or'd with the shell table's
+        kind, val, _ = _py_args(args)
+        if kind == "module" and (val in _SAMPO_PROGS or val.split(".")[0] in ("sampo", "fmguard")):
+            return True
+        if kind == "file" and os.path.basename(val) in _SAMPO_PROGS:
+            return True
     if _C_SHELLS.match(name) or _STATE_INTERP.match(name) or name in _STATE_DOT:
         return os.path.basename(_script_path(args) or "") in _SAMPO_PROGS
     return False
@@ -8332,13 +8346,31 @@ def _code_imports(code, facts):
         facts["sampo"] = True
 
 
+def _gen_pairs(code):
+    """T-7801 round 1 adversary: each generic name written as a pair's or a list's first item (env.update([("HOME", d)]),
+    dict(zip(["TMP"], …))): the quoted name, then the brackets and spaces before it read backwards for one that opens a
+    call or a list. A read's argument (.get, getenv, .pop) and a subscript (env["HOME"], cfg[0]['TEMP']) are not.
+    Anchored on the name: one regex scanning from every bracket nearly doubled _GEN_CODE's cost on run.py (11 to 21 ms)."""
+    for m in _GEN_PAIR.finditer(code):
+        i = m.start()
+        while i and code[i - 1] in " \t\r\n([":
+            i -= 1
+            c = code[i]
+            if c == "(" and not code.endswith(("get", "getenv", "pop"), 0, i):
+                yield m
+                break
+            if c == "[" and not (i and (code[i - 1].isalnum() or code[i - 1] in "_])}'\"")):
+                yield m
+                break
+
+
 def _state_code(code, facts):
     """Text that may be code (an interpreter's -c or -e string, a heredoc fed to one, or text no parse reads): a generic
-    name set in it AND a Sampo word in it. Both or neither: a set alone, or a word alone, is no run. The code's own state
-    setters (os.environ, $ENV{}, putenv) are Rule A."""
+    name set in it AND a Sampo word in it (or an import of the guard: `import fmguard` has no Sampo word). Both or
+    neither: a set alone, or a word alone, is no run. The code's own state setters (os.environ, $ENV{}, putenv) are Rule A."""
     _state_a(code, facts)
-    m = _GEN_CODE.search(code)
-    if m and _SAMPO_CODE.search(code):
+    m = _GEN_CODE.search(code) or next(_gen_pairs(code), None)
+    if m and (_SAMPO_CODE.search(code) or ("fmguard" in code and _imports_sampo(code))):
         _add_set(facts, (re.findall(_GEN_NAMES, m.group(0)) or [_STATE_COMPUTED])[-1])
         facts["sampo"] = True
 
@@ -8395,6 +8427,11 @@ def _state_read(path, facts, depth, shell=True):
             body = f.read(_STATE_SCRIPT_MAX)  # T-5547 final round: the first 1 MB is read; a bigger file asks only for a name in it
     except (OSError, ValueError):
         return
+    # T-7801 security review: a script the command runs may write run.py before the runner runs, so its mentions count
+    # in state_env_run's rewrite check (a script read twice counts once); a script that sets nothing is counted too
+    # T-7801 security review round 2: a script read only in part (past _STATE_SCRIPT_MAX) may name run.py in the tail
+    # nobody read, so it counts one mention more
+    facts.setdefault("mentions", {})[p] = body.count("run.py") + (len(body) >= _STATE_SCRIPT_MAX)
     if not _may_set(body):  # T-5547 round 9: no = and no state or generic name: the script sets nothing, so it is not walked
         return
     _state_unquoted(body, facts)  # a name with a value in a word no quote holds
@@ -8414,6 +8451,7 @@ def _state_walk(cmd, facts, depth):
         return
     text, bodies = _heredocs(cmd)
     cmds = _split(_tokens(_lines(text)))
+    mine = {}  # the test runner's runs in this text (state_env_run's rewrite check)
     outer = None  # T-5547 round 8: a top-level simple command's sets and Sampo word are its own; a nested body (a shell's
     for x in cmds:  # -c text, a script, a heredoc) is one unit with the command that holds it, so it keeps its frame
         if depth == 0:
@@ -8425,14 +8463,17 @@ def _state_walk(cmd, facts, depth):
             _add_set(facts, _STATE_COMPUTED)
             facts["other"] = True
             continue
-        a_before = set(facts["a"])  # the names this command's words name are struck again if it is the test runner alone
         dropped = []
         argv, _ = _strip_wrappers(x.argv, dropped)
         for w in dropped:  # a prefix assignment: HOME=/x sampo status, env HOME=/x sampo status
-            _state_word(facts, w)
+            _state_word(facts, w, named=False)
         for k, w in enumerate(x.argv):  # T-5547 round 8: every sudo or doas word, not only the head
             if "=" not in w and os.path.basename(w) in ("sudo", "doas"):
                 _sudo_run(x.argv[k:], facts)
+        # T-7801: taken after the prefix's words are read, so FOREMAN_STATE=/x python3 plugin/tests/run.py keeps its Rule A
+        # set and asks (a state name on the runner points its Sampo imports at that state); the runner's own argument
+        # words are still no set
+        a_before = set(facts["a"])
         if not argv:
             facts["other"] = True
             if depth == 0:  # a bare NAME=value stays set in the shell after this command
@@ -8460,9 +8501,26 @@ def _state_walk(cmd, facts, depth):
         # missed PYTHONPYCACHEPREFIX; _PY_PATH_VARS stays as smith.WORKER_LOADS' names)
         py_set = any(_py_loads(w.partition("=")[0]) or w.partition("=")[0] == "PATH" for w in dropped) or any(
             _py_loads(k) and os.environ.get(k) for k in os.environ)
-        if not py_set and _plugin_runner(argv, facts["cwd"], facts["moved"]):  # the test runner gives each class its own home
+        real = None if py_set else _runner_path(argv, facts["cwd"], facts["moved"])
+        if real:  # the test runner gives each class its own home
             facts["runner"] = True
             facts["a"].intersection_update(a_before)  # its own words are no Rule A set (the runner alone passes it)
+            # T-7801 round 2: a generic name set on it (HOME=/x python3 plugin/tests/run.py) moves where its Sampo imports
+            # read, as a state name does: it asks (TMPDIR passes: the runner sets each class's own)
+            facts["a"] |= {m.group(1) for w in dropped if "=" in w for m in [_GEN_SET.match(w)] if m} - {"TMPDIR"}
+            if not _plain_runner(real):  # an edit that sets a name, or a text not read whole (unreadable, a FIFO, past
+                facts["a"].add(_RUNNER_UNPLAIN)  # _STATE_SCRIPT_MAX): its Sampo imports may read another state
+            key = (cmd, tuple(argv))  # each runner run, counted per text it sits in: a text walked twice (a trap's text,
+            # walked again inside each script and body) counts once; the command's, a substitution's and a script's are
+            # each their own (T-7801 security review round 2). The rest of a text after <( repeats commands the text's
+            # own walk already counted (its parse reads inside <( … ) too), so a rest slice counts none. A text shlex can't
+            # read is tokenized twice (_tokens_read's two readings, which may split a run's words differently), each run in
+            # both: such a text counts one run at most, which asks rather than masks (T-7801 security review round 4: the
+            # second reading's copy would mask a write to run.py)
+            if not facts["uncounted"]:
+                once = bool(mine) and _shlex_fails(_lines(text))
+                mine[key] = mine.get(key, 0) + (0 if once else 1)
+                facts["runners"][key] = max(facts["runners"].get(key, 0), mine[key])
             continue
         facts["other"] = True
         if _is_sampo(argv):
@@ -8520,13 +8578,24 @@ def _state_walk(cmd, facts, depth):
                     _state_code(m.group(1), facts)
                     _code_imports(m.group(1), facts)
                     coded = True
-            if "-m" in args:  # python -m timeit 'import sampo.core': the statement a module runs is code too
+            kind, val, letters = _py_args(args) if _PY_NAMES.match(name) else (None, None, ())
+            if kind == "code":  # T-7801 round 1: CPython's parse (-uc CODE, -c after -W x), beside the loose read above
+                _state_code(val, facts)
+                _code_imports(val, facts)
+                coded = True
+            if "-m" in args or kind == "module":  # python -m timeit 'import sampo.core': the statement a module runs is code too
                 for a in args:
                     _code_imports(a, facts)
-            path = _script_path(args)
-            if path is not None:
+            # python: the file CPython runs (-O /tmp/e.py run.py runs e.py); the others: the shell table's reading
+            path = (val if kind == "file" else None) if kind is not None else _script_path(args)
+            if kind == "none":  # T-7801 security review: an option CPython 3 lacks (pypy --jit off, python2 -3) may
+                _state_words(args, facts, depth)  # take a value, so any later word may be the script: each is read
+            elif path is not None:
                 _state_read(path, facts, depth, shell=False)
-            elif not coded and not here and not heredoc and "-m" not in args:  # the program comes on stdin
+            elif (not coded and not here and not heredoc and "-m" not in args
+                  and kind not in ("module", "none")):  # the program comes on stdin
+                _state_flat(facts["raw"], facts)
+            if "i" in letters and path is not None:  # -i: after the script, the program reads more on stdin
                 _state_flat(facts["raw"], facts)
     if outer is not None:
         _state_close(facts, outer)
@@ -8536,24 +8605,31 @@ def _state_walk(cmd, facts, depth):
     # T-5547 round 9: the rest of the text after each <( or >( is one slice: at most 8 are walked (the rest, past them, is
     # read flat once, which is linear), and a slice longer than _STATE_SLICE_MAX is read flat too (no O(M·n) walks)
     opens = list(re.finditer(r"[<>]\(", text))
+    rests = []
     for m in opens[:8]:
         rest = text[m.end():]
         if len(rest) > _STATE_SLICE_MAX:
             _state_flat(rest, facts)
         else:
-            subs.append(rest)
+            rests.append(rest)
     if len(opens) > 8:
         _state_flat(text[opens[8].end():], facts)
-    _whole_walk(subs + facts["later"], facts, depth)
+    _whole_walk(subs + facts["later"], facts, depth, rests)
 
 
-def _whole_walk(texts, facts, depth):
+def _whole_walk(texts, facts, depth, rests=()):
     """Text whose command is not positioned in the line (a substitution, a trap that runs later): its Sampo run asks with
-    every name the whole text sets, since no one command's frame holds both."""
+    every name the whole text sets, since no one command's frame holds both. rests: the slices after each <( or >(, whose
+    runner runs the enclosing walk already counted (T-7801 security review round 3: they would mask a write to run.py)."""
     saved = facts["sampo"]
     facts["sampo"] = False
     for t in texts:
         _state_walk(t, facts, depth + 1)
+    held = facts["uncounted"]
+    facts["uncounted"] = True
+    for t in rests:
+        _state_walk(t, facts, depth + 1)
+    facts["uncounted"] = held
     if facts["sampo"]:
         facts["sets"] |= facts["allsets"]
     facts["sampo"] = saved or facts["sampo"]
@@ -8620,8 +8696,9 @@ def state_env_run(cmd, cwd=None):
     that the command sets asks only when the same command visibly runs Sampo. The test runner's own command (alone)
     passes Rule A: it is plugin code the agent runs all day with a home of its own. Returns the names (a list, empty when
     the command passes); cwd is where a relative script path is read from."""
-    facts = {"a": set(), "sets": set(), "allsets": set(), "sampo": False, "runner": False, "other": False,
-             "seen": 0, "cwd": cwd or "", "raw": cmd, "moved": False, "later": [], "persist": set(), "persistent": False}
+    facts = {"a": set(), "sets": set(), "allsets": set(), "sampo": False, "runner": False, "other": False, "runners": {},
+             "seen": 0, "cwd": cwd or "", "raw": cmd, "moved": False, "later": [], "persist": set(), "persistent": False,
+             "mentions": {}, "valued": set(), "uncounted": False}
     if _FUNC_DEF.search(cmd):  # ls() { sampo status; }; HOME=/x ls: a function's body runs when it is called, so the whole
         facts["later"].append(cmd)  # text is judged as one (the walk below reads the same text too)
     try:
@@ -8634,6 +8711,17 @@ def state_env_run(cmd, cwd=None):
         _state_flat(cmd, facts)
     if facts["other"] or not facts["runner"]:  # the test runner's own command alone passes (its words are no set)
         _state_unquoted(cmd, facts)
+    # T-7801 round 2: the runner's text is read before the command runs, so a command that also names run.py elsewhere
+    # (echo … >> plugin/tests/run.py; python3 plugin/tests/run.py, a cp, tee, sed -i or heredoc onto it) may run a text
+    # nobody read: it asks. A glob or a variable spelling the path is the residual _plain_runner names (lane code unread)
+    # A script the command runs counts its own mentions (echo … >> plugin/tests/run.py; bash s.sh, s.sh running the runner)
+    if facts["runner"] and cmd.count("run.py") + sum(facts["mentions"].values()) > sum(facts["runners"].values()):
+        facts["a"].add(_RUNNER_REWRITE)
+    if facts["runner"]:  # T-7801 security review: export HOME=/x; or a bare HOME=/x; before the runner outlives that
+        # command and moves where the runner's Sampo imports read: it asks. Round 2: a nested body or script (bash -c
+        # 'export HOME=/x; python3 plugin/tests/run.py …') keeps no persist frame, so any generic name the text gives a
+        # value asks (env -u HOME's bare operand gives none)
+        facts["a"] |= (facts["persist"] | facts["valued"]) - {"TMPDIR"}
     if facts["a"]:
         return sorted(facts["a"])
     names = set(facts["sets"])  # each name here is set by a simple command whose own run is Sampo's (_state_close)
@@ -8645,6 +8733,27 @@ def state_env_run(cmd, cwd=None):
 
 
 _OPT_WITH_VALUE = ("-o", "-O", "-W", "-X", "-Q", "-r")
+
+
+def _state_words(args, facts, depth):
+    """T-7801 security review: a python command _py_args reads as "none" (an option CPython 3's table lacks, which pypy,
+    python2 or a later CPython may take with a value, then run the script after it). Each word that is a file on disk
+    and no flag (after a literal --, a word that starts with - too) is read as the script; and since the program may
+    come on stdin, from -i's prompt, or from a file the command writes, the command's own text is read too, once."""
+    ended = False
+    for w in args:
+        if w == "--" and not ended:
+            ended = True
+            continue
+        if w.startswith("-") and not ended:
+            continue
+        p = w if os.path.isabs(w) else os.path.join(facts["cwd"], w)
+        try:
+            if os.path.isfile(p):
+                _state_read(p, facts, depth, shell=False)
+        except (OSError, ValueError):
+            pass
+    _state_flat(facts["raw"], facts)
 
 
 def _script_path(args, code="cemE"):
@@ -8661,6 +8770,54 @@ def _script_path(args, code="cemE"):
         elif not a.startswith("-"):
             return a
     return None
+
+
+# T-7801 round 1: CPython's own options (Python/getopt.c, 3.14): letters that take no value, and the four that do
+_PY_NAMES = lazy(r"^(?:(?:python|pypy)[0-9.]*|py)$")
+_PY_PLAIN = frozenset("bBdEiIOPqRsStuvx")
+
+
+def _py_args(args):
+    """T-7801 round 1: what CPython's option parser makes of a python command's args, as (kind, value, letters). kind is
+    "file" (value: the script), "code" (-c: its text), "module" (-m: its name), "stdin" (- or no script) or "none" (it only
+    prints and exits, or fails: -h, -?, -V, --help…, --version, any other long option, an unknown letter, a value missing);
+    letters: every short option letter read. A cluster's plain letters take no value (-O, -B, -u: so python3 -O /tmp/e.py
+    run.py runs /tmp/e.py, which _script_path's shell table, where -O takes one, misreads); W and X take the rest of their
+    word or else the next word; c and m the same, and end the options. --check-hash-based-pycs takes the next word (its
+    =VALUE form is an error), -- ends the options, and a lone - is stdin."""
+    letters = set()
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a == "-":
+            return "stdin", None, letters
+        if a == "--":
+            nxt = args[i + 1] if i + 1 < len(args) else "-"
+            return ("stdin", None, letters) if nxt == "-" else ("file", nxt, letters)
+        if a.startswith("--"):
+            if a != "--check-hash-based-pycs" or i + 1 >= len(args):
+                return "none", None, letters
+            i += 2
+            continue
+        if not a.startswith("-"):
+            return "file", a, letters
+        for j, c in enumerate(a[1:], 1):
+            letters.add(c)
+            if c in _PY_PLAIN:
+                continue
+            if c not in "WXcm":
+                return "none", None, letters
+            value = a[j + 1:]
+            if not value:
+                if i + 1 >= len(args):
+                    return "none", None, letters
+                i += 1
+                value = args[i]
+            if c in "cm":
+                return ("code" if c == "c" else "module"), value, letters
+            break
+        i += 1
+    return "stdin", None, letters
 
 
 def _git_common(start):
@@ -8725,15 +8882,27 @@ def _plugin_runner(argv, cwd, moved=False):
     """argv is an interpreter running the plugin's own tests/run.py: the file, resolved from cwd, is named
     plugin/tests/run.py in a Sampo plugin tree (lib/fmguard.py beside it) that is known to be Sampo's: this guard's own
     plugin, or one in the same repository (a worktree of it). A tree anyone can shape (a plugin/lib/fmguard.py and a
-    plugin/tests/run.py in /tmp) is not. Not sampo prove tests/run.py, not another project's tests/run.py, not a written
-    one."""
-    if "/" in argv[0] or not _STATE_INTERP.match(os.path.basename(argv[0])):  # T-5379 security review: a named path is no PATH lookup
-        return False
+    plugin/tests/run.py in /tmp) is not. Not sampo prove tests/run.py, not another project's tests/run.py. A worktree's
+    run.py (edited, written or not) is the runner only when its own text, read whole, sets no name but TMPDIR
+    (_plain_runner, T-7801). T-7801 round 1: only python runs it, read as CPython reads its options (_py_args): the file it
+    runs, never -O /tmp/e.py's e.py taken for a flag's value, and no -i (stdin read after it) or -X."""
+    real = _runner_path(argv, cwd, moved)
+    return bool(real) and _plain_runner(real)
+
+
+def _runner_path(argv, cwd, moved=False):
+    """The real path of the Sampo test runner argv runs (_plugin_runner's every test but the text's own), or None. T-7801
+    round 2: a path found here whose text is not plain (_plain_runner: it sets a name, or it cannot be read whole) asks,
+    for its Sampo imports would read that state; a file not found here is read as any other script."""
+    if "/" in argv[0] or not _PY_NAMES.match(os.path.basename(argv[0])):  # T-5379 security review: a named path is no PATH lookup
+        return None
     if any(w.startswith("-") and not w.startswith("--") and "X" in w for w in argv[1:]):  # T-5379 security review: -X (alone, in a cluster
-        return False  # like -uX, or attached) takes pycache_prefix=DIR, which moves the bytecode as the env does
-    path = _script_path(argv[1:])
+        return None  # like -uX, or attached) takes pycache_prefix=DIR, which moves the bytecode as the env does
+    kind, path, letters = _py_args(argv[1:])
+    if kind != "file" or "i" in letters or "X" in letters:
+        return None
     if not path or (moved and not os.path.isabs(path)):  # after a cd the relative path may be another tree's
-        return False
+        return None
     try:
         real = os.path.realpath(path if os.path.isabs(path) else os.path.join(cwd, path))
         tests = os.path.dirname(real)
@@ -8741,54 +8910,112 @@ def _plugin_runner(argv, cwd, moved=False):
         if not (os.path.basename(real) == "run.py" and os.path.basename(tests) == "tests"
                 and os.path.basename(plugin) == "plugin"
                 and os.path.isfile(os.path.join(plugin, "lib", "fmguard.py"))):
-            return False
+            return None
         own = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))  # lib/fmguard.py -> plugin
-        if plugin == own:
-            return True
+        if plugin == own:  # T-7801 review: the guard's own checkout is judged by its text too (an edit there sets no name unasked)
+            return real
         # T-5379 adversary review: a plugin/ folder anywhere under the repo (.fm-scratch/…) shares its git common dir, so the
         # repo's own root must be the plugin's parent: a worktree or the repo itself, with its own .git
         if not os.path.exists(os.path.join(os.path.dirname(plugin), ".git")):
-            return False
+            return None
         common = _git_common(plugin)
-        return common is not None and common == _git_common(own) and _same_runner(plugin, own)
+        return real if common is not None and common == _git_common(own) else None
     except OSError:
-        return False
+        return None
 
 
-def _same_runner(plugin, own):
-    """T-7540, T-5379 security review: a worktree's plugin is Sampo's only when every .py file under it is byte-identical to
-    the guard's own installed one (plugin = its tree). The runner imports every test_*.py beside it and the plugin's modules,
-    so a planted or edited file runs too; git state is no proof (a session can edit a tracked file, or move a branch). An
-    edited or extra file asks under the normal guard. Fails closed (no file, or unreadable: not the runner)."""
-    import filecmp
+# T-7801: a runner's subscript or setdefault set of a Sampo or generic name (env["HOME"] = …, env.setdefault("SAMPO_HOME", …)),
+# a shape the command scanners leave to the walk: only the runner's own text is read with it
+_RUNNER_SET = lazy(rf"\[\s*['\"]((?:{_SAMPO_NAMES}|{_GEN_NAMES}))['\"]\s*\]\s*\+?=(?!=)|"
+                   rf"(?:setdefault|__setitem__)\W{{0,3}}['\"]?((?:{_SAMPO_NAMES}|{_GEN_NAMES}))\b")
+# T-7801 round 1: the runner's text before it is read: os.environb is os.environ, a string's b/r/f/u prefix and a line's
+# backslash continuation are dropped (env[r'FOREMAN_HOME'] reads as env['FOREMAN_HOME'])
+_RUNNER_PREFIX = lazy(r"(?<![\w'\"])[bBrRfFuU]{1,2}(?=['\"])")
+_RUNNER_QUOTED = lazy(rf"['\"](?:{_SAMPO_NAMES})['\"]")  # a state name as a whole string: a dict key, a setter's argument
+_RUNNER_LITERAL = r"(?!\s*['\"]\w+['\"])"  # the call's or subscript's first thing is no quoted name
+# os.environ written by a name the text does not spell: a computed subscript (a literal one is read by name above), |=,
+# update, setdefault/__setitem__/any dunder with a computed name, putenv/setenv with one. Reads (.get, .pop, iteration) pass
+_RUNNER_COMPUTED = lazy(rf"\benviron[\s)]*\[(?!\s*['\"]\w+['\"]\s*\])|\benviron[\s)]*\|=|\benviron[\s)]*\.\s*update\s*\("
+                        rf"|\benviron[\s)]*\.\s*(?:setdefault|__\w+__)\s*\({_RUNNER_LITERAL}"
+                        rf"|\b(?:putenv|setenv)\s*\({_RUNNER_LITERAL}")
+_RUNNER_COOKIE = lazy(r"^[ \t\f]*#.*?coding[:=][ \t]*([-\w.]+)")  # PEP 263, on line 1 or 2
+_RUNNER_CODEC = "a source encoding other than UTF-8"
+_RUNNER_UNPLAIN = "a test runner whose own text sets a name or is not read whole"
+_RUNNER_REWRITE = "a test runner the same command also names (it may write it first)"
+# T-7801 round 2: os.environ reached by another name, then written by a computed key: an alias (e = os.environ; from os
+# import environ), or a copy (dict(os.environ), os.environ.copy(), {**os.environ, k: v}) with a subscript set by a name
+# the text does not spell. The copy is the child's env, so its computed key moves what the child's Sampo imports read
+_RUNNER_ALIAS = lazy(r"\bfrom\s+os\s+import\s+[^\n]*\benviron\b|=\s*os\s*\.\s*environ\b(?!\s*[\[.(])")
+_RUNNER_COPY = lazy(r"\bdict\s*\(\s*os\s*\.\s*environ\b|\bos\s*\.\s*environ\s*\.\s*copy\s*\(|\*\*\s*os\s*\.\s*environ\b")
+_RUNNER_KEYSET = lazy(r"\w\s*\[(?!\s*['\"])[^\]\n]+\]\s*\+?=(?!=)|\*\*\s*os\s*\.\s*environ\s*,\s*(?!['\"*])[^:}\n]+:")
+# T-7801 review round 2: a state or generic name before a spaced = (a keyword: dict(HOME = d), dict(FOREMAN_STATE = d)),
+# which the unspaced setter scans miss; an attribute (self.HOME = …), a longer name and a comparison (==) are none. And
+# os.environ rebound whole (os.environ = {…}): every name the child's Sampo imports read moves
+_RUNNER_KW = lazy(rf"(?<![\w.])((?:{_SAMPO_NAMES}|{_GEN_NAMES}))\s*\+?=(?!=)")
+_RUNNER_REBIND = lazy(r"\benviron\s*=(?!=)")
 
-    def sources(root, strict):
-        """The .py files under root; strict (the tree being judged) returns None at any bytecode or extension module: Python
-        loads a .pyc by name, and one whose header matches a same-size, same-mtime source runs its own code (T-5379 security
-        review), so a cache beside the runner is no proof. The guard's own tree keeps its caches: they are not judged."""
-        found = {}
 
-        def unreadable(err):  # T-5379 security review: os.walk skips a folder it cannot list, so its planted .py would be unseen
-            raise err
-        for dp, dns, fns in os.walk(root, onerror=unreadable):
-            if strict and ("__pycache__" in dns or any(fn.endswith(_COMPILED_EXTS) for fn in fns)
-                           or any(os.path.islink(os.path.join(dp, n)) for n in dns + fns)):  # os.walk lists a symlinked dir, never enters it
-                return None  # T-5379 adversary review: a link is no proof, and unittest's discovery follows one
-            dns[:] = [d for d in dns if d != "__pycache__"]
-            for fn in fns:
-                if fn.endswith(".py"):
-                    found[os.path.relpath(os.path.join(dp, fn), root)] = os.path.join(dp, fn)
-        return found
+def _runner_moves(body):
+    """T-7801: the names a test runner's text sets beyond each class's own TMPDIR (empty for trunk's run.py): a Sampo state
+    name in any setter shape Rule A reads (os.environ, $ENV{}, putenv, NAME=value outside quotes), every generic-name set
+    _GEN_CODE finds (each match, not the first) and _gen_pairs finds (a pair's or a list's first item:
+    env.update([("HOME", d)]), dict(zip(["TMP"], …)); a read's argument such as .get("HOME") or env["HOME"] is none), and the subscript, setdefault and __setitem__ shapes of _RUNNER_SET.
+    T-7801 round 1, the whole class: read after _RUNNER_PREFIX's normalising; a state name as a whole quoted string
+    anywhere (a dict key: {**os.environ, 'SAMPO_HOME': …}, env.__setitem__("FOREMAN_STATE", …)); a NAME=value in a string
+    too (a shell string such as "FOREMAN_STATE=/x sampo …"); os.environ written by a computed name
+    (_RUNNER_COMPUTED: a name built at run time); and a PEP 263 coding cookie that is not UTF-8 (the text read here is
+    not the text Python runs). T-7801 round 2: an alias of os.environ (e = os.environ, from os import environ) and a
+    copy of it (dict(os.environ), os.environ.copy(), {**os.environ, …}) beside a subscript set by a computed key
+    (_RUNNER_ALIAS, _RUNNER_COPY, _RUNNER_KEYSET). Review round 2: a name before a spaced = (_RUNNER_KW: a keyword
+    dict(HOME = d)) and os.environ rebound whole (_RUNNER_REBIND). Residual, an honest-mistake guard and no sandbox, as for the modules
+    run.py imports: a copy built another way (a comprehension over os.environ.items(), getattr(os, "environ")), a name
+    spelt in pieces or escapes ("FOREMAN_" "STATE", "\\x46OREMAN_STATE"), and -W's category import."""
+    m = None
+    for line in body.split("\n", 2)[:2]:
+        m = _RUNNER_COOKIE.match(line)
+        if m:
+            break
+    codec = m.group(1).lower().replace("_", "-") if m else "utf-8"
+    norm = _RUNNER_PREFIX.sub("", body.replace("\\\n", "")).replace("environb", "environ")
+    facts = {"a": set()}
+    _state_unquoted(norm, facts)
+    _state_a(norm, facts)
+    moved = set(facts["a"])
+    for m in (*_GEN_CODE.finditer(norm), *_gen_pairs(norm)):
+        moved |= set(re.findall(_GEN_NAMES, m.group(0))) or {_STATE_COMPUTED}
+    for m in _RUNNER_SET.finditer(norm):
+        moved.add(m.group(1) or m.group(2))
+    moved |= {m.group(1) for m in _RUNNER_KW.finditer(norm)}
+    if _RUNNER_REBIND.search(norm):
+        moved.add(_STATE_COMPUTED)
+    for rx in (_STATE_FLAT, _RUNNER_QUOTED):
+        for m in rx.finditer(norm):
+            moved |= set(re.findall(_SAMPO_NAMES, m.group(0))) or {_STATE_COMPUTED}
+    if (_RUNNER_COMPUTED.search(norm) or _RUNNER_ALIAS.search(norm)
+            or (_RUNNER_COPY.search(norm) and _RUNNER_KEYSET.search(norm))):
+        moved.add(_STATE_COMPUTED)
+    if codec not in ("utf-8", "utf8") and not codec.startswith("utf-8-"):
+        moved.add(_RUNNER_CODEC)
+    return moved - {"TMPDIR"}
+
+
+def _plain_runner(path):
+    """T-7801: a worktree's tests/run.py is the runner when its own text, read whole, sets no name but each class's TMPDIR
+    (_runner_moves). Byte identity with the guard's own tree (T-7540) held in no edited lane (64 of 75 lanes' run.py differ
+    from trunk's), so every builder's test run asked, and with nobody to answer, was denied. Fails closed: a file missing,
+    unreadable, not a regular file (opened without blocking, so a FIFO waits for no writer) or past _STATE_SCRIPT_MAX (a tail
+    unread) is no runner, and its command is read as any other. Residual, the same as python3 -m unittest plugin.tests.X in
+    the lane (which passes unread): the modules run.py imports are lane code no Python command's read reaches. Rule A on
+    Python catches a command's and its script's own state moves; it is no sandbox for the code that script imports."""
     try:
-        mine, theirs = sources(plugin, True), sources(own, False)
-        if mine is None or not theirs:
-            return False
-        return mine.keys() == theirs.keys() and all(filecmp.cmp(mine[k], theirs[k], shallow=False) for k in mine)
-    except OSError:
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+        with os.fdopen(fd, encoding="utf-8", errors="replace") as f:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                return False
+            body = f.read(_STATE_SCRIPT_MAX + 1)
+    except (OSError, ValueError):
         return False
-
-
-_COMPILED_EXTS = (".pyc", ".pyo", ".pyd", ".so")  # bytecode and extension modules an import can load by name
+    return len(body) <= _STATE_SCRIPT_MAX and not _runner_moves(body)
 
 
 def is_rule_list(cmd):
