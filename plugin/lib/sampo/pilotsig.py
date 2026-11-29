@@ -280,11 +280,10 @@ def _tail(f, cap):
 
 
 def _kill_group(proc):
-    """The verb's children die with it: its session is its own process group, and the group is killed whole."""
-    try:  # T-5899, T-5900: killsafe signals only a plain int pid above 1 (killpg(1) is every process; a Mock's pid is 1)
-        killsafe.killpg(proc.pid, signal.SIGKILL)
-    except OSError:
-        pass  # the group is already gone
+    """The verb's children die with it: its session is its own process group, and the group is killed whole. T-6095:
+    one helper for this (core.kill_group): a group killsafe refuses (a stub's pid, not a child we started) falls back
+    to the leader alone, so a Mock never reaches killpg."""
+    c.kill_group(proc, signal.SIGKILL)
 
 
 def _verb(p, tid):

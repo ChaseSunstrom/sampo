@@ -73,6 +73,15 @@ RUN = [  # what one fm code --json run streams, shortened
 ]
 
 
+def _kill_quietly(pid):
+    """Kill a test's helper-started runner if it is still there (the test owns it, not the app)."""
+    import signal
+    try:
+        os.kill(pid, signal.SIGKILL)
+    except OSError:
+        pass
+
+
 def tui():
     from sampo import smithtui
     return smithtui
@@ -2573,6 +2582,32 @@ class Cards(unittest.TestCase):  # T-1762 (T-1755, T-1756, T-1761)
         self.assertEqual(app.stopping, [("sleep", runner.pid)])
         self.assertEqual(app.stop_report(wait=0.3), [f"stopping sleep (pid {runner.pid})… stopped (killed)"])
         runner.wait(5)
+
+    def test_a_runner_another_process_started_is_named_and_not_killed(self):  # T-6095: killpg refuses it
+        # the runner is a grandchild started by a helper process, so this process never started its group: the stop
+        # names it from its registry record (owner: the helper) and says it is still running, and signals nothing
+        import subprocess
+        from sampo import ideas, smith
+        helper_src = ("import subprocess, time; p = subprocess.Popen(['sleep', '61'], start_new_session=True); "
+                      "print(p.pid, flush=True); time.sleep(60)")
+        helper = subprocess.Popen([sys.executable, "-c", helper_src], stdout=subprocess.PIPE, start_new_session=True)
+        self.addCleanup(lambda: helper.kill() or helper.wait())
+        runner_pid = int(helper.stdout.readline())
+        self.addCleanup(lambda: _kill_quietly(runner_pid))
+        for _ in range(200):
+            if ideas._cmdline(runner_pid)[0].startswith(b"sleep"):
+                break
+            time.sleep(0.01)
+        os.makedirs(os.path.dirname(smith._registry(runner_pid)), exist_ok=True)
+        with open(smith._registry(runner_pid), "w") as f:
+            f.write(f"{ideas._starttime(runner_pid)} {helper.pid} {ideas._starttime(helper.pid)}")
+        T, app = self.app()
+        app.child = helper
+        app.stopping = app._runners_of_child()
+        self.assertEqual(app.stopping, [("sleep", runner_pid)])
+        self.assertEqual(app.stop_report(wait=0.3),
+                         [f"stopping sleep (pid {runner_pid})… still running: kill {runner_pid}"])
+        os.kill(runner_pid, 0)  # still there: nothing was signalled
 
 
 class Noticed(unittest.TestCase):  # T-1339

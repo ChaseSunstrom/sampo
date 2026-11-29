@@ -3101,7 +3101,8 @@ class App:
 
     def stop_report(self, wait=3.0):
         """T-1756: after a stop, a line per runner it had: 'stopping NAME (pid N)… stopped'; one still there after
-        `wait` s has its group killed and says so."""
+        `wait` s has its group killed when this process started it, and says so otherwise. T-6095: a runner the child
+        started is no child of this process, so killsafe.killpg refuses it and the line says it is still running."""
         lines, end = [], time.monotonic() + wait
         for name, pid in self.stopping:
             while time.monotonic() < end and _alive(pid):

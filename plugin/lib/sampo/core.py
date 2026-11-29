@@ -2033,12 +2033,14 @@ def kill_group(proc, sig=9):
     alone when the group is gone or isn't ours to signal. Never raises: the child may have exited first. sig: 9 by
     default; a caller that wants its children to clean up sends 15 first (git removes its index.lock on TERM, not KILL)."""
     try:
-        killsafe.killpg(proc.pid, sig)  # T-5900: nothing is signalled for a pid that is not a plain int above 1
+        if killsafe.killpg(proc.pid, sig):  # T-5900, T-6095: False (nothing sent) for a pid that is not ours to signal
+            return
+    except OSError:  # the group is gone
+        pass
+    try:
+        proc.kill()  # the leader alone, as the docstring says
     except OSError:
-        try:
-            proc.kill()
-        except OSError:
-            pass
+        pass
 
 
 def _proc_children():

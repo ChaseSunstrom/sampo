@@ -6,13 +6,16 @@ helpers return False without signalling unless `type(pid) is int and pid > 1` (a
 plain ints), and True once the signal was sent. T-6095: `kill` and `killpg` also refuse a plain int that this process did
 not start: a pid is ours when it is this process, a pid this process's real subprocess.Popen started (recorded when the
 Popen is constructed, so a group kill after its leader was reaped still reaches the group), or a live child of this
-process (its /proc/<pid>/stat ppid is our pid). A Mock(pid=N) stub never runs the real Popen.__init__, so it is never
-recorded. kill_other is for the one case that signals a pid another process started, named by a record its caller
-checked (a pidfile with its start time, a process's environment marker): it keeps the plain-int rule only.
+process (its /proc/<pid>/stat ppid is our pid). This process itself is refused too, except for a stop of itself (Ctrl-Z,
+smithterm.suspend): a stub with this process's pid must not SIGKILL it or its group. A Mock(pid=N) stub never runs the
+real Popen.__init__, so it is never recorded. kill_other and killpg_other are for a pid another process started, named by
+a record their caller checked (a pidfile with its start time, a process's environment marker): they keep the plain-int
+rule only, and that exemption is the reason they are separate helpers.
 The OSError of a process that is gone (ESRCH) or not ours (EPERM) is the caller's, as with os.kill itself: each site keeps
 its own handling. A signal of 0 is an existence check and is not routed here (os.kill(pid, 0) signals nothing);
 test_killguard holds that no other os.kill/os.killpg is left in lib."""
 import os
+import signal
 import subprocess
 
 REGISTRY_MAX = 4096  # the started pids kept for the life of this process; the oldest is dropped past this
@@ -32,7 +35,10 @@ def _remember(pid):
     _STARTED.pop(pid, None)
     _STARTED[pid] = None
     while len(_STARTED) > REGISTRY_MAX:
-        del _STARTED[next(iter(_STARTED))]
+        oldest = next(iter(_STARTED), None)  # pop with a default: another thread may have dropped it already
+        if oldest is None:
+            break
+        _STARTED.pop(oldest, None)
 
 
 def _wrap_popen_init():
@@ -77,10 +83,22 @@ def ours(pid):
     return safe(pid) and _ours(pid)
 
 
+_SELF_STOPS = (signal.SIGSTOP, signal.SIGTSTP)  # a stop ends nothing; any other signal to self is refused
+
+
+def _may_signal(pid, sig, group):
+    """kill (group False) and killpg (group True) signal a pid this process started, or a child of it, never this process
+    itself: a group kill of our own group reaches every child we have, and a self kill ends us; only a stop of ourselves
+    is allowed."""
+    if pid == os.getpid():
+        return not group and sig in _SELF_STOPS
+    return _ours(pid)
+
+
 def killpg(pid, sig):
     """os.killpg(pid, sig) for a plain int pid above 1 that this process started; False, nothing sent, for any other.
     Raises what os.killpg raises."""
-    if not (safe(pid) and _ours(pid)):
+    if not (safe(pid) and _may_signal(pid, sig, True)):
         return False
     os.killpg(pid, sig)
     return True
@@ -89,7 +107,7 @@ def killpg(pid, sig):
 def kill(pid, sig):
     """os.kill(pid, sig) for a plain int pid above 1 that this process started; False, nothing sent, for any other.
     Raises what os.kill raises."""
-    if not (safe(pid) and _ours(pid)):
+    if not (safe(pid) and _may_signal(pid, sig, False)):
         return False
     os.kill(pid, sig)
     return True

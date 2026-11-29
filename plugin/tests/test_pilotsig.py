@@ -793,6 +793,13 @@ class KillGroupPid(ForemanTestCase):
             pilotsig._kill_group(mock.Mock(pid=4242))
             killpg.assert_called_once_with(4242, pilotsig.signal.SIGKILL)
 
+    def test_a_refused_group_falls_back_to_the_leader(self):  # T-6095: one group-kill helper, core.kill_group
+        stub = mock.Mock(pid=4242)
+        with mock.patch.object(pilotsig.os, "killpg") as killpg:
+            pilotsig._kill_group(stub)
+        killpg.assert_not_called()
+        stub.kill.assert_called_once_with()
+
 
 class PilotFolderPruned(ForemanTestCase):
     """T-6350: a headless pilot run leaves its transcript folder in the user's Claude projects folder (one per run, named

@@ -24,6 +24,7 @@
 - The queue runner plans the unscoped backlog when a free slot has no head to fill, once per task per run, never ahead of a busy resume, so free slots fill instead of idling behind a scoped or file-blocked head (T-7119).
 - A closed task whose lane meta is gone closes as already closed, and lanes.remove raises UsageError, not KeyError 'lane' (T-7987).
 - serve.LANE_TIERS reads core.TIERS minus core.BIG_TIERS: no bare S/M/L literal outside core.py (T-7993).
+- killsafe.kill and killpg signal only a pid this process started, so a test's stubbed Popen can no longer kill a real group (T-6095).
 - Trunk red since T-7957: _draftable/_lands_drafts refuse a numbered gap ('1. docs impact missing…'), test_close_fields_trailer.DraftedCloseLines fails (T-7985).
 - The land's repo-shape cull no longer parks lanes for a class red in every subset tree: it reruns the class once on the base, parks no lane for it, and names it a base or flaky red in land.log (T-5880).
 - Trunk red fixed: the export and shot recipes redact home paths by value, and the guard test no longer reads a stray /tmp file (T-7903).

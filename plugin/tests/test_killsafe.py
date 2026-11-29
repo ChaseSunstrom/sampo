@@ -67,6 +67,18 @@ class KillsafeChildOnly(unittest.TestCase):
             g.assert_not_called()
             k.assert_not_called()
 
+    def test_our_own_pid_is_refused_except_a_stop_of_ourselves(self):
+        # T-6095 (pilot, adversary): a stub with pid=os.getpid() must not SIGKILL this process or its group; the one self
+        # signal kept is the Ctrl-Z stop (smithterm.suspend), which ends nothing
+        me = os.getpid()
+        with mock.patch("os.kill") as k, mock.patch("os.killpg") as g:
+            self.assertIs(killsafe.kill(me, signal.SIGKILL), False)
+            self.assertIs(killsafe.killpg(me, signal.SIGKILL), False)
+            self.assertIs(killsafe.killpg(me, signal.SIGSTOP), False)
+            self.assertIs(killsafe.kill(me, signal.SIGSTOP), True)
+        k.assert_called_once_with(me, signal.SIGSTOP)
+        g.assert_not_called()
+
     def test_a_stubbed_popen_through_the_verb_signals_nothing(self):
         """The 2026-11-22 shape: pilotsig._verb with subprocess.Popen stubbed to a Mock(pid=N) and its group kill unpatched."""
         stub = mock.Mock(pid=4242)
@@ -161,3 +173,12 @@ class KillsafeChildOnly(unittest.TestCase):
         child.wait(timeout=30)
         with self.assertRaises(OSError):
             killsafe.killpg(child.pid, signal.SIGKILL)
+
+    def test_kill_group_falls_back_to_the_leader_when_the_group_is_not_ours(self):
+        """core.kill_group's docstring: the leader alone when its group isn't ours to signal (a refused killpg)."""
+        from sampo import core
+        stub = mock.Mock(pid=4242)
+        with mock.patch("os.killpg") as g:
+            core.kill_group(stub)
+        g.assert_not_called()
+        stub.kill.assert_called_once_with()
