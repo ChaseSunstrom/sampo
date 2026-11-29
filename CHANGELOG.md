@@ -10,6 +10,7 @@
 - **Moons at scale.** `sampo moons grow` fills a grid of 10,000 candidate moons, and a cheap-first funnel (dedupe, kill test, tier, novelty) and families cut them down to the few worth a moon page.
 
 ### Everything else
+- 5 test_lanes tests are red on trunk 6e5f75357: BuilderChores multiedit conflict,… (T-7643).
 - Review round: baseline verify bounded and named when it runs whole, scope lines name each red not forgiven and go into the record, an escalation drops a stale relay mark (T-7667).
 - Speed gate ignores spawns named in docstrings, a stale lane registration is pruned, audit prep diffs a landed lane's merge, a guard park is never resumed, a plan gap refuses before the criteria run (T-7835).
 - The lane pilot's fix sessions work again on lanes whose task meta was lost or whose landing came by a stacked merge: the pilot pins a removed-then-remade lane back, and the drive gate refuses a lane already on trunk (T-7964).
