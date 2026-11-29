@@ -739,3 +739,150 @@ class PmOneRunner(PmCase):
             slanes.pm_run(None, self.repo)
         self.assertEqual(pass_.call_count, 1)
         claim.assert_not_called()
+
+
+def symlink_merge(repo, git, tid):
+    """T-7750: the merge that wedged main on 2026-11-28. A lane turns folder m/old into m/new plus a symlink m/old -> new,
+    then trunk edits m/new: `git revert -m 1` of that merge conflicts, and `git revert --abort` then exits 128 and leaves
+    REVERT_HEAD and conflict markers in the checkout. `git` gives a command's stripped stdout. The merge's sha."""
+    def put(rel, text):
+        with open(os.path.join(repo, rel), "w") as f:
+            f.write(text)
+    os.makedirs(os.path.join(repo, "m", "old"))
+    put("m/old/a", "a1\na2\na3\n")
+    put("m/old/b", "b\n")
+    put("side.txt", "side\n")
+    git("add", "-A")
+    git("commit", "-qm", "m and side")
+    trunk = git("rev-parse", "--abbrev-ref", "HEAD")
+    git("checkout", "-qb", "b-link")
+    git("mv", "m/old", "m/new")
+    os.symlink("new", os.path.join(repo, "m", "old"))
+    git("add", "-A")
+    git("commit", "-qm", "rename, the old path a link")
+    git("checkout", "-q", trunk)
+    put("t.txt", "t\n")
+    git("add", "-A")
+    git("commit", "-qm", "trunk side")
+    git("merge", "-q", "--no-ff", "-m", f"Merge link ({tid})", "b-link")
+    sha = git("rev-parse", "HEAD")
+    put("m/new/a", "a1\nA2 trunk\na3\n")
+    put("m/new/extra", "extra\n")
+    git("add", "-A")
+    git("commit", "-qm", "after")
+    return sha
+
+
+class PmRevertOffTree(PmCase):
+    """T-7750: a red merge is reverted without touching main's files: the revert is built with merge-tree and main is
+    fast-forwarded to it. A conflict leaves main exactly as it was, never mid-revert (2026-11-28: every verb that read
+    main's code crashed on its conflict markers)."""
+    def setUp(self):
+        super().setUp()
+        self.env(FM_POSTMERGE_CMD="exit 0")
+        settle = unittest.mock.patch.object(slanes, "_pm_settle", return_value=False)
+        settle.start()
+        self.addCleanup(settle.stop)
+
+    def red(self, sha):
+        slanes.pm_set(self.p, sha, state="red", classes=["m.T.t"])
+
+    def dirty(self):
+        """An unrelated edit and an untracked file, like another session's work in main: both must stay."""
+        with open(os.path.join(self.repo, "side.txt"), "a") as f:
+            f.write("mine\n")
+        with open(os.path.join(self.repo, "notes.txt"), "w") as f:
+            f.write("n\n")
+
+    def assert_untouched(self, head, status):
+        self.assertEqual(self.git("rev-parse", "-q", "--verify", "REVERT_HEAD"), "", "no revert left in progress")
+        self.assertEqual(self.git("ls-files", "-u"), "", "no unmerged entry")
+        self.assertEqual(self.git("rev-parse", "HEAD"), head)
+        self.assertEqual(self.git("status", "--porcelain"), status, "main's files are as they were")
+        self.assertTrue(os.path.islink(os.path.join(self.repo, "m", "old")), "the link stays a link")
+        with open(os.path.join(self.repo, "side.txt")) as f:
+            self.assertEqual(f.read(), "side\nmine\n")
+        self.assertTrue(os.path.exists(os.path.join(self.repo, "notes.txt")))
+
+    def conflicted(self):
+        sha = symlink_merge(self.repo, self.git, self.task())
+        with unittest.mock.patch.object(slanes, "pm_spawn"):
+            slanes.pm_record(self.p, sha, "T-0001", self.repo)
+        self.dirty()
+        self.red(sha)
+        return sha, self.git("rev-parse", "HEAD"), self.git("status", "--porcelain")
+
+    def test_revert_that_conflicts_leaves_main_as_it_was(self):
+        sha, head, status = self.conflicted()
+        self.assertTrue(slanes._pm_revert(self.p, self.repo, sha))
+        self.assertEqual(self.rec(sha)["state"], "conflict")
+        self.assert_untouched(head, status)
+
+    def test_revert_that_applies_is_one_commit_on_main_and_keeps_other_work(self):
+        with open(os.path.join(self.repo, "side.txt"), "w") as f:
+            f.write("side\n")
+        self.git("add", "side.txt")
+        self.git("commit", "-qm", "side")
+        self.lane("a.txt")
+        sha = self.merge("a.txt", self.task())
+        head = self.git("rev-parse", "HEAD")
+        self.dirty()
+        self.red(sha)
+        self.assertTrue(slanes._pm_revert(self.p, self.repo, sha))
+        self.assertIn(f"This reverts commit {sha}", self.git("log", "-1", "--format=%B"))
+        self.assertTrue(self.git("log", "-1", "--format=%s").startswith('Revert "Merge a.txt'))
+        self.assertEqual(self.git("rev-parse", "HEAD^"), head, "one commit on top of main")
+        self.assertFalse(os.path.exists(os.path.join(self.repo, "a.txt")), "the lane's file is gone from the files too")
+        self.assertEqual(self.git("status", "--porcelain"), "M side.txt\n?? notes.txt")  # the helper strips the leading space
+        self.assertTrue(slanes._pm_reverted(self.repo, sha))
+
+    def test_revert_falls_back_in_place_and_a_stuck_one_is_undone(self):
+        real = slanes._git
+
+        def git(root, *args, **kw):
+            if args[:1] == ("merge-tree",):
+                return subprocess.CompletedProcess(["git", *args], 129, "", "unknown option")  # an old git
+            return real(root, *args, **kw)
+        sha, head, status = self.conflicted()
+        with unittest.mock.patch.object(slanes, "_git", git):
+            self.assertTrue(slanes._pm_revert(self.p, self.repo, sha))
+        self.assertEqual(self.rec(sha)["state"], "conflict")
+        self.assert_untouched(head, status)
+        self.assertFalse(os.path.exists(slanes._pm_revert_mark(self.repo)), "Sampo's mark goes with its revert")
+
+    def test_revert_git_cannot_commit_waits_and_never_reverts_in_place(self):
+        """A commit-tree failure (no identity, a hook) is no older git: the record stays red and main is untouched."""
+        real = slanes._git
+
+        def git(root, *args, **kw):
+            if args[:1] == ("commit-tree",):
+                return subprocess.CompletedProcess(["git", *args], 128, "", "fatal: empty ident name not allowed")
+            return real(root, *args, **kw)
+        self.lane("a.txt")
+        sha = self.merge("a.txt", self.task())
+        head = self.git("rev-parse", "HEAD")
+        self.red(sha)
+        with unittest.mock.patch.object(slanes, "_git", git):
+            self.assertFalse(slanes._pm_revert(self.p, self.repo, sha))
+        self.assertEqual(self.rec(sha)["state"], "red", "retried by a later pass")
+        self.assertEqual(self.git("rev-parse", "HEAD"), head, "no revert commit made in place")
+        self.assertTrue(os.path.exists(os.path.join(self.repo, "a.txt")))
+        self.assertEqual(self.git("rev-parse", "-q", "--verify", "REVERT_HEAD"), "")
+
+
+class PmDropGone(unittest.TestCase):
+    """T-7750: the files a stuck revert made go, then the folders that leaves empty: never through a symlinked folder."""
+    def test_a_folder_reached_through_a_link_outside_the_checkout_stays(self):
+        import tempfile
+        top = tempfile.mkdtemp()
+        self.addCleanup(subprocess.run, ["rm", "-rf", top])
+        main, out = os.path.join(top, "main"), os.path.join(top, "out")
+        os.makedirs(os.path.join(out, "b"))
+        os.makedirs(os.path.join(main, "m", "x"))
+        os.symlink(out, os.path.join(main, "a"))
+        with open(os.path.join(main, "m", "x", "y"), "w") as f:
+            f.write("y\n")
+        slanes._drop_gone(main, ["a/b/z", "m/x/y"])
+        self.assertTrue(os.path.isdir(os.path.join(out, "b")), "outside the checkout: left")
+        self.assertTrue(os.path.islink(os.path.join(main, "a")))
+        self.assertFalse(os.path.exists(os.path.join(main, "m")), "the file and the folders it left empty go")

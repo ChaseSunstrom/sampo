@@ -76,7 +76,8 @@ class Recover(ForemanTestCase):
             rep2 = recover.recover(self.p)
         self.assertEqual(started, [["lane", "land", "--first", "T-0001,T-0002"]], "not restarted twice")
         self.assertEqual({k: v for k, v in rep2.items() if k not in ("relaunch", "loss")},
-                         {"restarted": [], "left": [], "merges": [], "locks": [], "leases": 0, "snapshots": [], "fsync": False})
+                         {"restarted": [], "left": [], "merges": [], "locks": [], "leases": 0, "snapshots": [], "reverts": [],
+                          "fsync": False})
 
     def test_a_job_that_cannot_start_stays_listed(self):
         a = self.old_entry()
@@ -757,6 +758,94 @@ class RecoverApplySpeed(unittest.TestCase):
         lines = self.speed_lines(["plugin/lib/sampo/hooks.py"], diff)
         self.assertEqual(len(lines), 1, lines)
         self.assertIn("a child process on a hook path blocks accept", lines[0])
+
+
+class StuckRevert(Recover):
+    """T-7750: a post-merge revert git could not abort (exit 128 across a folder that became a symlink) left main
+    mid-revert on 2026-11-28, conflict markers in its code. Sampo finds its own stuck revert, any boot, and undoes only
+    that revert's paths; a person's revert is left alone."""
+    def stuck(self, record=True, ours=True):
+        """RECORD: the merge has a verify record. OURS: Sampo started the revert (its mark beside REVERT_HEAD)."""
+        from test_postmerge import symlink_merge
+        git = lambda *a: subprocess.run(["git", "-C", self.repo, *a], capture_output=True, text=True).stdout.strip()  # noqa: E731
+        sha = symlink_merge(self.repo, git, "T-0001")
+        if record:
+            with mock.patch.dict(os.environ, {"FM_POSTMERGE_CMD": "exit 0"}), mock.patch.object(lanes, "pm_spawn"):
+                lanes.pm_record(self.p, sha, "T-0001", self.repo)
+        with open(os.path.join(self.repo, "side.txt"), "a") as f:
+            f.write("mine\n")
+        with open(os.path.join(self.repo, "notes.txt"), "w") as f:
+            f.write("n\n")
+        head, status = git("rev-parse", "HEAD"), git("status", "--porcelain")
+        if ours:
+            with open(lanes._pm_revert_mark(self.repo), "w") as f:
+                f.write(sha + "\n")
+        self.assertNotEqual(subprocess.run(["git", "-C", self.repo, "revert", "-m", "1", "--no-edit", sha],
+                                           capture_output=True).returncode, 0, "the revert conflicts")
+        subprocess.run(["git", "-C", self.repo, "revert", "--abort"], capture_output=True)  # git can't: it stays
+        mark = os.path.join(self.repo, ".git", "REVERT_HEAD")
+        self.assertTrue(os.path.exists(mark))
+        return git, mark, head, status
+
+    def test_revert_sampo_left_stuck_is_undone_with_other_work_kept(self):
+        git, mark, head, status = self.stuck()
+        self.assertEqual(recover.scan(self.p)["reverts"], [], "a revert under two minutes old may still be running")
+        self.age(mark)
+        s = recover.scan(self.p)
+        self.assertEqual(s["reverts"], [self.repo])
+        self.assertFalse(recover._empty(s))
+        self.assertIn("stuck revert", recover.line(s))
+        rep = recover.recover(self.p)
+        self.assertEqual(rep["reverts"], [self.repo])
+        self.assertFalse(os.path.exists(mark))
+        self.assertEqual(git("ls-files", "-u"), "")
+        self.assertEqual((git("rev-parse", "HEAD"), git("status", "--porcelain")), (head, status))
+        self.assertTrue(os.path.islink(os.path.join(self.repo, "m", "old")))
+        with open(os.path.join(self.repo, "side.txt")) as f:
+            self.assertEqual(f.read(), "side\nmine\n")
+        self.assertTrue(os.path.exists(os.path.join(self.repo, "notes.txt")))
+        self.assertTrue(git("for-each-ref", c.SNAPSHOTS), "what it undid is kept as a snapshot first")
+        self.assertEqual(recover.recover(self.p)["reverts"], [], "idempotent")
+
+    def test_revert_a_person_started_is_left_alone(self):
+        git, mark, head, status = self.stuck(record=False)
+        self.age(mark)
+        self.assertEqual(recover.scan(self.p)["reverts"], [])
+        self.assertEqual(recover.recover(self.p)["reverts"], [])
+        self.assertTrue(os.path.exists(mark), "not Sampo's: their resolution in progress stays")
+
+    def test_revert_a_person_started_of_a_recorded_merge_is_left_alone(self):
+        """Their own `git revert` of a red merge Sampo recorded: no Sampo mark beside it, so it is theirs."""
+        git, mark, head, status = self.stuck(ours=False)
+        self.age(mark)
+        self.assertEqual(recover.scan(self.p)["reverts"], [])
+        self.assertEqual(recover.recover(self.p)["reverts"], [])
+        with open(mark) as f:
+            lanes.pm_set(self.p, f.read().strip(), state="green")  # nothing else for the pass to verify
+        lanes._pm_pass(self.p, self.repo)
+        self.assertTrue(os.path.exists(mark), "their resolution in progress stays")
+
+    def test_work_staged_beside_a_stuck_revert_stays_staged(self):
+        git, mark, head, status = self.stuck()
+        with open(os.path.join(self.repo, "staged.txt"), "w") as f:
+            f.write("s\n")
+        git("add", "staged.txt")
+        self.age(mark)
+        self.assertEqual(recover.recover(self.p)["reverts"], [self.repo])
+        self.assertEqual(git("rev-parse", "-q", "--verify", "REVERT_HEAD"), "")
+        self.assertEqual(git("diff", "--cached", "--name-only"), "staged.txt", "only the revert's paths went back")
+        with open(os.path.join(self.repo, "staged.txt")) as f:
+            self.assertEqual(f.read(), "s\n")
+        self.assertFalse(os.path.exists(lanes._pm_revert_mark(self.repo)), "the mark goes with the revert")
+
+    def test_revert_stuck_is_undone_by_the_verify_pass_itself(self):
+        git, mark, head, status = self.stuck()
+        self.age(mark)
+        with open(mark) as f:
+            lanes.pm_set(self.p, f.read().strip(), state="green")  # nothing else for the pass to do
+        lanes._pm_pass(self.p, self.repo)
+        self.assertFalse(os.path.exists(mark), "the runner frees main before its next merge, unasked")
+        self.assertEqual((git("rev-parse", "HEAD"), git("status", "--porcelain")), (head, status))
 
 
 if __name__ == "__main__":

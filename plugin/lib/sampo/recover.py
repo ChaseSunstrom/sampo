@@ -324,14 +324,22 @@ def dead_dirty_lanes(p):
     return out
 
 
+def stuck_reverts(p):
+    """T-7750: [the main checkout] when a revert Sampo started there is left half done (any boot), else []."""
+    from sampo import lanes
+    main = _trees(p)[0]
+    return [main] if lanes.stuck_revert(p, main) else []
+
+
 def scan(p):
     merges, locks = stale_git(p)
     return {"jobs": [{"kind": e["kind"], "argv": e["argv"], "cwd": e.get("cwd")} for e in interrupted(p)],
-            "merges": [t for t in merges if sampos_merge(p, t)], "locks": locks, "leases": len(old_leases(p)), "lanes": sorted(dead_dirty_lanes(p))}
+            "merges": [t for t in merges if sampos_merge(p, t)], "locks": locks, "leases": len(old_leases(p)),
+            "lanes": sorted(dead_dirty_lanes(p)), "reverts": stuck_reverts(p)}
 
 
 def _empty(s):
-    return not (s["jobs"] or s["merges"] or s["locks"] or s["leases"] or s["lanes"])
+    return not (s["jobs"] or s["merges"] or s["locks"] or s["leases"] or s["lanes"] or s.get("reverts"))
 
 
 def line(s):
@@ -340,8 +348,12 @@ def line(s):
              f"{len(s['locks'])} stale lock(s)" if s["locks"] else "",
              f"{s['leases']} lease(s)" if s["leases"] else "",
              f"{len(s['lanes'])} lane(s) of dead builders with unsaved work" if s["lanes"] else ""]
-    return ("The machine restarted and interrupted " + ", ".join(x for x in parts if x)
-            + ": sampo recover brings it back (run it now, unasked).")
+    out = []
+    if any(parts):
+        out.append("The machine restarted and interrupted " + ", ".join(x for x in parts if x) + ".")
+    if s.get("reverts"):
+        out.append(f"Main is mid-revert ({len(s['reverts'])} stuck revert(s) Sampo started).")
+    return " ".join(out)[:-1] + ": sampo recover brings it back (run it now, unasked)."
 
 
 # ---------------------------------------------------------------- the SessionStart note and sampo next's lead
@@ -780,7 +792,7 @@ def recover(p):
     except Exception as e:  # a diagnosis that fails says so and never costs the recovery
         loss = {"cause": "unknown", "when": None, "detail": "", "journal": f"the diagnosis failed ({type(e).__name__})",
                 "lanes": {}, "held": {}}
-    rep = {"restarted": [], "left": [], "merges": [], "locks": [], "leases": 0, "snapshots": [], "relaunch": [],
+    rep = {"restarted": [], "left": [], "merges": [], "reverts": [], "locks": [], "leases": 0, "snapshots": [], "relaunch": [],
            "fsync": py.ensure_fsync(c.foreman_home()), "loss": loss}  # T-4074: T-3727's setting, for installs that never rerun setup
     bad = damaged(p)
     if bad:  # the jobs stay listed: the run after the repair restarts them
@@ -814,6 +826,13 @@ def recover(p):
             rep["merges"].append(t)
         else:
             rep["left"].append(f"merge in {t}: git merge --abort failed; resolve it by hand")
+    from sampo import lanes
+    for t in stuck_reverts(p):  # T-7750: any boot: a revert Sampo left half done holds every verb importing main's code
+        sha = lanes.stuck_revert(p, t)
+        if sha and lanes._pm_unstick(p, t, sha):
+            rep["reverts"].append(t)
+        elif sha:
+            rep["left"].append(f"revert of {sha[:12]} in {t}: still unmerged paths after undoing it; resolve by hand")
     with c.lock(bus._dir()):  # old-boot leases
         stale = set(old_leases(p))
         if stale:
@@ -858,9 +877,10 @@ def cmd_recover(args):
         return cli.out(args, {"released": got, "id": tid},
                        f"{tid}: hold lifted" if got else f"{tid}: not held (no recorded loss names it)")
     rep = recover(p)
-    todo = any(rep[k] for k in ("restarted", "merges", "locks", "leases", "snapshots", "fsync"))
+    todo = any(rep.get(k) for k in ("restarted", "merges", "reverts", "locks", "leases", "snapshots", "fsync"))
     lines = loss_lines(rep.get("loss"))
     lines += [f"restarted {x}" for x in rep["restarted"]] + [f"aborted the half-done merge in {t}" for t in rep["merges"]]
+    lines += [f"undid the stuck revert in {t} (its other changes kept; a snapshot ref first)" for t in rep.get("reverts", [])]
     lines += ["set core.fsync on Sampo's repo, so a crash can't leave its git objects empty"] * bool(rep["fsync"])
     lines += [f"removed {len(rep['locks'])} stale index.lock file(s)"] * bool(rep["locks"])
     lines += [f"dropped {rep['leases']} lease(s) of the old boot"] * bool(rep["leases"])

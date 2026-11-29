@@ -9958,6 +9958,144 @@ def _pm_settle(p, main, sha):
     return True
 
 
+REVERT_STUCK_S = 120  # T-7750: a REVERT_HEAD older than this is no live revert (one takes seconds)
+_SHA = re.compile(r"[0-9a-f]{40,64}")
+
+
+def _main_free(main):
+    """No revert under way in MAIN and no unmerged path."""
+    return not (_git(main, "rev-parse", "-q", "--verify", "REVERT_HEAD").stdout.strip()
+                or _git(main, "ls-files", "-u").stdout.strip())
+
+
+def stuck_revert(p, main, age=REVERT_STUCK_S):
+    """T-7750: the merge a revert Sampo started on MAIN left half done (REVERT_HEAD older than AGE seconds, naming a merge
+    with a verify record, in any state), else "". A revert a person started names no record: theirs, left alone."""
+    gd = _gitdir_of(main)
+    if not gd:
+        return ""
+    mark = os.path.join(gd, "REVERT_HEAD")
+    try:
+        with open(mark, encoding="utf-8", errors="replace") as f:
+            sha = f.read(200).strip()
+        young = time.time() - os.path.getmtime(mark) < age
+    except OSError:
+        return ""
+    if young or not _SHA.fullmatch(sha):
+        return ""
+    try:
+        with open(_pm_revert_mark(main), encoding="utf-8", errors="replace") as f:
+            ours = f.read(200).strip()
+    except OSError:
+        return ""  # no Sampo mark beside it: a revert a person started, theirs to finish
+    if ours != sha:
+        return ""
+    return sha if sha in pm_records(p) else ""
+
+
+def _pm_revert_mark(main):
+    """T-7750: the file Sampo writes beside REVERT_HEAD when it starts a revert on MAIN, naming the merge. A revert with
+    no such mark is a person's, and Sampo never undoes it."""
+    return os.path.join(_gitdir_of(main) or os.path.join(main, ".git"), "sampo-revert")
+
+
+def _drop_gone(main, gone):
+    """T-7750: the files a stuck revert made (GONE: not in HEAD) go, then the folders that leaves empty. Only where the path
+    really is inside MAIN: never through a symlinked folder, never a folder outside the checkout."""
+    root = os.path.realpath(main)
+    dirs = set()
+    for x in gone:
+        full = os.path.join(main, x)
+        d = os.path.dirname(x)
+        if (os.path.lexists(full) and not (os.path.isdir(full) and not os.path.islink(full))
+                and os.path.realpath(os.path.dirname(full)) == os.path.join(root, d).rstrip(os.sep)):
+            with contextlib.suppress(OSError):
+                os.unlink(full)
+        while d:
+            dirs.add(d)
+            d = os.path.dirname(d)
+    for d in sorted(dirs, key=lambda x: -x.count("/")):
+        full = os.path.join(main, d)
+        if os.path.isdir(full) and not os.path.islink(full) and os.path.realpath(full) == os.path.join(root, d):
+            with contextlib.suppress(OSError):
+                os.rmdir(full)  # only an empty one goes
+
+
+def _pm_unstick(p, main, sha):
+    """T-7750: undo a revert of merge SHA left half done on MAIN, keeping every other change there. `git revert --abort`
+    first; where it can't (exit 128 when the merge turned a folder into a symlink), only the revert's own paths go back
+    to HEAD: the merge's paths, the staged ones and the unmerged ones. A file the revert made that HEAD lacks is removed
+    (never through a symlinked folder), then the folders it left empty. A snapshot ref keeps the tree as it was first.
+    True when main is free after."""
+    snap, snap_ok = "", False
+    try:
+        snap = ",".join(c.snapshot(main, f"T-7750: before undoing the stuck revert of {sha[:12]}")) or "unchanged"
+        snap_ok = True
+    except Exception as e:  # noqa: BLE001 - a failed snapshot is said in the event
+        snap = f"failed: {type(e).__name__}"
+    _git(main, "revert", "--abort")
+    n = 0
+    # no snapshot, no reset: the reset and checkout below would drop work with no backup, so main stays stuck for the next pass
+    if not _main_free(main) and snap_ok:
+        # the revert's paths: the merge's own, the unmerged ones, and the tracked files its index changes touch (a directory
+        # rename in the revert deletes a file trunk added after the merge). A new file staged beside it is a person's: kept.
+        paths = set(x for x in _git(main, "diff", "--no-renames", "--name-only", "-z", f"{sha}^1", sha).stdout.split("\0") if x)
+        paths.update(row.split("\t", 1)[1] for row in _git(main, "ls-files", "-u", "-z").stdout.split("\0") if "\t" in row)
+        ls = _git(main, "ls-tree", "-r", "--name-only", "-z", "HEAD")
+        # an unreadable HEAD tree would make every path look new (and dropped): only a read that succeeded goes on
+        if ls.returncode == 0:
+            tracked = set(x for x in ls.stdout.split("\0") if x)
+            paths.update(x for x in _git(main, "diff", "--cached", "--no-renames", "--name-only", "-z", "HEAD").stdout.split("\0")
+                         if x in tracked)
+            head, gone = sorted(paths & tracked), sorted(paths - tracked)
+            n = len(paths)
+            rows = [f":(literal){x}" for x in sorted(paths)]
+            for i in range(0, len(rows), 500):
+                _git(main, "reset", "-q", "--", *rows[i:i + 500])
+            _drop_gone(main, gone)
+            rows = [f":(literal){x}" for x in head]
+            for i in range(0, len(rows), 500):
+                _git(main, "checkout", "HEAD", "--", *rows[i:i + 500])
+            _git(main, "revert", "--quit")
+            msg = os.path.join(_gitdir_of(main) or os.path.join(main, ".git"), "MERGE_MSG")
+            with contextlib.suppress(OSError):
+                with open(msg, encoding="utf-8", errors="replace") as f:
+                    ours = f.read(8).startswith('Revert "')
+                if ours:
+                    os.remove(msg)
+    free = _main_free(main)
+    if free:  # the mark goes with its revert; while one is stuck, it stays for the next boot or pass
+        with contextlib.suppress(OSError):
+            os.remove(_pm_revert_mark(main))
+    r = pm_records(p).get(sha) or {}
+    c.log_event(p, "postmerge_revert_unstuck", task=r.get("task"),
+                data={"sha": sha, "free": free, "paths": n, "snapshot": snap})
+    return free
+
+
+def _pm_revert_commit(main, sha):
+    """T-7750: the revert of merge SHA built off the worktree, so a conflict never leaves main mid-revert. (0, commit) on
+    top of HEAD; (1, "") when it conflicts (main untouched); (2, why) when git can't commit (no identity, a hook): the
+    record waits; (None, "") when git can't build it this way (an older git): the caller reverts in place, as before."""
+    head = _git(main, "rev-parse", "-q", "--verify", "HEAD").stdout.strip()
+    par = _git(main, "rev-parse", "-q", "--verify", f"{sha}^1").stdout.strip()
+    if not (_SHA.fullmatch(head) and _SHA.fullmatch(par)):
+        return None, ""
+    r = _git(main, "merge-tree", "--write-tree", "--name-only", "--no-messages", f"--merge-base={sha}", head, par)
+    if r.returncode == 1:
+        return 1, ""
+    tree = (r.stdout.splitlines() or [""])[0].strip()
+    if r.returncode or not _SHA.fullmatch(tree):
+        return None, ""
+    subject = _git(main, "log", "-1", "--format=%s", sha).stdout.strip()
+    cm = _git(main, "commit-tree", tree, "-p", head,
+              "-m", f'Revert "{subject}"\n\nThis reverts commit {sha}, reversing\nchanges made to {par}.\n')
+    commit = cm.stdout.strip()
+    if cm.returncode or not _SHA.fullmatch(commit):  # no identity, a hook: not an older git, so no in-place revert either
+        return 2, (cm.stderr or cm.stdout).strip()[-300:] or f"exit {cm.returncode}"
+    return 0, commit
+
+
 def _pm_revert(p, main, sha):
     """Revert a red merge on main. False when the tree is not clean for it (the record stays red; retried)."""
     from sampo import cli
@@ -9975,17 +10113,35 @@ def _pm_revert(p, main, sha):
             c.log_event(p, "postmerge_revert_waiting", task=r["task"], data={"sha": sha, "dirty": line[3:]})
             return False
     classes = r.get("classes") or []
-    settled, code = False, 0
+    settled, code, waiting = False, 0, ""
     try:
         with train_lock(p):  # T-4540: a revert is a trunk commit: it waits for a running train (bounded), not beside it
             settled = _pm_settled(p, main, sha)  # T-4540: the other pass (the original, or pm_after_train's) got here first
             if settled is False:  # None: git could not read the ancestry (below): no revert is made on a guess
-                code = _git(main, "revert", "-m", "1", "--no-edit", sha).returncode
-                if code and _git(main, "rev-parse", "-q", "--verify", "REVERT_HEAD").stdout.strip():  # ours, started just above
-                    _git(main, "revert", "--abort")
+                code, commit = _pm_revert_commit(main, sha)  # T-7750: built off the worktree; a conflict leaves main be
+                if code == 0:  # main moves to it only when git can fast-forward the worktree there, other work kept
+                    ff = _git(main, "merge", "--ff-only", "-q", commit)
+                    if ff.returncode:
+                        waiting = ((ff.stderr or ff.stdout).strip()[-300:] or f"exit {ff.returncode}")
+                elif code == 2:  # T-7750: git could not commit it (no identity, a hook): the record waits, main as it is
+                    waiting = commit
+                elif code is None:  # an older git: in place, as before, with Sampo's mark while the revert is under way
+                    with open(_pm_revert_mark(main), "w", encoding="utf-8") as f:
+                        f.write(sha + "\n")
+                    code = _git(main, "revert", "-m", "1", "--no-edit", sha).returncode
+                    if code and _git(main, "rev-parse", "-q", "--verify", "REVERT_HEAD").stdout.strip():  # ours, started just above
+                        _git(main, "revert", "--abort")
+                        if not _main_free(main):  # T-7750: the abort failed too (a folder the merge made a symlink)
+                            _pm_unstick(p, main, sha)
+                    if _main_free(main):  # done, or undone: the mark goes; a stuck one keeps it for the boot-time undo
+                        with contextlib.suppress(OSError):
+                            os.remove(_pm_revert_mark(main))
     except c.LockTimeout:
         c.log_event(p, "postmerge_revert_waiting", task=r["task"], data={"sha": sha, "train": True})
         return False  # the record stays red: pm_after_train runs a pass once the running train is done
+    if waiting:  # T-7750: e.g. an untracked file where the revert puts one: the record stays red, a later pass retries
+        c.log_event(p, "postmerge_revert_waiting", task=r["task"], data={"sha": sha, "ff": waiting})
+        return False
     if settled is None:
         c.log_event(p, "postmerge_revert_waiting", task=r["task"], data={"sha": sha, "git": "the ancestor test failed"})
         return False
@@ -10220,6 +10376,9 @@ def _pm_pass(p, main):
     with several pending, one suite run on main as it stands goes first; green there stands for every one in its history.
     T-3456: main's HEAD, not the newest merge: its tree has every revert in it, so a merge requeued after one (whose
     change may lean on the reverted merge) is judged without it, as pm_verify would; the newest merge may predate it."""
+    stuck = stuck_revert(p, main)  # T-7750: first, before any import of main's code: a revert left half done holds it all
+    if stuck:
+        _pm_unstick(p, main, stuck)
     probed = set()
     from sampo import release
     patience = release.ship_life()  # T-4718: all the waiting for a project's ships this pass does, together (T-5985: a ship's whole life)
