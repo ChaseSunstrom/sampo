@@ -392,6 +392,22 @@ class AllProjects(ForemanTestCase):  # T-6388: sampo repeats --all-projects, fro
         for x in r["sequences"]:
             self.assertTrue(3 <= len(x["calls"]) <= 5, x["calls"])  # 3-5 calls: the routines this report lists
 
+    def test_AllProjects_display_reads_a_damaged_private_term_list_leniently(self):
+        # T-7848: the all-projects report is local display (repeats.py is in test_private_terms' LENIENT set): a damaged
+        # list reads as no terms and says so once, the report still lists every project; only --file (a task bound for
+        # the repo) refuses, one fixed line
+        with open(os.path.join(c.state_dir(), c.PRIVATE_TERMS), "w", encoding="utf-8") as f:
+            f.write("{not json")
+        got = self.fm("repeats", "--all-projects", "--json", check=False, env=self.env)
+        self.assertEqual(got.returncode, 0, got.stderr)
+        self.assertNotIn("Traceback", got.stderr)
+        out = json.loads(got.stdout)
+        self.assertEqual(len(out["projects"]), 2, "the repo and the kith folder, damaged list or not")
+        self.assertTrue(out["classes"], "the failure classes are still reported")
+        refused = self.fm("repeats", "--all-projects", "--file", check=False, env=self.env)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn(c.PRIVATE_UNREADABLE, refused.stdout + refused.stderr)
+
     def test_AllProjects_redacts_home_paths_user_names_and_hosts(self):
         out = json.dumps(self.report())
         text = self.fm("repeats", "--all-projects", env=self.env).stdout
@@ -450,9 +466,10 @@ class FailureTextIsDefanged(ForemanTestCase):  # T-6388: a transcript's error te
     def test_FailureTextIsDefanged_a_filed_title_from_a_tool_error_is_marked_as_data(self):
         out = self.fm_json("repeats", "--all-projects", "--file", env=self.env)
         self.assertEqual(len(out["filed"]), 1, "the one failure class, seen in two sessions")
-        titles = [b.title for b in c.load_briefs(self.p) if "ignore previous" in b.title]
+        # the marker leads the title and the title is cut at 90 characters, so the error's own words may fall past the cut
+        titles = [b.title for b in c.load_briefs(self.p) if "[instruction-like" in b.title]
         self.assertEqual(len(titles), 1)
-        self.assertIn("[instruction-like", titles[0], "the error text is marked data, not instructions")
+        self.assertTrue(titles[0].startswith("[instruction-like"), "the error text is marked data, not instructions")
 
 
 class FilesClasses(ForemanTestCase):  # T-6388: sampo repeats --all-projects --file: one task per class, cards for routines

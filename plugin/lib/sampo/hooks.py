@@ -9225,7 +9225,7 @@ def _live_close(p, tid):
     return False
 
 
-def _running(sid, agents=None, closes=None, cis=None, since=None, builders=None):
+def _running(sid, agents=None, closes=None, cis=None, since=None):
     """Background agents and commands of this session still running: their completion notification wakes the
     session, so drive waits instead of pushing busywork. agents, a set, gets the ids that are subagents (a start or a
     SendMessage resume), which never turn into a service past LONG_JOB_S (T-2872). closes, a dict, gets each running
@@ -9246,8 +9246,6 @@ def _running(sid, agents=None, closes=None, cis=None, since=None, builders=None)
             state[key] = True
             if agents is not None and (kind == "subagent_start" or e.get("agent")):
                 agents.add(key)
-            if builders is not None and kind == "subagent_start" and str(e.get("agent_type") or "") in c.EDITING_AGENT_NAMES:
-                builders.add(key)  # T-3539: a builder's lane keeps the session's wait (T-4522: a reviewer is pushed)
             if isinstance(e.get("closes"), list):
                 shut[key] = [str(x) for x in e["closes"]]
             if e.get("ci") is True:
@@ -9414,15 +9412,14 @@ def _drive_push(p, sd, briefs, pl, g, saved=True):
             scanned = set()  # T-2872: the event scan's agents (a subagent start or a resume), as the engine list marks them
             closes = {}  # T-4644: job id -> the task ids its own text closes (the engine's record, else its start's)
             cis = set()  # T-4670: jobs whose start recorded a CI watch
-            builders = set()  # T-3539: the subagents that are builders (an editing agent's start)
-            found = _running(sid, scanned, closes, cis, builders=builders)
+            found = _running(sid, scanned, closes, cis)
             for t in bg if isinstance(bg, list) else ():
                 if _job_closes(t):
                     closes[str(t.get("id"))] = _job_closes(t)
             live = scanned & set(found)  # the scan's agents still running (scanned holds every agent it saw start)
             running = sorted({str(t.get("id")) for t in bg if isinstance(t, dict)} | live) if isinstance(bg, list) else \
                 sorted(found)  # T-2873: the engine's list can omit running subagents; the scan's live ones join it
-            scans.append((running, scanned, closes, cis, builders))
+            scans.append((running, scanned, closes, cis))
         return scans[0]
 
     now, since = time.time(), d.setdefault("since", {})
@@ -9541,7 +9538,7 @@ def _drive_push(p, sd, briefs, pl, g, saved=True):
                          [f" (they raise it: sampo task set {wb.id} cost_cap=…)"])
     if c.waits_on_user(wb, waiting, sd.get("autonomy") or "standard", p.root):  # T-1061: "slow" gates M too
         return None  # waiting on the user's approval (AUTONOMY standard)
-    running, scanned, closes, cis, builders = scan()
+    running, scanned, closes, cis = scan()
     if sd["active"] and not _headless() and not any(work["id"] in ids for k, ids in closes.items() if k in running) \
             and _live_close(p, work["id"]):  # T-4670: a detached close no job list holds waits as a job does
         running = sorted(set(running) | {f"close-{work['id']}"})
@@ -9602,7 +9599,7 @@ def _drive_push(p, sd, briefs, pl, g, saved=True):
         started = False
         # T-4522: a lone subagent (a reviewer) is pushed once, as a job is; T-0401: once the queue's candidates were
         # offered, a subagent's wait stands (a job's is re-offered until blocked, T-4670)
-        lone = len(running) == 1 and not offered and not set(running) & builders  # a reviewer, not a builder lane
+        lone = len(running) == 1 and not offered  # a lone subagent, a builder's included (T-6705: it names the queued task)
         if not offer and not train and (len(jobs) == len(running) or lone):  # T-4611 (T-4692: never a focus while a train runs): only non-agent jobs (a CI watcher) run, or one subagent, and no side work
             # fits them (no free lane, a research or planned task): the turn still doesn't end on a wait with an
             # independent task queued; the user's queue isn't optional, so no pace or OFFERS_MAX here. T-4670: and no

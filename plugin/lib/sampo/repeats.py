@@ -286,7 +286,7 @@ def _all_walk(since):
         if seen > ALL_ENTRY_CAP:
             truncated = True
             break
-        project = c.plain(c.redact_local(os.path.relpath(path, root).split(os.sep)[0]))  # a folder name's control bytes never reach the terminal
+        project = c.plain(c.redact_display(os.path.relpath(path, root).split(os.sep)[0]))  # a folder name's control bytes never reach the terminal (T-4804: a display, lenient)
         unit = units.setdefault(path, {"sid": "", "project": project, "calls": [], "ids": {}, "fails": []})
         proj = projects.setdefault(project, {"sessions": set(), "calls": 0, "failures": 0, "interrupted": 0,
                                              "api_errors": 0})

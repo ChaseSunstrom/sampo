@@ -449,6 +449,8 @@ class AncestorExitCodes(ForemanTestCase):
         ("sampo/lanes.py", "_changes_asked_ended"): "anc != 0 returns False: 1 (moved off the return) and git's faults alike",
         ("sampo/lanes.py", "close_lane"): "a fault returns None: the lane is left open, not closed",
         ("sampo/lanes.py", "finished"): "a fault skips the lane: it is not swept as finished",
+        # the code is assigned to rc and compared on the next line: a code outside (0, 1) returns unknown, never False (T-7848)
+        ("sampo/lanes.py", "landed"): "rc not in (0, 1) returns unknown: a git fault is never read as 'not on trunk'",
         ("sampo/lanes.py", "remove"): "a fault refuses the removal (the branch reads as unmerged); nothing is removed",
         ("sampo/release.py", "_push"): "a fault skips the fast-forward of the branch: the next release merges as before",
         ("sampo/release.py", "_verified"): "a fault skips that candidate commit: no verified base is claimed",
@@ -457,7 +459,6 @@ class AncestorExitCodes(ForemanTestCase):
         ("sampo/rune.py", "sweep"): "a fault lists the lane as unmerged: a report line, never a close",
         ("sampo/selfcheck.py", "unshipped_read"): "a fault returns None: 'not on this history', no count is claimed",
         ("sampo/train.py", "_merged_lanes"): "a fault reads as not merged: the sweep's business ends, nothing is closed",
-        ("sampo/train.py", "merged"): "a fault reads as not merged: the lane is not closed",
         ("sampo/update.py", "_plan"): "a fault reads as diverged: the update refuses and changes nothing",
     }
 
