@@ -709,10 +709,9 @@ class Concurrent(Base):
                            "cwd": self.repo}).encode()
         return self.run_stub([os.path.join(plug, "hooks", "fast"), "PreToolUse"], data)[1] is None
 
-    def test_checkouts_each_run_a_binary_of_their_own_sources(self):
-        """T-5879: two checkouts whose Python differs build at the same time into the shared cache, and each runs the
-        binary stamped from its own files, also when its files are older than the other's build (the 16:06Z cull: a
-        stale-source and a mirrored-constants failure no checkout had caused)."""
+    def pair_builds(self):
+        """Two checkouts whose Python differs, built at the same time into the shared cache: (a, b, their binaries,
+        cargo). b's files are older than its build would be."""
         cargo = find_cargo()
         if not cargo or os.environ.get("SAMPO_FAST_BIN") or os.environ.get("FOREMAN_FAST_BIN"):
             self.skipTest("this claim builds the binary itself: it needs cargo and no SAMPO_FAST_BIN")
@@ -731,6 +730,42 @@ class Concurrent(Base):
         for t in threads:
             t.join()
         self.assertEqual(errors, [])
+        return a, b, built, cargo
+
+    def test_each_checkout_passes_passthrough_at_once(self):
+        """T-5879: Passthrough's binary claim (a binary decides a read of its own tree, and a tree whose sources
+        changed since the build defers) run for both checkouts at the same time, each against its own build."""
+        a, b, built, _ = self.pair_builds()
+
+        class Own(Passthrough):
+            """Passthrough's claim against one checkout's tree and build."""
+
+            def __init__(self, tree, binary):
+                super().__init__("test_shim_with_binary_decides_and_a_stale_source_defers")
+                self.tree, self.built = tree, binary
+
+            @property
+            def bin(self):
+                return self.built
+
+            def plugin(self, fresh=False):
+                return self.tree
+        cases = [Own(a, built["a"]), Own(b, built["b"])]
+        results = [unittest.TestResult() for _ in cases]
+        threads = [threading.Thread(target=c.run, args=(r,)) for c, r in zip(cases, results)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        for r in results:
+            self.assertEqual([*r.errors, *r.failures], [])
+            self.assertEqual(r.skipped, [])
+
+    def test_checkouts_each_run_a_binary_of_their_own_sources(self):
+        """T-5879: two checkouts whose Python differs build at the same time into the shared cache, and each runs the
+        binary stamped from its own files, also when its files are older than the other's build (the 16:06Z cull: a
+        stale-source and a mirrored-constants failure no checkout had caused)."""
+        a, b, built, cargo = self.pair_builds()
         self.assertNotEqual(native_key(os.path.join(a, "native")), native_key(os.path.join(b, "native")))
         self.assertTrue(self.decides(a, built["a"]), "a runs a binary stamped from a's files")
         self.assertTrue(self.decides(b, built["b"]), "b runs a binary stamped from b's files")
