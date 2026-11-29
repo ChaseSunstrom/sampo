@@ -1144,6 +1144,9 @@ class DeadEndResume(LaneResume):
         self.mark(tid, path, pilot_outcome="exception",
                   pilot_reason="reviewed at 1a2b3c4d5e6f, changes needed: waiting for the builder's next commit")
         p = c.find_project(self.repo)
+        # T-7797: a dead end with no open finding is read again first (HollowDeadEnd), so this one names its finding
+        c.log_event(p, "finding", task=tid, data={"lens": "edge", "severity": "HIGH", "file": "a.py:3",
+                                                  "text": "the stamp is never cleared", "verdict": "reported"})
         self.assertEqual([b.id for b, _ in sserve._kept_lanes(p, set())], [tid])
         self.assertIn("waiting for the builder's next commit", sserve._prompt(p, c.find_brief(p, tid)))
 
@@ -1368,17 +1371,202 @@ class ResumeCauseDirty(LaneResume):
         self.assertEqual(cwds.call_count, 1, "one read per pass, not one per done lane")
 
 
+class FixesForOld(LaneResume):
+    """T-7797: fixes_for reads by time when the ledger's last 4000 lines do not reach back to the builder's return: a
+    review's finding logged more than 4000 lines before the resume is still the open one. Before, the cap blocked 56
+    tasks whose resumed prompt carried no finding at all."""
+
+    def test_FixesForOld_a_finding_older_than_the_4000_line_tail_is_still_returned(self):
+        from sampo import lanes as slanes
+        tid, path = self.lane("one")
+        self.mark(tid, path)  # builder_returned: now
+        p = c.find_project(self.repo)
+        c.log_event(p, "finding", task=tid, data={"lens": "adversary", "severity": "HIGH", "file": "a.py:3",
+                                                  "text": "the cap is never read after load", "verdict": "reported"})
+        filler = json.dumps({"ts": c.now(), "event": "prompt", "task": "T-0000", "data": {}}) + "\n"
+        with open(os.path.join(p.dir, "ledger.jsonl"), "a") as f:
+            f.write(filler * 4100)  # more raw lines than the tail reads: the finding is past it
+        got = slanes.fixes_for(p, c.find_brief(p, tid))["findings"]
+        self.assertEqual([d.get("text") for d in got], ["the cap is never read after load"])
+
+
+class DeadEndFindings(LaneResume):
+    """T-7797: a dead end's resumed prompt names the review's open findings, as a changes-asked hand-back's does (before,
+    only that one did, so a resumed builder never learned what to change), each finding's text cut to 160 characters."""
+
+    def finding(self, tid, text, file="a.py:3"):
+        c.log_event(c.find_project(self.repo), "finding", task=tid,
+                    data={"lens": "edge", "severity": "HIGH", "file": file, "text": text, "verdict": "reported"})
+
+    def prompt_for(self, tid):
+        p = c.find_project(self.repo)
+        return sserve._prompt(p, c.find_brief(p, tid))
+
+    def test_DeadEndFindings_waiting_for_the_next_commit_names_the_open_findings(self):
+        tid, path = self.lane("one")
+        self.mark(tid, path, pilot_outcome="exception",
+                  pilot_reason="reviewed at 1a2b3c4d5e6f, changes needed: waiting for the builder's next commit")
+        self.finding(tid, "the retry never clears the stamp")
+        p = c.find_project(self.repo)
+        self.assertEqual([b.id for b, _ in sserve._kept_lanes(p, set())], [tid])
+        prompt = self.prompt_for(tid)
+        self.assertIn("the retry never clears the stamp", prompt)
+        self.assertIn("a.py:3", prompt)
+
+    def test_DeadEndFindings_gave_up_resolving_names_the_open_findings(self):
+        tid, path = self.lane("one")
+        self.mark(tid, path, resolve_reported="cap")
+        self.finding(tid, "the park is never resolved")
+        p = c.find_project(self.repo)
+        self.assertEqual([b.id for b, _ in sserve._kept_lanes(p, set())], [tid])
+        self.assertIn("the park is never resolved", self.prompt_for(tid))
+
+    def test_DeadEndFindings_each_finding_text_is_cut_to_160_characters(self):
+        tid, path = self.lane("one")
+        self.mark(tid, path, resolve_reported="cap")
+        self.finding(tid, "A" * 160 + "TAILMARK" + "B" * 50)
+        p = c.find_project(self.repo)
+        self.assertEqual([b.id for b, _ in sserve._kept_lanes(p, set())], [tid])
+        prompt = self.prompt_for(tid)
+        self.assertIn("A" * 160, prompt)
+        self.assertNotIn("TAILMARK", prompt, "the text past 160 characters is not in the prompt")
+
+
+class HollowDeadEnd(LaneResume):
+    """T-7797: a dead end with no open finding, no dirty work, no andon and no postmerge red is not resumed at once: the
+    lane pilot reviews its head again (lanepilot.rereview, once per head), and only at that same head is it resumed, with
+    an audit instruction appended. A finding, or dirty work, resumes as before."""
+
+    def head(self, path):
+        return subprocess.run(["git", "-C", path, "rev-parse", "HEAD"], capture_output=True, text=True,
+                              check=True).stdout.strip()
+
+    def waiting(self, tid, path):
+        self.mark(tid, path, pilot_outcome="exception", pilot_tip=self.head(path),
+                  pilot_reason="reviewed at 1a2b3c4d5e6f, changes needed: waiting for the builder's next commit")
+
+    def test_HollowDeadEnd_the_first_pass_re_reviews_the_head_and_does_not_resume(self):
+        tid, path = self.lane("one")
+        self.waiting(tid, path)
+        p = c.find_project(self.repo)
+        self.assertEqual(sserve._kept_lanes(p, set()), [], "re-reviewed, not resumed")
+        b = c.find_brief(p, tid)
+        self.assertIsNone(b.meta.get("pilot_tip"), "the pilot's stamp at this head is cleared: the sweep reads it again")
+        self.assertEqual(b.meta.get("hollow_head"), self.head(path))
+        self.assertEqual(b.status, "done")
+
+    def test_HollowDeadEnd_at_the_same_head_it_is_resumed_with_an_audit_instruction(self):
+        tid, path = self.lane("one")
+        self.waiting(tid, path)
+        p = c.find_project(self.repo)
+        self.assertEqual(sserve._kept_lanes(p, set()), [])
+        self.assertEqual([b.id for b, _ in sserve._kept_lanes(p, set())], [tid])
+        self.assertIn("audit", sserve._prompt(p, c.find_brief(p, tid)))
+
+    def test_HollowDeadEnd_a_new_head_is_re_reviewed_again_not_resumed(self):
+        tid, path = self.lane("one")
+        self.waiting(tid, path)
+        p = c.find_project(self.repo)
+        self.assertEqual(sserve._kept_lanes(p, set()), [])
+        with open(os.path.join(path, "two.py"), "w") as f:
+            f.write("y = 3\n")
+        subprocess.run(["git", "-C", path, "add", "-A"], check=True)
+        subprocess.run(["git", "-C", path, "commit", "-qm", "more"], check=True)
+        self.assertEqual(sserve._kept_lanes(p, set()), [], "a new head: re-reviewed once more, not resumed")
+        self.assertEqual(c.find_brief(p, tid).meta.get("hollow_head"), self.head(path))
+
+    def test_HollowDeadEnd_a_changes_asked_hand_back_is_resumed_at_once_never_re_reviewed(self):
+        tid, path = self.lane("one")
+        self.mark(tid, path, pilot_outcome="exception", pilot_reason=RELAY, pilot_tip=self.head(path))
+        p = c.find_project(self.repo)
+        self.assertEqual([b.id for b, _ in sserve._kept_lanes(p, set())], [tid], "a hand-back names its findings: resumed")
+        self.assertIsNone(c.find_brief(p, tid).meta.get("hollow_head"))
+
+    def test_HollowDeadEnd_an_open_finding_resumes_at_once_with_no_re_review(self):
+        tid, path = self.lane("one")
+        self.waiting(tid, path)
+        p = c.find_project(self.repo)
+        c.log_event(p, "finding", task=tid, data={"lens": "edge", "severity": "HIGH", "file": "a.py:3",
+                                                  "text": "the stamp is never cleared", "verdict": "reported"})
+        self.assertEqual([b.id for b, _ in sserve._kept_lanes(p, set())], [tid])
+        self.assertIsNone(c.find_brief(p, tid).meta.get("hollow_head"))
+
+    def test_HollowDeadEnd_uncommitted_work_resumes_at_once_with_no_re_review(self):
+        tid, path = self.lane("one")
+        self.waiting(tid, path)
+        with open(os.path.join(path, "scratch.txt"), "w") as f:
+            f.write("the builder's unfinished work\n")
+        p = c.find_project(self.repo)
+        from sampo import lanes as slanes
+        with mock.patch.object(slanes, "_cwds", return_value=[]), \
+                mock.patch.object(slanes, "_newest", return_value=time.time() - 7200):  # the lane is left: quiet, no process
+            self.assertEqual([b.id for b, _ in sserve._kept_lanes(p, set())], [tid])
+        self.assertIsNone(c.find_brief(p, tid).meta.get("hollow_head"))
+        self.assertIn("uncommitted work", sserve._prompt(p, c.find_brief(p, tid)))
+
+
 class ParkedResumeCap(LaneResume):
-    def test_ParkedResumeCap_after_recoveries_max_resumes_the_task_is_blocked_with_the_diagnosis_and_never_started_again(self):
+    def test_ParkedResumeCap_after_the_escalated_resume_the_next_stop_blocks_the_task_with_the_diagnosis_and_never_starts_it_again(self):
         from sampo import lanes as slanes
         tid, path = self.lane("one")
         self.park(tid, path, "conflict", recoveries=[f"run_unfinished@{c.now()}"] * slanes.RECOVERIES_MAX)
         p = c.find_project(self.repo)
+        # T-7797: the resume at the cap is escalated once to RESUME_MODEL, not blocked
+        self.assertEqual([b.id for b, _ in sserve._kept_lanes(p, set())], [tid], "the escalated resume")
+        b = c.find_brief(p, tid)
+        self.assertEqual((b.status, b.meta.get("resume_model")), ("active", slanes.RESUME_MODEL))
+        # the escalated session stops again: RESUME_CAP resumes are spent, so the task is blocked
+        self.park(tid, path, "conflict", recoveries=[f"run_unfinished@{c.now()}"] * slanes.RESUME_CAP)
         self.assertEqual(sserve._kept_lanes(p, set()), [])
         b = c.find_brief(p, tid)
         self.assertEqual(b.status, "blocked")
         self.assertIn("merge_conflict", b.section("Log"), "the last park reason is the diagnosis")
+        self.assertIn(slanes.RESUME_MODEL, b.section("Log"), "the log says the last resume ran on the escalated model")
         self.assertEqual(sserve._kept_lanes(p, set()), [], "the pool never starts it again")
+
+
+class ResumeEscalate(LaneResume):
+    """T-7797: the resume at RECOVERIES_MAX is escalated once to lanes.RESUME_MODEL; below the cap the route is kept."""
+
+    def test_ResumeEscalate_below_the_cap_the_resume_keeps_the_route(self):
+        tid, path = self.lane("one")
+        self.park(tid, path, "conflict")
+        p = c.find_project(self.repo)
+        self.assertEqual([b.id for b, _ in sserve._kept_lanes(p, set())], [tid])
+        self.assertIsNone(c.find_brief(p, tid).meta.get("resume_model"))
+
+    def test_ResumeEscalate_at_recoveries_max_the_resume_is_escalated_to_the_resume_model(self):
+        from sampo import lanes as slanes
+        tid, path = self.lane("one")
+        self.park(tid, path, "conflict", recoveries=[f"run_unfinished@{c.now()}"] * slanes.RECOVERIES_MAX)
+        p = c.find_project(self.repo)
+        got = sserve._kept_lanes(p, set())
+        self.assertEqual([b.id for b, _ in got], [tid])
+        self.assertEqual(got[0][0].meta.get("resume_model"), slanes.RESUME_MODEL)
+
+    def test_ResumeEscalate_the_escalated_session_is_routed_to_the_resume_model_once(self):
+        from sampo import lanes as slanes
+        tid, path = self.lane("one")
+        self.park(tid, path, "conflict", recoveries=[f"run_unfinished@{c.now()}"] * slanes.RECOVERIES_MAX)
+        p = c.find_project(self.repo)
+        sserve._kept_lanes(p, set())
+        b = c.find_brief(p, tid)
+        got = sserve._routed(p, b, None, types.SimpleNamespace(runner=None))
+        self.assertEqual(got, {b.tier: slanes.RESUME_MODEL}, "the escalated model, not the route's pick")
+        b = c.find_brief(p, tid)
+        self.assertIsNone(b.meta.get("resume_model"), "taken by the session: a later resume routes normally")
+        self.assertEqual(b.meta.get("builder_model"), slanes.RESUME_MODEL)
+
+    def test_ResumeEscalate_an_explicit_model_for_the_resume_takes_the_escalation_too(self):
+        from sampo import lanes as slanes
+        tid, path = self.lane("one")
+        self.park(tid, path, "conflict", recoveries=[f"run_unfinished@{c.now()}"] * slanes.RECOVERIES_MAX)
+        p = c.find_project(self.repo)
+        sserve._kept_lanes(p, set())
+        b = c.find_brief(p, tid)
+        got = sserve._routed(p, b, {b.tier: "opus"}, types.SimpleNamespace(runner=None))
+        self.assertEqual(got, {b.tier: "opus"}, "an explicit model wins, untouched")
+        self.assertIsNone(c.find_brief(p, tid).meta.get("resume_model"), "a later resume is not escalated by a stale flag")
 
 
 class OrphanResume(LaneResume):
@@ -1446,9 +1634,15 @@ class OrphanResume(LaneResume):
             slanes.orphaned(b, [])
         self.assertTrue(waits and max(waits) <= 10, waits)
 
-    def test_OrphanResume_after_recoveries_max_the_orphan_is_blocked_with_the_diagnosis(self):
+    def test_OrphanResume_after_recoveries_max_the_orphan_is_resumed_on_sonnet_then_blocked_with_the_diagnosis_at_the_cap(self):
         from sampo import lanes as slanes
         p, tid, path = self.orphan(recoveries=[f"run_unfinished@{c.now()}"] * slanes.RECOVERIES_MAX)
+        # T-7797: the resume at RECOVERIES_MAX is the last under the cap: escalated once to RESUME_MODEL
+        self.assertEqual([b.id for b, _ in self.kept(p)], [tid])
+        self.assertEqual(c.find_brief(p, tid).meta.get("resume_model"), slanes.RESUME_MODEL)
+        b = c.find_brief(p, tid)
+        b.meta["recoveries"] = [f"run_unfinished@{c.now()}"] * slanes.RESUME_CAP
+        c.save_brief(p, b)
         self.assertEqual(self.kept(p), [])
         b = c.find_brief(p, tid)
         self.assertEqual(b.status, "blocked")

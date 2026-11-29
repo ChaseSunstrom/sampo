@@ -1632,6 +1632,8 @@ def _stall_limit():
 
 AGENT_HEAD = 'Agent — subagent_type: "sampo:fm-builder", isolation: "worktree"'
 RECOVERIES_MAX = 2  # T-2354: a lane that stops a third time is blocked for a person, not resumed again
+RESUME_CAP = RECOVERIES_MAX + 1  # T-7797: the queue runner's resumes: RECOVERIES_MAX, then one more on RESUME_MODEL, then the block
+RESUME_MODEL = "sonnet"  # T-7797: the model of that one escalated resume (serve._routed runs it on this, once)
 
 
 def agent_prompt(path, marks=""):
@@ -1846,7 +1848,7 @@ def _occupied(lane, busy):
 
 
 RESUME_WHY_MAX = 600  # T-7386: what _set_resume keeps and the run's prompt shows of a take-back reason
-FINDING_LINE_MAX = 120
+FINDING_TEXT_MAX = 160  # T-7797: one finding's text in a resumed prompt (its file and lens are cut shorter)
 
 
 def _asked_changes(b, lane, said):
@@ -1872,8 +1874,8 @@ def _finding_lines(p, b, room):
     found = fixes_for(p, b)["findings"]
     out, used, more = [], 0, len(f"+{len(found)} more findings (sampo task show {b.id})") + 3
     for i, d in enumerate(found):
-        line = re.sub(r"\s+", " ", f"{d.get('severity') or ''} {d.get('file') or ''} ({d.get('lens') or ''}): "
-                                   f"{d.get('text') or ''}").strip()[:FINDING_LINE_MAX]
+        line = re.sub(r"\s+", " ", f"{d.get('severity') or ''} {str(d.get('file') or '')[:120]} "
+                                   f"({str(d.get('lens') or '')[:40]}): {str(d.get('text') or '')[:FINDING_TEXT_MAX]}").strip()
         if used + len(line) + 3 + (more if i < len(found) - 1 else 0) > room:
             if out or room >= more:
                 out.append(f"+{len(found) - i} more findings (sampo task show {b.id})")
@@ -1883,7 +1885,7 @@ def _finding_lines(p, b, room):
     return out
 
 
-def resume_cause(p, b, busy=UNREAD):
+def resume_cause(p, b, busy=UNREAD, hollow=None):
     """T-7110: why the queue runner takes this lane back on its own, or '': a land park (merge conflict or refused, the tip
     unmoved) or the lane pilot's dead end ('changes needed: waiting for the builder's next commit' after its fix rounds, or
     'resolve gave up'), whatever the task's status. Never while a builder works the lane (a live pilot or claude, or a live
@@ -1892,19 +1894,23 @@ def resume_cause(p, b, busy=UNREAD):
     the dead builder's to continue; `busy` is every process's cwd, read once per pass by the caller.
     T-7386: or the pilot's 'changes needed' hand-back at the tip it reviewed (_asked_changes), taken back with the review's
     open findings; and a returned (or dead) builder's uncommitted work no longer pins a dead-ended lane once the lane is
-    left (_lane_left: no process in it, nothing new for ORPHAN_QUIET_S): the session continues from it. Any andon rides along."""
+    left (_lane_left: no process in it, nothing new for ORPHAN_QUIET_S): the session continues from it. Any andon rides along.
+    T-7797: `hollow` (a list, or None): a dead end that names no open finding, with no dirty work, andon or postmerge red,
+    appends True to it, so the caller looks at the head again before a builder is resumed on it. A hand-back is never so."""
     from sampo import bus, pilotsig
     lane = b.meta.get("lane") or ""
     if b.status in ("blocked", "dropped") or not lane or not os.path.isdir(lane):
         return ""
     kind, _, arg = _stop(b)
     said = str(b.meta.get("pilot_reason") or "")
-    asked = False
+    asked = found = dead_end = False  # T-7797: found: a dead end or a hand-back that names the review's open findings
     if kind in _STOP_KINDS and parked(b):
         why = f"the land parked the lane: {_STOP_KINDS[kind]}" + (f" ({str(arg)[:200]})" if arg else "")
     elif b.meta.get("pilot_outcome") == "exception" and "waiting for the builder's next commit" in said:
+        found = dead_end = True
         why = "the lane pilot left it at 'changes needed: waiting for the builder's next commit'"
     elif b.meta.get("resolve_reported") == "cap":
+        found = True
         why = "the lane pilot gave up resolving its park"
     elif quiet := orphaned(b, busy):
         andon = dict(c.andons([b])).get(b.id)
@@ -1912,7 +1918,7 @@ def resume_cause(p, b, busy=UNREAD):
                 + (f" (its andon: {andon[:300]})" if andon else "")
                 + "; its uncommitted work, if any, is still in the lane: read `git status` and continue from it")
     elif _asked_changes(b, lane, said):
-        asked = True
+        asked = found = True
         lenses = said.split("changes needed:", 1)[1].split("(", 1)[0].strip()[:80]
         why = f"the lane pilot asked for changes ({lenses}) and nothing took them up"
     else:
@@ -1942,10 +1948,13 @@ def resume_cause(p, b, busy=UNREAD):
         parts.append(f"red classes: {str(b.meta['postmerge_red'])[:200]}")
     if b.meta.get("resolve_shape"):
         parts.append(f"conflict shape: {str(b.meta['resolve_shape'])[:60]}")
-    if asked:
+    if found:
         room = RESUME_WHY_MAX - len("; ".join(parts)) - len("; open findings: ")
-        if lines := _finding_lines(p, b, room):
+        lines = _finding_lines(p, b, room)
+        if lines:
             parts.insert(1, "open findings: " + " / ".join(lines))
+        elif dead_end and hollow is not None and not dirty and not andon and not b.meta.get("postmerge_red"):
+            hollow.append(True)  # T-7797: nothing open to fix: the pilot reads this head again before a builder resumes
     return "; ".join(parts)[:RESUME_WHY_MAX]
 
 
@@ -2427,6 +2436,23 @@ def recover(p, b, main, args):
 
 FIXES_MAX = 20  # T-5477: the findings a review-fixes message carries (a reviewer's report is capped near this)
 _BUILDER_LANE = re.compile(r"agent-([\w-]{4,64})")
+FIXES_KINDS = ("finding", "subagent", "pilot_commit")
+FIXES_SLACK_S = 600  # T-7797: fixes_for reads from this long before the builder's return (its subagent row is written near it)
+
+
+def _fix_rows(p, b):
+    """T-7797: the ledger rows fixes_for reads for this task's builder. The last 4000 lines' matches, unless they do not
+    reach back to FIXES_SLACK_S before the builder's return (a long run, a busy ledger): then every such row since that
+    floor, by time from the ledger index. Without a return on record the tail is all there is (a running builder)."""
+    tail = c.ledger_tail(p, 4000, kinds=FIXES_KINDS)
+    ret = c.parse_ts(b.meta.get("builder_returned"))
+    if ret is None:
+        return tail
+    floor = ret.timestamp() - FIXES_SLACK_S
+    first = c.parse_ts(tail[0].get("ts")) if tail else None
+    if first is not None and first.timestamp() <= floor:
+        return tail
+    return c.ledger_events(p, FIXES_KINDS, since=c.iso(floor))
 
 
 def fixes_for(p, b):
@@ -2435,7 +2461,7 @@ def fixes_for(p, b):
     `subagent` row or the brief's builder_returned mark), `transcript` (that row's path, or None) and `findings` (the
     reported ones, deduped, at most FIXES_MAX: all of them while the builder runs, those logged after its last return
     or last pilot fix round (pilot_commit, T-6305) once it ended). Findings and the transcript come from the ledger rows SubagentStop wrote; nothing is stored."""
-    rows = [e for e in c.ledger_tail(p, 4000, kinds=("finding", "subagent", "pilot_commit")) if e.get("task") == b.id]
+    rows = [e for e in _fix_rows(p, b) if e.get("task") == b.id]
     m = _BUILDER_LANE.fullmatch(os.path.basename(str(b.meta.get("lane") or "").rstrip("/")))
     subs = [e for e in rows if e.get("event") == "subagent"
             and re.search(r"(?:^|:)fm-builder$", str((e.get("data") or {}).get("agent_type") or ""))

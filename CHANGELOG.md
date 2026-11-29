@@ -10,6 +10,7 @@
 - **Moons at scale.** `sampo moons grow` fills a grid of 10,000 candidate moons, and a cheap-first funnel (dedupe, kill test, tier, novelty) and families cut them down to the few worth a moon page.
 
 ### Everything else
+- A dead-ended lane the queue runner resumes now hears what to change: its prompt names the review's open findings (read by time when the ledger tail is too short), a dead end with nothing open is reviewed again instead of resumed blind, and at the resume cap the lane gets one more resume on sonnet before it is blocked (T-7797).
 - Tests: the smith survey test expects the read-only card tool too (a card call in a read-only run is allowed only for read cards) (T-6712).
 - Lands no longer stop with 'the repo-shape run of the base has no verdict' when only the live gate's extra scans are red, and the tests a lane's changed files map to now really run in the live gate (they were skipped as 'no such module') (T-7756).
 - Review briefs cap past findings and past nits by size; audit prep refuses non-T-NNNN ids; lanes read git archives through the capped reader (T-6832).

@@ -1252,10 +1252,22 @@ def _routed(p, b, models, args):
     back); else an S or M task goes to the per-tier route's model (fmlanes.route, a probe one down on its hash lanes),
     stamped on the brief so the session's outcome feeds the route, and printed. T-7190: an L task runs on the M route's
     pick (the M/L route); its outcome is counted under L, not in M's history."""
-    if getattr(args, "runner", None) or models or b.tier not in LANE_TIERS:
-        return models
     from sampo import cli
+    if getattr(args, "runner", None) or models or b.tier not in LANE_TIERS:
+        if b.meta.get("resume_model"):  # T-7797: an explicit model or runner takes this resume: the escalation is spent
+            cli.mutate(p, b.id, lambda x: x.meta.pop("resume_model", None), "resume_escalated", {})
+        return models
     from sampo import lanes as slanes
+    if b.meta.get("resume_model"):  # T-7797: the escalated resume (_resume_model) runs on its model, once, not the route's pick
+        model = b.meta["resume_model"]
+
+        def escalate(x):
+            x.meta.pop("resume_model", None)
+            x.meta["builder_model"] = model
+            x.meta.pop("route_probe", None)
+        cli.mutate(p, b.id, escalate, "resume_escalated", {"model": model})
+        print(f"{b.id}: model {model}: the last resume under the cap (T-7797)", flush=True)
+        return {b.tier: model}
     model, line, probe = slanes.route(p, "M" if b.tier == "L" else b.tier, tid=b.id,
                                       racing=bool(b.meta.get("race") or b.meta.get("race_of")))
 
@@ -1457,19 +1469,30 @@ def _kept_lanes(p, skip):
             continue
         path = b.meta.get("run_kept") or (logged.get(b.id) if logged.get(b.id) == b.meta.get("lane") else None)
         if (path and b.status in ("active", "planned") and os.path.isdir(path)
-                and len(slanes._recoveries(b)) < slanes.RECOVERIES_MAX and _lane_has_work(p, path)):
-            got.append((b, path))
+                and len(slanes._recoveries(b)) < slanes.RESUME_CAP and _lane_has_work(p, path)):
+            got.append((_resume_model(p, b), path))  # T-7797: the resume at the cap runs on RESUME_MODEL
             continue
         if (busy is False and b.status not in ("blocked", "dropped") and b.meta.get("lane")
                 and os.path.isdir(b.meta["lane"])):
             busy = slanes._cwds()  # T-7153/T-7386: every cwd once per pass, once any lane resume_cause judges is on disk
-        why = slanes.resume_cause(p, b, slanes.UNREAD if busy is False else busy)  # T-7110: a park or dead end; T-7153: an orphan
+        hollow = []
+        why = slanes.resume_cause(p, b, slanes.UNREAD if busy is False else busy, hollow)  # T-7110: a park or dead end; T-7153: an orphan
         if not why:
             continue
-        if len(slanes._recoveries(b)) >= slanes.RECOVERIES_MAX:
+        if len(slanes._recoveries(b)) >= slanes.RESUME_CAP:
             _block_capped(p, b.id, why)  # the diagnosis is the task's block; the pool never starts it again
             continue
-        fresh = _set_resume(p, b.id, why)  # the run's _mark_resume counts the take-back, once
+        if hollow:  # T-7797: a dead end that names nothing open: its head is read again once, then resumed with an audit
+            from sampo import lanepilot
+            head = slanes._git_quick(b.meta["lane"], "rev-parse", "HEAD").stdout.strip()
+            if not head:  # the head is not known: nothing is resumed on it (fails closed)
+                continue
+            if b.meta.get("hollow_head") != head:
+                lanepilot.rereview(p, b, head, why)
+                continue
+            why += ("; the lane pilot has read this head again and named no open finding: audit the work at this head "
+                    "against the brief before going on")
+        fresh = _resume_model(p, _set_resume(p, b.id, why))  # the run's _mark_resume counts the take-back, once
         got.append((fresh, fresh.meta["lane"]))
     return got
 
@@ -1477,7 +1500,7 @@ def _kept_lanes(p, skip):
 def _set_resume(p, tid, why):
     """T-7110: a done task whose lane the queue runner takes back is active again, its lane kept (run_kept) and the park
     reason with its findings on the brief for the resumed session's prompt (_prompt). The run's _mark_resume counts the
-    take-back toward lanes.RECOVERIES_MAX (T-7153: an orphan's too), so a lane whose builders keep stopping is blocked."""
+    take-back toward lanes.RESUME_CAP (T-7153: an orphan's too), so a lane whose builders keep stopping is blocked."""
     from sampo import cli
 
     def put(x):
@@ -1489,8 +1512,23 @@ def _set_resume(p, tid, why):
     return c.find_brief(p, tid)
 
 
+def _resume_model(p, b):
+    """T-7797: the resume at lanes.RECOVERIES_MAX recoveries is the last one under the cap (RESUME_CAP): it runs once on
+    lanes.RESUME_MODEL. The brief names it (resume_model) until _routed takes it for that session. Any other brief is
+    returned as it is."""
+    from sampo import cli
+    from sampo import lanes as slanes
+    if len(slanes._recoveries(b)) != slanes.RECOVERIES_MAX or b.meta.get("resume_model"):
+        return b
+
+    def put(x):
+        x.meta["resume_model"] = slanes.RESUME_MODEL
+    cli.mutate(p, b.id, put, "resume_escalate", {"model": slanes.RESUME_MODEL})
+    return c.find_brief(p, b.id)
+
+
 def _block_capped(p, tid, why):
-    """T-7110: a lane the queue runner resumed RECOVERIES_MAX times with the same park or dead end is blocked, its last
+    """T-7110: a lane the queue runner resumed RESUME_CAP times with the same park or dead end is blocked, its last
     reason and findings as the diagnosis (a person or fm task unblock takes it from there)."""
     from sampo import cli
     from sampo import lanes as slanes
@@ -1498,12 +1536,13 @@ def _block_capped(p, tid, why):
     def put(x):
         x.meta["status"] = "blocked"
         x.meta["resume_why"] = why[:600]
-        x.append_log(f"blocked: {why[:400]} (resumed {slanes.RECOVERIES_MAX} times by the queue runner: no more resumes)")
+        x.append_log(f"blocked: {why[:400]} (resumed {slanes.RESUME_CAP} times by the queue runner, the last on "
+                     f"{slanes.RESUME_MODEL}: no more resumes)")
     cli.mutate(p, tid, put, "resume_capped", {"why": why[:200]})
 
 
 def _mark_resume(p, tid, path):
-    """Count a run resume as a lane recovery (capped at lanes.RECOVERIES_MAX) and keep the lane's path on the brief."""
+    """Count a run resume as a lane recovery (capped at lanes.RESUME_CAP) and keep the lane's path on the brief."""
     from sampo import cli
     def mark(x):
         x.meta["recoveries"] = (x.meta.get("recoveries") or []) + [f"run_unfinished@{c.now()}"]
@@ -1867,9 +1906,10 @@ def _run_pool(p, args, models, log, skip, told, fit, n, left, fails=0):
             freed = False
         stuck = freed and not hit and not refused and after.status not in ("blocked", "dropped", "deferred")
         # T-6442: a lane kept with work (a timeout, a stall, a session that stopped early) is resumed in place once per
-        # run, and by later runs, until lanes.RECOVERIES_MAX: the work is not thrown away nor left for a person
+        # run, and by later runs, until lanes.RESUME_CAP (T-7797: the last one on lanes.RESUME_MODEL): the work is not thrown
+        # away nor left for a person
         resume = (not freed and not hit and not refused and tid not in resumed and after.status in ("active", "planned")
-                  and len(slanes._recoveries(after)) < slanes.RECOVERIES_MAX)
+                  and len(slanes._recoveries(after)) < slanes.RESUME_CAP)
         if freed and after.meta.get("run_kept"):
             _mutate_waiting(p, tid, lambda x: x.meta.pop("run_kept", None))
         elif not freed and not resume:

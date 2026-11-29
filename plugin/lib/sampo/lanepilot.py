@@ -2206,6 +2206,22 @@ def _unstamp(p, b, tip, why):
             os.remove(path)
 
 
+def rereview(p, b, tip, why):
+    """T-7797: a dead end with nothing open to fix (no finding, no dirty work, no andon, no postmerge red) is read again at
+    its head before the queue runner resumes a builder on it: the pilot's stamp at `tip` goes (_unstamp), so the next sweep
+    reviews that tip again, and the head is recorded as hollow_head. Once per head: the runner resumes the lane at the same
+    head with an audit instruction. A busy lock leaves the stamp, so nothing is recorded and the next pass asks again."""
+    from sampo import cli
+    _unstamp(p, b, tip, why)
+    if c.find_brief(p, b.id).meta.get("pilot_tip") == tip:  # the stamp stayed (a busy lock): this head is not yet re-read
+        return
+
+    def mark(x):
+        x.meta["hollow_head"] = tip
+    with contextlib.suppress(c.LockTimeout):
+        _busy(cli.mutate, p, b.id, mark, "pilot_rereview", {"tip": tip[:12], "why": c.redact(why)[:200]})
+
+
 DEFERRABLE = ("MEDIUM", "LOW")  # T-6576: the severities a spent pilot files as a follow-up instead of holding the lane
 
 
