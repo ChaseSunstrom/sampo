@@ -9399,6 +9399,10 @@ def lane_bases(b):
     return out
 
 
+NEW_LANE_CLEARS = ("lane_stop", "lane_stop_tip", "postmerge_red", "postmerge_sha", "postmerge_at")  # T-7964: an earlier
+# landing or stop of the task, stale once it gets a new lane: the fix-session gate reads lane_stop 'merged' as landed
+
+
 def finished_lanes(p, briefs, quiet_min=30, fresh=False):
     """T-2038: ids of open tasks whose lane has commits the main checkout's branch lacks, a clean tree and no commit for
     `quiet_min` minutes and no live builder: the work waits on fm lane merge (T-1670 and T-1784 sat for days).

@@ -2432,6 +2432,42 @@ def _shadow(p, b, main):
         pass
 
 
+def _same_repo(lane, main):
+    """T-7964: the lane and main share one git common dir (the same repo), as core.main_worktree asks: a clone that only
+    sits at the lane's folder name is no lane of this repo."""
+    a = (c._git(lane, "rev-parse", "--path-format=absolute", "--git-common-dir", fail=None, timeout=10) or "").strip()
+    m = (c._git(main, "rev-parse", "--path-format=absolute", "--git-common-dir", fail=None, timeout=10) or "").strip()
+    return bool(a and m and os.path.realpath(a) == os.path.realpath(m))
+
+
+def _repair_lane_meta(p, b, main):
+    """T-7964: a task whose lane meta is missing (its lane removed, then made again for the same task at the
+    standard folder, on branch foreman/<id>) gets that lane pinned back before the review, with a story line. The gate
+    then reads the lane as the pilot does. Any other task, folder or branch is left alone: the gate refuses it as before."""
+    from sampo import cli, lanes
+    # the pilot reviews every status but dropped (finished_lanes); a landed task is not reviewed again
+    if b.meta.get("lane") or b.status == "dropped" or str(b.meta.get("lane_stop") or "").startswith("merged"):
+        return b
+    lane = os.path.realpath(os.path.join(os.path.dirname(main), os.path.basename(main) + ".lanes", b.id))
+    if not os.path.isdir(lane):
+        return b
+    branch = (c._git(lane, "branch", "--show-current", fail=None, timeout=10) or "").strip()
+    if branch != f"foreman/{b.id}" or not _same_repo(lane, main) or lanes.landed(main, b):
+        return b
+    # T-7964 review: the pilot reviews a lane only when it has commits trunk lacks (finished_lanes): a folder with no work
+    # of its own is not pinned to the task, so a planned task that never had a lane stays unpinned
+    head = c.git_head(main)
+    ahead = (c._git(lane, "rev-list", "--count", "HEAD", "--not", head, fail=None, timeout=10) or "").strip() if head else ""
+    if ahead in ("", "0"):
+        return b
+
+    def pin(x):
+        x.meta.update(lane=lane, lane_branch=branch)
+        x.append_log(f"lane: {lane} on {branch} (the pilot pinned the lane: its lane meta was missing)")
+    cli.mutate(p, b.id, pin, "lane_repair", {"path": lane, "branch": branch})
+    return cli.need_brief(p, b.id)
+
+
 def pilot(p, tid, main):
     """One lane through the pilot (T-5706). Returns {tid, outcome, lenses, findings, model, seconds, reason}: outcome
     accepted (sampo lane accept took it), changes (a lens reported changes needed, its clean lenses recorded, no
@@ -2441,7 +2477,7 @@ def pilot(p, tid, main):
     from sampo.lanes import _reexec_if_code_changed  # T-6169: a round starts on the code on disk
     _reexec_if_code_changed(p)
     t0 = time.monotonic()
-    b = cli.need_brief(p, tid)
+    b = _repair_lane_meta(p, cli.need_brief(p, tid), main)  # T-7964: a lane the pilot made for this task is pinned back
     res = {"tid": b.id, "outcome": "exception", "lenses": [], "findings": [], "model": "", "seconds": 0.0,
            "reason": ""}
 
@@ -2722,7 +2758,11 @@ def sweep_max():
 
 def _awaiting(p, main):
     """The sweep's list: (task, tip) for each returned lane whose reviewed tip is not its current tip (T-5706 item 3):
-    reviewed at its current tip is done; at an older tip, review again. The tip keys a run (T-6331 round 2)."""
+    reviewed at its current tip is done; at an older tip, review again. The tip keys a run (T-6331 round 2).
+    T-7964: a task whose lane meta is missing gets it pinned back first (_repair_lane_meta), so finished_lanes, which reads
+    the meta, lists it and the sweep pilots it."""
+    for x in c.load_briefs(p):
+        _repair_lane_meta(p, x, main)
     briefs = c.load_briefs(p)
     awaiting = set(lanes.awaiting_merge(p, briefs))
     out = []

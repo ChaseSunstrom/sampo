@@ -5721,7 +5721,8 @@ def _focus_edit(p, target, once, blast=""):
                      f"{'lane ' + p.lane if p.lane else 'the main checkout'}: its start point is now this checkout's "
                      f"(was {target.meta['base'][:9]}); work done in the other is not in this diff")
             target.append_log(shifted)
-        for k in ("base", "base_tree", "paused_tree"):
+        # T-7964: a new checkout's lane is no landing's; a red post-merge mark is trunk's and stays until the landing is fixed
+        for k in ("base", "base_tree", "paused_tree", *(k for k in c.NEW_LANE_CLEARS if not k.startswith("postmerge"))):
             target.meta.pop(k, None)
     if p.lane:  # T-0234 review: the branch it was bound on is the one fm lane rm may delete later
         target.meta.update(lane=p.lane, lane_branch=once("branch", lambda: (c._git(

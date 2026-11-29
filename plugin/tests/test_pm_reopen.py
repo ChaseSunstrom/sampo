@@ -71,6 +71,22 @@ class PmReopen(ForemanTestCase):
         self.assertIn("m.B", b.section("Log"))
         self.assertTrue(c.ledger_events(self.p, ["lane_reopened_by_revert"]))
 
+    def test_a_reopened_task_drops_the_landing_marks_its_revert_undid(self):
+        """T-7964: the revert reopens the task to planned; the earlier landing's 'merged' stop and its tip describe the
+        landing the revert undid, so the fix-session gate would still read it as landed. The reopen drops them; the
+        red mark the revert writes next is about the reverted merge, not the earlier landing."""
+        cli.mutate(self.p, self.tid, lambda x: x.meta.update(lane_stop=f"merged {c.now()}", lane_stop_tip="a" * 40,
+                                                             postmerge_red="x", postmerge_sha="b" * 40,
+                                                             postmerge_at=c.now()), None)
+        sha = self.land("bad.txt", "a\n")
+        slanes.pm_run(self.p, self.repo)
+        self.assertEqual(self.rec(sha)["state"], "reverted")
+        meta = self.brief().meta
+        self.assertEqual(self.brief().status, "planned")
+        self.assertFalse(str(meta.get("lane_stop", "")).startswith("merged"), meta.get("lane_stop"))
+        self.assertNotEqual(meta.get("lane_stop_tip"), "a" * 40, "the earlier landing's tip is gone")
+        self.assertNotEqual(meta.get("postmerge_sha"), "b" * 40, "the earlier landing's red mark is gone")
+
     def test_a_task_that_is_not_done_keeps_its_status_through_a_revert(self):
         self.status("planned")
         sha = self.land("bad.txt", "a\n")

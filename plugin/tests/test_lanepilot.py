@@ -2207,6 +2207,109 @@ class FixAnswerKept(FixSessionCase):
         self.assertLessEqual(len(kept), 2000)
 
 
+class ReopenedLaneRepaired(FixSessionCase):
+    """T-7964: the brief lost its lane meta (a reopened lane, or a lane whose meta was never written). The lane folder
+    is still at <main>.lanes/<id> on foreman/<id>: the pilot repairs the meta for its own lane, then runs the session."""
+
+    def setUp(self):
+        super().setUp()
+        dest = os.path.join(self.repo + ".lanes", self.tid)
+        os.makedirs(self.repo + ".lanes", exist_ok=True)
+        subprocess.run(["git", "-C", self.lane_path, "branch", "-m", f"foreman/{self.tid}"], check=True,
+                       capture_output=True)
+        subprocess.run(["git", "-C", self.repo, "worktree", "move", self.lane_path, dest], check=True,
+                       capture_output=True)
+        self.lane_path = dest
+        p = c.find_project(self.repo)
+        x = c.find_brief(p, self.tid)
+        x.meta.pop("lane", None)
+        x.meta.pop("lane_branch", None)
+        c.save_brief(p, x)
+
+    def test_the_pilot_repairs_the_lane_meta_and_runs_its_fix_session(self):
+        self.assertNotIn("lane", self.brief().meta)
+        r = self.pilot()
+        meta = self.brief().meta
+        self.assertEqual(os.path.realpath(meta.get("lane", "")), os.path.realpath(self.lane_path), r)
+        self.assertEqual(meta.get("lane_branch"), f"foreman/{self.tid}", r)
+        self.assertGreaterEqual(len(self.kinds("fix")), 1, "the fix session runs in the repaired lane")
+
+    def test_the_sweep_lists_the_meta_less_lane_after_the_repair(self):
+        """The repair runs before the sweep's selection (_awaiting), so the meta-less lane is listed and piloted."""
+        p = c.find_project(self.repo)
+        self.assertNotIn("lane", c.find_brief(p, self.tid).meta)
+        listed = lanepilot._awaiting(p, self.repo)
+        ids = [x[0] if isinstance(x, tuple) else getattr(x, "id", x) for x in listed]
+        self.assertIn(self.tid, ids, listed)
+        self.assertEqual(c.find_brief(p, self.tid).meta.get("lane_branch"), f"foreman/{self.tid}")
+
+
+class MetaLessLaneRefused(FixSessionCase):
+    """T-7964 review: _repair_lane_meta pins a meta-less lane only when it is the task's own lane: a folder on another
+    branch, a separate clone at the same name, a folder with no work, a dropped or a landed task and a missing folder are
+    all left unpinned."""
+
+    def strand(self, branch=None, clone=False):
+        """Takes the lane meta away and puts the lane at <main>.lanes/<id>: a worktree moved there, or a clone."""
+        dest = os.path.join(self.repo + ".lanes", self.tid)
+        os.makedirs(self.repo + ".lanes", exist_ok=True)
+        name = branch or f"foreman/{self.tid}"
+        self.lgit("branch", "-m", name)
+        if clone:
+            subprocess.run(["git", "clone", "-q", "-b", name, self.lane_path, dest], check=True, capture_output=True)
+        else:
+            subprocess.run(["git", "-C", self.repo, "worktree", "move", self.lane_path, dest], check=True,
+                           capture_output=True)
+        self.lane_path = dest
+        self.set_meta(lane=None, lane_branch=None)
+
+    def set_meta(self, **kw):
+        p = c.find_project(self.repo)
+        x = c.find_brief(p, self.tid)
+        for k, v in kw.items():
+            if v is None:
+                x.meta.pop(k, None)
+            else:
+                x.meta[k] = v
+        c.save_brief(p, x)
+
+    def repair(self):
+        p = c.find_project(self.repo)
+        lanepilot._repair_lane_meta(p, c.find_brief(p, self.tid), self.repo)
+        return c.find_brief(p, self.tid).meta
+
+    def assertUnpinned(self, meta):
+        self.assertNotIn("lane", meta)
+        self.assertNotIn("lane_branch", meta)
+
+    def test_a_folder_on_another_branch_is_not_pinned(self):
+        self.strand(branch=f"other/{self.tid}")
+        self.assertUnpinned(self.repair())
+
+    def test_a_separate_clone_at_the_lane_name_is_not_pinned(self):
+        self.strand(clone=True)
+        self.assertUnpinned(self.repair())
+
+    def test_a_folder_with_no_work_of_its_own_is_not_pinned(self):
+        self.strand()
+        self.lgit("reset", "-q", "--hard", c.git_head(self.repo))
+        self.assertUnpinned(self.repair())
+
+    def test_a_dropped_task_is_not_pinned(self):
+        self.strand()
+        self.set_meta(status="dropped")
+        self.assertUnpinned(self.repair())
+
+    def test_a_landed_task_is_not_pinned(self):
+        self.strand()
+        self.set_meta(lane_stop=f"merged {c.now()}")
+        self.assertUnpinned(self.repair())
+
+    def test_a_missing_lane_folder_is_not_pinned(self):
+        self.set_meta(lane=None, lane_branch=None)  # no folder at <main>.lanes/<id>: nothing to pin
+        self.assertUnpinned(self.repair())
+
+
 class PycacheNotPlanted(FixSessionCase):
     """T-6194: bytecode Python writes in the lane is lane scratch. The pilot deletes __pycache__ before the git-ignored
     snapshot and after the session, the session runs with PYTHONDONTWRITEBYTECODE=1, and any other git-ignored file

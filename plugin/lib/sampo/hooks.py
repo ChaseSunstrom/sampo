@@ -5943,9 +5943,9 @@ def _drive_lane_brief(p):
     Known residual (not closed here): a headless builder that cd's into a done lane and sets the marker itself passes this
     gate; closing it needs a pilot-issued token or a fix window recorded by the pilot, a design change, not a patch.
     T-7309: the pilot also reviews and fixes a lane whose task is blocked (the runner's recovery cap, or the pilot's own
-    give-up on a park), so blocked passes as done does. Only those two: an active or verifying task is the lane's active
-    task already (active_brief), a planned one gets a builder run rather than a fix round, and a captured, deferred,
-    dropped or unknown one has no built work for one. A task the user blocked passes too: the gate trusts the pilot
+    give-up on a park), so blocked passes as done does. T-7964: and planned, deferred and captured, the statuses the pilot
+    reviews (DRIVE_LANE_STATUSES); an active or verifying task is the lane's active task already (active_brief), and a
+    dropped or unknown one is none of the pilot's. A task the user blocked passes too: the gate trusts the pilot
     marker for it as for a done task (the residual above, which the pilot-issued token closes for both)."""
     tid, lane = os.environ.get("FOREMAN_DRIVE_TASK"), getattr(p, "lane", None)
     if not tid or not lane or not c.headless_pilot():
@@ -5953,10 +5953,19 @@ def _drive_lane_brief(p):
     if c.headless_lane() != os.path.realpath(lane):
         return None
     b = c.find_brief(p, tid)
-    if (not b or b.status not in ("done", "blocked") or b.meta.get("lane") != lane
+    if (not b or b.status not in DRIVE_LANE_STATUSES or b.meta.get("lane") != lane
             or str(b.meta.get("lane_stop") or "").startswith("merged")):
         return None
+    from sampo import lanes as slanes
+    main = c.main_worktree(os.path.realpath(lane))  # T-7964 (T-5861): a stacked lane's merge landed it with no lane_stop
+    if not main or slanes.landed(main, b):
+        return None
     return b
+
+
+# T-7964 (T-7788): the statuses the lane pilot reviews (core.finished_lanes: any open task whose lane has commits) and so
+# runs a fix session for; a dropped or unknown task is none of them
+DRIVE_LANE_STATUSES = ("done", "blocked", "planned", "deferred", "captured")
 
 
 def _guard_ctx(pl, fmguard, lanes=()):

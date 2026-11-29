@@ -1130,6 +1130,8 @@ def _new_lane(p, b, main, branch, spike=False):
             x.meta["lane_spike"] = True
         for k in ("base", "base_tree", "paused_tree", "lane_started"):  # the start point is restamped below, if git gave one
             x.meta.pop(k, None)
+        for k in c.NEW_LANE_CLEARS:  # T-7964: a reopened task's earlier landing (lane_stop 'merged') is not this lane's
+            x.meta.pop(k, None)
         if start_ok:
             x.meta.update(base=start, base_tree=start_tree)  # T-7390: focus keeps these (a repeat focus takes none)
         x.append_log(f"lane: {path} on {branch}")
@@ -1706,6 +1708,17 @@ def _stop(b):
     ts, _, arg = rest.partition(" ")
     at = c.parse_ts(ts)
     return (kind, at.timestamp(), arg.strip()) if at else (None, 0.0, "")
+
+
+def landed(main, b):
+    """T-7964 (T-5861): whether the task's lane is in trunk. Its last merge left 'merged', or its reviewed tip (reviewed_tip)
+    is the lane branch's tip and that tip is an ancestor of main's HEAD: a stacked lane's merge carried it, with no lane_stop
+    of its own. The tip must be the reviewed one: a fresh lane's tip (its base) is on trunk as well. Asked of the main
+    checkout `main`; a lane with no branch or no tip is not landed. train's merged() is this with the lane meta required."""
+    t = _git(main, "rev-parse", "--verify", "-q", f"{b.meta.get('lane_branch') or 'foreman/' + b.id}^{{commit}}").stdout.strip()
+    if not t or not (_stop(b)[0] == "merged" or b.meta.get("reviewed_tip") == t):
+        return False
+    return not _git(main, "merge-base", "--is-ancestor", t, "HEAD").returncode
 
 
 def _recoveries(b):
@@ -9466,6 +9479,8 @@ def _pm_reopen(p, main, sha, why):
                 unsure.append(again is None)
                 return False
             x.meta["status"] = "planned"
+            for k in c.NEW_LANE_CLEARS:  # T-7964: the landing its revert undid is not the feature's any more
+                x.meta.pop(k, None)
             x.append_log(note)
             return True
         _, did = cli.mutate(p, tid, reopen, "lane_reopened_by_revert", {"sha": sha, "why": c.fit(c.plain(why), 200)})

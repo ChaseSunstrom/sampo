@@ -4409,8 +4409,9 @@ class DriveTaskLane(HookCase):  # T-6521: the lane pilot's fix session edits its
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
         self.assertEqual(self.status(tid), "blocked", "no focus: the session leaves the task's status alone")
         pj = self.project()
-        for status, meta in (("blocked", {"lane_stop": f"merged {c.now()}"}), ("captured", {}), ("deferred", {}),
-                             ("bogus", {})):  # landed, or no built work for a fix round: the gate widens no further
+        for status, meta in (("blocked", {"lane_stop": f"merged {c.now()}"}), ("bogus", {}), ("dropped", {})):
+            # landed, or a status the pilot never reviews: the gate widens no further (T-7964: planned, deferred and
+            # captured are the pilot's own, see the tests below)
             b = c.find_brief(pj, tid)
             b.meta.pop("lane_stop", None)
             b.meta.update({"status": status, **meta})
@@ -4418,6 +4419,73 @@ class DriveTaskLane(HookCase):  # T-6521: the lane pilot's fix session edits its
             p = self.edit(os.path.join(lane, "x.py"), self.pilot(tid, lane), lane)
             self.assertEqual(p.returncode, 2, (status, meta, p.stdout + p.stderr))
             self.assertIn("no active task", p.stdout, status)
+
+    def test_drive_task_lane_a_planned_task_lets_the_pilots_fix_session_edit_its_lane(self):
+        """T-7964 (T-7788): a planned task whose lane has commits is one the pilot reviews (finished_lanes), so its fix
+        session edits the lane; the gate's status set follows the pilot's."""
+        tid, lane = self.lane_task(status="planned")
+        p = self.edit(os.path.join(lane, "x.py"), self.pilot(tid, lane), lane)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+
+    def test_drive_task_lane_a_deferred_task_lets_the_pilots_fix_session_edit_its_lane(self):
+        """T-7964 (T-7788): a deferred task whose lane has commits is reviewed by the pilot, so its fix session edits it."""
+        tid, lane = self.lane_task(status="deferred")
+        p = self.edit(os.path.join(lane, "x.py"), self.pilot(tid, lane), lane)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+
+    def test_drive_task_lane_a_captured_task_lets_the_pilots_fix_session_edit_its_lane(self):
+        """T-7964 (T-7788): a captured task whose lane has commits is reviewed by the pilot, so its fix session edits it."""
+        tid, lane = self.lane_task(status="captured")
+        p = self.edit(os.path.join(lane, "x.py"), self.pilot(tid, lane), lane)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+
+    def test_drive_task_a_stacked_landing_with_no_lane_stop_is_refused(self):
+        """T-7964 (T-5861): a stacked lane's merge carried the task's reviewed tip to trunk, and no lane_stop says so: the
+        task is landed (lanes.landed, as train reads it), so the pilot's fix session is refused there. Before the merge
+        the same reviewed lane is still open and its session edits it."""
+        tid, lane = self.lane_task(status="blocked")
+        git = ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-C", lane]
+        subprocess.run([*git, "add", "x.py"], check=True, capture_output=True)
+        subprocess.run([*git, "commit", "-q", "-m", "the lane's work"], check=True, capture_output=True)
+        tip = subprocess.run([*git, "rev-parse", "HEAD"], check=True, capture_output=True, text=True).stdout.strip()
+        pj = self.project()
+        b = c.find_brief(pj, tid)
+        b.meta.update(reviewed_tip=tip)
+        c.save_brief(pj, b)
+        p = self.edit(os.path.join(lane, "x.py"), self.pilot(tid, lane), lane)
+        self.assertEqual(p.returncode, 0, "not yet on trunk: the open reviewed lane is edited " + p.stdout + p.stderr)
+        subprocess.run(["git", "-C", self.repo, "-c", "user.name=t", "-c", "user.email=t@t", "merge", "-q", "--no-ff",
+                        "-m", "stacked", f"foreman/{tid}"], check=True, capture_output=True)
+        p = self.edit(os.path.join(lane, "x.py"), self.pilot(tid, lane), lane)
+        self.assertEqual(p.returncode, 2, p.stdout + p.stderr)
+        self.assertIn("no active task", p.stdout)
+
+    def test_drive_task_reopened_into_a_new_lane_carries_no_earlier_landing(self):
+        """T-7964: a task landed in an old lane (lane_stop 'merged', a red post-merge mark) is reopened: its old lane is
+        removed, and focus in a new lane clears the stop and its tip. The red post-merge mark is trunk's and stays (review).
+        The pilot's fix session then edits the new lane; before the fix the stale 'merged' stop refused it."""
+        tid, old_lane = self.lane_task(status="done", lane_stop=f"merged {c.now()}", lane_stop_tip="a" * 40,
+                                       postmerge_red="x", postmerge_sha="b" * 40, postmerge_at=c.now())
+        pj = self.project()
+        b = c.find_brief(pj, tid)
+        b.meta.pop("lane", None)  # the old lane's folder is removed
+        b.meta["status"] = "planned"  # reopened: focus refuses a done task
+        c.save_brief(pj, b)
+        lane = os.path.join(self.repo + ".lanes", tid + "-again")
+        subprocess.run(["git", "-C", self.repo, "worktree", "add", "-q", "-b", f"foreman/{tid}-again", lane], check=True)
+        self.fm("focus", tid, cwd=lane)
+        meta = c.find_brief(self.project(), tid).meta
+        for k in ("lane_stop", "lane_stop_tip"):
+            self.assertNotIn(k, meta, k)
+        for k in ("postmerge_red", "postmerge_sha", "postmerge_at"):
+            self.assertIn(k, meta, f"{k} stays: the landing it marks is still on trunk")
+        b = c.find_brief(self.project(), tid)
+        b.meta["status"] = "done"  # the pilot reviews it again: finished, in its new lane
+        c.save_brief(self.project(), b)
+        with open(os.path.join(lane, "x.py"), "w") as f:
+            f.write("x = 1\n")
+        p = self.edit(os.path.join(lane, "x.py"), self.pilot(tid, lane), lane)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
 
     def test_drive_task_lane_an_active_unfocused_task_lets_its_fix_session_edit_its_lane(self):
         """T-7309 criterion: an active task the pilot's session never focused is the lane's active task already, so the
