@@ -5919,8 +5919,14 @@ _REFUSAL_NOISE = re.compile(r"^(?:T-\d+ not finished, nothing ran: \d+ things? m
                             r"follow-up|running the lane's own plugin at .*)$")
 
 
+def _gap_text(gap):
+    """T-7985: a gap's text, whitespace squeezed and one leading list number dropped: a close's refusal numbers its gaps
+    ('1. docs impact missing: ...'), _close_gaps does not."""
+    return re.sub(r"^\d+\.\s+", "", " ".join(str(gap).split()), count=1)
+
+
 def _draftable(gap):
-    return bool(_DRAFTABLE.match(" ".join(str(gap).split())))
+    return bool(_DRAFTABLE.match(_gap_text(gap)))
 
 
 def _all_draftable(reason):
@@ -5964,7 +5970,7 @@ def _lands_drafts(gap, path, base):
     where _drafts can read the lane's commits. Accept and the land's pre-train note say a gap only when this is False."""
     if not _draftable(gap):
         return False
-    return not str(gap).startswith("docs impact") or _docs_readable(path, base)
+    return not _gap_text(gap).startswith("docs impact") or _docs_readable(path, base)
 
 
 def _drafts(path, base, text, argv):

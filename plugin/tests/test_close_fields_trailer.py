@@ -340,6 +340,7 @@ class DraftedCloseLines(LaneTrailerWalk):
         path = self.commits(FIX)
         base = self.rev(path, "HEAD")
         self.assertTrue(train._lands_drafts(self.GAP, path, base))
+        self.assertTrue(train._lands_drafts(self.GAP.split(". ", 1)[1], path, base), "_close_gaps' unnumbered form counts too")  # T-7985
         self.assertFalse(train._lands_drafts(self.GAP, os.path.join(self.tmp, "gone"), base), "no lane folder to read")
         self.assertFalse(train._lands_drafts(self.GAP, path, "not-a-commit"), "a base that is not a commit id")
         self.assertTrue(train._lands_drafts("lesson missing: --lesson \"<x>\"", "", ""), "a lesson needs no lane to read")
