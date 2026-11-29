@@ -10,6 +10,7 @@
 - **Moons at scale.** `sampo moons grow` fills a grid of 10,000 candidate moons, and a cheap-first funnel (dedupe, kill test, tier, novelty) and families cut them down to the few worth a moon page.
 
 ### Everything else
+- FIX: a file lease never blocks a lane from resolving its own merge conflict: an edit to a file unmerged in the editing worktree's index passes, and takes no lease (T-8101).
 - take back only a machine cap block (_capped), never a guard park; read cwds again before the worktree goes (T-8072).
 - FIX: the fill names the repo's own runners, takes loosely worded dissent, retries the cold read, and shares big files with passed heads (T-8057).
 - only evidence/prove flags that run nothing, with a number or id value, keep the reads-only waiver (--bench, --same, --run-file, abbreviations, command-shaped values void it) (T-8041).
