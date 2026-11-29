@@ -2410,5 +2410,66 @@ class UnpackedRefusalMemory(LandCase):
             self.assertIsNone(train._refused_before(self.brief(d), tip), "a changed brief retries at once")
 
 
+MODF ="def f(x):\n    return x + 1\n"
+
+
+class LeasedAtMerge(LandCase):  # T-3178: a lane's merge over a symbol another lane's builder leases is refused, not merged
+    def lease(self, rel, sym, task, by="scope"):
+        from sampo import bus
+        p = c.find_project(self.repo)
+        with self.in_project():
+            with c.lock(bus._dir()):
+                data = bus._leases()
+                bus._claim(data, p, "sess-other", task, rel, sym, 600, by=by)
+                bus._write_leases(data)
+
+    def test_a_merge_over_a_symbol_another_lane_leases_is_refused_naming_the_holder(self):
+        tid = self.lane(1, "mod.py", text=MODF, checked=False)
+        self.lease("mod.py", "f", "T-OTHER")
+        r = self.fm("lane", "merge", tid, check=False)
+        out = r.stdout + r.stderr
+        self.assertNotEqual(r.returncode, 0, out)
+        self.assertIn("T-OTHER", out, "the refusal names the lane that holds the lease")
+        self.assertFalse(os.path.exists(os.path.join(self.repo, "mod.py")), "nothing merged")
+
+    def test_a_lease_on_another_symbol_of_the_file_does_not_refuse_the_merge(self):
+        tid = self.lane(1, "mod.py", text=MODF, checked=False)
+        self.lease("mod.py", "g", "T-OTHER")
+        r = self.fm("lane", "merge", tid, check=False)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertTrue(os.path.exists(os.path.join(self.repo, "mod.py")))
+
+    def test_the_lanes_own_task_lease_does_not_refuse_its_merge(self):
+        tid = self.lane(1, "mod.py", text=MODF, checked=False)
+        self.lease("mod.py", "f", tid)
+        r = self.fm("lane", "merge", tid, check=False)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertTrue(os.path.exists(os.path.join(self.repo, "mod.py")))
+
+
+class LaneFinishAllFiles(LandCase):  # T-4001: a lane's finish --commit commits every changed file of its task, not 3 of 8
+    def test_a_lane_finish_commits_all_eight_changed_files(self):
+        # the lane's worktree is its own: files it wrote before the focus (the lane's setup) are its work too, not the
+        # user's, so finish takes the lane's whole diff; 5 written before the focus and 3 after make 8
+        path = os.path.join(self.tmp, "lane1")
+        subprocess.run(["git", "-C", self.repo, "worktree", "add", "-q", "-b", "foreman/lane1", path], check=True)
+        before = [f"pre{i}.py" for i in range(5)]
+        for n in before:
+            with open(os.path.join(path, n), "w") as f:
+                f.write("x = 0\n")
+        tid = first(self.fm("task", "new", "Lane 1", "--type", "FEATURE", "--tier", "S", "--ac", "ok :: true",
+                            "--step", "s", "--json", "--focus", cwd=path).stdout)["id"]
+        after = [f"post{i}.py" for i in range(3)]  # written after the focus, the way a builder's shell edits land
+        for n in after:
+            with open(os.path.join(path, n), "w") as f:
+                f.write("x = 1\n")
+        r = self.fm("task", "finish", tid, "--audit", "self", "--run", "true", "--commit", "Lane work",
+                    "--changelog", "Lane work", cwd=path)
+        committed = subprocess.run(["git", "-C", path, "show", "--name-only", "--format=", "HEAD"],
+                                   capture_output=True, text=True, check=True).stdout.split()
+        self.assertEqual(sorted(f for f in committed if f.endswith(".py")), sorted(before + after), r.stdout + r.stderr)
+        status = subprocess.run(["git", "-C", path, "status", "--porcelain"], capture_output=True, text=True).stdout
+        self.assertEqual(status.strip(), "", "no changed file of the task is left uncommitted")
+
 if __name__ == "__main__":
     unittest.main()

@@ -1097,5 +1097,51 @@ class DependencyMergedBig(BigBase):  # T-6105: a big child waits on an outside d
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
 
 
+class DirtyDepNotStacked(LandCase):
+    """T-6555: a dependency whose lane task closed done with its work uncommitted is no met dependency: stack_base never
+    stacks a task onto that lane's tip while the lane has uncommitted files (T-5285 had 3 such files and T-5287 was focused
+    on a base without that code). A clean returned dependency still stacks."""
+
+    def dependency(self, dirty):
+        dep = self.lane(1, "dep.py", checked=False)
+        p = c.find_project(self.repo)
+        b = c.find_brief(p, dep)
+        b.meta["builder_returned"] = c.now()  # the builder's return, as its SubagentStop marks it (T-3145)
+        b.meta["status"] = "done"  # closed done, as the T-5285 lane was
+        c.save_brief(p, b)
+        if dirty:
+            with open(os.path.join(self.tmp, "lane1", "wip.py"), "w") as f:
+                f.write("x = 1\n")
+        return dep
+
+    def stack_of(self, dep):
+        p = c.find_project(self.repo)
+        child = self.lane(2, "child.py", checked=False)
+        self.fm("task", "set", child, f"depends_on={dep}")
+        b = c.find_brief(p, child)
+        return lanes.stack_base(p, b, c.load_briefs(p))
+
+    def test_a_dependency_with_uncommitted_lane_files_is_not_stacked_on(self):
+        dep = self.dependency(dirty=True)
+        sb = self.stack_of(dep)
+        self.assertIsNone(sb.stack, sb)
+        self.assertIn(dep, sb.building, sb)
+
+    def test_a_clean_returned_dependency_is_still_stacked_on(self):
+        dep = self.dependency(dirty=False)
+        sb = self.stack_of(dep)
+        self.assertIsNotNone(sb.stack, sb)
+        self.assertEqual(sb.stack[0], dep)
+
+    def test_a_dropped_dependency_with_uncommitted_files_holds_nothing(self):
+        dep = self.dependency(dirty=True)
+        p = c.find_project(self.repo)
+        b = c.find_brief(p, dep)
+        b.meta["status"] = "dropped"  # dropped work is never going to land: its dirty lane holds no dependent as building
+        c.save_brief(p, b)
+        sb = self.stack_of(dep)
+        self.assertNotIn(dep, sb.building, sb)
+
+
 if __name__ == "__main__":
     unittest.main()

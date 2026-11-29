@@ -1062,6 +1062,22 @@ def _andon_off(wt, b, before, ident, log):
     return False
 
 
+def _lease_clashed(p, b, wt, tip, log):
+    """T-3178: True (the lane left out, named in `log`) when the lane's change lands in a symbol another lane's builder
+    leases. lanes.merge refuses that clash; the train judges the same lanes, so it leaves them out the same way."""
+    from sampo import lanes as slanes
+    files = [f for f in _git(wt, "diff", "--name-only", "--no-renames", f"HEAD...{tip}").stdout.split("\n") if f]
+    if not files:
+        return False
+    funcs = slanes.functions_changed(_git(wt, "diff", "-U0", "--no-renames", "--no-ext-diff", "--no-textconv",
+                                          f"HEAD...{tip}").stdout)
+    clashes = slanes._lease_clashes(p, b, files, funcs)
+    if clashes:
+        log.append((b.id, f"its change lands in {c.joinmore(clashes, 5)}, which another lane's builder leases: wait for "
+                          f"that lane to land or return, then the train takes it"))
+    return bool(clashes)
+
+
 def _merge_in(wt, b, tip, log, kept=None, moved=None, p=None):
     """Merge `tip` into the scratch tree; a conflict is aborted and logged (id, files). The new head sha or None.
     T-4375: a conflict only in docs/map/*.md entries is resolved keeping both sides' lines, the files recorded in
@@ -1081,6 +1097,8 @@ def _merge_in(wt, b, tip, log, kept=None, moved=None, p=None):
         kept.pop(b.id, None)
         kept.pop(b.id + UNION_KEY, None)
     before = _git(wt, "rev-parse", "HEAD").stdout.strip()
+    if p is not None and _lease_clashed(p, b, wt, tip, log):  # T-3178: the train merges nothing lanes.merge would refuse
+        return None
     r = _git(wt, *ident, "merge", "--no-ff", "-m", msg, tip)
     if not r.returncode:
         if _twins_in_merge(wt, before, tip):  # T-6754: a clean merge can still list a module twice

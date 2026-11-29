@@ -59,16 +59,32 @@ def _task_of_lane(briefs, path):
     return None
 
 
+_BRIEFS_MEMO = {}  # T-6339: tasks folder -> (its stamp, its briefs), reused while the folder is unchanged and settled
+
+
+def _briefs_now(p):
+    """T-6339: c.load_briefs(p), reused while the tasks folder's stamp is unchanged and settled (a brief written since moves
+    the folder's times: core's writer renames each one in). Read-only callers only: the list is shared."""
+    tdir = os.path.join(p.dir, "tasks")
+    key, settled = c._folder_stamp(tdir)
+    if settled and _BRIEFS_MEMO.get(tdir, (None,))[0] == key:
+        return _BRIEFS_MEMO[tdir][1]
+    briefs = c.load_briefs(p)
+    if settled:
+        _BRIEFS_MEMO[tdir] = (key, briefs)
+    return briefs
+
+
 def _own_task(p, path):
     """T-6238: the task a fix session may edit under: its own lane's task, and only where that lane holds path. The lane is
     core.headless_lane() for a pilot (the marker, a lane its pinned project owns, read from the lane's .git file), or the
     session's own lane (p.lane) for any other session in a lane. Another task's session, or a main session in no lane,
-    owns none: the leases on path hold it. One brief read per call. No return gate: a lease of the task never holds
-    against a session working the task's lane (the request), live builder or not."""
+    owns none: the leases on path hold it. The briefs come from _briefs_now (T-6339). No return gate: a lease of the task
+    never holds against a session working the task's lane (the request), live builder or not."""
     lane = (c.headless_lane() if c.headless_pilot() else None) or p.lane
     if not lane:
         return None
-    briefs = c.load_briefs(p)
+    briefs = _briefs_now(p)
     mine = _task_of_lane(briefs, lane)
     if not mine or mine != _task_of_lane(briefs, path):
         return None
@@ -547,10 +563,13 @@ def _builder_caller(p, briefs):
     lane, so its takes stay theirs."""
     if c.headless_pilot():
         return True
-    try:
-        here = getattr(c.find_project(os.getcwd()), "lane", None)
-    except OSError:
-        here = None
+    # the lane of the project it was handed (a lane's own Project), else the caller's folder's lane
+    here = getattr(p, "lane", None)
+    if not here:
+        try:
+            here = getattr(c.find_project(os.getcwd()), "lane", None)
+        except OSError:
+            here = None
     if here:
         want = os.path.realpath(here)
         if any(b.meta.get("lane") and os.path.realpath(str(b.meta.get("lane"))) == want for b in briefs):
@@ -575,6 +594,11 @@ def after_edit(pl, p, path):
     with c.lock(_dir()):  # T-6238: the return's mark precedes its release, which takes this lock: read the mark under it
         briefs = c.load_briefs(p)
         act = c.active_brief(briefs, p.lane)
+        # T-3905: the lane the edited file sits in names its task, whoever's session edits it: a main session's edit in a
+        # lane worktree is credited to that lane's task, not to the focused task of the main checkout
+        lane_tid = _task_of_lane(briefs, path)
+        if lane_tid and (act is None or act.id != lane_tid):
+            act = next((b for b in briefs if b.id == lane_tid), None)
         # T-6238: a lane whose brief is not active (blocked, deferred, open) leases its edit under that brief's task, so its
         # return drops it; a closed brief's lane takes none (its successor's, or none); a plain linked worktree that no brief
         # names as its lane leases its edit as a main session does
@@ -584,17 +608,19 @@ def after_edit(pl, p, path):
                                           for b in briefs):
             tid = _task_of_lane(briefs, p.lane)
             task = next((b for b in briefs if b.id == tid), None)
-            if task is None:
-                return
-        # T-6238: a returned task's lane takes no lease from any session (nothing renews the return's release); an edit
+        # T-6339: an edit with no task (no active brief, no lane task) takes no lease, so no lease sits under task None
+        if task is None:
+            return
+        # T-6238 review: a returned task's lane takes no lease from any session (nothing renews the return's release); an edit
         # outside that lane (a main session after a refocus) is leased under the task as any edit is
-        if task and task.meta.get("builder_returned") and _task_of_lane(briefs, path) == task.id:
+        if task.meta.get("builder_returned") and _task_of_lane(briefs, path) == task.id:
             return
         data = _leases()
         # T-6238: a lane's edit is tagged "edit" (its return drops it); a main checkout's edit under the focused task is the
         # person's, tagged "take" (its return keeps it, and it replaces a builder's tag on the same key: _claim)
         for n in names:
-            _claim(data, p, sid, task.id if task else None, rel, n, LEASE_S, by="edit" if task and p.lane else "take")
+            _claim(data, p, sid, task.id, rel, n, LEASE_S,
+                   by="edit" if (p.lane or lane_tid) else "take")
         _write_leases(data)
 
 
@@ -672,6 +698,8 @@ def preclaim(p, task_id, files, seconds=LEASE_S):
     with c.lock(_dir()):
         data = _leases()
         for f in files:
+            if _big_whole(os.path.join(p.root, f)):  # T-3941: a whole file over LEASE_WHOLE_MAX lines is no pre-claim
+                continue
             held = claim_overlaps(p, f, "*", me, data=data)
             if held:
                 skipped.append((f, _who(held[0])))
@@ -742,7 +770,9 @@ def take_scope(p, task_id, targets, seconds=LEASE_S, me=None):
         data = _leases()
         for f, sym in targets:
             name = f if sym == "*" else f"{f}::{sym}"
-            busy = [v for v in data.values() if v["project"] == p.slug and v["file"] == f
+            if sym == "*" and _big_whole(os.path.join(p.root, f)):  # T-3941: a whole file over LEASE_WHOLE_MAX lines is no take
+                continue  # (the manual take refuses it too without --whole): its functions stay free for the other lanes
+            busy =[v for v in data.values() if v["project"] == p.slug and v["file"] == f
                     and v["session"] != f"lane-{task_id}" and (v["symbol"] == sym or "*" in (sym, v["symbol"]))
                     and (v["session"] != me or (v.get("task") and v["task"] != task_id))]
             if busy:

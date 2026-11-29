@@ -3581,6 +3581,44 @@ def _leak_error(b, leaks, dry):
             + ("." if dry else f" (sampo task finish {b.id} --commit \"<message>\" retries it)."))
 
 
+@contextlib.contextmanager
+def _trunk_turn(p):
+    """T-6500: a trunk commit of finish waits for a running train's lock (lanes.TRUNK_WAIT_S at most), so it never moves
+    foreman/build under the train (T-6496 voided a 54-lane train). A close that already holds the lock (its CLOSE_MARK
+    names this process) does not wait on itself. A train that outlasts the wait refuses the commit: nothing is committed."""
+    from sampo import lanes as slanes
+    if p.lane:  # a lane's commit lands on its own branch (git -C the lane), never on foreman/build: nothing to wait for
+        yield
+        return
+    try:
+        with open(os.path.join(p.dir, "train", slanes.CLOSE_MARK)) as f:
+            # the close's own `task finish` is a child of the closing process, which holds the lock for it (train.py
+            # _commit_close runs it with _sampo, a direct child): its parent's pid in the mark is its own close too
+            own = f.read().strip() in (str(os.getpid()), str(os.getppid()))
+    except OSError:
+        own = False
+    with contextlib.ExitStack() as st:
+        if not own:
+            try:
+                st.enter_context(slanes.train_lock(p))
+            except c.LockTimeout:
+                raise UsageError(_trunk_held_by(p, slanes.TRUNK_WAIT_S))
+        yield
+
+
+def _trunk_held_by(p, waited):
+    """T-5307: the refusal names the train holding trunk (its pid, its lanes) and how long its gate has run, from the
+    train's running record (train.train_hold); without a live record it says only that a train holds trunk."""
+    from sampo import train as _train
+    hold = _train.train_hold(p)
+    tail = "nothing was committed; run the finish again when the train is done"
+    if not hold:
+        return f"a train holds trunk (waited {waited:.0f}s): {tail}"
+    lanes = ", ".join(map(str, hold["lanes"])) or "none named"
+    return (f"a train holds trunk (pid {hold['pid']}, lanes {lanes}; its gate has run {hold['held']:.0f}s; "
+            f"waited {waited:.0f}s): {tail}")
+
+
 def _commit_task(p, b, message, dry=False, stack=False, check=None, with_=None):
     """T-0129: commit what this task changed (from its focus snapshot), only after it closed: a refused close commits
     nothing, and work from before the task stays out. A synced .sampo/ mirror goes with it. dry (T-0720): only the
@@ -3607,7 +3645,8 @@ def _commit_task(p, b, message, dry=False, stack=False, check=None, with_=None):
     if theirs and not dry:
         print(f"{b.id}: left out {len(theirs)} file(s) only other tasks edited: {', '.join(theirs[:8])}")
     # T-1169: a file dirty before the focus is the user's own work unless finish --with names it
-    dirty, wanted = _dirty_at_focus(p, b), {_rel(p, w) for w in with_ or []}
+    # T-4001: a lane's worktree is its builder's own, so what it held before the focus is the task's too (the whole diff)
+    dirty, wanted = (set() if p.lane else _dirty_at_focus(p, b)), {_rel(p, w) for w in with_ or []}
     users = [f for f in files if f in dirty and f not in wanted]
     files = [f for f in files if f not in users]
     if users and not dry:
@@ -3618,8 +3657,21 @@ def _commit_task(p, b, message, dry=False, stack=False, check=None, with_=None):
     st = c._git(p.root, "status", "--porcelain", "-z", "-uall", "--no-renames", timeout=30)
     rest = [f for f in (e[3:] for e in st.split("\0") if len(e) > 3)
             if f not in files and f not in theirs and f not in users and not f.startswith(c.MIRROR_DIRS)]
-    files += [f for f in rest if f in wanted]
-    rest = [f for f in rest if f not in wanted]
+    lane_own = [f for f in rest if p.lane and f not in wanted]  # T-6620: named below, as the lane's own work it never changed
+    files += [f for f in rest if f in wanted or p.lane]  # T-4001: a lane's uncommitted files are its own work
+    rest = [f for f in rest if f not in wanted and not p.lane]
+    # T-3905: a file this task didn't change but the index already holds would stay staged after the close; refuse
+    # (the dry check runs before the close, so the task stays open) instead of closing with it left
+    # T-6620: the files left out for another task or as already uncommitted at focus count too: staged, they stay staged
+    staged = {e[3:] for e in st.split("\0") if len(e) > 3 and e[0] not in " ?"}
+    staged_rest = [f for f in rest + theirs + users if f in staged]
+    if staged_rest:
+        raise UsageError(f"{b.id}: {len(staged_rest)} staged file(s) it didn't change: {', '.join(staged_rest[:8])}"
+                         f"{' …' if len(staged_rest) > 8 else ''}: unstage them (git reset -q -- FILE) or commit them "
+                         f"with --with FILE; nothing was committed")
+    if lane_own and not dry:
+        print(f"{b.id}: committed {len(lane_own)} uncommitted file(s) of its lane it didn't change: "
+              f"{', '.join(lane_own[:8])}{' …' if len(lane_own) > 8 else ''}")
     if rest and not dry:
         print(f"{b.id}: left out {len(rest)} uncommitted file(s) it didn't change: {', '.join(rest[:8])}"
               f"{' …' if len(rest) > 8 else ''} (sampo task finish {b.id} --commit ... --with FILE commits one)")
@@ -3684,24 +3736,6 @@ def _commit_task(p, b, message, dry=False, stack=False, check=None, with_=None):
         if leaks != "skip" and (leaks is None or leaks):
             raise UsageError(_leak_error(b, leaks, True))
         return
-    add = run("add", "-A", "--", *addable) if addable else subprocess.CompletedProcess([], 0, "", "")
-    if add.returncode == 0:  # T-0132: nothing that looks like a credential goes into a commit Foreman makes
-        from sampo import secrets
-        leaks = secrets.staged_leaks(p.root, files)
-        if leaks is None or leaks:
-            subprocess.run([*git, "reset", "-q", "--", *files], capture_output=True)
-            raise UsageError(_leak_error(b, leaks, False))
-    if add.returncode == 0 and not subprocess.run([*git, "diff", "--cached", "--quiet", "--", *files]).returncode:
-        print(f"{b.id}: nothing to commit (its files are as committed already).")  # T-0738: not a blank failure
-        return
-    if stack:  # T-0710: one commit per step group, each checked alone
-        from sampo import stack as sstack
-        subprocess.run([*git, "reset", "-q", "--", *files], capture_output=True)  # the stack builds its own index
-        try:
-            print("\n".join(sstack.commit(p, b, files, message, check)))
-        except ValueError as e:
-            raise UsageError(f"{b.id} is done, but the stack wasn't committed: {e}")
-        return
     trailer = [] if "Sampo-Task:" in message or "Foreman-Task:" in message else [
         "--trailer", f"{c.TRAILER}: {b.id}"]  # fm why reads it
     try:  # T-2392: a task the unproven rollup holds names its kinds in the commit, where a reader of the history sees it
@@ -3710,8 +3744,34 @@ def _commit_task(p, b, message, dry=False, stack=False, check=None, with_=None):
         kinds = []
     if kinds and "Unproven:" not in message:
         trailer += ["--trailer", f"Unproven: {', '.join(kinds)}"]
-    # only the task's files (and so only what was scanned), whatever else was staged before (T-0132 review)
-    done = add.returncode == 0 and run("commit", "-q", "-m", message, *trailer, "--", *files)
+    # T-6500, T-3591: the trunk moves only when no train runs beside it, and the credential scan reads the index that the
+    # commit takes: both under the lock, so a train's wait can't let other files get staged between scan and commit
+    try:
+        with _trunk_turn(p):
+            add = run("add", "-A", "--", *addable) if addable else subprocess.CompletedProcess([], 0, "", "")
+            if add.returncode == 0:  # T-0132: nothing that looks like a credential goes into a commit Foreman makes
+                from sampo import secrets
+                leaks = secrets.staged_leaks(p.root, files)
+                if leaks is None or leaks:
+                    subprocess.run([*git, "reset", "-q", "--", *files], capture_output=True)
+                    raise UsageError(_leak_error(b, leaks, False))
+            if add.returncode == 0 and not subprocess.run(
+                    [*git, "diff", "--cached", "--quiet", "--", *files]).returncode:
+                print(f"{b.id}: nothing to commit (its files are as committed already).")  # T-0738: not a blank failure
+                return
+            if stack:  # T-0710: one commit per step group, each checked alone
+                from sampo import stack as sstack
+                subprocess.run([*git, "reset", "-q", "--", *files], capture_output=True)  # the stack builds its own index
+                try:
+                    print("\n".join(sstack.commit(p, b, files, message, check)))
+                except ValueError as e:
+                    raise UsageError(f"{b.id} is done, but the stack wasn't committed: {e}")
+                return
+            # only the task's files (and so only what was scanned), whatever else was staged before (T-0132 review)
+            done = add.returncode == 0 and run("commit", "-q", "-m", message, *trailer, "--", *files)
+    except UsageError:  # T-6620: a refusal (the lock wait, a credential) leaves none of the task's files staged
+        subprocess.run([*git, "reset", "-q", "--", *files], capture_output=True)
+        raise
     if not done or done.returncode:
         raise UsageError(f"{b.id} is done, but the commit failed: {((done and done.stderr) or add.stderr).strip()[:300]}")
     sha = c._git(p.root, "rev-parse", "--short", "HEAD").strip()

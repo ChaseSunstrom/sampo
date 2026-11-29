@@ -9,6 +9,7 @@ import math
 import os
 import shutil
 import subprocess
+import threading
 import time
 import types
 import unittest
@@ -3638,6 +3639,136 @@ class RegistryNoConflict(TrainCase):
         self.assertIn("- `m1.py`: lane one's module.", self.read("docs/map/ops.md"))
         self.assertIn("- `m2.py`: lane two's module.", self.read("docs/map/ops.md"))
         self.assertEqual(self.git("ls-files", "-u"), "", "no unmerged path left behind")
+
+
+class FinishCommitWaitsForTrain(ForemanTestCase):
+    """T-6500: `sampo task finish --commit` makes its trunk commit only once a running train's lock is free (bounded by
+    lanes.TRUNK_WAIT_S), so a commit never moves foreman/build under a train. The lock here is held by this test as a train
+    holds it; the finish must not commit while it is held."""
+
+    def setUp(self):
+        super().setUp()
+        self.fm("init")
+        self.fm("task", "new", "T", "--type", "FEATURE", "--tier", "S", "--ac", "ok :: true", "--step", "s", "--focus")
+        with open(os.path.join(self.repo, "work.py"), "w") as f:
+            f.write("x = 1\n")
+
+    def head(self):
+        return subprocess.run(["git", "-C", self.repo, "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+
+    def test_a_finish_commit_waits_for_a_held_train_lock_before_it_moves_trunk(self):
+        from sampo import lanes
+        p = c.find_project(self.repo)
+        before = self.head()
+        out = []
+        t = threading.Thread(target=lambda: out.append(self.fm("task", "finish", "T-0001", "--audit", "self", "--run", "true",
+                                                               "--commit", "Do it", check=False)))
+        with lanes.train_lock(p, timeout=5):  # a train running: its lock held
+            t.start()
+            time.sleep(2)  # the finish is waiting, not committing
+            self.assertEqual(self.head(), before, "trunk did not move while the train held its lock")
+        t.join(timeout=120)
+        self.assertFalse(t.is_alive())
+        self.assertNotEqual(self.head(), before, out[0].stdout + out[0].stderr if out else "no finish output")
+
+    def test_a_refused_trunk_commit_names_the_train_and_how_long_its_gate_ran(self):  # T-5307: the pid, lanes and gate age
+        from sampo import bus
+        p = c.find_project(self.repo)
+        sleeper = subprocess.Popen(["sleep", "30"])  # stands for the running train's process (not in this test's chain)
+        try:
+            rec = {"proc": f"{bus.host_id()}|{sleeper.pid}|{bus._proc(sleeper.pid)[1]}", "pid": sleeper.pid,
+                   "root": self.repo, "lanes": ["T-0009"], "at": time.time() - 120}
+            os.makedirs(os.path.join(p.dir, "train"), exist_ok=True)
+            with open(os.path.join(p.dir, "train", train.TRAIN_RUNNING), "w") as f:
+                json.dump(rec, f)
+            with lanes.train_lock(p, timeout=5), mock.patch.object(lanes, "TRUNK_WAIT_S", 0.3):
+                with self.assertRaises(cli.UsageError) as cm:
+                    with cli._trunk_turn(p):
+                        pass
+            msg = str(cm.exception)
+            self.assertIn(f"pid {sleeper.pid}", msg)
+            self.assertIn("T-0009", msg)
+            self.assertRegex(msg, r"gate has run 1[0-9]{2}s")
+        finally:
+            sleeper.kill()
+            sleeper.wait()
+
+    def test_a_finish_commit_refuses_a_staged_file_the_task_did_not_change(self):  # T-3905: refused, never left staged
+        with open(os.path.join(self.repo, "other.py"), "w") as f:  # staged before the focus: the task never changed it
+            f.write("y = 2\n")
+        subprocess.run(["git", "-C", self.repo, "add", "other.py"], check=True)
+        self.fm("task", "new", "U", "--type", "FEATURE", "--tier", "S", "--ac", "ok :: true", "--step", "s", "--focus")
+        before = self.head()
+        r = self.fm("task", "finish", "T-0002", "--audit", "self", "--run", "true", "--commit", "Do it", check=False)
+        self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("staged file(s) it didn't change", r.stdout + r.stderr)
+        self.assertEqual(self.head(), before, "nothing was committed")
+
+    def test_a_finish_commit_refuses_a_staged_file_another_task_touched(self):  # T-6620: theirs is refused too, never left staged
+        p = c.find_project(self.repo)
+        path = os.path.join(self.repo, "other.py")
+        with open(path, "w") as f:
+            f.write("y = 2\n")
+        c.log_event(p, "touched", task="T-0002", data={"file": path})
+        subprocess.run(["git", "-C", self.repo, "add", "other.py"], check=True)
+        before = self.head()
+        r = self.fm("task", "finish", "T-0001", "--audit", "self", "--run", "true", "--commit", "Do it", check=False)
+        self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("staged file(s) it didn't change", r.stdout + r.stderr)
+        self.assertEqual(self.head(), before, "nothing was committed")
+
+
+class LeaseClashSkip(ForemanTestCase):
+    """T-3178 (the train's side): a lane whose change lands in a symbol another lane's builder leases is left out, the same
+    refusal lanes.merge makes; without the check _merge_in would merge it (the merge is the git call it never makes)."""
+
+    def test_a_clash_is_named_in_the_log_and_a_clean_lane_passes(self):
+        from sampo import lanes as slanes
+        b = types.SimpleNamespace(id="T-9")
+        git = types.SimpleNamespace(returncode=0, stdout="mod.py\n", stderr="")
+        log = []
+        with mock.patch.object(train, "_git", return_value=git), \
+                mock.patch.object(slanes, "functions_changed", return_value={"f"}), \
+                mock.patch.object(slanes, "_lease_clashes", return_value=["mod.py::f"]):
+            self.assertTrue(train._lease_clashed(object(), b, "wt", "tip", log))
+        self.assertEqual(log[0][0], "T-9")
+        with mock.patch.object(train, "_git", return_value=git), \
+                mock.patch.object(slanes, "functions_changed", return_value={"f"}), \
+                mock.patch.object(slanes, "_lease_clashes", return_value=[]):
+            self.assertFalse(train._lease_clashed(object(), b, "wt", "tip", []))
+
+    def test_merge_in_merges_nothing_from_a_clashing_lane(self):
+        b = types.SimpleNamespace(id="T-9", title="t")
+        with mock.patch.object(train, "_lease_clashed", return_value=True), mock.patch.object(train, "_git") as g:
+            self.assertIsNone(train._merge_in("wt", b, "tip", [], p=object()))
+        self.assertFalse(any("merge" in str(call) for call in g.call_args_list), g.call_args_list)
+
+
+class TrunkTurnLock(ForemanTestCase):
+    """T-6500, T-6620: `_trunk_turn` refuses a trunk commit that a train's lock outlasts (naming the wait) and lets the
+    closing train's own commit through (its CLOSE_MARK names this process) without waiting on itself."""
+
+    def setUp(self):
+        super().setUp()
+        self.fm("init")
+        self.p = c.find_project(self.repo)
+
+    def test_a_trunk_turn_held_past_the_wait_is_refused(self):
+        from sampo import lanes
+        with mock.patch.object(lanes, "TRUNK_WAIT_S", 0.3), lanes.train_lock(self.p, timeout=5):
+            with self.assertRaises(cli.UsageError) as ctx:
+                with cli._trunk_turn(self.p):
+                    self.fail("the trunk turn ran under a held train lock")
+        self.assertIn("a train holds trunk", str(ctx.exception))
+
+    def test_a_close_marked_with_this_pid_does_not_wait_on_its_own_lock(self):
+        from sampo import lanes
+        os.makedirs(os.path.join(self.p.dir, "train"), exist_ok=True)
+        with open(os.path.join(self.p.dir, "train", lanes.CLOSE_MARK), "w") as f:
+            f.write(str(os.getpid()))
+        with mock.patch.object(lanes, "TRUNK_WAIT_S", 0.3), lanes.train_lock(self.p, timeout=5):
+            with cli._trunk_turn(self.p):  # the close's own commit: no wait, no refusal
+                pass
 
 
 if __name__ == "__main__":

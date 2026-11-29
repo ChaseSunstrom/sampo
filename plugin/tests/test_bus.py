@@ -4,6 +4,7 @@ import json
 import os
 import subprocess
 import time
+import types
 
 from test_hooks import HookCase, parse
 from test_keeper import KeeperRig, live_child
@@ -1291,6 +1292,122 @@ class NoProcfs(HookCase):  # T-2492: macOS has no /proc, so a process's start ti
         self.assertEqual(self.comm("node\n", "node --no-warnings /usr/local/bin/claude --resume\n"), ("claude", 2))
         self.assertEqual(self.comm("/bin/bash\n", "/bin/bash ./build.sh claude\n"), ("bash", 2))
         self.assertEqual(self.comm("/Users/me/.local/bin/claude\n"), ("claude", 1))
+
+
+class LaneEditCredit(Base):  # T-3905: an edit under a lane's worktree is leased to that lane's task, not the session's active one
+    def test_an_edit_in_a_lane_is_leased_to_the_lanes_task_not_the_session_active_task(self):
+        p = self.project()
+        lane = linked_lane(self.repo, "agent-t3897")
+        lane_tid = self.task(focus=False)
+        b = c.find_brief(p, lane_tid)
+        b.meta["lane"] = lane
+        c.save_brief(p, b)
+        self.task()  # the main session's focused task: not the lane's
+        path = os.path.join(lane, "mod.py")
+        with open(path, "w") as f:
+            f.write(MOD.replace("a = x + 1", "a = x"))
+        pl = {"tool_name": "Edit", "session_id": "sess-main",
+              "tool_input": {"file_path": path, "old_string": "a = x + 1", "new_string": "a = x"}}
+        bus.after_edit(pl, p, path)
+        held = [v for v in bus._leases().values() if v["file"] == os.path.relpath(path, p.root)]
+        self.assertTrue(held, "the edit took a lease")
+        self.assertEqual({v["task"] for v in held}, {lane_tid}, "credited to the lane's task")
+        self.assertEqual({v.get("by") for v in held}, {"edit"}, "a lane's edit is the builder's: its return drops it")
+
+
+class WholeFileAutoTake(Base):  # T-3941: a whole-file target on a file over LEASE_WHOLE_MAX lines takes no whole-file lease
+    BIG = "x = 1\n" * (bus.LEASE_WHOLE_MAX + 100)  # more lines than the cap, so _big_whole names it
+
+    def big_and_small(self):
+        p = self.project()
+        with open(os.path.join(p.root, "big.py"), "w") as f:
+            f.write(self.BIG)
+        with open(os.path.join(p.root, "small.py"), "w") as f:
+            f.write(MOD)
+        return p
+
+    def lane_project(self, p, lane):
+        p.lane, p.root = lane, lane  # a linked worktree is no project of its own here: the main project, read as the lane's
+        return p
+
+    def test_auto_take_leaves_a_big_whole_file_free(self):
+        p = self.big_and_small()
+        lane = linked_lane(self.repo, "agent-t3941")
+        tid = self.task(focus=False)
+        b = c.find_brief(p, tid)
+        b.meta["lane"], b.meta["scope"], b.meta["status"] = lane, ["big.py", "small.py"], "active"  # the lane's focused brief
+        c.save_brief(p, b)
+        big, small = os.path.join(lane, "big.py"), os.path.join(lane, "small.py")
+        with open(big, "w") as f:
+            f.write(self.BIG)
+        with open(small, "w") as f:
+            f.write(MOD)
+        lp = self.lane_project(p, lane)
+        bus.auto_take({"tool_name": "Edit", "session_id": "sess-a", "tool_input": {
+            "file_path": small, "old_string": "a = x + 1", "new_string": "a = x"}}, lp, small)
+        self.assertEqual([v["file"] for v in bus._leases().values() if v["session"] == "sess-a"], ["small.py"],
+                         "control: the lane's brief is read, and its small whole file is taken")
+        bus.auto_take({"tool_name": "Edit", "session_id": "sess-a", "tool_input": {
+            "file_path": big, "old_string": "x = 1", "new_string": "x = 2"}}, lp, big)
+        self.assertEqual([v["file"] for v in bus._leases().values() if v["session"] == "sess-a"], ["small.py"],
+                         "no whole-file lease on the big file")
+
+    def test_take_scope_and_preclaim_leave_a_big_whole_file_free(self):
+        p = self.big_and_small()
+        tid = self.task(focus=False)
+        taken, held = bus.take_scope(p, tid, [("big.py", "*")], me="sess-a")
+        self.assertEqual(taken, [], "take_scope takes no whole-file lease on a big file")
+        self.assertEqual(bus.preclaim(p, tid, ["big.py"]), [], "preclaim claims no whole-file lease on a big file")
+        self.assertEqual([v for v in bus._leases().values() if v["file"] == "big.py"], [], "no lease on big.py")
+
+    def test_a_small_whole_file_is_still_taken(self):  # the cap is for big files only: the control takes its lease
+        p = self.big_and_small()
+        tid = self.task(focus=False)
+        taken, _ = bus.take_scope(p, tid, [("small.py", "*")], me="sess-a")
+        self.assertEqual(taken, ["small.py"], "a small whole file is taken as before")
+
+
+class NoneTaskLease(Base):  # T-6339: an edit with no active brief takes no lease under task None
+    def test_an_edit_with_no_active_brief_takes_no_lease_under_task_none(self):
+        p = self.project()
+        act = c.active_brief(c.load_briefs(p))
+        act.meta["status"] = "done"  # no focused, active brief is left
+        c.save_brief(p, act)
+        path = os.path.join(self.repo, "mod.py")
+        with open(path, "w") as f:
+            f.write(MOD)
+        bus.after_edit({"tool_name": "Edit", "session_id": "sess-main", "tool_input": {
+            "file_path": path, "old_string": "a = x + 1", "new_string": "a = x"}}, p, path)
+        held = [v for v in bus._leases().values() if v["file"] == "mod.py"]
+        self.assertEqual([v for v in held if v.get("task") is None], [], "no lease under task None")
+        self.assertEqual(held, [], "and no lease at all: there is no task to credit")
+
+    def test_an_edit_under_the_active_brief_still_leases_it(self):  # the control: the lease is taken under the task
+        p = self.project()
+        path = os.path.join(self.repo, "mod.py")
+        with open(path, "w") as f:
+            f.write(MOD)
+        act = c.active_brief(c.load_briefs(p))
+        bus.after_edit({"tool_name": "Edit", "session_id": "sess-main", "tool_input": {
+            "file_path": path, "old_string": "a = x + 1", "new_string": "a = x"}}, p, path)
+        held = [v for v in bus._leases().values() if v["file"] == "mod.py"]
+        self.assertEqual({v.get("task") for v in held}, {act.id}, "the focused task holds the edit")
+
+
+class PersonTakeKeptByBuilderClaim(Base):  # T-6620: a builder-tagged claim never re-tags a person's take on the same key
+    def test_a_builder_edit_over_a_person_take_keeps_take(self):
+        p = types.SimpleNamespace(slug="proj")
+        data = {}
+        bus._claim(data, p, "sess-1", "T-1", "mod.py", "f", 60, by="take")
+        bus._claim(data, p, "sess-1", "T-1", "mod.py", "f", 60, by="edit")
+        self.assertEqual(list(data.values())[0].get("by"), "take")
+
+    def test_a_builder_lane_take_over_a_person_take_keeps_take(self):
+        p = types.SimpleNamespace(slug="proj")
+        data = {}
+        bus._claim(data, p, "sess-1", "T-1", "mod.py", "f", 60, by="take")
+        bus._claim(data, p, "sess-1", "T-1", "mod.py", "f", 60, by="lane")
+        self.assertEqual(list(data.values())[0].get("by"), "take")
 
 
 class WakeStrict(KeeperRig, HookCase):

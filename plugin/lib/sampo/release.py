@@ -211,6 +211,15 @@ def _changelog(ctx):
     _dump(snap, settings.defaults())  # what the next release compares with
 
 
+@contextlib.contextmanager
+def _trunk_turn(p):
+    """T-6620: a release's trunk commit waits for a running train's lock, as a task finish's does (cli._trunk_turn, T-6500),
+    so a release never moves foreman/build under a train."""
+    from sampo import cli
+    with cli._trunk_turn(p):
+        yield
+
+
 def _commit(ctx):
     root, v = ctx["root"], ctx["version"]
     if _git(root, "log", "-1", "--format=%s").strip() != f"Foreman {v}":  # the subject is a protocol: resumes compare it, so it keeps the name old releases carry
@@ -224,7 +233,8 @@ def _commit(ctx):
         if os.path.isfile(os.path.join(root, "plugin", "defaults.json")):
             _git(root, "add", "--", "plugin/defaults.json")  # the first snapshot is a new file: commit -- needs it known
         # only these files: whatever else was staged between a stop and the resume stays out of the release
-        _git(root, "commit", "-qm", f"Foreman {v}", *(["--trailer", f"{c.TRAILER}: {b.id}"] if b else []), "--", *files)
+        with _trunk_turn(ctx["p"]):
+            _git(root, "commit", "-qm", f"Foreman {v}", *(["--trailer", f"{c.TRAILER}: {b.id}"] if b else []), "--", *files)
     ctx["state"]["sha"] = _git(root, "rev-parse", "HEAD").strip()  # what a later --push merges, not a moved HEAD
 
 
@@ -2264,8 +2274,9 @@ def run_any(p, args, root, state, state_path):
     def commit():
         if _git(root, "log", "-1", "--format=%s").strip() != f"Release {v}":
             b = c.active_brief_fast(p, p.lane)
-            _git(root, "commit", "-qm", f"Release {v}", *(["--trailer", f"{c.TRAILER}: {b.id}"] if b else []), "--",
-                 state["any"], *(["CHANGELOG.md"] if os.path.isfile(os.path.join(root, "CHANGELOG.md")) else []))
+            with _trunk_turn(p):
+                _git(root, "commit", "-qm", f"Release {v}", *(["--trailer", f"{c.TRAILER}: {b.id}"] if b else []), "--",
+                     state["any"], *(["CHANGELOG.md"] if os.path.isfile(os.path.join(root, "CHANGELOG.md")) else []))
         state["sha"] = _git(root, "rev-parse", "HEAD").strip()
 
     def tag():

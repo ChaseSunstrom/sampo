@@ -6622,8 +6622,12 @@ def stack_base(p, b, briefs):
     heads = _lane_tips(main, [x for x in lanes if x.id in done])
     tips, building, unreported = {}, [], []
     for x in lanes:
-        if x.id in heads and _reported(x):
+        st = _git(x.meta["lane"], "status", "--porcelain")  # T-6555: uncommitted work is no met dep
+        dirty = st.returncode != 0 or bool(st.stdout.strip())  # T-6620: a status that could not be read is not clean
+        if x.id in heads and _reported(x) and not dirty:
             tips[x.id] = heads[x.id]
+        elif dirty and (x.status not in c.CLOSED or x.status == "done"):  # T-6620: a dropped task's dirty lane holds none
+            building.append(x.id)
         elif x.status not in c.CLOSED:
             (unreported if x.id in heads else building).append(x.id)
     top = [d for d in tips if not any(e != d and tips[e] != tips[d]
@@ -8865,6 +8869,27 @@ def _merge_msg(b):
         return f"Merge {b.id}: title withheld"
 
 
+def _lease_clashes(p, b, files, funcs):
+    """T-3178: the "file::symbol" leases of other tasks' lane builders that this branch's change lands in. A lease counts
+    when its file is one the branch changes and its symbol is "*" (the whole file), a function the diff's hunks sit in
+    (funcs: functions_changed's {file: [name]}), or any symbol of a file whose change sits outside every function or names
+    8 functions (the cap: more may be hidden). The lane's own task's and pre-claim leases are its own; a person's take is
+    not a lane's lease, so it never refuses a merge (BUILDER_TAGS: scope, edit, lane)."""
+    from sampo import bus
+    out = []
+    for v in bus._leases().values():
+        f, sym = v.get("file"), v.get("symbol")
+        if v.get("project") != p.slug or f not in files or v.get("task") == b.id or v.get("session") == f"lane-{b.id}":
+            continue
+        if v.get("by") not in bus.BUILDER_TAGS:
+            continue
+        names = (funcs or {}).get(f) or []
+        short = c.fit(c.plain(c.redact(sym)), 40)  # T-6620: functions_changed cuts a long name the same way
+        if sym == "*" or not names or len(names) >= 8 or sym in names or short in names:
+            out.append(f"{f}::{sym} ({bus._who(v)})")
+    return sorted(set(out))
+
+
 def merge(p, b, main, unverified=None):
     """T-0377: merge a reviewed builder branch into the main checkout (--no-ff) through fm. On Sampo's own repo the
     guard refuses `git merge` (a tree write over core); here every file the branch changes must pass the guard as a
@@ -8926,6 +8951,14 @@ def merge(p, b, main, unverified=None):
     merge.functions = functions_changed(_git(main, "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "diff",
                                              "-U0", "--no-renames", "--no-ext-diff", "--no-textconv",
                                              f"HEAD...{tip}").stdout)
+    clashes = _lease_clashes(p, b, files, merge.functions)  # T-3178: a symbol another lane's builder leases is not merged over
+    if clashes:
+        c.log_event(p, "enforce", task=b.id, data={"kind": "merge_refused", "branch": branch, "reason": "lease",
+                                                   "leases": clashes[:20]})
+        stop_mark(p, b.id, "refused")
+        raise c.PolicyError(f"{b.id}: {branch} changes {c.joinmore(clashes, 5)}, which another lane's builder leases "
+                            f"(a lease is taken by the task that edits it): wait for that lane to land or return, "
+                            f"or coordinate its lease, then merge again")
     if unverified is not None:  # T-0948: the waiver is on the ledger before the merge it allows
         c.log_event(p, "lane_unverified", task=b.id, data={"reason": unverified.strip(), "branch": branch})
     else:
