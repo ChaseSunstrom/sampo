@@ -11594,8 +11594,8 @@ class DerivedChangelogLand(tll.LandCase):  # T-6524: the land gate for a subject
         self.assertRegex(r.stdout, rf"(?m)^  hand close {tid}: ")
 
     def test_a_subject_only_lane_still_owes_its_lesson_at_a_normal_close(self):  # T-6524 review (3): no placeholder lesson
-        """The land derives the CHANGELOG line from the subject only: a normal close still owes its lesson, and the land
-        writes no placeholder for it."""
+        """The land derives the CHANGELOG line from the subject only: a normal close still owes its lesson (the gap is
+        named; T-7329: the land's close drafts a 'none: …' lesson only when the finish refuses for draftable lines alone)."""
         from sampo import train as strain
         tid = self.subject_lane("Owed lesson ({tid})\n\nNo close lines in this message.\n", tier="M")
         b = self.brief(tid)
@@ -11781,6 +11781,32 @@ class DerivedChangelog(unittest.TestCase):
         clean = SimpleNamespace(meta={"lane": d, "base": base}, section=lambda name: "")
         f2, _ = strain._close_record(clean, d, self.TID)
         self.assertEqual(f2.get("changelog"), "Make the thing (T-9999).", "a lane with no refused report still derives it")
+
+    def test_derived_changelog_takes_a_subject_that_starts_with_its_task_id(self):  # T-7329: 'T-NNNN: text' subjects
+        for subject in ("T-9999: Prefix subject work", "Batch T-9999: Prefix subject work",
+                        "Standing steers from batch T-9999: Prefix subject work"):
+            d, base = self.lane(subject)
+            self.assertEqual(slanes.lane_trailers(d, base, self.TID), {"changelog": "Prefix subject work (T-9999)."}, subject)
+
+    def test_derived_changelog_takes_a_review_round_only_when_no_other_subject_qualifies(self):  # T-7329
+        d, base = self.lane("Fix review findings, round 2 (T-9999): the fix text")
+        self.assertEqual(slanes.lane_trailers(d, base, self.TID), {"changelog": "the fix text (T-9999)."},
+                         "a lane of review rounds alone still gives a line")
+        d, base = self.lane("T-9999: The feature", "Review round 2 (T-9999): tidy the names")
+        self.assertEqual(slanes.lane_trailers(d, base, self.TID), {"changelog": "The feature (T-9999)."},
+                         "the feature's subject wins over a newer review round")
+
+    def test_derived_changelog_takes_a_batch_members_subject_without_its_id(self):  # T-7329: batch lanes
+        d, base = self.lane("T-9998: Member work")
+        self.assertEqual(slanes.lane_trailers(d, base, self.TID), {}, "another task's subject is not this task's line")
+        self.assertEqual(slanes.lane_trailers(d, base, self.TID, also=("T-9998",)), {"changelog": "Member work (T-9999)."},
+                         "a batch member's subject is the batch's line, under the batch's id")
+        d2, base2 = self.lane("Joint work (T-9998) (T-9999)")
+        self.assertEqual(slanes.lane_trailers(d2, base2, self.TID, also=("T-9998",)), {"changelog": "Joint work (T-9999)."})
+
+    def test_derived_changelog_still_gives_nothing_for_a_subject_with_no_id(self):  # T-7329: the id is still needed
+        d, base = self.lane("Lane work", "Fix the T-9999 crash in the parser")
+        self.assertEqual(slanes.lane_trailers(d, base, self.TID), {})
 
 
 class LaneNewBase(ForemanTestCase):  # T-7390: `sampo lane new` stamps the lane's start commit on the brief (prove needs it)

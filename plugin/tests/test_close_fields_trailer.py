@@ -9,7 +9,7 @@ import subprocess
 from helpers import ForemanTestCase
 from test_lane_land import OLD, LandCase
 
-from sampo import lanes
+from sampo import lanes, train
 
 TRAILERS = ("Lane work from its trailers ({tid})\n\n"
             "CHANGELOG: Lane work closes from its commit trailers ({tid}).\n"
@@ -38,12 +38,13 @@ SESSION = TRAILERS + "\nClaude-Session: https://claude.ai/code/session_example\n
 
 
 class CloseFieldsTrailer(LandCase):
-    def trailered_lane(self, message, n=1, merge_side=False, then=()):
+    def trailered_lane(self, message, n=1, merge_side=False, then=(), tier="S", name="a.txt"):
         """A finished lane (quiet since OLD) whose last commit has `message` (formatted with its task id), audited and
         checked at its tip, with no Close fields on its brief. `then` adds one commit per message after it (a review
         fix, say). `merge_side` merges another branch into the lane on top of that commit (a builder's merge of the
-        build branch, T-5513), so the tip is the merge."""
-        tid = self.lane(n, "a.txt", when=OLD, checked=False)
+        build branch, T-5513), so the tip is the merge. `tier` and `name` (the lane's first file) set what its close
+        owes (T-7329: an M lane with a code file owes docs and a lesson)."""
+        tid = self.lane(n, name, when=OLD, checked=False, tier=tier)
         path = os.path.join(self.tmp, f"lane{n}")
         dated = dict(os.environ, GIT_AUTHOR_DATE=OLD, GIT_COMMITTER_DATE=OLD)
         for i, text in enumerate([message, *then]):
@@ -63,6 +64,9 @@ class CloseFieldsTrailer(LandCase):
                            check=True, capture_output=True, env=dated)
         self.record_clean_run(tid)
         self.audited(tid)
+        if tier != "S":  # an M lane's land also asks for the intent and adversary lenses
+            self.fm("task", "audit", tid, "intent", "read the brief against the diff", "no findings")
+            self.fm("task", "audit", tid, "adversary", "read the diff as an attacker", "no findings")
         return tid
 
     def test_close_reads_lane_trailers(self):
@@ -205,6 +209,56 @@ class CloseFieldsTrailer(LandCase):
         self.assertEqual(self.brief(tid).status, "done", r.stdout + r.stderr)
         self.assertIn(f"- Lane work closes from its commit trailers ({tid}).", self.log())
 
+    def test_a_subject_that_starts_with_its_task_id_closes_the_lane(self):  # T-7329
+        """Builders write 'T-NNNN: subject' (2026-11-28: 61 leftovers, most with no other close line): that subject is
+        the lane's CHANGELOG line, as '<subject> (T-NNNN)' was."""
+        tid = self.trailered_lane("{tid}: Prefix subject work\n\nNo close lines in this message.\n")
+        r = self.land()
+        self.assertEqual(self.brief(tid).status, "done", r.stdout + r.stderr)
+        self.assertIn(f"- Prefix subject work ({tid}).", self.log())
+
+    def test_an_m_lane_owing_only_draftable_lines_closes_with_drafted_ones(self):  # T-7329
+        """An M lane whose builder gave no LESSON or DOCS line was left for a hand close that only typed 'none: …'
+        lines; the land's close drafts them itself (marked as drafted) and closes the lane."""
+        tid = self.trailered_lane("{tid}: Drafted close work\n\nNo close lines in this message.\n", tier="M",
+                                  name="a.py")
+        r = self.land()
+        b = self.brief(tid)
+        self.assertEqual(b.status, "done", r.stdout + r.stderr)
+        self.assertNotRegex(r.stderr, rf"{tid} lands but its close will be refused", "a draftable gap is no refusal")
+        self.assertIn("drafted by the land", b.section("Lessons"))
+        self.assertTrue(b.section("Docs impact").strip(), "its docs impact is set")
+        self.assertIn(f"- Drafted close work ({tid}).", self.log())
+
+    def test_a_cached_draftable_refusal_from_older_code_is_retried_at_once(self):  # T-7329
+        """A refusal recorded before the land could draft the lines is no answer for the code that drafts them: an
+        all-draftable reason at another code id retries at the next land, not after the doubling backoff."""
+        from sampo import core as c
+        from sampo import train as strain
+        tid = self.trailered_lane("{tid}: Cached refusal work\n\nNo close lines in this message.\n", tier="M",
+                                  name="a.py")
+        p = c.find_project(self.repo)
+        b = c.find_brief(p, tid)
+        tip = self.git("rev-parse", "--short", "HEAD", cwd=b.meta["lane"]).strip()
+        b.append_log(f"land: close refused: {tid} not finished, nothing ran: 2 things missing; docs impact missing: "
+                     f"--docs \"<docs updated | none: why>\"; lesson missing: --lesson \"<what the next similar task "
+                     f"should know>\" (or \"none: <why>\"); its lane is kept @ {strain._brief_hash(b)} {tip} 0000beef")
+        c.save_brief(p, b)
+        r = self.land()
+        self.assertNotIn("no retry", r.stderr)
+        self.assertEqual(self.brief(tid).status, "done", r.stdout + r.stderr)
+
+    def test_numbers_stay_owed_so_no_line_of_that_refusal_is_drafted(self):  # T-7329, T-7957
+        """The land drafts docs, lesson and why-not-caught lines, never numbers: a PERFORMANCE lane's measurement is its
+        point. A refusal that also names numbers drafts nothing, and a stored one of that kind is no draftable reason."""
+        from sampo import train
+        gaps = ('1. lesson missing: --lesson "<what the next similar task should know>"\n'
+                '2. why-not-caught missing: --why-not-caught "<x>"\n'
+                '3. numbers missing: --numbers "<metric>: <before> → <after> (<how measured>)"')
+        self.assertEqual(train._drafts("", "", gaps, []), [], "numbers owed: the land drafts none of the three")
+        self.assertFalse(train._all_draftable('numbers missing: --numbers "<x>"; lesson missing: --lesson "<y>"'))
+        self.assertTrue(train._all_draftable('lesson missing: --lesson "<y>"; why-not-caught missing: --why-not-caught "<x>"'))
+
 
 class LaneTrailerWalk(ForemanTestCase):
     """T-5496: lanes.lane_trailers reads a repository's history, so these tests build a plain one."""
@@ -246,6 +300,51 @@ class LaneTrailerWalk(ForemanTestCase):
         self.assertFalse(os.path.exists(marker), "git read the base as an option and wrote a file")
 
 
+class DraftedCloseLines(LaneTrailerWalk):
+    """T-7329 review: the docs line a land drafts names every docs file the lane's own commits changed, of any docs kind,
+    and a lane it cannot read gets no draft at all (never 'its commits change no docs file')."""
+    GAP = '1. docs impact missing: --docs "<what changed in the docs>"'
+
+    def add(self, path, *names):
+        env = dict(os.environ, GIT_AUTHOR_NAME="Test", GIT_AUTHOR_EMAIL="test@example.com", GIT_COMMITTER_NAME="Test",
+                   GIT_COMMITTER_EMAIL="test@example.com", GIT_AUTHOR_DATE=OLD, GIT_COMMITTER_DATE=OLD)
+        for n in names:
+            os.makedirs(os.path.dirname(os.path.join(path, n)), exist_ok=True)
+            with open(os.path.join(path, n), "w") as f:
+                f.write("x\n")
+        subprocess.run(["git", "-C", path, "add", *names], check=True, capture_output=True)
+        subprocess.run(["git", "-C", path, "commit", "-qm", f"Docs ({TID})"], check=True, capture_output=True, env=env)
+
+    def test_an_unreadable_lane_gets_no_drafted_docs_line(self):
+        self.assertEqual(train._drafts(os.path.join(self.tmp, "gone"), "abc1234", self.GAP, []), [])
+        path = self.commits(FIX)
+        self.assertEqual(train._drafts(path, "not-a-commit", self.GAP, []), [])
+        self.assertEqual(train._drafts(path, "0" * 40, self.GAP, []), [], "a base git cannot read")
+
+    def test_docs_of_every_kind_are_named(self):
+        path = self.commits(FIX)
+        base = self.rev(path, "HEAD")
+        self.add(path, "guide.rst", "docs/usage.txt", "notes.adoc", "README.md", "code.py")
+        got = train._drafts(path, base, self.GAP, [])
+        self.assertEqual(len(got), 1, got)
+        for n in ("guide.rst", "docs/usage.txt", "notes.adoc", "README.md"):
+            self.assertIn(n, got[0])
+        self.assertNotIn("code.py", got[0])
+
+    def test_a_drafted_why_not_caught_says_no_follow_up_is_filed(self):
+        got = train._drafts("", "", "1. why-not-caught missing: --why-not-caught \"<x>\"", [])
+        self.assertEqual(len(got), 1, got)
+        self.assertIn("no catch-it-earlier follow-up", got[0])
+
+    def test_a_docs_gap_is_drafted_only_where_the_lane_is_readable(self):  # T-7957: accept and the land's note agree
+        path = self.commits(FIX)
+        base = self.rev(path, "HEAD")
+        self.assertTrue(train._lands_drafts(self.GAP, path, base))
+        self.assertFalse(train._lands_drafts(self.GAP, os.path.join(self.tmp, "gone"), base), "no lane folder to read")
+        self.assertFalse(train._lands_drafts(self.GAP, path, "not-a-commit"), "a base that is not a commit id")
+        self.assertTrue(train._lands_drafts("lesson missing: --lesson \"<x>\"", "", ""), "a lesson needs no lane to read")
+
+
 class ContractAsksForTrailers(ForemanTestCase):
     def test_the_builder_contract_leaves_the_close_trailers_to_sampo(self):  # T-5496, T-6158
         """The contract() text (rendered from agents/fm-builder.md, the one a brief carries when its agent lacks the rules)
@@ -261,11 +360,11 @@ class ContractAsksForTrailers(ForemanTestCase):
         self.assertNotIn("the brief gives the prove call", flat)  # T-7447 review: no prove call where Sampo records none
         self.assertNotIn("in your last commit's message body", flat)  # T-7447 review: the close lines ride the report
 
-    def test_the_brief_contract_a_builder_receives_says_what_it_drops_and_who_records_the_proof(self):  # T-7447 review
-        """brief_contract is the text a live builder gets (contract() is only the fallback): its proof line and its lease
-        drop must be there, not just contract()'s."""
+    def test_the_brief_contract_a_builder_receives_says_who_records_the_proof_and_no_lease_line(self):  # T-7447 review, T-7957
+        """brief_contract is the text a live builder gets (contract() is only the fallback): its proof line must be there,
+        and it adds no lease instruction the task did not ask for (T-7957: the lease bookkeeping stays out of the brief)."""
         flat = " ".join(lanes.brief_contract("T-9", "abc123", "/main", steps=[1], covered=[1], proof=False).split())
         self.assertIn("you run no prove call; the main thread records the proof before the close.", flat)
-        self.assertIn("`sampo lease drop` when", flat)
-        self.assertIn("`sampo lease take FILE", flat)
+        self.assertNotIn("`sampo lease drop` when", flat)  # T-7957: not in the brief's contract
+        self.assertNotIn("`sampo lease take", flat)  # T-6158: no bookkeeping verb in the brief (test_lanes BuilderChores)
         self.assertNotIn("in your last commit's message body", flat)

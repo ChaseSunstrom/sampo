@@ -4787,26 +4787,49 @@ def _subject_of(msg):
     return msg.lstrip("\n").split("\n", 1)[0].strip()
 
 
-def _subject_changelog(msgs, tid):
+_SUBJECT_NEVER = re.compile(r"(?i)(?:changelog\s*:|revert\b)")  # T-7329: a whole subject that names no line
+_REVIEW_SUBJECT = re.compile(r"(?i)(?:fix(?:es)?\s+(?:for\s+)?review\b|review\s+(?:round|findings?|fix(?:es)?)\b)")
+
+
+def _subject_text(subject, tid, ids):
+    """T-7329: the text a commit subject says of this lane, or None: the subject less its closing (tid) (T-6524), or what
+    follows 'T-NNNN:' (a builder's usual 'T-7329: text', 'Batch T-7329: text', '... (T-7329): text') for any of ids
+    (this task and its batch members)."""
+    end = re.search(rf"\s*\({re.escape(tid)}\)\W*$", subject)
+    text = subject[:end.start()] if end else subject
+    alt = "|".join(re.escape(i) for i in ids)
+    m = re.search(rf"\(?\b(?:{alt})\b\)?\s*[:—–]\s*(\S.*)$", text)
+    if m:
+        return m.group(1)
+    return text if end else None
+
+
+def _subject_changelog(msgs, tid, also=()):
     """T-6524: the CHANGELOG line of a lane none of whose commits carries a CHANGELOG line: the newest commit subject (msgs
-    run newest first) that ends in this task's id and is neither a 'Fix review findings', a 'Changelog:' nor a 'Revert'
-    commit, nor an empty one once its id is taken off, through close_line's checks. A refused subject gives {} (the old
-    refusal), so the older commits are not read."""
-    for msg in msgs:
-        subject = _subject_of(msg)
-        if not re.search(rf"\({re.escape(tid)}\)\W*$", subject):
-            continue
-        stripped = re.sub(rf"\s*\({re.escape(tid)}\)\W*$", "", subject)
-        if not stripped or _SUBJECT_SKIP.match(stripped):
-            continue
-        if re.match(r"\s*none\b", stripped, re.I):  # a subject that starts with 'None' is a refusal, not a changelog line
-            return {}
-        line, why = close_line(subject, "changelog", tid)
-        # T-6524: markup and instruction-like text are refused on the line close_line writes (escapes and spaces gone), never the raw
-        # subject; markup is refused here only, since close_line's explicit callers may hold angle brackets
-        if why or _TAG.search(line) or c.defang(line) != line:
-            return {}
-        return {"changelog": line}
+    run newest first) that names this task (ending in its id, or T-7329: 'T-NNNN: text' for it or a batch member in
+    also) and is neither a 'Changelog:' nor a 'Revert' commit, nor an empty or bare 'Fix review findings' text, through
+    close_line's checks. T-7329: a review round's subject is taken only when no other subject qualifies. A refused
+    subject gives {} (the old refusal), so the older commits are not read."""
+    members = [i for i in also if i != tid and re.fullmatch(r"T-\d{4,}", str(i))]
+    ids = [tid, *members]
+    for review in (False, True):
+        for msg in msgs:
+            subject = _subject_of(msg)
+            text = _subject_text(subject, tid, ids)
+            if not text or not text.strip() or _SUBJECT_SKIP.match(text) or _SUBJECT_NEVER.match(subject):
+                continue
+            if bool(_REVIEW_SUBJECT.match(subject) or _REVIEW_SUBJECT.match(text)) != review:
+                continue
+            if members:  # T-7329: a member's (T-NNNN) is the batch's own, not another task's
+                text = re.sub(rf"\s*\((?:{'|'.join(map(re.escape, members))})\)", "", text)
+            if re.match(r"(?i)none\b", text.strip()):  # T-6524 review: 'none' means no line, as a brief's none: <why>
+                return {}
+            line, why = close_line(text, "changelog", tid)
+            # T-6524: markup and instruction-like text are refused on the line close_line writes (escapes and spaces gone), never the raw
+            # subject; markup is refused here only, since close_line's explicit callers may hold angle brackets
+            if why or _TAG.search(line) or c.defang(line) != line:
+                return {}
+            return {"changelog": line}
     return {}
 
 
@@ -4825,7 +4848,7 @@ def _older_changelog(msgs, tid):
     return None
 
 
-def lane_trailers(path, base, tid, from_subject=True):
+def lane_trailers(path, base, tid, from_subject=True, also=()):
     """T-5496: the close fields a builder's commits carry as trailers (their message's CHANGELOG, TITLE, LESSON,
     NUMBERS, DOCS and WHY-NOT-CAUGHT lines, read as a report's close block is), so a lane closes in the land with no
     Close fields on its brief. The newest commit that has close lines decides: it gives them when its CHANGELOG names this
@@ -4837,7 +4860,8 @@ def lane_trailers(path, base, tid, from_subject=True):
     T-6524: when no commit of the walk has a CHANGELOG line, the line is the newest qualifying commit subject
     (_subject_changelog), so a builder that wrote no trailers still closes its lane in the land; a LESSON-only commit keeps
     its own lines and takes the line too, unless its subject names another task. Only a base-bounded read derives it.
-    from_subject=False keeps the trailers alone, for a caller that writes them back (add_trailers, the local run's return)."""
+    from_subject=False keeps the trailers alone, for a caller that writes them back (add_trailers, the local run's return).
+    T-7329: also names a batch's member ids, whose subjects are the batch's own."""
     if not path or not os.path.isdir(path):
         return {}
     if not re.fullmatch(r"[0-9a-f]{7,64}", base or ""):
@@ -4856,13 +4880,13 @@ def lane_trailers(path, base, tid, from_subject=True):
             return fields if _names_task(fields, tid) else {}
         # T-6524: close lines with no CHANGELOG (a LESSON, say) are the lane's own unless their subject names another task;
         # an older commit's own CHANGELOG line is the lane's line, else the newest qualifying subject; the lines are kept
-        if _CHANGELOG_LINE.search(msg) or set(re.findall(r"\((T-\d{4,})\)", _subject_of(msg))) - {tid}:
+        if _CHANGELOG_LINE.search(msg) or set(re.findall(r"\((T-\d{4,})\)", _subject_of(msg))) - {tid, *also}:
             return {}  # a CHANGELOG line the defang check dropped still stops the walk, as before (test_close_fields_trailer)
         older = _older_changelog(msgs[i + 1:], tid)
         if older is None:
-            return {**fields, **_subject_changelog(msgs, tid)}
+            return {**fields, **_subject_changelog(msgs, tid, also)}
         return {**fields, **older} if older else {}
-    return _subject_changelog(msgs, tid) if derive else {}
+    return _subject_changelog(msgs, tid, also) if derive else {}
 
 
 def close_text(fields):

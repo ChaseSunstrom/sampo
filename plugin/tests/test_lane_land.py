@@ -512,6 +512,7 @@ class Land(LandCase):
         early, a, b = (self.lane(n, f"{n}.py", when=OLD) for n in (1, 2, 3))  # T-5715: a text-only M change owes no docs
         self.audited(early, a, b)
         self.fm("task", "set", early, "tier=M")
+        self.fm("task", "set", early, "type=FIX")  # T-7329: a proof gap the land can't draft keeps it refused
         r = self.hook("SubagentStop", {"agent_type": "sampo:fm-builder", "agent_id": "a1b2c3d4",
                                        "last_assistant_message": report(early, "Early").replace(
                                            "DOCS: none: an internal lane\n", "")})
@@ -583,6 +584,7 @@ class Land(LandCase):
         self.audited(a, d)
         self.returned(a, "Lane one")
         self.fm("task", "set", d, "tier=M")
+        self.fm("task", "set", d, "type=FIX")  # T-7329: a proof gap the land can't draft keeps it refused
         r = self.hook("SubagentStop", {"agent_type": "sampo:fm-builder", "agent_id": "a1b2c3d4",
                                        "last_assistant_message": report(d, "Lane two").replace("DOCS: none: an internal "
                                                                                                "lane\n", "")})
@@ -615,6 +617,7 @@ class Land(LandCase):
         d = self.lane(2, "d.py", when=OLD)  # T-5715: a text-only M change owes no docs
         self.audited(d)
         self.fm("task", "set", d, "tier=M")
+        self.fm("task", "set", d, "type=FIX")  # T-7329: a proof gap the land can't draft keeps it refused
         r = self.hook("SubagentStop", {"agent_type": "sampo:fm-builder", "agent_id": "a1b2c3d4",
                                        "last_assistant_message": report(d, "Lane two").replace("DOCS: none: an internal "
                                                                                                "lane\n", "")})
@@ -2038,7 +2041,22 @@ class LeftoverBackoff(LandCase):
     eight refusals (a minute each) ran again at every train boundary. An identical refusal whose only change is the
     code backs off, doubling per identical refusal; the brief, the lane tip or a landed FIX retry at once."""
 
-    WHY = "docs impact missing: no DOCS line; its lane is kept"
+    WHY = "no red→green proof: sampo task prove T-1 --run CMD; its lane is kept"  # T-7329: one the land can't draft
+    DRAFTABLE = ("T-1 not finished, nothing ran: 2 things missing; docs impact missing: --docs \"<docs updated | none: "
+                 "why>\"; lesson missing: --lesson \"<what the next similar task should know>\" (or \"none: <why>\"); "
+                 "its lane is kept")
+
+    def test_leftover_backoff_an_all_draftable_refusal_retries_at_new_code(self):
+        # T-7329: 61 leftovers held for hours on refusals a newer land drafts itself (docs, lesson); new code retries
+        a = self.lane(1, "a.txt", when=OLD)
+        b = self.refused(a, [5], why=self.DRAFTABLE)
+        self.assertIsNone(self.asked(b), "all draftable, the code changed since: retried at once")
+        self.assertEqual(self.asked(b, code="old"), self.DRAFTABLE, "the same code: no retry, as before")
+        cut = self.DRAFTABLE[:150] + "…"  # c.fit cut the record mid-part
+        self.assertIsNone(self.asked(self.refused(self.lane(2, "b.txt", when=OLD), [5], why=cut)), "a cut reason too")
+        mixed = self.DRAFTABLE.replace("; its lane", "; no red→green proof: sampo task prove T-1 --run CMD; its lane")
+        self.assertIsNotNone(self.asked(self.refused(self.lane(3, "c.txt", when=OLD), [5], why=mixed)),
+                             "a proof gap the land can't draft: the backoff holds")
 
     def refused(self, tid, ages_min, why=None, tip="abc1234", code="old"):
         """The brief's Log after refusals made `ages_min` minutes ago (oldest first), and the brief."""

@@ -5316,7 +5316,10 @@ def _land_trains(p, main, batch, owed, closer=None):
                 if why := _stale_affected(b, tip(b), main):  # T-3963: trains after the fresh ones, still lands
                     stale.add(b.id)
                     print(f"sampo lane land: {b.id}: {why}", file=sys.stderr, flush=True)
-                if gaps := _close_gaps(b):  # T-3819: said before the trains, so the lines are added while they run
+                # T-3819: said before the trains, so the lines are added while they run; T-7329: lines the land drafts
+                # itself are no refusal, unless another gap is (then all are named)
+                lane_at = (b.meta.get("lane") or "", b.meta.get("base") or "")  # T-7957: what the land drafts from
+                if (gaps := _close_gaps(b)) and not all(_lands_drafts(g, *lane_at) for g in gaps):
                     proof = [g for g in gaps if g.startswith("no red→green proof")]  # T-4209: recorded in the lane, not a Close field
                     fields = [g for g in gaps if g not in proof]
                     said = "; ".join(fields) + (" (add the lines to its Close fields before its train ends)" if fields else "")
@@ -5896,9 +5899,106 @@ def _close_record(b, path, tid):
     brief = lanes.close_fields(b.section(lanes.CLOSE_FIELDS)) or {}
     if brief.get("changelog"):
         return brief, brief
-    # a refused builder report (its Log says the close lines were not stored) takes the trailers only, never a subject line
-    refused = "close lines not stored" in b.section("Log")
-    return {**lanes.lane_trailers(path, b.meta.get("base") or "", tid, from_subject=not refused), **brief}, brief
+    # T-6524 review: a builder report whose close lines the tail rule refused takes no subject line in their place
+    derive = "close lines not stored" not in (b.section("Log") or "")
+    return {**lanes.lane_trailers(path, b.meta.get("base") or "", tid, from_subject=derive, also=_batch_ids(b)),
+            **brief}, brief
+
+
+def _batch_ids(b):
+    """T-7329: a batch host's member ids, whose 'T-NNNN: text' commit subjects are the batch's own."""
+    v = b.meta.get("batch") or []
+    return tuple(re.findall(r"T-\d{4,}", v if isinstance(v, str) else " ".join(map(str, v))))
+
+
+# T-7329: the close lines a land drafts itself when a finish refuses for them alone: what was written and why, never
+# what lands (numbers stay owed: a PERFORMANCE lane's measurement is its point, not a line to type)
+_DRAFTABLE = re.compile(r"^(docs impact|lesson|why-not-caught) missing\b")
+_DRAFT_FLAG = {"docs impact": "--docs", "lesson": "--lesson", "why-not-caught": "--why-not-caught"}
+_REFUSAL_NOISE = re.compile(r"^(?:T-\d+ not finished, nothing ran: \d+ things? missing:?|its lane is kept|it becomes a "
+                            r"follow-up|running the lane's own plugin at .*)$")
+
+
+def _draftable(gap):
+    return bool(_DRAFTABLE.match(" ".join(str(gap).split())))
+
+
+def _all_draftable(reason):
+    """T-7329: whether a stored refusal (_why's text: its parts joined by '; ', maybe cut with '…') names only close lines
+    the land drafts, and at least one."""
+    parts = [x.strip() for x in str(reason).split("; ")]
+    labels = [*(f"{k} missing" for k in _DRAFT_FLAG), "its lane is kept", "it becomes a follow-up"]
+    found = False
+    for i, x in enumerate(parts):
+        if i == len(parts) - 1 and x.endswith("…"):  # the cut part: a draftable one, or the start of a known one
+            stem = x[:-1].strip()
+            if _draftable(stem):
+                found = True
+            elif stem and not any(s.startswith(stem) for s in labels):
+                return False
+            continue
+        if not x or _REFUSAL_NOISE.match(x):
+            continue
+        if not _draftable(x):
+            return False
+        found = True
+    return found
+
+
+def _docs_file(name):
+    """T-7329 review: a docs file of any kind (Markdown, reStructuredText, AsciiDoc, or anything under a top docs/ or
+    doc/ folder), less the CHANGELOG the close writes itself."""
+    name = name.strip()
+    if not name or os.path.basename(name) == "CHANGELOG.md":
+        return False
+    return name.lower().endswith((".md", ".rst", ".adoc")) or name.split("/", 1)[0] in ("docs", "doc")
+
+
+def _docs_readable(path, base):
+    """T-7957: whether the land can read a lane's commits for its docs impact (a lane folder, a base that is a commit id)."""
+    return bool(path and os.path.isdir(path) and re.fullmatch(r"[0-9a-f]{7,64}", base or ""))
+
+
+def _lands_drafts(gap, path, base):
+    """T-7957: whether the land drafts this one gap of a lane at (path, base): a draftable line, and a docs impact only
+    where _drafts can read the lane's commits. Accept and the land's pre-train note say a gap only when this is False."""
+    if not _draftable(gap):
+        return False
+    return not str(gap).startswith("docs impact") or _docs_readable(path, base)
+
+
+def _drafts(path, base, text, argv):
+    """T-7329: the flags that write a refused finish's missing close lines when each one it numbered is a line the land
+    drafts (docs impact, a lesson, why-not-caught), else []. The lane's builder left them out; its code passed its
+    review and is on trunk, so a hand close would only type the same lines a day later. Docs impact names the docs
+    files the lane's own commits change (git log, first parent: a trunk merge's files aren't the lane's)."""
+    rows = re.findall(r"(?m)^\s*\d+\.\s+(\S.*)$", text or "")
+    if not rows or not all(_draftable(r) for r in rows):
+        return []
+    given = {a.split("=", 1)[0] for a in argv if a.startswith("--")}
+    flags = []
+    for r in rows:
+        kind = _DRAFTABLE.match(" ".join(r.split())).group(1)
+        flag = _DRAFT_FLAG[kind]
+        if flag in given:
+            return []  # given and refused still: a draft can't settle it
+        given.add(flag)
+        if kind == "lesson":
+            flags.append(f"{flag}=none: not given by the lane's builder (drafted by the land; its code is on trunk)")
+        elif kind == "why-not-caught":  # 'none' files no T-0598 follow-up: the record says so, not silently
+            flags.append(f"{flag}=none: not given by the lane's builder (drafted by the land; no catch-it-earlier "
+                         "follow-up is filed)")
+        else:
+            # review: a lane it can't read keeps the gap; 'its commits change no docs file' would be a guess
+            if not _docs_readable(path, base):
+                return []
+            r = _git(path, "log", "--first-parent", "--no-merges", "--name-only", "--format=", f"{base}..HEAD")
+            if r.returncode:
+                return []
+            docs = sorted({n for n in r.stdout.splitlines() if _docs_file(n) and os.path.isfile(os.path.join(path, n))})
+            flags.append(f"{flag}=updated {c.joinmore(docs, 8)} (drafted by the land from the lane's commits)" if docs
+                         else f"{flag}=none: the lane's commits change no docs file (drafted by the land)")
+    return flags
 
 
 def _brief_hash(b):
@@ -5967,7 +6067,10 @@ def _refused_before(b, tip):
     at = c.parse_ts(last.group(1))
     if not at or last.group(3, 4) != (_brief_hash(b), tip or NO_FIELD):
         return None
-    wait = (REFUSAL_TTL_S if (last.group(5) or NO_FIELD) == (_code_id() or NO_FIELD)
+    same_code = (last.group(5) or NO_FIELD) == (_code_id() or NO_FIELD)
+    if not same_code and n <= 2 and _all_draftable(last.group(2)):  # T-7329: newer code drafts these lines: at once, twice at most
+        return None
+    wait = (REFUSAL_TTL_S if same_code
             else min(REFUSAL_TTL_S, REFUSAL_BACKOFF_S * 2 ** min(n - 1, 20)))
     return last.group(2) if time.time() - at.timestamp() <= wait else None
 
@@ -6263,7 +6366,8 @@ def _close(p, main, tid, settled=None, commit_wait=None):
         return _gate_refused(p, tid, "close:audit", f"its {', '.join(asks)} audit asks for changes")
     seen = f"as recorded before the merge, after lane tip {sha}"
     if (was := _refused_before(b, sha)) is not None:  # T-3884: same brief, same tip: the answer can't have changed
-        return was + " (unchanged since the land that refused it: no retry)", ""
+        note = " (unchanged since the land that refused it: no retry)"  # T-7329: kept whole by the 400-character print
+        return c.fit(was, 400 - len(note)) + note, ""
     # T-4515: the builder's WHY-NOT-CAUGHT line goes on as the close's why-not-caught; the brief's own section wins
     own = b.section("Why not caught").strip() or not f.get("why_not_caught")
     why_arg = [] if own else [f"--why-not-caught={f['why_not_caught']}"]
@@ -6281,11 +6385,20 @@ def _close(p, main, tid, settled=None, commit_wait=None):
     argv = ["task", "finish", tid, "--audit", f"{LAND_AUDIT} (lane tip {sha})", "--result", seen,
             *[x for lens in sorted(set(fresh) - {"self"}) for x in ("--lens", f"{lens}: {seen}")],
             *why_arg, *tip, *live_skip, *run_arg, "--defer-changelog"]
-    rc, out, err = _sampo(argv)
-    for _ in range(CLOSE_RETRIES):  # trunk moved under the run (a train's fast-forward): again, at most CLOSE_RETRIES reruns
-        if not (rc and cli.TREE_MOVED in (err or out)):
-            break
-        rc, out, err = _sampo(argv)
+    def run(av):
+        rc, out, err = _sampo(av)
+        for _ in range(CLOSE_RETRIES):  # trunk moved under the run (a train's fast-forward): again, at most CLOSE_RETRIES reruns
+            if not (rc and cli.TREE_MOVED in (err or out)):
+                break
+            rc, out, err = _sampo(av)
+        return rc, out, err
+    rc, out, err = run(argv)
+    # T-7329: refused for close lines the land may write alone (a lesson, docs impact, why-not-caught): drafted, run again
+    if rc == cli.LOGGED_RC and (drafts := _drafts(path, b.meta.get("base") or "", f"{out}\n{err}", argv)):
+        rc, out, err = run([*argv, *drafts])
+        if not rc:
+            print(f"sampo lane land: {tid}: close fields drafted by the land: "
+                  + ", ".join(d.split("=", 1)[0] for d in drafts), file=sys.stderr, flush=True)
     if rc and cli.TREE_MOVED in (err or out):  # the next land, then
         return _why(err or out) + ("; its lane is kept" if path else ""), ""  # no verdict on the task: nothing logged
     if rc:
@@ -7731,9 +7844,12 @@ def accept(p, b, main, args):
     lines += _speed_notes(p, b, tier.get("speed_notes") or [])  # T-6168 review: printed and in the task log, not only in tier
     if stale := lanes.stale_stack(p, b):  # T-5725 review: the dependency this lane is stacked on has a newer tip
         lines.append(f"  {stale}")
+    gaps = _close_gaps(b, ptier or None)
     lines += [f"  the close will be refused: {g}" + ("" if g.startswith("no red→green proof") else
                                                      " (add it to the brief's Close fields before the land closes it)")
-              for g in _close_gaps(b, ptier or None)]  # T-4209: the proof is recorded in the lane (sampo task prove), not a Close field
+              # T-4209: the proof is recorded in the lane (sampo task prove), not a Close field; T-7329: lines the land
+              # drafts itself are said only beside a gap it can't settle
+              for g in ([] if all(_lands_drafts(x, path, b.meta.get("base") or "") for x in gaps) else gaps)]
     if b.id not in lanes.awaiting_merge(p, c.load_briefs(p), 0, fresh=True):  # T-4265: the review just saw its tip
         lines.append(f"  not queued: {b.id} is not a finished lane waiting on a merge (commits, a clean tree); "
                      "fm lane list says what it waits on")

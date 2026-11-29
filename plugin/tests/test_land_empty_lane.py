@@ -116,8 +116,10 @@ class EmptyLane(LandCase):
                        capture_output=True)
         self.git("merge", "--ff-only", "-q", "foreman/lane1")
         r = self.sweep("--drop-empty")
-        self.assertRegex(r.stdout, rf"(?m)^  left {tid}: .*close fields", r.stdout)
-        self.assertTrue(self.folder(1), "a lane with its work on the trunk is never dropped as empty")
+        # T-6524/T-7329: its subject is a CHANGELOG line now, so it may close; either way it is landed work
+        self.assertRegex(r.stdout, rf"(?m)^  (left|closed) {tid}\b", r.stdout)
+        # a closed lane's folder goes with its close; a left one keeps it: neither is dropped as empty
+        self.assertTrue(self.done(tid) or self.folder(1), r.stdout)
         self.assertNotRegex(r.stdout, rf"(?m)^  (empty|dropped) {tid}")
 
     def test_a_trunk_commit_naming_a_longer_id_does_not_make_the_lane_landed(self):
