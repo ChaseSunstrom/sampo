@@ -537,7 +537,8 @@ class Parallel(ForemanTestCase):
         self.assertEqual(len(c.find_brief(p, "T-0001").meta.get("recoveries") or []), 1)
 
     def test_a_lane_that_never_finishes_is_resumed_up_to_the_cap_across_runs(self):
-        # T-6442: once per run, and a later run resumes a lane an earlier one kept; lanes.RECOVERIES_MAX caps it
+        # T-6442: once per run, and a later run resumes a lane an earlier one kept; lanes.RESUME_CAP caps it (T-7797: the
+        # resumes are RECOVERIES_MAX, then one more on RESUME_MODEL)
         from sampo import core as c
         from sampo import lanes as slanes
         self.task("one", "work-T-0001.txt")
@@ -547,9 +548,9 @@ class Parallel(ForemanTestCase):
         for _ in range(3):
             self.fm("run", "--parallel", "2", env=self.env(), check=False)
         starts = [ln for ln in self.sessions() if ln.startswith("start T-0001")]
-        self.assertEqual(len(starts), 1 + slanes.RECOVERIES_MAX, starts)
+        self.assertEqual(len(starts), 1 + slanes.RESUME_CAP, starts)
         p = c.find_project(self.repo)
-        self.assertEqual(len(c.find_brief(p, "T-0001").meta.get("recoveries") or []), slanes.RECOVERIES_MAX)
+        self.assertEqual(len(c.find_brief(p, "T-0001").meta.get("recoveries") or []), slanes.RESUME_CAP)
         self.assertTrue(os.path.isdir(starts[0].split()[2]), "the lane and its work are kept")
 
     def test_a_lane_kept_before_run_kept_is_found_by_the_run_log(self):
