@@ -519,11 +519,12 @@ class HookSyntaxHealed(ForemanTestCase):  # T-4260: a swallowed SyntaxError says
         os.makedirs(os.path.dirname(log), exist_ok=True)
         now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
         with open(log, "w", encoding="utf-8") as f:
-            for path in (good, bad, gone):
-                f.write(f"{now} PreToolUse Traceback (most recent call last):\n  File \"{path}\", line 1\n"
+            for path, line in ((good, 1), (bad, 1), (gone, 1), (good, 3)):  # good twice: one line per file
+                f.write(f"{now} PreToolUse Traceback (most recent call last):\n  File \"{path}\", line {line}\n"
                         f"SyntaxError: invalid syntax\n")
         out = self.fm("friction").stdout
-        self.assertIn("syntax errors re-checked: fmgood.py:1 healed", out)
+        self.assertEqual(out.count("syntax errors re-checked: fmgood.py"), 1, "one verdict per file, not per line")
+        self.assertIn("syntax errors re-checked: fmgood.py:3 healed", out)
         self.assertIn("syntax errors re-checked: fmbad.py:1 still broken", out)
         self.assertIn("syntax errors re-checked: fmgone.py:1 file gone", out)
 

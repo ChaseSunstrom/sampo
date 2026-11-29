@@ -218,11 +218,11 @@ def _syntax_rechecks(errs):
         text = "\n".join(e)
         frames = re.findall(r'File "([^"]+\.py)", line (\d+)', text)
         if "SyntaxError" in text and frames:
-            key = frames[-1]
-            seen.pop(key, None)
-            seen[key] = None  # the newest occurrence last
+            path, line = frames[-1]
+            seen.pop(path, None)
+            seen[path] = line  # one verdict per file, from its newest occurrence, last
     out = []
-    for path, line in list(seen)[-MAX_LINES:]:
+    for path, line in list(seen.items())[-MAX_LINES:]:
         try:
             if not os.path.isfile(path):  # a FIFO or device named in a traceback would block the read
                 raise OSError(path)

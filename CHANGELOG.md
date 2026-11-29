@@ -49,6 +49,7 @@
 - The land's repo-shape cull no longer parks lanes for a class red in every subset tree: it reruns the class once on the base, parks no lane for it, and names it a base or flaky red in land.log (T-5880).
 - Trunk red fixed: the export and shot recipes redact home paths by value, and the guard test no longer reads a stray /tmp file (T-7903).
 - Every nonzero-signal os.kill/os.killpg in plugin/lib goes through sampo.killsafe, and the test runner refuses a stub or bad pid in every class (T-5900).
+- Friction: a hook's Python syntax error now says whether its file has since healed; the notes-repeated line skips notes a hook event declares as repeating by design; a repeated complaint about a finished step gets a deeper reproduce step (T-6716).
 - Lane removal deletes untracked build trees; shadow build child sees the real HOME (T-7834).
 - The builder contract has builders run test_left_out, test_docs and test_run -k EnvClassified once before their report, keeping the heavy shape modules for the train, so a silent cut no longer reaches a live-mode train (T-5817).
 - The machine's local-models off switch now holds at every call: complete, embed, the systemone decision and the attacker's default loopback model refuse a profile served on this machine, including one whose name resolves to this machine (T-7781).
