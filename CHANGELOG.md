@@ -10,6 +10,7 @@
 - **Moons at scale.** `sampo moons grow` fills a grid of 10,000 candidate moons, and a cheap-first funnel (dedupe, kill test, tier, novelty) and families cut them down to the few worth a moon page.
 
 ### Everything else
+- A closed task whose lane meta is gone closes as already closed, and lanes.remove raises UsageError, not KeyError 'lane' (T-7987).
 - serve.LANE_TIERS reads core.TIERS minus core.BIG_TIERS: no bare S/M/L literal outside core.py (T-7993).
 - Trunk red since T-7957: _draftable/_lands_drafts refuse a numbered gap ('1. docs impact missing…'), test_close_fields_trailer.DraftedCloseLines fails (T-7985).
 - Lane removal deletes untracked build trees; shadow build child sees the real HOME (T-7834).
