@@ -4991,6 +4991,14 @@ def _workflow_held(pl):
     return True
 
 
+def _agent_native(kind, model):
+    """T-6101/T-6308: whether agent_ok decides an Agent call (sampo-fast answers it, so Python's rule does not log it): a
+    named type and a model that is a non-empty string outside the sonnet and opus families. Any other call is Python's."""
+    from sampo import spawn
+    return (isinstance(kind, str) and not spawn.untyped_type(kind) and isinstance(model, str)
+            and spawn.names_model(model) and not spawn.family(model))
+
+
 def _spawn_rule(pl):
     """T-5837 (part 2 of T-5768): what an Agent or Task launch that passed the isolation and budget checks gets from the
     spawn table (sampo.spawn): a lookup sent to a general agent is denied naming the typed scout. An untyped or
@@ -5037,8 +5045,7 @@ def _spawn_rule(pl):
         # same calls are unlogged here, and the log reads alike whichever path decided (a spawn the table could change).
         # T-6101: a sonnet or opus call is Python's whatever its type (agent_ok defers it), so it is logged here
         # (T-6308: agent_ok's rule: an untyped type, or a model that is no string or empty, is Python's, so logged here)
-        native = (isinstance(kind, str) and not spawn.untyped_type(kind) and isinstance(model, str)
-                  and spawn.names_model(model) and not spawn.family(model))
+        native = _agent_native(kind, model)
         sid = pl.get("session_id")
         if not native:
             # the table's answer, as logged since T-5837 (outside bypass the launch runs as it came: filled 0 says so)

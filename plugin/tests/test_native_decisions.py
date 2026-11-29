@@ -8,6 +8,7 @@ import re
 import unittest
 
 from helpers import PLUGIN
+from test_fast_equiv import Base, fast_bin  # T-6148: the sampo-fast-vs-Python harness, as test_usage_age imports it
 
 LEDGER = os.path.join(PLUGIN, "native", "DECISIONS.json")
 DECISIONS = ("keep", "port", "rejected")
@@ -131,51 +132,58 @@ class Ledger(unittest.TestCase):
             self.assertTrue(os.path.isfile(os.path.join(PLUGIN, "native", "crates", "sampo-fast", "src", "main.rs")))
 
 
+_AGENT_BASE = {"prompt": "look", "description": "x"}
+# (name, Agent tool_input, native): native is True when agent_ok decides the call, False when Python's rule does
+AGENT_TABLE = (
+    ("no type, haiku", dict(_AGENT_BASE, model="haiku"), False),  # the spawn rule fills or notes it
+    ("general-purpose, haiku", dict(_AGENT_BASE, subagent_type="general-purpose", model="haiku"), False),
+    ("Explore, no model", dict(_AGENT_BASE, subagent_type="Explore"), False),
+    ("Explore, sonnet", dict(_AGENT_BASE, subagent_type="Explore", model="sonnet"), False),  # T-6101
+    ("Explore, opus", dict(_AGENT_BASE, subagent_type="Explore", model="opus"), False),  # T-6101
+    ("Explore, haiku", dict(_AGENT_BASE, subagent_type="Explore", model="haiku"), True),  # a named type: native
+    ("Explore, empty model", dict(_AGENT_BASE, subagent_type="Explore", model=""), False),  # T-6308: an empty model names none
+    ("Explore, inherit", dict(_AGENT_BASE, subagent_type="Explore", model="inherit"), True),  # T-6308: it names one
+    ("fork, haiku", dict(_AGENT_BASE, subagent_type="fork", model="haiku"), True),  # T-6308: fork is typed again
+    ("sampo:general-purpose, haiku", dict(_AGENT_BASE, subagent_type="sampo:general-purpose", model="haiku"), False),
+)
+# T-5774: the Rust guard defers every fm-fixer and fm-resolver launch, isolated or not. Haiku here, not sonnet: a sonnet
+# fixer defers for T-6101 anyway and would hide a deleted guard. The Python predicate doesn't model this guard, so these
+# rows run only against the binary (AgentDeferral).
+FIXER_ROWS = (
+    ("sampo:fm-fixer, haiku, isolated", dict(_AGENT_BASE, subagent_type="sampo:fm-fixer", model="haiku", isolation="worktree"), False),
+    ("sampo:fm-fixer, haiku, no isolation", dict(_AGENT_BASE, subagent_type="sampo:fm-fixer", model="haiku"), False),
+    ("sampo:fm-resolver, haiku, isolated", dict(_AGENT_BASE, subagent_type="sampo:fm-resolver", model="haiku", isolation="worktree"), False),
+)
+
+
+class AgentDeferral(Base):
+    """T-6148: agent_ok run on sample payloads, the built sampo-fast against the Python hook, as test_fast_equiv does. A
+    deferral the source regexes used to read is now the behaviour: pair() asserts both sides print and store the same,
+    and returns True only when sampo-fast decided the call. Needs a binary (cargo or SAMPO_FAST_BIN), so it skips without
+    one. Without one, AgentCalls still checks the same AGENT_TABLE against the Python predicate (hooks._agent_native)."""
+
+    def test_agent_ok_decides_and_defers_as_the_python_rule_does(self):
+        if os.environ.get("GITHUB_ACTIONS") and not fast_bin():  # the suite's CI switch (run.py); a local skip shows its reason
+            self.fail("CI has no sampo-fast binary: the native deferral table would go unchecked")  # a skip would pass silently
+        _ = self.bin  # skips the test when there is no binary (a local run without cargo)
+        for name, tool_input, native in AGENT_TABLE + FIXER_ROWS:
+            with self.subTest(name):
+                self.assertEqual(self.pair({"tool_name": "Agent", "tool_input": tool_input}), native,
+                                 f"{name}: sampo-fast should {'decide' if native else 'defer'}")
+
+
 class AgentCalls(unittest.TestCase):
     """T-5837: hooks._spawn_rule fills a missing model and refuses a lookup sent to a general agent, in output sampo-fast
-    cannot make, so agent_ok hands Python every Agent or Task call the rule could touch. The behaviour is run against
-    the built binary in test_fast_equiv (Agents); this reads the source, so it holds on a machine with no cargo."""
-
-    @classmethod
-    def setUpClass(cls):
-        with open(os.path.join(PLUGIN, "native", "crates", "sampo-fast", "src", "main.rs"), encoding="utf-8") as f:
-            src = f.read()
-        start = src.index("fn agent_ok(")
-        cls.body = src[start:src.index("\n}\n", start)]
-
-    def test_agent_ok_defers_a_call_with_no_model(self):
-        self.assertRegex(self.body, r'ti\.get\("model"\)')
-        # T-6308: an empty model is none, so the native gate defers it; a blank-looking or `inherit` model names one (as it
-        # did before T-6308), so it stays native: the same answer as spawn.names_model's
-        self.assertRegex(self.body, r'(?s)ti\.get\("model"\).{0,400}if model\.is_empty\(\) \{\s*return None')
-        self.assertNotIn('"inherit"', self.body)
-
-    def test_agent_ok_defers_a_sonnet_or_opus_call_of_any_type(self):  # T-6101: the spawn rule rewrites those to haiku
-        self.assertRegex(self.body, r'(?s)model\.contains\("sonnet"\) \|\| model\.contains\("opus"\) \{\s*return None')
-        self.assertLess(self.body.index('contains("sonnet")'), self.body.index("untyped_type(t)"))
-
-    def test_agent_ok_defers_a_call_with_no_type_or_an_untyped_one(self):
-        # a missing type, and any type spawn.untyped_type calls untyped (blank, general-purpose, fork, namespaced), return None
-        self.assertRegex(self.body, r'(?s)ti\.get\("subagent_type"\) else \{\s*return None;?\s*\}')
-        self.assertRegex(self.body, r'(?s)if untyped_type\(t\) \{\s*return None;?\s*\}')
-
-    def test_agent_ok_asks_before_it_reads_any_state(self):
-        # the deferrals come before the budget reads: a call Python must decide never costs a snapshot read first
-        self.assertLess(self.body.index("untyped_type(t)"), self.body.index("rate_limits(state)"))
-        self.assertLess(self.body.index('"model"'), self.body.index("budget.json"))
-
-    def test_agent_ok_still_defers_a_fixer_or_resolver(self):
-        self.assertIn('"fm-fixer"', self.body)
-        self.assertIn('"fm-resolver"', self.body)
+    cannot make, so agent_ok hands Python every Agent or Task call the rule could touch. Which calls agent_ok keeps is the
+    Python predicate hooks._agent_native, checked here on AGENT_TABLE without a binary; AgentDeferral runs the same table
+    against the built binary when there is one. No test here reads the source text."""
 
     def test_agent_calls_the_python_rule_logs_are_the_ones_the_native_path_leaves_to_it(self):
-        # hooks._spawn_rule skips its row for a typed call with a model: the very calls agent_ok answers itself
         from sampo import hooks
-        import inspect
-        src = inspect.getsource(hooks._spawn_rule)
-        # T-6308: the native rule is agent_ok's: an untyped type is Python's, and so is a model that is no string or blank
-        self.assertIn("not spawn.untyped_type(kind)", src)
-        self.assertRegex(src, r"isinstance\(model, str\)\s+and spawn\.names_model\(model\)")
+        for name, tool_input, native in AGENT_TABLE:
+            with self.subTest(name):
+                self.assertIs(hooks._agent_native(tool_input.get("subagent_type"), tool_input.get("model")), native,
+                              f"{name}: the Python predicate should {'keep' if native else 'leave'} this call")
 
 
 if __name__ == "__main__":
