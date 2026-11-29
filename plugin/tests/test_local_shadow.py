@@ -5,10 +5,13 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "lib"))
 from sampo import shadow  # noqa: E402
+
+_REAL_MKDTEMP = tempfile.mkdtemp  # T-7853: the real maker, read before any test patches tempfile.mkdtemp
 
 
 class ShadowSkip(unittest.TestCase):
@@ -55,6 +58,16 @@ class ShadowRun(unittest.TestCase):
         self.addCleanup(patch.stop)
         self.real_identity = shadow._git_identity  # the identity read is a git subprocess through the Popen these tests mock
         patch = mock.patch.object(shadow, "_git_identity", return_value={})
+        patch.start()
+        self.addCleanup(patch.stop)
+        real = _REAL_MKDTEMP
+
+        def home_kept(**kw):  # T-7853: a mocked Popen never drops the temp home run() made, so each test removes its own
+            d = real(**kw)
+            if str(kw.get("prefix", "")).startswith("shadow-home-"):
+                self.addCleanup(shutil.rmtree, d, True)
+            return d
+        patch = mock.patch.object(shadow.tempfile, "mkdtemp", side_effect=home_kept)
         patch.start()
         self.addCleanup(patch.stop)
 
@@ -206,6 +219,84 @@ class ShadowRun(unittest.TestCase):
         home = popen.call_args.kwargs["env"]["HOME"]  # the temp home made for the child that never started
         self.addCleanup(shutil.rmtree, home, True)
         drop.assert_called_once_with("/lane", "/tmp/shadow-T-1/wt", home)
+
+    def test_a_child_that_raises_a_non_os_error_drops_its_tree_and_home_and_re_raises(self):  # T-7853: the leak on any other exception
+        import tempfile
+        from unittest import mock
+        wt = os.path.join(tempfile.mkdtemp(prefix="shadow-T-1-"), "wt")
+        with mock.patch.object(shadow, "throwaway", return_value=wt), \
+                mock.patch("sampo.lanepilot._g", return_value=mock.Mock(returncode=0)), \
+                mock.patch.object(shadow.subprocess, "Popen", side_effect=RuntimeError("boom")) as popen:
+            with self.assertRaises(RuntimeError):
+                shadow.run("T-1", "/lane", "S", self.VERIFY, "idle")
+        home = popen.call_args.kwargs["env"]["HOME"]
+        self.assertFalse(os.path.exists(home), "the temp home is removed, not left behind")
+        self.assertFalse(os.path.exists(os.path.dirname(wt)), "the throwaway tree is removed, not left behind")
+
+    def test_a_non_os_error_while_the_env_is_built_drops_the_tree_and_home(self):  # T-7853
+        import tempfile
+        from unittest import mock
+        wt = os.path.join(tempfile.mkdtemp(prefix="shadow-T-1-"), "wt")
+        made = []
+        real = _REAL_MKDTEMP
+
+        def keep(**kw):
+            made.append(real(**kw))
+            self.addCleanup(shutil.rmtree, made[-1], True)  # a failing run must not leave its home for the next test
+            return made[-1]
+        with mock.patch.object(shadow, "throwaway", return_value=wt), \
+                mock.patch("sampo.lanepilot._g", return_value=mock.Mock(returncode=0)), \
+                mock.patch.object(shadow.tempfile, "mkdtemp", side_effect=keep), \
+                mock.patch.object(shadow, "_child_env", side_effect=ValueError("env")), \
+                mock.patch.object(shadow.subprocess, "Popen", side_effect=AssertionError("no child")):
+            with self.assertRaises(ValueError):
+                shadow.run("T-1", "/lane", "S", self.VERIFY, "idle")
+        self.assertEqual(len(made), 1)
+        self.assertFalse(os.path.exists(made[0]), "the temp home is removed, not left behind")
+        self.assertFalse(os.path.exists(os.path.dirname(wt)), "the throwaway tree is removed, not left behind")
+
+    def test_a_non_os_error_while_the_temp_home_is_made_drops_the_tree(self):  # T-7853: review finding, the home step
+        import tempfile
+        from unittest import mock
+        wt = os.path.join(tempfile.mkdtemp(prefix="shadow-T-1-"), "wt")
+        self.addCleanup(shutil.rmtree, os.path.dirname(wt), True)
+        with mock.patch.object(shadow, "throwaway", return_value=wt), \
+                mock.patch("sampo.lanepilot._g", return_value=mock.Mock(returncode=0)), \
+                mock.patch.object(shadow.tempfile, "mkdtemp", side_effect=RuntimeError("home")), \
+                mock.patch.object(shadow.subprocess, "Popen", side_effect=AssertionError("no child")):
+            with self.assertRaises(RuntimeError):
+                shadow.run("T-1", "/lane", "S", self.VERIFY, "idle")
+        self.assertFalse(os.path.exists(os.path.dirname(wt)), "the throwaway folder is removed, not left behind")
+
+    def test_a_throwaway_that_fails_on_a_non_os_error_leaves_no_temp_folder(self):  # T-7853
+        import tempfile
+        from unittest import mock
+        real = _REAL_MKDTEMP
+        made = []
+
+        def keep(**kw):
+            made.append(real(**kw))
+            self.addCleanup(shutil.rmtree, made[-1], True)
+            return made[-1]
+        with mock.patch.object(shadow.tempfile, "mkdtemp", side_effect=keep), \
+                mock.patch("sampo.lanepilot._g", side_effect=RuntimeError("git")):
+            with self.assertRaises(RuntimeError):
+                shadow.throwaway("/lane", "T-1")
+        self.assertEqual(len(made), 1)
+        self.assertFalse(os.path.exists(made[0]), "the temp folder is removed, not left behind")
+
+    def test_a_drop_whose_git_remove_fails_still_removes_the_folder_and_the_home(self):  # T-7853: each removal runs
+        import tempfile
+        from unittest import mock
+        folder = tempfile.mkdtemp(prefix="shadow-T-1-")
+        home = tempfile.mkdtemp(prefix="shadow-home-")
+        self.addCleanup(shutil.rmtree, folder, True)
+        self.addCleanup(shutil.rmtree, home, True)
+        with mock.patch("sampo.lanepilot._g", side_effect=RuntimeError("git")):
+            with self.assertRaises(RuntimeError):
+                shadow._drop("/lane", os.path.join(folder, "wt"), home)
+        self.assertFalse(os.path.exists(folder), "the throwaway folder is removed even when git's remove fails")
+        self.assertFalse(os.path.exists(home), "the temp home is removed even when git's remove fails")
 
     def test_the_child_stdout_goes_to_the_watchers_file(self):
         from unittest import mock

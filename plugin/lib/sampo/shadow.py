@@ -137,10 +137,15 @@ def throwaway(lane_dir, tid, rev="HEAD"):
     and the worktree are removed by the shadow's watcher after grading; a crashed watcher leaves them for a reaper."""
     from sampo import lanepilot  # every git call through the pilot's hardened runner (HARDEN_GIT, drivers emptied)
     safe = _SAFE.sub("_", str(tid or "")) or "x"
-    path = os.path.join(tempfile.mkdtemp(prefix=f"shadow-{safe}-"), "wt")
-    r = lanepilot._g(lane_dir, "worktree", "add", "--detach", path, rev, proc=True)
-    if r.returncode:
-        raise OSError(f"git worktree add failed ({r.returncode})")
+    folder = tempfile.mkdtemp(prefix=f"shadow-{safe}-")
+    path = os.path.join(folder, "wt")
+    try:
+        r = lanepilot._g(lane_dir, "worktree", "add", "--detach", path, rev, proc=True)
+        if r.returncode:
+            raise OSError(f"git worktree add failed ({r.returncode})")
+    except BaseException:  # T-7853: a failed add (any exception) leaves its temp folder for nothing: removed here
+        shutil.rmtree(folder, ignore_errors=True)
+        raise
     return path
 
 
@@ -242,24 +247,29 @@ def run(tid, lane_dir, tier, verify, server, rev="HEAD", out=None):
         wt = throwaway(lane_dir, tid, rev)
     except (OSError, subprocess.SubprocessError):
         return None, "skipped: no throwaway worktree"
+    home = None
     try:
-        home = tempfile.mkdtemp(prefix="shadow-home-")  # T-7829: the child's HOME and XDG dirs, a fresh redirect, never the user's home
-    except OSError:
-        _drop(lane_dir, wt)
-        return None, "skipped: no temp home"
-    try:  # the env is read before the child: a failure there is the env's, named as such, never a child that never started
-        env = _child_env(home, _git_identity(lane_dir))
-    except OSError:
+        try:
+            home = tempfile.mkdtemp(prefix="shadow-home-")  # T-7829: the child's HOME and XDG dirs, a fresh redirect, never the user's home
+        except OSError:
+            _drop(lane_dir, wt)
+            return None, "skipped: no temp home"
+        try:  # the env is read before the child: a failure there is the env's, named as such, never a child that never started
+            env = _child_env(home, _git_identity(lane_dir))
+        except OSError:
+            _drop(lane_dir, wt, home)
+            return None, "skipped: no child env"
+        try:
+            proc = subprocess.Popen(argv(tid, sys.executable, c.PLUGIN_ROOT), cwd=wt, env=env,
+                                    stdin=subprocess.DEVNULL,
+                                    stdout=out if out is not None else subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                    start_new_session=True)
+        except OSError:  # the child never started: its tree and temp home are dropped here, not left for a reaper
+            _drop(lane_dir, wt, home)
+            return None, "skipped: no child"
+    except BaseException:  # T-7853: any other failure drops the tree and the home too, then propagates; nothing is left behind
         _drop(lane_dir, wt, home)
-        return None, "skipped: no child env"
-    try:
-        proc = subprocess.Popen(argv(tid, sys.executable, c.PLUGIN_ROOT), cwd=wt, env=env,
-                                stdin=subprocess.DEVNULL,
-                                stdout=out if out is not None else subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                start_new_session=True)
-    except OSError:  # the child never started: its tree and temp home are dropped here, not left for a reaper
-        _drop(lane_dir, wt, home)
-        return None, "skipped: no child"
+        raise
     proc.worktree = wt  # the shadow's tree, read back by the watcher that grades it
     proc.home = home  # the child's temp home, removed with the tree once graded
     return proc, None
@@ -268,10 +278,12 @@ def run(tid, lane_dir, tier, verify, server, rev="HEAD", out=None):
 def _drop(lane_dir, wt, home=None):
     """Remove the shadow's worktree, its temp folder and its temp home (the lane's own tree is never touched)."""
     from sampo import lanepilot
-    lanepilot._g(lane_dir, "worktree", "remove", "--force", wt, proc=True)
-    shutil.rmtree(os.path.dirname(wt), ignore_errors=True)
-    if home:
-        shutil.rmtree(home, ignore_errors=True)
+    try:  # T-7853: each removal runs even when git's remove fails, so the temp folder and the home never survive it
+        lanepilot._g(lane_dir, "worktree", "remove", "--force", wt, proc=True)
+    finally:
+        shutil.rmtree(os.path.dirname(wt), ignore_errors=True)
+        if home:
+            shutil.rmtree(home, ignore_errors=True)
 
 
 def tokens_used(path):

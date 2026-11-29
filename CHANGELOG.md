@@ -17,6 +17,7 @@
 - FIX: test_serve.StartInLane.test_a_gate_refusal_comes_back_as_refused_with_its_reason… (T-7919).
 - 5 test_lanes tests are red on trunk 6e5f75357: BuilderChores multiedit conflict,… (T-7643).
 - Review round: baseline verify bounded and named when it runs whole, scope lines name each red not forgiven and go into the record, an escalation drops a stale relay mark (T-7667).
+- shadow.run drops its throwaway worktree and temp home on any exception, and test_local_shadow no longer leaves shadow-home folders in the temp dir (T-7853).
 - Speed gate ignores spawns named in docstrings, a stale lane registration is pruned, audit prep diffs a landed lane's merge, a guard park is never resumed, a plan gap refuses before the criteria run (T-7835).
 - The lane pilot's fix sessions work again on lanes whose task meta was lost or whose landing came by a stacked merge: the pilot pins a removed-then-remade lane back, and the drive gate refuses a lane already on trunk (T-7964).
 - The queue runner plans the unscoped backlog when a free slot has no head to fill, once per task per run, never ahead of a busy resume, so free slots fill instead of idling behind a scoped or file-blocked head (T-7119).
