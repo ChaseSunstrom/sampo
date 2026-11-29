@@ -10,6 +10,7 @@
 - **Moons at scale.** `sampo moons grow` fills a grid of 10,000 candidate moons, and a cheap-first funnel (dedupe, kill test, tier, novelty) and families cut them down to the few worth a moon page.
 
 ### Everything else
+- Trunk's known-red suite-hygiene and skill-route tests are green: selfcheck binds re, the rerun classes say why, the shadowing fail helper is renamed, dead live_subagents is gone, and a Next line the 400-character cap already cut now keeps its skill hint (T-5911).
 - red-first ship: the sweep names _red_first an origin site, the uncapped classes are the classes (not their modules), the failfast test imports helpers first; the phase test expects rerun (T-7502).
 - Guard tests scrub the runner's PYTHON* variables; the shape cull judges named classes by their base verdict; exam --model reads as a profile name (T-7857).
 - The runner's planning pass now fills L plans' Risks and rollback, answers open cold-read lines from the same fill reply, and starts the cold rival read a planned task waits on, so gapped L and M tasks get scoped instead of held in silence; a refused fill or a read that can't start says why (T-7608).
