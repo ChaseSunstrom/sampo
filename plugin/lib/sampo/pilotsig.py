@@ -943,7 +943,7 @@ def _claude_env(lane=None, agent="", drive_task=None):
     (SAMPO_LANE_CHILD ends py.lane_reexec's hand-over to the lane's own), which imports modules and cards that still hold
     conflict markers and fails. (The resolver's own `git merge` makes the conflict after it starts: the lane may be clean now.)
     T-6533: `drive_task`, the fix session's own task, is set as FOREMAN_DRIVE_TASK, so the guard probe runs as the session
-    does and the lane's done task is the one the guard reads (hooks._drive_lane_brief); no task leaves the env as it was."""
+    does and the lane's done or blocked task is the one the guard reads (hooks._drive_lane_brief); no task leaves the env as it was."""
     env = c.scrubbed_env(os.environ)
     for k in ("CLAUDE_CODE_SESSION_ID", "FOREMAN_SESSION_ID", "FOREMAN_PILOT"):
         env.pop(k, None)

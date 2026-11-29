@@ -2333,8 +2333,11 @@ class ScopeCoversOwnTests(HookCase):  # T-6299: a task's scope covers the test m
         self.fm("init")
         tid = self.task(scope=["plugin/lib/sampo/hooks.py"])
         from sampo import map as smap
+        head = c._git_head(self.repo)
+        self.assertTrue(head, "the test repo has a HEAD to stamp the map with (T-6341)")
         with open(os.path.join(self.project().dir, "map.json"), "w") as f:
-            json.dump({"version": smap.VERSION, "tests": {"plugin/tests/test_hooks.py": ["plugin/lib/sampo/hooks.py"]}}, f)
+            json.dump({"version": smap.VERSION, "head": head, "root": self.repo,
+                       "tests": {"plugin/tests/test_hooks.py": ["plugin/lib/sampo/hooks.py"]}}, f)
         self.assertNotIn("outside", self.edit("plugin/tests/test_hooks.py"), "the map links it to the scoped module")
         self.assertIn(f"outside {tid} scope", self.edit("plugin/tests/test_core.py"), "unlinked, so it still counts")
 
@@ -4359,7 +4362,7 @@ class PreToolUse(HookCase):
         self.assertNotIn("scope", self.ctx_of(self.pre("Write", {"file_path": inside, "content": "x"})))
 
 
-class DriveTaskLane(HookCase):  # T-6521: the lane pilot's fix session edits its lane while its task is done and unlanded
+class DriveTaskLane(HookCase):  # T-6521: the lane pilot's fix session edits its lane while its task is done or blocked
     def setUp(self):
         super().setUp()
         self.fm("init")
@@ -4397,6 +4400,32 @@ class DriveTaskLane(HookCase):  # T-6521: the lane pilot's fix session edits its
         p = self.edit(os.path.join(lane, "x.py"), self.pilot(tid, lane), lane)
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
         self.assertEqual(self.status(tid), "done", "no focus: the finished task stays finished")
+
+    def test_drive_task_lane_a_blocked_task_lets_its_fix_session_edit_its_lane(self):
+        """T-7309: the pilot reviews and fixes a lane whose task is blocked too (the runner's recovery cap, its own
+        give-up on a park); such a lane got 'no active task in lane' on every edit, so its fix round committed nothing."""
+        tid, lane = self.lane_task(status="blocked")
+        p = self.edit(os.path.join(lane, "x.py"), self.pilot(tid, lane), lane)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertEqual(self.status(tid), "blocked", "no focus: the session leaves the task's status alone")
+        pj = self.project()
+        for status, meta in (("blocked", {"lane_stop": f"merged {c.now()}"}), ("captured", {}), ("deferred", {}),
+                             ("bogus", {})):  # landed, or no built work for a fix round: the gate widens no further
+            b = c.find_brief(pj, tid)
+            b.meta.pop("lane_stop", None)
+            b.meta.update({"status": status, **meta})
+            c.save_brief(pj, b)
+            p = self.edit(os.path.join(lane, "x.py"), self.pilot(tid, lane), lane)
+            self.assertEqual(p.returncode, 2, (status, meta, p.stdout + p.stderr))
+            self.assertIn("no active task", p.stdout, status)
+
+    def test_drive_task_lane_an_active_unfocused_task_lets_its_fix_session_edit_its_lane(self):
+        """T-7309 criterion: an active task the pilot's session never focused is the lane's active task already, so the
+        brief gate passes its edits without the drive path."""
+        tid, lane = self.lane_task(status="active")
+        p = self.edit(os.path.join(lane, "x.py"), self.pilot(tid, lane), lane)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertEqual(self.status(tid), "active")
 
     def test_drive_task_lane_is_refused_without_the_env_or_for_another_task(self):
         tid, lane = self.lane_task()
@@ -7004,14 +7033,14 @@ class LockBusy(HookCase):  # T-3535: a busy project lock is contention, not a fa
                                                r"took it \d+\.\d s ago: \S")
             home = os.path.expanduser("~")
             with open(os.path.join(d, ".lock"), "w") as f:  # what a holder 75 s in, naming a home path, wrote
-                f.write(f"4242 {time.time() - 75:.1f} sampo task log {home}/notes.md")
+                f.write(f"4242 {time.time() - 75:.6f} sampo task log {home}/notes.md")  # full precision, not .1f
             with self.assertRaises(c.LockTimeout) as e:
                 with c.lock(d, timeout=0.05):
                     pass
         self.assertIn("last known holder: pid 4242, took it 75.", str(e.exception))
         self.assertIn("sampo task log ~/notes.md", str(e.exception))
         self.assertNotIn(home + "/", str(e.exception).split("(", 1)[1], "the holder text keeps no home path")
-        self.assertGreaterEqual(e.exception.held, 75)
+        self.assertAlmostEqual(e.exception.held, 75, delta=1)  # the nested take fails at once, so held is ~75 s
 
     def test_the_builder_mark_keeps_a_change_made_between_its_scan_and_its_save(self):
         from unittest import mock

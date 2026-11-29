@@ -5933,22 +5933,28 @@ def _ambient_note(p):
 
 
 def _drive_lane_brief(p):
-    """T-6521: the lane's own finished, unlanded task, named by FOREMAN_DRIVE_TASK, for the lane pilot's fix session (a
-    claude -p worker that edits the lane its task built). A done task is not active, so the brief gate refused the
+    """T-6521: the lane's own finished (done or blocked), unlanded task, named by FOREMAN_DRIVE_TASK, for the lane
+    pilot's fix session (a claude -p worker that edits the lane its task built). A done task is not active, so the brief gate refused the
     session's edits there. Read only (no focus: that would reopen the task), and only when the task's lane is the lane
     `p` is in and the task is neither landed (lane_stop 'merged…') nor closed: never another lane, never the main checkout.
     T-6521 round 2: the env name alone is no proof (a builder can set it in any shell): the lane pilot's marker must name
     this same lane (headless_pilot, and headless_lane() is the lane it pinned to its own main checkout). So the brief's
     criterion reads: env alone is refused; env with the pilot marker for this lane is allowed (T-6521 round 3 review).
     Known residual (not closed here): a headless builder that cd's into a done lane and sets the marker itself passes this
-    gate; closing it needs a pilot-issued token or a fix window recorded by the pilot, a design change, not a patch."""
+    gate; closing it needs a pilot-issued token or a fix window recorded by the pilot, a design change, not a patch.
+    T-7309: the pilot also reviews and fixes a lane whose task is blocked (the runner's recovery cap, or the pilot's own
+    give-up on a park), so blocked passes as done does. Only those two: an active or verifying task is the lane's active
+    task already (active_brief), a planned one gets a builder run rather than a fix round, and a captured, deferred,
+    dropped or unknown one has no built work for one. A task the user blocked passes too: the gate trusts the pilot
+    marker for it as for a done task (the residual above, which the pilot-issued token closes for both)."""
     tid, lane = os.environ.get("FOREMAN_DRIVE_TASK"), getattr(p, "lane", None)
     if not tid or not lane or not c.headless_pilot():
         return None
     if c.headless_lane() != os.path.realpath(lane):
         return None
     b = c.find_brief(p, tid)
-    if not b or b.status != "done" or b.meta.get("lane") != lane or str(b.meta.get("lane_stop") or "").startswith("merged"):
+    if (not b or b.status not in ("done", "blocked") or b.meta.get("lane") != lane
+            or str(b.meta.get("lane_stop") or "").startswith("merged")):
         return None
     return b
 
@@ -5972,7 +5978,7 @@ def _guard_ctx(pl, fmguard, lanes=()):
             act = (cc.active_brief(cc.load_briefs(p), lane) if lane else cc.active_brief(cc.load_briefs(p))) if p else None
         except Exception:
             log_error("PreToolUse", _tb())  # unreadable state: no authorizations, guard still runs
-    drive = _drive_lane_brief(p) if p and not act else None  # T-6521: the lane pilot's fix session in its finished lane
+    drive = _drive_lane_brief(p) if p and not act else None  # T-6521/T-7309: the lane pilot's fix session in its unlanded lane
     if drive:
         act = drive
     scratch = [s for s in (pl.get("scratchpad_dir"), "/tmp", "/var/tmp", os.environ.get("TMPDIR")) if s]
