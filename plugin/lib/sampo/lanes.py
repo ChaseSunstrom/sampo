@@ -1406,7 +1406,9 @@ def cmd_lane(args):
         strain = c.host_strain(nice_free=True)  # T-0465, T-4158
         if strain:
             raise c.PolicyError(f"{strain}: " + _lift(strain, *_slots(p, c.load_briefs(p), exclude=b.id)))
-        if b.status in c.CLOSED or b.status in ("active", "verifying") or b.meta.get("lane"):
+        # T-7835: a registration whose folder was deleted by hand is stale: _new_lane prunes it and makes the lane again
+        stale = bool(b.meta.get("lane")) and not os.path.isdir(b.meta["lane"])
+        if b.status in c.CLOSED or b.status in ("active", "verifying") or (b.meta.get("lane") and not stale):
             raise c.PolicyError(f"{b.id} is {b.meta.get('lane') and 'already in lane ' + b.meta['lane'] or b.status}: "
                                 f"a lane takes a task nobody is working on")
         path, pruned = _new_lane(p, b, main, branch, getattr(args, "spike", False))
@@ -1902,6 +1904,8 @@ def resume_cause(p, b, busy=UNREAD, hollow=None):
     if b.status in ("blocked", "dropped") or not lane or not os.path.isdir(lane):
         return ""
     kind, _, arg = _stop(b)
+    if kind == "guard" and parked(b):
+        return ""  # T-7835: a guard's refusal is a person's grant to give (recovery's grants list says so); a rebuild meets it again
     said = str(b.meta.get("pilot_reason") or "")
     asked = found = dead_end = False  # T-7797: found: a dead end or a hand-back that names the review's open findings
     if kind in _STOP_KINDS and parked(b):
@@ -4219,6 +4223,20 @@ def _import_time_call_lines(text):
     return out
 
 
+def _call_lines(text):
+    """T-7835: the line numbers inside any ast.Call node's line range (a call across lines holds all of them). A spawn
+    named in a docstring or a comment is in no Call, so it is no call. None when the text does not parse."""
+    try:
+        tree = ast.parse(text)
+    except (SyntaxError, ValueError, RecursionError):
+        return None
+    out = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call):
+            out.update(range(node.lineno, (node.end_lineno or node.lineno) + 1))
+    return out
+
+
 def _lane_reach(files, added):
     """T-6168 review: hook_reach plus what the lane itself makes a hook reach: its added lines of each lib module are read
     with the module's disk text, from the hook files the lane touches, so a new module a hook imports is hook-side."""
@@ -4258,7 +4276,8 @@ def speed_blocks(files, diff, numbers, root=None):
     added line that looks like a file header is body; a noprefix or a coloured header still names its file. `diff` is
     the lane's diff (bytes). T-7377 review: `root` is the lane's tree the diff ends at; with it, a reached module's
     import-time lines are read from its parsed source (an indented module-level block runs on import, a one-line def
-    does not); without it, or when the file does not parse, an unindented line stands for one."""
+    does not); without it, or when the file does not parse, an unindented line stands for one. T-7835: in a .py hook file
+    that parses, a spawn counts only on a line inside an ast.Call node (a docstring or a comment naming it blocks nothing)."""
     text = diff.decode("utf-8", "replace") if isinstance(diff, (bytes, bytearray)) else str(diff or "")
     added, lines_at, cur, old, new, lno = [], [], "", 0, 0, 0
     for ln in text.split("\n"):  # T-6168 review: splitlines also breaks on form feed, so a line git wrote whole was cut in two
@@ -4286,20 +4305,36 @@ def speed_blocks(files, diff, numbers, root=None):
             cur = ""
     reach = _lane_reach(files, added)  # T-6168 review: the hook reach with the lane's own new modules, not the disk's alone
     body_of = [(cur, body, at) for (cur, body), at in zip(added, lines_at) if HOT_PATH.search(cur) or _hook_side(cur, reach)]
-    import_lines = {}  # T-7377 review: per file, the lines Python runs on import (None: no tree, or it does not parse)
+    srcs = {}  # T-7835: per file, its text in the lane's tree (None: no tree, not a .py file, or unreadable)
 
-    def on_import(cur, body, at):
-        if cur not in import_lines:
+    def src_of(cur):
+        if cur not in srcs:
             src = None
             if root and cur.endswith(".py") and not os.path.isabs(cur) and ".." not in cur.split("/"):
                 try:
-                    with open(os.path.join(root, cur), encoding="utf-8", errors="replace") as f:
-                        src = f.read()
+                    with open(os.path.join(root, cur), encoding="utf-8", errors="replace", newline="") as f:
+                        src = f.read().replace("\r", " ")  # T-7835 review: git counts lines by \n alone; a lone \r must not add one
                 except OSError:  # a deleted or unreadable file: the column-0 proxy below
                     src = None
+            srcs[cur] = src
+        return srcs[cur]
+
+    import_lines = {}  # T-7377 review: per file, the lines Python runs on import (None: no tree, or it does not parse)
+    call_lines = {}  # T-7835: per .py file, the lines inside an ast.Call (None: no tree, or it does not parse)
+
+    def on_import(cur, body, at):
+        if cur not in import_lines:
+            src = src_of(cur)
             import_lines[cur] = _import_time_call_lines(src) if src is not None else None
         got = import_lines[cur]
         return body[:1] not in " \t" if got is None else at in got
+
+    def in_call(cur, at):  # T-7835: in a .py hook file that parses, a spawn counts only on a line of a Call node
+        if cur not in call_lines:
+            src = src_of(cur)
+            call_lines[cur] = _call_lines(src) if src is not None else None
+        got = call_lines[cur]
+        return got is None or at in got
     mods, names = set(SPEED_MODS), set()  # an alias or a from-import of a spawning module names more calls
     for _, body, _at in body_of:
         for m in SPEED_IMPORT.finditer(body):
@@ -4324,6 +4359,8 @@ def speed_blocks(files, diff, numbers, root=None):
         hook_file = bool(SPEED_HOOK.search(cur))
         side = hook_file or _hook_side(cur, reach)
         spawned = bool(spawn.search(body))
+        if spawned and hook_file and not in_call(cur, at):
+            spawned = False  # T-7835: a docstring or a comment naming a spawn is no child process (T-7801)
         # T-7377: a hook file runs its lines on every call; a reached module runs only its import-time lines on import
         if spawned and (hook_file or (side and on_import(cur, body, at))):
             hits.append(f"{cur}: {c.fit(body.strip(), 80)}")
@@ -7140,6 +7177,18 @@ def builder_brief(p, b, args, resume_branch=None, after="", stacked=None, check=
                    f"{b.id} once it reports or lands)"
                    if unreported else f"each is a finished lane not landed, and a lane starts from one base: land one "
                    f"first (sampo lane land --bg), then brief {b.id}"))
+    # T-4821: focus's door gaps for a root door, read with no write (after the cheap refusals). T-7835: before the verify
+    # below: a plan gap refuses in seconds, not after the criteria ran on HEAD for minutes (three briefs did, then refused)
+    gaps = list(dict.fromkeys([*c.plan_gaps(b, c.effective_autonomy(p), p.root), *_door_gaps(p, b)]))
+    if gaps:  # T-0823: the builder's first act is fm focus, which refuses these
+        b, filled = _autofill(p, b)  # T-5890: what a tool can settle (a worded percent, a check-only step's Undo) is filled
+        if filled:
+            gaps = list(dict.fromkeys([*c.plan_gaps(b, c.effective_autonomy(p), p.root), *_door_gaps(p, b)]))
+    if gaps:
+        said = _plan_refusal(p, b, gaps)  # T-5728: every gap at once, the skeleton file, the rival read started
+        if said:
+            c.log_plan_gate_refused(p, gaps, task=b.id, where="lane")  # T-5887: cardmine counts the kinds that repeat
+            raise c.PolicyError(said)
     # T-6063: before any builder is wanted, each open criterion's verify runs on HEAD: all green closes the task (a builder
     # would write nothing), a mix briefs only the red ones. Not for a recovery or resume (its lane has the work), a lane cut
     # from a branch other than HEAD, or a batch host (its members sit hidden under it).
@@ -7173,17 +7222,6 @@ def builder_brief(p, b, args, resume_branch=None, after="", stacked=None, check=
         else:
             print(f"sampo: {b.id}: criteria not run on HEAD before this brief: a clean checkout of HEAD could not be "
                   f"made", file=sys.stderr)
-    # T-4821: focus's door gaps for a root door, read with no write (after the cheap refusals)
-    gaps = list(dict.fromkeys([*c.plan_gaps(b, c.effective_autonomy(p), p.root), *_door_gaps(p, b)]))
-    if gaps:  # T-0823: the builder's first act is fm focus, which refuses these
-        b, filled = _autofill(p, b)  # T-5890: what a tool can settle (a worded percent, a check-only step's Undo) is filled
-        if filled:
-            gaps = list(dict.fromkeys([*c.plan_gaps(b, c.effective_autonomy(p), p.root), *_door_gaps(p, b)]))
-    if gaps:
-        said = _plan_refusal(p, b, gaps)  # T-5728: every gap at once, the skeleton file, the rival read started
-        if said:
-            c.log_plan_gate_refused(p, gaps, task=b.id, where="lane")  # T-5887: cardmine counts the kinds that repeat
-            raise c.PolicyError(said)
     own = own_chars(b)
     reduced = ""
     if true_now and red_now:  # T-6063: the brief lists the red criteria only, and the size cap (T-6047) reads that brief

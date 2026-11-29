@@ -130,6 +130,18 @@ class AlreadyTrue(ForemanTestCase):
         self.assertIn("no change was made", text)
         self.assertIn(f"verified on HEAD {sha}", text)
 
+    def test_a_plan_gap_refuses_the_brief_before_the_criteria_run_on_head(self):  # T-7835: three briefs ran ~5 min, then refused
+        """T-7835: the cheap plan gate runs before the criteria are run on HEAD. A task with no step (a plan gap) whose
+        criteria are green is refused, not closed as already true: the verify never decided it, and the task stays planned."""
+        self.encode(real(1))
+        tid = json.loads(self.fm("task", "new", "Gapped work", "--type", "FEATURE", "--tier", "S",
+                                 "--ac", f"criterion 1 holds :: {real(1)}", "--json").stdout)["id"]
+        r, out = self.brief(tid)
+        self.assertNotEqual(r.returncode, 0, (r.stdout, r.stderr))
+        self.assertFalse(out.get("closed"), out)
+        self.assertEqual(self.stored(tid).status, "planned")
+        self.assertIn("step", r.stdout + r.stderr)
+
     def test_a_mixed_list_briefs_only_the_red_criteria(self):
         tid = self.task(real(1), RED)
         r, out = self.brief(tid)

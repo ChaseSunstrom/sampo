@@ -9887,7 +9887,8 @@ def cmd_audit(args):
     if not tree:
         raise UsageError("sampo audit prep needs a git repository")
     branch, upto = b.meta.get("lane_branch"), "working tree, untracked files included"
-    own_only, skipped = not args.base, ""  # T-6313: the working tree's diff leaves out what other tasks' merges brought in
+    # T-6313: the working tree's diff leaves out what other tasks' merges brought in. T-7835: landings = (parent, sha) per merge
+    own_only, skipped, landings = not args.base, "", []
     if branch and not args.base and c._git(p.root, "rev-parse", "--verify", "-q", f"refs/heads/{branch}", fail=None):
         own_only = False
         skipped = "the filter for other tasks' merged files did not run: a lane task's diff is its branch's own commits"
@@ -9908,13 +9909,23 @@ def cmd_audit(args):
                 fix_base = lanepilot.fix_delta_base(p.root, since, tip_sha)
                 if fix_base:
                     base, upto = fix_base, f"branch {branch}, the fix since {since[:9]}"
+    elif branch and not args.base:  # T-7835: lane rm and tidy delete a landed lane's branch: its landing merges are the change
+        landed = c.landed_change(p.root, b)  # not base..tree: the trunk's later and removed files are no change of this task's
+        if landed and landed[2]:
+            # each landing is diffed against its own first parent (as _lane_merge does): one range from the oldest parent to
+            # the newest landing would also show the trunk's commits between them, which are no change of this task's
+            landings = [(parent, sha) for sha, parent in landed[2]]  # oldest first
+            sha = landed[2][-1][0]
+            base, tree = landings[-1]
+            upto = f"landed merge {sha[:9]} (lane branch {branch} is gone)" if len(landings) == 1 else (
+                f"{len(landings)} landed merges, the newest {sha[:9]} (lane branch {branch} is gone)")
     left_out, why = _others_merged_in(p, b) if own_only else ([], "")  # T-6313
     if why:  # T-6313: the reviewer is told what the diff may hold of other tasks' files
         upto += f"; other tasks' merged files {'kept in' if left_out else 'NOT left out'}: {why}"
     if skipped:
         upto += f"; {skipped}"
     spec =["--", ".", *(f":(exclude,literal){f}" for f in left_out)] if left_out else []
-    pairs = [(base, tree)]
+    pairs = landings or [(base, tree)]
     # T-1296: edits not yet committed in this checkout belong to the task as well, but only while it is this
     # checkout's own task (T-1579: a lane task's review shouldn't carry whatever the main checkout is working on)
     mine = getattr(c.active_brief_fast(p, p.lane), "id", None) == b.id  # T-5972 review: inside a lane, the lane's own brief

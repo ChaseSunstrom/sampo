@@ -451,6 +451,69 @@ class DesignLens(PrepBase):
         self.assertIn("lane_work.py", diff, "the lane's own change, not merge-base HEAD..tip (empty once merged)")
         self.assertNotIn("later_work.py", diff, "not the work merged after it")
 
+    def test_a_landed_lanes_prep_diffs_its_merge_once_the_lane_branch_is_gone(self):  # T-7835: T-5879, T-6966 saw trunk deletions
+        self.prep()
+
+        def git(*a, cwd=None):
+            return subprocess.run(["git", "-C", cwd or self.repo, *a], check=True, capture_output=True, text=True).stdout
+        self.write("gone.py", "z = 0\n")
+        git("add", "gone.py")
+        git("commit", "-qm", "gone")
+        base = git("rev-parse", "HEAD").strip()  # the task's start: the trunk before the lane and the trunk's deletion
+        lane = os.path.join(self.tmp, "lane-y")
+        git("worktree", "add", "-q", "-b", "foreman/y", lane)
+        with open(os.path.join(lane, "lane_work.py"), "w") as f:
+            f.write("x = 1\n")
+        git("add", "lane_work.py", cwd=lane)
+        git("commit", "-qm", "lane work", cwd=lane)
+        git("worktree", "remove", "--force", lane)
+        git("rm", "-q", "gone.py")  # another task removes a file on the trunk after the start
+        git("commit", "-qm", "trunk drops gone.py")
+        git("merge", "-q", "--no-ff", "--no-edit", "-m", f"Merge {self.tid}: lane work", "foreman/y")
+        git("branch", "-d", "foreman/y")  # lane rm / tidy: the lane's branch is gone once it has landed
+        p = c.find_project(self.repo)
+        b = c.find_brief(p, self.tid)
+        b.meta["base"], b.meta["base_tree"], b.meta["lane_branch"] = base, None, "foreman/y"  # the start commit is the base
+        c.save_brief(p, b)
+        self.fm("audit", "prep", self.tid, "--json")
+        with open(os.path.join(p.dir, "audits", f"{self.tid}.diff")) as f:
+            diff = f.read()
+        self.assertIn("lane_work.py", diff, "the landing merge's own change")
+        self.assertNotIn("gone.py", diff, "the trunk's deletion since the start is no change of this task's")
+
+    def test_a_task_landed_twice_with_its_branches_gone_diffs_every_landing(self):  # T-7835 review: the earlier landing too
+        self.prep()
+
+        def git(*a, cwd=None):
+            return subprocess.run(["git", "-C", cwd or self.repo, *a], check=True, capture_output=True, text=True).stdout
+        self.write("gone.py", "z = 0\n")
+        git("add", "gone.py")
+        git("commit", "-qm", "gone")
+        base = git("rev-parse", "HEAD").strip()
+        for name, fname in (("foreman/y1", "lane_a.py"), ("foreman/y2", "lane_b.py")):
+            lane = os.path.join(self.tmp, name.replace("/", "-"))
+            git("worktree", "add", "-q", "-b", name, lane)
+            with open(os.path.join(lane, fname), "w") as f:
+                f.write("x = 1\n")
+            git("add", fname, cwd=lane)
+            git("commit", "-qm", f"lane work {fname}", cwd=lane)
+            git("worktree", "remove", "--force", lane)
+            git("merge", "-q", "--no-ff", "--no-edit", "-m", f"Merge {self.tid}: {fname}", name)
+            if fname == "lane_a.py":
+                git("rm", "-q", "gone.py")  # the trunk drops a file between the two landings
+                git("commit", "-qm", "trunk drops gone.py")
+            git("branch", "-d", name)  # lane rm / tidy: the branch is gone once it has landed
+        p = c.find_project(self.repo)
+        b = c.find_brief(p, self.tid)
+        b.meta["base"], b.meta["base_tree"], b.meta["lane_branch"] = base, None, "foreman/y2"
+        c.save_brief(p, b)
+        self.fm("audit", "prep", self.tid, "--json")
+        with open(os.path.join(p.dir, "audits", f"{self.tid}.diff")) as f:
+            diff = f.read()
+        self.assertIn("lane_a.py", diff, "the earlier landing is a change of this task's too")
+        self.assertIn("lane_b.py", diff, "the newest landing")
+        self.assertNotIn("gone.py", diff, "the trunk's deletion between the landings is no change of this task's")
+
     def test_a_prep_inside_its_own_lane_diffs_the_committed_work_not_an_empty_one(self):  # T-5972
         # a builder's own review runs with HEAD on the lane branch: merge-base HEAD branch is the tip, an empty diff
         self.prep()

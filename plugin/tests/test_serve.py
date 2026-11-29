@@ -1137,6 +1137,18 @@ class ParkedResume(LaneResume):
         self.assertEqual([b.id for b, _ in sserve._kept_lanes(p, set())], [tid])
         self.assertIn("test_rename_aliases", sserve._prompt(p, c.find_brief(p, tid)))
 
+    def test_ParkedResume_a_guard_refused_park_is_never_resumed_by_the_runner(self):  # T-7835: the grant is the user's
+        from sampo import lanes as slanes
+        tid, path = self.lane("one")
+        self.park(tid, path, "guard")
+        p = c.find_project(self.repo)
+        b = c.find_brief(p, tid)
+        self.assertEqual(slanes.resume_cause(p, b), "", "a rebuild meets the same refusal: only the user's grant moves it")
+        self.assertEqual([x.id for x, _ in sserve._kept_lanes(p, set())], [], "not taken back as a kept lane either")
+        tid2, path2 = self.lane("two")
+        self.park(tid2, path2, "conflict")
+        self.assertIn("merge_conflict", slanes.resume_cause(p, c.find_brief(p, tid2)), "a conflict park still resumes")
+
 
 class DeadEndResume(LaneResume):
     def test_DeadEndResume_changes_needed_with_no_live_builder_is_resumed_with_the_pilots_findings(self):

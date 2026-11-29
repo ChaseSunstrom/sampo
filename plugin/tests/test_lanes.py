@@ -752,6 +752,17 @@ class Lanes(ForemanTestCase):
         self.assertNotIn("kept", out, "its branch is merged (no commits): it goes")
         self.fm("lane", "new", tid)  # and the lane can be made again
 
+    def test_a_new_lane_over_a_hand_deleted_lane_prunes_the_stale_registration_and_starts(self):  # T-7835
+        import shutil
+        tid = self.new("Gone lane", self.repo, focus=False)
+        path = json.loads(self.fm("lane", "new", tid, "--json").stdout)["path"]
+        shutil.rmtree(path)  # deleted by hand: git lists it as [missing] until it is pruned
+        self.assertIn("missing", self.fm("lane", "list").stdout)
+        data = json.loads(self.fm("lane", "new", tid, "--json").stdout)  # no lane rm first
+        self.assertEqual(data["path"], path)
+        self.assertTrue(os.path.isdir(path), "the lane is made again")
+        self.assertNotIn("missing", self.fm("lane", "list").stdout)
+
     def test_rm_discards_a_builders_scratch_folder_but_not_other_ignored_files(self):
         # T-2289: builders keep scratch in .fm-scratch/ (T-2259); it's throwaway by contract and never blocks rm
         tid = self.new("Scratch", self.repo, focus=False)
@@ -9143,6 +9154,29 @@ class SpeedStandingAccept(ForemanTestCase):
                 b"--- a/plugin/lib/sampo/hooks.py\n+++ b/plugin/lib/sampo/hooks.py\n@@ -1,1 +1,2 @@\n x = 1\n"
                 + b"+" + line.encode() + b"\n")
 
+    def test_a_spawn_named_in_a_docstring_or_a_comment_of_a_hook_file_blocks_nothing(self):  # T-7835: no call, no block
+        # T-7801: the hook file's text is in the lane's tree; the spawn text sits in a docstring and a comment, and only
+        # the real call on the last line is a Call node
+        lines = ['"""Hook entry.', "", "Never call subprocess.run(['git']) here: it forks on every call.", '"""',
+                 "# subprocess.run(['git']) is what this hook avoids", "x = 1"]
+        path = os.path.join(self.repo, "plugin", "lib", "sampo", "hooks.py")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as f:
+            f.write("\n".join(lines) + "\n")
+
+        def diff_of(added):
+            return ("diff --git a/plugin/lib/sampo/hooks.py b/plugin/lib/sampo/hooks.py\n--- /dev/null\n"
+                    "+++ b/plugin/lib/sampo/hooks.py\n" + f"@@ -0,0 +1,{len(added)} @@\n"
+                    + "".join(f"+{ln}\n" for ln in added)).encode()
+        blocks, notes = slanes.speed_blocks(["plugin/lib/sampo/hooks.py"], diff_of(lines), "", root=self.repo)
+        self.assertEqual(blocks, [], "a docstring or a comment is no child process")
+        lines.append("subprocess.run(['git', 'status'])")
+        with open(path, "w", encoding="utf-8") as f:
+            f.write("\n".join(lines) + "\n")
+        blocks, notes = slanes.speed_blocks(["plugin/lib/sampo/hooks.py"], diff_of(lines), "", root=self.repo)
+        self.assertEqual(len(blocks), 1, blocks)
+        self.assertIn("subprocess.run", blocks[0])
+
     def test_each_blocking_call_on_a_hook_path_blocks_accept(self):
         # the blocking set: a call that waits for its child (run, check_output, check_call, call, os.system), a
         # communicate() and a wait() on any process
@@ -9457,6 +9491,12 @@ class SpeedNarrow(ForemanTestCase):
     def test_a_default_value_that_spawns_runs_on_import_and_blocks(self):
         blocks, _ = self.in_tree("plugin/lib/sampo/reports.py", "x = 1\n",
                                  "x = 1\ndef f(head=subprocess.check_output(['git', 'rev-parse'])):\n    return head\n")
+        self.assertEqual(len(blocks), 1, blocks)
+
+    def test_a_lone_carriage_return_in_a_hook_file_does_not_shift_its_call_lines(self):
+        # T-7835 review: git counts lines by \n only; a lone \r read as a line break moved the Call to the wrong line
+        blocks, _ = self.in_tree("plugin/lib/sampo/hooks.py", "x = 1\n",
+                                 "x = 1\n\"\"\"doc\rsubprocess.run(['true'])\"\"\"\nx = subprocess.run(['git'])\n")
         self.assertEqual(len(blocks), 1, blocks)
 
     def test_a_file_that_does_not_parse_falls_back_to_column_0(self):
