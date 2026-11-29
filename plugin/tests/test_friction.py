@@ -231,6 +231,17 @@ class Friction(ForemanTestCase):
         self.assertNotIn("T-0007", out.split("unknown fm verbs")[1])
         self.assertLess(out.index("fm next --last"), out.index("fm bogus"))
 
+    def test_help_calls_rank_the_verbs_a_session_looked_up(self):  # T-4151: a usage example spares these calls
+        env = lambda s: {"CLAUDE_CODE_SESSION_ID": s}  # noqa: E731
+        for s in ("s1", "s1", "s2"):
+            self.fm("task", "ac", "--help", env=env(s))
+        self.fm("capture", "-h", env=env("s3"))
+        out = self.fm("friction").stdout
+        self.assertIn("--help calls", out)
+        self.assertIn("3× sampo task ac", out)  # one line per call, whichever session made it
+        self.assertIn("1× sampo capture", out)
+        self.assertLess(out.index("3× sampo task ac"), out.index("1× sampo capture"))
+
     def test_a_bare_keep_going_prompt_is_a_stall(self):
         # T-0887: "continue" after Claude stopped says it stopped too early; what the Stop hook did just before says why
         from sampo import core as c

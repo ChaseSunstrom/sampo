@@ -10659,7 +10659,7 @@ class _Parser(argparse.ArgumentParser):
         import difflib
         root = build_parser()  # T-2475: the typed command's own flags (and its subcommands') plus the root's (-p),
         # never another command's; sorted, so the nearest match doesn't depend on set order
-        words = [t for i, t in enumerate(_ARGV) if not t.startswith("-") and not (i and _ARGV[i - 1] in ("-p", "--project"))]
+        words = _typed_words(_ARGV)
         sp = next((a for a in root._actions if isinstance(a, argparse._SubParsersAction)), None)
         scope = sp.choices.get(words[0]) if sp and words else None
         flags = sorted({o for prs in (_all_parsers(scope) + [root] if scope else _all_parsers(root))
@@ -10691,12 +10691,13 @@ class _Parser(argparse.ArgumentParser):
                 pass
         if len(choices) > 12:  # T-1170: every command's name is 2 KB of output for one typo
             message = message.replace(bad.group(0), f"unknown '{bad.group(1)}' ({_prog()} help lists them)")
+        eg = _usage_line(root, words)  # T-4151: the verb's one filled-in call, so the next turn runs it, not --help
         if bad and words and bad.group(1) == words[0]:  # T-3115: an unknown top-level verb: every real one is at which
             if bad.group(1) not in FOLDED:  # a folded verb's new home is the one answer, never widened to spellings
                 near = near and difflib.get_close_matches(bad.group(1), choices, n=3) or near
             hint = f'sampo which "{" ".join(words[:3])}"'  # not a list: the first words of what was typed, as a query
-            super().error(message + (f" — did you mean {' or '.join(near)}?" if near else "") + f" (or: {hint})")
-        super().error(message + (f" — did you mean {near[0]}?" if near else ""))
+            super().error(message + (f" — did you mean {' or '.join(near)}?" if near else "") + f" (or: {hint})" + eg)
+        super().error(message + (f" — did you mean {near[0]}?" if near else "") + eg)
 
 
 def _all_parsers(parser):
@@ -10707,6 +10708,82 @@ def _all_parsers(parser):
             for sub in dict.fromkeys(a.choices.values()):
                 out += _all_parsers(sub)
     return out
+
+
+# T-4151: a usage error names one filled-in call for the verb it refused (e.g.: …), so the model runs it instead of
+# --help (a session ran --help 605 times in 8,950 calls). Written by hand where the call is worth a line; every other
+# verb with a required argument gets one built from its parser by usage_example, and the test runs each one.
+USAGE_EXAMPLES = {
+    "task ac": 'task ac T-1 add "the done-when line" --verify "python3 -m pytest -q test_x.py"',
+    "task finish": 'task finish T-1 --run "python3 -m pytest -q test_x.py" --audit "self-review: edge and adversary lenses on the diff"',
+    "task prove": 'task prove T-1 --run "python3 -m pytest -q test_x.py"',
+}
+
+
+def _typed_words(argv):
+    """The words a typed command names its verb by: flags out, and the value of -p/--project with them (T-4151)."""
+    return [t for i, t in enumerate(argv) if not t.startswith("-") and not (i and argv[i - 1] in ("-p", "--project"))]
+
+
+def _verb_path(root, words):
+    """The deepest verb the typed words name ("task ac" for task ac T-1), or "" for none."""
+    path, p = [], root
+    for w in words:
+        sp = next((a for a in p._actions if isinstance(a, argparse._SubParsersAction)), None)
+        if sp is None or w not in sp.choices:
+            break
+        p = sp.choices[w]
+        path.append(w)
+    return " ".join(path)
+
+
+def usage_example(verb, root=None):
+    """The one-line call for a verb path ("task ac"): USAGE_EXAMPLES, else built from its parser, so it parses: each
+    required argument takes its first choice or a placeholder (T-1 for an id). "" when the verb isn't one."""
+    if verb in USAGE_EXAMPLES:
+        return f"sampo {USAGE_EXAMPLES[verb]}"
+    p = root or build_parser()
+    for w in verb.split():
+        sp = next((a for a in p._actions if isinstance(a, argparse._SubParsersAction)), None)
+        if sp is None or w not in sp.choices:
+            return ""
+        p = sp.choices[w]
+    if any(isinstance(a, argparse._SubParsersAction) for a in p._actions):
+        return ""  # a group of verbs, not a verb: its subcommands each have their own line
+    chosen = {id(a) for a in p._actions if a.required and a.option_strings}
+    for g in p._mutually_exclusive_groups:
+        if g.required:  # a required group takes its first option only
+            chosen.add(id(g._group_actions[0]))
+
+    def value(a):
+        if a.choices:
+            return shlex.quote(str(next(iter(a.choices))))
+        name = "T-1" if a.dest == "id" else a.dest.upper()
+        return " ".join(shlex.quote(name) for _ in range(a.nargs if isinstance(a.nargs, int) else 1))
+
+    args = [value(a) for a in p._actions if not a.option_strings and a.required]
+    flags = [f"{next((s for s in a.option_strings if s.startswith('--')), a.option_strings[0])} {value(a)}"
+             for a in p._actions if a.option_strings and id(a) in chosen and a.nargs != 0]
+    return " ".join(["sampo", *verb.split(), *args, *flags])  # the name hints use (test_sampo_spelling): never fm
+
+
+def _usage_line(root, words):
+    """The error's e.g. line for the verb the typed words name ("" for a group or an unknown word)."""
+    example = usage_example(_verb_path(root, words), root)
+    return f"\n  e.g.: {example}" if example else ""
+
+
+def _log_help_call(argv):
+    """T-4151: one events.jsonl line per --help (or -h) call, naming its verb: friction lists the top ones, which
+    are the calls a usage example would have spared."""
+    verb = _verb_path(build_parser(), _typed_words(argv))
+    if not verb:
+        return
+    try:
+        c.append_line(os.path.join(c.state_dir(), "events.jsonl"), json.dumps(c.redact_obj(
+            {"ts": c.now(), "kind": "help_call", "cmd": verb, "session_id": c.session_id() or ""}), ensure_ascii=False) + "\n")
+    except OSError:
+        pass
 
 
 # T-0094/T-1144: fm help's tiers, everyday first; every command is in exactly one (test_help holds that).
@@ -14138,6 +14215,8 @@ def main(argv=None):
         main(["state", "--line"])
         print("sampo help: every command")
         return main(["next"])
+    if "-h" in argv or "--help" in argv:  # T-4151: a --help call is a lookup the usage example should have spared
+        _log_help_call(argv)
     args = parser.parse_args(_options_first(parser, argv) or ["help"])  # bare fm elsewhere: the tiers, not a usage error
     if os.environ.get("FOREMAN_WORKER_OF") and not _worker_may(args):
         print(f"sampo: refused: this is a worker of a sampo code run ({os.environ['FOREMAN_WORKER_OF']}), which only reads "
@@ -14163,6 +14242,9 @@ def main(argv=None):
         return rc if isinstance(rc, int) else 0  # evidence --run / check pass on the command's exit code
     except c.PolicyError as e:
         print(f"sampo: refused: {e}", file=sys.stderr)
+        eg = _usage_line(build_parser(), _typed_words(argv))  # T-4151: a refusal names the verb's one filled-in call too
+        if eg:
+            print(eg.strip("\n"), file=sys.stderr)
         _no_lead_refusal(args, e)
         print(f"Next: {e.then or 'sampo next'}", file=sys.stderr)  # T-2653: the one required action, which names what the
         _turn_lost("refused_command", (argv or [""])[0], str(e))  # T-5731: the turn this refusal cost the lead (the verb)
@@ -14174,6 +14256,9 @@ def main(argv=None):
         return 3
     except (UsageError, KeyError) as e:
         print(f"sampo: {e.args[0] if e.args else e}", file=sys.stderr)
+        eg = _usage_line(build_parser(), _typed_words(argv)) if isinstance(e, UsageError) else ""
+        if eg:  # T-4151: a refused verb names its one filled-in call (the same line as argparse's usage errors)
+            print(eg.strip("\n"), file=sys.stderr)
         if getattr(e, "then", None):  # T-1334: the one command to run next, when the error knows it
             print(f"Next: {e.then}", file=sys.stderr)
         return LOGGED_RC if isinstance(e, LoggedRefusal) else 1

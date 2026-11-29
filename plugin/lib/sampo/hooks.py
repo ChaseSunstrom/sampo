@@ -1731,8 +1731,8 @@ def _lane_hint(lane, branch, hits, why=""):
     if hits:
         return f" The lane matches several open tasks ({', '.join(hits)}): {cd} ID with the one this edit is for."
     return (f" No open task names the lane (branch {branch or 'none'}): {cd} ID with the task it is "
-            f"for, or start one there (sampo task new \"<title>\" --type FIX --tier S --ac \"<done when>\" --step "
-            f"\"<step>\" --focus).")
+            f"for, or start one there (sampo task new \"Fix the failing test\" --type FIX --tier S --ac "
+            f"\"it passes :: python3 -m pytest -q\" --step \"fix it\" --focus).")  # T-4151: a filled-in call, not a template
 
 
 def _lane_looked(p, lane, tid, tried):

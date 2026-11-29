@@ -296,5 +296,33 @@ class ImportAudit(unittest.TestCase):
         self.assertEqual(fresh.stdout.strip(), "1 False")
 
 
+class UsageExample(ForemanTestCase):
+    """T-4151: a usage error for a verb with required arguments prints one filled-in example line (e.g.: …), and that
+    line parses: the model runs it instead of asking --help (605 --help calls in one session's 8,950 sampo calls)."""
+
+    def test_a_usage_error_prints_a_runnable_example(self):
+        import re
+        import shlex
+        from sampo import cli
+        for argv in (["task", "ac", "T-0001"], ["task", "finish"], ["task", "prove"]):
+            with self.subTest(verb=" ".join(argv)):
+                r = self.fm(*argv, check=False)
+                self.assertEqual(r.returncode, 2, r.stderr)
+                m = re.search(r"e\.g\.: (.+)$", r.stderr, re.M)
+                self.assertIsNotNone(m, r.stderr)
+                example = shlex.split(m.group(1))
+                self.assertIn(example[0], ("sampo", "fm"), example)
+                self.assertEqual(example[1:3], argv[:2], example)
+                cli.build_parser().parse_args(example[1:])  # a refused example raises SystemExit here
+
+    def test_the_verb_is_named_past_a_project_flag(self):
+        # T-4151 review: `sampo -p SLUG task finish` must name task finish, or its example line is dropped
+        from sampo import cli
+        self.assertEqual(cli._typed_words(["-p", "SLUG", "task", "finish", "T-1"]), ["task", "finish", "T-1"])
+        self.assertEqual(cli._typed_words(["task", "finish", "--project", "SLUG", "T-1"]), ["task", "finish", "T-1"])
+        self.assertIn("--audit", cli.usage_example("task finish"))
+        self.assertIn("<how the audits ran>", cli.usage_example("task finish"))  # a placeholder, not a ready audit
+
+
 if __name__ == "__main__":
     unittest.main()

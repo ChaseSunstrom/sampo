@@ -345,6 +345,9 @@ def digest(p, recheck=True):
                                           for e in events if e.get("kind") == "unknown_word"}.values())  # T-2382
     out["unknown fm verbs and flags (each a session that reached for one that isn't there)"] = [
         f"{n} session{'s' if n != 1 else ''}: fm {' '.join(x for x in k if x)}" for k, n in votes.most_common(MAX_LINES)]
+    helps = collections.Counter(c.plain(str(e.get("cmd") or "")) for e in events if e.get("kind") == "help_call")  # T-4151
+    out["--help calls (the verbs a session looked up; the usage example spares the call)"] = [
+        f"{n}× sampo {k}" for k, n in helps.most_common(MAX_LINES)]
 
     kinds = collections.Counter(e.get("event") for _, e in ledger)
     waits = collections.Counter(e.get("kind") for e in events if e.get("kind") == "drive_reload")  # T-0301: a wait on

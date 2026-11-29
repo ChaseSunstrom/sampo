@@ -62,3 +62,41 @@ class VerifyCheck(ForemanTestCase):
         r = self.fm("task", "new", "x", "--type", "FIX", "--tier", "S", "--ac", "w :: python3 tools/nope.py",
                     "--step", "s")
         self.assertIn("note: tools/nope.py doesn't exist yet", r.stderr)
+
+    def test_examples_cover_every_verb_with_required_arguments(self):
+        # T-4151: every leaf verb with a required argument has one filled-in example (cli.USAGE_EXAMPLES), and each
+        # example parses: a usage error names it, so the model never runs --help for the call's shape
+        import argparse
+        import shlex
+        from sampo import cli
+        needs = {}
+
+        def walk(p, path):
+            subs = [a for a in p._actions if isinstance(a, argparse._SubParsersAction)]
+            if not subs:
+                req = [a.dest for a in p._actions if not isinstance(a, (argparse._HelpAction, argparse._SubParsersAction))
+                       and (a.required or (not a.option_strings and a.nargs not in ("?", "*")))]
+                if req:
+                    needs[path] = req
+                return
+            for sub in subs:
+                for name, sp in sub.choices.items():
+                    walk(sp, f"{path} {name}".strip())
+
+        walk(cli.build_parser(), "")
+        self.assertTrue(needs, "the parser has verbs with required arguments")
+        for verb in sorted(needs):
+            with self.subTest(verb=verb):
+                example = cli.usage_example(verb)
+                self.assertTrue(example, "no example")
+                words = shlex.split(example)[1:]
+                self.assertEqual(words[:len(verb.split())], verb.split(), example)
+                cli.build_parser().parse_args(words)  # a refused example raises SystemExit
+                self.assertNotIn("<", example, "a placeholder is not a filled-in call")
+
+    def test_lane_hint_for_a_new_task_is_a_filled_in_call(self):
+        # T-4151 review: the hook hint for a lane with no open task printed a <title>/<done when> template, not a call
+        from sampo import hooks
+        hint = hooks._lane_hint("/w/lane", "feat", [])
+        self.assertNotIn("<", hint, hint)
+        self.assertIn('sampo task new "', hint)
