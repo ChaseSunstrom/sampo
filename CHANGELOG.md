@@ -10,6 +10,7 @@
 - **Moons at scale.** `sampo moons grow` fills a grid of 10,000 candidate moons, and a cheap-first funnel (dedupe, kill test, tier, novelty) and families cut them down to the few worth a moon page.
 
 ### Everything else
+- Lane removal deletes untracked build trees; shadow build child sees the real HOME (T-7834).
 - The builder contract has builders run test_left_out, test_docs and test_run -k EnvClassified once before their report, keeping the heavy shape modules for the train, so a silent cut no longer reaches a live-mode train (T-5817).
 - The machine's local-models off switch now holds at every call: complete, embed, the systemone decision and the attacker's default loopback model refuse a profile served on this machine, including one whose name resolves to this machine (T-7781).
 - finished lanes and stop causes now count against each lane's base, not main HEAD; an ask whose work is all on main no longer counts as waiting; the live scorecard measures are unchanged (T-7814 tracks them) (T-6745).
