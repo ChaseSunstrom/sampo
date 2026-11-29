@@ -2504,6 +2504,22 @@ class ReexecHandoff(ForemanTestCase):
         gone.wait()  # reaped here: its pid now names no process
         self.assertEqual(serve._Adopted(gone.pid).wait(timeout=1), 0, "a pid that is gone ends the wait")
 
+    def test_an_adopted_pid_taken_by_a_later_process_ends_the_wait(self):
+        from sampo import serve
+        reused = serve._Adopted(os.getppid())  # alive and not our child, as a reused pid would be
+        self.assertGreater(reused.ticks, 0, "its start ticks are read when it is adopted")
+        reused.ticks += 1  # T-7922: the process now on the pid started later than the one adopted
+        self.assertEqual(reused.wait(timeout=1), 0, "a pid another process took is not the session still running")
+
+    def test_an_unreadable_start_time_keeps_waiting_for_a_live_adopted_pid(self):
+        from unittest import mock
+        from sampo import serve
+        live = serve._Adopted(os.getppid())  # alive and not our child
+        live.ticks = live.ticks or 1
+        with mock.patch.object(serve.c, "proc_ticks", return_value=0):  # T-7922 review: /proc unreadable (fds out)
+            with self.assertRaises(subprocess.TimeoutExpired, msg="a failed read is no proof the session ended"):
+                live.wait(timeout=0.3)
+
     def test_exec_ready_needs_a_settled_tree_that_imports(self):
         lib = os.path.join(self.tmp, "lib")
         pkg = os.path.join(lib, "sampo")

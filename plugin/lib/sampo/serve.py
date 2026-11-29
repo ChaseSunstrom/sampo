@@ -1811,6 +1811,7 @@ class _Adopted:
 
     def __init__(self, pid):
         self.pid = pid
+        self.ticks = c.proc_ticks(pid) if isinstance(pid, int) and pid > 1 else 0  # T-7922: a later process on the pid isn't it
         self.returncode = None
 
     def wait(self, timeout=None):
@@ -1820,15 +1821,12 @@ class _Adopted:
         while True:
             try:
                 pid, status = os.waitpid(self.pid, os.WNOHANG)
-            except ChildProcessError:  # not ours to wait for: it ends when the pid is gone, never before (T-7360)
-                try:
-                    os.kill(self.pid, 0)
-                    pid = 0
-                except ProcessLookupError:
+            except ChildProcessError:  # not ours to wait for: it ends when the process is gone, never before (T-7360)
+                now = c.proc_ticks(self.pid) if self.ticks else 0  # 0: unreadable this time, never proof it is gone
+                if not c._alive(self.pid) or (now and now != self.ticks):  # T-7922: a reused pid ends it too
                     self.returncode = 0  # the exit is unknown, as Popen reports a child reaped elsewhere
                     return self.returncode
-                except PermissionError:  # alive, and someone else's: wait on
-                    pid = 0
+                pid = 0
             if pid:
                 self.returncode = os.waitstatus_to_exitcode(status)
                 return self.returncode

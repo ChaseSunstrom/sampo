@@ -2447,6 +2447,10 @@ class ExcuseSitesKnownRed(unittest.TestCase):
         ("cli.py", "task_prove"): "T-6108 (a rule the culprit states): a test-only diff's own changed tests prove a FIX "
                                   "from the start tree, where they must fail by name; they are proved, never excused",
         ("cli.py", "record"): "task_prove's nested writer: labels the evidence line of the baseline proof above; decides nothing",
+        # T-7922: T-7667's baseline close; _baseline_forgiven is the one that decides, and it takes the diff's own set
+        ("cli.py", "_baseline_red"): "reads the base run's reds and the filed classes for _baseline_forgiven; decides nothing",
+        ("cli.py", "_baseline_scope"): "writes the close's lines naming what _baseline_forgiven forgave and why; decides nothing",
+        ("cli.py", "_task_finish"): "calls _baseline_forgiven, which refuses a red in the baseline diff's own tests (c.is_own_test)",
     }
 
     @classmethod
@@ -2784,6 +2788,8 @@ class EveryPathToTrunkIsReviewed(unittest.TestCase):
         ("lanes.py", "_start"): "fast-forwards the lane's own new branch to its base (T-7053 moved it from start to _start)",
         ("louhi.py", "_lanes_drill.do"): "a drill's scratch repo",
         ("mapmerge.py", "main"): "merges map files, not lane commits",
+        # T-7922: T-7750 builds the revert off the worktree, then fast-forwards main to that one commit
+        ("lanes.py", "_pm_revert"): "fast-forwards trunk to the revert of a red merge it built: takes a merge off, lands no lane",
         ("release.py", "_push"): "fast-forwards a release branch from trunk",
         ("train.py", "_probe_once"): "a scratch probe, nothing reaches a trunk",
         ("update.py", "_apply"): "updates the installed plugin, not a lane",

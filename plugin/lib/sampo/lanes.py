@@ -1126,6 +1126,7 @@ def _new_lane(p, b, main, branch, spike=False):
 
     def give(x):
         x.meta["lane"] = path
+        x.meta["lane_branch"] = branch  # T-8024: prove and evidence (task_root) read the lane by its branch
         if spike:
             x.meta["lane_spike"] = True
         for k in ("base", "base_tree", "paused_tree", "lane_started"):  # the start point is restamped below, if git gave one

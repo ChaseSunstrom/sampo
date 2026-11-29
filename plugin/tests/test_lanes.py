@@ -12024,6 +12024,7 @@ class LaneNewBase(ForemanTestCase):  # T-7390: `sampo lane new` stamps the lane'
                               check=True).stdout.strip()
         b = c.find_brief(c.find_project(self.repo), tid)
         self.assertEqual(b.meta.get("base"), head, "the brief's base is the commit the lane starts from")
+        self.assertEqual(b.meta.get("lane_branch"), f"foreman/{tid}", "T-8024: prove and evidence find the lane by it")
         self.assertEqual(b.meta.get("base_tree"), subprocess.run(["git", "-C", path, "rev-parse", "HEAD^{tree}"],
                          capture_output=True, text=True, check=True).stdout.strip())
         r = self.fm("task", "prove", tid, "--run", "true", cwd=path, check=False)

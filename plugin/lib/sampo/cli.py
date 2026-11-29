@@ -3902,9 +3902,12 @@ def task_root(p, b):
     """T-5517 (the T-3940 test, shared): the folder a task's code lives in: its lane's, while that folder exists and its
     branch is not merged into the caller's HEAD, else the caller's own (p.root). Evidence and prove run there, so a call
     from the main checkout never records trunk's result as the lane's."""
-    lane, br = b.meta.get("lane"), b.meta.get("lane_branch")
+    lane = b.meta.get("lane")
+    br = b.meta.get("lane_branch") or (f"foreman/{b.id}" if lane else None)  # T-8024: lane_new wrote no lane_branch
     if (lane and br and os.path.isdir(lane) and os.path.exists(os.path.join(lane, ".git"))  # a leftover folder is no worktree
             and os.path.realpath(lane) != os.path.realpath(p.root)
+            and (b.meta.get("lane_branch")  # a guessed branch counts only while the folder has it checked out
+                 or c._git(lane, "rev-parse", "--abbrev-ref", "HEAD").strip() == br)
             and c._git(p.root, "merge-base", "--is-ancestor", br, "HEAD", proc=True).returncode == 1):
         return lane
     return p.root
@@ -7862,13 +7865,15 @@ def _summed(output, n):
     return bool(counts) and sum(int(a or 0) + int(b or 0) for a, b in counts) == n
 
 
-def _baseline_forgiven(p, b, output, code=1):
+def _baseline_forgiven(p, b, output, code=1, changed=None):
     """T-7667: the Module.Class ids a baseline task's criterion run shows red, when every red test is red on the base (the
     test itself, not its class: the verify's class match runs the whole class) and the baseline was not filed for its
     class: forgiven at its close and named as outside its scope. [] otherwise: a filed class red refuses, and so does a
     new red, a red name that is no test id, a run whose summary counts more reds than it names, a cut list, or a run
     that did not exit 1 (its test failure's own code): a run killed at its cap or by a signal proves nothing, though its
-    printed output may look complete."""
+    printed output may look complete. T-7922: a red in a test module the baseline's own diff added or changed (`changed`,
+    else its own view's files) is its own and refuses too, by the own-module rule _close_affected uses; unlike there, a
+    diff that can't be listed forgives nothing (fail closed)."""
     if not b.meta.get("baseline") or code != 1:
         return []
     names = c.failing_tests(output)
@@ -7877,6 +7882,14 @@ def _baseline_forgiven(p, b, output, code=1):
         return []
     base, filed = _baseline_red(p, b)
     if base is None or filed is None or not set(names) <= base or reds & filed:
+        return []
+    if changed is None:
+        try:
+            changed = list(_own_view(p, b, c.lane_base(p.root, b) or "HEAD").files)
+        except Exception:  # noqa: BLE001 — an unlistable diff: own_test_modules(None) counts every test as its own
+            changed = None
+    own = c.own_test_modules(None if changed is None else list(changed), ())  # its criteria name filed classes, not its own
+    if any(c.is_own_test(n, own) for n in names):
         return []
     return sorted(reds)
 

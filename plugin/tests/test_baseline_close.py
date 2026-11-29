@@ -114,6 +114,22 @@ class CloseForgivesBaseRed(ForemanTestCase):
     def test_a_criterion_red_only_in_a_base_red_class_is_forgiven_and_named(self):
         self.assertEqual(cli._baseline_forgiven(self.p, self.b, red_run("test_extra.Extra.test_x")), ["test_extra.Extra"])
 
+    def test_a_base_red_in_a_test_the_baseline_itself_changed_is_never_forgiven(self):
+        """T-7922: a test module the baseline's own diff touched is its own, as _close_affected judges it; red on the base
+        or not, it refuses. An unlistable diff (None from the view) forgives nothing."""
+        self.assertEqual(cli._baseline_forgiven(self.p, self.b, red_run("test_extra.Extra.test_x"),
+                                                changed=["tests/test_extra.py"]), [], "its own changed test")
+        self.assertEqual(cli._baseline_forgiven(self.p, self.b, red_run("test_extra.Extra.test_x"),
+                                                changed=["tests/test_other.py", "src/calc.py"]), ["test_extra.Extra"])
+        with mock.patch.object(cli, "_own_view", side_effect=RuntimeError("no git")):
+            self.assertEqual(cli._baseline_forgiven(self.p, self.b, red_run("test_extra.Extra.test_x")), [],
+                             "a diff that can't be listed counts every test as its own")
+        os.makedirs(os.path.join(self.repo, "tests"), exist_ok=True)
+        with open(os.path.join(self.repo, "tests", "test_extra.py"), "w") as f:
+            f.write("# edited by the baseline\n")
+        self.assertEqual(cli._baseline_forgiven(self.p, self.b, red_run("test_extra.Extra.test_x")), [],
+                         "its own view's files are read when none are handed in")
+
     def test_a_forgiven_red_is_named_as_outside_the_baseline_scope_in_the_close(self):
         forgiven = cli._baseline_forgiven(self.p, self.b, red_run("test_extra.Extra.test_x"))
         self.assertEqual(forgiven, ["test_extra.Extra"])

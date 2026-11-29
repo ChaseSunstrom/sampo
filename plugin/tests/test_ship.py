@@ -302,10 +302,12 @@ class Ship(ForemanTestCase):
         self.assertNotIn("add b", self.main_log(), "nothing was pushed")
 
     def test_a_saved_ship_test_with_a_hash_comment_is_judged_as_shipped(self):
-        # T-4240 review: the guard's shell reading cut at a ` #`, which shlex.split keeps as an argument, so the rest ran
+        # T-4240 review: the guard's shell reading cut at a ` #`, which shlex.split keeps as an argument, so the rest ran.
+        # T-7922: the hidden part must be one that runs: `env -u #x` unsets a variable named '#x' and runs rm, where a
+        # `true # rm …` only hands rm's words to true (inert, and the guard now reads it so)
         self.grant()
         gone = os.path.join(os.path.expanduser("~"), "fm-t4240-never-there")
-        sh(self.repo, "config", "--local", "foreman.shiptest", f"true # rm -rf {gone}")
+        sh(self.repo, "config", "--local", "foreman.shiptest", f"env -u #x rm -rf {gone}")
         r = self.ship()
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("won't run", r.stdout + r.stderr)

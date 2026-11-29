@@ -56,6 +56,27 @@ class EvidenceLane(ForemanTestCase):
         r = self.evidence()
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
 
+    def test_a_lane_with_no_branch_on_record_still_runs_in_the_lane(self):
+        """T-8024: sampo lane new wrote the lane folder but no lane_branch, so a call from the main checkout ran trunk's
+        files and recorded their result as the lane's; the standard branch foreman/<id> names the lane instead."""
+        from sampo import cli, core as c
+        self.git("branch", "-m", "foreman/lane", f"foreman/{self.tid}", cwd=self.lane)
+        cli.mutate(c.find_project(self.repo), self.tid, lambda x: x.meta.pop("lane_branch", None), "task_set", {})
+        r = self.evidence()  # main's app.txt says old: a run there fails
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("ran in lane", r.stdout)
+        self.assertIn(f"[tree {c.worktree_id(self.lane)}]", self.lines())
+
+    def test_a_guessed_branch_the_lane_folder_does_not_have_checked_out_is_not_the_lane(self):
+        """T-7922 review: with no lane_branch on record, foreman/<id> names the lane only while its folder is on it."""
+        from sampo import cli, core as c
+        self.git("branch", "-m", "foreman/lane", f"foreman/{self.tid}", cwd=self.lane)
+        self.git("checkout", "-q", "--detach", cwd=self.lane)
+        cli.mutate(c.find_project(self.repo), self.tid, lambda x: x.meta.pop("lane_branch", None), "task_set", {})
+        r = self.evidence()  # main's app.txt says old
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertNotIn("ran in lane", r.stdout)
+
     def test_called_from_the_lane_it_runs_there_and_says_nothing_of_a_move(self):
         r = self.evidence(cwd=self.lane)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
