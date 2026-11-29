@@ -1812,32 +1812,38 @@ def _lane_focus(p, sid, lane=None):
 LANE_START_S = 10.0  # T-6158: the auto-start's child, capped (the PreToolUse hook's own timeout is 20 s)
 LANE_START_GRACE_S = 2.0  # T-6158 review: after TERM, the child's group gets this long to clean up (git's index.lock) before KILL
 LANE_START_RETRY_S = 60.0  # T-6158: a refused, timed-out or unrunnable start is not run again inside this window (at most once a minute)
+LANE_START_CAP_S = 300.0  # T-8120: a start that ended with no record (its pid memoed, dead) keeps its entry this long; a live one keeps it while it lives
 
 
 def _lane_start_memo(p, key, entry=None):
     """T-6158: the auto-start's memo, one JSON file in the project's state folder: key (session and lane) -> {"at": the
-    attempt's time, "refusal": the refusal's text or ""}. With entry, records it and drops the entries past the retry
-    window; without, returns the key's entry while it is inside the window, else None. An unreadable file reads as
+    attempt's time, "refusal": the refusal's text or ""}. With entry, records it and drops the entries past their window;
+    without, returns the key's entry while it is inside the window, else None. An entry with a pid (T-8120: a detached
+    start, key flight|LANE) keeps its memo while that pid lives, whatever the time: a second child would truncate the
+    first one's output. A dead one keeps the cap's window, the others the retry window. An unreadable file reads as
     empty (one more start, never an error). With entry, returns whether it was recorded: a start whose attempt can't be
     recorded doesn't run, or every call would pay for a child."""
-    path = os.path.join(p.dir, "lane-start-memo.json")
-    try:
-        with open(path) as f:
-            memo = json.load(f)
-    except (OSError, ValueError):
-        memo = {}
-    memo = memo if isinstance(memo, dict) else {}
+    path, memo = _memo_read(p)
     now = time.time()
 
-    def fresh(v):
-        try:
-            return isinstance(v, dict) and 0 <= now - float(v["at"]) < LANE_START_RETRY_S  # T-6158 review: a future stamp expires too
+    def fresh(k, v):
+        try:  # T-8120: the window of a detached start is the cap; the rest keep the retry window
+            if isinstance(v, dict) and "pid" in v and k.startswith("flight|") and _pid_alive(v.get("pid")):
+                return True  # ponytail: a live detached start is kept until it ends; a hung one is cleared by an explicit lane start
+            window = LANE_START_CAP_S if isinstance(v, dict) and "pid" in v else LANE_START_RETRY_S
+            return isinstance(v, dict) and 0 <= now - float(v["at"]) < window  # T-6158 review: a future stamp expires too
         except (KeyError, TypeError, ValueError):
             return False
     if entry is None:
-        return memo.get(key) if fresh(memo.get(key)) else None
-    memo = {k: v for k, v in memo.items() if fresh(v)}
-    memo[key] = dict(entry, at=now)
+        return memo.get(key) if fresh(key, memo.get(key)) else None
+    kept = {}
+    for k, v in memo.items():
+        if fresh(k, v):
+            kept[k] = v
+        elif k.startswith("flight|") and isinstance(v, dict) and "pid" in v:  # T-8120: an expired start's output goes with it
+            _unlink_all(_start_files(p, k[len("flight|"):]))
+    memo = kept
+    memo[key] = dict(entry, at=entry.get("at", now))  # T-8120: an attempt keeps the stamp it was given
     try:
         c.write_atomic(path, json.dumps(memo, sort_keys=True), durable=False)
     except OSError:
@@ -1961,24 +1967,172 @@ def _locks_left_by_kill(lane):
             pass
 
 
+def _memo_read(p):
+    """T-8120: the memo file's path and its entries as a dict. An unreadable file reads as empty: one more start, never an error."""
+    path = os.path.join(p.dir, "lane-start-memo.json")
+    try:
+        with _reg_open(path) as f:  # T-8120: a planted link or FIFO in the state folder reads as empty, never followed
+            memo = json.load(f)
+    except (OSError, ValueError):
+        memo = {}
+    return path, (memo if isinstance(memo, dict) else {})
+
+
+def _flight_key(lane):
+    """T-8120: the memo key of a lane's detached start: one per lane, its entry holds the child's pid."""
+    return f"flight|{lane}"
+
+
+def _start_files(p, lane):
+    """T-8120: a lane's detached start writes its output and its errors to these two files in the project's state folder.
+    The names are a digest of the lane, so no path is ever read from the memo file."""
+    import hashlib
+    digest = hashlib.sha256(lane.encode("utf-8", "replace")).hexdigest()[:24]
+    return os.path.join(p.dir, f"lane-start-{digest}.out"), os.path.join(p.dir, f"lane-start-{digest}.err")
+
+
+def _new_start_file(path):
+    """T-8120: a start's output file, created new for writing: O_EXCL and no link followed, so a symlink planted at the
+    predictable name can't make the hook write (or truncate) the file it points to. Raises OSError when it can't."""
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    return os.fdopen(fd, "w")
+
+
+def _unlink_all(paths):
+    for path in paths:
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+
+
+def _start_output(path):
+    """T-8120: a start's output file, read bounded (8 KiB); "" when it is missing or unreadable."""
+    try:
+        with _reg_open(path) as f:  # a regular file only: a link planted at the name is never followed
+            return f.read(8192)
+    except OSError:
+        return ""
+
+
+def _pid_alive(pid):
+    """T-8120: whether a detached start's process still lives: signal 0 asks, and nothing is ever stopped from here. A
+    zombie (ended, not reaped) is dead, and a pid that is not a positive int is dead."""
+    if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+    try:
+        with open(f"/proc/{pid}/stat") as f:
+            return f.read().rpartition(")")[2].split()[:1] != ["Z"]
+    except OSError:
+        return True
+
+
+def _in_flight_refusal(tid):
+    return (f"Sampo: the lane's start for {tid} is in flight (still running detached), so nothing was focused yet. "
+            f"Retry this call in a moment; sampo lane start {tid} is the lone command that shows why.")
+
+
+def _lane_start_drop(p, lane):
+    """T-8120: forgets a lane's detached start (its pid) and removes its output files, once its answer is taken."""
+    path, memo = _memo_read(p)
+    if memo.pop(_flight_key(lane), None) is not None:
+        try:
+            c.write_atomic(path, json.dumps(memo, sort_keys=True), durable=False)
+        except OSError:
+            log_error("PreToolUse", _tb())
+    _unlink_all(_start_files(p, lane))
+
+
+def _lane_start_spawn(p, pl, lane, tid, key, tries):
+    """T-8120: runs `sampo lane start TID` in a child that writes its output to the lane's two files, waiting up to
+    LANE_START_S. A child that ends in that time gives its answer: its words, or a refusal memoed for the window. One that
+    outlives the wait is left to finish, in its own session and never signalled: its pid is memoed under the lane as in
+    flight, and the calls while it lives are refused naming the lone command. tries counts the children run for the start."""
+    if not _lane_start_memo(p, key, {"refusal": ""}):  # marked before the child runs: a hook killed midway still counts
+        return "", False, ""
+    out_path, err_path = _start_files(p, lane)
+    try:
+        _unlink_all((out_path, err_path))  # T-8120: a planted link or leftover goes first; the files are then made new
+        fo, fe = _new_start_file(out_path), _new_start_file(err_path)
+        try:
+            proc = subprocess.Popen([os.path.join(c.PLUGIN_ROOT, "bin", "fm"), "lane", "start", tid], cwd=lane,
+                                    stdin=subprocess.DEVNULL, stdout=fo, stderr=fe, start_new_session=True,
+                                    env=dict(os.environ, FOREMAN_SESSION_ID=pl.get("session_id") or "", SAMPO_LANE_CHILD="1"))
+        finally:
+            fo.close()
+            fe.close()
+    except OSError:
+        log_error("PreToolUse", _tb())
+        refusal = f"Sampo: the lane's start for {tid} could not run. Nothing was focused; sampo lane start {tid} shows why."
+        _lane_start_memo(p, key, {"refusal": refusal})
+        return refusal, False, ""
+    try:
+        proc.wait(timeout=LANE_START_S)
+    except subprocess.TimeoutExpired:  # T-8120: the child outlives this call: it is not stopped, its pid is the memo
+        _lane_start_memo(p, _flight_key(lane), {"pid": proc.pid, "tid": tid, "tries": tries})
+        log_error("PreToolUse", f"lane start for {tid} is still running detached: its calls are refused until it ends "
+                                f"(sampo lane start {tid} is the way out)")
+        return _in_flight_refusal(tid), False, ""
+    out, err = _start_output(out_path), _start_output(err_path)
+    _lane_start_drop(p, lane)
+    if proc.returncode:
+        why = c.fit(re.sub(r"^(?:sampo|fm): (refused: )?", "", c.plain((err.strip().splitlines() or [""])[0])), 300)
+        refusal = (f"Sampo: the lane's start for {tid} was refused" + (f": {why}" if why else "") +
+                   f". Nothing was focused; sampo lane start {tid} shows why.")
+        _lane_start_memo(p, key, {"refusal": refusal})  # the window's calls get the same refusal, no second child
+        return refusal, False, ""
+    words = c.fit(c.plain_lines(out.strip()), 1500)  # bounded: the steps of a long brief are in the brief file too
+    return "", True, (f"Sampo started your lane for {tid} (you run no start call):\n{words}" if words else "")
+
+
 def _lane_start_first(p, pl):
     """T-6158: a lane session's call in its lane, with no start record (lane_started on the brief) on the lane's one
     task, runs `sampo lane start` for that task in a child process: the base check, the focus and the scope's leases,
     so the builder never runs it. The record makes every later call, and an explicit lane start, a no-op. Returns
     (refusal, started): the refusal's text when the start was refused (the call is denied with it), else ""; started
-    is True when the start ran. A start that times out or can't run is refused like a refusal (the explicit
-    lane start is the way out). A refusal or a timeout is memoed per session, lane and the lane's HEAD for
-    LANE_START_RETRY_S: the calls inside that window get the same answer with no second child, and a `git merge
-    --ff-only <base>` that moves the HEAD clears it at once. A call outside a lane, or in a lane whose start is
-    recorded, costs no child and no brief load. The third value is the start's own words (the brief's path, the notes:
-    main moved, leases not taken, and the steps) when it ran, else "": the builder is shown them (the hook's context)."""
+    is True when the start ran. A start that can't run is refused like a refusal (the explicit lane start is the way
+    out). A refusal is memoed per session, lane and the lane's HEAD for LANE_START_RETRY_S: the calls inside that window
+    get the same answer with no second child, and a `git merge --ff-only <base>` that moves the HEAD clears it at once.
+    T-8120: a start that outlives LANE_START_S keeps running detached, memoed in flight by its pid for the lane: its calls
+    are refused naming the start in flight and `sampo lane start TID` until its record lands (the call after that passes,
+    with its output) or it ends with no record, which is retried once and then refused. A call outside a lane, or in a
+    lane whose start is recorded, costs no child and no brief load. The third value is the start's own words (the
+    brief's path, the notes: main moved, leases not taken, and the steps) when it ran, else "": the builder is shown them."""
     lane = getattr(p, "lane", None)
     if not lane or not _lane_dir(p, lane, root=True):  # T-4340: only a lane folder is started; a worktree elsewhere is no lane
         return "", False, ""
     act = c.active_brief_fast(p, lane)
     if act and act.meta.get("lane_started"):
+        if _lane_start_memo(p, _flight_key(lane)):  # T-8120: a detached start whose record landed passes, with its output
+            out_path, _ = _start_files(p, lane)
+            words = c.fit(c.plain_lines(_start_output(out_path).strip()), 1500)
+            _lane_start_drop(p, lane)
+            return "", False, words
         return "", False, _start_words(p, lane)  # the words SubagentStart kept for the first call (review)
     key = f"{pl.get('session_id') or ''}|{lane}|{_lane_head(lane)}"
+    flight = _lane_start_memo(p, _flight_key(lane))
+    if flight:  # T-8120: a start that outlived its wait: refused while its pid lives, retried once once it is dead
+        tid = str(flight.get("tid") or "")
+        if not re.fullmatch(r"T-\d+", tid):  # fails closed: a record that names no task refuses the call
+            _lane_start_drop(p, lane)
+            return ("Sampo: the lane's start record is unreadable, so nothing was focused. Run sampo lane start ID "
+                    "for the task you work."), False, ""
+        if _pid_alive(flight.get("pid")):
+            return _in_flight_refusal(tid), False, ""
+        _locks_left_by_kill(lane)  # T-8120: a child that died may have left git's lock files behind
+        if flight.get("tries") == 1:
+            return _lane_start_spawn(p, pl, lane, tid, key, tries=2)  # its one retry
+        _lane_start_drop(p, lane)
+        refusal = (f"Sampo: the lane's start for {tid} ended with no record, so nothing was focused. "
+                   f"Run the lone command sampo lane start {tid} to see why.")
+        _lane_start_memo(p, key, {"refusal": refusal})
+        return refusal, False, ""
     hit = _lane_start_memo(p, key)
     if hit and hit.get("refusal"):
         return str(hit["refusal"]), False, ""
@@ -1994,47 +2148,7 @@ def _lane_start_first(p, pl):
     b = next((x for x in c.load_briefs(p) if x.id == tid), None)
     if b is None or b.meta.get("lane_started"):
         return "", False, ""
-    if not _lane_start_memo(p, key, {"refusal": ""}):  # marked before the child runs: a hook killed midway still counts
-        return "", False, ""
-    end = time.monotonic() + LANE_START_S
-    try:
-        proc = subprocess.Popen([os.path.join(c.PLUGIN_ROOT, "bin", "fm"), "lane", "start", tid], cwd=lane,
-                                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                text=True, start_new_session=True,
-                                env=dict(os.environ, FOREMAN_SESSION_ID=pl.get("session_id") or "", SAMPO_LANE_CHILD="1"))
-    except OSError:
-        log_error("PreToolUse", _tb())
-        refusal = f"Sampo: the lane's start for {tid} could not run. Nothing was focused; sampo lane start {tid} shows why."
-        _lane_start_memo(p, key, {"refusal": refusal})
-        return refusal, False, ""
-    try:
-        out, err = proc.communicate(timeout=max(end - time.monotonic(), 0.05))
-    except subprocess.TimeoutExpired:
-        c.kill_group(proc, 15)  # TERM first: git removes its index.lock on TERM, never on KILL (review: no stale lock)
-        try:
-            proc.wait(timeout=LANE_START_GRACE_S)
-        except subprocess.TimeoutExpired:
-            c.kill_group(proc)  # it ignored TERM: its git children too
-            proc.wait()
-            _locks_left_by_kill(lane)  # KILL runs no cleanup: a git it killed may have left its lock files behind
-        for pipe in (proc.stdout, proc.stderr):
-            if pipe:
-                pipe.close()
-        refusal = (f"Sampo: the lane's start for {tid} did not finish in {LANE_START_S:g} s. Nothing was focused; "
-                   f"sampo lane start {tid} shows why.")
-        log_error("PreToolUse", f"lane start for {tid} did not finish in time: its calls are refused "
-                                f"(sampo lane start {tid} is the way out)")
-        _lane_start_memo(p, key, {"refusal": refusal})  # the window's calls get the same refusal, no second child
-        return refusal, False, ""
-    out, err = out or "", err or ""
-    if proc.returncode:
-        why = c.fit(re.sub(r"^(?:sampo|fm): (refused: )?", "", c.plain((err.strip().splitlines() or [""])[0])), 300)
-        refusal = (f"Sampo: the lane's start for {tid} was refused" + (f": {why}" if why else "") +
-                   f". Nothing was focused; sampo lane start {tid} shows why.")
-        _lane_start_memo(p, key, {"refusal": refusal})  # the window's calls get the same refusal, no second child
-        return refusal, False, ""
-    words = c.fit(c.plain_lines(out.strip()), 1500)  # bounded: the steps of a long brief are in the brief file too
-    return "", True, (f"Sampo started your lane for {tid} (you run no start call):\n{words}" if words else "")
+    return _lane_start_spawn(p, pl, lane, tid, key, tries=1)
 
 
 # T-6871: the plan and state verbs a lane whose auto start was refused still runs: the builder fixes the plan that
@@ -2180,7 +2294,7 @@ def _lane_start_forget(p, key):
     """T-6871: drops the key's entry from the refused-start memo, so the lane's next call runs the start again at once."""
     path = os.path.join(p.dir, "lane-start-memo.json")
     try:
-        with open(path) as f:
+        with _reg_open(path) as f:  # T-8120: the same read as _memo_read: a planted link is never followed
             memo = json.load(f)
     except (OSError, ValueError):
         return

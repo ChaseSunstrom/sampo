@@ -11208,15 +11208,20 @@ class BuilderChores(HookCase):  # T-6158: Sampo does a builder's bookkeeping; th
         from sampo import hooks
         _, p, pl = self.lane_and_project("Outside start chore")
         with mock.patch.object(hooks, "_lane_dir", return_value=None), \
-                mock.patch.object(hooks.subprocess, "Popen", return_value=self.start_stub()) as popen:
+                mock.patch.object(hooks.subprocess, "Popen", side_effect=self.child(self.start_stub())) as popen:
             refusal, started, _ = hooks._lane_start_first(p, pl)
         self.assertEqual(popen.call_count, 0, "a worktree outside Sampo's and Claude Code's lane folders is no lane to start")
         self.assertEqual((refusal, started), ("", False))
 
-    def start_stub(self, returncode=0, err=""):  # a Popen never started: no pid, so nothing it is given reaches a kill
-        proc = mock.Mock(returncode=returncode)
-        proc.communicate.return_value = ("", err)
-        return proc
+    def start_stub(self, returncode=0, err="", out=""):  # T-8120: a start's child; pid 4242 is an int, and every test that times out patches _pid_alive
+        return mock.Mock(returncode=returncode, pid=4242, out_text=out, err_text=err)
+
+    def child(self, stub):  # T-8120: the Popen side effect: the child writes its output to the files it was given, then is the stub
+        def popen(*args, **kwargs):
+            os.write(kwargs["stdout"].fileno(), stub.out_text.encode())
+            os.write(kwargs["stderr"].fileno(), stub.err_text.encode())
+            return stub
+        return popen
 
     def lane_and_project(self, title):
         tid = self.lane_task(title)
@@ -11229,10 +11234,10 @@ class BuilderChores(HookCase):  # T-6158: Sampo does a builder's bookkeeping; th
         from sampo import hooks
         tid, p, pl = self.lane_and_project("Refused chore")
         stub = self.start_stub(1, "sampo: refused: the base moved\n")
-        with mock.patch.object(hooks.subprocess, "Popen", return_value=stub) as popen:
+        with mock.patch.object(hooks.subprocess, "Popen", side_effect=self.child(stub)) as popen:
             outs = [hooks._lane_start_first(p, pl) for _ in range(10)]
         self.assertEqual(popen.call_count, 1)
-        self.assertLessEqual(stub.communicate.call_args.kwargs["timeout"], hooks.LANE_START_S)
+        self.assertLessEqual(stub.wait.call_args.kwargs["timeout"], hooks.LANE_START_S)
         self.assertIn("was refused", outs[0][0])
         self.assertEqual({o for o in outs}, {outs[0]})  # every call gets the same answer
         self.assertFalse(self.brief_of(tid).meta.get("lane_started"))
@@ -11242,7 +11247,7 @@ class BuilderChores(HookCase):  # T-6158: Sampo does a builder's bookkeeping; th
         from sampo import hooks
         _, p, pl = self.lane_and_project("Retry chore")
         self.assertEqual(hooks.LANE_START_RETRY_S, 60)
-        with mock.patch.object(hooks.subprocess, "Popen", return_value=self.start_stub(1, "sampo: refused: x\n")) as popen:
+        with mock.patch.object(hooks.subprocess, "Popen", side_effect=self.child(self.start_stub(1, "sampo: refused: x\n"))) as popen:
             hooks._lane_start_first(p, pl)
             with mock.patch.object(hooks.time, "time", return_value=time.time() + 59):
                 hooks._lane_start_first(p, pl)
@@ -11254,7 +11259,7 @@ class BuilderChores(HookCase):  # T-6158: Sampo does a builder's bookkeeping; th
     def test_a_move_of_the_lanes_head_clears_the_refusal_memo_at_once(self):  # `git merge --ff-only BASE` is the way out
         from sampo import hooks
         tid, p, pl = self.lane_and_project("Merged chore")
-        with mock.patch.object(hooks.subprocess, "Popen", return_value=self.start_stub(1, "sampo: refused: behind\n")) as popen:
+        with mock.patch.object(hooks.subprocess, "Popen", side_effect=self.child(self.start_stub(1, "sampo: refused: behind\n"))) as popen:
             first = hooks._lane_start_first(p, pl)
             hooks._lane_start_first(p, pl)
             self.assertEqual(popen.call_count, 1)  # the same HEAD: the memo answers
@@ -11267,12 +11272,11 @@ class BuilderChores(HookCase):  # T-6158: Sampo does a builder's bookkeeping; th
         from sampo import hooks
         _, p, pl = self.lane_and_project("Words chore")
         words = "Brief: /x/T-1.builder.md\nmain moved on after the brief was written: builds on HEAD\nLeases: none\nSteps:\n1. [ ] s\n"
-        stub = self.start_stub()
-        stub.communicate.return_value = (words, "")
-        with mock.patch.object(hooks.subprocess, "Popen", return_value=stub) as popen:
+        stub = self.start_stub(out=words)
+        with mock.patch.object(hooks.subprocess, "Popen", side_effect=self.child(stub)) as popen:
             refusal, started, notes = hooks._lane_start_first(p, pl)
         self.assertEqual((refusal, started), ("", True))
-        self.assertEqual(popen.call_args.kwargs["stdout"], subprocess.PIPE)  # read, not thrown away
+        self.assertIsNot(popen.call_args.kwargs["stdout"], subprocess.PIPE)  # T-8120: a file, so a detached child outlives the hook
         for part in ("Brief: /x/T-1.builder.md", "main moved on", "Leases: none", "1. [ ] s"):
             self.assertIn(part, notes)
 
@@ -11317,30 +11321,144 @@ class BuilderChores(HookCase):  # T-6158: Sampo does a builder's bookkeeping; th
         self.assertIn("Sampo started your lane", ctx)
         self.assertIn("Steps:", ctx)
 
-    def test_a_timed_out_start_is_not_run_again_inside_the_window(self):  # T-6158: the child is killed, once
+    def test_a_start_that_outlives_its_wait_keeps_running_detached_and_is_never_killed(self):  # T-8120
         from sampo import hooks
-        _, p, pl = self.lane_and_project("Slow chore")
+        tid, p, pl = self.lane_and_project("Detached chore")
         stub = self.start_stub()
-        stub.communicate.side_effect = subprocess.TimeoutExpired("sampo", 10)
-        with mock.patch.object(hooks.subprocess, "Popen", return_value=stub) as popen, \
-                mock.patch.object(c, "kill_group") as kill:
-            outs = [hooks._lane_start_first(p, pl) for _ in range(10)]
-        self.assertEqual(popen.call_count, 1)
-        kill.assert_called_once_with(stub, 15)  # TERM first: git removes its index.lock on TERM, never on KILL (review)
-        self.assertEqual(outs, [outs[0]] * 10)
-        self.assertIn("did not finish", outs[0][0])  # a timed-out start refuses the call: it never goes ahead unchecked
+        stub.wait.side_effect = subprocess.TimeoutExpired("fm", 10)
+        with mock.patch.object(hooks.subprocess, "Popen", side_effect=self.child(stub)) as popen, \
+                mock.patch.object(hooks, "_pid_alive", return_value=True), mock.patch.object(c, "kill_group") as kill, \
+                mock.patch("os.killpg") as killpg, mock.patch("os.kill") as oskill:
+            outs = [hooks._lane_start_first(p, pl) for _ in range(5)]
+        self.assertEqual(popen.call_count, 1, "one child: it is left to finish, never started again inside its run")
+        self.assertTrue(popen.call_args.kwargs["start_new_session"], "its own session: the hook's exit does not stop it")
+        self.assertIsNot(popen.call_args.kwargs["stdout"], subprocess.PIPE, "its output is a file a closed pipe can't break")
+        for mocked in (kill, killpg, oskill):
+            mocked.assert_not_called()  # a timed-out start is left to finish, never stopped by the hook
+        self.assertEqual(outs, [outs[0]] * 5, "every call inside the run gets the same answer")
+        self.assertIn("in flight", outs[0][0])
+        self.assertIn(f"sampo lane start {tid}", outs[0][0], "the refusal names the exact lone command")
         self.assertFalse(outs[0][1])
 
-    def test_a_timed_out_start_is_stopped_with_term_and_the_lock_is_left_to_git(self):  # review: no KILL on the first try
+    def test_a_detached_start_passes_once_its_record_lands_and_its_notes_come_back(self):  # T-8120
+        from sampo import cli, hooks
+        tid, p, pl = self.lane_and_project("Detached pass chore")
+        self.fm("focus", tid, cwd=p.lane)
+        words = "Brief: /x/T-1.builder.md\nLeases: none\nSteps:\n1. [ ] s\n"
+        stub = self.start_stub(out=words)
+        stub.wait.side_effect = subprocess.TimeoutExpired("fm", 10)
+        with mock.patch.object(hooks.subprocess, "Popen", side_effect=self.child(stub)) as popen, \
+                mock.patch.object(hooks, "_pid_alive", return_value=True):
+            first = hooks._lane_start_first(p, pl)
+            cli.mutate(p, tid, lambda x: x.meta.__setitem__("lane_started", "now"), "lane_start")
+            got = hooks._lane_start_first(p, pl)
+        self.assertIn("in flight", first[0])
+        self.assertEqual(got[:2], ("", False), "the call after the record passes")
+        for part in ("Brief: /x/T-1.builder.md", "Steps:"):
+            self.assertIn(part, got[2])
+        self.assertEqual(popen.call_count, 1)
+        self.assertEqual([n for n in os.listdir(p.dir) if n.endswith((".out", ".err"))], [], "its files are taken and removed")
+
+    def test_a_start_that_ends_with_no_record_is_retried_once_then_refused(self):  # T-8120: a dead start is not a pass
         from sampo import hooks
-        _, p, pl = self.lane_and_project("Term chore")
+        tid, p, pl = self.lane_and_project("Retry once chore")
         stub = self.start_stub()
-        stub.communicate.side_effect = subprocess.TimeoutExpired("sampo", 10)
-        stub.wait.side_effect = [subprocess.TimeoutExpired("sampo", 2), 0]  # TERM did not end it: then KILL
-        with mock.patch.object(hooks.subprocess, "Popen", return_value=stub), \
-                mock.patch.object(c, "kill_group") as kill:
+        stub.wait.side_effect = subprocess.TimeoutExpired("fm", 10)
+        with mock.patch.object(hooks.subprocess, "Popen", side_effect=self.child(stub)) as popen:
+            with mock.patch.object(hooks, "_pid_alive", return_value=True):
+                hooks._lane_start_first(p, pl)  # child 1: in flight
+            with mock.patch.object(hooks, "_pid_alive", return_value=False):
+                retried = hooks._lane_start_first(p, pl)  # child 1 ended with no record: child 2 runs
+            self.assertEqual(popen.call_count, 2)
+            self.assertIn("in flight", retried[0])
+            with mock.patch.object(hooks, "_pid_alive", return_value=False):
+                refused = hooks._lane_start_first(p, pl)  # child 2 ended with no record too: refused, no third child
+                again = hooks._lane_start_first(p, pl)
+        self.assertEqual(popen.call_count, 2, "at most one retry")
+        self.assertIn("no record", refused[0])
+        self.assertIn(f"sampo lane start {tid}", refused[0])
+        self.assertEqual(refused, again)
+        self.assertFalse(self.brief_of(tid).meta.get("lane_started"))
+
+    def test_a_live_start_past_its_cap_keeps_its_memo_and_no_second_child_runs(self):  # T-8120: a second child truncates the first's files
+        import time
+        from sampo import hooks
+        tid, p, pl = self.lane_and_project("Capped chore")
+        stub = self.start_stub()
+        stub.wait.side_effect = subprocess.TimeoutExpired("fm", 10)
+        with mock.patch.object(hooks.subprocess, "Popen", side_effect=self.child(stub)) as popen, \
+                mock.patch.object(hooks, "_pid_alive", return_value=True):
             hooks._lane_start_first(p, pl)
-        self.assertEqual([x.args[1:] for x in kill.call_args_list], [(15,), ()])
+            with mock.patch.object(hooks.time, "time", return_value=time.time() + hooks.LANE_START_CAP_S + 1):
+                late = hooks._lane_start_first(p, pl)  # past the cap, its pid still lives: still in flight, no second child
+        self.assertEqual(popen.call_count, 1)
+        self.assertIn("in flight", late[0])
+        self.assertIn(f"sampo lane start {tid}", late[0])
+
+    def test_a_dead_start_past_its_cap_is_retried_once(self):  # T-8120: the cap bounds the memo of a start that ended
+        import time
+        from sampo import hooks
+        _, p, pl = self.lane_and_project("Dead capped chore")
+        stub = self.start_stub()
+        stub.wait.side_effect = subprocess.TimeoutExpired("fm", 10)
+        with mock.patch.object(hooks.subprocess, "Popen", side_effect=self.child(stub)) as popen, \
+                mock.patch.object(hooks, "_pid_alive", return_value=True):
+            hooks._lane_start_first(p, pl)
+        with mock.patch.object(hooks.subprocess, "Popen", side_effect=self.child(stub)) as popen, \
+                mock.patch.object(hooks, "_pid_alive", return_value=False):
+            with mock.patch.object(hooks.time, "time", return_value=time.time() + hooks.LANE_START_CAP_S + 1):
+                hooks._lane_start_first(p, pl)  # the entry of the dead start has expired: its one retry runs
+        self.assertEqual(popen.call_count, 1)
+
+    def test_a_flight_record_naming_no_task_fails_closed(self):  # T-8120: an unreadable record refuses, starts nothing, drops itself
+        from sampo import hooks
+        _, p, pl = self.lane_and_project("Bad record chore")
+        hooks._lane_start_memo(p, hooks._flight_key(p.lane), {"pid": 4242, "tid": "../x", "tries": 1})
+        with mock.patch.object(hooks.subprocess, "Popen", side_effect=AssertionError("a child ran")):
+            refusal, started, words = hooks._lane_start_first(p, pl)
+        self.assertIn("unreadable", refusal)
+        self.assertEqual((started, words), (False, ""))
+        self.assertIsNone(hooks._lane_start_memo(p, hooks._flight_key(p.lane)))
+
+    def test_pid_alive_treats_a_zombie_and_a_bad_pid_as_dead(self):  # T-8120: an ended, unreaped child is not in flight
+        from sampo import hooks
+        child = subprocess.Popen(["true"])
+        try:
+            os.waitid(os.P_PID, child.pid, os.WEXITED | os.WNOWAIT)  # it has ended; not reaped: a zombie
+            if not os.path.exists(f"/proc/{child.pid}/stat"):
+                self.skipTest("no /proc: the zombie state can't be read")
+            self.assertFalse(hooks._pid_alive(child.pid))
+        finally:
+            child.wait()
+        self.assertFalse(hooks._pid_alive(0))
+        self.assertFalse(hooks._pid_alive(-5))
+        self.assertFalse(hooks._pid_alive(True))
+        self.assertFalse(hooks._pid_alive("4242"))
+        self.assertTrue(hooks._pid_alive(os.getpid()))
+
+    def test_a_start_output_is_capped_at_8_KiB(self):  # T-8120: a long output is read bounded; a missing one reads as ""
+        import tempfile
+        from sampo import hooks
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "out")
+            with open(path, "w") as f:
+                f.write("x" * 20000)
+            self.assertEqual(len(hooks._start_output(path)), 8192)
+            self.assertEqual(hooks._start_output(os.path.join(d, "missing")), "")
+
+    def test_a_planted_link_at_the_start_file_names_is_never_written_through(self):  # T-8120: the output goes to a new file
+        from sampo import hooks
+        tid, p, pl = self.lane_and_project("Link chore")
+        out_path, err_path = hooks._start_files(p, p.lane)
+        victim = os.path.join(p.dir, "victim.txt")
+        with open(victim, "w") as f:
+            f.write("keep")
+        os.symlink(victim, out_path)
+        stub = self.start_stub(out="Steps:\n1. [ ] s\n")
+        with mock.patch.object(hooks.subprocess, "Popen", side_effect=self.child(stub)):
+            hooks._lane_start_first(p, pl)
+        with open(victim) as f:
+            self.assertEqual(f.read(), "keep")  # the link's target is untouched
 
     def test_a_lane_with_two_tasks_refuses_its_first_call_and_starts_none(self):  # review: no one task to start, so refused
         from sampo import cli, hooks
@@ -11385,7 +11503,7 @@ class BuilderChores(HookCase):  # T-6158: Sampo does a builder's bookkeeping; th
         self.assertFalse(started)
         self.assertEqual(hooks._lane_start_memo(p, key).get("refusal"), "")  # the next call looks again
 
-    def test_a_start_killed_with_kill_leaves_no_index_or_head_lock_in_the_lane(self):  # review: KILL runs no git cleanup
+    def test_a_dead_start_with_no_record_leaves_no_index_or_head_lock_in_the_lane(self):  # T-8120: a git that died left its locks
         from sampo import hooks, lanes as slanes
         _, p, pl = self.lane_and_project("Locked chore")
         gd = slanes._gitdir_of(p.lane)
@@ -11393,10 +11511,12 @@ class BuilderChores(HookCase):  # T-6158: Sampo does a builder's bookkeeping; th
             with open(os.path.join(gd, name), "w") as f:
                 f.write("")
         stub = self.start_stub()
-        stub.communicate.side_effect = subprocess.TimeoutExpired("sampo", 10)
-        stub.wait.side_effect = [subprocess.TimeoutExpired("sampo", 2), 0]  # TERM did not end it: KILL
-        with mock.patch.object(hooks.subprocess, "Popen", return_value=stub), mock.patch.object(c, "kill_group"):
-            hooks._lane_start_first(p, pl)
+        stub.wait.side_effect = subprocess.TimeoutExpired("fm", 10)
+        with mock.patch.object(hooks.subprocess, "Popen", side_effect=self.child(stub)) as popen, \
+                mock.patch.object(hooks, "_pid_alive", return_value=False), mock.patch.object(slanes, "git_pids", return_value=[]):
+            hooks._lane_start_first(p, pl)  # child 1: in flight, then it is dead with no record
+            hooks._lane_start_first(p, pl)  # its locks go, and the retry runs
+        self.assertEqual(popen.call_count, 2)
         self.assertFalse(any(os.path.exists(os.path.join(gd, n)) for n in ("index.lock", "HEAD.lock")))
 
     def test_a_lock_is_removed_only_when_no_git_works_in_the_lane(self):  # review: a live git keeps its lock
@@ -11484,7 +11604,7 @@ class BuilderChores(HookCase):  # T-6158: Sampo does a builder's bookkeeping; th
         import timeit
         from sampo import hooks
         _, p, pl = self.lane_and_project("Timed chore")
-        with mock.patch.object(hooks.subprocess, "Popen", return_value=self.start_stub(1, "sampo: refused: x\n")):
+        with mock.patch.object(hooks.subprocess, "Popen", side_effect=self.child(self.start_stub(1, "sampo: refused: x\n"))):
             hooks._lane_start_first(p, pl)
         with mock.patch.object(hooks.subprocess, "Popen", side_effect=AssertionError("a memo hit ran a child")):
             per = min(timeit.repeat(lambda: hooks._lane_start_first(p, pl), number=20, repeat=3)) / 20
