@@ -1231,7 +1231,10 @@ def _resolve_run(p, tid):
         run = _headless(p, tid, lane, agent, prompt, deadline - time.monotonic())
         if _head(lane) != before and _clean(lane):
             if cause == "changes_asked":
-                _locked(lambda: _unask(p, tid))  # T-6967: the fix round answers the ask; the review reads the lane's new tip (a busy lock is retried)
+                try:
+                    _locked(lambda: _unask(p, tid))  # T-6967: the fix round answers the ask; the review reads the lane's new tip (a busy lock is retried)
+                except c.LockTimeout:
+                    pass  # still busy after its tries: the mark stays, and the review's settle on the new tip clears it; the re-arm must run
             _returned(p, tid, what)
             spawn(p, tid)
             return {"outcome": "returned", "why": ""}

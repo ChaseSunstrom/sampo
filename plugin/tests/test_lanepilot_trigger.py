@@ -1232,6 +1232,17 @@ class ChangesAskedRelay(ForemanTestCase):  # T-6967: a lane the pilot handed bac
         self.assertEqual(unask.call_count, 2, "the busy lock is retried, not raised past _returned and spawn")
         self.assertEqual(seen, [TID], "the review still re-arms on the fix commit")
 
+    def test_a_lock_busy_through_every_try_at_the_unask_still_re_arms_the_review(self):
+        # review finding (T-6967 edge): the unask's last busy try raised past _returned and spawn, so the commit never re-armed the review
+        self.claude(commit=True)
+        self.claim(os.getpid())
+        seen = []
+        with self.pinned(), mock.patch.object(pilotsig, "_unask", side_effect=c.LockTimeout("busy")), \
+                mock.patch.object(pilotsig, "spawn", side_effect=lambda p, tid: seen.append(tid) or 1):
+            res = pilotsig.resolve_run(self.p, TID)
+        self.assertEqual(res["outcome"], "returned", res)
+        self.assertEqual(seen, [TID], "the review re-arms on the fix commit even when the ask's mark could not be cleared")
+
     def test_past_the_cap_the_fix_round_is_reported_stuck_once(self):
         b = c.find_brief(self.p, TID)
         b.meta["resolves"] = ["changes_asked@2026-11-22T01:00:00Z", "changes_asked@2026-11-22T02:00:00Z"]

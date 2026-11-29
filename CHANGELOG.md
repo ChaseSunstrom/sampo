@@ -11,6 +11,7 @@
 
 ### Everything else
 - the land closes a finished lane whose builder left no CHANGELOG line by taking the lane's own descriptive commit subject as its line, so it needs no hand close (T-6524).
+- A lane the pilot sent back for changes gets one automatic fix round from the tick, instead of waiting for the lead to relay it (T-6967).
 - Each Rune generation now benches the local models when it closes and records parse rate, per-class held-out pass rate, card coverage and the frontier gap, and the tower page gains an Uplift section with the gap over generations (T-3971).
 - A dead-ended lane the queue runner resumes now hears what to change: its prompt names the review's open findings (read by time when the ledger tail is too short), a dead end with nothing open is reviewed again instead of resumed blind, and at the resume cap the lane gets one more resume on sonnet before it is blocked (T-7797).
 - Tests: the smith survey test expects the read-only card tool too (a card call in a read-only run is allowed only for read cards) (T-6712).
