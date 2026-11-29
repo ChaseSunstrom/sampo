@@ -913,24 +913,26 @@ class UnlandedShare(LaneFiles):
         self.assertEqual(sserve._still_unlanded(p, c.load_briefs(p), {"T-0001"}), set(),
                          "once the land takes the lane, its dependents are released: nothing waits on it any more")
 
-    def test_a_big_file_is_shared_by_up_to_share_lanes_and_the_next_task_on_it_waits(self):
+    def test_a_big_file_is_shared_by_up_to_share_lanes_and_the_next_task_on_it_waits(self):  # T-8225: 16 holders
         self.big()
-        self.task("lane", "z.txt")
-        self.task("lane two", "z.txt")
-        self.task("lane three", "z.txt")
-        self.task("lane four", "z.txt")
-        self.task("first", "big.dat")
-        self.task("second", "big.dat")
-        for tid in ("T-0001", "T-0002", "T-0003"):
-            self.lane_with(tid, "big.dat")
+        for n in range(1, 17):  # T-0001..T-0016 are the holders, each a lane on big.dat
+            self.task(f"lane {n}", "z.txt")
+        self.task("first", "big.dat")  # T-0017
+        self.task("second", "big.dat")  # T-0018
         p = c.find_project(self.repo)
         ids = lambda bs: [b.id for b in bs]
-        skip = {"T-0001", "T-0002", "T-0003", "T-0004"}
-        self.assertEqual(ids(sserve._batch(p, c.find_brief(p, "T-0005"), skip, 3, [])), ["T-0005"],
-                         "three unlanded lanes hold the file: one more may share it, and the task after it waits")
-        self.lane_with("T-0004", "big.dat")
-        self.assertEqual(ids(sserve._batch(p, c.find_brief(p, "T-0005"), skip, 3, [])), [],
-                         "the fourth holder fills SHARE_LANES: the task on the file waits for one to land")
+        skip = set()
+        for holders in range(1, 17):
+            tid = f"T-{holders:04d}"
+            self.lane_with(tid, "big.dat")
+            skip.add(tid)
+            got = ids(sserve._batch(p, c.find_brief(p, "T-0017"), skip, 3, []))
+            if holders in (5, 15):
+                self.assertIn("T-0017", got,
+                              f"{holders} unlanded lanes hold the file: the next one may still share it (16 is the limit)")
+            if holders == 16:
+                self.assertNotIn("T-0017", got,
+                                 "16 holders fill SHARE_LANES: the seventeenth task on the file waits for one to land")
 
     def test_a_small_file_is_not_shared_a_second_task_on_it_waits(self):
         self.big("small.txt", 1024)
