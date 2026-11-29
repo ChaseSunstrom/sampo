@@ -10,6 +10,7 @@
 - **Moons at scale.** `sampo moons grow` fills a grid of 10,000 candidate moons, and a cheap-first funnel (dedupe, kill test, tier, novelty) and families cut them down to the few worth a moon page.
 
 ### Everything else
+- Builder briefs carry whole files: lanes.speed_brief(files) is passed _scope_files'… (T-8158).
 - Trunk red: test_ship_waits_for_ship Liveness finds recover._alive, a pid-only os.kill check outside PID_ONLY (T-8137).
 - FIX: the runner's free slots fill: _batch's passed-task holds stop starving free tasks, the tally mirrors _batch, the backlog pass plans past room (T-8108).
 - FIX: trunk red test_ship_waits_for_ship.Liveness: recover._alive (T-7793/T-7999) is a pid-only check outside PID_ONLY (T-8110).
