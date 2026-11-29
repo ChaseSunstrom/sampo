@@ -1356,9 +1356,12 @@ def cmd_lane(args):
     if args.action == "say":  # T-5953: the round's message for a builder or reviewer, built from state: no model call
         return say(p, b, main, more, args)
     if args.action == "resume":
-        if not b.meta.get("builder"):
-            raise cli.UsageError(f"{b.id} has no builder to resume (fm lane brief {b.id})")
-        return resume(p, b, main, args)
+        free = not b.meta.get("builder") and _unowned(b)
+        if not b.meta.get("builder") and not free:
+            raise cli.UsageError(f"{b.id} has no builder to resume (fm lane brief {b.id}); a lane the queue runner or "
+                                 f"recover blocked at its cap, that nobody holds, is taken back once no process stands "
+                                 f"in it (a person's block or a guard park is theirs to lift: fm task unblock {b.id})")
+        return resume(p, b, main, args, unowned=free)
     if args.action == "recover":  # T-2354: the one recovery for why the lane stopped; never over a live builder
         if not b.meta.get("builder"):
             raise cli.UsageError(f"{b.id} has no builder to recover (fm lane brief {b.id})")
@@ -1860,6 +1863,36 @@ def _lane_left(lane, busy=UNREAD, now=None):
         return 0
     quiet = (time.time() if now is None else now) - _newest(lane, _git_quick)
     return quiet if quiet >= ORPHAN_QUIET_S else 0
+
+
+def _unowned(b, busy=UNREAD):
+    """T-8072: a blocked lane with no builder on record (the queue runner blocked it at its resume cap, or its worker
+    left it) and nothing holding it: no live or other-host builder process, no live pilot, and no process standing in
+    it. Nobody's, so fm lane resume takes it back; before this, fixes, resume and brief all refused it. Fails closed:
+    cwds unread → False. Review: only a machine's cap block is undone (_capped), never a person's fm task block or a
+    guard park."""
+    from sampo import bus, pilotsig
+    if b.meta.get("builder") or b.status != "blocked" or not _capped(b):
+        return False
+    if _stop(b)[0] == "guard" and parked(b):
+        return False
+    path = b.meta.get("lane") or ""
+    if not path or not os.path.isdir(path):
+        return False
+    if bus.proc_state(b.meta.get("builder_proc")) in ("alive", "unknown") or pilotsig.held(b):
+        return False
+    busy = _cwds() if busy is UNREAD else busy
+    return busy is not None and not _occupied(path, busy)
+
+
+_CAP_MARKS = ("by the queue runner, the last on", " recoveries: attempt 1 at ")
+
+
+def _capped(b):
+    """T-8072 review: the lane's last block is a machine cap (serve._block_capped's queue-runner line, or recover's third
+    stop), never a person's fm task block or a worker's refusal: a take-back must not undo those decisions."""
+    last = [ln for ln in (b.section("Log") or "").splitlines() if re.match(r"- \S+ blocked: ", ln)]
+    return bool(last) and any(m in last[-1] for m in _CAP_MARKS)
 
 
 def _occupied(lane, busy):
@@ -3202,7 +3235,7 @@ def _build_location_only(full):
         and not any(isinstance(v, (dict, list)) for v in build.values())
 
 
-def resume(p, b, main, args, ended=False, recover=None, after=""):
+def resume(p, b, main, args, ended=False, recover=None, after="", unowned=False):
     """T-1028: take back a stopped builder's lane, keeping its work: uncommitted files (secret-looking ones excepted) are
     committed as WIP on its branch, the worktree folder goes, the branch stays, the task is reset, and a fresh builder
     brief starts from that branch. Refused while the builder's process lives or can't be judged; --force REASON overrides.
@@ -3213,7 +3246,8 @@ def resume(p, b, main, args, ended=False, recover=None, after=""):
     from sampo import recover as lost  # T-5903: the hold is asked before anything of the lane is touched
     lost.refuse_held(p, b.id)
     why = "" if ended else (getattr(args, "force", None) or "").strip()
-    if not ended and not why and b.id not in stopped(p, [b]) and not _changes_asked_ended(p, b):  # T-6305
+    # T-8072: an unowned lane (_unowned: blocked, no builder, nothing standing in it) has no builder to be stopped
+    if not ended and not why and not unowned and b.id not in stopped(p, [b]) and not _changes_asked_ended(p, b):  # T-6305
         state = bus.proc_state(b.meta.get("builder_proc"))
         raise c.PolicyError(f"{b.id}'s builder isn't known to be stopped ({state or 'no process recorded'}"
                             f"{', recorded on another host' if state == 'unknown' else ''}): resuming would remove a "
@@ -3264,6 +3298,9 @@ def resume(p, b, main, args, ended=False, recover=None, after=""):
             r = _git(path, "branch", branch)
             if r.returncode:
                 raise cli.UsageError(f"detached HEAD in {path} and branch {branch} can't be made: {r.stderr.strip()[:200]}")
+        if unowned and ((busy := _cwds()) is None or _occupied(path, busy)):  # T-8072 review: read again just before
+            raise c.PolicyError(f"a process now stands in {path} (or the cwds can't be read): {b.id}'s lane is left as "
+                                f"it is, its work committed on {branch}")
         _git(main, "worktree", "unlock", path)  # Claude Code locks a builder's worktree to its (dead) process
         r = _git(main, "worktree", "remove", *(["--force"] if why else []), path)
         if r.returncode:

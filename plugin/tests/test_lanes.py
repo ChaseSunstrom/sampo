@@ -8399,6 +8399,101 @@ class ResumeCarriesFindings(_LaneRepo):
         self.assertEqual(len(slanes.fixes_for(p, b)["findings"]), 30, "the ledger's findings are all read, none capped")
 
 
+class ResumeUnowned(_LaneRepo):
+    """T-8072: a lane the queue runner blocked at its resume cap (or a worker left) has no builder on record, so fm lane
+    fixes, resume and brief all refused it: 92 blocked lanes sat with pilot findings and nothing could take them back.
+    fm lane resume takes back such an unowned lane when no process stands in it, its work kept and its findings carried."""
+
+    def unowned(self, status="blocked", block=None):
+        """The lane as the queue runner leaves it at its cap (serve._block_capped: no builder stamp, the cap's log line);
+        `block`: a person's own fm task block reason instead."""
+        tid = first(self.fm("task", "new", "Built", "--type", "FEATURE", "--tier", "M", "--ac", "ok :: true", "--step", "s",
+                            "--interpretation", "Reading 1: a. Reading 2: b.", "--approach", "1) a; fails if: x 2) use what exists: b; fails if: y 3) do less: c; fails if: z Choice 1 (80%): a", "--json").stdout)["id"]
+        path = json.loads(self.fm("lane", "new", tid, "--json").stdout)["path"]
+        with open(os.path.join(path, "work.py"), "w") as f:
+            f.write("x = 1\n")
+        subprocess.run(["git", "-C", path, "add", "work.py"], check=True, capture_output=True)
+        subprocess.run(["git", "-C", path, "commit", "-qm", "work"], check=True, capture_output=True)
+        p = c.find_project(self.repo)
+        b = c.find_brief(p, tid)
+        b.meta.pop("builder", None)
+        b.meta.pop("builder_proc", None)
+        b.meta["status"] = "active" if status == "blocked" and block is None else status
+        if block is not None:
+            b.append_log(f"blocked: {block}")
+        c.save_brief(p, b)
+        if status == "blocked" and block is None:
+            from sampo import serve
+            serve._block_capped(p, tid, "the lane pilot asked for changes (intent): the cap is lost")
+        c.log_event(p, "finding", task=tid, data={"lens": "adversary", "severity": "HIGH", "file": "work.py:1",
+                                                  "text": "the cap is lost before the call reads it", "verdict": "reported"})
+        return tid, path, p
+
+    def test_a_lane_a_person_blocked_is_refused_and_kept(self):
+        tid, path, p = self.unowned(block="the user decides the schema first")
+        r = self.fm("lane", "resume", tid, check=False)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertTrue(os.path.isdir(path), "a person's block is their decision: the lane stays")
+        self.assertEqual(c.find_brief(p, tid).meta.get("lane"), path)
+
+    def test_a_person_block_after_the_cap_is_refused(self):
+        tid, path, p = self.unowned()
+        b = c.find_brief(p, tid)
+        b.append_log("blocked: waits on the user's grant")
+        c.save_brief(p, b)
+        r = self.fm("lane", "resume", tid, check=False)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertTrue(os.path.isdir(path), "the last block is the person's, not the cap's")
+
+    def test_a_guard_parked_lane_is_refused(self):
+        tid, path, p = self.unowned()
+        b = c.find_brief(p, tid)
+        b.meta["lane_stop"] = f"guard {c.now()} the guard refused its merge"
+        b.meta["lane_stop_tip"] = subprocess.run(["git", "-C", path, "rev-parse", "HEAD"], capture_output=True,
+                                                 text=True).stdout.strip()
+        c.save_brief(p, b)
+        r = self.fm("lane", "resume", tid, check=False)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertTrue(os.path.isdir(path), "a guard park waits on a grant, not a new builder")
+
+    def test_a_process_that_steps_in_after_the_check_keeps_the_lane(self):
+        tid, path, p = self.unowned()
+        b = c.find_brief(p, tid)
+        with mock.patch.object(slanes, "_cwds", return_value=[path]):
+            with self.assertRaises(c.PolicyError):
+                slanes.resume(p, b, self.repo, argparse.Namespace(force=None), unowned=True)
+        self.assertTrue(os.path.isdir(path), "the cwds are read again just before the worktree goes")
+
+    def test_an_unowned_blocked_lane_is_taken_back_with_its_work_and_findings(self):
+        tid, path, p = self.unowned()
+        out = self.fm("lane", "resume", tid).stdout
+        brief = open(re.search(r"builder brief (\S+\.builder\.md)", out).group(1), encoding="utf-8").read()
+        self.assertIn("Review findings to fix", brief)
+        self.assertIn("the cap is lost before the call reads it", brief)
+        self.assertFalse(os.path.isdir(path), "the old worktree goes")
+        log = subprocess.run(["git", "-C", self.repo, "log", "--format=%s", f"foreman/{tid}"], capture_output=True,
+                             text=True).stdout
+        self.assertIn("work", log.splitlines(), "the branch keeps the lane's commit")
+        self.assertFalse(c.find_brief(p, tid).meta.get("lane"), "the task is free for the new builder")
+
+    def test_a_lane_a_process_stands_in_is_refused_and_kept(self):
+        tid, path, p = self.unowned()
+        sleeper = subprocess.Popen(["sleep", "60"], cwd=path)
+        self.addCleanup(sleeper.wait)
+        self.addCleanup(sleeper.kill)
+        r = self.fm("lane", "resume", tid, check=False)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("no builder", r.stdout + r.stderr)
+        self.assertTrue(os.path.isdir(path), "nothing removed under a live process")
+        self.assertEqual(c.find_brief(p, tid).meta.get("lane"), path)
+
+    def test_an_active_lane_with_no_builder_is_still_refused(self):
+        tid, path, p = self.unowned(status="active")
+        r = self.fm("lane", "resume", tid, check=False)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertTrue(os.path.isdir(path), "a working lane (a queue runner's worker) is never taken")
+
+
 class _FixesRound(_LaneRepo):
     """T-6320/T-6327: the fixtures of `sampo lane fixes` (a briefed builder lane, its reported findings), shared with Lanes."""
     stopped_builder = Lanes.stopped_builder
