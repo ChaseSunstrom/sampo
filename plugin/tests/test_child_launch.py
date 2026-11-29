@@ -378,9 +378,10 @@ ALLOWED = {
                               "user settings only, an empty strict MCP config, dontAsk with no shell (Read, Grep, Glob and "
                               "Edit/Write scoped to the lane, .git and ~/.claude denied), the credential deny rules, and a "
                               "refusal when the lane's config differs from main's",
-    "lanepilot.py::judge_declines": "the pilot's judge of a declined fix round (T-6570): the reviewer agent, read-only (Read, "
-                                    "Grep, Glob; Bash, Edit, Write and the web denied) in the lane, ideas.harden, ideas.child_env, "
-                                    "a $0.50 cap; it starts no edit (its environment is the fix session's, see T-6861)",
+    "lanepilot.py::judge_declines": "the pilot's judge of a declined fix round (T-6570): a reviewer role in the system "
+                                    "prompt (T-8028), read-only (Read, Grep, Glob; Bash, Edit, Write, the web and credential "
+                                    "reads denied) with the lane as --add-dir, ideas.harden, ideas.child_env(read_only=True), "
+                                    "a $0.50 cap and a 5 min timeout; it starts no edit",
     "pilotsig.py::claude_found": "asks whether claude_cmd() finds a program; nothing starts",
     "pilotsig.py::words": "names the program in a message; nothing starts",
     "plugins.py::_claude": "`claude plugin ...` (the subcommand is a variable, the plugin CLI): starts no model session",
@@ -391,7 +392,9 @@ ALLOWED = {
     "serve.py::_session_cmd": "the same session, picked by fm run --runner",
     "serve.py::start": "fm run's pool starts that session in the task's own lane, which is the builder's workplace: the "
                        "repo's CLAUDE.md and hooks are what it works under, with full tools, not a reviewer",
-    "serve.py::cmd_run": "the one-task fm run starts that same session in the project root",
+    "serve.py::_cmd_run": "the one-task fm run starts that same session in the project root",
+    "lanes.py::_headless_spawn": "one builder run headless in its own lane (T-6387), the sampo:fm-builder agent at its "
+                                 "workplace under the pilot's permission mode, user settings only and ideas.harden",
     "draft.py::cmd_draft": "drafts a task in the owner's project root through serve._claude_cmd: the owner's own config",
     "kalevala.py::session_argv": "a genesis session works the owner's own project root (p.root) with full tools",
     "session.py::argv": "fm session starts the owner's own agent in the owner's project on request",

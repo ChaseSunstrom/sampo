@@ -305,9 +305,31 @@ class DeclinedAll(FixCase):
         self.assertIn("F1: edge: HIGH a.py:3", judged[0]["prompt"], "the finding it judges")
         self.assertIn("I declined it", judged[0]["prompt"], "the decline it judges")
         self.assertIn("--tools", judged[0]["args"])
+        # T-8028: a plugin agent is not found under --setting-sources user, so the judge never ran: the reviewer role
+        # rides in the system prompt, the way auditrun launches its reviewers
+        self.assertNotIn("--agent", judged[0]["args"], "no --agent: plugin agents do not load under user settings")
+        role = judged[0]["args"][judged[0]["args"].index("--append-system-prompt") + 1]
+        self.assertIn("read-only", role)
+        self.assertIn("--no-session-persistence", judged[0]["args"])
         self.assertTrue(self.accepted())
         self.assertNotIn("changes_asked", self.brief().meta)
         self.assertEqual([e["data"]["verdict"] for e in self.events("pilot_judge")], ["upheld"])
+
+    def test_the_judge_runs_under_its_own_timeout_well_short_of_a_fix_session(self):
+        # T-8028: a read-only verdict on a few findings needs minutes, not a fix session's 20
+        self.assertLessEqual(lanepilot.JUDGE_TIMEOUT * 3, lanepilot.FIX_TIMEOUT)
+        seen = []
+        real = lanepilot._run_claude
+
+        def run(argv, cwd, env, timeout=lanepilot.FIX_TIMEOUT):
+            seen.append((any("lane pilot judge" in a for a in argv), timeout))
+            return real(argv, cwd, env, timeout=timeout)
+
+        with self.judged("UPHELD"), mock.patch.object(lanepilot, "_run_claude", run):
+            r = self.pilot()
+        self.assertEqual(r["outcome"], "accepted", r)
+        self.assertIn((True, lanepilot.JUDGE_TIMEOUT), seen, "the judge's session gets the judge's timeout")
+        self.assertIn((False, lanepilot.FIX_TIMEOUT), seen, "the fix session keeps its own")
 
     def test_a_rejected_decline_escalates_with_the_judges_reason(self):
         with self.judged("REJECTED"):
