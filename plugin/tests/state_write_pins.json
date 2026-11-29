@@ -879,5 +879,41 @@
 "expanduser"
 ],
 1
+],
+"sampo/auditrun.py::_harmless_path": [
+[
+"expanduser"
+],
+1
+],
+"sampo/ideas.py::_pilot_prefixes": [
+[
+"expanduser"
+],
+1
+],
+"sampo/measure.py::runs_folder": [
+[
+"expanduser"
+],
+1
+],
+"sampo/serve.py::_hub_sources": [
+[
+"expanduser"
+],
+2
+],
+"sampo/wardhead.py::corpus_families": [
+[
+"expanduser"
+],
+1
+],
+"sampo/wardhead.py::replay_verdict.verdict": [
+[
+"expanduser"
+],
+1
 ]
 }

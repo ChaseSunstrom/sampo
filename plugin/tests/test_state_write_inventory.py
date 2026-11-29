@@ -143,6 +143,19 @@ REVIEWED = {
     **_review("read", "reads the lane's git config, the attributes files of its git dirs and the core.attributesFile path, "
               "expanded the way git expands it (a ~ too), to refuse a driver before a git call; read-only, runs nothing "
               "(T-5707, a2d4511b6)", "sampo/lanepilot.py::_driver_problem"),
+    **_review("read", "takes the account's home for a credential folder to compare the path with (near), and the Ward's "
+              "list; a denied path is only tested against it, nothing is opened (T-7730)", "sampo/auditrun.py::_harmless_path"),
+    **_review("read", "forms the scratch-folder name prefixes a pilot's cwd may carry, under the account's ~/.cache/sampo/children "
+              "or XDG_RUNTIME_DIR; the sweep that removes folders (prune_pilot_transcripts) works under the Claude config "
+              "folder, which a test points at a temp one (T-6350)", "sampo/ideas.py::_pilot_prefixes"),
+    **_review("read", "names the test runner's run-record folder for a repo (XDG_CACHE_HOME, or the account's ~/.cache); the "
+              "runner writes it, and this only lists and reads its records", "sampo/measure.py::runs_folder"),
+    **_review("read", "names the git config files a hub reads for merge drivers: the account's ~/.gitconfig and the XDG git "
+              "config (XDG_CONFIG_HOME, or ~/.config); read-only (T-7339)", "sampo/serve.py::_hub_sources"),
+    **_review("read", "the replay root for a command with no project: the account's home, which the replay only compares with "
+              "a recorded command's cwd; nothing is opened", "sampo/wardhead.py::replay_verdict.verdict"),
+    **_review("read", "reads the guard's own test corpora under tests/fixtures and replays their commands; the account's home "
+              "is only the replay root for a case with no cwd; nothing is written", "sampo/wardhead.py::corpus_families"),
 }
 
 

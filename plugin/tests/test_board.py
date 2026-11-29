@@ -526,6 +526,21 @@ class Collect(SampoTestCase):
                    "open https://example.test/item/a1b2c3"):
             self.assertEqual(board._guard_cmd(ok), ok, ok)
 
+    def test_guard_cmd_redacts_the_shell_forms_of_a_secret_before_it_masks(self):  # T-3731, T-7823, T-7824, T-7825
+        """A password in a shell form has no token shape: the page's mask missed it. The shell forms go through
+        c.redact_command first, so no secret reaches the board, and a plain command stays as it was."""
+        for cmd, secret in (("mysql -u root -p hunter2Secret", "hunter2Secret"),
+                            ("mysql --password=hunter2Secret db", "hunter2Secret"),
+                            ("DB_PASSWORD=hunter2Secret npm start", "hunter2Secret"),
+                            ("curl -u alice:hunter2Secret https://api.example.test/v1", "hunter2Secret"),
+                            ("docker login -p hunter2Secret registry.example.test", "hunter2Secret"),
+                            ('tool --password "hunter2 Secret" run', "hunter2"),
+                            ("sshpass -p hunter2Secret ssh host", "hunter2Secret")):
+            got = board._guard_cmd(cmd)
+            self.assertNotIn(secret, got, cmd)
+        self.assertEqual(board._guard_cmd("git status --short"), "git status --short")
+        self.assertEqual(board._guard_cmd(None), "")
+
 
 class Bigs(SampoTestCase):
     """T-5027: board.bigs is the big-task tree (T-4223) in the snapshot: each big task with done/total, wave and children."""

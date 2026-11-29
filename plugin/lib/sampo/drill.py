@@ -16,6 +16,7 @@ import tempfile
 import time
 
 from sampo import core as c
+from sampo import killsafe
 
 KINDS = ("torn ledger", "torn journal", "stale lock", "broken lane", "corrupt state", "unreadable",
          "dropped class")
@@ -465,7 +466,7 @@ def _run_stage(p, deadline):
             so, se = proc.communicate(timeout=left)
         except subprocess.TimeoutExpired:
             try:
-                os.killpg(proc.pid, signal.SIGKILL)
+                killsafe.killpg(proc.pid, signal.SIGKILL)  # T-5900: the helper, a real Popen's group only
             except OSError:
                 pass
             try:

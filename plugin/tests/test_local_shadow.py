@@ -144,7 +144,7 @@ class Record(unittest.TestCase):
 
     def test_the_weekly_rollup_lists_the_classes_a_local_model_matches_claude_on(self):
         rows = [{"class": "S/feature", "tests_pass": True, "claude_pass": True, "graded": True}] * 5 + \
-               [{"class": "S/bug", "tests_pass": False, "claude_pass": True, "graded": True}] * 5
+               [{"class": "S/bug", "tests_pass": False, "claude_pass": True, "graded": True}] * 5  # graded: the grade wrote the verdict (T-7026)
         r = shadow.rollup(rows)
         self.assertEqual(r["S/feature"]["matched"], 5)
         self.assertEqual(r["S/bug"]["matched"], 0)
@@ -158,7 +158,7 @@ class Record(unittest.TestCase):
         self.assertEqual(r["S/feature"]["matched"], 0)
 
     def test_a_row_written_before_the_grade_was_recorded_is_no_match_figure(self):
-        rows = [{"class": "S/feature", "tests_pass": True, "claude_pass": True, "graded": True}] * 5  # the old default: no graded field
+        rows = [{"class": "S/feature", "tests_pass": True, "claude_pass": True}] * 5  # the old default: no graded field
         self.assertEqual(shadow.rollup(rows), {})
         self.assertEqual(shadow.matches(rows), [])
 
@@ -195,15 +195,15 @@ class Record(unittest.TestCase):
     def test_the_shadow_text_with_no_rows_is_one_sentence_and_with_rows_lists_each_model(self):
         from sampo import cost
         self.assertIn("No shadow build has finished yet", cost.shadow_text({"rows": 0, "per_model": {}, "weekly": {}, "matches": []}))
-        rows = [{"class": "S/FEATURE", "tests_pass": True, "claude_pass": True, "model": {"family": "qwen", "size": "27b"}}]
+        rows = [{"class": "S/FEATURE", "tests_pass": True, "claude_pass": True, "graded": True, "model": {"family": "qwen", "size": "27b"}}]
         text = cost.shadow_text({"rows": 1, "per_model": shadow.per_model(rows), "weekly": {}, "matches": []})
         self.assertIn("qwen 27b", text)
         self.assertNotIn("landed 0", text)  # a shadow is never merged: no row prints a landed figure
         self.assertIn("matches Claude (5+ builds, 80%+ agree): none yet", text)
 
     def test_a_27b_row_and_an_8b_row_never_pool(self):
-        rows = [{"class": "S/feature", "tests_pass": True, "claude_pass": True, "model": {"family": "qwen", "size": "27b"}}] * 5 \
-            + [{"class": "S/feature", "tests_pass": False, "claude_pass": True, "model": {"family": "llama", "size": "8b"}}] * 5
+        rows = [{"class": "S/feature", "tests_pass": True, "claude_pass": True, "graded": True, "model": {"family": "qwen", "size": "27b"}}] * 5 \
+            + [{"class": "S/feature", "tests_pass": False, "claude_pass": True, "graded": True, "model": {"family": "llama", "size": "8b"}}] * 5
         pm = shadow.per_model(rows)
         self.assertEqual(pm["qwen 27b"]["S/feature"]["rate"], 1.0)
         self.assertEqual(pm["llama 8b"]["S/feature"]["rate"], 0.0)

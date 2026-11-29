@@ -649,8 +649,10 @@ def _mask_url(m):
 def _guard_cmd(s):
     """A refused command as the page may show it: redacted (known token shapes, home paths, private terms) and any
     other opaque run of 20+ letters and digits outside a path masked, and inside a URL (path segment or query value,
-    where a chat-webhook secret lives) too, since a refused command is often one carrying a secret the guard caught."""
-    return c.fit(_URL.sub(_mask_url, _OPAQUE.sub("[REDACTED]", _t(s, 400))), 120)
+    where a chat-webhook secret lives) too, since a refused command is often one carrying a secret the guard caught.
+    T-3731, T-7823..T-7825: the shell forms of a secret (-p x, --password x, NAME=secret, -u user:pw, docker login -p x,
+    a quoted password) are redacted by c.redact_command first, before the generic masks and the cut."""
+    return c.fit(_URL.sub(_mask_url, _OPAQUE.sub("[REDACTED]", _t(c.redact_command(c.plain_lines(str(s or ""))), 400))), 120)
 
 
 def _tally():

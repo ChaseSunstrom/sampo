@@ -19,6 +19,7 @@ import urllib.error
 import urllib.request
 
 from sampo import core as c
+from sampo import killsafe
 
 MATCH_MIN = 5  # local_build_parity rows a class needs before a local model is said to match Claude on it
 MATCH_RATE = 0.8  # the share of those rows where the local tests verdict agrees with Claude's
@@ -459,7 +460,7 @@ def _kill_group(pid):
     if not (isinstance(pid, int) and pid > 1):
         return
     try:
-        os.killpg(pid, signal.SIGKILL)
+        killsafe.killpg(pid, signal.SIGKILL)  # T-5900: the helper refuses a pid this process did not start
     except OSError:
         pass
 

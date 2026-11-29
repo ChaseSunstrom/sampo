@@ -635,7 +635,7 @@ def tighten(p, tool, target):
             return None
         if enforcing(p, model, meta):  # read only when the head would ask: the decision rows are not parsed on an allow
             return ("ask", REASON)
-        c.log_event(p, "ward_score", data={"would_ask": True, "live": False, "cmd": text[:120]})
+        c.log_event(p, "ward_score", data={"would_ask": True, "live": False, "cmd": c.cmd_for_log(text, 120)})  # T-6300: redact, then cut
     except Exception as e:  # noqa: BLE001
         try:  # the hook's own log: c.log_error does not exist, so this line was silently lost before T-4861
             from sampo import hooks

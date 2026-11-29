@@ -4351,6 +4351,7 @@ def _redact_shell(text):
 # T-6300 review: the gap may cross a line continuation (sshpass \ newline -p x) and a tool name may hyphen (mariadb-dump)
 _SHORT_PASS = lazy(r"(?<![\w.\-])(?:sshpass|(?:mysql|mariadb|7z)[\w\-]*)(?![\w.\-])(?:\\\r?\n|[^\n;|&]){0,4000}?(?<![\w.\-])-p(?:[ \t]+|(?=\S))"
                    r"|(?<![\w.\-])(?:zip|unzip)(?![\w.\-])(?:\\\r?\n|[^\n;|&]){0,4000}?(?<![\w.\-])-P(?:[ \t]+|(?=\S))"
+                   r"|(?<![\w.\-])docker[ \t]+login(?![\w.\-])(?:\\\r?\n|[^\n;|&]){0,4000}?(?<![\w.\-])-p(?:[ \t]+|(?=\S))"  # T-7823: docker login -p TOKEN
                    r"|(?<![\w.\-])-pass(?:in|out)(?:[ \t]+|=)(?=pass:)")  # OpenSSL's -passin pass:SECRET (the word is the value)
 _DASH_PASS_TOOLS = ("sshpass", "zip", "unzip", "7z")  # these take the next word as the password even when it starts with -
 
