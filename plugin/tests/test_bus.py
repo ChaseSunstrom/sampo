@@ -530,6 +530,109 @@ class SameTaskLease(Base):  # T-6238: a lease never refuses its own task's lane 
         self.assertEqual(left, {"notes.py"}, "the return drops the builder's lane take, never a person's take")
 
 
+class UnmergedLease(Base):  # T-8101: a lane settling its own merge conflict edits the file its index holds unmerged, past a lease
+    def put(self, name, text):
+        with open(os.path.join(self.repo, name), "w") as f:
+            f.write(text)
+
+    def git(self, *args):
+        return subprocess.run(["git", "-C", self.repo, *args], capture_output=True, text=True)
+
+    def merge_conflict(self):
+        """A real conflicted merge in the checkout: mod.py stays unmerged in its index (both sides changed f), notes.py
+        merges clean (only the side changed it)."""
+        self.put("mod.py", MOD)
+        self.put("notes.py", "n = 1\n")
+        self.git("add", "mod.py", "notes.py")
+        self.git("commit", "-qm", "base")
+        self.git("checkout", "-q", "-b", "side")
+        self.put("mod.py", MOD.replace("x + 1", "x + 2"))
+        self.put("notes.py", "n = 2\n")
+        self.git("commit", "-qam", "side")
+        self.git("checkout", "-q", "-")
+        self.put("mod.py", MOD.replace("x + 1", "x + 3"))
+        self.git("commit", "-qam", "main")
+        self.assertNotEqual(self.git("merge", "-q", "--no-edit", "side").returncode, 0, "the merge conflicts")
+        self.assertTrue(self.git("ls-files", "-u", "--", "mod.py").stdout.strip(), "mod.py is unmerged in the index")
+        self.assertFalse(self.git("ls-files", "-u", "--", "notes.py").stdout.strip(), "notes.py merged clean")
+
+    def other_task_leases(self, p):
+        """Another task's symbol lease and whole-file lease on each file, held by sess-a (the editing session is sess-b)."""
+        from sampo import bus as sbus
+        tid = self.task(focus=False)
+        with c.lock(sbus._dir()):
+            data = sbus._leases()
+            for rel in ("mod.py", "notes.py"):
+                sbus._claim(data, p, "sess-a", tid, rel, "f", 600)
+                sbus._claim(data, p, "sess-a", tid, rel, "*", 600)
+            sbus._write_leases(data)
+
+    def leases_of(self, sid):
+        from sampo import bus as sbus
+        return sorted(f"{v['file']}::{v['symbol']}" for v in sbus._leases().values() if v["session"] == sid)
+
+    def test_an_edit_to_a_file_unmerged_in_its_index_passes_another_tasks_lease(self):
+        p = self.project()
+        self.merge_conflict()
+        self.other_task_leases(p)
+        mod, notes = os.path.join(self.repo, "mod.py"), os.path.join(self.repo, "notes.py")
+        edit = {"tool_name": "Edit", "session_id": "sess-b",
+                "tool_input": {"file_path": mod, "old_string": "a = x + 3", "new_string": "a = x"}}
+        write = {"tool_name": "Write", "session_id": "sess-b", "tool_input": {"file_path": mod, "content": MOD}}
+        self.assertIsNone(bus.conflict(edit, p, mod), "a merge resolution edits the file its index holds unmerged")
+        self.assertIsNone(bus.conflict(write, p, mod), "a Write resolving an unmerged file passes too")
+        clean = {"tool_name": "Edit", "session_id": "sess-b",
+                 "tool_input": {"file_path": notes, "old_string": "n = 2", "new_string": "n = 4"}}
+        self.assertIn("leased", bus.conflict(clean, p, notes) or "", "a file the index does not list unmerged is still refused")
+
+    def test_an_edit_resolving_an_unmerged_file_takes_no_lease_on_it(self):
+        from sampo import bus as sbus
+        p = self.project()
+        self.merge_conflict()
+        mod = os.path.join(self.repo, "mod.py")
+        pl = {"tool_name": "Edit", "session_id": "sess-b",
+              "tool_input": {"file_path": mod, "old_string": "a = x + 1", "new_string": "a = x + 3"}}
+        sbus.after_edit(pl, p, mod)
+        self.assertEqual(self.leases_of("sess-b"), [], "a resolution of an unmerged file takes no lease")
+        self.put("mod.py", MOD.replace("x + 1", "x + 3"))
+        self.git("add", "mod.py")
+        sbus.after_edit(pl, p, mod)
+        self.assertEqual(self.leases_of("sess-b"), ["mod.py::f"], "once git add settles the file, its edit leases its function")
+
+    def test_a_failed_unmerged_check_keeps_the_lease(self):
+        from unittest import mock
+        p = self.project()
+        self.merge_conflict()
+        self.other_task_leases(p)
+        mod = os.path.join(self.repo, "mod.py")
+        pl = {"tool_name": "Edit", "session_id": "sess-b",
+              "tool_input": {"file_path": mod, "old_string": "a = x + 3", "new_string": "a = x"}}
+        real = c._git
+
+        def broken(root, *args, **kw):
+            if "ls-files" in args:
+                return subprocess.CompletedProcess(["git", *args], 128, "", "fatal: index unreadable")
+            return real(root, *args, **kw)
+        with mock.patch.object(c, "_git", side_effect=broken):
+            self.assertIn("leased", bus.conflict(pl, p, mod) or "", "an index that cannot be read keeps the lease: fail closed")
+
+    def test_no_unmerged_check_runs_when_no_lease_is_held(self):
+        from unittest import mock
+        p = self.project()
+        path = os.path.join(self.repo, "mod.py")
+        self.put("mod.py", MOD)
+        pl = {"tool_name": "Edit", "session_id": "sess-b",
+              "tool_input": {"file_path": path, "old_string": "a = x + 1", "new_string": "a = x"}}
+        real, asked = c._git, []
+
+        def spy(root, *args, **kw):
+            asked.append(args)
+            return real(root, *args, **kw)
+        with mock.patch.object(c, "_git", side_effect=spy):
+            self.assertIsNone(bus.conflict(pl, p, path))
+        self.assertEqual([a for a in asked if "ls-files" in a], [], "with no lease held, the common path reads no index")
+
+
 class Bus(Base):
     def test_a_fleet_row_names_the_sessions_model(self):
         # T-3701: the pane's SESSIONS panel shows each live session's model, from its statusline snapshot

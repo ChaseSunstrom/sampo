@@ -591,6 +591,8 @@ def after_edit(pl, p, path):
                  if (r := _region(text, new)) and (n := enclosing(text, r, outer=True))}
     if not names:
         return
+    if _unmerged(p, rel):  # T-8101: a merge resolution takes no lease on the file its index still holds unmerged
+        return
     with c.lock(_dir()):  # T-6238: the return's mark precedes its release, which takes this lock: read the mark under it
         briefs = c.load_briefs(p)
         act = c.active_brief(briefs, p.lane)
@@ -910,6 +912,17 @@ def _resolved(p, gone):
             c.log_event(p, "lease_resolved", data={"holder": v["session"], "what": what}, session=v["session"])
 
 
+def _unmerged(p, rel):
+    """T-8101: whether the index of the worktree p.root lists rel unmerged (a merge's conflict that git add has not settled).
+    Only that worktree's own index counts, and the path must match exactly (-z: no quoting, no pathspec globs). Any git
+    failure answers False, so the lease holds: an index that cannot be read never lets an edit past a lease."""
+    try:
+        r = c._git(p.root, "ls-files", "-u", "-z", timeout=10, proc=True)
+    except Exception:  # noqa: BLE001 - unreadable index: fail closed, the lease stands
+        return False
+    return r.returncode == 0 and rel in {row.split("\t", 1)[-1] for row in r.stdout.split("\0") if "\t" in row}
+
+
 def conflict(pl, p, path):
     """PreToolUse: why another session's lease forbids this edit, or None."""
     sid, tool = _me(pl), pl.get("tool_name")
@@ -930,6 +943,8 @@ def conflict(pl, p, path):
         own = _own_task(p, path)
         held = [v for v in held if not (own and v.get("task") == own)]
     if not held:
+        return None
+    if _unmerged(p, rel):  # T-8101: a lane settling its own merge conflict edits the file its index holds unmerged: no block
         return None
     text = _lines(path)
     # T-6158 review: a file cut at LINES_MAX (or unreadable) has symbols and matches past the cut that we can't see, so
