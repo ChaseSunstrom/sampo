@@ -7435,9 +7435,13 @@ def _distinct(parts):
 
 
 def _started(b):
-    """A brief that was ever started: pausing sets status back to planned, so look at what starting leaves behind."""
-    return bool(b.status in CLOSED or b.status in ("active", "verifying") or b.meta.get("plan0_at") or b.meta.get("base")
-                or b.meta.get("base_tree") or b.has_evidence() or any(s.done for s in b.steps()))
+    """A brief that was ever started: pausing sets status back to planned, so look at what starting leaves behind.
+    T-7919: `lane new` stamps the lane's start point (base, base_tree) before any focus (T-7390); a lane-bound brief with
+    that stamp and no plan0_at (focus sets it) was never started, so the plan gate still checks it."""
+    stamped = bool(b.meta.get("lane") and not b.meta.get("plan0_at"))
+    return bool(b.status in CLOSED or b.status in ("active", "verifying") or b.meta.get("plan0_at")
+                or (not stamped and (b.meta.get("base") or b.meta.get("base_tree")))
+                or b.has_evidence() or any(s.done for s in b.steps()))
 
 
 def _content_gaps(b, pt=None):
