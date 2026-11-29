@@ -813,7 +813,7 @@ def _lane_gaps(p, b, autonomy):
     return c.plan_gaps(b, autonomy, p.root)
 
 
-LANE_TIERS = ("S", "M", "L")  # T-7190: builders take every tier; only a big one (XL and up) is split into children first
+LANE_TIERS = tuple(t for t in c.TIERS if t not in c.BIG_TIERS)  # T-7190: builders take every tier; only a big one (XL and up) is split into children first (T-7993: read core.TIERS, no bare literal)
 
 
 def _open_dep(b, by_id):
