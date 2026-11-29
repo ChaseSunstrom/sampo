@@ -661,7 +661,8 @@ class PlanGate(RunCase):  # T-7053: the pool takes only what core.plan_gaps lets
         self.assertIn(f"{gappy}: no lane can take it", p.stdout)
         self.assertIn("Approach", p.stdout)
         self.assertEqual(self.sessions(), 0, "no lane session ran")
-        self.assertEqual(self.fills(), 1, "T-7339: one planning call tried to fill it; a reply with no plan writes none")
+        self.assertEqual(self.fills(), 2, "T-7339: a planning call tried to fill it; a reply with no plan writes none. "
+                                          )
         self.assertEqual(c.find_brief(c.find_project(self.repo), gappy).status, "planned")
 
     def test_a_held_back_tally_names_the_plan_gap(self):
@@ -1253,7 +1254,7 @@ class FreeFill(LaneFiles):
         self.assertEqual(sserve._batch(p, head, {"T-0001"}, 3, running), [], "the head itself can't start")
         self.assertEqual(ids(sserve._batch(p, head, {"T-0001"}, 3, running, past=True)), ["T-0004"],
                          "c.py starts; b.py waits behind the head, which goes first once the running lane ends")
-        held = sserve._held_back(p, {"T-0001"}, running, sserve._head_hold(p, head, running))
+        held = sserve._held_back(p, {"T-0001"}, running, head)
         self.assertIn("1 waits behind the queue's head", held)
         self.assertIn("1 deps open", held)
 
@@ -1278,6 +1279,25 @@ class FreeFill(LaneFiles):
         head, running = c.find_brief(p, "T-0002"), [c.find_brief(p, "T-0001")]
         self.assertEqual([b.id for b in sserve._batch(p, head, {"T-0001"}, 3, running, past=True)], ["T-0004"],
                          "a free head's own pick already fills past it; past=True changes nothing")
+
+
+class FillStarve(LaneFiles):
+    """T-8108: a task passed over for a running lane holds its own files, but _hold widened the hold by the co-change
+    pairs, so a free task that met only a pair companion was starved and the tally called it free anyway."""
+
+    def test_FillStarve_a_free_task_whose_files_only_meet_a_pair_widened_passed_hold_fills_the_slot(self):
+        self.task("running", "r.py")
+        self.task("passed", "r.py")
+        self.fm("task", "set", "T-0002", "scope+=p.py")
+        self.task("free", "y.py")
+        p = c.find_project(self.repo)
+        head, running = c.find_brief(p, "T-0002"), [c.find_brief(p, "T-0001")]
+        with mock.patch.object(sserve, "_pairs", return_value={"p.py": ["y.py"]}):
+            got = [b.id for b in sserve._batch(p, head, {"T-0001"}, 3, running)]
+            self.assertEqual(got, ["T-0003"], "y.py is free: the passed head holds its own files, not the pair companion")
+            held = sserve._held_back(p, {"T-0001"}, running, head)
+        self.assertIn("1 free", held, "the tally mirrors _batch: the slot is free")
+        self.assertNotIn("waits behind the queue's head", held)
 
 
 class LaneResume(RunCase):
@@ -2058,18 +2078,32 @@ class PlanHeads(RunCase):
             calls.append(prompt)
             return json.dumps({"plans": [{"id": i, "scope": ["src/a.py"], "verify": ["true"]}
                                          for i in re.findall(r"^Task (T-\d+):", prompt, re.M)]})
-        scoped = sserve._plan_backlog(self.p, every, set(), planned, skip, gapped, 16, "retry", ask=ask)
+        scoped = sserve._plan_backlog(self.p, every, set(), planned, skip, gapped, "retry", ask=ask)
         self.assertEqual(len(calls), 1, "one planning call for the group")
         self.assertEqual(len(scoped), sserve.PLAN_MANY_MAX, "capped at one call's heads")
         self.assertNotIn(big, re.findall(r"^Task (T-\d+):", calls[0], re.M), "an XL task is never in the group")
         self.assertEqual(planned, {b.id for b in scoped}, "every member is recorded as planned")
-        again = sserve._plan_backlog(self.p, every, set(), planned, skip, gapped, 16, "retry", ask=ask)
+        again = sserve._plan_backlog(self.p, every, set(), planned, skip, gapped, "retry", ask=ask)
         self.assertEqual(len(again), 10 - sserve.PLAN_MANY_MAX, "a task planned this run is not planned again")
         self.assertFalse({b.id for b in again} & {b.id for b in scoped})
         self.assertEqual(len(calls), 2)
-        self.assertEqual(sserve._plan_backlog(self.p, every, set(), planned, skip, gapped, 16, "retry", ask=ask), [],
+        self.assertEqual(sserve._plan_backlog(self.p, every, set(), planned, skip, gapped, "retry", ask=ask), [],
                          "an exhausted backlog makes no call")
         self.assertEqual(len(calls), 2)
+
+    def test_PlanAhead_one_free_slot_still_scopes_up_to_PLAN_MANY_MAX_of_the_backlog_in_one_call(self):
+        # T-8108: the backlog pass plans one call's worth whatever the free slots: a task planned ahead is one the
+        # next free slot starts without waiting on a plan
+        self.heads(10)
+        every, planned, skip, gapped, calls = c.load_briefs(self.p), set(), set(), {}, []
+
+        def ask(prompt):
+            calls.append(prompt)
+            return json.dumps({"plans": [{"id": i, "scope": ["src/a.py"], "verify": ["true"]}
+                                         for i in re.findall(r"^Task (T-\d+):", prompt, re.M)]})
+        scoped = sserve._plan_backlog(self.p, every, set(), planned, skip, gapped, "retry", ask=ask)
+        self.assertEqual(len(scoped), sserve.PLAN_MANY_MAX, "one free slot still plans PLAN_MANY_MAX heads")
+        self.assertEqual(len(calls), 1, "one planning call for the group")
 
     def test_PlanHeadsBacklog_a_member_the_pass_cannot_scope_waits_PLAN_RETRY_and_an_avoided_one_is_not_planned(self):
         ids, _ = self.heads(3)
@@ -2079,7 +2113,7 @@ class PlanHeads(RunCase):
         def ask(prompt):  # the reply leaves the second one out: it is refused, the first is scoped
             calls.append(prompt)
             return json.dumps({"plans": [{"id": ids[1], "scope": ["src/b.py"], "verify": []}]})
-        scoped = sserve._plan_backlog(self.p, every, set(skip), planned, skip, gapped, 3, "retry", ask=ask)
+        scoped = sserve._plan_backlog(self.p, every, set(skip), planned, skip, gapped, "retry", ask=ask)
         self.assertEqual([b.id for b in scoped], [ids[1]])
         self.assertNotIn(ids[0], calls[0], "a task held in avoid is not in the group")
         self.assertIn(ids[2], skip, "the one the reply left out waits")
@@ -2099,14 +2133,14 @@ class PlanHeads(RunCase):
             raise RuntimeError("planner down")
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
-            scoped = sserve._plan_backlog(self.p, every, set(), planned, skip, gapped, 3, "retry", ask=ask)
+            scoped = sserve._plan_backlog(self.p, every, set(), planned, skip, gapped, "retry", ask=ask)
         self.assertEqual(scoped, [], "no member the failed call never answered counts as scoped")
         self.assertIn("planning pass scoped 0 of 3 queued task(s)", out.getvalue())
         self.assertIn("the planning pass failed", out.getvalue())
         self.assertEqual(planned, set(ids), "every member is planned once, not only the one the failure names")
         self.assertEqual(skip, set(ids))
         self.assertEqual(set(gapped), set(ids))
-        self.assertEqual(sserve._plan_backlog(self.p, every, set(), planned, skip, gapped, 3, "retry", ask=ask), [])
+        self.assertEqual(sserve._plan_backlog(self.p, every, set(), planned, skip, gapped, "retry", ask=ask), [])
         self.assertEqual(len(calls), 1, "the next tick plans none of them: no repeated failing call")
 
     def test_PlanHeadsRun_a_free_slot_pass_makes_one_planning_call_for_all_its_heads(self):
@@ -2341,6 +2375,42 @@ class PlanHeads(RunCase):
         self.assertEqual(b.section("Dissent").count("- [ ] "), 2, "no line is answered")
         self.assertIn("2 open rival lines", gaps[tid], gaps[tid])
         self.assertIn("fill refused", c.find_brief(self.p, tid).section("Log"))
+
+    def test_PlanHeadsRival_answers_are_matched_by_the_line_id_they_name_not_by_their_order(self):  # T-8108
+        from unittest import mock
+        from sampo import cli
+        tid, _gaps, _spawn = self.rival_planned()
+
+        def land(x):
+            x.meta["rival_at"] = c.now()
+            x.set_section("Dissent", "- [ ] rival reading: one\n- [ ] rival approach: two")
+        cli.mutate(self.p, tid, land, "rival")
+        ask, _ = self.filler([{"id": tid, "dissent": ["#2 rejected: two is the wrong cut", "#9 adopted: no such line",
+                                                      "#1 adopted: one stands"]}])
+        with mock.patch.dict(os.environ, {"FOREMAN_NO_RIVAL": "0"}):
+            gaps = sserve.plan_heads(self.p, [c.find_brief(self.p, tid)], ask=ask)
+        b = c.find_brief(self.p, tid)
+        self.assertEqual(b.section("Dissent").count("- [ ] "), 0, "both lines are answered, the unknown #9 is ignored")
+        self.assertIn("one stands", b.section("Dissent"))
+        self.assertIn("two is the wrong cut", b.section("Dissent"))
+        self.assertEqual(gaps[tid], "", "the answered task is freed and scoped")
+
+    def test_PlanHeadsRival_a_reply_line_number_of_any_length_is_read_without_error(self):  # T-8108: no int() overflow
+        huge = {"dissent": ["#" + "9" * 5000 + " adopted: x"]}
+        self.assertEqual(sserve._dissent_ids(huge), [None], "too long to be a line id: an answer that names none")
+        self.assertIsNone(sserve._fill_values(huge, ["dissent"]), "and refused, not raised")
+
+    def test_PlanHeadsFill_a_task_the_reply_has_no_entry_for_is_refused_in_one_call(self):  # T-8108
+        from helpers import valid_m_plan
+        inter, appr = valid_m_plan()
+        t1 = self.mtask("the widget parser drops row one")
+        t2 = self.mtask("the widget parser drops row two")
+        ask, prompts = self.filler([{"id": t1, "interpretation": inter, "approach": appr}])
+        gaps = sserve.plan_heads(self.p, [c.find_brief(self.p, t1), c.find_brief(self.p, t2)], ask=ask)
+        fills = [x for x in prompts if c.TODO_MARK in x]
+        self.assertEqual(len(fills), 1, "one fill call, no retry: the model path stays as it was")
+        self.assertIn("the reply has no entry for it", c.find_brief(self.p, t2).section("Log"))
+        self.assertEqual(gaps[t1], "")
 
     def rival_start(self, **spawn):
         """T-7608 review: plan an L task whose rival read start is mocked with `spawn` (side_effect or return_value)."""

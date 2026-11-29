@@ -858,7 +858,7 @@ def _open_dep(b, by_id):
     return next((d for d in c._deps(b) if d in by_id and by_id[d].status not in c.CLOSED), "")
 
 
-def _batch(p, head, skip, n, running=None, landing=True, past=False):
+def _batch(p, head, skip, n, running=None, landing=True, past=False, trace=None):
     """T-0167: head plus queued tasks that can't collide with it or each other: S or M, planned, explicit scopes that
     are pairwise disjoint, nothing unfinished they depend on, nothing waiting on the user. One task: run as before.
     T-3294: with `running` (the briefs already in lanes, maybe none) it is a rolling pool's pick: up to n tasks that
@@ -867,7 +867,9 @@ def _batch(p, head, skip, n, running=None, landing=True, past=False):
     skip check) leaves that wait out, since the lane will land and the task can then start.
     T-7319: with no `running` (the serial path) a head that waits on an open dependency gives [], never [head].
     T-7702: `past=True` (a pool pick the yield can't move past: the head shares a lane's files, or the yields ran out)
-    fills past a head that can't start instead of giving []: the head holds its files only behind a running lane."""
+    fills past a head that can't start instead of giving []: the head holds its files only behind a running lane.
+    T-8108: `trace` (a dict) takes each queued task's refusal, the reason this pass gives it, for _held_back's tally, so
+    the tally and the fill agree; a passed task holds its own files only, not the co-change pairs it widens to."""
     every = c.load_briefs(p)
     briefs = c.lane_view(every, p.lane)
     by_id, meta = {b.id: b for b in every}, c.read_meta(p)
@@ -879,9 +881,15 @@ def _batch(p, head, skip, n, running=None, landing=True, past=False):
                 and all(d in by_id and by_id[d].status in c.CLOSED for d in c._deps(b))  # T-0383: inferred too
                 # T-7053: a lane takes only a plan its lane start takes; the pool skips the rest, naming the gap
                 and not _lane_gaps(p, b, autonomy))
-    if running is None and _open_dep(head, by_id):
+
+    def note(b, why):
+        if trace is not None:
+            trace[b.id] = why
+    if head is not None and running is None and _open_dep(head, by_id):
         return []
-    if (n < 2 and running is None) or not free(head):
+    if head is None:
+        passed = []
+    elif (n < 2 and running is None) or not free(head):
         if running is None or not past:
             return [head] if running is None else []
         passed = _head_hold(p, head, running)  # T-7702: the loop's free() passes over the head itself
@@ -893,34 +901,44 @@ def _batch(p, head, skip, n, running=None, landing=True, past=False):
     scopes = [x.meta.get("scope") or [] for x in running or ()]
     run = _waiting({}, pairs, hubs, share, held=scopes)  # the running lanes and this pick's own batch
     waiting = _waiting(unlanded, pairs, hubs, share, held=scopes)  # and the waiting lanes' files as well
-    held = _waiting({}, pairs, hubs, share, held=[x.meta.get("scope") or [] for x in passed])  # T-8057: one index
+    held = _waiting({}, {}, hubs, share, held=[x.meta.get("scope") or [] for x in passed])  # T-8108: own files only
     group = lambda b: b.meta.get("group")  # T-0445: fm relate's groups are related work: one at a time
     wide = []  # T-6412: in the pool a wide task waits until no lane runs and nothing narrow fits, and blocks nothing
-    for i, b in enumerate([head] + c.order_queue(briefs)[0]):
-        if len(batch) >= n or (i and b.id == head.id) or not free(b):
+    hid, run_ids = head.id if head is not None else None, {x.id for x in running or ()}
+    # T-8108: a running task holds its files already (run, waiting): passed over, its own scope would hold a head's files
+    for i, b in enumerate(([head] if head is not None else []) + c.order_queue(briefs)[0]):
+        if len(batch) >= n or (i and b.id == hid) or b.id in run_ids or not free(b):
             continue
+
         if running is not None and _wide(p, b):
+            note(b, "wide folder scope")
             wide.append(b)
             continue
         # a task passed over for a running lane's files holds its place: a later one on those files waits behind it,
         # or a stream of them would starve it. T-7467: one passed over only for an unlanded lane's files waits on a
         # land (hours, maybe) and holds no place, or its other files sit idle as long
         fp = _footprint(b.meta["scope"], pairs, hubs)
-        if any(group(b) and group(b) == group(x) for x in batch + list(running or ()) + passed) or any(
-                _passed_hit(held, waiting, h) for h in fp):
+        clash = any(group(b) and group(b) == group(x) for x in batch + list(running or ()) + passed)
+        if clash or any(_passed_hit(held, waiting, h) for h in fp):
+            note(b, "its group runs one at a time" if clash else "waits behind the queue's head")
             if running is not None:
                 passed.append(b)
-                _hold(held, b.meta["scope"], pairs, hubs)
+                _hold(held, b.meta["scope"], {}, hubs)  # T-8108: a passed task holds its own files, no pair companions
             continue
         if any(_hits(waiting, h) for h in fp):
             if running is not None and any(_hits(run, h) for h in fp):
+                note(b, "files overlap a lane")
                 passed.append(b)
-                _hold(held, b.meta["scope"], pairs, hubs)
+                _hold(held, b.meta["scope"], {}, hubs)
+            else:
+                note(b, "waits on an unlanded lane's files")
             continue
+        note(b, "free")
         batch.append(b)
         _hold(waiting, b.meta["scope"], pairs, hubs)
         _hold(run, b.meta["scope"], pairs, hubs)
     if running is not None and not batch and not running and wide:
+        note(wide[0], "free")
         return wide[:1]
     return batch
 
@@ -1189,7 +1207,8 @@ def _fill_entry(p, b, autonomy):
         return None
     entry = c.plan_skeleton(b, gaps)[0]
     if rival:
-        entry["dissent"] = [f"{c.TODO_MARK} adopted: or rejected: and why, for: {t} >" for _n, t in rival]
+        # T-8108: each line is named '#n' (its open rival line's number), so the reply's answer matches it by id
+        entry["dissent"] = [f"#{n} {c.TODO_MARK} adopted: or rejected: and why, for: {t} >" for n, t in rival]
     todo = []
     for k in FILL_FIELDS + ("dissent",):
         v = entry.get(k, "")  # a field the skeleton lacks (risks, for a plan with no Risks gap) holds no TODO
@@ -1198,9 +1217,35 @@ def _fill_entry(p, b, autonomy):
     return (entry, todo) if todo else None
 
 
+_DISSENT_ID = re.compile(r"^\s*#(\d{1,6})\b\s*")  # T-8108: an answer's line id, '#n' at its start (a reply's digits are bounded)
+
+
+def _dissent_ids(e):
+    """T-8108: the '#n' line id of each dissent answer of a reply entry (None for an answer that names none)."""
+    v = e.get("dissent") if isinstance(e, dict) else None
+    if not isinstance(v, list):
+        return []
+    return [int(m.group(1)) if (m := _DISSENT_ID.match(x)) else None for x in v if isinstance(x, str)]
+
+
+def _dissent_match(opened, answers, ids):
+    """T-8108: the answer for each open rival line (n, text), matched by the line's '#n' id. Positional only when no answer
+    carries an id and the counts agree; an extra id is ignored; a line with no answer refuses the write (None)."""
+    if all(i is None for i in ids) and len(answers) == len(opened):
+        return list(answers)
+    by_id = {}
+    for i, a in zip(ids, answers):
+        if i is not None:
+            by_id.setdefault(i, a)
+    if any(n not in by_id for n, _t in opened):
+        return None
+    return [by_id[n] for n, _t in opened]
+
+
 def _fill_values(e, todo):
     """T-7339: {field: value} of a reply entry for the TODO fields, or None when one is missing, of the wrong type or
-    still holds a TODO mark: a partial plan is never written."""
+    still holds a TODO mark: a partial plan is never written.
+    T-8108: a dissent answer may open with '#n' (its open rival line); the '#n' is cut before the answer is read."""
     out = {}
     for k in todo:
         v = e.get(k) if isinstance(e, dict) else None
@@ -1208,6 +1253,7 @@ def _fill_values(e, todo):
         if many and not (isinstance(v, list) and v and all(isinstance(x, str) and x.strip() for x in v)):
             return None
         if k == "dissent":  # T-7608: an answer says which; T-8057: 'Adopted - why' or 'REJECT. why' says it too
+            v = [_DISSENT_ID.sub("", x, count=1) for x in v]
             said = [re.match(r"(?i)\s*(adopt(?:ed)?|reject(?:ed)?)\b\s*[:\-–—.,]?\s*(.*)", x, re.S) for x in v]
             # T-8057 review: 'Adopt or reject: undecided', 'adopt/reject', an echoed 'adopted: or rejected:' name both
             # verbs and decide nothing, so they are refused, never written as 'adopted: or reject: ...'
@@ -1233,6 +1279,21 @@ def _log_refusal(p, tid, reason):
         print(f"sampo: warning: {tid}'s refusal not logged ({type(e).__name__}: {e})", file=sys.stderr, flush=True)
 
 
+def _fill_ask(p, ask, prompt):
+    """T-8108: {task id: its reply entry} from one model call over prompt (ask(prompt) -> the reply's text; Haiku by
+    default), or None when the call fails. Entries are the first one for each id."""
+    try:
+        reply = (ask or (lambda text: _haiku_plan(text, PLAN_FILL_SYSTEM)))(_verify_line(p) + prompt)
+    except Exception:  # noqa: BLE001 - the caller keeps every gap when the call can't run
+        return None
+    plans = _plan_doc(reply).get("plans")
+    entries = {}
+    for x in plans if isinstance(plans, list) else ():
+        if isinstance(x, dict) and isinstance(x.get("id"), str):
+            entries.setdefault(x["id"], x)  # the first entry for an id is its plan
+    return entries
+
+
 def _fill_plans(p, heads, ask=None):
     """T-7339: write the plan of each head whose only plan gaps are ones the plan file holds (_fill_entry), from one model
     call for all of them (ask(prompt) -> the reply's text; Haiku by default). Each entry is judged on its own brief, under
@@ -1249,20 +1310,14 @@ def _fill_plans(p, heads, ask=None):
             todo[b.id] = (b, *got)
     if not todo:
         return set(), {}
-    parts = []
+    part = {}
     for b, entry, fields in todo.values():
         shown = {k: v for k, v in entry.items() if k != "replan"}
-        parts.append(f"Task {b.id}: {c.fit(c.plain(c.redact(b.title)), 200)}\nBrief:\n"
-                     f"{c.fit(c.redact(_brief_text(b)), PLAN_FILL_BRIEF)}\nSkeleton: {json.dumps(shown, ensure_ascii=False)}")
-    try:
-        reply = (ask or (lambda prompt: _haiku_plan(prompt, PLAN_FILL_SYSTEM)))(_verify_line(p) + "\n\n".join(parts))
-    except Exception:  # noqa: BLE001 - a fill that can't run keeps every gap; the scope pass and the run go on
+        part[b.id] = (f"Task {b.id}: {c.fit(c.plain(c.redact(b.title)), 200)}\nBrief:\n"
+                      f"{c.fit(c.redact(_brief_text(b)), PLAN_FILL_BRIEF)}\nSkeleton: {json.dumps(shown, ensure_ascii=False)}")
+    entries = _fill_ask(p, ask, "\n\n".join(part.values()))
+    if entries is None:  # a fill that can't run keeps every gap; the scope pass and the run go on
         return set(), {}
-    plans = _plan_doc(reply).get("plans")
-    entries = {}
-    for x in plans if isinstance(plans, list) else ():
-        if isinstance(x, dict) and isinstance(x.get("id"), str):
-            entries.setdefault(x["id"], x)  # the first entry for an id is its plan
     written, refused = set(), {}
     for tid, (b, entry, fields) in todo.items():
         vals = _fill_values(entries.get(tid), fields)
@@ -1272,13 +1327,15 @@ def _fill_plans(p, heads, ask=None):
             _log_refusal(p, tid, refused[tid])
             continue
 
-        def write(x, entry=entry, vals=vals):
+        def write(x, entry=entry, vals=vals, ids=_dissent_ids(entries.get(tid))):
             got = _fill_entry(p, x, autonomy)
             if got is None or got[0] != entry:
                 raise c.PolicyError(f"{x.id} changed since the planning pass read it: nothing written")
-            opened, answers = _open_rival(x), vals.get("dissent") or []
-            if len(answers) != len(opened):
-                raise c.PolicyError(f"{x.id}: {len(answers)} answer(s) for {len(opened)} open rival line(s): nothing written")
+            opened = _open_rival(x)
+            # T-8108: each open rival line takes the answer that names its '#n' (a positional answer when none names one)
+            answers = _dissent_match(opened, vals.get("dissent") or [], ids)
+            if answers is None:
+                raise c.PolicyError(f"{x.id}: no answer for {len(opened)} open rival line(s): nothing written")
             crit = vals.get("criteria")
             cli._plan_into(x, {"interpretation": vals.get("interpretation"), "approach": vals.get("approach"),
                                "risks": vals.get("risks"), "replan": bool(crit)}, crit, vals.get("steps"))
@@ -1390,12 +1447,13 @@ def _plan_group(p, head, every, skip, k):
     return group
 
 
-def _plan_backlog(p, every, avoid, planned, skip, gapped, room, note, ask=None):
+def _plan_backlog(p, every, avoid, planned, skip, gapped, note, ask=None):
     """T-7119: a free slot no head fills (the head is scoped but file-blocked, or there is none) gets one planning call for
-    the next queued unscoped S/M/L tasks: up to the free slots and PLAN_MANY_MAX, with _plan_group's filters, never one
-    planned this run or held in `avoid`. A member the pass could not scope waits PLAN_RETRY, as a head would.
+    the next queued unscoped S/M/L tasks: up to PLAN_MANY_MAX, with _plan_group's filters, never one planned this run or
+    held in `avoid`. T-8108: the call takes a full group whatever the free slots, so the next free slots start on
+    planned tasks rather than wait a tick for each plan. A member the pass could not scope waits PLAN_RETRY, as a head would.
     Returns the briefs this pass scoped, as they are on disk now, in queue order."""
-    group = _plan_group(p, None, every, avoid | planned, room)
+    group = _plan_group(p, None, every, avoid | planned, PLAN_MANY_MAX)
     if not group:
         return []
     try:
@@ -1429,20 +1487,19 @@ def phase_summary(phases, idle_s=None, slot_s=None):
     return line
 
 
-def _held_back(p, skip, running, hold=(), unlanded=()):
+def _held_back(p, skip, running, head=None, unlanded=()):
     """T-6487: why the queue fills no free slot, as one tally line ("" for an empty queue): each queued task counted
     once, under the first reason _batch would refuse it, so an idle pool says what to fix (plan, scope, land, wait).
-    T-7702: `hold` is the head that keeps its files behind a running lane (_head_hold): a task on them waits behind it.
-    T-8029: `unlanded` is the pool's kept lanes (ids): a task that depends on one waits for its land, not for its deps."""
+    T-7702: `head` is the pool's head (None: none): a task on the files it keeps behind a running lane waits behind it.
+    T-8029: `unlanded` is the pool's kept lanes (ids): a task that depends on one waits for its land, not for its deps.
+    T-8108: the fill's own pass (_batch, past=True) gives the reason for the checks after the plan gap, so the tally never
+    counts a slot _batch would fill as held."""
     briefs = c.load_briefs(p)
     by_id, meta = {b.id: b for b in briefs}, c.read_meta(p)
     pending, autonomy = c.pending_tasks(meta), c.effective_autonomy(p, meta)
     run_ids, kept = {b.id for b in running}, set(unlanded)
-    pairs, hubs, share = _pairs(p), _hubs(p), _Share(p.root)
-    scopes = [b.meta.get("scope") or [] for b in running]
-    run = _waiting({}, pairs, hubs, share, held=scopes)
-    waiting = _waiting(_unlanded(p, briefs), pairs, hubs, share, held=scopes)
-    held = [h for b in hold for h in _footprint(b.meta.get("scope") or [], pairs, hubs)]
+    trace = {}
+    _batch(p, head, skip, len(briefs) + 1, running, past=True, trace=trace)
     tally = {}
     for b in c.order_queue(c.lane_view(briefs, p.lane))[0]:
         if b.id in run_ids:
@@ -1453,12 +1510,7 @@ def _held_back(p, skip, running, hold=(), unlanded=()):
                else "waits on a kept lane" if kept & set(c._deps(b))  # T-8029: kept, not landed, is not done
                else "deps open" if not all(d in by_id and by_id[d].status in c.CLOSED for d in c._deps(b))
                else "plan gap" if _lane_gaps(p, b, autonomy)  # T-7053: the lane start would refuse the plan
-               else "files overlap a lane" if any(_hits(run, g) for g in _footprint(b.meta["scope"], pairs, hubs))
-               else "waits behind the queue's head" if any(_overlap(g, h) for g in _footprint(b.meta["scope"], pairs, hubs)
-                                                           for h in held)
-               else "waits on an unlanded lane's files" if any(_hits(waiting, g)
-                                                               for g in _footprint(b.meta["scope"], pairs, hubs))
-               else "free")
+               else trace.get(b.id, "free"))
         tally[why] = tally.get(why, 0) + 1
     return ", ".join(f"{n} {why}" for why, n in sorted(tally.items(), key=lambda kv: -kv[1]))
 
@@ -2291,14 +2343,13 @@ def _run_pool(p, args, models, log, skip, told, fit, n, left, fails=0):
                         print(f"fm run: {head.id} can't start yet; starting {len(batch)} free task(s) past it: "
                               f"{', '.join(b.id for b in batch)}", flush=True)
                 if room > 0 and not batch and not deferred:  # T-7119: a free slot no head fills: the backlog is planned, then started; T-6442: never ahead of a busy resume
-                    for b in _plan_backlog(p, every, avoid, planned, skip, gapped, room, retry_note):
+                    for b in _plan_backlog(p, every, avoid, planned, skip, gapped, retry_note):
                         batch = _batch(p, b, avoid, room, running)
                         if batch:
                             break
                 if room > 0 and not batch:  # T-6487: a free slot nothing fills says why, once per change
                     try:
-                        held = _held_back(p, avoid - yielded, running, _head_hold(p, head, running) if head else (),
-                                          unlanded)
+                        held = _held_back(p, avoid - yielded, running, head, unlanded)
                     except Exception as e:  # noqa: BLE001 - a tally never stops the run
                         held = f"unreadable ({type(e).__name__})"
                     if held != last_held:
