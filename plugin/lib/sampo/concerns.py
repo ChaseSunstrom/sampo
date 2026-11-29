@@ -384,14 +384,63 @@ def fold(p, briefs=None):
     return _fold(p, rows, events, briefs, _components(rows, par, cuts))
 
 
+def _unlanded(p, bs):
+    """T-6745: the task ids whose work has not landed though the task is done: a lane the merge waits on (open tasks,
+    awaiting_merge), one the merge gave up on (parked: conflict, red, guard), a lane whose tree is dirty, or one that
+    holds commits main lacks. A done lane's own commits are counted past its bases (lane_bases), as finished_lanes
+    does. A lane dir that is gone is read from its branch (lane_branch, else foreman/<id>); no branch means nothing is left
+    to land. A task whose lane was taken back (take_back pops `lane`, keeps `lane_branch`) is still read.
+    Every git call that fails counts as unlanded (fail closed)."""
+    from sampo import core as c
+    from sampo import lanes as slanes
+    out = set(slanes.awaiting_merge(p, bs))
+    done = [b for b in bs if (b.meta.get("lane") or b.meta.get("lane_branch")) and getattr(b, "status", None) == "done"
+            and b.id not in out]
+    if not done:
+        return out
+    main = c.main_worktree(p.root) or p.root
+    head = slanes._git(main, "rev-parse", "HEAD", timeout=10).stdout.strip()
+    refs = slanes._git(main, "for-each-ref", "--format=%(refname)", "refs/heads/", timeout=10)  # a harness branch too
+    if refs.returncode != 0:  # branches unknown: no done lane can be read as landed
+        return out | {b.id for b in done}
+    branches = set(refs.stdout.split())
+    for b in done:
+        lane = b.meta.get("lane") or ""
+        ref = "refs/heads/" + (b.meta.get("lane_branch") or f"foreman/{b.id}")
+        here = bool(lane) and os.path.isdir(lane)
+        if not here and ref not in branches:
+            continue  # the lane was cleaned up after its merge: nothing of it is left to land
+        if not head or slanes.parked(b):
+            out.add(b.id)
+            continue
+        if here:
+            dirty = slanes._git(lane, "status", "--porcelain", timeout=10)
+            if _dirty(dirty):
+                out.add(b.id)
+                continue
+        tip, cwd = ("HEAD", lane) if here else (ref, main)
+        ahead = slanes._git(cwd, "rev-list", "--count", tip, "--not", head, *c.lane_bases(b), timeout=10)
+        if ahead.returncode != 0 or ahead.stdout.strip() != "0":
+            out.add(b.id)
+    return out
+
+
+def _dirty(run):
+    """T-6745: a failed or timed-out `git status` is unknown, so the lane counts as dirty (fail closed): a done task is
+    not landed on a status nobody read."""
+    return run.returncode != 0 or bool(run.stdout.strip())
+
+
 def _fold(p, rows, events, briefs, root, hold=False):
     groups = {}
     for i in range(len(rows)):
         groups.setdefault(root[i], []).append(i)
     by_root = _captured_from(p, rows, root, hold)
     bs = list(c.load_briefs(p) if briefs is None else briefs)
+    waiting = _unlanded(p, bs)  # T-6745: a done task whose lane waits on a merge or holds unlanded work has not landed
     named = _briefs_naming(p, bs)
     live = {b.id for b in bs if getattr(b, "status", None) != "dropped"}  # T-4663: a dropped or archived task is no task
+    status = {b.id: getattr(b, "status", None) for b in bs}
     out = []
     for r0, members in groups.items():
         first, last = rows[r0], rows[members[-1]]
@@ -422,7 +471,9 @@ def _fold(p, rows, events, briefs, root, hold=False):
                     "opened": first["at"], "last_said": last["at"], "said": len(members), "tasks": sorted(tasks),
                     "state": state, "reopened": reopened, "proof": proof, "checked": checked, "refuted": refuted,
                     "refuted_by": refuted_by, "refuted_at": refuted_at, "said_at": [rows[i]["at"] for i in members],
-                    "named": docs, "saying": saying(last), "kind": last.get("kind"), "first_kind": first.get("kind")})  # T-4218: the last and first sayings' kinds
+                    "named": docs, "saying": saying(last), "kind": last.get("kind"), "first_kind": first.get("kind"),  # T-4218: the last and first sayings' kinds
+                    # T-5473: the work an ask named is all landed (every task it links is done): not waiting on the user
+                    "landed": bool(tasks) and all(status.get(t) == "done" and t not in waiting for t in tasks)})
     return out
 
 

@@ -9365,6 +9365,18 @@ def _builder_ct(main, sha, nots, pilots, ct):
     return max(cts) if cts else ct
 
 
+def lane_bases(b):
+    """T-4348: the commits a lane's own work is counted past: the base it was cut from (meta base, the start point the
+    lane was made on, which main may not hold) and a big child's integration tip (T-4222, big_base). Main's HEAD is
+    not one of them: a lane cut from a non-main base would otherwise count that base's commits as its own."""
+    out = []
+    for key in ("base", "big_base"):
+        sha = str(b.meta.get(key) or "")
+        if re.fullmatch(r"[0-9a-f]{40,64}", sha) and sha not in out:
+            out.append(sha)
+    return out
+
+
 def finished_lanes(p, briefs, quiet_min=30, fresh=False):
     """T-2038: ids of open tasks whose lane has commits the main checkout's branch lacks, a clean tree and no commit for
     `quiet_min` minutes and no live builder: the work waits on fm lane merge (T-1670 and T-1784 sat for days).
@@ -9395,9 +9407,8 @@ def finished_lanes(p, briefs, quiet_min=30, fresh=False):
     base = _git(main, "rev-parse", "HEAD").strip()  # a sha: a detached main works too
     if not base:
         return []
-    def cut(b):  # T-4222: a big child's lane is cut from its integration branch's tip, which may be ahead of main: its
-        bb = str(b.meta.get("big_base") or "")  # own commits are the ones past that tip, or a fresh lane reads as finished
-        return bb if re.fullmatch(r"[0-9a-f]{40,64}", bb) else ""
+    def cut(b):  # T-4348: a lane's own commits are the ones past every commit it was cut from (lane_bases), not main's HEAD
+        return " ".join(lane_bases(b))
     key = [base] + sorted(f"{b.id}={b.meta['lane']}@{cut(b)}" for b in lanes)
     cache = os.path.join(p.dir, "finished.json")
     try:
@@ -9444,7 +9455,7 @@ def finished_lanes(p, briefs, quiet_min=30, fresh=False):
     for b in lanes:
         path, f = b.meta["lane"], facts.get(b.id) or {}
         sha = heads.get(os.path.realpath(path))
-        nots = f"{base} {cut(b)}".strip()
+        nots = " ".join(dict.fromkeys([base, *lane_bases(b)]))
         if not sha:  # not a worktree of main's repository: asked directly, as before T-3585
             last = _git(path, "log", "-1", "--format=%ct").strip()
             f = {"ct": int(last) if last.isdigit() and _git(path, "rev-list", "--count", "HEAD", "--not", *nots.split())

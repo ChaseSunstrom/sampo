@@ -2668,6 +2668,28 @@ class Lanes(ForemanTestCase):
         self.git("commit", "-q", "--allow-empty", "-m", "main moved")
         self.assertEqual(c.finished_lanes(p, c.load_briefs(p)), [], "a new main commit invalidates it")
 
+    def test_finished_lanes_uses_lane_base(self):  # T-4348: a lane cut from a non-main base counts its own commits only
+        os.environ["FM_STALL_CACHE_S"] = "0"
+        self.addCleanup(os.environ.pop, "FM_STALL_CACHE_S", None)
+        # a commit on no branch of main's: the base a lane is cut from, and main never gets it
+        base = self.git("commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "feature base", cwd=self.repo).strip()
+        tid, path = self.stopped_builder()
+        os.remove(os.path.join(path, "wip.py"))  # clean: its only difference from main is the base
+        self.git("reset", "-q", "--hard", base, cwd=path)
+        p = c.find_project(self.repo)
+        b = c.find_brief(p, tid)
+        b.meta["base"] = base
+        c.save_brief(p, b)
+        self.assertEqual(c.finished_lanes(p, c.load_briefs(p), quiet_min=0), [],
+                         "no commit of its own past its base: the base is not the lane's work")
+        self.assertEqual(slanes.stop_causes(p, c.load_briefs(p)).get(tid), ("uncommitted", ""),
+                         "a stopped builder with nothing of its own is not 'committed, waits on a merge'")
+        with open(os.path.join(path, "mine.py"), "w") as f:
+            f.write("m = 1\n")
+        self.git("add", "-A", cwd=path)
+        self.git("commit", "-q", "-m", "its own", cwd=path)
+        self.assertEqual(c.finished_lanes(p, c.load_briefs(p), quiet_min=0), [tid], "its own commit waits on a merge")
+
     def test_a_builder_whose_claude_process_ended_is_flagged_with_the_recover_command(self):
         tid, _ = self.stopped_builder()
         self.assertIn(f"fm lane recover {tid}", self.fm("next").stdout)

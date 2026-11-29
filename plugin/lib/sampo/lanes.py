@@ -2137,8 +2137,7 @@ def stop_causes(p, briefs=None, fresh=False):
             if done is None:
                 main = c.main_worktree(p.root) or p.root
                 done = git(main, "rev-parse", "HEAD").stdout.strip()
-            cut = str(b.meta.get("big_base") or "")  # T-4222: a big child's own commits are the ones past its cut tip
-            nots = [done] + ([cut] if re.fullmatch(r"[0-9a-f]{40,64}", cut) else [])
+            nots = [done, *c.lane_bases(b)]  # T-4222, T-4348: the commits past the lane's cut and its base are its own
             ahead = git(b.meta["lane"], "rev-list", "--count", "HEAD", "--not", *nots).stdout.strip() if done else ""
             if ahead not in ("", "0") and not git(b.meta["lane"], "status", "--porcelain").stdout.strip():
                 out[tid] = ("no_report", "")

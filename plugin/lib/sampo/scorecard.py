@@ -45,7 +45,8 @@ def _num(v):
 
 
 def asks(p, briefs, now):
-    held, rows = selfcheck.open_asks(p, briefs, max_days=None)
+    # T-5473: an archived task is done work: a concern whose tasks are archived is landed, not one with no task
+    held, rows = selfcheck.open_asks(p, c.load_briefs(p, include_archive=True), max_days=None)
     if held:
         rows = [(made, x) for made, x in selfcheck.concern_rows(held, max_days=None)]
     if not rows:

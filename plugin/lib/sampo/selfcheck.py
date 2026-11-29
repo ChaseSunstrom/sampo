@@ -90,11 +90,14 @@ def old_mirror(p, briefs, now):
 
 def concern_rows(held, max_days=ASK_DAYS):
     """T-4200: the open concerns from the last ASK_DAYS days, open ASK_H hours or more, oldest first: [(days, concern)].
-    A shown or answered one is not waiting; a concern said again after its proof is open again (concerns.fold says so)."""
+    A shown or answered one is not waiting, nor one whose tasks are all done (landed); a concern said again after its proof is
+    open again (concerns.fold says so)."""
     rows = []
     for x in held:
         made = c.age_days(x["opened"])
         if x["state"] != "open" or made is None or (max_days is not None and made > max_days) or made * 24 < ASK_H:
+            continue
+        if x.get("landed"):  # T-5473: its tasks are all done: landed, though nobody showed or answered it
             continue
         rows.append((made, x))
     rows.sort(key=lambda r: -r[0])

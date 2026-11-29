@@ -10,6 +10,7 @@ import unittest.mock
 
 from helpers import ForemanTestCase
 
+from sampo import concerns as cn
 from sampo import core as c
 from sampo import scorecard
 
@@ -130,6 +131,58 @@ class Scorecard(ForemanTestCase):
             r = self.rows()["tokens"]
         self.assertEqual(r["value"], 3_000_000)
         self.assertEqual(r["ok"], 3_000_000 <= scorecard.TOKENS_PER_TASK_MAX)
+
+    def test_user_asks_not_landed_within_bar(self):  # T-5473: an ask past its bar waits; landed, it is within it
+        t = self.ask("an ask made 30 hours ago", 30)
+        self.assertFalse(self.rows()["asks"]["ok"], "open 30 h: past the 24 h bar")
+        b = c.find_brief(self.p, t)
+        b.meta["status"], b.meta["updated"] = "done", ago(1)
+        c.save_brief(self.p, b)
+        r = self.rows()["asks"]
+        self.assertEqual((r["count"], r["ok"]), (0, True), "landed: none of the user's asks waits")
+
+    def test_landed_not_shipped_within_bar(self):  # T-5474: a commit past the 2 h bar waits; shipped, it is within it
+        self.land("a.txt", 3)
+        self.git("update-ref", "refs/foreman/shipped", "HEAD~1")
+        self.assertFalse(self.rows()["shipped"]["ok"], "landed 3 h ago with no ship past it: the bar is 2 h")
+        self.git("update-ref", "refs/foreman/shipped", "HEAD")
+        self.assertTrue(self.rows()["shipped"]["ok"], "shipped: nothing landed waits")
+
+    def test_lanes_waiting_within_bar(self):  # T-5487: up to the bar's lanes waiting on a merge pass; one more fails
+        with unittest.mock.patch("sampo.lanes.awaiting_merge", return_value=["T-0002"] * scorecard.LANES_WAITING_MAX):
+            self.assertTrue(self.rows()["lanes"]["ok"], "at the bar is within it")
+        with unittest.mock.patch("sampo.lanes.awaiting_merge", return_value=["T-0002"] * (scorecard.LANES_WAITING_MAX + 1)):
+            self.assertFalse(self.rows()["lanes"]["ok"], "one past the bar waits")
+
+    def test_agent_cpu_share_within_bar(self):  # T-5507: the sessions' share at or under the goal passes, over it fails
+        with unittest.mock.patch("sampo.cpu.series", return_value={"now": 10.0, "goal": 10.0}):
+            self.assertTrue(self.rows()["cpu"]["ok"], "at the goal is within it")
+        with unittest.mock.patch("sampo.cpu.series", return_value={"now": 10.5, "goal": 10.0}):
+            self.assertFalse(self.rows()["cpu"]["ok"], "over the goal fails")
+
+    def test_steers_per_day_within_bar(self):  # T-5550: 3 avoidable steers a day pass, 4 a day fail
+        with unittest.mock.patch("sampo.steermeter.rate", return_value=(7 * 3, 40)):
+            self.assertTrue(self.rows()["steers"]["ok"])
+        with unittest.mock.patch("sampo.steermeter.rate", return_value=(7 * 4, 40)):
+            self.assertFalse(self.rows()["steers"]["ok"])
+
+    def test_user_asks_whose_work_is_archived_and_landed_are_not_waiting(self):  # T-5473: archived done work is landed
+        cid = cn.concern_id("sess-1", "u1")
+        steer = {"session": "sess-1", "uuid": "u1", "at": ago(30), "model": "fake", "text": "why isn't it pushed",
+                 "kind": "steer", "avoidable": True, "root": "R7", "missed_thought": "x", "why": "x",
+                 "concern": "the work reaches GitHub", "surface": "the push"}
+        c.append_line(os.path.join(self.p.dir, "steers.jsonl"), json.dumps(steer))
+        tid = self.ask(f"publish the push fix ({cid})", 30)
+        self.assertEqual(self.rows()["asks"]["count"], 1, "open 30 h: waiting on the user")
+        b = c.find_brief(self.p, tid)
+        b.meta["status"], b.meta["updated"] = "done", ago(1)
+        c.save_brief(self.p, b)
+        arch = os.path.join(self.p.dir, "archive", "2026-11")
+        os.makedirs(arch, exist_ok=True)
+        os.replace(b.path, os.path.join(arch, os.path.basename(b.path)))
+        self.assertIsNone(c.find_brief(self.p, tid), "the task is archived, not in the live list")
+        r = self.rows()["asks"]
+        self.assertEqual((r["count"], r["ok"]), (0, True), "its archived task is done: the ask is landed")
 
     def test_asks_older_than_the_selfcheck_cap_still_count_and_fail_the_bar(self):
         self.ask("an ask left for five days", 120)

@@ -13,6 +13,7 @@ from helpers import ForemanTestCase
 
 from sampo import concerns as cn
 from sampo import core as c
+from sampo import lanes as slanes
 from sampo import selfcheck
 
 
@@ -85,6 +86,154 @@ class Fold(Ledger):
         after = cn.fold(self.p)
         self.assertEqual(after[0]["state"], "open", "a closed task leaves the concern open")
         self.assertEqual(after[0]["tasks"], got[0]["tasks"])
+
+    def test_fold_a_concern_whose_tasks_are_all_done_is_landed_and_not_waiting(self):
+        """T-5473: the ask is landed once every task it links is done; an open task keeps it waiting."""
+        self.book("u1", "why isn't it pushed", stamp(hours=3), "the work reaches GitHub")
+        cid = cn.concern_id("sess-1", "u1")
+        tid = json.loads(self.task(f"publish it ({cid})"))["id"]  # a task that names the concern links to it
+        self.assertFalse(cn.fold(self.p)[0]["landed"], "its task is still open")
+        self.assertIn(cid, selfcheck.asks_waiting(self.p, c.load_briefs(self.p), time.time()) or "",
+                      "an open task leaves the ask waiting")
+        b = c.find_brief(self.p, tid)
+        b.meta["status"] = "done"
+        c.save_brief(self.p, b)
+        self.assertTrue(cn.fold(self.p)[0]["landed"], "every linked task is done")
+        self.assertNotIn(cid, selfcheck.asks_waiting(self.p, c.load_briefs(self.p), time.time()) or "",
+                         "a landed ask is not waiting on the user")
+
+    def test_fold_a_done_task_whose_lane_waits_on_a_merge_is_not_landed(self):  # T-6745
+        """A done task can still hold commits waiting on a merge: the ask is not landed until that merge lands."""
+        self.book("u2", "ship the held fix", stamp(hours=3), "the fix reaches trunk")
+        cid = cn.concern_id("sess-1", "u2")
+        tid = json.loads(self.task(f"hold the fix ({cid})"))["id"]
+        b = c.find_brief(self.p, tid)
+        b.meta["status"] = "done"
+        c.save_brief(self.p, b)
+        with mock.patch("sampo.lanes.awaiting_merge", return_value=[tid]):
+            self.assertFalse(cn.fold(self.p)[0]["landed"], "its lane waits on a merge")
+        self.assertTrue(cn.fold(self.p)[0]["landed"], "merged: every linked task is done")
+
+    def task_for(self, uuid, concern):
+        """T-6745: a captured task that names its ask: (the concern id, the task id)."""
+        self.book(uuid, f"ask {uuid}", stamp(hours=3), concern)
+        cid = cn.concern_id("sess-1", uuid)
+        return cid, json.loads(self.task(f"{concern} ({cid})"))["id"]
+
+    def lane(self, tid, commit=True):
+        """T-6745: a real worktree of this repo on foreman/<id>, with one commit of its own when commit is set."""
+        path = os.path.join(self.tmp, "lane-" + tid)
+        git = ["git", "-c", "user.name=t", "-c", "user.email=t@example.test", "-c", "commit.gpgsign=false"]
+        subprocess.run([*git, "worktree", "add", "-q", "-b", f"foreman/{tid}", path, "HEAD"], cwd=self.repo, check=True)
+        if commit:
+            with open(os.path.join(path, f"{tid}.txt"), "w") as f:
+                f.write("the work\n")
+            subprocess.run([*git, "add", "-A"], cwd=path, check=True)
+            subprocess.run([*git, "commit", "-q", "-m", f"work {tid}"], cwd=path, check=True)
+        return path
+
+    def land(self, tid):
+        """T-6745: fast-forwards the main checkout to the lane's branch (the merge a lane gets)."""
+        subprocess.run(["git", "merge", "--ff-only", f"foreman/{tid}"], cwd=self.repo, check=True, capture_output=True)
+
+    def done(self, tid, lane=None):
+        b = c.find_brief(self.p, tid)
+        b.meta["status"] = "done"
+        if lane is not None:
+            b.meta["lane"] = lane
+        c.save_brief(self.p, b)
+        return b
+
+    def test_fold_a_done_lane_with_commits_main_lacks_is_not_landed(self):  # T-6745
+        cid, tid = self.task_for("v1", "the change reaches trunk")
+        self.done(tid, self.lane(tid))
+        self.assertFalse(cn.fold(self.p)[0]["landed"], "its lane holds a commit main lacks")
+        self.land(tid)
+        self.assertTrue(cn.fold(self.p)[0]["landed"], "merged: the lane has nothing main lacks")
+
+    def test_fold_a_done_lane_whose_dir_is_gone_is_read_from_its_branch(self):  # T-6745
+        cid, tid = self.task_for("v2", "the branch reaches trunk")
+        lane = self.lane(tid)
+        self.done(tid, lane)
+        subprocess.run(["git", "worktree", "remove", "--force", lane], cwd=self.repo, check=True)
+        self.assertFalse(cn.fold(self.p)[0]["landed"], "no dir, but its branch holds a commit main lacks")
+        self.land(tid)
+        self.assertTrue(cn.fold(self.p)[0]["landed"], "its branch is on trunk")
+        subprocess.run(["git", "branch", "-d", f"foreman/{tid}"], cwd=self.repo, check=True, capture_output=True)
+        self.assertTrue(cn.fold(self.p)[0]["landed"], "no dir and no branch: nothing is left to land")
+
+    def test_fold_a_taken_back_done_task_is_read_from_its_lane_branch(self):  # T-6745: take_back pops `lane`, keeps the branch
+        cid, tid = self.task_for("v2b", "the taken-back branch reaches trunk")
+        lane = self.lane(tid)
+        self.done(tid, lane)
+        subprocess.run(["git", "worktree", "remove", "--force", lane], cwd=self.repo, check=True)
+        b = c.find_brief(self.p, tid)
+        b.meta.pop("lane", None)
+        b.meta["lane_branch"] = f"foreman/{tid}"
+        c.save_brief(self.p, b)
+        self.assertFalse(cn.fold(self.p)[0]["landed"], "taken back, but its unmerged branch holds a commit main lacks")
+        self.land(tid)
+        self.assertTrue(cn.fold(self.p)[0]["landed"], "its branch is on trunk")
+
+    def test_fold_a_done_lane_its_merge_parked_is_not_landed(self):  # T-6745: a conflict or red park holds the work
+        cid, tid = self.task_for("v3", "the parked fix reaches trunk")
+        lane = self.lane(tid)
+        self.land(tid)
+        tip = subprocess.run(["git", "rev-parse", "HEAD"], cwd=lane, check=True, capture_output=True,
+                             text=True).stdout.strip()
+        b = self.done(tid, lane)
+        b.meta["lane_stop"] = "conflict " + time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        b.meta["lane_stop_tip"] = tip
+        c.save_brief(self.p, b)
+        self.assertFalse(cn.fold(self.p)[0]["landed"], "its merge conflicted: the work has not landed")
+        del b.meta["lane_stop"], b.meta["lane_stop_tip"]
+        c.save_brief(self.p, b)
+        self.assertTrue(cn.fold(self.p)[0]["landed"], "the park is cleared and its commits are on trunk")
+
+    def test_fold_a_done_lane_with_uncommitted_work_is_not_landed(self):  # T-6745
+        cid, tid = self.task_for("v4", "the dirty fix reaches trunk")
+        lane = self.lane(tid)
+        self.land(tid)
+        self.done(tid, lane)
+        note = os.path.join(lane, "uncommitted.txt")
+        with open(note, "w") as f:
+            f.write("not committed\n")
+        self.assertFalse(cn.fold(self.p)[0]["landed"], "its lane holds uncommitted work")
+        os.remove(note)
+        self.assertTrue(cn.fold(self.p)[0]["landed"], "a clean lane with its commits on trunk is landed")
+
+    def test_fold_a_timed_out_status_check_is_not_read_as_clean(self):  # T-6745: fail closed, not landed on no answer
+        self.book("u4", "ship the slow fix", stamp(hours=3), "the fix reaches trunk")
+        cid = cn.concern_id("sess-1", "u4")
+        tid = json.loads(self.task(f"slow fix ({cid})"))["id"]
+        b = c.find_brief(self.p, tid)
+        b.meta["status"], b.meta["lane"] = "done", self.p.dir  # an existing path: its status is asked
+        c.save_brief(self.p, b)
+        real = slanes._git
+
+        def status_times_out(path, *args, **kw):  # only the status answer times out; the other git calls are real
+            if "status" in args:
+                return subprocess.CompletedProcess(args=[], returncode=124, stdout="", stderr="timed out")
+            return real(path, *args, **kw)
+
+        with mock.patch("sampo.lanes.awaiting_merge", return_value=[]), \
+                mock.patch("sampo.lanes._git", side_effect=status_times_out):
+            self.assertFalse(cn.fold(self.p)[0]["landed"], "the status did not answer: not landed")
+
+    def test_fold_a_done_lane_gone_with_no_branch_list_is_not_landed(self):  # T-6745: branches unknown, nothing is landed
+        self.book("u6", "ship the gone fix", stamp(hours=3), "the gone fix reaches trunk")
+        cid = cn.concern_id("sess-1", "u6")
+        tid = json.loads(self.task(f"gone fix ({cid})"))["id"]
+        self.done(tid, os.path.join(self.tmp, "no-such-lane"))
+        real = slanes._git
+
+        def no_branch_list(path, *args, **kw):
+            if "for-each-ref" in args:
+                return subprocess.CompletedProcess(args=[], returncode=128, stdout="", stderr="fatal")
+            return real(path, *args, **kw)
+
+        with mock.patch("sampo.lanes._git", side_effect=no_branch_list):
+            self.assertFalse(cn.fold(self.p)[0]["landed"], "the branches did not answer: not landed")
 
     def test_fold_a_task_that_names_the_concern_id_links_to_it(self):
         self.book("u1", "where can I see it", stamp(hours=2), "the login page works", surface="login page")
