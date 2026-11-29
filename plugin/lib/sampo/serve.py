@@ -822,14 +822,16 @@ def _open_dep(b, by_id):
     return next((d for d in c._deps(b) if d in by_id and by_id[d].status not in c.CLOSED), "")
 
 
-def _batch(p, head, skip, n, running=None, landing=True):
+def _batch(p, head, skip, n, running=None, landing=True, past=False):
     """T-0167: head plus queued tasks that can't collide with it or each other: S or M, planned, explicit scopes that
     are pairwise disjoint, nothing unfinished they depend on, nothing waiting on the user. One task: run as before.
     T-3294: with `running` (the briefs already in lanes, maybe none) it is a rolling pool's pick: up to n tasks that
     also clear every running one, the head only if it does too; a head no lane can take gives [].
     T-7048: a pool pick also clears the files of every lane that has returned and waits to land; `landing=False` (the
     skip check) leaves that wait out, since the lane will land and the task can then start.
-    T-7319: with no `running` (the serial path) a head that waits on an open dependency gives [], never [head]."""
+    T-7319: with no `running` (the serial path) a head that waits on an open dependency gives [], never [head].
+    T-7702: `past=True` (a pool pick the yield can't move past: the head shares a lane's files, or the yields ran out)
+    fills past a head that can't start instead of giving []: the head holds its files only behind a running lane."""
     every = c.load_briefs(p)
     briefs = c.lane_view(every, p.lane)
     by_id, meta = {b.id: b for b in every}, c.read_meta(p)
@@ -844,8 +846,12 @@ def _batch(p, head, skip, n, running=None, landing=True):
     if running is None and _open_dep(head, by_id):
         return []
     if (n < 2 and running is None) or not free(head):
-        return [head] if running is None else []
-    batch, pairs, hubs, passed = [], _pairs(p), _hubs(p), []
+        if running is None or not past:
+            return [head] if running is None else []
+        passed = _head_hold(p, head, running)  # T-7702: the loop's free() passes over the head itself
+    else:
+        passed = []
+    batch, pairs, hubs = [], _pairs(p), _hubs(p)
     unlanded = _unlanded(p, every) if running is not None and landing else {}
     waiting = _waiting(unlanded, pairs, hubs)
     group = lambda b: b.meta.get("group")  # T-0445: fm relate's groups are related work: one at a time
@@ -872,6 +878,16 @@ def _batch(p, head, skip, n, running=None, landing=True):
     if running is not None and not batch and not running and wide:
         return wide[:1]
     return batch
+
+
+def _head_hold(p, head, running):
+    """T-7702: [head] when it shares a running lane's files (T-7190: it goes first on them once that lane ends, so a
+    later task on its other files waits behind it); [] otherwise: one kept back only by an unlanded lane's files waits
+    on a land, hours maybe, and holds no place (T-7467)."""
+    pairs, hubs = _pairs(p), _hubs(p)
+    fp = _footprint(head.meta.get("scope") or [], pairs, hubs)
+    return [head] if any(_overlap(g, h) for b in running for g in _footprint(b.meta.get("scope") or [], pairs, hubs)
+                         for h in fp) else []
 
 
 def _file_blocked(p, head, running, every):
@@ -1212,9 +1228,10 @@ def phase_summary(phases, idle_s=None, slot_s=None):
     return line
 
 
-def _held_back(p, skip, running):
+def _held_back(p, skip, running, hold=()):
     """T-6487: why the queue fills no free slot, as one tally line ("" for an empty queue): each queued task counted
-    once, under the first reason _batch would refuse it, so an idle pool says what to fix (plan, scope, land, wait)."""
+    once, under the first reason _batch would refuse it, so an idle pool says what to fix (plan, scope, land, wait).
+    T-7702: `hold` is the head that keeps its files behind a running lane (_head_hold): a task on them waits behind it."""
     briefs = c.load_briefs(p)
     by_id, meta = {b.id: b for b in briefs}, c.read_meta(p)
     pending, autonomy = c.pending_tasks(meta), c.effective_autonomy(p, meta)
@@ -1222,6 +1239,7 @@ def _held_back(p, skip, running):
     pairs, hubs = _pairs(p), _hubs(p)
     taken = [h for b in running for h in _footprint(b.meta.get("scope") or [], pairs, hubs)]
     waiting = _waiting(_unlanded(p, briefs), pairs, hubs)
+    held = [h for b in hold for h in _footprint(b.meta.get("scope") or [], pairs, hubs)]
     tally = {}
     for b in c.order_queue(c.lane_view(briefs, p.lane))[0]:
         if b.id in run_ids:
@@ -1233,6 +1251,8 @@ def _held_back(p, skip, running):
                else "plan gap" if _lane_gaps(p, b, autonomy)  # T-7053: the lane start would refuse the plan
                else "files overlap a lane" if any(_overlap(g, h) for g in _footprint(b.meta["scope"], pairs, hubs)
                                                   for h in taken)
+               else "waits behind the queue's head" if any(_overlap(g, h) for g in _footprint(b.meta["scope"], pairs, hubs)
+                                                           for h in held)
                else "waits on an unlanded lane's files" if any(_hits(waiting, g)
                                                                for g in _footprint(b.meta["scope"], pairs, hubs))
                else "free")
@@ -2060,9 +2080,16 @@ def _run_pool(p, args, models, log, skip, told, fit, n, left, fails=0):
                     # next head, which the planning pass also reaches; before, the pool slept until a lane ended
                     yielded.add(head.id)
                     continue
+                if room > 0 and head and not batch:
+                    # T-7702: a head the yield can't move past (it shares a lane's files, or the yields ran out) left
+                    # every free slot empty until a lane ended; the slots now go to queued tasks clear of its files
+                    batch = _batch(p, head, avoid, room, running, past=True)
+                    if batch:
+                        print(f"fm run: {head.id} can't start yet; starting {len(batch)} free task(s) past it: "
+                              f"{', '.join(b.id for b in batch)}", flush=True)
                 if room > 0 and not batch:  # T-6487: a free slot nothing fills says why, once per change
                     try:
-                        held = _held_back(p, avoid - yielded, running)
+                        held = _held_back(p, avoid - yielded, running, _head_hold(p, head, running) if head else ())
                     except Exception as e:  # noqa: BLE001 - a tally never stops the run
                         held = f"unreadable ({type(e).__name__})"
                     if held != last_held:

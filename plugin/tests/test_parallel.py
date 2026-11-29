@@ -381,11 +381,24 @@ class Parallel(ForemanTestCase):
         self.task("base", "work-T-0003.txt")
         self.fm("task", "set", "T-0001", "depends_on=T-0003")
         self.fm("task", "block", "T-0003", "waits on a vendor fix")
-        with mock.patch.object(serve, "PICK_SCAN_MAX", 0):  # no yield: the old pool
-            done, out = self.run_pool(self.slow_merge(0), n=2, left=3)
-        self.assertEqual(done, 0, out)
         done, out = self.run_pool(self.slow_merge(0), n=2, left=3)
         self.assertEqual(done, 1, out)
+        self.assertEqual([t for mark, t in self.order() if mark == "start"], ["T-0002"], out)
+
+    def test_FreeFill_with_the_yields_spent_the_free_slots_still_fill_past_the_head(self):
+        # T-7702: past PICK_SCAN_MAX yields (here 0) the pool started nothing though a queued task was free: a queue of
+        # 32+ heads no lane takes yet left every slot empty until a lane ended
+        from unittest import mock
+        from sampo import serve
+        self.task("needs base", "work-T-0001.txt")
+        self.task("other", "work-T-0002.txt")
+        self.task("base", "work-T-0003.txt")
+        self.fm("task", "set", "T-0001", "depends_on=T-0003")
+        self.fm("task", "block", "T-0003", "waits on a vendor fix")
+        with mock.patch.object(serve, "PICK_SCAN_MAX", 0):
+            done, out = self.run_pool(self.slow_merge(0), n=2, left=3)
+        self.assertEqual(done, 1, out)
+        self.assertIn("T-0001 can't start yet; starting 1 free task(s) past it: T-0002", out)
         self.assertEqual([t for mark, t in self.order() if mark == "start"], ["T-0002"], out)
 
     def test_serial_head_with_an_open_dependency_is_never_started(self):

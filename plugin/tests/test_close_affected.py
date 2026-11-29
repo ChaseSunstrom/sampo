@@ -270,6 +270,36 @@ class CloseSized(ForemanTestCase):
         self.assertEqual(ev["sized_s"], 300, "the record's sized limit is kept beside the one that ran")
         self.assertEqual(ev["limit"], 600, "the run gets the fixed 600 s when that is more: never sooner than before")
 
+    def test_LaneDefers_a_lane_close_over_the_ceiling_leaves_the_set_to_the_lands_gate(self):
+        # T-7702: in a lane the refusal had no way out: a builder can't run sampo check (T-6441) and the land's gate
+        # runs the batch's affected classes before trunk moves (T-7666), so the lane was left for a hand close
+        self.record(calc=1000.0, others=600.0, cpus=1)
+        tid = self.fm_json("task", "new", "Change add", "--type", "FEATURE", "--tier", "S", "--ac", "works :: true",
+                           "--step", "s", "--scope", "calc.py")["id"]
+        path = json.loads(self.fm("lane", "new", tid, "--json").stdout)["path"]
+        self.fm("focus", tid, cwd=path)
+        with open(os.path.join(path, "calc.py"), "w") as f:
+            f.write(SRC + "# tidy\n")
+        before = self.runs()
+        r = self.fm("task", "finish", tid, "--audit", "self", "--run", "true", "--commit", "Change add", cwd=path,
+                    check=False, env=dict({"FOREMAN_SENTINEL": "off"}, **self.host))
+        out = r.stdout + r.stderr
+        self.assertEqual(r.returncode, 0, out)
+        self.assertEqual(self.runs(), before, "nothing runs in the close: the land's gate runs it")
+        self.assertIn("linked tests: deferred to the land's gate", out)
+        ev = c.ledger_events(self.p, ("close_affected",))[-1]["data"]
+        self.assertEqual(ev["deferred"], "land gate", ev)
+        self.assertIn("over the 1500 s limit", ev["sized"])
+
+    def test_a_lane_close_defers_only_when_the_merge_is_verified(self):
+        # T-7702 review: deferring is safe only when a suite runs on the merge (lanes.pm_cmd); with none it refuses
+        self.assertTrue(cli._merge_verified(self.p, self.repo), "the repo's own runner verifies the merge")
+        bare = os.path.join(self.tmp, "bare")
+        os.makedirs(bare)
+        self.assertFalse(cli._merge_verified(self.p, bare), "gated, no runner: nothing would run the set")
+        self.fm("lane", "mode", "live")
+        self.assertTrue(cli._merge_verified(c.find_project(self.repo), bare), "a live project's gates verify it")
+
     def test_sized_over_the_ceiling_refuses_at_once_and_runs_nothing(self):
         self.record(calc=1000.0, others=600.0, cpus=1)  # 1000 s on one worker: about 1560 s, over the 1500 s ceiling
         tid = self.close()

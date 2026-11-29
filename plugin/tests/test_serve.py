@@ -1086,6 +1086,60 @@ class HeadYields(LaneFiles):
         self.assertEqual(got, ["T-0004"], "c.py runs; the head behind a running lane keeps b.py, so T-0003 waits")
 
 
+class FreeFill(LaneFiles):
+    """T-7702: a head no lane takes yet (its dependency is open) whose files a lane holds stopped the whole pool: the
+    yield past it is refused (T-7190: a later head on its files would start first) and _batch gives [] for a head that
+    isn't free, so every free slot sat empty. past=True fills them with queued tasks clear of the head's files."""
+
+    def queue(self):
+        self.task("head", "a.py")
+        self.fm("task", "set", "T-0002", "scope+=b.py")
+        self.task("its other file", "b.py")
+
+    def block_on_base(self, base):
+        self.fm("task", "set", "T-0002", f"depends_on={base}")
+        self.fm("task", "block", base, "waits on a vendor fix")
+
+    def test_FreeFill_a_blocked_head_behind_a_running_lane_keeps_its_files_and_the_rest_start(self):
+        self.task("running", "a.py")
+        self.queue()
+        self.task("other files", "c.py")
+        self.task("base", "d.py")
+        self.block_on_base("T-0005")
+        p = c.find_project(self.repo)
+        head, running = c.find_brief(p, "T-0002"), [c.find_brief(p, "T-0001")]
+        ids = lambda bs: [b.id for b in bs]
+        self.assertTrue(sserve._file_blocked(p, head, running, c.load_briefs(p)), "the yield past it is refused")
+        self.assertEqual(sserve._batch(p, head, {"T-0001"}, 3, running), [], "the head itself can't start")
+        self.assertEqual(ids(sserve._batch(p, head, {"T-0001"}, 3, running, past=True)), ["T-0004"],
+                         "c.py starts; b.py waits behind the head, which goes first once the running lane ends")
+        held = sserve._held_back(p, {"T-0001"}, running, sserve._head_hold(p, head, running))
+        self.assertIn("1 waits behind the queue's head", held)
+        self.assertIn("1 deps open", held)
+
+    def test_FreeFill_a_blocked_head_waiting_on_a_land_holds_no_files(self):
+        self.task("lane", "z.txt")
+        self.queue()
+        self.task("base", "d.py")
+        self.block_on_base("T-0004")
+        self.lane_with("T-0001", "a.py")
+        p = c.find_project(self.repo)
+        head = c.find_brief(p, "T-0002")
+        self.assertTrue(sserve._file_blocked(p, head, [], c.load_briefs(p)))
+        self.assertEqual([b.id for b in sserve._batch(p, head, {"T-0001"}, 3, [], past=True)], ["T-0003"],
+                         "T-7467: a head waiting on a land (hours) holds no place, so b.py starts")
+        self.assertEqual(sserve._head_hold(p, head, []), [])
+
+    def test_FreeFill_a_free_head_is_unchanged(self):
+        self.task("running", "a.py")
+        self.queue()
+        self.task("other files", "c.py")
+        p = c.find_project(self.repo)
+        head, running = c.find_brief(p, "T-0002"), [c.find_brief(p, "T-0001")]
+        self.assertEqual([b.id for b in sserve._batch(p, head, {"T-0001"}, 3, running, past=True)], ["T-0004"],
+                         "a free head's own pick already fills past it; past=True changes nothing")
+
+
 class LaneResume(RunCase):
     """T-7110 helpers: a task with its own lane holding a commit, and the brief marks a land park or a pilot dead end leaves."""
 

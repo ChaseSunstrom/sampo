@@ -2572,10 +2572,21 @@ def _argv(root, cmd):
     return [os.path.realpath(exe)] + args + ([] if here == "." or here in args else [f"(in {here})"])
 
 
+def _merge_verified(p, root):
+    """T-7702: True when something runs the whole suite on a lane's merge: this repo's runner or a live project's gates
+    (lanes.pm_cmd, the post-merge verify; a live land also runs the batch's affected classes first, T-7666). Only then
+    may a lane close leave its over-the-ceiling linked set to the land: with neither, the set would run nowhere."""
+    from sampo import lanes
+    try:
+        return bool(lanes.pm_cmd(root, p=p))
+    except (OSError, c.CorruptState):
+        return False
+
+
 def _close_limit(p, tests, cmd, env):
     """T-4832: the close's linked-test run limit in s, sized from the set's recorded seconds as ship's affected stage is
     (release._affected_limit, T-4788): (None, why) when the set is over the ceiling or the share (the next full gate
-    covers it: refused at once, no CPU spent), (0, "") when there is no record to size by (the fixed limit stands), else
+    covers it: refused at once, no CPU spent; in a lane whose merge is verified, left to the land, T-7702), (0, "") when there is no record to size by (the fixed limit stands), else
     (the limit, its line). A sizing that can't be read never fails the close."""
     from sampo import release
     try:
@@ -2653,6 +2664,14 @@ def _close_affected(p, b, runs, args):
     timeout, sized = fixed, None
     if getattr(args, "timeout_sized", False):  # T-4832: an explicit --timeout is the limit; else the record decides
         limit, line = _close_limit(p, tests, cmd, env)
+        if limit is None and p.lane and _merge_verified(p, p.root):
+            # T-7702: a builder's lane can't run the full gate (T-6441), so a refusal here left the lane for a hand
+            # close; the land's gate runs the batch's affected classes on the merged tree before trunk moves (T-7666)
+            c.log_event(p, "close_affected", task=b.id, data={"cmd": c.cmd_for_log(cmd, 200), "sized": c.fit(line, 200),
+                                                              "deferred": "land gate", "s": 0.0}, session=session())
+            _step_note(args, "affected", "deferred to the land's gate")
+            say(f"linked tests: deferred to the land's gate ({line})")
+            return
         if limit is None:  # over the ceiling or the share: refused now, not after a timeout's worth of CPU
             c.log_event(p, "close_affected", task=b.id, data={"cmd": c.cmd_for_log(cmd, 200), "sized": c.fit(line, 200),
                                                               "refused": "too big", "s": 0.0}, session=session())

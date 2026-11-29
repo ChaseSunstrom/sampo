@@ -27,6 +27,7 @@
 - Plan gate: '35. 2) do less' no longer drops option 2; a number or letter's full stop no longer eats the space the next option marker needs (T-6825).
 - A returned lane still at its returned tip with a clean tree, or with its task closed in the lane, is finished at once: the trailers' amend no longer makes it wait 30 min, and the pilot gate asks at quiet 0 like the accept and the land, so it stops refusing finished lanes as 'not awaiting a merge' (T-7510).
 - Model-call retries stop at the run's --max-usd cap (no re-billed retry past it) (T-6744).
+- Free slots no longer sit empty behind a held head task, and a lane close whose linked tests cover most of the suite defers to the land's gate when merges are verified (T-7702).
 - sampo check --hold streams one progress line per finished class; the short-run default deadline is 100 s with a rerun hint; the deadline line names slow and running classes; the budget reserve reads 200k ledger lines; sampo code budgets against a llama.cpp server's /props context (T-6677).
 - sampo lane new stamps the lane's start commit on the brief, so sampo task prove no longer refuses with 'no start commit on record' (T-7390).
 - Land tests no longer leak the close-commit clock between tests, so the test_lane_land run is stable (T-6804).
