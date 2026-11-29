@@ -607,6 +607,53 @@ class ModelRules(unittest.TestCase):
         self.assertFalse(m.live(p, "intake-type"))  # the newest row for the use wins
 
 
+class LocalOffAtTheCallBoundary(Base):  # T-7781: the user's off switch holds at complete/embed and the attacker's default
+    def test_the_off_switch_refuses_a_loopback_call_and_embed_before_any_request(self):
+        f = self.fake((200, oa_reply("ok"), None))
+        flag = os.path.join(self._tmp.name, "local-models-off")
+        open(flag, "w").close()
+        self.assertTrue(m.flag_off())
+        p = self.profile(f, key=False)
+        with self.assertRaises(m.ModelError) as cm:
+            m.complete(p, [{"role": "user", "content": "hi"}])
+        self.assertIn("models local on", str(cm.exception), "the error names the switch")
+        with self.assertRaises(m.ModelError):
+            m.complete(p, [{"role": "user", "content": "hi"}], think_budget=64)
+        with self.assertRaises(m.ModelError):
+            m.embed(p, ["x"])
+        self.assertEqual(f.seen, [], "no request reaches the loopback server")
+        os.remove(flag)
+        self.assertEqual(m.complete(p, [{"role": "user", "content": "hi"}])["text"], "ok", "the switch off: the call goes")
+
+    def test_the_switch_holds_for_systemone_and_for_a_name_that_resolves_to_loopback(self):
+        from unittest import mock
+        f = self.fake((200, {"choice": "a", "probability": 0.5}, None))
+        open(os.path.join(self._tmp.name, "local-models-off"), "w").close()
+        p = self.profile(f, key=False)
+        with self.assertRaises(m.ModelError):
+            m.systemone(p, "state", ["a", "b"])
+        self.assertEqual(f.seen, [])
+        alias = {**p, "base_url": "http://ollama.box.test:11434/v1"}
+        with mock.patch.object(m.socket, "getaddrinfo", return_value=[(2, 1, 6, "", ("127.0.0.1", 0))]):
+            with self.assertRaises(m.ModelError):
+                m.refuse_here(alias)
+        with mock.patch.object(m.socket, "getaddrinfo", return_value=[(2, 1, 6, "", ("203.0.113.5", 0))]):
+            m.refuse_here(alias)  # a remote name is not this machine: no raise
+        with mock.patch.object(m.socket, "getaddrinfo", side_effect=OSError("no such host")):
+            with self.assertRaises(m.ModelError):
+                m.refuse_here(alias)  # a name that doesn't resolve (or is slow) fails closed while the switch is on
+
+    def test_the_attackers_loopback_default_obeys_the_off_switch(self):
+        from sampo import wardhead as w
+        flag = os.path.join(self._tmp.name, "local-models-off")
+        self.assertEqual(w.attacker_profile()["base_url"], "http://127.0.0.1:11434/v1", "switch off: the default stands")
+        open(flag, "w").close()
+        with self.assertRaises(m.ModelError):
+            w.attacker_profile()
+        with self.assertRaises(m.ModelError):
+            w.attacker_profile("qwen3.5:9b")
+
+
 class NoteCallWhere(unittest.TestCase):  # T-3017
     def test_loopback_is_local_and_anything_else_remote(self):
         from unittest import mock

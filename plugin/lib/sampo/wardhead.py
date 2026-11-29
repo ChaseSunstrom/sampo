@@ -848,8 +848,10 @@ def attacker_profile(name=None):
         conf = {}
     hit = conf.get(name)
     if hit is None:
-        return {"name": name, "kind": "openai", "base_url": "http://127.0.0.1:11434/v1", "model": name, "key_env": None,
+        prof = {"name": name, "kind": "openai", "base_url": "http://127.0.0.1:11434/v1", "model": name, "key_env": None,
                 "context": 8192, "tools": False}
+        models.refuse_here(prof)  # T-7781: the loopback default is served here: the user's off switch holds
+        return prof
     if hit.get("kind") not in ("openai",) or hit.get("key_env"):
         raise models.ModelError(f"profile {name!r} is a cloud, keyed or CLI model: the attacker runs on local models only")
     return hit

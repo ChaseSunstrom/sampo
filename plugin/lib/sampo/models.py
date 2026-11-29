@@ -673,6 +673,34 @@ def _here(prof):
     return is_loopback(urllib.parse.urlsplit(prof.get("base_url") or "").hostname or "")
 
 
+def refuse_here(prof):
+    """T-7781: the user's switch at the call boundary: a profile served on this machine raises while it is on, before any
+    request, whichever path reached it (a listing, a default, a caller's own dict)."""
+    if flag_off() and (_here(prof) or _names_loopback(prof)):
+        raise ModelError(f"{prof.get('name')!r} is served on this machine and models here are off (sampo models local on)")
+
+
+def _names_loopback(prof):
+    """T-7781: a host name every address of which is loopback (an /etc/hosts or DNS alias of this machine). Looked up for
+    at most RESOLVE_TIMEOUT s, as _link_local does; a name that fails or is slow counts as this machine (fails closed:
+    the user's off switch must not be walked around by a lookup that doesn't answer in time)."""
+    host = urllib.parse.urlsplit(prof.get("base_url") or "").hostname or ""
+    if not host:
+        return False
+    found = []
+
+    def look():
+        try:
+            found.extend(a[4][0].split("%")[0] for a in socket.getaddrinfo(host, None))
+        except (OSError, ValueError, UnicodeError):
+            pass
+    t = threading.Thread(target=look, daemon=True)  # getaddrinfo has no timeout of its own
+    t.start()
+    t.join(RESOLVE_TIMEOUT)
+    addrs = list(found)
+    return not addrs or all(_loopback(a) for a in addrs)  # ponytail: no answer in time = refused; a retry-later cache if remote DNS blips bite
+
+
 def _away(conf):
     """conf without the profiles served on this machine while the user's switch is on (T-5504)."""
     return {n: x for n, x in conf.items() if not _here(x)} if flag_off() else conf
@@ -1505,6 +1533,7 @@ def embed(profile, texts, timeout=120):
     The model is the profile's embed_model, else its model. A reply of the wrong shape raises ModelError."""
     if profile.get("kind") != "openai":
         raise ModelError(f"profile {profile.get('name')!r}: only an openai profile embeds")
+    refuse_here(profile)  # T-7781
     base, key = (profile.get("base_url") or "").rstrip("/"), _key(profile)
     _check_url(profile, base, key)
     note_call(profile, "embed")
@@ -1605,6 +1634,7 @@ def complete(profile, messages, tools=None, max_tokens=2048, timeout=120, think=
              schema=None):
     """think (T-2893): True/False overrides the profile's own switch for this call. T-3006: think_budget, bias and
     schema are the --reason arms' extras (see _reasoned)."""
+    refuse_here(profile)  # T-7781: the switch holds for every reasoning extra too
     if think_budget or bias or schema:
         return _reasoned(profile, messages, tools, max_tokens, timeout, think, think_budget, bias, schema)
     if profile.get("kind") == "cli":
@@ -1761,6 +1791,7 @@ def systemone(profile, prompt, choices, question=SYSTEMONE_ASK, timeout=60):
     """T-2887: one choice question to Jev's POST {base}/systemone (Ollama /v1/systemone, Jeff, SelfJev): the state is the
     prompt, the criteria the choices. Returns the reply's {choice, probability} only when the choice is listed and its
     per-option probability is a number in [0, 1], else None; a refusal or transport failure raises ModelError."""
+    refuse_here(profile)  # T-7781
     base, key = (profile.get("base_url") or "").rstrip("/"), _key(profile)
     _check_url(profile, base, key)
     choices, desc = _described(choices)  # T-2894: a described choice is the criterion's text
