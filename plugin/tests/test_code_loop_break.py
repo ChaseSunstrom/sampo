@@ -142,7 +142,7 @@ class ForcedEdit(CodeCase):
         f, r = self.run_script(*SEARCHES, EDIT, call("done", summary="x"))
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("return a + b", self.calc())
-        self.assertLessEqual(tool_names(f.seen[1]), {"read", "search", "run", "edit", "write", "done", "lib", "unprovable", "do"})  # T-5797: "do" is T-3923's routine tool
+        self.assertLessEqual(tool_names(f.seen[1]), {"read", "search", "run", "card", "edit", "write", "done", "lib", "unprovable", "do"})  # T-5797: "do" is T-3923's routine tool; T-7822: "card" is offered here and counts as a look (smith.py EXPLORING)
         self.assertIn("search", tool_names(f.seen[8]), "eight explorations are within the budget")
         forced = f.seen[9]  # plan, eight searches, then the ninth turn
         self.assertTrue({"edit", "write"} <= tool_names(forced))

@@ -313,12 +313,12 @@ class SelfCheck(ForemanTestCase):
 
     def test_a_stop_with_no_work_and_nothing_listed_skips_the_event_scan(self):
         # T-3540 review: the 6000-row events tail ran on every Stop, work or none, on the hook's p95 bench
-        calls, d = self.push([], {}, lambda *a: [])
+        calls, d = self.push([], {}, lambda *a, **k: [])
         self.assertEqual(calls, 0, "no work, no engine list, nothing dated: the scan has nothing to say")
-        calls, d = self.push([{"id": "a5", "type": "agent", "status": "running"}], {}, lambda *a: [])
+        calls, d = self.push([{"id": "a5", "type": "agent", "status": "running"}], {}, lambda *a, **k: [])
         self.assertEqual(calls, 1)
         self.assertIn("a5", d["since"], "a listed job is still dated with no work")
-        calls, d = self.push([], {"a5": time.time() - 60}, lambda *a: [])
+        calls, d = self.push([], {"a5": time.time() - 60}, lambda *a, **k: [])
         self.assertEqual(calls, 1)
         self.assertEqual(d["since"], {}, "a dated job that is gone is dropped")
 

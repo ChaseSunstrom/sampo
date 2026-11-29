@@ -469,12 +469,19 @@ def _undo_links(P, m, dry_run):
 def cmd_uninstall(args):
     from sampo import serve
     if args.dry_run:
-        units = list(serve.units())
+        units = list(serve.units(ask_systemd=True))
         if units:
             print("Would stop and remove fm serve units (their Remote Control sessions end): " + ", ".join(units))
+        runs = list(serve.run_units(ask_systemd=True))
+        if runs:
+            print("Would stop and remove fm run --service units: " + ", ".join(serve.run_unit_name(s) for s in runs))
     else:
-        for line in serve.stop_all():  # fm serve units live outside the manifest: found by their marker
+        for line in serve.stop_all(ask_systemd=True):  # fm serve units live outside the manifest: found by their marker
             print(line)
+        runs = serve.run_units(ask_systemd=True)  # run units (fm run --service) too: enabled, so they outlive this
+        serve._remove_run_units(runs)
+        for slug in runs:
+            print(f"stopped and removed {serve.run_unit_name(slug)}")
     P = paths()
     m = _load(P["manifest"], None)
     if not wired(m):  # T-4867: no install-user ran (none, or only the links SessionStart recorded)

@@ -281,7 +281,7 @@ CHANGE_TYPES = ("FIX", "FEATURE", "PERFORMANCE", "SECURITY")
 # T-4177: a step of a change plan may look (read, search, run, card, lib, skill, do: T-5797) this many times before it has edited, by the plan's
 # tier; then the turn is a forced edit (qwen3.8-27b on T-4132: 40 turns, 23 reads, 12 searches, 0 edits)
 EXPLORE_BUDGET, FORCE_TURNS, SCRATCH_CHARS = dict(zip(core.TIERS, (8, 10) + (12,) * (len(core.TIERS) - 2))), 3, 1600  # T-4220: a big tier explores like an L
-EXPLORING = ("read", "search", "run", "card", "lib", "skill", "do")  # T-5797: a routine runs commands, as run does
+EXPLORING = ("read", "search", "run", "card", "lib", "skill", "do")  # T-5797: a routine runs commands, as run does; T-7822: a card counts as a look too (the logged decision), so a step of cards alone is forced to edit
 # T-1390: Agent Skills (SKILL.md folders of the installed plugins, and of the open-licence lib sources) offered to any model
 # by name and description, within 1/SKILL_BUDGET_FRAC of its context in tokens (at most SKILL_BUDGET_MAX; SKILL_BUDGET_UNKNOWN
 # when the context is not known); each description is cut at SKILL_DESC_MAX characters; a body or a file of the skill's

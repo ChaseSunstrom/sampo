@@ -13695,6 +13695,9 @@ def _build_parser(only=None):
     s.add_argument("--service", choices=["on", "off", "status"], help="the watcher's own systemd user unit (T-7061): on "
                    "writes it enabled with Restart=always, so it survives logout and reboot; off removes it; status shows it")
     s = add("run", lazy("sampo.serve", "cmd_run"), tier=("Running elsewhere", 1150), help="work the queue in fresh claude -p sessions, one task each")
+    s.add_argument("--service", choices=["on", "off", "status"], metavar="on|off|status",  # a value, as watch's: no bare on
+                   help="the queue as an enabled systemd user unit with these options: it comes back after a reboot "
+                        "and restarts on a failure; one per project (T-7051)")
     s.add_argument("--max", type=int, default=10, help="tasks to finish before stopping")
     s.add_argument("--parallel", type=int, default=1, help="independent S/M tasks with disjoint scopes at once, each in "
                                                            "its own lane, a rolling pool merged back when gated and clean (max 3, or "

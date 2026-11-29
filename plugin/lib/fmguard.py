@@ -100,7 +100,7 @@ USER_ONLY_FM = {
     "triggers": ("set", "sampo triggers set is the user's to run: a queue or lane route starts work no one asked for, and "
                         "a mute or budget silences a signal", "sampo triggers set NAME --route inbox"),  # T-2355
 }
-FM_GATED = {"plugins", "night", "agents", "serve", "cpu"}  # T-3600 (serve, cpu: T-4785): other verbs whose check in
+FM_GATED = {"plugins", "night", "agents", "serve", "cpu", "run"}  # T-3600 (serve, cpu: T-4785; run --service: T-7822): other verbs whose check in
 # check_bash keys on a later word; a new such check adds its verb here, so a word the shell fills in there is refused
 # too (_fm_unread)
 FM_TRAILING = ("quiet", "at")  # T-4785 round 12: verbs whose trailing words are a command sampo runs (_fm_runs)
@@ -141,6 +141,17 @@ def _pause_is_agents(ctx):
         if by != "agent":
             return False
     return seen
+
+
+def _run_service_on(rest):
+    """T-7822: sampo run's --service (argparse's abbreviations and --service=VALUE too) with a value that isn't off or
+    status: on, a missing one, or a word the shell fills in (it could be on)."""
+    for i, a in enumerate(rest):
+        if _user_only_hit("--service", a):
+            val = a.partition("=")[2] if "=" in a else rest[i + 1] if i + 1 < len(rest) else ""
+            if val not in ("off", "status"):
+                return True
+    return False
 
 
 def _user_only_hit(word, arg):
@@ -10949,6 +10960,9 @@ def check_bash(cmd, ctx, depth=0, tails=True, at=False):
             if sub == "night" and any(_user_only_hit("--install", a) for a in rest):  # T-2357: plugin is the user's yes
                 found.append(("plugin", "sampo night --install puts timers on this machine that run Sampo unattended "
                                         "(sampo night --stage queues the request for the user)"))
+            if sub == "run" and _run_service_on(rest):  # T-7822: as night --install, an unattended runner is the user's yes
+                found.append(("plugin", "sampo run --service on puts a user unit on this machine that runs Sampo's queue "
+                                        "unattended, after logout and reboot (the user types it: ! sampo run --service on)"))
             if sub in USER_ONLY_FM and any(_user_only_hit(USER_ONLY_FM[sub][0], a) for a in rest) \
                     and not (sub == "pause" and _pause_is_agents(ctx)):  # flag order is free
                 word, why, typed = USER_ONLY_FM[sub]

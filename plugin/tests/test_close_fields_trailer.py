@@ -366,6 +366,11 @@ class ContractAsksForTrailers(ForemanTestCase):
         and it adds no lease instruction the task did not ask for (T-7957: the lease bookkeeping stays out of the brief)."""
         flat = " ".join(lanes.brief_contract("T-9", "abc123", "/main", steps=[1], covered=[1], proof=False).split())
         self.assertIn("you run no prove call; the main thread records the proof before the close.", flat)
+        self.assertIn("The rules are the agent definition's", flat)  # T-5595: the brief doesn't repeat them
         self.assertNotIn("`sampo lease drop` when", flat)  # T-7957: not in the brief's contract
         self.assertNotIn("`sampo lease take", flat)  # T-6158: no bookkeeping verb in the brief (test_lanes BuilderChores)
         self.assertNotIn("in your last commit's message body", flat)
+        # the lease lines the rules carry are the agent definition's, which every builder loads as its system prompt
+        agent = " ".join(lanes.agent_text().split())
+        self.assertIn("`sampo lease drop` when", agent)
+        self.assertIn("`sampo lease take FILE", agent)

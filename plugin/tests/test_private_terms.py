@@ -149,7 +149,8 @@ STRICT = {"sync.py", "readme.py", "rune.py", "release.py", "train.py", "profile.
           "panelhtml.py", "panels.py", "wardhead.py"}  # T-5033: a panel file's text, a plan written with --out: both written into the repo
 LENIENT = {"board.py", "watch.py", "hooks.py", "repeats.py", "steermeter.py"}  # local display: they call
 # private_terms_lenient / redact_display, never the strict reading
-STRICT_IN_LENIENT = {("repeats.py", "file"), ("repeats.py", "draft")}  # forge's and the playbook's drafts go to the repo
+STRICT_IN_LENIENT = {("repeats.py", "file"), ("repeats.py", "draft"),  # forge's and the playbook's drafts go to the repo
+                     ("repeats.py", "_all_walk"), ("repeats.py", "capture")}  # T-6388: the project names and the tasks filed from transcripts go to the repo
 FIXED_LINE = "the private-term list exists but cannot be read"
 # (file, function) of a strict read under an except that goes on without a `raise`; each reviewed (T-4804):
 REVIEWED_CARRY_ON = {
@@ -158,7 +159,8 @@ REVIEWED_CARRY_ON = {
     ("profile.py", "leaks"),            # the unreadable list is its own leak kind, never a clean scan
     ("profile.py", "unreadable"),       # returns True: the callers withhold
     ("readme.py", "_route"),            # records a distinct 'private_list: unreadable' status and writes nothing
-    ("readme.py", "check"),             # a check, not a write: flags the file 'not scanned'
+    ("readme.py", "shots"),             # T-6692: the records file is not written, a note says why (sampo doctor); the shots stand
+    ("readme.py", "check"),            # a check, not a write: flags the file 'not scanned'
     ("release.py", "_private_hits"),    # _err(...) raises the refusal; nothing is pushed
     ("release.py", "private_lines"),    # a local diagnostic (line numbers): {} without the list
     ("train.py", "_run"),               # prints one fixed note; every lane is then held by the merge scan

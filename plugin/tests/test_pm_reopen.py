@@ -436,7 +436,12 @@ class AncestorExitCodes(ForemanTestCase):
         ("sampo/lanepilot.py", "fix_delta_base"): "0 returns the prior base, any code but 1 returns None: no delta base",
         ("sampo/lanes.py", "ancestor"): "focus: a code outside (0, 1) raises, nothing is focused",
         ("sampo/reverify.py", "scan"): "124 and 127 retry next time, 0 reads the range, 1 and 128 read none",
+        # the code is assigned to r and compared on the next two lines: 0 is landed, 1 falls to the merged-in-HEAD check,
+        # any other code returns False (not known landed, so served)
+        ("sampo/pilotsig.py", "settled"): "0 returns True, 1 asks the merged-in-HEAD check, any other code is not known landed",
         # the failure lands on the side that keeps or refuses; none reopens, closes or removes anything on a git fault
+        # `!= 0` refuses the pin on any code but 0: 1 (off trunk) and git's faults (124, 127, 128) alike; it pins nothing on a fault
+        ("sampo/control.py", "main"): "only 0 pins a commit: a fault refuses like 'not on trunk', nothing is pinned",
         ("sampo/cli.py", "_merged_lane_tip"): "a fault returns None: the lane reads as unmerged, nothing is diffed or closed",
         ("sampo/cli.py", "_lane_merge"): "read-only diff bounds for a display: a fault diffs from the first parent instead",
         ("sampo/headroom.py", "raised"): "a fault drops the cached range and rescans by --since: slower, the same answer",

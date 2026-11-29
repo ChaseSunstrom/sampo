@@ -695,6 +695,7 @@ NOT_RUN = {
     "exam run": "a run's id",
     "exam lang": "a comma list of language names",
     "exam kind": "a comma list of scenario kinds",
+    "exam model": "a model name, passed as the claude child's --model argv (ideas.child_cmd, no shell): a name, never a command",
     "exam agent": "an arm's name: oracle, empty, finders, foreman, plain, genesis",
     "ideas seen": "an earlier ideas.md, read as text",
     "code request": "the request is the model's prompt: the walk reaches it through the run object its proof runs on",

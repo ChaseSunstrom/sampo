@@ -3289,6 +3289,18 @@ class PluginChanges(GuardCase):
             ("fm night --inst", "plugin"),
             ("fm night --stage --watch-ci", None),
             ("fm night --uninstall", None),
+            ("fm run --service on --max 3", "plugin"),  # T-7822: an enabled unit that runs the queue unattended
+            ("sampo run --max 3 --service=on", "plugin"),
+            ("fm run --serv on", "plugin"),  # argparse's abbreviation
+            ("fm -p proj run --service on", "plugin"),
+            ("fm run --service", "plugin"),  # no value: never read as off
+            ("fm run --service off", None),
+            ("fm run --service=status", None),
+            ("fm run --max 3", None),
+            ("fm run --max $N", "system"),  # a shell-filled word may split into --service: refused, the value typed literally
+            ("fm run --max=$N", "system"),
+            ("fm run $N", "system"),
+            ("fm run --service=$S", "system"),
             ("fm night --tick", None),
             ("claude plugin list --json", None),
             ("claude plugin details x@y", None),

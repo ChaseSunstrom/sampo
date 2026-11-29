@@ -87,29 +87,51 @@ def unit_text(p, mode):
 
 def _path_env():
     """This shell's PATH for a unit's Environment= line: no control characters, % and \\ and \" escaped."""
-    path = ":".join(d for d in os.environ.get("PATH", "").split(":") if not re.search(r"[\x00-\x1f]", d))
+    # only absolute folders: an empty or relative entry (., bin) would resolve against the unit's WorkingDirectory, the
+    # project root, so a cloned repo's ./fm or ./git would run at every start (T-7822 adversary review)
+    path = ":".join(d for d in os.environ.get("PATH", "").split(":")
+                    if os.path.isabs(d) and not re.search(r"[\x00-\x1f]", d))
     return path.replace("\\", "\\\\").replace('"', '\\"').replace("%", "%%")
 
 
 def _systemctl(*args, check=True):
+    """systemctl --user ARGS. check=False is best effort: with no systemctl to run (macOS, a container) it answers as a
+    failed call (127, nothing printed) instead of raising, so status, off and uninstall still finish (T-7822 edge review)."""
     try:
         r = subprocess.run(["systemctl", "--user", *args], capture_output=True, text=True, timeout=60)
     except (OSError, subprocess.SubprocessError) as e:
+        if not check:
+            return subprocess.CompletedProcess(["systemctl", "--user", *args], 127, "", str(e))
         raise c.PolicyError(f"fm serve needs systemd --user: {e}")
     if check and r.returncode != 0:
         raise c.PolicyError(f"systemctl --user {' '.join(args)} failed: {(r.stderr or r.stdout).strip()[:300]}")
     return r
 
 
-def units():
-    """{slug: unit path} for the units fm serve wrote."""
+def _fragment(name, default):
+    """Where systemd loaded this unit from (its XDG_CONFIG_HOME may differ from this shell's), else default."""
+    frag = _systemctl("show", "-p", "FragmentPath", "--value", name, check=False).stdout.strip()
+    return frag if frag and os.path.isfile(frag) else default
+
+
+def _listed(pattern):
+    """The unit file names systemd lists for this glob: [] when it can't be asked (no systemctl, a failed call)."""
+    listed = _systemctl("list-unit-files", "--no-legend", "--plain", pattern, check=False)
+    return [line.split()[0] for line in listed.stdout.splitlines() if line.split()] if listed.returncode == 0 else []
+
+
+def units(ask_systemd=False):
+    """{slug: unit path} for the units fm serve wrote. ask_systemd (fm uninstall) also takes the ones systemd has loaded
+    from elsewhere (written under another XDG_CONFIG_HOME): the same lookup as the run units' (f-7175a229)."""
     out = {}
     d = unit_dir()
-    for f in sorted(os.listdir(d)) if os.path.isdir(d) else []:
+    here = set(os.listdir(d)) if os.path.isdir(d) else set()
+    for f in sorted(here | set(_listed("foreman-serve-*.service") if ask_systemd else [])):
         m = re.fullmatch(r"foreman-serve-(.+)\.service", f)
-        text = _read(os.path.join(d, f)) or ""
+        path = os.path.join(d, f) if f in here else _fragment(f, os.path.join(d, f))
+        text = _read(path) or ""
         if m and MARK in text and f"\n{HOME_TAG}{c.foreman_home()}\n" in text:
-            out[m.group(1)] = os.path.join(d, f)
+            out[m.group(1)] = path
     return out
 
 
@@ -168,7 +190,7 @@ def _linger():
     return _loginctl("show-user", user, "-p", "Linger", "--value") == "yes"
 
 
-def stop(slug):
+def stop(slug, ask_systemd=False):
     """Stop and remove one unit and put the project's autonomy and drive back. Returns what it did."""
     done = []  # settings back first: a caller inside the unit stops with it (T-1821)
     p = c.project_by_slug(slug)
@@ -182,7 +204,7 @@ def stop(slug):
                 c.log_event(p, "serve_stop", data={"unit": unit_name(slug)})
                 c.regen_views(p)
                 done.append(f"{slug}: autonomy {meta['autonomy']}, drive {'on' if meta['drive'] else 'off'} again")
-    path = units().get(slug)
+    path = units(ask_systemd).get(slug)
     if path:
         _systemctl("disable", "--now", unit_name(slug), check=False)
         os.remove(path)
@@ -191,8 +213,8 @@ def stop(slug):
     return done
 
 
-def stop_all():
-    return [line for slug in units() for line in stop(slug)]
+def stop_all(ask_systemd=False):
+    return [line for slug in units(ask_systemd) for line in stop(slug, ask_systemd)]
 
 
 def panic_stop():
@@ -326,14 +348,20 @@ def run_unit_name(slug):
     return f"foreman-run-{slug}.service"
 
 
-def run_units():
-    """{slug: unit path} for the run units fm run --service wrote for this install."""
-    out = {}
+def run_units(ask_systemd=False):
+    """{slug: unit path} for the run units fm run --service wrote for this install. ask_systemd also takes
+    the ones systemd has loaded from elsewhere (written under another XDG_CONFIG_HOME): the same lookup as off's."""
     d = unit_dir()
-    for f in sorted(os.listdir(d)) if os.path.isdir(d) else []:
+    here = set(os.listdir(d)) if os.path.isdir(d) else set()
+    names = here | set(_listed("foreman-run-*.service") if ask_systemd else [])
+    out = {}
+    for f in sorted(names):
         m = re.fullmatch(r"foreman-run-(.+)\.service", f)
-        if m and _run_unit_ours(_read(os.path.join(d, f))):
-            out[m.group(1)] = os.path.join(d, f)
+        if not m:
+            continue
+        path = os.path.join(d, f) if f in here else _run_unit_path(m.group(1))
+        if _run_unit_ours(_read(path)):
+            out[m.group(1)] = path
     return out
 
 
@@ -349,6 +377,8 @@ def _run_unit_text(p, flags):
         raise c.PolicyError(f"fm run --service can't run in a path with control characters: {p.root!r}")
     if any(re.search(r"[\x00-\x1f]", f) for f in flags):  # a newline in a flag would add a unit directive
         raise c.PolicyError(f"fm run --service: the options can't contain control characters: {flags!r}")
+    if "--no-sandbox" in flags:  # adversary review: an unattended unit that runs with the sandbox off is never written
+        raise c.PolicyError("fm run --service can't take --no-sandbox: an unattended queue runs under the sandbox setting")
     if not shutil.which("fm", path=os.environ.get("PATH", "")):  # env finds it there at every start, so refuse now
         raise c.PolicyError("fm run --service needs fm on this shell's PATH: the unit finds it there at every start")
     exe = [shutil.which("env") or "/usr/bin/env", "fm", "run", *flags, "-p", p.slug]  # as fm serve's claude: no checkout pinned
@@ -370,8 +400,34 @@ def _run_unit_state(slug):
     return _systemctl("is-active", run_unit_name(slug), check=False).stdout.strip() or "inactive"
 
 
+def _run_unit_loaded(name):
+    """Whether systemd still holds the unit loaded: its file may be gone (deleted by hand) while it runs (T-7822 edge review)."""
+    return _systemctl("show", "-p", "LoadState", "--value", name, check=False).stdout.strip() == "loaded"
+
+
 def _run_unit_ours(text):
     return bool(text) and RUN_MARK in text and f"\n{HOME_TAG}{c.foreman_home()}\n" in text
+
+
+def _run_flags(argv=None):
+    """The fm run options as typed after `run`, minus --service and its value: the unit runs the queue, not the switch.
+    Global options (-p SLUG) come before the verb, so the verb is the first word that isn't one of them. The words are
+    the ones cli.main parsed (an in-process call's too), not this process's sys.argv (T-7822 edge review)."""
+    from sampo import cli
+    argv, i = list(argv if argv is not None else cli._ARGV), 0
+    while i < len(argv) and argv[i].startswith("-"):
+        i += 2 if argv[i] in ("-p", "--project") else 1
+    toks = argv[i + 1:] if i < len(argv) and argv[i] == "run" else []
+    out, i = [], 0
+    while i < len(toks):
+        if toks[i] == "--service":
+            i += 2 if i + 1 < len(toks) and toks[i + 1] in ("on", "off", "status") else 1
+        elif toks[i].startswith("--service="):
+            i += 1
+        else:
+            out.append(toks[i])
+            i += 1
+    return out
 
 
 def run_service_on(p, flags):
@@ -416,8 +472,7 @@ def _run_unit_path(slug):
     path = os.path.join(unit_dir(), name)
     if os.path.exists(path):
         return path
-    frag = _systemctl("show", "-p", "FragmentPath", "--value", name, check=False).stdout.strip()
-    return frag if frag and os.path.isfile(frag) else path
+    return _fragment(name, path)
 
 
 def run_service_off(p):
@@ -425,15 +480,49 @@ def run_service_off(p):
     from sampo import cli
     name, path = run_unit_name(p.slug), _run_unit_path(p.slug)
     if not os.path.exists(path):
-        return []
-    if not _run_unit_ours(_read(path)):
+        if not _run_unit_loaded(name):  # its file deleted by hand while systemd still runs it: stop and disable that unit too
+            return []
+    elif not _run_unit_ours(_read(path)):
         raise cli.UsageError(f"{path} is another Sampo install's unit: it is left alone")
-    _systemctl("disable", "--now", name, check=False)
-    os.remove(path)
-    _systemctl("daemon-reload", check=False)
+    _remove_run_units({p.slug: path})
     with c.lock(p.dir):
         c.log_event(p, "run_service_off", data={"unit": name})
     return [f"stopped and removed {name}"]
+
+
+def _remove_run_units(found):
+    """Stop, disable and remove each {slug: path} run unit, then one daemon-reload: off's and uninstall's one sequence."""
+    for slug, path in found.items():
+        _systemctl("disable", "--now", run_unit_name(slug), check=False)
+        if os.path.exists(path):
+            os.remove(path)
+    if found:
+        _systemctl("daemon-reload", check=False)
+
+
+def cmd_run_service(args, p):
+    """fm run --service [on|off|status] (T-7051)."""
+    name, action = run_unit_name(p.slug), args.service
+    if action == "status":
+        path = _run_unit_path(p.slug)
+        there = os.path.exists(path) or _run_unit_loaded(name)
+        state = _run_unit_state(p.slug) if there else "absent"
+        enabled = (_systemctl("is-enabled", name, check=False).stdout.strip() or "disabled") if there else "absent"
+        if getattr(args, "json", False):
+            return print(json.dumps({"unit": name, "path": path if there else None, "state": state, "enabled": enabled}))
+        if not there:
+            return print(f"No run unit for {p.slug}: fm run --service on makes one")
+        return print(f"{name}: {state}, {enabled}")
+    if action == "off":
+        return print("\n".join(run_service_off(p)) or f"No run unit for {p.slug}.")
+    if c.panicked():
+        raise c.PolicyError(c.PAUSED)
+    lingering = run_service_on(p, _run_flags())
+    print(f"Queue runner for {p.root}: {name} runs fm run with these options, restarts on failure and comes back after a "
+          f"reboot.\n" + ("It survives logout and reboot (linger is on).\n" if lingering else
+                           "Warning: linger is off and couldn't be turned on, so the unit stops when you log out; an admin "
+                           f"can run `loginctl enable-linger {os.environ.get('USER') or os.getuid()}`.\n")
+          + f"Status: fm run --service status · Stop: fm run --service off")
 
 
 # ---------------------------------------------------------------- fm run
@@ -2601,6 +2690,10 @@ def cmd_run(args):
 def _cmd_run(args):
     from sampo import cli
     _check_run_args(args)
+    if getattr(args, "service", None):  # T-7051: the queue as an enabled user unit, instead of a run in this shell
+        if getattr(args, "all_projects", False):
+            raise cli.UsageError("--service works one project: drop --all-projects")
+        return cmd_run_service(args, cli.resolve(args))
     if getattr(args, "all_projects", False):  # T-1782
         return _run_all(args)
     _inhibit()
