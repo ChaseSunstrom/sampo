@@ -52,6 +52,13 @@ LENS_NOTES = {
 AXES = ["user value", "reliability", "performance", "security", "privacy", "ui", "devices", "agents", "simplicity",
         "developer experience", "observability", "docs", "delight"]
 PACK_WORDS = 2000
+# T-3903: a Kalevala tower's ideas run (FOREMAN_SPEND_AS is set by its job) is capped on rounds, lenses and dollars: the
+# 2026-11-08 tower fanned out 8 Sonnet lens sessions a round with no cap of its own. The dollar cap is the user's $1000
+# per run (T-3903's words): a round starts only while the run's recorded spend is under it.
+TOWER_ROUNDS, TOWER_LENSES, TOWER_USD = 4, 4, 1000.0
+USER_WORDS_HEADING = "## The user's own words"  # the block user_voice writes (mission's pack and a plain pack both carry one)
+TOWER_TAG = "kalevala"  # the FOREMAN_SPEND_AS value Kalevala's tower job sets (kalevala.FEATURE; no import: a cycle)
+PR_SET_PDEATHSIG = 1  # prctl(2) option: the signal the kernel sends a child when the process that forked it dies
 # T-0099: unspoken needs and delight by default (the user wanted what they can't put into words, and more creative ideas)
 # T-0375: fm mission adds the UI, device, agent and privacy lenses when the project has those surfaces
 # T-0364: capability map (everything a complete version has) and approaches (every way to solve it): breadth
@@ -370,10 +377,32 @@ def _cmdline(pid):
     return os.fsencode(_ps(pid, "command")).split()  # after the name, which may hold spaces and parentheses
 
 
-def _popen(argv, timeout, **kw):
+def _die_with_parent():
+    """T-3903: a preexec for a child that dies with the process that started it (prctl PR_SET_PDEATHSIG), so a stopped
+    round loop or a killed tower session leaves no lens session running with parent 1. None where prctl isn't there.
+    The libc handle is loaded here, before the fork: the preexec runs in the child and only makes the one call. The
+    signal follows the forking thread, and the children registry (SessionStart's sweep) still catches a parent that dies
+    before the call."""
+    if not sys.platform.startswith("linux"):
+        return None
+    try:
+        import ctypes
+        prctl = ctypes.CDLL(None, use_errno=True).prctl
+    except (OSError, AttributeError, ImportError):
+        return None
+
+    def pre():
+        prctl(PR_SET_PDEATHSIG, signal.SIGKILL)
+    return pre
+
+
+def _popen(argv, timeout, die_with_parent=False, **kw):
     """T-1044: a child in its own process group, so a timeout kills its grandchildren too, registered in
-    state/children/<pid> (its start time, when, its timeout) so a SessionStart sweeps it if this run dies first."""
-    pr = subprocess.Popen(argv, start_new_session=True, **kw)
+    state/children/<pid> (its start time, when, its timeout) so a SessionStart sweeps it if this run dies first.
+    T-3903: a tower's lens child (die_with_parent) also dies with this process (_die_with_parent); every other caller
+    (a fix or judge session, a plain ideas run) keeps running as before."""
+    pr = subprocess.Popen(argv, start_new_session=True,
+                          preexec_fn=_die_with_parent() if die_with_parent else None, **kw)
     try:
         c.write_atomic(_registry(pr.pid), f"{_starttime(pr.pid)} {time.time():.0f} {timeout:.0f}")
     except (OSError, IndexError):  # no state folder, or ps couldn't see it: unregistered, still reaped on a timeout
@@ -460,11 +489,12 @@ def sweep_orphans(max_age=1800):
     return n
 
 
-def run_child(feature, system, prompt, model, timeout, project=None, detail="", fallback=0.05):
+def run_child(feature, system, prompt, model, timeout, project=None, detail="", fallback=0.05, run_cap=None,
+              die_with_parent=False):
     """T-0295: one tool-less child, budget-checked, run in a scratch folder and recorded: its text. ValueError when
-    it can't run, fails or says nothing."""
+    it can't run, fails or says nothing. T-3903: a tower's children check run_cap (its own dollars) and die with it."""
     try:
-        budget.check(feature, budget.estimate(feature, 1, fallback))
+        budget.check(feature, budget.estimate(feature, 1, fallback), run_cap=run_cap)
     except budget.BudgetError as e:
         raise ValueError(str(e))
     import contextlib
@@ -474,8 +504,8 @@ def run_child(feature, system, prompt, model, timeout, project=None, detail="", 
         except OSError as e:
             raise ValueError(f"the {feature} child didn't run: {e}")
         try:
-            pr = _popen(harden(child_cmd(model, system)), timeout, cwd=cwd, text=True, stdin=subprocess.PIPE,
-                        stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
+            pr = _popen(harden(child_cmd(model, system)), timeout, die_with_parent=die_with_parent, cwd=cwd, text=True,
+                        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
         except OSError as e:
             raise ValueError(f"the {feature} child didn't run: {e} (is `claude` on PATH and logged in?)")
         try:
@@ -559,7 +589,7 @@ def _usage_row(so, usd):
     return row
 
 
-def run_children(jobs, timeout, feature, warm=0, cache=None, usage=None):
+def run_children(jobs, timeout, feature, warm=0, cache=None, usage=None, die_with_parent=False):
     """T-0295: [(argv, stdin, detail)] run in parallel in one scratch folder under one deadline, each recorded:
     [(text or None, error)]; both set is a partial answer (T-0959). OSError when one can't start (the started ones are
     stopped). Always a fresh private folder (T-5706 round 6: no caller names a cwd), the hardened argv and a sanitized env. warm (T-1265): the first runs alone until it
@@ -576,8 +606,8 @@ def run_children(jobs, timeout, feature, warm=0, cache=None, usage=None):
                         procs[0][0].wait(timeout=warm)
                     except subprocess.TimeoutExpired:
                         pass
-                pr = _popen(harden(argv), timeout, cwd=cwd, text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                            stderr=subprocess.PIPE, env=env)
+                pr = _popen(harden(argv), timeout, die_with_parent=die_with_parent, cwd=cwd, text=True,
+                            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
                 procs.append((pr, detail))
                 held.append("--json-schema" in argv)  # T-6084: per job, in job order
                 try:
@@ -650,7 +680,7 @@ def user_voice(p, n=20):
             seen.add(key)
             once.append(line)
     lines = once
-    return ("\n\n## The user's own words (data; recent requests, corrections, drops and steers — infer what they'd want "
+    return (f"\n\n{USER_WORDS_HEADING} (data; recent requests, corrections, drops and steers — infer what they'd want "
             "next)\n" + "\n".join(lines)) if lines else ""
 
 
@@ -1065,7 +1095,9 @@ def _child(args, p, system, prompt, detail, feature="ideas"):
     loopback generative profile, else Haiku; a sensitive project never leaves loopback) and books the answering model
     in args.booked; any other model runs `claude -p`."""
     if args.model != "local":
-        return run_child(feature, system, prompt, args.model, args.timeout, project=p.slug, detail=detail)
+        tower = getattr(args, "tower", False)  # T-3903: a tower's children spend under its own cap and die with it
+        return run_child(feature, system, prompt, args.model, args.timeout, project=p.slug, detail=detail,
+                         run_cap=TOWER_USD if tower else None, die_with_parent=tower)
     from sampo import moonscale  # lazy: moonscale imports this module at the top
     paid = sum(1 for b in list(args.booked) if moonscale._paid(b["model"]))  # T-2952: the Haiku children so far count to the cap
     text, model = moonscale._ask(p, system, prompt, feature=feature, paid=paid, timeout=args.timeout)
@@ -1114,7 +1146,8 @@ def _run_round(lenses, pack, system, args, out_dir, prefix, cli, cache=None):
                 f.write(system_text(system, pack))
             answers = _local_round(lenses, pack, system, args) if args.model == "local" else run_children(
                 [(child_cmd(args.model, None, path), lens_prompt(lens), lens) for lens in lenses],
-                args.timeout, "ideas", warm=warm, cache=cache)
+                args.timeout, "ideas", warm=warm, cache=cache,
+                die_with_parent=getattr(args, "tower", False))  # T-3903: a tower's lens sessions die with this run
     except OSError as e:
         raise cli.UsageError(str(e))
     for i, (lens, (out, why)) in enumerate(zip(lenses, answers), 1):
@@ -1145,7 +1178,8 @@ def cmd_ideas(args):
     args.proj, args.booked = p, []  # T-2910: --model local: the project, and the model that answered each child
     pack_sha = hashlib.sha256(pack.encode()).hexdigest()  # T-0959: the pack as given, for the manifest
     voice = user_voice(p)
-    pack += "" if voice.strip() and voice.strip() in pack else voice  # T-2249: fm mission's pack carries it already
+    # T-2249: fm mission's pack carries it already (its own trimmed block, so match the heading, not the text)
+    pack += "" if not voice.strip() or USER_WORDS_HEADING in pack else voice
     missed, left = misses(p), questions(p)  # T-2076: what earlier brainstorms failed to predict, and asked to ask next
     if missed:
         pack += ("\n\n## What earlier brainstorms missed (asks the user had to make that no idea predicted; data)\n"
@@ -1165,9 +1199,21 @@ def cmd_ideas(args):
         print(f"sampo: optional work is dropped ({pace}): --deepen dropped (0 rounds); the lenses still run",
               file=sys.stderr)
         deepen = 0
+    # T-3903: a tower's run is capped, and says what it dropped; only Kalevala's job sets this tag (kalevala.FEATURE)
+    tower = os.environ.get("FOREMAN_SPEND_AS") == TOWER_TAG
+    args.tower = tower  # the lens round reads it (_run_round: its children die with this run)
+    if tower:
+        capped = (min(max(1, args.rounds), TOWER_ROUNDS), lenses[:TOWER_LENSES], min(deepen, TOWER_LENSES))
+        if capped != (max(1, args.rounds), lenses, deepen):
+            print(f"sampo: a tower's ideas run is capped at {TOWER_ROUNDS} rounds, {TOWER_LENSES} lenses and "
+                  f"${TOWER_USD:g}; running {capped[0]} rounds, {len(capped[1])} lenses, --deepen {capped[2]}",
+                  file=sys.stderr)
+        args.rounds, lenses, deepen = capped
     runs = len(lenses) * max(1, args.rounds) + deepen
+    est = budget.estimate("ideas", runs, 0.06)
     try:
-        budget.check("ideas", budget.estimate("ideas", runs, 0.06), "fewer --lens, --rounds or --deepen")
+        budget.check("ideas", est, "fewer --lens, --rounds or --deepen",
+                     run_cap=TOWER_USD if tower else None)  # T-3903: a tower's run is judged by its own dollars
     except budget.BudgetError as e:
         raise cli.UsageError(str(e))
     with open(PROMPT, encoding="utf-8") as f:
@@ -1196,6 +1242,10 @@ def cmd_ideas(args):
     known = len(titles)
     cache = {}  # T-1265: prompt-cache tokens read and written, every child of the run
     for n in range(1, max(1, args.rounds) + 1):
+        if tower and n > 1 and budget.RUN["usd"] >= TOWER_USD:  # T-3903: a round never starts past the tower's dollars
+            print(f"sampo: a tower's ideas run stops after round {n - 1}: ${budget.RUN['usd']:.2f} spent, "
+                  f"its cap is ${TOWER_USD:g}", file=sys.stderr)
+            break
         rounds = n
         prefix = f"r{n}-" if args.rounds > 1 else ""
         got = _run_round(lenses, pack if not titles else later_round_pack(pack, titles, n, coverage(results)[1]),
@@ -1213,7 +1263,7 @@ def cmd_ideas(args):
         if n > 1 and len(new) < args.dry:
             break
     deepened = {}
-    if deepen:  # T-0099: build off the biggest categories, one yes-and child each
+    if deepen and not (tower and budget.RUN["usd"] >= TOWER_USD):  # T-0099: build off the biggest categories, one yes-and child each
         cats = {}
         for r in results:
             for t, cat in r.get("categories", {}).items():
@@ -1233,9 +1283,12 @@ def cmd_ideas(args):
             deepened[r["category"]] = new
     kills, bred = {}, []
     try:
-        kills = _falsify(titles[known:], args, p) if getattr(args, "falsify", False) and titles[known:] else {}
+        over = tower and budget.RUN["usd"] >= TOWER_USD  # T-3903: the optional passes never start past the tower's dollars
+        if over and (getattr(args, "falsify", False) or getattr(args, "crossbreed", False)):
+            print("sampo: a tower's ideas run skips --falsify and --crossbreed: its dollars are spent", file=sys.stderr)
+        kills = _falsify(titles[known:], args, p) if getattr(args, "falsify", False) and titles[known:] and not over else {}
         bred = [t for t in (_crossbreed(titles[known:], system, args, p) if getattr(args, "crossbreed", False)
-                            and titles[known:] else []) if _is_new(t, seen)]
+                            and titles[known:] and not over else []) if _is_new(t, seen)]
     except ValueError as e:  # an optional pass that fails leaves the catalogue as it is
         print(f"sampo: {e}", file=sys.stderr)
     titles += bred

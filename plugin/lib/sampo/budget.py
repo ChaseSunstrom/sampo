@@ -471,9 +471,12 @@ def effective(p=None):
     return cur, high
 
 
-def check(feature, est, smaller=""):
-    """Raise BudgetError when a command estimated at `est` USD would pass the per-command cap or today's."""
+def check(feature, est, smaller="", run_cap=None):
+    """Raise BudgetError when a command estimated at `est` USD would pass the per-command cap or today's. run_cap (T-3903):
+    a tower's own per-run cap, which replaces the per-command one for its children (today's cap still applies)."""
     cur, high = effective()
+    if run_cap is not None:
+        cur = dict(cur, run=run_cap / 2 if high else run_cap)  # halved with the rest when usage runs high
     usd, _ = spent()
     why = f" (halved: {high})" if high else ""
     hint = f"; {smaller}" if smaller else ""

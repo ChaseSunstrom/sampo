@@ -77,7 +77,14 @@ def pillars(found):
     return out
 
 
-def _readme(root, words=250):
+# T-3979: each pack section's cap, so the pack stays under sideas.PACK_WORDS (the 4,700-5,000-word packs of T-1331 and
+# T-1382 paid for every lens and round): the README's first words, the newest commits and open work, the steers, the
+# user's own words. compose() fails loud when the capped pack is still over the target.
+README_WORDS, COMMITS, OPEN_WORK, STEERS, VOICE = 120, 5, 15, 20, 8
+MAPPED_WORDS, COMMIT_CHARS, SURFACE_CHARS = 150, 110, 200  # T-6696: the mapped block, commit lines, surfaces line too
+
+
+def _readme(root, words=README_WORDS):
     for name in ("README.md", "README.rst", "README.txt", "README"):
         try:
             with open(os.path.join(root, name), encoding="utf-8", errors="replace") as f:
@@ -94,19 +101,27 @@ def compose(p, request=""):
     chosen = lenses(found) + ["blind spots"] * bool(sideas.misses(p))  # T-2076
     briefs = c.load_briefs(p)
     open_work = [b for b in briefs if b.status not in c.CLOSED]
-    log = c._git(p.root, "log", "-10", "--format=%s")
+    log = [c.fit(line, COMMIT_CHARS) for line in c._git(p.root, "log", f"-{COMMITS}", "--format=%s").splitlines() if line.strip()]
     try:
-        mapped = smap.compact(p, 600) or ""
+        mapped = " ".join((smap.compact(p, 600) or "").split()[:MAPPED_WORDS])
     except Exception:
         mapped = ""
+    rules = c.standing_rules(p)
     pack = "\n".join(
         [f"# Context pack — {os.path.basename(p.root)}", "", "## The request", request or "(none given: improve the "
          "project in every way that matters to its user)", "", "## The project", _readme(p.root) or "(no README)", "",
-         f"Surfaces: {', '.join(found) or 'library or CLI'}", mapped, "", "## Recent commits", log.strip(), "",
-         "## Open work", *[f"- {b.id} {b.type} {b.tier} {b.status}: {c.fit(b.title, 110)}" for b in open_work[:40]],
+         c.fit(f"Surfaces: {', '.join(found) or 'library or CLI'}", SURFACE_CHARS), mapped, "", "## Recent commits",
+         *log, "",
+         "## Open work", *[f"- {b.id} {b.type} {b.tier} {b.status}: {c.fit(b.title, 110)}" for b in open_work[:OPEN_WORK]],
          "", "## The user's standing rules (steers)", "", "The user's steers, each still in force, as sessions recorded them "
-         "from the user's messages (T-2160):", "", *c.standing_rules(p)]
-    ) + sideas.user_voice(p)
+         "from the user's messages (T-2160):", "", *[c.fit(" ".join(r.split()), 300) for r in rules[:STEERS]],
+         *([f"- ({len(rules) - STEERS} more steers in the project's record)"] if len(rules) > STEERS else [])]
+    ) + sideas.user_voice(p, n=VOICE)
+    words = len(pack.split())
+    if words > sideas.PACK_WORDS:  # T-3979: fail loud past the target, never a silent 5,000-word pack
+        from sampo import cli
+        raise cli.UsageError(f"the mission pack is {words} words, over its {sideas.PACK_WORDS}-word target even trimmed: "
+                             "shorten the request, the README's first section, the open work or the standing rules")
     stamp = time.strftime("%Y%m%d-%H%M%S")
     folder = os.path.join(p.dir, "research")
     os.makedirs(folder, exist_ok=True)

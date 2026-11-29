@@ -122,6 +122,18 @@ class Ideas(Stubbed):
         manifest = json.loads(read_text(os.path.join(res["dir"], "manifest.json")))
         self.assertEqual(manifest["cache"], {"read": 200, "written": 100})
 
+    def test_a_mission_pack_with_its_trimmed_users_words_gets_no_second_block(self):  # T-6696: mission writes n=8
+        from sampo import core as c
+        from sampo import ideas
+        self.fm("task", "new", "make the totals add up", "--type", "FIX", "--tier", "S", "--ac", "ok :: true",
+                "--step", "s")
+        voice = ideas.user_voice(c.find_project(self.repo), n=8)
+        self.assertIn("make the totals add up", voice)
+        with open(self.pack, "a") as f:  # what fm mission writes (its trimmed block: not a substring of the n=20 one)
+            f.write(voice)
+        self.fm("ideas", "--pack", self.pack, "--lens", "delight", env=self.env)
+        self.assertEqual(self.calls()[0]["system"].count("## The user's own words"), 1)
+
     def test_a_pack_that_already_carries_the_users_words_gets_them_once(self):  # T-2249
         from sampo import core as c
         from sampo import ideas

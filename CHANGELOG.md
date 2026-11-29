@@ -20,6 +20,7 @@
 - FIX: the fill names the repo's own runners, takes loosely worded dissent, retries the cold read, and shares big files with passed heads (T-8057).
 - only evidence/prove flags that run nothing, with a number or id value, keep the reads-only waiver (--bench, --same, --run-file, abbreviations, command-shaped values void it) (T-8041).
 - A builder's return now registers its worktree as the task's lane when no edit did, so `lane accept` finds a resume that only fast-forwarded the kept branch (T-5864).
+- Tower sessions cap ideas runs at 4 rounds, 4 lenses and deepen 4, their lens children die with the process that started them (on Linux), and mission packs trim to fit 2,000 words (failing loud past it) (T-6696).
 - Trunk's known-red suite-hygiene and skill-route tests are green: selfcheck binds re, the rerun classes say why, the shadowing fail helper is renamed, dead live_subagents is gone, and a Next line the 400-character cap already cut now keeps its skill hint (T-5911).
 - A lane whose conflicts are pure insertions in any .py file (plugin/lib code too, mixed with test and map files) now merges in the train keeping both sides when the union compiles and repeats no top-level name, instead of parking for a resolver (T-5937).
 - fm shot lists the errors a page logged (console.error, uncaught exceptions, failed requests) with each screenshot, and how many past 50; --full is covered by its existing tests (T-6594).
