@@ -1512,9 +1512,9 @@ def _ran_green(p, b, tests, changed):
             d = _git(p.root, "diff", "--name-only", tree, now)
             holds[tree] = not d.returncode and not any(f in cover or f.startswith(dirs) for f in d.stdout.splitlines())
         if holds[tree]:
-            named |= set(m.group(1).split())
+            named |= c.runner_names(m.group(1))  # T-5862: only what a test runner was handed, not any word of the command
             last = tree
-    return last if last and all(t in named or os.path.basename(t).rsplit(".", 1)[0] in named for t in tests) else ""
+    return last if last and all(os.path.basename(t) in named or os.path.basename(t).rsplit(".", 1)[0] in named for t in tests) else ""
 
 
 MOVED = "the lane moved while merging: run it again"  # T-4756: its tip is not the one `lane merge` judged

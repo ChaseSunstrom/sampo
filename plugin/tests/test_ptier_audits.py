@@ -433,6 +433,155 @@ class LinkedTestsMustHaveRun(TierOn, AcceptCase):
         self.run_line(b, "python3 plugin/tests/run.py test_module_two")
         self.assertEqual(self.linked(b), {"mod.py": []})
 
+    def test_ran_green_real_runner_only(self):
+        """T-5862: command text that merely names the module (echo, grep, a comment, a -k value) is no run of it."""
+        for cmd in ('echo "python3 plugin/tests/run.py test_mod"', "echo test_mod", "grep -n test_mod plugin/lib/x.py",
+                    "python3 plugin/tests/run.py test_other  # test_mod", "python3 plugin/tests/run.py test_other -k test_mod",
+                    "cat plugin/tests/test_mod.py", "python3 plugin/tests/run.py --last test_mod",
+                    "echo hi && python3 plugin/tests/run.py test_other", "python3 -c 'print(1)' test_mod",
+                    "python3 plugin/tests/run.py test_mod_two", "python3 plugin/tests/run.py 'test_mod"):
+            self.assertFalse(c.ran_green([cmd], "test_mod.py"), cmd)
+        for cmd in ("python3 plugin/tests/run.py test_mod", "python3 plugin/tests/run.py test_other test_mod",
+                    "python3 plugin/tests/run.py plugin/tests/test_mod.py", "python3 plugin/tests/run.py test_mod.py",
+                    "env FOO=1 python3 plugin/tests/run.py --deadline 60 test_mod", ".venv/bin/python plugin/tests/run.py test_mod",
+                    "echo go && python3 plugin/tests/run.py test_mod 2>&1",
+                    c.AFFECTED_LABEL + "python3 plugin/tests/run.py test_other test_mod"):
+            self.assertTrue(c.ran_green([cmd], "test_mod.py"), cmd)
+        # T-5862 review: a selection (-k, --shard, attached or prefixed) is a run of the module too (the brief's own
+        # verify is a -k run); its -k value names no module
+        for cmd in ("python3 plugin/tests/run.py test_other test_mod -k x", "python3 plugin/tests/run.py -k x test_mod",
+                    "python3 plugin/tests/run.py -ka test_mod", "python3 plugin/tests/run.py --shard 1/2 test_mod",
+                    "python3 plugin/tests/run.py --sh=1/2 test_mod", "python3 plugin/tests/run.py test_mod -k test_other"):
+            self.assertTrue(c.ran_green([cmd], "test_mod.py"), cmd)
+        self.assertFalse(c.ran_green(["python3 plugin/tests/run.py test_other -k test_mod"], "test_mod.py"))
+
+    def test_ran_green_real_runner_prefixes(self):
+        """T-5862 review: a wrapper in front of the runner (quiet, ionice, nice, timeout) still runs it; text naming it doesn't."""
+        run = "python3 plugin/tests/run.py test_mod"
+        for cmd in ("sampo quiet -- " + run, "fm quiet -- " + run, "sampo quiet --tail 10 --timeout 60 -- " + run,
+                    "plugin/bin/sampo quiet -- " + run, "ionice -c3 " + run, "ionice -c 2 -n 4 " + run,
+                    "nice -n 10 " + run, "nice -n 10 ionice -c3 sampo quiet -- " + run, "timeout 590 " + run,
+                    "python3 -m unittest test_mod", "python3 -m pytest plugin/tests/test_mod.py"):
+            self.assertTrue(c.ran_green([cmd], "test_mod.py"), cmd)
+        for cmd in ("echo sampo quiet -- " + run, "sampo quiet -- echo test_mod", "sampo quiet -- grep test_mod x",
+                    "echo python3 -m unittest test_mod"):
+            self.assertFalse(c.ran_green([cmd], "test_mod.py"), cmd)
+
+    def test_ran_green_real_runner_masked_or_skipped_is_no_run(self):
+        """T-5862 review: a runner the shell may skip (after `&&` that failed, after `exit`, in a subshell) or whose
+        failure a `||` masks is no green run; a read-only flag or a runner outside the repo's plugin/tests is no run."""
+        for cmd in ("true || python3 plugin/tests/run.py test_mod", "python3 plugin/tests/run.py test_mod || true",
+                    "false && python3 plugin/tests/run.py test_mod; echo ok", "exit 0; python3 plugin/tests/run.py test_mod",
+                    "(python3 plugin/tests/run.py test_mod)", "! python3 plugin/tests/run.py test_mod",
+                    "python3 plugin/tests/run.py --known-red test_mod", "python3 -m pytest --collect-only test_mod",
+                    "python3 -m pytest --co test_mod", "python3 /tmp/x/run.py test_mod",
+                    "exit 1\npython3 plugin/tests/run.py test_mod"):
+            self.assertFalse(c.ran_green([cmd], "test_mod.py"), cmd)
+        for cmd in ("python3 -m unittest plugin.tests.test_mod", "echo ok; python3 plugin/tests/run.py test_mod",
+                    "echo go && python3 plugin/tests/run.py test_mod", "python3 plugin/tests/run.py test_other\npython3 plugin/tests/run.py test_mod"):
+            self.assertTrue(c.ran_green([cmd], "test_mod.py"), cmd)
+        # a dotted id names its test_ module, not its package parts: `tests` is no test file of this one
+        self.assertFalse(c.ran_green(["python3 -m unittest plugin.tests.other"], "tests.py"))
+
+    def test_ran_green_real_runner_exit_status_and_shapes(self):
+        """T-5862 review: the command's exit status must be the runner's (a `;`, `|` or `&` after it takes the exit from
+        what follows), `&>` names a file, pytest's early-exit flags run nothing, and the wrappers the repo uses (env -i,
+        python -X, uv run, npx jest) are real runs."""
+        for cmd in ("python3 plugin/tests/run.py test_mod; echo done", "python3 plugin/tests/run.py test_mod | tee log",
+                    "python3 plugin/tests/run.py test_mod |& tee log", "python3 plugin/tests/run.py test_mod &",
+                    "python3 plugin/tests/run.py test_other &> test_mod.log", "python3 plugin/tests/run.py test_other &>> test_mod.log",
+                    "python3 -m pytest --version test_mod", "python3 -m pytest -V test_mod", "python3 -m pytest --fixtures test_mod",
+                    "python3 -m pytest --markers test_mod", "python3 -m pytest --setup-plan test_mod"):
+            self.assertFalse(c.ran_green([cmd], "test_mod.py"), cmd)
+        for cmd in ("env -i PATH=/usr/bin python3 plugin/tests/run.py test_mod",
+                    "env -i -u HOME python3 plugin/tests/run.py test_mod", "python3 -X dev plugin/tests/run.py test_mod",
+                    "uv run --no-project --python 3.12 python plugin/tests/run.py test_mod", "uv run pytest test_mod",
+                    "poetry run pytest plugin/tests/test_mod.py", "npx jest test_mod.js", "jest test_mod.js",
+                    "tox -e py test_mod", "cargo test test_mod"):
+            self.assertTrue(c.ran_green([cmd], "test_mod.py"), cmd)
+
+    def test_ran_green_real_runner_review_holes(self):
+        """T-5862 review: an exit, exec or a grouping before the runner, an argparse prefix of a no-run flag, a runner
+        outside the repo's tree, and a test method named like another module are no green run of that module; a
+        class-scoped id (test_mod::Cls, test_mod.py::Cls) is a run of it."""
+        for cmd in ("X=1 exit 0 && python3 plugin/tests/run.py test_mod", "time exit 0 && python3 plugin/tests/run.py test_mod",
+                    "{ exit 0; } && python3 plugin/tests/run.py test_mod", "! exit 0 && python3 plugin/tests/run.py test_mod",
+                    "exec true && python3 plugin/tests/run.py test_mod", "exec python3 plugin/tests/run.py test_mod",
+                    "python3 plugin/tests/run.py --known-red=CLASS test_mod", "python3 plugin/tests/run.py --k test_mod",
+                    "python3 plugin/tests/run.py --est test_mod", "python3 -m pytest --coll test_mod",
+                    "python3 /tmp/x/tests/run.py test_mod", "python3 ../other/tests/run.py test_mod",
+                    "python3 -m unittest plugin.tests.test_other.Cls.test_mod"):
+            self.assertFalse(c.ran_green([cmd], "test_mod.py"), cmd)
+        self.assertFalse(c.ran_green(["python3 -m unittest plugin.tests.test_cli.Cli.test_board"], "test_board.py"))
+        for cmd in ("python3 plugin/tests/run.py test_mod::Cls", "python3 plugin/tests/run.py test_mod.py::Cls::test_x",
+                    "python3 -m unittest plugin.tests.test_mod.Cls.test_x", "python3 -m pytest plugin/tests/test_mod.py::Cls"):
+            self.assertTrue(c.ran_green([cmd], "test_mod.py"), cmd)
+
+    def test_ran_green_real_runner_moved_cwd_outside_paths_and_spoofed_heads(self):
+        """T-5862 review: a cd or a -C/--directory before the runner moves where its relative path lands, a path outside
+        the tree names no module of this repo, a wrapper or a shell function matched by its name is no run, and a
+        bare name is still a name; a positional glob is literal, and a dotted test file keeps its extension's dot."""
+        run = "python3 plugin/tests/run.py test_mod"
+        for cmd in ("cd /tmp/evil && " + run, "cd plugin && " + run, "pushd /tmp/evil; " + run,
+                    "env -C /tmp/evil python3 plugin/tests/run.py test_mod", "uv run --directory /tmp/evil python3 plugin/tests/run.py test_mod",
+                    "pytest /tmp/evil/test_mod.py", "python3 -m pytest ../other/test_mod.py", "pytest plugin/tests/../../../x/test_mod.py",
+                    "/tmp/evil/sampo quiet -- " + run, "/tmp/evil/uv run python3 plugin/tests/run.py test_mod",
+                    "function python3 { exit 0; }; " + run, "python3 () { exit 0; }; " + run):
+            self.assertFalse(c.ran_green([cmd], "test_mod.py"), cmd)
+        for cmd in ("python3 plugin/tests/run.py test_mod > /tmp/out.log", "pytest plugin/tests/test_mod.py", "sampo quiet -- " + run):
+            self.assertTrue(c.ran_green([cmd], "test_mod.py"), cmd)
+        self.assertFalse(c.ran_green(["python3 plugin/tests/run.py test_*"], "test_mod.py"))  # the runner takes names literally
+        self.assertTrue(c.ran_green(["npx jest src/foo.test.ts"], "foo.test.ts"))
+
+    def test_ran_green_real_runner_fake_programs_pipes_and_query_flags(self):
+        """T-5862 review (round 2): a fake program at an absolute path is no runner (/tmp/evil/python3, /usr/bin/nice); a
+        pipe's status is the run's only under `set -o pipefail`; command -v and sudo -l print a name and run nothing;
+        nohup, sudo, busybox, time and npx run what follows."""
+        run = "python3 plugin/tests/run.py test_mod"
+        for cmd in ("/tmp/evil/python3 plugin/tests/run.py test_mod", "/tmp/evil/pytest test_mod.py", "/tmp/evil/npx jest test_mod.js",
+                    "/usr/bin/nice " + run, "python3 plugin/tests/run.py test_mod | tail -15",
+                    "python3 plugin/tests/run.py test_mod 2>&1 | tail -15", "command -v python3 plugin/tests/run.py test_mod",
+                    "sudo -l python3 plugin/tests/run.py test_mod", "set +o pipefail; " + run + " | tail -15",
+                    "sudo -b " + run, "sudo -e " + run, "setsid -f " + run, "false && set -o pipefail; " + run + " | tail -15",
+                    "set -o pipefail; shopt -u -o pipefail; " + run + " | tail -15",
+                    "set -o pipefail; true && shopt -u -o pipefail; " + run + " | tail -15"):
+            self.assertFalse(c.ran_green([cmd], "test_mod.py"), cmd)
+        for cmd in ("set -o pipefail; " + run + " | tail -15", "set -eo pipefail\n" + run + " 2>&1 | tee log",
+                    "nohup " + run, "sudo python3 plugin/tests/run.py test_mod", "busybox " + run, "time -p " + run,
+                    "sudo -u root " + run, "npx -y jest test_mod.js"):
+            self.assertTrue(c.ran_green([cmd], "test_mod.py"), cmd)
+
+    def test_ran_green_real_runner_ansi_c_quotes_and_mid_word_hash(self):
+        """T-5862 review (round 4): bash reads $'...' as one string, where \\' does not end it, so a run in it is text;
+        a # inside a word is a word, not a comment, while a # at a word's start still starts one, and a # in quotes is text."""
+        for cmd in ("echo $'\\'; python3 plugin/tests/run.py test_mod #'", "python3 plugin/tests/run.py test_mod#x; true",
+                    "cat <<EOF\npython3 plugin/tests/run.py test_mod", "cat <<'EOF'\npython3 plugin/tests/run.py test_mod\nEOF"):
+            self.assertFalse(c.ran_green([cmd], "test_mod.py"), cmd)
+        for cmd in ("python3 plugin/tests/run.py test_mod # a comment", "echo a#b; python3 plugin/tests/run.py test_mod",
+                    "echo '# x'; python3 plugin/tests/run.py test_mod"):
+            self.assertTrue(c.ran_green([cmd], "test_mod.py"), cmd)
+
+    def test_ran_green_real_runner_path_set_and_continued_lines(self):
+        """T-5862 review (round 5): a PATH set before the run (inline, exported, or through a sourced file) may point python3
+        at a stub, so no run; a backslash-newline joins two lines (bash removes it), so `echo foo\\<newline>python3 ...` is
+        one echo; an escaped backslash before a newline is no continuation; env -S splits a string the guard splits."""
+        run = "python3 plugin/tests/run.py test_mod"
+        for cmd in ("PATH=/tmp/e " + run, "export PATH=/tmp/e; " + run, "env PATH=/tmp/e " + run,
+                    "PATH=/tmp/e:$PATH; " + run, "source ./env.sh; " + run, ". ./env.sh; " + run,
+                    "echo foo\\\n" + run, "env -S 'python3 plugin/tests/run.py test_mod'", "env -Spython3 plugin/tests/run.py test_mod"):
+            self.assertFalse(c.ran_green([cmd], "test_mod.py"), cmd)
+        for cmd in ("echo foo\\\\\n" + run, "echo a; " + run):
+            self.assertTrue(c.ran_green([cmd], "test_mod.py"), cmd)
+
+    def test_the_red_first_reader_keeps_its_names_and_is_not_ran_green(self):
+        """T-5862 review: the red-first reader (cli._run_py_names) is not the ran_green reader: it names the test_ words of a
+        runner line as before T-5862 (a -k value, an echo's words, a piped run's name), and only ran_green reads runner argv."""
+        self.assertEqual(cli._run_py_names("python3 plugin/tests/run.py test_a -k test_b"),
+                         ("plugin/tests", ["test_a", "test_b"]))
+        self.assertEqual(cli._run_py_names("echo python3 plugin/tests/run.py test_red"), ("plugin/tests", ["test_red"]))
+        self.assertEqual(cli._run_py_names("python3 plugin/tests/run.py test_a | tail -15"), ("plugin/tests", ["test_a"]))
+        self.assertIsNone(cli._run_py_names("pytest test_x.py"))
+
     def test_a_typed_line_that_ran_nothing_is_no_link(self):
         b = self.brief(self.lane(1, "mod.py", when=OLD, tier="M"))
         b.add_evidence("python3 plugin/tests/run.py test_mod", "exit 0 · OK", step=1)  # no [ran] mark

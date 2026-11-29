@@ -11523,12 +11523,241 @@ def green_run_cmds(b):
     return out
 
 
+_RUNNER_VALUE_OPTS = {"-j", "-k", "--load", "--timeout", "--deadline", "--shard", "--run-id", "--day"}  # -p's value is a name, read literally
+# flags that print or collect, not run (pytest's --version, -V, --fixtures, --markers, --setup-plan and --setup-only
+# exit 0 without a test body, --cache-show too); argparse takes any unique prefix of one (`--k` for --known-red)
+_RUNNER_NO_RUN = {"--last", "--held", "--estimate", "--known-red", "--collect-only", "--co", "-h", "--help",
+                  "--version", "-V", "--fixtures", "--fixtures-per-test", "--markers", "--setup-plan", "--setup-only",
+                  "--cache-show"}
+_RUNNER_SELECT = {"-k", "--shard"}  # a selection runs part of a module: its green counts (the brief's verify is one), its value names no module
+_RUNNER_QUERY = {"-v", "-V", "-l", "-h", "--list", "--help", "--version"}  # T-5862 review: before a runner, a wrapper's query (command -v, sudo -l) runs nothing
+# T-5862 review (round 3): a wrapper option that returns before the run ends (setsid -f, sudo -b) or edits instead of running (sudo -e)
+_WRAPPER_NO_WAIT = {"setsid": {"-f", "--fork"}, "sudo": {"-b", "--background", "-e", "--edit"}}
+_RUN_VALUE_OPTS = {"--python", "-p", "--with", "--project", "--directory", "--group", "--extra", "--env-file", "--index"}
+_NAMED_RUNNERS = ("jest", "vitest", "mocha", "tox", "nox")  # run the test files they are handed (npx and bunx take them too)
+_PYTHON_NAME = lazy(r"python[\d.]*(?:\.exe)?")
+# T-5862 review: a quoted run or an escaped char is text, so its ; & | ( ) are masked to control chars (shlex reads them
+# as words, not separators) and unmasked when a name is read
+_QUOTED = re.compile(r"""\$'(?:\\.|[^'\\])*'|'[^']*'|"(?:\\.|[^"\\])*"|\\.""", re.S)  # $'..' (ANSI-C): \' does not end it
+_TEXT_SEPS = str.maketrans(";&|()", "\x01\x02\x03\x04\x05")
+_SEP_TEXT = str.maketrans("\x01\x02\x03\x04\x05", ";&|()")
+_MID_HASH = re.compile(r"(?<=[^\s;&|()])#")  # a # inside a word is a word char for bash, not a comment (shlex reads it as one)
+
+
+def _pipefail_on(s):
+    """T-5862 review (round 3): whether the command `s` is a `set` that turns pipefail on: `set -o pipefail` or a short
+    cluster ending in o (`set -eo pipefail`). `set +o pipefail` turns it off, and a `--` ends the options."""
+    if s[:1] != ["set"] or "--" in s or any(w.startswith("+") for w in s[1:]):
+        return False
+    return any(s[j] == "pipefail" and re.fullmatch(r"-[A-Za-z]*o", s[j - 1]) for j in range(1, len(s)))
+
+
+def _skip_wrappers(seg):
+    """T-5862 review: the index in the argv `seg` past the wrappers that only run what follows: NAME=value, env [-i]
+    [-u NAME], uv / poetry / pipenv `run` [opts], `sampo quiet [--tail N] [--timeout N] [--]` (or `fm quiet`), and the
+    exec wrappers of fmguard's one table (_WRAPPER_SPEC: nice, ionice, timeout, time, sudo, nohup, npx …; exec is left
+    to the caller). A wrapper word is a bare name or in the tree (_tool_ok), so a fake /tmp/evil/nice is no wrapper,
+    and a word like `echo` is none, so what it prints is never read as a command."""
+    import fmguard  # plugin/lib, beside sampo/: the one table of exec wrappers (T-4859), read as the guard reads it
+    i, n = 0, len(seg)
+    while i < n:
+        t = seg[i]
+        w = os.path.basename(t) if _tool_ok(t) else ""
+        if re.fullmatch(r"[A-Za-z_]\w*=.*", t):
+            i += 1
+        elif w == "env":
+            i += 1
+            while i < n and seg[i].startswith("-") and seg[i] != "--":  # -i, -0, -v; -u NAME and -C DIR take a value
+                if seg[i].startswith(("-S", "--split-string")):
+                    return n  # -S splits its string into words: the guard splits them one way, this reader another: no run
+                i += 2 if seg[i] in ("-u", "-C") else 1
+        elif w in ("uv", "poetry", "pipenv") and i + 1 < n and seg[i + 1] == "run":
+            i += 2
+            while i < n and seg[i].startswith("-") and seg[i] != "--":
+                i += 2 if seg[i] in _RUN_VALUE_OPTS else 1
+        elif w in ("sampo", "fm") and i + 1 < n and seg[i + 1] == "quiet":
+            i += 2
+            while i + 1 < n and seg[i] in ("--tail", "--timeout"):
+                i += 2
+            if i < n and seg[i] == "--":
+                i += 1
+        elif fmguard._WRAPPER_SPEC.get(w, ("",))[0] in ("strip", "strip1") and w != "exec":
+            kind, valued = fmguard._WRAPPER_SPEC[w]
+            i += 1
+            while i < n and seg[i].startswith("-") and seg[i] != "--":
+                if seg[i] in _WRAPPER_NO_WAIT.get(w, ()):
+                    return n  # not waited for, or not run: no run after it
+                i += 2 if fmguard._opt_takes_next(seg[i], valued) else 1
+            if i < n and seg[i] == "--":
+                i += 1
+            if kind == "strip1" and i < n:  # timeout's duration, flock's lock file
+                i += 1
+        else:
+            break
+    return i
+
+
+def _head(seg):
+    """T-5862 review: the index in the argv `seg` of its command word: past the wrappers (_skip_wrappers) and the `{`
+    and `!` that only group or negate what follows (`{ exit 0; }`, `! exit 0`)."""
+    i = 0
+    while True:
+        j = i + _skip_wrappers(seg[i:])
+        if j < len(seg) and seg[j] in ("{", "!"):
+            i = j + 1
+        else:
+            return j
+
+
+def _opt_in(a, opts):
+    """T-5862 review: whether the argv word `a` is one of `opts`, given as `--opt=value` or as an argparse unique prefix
+    of a long one (`--k` for --known-red, `--est` for --estimate). A short `-k` also takes its value attached (`-kNAME`)."""
+    name = a.split("=", 1)[0]
+    return name in opts or (name.startswith("--") and len(name) > 2 and any(o.startswith(name) for o in opts if o.startswith("--")))
+
+
+def _in_tree(tok):
+    """T-5862 review: a path the repo owns: relative, with no `..` step (a bare name is in the tree too)."""
+    return not tok.startswith("/") and ".." not in tok.split("/")
+
+
+def _tool_ok(tok):
+    """T-5862 review: a wrapper word the repo owns: a bare name (found on PATH) or an in-tree path, so a fake
+    `/tmp/evil/sampo` is read as no wrapper."""
+    return os.path.basename(tok) == tok or _in_tree(tok)
+
+
+def _repo_runner(tok):
+    """T-5862 review: a runner path the repo owns: relative, with no `..` step, ending tests/run.py (an absolute or outside
+    path, a /tmp stub, is no run). A stub inside the tree still reads as the runner: its contents are not checked."""
+    return tok.endswith("tests/run.py") and _in_tree(tok)
+
+
+def _runner_modules(cmd, values=False):
+    """T-5862: the test names a command really hands a test runner (plugin/tests/run.py, python -m unittest or pytest,
+    or pytest itself): the NAME arguments of each such segment, minus the values of -k, --deadline and the like. Text
+    that only mentions a runner line (an echo's argument, a grep pattern, a comment, a quoted string) is no segment of
+    its own, so it yields nothing. A selection (-k, --shard) names its module, and its value names nothing unless
+    `values` is set, which the red-first reader uses: then its -k values are names too.
+    Reads the command with shlex (comments dropped, a newline is a `;`, `&&` `;` `|` split); an unparseable command
+    yields nothing. A `||`, a subshell, a function, a cd or a -C before a runner, an `exit`/`exec` before it, or a test
+    path outside the tree may keep it from running as the reader expects, so those read as no run."""
+    if re.search(r"(?<!<)<<(?!<)", cmd):  # a heredoc's body is text (or runs to the end when unterminated): no run is read
+        return []
+    cmd = cmd.replace("\n", " ; ")
+    try:
+        lex = shlex.shlex(cmd, posix=True, punctuation_chars=True)
+        lex.whitespace_split, lex.commenters = True, "#"
+        toks = list(lex)
+    except ValueError:
+        return []
+    segs, cur = [], []  # (words, the separator after them: `&&`, `;`, `&`, `|`, `|&`; None for the last)
+    for t in toks:
+        if t == "||" or "(" in t or ")" in t:  # a `||` can mask a failed run; a subshell or `name () {` may not run what it holds
+            return []
+        if t and not t.strip(";&|"):
+            segs.append((cur, t))
+            cur = []
+        else:
+            cur.append(t)
+    segs.append((cur, None))
+    if len(segs) > 1 and not cur and segs[-2][1] == ";":  # a trailing `;` ends nothing; a trailing `&` backgrounds it
+        segs.pop()
+        segs[-1] = (segs[-1][0], None)
+    # the command's exit status is its last chain's: a run before a `;`, `|` or `&` never sets it (T-5862 review);
+    # a pipe's status is its first failing command's once `set -o pipefail` ran before it, so a run piped to tail counts then
+    pf_at, plain = len(segs), True  # plain: every chain before this one ran by `;`, so a `false && set ...` may not have run
+    for k, (s, sep) in enumerate(segs):
+        if _pipefail_on(s):
+            if plain and sep in (";", "&&", None):
+                pf_at = k
+        elif any("pipefail" in w for w in s):  # any other mention (set +o, shopt -u -o) may turn it off: fail closed
+            pf_at = len(segs)
+        plain = plain and sep == ";"
+    cut = max((k for k, (_, sep) in enumerate(segs) if not (sep in ("&&", None) or (sep in ("|", "|&") and pf_at < k))),
+              default=-1)
+    if any(seg[_head(seg):_head(seg) + 1] == ["function"] for seg, _ in segs):  # a function may stand in for the runner: no run
+        return []
+    # a PATH set anywhere (inline, exported, in env) or a sourced file may point the runner's name at a stub: no run
+    if any("=" in w and w.split("=", 1)[0].endswith("PATH") for seg, _ in segs for w in seg) or any(
+            seg[_head(seg):_head(seg) + 1] in (["source"], ["."]) for seg, _ in segs):
+        return []
+    out = []
+    moved = False  # a cd, pushd, or a -C / --directory before a run moves where its relative path lands: no run after it
+    for k, (seg, _) in enumerate(segs):
+        i = _head(seg)
+        if i < len(seg) and os.path.basename(seg[i]) in ("exit", "return", "exec"):  # nothing after an exit or exec is known to run
+            break
+        if i < len(seg) and os.path.basename(seg[i]) in ("cd", "pushd", "popd"):
+            moved = True
+        moved = moved or any(a in ("-C", "--chdir", "--directory", "--cwd") or a.startswith(("--chdir=", "--directory=", "--cwd="))
+                             for a in seg[:i])
+        if moved or k <= cut or "!" in seg[:i] or any(a in _RUNNER_QUERY for a in seg[:i]):  # a negated run passes when it fails;
+            continue  # a wrapper's query flag (command -v, sudo -l) prints and runs nothing (T-5862 review)
+        prog = os.path.basename(seg[i]) if i < len(seg) and _tool_ok(seg[i]) else ""  # a fake /tmp/evil/python3 is no runner
+        if prog in ("pytest", "py.test"):
+            i += 1
+        elif _PYTHON_NAME.fullmatch(prog):
+            i += 1
+            while i < len(seg) and seg[i].startswith("-") and seg[i] != "-m":  # interpreter flags (-I, -u, -B; -X, -W take one)
+                i += 2 if seg[i] in ("-X", "-W") else 1
+            if i + 1 < len(seg) and seg[i] == "-m" and seg[i + 1] in ("unittest", "pytest"):
+                i += 2
+            elif i < len(seg) and _repo_runner(seg[i]):  # the repo's runner (cost.py reads it the same way)
+                i += 1
+            else:
+                continue
+        elif prog in _NAMED_RUNNERS:
+            i += 1
+        elif i + 1 < len(seg) and prog in ("npx", "bunx") and os.path.basename(seg[i + 1]) in _NAMED_RUNNERS:
+            i += 2
+        elif i + 1 < len(seg) and prog in ("go", "cargo") and seg[i + 1] == "test":
+            i += 2
+        else:
+            continue
+        args, skip, got, bad = seg[i:], False, [], False
+        if any(_opt_in(a, _RUNNER_NO_RUN) for a in args):
+            continue
+        for a in args:
+            if skip:
+                skip = False
+            elif (a in _RUNNER_VALUE_OPTS and not (values and a in _RUNNER_SELECT)) or re.fullmatch(r"&?[<>]+&?", a):  # an option's value; a redirect's target (&> too)
+                skip = True
+            elif not a.startswith("-") and not a.isdigit():  # a bare digit is a descriptor (2>&1)
+                bad = bad or not _in_tree(a)  # a test file outside the tree (`pytest /tmp/x/test_mod.py`) is no run of this repo's
+                got.append(a)
+        if not bad:
+            out.extend(got)
+    return out
+
+
 def ran_green(cmds, test):
-    """T-5715 review: whether one of the green run commands `cmds` names the test file `test` (its path or its module
-    name, as a whole word: test_mod is not test_module)."""
+    """T-5715 review: whether one of the green run commands `cmds` ran the test file `test` through the test runner
+    (T-5862: python3 plugin/tests/run.py NAME, or the affected label's command, with the test's path or module name as
+    an argument: test_mod is not test_module; an echo, grep or comment that only names it is no run)."""
     stem = os.path.basename(test).rsplit(".", 1)[0]
-    pat = re.compile(rf"(?<![\w-]){re.escape(stem)}(?![\w-])|{re.escape(test)}")
-    return any(pat.search(cmd) for cmd in cmds)
+    return any(stem in runner_names(cmd) for cmd in cmds)  # exact: tests/run.py takes a name literally, a glob names none
+
+
+def runner_names(cmd, values=False):
+    """T-5862 review: the module names (stem of each path, a `test_mod.Class.test` id or a `test_mod::Class` one cut to its
+    module) the command really hands a test runner, the affected and lock labels (and the older `fm` form of the affected
+    one) taken off first; the one reading ran_green and the train's probe skip share, so an echo naming a module is no
+    run of it. `values` keeps a selection's -k values too (see _runner_modules)."""
+    fm_label = AFFECTED_LABEL.replace("sampo ", "fm ", 1)
+    for lab in (AFFECTED_LABEL, fm_label, LOCK_LABEL, LOCK_LATE_LABEL):
+        cmd = cmd.removeprefix(lab)
+    # bash removes a backslash-newline (a line continued), but an escaped backslash (\\) before a newline is no continuation
+    cmd = re.sub(r"\\\\|\\\n", lambda m: m.group(0) if m.group(0) == "\\\\" else "", cmd)
+    out = set()
+    for a in _runner_modules(_MID_HASH.sub("\x06", _QUOTED.sub(lambda m: m.group(0).translate(_TEXT_SEPS), cmd.replace("\n", " ; "))), values):
+        a = a.translate(_SEP_TEXT).replace("\x06", "#")
+        head = os.path.basename(a).split("::", 1)[0]  # pytest's file::Class::test
+        stem = head[:-3] if head.endswith(".py") else head
+        # a dotted id (plugin.tests.test_mod.Cls.test_x) names its module by its first test_ part: a method is test_ too;
+        # a file with a dot before its extension (foo.test.ts) is named by its stem too (foo.test)
+        out |= {stem, stem.rsplit(".", 1)[0]} | set([p for p in stem.split(".") if p.startswith("test_")][:1])
+    return out
 
 
 def ptier_rises(b, ptier):

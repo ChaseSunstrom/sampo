@@ -1464,7 +1464,7 @@ class Train(TrainCase):
         self.assertIn("conflicts with the base: same.txt", both)
         self.assertNotIn("probe", self.git("worktree", "list"), "every probe's scratch tree is gone")
 
-    def _green_lane(self, base_change, links=""):
+    def _green_lane(self, base_change, links="", evidence="python3 -m unittest test_x.py"):
         """A lane adding test_x.py (counting its runs), its green run recorded as evidence in the lane, then the base
         moving `base_change`; (task id, the run count after the evidence, the train's result, the count file)."""
         self.fm("check", "affected", "python3 -m unittest {tests}")
@@ -1472,9 +1472,8 @@ class Train(TrainCase):
         src = (f"{links}import unittest\nclass X(unittest.TestCase):\n    def test_it(self):\n"
                f"        open({count!r}, 'a').write('x')\n")
         a = self.lane(1, "test_x.py", src)
-        self.fm("task", "evidence", a, "--step", "1", "--run", "python3 -m unittest test_x.py",
-                cwd=os.path.join(self.tmp, "lane1"))
-        ran = os.path.getsize(count)
+        self.fm("task", "evidence", a, "--step", "1", "--run", evidence, cwd=os.path.join(self.tmp, "lane1"))
+        ran = os.path.exists(count) and os.path.getsize(count)
         with open(os.path.join(self.repo, base_change), "a") as f:
             f.write("moved\n")
         self.git("add", base_change)
@@ -1487,6 +1486,13 @@ class Train(TrainCase):
         a, ran, r, count = self._green_lane("other.txt")
         self.assertIn(f"note {a}: probe skipped", r.stdout)
         self.assertEqual(os.path.getsize(count), ran, "the probe ran no test")
+        self.assertTrue(self.meta(a)["lane_stop"].startswith("merged"))
+
+    def test_ran_green_probe_skip_needs_a_real_runner_run(self):
+        """T-5862: evidence that only names the test (an echo) is no green run of it: the probe runs, nothing skips."""
+        a, ran, r, count = self._green_lane("other.txt", evidence="echo python3 -m unittest test_x.py")
+        self.assertNotIn("probe skipped", r.stdout)
+        self.assertGreater(os.path.getsize(count), ran, "the probe ran the test")
         self.assertTrue(self.meta(a)["lane_stop"].startswith("merged"))
 
     def test_the_report_line_names_the_minutes_of_each_phase(self):

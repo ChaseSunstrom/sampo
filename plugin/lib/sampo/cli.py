@@ -8364,9 +8364,13 @@ def _paths_unchanged(p, cmd, globs, tree):
 
 
 def _run_py_names(cmd):
-    """(tests folder, the test module names) of a `…tests/run.py NAME…` command, or None for any other command."""
+    """(tests folder, the test module names) of a `…tests/run.py NAME…` command, or None for any other command. Reads the
+    words after the runner's path, as before T-5862: the request covered ran_green (core.runner_names) only, so this
+    red-first reader keeps its own reading."""
     m = re.search(r"(\S*tests)/run\.py\b(.*)", cmd)
-    return (m.group(1), re.findall(r"(?:^|[\s/'\"])(test_\w+)", m.group(2))) if m else None
+    if not m:
+        return None
+    return (m.group(1), re.findall(r"(?:^|[\s/'\"])(test_\w+)", m.group(2)))
 
 
 def red_first_tests(p, act, gates, paths=None):
