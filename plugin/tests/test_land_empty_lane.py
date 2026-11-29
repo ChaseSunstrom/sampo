@@ -14,6 +14,11 @@ import unittest
 from test_lane_land import OLD, LandCase
 from test_lane_train import first
 
+from sampo import cli
+from sampo import core as c
+from sampo import lanes
+from sampo import train
+
 
 class EmptyLane(LandCase):
     def lanes_ready(self, n, bare=()):
@@ -145,6 +150,30 @@ class EmptyLane(LandCase):
         r = self.land("--drop-empty", check=False)
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("--merged", r.stderr + r.stdout)
+
+
+class LanelessDone(LandCase):
+    """T-7987: a done brief whose lane meta is gone (closed, its lane removed) closes as closed. The close raised KeyError
+    'lane' from lanes.remove, which a land logged as a hand close (T-7750, T-5817, T-7702, T-7781)."""
+    def closed_brief(self):
+        tid = self.fm_json("task", "new", "Already closed", "--type", "FIX", "--tier", "S", "--ac", "ok :: true",
+                           "--step", "s")["id"]
+        cli.mutate(c.find_project(self.repo), tid, lambda x: x.meta.update(status="done"), "test")
+        self.assertFalse(self.brief(tid).meta.get("lane"), "its lane meta is gone")
+        return tid
+
+    def test_a_done_brief_with_no_lane_meta_closes_as_closed_not_a_hand_close(self):
+        tid = self.closed_brief()
+        with self.in_project():
+            why, line = train._close(c.find_project(self.repo), self.repo, tid)
+        self.assertEqual(why, "", "it is not left for a hand close")
+        self.assertEqual(line, f"{self.brief(tid).title} — already closed; no lane left")
+
+    def test_lanes_remove_on_a_laneless_brief_is_a_usage_error_naming_it(self):
+        tid = self.closed_brief()
+        with self.assertRaises(cli.UsageError) as got:
+            lanes.remove(c.find_project(self.repo), self.brief(tid), self.repo)
+        self.assertIn(tid, str(got.exception))
 
 
 if __name__ == "__main__":

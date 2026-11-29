@@ -6340,6 +6340,8 @@ def _close(p, main, tid, settled=None, commit_wait=None):
             return why, ""
         return _finish_close(p, main, tid, path, title, out, 0.0)
     if b.status == "done":  # T-3907: closed inside its lane; the merge was all it lacked
+        if not path:  # T-7987: closed, its lane meta gone: there is no lane left to remove
+            return "", f"{b.title} — already closed; no lane left"
         try:
             lanes.remove(p, b, main)
         except (c.PolicyError, cli.UsageError) as e:

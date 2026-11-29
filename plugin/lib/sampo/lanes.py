@@ -10864,6 +10864,8 @@ def remove(p, b, main, drop=None, keep=False, ended=None):
     what was ended there (no terminal) and what was left (a person's), for the caller's line."""
     from sampo import cli
     import fmguard
+    if not b.meta.get("lane"):  # T-7987: a brief whose lane meta is gone has no lane to remove
+        raise cli.UsageError(f"{b.id} has no lane")
     path = b.meta["lane"]
     # T-0234 review: only the lane's own branch goes — foreman/<id>, or the one its task was bound on (a builder's
     # harness-named branch) — never one it was switched to since, and never a default branch
