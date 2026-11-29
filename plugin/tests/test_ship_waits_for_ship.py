@@ -471,6 +471,7 @@ PID_ONLY = {
     ("lib.py", "_recover_sources"): "which source tree a dead process left, not a wait",
     ("models.py", "_alive"): "a model server's pid file: a wrong guess restarts it",
     ("pilotsig.py", "alive"): "a pilot signal's sender, a display",
+    ("recover.py", "_alive"): "prunes this boot's dead job records (a job killed this boot never ran its finally): not a ship, verify or check wait",
     ("second.py", "_alive"): "a second opinion's worker: a wrong guess repeats its work",
     ("session.py", "_alive"): "a session marker, a display",
     ("smithtui.py", "_alive"): "a terminal display",
