@@ -7881,12 +7881,14 @@ def gap_field(g):
         return "criteria"
     if g == "step":
         return "steps"
+    if g.startswith("Risks and rollback"):  # T-7606: an L plan's risks field, filled by the planning pass
+        return "risks"
     if g.startswith("a cold rival read") or re.match(r"\d+ open rival line", g):
         return "rival"
     return ""
 
 
-GAP_KINDS = ("interpretation", "approach", "criteria", "steps", "rival", "approval", "door", "other")
+GAP_KINDS = ("interpretation", "approach", "criteria", "steps", "risks", "rival", "approval", "door", "other")
 
 
 def gap_kind(g):
@@ -7934,6 +7936,7 @@ def plan_skeleton(b, gaps):
         crit.append([text, cmd])
     inter, appr = b.section("Interpretation").strip(), b.section("Approach (options → choice → why)").strip()
     steps = [s.text for s in b.steps()]
+    risks = b.section("Risks and rollback").strip()
     lines, others, rival, extra = [], [], [], []
     for g in gaps:
         field, line = gap_field(g), gap_line(g)
@@ -7950,6 +7953,8 @@ def plan_skeleton(b, gaps):
                 extra.append(f"{mark[:-1]} :: a check that can fail>")
         elif field == "steps":
             steps.append(mark)
+        elif field == "risks":
+            risks = f"{risks} {mark}".strip()
         elif field == "rival":
             rival.append(g)
             continue
@@ -7959,6 +7964,8 @@ def plan_skeleton(b, gaps):
         lines.append(f"- {line}")
     entry.update(interpretation=inter, approach=appr,
                  criteria=[f"{t} :: {v}" if v else t for t, v in crit] + extra, steps=steps)
+    if any(gap_field(g) == "risks" for g in gaps):
+        entry["risks"] = risks
     if acs:
         entry["replan"] = True  # the file replaces criteria the task already has
     return entry, lines, others, rival

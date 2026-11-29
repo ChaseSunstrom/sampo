@@ -1006,7 +1006,7 @@ PLAN_MANY_SYSTEM = ("You plan small changes in a repository. Each task names one
                     'nothing else: {"plans": [{"id": "T-0000", "scope": ["path", ...], "verify": ["command", ...]}, ...]}, '
                     "one entry per task id given. scope: at most 6 of the files listed that the task's change edits. "
                     "verify: at most 3 shell commands that prove the change, each run from the repository root.")
-FILL_FIELDS = ("interpretation", "approach", "criteria", "steps")  # T-7339: the plan gaps the planning pass writes
+FILL_FIELDS = ("interpretation", "approach", "criteria", "steps", "risks")  # T-7339, T-7606: the plan gaps the planning pass writes
 PLAN_FILL_BRIEF = 2500  # T-7339: characters of each task's brief the fill prompt shows
 PLAN_FILL_SYSTEM = (
     "You write the plans of small changes in a repository. Each task gives its brief and a JSON skeleton whose fields "
@@ -1017,7 +1017,8 @@ PLAN_FILL_SYSTEM = (
     "Reading 2: ...', two different readings of the task, then which one holds. approach: three or more numbered "
     "options, each with 'fails if: ...' or 'likely outcome: ...'; one option is 'use what exists: ...' and a different "
     "one 'do less: ...'; then 'Choice N (NN%): why', NN how sure you are. criteria: 'what done means :: one shell "
-    "command run from the repository root that fails until it is done'. steps: short imperative steps.")
+    "command run from the repository root that fails until it is done'. steps: short imperative steps. risks: what "
+    "fails if the change is wrong, and what undoes it, in a few sentences.")
 
 
 def _haiku_plan(prompt, system=PLAN_SYSTEM):
@@ -1158,18 +1159,32 @@ def plan_head(p, b, ask=None):
     return _written_plan(p, b, _plan_doc(reply), set(tracked))
 
 
+def _open_rival(b):
+    """T-7608: b's open rival lines as [(objection number, text)]: the numbers sampo task dissent resolve takes."""
+    from sampo import second
+    return [(n, t) for n, t in second.open_dissent(b) if t.startswith(("rival reading: ", "rival approach: "))]
+
+
 def _fill_entry(p, b, autonomy):
     """T-7339: (skeleton entry, its TODO fields) for b when each plan gap it has is one the plan file holds (a reading, an
-    option or the choice, a criterion, a step; a rival read rides along), else None: an approval, an Undo line, a risk or
-    any other gap is the user's or a tool's to settle, never a model's."""
+    option or the choice, a criterion, a step, a risk; a rival read rides along), else None: an approval, an Undo line or
+    any other gap is the user's or a tool's to settle, never a model's. T-7608: open rival lines are answered in the same
+    reply (a dissent field, one answer each), so a task whose only gap is those lines is filled too."""
     if b.tier not in LANE_TIERS or b.status != "planned":
         return None
     gaps = _lane_gaps(p, b, autonomy)
     fields = {c.gap_field(g) for g in gaps}
-    if not gaps or not fields <= set(FILL_FIELDS) | {"rival"} or not fields & set(FILL_FIELDS):
+    rival = _open_rival(b)
+    if not gaps or not fields <= set(FILL_FIELDS) | {"rival"} or not (fields & set(FILL_FIELDS) or rival):
         return None
     entry = c.plan_skeleton(b, gaps)[0]
-    todo = [k for k in FILL_FIELDS if c.TODO_MARK in "\n".join(entry[k] if isinstance(entry[k], list) else [entry[k]])]
+    if rival:
+        entry["dissent"] = [f"{c.TODO_MARK} adopted: or rejected: and why, for: {t} >" for _n, t in rival]
+    todo = []
+    for k in FILL_FIELDS + ("dissent",):
+        v = entry.get(k, "")  # a field the skeleton lacks (risks, for a plan with no Risks gap) holds no TODO
+        if c.TODO_MARK in "\n".join(v if isinstance(v, list) else [v]):
+            todo.append(k)
     return (entry, todo) if todo else None
 
 
@@ -1179,8 +1194,10 @@ def _fill_values(e, todo):
     out = {}
     for k in todo:
         v = e.get(k) if isinstance(e, dict) else None
-        many = k in ("criteria", "steps")
+        many = k in ("criteria", "steps", "dissent")
         if many and not (isinstance(v, list) and v and all(isinstance(x, str) and x.strip() for x in v)):
+            return None
+        if k == "dissent" and not all(re.match(r"(?i)\s*(adopted|rejected)\s*:", x) for x in v):  # T-7608: an answer says which
             return None
         if not many and not (isinstance(v, str) and v.strip()):
             return None
@@ -1190,13 +1207,24 @@ def _fill_values(e, todo):
     return out
 
 
+def _log_refusal(p, tid, reason):
+    """T-7372: a refused fill entry's reason on its task log, so the next look at the task says why it still has no plan."""
+    from sampo import cli
+    try:  # its own event: a refusal is no plan write (friction, the gate map and the split count task_plan as one)
+        cli.mutate(p, tid, lambda x: x.append_log(f"planning pass: fill refused: {reason}"), "plan_refused",
+                   {"by": "run-plan", "refused": reason})
+    except Exception as e:  # noqa: BLE001 - the log line is a record; a task that can't take it keeps its refusal in the gap
+        print(f"sampo: warning: {tid}'s refusal not logged ({type(e).__name__}: {e})", file=sys.stderr, flush=True)
+
+
 def _fill_plans(p, heads, ask=None):
     """T-7339: write the plan of each head whose only plan gaps are ones the plan file holds (_fill_entry), from one model
     call for all of them (ask(prompt) -> the reply's text; Haiku by default). Each entry is judged on its own brief, under
     the project lock, by the gate a lane start runs: one that leaves a gap, keeps a TODO mark, names a verify that can't
     run, or meets a brief that changed since the call writes nothing for its task. The plan's text stays gated (never
-    harness_plan). A call that fails writes nothing. Returns the ids written."""
-    from sampo import cli
+    harness_plan). A call that fails writes nothing. Returns (the ids written, {id: reason} of each refused entry); a
+    refused entry's reason is logged on its task (T-7372)."""
+    from sampo import cli, second
     autonomy = c.effective_autonomy(p)
     todo = {}
     for b in heads:
@@ -1204,7 +1232,7 @@ def _fill_plans(p, heads, ask=None):
         if got:
             todo[b.id] = (b, *got)
     if not todo:
-        return set()
+        return set(), {}
     parts = []
     for b, entry, fields in todo.values():
         shown = {k: v for k, v in entry.items() if k != "replan"}
@@ -1213,26 +1241,36 @@ def _fill_plans(p, heads, ask=None):
     try:
         reply = (ask or (lambda prompt: _haiku_plan(prompt, PLAN_FILL_SYSTEM)))("\n\n".join(parts))
     except Exception:  # noqa: BLE001 - a fill that can't run keeps every gap; the scope pass and the run go on
-        return set()
+        return set(), {}
     plans = _plan_doc(reply).get("plans")
     entries = {}
     for x in plans if isinstance(plans, list) else ():
         if isinstance(x, dict) and isinstance(x.get("id"), str):
             entries.setdefault(x["id"], x)  # the first entry for an id is its plan
-    written = set()
+    written, refused = set(), {}
     for tid, (b, entry, fields) in todo.items():
         vals = _fill_values(entries.get(tid), fields)
         if vals is None:
+            refused[tid] = ("the reply has no usable " + ", ".join(fields) if entries.get(tid) is not None
+                            else "the reply has no entry for it")
+            _log_refusal(p, tid, refused[tid])
             continue
 
         def write(x, entry=entry, vals=vals):
-            if c.plan_skeleton(x, _lane_gaps(p, x, autonomy))[0] != entry:
+            got = _fill_entry(p, x, autonomy)
+            if got is None or got[0] != entry:
                 raise c.PolicyError(f"{x.id} changed since the planning pass read it: nothing written")
+            opened, answers = _open_rival(x), vals.get("dissent") or []
+            if len(answers) != len(opened):
+                raise c.PolicyError(f"{x.id}: {len(answers)} answer(s) for {len(opened)} open rival line(s): nothing written")
             crit = vals.get("criteria")
             cli._plan_into(x, {"interpretation": vals.get("interpretation"), "approach": vals.get("approach"),
-                               "replan": bool(crit)}, crit, vals.get("steps"))
+                               "risks": vals.get("risks"), "replan": bool(crit)}, crit, vals.get("steps"))
+            for (n, _text), how in zip(opened, answers):  # T-7608: the shared resolver answers each open rival line
+                second.resolve_dissent(x, [n], c.fit(c.plain(how), 200))
             c.plan_autofill(p, x)
-            left = _lane_gaps(p, x, autonomy)
+            # a cold rival read is no leftover: the lane start asks for it in the background (_start_cold_read)
+            left = [g for g in _lane_gaps(p, x, autonomy) if c.gap_field(g) != "rival"]
             if left:
                 raise c.PolicyError(f"{x.id}: the written plan still has a gap: {c.gap_line(left[0])}")
             x.meta["planned_by"] = "run-plan"
@@ -1241,10 +1279,31 @@ def _fill_plans(p, heads, ask=None):
             if vals.get("criteria"):
                 cli._refuse_unrunnable(p, [c.split_verify(t)[1] for t in vals["criteria"]])
             cli.mutate(p, tid, write, "task_plan", {"by": "run-plan", "fields": list(fields)})
-        except Exception:  # noqa: BLE001 - one entry the gate refuses costs only its own task
+        except Exception as e:  # noqa: BLE001 - one entry the gate refuses costs only its own task, and says why
+            refused[tid] = c.fit(c.plain(str(e) or type(e).__name__), 240)  # a model-written verify can carry escapes
+            _log_refusal(p, tid, refused[tid])
             continue
         written.add(tid)
-    return written
+        _start_cold_read(p, tid, autonomy)
+    return written, refused
+
+
+def _start_cold_read(p, tid, autonomy):
+    """T-7608: the cold rival read a planned task still waits on starts detached (lanes._rival_spawn: one at a time, the
+    read's own marker), so the task is freed once its lines land and the next fill answers them. The plan is already
+    written, so a start that fails or is refused only says so on stderr: True started, False not, None none due."""
+    from sampo import lanes
+    try:
+        x = c.find_brief(p, tid)
+        if x is None or not any(g.startswith("a cold rival read") for g in _lane_gaps(p, x, autonomy)):
+            return None
+        if lanes._rival_spawn(p, x):
+            return True
+        why = "not started (background runs off, one already running, or its marker can't be written)"
+    except Exception as e:  # noqa: BLE001 - the written plan stands; the read retries on the next pass
+        why = f"failed to start ({type(e).__name__}: {c.fit(c.plain(str(e)), 160)})"
+    print(f"sampo: {tid}: cold rival read {why}", file=sys.stderr, flush=True)
+    return False
 
 
 def plan_heads(p, heads, ask=None):
@@ -1253,13 +1312,13 @@ def plan_heads(p, heads, ask=None):
     Returns {task id: gap}: '' when the task is scoped now, else the gap a pool pass names (nothing written for it).
     T-7339: a head held by a plan gap the plan file holds is first planned by _fill_plans (one more call for all of
     them), then scoped in the same pass; before, 'plan gap: Approach' held such a task out of every run."""
-    written = _fill_plans(p, heads, ask)
+    written, refused = _fill_plans(p, heads, ask)
     heads = [(c.find_brief(p, b.id) or b) if b.id in written else b for b in heads]
     gaps, todo = {}, []
     for b in heads:
         gap = _unplannable(b, p)
         if gap:
-            gaps[b.id] = gap
+            gaps[b.id] = f"{gap}; fill refused: {refused[b.id]}" if b.id in refused else gap  # T-7372: the reason, once
         elif b.meta.get("scope"):
             gaps[b.id] = ""
         else:

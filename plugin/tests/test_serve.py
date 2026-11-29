@@ -2258,6 +2258,172 @@ class PlanHeads(RunCase):
         self.assertIn("plan gap: approval", gaps[b.id])
         self.assertEqual(calls, [], "an approval is the user's: no model call fills it")
 
+    def ltask(self, title="the widget parser drops its last row"):
+        return self.fm_json("task", "new", title, "--type", "FIX", "--tier", "L", "--ac", "works :: true",
+                            "--step", "fix it")["id"]
+
+    def test_PlanHeadsFill_an_L_task_with_a_Risks_gap_is_filled_by_the_one_reply_and_its_Risks_section_is_written(self):
+        from helpers import valid_m_plan
+        inter, appr = valid_m_plan()
+        tid = self.ltask()
+        self.fm("task", "set", tid, "approved=true")  # standard autonomy approves an L plan; this is the user's yes
+        b = c.find_brief(self.p, tid)
+        self.assertTrue(any(g.startswith("Risks and rollback") for g in c.plan_gaps(b, c.effective_autonomy(self.p), self.p.root)))
+        risks = "a parser change drops the last row again: revert the commit, the parser is one function"
+        ask, prompts = self.filler([{"id": tid, "interpretation": inter, "approach": appr, "risks": risks}])
+        gaps = sserve.plan_heads(self.p, [b], ask=ask)
+        self.assertEqual(gaps, {tid: ""})
+        self.assertEqual(len(prompts), 2, "one call fills the plans, one scopes them")
+        self.assertIn('"risks"', prompts[0], "the fill skeleton holds a risks field")
+        b = c.find_brief(self.p, tid)
+        self.assertEqual(c.plan_gaps(b, c.effective_autonomy(self.p), self.p.root), [])
+        self.assertEqual(b.section("Risks and rollback").strip(), risks)
+        self.assertEqual(b.meta.get("scope"), ["src/a.py"])
+        self.assertEqual(b.meta.get("planned_by"), "run-plan")
+
+    def test_PlanHeadsFill_an_L_reply_whose_Risks_still_holds_a_TODO_writes_nothing(self):
+        from helpers import valid_m_plan
+        inter, appr = valid_m_plan()
+        tid = self.ltask()
+        self.fm("task", "set", tid, "approved=true")
+        b = c.find_brief(self.p, tid)
+        ask, prompts = self.filler([{"id": tid, "interpretation": inter, "approach": appr,
+                                     "risks": "<TODO: what fails>"}])
+        gaps = sserve.plan_heads(self.p, [b], ask=ask)
+        self.assertIn("plan gap", gaps[tid])
+        b = c.find_brief(self.p, tid)
+        self.assertEqual(b.section("Interpretation").strip(), "", "nothing written: not even the good reading")
+        self.assertEqual(b.section("Risks and rollback").strip(), "")
+        self.assertEqual(len(prompts), 1, "no scope call for a task still gapped")
+
+    def test_PlanHeadsFill_a_fill_the_gate_refuses_logs_its_reason_on_the_task_and_names_it_once_in_the_gap(self):  # T-7372
+        from helpers import valid_m_plan
+        inter, _ = valid_m_plan()
+        tid = self.mtask("the widget parser drops row one")
+        ask, _ = self.filler([{"id": tid, "interpretation": inter, "approach": "1) a; fails if: x Choice 1 (80%): a"}])
+        kinds = lambda: [e["event"] for e in c.ledger_events(self.p) if e.get("task") == tid]
+        plans_before = kinds().count("task_plan")
+        gaps = sserve.plan_heads(self.p, [c.find_brief(self.p, tid)], ask=ask)
+        self.assertEqual(gaps[tid].count("still has a gap"), 1, gaps[tid])
+        log = c.find_brief(self.p, tid).section("Log")
+        self.assertIn("fill refused", log)
+        self.assertIn("still has a gap", log, "the reason is on the task, not only in the run's output")
+        # T-7608: a refusal is not a plan write (friction, the gate map and the split count task_plan as one)
+        self.assertEqual(kinds().count("task_plan"), plans_before, "a refused fill writes no plan event")
+        self.assertIn("plan_refused", kinds())
+
+    def test_PlanHeadsFill_a_reply_whose_criteria_name_an_unrunnable_verify_logs_why_and_writes_nothing(self):  # T-7372
+        from helpers import valid_m_plan
+        inter, appr = valid_m_plan()
+        tid = self.fm_json("task", "new", "the widget parser drops row two", "--type", "FIX", "--tier", "M",
+                           "--ac", "works", "--step", "fix it")["id"]  # a criterion with no check: its verify is a gap
+        ask, _ = self.filler([{"id": tid, "interpretation": inter, "approach": appr,
+                               "criteria": ["works :: python3 -m nosuchmod_t7372"], "steps": ["fix it"]}])
+        gaps = sserve.plan_heads(self.p, [c.find_brief(self.p, tid)], ask=ask)
+        self.assertIn("can't import", gaps[tid])
+        self.assertIn("can't import", c.find_brief(self.p, tid).section("Log"))
+        self.assertEqual(c.find_brief(self.p, tid).section("Interpretation").strip(), "", "nothing written")
+
+    def rival_planned(self):
+        """T-7608: an L task whose fill leaves only the cold rival read: the plan is written, the read is started (mocked)."""
+        from unittest import mock
+        from sampo import lanes
+        from helpers import valid_m_plan
+        inter, appr = valid_m_plan()
+        tid = self.ltask()
+        self.fm("task", "set", tid, "approved=true")
+        risks = "a parser change drops the last row again: revert the commit, the parser is one function"
+        ask, _ = self.filler([{"id": tid, "interpretation": inter, "approach": appr, "risks": risks}])
+        with mock.patch.dict(os.environ, {"FOREMAN_NO_RIVAL": "0"}), \
+                mock.patch.object(lanes, "_rival_spawn", return_value=True) as spawn:
+            gaps = sserve.plan_heads(self.p, [c.find_brief(self.p, tid)], ask=ask)
+        return tid, gaps, spawn
+
+    def test_PlanHeadsRival_a_fill_whose_only_leftover_is_the_cold_rival_read_writes_the_plan_and_starts_the_read(self):  # T-7608
+        tid, gaps, spawn = self.rival_planned()
+        b = c.find_brief(self.p, tid)
+        self.assertEqual(b.meta.get("planned_by"), "run-plan", "the plan is written past the rival leftover")
+        self.assertIn("cold rival read", gaps[tid], gaps[tid])
+        spawn.assert_called_once()
+        self.assertEqual(spawn.call_args[0][1].id, tid, "the read is started for this task")
+
+    def test_PlanHeadsRival_open_rival_lines_are_answered_by_the_next_fill_reply_and_the_task_is_freed(self):  # T-7608
+        from unittest import mock
+        from sampo import cli
+        tid, _gaps, _spawn = self.rival_planned()
+
+        def land(x):  # the background read lands: its open lines are the next gaps
+            x.meta["rival_at"] = c.now()
+            x.set_section("Dissent", "- [ ] rival reading: the test data is the cause, not the parser")
+        cli.mutate(self.p, tid, land, "rival")
+        ask, prompts = self.filler([{"id": tid, "dissent": ["adopted: the data is the cause, so the parser stays as it is"]}])
+        with mock.patch.dict(os.environ, {"FOREMAN_NO_RIVAL": "0"}):
+            gaps = sserve.plan_heads(self.p, [c.find_brief(self.p, tid)], ask=ask)
+        b = c.find_brief(self.p, tid)
+        self.assertEqual(len(prompts), 2, "one call answers the lines, one scopes the task")
+        self.assertIn("dissent", prompts[0], "the fill skeleton holds a dissent field")
+        self.assertIn("- [x] rival reading: the test data is the cause", b.section("Dissent"))
+        self.assertEqual(gaps[tid], "", "the answered task is freed and scoped")
+        self.assertEqual(b.meta.get("scope"), ["src/a.py"])
+
+    def test_PlanHeadsRival_a_reply_answering_fewer_lines_than_are_open_writes_nothing(self):  # T-7608
+        from unittest import mock
+        from sampo import cli
+        tid, _gaps, _spawn = self.rival_planned()
+
+        def land(x):
+            x.meta["rival_at"] = c.now()
+            x.set_section("Dissent", "- [ ] rival reading: one\n- [ ] rival approach: two")
+        cli.mutate(self.p, tid, land, "rival")
+        ask, _ = self.filler([{"id": tid, "dissent": ["adopted: one"]}])
+        with mock.patch.dict(os.environ, {"FOREMAN_NO_RIVAL": "0"}):
+            gaps = sserve.plan_heads(self.p, [c.find_brief(self.p, tid)], ask=ask)
+        b = c.find_brief(self.p, tid)
+        self.assertEqual(b.section("Dissent").count("- [ ] "), 2, "no line is answered")
+        self.assertIn("2 open rival lines", gaps[tid], gaps[tid])
+        self.assertIn("fill refused", c.find_brief(self.p, tid).section("Log"))
+
+    def rival_start(self, **spawn):
+        """T-7608 review: plan an L task whose rival read start is mocked with `spawn` (side_effect or return_value)."""
+        import contextlib
+        import io
+        from unittest import mock
+        from sampo import lanes
+        from helpers import valid_m_plan
+        inter, appr = valid_m_plan()
+        tid = self.ltask()
+        self.fm("task", "set", tid, "approved=true")
+        ask, _ = self.filler([{"id": tid, "interpretation": inter, "approach": appr,
+                               "risks": "a parser change drops the last row again: revert the one commit"}])
+        err = io.StringIO()
+        with mock.patch.dict(os.environ, {"FOREMAN_NO_RIVAL": "0"}), mock.patch.object(lanes, "_rival_spawn", **spawn), \
+                contextlib.redirect_stderr(err):
+            written, refused = sserve._fill_plans(self.p, [c.find_brief(self.p, tid)], ask=ask)
+        return tid, written, refused, err.getvalue()
+
+    def test_PlanHeadsRival_a_read_whose_start_raises_still_reports_the_written_plan(self):  # T-7608 review (edge)
+        tid, written, refused, err = self.rival_start(side_effect=RuntimeError("spawn broke"))
+        self.assertEqual(written, {tid}, "the plan was written, so the pass reports it")
+        self.assertEqual(refused, {})
+        self.assertIn("cold rival read", err)
+        self.assertIn("spawn broke", err, "the failed start says why")
+
+    def test_PlanHeadsRival_a_read_that_cannot_start_says_so(self):  # T-7608 review (edge)
+        tid, written, _refused, err = self.rival_start(return_value=False)
+        self.assertEqual(written, {tid})
+        self.assertIn(f"{tid}: cold rival read not started", err, "a silent no-start left the gap open with no word")
+
+    def test_PlanHeadsFill_a_refusal_reason_is_plain_text(self):  # T-7608 review (adversary)
+        from helpers import valid_m_plan
+        inter, appr = valid_m_plan()
+        tid = self.fm_json("task", "new", "the widget parser drops row three", "--type", "FIX", "--tier", "M",
+                           "--ac", "works", "--step", "fix it")["id"]
+        ask, _ = self.filler([{"id": tid, "interpretation": inter, "approach": appr,
+                               "criteria": ["works :: python3 -m nosuchmod_\x1b[31mred"], "steps": ["fix it"]}])
+        gaps = sserve.plan_heads(self.p, [c.find_brief(self.p, tid)], ask=ask)
+        self.assertNotIn("\x1b", gaps[tid], "an escape in a model-written verify never reaches the terminal")
+        self.assertNotIn("\x1b", c.find_brief(self.p, tid).section("Log"))
+
 
 class MergeHubs(RunCase):
     """T-7339: a file git merges by union or by a merge driver the repo configures never conflicts, so it is a hub: a

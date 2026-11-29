@@ -333,6 +333,28 @@ def open_dissent(b):
     return [(i, ln[6:].strip()) for i, ln in enumerate(items, 1) if ln.startswith("- [ ]")]
 
 
+def resolve_dissent(x, ns, how):
+    """T-5516, T-7608: answer the open objections ns (numbers counted over every Dissent checkbox line, answered or not)
+    with how, all or none. The one resolver: sampo task dissent resolve and the planning pass's answers both use it."""
+    from sampo import cli
+    lines, k, at = x.section("Dissent").splitlines(), 0, {}
+    for i, ln in enumerate(lines):
+        if re.match(r"- \[[ xX]\] ", ln):
+            k += 1
+            if k in ns:
+                at[k] = i
+    missing = [n for n in ns if n not in at]
+    if missing:  # refused before anything is changed: a list names only open objections, or none is answered
+        raise cli.UsageError(f"{x.id} has no objection {', '.join(str(n) for n in missing)}")
+    done = [n for n in ns if lines[at[n]].startswith("- [x]") or lines[at[n]].startswith("- [X]")]
+    if done:  # T-5516 item 9: an answered line is not answered again (a second "— answered:" would stack)
+        raise cli.UsageError(f"{x.id} already answered objection {', '.join(str(n) for n in done)}: "
+                             "resolve only open ones (fm task dissent ID shows them)")
+    for n in ns:
+        lines[at[n]] = f"- [x] {lines[at[n]][6:].strip()} — answered: {how}"
+    x.set_section("Dissent", "\n".join(lines))
+
+
 def task_dissent(p, args):
     """fm task dissent ID [add TEXT | resolve N HOW]: the objections a review raised, kept until answered."""
     from sampo import cli
@@ -347,25 +369,7 @@ def task_dissent(p, args):
         # T-5516: '1,2,4' answers several objections in one call: all or nothing, one event for the batch
         ns = sorted({int(x) for x in re.split(r"\s*,\s*", words[1])})
         how = c.fit(c.plain(" ".join(words[2:])), 200)
-
-        def resolve(x):
-            lines, k, at = x.section("Dissent").splitlines(), 0, {}
-            for i, ln in enumerate(lines):
-                if re.match(r"- \[[ xX]\] ", ln):
-                    k += 1
-                    if k in ns:
-                        at[k] = i
-            missing = [n for n in ns if n not in at]
-            if missing:  # refused before anything is changed: a list names only open objections, or none is answered
-                raise cli.UsageError(f"{b.id} has no objection {', '.join(str(n) for n in missing)}")
-            done = [n for n in ns if lines[at[n]].startswith("- [x]") or lines[at[n]].startswith("- [X]")]
-            if done:  # T-5516 item 9: an answered line is not answered again (a second "— answered:" would stack)
-                raise cli.UsageError(f"{b.id} already answered objection {', '.join(str(n) for n in done)}: "
-                                     "resolve only open ones (fm task dissent ID shows them)")
-            for n in ns:
-                lines[at[n]] = f"- [x] {lines[at[n]][6:].strip()} — answered: {how}"
-            x.set_section("Dissent", "\n".join(lines))
-        cli.mutate(p, b.id, resolve, "dissent", {"resolve": ns[0] if len(ns) == 1 else ns})
+        cli.mutate(p, b.id, lambda x: resolve_dissent(x, ns, how), "dissent", {"resolve": ns[0] if len(ns) == 1 else ns})
     elif words:
         raise cli.UsageError("fm task dissent ID [add \"<objection>\" | resolve N[,N...] \"<how it was answered>\"]")
     b = cli.need_brief(p, args.id)

@@ -355,6 +355,40 @@ class SkeletonFiles(ForemanTestCase):
                 self.assertEqual(len(json.load(f)), 1, "one task per file")
 
 
+class PlanRisks(ForemanTestCase):
+    """T-7606: an L plan's Risks and rollback is a plan-file field: the planning pass fills it, and a TODO mark left in it
+    refuses the whole file, as it does for the other fields."""
+
+    GOOD = {"interpretation": GOOD_INTERP, "approach": GOOD_AP.format(pct=90), "criteria": ["it works :: true"],
+            "steps": ["do it"], "replan": True}
+
+    def write(self, entry, name="mine.json"):
+        path = os.path.join(self.tmp, name)
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump([entry], f)
+        return path
+
+    def test_one_round_a_risks_field_is_written_as_the_Risks_and_rollback_section(self):
+        tid = new_task(self, tier="L", ac="it works", step="do it")
+        self.fm("task", "set", tid, "approved=true")
+        path = self.write(dict(self.GOOD, id=tid, risks="a bad merge: revert it, the change is one file"))
+        self.fm("task", "plan", "--file", path)
+        b = c.find_brief(c.find_project(self.repo), tid)
+        self.assertEqual(b.section("Risks and rollback").strip(), "a bad merge: revert it, the change is one file")
+        self.assertFalse([g for g in c._content_gaps(b) if g.startswith("Risks")], "the written Risks closes its gap")
+
+    def test_one_round_a_TODO_mark_in_the_risks_field_refuses_the_file_and_writes_nothing(self):
+        tid = new_task(self, tier="L", ac="it works", step="do it")
+        self.fm("task", "set", tid, "approved=true")
+        path = self.write(dict(self.GOOD, id=tid, risks="<TODO: what fails and what undoes it>"))
+        r = self.fm("task", "plan", "--file", path, check=False)
+        self.assertNotEqual(r.returncode, 0, r.stdout)
+        self.assertIn("TODO", r.stderr + r.stdout)
+        self.assertEqual(c.find_brief(c.find_project(self.repo), tid).section("Risks and rollback").strip(), "")
+        self.assertEqual(c.find_brief(c.find_project(self.repo), tid).section("Interpretation").strip(), "",
+                         "one refusal writes nothing")
+
+
 class WhichFindsIt(ForemanTestCase):
     def test_one_round_which_finds_task_plan_file_for_plan_in_one_call(self):
         for q in ("fill a whole plan in one call", "plan several tasks in one call"):

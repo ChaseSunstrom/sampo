@@ -5243,7 +5243,7 @@ def _plan_into(x, e, crit, steps):
         raise c.PolicyError(f"{x.id} is already planned with criteria; set \"replan\": true to re-plan it")
     if x.status == "captured":
         x.meta["status"] = "planned"
-    for name, key in (("Interpretation", "interpretation"), ("Approach", "approach")):
+    for name, key in (("Interpretation", "interpretation"), ("Approach", "approach"), ("Risks and rollback", "risks")):
         if e.get(key):
             x.set_section(name, _plan_field(e[key]))
     if crit:
@@ -5292,10 +5292,10 @@ def plan_file(p, args):
             continue
         crit, steps = e.get("criteria") or [], e.get("steps") or []
         if not (isinstance(crit, list) and isinstance(steps, list) and all(isinstance(x, str) for x in crit + steps)
-                and all(isinstance(e.get(k, ""), str) for k in ("interpretation", "approach"))):
-            problems.append(f"{b.id}: interpretation, approach, criteria and steps are text (criteria and steps are lists)")
+                and all(isinstance(e.get(k, ""), str) for k in ("interpretation", "approach", "risks"))):
+            problems.append(f"{b.id}: interpretation, approach, risks, criteria and steps are text (criteria and steps are lists)")
             continue
-        if any(c.TODO_MARK in t for t in [e.get("interpretation", ""), e.get("approach", ""), *crit, *steps]):
+        if any(c.TODO_MARK in t for t in [e.get("interpretation", ""), e.get("approach", ""), e.get("risks", ""), *crit, *steps]):
             problems.append(f"{b.id} still has a {c.TODO_MARK} …> mark from the skeleton: write each one in your own words")
             continue  # T-5728: a skeleton left as lane brief wrote it is never saved as the plan
         if crit and b.acceptance() and not e.get("replan"):
