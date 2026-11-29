@@ -659,7 +659,7 @@ NOT_RUN_DEST = {
     "model": ("a model profile's name, looked up (and given to the model CLI as one argument value), never a command",
               {**{v: {"cmd_bench"} for v in ("bench court", "bench duel", "bench run", "bench seed-review", "bench soak",
                                              "bench stranger", "bench swe", "bench tbench", "bench versions")},
-               "code": {"cmd_code"}, "evolve": {"cmd_evolve"}}),
+               "code": {"cmd_code"}, "evolve": {"cmd_evolve"}, "exam": {"cmd_exam"}}),
     "label": ("a bench run's label: a file name under the project's bench folder",
               {"bench run": {"cmd_bench"}, "bench court": {"cmd_bench"}}),
 }
@@ -734,10 +734,21 @@ class OptionInventory(tg.GuardCase):
 
     @classmethod
     def setUpClass(cls):
+        # T-7857: the probes below run before any setUp, so the PYTHON* scrub GuardCase.setUp does is done here too
+        # (the guard reads the runner's PYTHON* variables): restored in tearDownClass
+        cls._penv = mock.patch.dict(os.environ)
+        cls._penv.start()
+        for k in ("PYTHONINSPECT", *tg.g._PY_PATH_VARS):
+            os.environ.pop(k, None)
         super().setUpClass()
         cls.walk, cls.reaching, cls.guarded = analyse()
         cls.found = candidates(cls.walk, cls.reaching, cls.guarded)
         cls.unread = find_unread(cls.found, cls.blocked_line)
+
+    @classmethod
+    def tearDownClass(cls):
+        super().tearDownClass()
+        cls._penv.stop()
 
     @classmethod
     def blocked_line(cls, line):

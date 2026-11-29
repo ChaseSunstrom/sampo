@@ -389,6 +389,17 @@ class SampoTestCase(unittest.TestCase):
         self.tmp = os.path.realpath(self._tmp.name)
         self.home = os.path.join(self.tmp, "fhome")
         os.makedirs(self.home)
+        # T-7857: the guard judges a python reader and the runner's own command under the caller's PYTHON* variables
+        # (an inherited PYTHONPATH makes them a run of Sampo's code), so a run with one set judged these rows red: scrub
+        # them for each test, a test that sets one does so after this
+        if not again:
+            import fmguard  # noqa: F401 (plugin/lib is on the path: the guard's own names)
+            from unittest import mock as _env_mock  # a local name: setUp imports mock further down
+            penv = _env_mock.patch.dict(os.environ)
+            penv.start()
+            self.addCleanup(penv.stop)
+            for k in ("PYTHONINSPECT", *fmguard._PY_PATH_VARS):
+                os.environ.pop(k, None)
         env = {k: os.environ.get(k) for k in ("FOREMAN_HOME", "FOREMAN_SESSION_ID", "FOREMAN_PROJECT",
                                                      "FOREMAN_STATE", "XDG_STATE_HOME", "FOREMAN_NO_BACKGROUND",
                                                      "FOREMAN_ONEOFF", "CLAUDE_CODE_ENTRYPOINT", "FOREMAN_DRIVE_TASK",

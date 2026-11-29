@@ -175,22 +175,43 @@ class CullAllRed(unittest.TestCase):
         self.assertEqual(list(got), ["b"])
         self.assertEqual(got["b"][1], "test_y.M")
         self.assertNotIn("test_x.K", got["b"][0])
-        self.assertEqual(asked, ["test_x.K"])
+        self.assertEqual(asked, ["test_x.K", "test_y.M"], "each named class is judged on the base once")
 
-    def test_cull_all_red_a_class_red_in_only_some_lanes_trees_runs_no_base_rerun(self):
-        asked, notes = [], []
-
+    def test_cull_a_class_red_in_only_some_lanes_trees_is_judged_by_its_base_verdict(self):
+        # T-7857: a class named by a parked lane is never that lane's red when it is red on the base
         def shape(sel, fresh=False):
             return train.ShapeVerdict("red", "test_x.K", 1.0) if "b" in sel else train.ShapeVerdict("green", "", 1.0)
-        got = train._shape_cull(["a", "b", "c"], shape, base_rerun=lambda n: asked.append(n), notes=notes)
-        self.assertEqual(list(got), ["b"])
-        self.assertEqual((asked, notes), ([], []))
+        def base(verdict):
+            asked = []
+
+            def rerun(n):
+                asked.append(n)
+                return train.ShapeVerdict(verdict, n if verdict == "red" else "", 1.0)
+            return rerun, asked
+        notes = []
+        rerun, asked = base("green")
+        got = train._shape_cull(["a", "b", "c"], shape, base_rerun=rerun, notes=notes)
+        self.assertEqual(list(got), ["b"], "green on the base: b is the culprit")
+        self.assertEqual((asked, notes), (["test_x.K"], [("test_x.K", "green", 3)]))
+        notes = []
+        rerun, asked = base("red")
+        got = train._shape_cull(["a", "b", "c"], shape, base_rerun=rerun, notes=notes)
+        self.assertEqual(got, {}, "red on the base: no lane is blamed for it")
+        self.assertEqual((asked, notes), (["test_x.K"], [("test_x.K", "red", 3)]))
 
     def test_cull_all_red_no_base_rerun_given_parks_as_before_and_a_cut_rerun_parks_nothing(self):
         self.assertEqual(sorted(train._shape_cull(["a", "b"], self.shape())), ["a", "b"])
         with self.assertRaises(train.c.PolicyError) as e:
             train._shape_cull(["a", "b"], self.shape(), base_rerun=lambda n: train.ShapeVerdict("cut", "", 1.0))
         self.assertIn("no lane parked", str(e.exception))
+
+    def test_cull_a_cut_base_rerun_on_a_partial_park_keeps_the_park(self):
+        # T-7857: the base rerun runs for any park; a cut one parks as before (the class stays the parked lane's red)
+        def shape(sel, fresh=False):
+            return train.ShapeVerdict("red", "test_x.K", 1.0) if "b" in sel else train.ShapeVerdict("green", "", 1.0)
+        got = train._shape_cull(["a", "b", "c"], shape, base_rerun=lambda n: train.ShapeVerdict("cut", "", 1.0))
+        self.assertEqual(list(got), ["b"])
+        self.assertIn("test_x.K", got["b"][1])
 
 
 class ShapeKnownRed(unittest.TestCase):

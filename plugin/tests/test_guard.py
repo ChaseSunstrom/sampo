@@ -35,6 +35,16 @@ class GuardCase(unittest.TestCase):
     def tearDownClass(cls):
         cls._tmp.cleanup()
 
+    def setUp(self):
+        # T-7857: the guard reads the runner's PYTHON* variables (_proved_py refuses a python reader under them), so a
+        # run with PYTHONPATH set, or a land's, judged these rows red: each row is judged with them scrubbed, and a test
+        # that sets one itself does so after this
+        env = mock.patch.dict(os.environ)
+        env.start()
+        self.addCleanup(env.stop)
+        for k in ("PYTHONINSPECT", *g._PY_PATH_VARS):
+            os.environ.pop(k, None)
+
     def ctx(self, allow=(), cwd=None, task="T-0007"):
         cwd = cwd or self.repo
         return g.Ctx(cwd=cwd, project_root=g.project_root_for(cwd, self.home), home=self.home,

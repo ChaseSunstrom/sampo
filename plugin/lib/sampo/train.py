@@ -1646,10 +1646,12 @@ def _shape_cull(ids, shape, suspects=(), budget=None, base_rerun=None, notes=Non
     red to be monotonic: when no prefix of the whole batch is red, the batch's red is run once more, uncached, and a green
     rerun lands it all with nothing parked (a flake). A cut run (no verdict) raises, and so does a search that has spent
     `budget` fresh seconds (default SHAPE_CULL_WALLS batch walls): nothing is parked then.
-    T-5880: when every lane ids is parked and a class is red in all their trees, no lane is to blame for it (a base red, or
-    a flake under load, as 16 of 16 lanes parked for test_fast_equiv.Passthrough): `base_rerun(class) -> ShapeVerdict`
-    runs it once on the base alone, the class is dropped from every park (a lane left with none is not parked) whatever the
-    rerun says, and (class, the rerun's verdict, number of lanes) is appended to `notes`. A cut rerun raises.
+    T-5880, T-7857: when any lane is parked, each class a parked lane names is judged once on the base alone
+    (`base_rerun(class) -> ShapeVerdict`, as the subset trees ran it), and (class, the rerun's verdict, number of lanes) is
+    appended to `notes`. A red on the base drops the class from every park (a lane left with none is not parked); a green
+    one drops it only when it is red in every parked lane's tree (a flake under load, as 16 of 16 lanes parked for
+    test_fast_equiv.Passthrough: no lane is to blame for it). A cut rerun raises when every lane is parked (nothing to keep
+    the parks on); on a partial park it parks as before, the class staying the parked lanes' red.
     T-5982 `own` (None: unknown): a class whose module a lane changed or names in its criterion is never dropped as no
     lane's: it stays the parked lanes' red."""
     parked, spent = {}, [0.0]
@@ -1697,15 +1699,21 @@ def _shape_cull(ids, shape, suspects=(), budget=None, base_rerun=None, notes=Non
             parked[i] = (f"its merge turns the repo-shape classes red ({red.names or 'unnamed'})" + (
                 f" together with {other[0]}, parked with it: neither is red alone" if other else ""), red.names)
         pool = [i for i in pool if i not in group]
-    if base_rerun and len(ids) > 1 and len(parked) == len(ids):  # T-5880: a class red in every lane's tree is no lane's
+    if base_rerun and parked:  # T-5880, T-7857: a class red on the base is no lane's red, whichever parked lanes name it
         sets = [{n for n in re.split(r"[,\s]+", w[1]) if n} for w in parked.values()]
-        for k in sorted(k for k in set.intersection(*sets) if not c.is_own_test(k, own)):
+        all_parked = len(parked) == len(ids)
+        every = set.intersection(*sets) if len(ids) > 1 and all_parked else set()  # red in every tree
+        for k in sorted(k for k in set.union(*sets) if not c.is_own_test(k, own)):
             v = base_rerun(k)  # the class alone on the base, once, as the subset trees ran it
             if v.verdict == "cut":
-                raise c.PolicyError(f"the repo-shape class {k} is red in all {len(ids)} subset trees and its rerun on the "
-                                    f"base has no verdict ({v.why}): nothing landed and no lane parked")
+                if all_parked:
+                    raise c.PolicyError(f"the repo-shape class {k} is named by a parked lane's red and its rerun on the "
+                                        f"base has no verdict ({v.why}): nothing landed and no lane parked")
+                continue  # a partial park with no verdict on the base: the parked lanes keep the class as their red
             if notes is not None:
                 notes.append((k, v.verdict, len(ids)))
+            if v.verdict != "red" and k not in every:
+                continue  # green on the base and not in every tree: the lanes that name it are its culprits
             for i in list(parked):
                 why, names = parked[i]
                 left = [n for n in re.split(r"[,\s]+", names) if n and n != k]
