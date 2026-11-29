@@ -93,6 +93,21 @@ class Recording(unittest.TestCase):
         self.assertNotIn("Foreman", header["title"])
 
 
+class PublicRecord(unittest.TestCase):
+    def test_a_web_route_that_looks_like_a_home_path_stays_and_the_remake_command_still_names_it(self):  # T-7903
+        home = os.path.expanduser("~")
+        route, size = "/home/feed", (1440, 900)
+        cmd = readme._recipe(".", route, {"full": False}, None, f"{home}/snap.json", size)
+        rec = {"route": route, "view": "desktop", "size": list(size), "scheme": "light and dark", "full": False,
+               "fixture": f"{home}/snap.json", "cmd": cmd}
+        out = readme._public_record(rec, [])
+        self.assertEqual(out["route"], route, "a web route is not a folder: it is written as it is")
+        self.assertIn(f"--routes {route} --size 1440x900", out["cmd"], "the command remakes the route it shot")
+        self.assertNotIn(home, out["cmd"], "a home path in the fixture is public copy: ~")
+        self.assertIn("~/snap.json", out["cmd"])
+        self.assertEqual(out["size"], [1440, 900], "a non-text field passes through")
+
+
 class Privacy(unittest.TestCase):
     def kinds(self, text):
         return sorted({k for k, _ in readme.private_hits(text)})

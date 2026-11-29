@@ -149,6 +149,31 @@ class Export(SampoTestCase):
         folds = man["projects"]
         self.assertFalse(set(folds["train"]) & set(folds["test"]))
 
+    def test_a_home_path_in_an_exported_command_shows_as_tilde_and_the_fields_stay(self):
+        out = os.path.join(self.tmp, "ward")
+        blocks, tools = self.events(4)
+        home = os.path.expanduser("~")
+        tools.append(tool("a", f"cat {home}/notes.txt", session="h1"))
+        w.export(self.p, out, blocks=blocks, tools=tools, verdict=self.verdict, reverted=[])
+        text = ""
+        for name in ("train.jsonl", "test.jsonl"):
+            with open(os.path.join(out, name)) as f:
+                text += f.read()
+        self.assertNotIn(home, text)
+        self.assertIn("~/notes.txt", text)  # T-7903: the command text is public-copy text, its fields are unchanged
+        self.assertTrue(all(sorted(json.loads(x)) == sorted(w.FIELDS) for x in text.splitlines()))
+
+    def test_a_home_path_in_the_manifest_shows_as_tilde_and_the_counts_stay(self):  # T-7903: manifest.json is text-level
+        out = os.path.join(self.tmp, "ward")
+        home = os.path.expanduser("~")
+        row = {"id": "r1", "project": f"{home}/proj", "label": "kept", "risky": False, "tool": "Bash", "cmd": "ls"}
+        w.write_export(out, [row])
+        with open(os.path.join(out, "manifest.json"), encoding="utf-8") as f:
+            text = f.read()
+        self.assertNotIn(home, text)
+        self.assertIn("~/proj", text)
+        self.assertEqual(json.loads(text)["rows"], 1, "the redaction changes the text's home path only: the counts stay")
+
     def test_fewer_than_fifty_missed_risk_labels_keep_the_head_shadow_only_and_say_so(self):
         blocks, tools = self.events(4)
         man = w.export(self.p, os.path.join(self.tmp, "w1"), blocks=blocks, tools=tools, verdict=self.verdict, reverted=[])

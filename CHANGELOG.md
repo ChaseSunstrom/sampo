@@ -17,6 +17,7 @@
 - serve.LANE_TIERS reads core.TIERS minus core.BIG_TIERS: no bare S/M/L literal outside core.py (T-7993).
 - Trunk red since T-7957: _draftable/_lands_drafts refuse a numbered gap ('1. docs impact missing…'), test_close_fields_trailer.DraftedCloseLines fails (T-7985).
 - The land's repo-shape cull no longer parks lanes for a class red in every subset tree: it reruns the class once on the base, parks no lane for it, and names it a base or flaky red in land.log (T-5880).
+- Trunk red fixed: the export and shot recipes redact home paths by value, and the guard test no longer reads a stray /tmp file (T-7903).
 - Lane removal deletes untracked build trees; shadow build child sees the real HOME (T-7834).
 - The builder contract has builders run test_left_out, test_docs and test_run -k EnvClassified once before their report, keeping the heavy shape modules for the train, so a silent cut no longer reaches a live-mode train (T-5817).
 - The machine's local-models off switch now holds at every call: complete, embed, the systemone decision and the attacker's default loopback model refuse a profile served on this machine, including one whose name resolves to this machine (T-7781).

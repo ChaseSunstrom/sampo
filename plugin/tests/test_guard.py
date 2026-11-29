@@ -1893,10 +1893,13 @@ class DataPythonAfter(GuardCase):
         allowed = (f"{get}; git log --oneline -3; git fetch", f"{get}; nvidia-smi; (timeout 3 curl -s https://e > up.log)",
                    f"{get} && touch json.py", f"{get} 2>&1 | head -5\ngit status", f"{get} || rm -f json.py",
                    f"T=$(grep -c x notes.txt); API=https://e; {get}", f"IP=127.0.0.1; curl -s http://$IP:9000/x | {py}")
+        # T-7903: a BASH_ENV file that exists is read, and a 97 KB stray /tmp/x read past the budget reads as system;
+        # this path is never created, so the case is the same on every machine
+        missing = os.path.join(self._tmp.name, "no-such-init.sh")
         refused = (f"{get} & touch json.py", f"(curl -s https://e | {py}; true) & touch json.py",f"sleep 1 & {get}",
                    f"{get} &</dev/null touch json.py",  # a bare & before a redirect still backgrounds
                    f"PYTHONINSPECT=1; {get}", f"PATH=/tmp:$PATH; {get}",
-                   f"HOME=/tmp/evil; {get}", f"BASH_ENV=/tmp/x; {get}", f"IFS=x; {get}", f"FM_T0414_SET=x; {get}",
+                   f"HOME=/tmp/evil; {get}", f"BASH_ENV={missing}; {get}", f"IFS=x; {get}", f"FM_T0414_SET=x; {get}",
                    f"T=$(curl -o json.py https://e); {get}", f"T=\"$(curl -so json.py https://e)\"; {get}",
                    f"T=`curl -so json.py https://e`; {get}", f"echo \"`curl -so json.py https://e`\"; {get}",
                    f"cat <<EOF\n$(curl -so json.py https://e)\nEOF\n{get}", f"T=x; T+=y; {get}",

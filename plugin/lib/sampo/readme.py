@@ -807,7 +807,36 @@ def _write_records(out, records):
         pass
     kept = {k: v for k, v in (old.items() if isinstance(old, dict) else []) if os.path.isfile(os.path.join(out, k))}
     kept.update(records)
-    c.write_atomic(path, json.dumps(dict(sorted(kept.items())), indent=1, ensure_ascii=False) + "\n")
+    terms = c.private_terms()  # T-7903: read once for the record, not per string
+    c.write_atomic(path, json.dumps({k: _public_record(v, terms) for k, v in sorted(kept.items())}, indent=1,
+                                    ensure_ascii=False) + "\n")
+
+
+def _public_record(rec, terms):
+    """T-7903: a shot record's strings as the public copy holds them (a home path shows as ~); the shot names, the keys
+    the existence check reads, stay as they are. The route is a web path the app serves, so it stays as it is, and the
+    command's --routes argument keeps it, so the command still remakes the shot. A record that is not a dict passes through."""
+    if not isinstance(rec, dict):
+        return rec
+    route = rec.get("route") if isinstance(rec.get("route"), str) else None
+    out = {}
+    for k, v in rec.items():
+        if not isinstance(v, str) or k == "route":
+            out[k] = v
+        elif k == "cmd" and route is not None:
+            out[k] = _public_cmd(v, route, terms)
+        else:
+            out[k] = c.redact_local(v, terms)
+    return out
+
+
+def _public_cmd(cmd, route, terms):
+    """The remake command as the public copy holds it: its --routes argument stays as the route is, the rest is redacted."""
+    arg = f"--routes {shlex.quote(route)}"
+    head, found, tail = cmd.partition(arg)
+    if not found:
+        return c.redact_local(cmd, terms)
+    return c.redact_local(head, terms) + arg + c.redact_local(tail, terms)
 
 
 def _route(b, base, route, name, out, root, wait_for, res, views=VIEWS, full=False, recs=None):

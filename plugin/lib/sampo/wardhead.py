@@ -196,18 +196,28 @@ def _counts(rows):
     return n
 
 
+def _public_row(r, terms):
+    """T-7903: an example's fields as the export holds them: its string fields as the public copy holds them (a home path
+    shows as ~, a command's private text as it is redacted); the field names stay as they are. terms: read once per export."""
+    return {k: c.redact_local(r[k], terms) if isinstance(r[k], str) else r[k] for k in FIELDS}
+
+
 def write_export(out, rows, excluded=0):
     folds = split(rows)
     os.makedirs(out, exist_ok=True)
+    terms = c.private_terms()  # T-7903: read once for the whole export, not per string
     for name, part in folds.items():
-        c.write_atomic(os.path.join(out, f"{name}.jsonl"), "".join(json.dumps({k: r[k] for k in FIELDS}, sort_keys=True) + "\n" for r in part))
+        c.write_atomic(os.path.join(out, f"{name}.jsonl"),
+                       "".join(json.dumps(_public_row(r, terms), sort_keys=True) + "\n" for r in part))
     n = _counts(rows)
     missed = sum(n[k] for k in MISSED)
     man = {"labels": n, "rows": len(rows), "missed_risk": missed, "min_missed": MIN_MISSED, "shadow_only": missed < MIN_MISSED,
            "why": (f"{missed} missed-risk labels, under the {MIN_MISSED} the head needs: shadow only" if missed < MIN_MISSED else ""),
            "projects": {k: sorted({r["project"] for r in v}) for k, v in folds.items()}, "excluded_projects": excluded,
            "at": c.now()}
-    c.write_atomic(os.path.join(out, "manifest.json"), json.dumps(man, indent=2, sort_keys=True) + "\n")
+    # T-7903: text-level here, as its keys are fixed names and its values are counts and project slugs; a slug with a home path shows as ~
+    c.write_atomic(os.path.join(out, "manifest.json"),
+                   c.redact_local(json.dumps(man, indent=2, sort_keys=True, ensure_ascii=False) + "\n", terms))
     return man
 
 

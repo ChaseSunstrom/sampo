@@ -416,7 +416,10 @@ KNOWN_ROUTED = {("sync.py", "export"), ("repeats.py", "file"), ("repeats.py", "d
 KNOWN_ROUTERS = {("sync.py", "_outgoing"), ("profile.py", "scrub"), ("release.py", "shown")}
 
 
-UNCLASSIFIED_MAX = 242  # T-5033: measured 238 over the sampo package, then 242 once the walk also covers plugin/lib's top level:
+UNCLASSIFIED_MAX = 242  # T-7903: still 242 after wardhead's exports and readme's shots.json were routed through redact_local by
+# value and fleet's three writers placed; the unplaced ones now include lanes' _pm_revert, _restore_andon, levelcache.put.
+# The cap is kept, not raised. Was 242 (T-5033):
+# measured 238 over the sampo package, then 242 once the walk also covers plugin/lib's top level:
 # fmguard's four cache/index writers (_index_store, _index_failed, _index_spawn, _cache_store) take their folder as a
 # parameter, so the walk cannot place them; none is repo-bound (the routing test does not list them). Was 317.
 
