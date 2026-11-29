@@ -1710,7 +1710,7 @@ def _shape_cull(ids, shape, suspects=(), budget=None, base_rerun=None, notes=Non
                     raise c.PolicyError(f"the repo-shape class {k} is named by a parked lane's red and its rerun on the "
                                         f"base has no verdict ({v.why}): nothing landed and no lane parked")
                 continue  # a partial park with no verdict on the base: the parked lanes keep the class as their red
-            if notes is not None:
+            if notes is not None and k in every:  # the land.log line says 'red in all N subset trees': only those
                 notes.append((k, v.verdict, len(ids)))
             if v.verdict != "red" and k not in every:
                 continue  # green on the base and not in every tree: the lanes that name it are its culprits

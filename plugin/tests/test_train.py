@@ -177,6 +177,12 @@ class CullAllRed(unittest.TestCase):
         self.assertNotIn("test_x.K", got["b"][0])
         self.assertEqual(asked, ["test_x.K", "test_y.M"], "each named class is judged on the base once")
 
+    def test_cull_a_class_in_only_some_trees_is_not_logged_as_red_in_all(self):
+        # the land.log line says 'red in all N subset trees': only a class in every tree is noted, not b's own test_y.M
+        got, asked, notes = self.cull("green", extra={"b": "test_y.M"})
+        self.assertEqual(list(got), ["b"], "b keeps its own class parked")
+        self.assertEqual(notes, [("test_x.K", "green", 3)])
+
     def test_cull_a_class_red_in_only_some_lanes_trees_is_judged_by_its_base_verdict(self):
         # T-7857: a class named by a parked lane is never that lane's red when it is red on the base
         def shape(sel, fresh=False):
@@ -192,12 +198,12 @@ class CullAllRed(unittest.TestCase):
         rerun, asked = base("green")
         got = train._shape_cull(["a", "b", "c"], shape, base_rerun=rerun, notes=notes)
         self.assertEqual(list(got), ["b"], "green on the base: b is the culprit")
-        self.assertEqual((asked, notes), (["test_x.K"], [("test_x.K", "green", 3)]))
+        self.assertEqual((asked, notes), (["test_x.K"], []), "a note says 'red in all' only for a class red in every tree")
         notes = []
         rerun, asked = base("red")
         got = train._shape_cull(["a", "b", "c"], shape, base_rerun=rerun, notes=notes)
         self.assertEqual(got, {}, "red on the base: no lane is blamed for it")
-        self.assertEqual((asked, notes), (["test_x.K"], [("test_x.K", "red", 3)]))
+        self.assertEqual((asked, notes), (["test_x.K"], []))
 
     def test_cull_all_red_no_base_rerun_given_parks_as_before_and_a_cut_rerun_parks_nothing(self):
         self.assertEqual(sorted(train._shape_cull(["a", "b"], self.shape())), ["a", "b"])
