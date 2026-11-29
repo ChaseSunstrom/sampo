@@ -456,7 +456,7 @@ class Parallel(ForemanTestCase):
         self.assertEqual(done, 1, out)
         self.assertIn("T-0001 done; kept in", out)
         self.assertIn("boom", out)
-        self.assertIn("T-0003", skip)
+        self.assertNotIn("T-0003", skip, "T-8029: a kept lane holds its dependent through the unlanded set, not skip: it is released once the lane lands")
         self.assertNotIn(("start", "T-0003"), self.order())
 
     def test_a_head_blocked_by_a_running_lane_doesnt_starve_behind_a_later_task(self):

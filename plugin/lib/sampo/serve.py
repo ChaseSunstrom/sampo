@@ -16,6 +16,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import time
@@ -610,6 +611,9 @@ LOAD_RETRY_S, LOAD_TRIES = 30, 20  # T-3294: a loaded host holds a lane back: as
 # are not held: what it waits on is not a lane's files); free slots are picked again this often while lanes run, since a
 # land, a closed dependency or an expired planning gap outside the pool frees work that no lane exit announces
 PICK_SCAN_MAX, REPICK_S = 32, 300
+# T-8029: a literal scope naming one regular file of at least SHARE_BYTES may be held by up to SHARE_LANES lanes or picks at
+# once (a giant file that many lanes touch in small edits would otherwise hold every task on it); any other scope conflicts
+SHARE_BYTES, SHARE_LANES = 256 << 10, 4
 FM_BIN = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(os.path.dirname(__file__)))), "bin", "fm")
 
 
@@ -812,6 +816,12 @@ def _unlanded(p, every):
     return out
 
 
+def _still_unlanded(p, every, unlanded):
+    """T-8029: the lanes of `unlanded` that still wait to land: one the land took, or whose brief is gone, is no longer
+    one, so the tasks that depend on it are no longer held for it (the pool prunes its set each pass with this)."""
+    return set(unlanded) & set(c.finished_lanes(p, every, quiet_min=0))
+
+
 def _lane_heads(main, tips):
     """T-7467: {tip: (tree id, commit time)} for the tips (the tree as worktree_id writes it, 12 characters), one git call
     for the ones not kept yet. A tip git can't read leaves them all out (each such lane holds, as it did before)."""
@@ -859,25 +869,75 @@ def _off_land_path(b, tip, head):
     return not pilotsig.held(b)
 
 
-def _waiting(unlanded, pairs, hubs):
-    """T-7048: the literal paths the waiting lanes' footprints name, as (set, sorted list) for _hits. An unknown
-    footprint (None) adds the empty path, a prefix of every glob's literal, so _hits matches every task."""
-    lits = set()
-    for files in unlanded.values():
-        if files is None:
+class _Share:
+    """T-8029: which scopes name one big single file, one os.stat per literal for the pass this object serves."""
+
+    def __init__(self, root):
+        self.root, self.memo = root, {}
+
+    def big(self, glob):
+        if glob not in self.memo:
+            self.memo[glob] = _big_file(self.root, glob)
+        return self.memo[glob]
+
+
+def _big_file(root, glob):
+    """T-8029: whether `glob` is a literal path (no glob character, no ..) to a regular file of at least SHARE_BYTES."""
+    lit = _literal(glob)
+    if not lit or re.search(r"[*?\[{]", glob) or os.path.isabs(lit) or ".." in glob.split("/"):
+        return False
+    try:
+        st = os.stat(os.path.join(root, lit))
+    except (OSError, ValueError):  # a NUL byte names no file
+        return False
+    return stat.S_ISREG(st.st_mode) and st.st_size >= SHARE_BYTES
+
+
+def _hold(w, files, pairs, hubs):
+    """T-8029: one holder (a waiting lane's changed files, or a task's scope; None: unknown) joins the index `w`. A big
+    single file counts the holder in w's counts (up to SHARE_LANES holders share it); every other path joins the set."""
+    lits, srt, counts, share = w
+    if files is None:
+        if "" not in lits:
             lits.add("")
-        else:
-            lits.update(_literal(f) for f in _footprint(files, pairs, hubs))
-    return lits, sorted(lits)
+            bisect.insort(srt, "")
+        return
+    big = set()
+    for f in _footprint(files, pairs, hubs):
+        k = _literal(f)
+        if share is not None and share.big(f):
+            big.add(k)
+        elif k not in lits:
+            lits.add(k)
+            bisect.insort(srt, k)
+    for k in big:
+        counts[k] = counts.get(k, 0) + 1
+
+
+def _waiting(unlanded, pairs, hubs, share=None, held=()):
+    """T-7048: the literal paths the waiting lanes' footprints name, for _hits, as (set, sorted list, counts, share). An
+    unknown footprint (None) adds the empty path, a prefix of every glob's literal, so _hits matches every task.
+    T-8029: `held` is the scopes of the running and picked tasks: they hold their files as the waiting lanes do."""
+    w = (set(), [], {}, share)
+    for files in list(unlanded.values()) + list(held):
+        _hold(w, files, pairs, hubs)
+    return w
+
+
+def _in_lits(lits, srt, h):
+    """T-7048: whether a waiting path starts with h, or is a prefix of it: one bisect, then a set lookup per prefix."""
+    i = bisect.bisect_left(srt, h)
+    return (i < len(srt) and srt[i].startswith(h)) or any(h[:k] in lits for k in range(len(h) + 1))
 
 
 def _hits(waiting, glob):
-    """T-7048: whether _overlap(glob, g) holds for some waiting path g, without a pass over every pair: a g that starts
-    with the glob's literal part is one bisect away, and a g the literal part starts with is a set lookup per prefix."""
-    lits, srt = waiting
+    """T-7048: whether _overlap(glob, g) holds for some waiting path g. T-8029: a big single file is held only once
+    SHARE_LANES holders name it (its other holders are the paths that overlap it); a glob or folder conflicts with all."""
+    lits, srt, counts, share = waiting
     h = _literal(glob)
-    i = bisect.bisect_left(srt, h)
-    return (i < len(srt) and srt[i].startswith(h)) or any(h[:k] in lits for k in range(len(h) + 1))
+    if share is not None and share.big(glob):
+        return counts.get(h, 0) >= SHARE_LANES or _in_lits(lits, srt, h)
+    return _in_lits(lits, srt, h) or any(k.startswith(h) or h.startswith(k) for k in counts)
 
 
 def _pool_cap(p):
@@ -941,8 +1001,11 @@ def _batch(p, head, skip, n, running=None, landing=True, past=False):
     else:
         passed = []
     batch, pairs, hubs = [], _pairs(p), _hubs(p)
+    share = _Share(p.root)  # T-8029: each big file's size is read once for this pick
     unlanded = _unlanded(p, every) if running is not None and landing else {}
-    waiting = _waiting(unlanded, pairs, hubs)
+    scopes = [x.meta.get("scope") or [] for x in running or ()]
+    run = _waiting({}, pairs, hubs, share, held=scopes)  # the running lanes and this pick's own batch
+    waiting = _waiting(unlanded, pairs, hubs, share, held=scopes)  # and the waiting lanes' files as well
     group = lambda b: b.meta.get("group")  # T-0445: fm relate's groups are related work: one at a time
     wide = []  # T-6412: in the pool a wide task waits until no lane runs and nothing narrow fits, and blocks nothing
     for i, b in enumerate([head] + c.order_queue(briefs)[0]):
@@ -954,16 +1017,19 @@ def _batch(p, head, skip, n, running=None, landing=True, past=False):
         # a task passed over for a running lane's files holds its place: a later one on those files waits behind it,
         # or a stream of them would starve it. T-7467: one passed over only for an unlanded lane's files waits on a
         # land (hours, maybe) and holds no place, or its other files sit idle as long
-        taken = batch + list(running or ()) + passed
         fp = _footprint(b.meta["scope"], pairs, hubs)
-        if any(group(b) and group(b) == group(x) for x in taken) or any(
-                _overlap(g, h) for x in taken for g in _footprint(x.meta["scope"], pairs, hubs) for h in fp):
+        if any(group(b) and group(b) == group(x) for x in batch + list(running or ()) + passed) or any(
+                _overlap(g, h) for x in passed for g in _footprint(x.meta.get("scope") or [], pairs, hubs) for h in fp):
             if running is not None:
                 passed.append(b)
             continue
         if any(_hits(waiting, h) for h in fp):
+            if running is not None and any(_hits(run, h) for h in fp):
+                passed.append(b)
             continue
         batch.append(b)
+        _hold(waiting, b.meta["scope"], pairs, hubs)
+        _hold(run, b.meta["scope"], pairs, hubs)
     if running is not None and not batch and not running and wide:
         return wide[:1]
     return batch
@@ -975,8 +1041,8 @@ def _head_hold(p, head, running):
     on a land, hours maybe, and holds no place (T-7467)."""
     pairs, hubs = _pairs(p), _hubs(p)
     fp = _footprint(head.meta.get("scope") or [], pairs, hubs)
-    return [head] if any(_overlap(g, h) for b in running for g in _footprint(b.meta.get("scope") or [], pairs, hubs)
-                         for h in fp) else []
+    run = _waiting({}, pairs, hubs, _Share(p.root), held=[b.meta.get("scope") or [] for b in running])
+    return [head] if any(_hits(run, h) for h in fp) else []  # T-8029: a big file the running lanes share is no clash
 
 
 def _file_blocked(p, head, running, every):
@@ -984,9 +1050,8 @@ def _file_blocked(p, head, running, every):
     (it does not yield the slot to a later head, which would start on the same files ahead of the head)."""
     pairs, hubs = _pairs(p), _hubs(p)
     fp = _footprint(head.meta.get("scope") or [], pairs, hubs)
-    taken = [g for b in running for g in _footprint(b.meta.get("scope") or [], pairs, hubs)]
-    waiting = _waiting(_unlanded(p, every), pairs, hubs)
-    return any(_overlap(g, h) for g in taken for h in fp) or any(_hits(waiting, h) for h in fp)
+    waiting = _waiting(_unlanded(p, every), pairs, hubs, _Share(p.root), held=[b.meta.get("scope") or [] for b in running])
+    return any(_hits(waiting, h) for h in fp)
 
 
 PLAN_TIMEOUT = 120  # seconds: the planning pass's one Haiku call (T-6426)
@@ -1402,17 +1467,19 @@ def phase_summary(phases, idle_s=None, slot_s=None):
     return line
 
 
-def _held_back(p, skip, running, hold=()):
+def _held_back(p, skip, running, hold=(), unlanded=()):
     """T-6487: why the queue fills no free slot, as one tally line ("" for an empty queue): each queued task counted
     once, under the first reason _batch would refuse it, so an idle pool says what to fix (plan, scope, land, wait).
-    T-7702: `hold` is the head that keeps its files behind a running lane (_head_hold): a task on them waits behind it."""
+    T-7702: `hold` is the head that keeps its files behind a running lane (_head_hold): a task on them waits behind it.
+    T-8029: `unlanded` is the pool's kept lanes (ids): a task that depends on one waits for its land, not for its deps."""
     briefs = c.load_briefs(p)
     by_id, meta = {b.id: b for b in briefs}, c.read_meta(p)
     pending, autonomy = c.pending_tasks(meta), c.effective_autonomy(p, meta)
-    run_ids = {b.id for b in running}
-    pairs, hubs = _pairs(p), _hubs(p)
-    taken = [h for b in running for h in _footprint(b.meta.get("scope") or [], pairs, hubs)]
-    waiting = _waiting(_unlanded(p, briefs), pairs, hubs)
+    run_ids, kept = {b.id for b in running}, set(unlanded)
+    pairs, hubs, share = _pairs(p), _hubs(p), _Share(p.root)
+    scopes = [b.meta.get("scope") or [] for b in running]
+    run = _waiting({}, pairs, hubs, share, held=scopes)
+    waiting = _waiting(_unlanded(p, briefs), pairs, hubs, share, held=scopes)
     held = [h for b in hold for h in _footprint(b.meta.get("scope") or [], pairs, hubs)]
     tally = {}
     for b in c.order_queue(c.lane_view(briefs, p.lane))[0]:
@@ -1421,10 +1488,10 @@ def _held_back(p, skip, running, hold=()):
         why = ("held this run" if b.id in skip else "big tier" if b.tier not in LANE_TIERS
                else "unplanned" if b.status != "planned" else "no scope" if not b.meta.get("scope")
                else "waits on you" if c.waits_on_user(b, pending, autonomy, p.root)
+               else "waits on a kept lane" if kept & set(c._deps(b))  # T-8029: kept, not landed, is not done
                else "deps open" if not all(d in by_id and by_id[d].status in c.CLOSED for d in c._deps(b))
                else "plan gap" if _lane_gaps(p, b, autonomy)  # T-7053: the lane start would refuse the plan
-               else "files overlap a lane" if any(_overlap(g, h) for g in _footprint(b.meta["scope"], pairs, hubs)
-                                                  for h in taken)
+               else "files overlap a lane" if any(_hits(run, g) for g in _footprint(b.meta["scope"], pairs, hubs))
                else "waits behind the queue's head" if any(_overlap(g, h) for g in _footprint(b.meta["scope"], pairs, hubs)
                                                            for h in held)
                else "waits on an unlanded lane's files" if any(_hits(waiting, g)
@@ -2140,7 +2207,9 @@ def _run_pool(p, args, models, log, skip, told, fit, n, left, fails=0):
     watch_pool, merge_pool = ThreadPoolExecutor(max_workers=max(1, n)), ThreadPoolExecutor(max_workers=1)
     from sampo import lanes as slanes
     last_held = ""  # T-6487: the last hold-back tally printed
-    unlanded, idle = set(), 0  # unlanded: finished tasks whose lane was kept, not merged: what waits on them waits on
+    # unlanded: finished tasks whose lane was kept, not merged: what waits on them waits on (T-8029: cmd_run calls the pool
+    # again after each pass, so the set is carried in args, and pruned each pass to the lanes that still wait to land)
+    unlanded, idle = set(getattr(args, "_unlanded", None) or ()), 0
     resumes, resumed = [], set()  # T-6442: (brief, kept lane) to start again in place; tasks resumed this run
     busy_starts = {}  # T-7244: task -> its lane starts this run that timed out or met a busy lock
     phases, first_seen, planned = {}, {}, set()  # T-6434: each lane's phase seconds; T-6426: heads planned this run
@@ -2195,14 +2264,14 @@ def _run_pool(p, args, models, log, skip, told, fit, n, left, fails=0):
                         deferred = True
                         break
                     room -= 1
-                unmerged = {b.id for b in running} | unlanded  # "done" is not landed: its dependents start on a stale base
                 every = c.load_briefs(p)
+                unlanded &= _still_unlanded(p, every, unlanded)  # T-8029: a lane the land took releases its dependents
+                unmerged = {b.id for b in running} | unlanded  # "done" is not landed: its dependents start on a stale base
                 for tid in _replan_due(gapped, every, time.monotonic()):  # T-7148: a planning gap is not the whole run
                     gapped.pop(tid, None)
                     skip.discard(tid)
                     planned.discard(tid)
-                waiting = {b.id for b in every if unmerged & set(c._deps(b))}
-                skip.update(b.id for b in every if unlanded & set(c._deps(b)))  # kept, not merged: held for the run
+                waiting = {b.id for b in every if unmerged & set(c._deps(b))}  # kept, not merged: held while it waits
                 avoid = skip | {b.id for b in running} | done_ids | waiting | resumed | yielded
                 head = _next_runnable(p, avoid, told, fit) if room > 0 and not deferred else None
                 if head:
@@ -2266,7 +2335,8 @@ def _run_pool(p, args, models, log, skip, told, fit, n, left, fails=0):
                             break
                 if room > 0 and not batch:  # T-6487: a free slot nothing fills says why, once per change
                     try:
-                        held = _held_back(p, avoid - yielded, running, _head_hold(p, head, running) if head else ())
+                        held = _held_back(p, avoid - yielded, running, _head_hold(p, head, running) if head else (),
+                                          unlanded)
                     except Exception as e:  # noqa: BLE001 - a tally never stops the run
                         held = f"unreadable ({type(e).__name__})"
                     if held != last_held:
@@ -2338,6 +2408,7 @@ def _run_pool(p, args, models, log, skip, told, fit, n, left, fails=0):
                 _fm(p.root, "lane", "rm", b.id)
         raise
     finally:
+        args._unlanded = set(unlanded)  # T-8029: the next pool call of this run carries the kept lanes it still waits for
         watch_pool.shutdown(wait=True, cancel_futures=True)
         if merging:  # the gates of a merge under way can take an hour: say what this waits on
             print(f"fm run: waiting for {', '.join(x.id for x in merging.values())} to finish merging", flush=True)

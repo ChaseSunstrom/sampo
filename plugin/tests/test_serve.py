@@ -1042,6 +1042,90 @@ class UnlandedOverlap(LaneFiles):
         self.assertEqual(ids(sserve._batch(p, c.find_brief(p, "T-0002"), skip, 3, merging)), ["T-0003"],
                          "a lane waiting to merge holds its own files, not only its brief's scope")
 
+class UnlandedShare(LaneFiles):
+    """T-8029: a kept lane that lands leaves the pool's unlanded set, so its dependents are no longer held; a big single
+    file (SHARE_BYTES) is shared by up to SHARE_LANES lanes at once, while a small file, a folder or a glob scope, and an
+    unknown footprint, still conflict."""
+
+    def big(self, name="big.dat", size=None):
+        with open(os.path.join(self.repo, name), "wb") as f:
+            f.write(b"x" * (size or sserve.SHARE_BYTES))
+
+    def test_an_unlanded_lane_leaves_the_set_once_it_lands_or_its_brief_is_gone(self):
+        self.task("lane", "z.txt")
+        path = self.lane_with("T-0001", "a.py")
+        p = c.find_project(self.repo)
+        self.assertEqual(sserve._still_unlanded(p, c.load_briefs(p), {"T-0001", "T-0009"}), {"T-0001"},
+                         "a kept lane still waits to land; a brief that is missing is no lane to wait for")
+        branch = subprocess.run(["git", "-C", path, "rev-parse", "--abbrev-ref", "HEAD"], capture_output=True,
+                                text=True, check=True).stdout.strip()
+        subprocess.run(["git", "-C", self.repo, "merge", "-q", "--ff-only", branch], check=True)
+        self.assertEqual(sserve._still_unlanded(p, c.load_briefs(p), {"T-0001"}), set(),
+                         "once the land takes the lane, its dependents are released: nothing waits on it any more")
+
+    def test_a_big_file_is_shared_by_up_to_share_lanes_and_the_next_task_on_it_waits(self):
+        self.big()
+        self.task("lane", "z.txt")
+        self.task("lane two", "z.txt")
+        self.task("lane three", "z.txt")
+        self.task("lane four", "z.txt")
+        self.task("first", "big.dat")
+        self.task("second", "big.dat")
+        for tid in ("T-0001", "T-0002", "T-0003"):
+            self.lane_with(tid, "big.dat")
+        p = c.find_project(self.repo)
+        ids = lambda bs: [b.id for b in bs]
+        skip = {"T-0001", "T-0002", "T-0003", "T-0004"}
+        self.assertEqual(ids(sserve._batch(p, c.find_brief(p, "T-0005"), skip, 3, [])), ["T-0005"],
+                         "three unlanded lanes hold the file: one more may share it, and the task after it waits")
+        self.lane_with("T-0004", "big.dat")
+        self.assertEqual(ids(sserve._batch(p, c.find_brief(p, "T-0005"), skip, 3, [])), [],
+                         "the fourth holder fills SHARE_LANES: the task on the file waits for one to land")
+
+    def test_a_small_file_is_not_shared_a_second_task_on_it_waits(self):
+        self.big("small.txt", 1024)
+        self.task("lane", "z.txt")
+        self.task("head", "small.txt")
+        self.lane_with("T-0001", "small.txt")
+        p = c.find_project(self.repo)
+        self.assertEqual(sserve._batch(p, c.find_brief(p, "T-0002"), {"T-0001"}, 3, []), [],
+                         "only a file of SHARE_BYTES or more is shared; a small one still holds the task")
+
+    def test_an_unknown_footprint_and_a_glob_scope_still_hold_a_big_file_unshared(self):
+        self.big()
+        self.task("lane", "z.txt")
+        self.task("head", "big.dat")
+        self.task("glob", "*.dat")
+        self.lane_with("T-0001", "big.dat")
+        p = c.find_project(self.repo)
+        real = c._git
+
+        def unreadable(root, *args, **kw):
+            if "--name-only" in args:
+                return None
+            return real(root, *args, **kw)
+        with mock.patch.object(c, "_git", side_effect=unreadable):
+            unknown = sserve._batch(p, c.find_brief(p, "T-0002"), {"T-0001"}, 3, [])
+        self.assertEqual(unknown, [], "an unknown footprint is every file: fail closed")
+        self.assertEqual([b.id for b in sserve._batch(p, c.find_brief(p, "T-0003"), {"T-0001"}, 3, [])], ["T-0002"],
+                         "a glob scope names no one file: it waits for the lane as before; the big-file task shares it")
+
+    def test_a_share_tally_names_the_held_tasks_the_picks_would_refuse(self):
+        self.big()
+        for n in range(1, sserve.SHARE_LANES + 1):
+            self.task(f"lane {n}", "z.txt")
+        self.task("first", "big.dat")
+        self.task("second", "big.dat")
+        for n in range(1, sserve.SHARE_LANES + 1):
+            self.lane_with(f"T-{n:04d}", "big.dat")
+        p = c.find_project(self.repo)
+        skip = {f"T-{n:04d}" for n in range(1, sserve.SHARE_LANES + 1)}
+        self.assertEqual(sserve._batch(p, c.find_brief(p, "T-0005"), skip, 3, []), [],
+                         "SHARE_LANES holders: the pick refuses both tasks on the file")
+        self.assertIn("2 waits on an unlanded lane's files", sserve._held_back(p, skip, []),
+                      "and the tally says the same, under the same reason")
+
+
 class FootprintCache(LaneFiles):
     """T-7048: a waiting lane's files cost one git call per lane tip, kept across the pool's picks."""
 
