@@ -1907,6 +1907,68 @@ class PlanHeads(RunCase):
         self.assertEqual(len(sserve._plan_group(self.p, head, every, set(ids[1:5]), 16)), 6,
                          "a task held or already planned this run is not planned again")
 
+    def test_PlanHeadsBacklog_a_free_slot_with_no_head_plans_the_unscoped_backlog_up_to_its_slots_and_PLAN_MANY_MAX(self):
+        # T-7119: a head scoped but file-blocked (or none) must not hold the backlog's scopes back: one call per group
+        ids, _ = self.heads(10)
+        big = self.fm_json("task", "new", "big rewrite", "--type", "FIX", "--tier", "XL", "--ac", "works",
+                           "--step", "fix it")["id"]
+        every, planned, skip, gapped, calls = c.load_briefs(self.p), set(), set(), {}, []
+
+        def ask(prompt):
+            calls.append(prompt)
+            return json.dumps({"plans": [{"id": i, "scope": ["src/a.py"], "verify": ["true"]}
+                                         for i in re.findall(r"^Task (T-\d+):", prompt, re.M)]})
+        scoped = sserve._plan_backlog(self.p, every, set(), planned, skip, gapped, 16, "retry", ask=ask)
+        self.assertEqual(len(calls), 1, "one planning call for the group")
+        self.assertEqual(len(scoped), sserve.PLAN_MANY_MAX, "capped at one call's heads")
+        self.assertNotIn(big, re.findall(r"^Task (T-\d+):", calls[0], re.M), "an XL task is never in the group")
+        self.assertEqual(planned, {b.id for b in scoped}, "every member is recorded as planned")
+        again = sserve._plan_backlog(self.p, every, set(), planned, skip, gapped, 16, "retry", ask=ask)
+        self.assertEqual(len(again), 10 - sserve.PLAN_MANY_MAX, "a task planned this run is not planned again")
+        self.assertFalse({b.id for b in again} & {b.id for b in scoped})
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(sserve._plan_backlog(self.p, every, set(), planned, skip, gapped, 16, "retry", ask=ask), [],
+                         "an exhausted backlog makes no call")
+        self.assertEqual(len(calls), 2)
+
+    def test_PlanHeadsBacklog_a_member_the_pass_cannot_scope_waits_PLAN_RETRY_and_an_avoided_one_is_not_planned(self):
+        ids, _ = self.heads(3)
+        every, planned, skip, gapped = c.load_briefs(self.p), set(), {ids[0]}, {}
+        calls = []
+
+        def ask(prompt):  # the reply leaves the second one out: it is refused, the first is scoped
+            calls.append(prompt)
+            return json.dumps({"plans": [{"id": ids[1], "scope": ["src/b.py"], "verify": []}]})
+        scoped = sserve._plan_backlog(self.p, every, set(skip), planned, skip, gapped, 3, "retry", ask=ask)
+        self.assertEqual([b.id for b in scoped], [ids[1]])
+        self.assertNotIn(ids[0], calls[0], "a task held in avoid is not in the group")
+        self.assertIn(ids[2], skip, "the one the reply left out waits")
+        self.assertIn(ids[2], gapped)
+        self.assertEqual(planned, {ids[1], ids[2]})
+
+    def test_PlanHeadsBacklog_a_planner_that_raises_fails_every_member_and_the_next_tick_plans_none(self):
+        # T-7119: plan_heads names only its first head when its call raises: the others are failed, never scoped
+        import contextlib
+        import io
+        ids, _ = self.heads(3)
+        every, planned, skip, gapped = c.load_briefs(self.p), set(), set(), {}
+        calls = []
+
+        def ask(prompt):
+            calls.append(prompt)
+            raise RuntimeError("planner down")
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            scoped = sserve._plan_backlog(self.p, every, set(), planned, skip, gapped, 3, "retry", ask=ask)
+        self.assertEqual(scoped, [], "no member the failed call never answered counts as scoped")
+        self.assertIn("planning pass scoped 0 of 3 queued task(s)", out.getvalue())
+        self.assertIn("the planning pass failed", out.getvalue())
+        self.assertEqual(planned, set(ids), "every member is planned once, not only the one the failure names")
+        self.assertEqual(skip, set(ids))
+        self.assertEqual(set(gapped), set(ids))
+        self.assertEqual(sserve._plan_backlog(self.p, every, set(), planned, skip, gapped, 3, "retry", ask=ask), [])
+        self.assertEqual(len(calls), 1, "the next tick plans none of them: no repeated failing call")
+
     def test_PlanHeadsRun_a_free_slot_pass_makes_one_planning_call_for_all_its_heads(self):
         ids = [self.ptask(f"tidy the part {i}") for i in range(3)]
         reply = json.dumps({"plans": [{"id": i, "scope": [f"src/{n}.py"], "verify": []}
@@ -2134,6 +2196,67 @@ class ReexecHandoff(ForemanTestCase):
             st.enter_context(contextlib.redirect_stdout(buf))
             res = serve._run_pool(p, args, {}, os.path.join(self.tmp, "run.log"), set(), set(), False, n, left)
         return res[0], buf.getvalue()
+
+    def planner(self, scope):
+        """T-7119: the planning call's stand-in: every task the prompt lists is scoped to one tracked file."""
+        def haiku(prompt, system=None):
+            return json.dumps({"plans": [{"id": i, "scope": [scope], "verify": ["true"]}
+                                         for i in re.findall(r"^Task (T-\d+):", prompt, re.M)]})
+        return haiku
+
+    def tracked_file(self, p):
+        from sampo import core as c
+        return [f for f in c._git(p.root, "ls-files", timeout=30).splitlines() if f][0]
+
+    def test_a_busy_resume_holds_the_free_slot_so_no_new_task_starts_that_tick(self):
+        import contextlib
+        import io
+        from types import SimpleNamespace
+        from unittest import mock
+        from sampo import core as c
+        from sampo import serve
+        self.task("resumed", "work-T-0001.txt")
+        self.fm("task", "new", "tidy the part", "--type", "FIX", "--tier", "S", "--ac", "works", "--step", "fix it")
+        p = c.find_project(self.repo)
+        briefs =c.load_briefs(p)
+        resumed = next(b for b in briefs if b.meta.get("scope"))
+        unscoped = next(b for b in briefs if not b.meta.get("scope"))
+        calls = []
+
+        def busy(p_, b):  # the resumed lane's start is busy: every start returns False
+            calls.append(b.id)
+            return False
+        args = SimpleNamespace(timeout=1, _handoff=None)
+        buf = io.StringIO()
+        with contextlib.ExitStack() as st:
+            st.enter_context(mock.patch.object(serve, "_kept_lanes", lambda p_, skip_: [(resumed, self.tmp)]))
+            st.enter_context(mock.patch.object(serve, "_clear_return", busy))
+            st.enter_context(mock.patch.object(serve, "_haiku_plan", self.planner(self.tracked_file(p))))
+            st.enter_context(mock.patch.object(serve, "LOAD_RETRY_S", 0))
+            st.enter_context(mock.patch.object(serve, "LOAD_TRIES", 2))
+            st.enter_context(contextlib.redirect_stdout(buf))
+            with self.assertRaises(SystemExit):  # the host stays "loaded": the pool gives up after LOAD_TRIES
+                serve._run_pool(p, args, {}, os.path.join(self.tmp, "run.log"), set(), set(), False, 1, 1)
+        self.assertEqual(set(calls), {resumed.id}, "the resume holds the slot: no new task starts while it is busy")
+        self.assertNotIn(unscoped.id, calls)
+
+    def test_a_free_slot_with_no_head_starts_the_unscoped_backlog_task_in_one_pass(self):
+        from unittest import mock
+        from sampo import core as c
+        from sampo import serve
+        self.fm("task", "new", "tidy the part", "--type", "FIX", "--tier", "S", "--ac", "works :: true", "--step", "fix it")
+        p = c.find_project(self.repo)
+        tid =next(b.id for b in c.load_briefs(p) if not b.meta.get("scope"))
+        tracked = self.tracked_file(p)  # the planner scopes to a tracked file, so the stub session writes that one
+        fm = f"{sys.executable} {FM}"
+        self.stub("claude", f't=$FOREMAN_DRIVE_TASK\necho "start $t $PWD" >> {self.log}\n{fm} focus $t >/dev/null\n'
+                            f'echo "$t" >> "{tracked}"\n'
+                            f'{fm} task finish $t --run true --audit "self check" --commit "work $t" >/dev/null\n'
+                            f'echo "end $t" >> {self.log}\n')
+        with mock.patch.object(serve, "_haiku_plan", self.planner(tracked)):
+            _, out = self.pool(self.merging(), n=1, left=1)  # the stub's finish may be refused: only the start is asserted
+        self.assertTrue(any(ln.startswith(f"start {tid} ") for ln in self.events()),
+                        f"the one planning pass scopes the task and the free slot starts it\n{out}")
 
     def test_the_handoff_is_written_at_a_round_boundary_never_during_a_merge(self):
         from unittest import mock

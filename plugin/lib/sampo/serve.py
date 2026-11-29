@@ -1196,21 +1196,47 @@ def plan_heads(p, heads, ask=None):
 
 
 def _plan_group(p, head, every, skip, k):
-    """T-7054: the tasks one planning call takes: the head (first, whatever its gap), then the next queued S or M planned
+    """T-7054: the tasks one planning call takes: the head (first, whatever its gap), then the next queued S, M or L planned
     tasks with no scope that could run soon (deps closed, not waiting on the user) and are not in skip, up to k free
-    slots and PLAN_MANY_MAX. A free slot's heads only, never the backlog."""
-    cap, group = min(k, PLAN_MANY_MAX), [head]
+    slots and PLAN_MANY_MAX. A free slot's heads only, never the backlog: with head None the group is the backlog alone
+    (T-7119, _plan_backlog)."""
+    cap, group = min(k, PLAN_MANY_MAX), [head] if head else []  # T-7119: head None is the backlog alone
+    hid = head.id if head else None
     briefs = c.lane_view(every, p.lane)
     by_id, meta = {b.id: b for b in every}, c.read_meta(p)
     pending, autonomy = c.pending_tasks(meta), c.effective_autonomy(p, meta)
     for b in c.order_queue(briefs)[0]:
         if len(group) >= cap:
             break
-        if (b.id != head.id and b.id not in skip and b.tier in LANE_TIERS and b.status == "planned"
+        if (b.id != hid and b.id not in skip and b.tier in LANE_TIERS and b.status == "planned"
                 and not b.meta.get("scope") and not c.waits_on_user(b, pending, autonomy, p.root)
                 and all(d in by_id and by_id[d].status in c.CLOSED for d in c._deps(b))):
             group.append(b)
     return group
+
+
+def _plan_backlog(p, every, avoid, planned, skip, gapped, room, note, ask=None):
+    """T-7119: a free slot no head fills (the head is scoped but file-blocked, or there is none) gets one planning call for
+    the next queued unscoped S/M/L tasks: up to the free slots and PLAN_MANY_MAX, with _plan_group's filters, never one
+    planned this run or held in `avoid`. A member the pass could not scope waits PLAN_RETRY, as a head would.
+    Returns the briefs this pass scoped, as they are on disk now, in queue order."""
+    group = _plan_group(p, None, every, avoid | planned, room)
+    if not group:
+        return []
+    try:
+        gaps = plan_heads(p, group, ask=ask)
+    except Exception as e:  # noqa: BLE001 - a planner that fails names its gaps; the run goes on
+        gaps = {b.id: f"{b.id}: no scope: the planning pass failed ({type(e).__name__})" for b in group}
+    planned.update(b.id for b in group)  # planned once: a member the failed call never answered is not called for again this run
+    for b in group:
+        gap = gaps.get(b.id, "") if b.id in gaps else f"{b.id}: no scope: the planning pass failed (no answer for it)"
+        if gap:
+            skip.add(b.id)
+            gapped[b.id] = time.monotonic()
+            print(f"{gap}; {note}", flush=True)
+    scoped = [c.find_brief(p, b.id) or b for b in group if b.id in gaps and not gaps[b.id]]
+    print(f"fm run: planning pass scoped {len(scoped)} of {len(group)} queued task(s)", flush=True)
+    return scoped
 
 
 def phase_summary(phases, idle_s=None, slot_s=None):
@@ -2087,6 +2113,11 @@ def _run_pool(p, args, models, log, skip, told, fit, n, left, fails=0):
                     if batch:
                         print(f"fm run: {head.id} can't start yet; starting {len(batch)} free task(s) past it: "
                               f"{', '.join(b.id for b in batch)}", flush=True)
+                if room > 0 and not batch and not deferred:  # T-7119: a free slot no head fills: the backlog is planned, then started; T-6442: never ahead of a busy resume
+                    for b in _plan_backlog(p, every, avoid, planned, skip, gapped, room, retry_note):
+                        batch = _batch(p, b, avoid, room, running)
+                        if batch:
+                            break
                 if room > 0 and not batch:  # T-6487: a free slot nothing fills says why, once per change
                     try:
                         held = _held_back(p, avoid - yielded, running, _head_hold(p, head, running) if head else ())
