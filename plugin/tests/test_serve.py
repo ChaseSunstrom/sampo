@@ -1125,6 +1125,32 @@ class UnlandedShare(LaneFiles):
         self.assertIn("2 waits on an unlanded lane's files", sserve._held_back(p, skip, []),
                       "and the tally says the same, under the same reason")
 
+    def head_on(self, title, *scope):
+        args = [a for s in scope for a in ("--scope", s)]
+        self.fm("task", "new", title, "--type", "FEATURE", "--tier", "S", *args, "--ac", "ok :: true", "--step", "a")
+
+    def test_a_task_sharing_only_a_big_file_with_a_passed_task_still_batches(self):  # T-8057
+        self.big()
+        self.task("running", "a.py")
+        self.head_on("head", "a.py", "big.dat")
+        self.task("sharer", "big.dat")
+        self.task("small", "a.py")
+        p = c.find_project(self.repo)
+        running = [c.find_brief(p, "T-0001")]
+        self.assertEqual([b.id for b in sserve._batch(p, c.find_brief(p, "T-0002"), {"T-0001"}, 3, running)],
+                         ["T-0003"], "the head waits behind a.py; a big file it names is shared, so the sharer runs and "
+                         "the task on the small file still waits behind the head")
+
+    def test_passed_holders_that_fill_share_lanes_still_hold_the_big_file(self):  # T-8057
+        self.big()
+        self.task("running", "a.py")
+        for n in range(sserve.SHARE_LANES):
+            self.head_on(f"head {n}", "a.py", "big.dat")
+        self.task("sharer", "big.dat")
+        p = c.find_project(self.repo)
+        self.assertEqual(sserve._batch(p, c.find_brief(p, "T-0002"), {"T-0001"}, 3, [c.find_brief(p, "T-0001")]), [],
+                         "SHARE_LANES passed tasks name the big file: a later one on it waits behind them")
+
 
 class FootprintCache(LaneFiles):
     """T-7048: a waiting lane's files cost one git call per lane tip, kept across the pool's picks."""
@@ -2507,6 +2533,98 @@ class PlanHeads(RunCase):
         gaps = sserve.plan_heads(self.p, [c.find_brief(self.p, tid)], ask=ask)
         self.assertNotIn("\x1b", gaps[tid], "an escape in a model-written verify never reaches the terminal")
         self.assertNotIn("\x1b", c.find_brief(self.p, tid).section("Log"))
+
+    # T-8057: 284 queued lane tasks, 167 held by a plan gap: 28 fills refused for a dissent answer worded 'Adopted -',
+    # ~35 for a verify naming a runner the repo lacks (pytest), and 31 heads whose only gap was a cold read never retried.
+    def test_PlanHeadsFill_the_fill_and_scope_prompts_name_the_repos_own_verify_forms(self):
+        from helpers import valid_m_plan
+        inter, appr = valid_m_plan()
+        os.makedirs(os.path.join(self.repo, "tools"), exist_ok=True)
+        with open(os.path.join(self.repo, "tools", "check.py"), "w") as f:
+            f.write("print('ok')\n")
+        old = self.fm_json("task", "new", "an old fix", "--type", "FIX", "--tier", "S",
+                           "--ac", "works :: python3 tools/check.py widget", "--step", "fix it")["id"]
+        b = c.find_brief(self.p, old)
+        b.meta["status"] = "done"
+        c.save_brief(self.p, b)
+        sserve._VERIFY_FORMS.clear()
+        tid = self.mtask()
+        ask, prompts = self.filler([{"id": tid, "interpretation": inter, "approach": appr}])
+        gaps = sserve.plan_heads(self.p, [c.find_brief(self.p, tid)], ask=ask)
+        self.assertEqual(gaps, {tid: ""})
+        self.assertEqual(len(prompts), 2)
+        self.assertIn("python3 tools/check.py", prompts[0], "the fill prompt names a runner the repo's done tasks ran")
+        self.assertIn("python3 tools/check.py", prompts[1], "and so does the scope prompt")
+        self.assertNotIn(c.TODO_MARK, prompts[1], "the verify line holds no TODO mark")
+        self.assertIn("python3 tools/check.py", sserve._plan_prompt([b], [], sserve._verify_line(self.p)))
+        newer = self.fm_json("task", "new", "a newer fix", "--type", "FIX", "--tier", "S",
+                             "--ac", "works :: python3 tools/check.py -u admin:hunter2pw", "--step", "fix it")["id"]
+        nb = c.find_brief(self.p, newer)
+        nb.meta["status"] = "done"
+        c.save_brief(self.p, nb)
+        sserve._VERIFY_FORMS.clear()
+        line = sserve._verify_line(self.p)
+        self.assertIn("python3 tools/check.py", line)
+        self.assertNotIn("hunter2pw", line, "a command's credential is redacted as a command, not as prose")
+
+    def test_PlanHeadsFill_a_loosely_worded_dissent_answer_is_written_in_its_plain_form(self):
+        from unittest import mock
+        from sampo import cli
+        tid, _gaps, _spawn = self.rival_planned()
+
+        def land(x):
+            x.meta["rival_at"] = c.now()
+            x.set_section("Dissent", "- [ ] rival reading: the test data is the cause, not the parser")
+        cli.mutate(self.p, tid, land, "rival")
+        ask, _ = self.filler([{"id": tid, "dissent": ["Adopted - the data is the cause, so the parser stays"]}])
+        with mock.patch.dict(os.environ, {"FOREMAN_NO_RIVAL": "0"}):
+            gaps = sserve.plan_heads(self.p, [c.find_brief(self.p, tid)], ask=ask)
+        b = c.find_brief(self.p, tid)
+        self.assertIn("- [x] rival reading: the test data is the cause", b.section("Dissent"))
+        self.assertIn("adopted: the data is the cause", b.section("Dissent"), "the answer is kept as 'adopted: why'")
+        self.assertEqual(gaps[tid], "", "the answered task is freed and scoped")
+        for bad in (["maybe - not sure"], ["adopted:"], ["rejected -  "], ["adoptedly so"],
+                    ["Adopt or reject: undecided"], ["adopt/reject: either"], ["adopted: or rejected: and why"],
+                    ["Adopted and rejected - both"], ["reject / adopt: unsure"]):
+            self.assertIsNone(sserve._fill_values({"dissent": bad}, ["dissent"]), f"{bad}: undecided, never written")
+        self.assertEqual(sserve._fill_values({"dissent": ["Rejected: adopting it would break the parser"]}, ["dissent"]),
+                         {"dissent": ["rejected: adopting it would break the parser"]}, "a reason may name the verb")
+        self.assertEqual(sserve._fill_values({"dissent": ["REJECT. the parser is the cause"]}, ["dissent"]),
+                         {"dissent": ["rejected: the parser is the cause"]})
+
+    def test_PlanHeadsRival_a_planned_head_whose_only_gap_is_the_cold_read_starts_it_with_no_fill(self):
+        from unittest import mock
+        from sampo import lanes
+        tid, gaps, _spawn = self.rival_planned()
+        self.assertIn("cold rival read", gaps[tid])
+        sserve._COLD_READS[(self.p.root, tid)] -= sserve.PLAN_RETRY  # the lost start is PLAN_RETRY old (or a new run)
+        prompts = []
+        with mock.patch.dict(os.environ, {"FOREMAN_NO_RIVAL": "0"}), \
+                mock.patch.object(lanes, "_rival_spawn", return_value=True) as spawn:
+            gaps = sserve.plan_heads(self.p, [c.find_brief(self.p, tid)], ask=lambda pr: prompts.append(pr) or "{}")
+        spawn.assert_called_once()
+        self.assertEqual(spawn.call_args[0][1].id, tid, "the read a lost start left due is started on the next pass")
+        self.assertEqual(prompts, [], "nothing to fill or scope: no model call")
+        self.assertIn("cold rival read", gaps[tid])
+
+    def test_PlanHeadsRival_a_started_cold_read_is_not_started_again_until_PLAN_RETRY_passes(self):
+        from unittest import mock
+        from sampo import lanes
+        tid, _gaps, _spawn = self.rival_planned()
+        sserve._COLD_READS.clear()
+        with mock.patch.dict(os.environ, {"FOREMAN_NO_RIVAL": "0"}), \
+                mock.patch.object(lanes, "_rival_spawn", return_value=True) as spawn:
+            for _ in range(3):  # an empty reply leaves the read due: each pass would pay for another read
+                sserve.plan_heads(self.p, [c.find_brief(self.p, tid)], ask=lambda pr: "{}")
+            self.assertEqual(spawn.call_count, 1, "one start per PLAN_RETRY, however many passes find it still due")
+            sserve._COLD_READS[(self.p.root, tid)] -= sserve.PLAN_RETRY
+            sserve.plan_heads(self.p, [c.find_brief(self.p, tid)], ask=lambda pr: "{}")
+            self.assertEqual(spawn.call_count, 2, "PLAN_RETRY after the start, a read still due is started again")
+            spawn.return_value = False
+            sserve._COLD_READS.clear()
+            sserve.plan_heads(self.p, [c.find_brief(self.p, tid)], ask=lambda pr: "{}")
+            sserve.plan_heads(self.p, [c.find_brief(self.p, tid)], ask=lambda pr: "{}")
+            self.assertEqual(spawn.call_count, 4, "a start that did not happen (one already running) is retried next pass")
 
 
 class MergeHubs(RunCase):

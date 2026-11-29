@@ -15,6 +15,7 @@ import glob
 import json
 import os
 import re
+import shlex
 import shutil
 import stat
 import subprocess
@@ -940,6 +941,18 @@ def _hits(waiting, glob):
     return _in_lits(lits, srt, h) or any(k.startswith(h) or h.startswith(k) for k in counts)
 
 
+def _passed_hit(passed, waiting, glob):
+    """T-8057: whether `glob` takes a file a task passed over in this pick waits for (`passed`, a _waiting index of their
+    scopes). A big single file is shared: it is taken only once the passed tasks naming it plus its live holders fill
+    SHARE_LANES, so a task that shares only that file with a passed head still runs; before, the raw overlap held it."""
+    lits, srt, counts, share = passed
+    h = _literal(glob)
+    if share is not None and share.big(glob):
+        held = counts.get(h, 0)
+        return (held > 0 and held + waiting[2].get(h, 0) >= SHARE_LANES) or _in_lits(lits, srt, h)
+    return _hits(passed, glob)
+
+
 def _pool_cap(p):
     """T-3294: lanes at once at most: fm lane max N when the user set one (up to 100), else PARALLEL_MAX as before."""
     from sampo import lanes as slanes
@@ -1006,6 +1019,7 @@ def _batch(p, head, skip, n, running=None, landing=True, past=False):
     scopes = [x.meta.get("scope") or [] for x in running or ()]
     run = _waiting({}, pairs, hubs, share, held=scopes)  # the running lanes and this pick's own batch
     waiting = _waiting(unlanded, pairs, hubs, share, held=scopes)  # and the waiting lanes' files as well
+    held = _waiting({}, pairs, hubs, share, held=[x.meta.get("scope") or [] for x in passed])  # T-8057: one index
     group = lambda b: b.meta.get("group")  # T-0445: fm relate's groups are related work: one at a time
     wide = []  # T-6412: in the pool a wide task waits until no lane runs and nothing narrow fits, and blocks nothing
     for i, b in enumerate([head] + c.order_queue(briefs)[0]):
@@ -1019,13 +1033,15 @@ def _batch(p, head, skip, n, running=None, landing=True, past=False):
         # land (hours, maybe) and holds no place, or its other files sit idle as long
         fp = _footprint(b.meta["scope"], pairs, hubs)
         if any(group(b) and group(b) == group(x) for x in batch + list(running or ()) + passed) or any(
-                _overlap(g, h) for x in passed for g in _footprint(x.meta.get("scope") or [], pairs, hubs) for h in fp):
+                _passed_hit(held, waiting, h) for h in fp):
             if running is not None:
                 passed.append(b)
+                _hold(held, b.meta["scope"], pairs, hubs)
             continue
         if any(_hits(waiting, h) for h in fp):
             if running is not None and any(_hits(run, h) for h in fp):
                 passed.append(b)
+                _hold(held, b.meta["scope"], pairs, hubs)
             continue
         batch.append(b)
         _hold(waiting, b.meta["scope"], pairs, hubs)
@@ -1083,7 +1099,61 @@ PLAN_FILL_SYSTEM = (
     "options, each with 'fails if: ...' or 'likely outcome: ...'; one option is 'use what exists: ...' and a different "
     "one 'do less: ...'; then 'Choice N (NN%): why', NN how sure you are. criteria: 'what done means :: one shell "
     "command run from the repository root that fails until it is done'. steps: short imperative steps. risks: what "
-    "fails if the change is wrong, and what undoes it, in a few sentences.")
+    "fails if the change is wrong, and what undoes it, in a few sentences. dissent: one answer per open rival line, in "
+    "order, each starting 'adopted: ' or 'rejected: ' and saying why. A criterion's command uses a runner the "
+    "repository has: the verify commands its finished tasks ran are listed first when known.")
+VERIFY_FORMS_TTL, VERIFY_FORMS_SCAN, VERIFY_FORMS_SHOWN = 600, 200, 3  # T-8057: seconds kept, done briefs read, forms shown
+_VERIFY_FORMS = {}  # T-8057: {project root: (when read, the line)}: one scan of the done briefs per TTL, not per pass
+_COLD_READS = {}  # T-8057 review: {(project root, task id): when its cold read started}: one paid start per PLAN_RETRY
+_VERIFY_SKIP = {"cd", "true", "false", ":", "echo", "test", "[", "grep", "cat", "ls"}
+
+
+def _verify_form(cmd):
+    """T-8057: the runner of one verify command (its first two words, three for `python3 -m X`), past env assignments,
+    `env` and `timeout N`, cut at the first shell operator; None for a command that runs no test (cd, true, grep...)."""
+    try:
+        words = shlex.split(cmd or "")
+    except ValueError:
+        return None
+    for i, w in enumerate(words):
+        if w in ("&&", "||", ";", "|"):
+            words = words[:i]
+            break
+    while words and (re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", words[0]) or words[0] == "env"):
+        words = words[1:]
+    if words and words[0] == "timeout":
+        words = words[1:]
+        if words and re.fullmatch(r"\d+(\.\d+)?[smhd]?", words[0]):
+            words = words[1:]
+    if not words or words[0] in _VERIFY_SKIP:
+        return None
+    return " ".join(words[:3] if len(words) > 2 and words[1] == "-m" else words[:2])
+
+
+def _verify_line(p):
+    """T-8057: one prompt line naming the runners this repository's newest finished tasks verified with (most used first,
+    each with a real example), so a model writing criteria uses the repo's own runner, not a guessed `python -m pytest`
+    the gate refuses as unrunnable. '' when no finished task names one."""
+    now = time.time()
+    got = _VERIFY_FORMS.get(p.root)
+    if got and now - got[0] < VERIFY_FORMS_TTL:
+        return got[1]
+    counts, example = {}, {}
+    try:
+        done = sorted((b for b in c.load_briefs(p) if b.status == "done"), key=lambda b: -c.id_num(b.id))
+        for b in done[:VERIFY_FORMS_SCAN]:
+            for _n, cmd in b.verify_cmds():
+                key = _verify_form(cmd)
+                if key and c.TODO_MARK not in cmd:
+                    counts[key] = counts.get(key, 0) + 1
+                    example.setdefault(key, cmd)
+    except Exception:  # noqa: BLE001 - a hint the prompt can do without; the fill and its gate go on
+        counts = {}
+    top = sorted(counts, key=lambda k: -counts[k])[:VERIFY_FORMS_SHOWN]
+    line = ("Verify commands this repository's finished tasks ran (use these runners; one it does not have fails the "
+            "gate): " + ", ".join(f"`{c.cmd_for_log(example[k], 120)}`" for k in top) + "\n") if top else ""
+    _VERIFY_FORMS[p.root] = (now, line)
+    return line
 
 
 def _haiku_plan(prompt, system=PLAN_SYSTEM):
@@ -1180,10 +1250,11 @@ def _replan_due(gapped, every, now):
     return {tid for tid, t in gapped.items() if tid in scoped or now - t >= PLAN_RETRY}
 
 
-def _plan_prompt(heads, tracked):
-    """T-7054: one task line per head, then the tracked files the planning pass picks its scopes from (_plan_files)."""
+def _plan_prompt(heads, tracked, forms=""):
+    """T-7054: one task line per head, then the tracked files the planning pass picks its scopes from (_plan_files).
+    T-8057: `forms` (_verify_line) leads, so the verify commands it asks for use the repository's own runners."""
     tasks = "\n".join(f"Task {b.id}: {c.fit(c.plain(c.redact(b.title)), 200)}" for b in heads)
-    return tasks + "\nFiles:\n" + "\n".join(_plan_files(heads, tracked))
+    return forms + tasks + "\nFiles:\n" + "\n".join(_plan_files(heads, tracked))
 
 
 def _written_plan(p, b, entry, known):
@@ -1218,7 +1289,7 @@ def plan_head(p, b, ask=None):
         return gap
     tracked = [f for f in c._git(p.root, "ls-files", timeout=30).splitlines() if f]  # "" on a failure: no tracked file
     try:
-        reply = (ask or _haiku_plan)(_plan_prompt([b], tracked))
+        reply = (ask or _haiku_plan)(_plan_prompt([b], tracked, _verify_line(p)))
     except Exception as e:  # noqa: BLE001 - a planner that can't run names the gap; the run goes on
         return f"{b.id}: no scope: the planning pass failed ({type(e).__name__})"
     return _written_plan(p, b, _plan_doc(reply), set(tracked))
@@ -1262,8 +1333,14 @@ def _fill_values(e, todo):
         many = k in ("criteria", "steps", "dissent")
         if many and not (isinstance(v, list) and v and all(isinstance(x, str) and x.strip() for x in v)):
             return None
-        if k == "dissent" and not all(re.match(r"(?i)\s*(adopted|rejected)\s*:", x) for x in v):  # T-7608: an answer says which
-            return None
+        if k == "dissent":  # T-7608: an answer says which; T-8057: 'Adopted - why' or 'REJECT. why' says it too
+            said = [re.match(r"(?i)\s*(adopt(?:ed)?|reject(?:ed)?)\b\s*[:\-–—.,]?\s*(.*)", x, re.S) for x in v]
+            # T-8057 review: 'Adopt or reject: undecided', 'adopt/reject', an echoed 'adopted: or rejected:' name both
+            # verbs and decide nothing, so they are refused, never written as 'adopted: or reject: ...'
+            if not all(m and m.group(2).strip() and not re.match(r"(?i)(?:or|and)\b|/", m.group(2)) for m in said):
+                return None
+            v = [("adopted" if m.group(1).lower().startswith("adopt") else "rejected") + ": " + m.group(2).strip()
+                 for m in said]
         if not many and not (isinstance(v, str) and v.strip()):
             return None
         if c.TODO_MARK in ("\n".join(v) if many else v):
@@ -1304,7 +1381,7 @@ def _fill_plans(p, heads, ask=None):
         parts.append(f"Task {b.id}: {c.fit(c.plain(c.redact(b.title)), 200)}\nBrief:\n"
                      f"{c.fit(c.redact(_brief_text(b)), PLAN_FILL_BRIEF)}\nSkeleton: {json.dumps(shown, ensure_ascii=False)}")
     try:
-        reply = (ask or (lambda prompt: _haiku_plan(prompt, PLAN_FILL_SYSTEM)))("\n\n".join(parts))
+        reply = (ask or (lambda prompt: _haiku_plan(prompt, PLAN_FILL_SYSTEM)))(_verify_line(p) + "\n\n".join(parts))
     except Exception:  # noqa: BLE001 - a fill that can't run keeps every gap; the scope pass and the run go on
         return set(), {}
     plans = _plan_doc(reply).get("plans")
@@ -1356,13 +1433,19 @@ def _fill_plans(p, heads, ask=None):
 def _start_cold_read(p, tid, autonomy):
     """T-7608: the cold rival read a planned task still waits on starts detached (lanes._rival_spawn: one at a time, the
     read's own marker), so the task is freed once its lines land and the next fill answers them. The plan is already
-    written, so a start that fails or is refused only says so on stderr: True started, False not, None none due."""
+    written, so a start that fails or is refused only says so on stderr: True started, False not, None none due.
+    T-8057 review: an empty reply leaves the read due (second.py waits for a rerun), so a started read is not started
+    again for PLAN_RETRY seconds: each pass of a day-long run would otherwise pay for one more read of the same task."""
     from sampo import lanes
     try:
         x = c.find_brief(p, tid)
         if x is None or not any(g.startswith("a cold rival read") for g in _lane_gaps(p, x, autonomy)):
             return None
+        key = (p.root, tid)
+        if time.time() - _COLD_READS.get(key, float("-inf")) < PLAN_RETRY:
+            return None
         if lanes._rival_spawn(p, x):
+            _COLD_READS[key] = time.time()
             return True
         why = "not started (background runs off, one already running, or its marker can't be written)"
     except Exception as e:  # noqa: BLE001 - the written plan stands; the read retries on the next pass
@@ -1379,6 +1462,10 @@ def plan_heads(p, heads, ask=None):
     them), then scoped in the same pass; before, 'plan gap: Approach' held such a task out of every run."""
     written, refused = _fill_plans(p, heads, ask)
     heads = [(c.find_brief(p, b.id) or b) if b.id in written else b for b in heads]
+    autonomy = c.effective_autonomy(p)
+    for b in heads:  # T-8057: a head whose only gap is the cold read has nothing to fill, so _fill_plans never retried it
+        if b.id not in written:
+            _start_cold_read(p, b.id, autonomy)  # None when no read is due; never raises; the marker runs one at a time
     gaps, todo = {}, []
     for b in heads:
         gap = _unplannable(b, p)
@@ -1392,7 +1479,8 @@ def plan_heads(p, heads, ask=None):
         return gaps
     tracked = [f for f in c._git(p.root, "ls-files", timeout=30).splitlines() if f]
     try:
-        reply = (ask or (lambda prompt: _haiku_plan(prompt, PLAN_MANY_SYSTEM)))(_plan_prompt(todo, tracked))
+        reply = (ask or (lambda prompt: _haiku_plan(prompt, PLAN_MANY_SYSTEM)))(_plan_prompt(todo, tracked,
+                                                                                            _verify_line(p)))
     except Exception as e:  # noqa: BLE001 - a planner that can't run names the head's gap; the run goes on
         # only the head is named: the others were never tried, so the pool must not skip them
         gaps[heads[0].id] = f"{heads[0].id}: no scope: the planning pass failed ({type(e).__name__})"
