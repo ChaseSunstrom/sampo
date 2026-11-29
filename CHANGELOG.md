@@ -16,6 +16,7 @@
 - The defect section's rejected-finding filter skips junk-length texts, so a rejected word such as 'race' no longer hides every confirmed finding containing it (T-5723).
 - The lane pilot's judge of declined fix findings now runs: it launches without --agent (the plugin agent was not found under --setting-sources user), with the reviewer role in its system prompt, the read-only child env and its own 5 min timeout (T-8028).
 - sampo recover restarts one fm run per project, the newest, instead of every leaked run record (a --max 1 one won the run lock after the power cut); fm run no longer leaks its journal record when it re-execs under systemd-inhibit, and a dead job's record is pruned when the next long job starts (T-7793).
+- Batch of seven pinned or fixed members: the prove-docs rung now honours gitignore for pytest ids, meaning checks let a Non-goals line excuse a clause, moon drawn records are logged in chunks so none are lost past the cap, and the feed idle cost and the forgive cost are pinned by tests (T-6690).
 - close (T-8020).
 - close (T-8015).
 - Trunk red: test_parallel resumes a never-finishing lane 4 times where the cap is 1 + RECOVERIES_MAX = 3 (T-7986).

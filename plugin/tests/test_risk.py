@@ -353,3 +353,20 @@ class RiskOff(HookCase):
             self.assertEqual(self.block(f"rm -rf ~/zzz-{n}", sid="s3").returncode, 2)
             self.assertEqual(self.block(f"rm -rf ./zzz-{n}", sid="s3").returncode, 0)
         self.assertEqual(self.fm_json("risk")["spent"], 3 + 5 - 3, "the fourth forgiveness in a day is refused")
+
+
+class ForgiveCost(HookCase):  # T-4751: PostToolUse calls forgive on every call, so with nothing pending it must cost a stat
+    def test_forgive_cheap_after_first_block(self):
+        self.fm("init")
+        p = self.project()
+        forbidden = AssertionError("forgive did more than one stat")
+        self.assertFalse(risk.forgive(p, "s5", "Bash", "ls"), "a session that never blocked: nothing to forgive")
+        risk.note_block(p, "s5", "Bash", "rm -rf ~/zzz-cache", "rm-outside")  # the first block ever: a pending file
+        path = risk._path(p, "s5")
+        self.assertTrue(os.path.exists(path))
+        os.utime(path, (time.time() - 3600, time.time() - 3600))  # older than the window: still one stat
+        with unittest.mock.patch.object(risk, "pick", side_effect=forbidden), \
+                unittest.mock.patch.object(risk, "_read", side_effect=forbidden), \
+                unittest.mock.patch.object(c, "lock", side_effect=forbidden):
+            self.assertFalse(risk.forgive(p, "s5", "Bash", "rm -rf ./zzz-cache"))
+            self.assertFalse(risk.forgive(p, "nobody", "Bash", "ls"), "no file for this session: one failed stat")

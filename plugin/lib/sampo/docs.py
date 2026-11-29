@@ -372,9 +372,10 @@ def claims(root, files=None):
         toks = [t for t in dict.fromkeys(_PATH_TOKEN.findall(text)) if _looks_like_path(t) and _anchored(t, root, here, tops)]
         ok = {t for t in toks if os.path.exists(os.path.join(here, path_part(t).rstrip("/")))
               or os.path.exists(os.path.join(root, path_part(t).rstrip("/")))}  # T-4597: a test id is its file's path
-        ignored = _ignored(root, [t for t in toks if t not in ok])
+        # T-4757: git's ignore rules see the file part of a path::Class::test id, as scan() does
+        ignored = _ignored(root, list(dict.fromkeys(path_part(t).rstrip("/") for t in toks if t not in ok)))
         for t in toks:
-            if t not in ignored:
+            if t in ok or path_part(t).rstrip("/") not in ignored:
                 add(rel, "path", t, "proven" if t in ok else "failed", "" if t in ok else "no such file")
         bad = set(stale_commands(text, root))
         for cmd in [m.group(0) for m in _NPM.finditer(text)] + [f"make {m.group(1)}" for m in _MAKE.finditer(text)]:

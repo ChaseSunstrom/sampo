@@ -1948,6 +1948,14 @@ def _drawn(p):
             for d in (e.get("data") or {}).get("draws", []) if isinstance(d, dict) and isinstance(d.get("id"), str)}
 
 
+def _log_drawn(p, draws):
+    """T-6451: the draws are logged in chunks of at most LEDGER_LIST_CAP: cap_payload cuts a longer list, and a record
+    lost that way leaves its moon open to a second paid draw."""
+    step = max(1, c.LEDGER_LIST_CAP)
+    for i in range(0, len(draws), step):
+        c.log_event(p, "moons_drawn", data={"draws": draws[i:i + step]})
+
+
 def promote(p, max_n=3):
     """Write up to max_n extreme and massive family leads not yet in moonshot.md as M-NN blocks, best first, each kill
     test designed by the strongest model, through rune.put's cold read; then moons.rate tiers them blind."""
@@ -2015,17 +2023,16 @@ def _promote(p, max_n, out):
         out["promoted"].append(fam["id"])
         out["blocks"].append(f"M-{n:02d}")
     if not blocks:
-        if draws or spent:
-            c.log_event(p, "moons_drawn", data={"draws": draws + spent})
+        _log_drawn(p, draws + spent)
         return out
     try:
         rune.put(p, "moonshot.md", (doc or "# Moonshot catalogue\n").rstrip("\n") + "\n\n" + "\n".join(blocks))
     except ValueError as e:  # the calls were paid: record them with no block, as a failed kill test is, so none re-pays
         out.update(promoted=[], blocks=[], error=c.fit(_norm(e), 300))
-        c.log_event(p, "moons_drawn", data={"draws": [dict(d, block="") for d in draws] + spent})
+        _log_drawn(p, [dict(d, block="") for d in draws] + spent)
         return out
     c.log_event(p, "moons_promote", data={"blocks": out["blocks"], "families": out["promoted"]})
-    c.log_event(p, "moons_drawn", data={"draws": draws + spent})  # T-3047: a moon drawn is never drawn again
+    _log_drawn(p, draws + spent)  # T-3047: a moon drawn is never drawn again
     try:
         out["rated"] = moons.rate(p)["rated"]
     except (OSError, ValueError) as e:

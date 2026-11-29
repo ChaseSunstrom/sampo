@@ -626,3 +626,27 @@ class KeptPlaybooks(unittest.TestCase):
             with mock.patch.object(sys, "dont_write_bytecode", True):
                 self.assertEqual(read(os.path.join(d, "none"))[1], 2)
             self.assertFalse(os.path.exists(os.path.join(d, "none")), "nothing written where bytecode isn't")
+
+
+class MeaningNonGoals(ForemanTestCase):  # T-4373: a clause the plan's Non-goals excused is not labelled unproven at close
+    RAW = ("Add a CSV export button to the report page.\n"
+           "Also email the weekly digest to every admin on Mondays.")
+
+    def setUp(self):
+        super().setUp()
+        self.fm("init")
+        self.p = c.find_project(self.repo)
+
+    def test_meaning_unproven_non_goals_excuses_a_clause_no_criterion_checks(self):
+        from sampo import recall
+        out = self.fm("task", "new", "CSV export", "--type", "FEATURE", "--tier", "S", "--raw", self.RAW,
+                      "--ac", "the report page offers a CSV export button :: true", "--step", "s", "--json").stdout
+        tid = json.JSONDecoder().raw_decode(out)[0]["id"]
+        unproven = [cl for cl, _ in recall.meaning_unproven(c.find_brief(self.p, tid))]
+        self.assertTrue(any("email the weekly digest" in cl for cl in unproven), "no Non-goals line: still unproven")
+        self.fm("task", "set", tid, "--section", "Non-goals",
+                "--text", "- Email the weekly digest to admins: deferred to the next sprint")
+        b = c.find_brief(self.p, tid)
+        self.assertEqual([cl for cl, _ in recall.meaning_unproven(b) if "email" in cl], [],
+                         "the plan excused the clause: it is not labelled unproven at close")
+        self.assertEqual(recall.unchecked_clauses(b), [], "unchecked_clauses already honours it")

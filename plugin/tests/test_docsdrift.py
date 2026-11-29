@@ -192,6 +192,14 @@ class TaskDocsDrift(_Repo):
         self.assertFalse([d for d in details if "gen_x" in d], details)
         self.assertIn("src/other_gone.py::T::test_it", details)
 
+    def test_claims_ignore_entry_matches_the_file_of_a_pytest_id(self):  # T-4757: the prove rung, as well as scan()
+        self.append(".gitignore", "src/gen_*.py\n")
+        self.append("README.md", "Run `src/gen_x.py::T::test_it`, not `src/other_gone.py::T::test_it`.\n")
+        found, _ = docs.claims(self.repo)
+        details = [c["detail"] for c in found if c["file"] == "README.md" and c["kind"] == "path"]
+        self.assertFalse([d for d in details if "gen_x" in d], details)
+        self.assertIn("src/other_gone.py::T::test_it", details)
+
     def test_task_docs_docs_proof_a_renamed_flag_blocks_and_prose_checks_nothing(self):
         # T-2381: the static rung of fm prove --docs runs on the lines the task added to the docs it names
         write(self.repo, {"bin/mycli": cli("/dev/null"), "CHANGELOG.md": "# Changes\n"})

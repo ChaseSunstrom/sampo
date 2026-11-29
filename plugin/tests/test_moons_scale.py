@@ -1093,6 +1093,15 @@ class Catalogue(_Funnel):
         self.ms.export(self.p, out)
         self.assertEqual(self.load_cat(out)[0]["drawn"], "M-02")
 
+    def test_spent_list_bounded(self):  # T-6451: the draws, spent titles included, are logged past the ledger's list cap
+        rows = [(moon(f"Idea {k} for lane time", f"today {k}.", f"with {k}."), "massive", 5) for k in range(5)]
+        rows.append((moon("Market for lane time", "x a.", "y b."), "high", 2))  # a title the catalogue holds: spent
+        ids = Families.survive(self, *rows)
+        self.build_families()
+        with mock.patch.object(self.c, "LEDGER_LIST_CAP", 2):
+            r, _ = self.promote(max_n=10)
+        self.assertEqual(set(self.ms._drawn(self.p)), set(ids), "every draw is recorded: the cap cuts no record")
+
 
 class PromoteDomain(_Moons):
     def test_a_lead_domain_reads_as_plain_words(self):
