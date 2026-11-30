@@ -9,7 +9,9 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 import time
+import unittest
 from unittest import mock
 
 from helpers import ForemanTestCase, git_repo
@@ -1156,6 +1158,27 @@ class LanePilot(PilotCase):
             self.assertIsNone(pilotsig.resolve(self.p, TID))
             self.assertIsNone(pilotsig.resolve(self.p, TID))
         self.assertEqual(len([x for x in self.lines() if TID in x]), 1)
+
+
+class RemovalCopies(unittest.TestCase):  # T-8418 review: a leftover is a copy only by the trunk blob at its own path
+    def test_an_edit_equal_to_another_trunk_file_is_work_not_a_copy(self):
+        def git(cwd, *args):
+            return subprocess.run(["git", "-C", cwd, *args], check=True, capture_output=True, text=True).stdout
+        with tempfile.TemporaryDirectory() as d:
+            main, lane = os.path.join(d, "main"), os.path.join(d, "lane")
+            os.makedirs(main)
+            git(main, "init", "-q")
+            for name, text in (("f.txt", "ay\n"), ("g.txt", "bee\n")):
+                with open(os.path.join(main, name), "w") as f:
+                    f.write(text)
+            git(main, "add", "-A")
+            git(main, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init")
+            git(d, "clone", "-q", main, lane)
+            with open(os.path.join(lane, "f.txt"), "w") as f:  # f.txt's edit equals g.txt's trunk bytes, not its own
+                f.write("bee\n")
+            left, copies, _note, _lines = lanes.removal_left(lane, main, "")
+            self.assertEqual(copies, [])
+            self.assertIn(" M f.txt", left)
 
 
 class _Relay(ForemanTestCase):  # a lane the pilot handed back changes_asked: ChangesAskedRelay's and BriefInLane's setting

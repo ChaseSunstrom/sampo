@@ -5914,13 +5914,15 @@ def close_landed(p, main, ids, who="sampo lane land", settled=None, again=None, 
     return closed, hand
 
 
-def _worktree_dirty(path):
-    """What `git status` lists in a lane's folder (uncommitted or untracked files; ignored ones are not work), '' when
-    clean; None when the folder is not a worktree git can read."""
+def _worktree_dirty(path, main, base=""):
+    """What a removal of a lane's folder would keep as work (lanes.removal_left: T-7411/T-7900 — Sampo's own ANDON.md
+    note, caches and copies of merged content are not work): the `git status` lines naming it, '' when none; None when
+    the folder is not a worktree git can read."""
+    from sampo import lanes
     if not os.path.isdir(path):
         return None
-    r = _git(path, "status", "--porcelain")
-    return None if r.returncode else r.stdout.strip()
+    left = lanes.removal_left(path, main, base)[0]
+    return None if left is None else "\n".join(left)
 
 
 def _names_task(main, tid):
@@ -5957,7 +5959,7 @@ def _merged_lanes(p, main):
             continue  # not merged (or no branch left to judge): the sweep's business ends here
         if first_parent is None:
             first_parent = set(_git(main, "rev-list", "--first-parent", "HEAD").stdout.split())
-        dirty = _worktree_dirty(path)
+        dirty = _worktree_dirty(path, main, str(b.meta.get("base") or ""))
         if _empty_lane(main, first_parent, b.id, [t for t in (tip, head) if t]):
             why = ("" if dirty == "" else f"its folder {path} is gone or not a worktree git can read" if dirty is None
                    else f"its folder has uncommitted work ({dirty.splitlines()[0][3:]}): nothing is discarded")
@@ -5965,9 +5967,14 @@ def _merged_lanes(p, main):
         elif dirty is None:
             left.append((b.id, f"its lane folder {path} is gone or not a worktree git can read"))
         elif dirty:
-            first = dirty.splitlines()[0][3:]
-            left.append((b.id, f"its lane has uncommitted work ({first}{' and more' if len(dirty.splitlines()) > 1 else ''})"
-                               ": commit it or remove it, nothing is discarded"))
+            lines = dirty.splitlines()
+            first = lines[0][3:]
+            if all(ln.startswith("!! ") for ln in lines):  # T-7900: ignored files no cache, a build output that holds a key
+                left.append((b.id, f"its lane has ignored files ({first}{' and more' if len(lines) > 1 else ''})"
+                                   ": move or delete them, nothing is discarded"))
+            else:
+                left.append((b.id, f"its lane has uncommitted work ({first}{' and more' if len(lines) > 1 else ''})"
+                                   ": commit it or remove it, nothing is discarded"))
         else:
             on.append((b.id, path))
     return on, left, empty

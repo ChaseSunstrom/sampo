@@ -186,6 +186,72 @@ class Merged(LandCase):
         self.assertTrue(os.path.exists(os.path.join(self.tmp, "lane2", "wip.txt")), "nothing was discarded")
         self.assertNotIn(okay, r.stdout.split("left")[-1])
 
+    def test_merged_closes_a_lane_whose_only_leftover_is_its_own_andon_note(self):  # T-7411
+        ids = self.lanes_ready(2)
+        with open(os.path.join(self.tmp, "lane1", "ANDON.md"), "w") as f:  # Sampo's own stop note, never a builder's work
+            f.write("# ANDON: an old question, answered elsewhere\n")
+        self.hand_merge(1, 2)
+        r = self.sweep()
+        self.assertTrue(all(self.done(t) for t in ids), r.stdout + r.stderr)
+        self.assertFalse(self.folder(1), "the lane goes: its ANDON.md is a note Sampo wrote, not work")
+
+    def test_merged_closes_a_lane_whose_leftovers_are_copies_of_merged_content(self):  # T-7900
+        ids = self.lanes_ready(2)
+        self.hand_merge(1, 2)
+        with open(os.path.join(self.tmp, "lane2", "f1.txt"), "w") as f:  # an untracked file at lane 1's merged path, same bytes
+            f.write("1\n")
+        r = self.sweep()
+        self.assertTrue(all(self.done(t) for t in ids), r.stdout + r.stderr)
+        self.assertFalse(self.folder(2), "a copy of what merged is no work: the lane goes")
+
+    def test_an_edit_equal_to_another_merged_file_is_work(self):  # T-8418 review: a copy must match the blob at its own path
+        ids = self.lanes_ready(2)
+        self.hand_merge(1, 2)
+        with open(os.path.join(self.tmp, "lane2", "f2.txt"), "w") as f:  # f2.txt's edit equals f1.txt's merged bytes, not its own
+            f.write("1\n")
+        self.sweep()
+        self.assertTrue(self.folder(2), "another file's bytes are not a copy of f2.txt: the lane stays")
+        self.assertFalse(self.done(ids[1]))
+        self.assertEqual(open(os.path.join(self.tmp, "lane2", "f2.txt")).read(), "1\n", "nothing was discarded")
+
+    def test_a_task_a_land_leaves_for_a_hand_close_is_named_once_in_sampo_next(self):  # T-7900
+        ids = self.lanes_ready(2)
+        with open(os.path.join(self.tmp, "lane2", "wip.txt"), "w") as f:  # real uncommitted work: the land leaves it
+            f.write("work in progress\n")
+        self.hand_merge(1, 2)
+        self.sweep()
+        line = lanes.hand_close_line(c.load_briefs(c.find_project(self.repo)))
+        self.assertIn(ids[1], line)
+        self.assertIn("wip.txt", line)
+        self.assertNotIn(ids[0], line, "a task that closed is not waiting")
+
+    def test_an_empty_untracked_file_is_work_and_survives_a_land(self):  # T-8418 review: empty bytes prove no content
+        ids = self.lanes_ready(2)
+        lane1 = os.path.join(self.tmp, "lane1")
+        open(os.path.join(lane1, "blank.txt"), "w").close()  # an empty file the trunk now holds
+        subprocess.run(["git", "-C", lane1, "add", "blank.txt"], check=True)
+        subprocess.run(["git", "-C", lane1, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "blank"],
+                       check=True)
+        self.hand_merge(1, 2)
+        open(os.path.join(self.tmp, "lane2", "notes.txt"), "w").close()  # a new empty file: nothing on trunk holds it
+        self.sweep()
+        self.assertTrue(os.path.exists(os.path.join(self.tmp, "lane2", "notes.txt")),
+                        "an empty file matches any empty trunk blob but proves no content: it stays")
+        self.assertFalse(self.done(ids[1]))
+
+    def test_a_later_log_line_does_not_hide_a_task_a_land_left_for_a_hand_close(self):  # T-8418 review
+        ids = self.lanes_ready(2)
+        with open(os.path.join(self.tmp, "lane2", "wip.txt"), "w") as f:
+            f.write("work in progress\n")
+        self.hand_merge(1, 2)
+        self.sweep()
+        p = c.find_project(self.repo)
+        b = c.find_brief(p, ids[1])
+        b.append_log("steer: looked at it")  # a later line in the Log must not hide the land's note
+        c.save_brief(p, b)
+        line = lanes.hand_close_line(c.load_briefs(p))
+        self.assertIn(ids[1], line)
+
     def test_merged_runs_a_second_time_without_repeating_what_the_first_did(self):
         ids = self.lanes_ready(2)
         with open(os.path.join(self.tmp, "lane2", "wip.txt"), "w") as f:

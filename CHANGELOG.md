@@ -11,6 +11,7 @@
 
 ### Everything else
 - sampo recover restarts one job per project lock (the newest) and no longer fails on a journal record whose pid is out of range (T-7999).
+- A land whose merged lane holds only its own ANDON note or copies of merged files now closes the lane; other leftovers are named once in sampo next (T-8418).
 - Tests: the retiring-model flips and the doctor stats-freshness dates are pinned to table-derived or derived dates (T-8394).
 - The steer checks for the user's standing rules pass again: lazy-compiled patterns in the guard and hooks, the plugin-pin denial keeps its key word, and the Stop wait test reads the timed wait record (T-8406).
 - A linked .fm-scratch no longer makes its target a tail-able log root; the task-plan path for a linked scratch is tested (T-8435).

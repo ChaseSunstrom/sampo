@@ -2297,8 +2297,27 @@ def parked_pipeline(p, b):
         return False
 
 
+LEFT_MARK = "land --merged: left active: "  # train._note_left's Log line: the reason a land left a task active
+
+
+def hand_close_line(briefs):
+    """T-7900: the active tasks a land left for a hand close, named once in sampo next with their reason (the newest
+    Log line train._note_left wrote on each brief; a task that closes drops out by itself). At most 3 and the count."""
+    waiting = []
+    for b in sorted(briefs, key=lambda x: c.id_num(x.id)):
+        if b.status in c.CLOSED or not b.meta.get("lane"):
+            continue
+        left = [x for x in b.section("Log").splitlines() if LEFT_MARK in x]
+        if left:  # the newest such line: a later steer or note in the Log does not hide it
+            waiting.append(f"{b.id} ({c.fit(left[-1].split(LEFT_MARK, 1)[1], 90)})")
+    if not waiting:
+        return ""
+    named = ", ".join(waiting[:3]) + (f" and {len(waiting) - 3} more" if len(waiting) > 3 else "")
+    return f"Left active by a land, to close by hand once fixed: {named}"
+
+
 def recovery_line(p, briefs, full):
-    return " ".join(x for x in (_recovery_line(p, briefs, full), pm_stuck_line(p)) if x)
+    return " ".join(x for x in (_recovery_line(p, briefs, full), pm_stuck_line(p), hand_close_line(briefs)) if x)
 
 
 def _pilot_has(p, tid):
@@ -3176,6 +3195,56 @@ def _andon_note(path):
         return os.path.isfile(full) and not os.path.islink(full) and os.path.getsize(full) <= _ANDON_MAX
     except OSError:
         return False
+
+
+def _trunk_blobs(main):
+    """T-7900: the trunk's tree as {path: blob sha}: a leftover file is a copy only if its bytes are the blob at its own
+    path (T-8418 review: another file's identical bytes prove nothing). -z: git never quotes a name here."""
+    out = {}
+    for rec in _git(main, "ls-tree", "-r", "-z", "HEAD").stdout.split("\0"):
+        meta, sep, name = rec.partition("\t")
+        if sep and len(meta.split()) > 2:
+            out[name] = meta.split()[2]
+    return out
+
+
+def _copy_of_trunk(path, ln, blobs):
+    """T-7900: whether one `git status --porcelain` line is a file whose bytes are already a blob of the trunk's tree: an
+    untracked or modified regular file (never a link, never a quoted name) its merge put there, so removing the lane
+    loses nothing. Anything else, a file the trunk lacks, stays work."""
+    if not (ln.startswith("?? ") or ln.startswith(" M ")) or ln[3:].startswith('"'):
+        return False
+    rel = ln[3:]
+    full = os.path.join(path, rel)
+    if os.path.islink(full) or not os.path.isfile(full) or os.path.getsize(full) == 0:  # empty bytes match any empty blob
+        return False
+    r = _git(path, "hash-object", "--", rel)
+    return r.returncode == 0 and blobs.get(rel) == r.stdout.strip()  # the trunk's blob at this file's own path
+
+
+def removal_left(path, main, base=""):
+    """T-7411/T-7900: what removing the lane at `path` would keep, as (left, copies, note, lines). left: the `git status`
+    lines (of `lines`) that name work which stays: uncommitted or ignored files that are no cache, and a build output that
+    holds a key. copies: the untracked or modified files whose bytes are already on the trunk (_copy_of_trunk): removal
+    drops them. note: the lane's ANDON.md is the small note Sampo wrote, kept beside the brief, so it is no work either.
+    left is None when git cannot read the lane. base: the brief's fork commit (_cache_line)."""
+    st = _git(path, "status", "--porcelain", "-uall", "--ignored=matching")  # ignored files (.env, builds) go with it too
+    if st.returncode:
+        return None, [], False, []
+    lines = st.stdout.splitlines()
+    left = [ln for ln in lines if not _cache_line(path, ln, base)]  # T-0377/T-0408: caches are rebuilt, never anyone's work
+    left += [f"!! {x}" for ln in lines if ln.startswith("!! ") and _BUILD.search(ln[3:])
+             for x in _secretish(path, ln[3:])]  # T-0839: build output is rebuilt; a key kept in it isn't
+    cands = [ln for ln in left if ln.startswith("?? ") or ln.startswith(" M ")]
+    copies = []
+    if cands:
+        blobs = _trunk_blobs(main)
+        copies = [ln for ln in cands if _copy_of_trunk(path, ln, blobs)]
+        left = [ln for ln in left if ln not in copies]
+    note = left in (["?? ANDON.md"], ["!! ANDON.md"]) and _andon_note(path)  # T-5807: a lone andon is a note
+    if note:
+        left = []
+    return left, copies, note, lines
 
 
 def _open_note(src):
@@ -11112,31 +11181,32 @@ def remove(p, b, main, drop=None, keep=False, ended=None):
                                 f"empty): fm lane rm {b.id} --why \"<reason>\" moves it aside into the project's state")
         wreck = _wreck_aside(p, b, main, path, branches)
     if os.path.isdir(path):
-        st = _git(path, "status", "--porcelain", "--ignored=matching")  # ignored files (.env, builds) go with it too
         base = str(b.meta.get("base") or "")  # T-7834: the brief's fork commit, which a builder cannot move
-        left = [ln for ln in st.stdout.splitlines() if not _cache_line(path, ln, base)]
-        left += [f"!! {x}" for ln in st.stdout.splitlines() if ln.startswith("!! ") and _BUILD.search(ln[3:])
-                 for x in _secretish(path, ln[3:])]  # T-0839: build output is rebuilt; a key kept in it isn't
-        # T-5807: a lone andon is a note, whether git lists it untracked or (T-6950's info/exclude) as ignored
-        note = left in (["?? ANDON.md"], ["!! ANDON.md"]) and not st.returncode and _andon_note(path)
-        if note:
-            left = []
-        if st.returncode or left:  # T-0377/T-0408: caches are rebuilt on the next run, never anyone's work
-            ignored = [ln[3:] for ln in left if ln.startswith("!! ")]
+        # T-7411/T-7900: Sampo's own ANDON.md note, caches and copies of merged content are no work; the rest is
+        left, copies, note, lines = removal_left(path, main, base)
+        if left is None or left:  # T-0377/T-0408: caches are rebuilt on the next run, never anyone's work
+            ignored = [ln[3:] for ln in (left or []) if ln.startswith("!! ")]
             # T-7834: an untracked build folder is named, not just counted; a builder-chosen name is quoted and cut, never raw
-            named = ", ".join(f'"{c.fit(_shown(ln[3:]), 80)}"' for ln in left[:5])
+            named = ", ".join(f'"{c.fit(_shown(ln[3:]), 80)}"' for ln in (left or [])[:5])
             raise c.PolicyError(f"lane {path} has " + (f"ignored files ({', '.join(_shown(x) for x in ignored[:5])}) that removing it would "
                                                        f"delete: move or delete them" if ignored and len(ignored) ==
                                                        len(left) else
                                                        (f"uncommitted work ({named})" if named else "uncommitted work")
                                                        + ": commit it (fm task finish --commit) or remove it")
                                 + " there first; fm lane rm never discards anything")
-        _drop_untracked_fast(path, st.stdout, base)  # T-5078: git refuses to remove untracked files, these are caches
+        _drop_untracked_fast(path, "\n".join(lines), base)  # T-5078: git refuses to remove untracked files, these are caches
         # T-5807: the note is copied beside the brief, then unlinked (git refuses untracked files); a removal that
         # refuses puts it back, so the kept lane still holds its open question
         kept = _keep_andon(p, b, path) if note else None
         try:
-            r = _git(main, "worktree", "remove", path)
+            # T-8418 review: the lane is read again after the drops and the note's move, right before git removes it: --force
+            # (which skips git's refusal of a changed file) is only for copies still there then, and anything new refuses
+            left2, copies2, _note2, _lines2 = removal_left(path, main, base)
+            if left2 is None or left2:
+                raise cli.UsageError(f"lane {path} changed while it was being removed: fm lane rm never discards anything; "
+                                     f"check it there and retry")
+            force = ["--force"] if copies2 else []  # T-7900: what is left is only copies of merged content: git may drop them
+            r = _git(main, "worktree", "remove", *force, path)
             if r.returncode and "claude agent" in r.stderr and "locked" in r.stderr:
                 # T-0725: Claude Code keeps a finished builder's worktree locked; once its work is in main it can go
                 tip = _git(path, "rev-parse", "HEAD").stdout.strip()
@@ -11145,7 +11215,7 @@ def remove(p, b, main, drop=None, keep=False, ended=None):
                                            f"merge it first (fm lane merge {b.id}), drop it (fm lane rm {b.id} --why "
                                            f"\"<reason>\"; its branch is kept), or let the agent finish")
                 _git(main, "worktree", "unlock", path)
-                r = _git(main, "worktree", "remove", path)
+                r = _git(main, "worktree", "remove", *force, path)
             if r.returncode:
                 raise cli.UsageError(f"git worktree remove failed: {r.stderr.strip()[:300]}")
         except BaseException:
