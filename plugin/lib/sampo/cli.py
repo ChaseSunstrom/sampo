@@ -10698,6 +10698,7 @@ def lazy(module, func):
 # ---------------------------------------------------------------- parser
 
 _ARGV = []  # the arguments main() is parsing
+_LEFTOVER = []  # T-4402: the tokens argparse's parse_args could not place (its own list, set by _Parser.parse_args)
 
 
 def _no_ids(text):
@@ -10719,6 +10720,17 @@ class _Parser(argparse.ArgumentParser):
         kw["allow_abbrev"] = False
         super().__init__(*args, **kw)
 
+    def parse_args(self, args=None, namespace=None):
+        """T-4402: argparse's parse_args, and the leftover list it reports kept for error(): a flag the verb doesn't take
+        is read from there, never from a raw scan of argv (a value that starts with -- is prose)."""
+        global _LEFTOVER
+        _LEFTOVER = []
+        ns, extra = self.parse_known_args(args, namespace)
+        _LEFTOVER = list(extra)
+        if extra:
+            self.error("unrecognized arguments: " + " ".join(extra))
+        return ns
+
     def format_help(self):
         return _no_ids(super().format_help())
 
@@ -10730,16 +10742,25 @@ class _Parser(argparse.ArgumentParser):
         words = _typed_words(_ARGV)
         sp = next((a for a in root._actions if isinstance(a, argparse._SubParsersAction)), None)
         scope = sp.choices.get(words[0]) if sp and words else None
-        flags = sorted({o for prs in (_all_parsers(scope) + [root] if scope else _all_parsers(root))
-                        for o in prs._option_string_actions})
-        unknown = [t.partition("=")[0] for t in _ARGV if re.match(r"--?[A-Za-z]", t) and t.partition("=")[0] not in flags]
+        known = _all_parsers(scope) + [root] if scope else _all_parsers(root)
+        flags = sorted({o for prs in known for o in prs._option_string_actions})
+        takes_value = {o for prs in known for o, a in prs._option_string_actions.items() if a.nargs != 0}
+        # T-4402: the unknown flags are argparse's leftovers; when argparse refused a positional or a required argument
+        # first, it has none, and the raw argv stands in, less the values that options take (a value is prose, not a flag)
+        unplaced = _LEFTOVER or [t for i, t in enumerate(_ARGV) if not (i and _ARGV[i - 1] in takes_value)]
+        unknown = [t.partition("=")[0] for t in unplaced
+                   if re.match(r"--?[A-Za-z]", t) and t.partition("=")[0] not in flags]
         near = [m for t in unknown for m in difflib.get_close_matches(t, flags, n=1)][:1]  # a mistyped flag shifts the
         bad = re.search(r"invalid choice: '([^']*)' \(choose from (.+)\)", message)    # positionals: name it first
         choices = re.findall(r"'?([\w-]+)'?", bad.group(2)) if bad else []
+        word = unknown[0] if unknown else bad.group(1) if bad else ""
+        typed = words[:2] if unknown else words[:words.index(word)] if word in words else []  # the words before it
+        renamed = RENAMED_HINTS.get(" ".join([*typed, word]))  # T-4199: a verb's job under another verb's name
+        if renamed:
+            near = [renamed]
         if bad and not near:
             near = [FOLDED[bad.group(1)]] if bad.group(1) in FOLDED else difflib.get_close_matches(bad.group(1), choices, n=1)
             near = near or [x for x in _LISTS if bad.group(1) in ("list", "ls") and x in choices][:1]  # T-2735
-        word = unknown[0] if unknown else bad.group(1) if bad else ""
         if words[:2] == ["lane", "accept"] and "--audit" in message:  # T-6439: argparse refuses a short audit before
             p = c.find_project(os.getcwd())  # accept runs, so the refusal is logged here as accept's own gate
             tid = next((w for w in words[2:] if re.fullmatch(r"T-\d+", w)), "")
@@ -10749,7 +10770,8 @@ class _Parser(argparse.ArgumentParser):
         if gone:
             super().error(f"{word} is gone ({gone})")
         _turn_lost("refused_command", words[0] if words else "", message)  # T-5731: a mistyped verb or flag costs a turn
-        if word and not re.fullmatch(r"T-\d+", word):  # T-2382: a vote for a verb or flag that isn't there (fm friction)
+        if word and not re.fullmatch(r"T-\d+", word) and not re.search(r"\s", word):  # T-2382: a vote for a verb or flag
+            # that isn't there (fm friction); T-4402: a word with a space is prose a value was given, never a verb
             try:
                 c.append_line(os.path.join(c.state_dir(), "events.jsonl"), json.dumps(c.redact_obj(
                     {"ts": c.now(), "kind": "unknown_word", "cmd": c.cmd_for_log(" ".join(
@@ -10761,7 +10783,8 @@ class _Parser(argparse.ArgumentParser):
             message = message.replace(bad.group(0), f"unknown '{bad.group(1)}' ({_prog()} help lists them)")
         eg = _usage_line(root, words)  # T-4151: the verb's one filled-in call, so the next turn runs it, not --help
         if bad and words and bad.group(1) == words[0]:  # T-3115: an unknown top-level verb: every real one is at which
-            if bad.group(1) not in FOLDED:  # a folded verb's new home is the one answer, never widened to spellings
+            # a folded verb's new home is the one answer, never widened to spellings; a hinted verb is the answer too
+            if bad.group(1) not in FOLDED and not renamed:
                 near = near and difflib.get_close_matches(bad.group(1), choices, n=3) or near
             hint = f'sampo which "{" ".join(words[:3])}"'  # not a list: the first words of what was typed, as a query
             super().error(message + (f" — did you mean {' or '.join(near)}?" if near else "") + f" (or: {hint})" + eg)
@@ -14061,6 +14084,12 @@ ALIASES = [(("task", "list"), ["queue"]), (("task", "ls"), ["queue"]), (("task",
            (("task", "info"), ["task", "show"]), (("task", "cat"), ["task", "show"]),
            (("lane", "ls"), ["lane", "list"]), (("inbox", "list"), ["inbox"]), (("inbox", "ls"), ["inbox"]),
            (("version",), ["--version"])]  # T-3612
+
+
+# T-4199 (friction digest 2026-11-11): what sessions reach for that is another verb's job. The did-you-mean names the verb
+# that holds it (a hint, never run as a guess). Keys: the typed words before the unknown one, then the unknown word.
+RENAMED_HINTS = {"lane status": "lane list", "lease status": "lease list", "lease ls": "lease list", "step": "task step",
+                 "search": "find", "task new --priority": "capture --urgent"}
 
 
 RENAMES = {"smith": ["code"], "rune": ["genesis"], "louhi": ["exam"], "ward": ["guard"], "moons": ["genesis", "moonshot"],

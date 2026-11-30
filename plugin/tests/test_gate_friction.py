@@ -193,3 +193,34 @@ class Typos(ForemanTestCase):
         self.assertNotIn("choose from", p.stderr)
         self.assertLess(len(p.stderr), 400)
         self.assertIn("choose from", self.fm("loop", "bogus", check=False).stderr, "a short list still helps")
+
+    def test_a_verb_sessions_reach_for_names_the_verb_that_holds_its_job(self):  # T-4199 (friction digest 2026-11-11)
+        self.fm("init")
+        for argv, want in ((["lane", "status"], "lane list"), (["lease", "status"], "lease list"),
+                           (["lease", "ls"], "lease list"), (["step", "T-1"], "task step"),
+                           (["search", "foo"], "find"),
+                           (["task", "new", "X", "--type", "FIX", "--tier", "S", "--priority", "high"], "capture --urgent"),
+                           (["task", "new", "X", "--priority", "FIX"], "capture --urgent")):
+            p = self.fm(*argv, check=False)
+            self.assertNotEqual(p.returncode, 0, argv)
+            self.assertIn(f"did you mean {want}", p.stderr, argv)
+            self.assertNotIn("did you mean stats", p.stderr, argv)
+            self.assertNotIn("did you mean taste", p.stderr, argv)
+
+    def test_an_unknown_word_is_a_flag_argparse_could_not_place(self):  # T-4402 (friction digest 2026-11-11)
+        self.fm("init")
+
+        def words_logged():
+            path = os.path.join(self.home, "state", "events.jsonl")
+            if not os.path.exists(path):
+                return []
+            with open(path, encoding="utf-8") as f:
+                return [__import__("json").loads(x)["word"] for x in f if '"unknown_word"' in x]
+
+        self.fm("task", "step", "1", "--x is a word", check=False)
+        self.assertNotIn("--x is a word", words_logged(), "prose is no unknown word")
+        self.fm("task", "ac", "T-1", "add", "x", "--verify", "--not a flag", "--bogus", check=False)
+        logged = words_logged()
+        self.assertIn("--bogus", logged, "a real unknown flag is still counted")
+        self.assertNotIn("--not a flag", logged, "an option's free-text value is not a flag")
+        self.assertFalse([w for w in logged if w.startswith("--not")], logged)

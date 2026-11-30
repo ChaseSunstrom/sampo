@@ -16,6 +16,7 @@
 - sampo lane rm removes a lane whose only leftovers are known build caches (__pycache__, *.pyc) without --force, and a cache folder is removed whole (T-5907).
 - Big tasks read their children one way: an archived child that landed counts as done, so a big task can close after tidy archives it (T-6741).
 - Planning an M task takes one call: lane brief fills a percent worded "confidence 70%" and an Undo line on a check-only step, and waits for the cold rival read in the same call (T-5890).
+- sampo: a verb sessions reach for (lane status, lease status, lease ls, step, search, task new --priority) gets a did-you-mean naming the real verb; an unknown-word vote takes its flags from argparse's leftovers, so a value written with -- is no longer logged as a verb (T-6723).
 - After T-6360 (trains keep every non-overlapping lane), lanes that overlap only by file… (T-7134).
 - The eight T-6680 user steers are not yet recorded as standing decisions: no `fm decide --cites 'user steer' --check CMD` records or checks exist for them yet (T-6680).
 - A builder's auto lane start that times out (10 s, load 40+) is killed and refused, and… (T-8120).
