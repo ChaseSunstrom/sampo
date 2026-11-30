@@ -4304,8 +4304,8 @@ def _pin_problem(b, target, current):
     if pin is not None and not (isinstance(pin, list) and len(pin) == 3):
         return f"{b.id}'s plugin_pin is malformed; ask again: sampo ask {b.id} plugin --pin <plugin id> --why \"…\""
     if target is None:
-        return (f"the user's plugin yes is pinned to installing or enabling {pin[0]} only; any other plugin change "
-                f"(an update, say) is never covered by a pin and needs its own sampo ask {b.id} plugin"
+        return (f"the user's plugin yes is pinned to installing or enabling {pin[0]} only; an update or any other plugin "
+                f"change is never covered by a pin and needs its own sampo ask {b.id} plugin"
                 if pin else None)
     ask = f"ask again: sampo ask {b.id} plugin --pin {target} --why \"<what it adds>\""
     if not pin or pin[0] != target:
@@ -4839,9 +4839,9 @@ def _credential_search(pl):
 
 
 _FIXABLE_RULES = frozenset({"system:in-fm-command-named", "system:in-fm-command-filled"})  # T-5500
-_ASSIGN_LITERAL = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)=([A-Za-z0-9_.,:/@%+-]+)")
-_VAR_USE = re.compile(r"\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))")
-_STATEMENT_SPLIT = re.compile(r"(\s*(?:&&|\|\||;|\||\n)\s*)")
+_ASSIGN_LITERAL = c.lazy(r"([A-Za-z_][A-Za-z0-9_]*)=([A-Za-z0-9_.,:/@%+-]+)")
+_VAR_USE = c.lazy(r"\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))")
+_STATEMENT_SPLIT = c.lazy(r"(\s*(?:&&|\|\||;|\||\n)\s*)")
 
 
 def _subst_known(seg, env):
@@ -4888,7 +4888,7 @@ def rewrite_known_var(cmd):
     return "".join(out) if changed else None
 
 
-_SAMPO_STATEMENT = re.compile(r"(?:sampo|fm)(?:\s[^|<>`$()&;\n]*)?")
+_SAMPO_STATEMENT = c.lazy(r"(?:sampo|fm)(?:\s[^|<>`$()&;\n]*)?")
 
 
 def _plain_shape(cmd):

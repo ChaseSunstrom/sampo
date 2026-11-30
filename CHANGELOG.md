@@ -11,6 +11,7 @@
 
 ### Everything else
 - Tests: the retiring-model flips and the doctor stats-freshness dates are pinned to table-derived or derived dates (T-8394).
+- The steer checks for the user's standing rules pass again: lazy-compiled patterns in the guard and hooks, the plugin-pin denial keeps its key word, and the Stop wait test reads the timed wait record (T-8406).
 - FIX: the pool's share limit for a big file rises from 4 to 16 lanes: 0 of 70 lane pairs on cli.py/lanes.py/core.py/train.py conflict, and the limit holds 293 of 421 planned tasks (T-8225).
 - Trunk is green again on DocExamples, SelfCheck, ClonedConfig, ForcedEdit and the private-terms tripwire: each test and its code or doc agree again (T-7822).
 - A brief whose builder stamp is old with no lane and no live builder is briefed again, instead of being skipped as 'already briefed' forever (T-6977).

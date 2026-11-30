@@ -11665,10 +11665,10 @@ _NAMED_RUNNERS = ("jest", "vitest", "mocha", "tox", "nox")  # run the test files
 _PYTHON_NAME = lazy(r"python[\d.]*(?:\.exe)?")
 # T-5862 review: a quoted run or an escaped char is text, so its ; & | ( ) are masked to control chars (shlex reads them
 # as words, not separators) and unmasked when a name is read
-_QUOTED = re.compile(r"""\$'(?:\\.|[^'\\])*'|'[^']*'|"(?:\\.|[^"\\])*"|\\.""", re.S)  # $'..' (ANSI-C): \' does not end it
+_QUOTED = lazy(r"""\$'(?:\\.|[^'\\])*'|'[^']*'|"(?:\\.|[^"\\])*"|\\.""", re.S)  # $'..' (ANSI-C): \' does not end it
 _TEXT_SEPS = str.maketrans(";&|()", "\x01\x02\x03\x04\x05")
 _SEP_TEXT = str.maketrans("\x01\x02\x03\x04\x05", ";&|()")
-_MID_HASH = re.compile(r"(?<=[^\s;&|()])#")  # a # inside a word is a word char for bash, not a comment (shlex reads it as one)
+_MID_HASH = lazy(r"(?<=[^\s;&|()])#")  # a # inside a word is a word char for bash, not a comment (shlex reads it as one)
 
 
 def _pipefail_on(s):

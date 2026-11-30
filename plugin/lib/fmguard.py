@@ -480,7 +480,7 @@ def message(block, ctx):
 
 
 BRIEF = 320  # T-5647: the most characters of a denial the lead reads (sampo explain block reads the full message)
-_GRANT = re.compile(r"To authorize|sampo |/fm-trust|grants? it")
+_GRANT = lazy(r"To authorize|sampo |/fm-trust|grants? it")
 
 
 def _mid_cut(s, room):
@@ -8909,7 +8909,7 @@ def _raw_words(seg):
 # --bench, --same, --run-file or an argparse abbreviation of one, may run a command and voids the reads-only waiver
 _WAIVER_VALUE_FLAGS = frozenset({"--step", "--ac", "--timeout", "--repeat", "--under", "--max"})
 _WAIVER_BOOL_FLAGS = frozenset({"--inconclusive", "--expect-fail", "--background", "--vacuous", "--hunks"})
-_WAIVER_VALUE = re.compile(r"[A-Za-z0-9][\w.:-]*")  # a value flag's number or id; a command-shaped value asks
+_WAIVER_VALUE = lazy(r"[A-Za-z0-9][\w.:-]*")  # a value flag's number or id; a command-shaped value asks
 
 
 def _plain_word(w):

@@ -479,7 +479,7 @@ class StopOnlyWaits(HookCase):  # T-6311: a Stop whose only open work is a backg
         out = self.stop()
         self.assertIsNone(out.get("decision"), out)
         self.assertNotIn("builder lanes hold", json.dumps(out))
-        self.assertIn("a1", self.drive_of().get("waiting_on", []))  # the wait ran: a crash also yields no decision
+        self.assertIn("a1", self.drive_of().get("wait_jobs", {}).get("since", {}))  # the wait ran: a crash also yields no decision
 
     def test_the_builder_wait_is_timed_so_its_end_wakes_the_session(self):  # T-6311: the timer reads this record to wake it
         self.held_lane()
@@ -522,7 +522,7 @@ class StopOnlyWaits(HookCase):  # T-6311: a Stop whose only open work is a backg
         self.task("Current work")  # without a focus the drive returns before the side-work line that names the wait
         out = self.stop({"id": "bmon1", "type": "shell", "status": "running", "description": "watch the pipeline"})
         self.assertIsNone(out.get("decision"), out)
-        self.assertIn("bmon1", self.drive_of().get("waiting_on", []))  # the wait ran: a crash also yields no decision
+        self.assertIn("bmon1", self.drive_of().get("wait_jobs", {}).get("since", {}))  # the wait ran: a crash also yields no decision
 
     def test_a_train_under_way_with_a_held_lane_whose_builder_is_gone_ends_the_turn(self):  # T-6311: the train is the wait
         self.held_lane()
