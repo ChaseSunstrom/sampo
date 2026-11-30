@@ -11,6 +11,7 @@
 
 ### Everything else
 - a pilot fix round whose fix session wrote the lane's ANDON.md (as fm-fixer.md asks) now commits instead of stopping as "left a git-ignored file"; the note stays on the board, and a linked, oversized or nested one is still refused (T-8849).
+- Visual-variety layer (variety.py): no-repeat memory per repo, scene-graph writer and judge with deterministic fallback, isometric and mechanism engine kinds, art-card engine check, fmkalevala docs on held-out scorecard and CARD_WEAK (T-8860).
 - the queue runner no longer takes back a lane accepted at its head (the land owns it); a land park still does (T-8833).
 - sampo lane recover on a changes-needed lane with no builder merges trunk and prints a fix brief; the land skips a retry whose failing classes are red on trunk; sampo task prove caps the red run at 120 s and counts a hang as red (T-6822).
 - Sampo's lane brief no longer leaves a stale brief after a refusal; the capacity refusal has a taught fix (T-8454).

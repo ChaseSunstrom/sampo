@@ -2,7 +2,8 @@
 a tile weave or a burst of rays. Seeded, so the same slots draw the same bytes; looping when motion is a duration."""
 import math
 
-from artkit import ENGINE_KINDS, H, W, anim, art_main, el, engine_body, glow, ramp, seq, smooth
+import variety
+from artkit import H, W, anim, art_main, el, engine_body, glow, ramp, seq, smooth
 from panelkit import N
 
 
@@ -114,8 +115,8 @@ def burst(s, T, cs, r):
 
 def engine(s, T, cs, r):
     """The procedural engine (T-6515): one picture from the title and seed; the seed picks the kind, density 3-24 maps to 1-8."""
-    kind = ENGINE_KINDS[s["seed"] % len(ENGINE_KINDS)]
     subject = s.get("subject") or s["title"]  # the subject's own text when given; the title otherwise (T-6855 intent review)
+    kind = variety.pick(subject)["kind"]  # the variety layer picks the kind from the subject (T-8317): no seed modulo
     body, what = engine_body(kind, f"{subject} {s['seed']}", T, density=max(1, min(8, s["density"] // 3)))
     return body, "", set(), what
 
