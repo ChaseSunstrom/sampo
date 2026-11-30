@@ -35,7 +35,7 @@ from sampo import core as c
 from sampo import hooksmoke, killsafe
 from sampo.lanes import CLOSE_MARK, CriterionRed, _git, _ref_ok, _verify, andon_dropped, andon_resolved, \
     clear_git_locks, cpu_env, git_lock_lines, pm_after_train, pm_record, pm_rerun_cmd, pm_wait, train_lock, \
-    train_lock_closing
+    train_lock_closing, _pm_check
 
 FLAKY_ROUNDS = 8  # T-4676: a hard bound on the rounds of flaky classes one train goes on past (the cap proper is per class)
 CUT_RERUNS = 1  # T-4889: a suite gate cut at its deadline with nothing failed runs once more; cut again, the train stops
@@ -2387,14 +2387,18 @@ def _own_closer(grace=2.0):
 
 
 @contextlib.contextmanager
-def _train_run_lock(p, main=None, ids=()):
+def _train_run_lock(p, main=None, ids=(), wait=1, stacking=False):
     """The train's lock for one run: a second train is refused after 1 s, but a hand close's commit is waited for, and so
-    is this land's own closer (T-5368: for 10 s in all, however its closing file reads at that instant)."""
+    is this land's own closer (T-5368: for 10 s in all, however its closing file reads at that instant). T-5934:
+    `stacking`: a second train that finds a live train's stack record yields that record instead (holding no lock)."""
+    stk = None
     with contextlib.ExitStack() as st:
         try:
-            st.enter_context(train_lock(p, timeout=1))  # a second train, not a lane merge, waits on this one
+            st.enter_context(train_lock(p, timeout=wait))  # a second train, not a lane merge, waits on this one
         except c.LockTimeout:
-            if _closing(p):
+            if stacking and (stk := _stack_for(p, ids)):
+                pass
+            elif _closing(p):
                 st.enter_context(train_lock(p, timeout=CLOSE_WAIT_S))  # LockTimeout again if the close outlasts the wait
             elif _own_closer():
                 end = time.monotonic() + OWN_COMMIT_WAIT_S
@@ -2410,9 +2414,123 @@ def _train_run_lock(p, main=None, ids=()):
                             raise
             else:
                 raise
-        if main:
+        if main and stk is None:
             st.enter_context(_train_running(p, main, ids))
-        yield
+        yield stk
+
+
+# T-5934: a train that starts while another gates stacks on that train's pending tip. The gating train publishes the
+# tip (its merged tree, before its gate) in train/stack.json; the stacked train merges and gates on it with no lock held,
+# takes the lock only to fast-forward, and reruns serially on trunk when its base is not trunk any more.
+STACK_FILE = "stack.json"
+
+
+class _Restack(Exception):
+    """A stacked train's base is not trunk at its landing, or its gate went red there: it reruns serially on trunk."""
+
+
+def _stack_path(p):
+    return os.path.join(p.dir, "train", STACK_FILE)
+
+
+def _publish_stack(p, base, tip, ids):
+    """The gating train's record: its base (trunk), its merged tip, its lanes, and its pid (a dead pid's record is stale)."""
+    path = _stack_path(p)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path + ".tmp", "w") as f:
+        json.dump({"pid": os.getpid(), "base": base, "tip": tip, "ids": list(ids)}, f)
+    os.replace(path + ".tmp", path)
+
+
+def _clear_stack(p):
+    """Removes the record this process published (never another train's)."""
+    try:
+        with open(_stack_path(p)) as f:
+            if json.load(f).get("pid") != os.getpid():
+                return
+        os.remove(_stack_path(p))
+    except (OSError, ValueError, AttributeError):
+        pass
+
+
+def _stack_for(p, ids):
+    """The live gating train's record a train of `ids` may stack on (its pid alive, its lanes apart from ours), else None."""
+    try:
+        with open(_stack_path(p)) as f:
+            rec = json.load(f)
+        os.kill(int(rec["pid"]), 0)
+    except ProcessLookupError:
+        return None
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    if not isinstance(rec, dict) or not rec.get("base") or not rec.get("tip") or set(rec.get("ids") or ()) & set(ids):
+        return None
+    return rec
+
+
+class _Stack:
+    """A stacked train's state: the base it merges on (the gating train's tip), and the lock it takes only to land."""
+
+    def __init__(self, p, main, rec):
+        self.p, self.main = p, main
+        self.base, self.trunk0 = rec["tip"], rec["base"]
+        self.landed = False
+        self.locks = contextlib.ExitStack()
+
+    def land(self, branch, ids):
+        """Takes the train lock (waits for the gating train) and raises _Restack unless trunk is still the base."""
+        self.locks.enter_context(train_lock(self.p, timeout=CLOSE_WAIT_S))
+        self.locks.enter_context(_train_running(self.p, self.main, ids))
+        head = _git(self.main, "rev-parse", "HEAD").stdout.strip()
+        at = _git(self.main, "symbolic-ref", "--short", "-q", "HEAD").stdout.strip()
+        if head != self.base or at != branch:
+            raise _Restack(f"trunk is at {head[:9]}, not the base {self.base[:9]} the gate ran on")
+        # T-5934 review: the serial run's pm_wait refuses while a landed merge is red; a stack must refuse the same. Raised
+        # before `landed` is set, so the lanes rerun on trunk, where that refusal is what the train says.
+        _pm_check(self.p, self.main)
+
+    def close(self):
+        self.locks.close()
+
+
+def _stacked(p, main, ids, rec, defer_verify, judged):
+    """T-5934: the stacked run; on any failure before it lands (a red gate, a moved base, an error) the lanes run serially
+    on trunk, so a stack never gives a verdict the serial run would not."""
+    stk = _Stack(p, main, rec)
+    try:
+        got = _run(p, main, ids, defer_verify, judged=dict(judged or {}), stack=stk)
+    except Exception as e:
+        if stk.landed:
+            raise
+        c.log_event(p, "train_restack", data={"why": c.fit(str(e), 200)})
+    else:
+        return _verify_owed(p, got, defer_verify)
+    finally:
+        stk.close()
+    with contextlib.ExitStack() as rerun:  # the stack's base is gone: the lanes run on trunk, as serially
+        try:
+            rerun.enter_context(_train_run_lock(p, main, ids, wait=CLOSE_WAIT_S))
+        except c.LockTimeout as e:  # T-5934 review: a train past the wait is a refusal, not a crash out of the stack
+            raise c.PolicyError(f"the stacked train's base moved and the serial rerun could not take the train lock: "
+                                f"{c.fit(str(e), 200)}") from e
+        return _verify_owed(p, _run_held(p, main, ids, defer_verify, judged), defer_verify)
+
+
+def _verify_owed(p, got, defer_verify):
+    if defer_verify and not got["verify_owed"]:  # a red merge waiting for its revert is the verify's work too
+        from sampo import lanes
+        got["verify_owed"] = any(r["state"] == "red" for r in lanes.pm_records(p).values())
+    return got
+
+
+def _run_held(p, main, ids, defer_verify, judged):
+    """One train's run, under the train lock its caller holds; its record is cleared when it ends (T-5934)."""
+    for line in git_lock_lines(clear_git_locks(main)):  # T-4616: a stale lock would stop a merge or a builder's commit
+        print(f"sampo: train: {line}", file=sys.stderr, flush=True)
+    try:
+        return _run(p, main, ids, defer_verify, judged=dict(judged or {}))
+    finally:
+        _clear_stack(p)
 
 
 def _after_train_run(p, main):
@@ -2443,16 +2561,16 @@ def train(p, main, ids=None, defer_verify=False, judged=None):
         raise c.PolicyError(why)
     took = deferred = False
     try:
-        with _train_run_lock(p, main, ids):
-            took = True
-            for line in git_lock_lines(clear_git_locks(main)):  # T-4616: a stale lock would stop a merge or a builder's commit
-                print(f"sampo: train: {line}", file=sys.stderr, flush=True)
-            got = _run(p, main, ids, defer_verify, judged=dict(judged or {}))
-            if defer_verify and not got["verify_owed"]:  # a red merge waiting for its revert is the verify's work too
-                from sampo import lanes
-                got["verify_owed"] = any(r["state"] == "red" for r in lanes.pm_records(p).values())
-            deferred = defer_verify
-            return got
+        with _train_run_lock(p, main, ids, stacking=True) as rec:  # T-5934: rec: a live train gates; this one stacks on it
+            if rec is None:
+                took = True
+                got = _run_held(p, main, ids, defer_verify, judged)
+                deferred = defer_verify
+                return _verify_owed(p, got, defer_verify)
+        took = True  # the lock is not held: the stacked run takes it only to land (or reruns serially under it)
+        got = _stacked(p, main, ids, rec, defer_verify, judged)
+        deferred = defer_verify
+        return got
     finally:  # T-4540: only a train that held the lock runs the pass: a refused one spawns nothing
         if took and not deferred:
             _after_train_run(p, main)
@@ -2461,8 +2579,8 @@ def train(p, main, ids=None, defer_verify=False, judged=None):
 TRUNK_POLL_S = 30.0  # T-4540: a running gate checks trunk this often (a commit there ends the gate at once)
 
 
-def _run(p, main, ids, defer_verify=False, judged=None):
-    judged = judged or {}
+def _run(p, main, ids, defer_verify=False, judged=None, stack=None):
+    judged = judged or {}  # stack (T-5934): a stacked run merges and gates on stack.base, holding no lock until it lands
     from sampo import cli
     why = paused_stop(p)  # T-4195: a pause entered after the land's start check: its gate runs are refused, so no base is judged
     if why:  # red by the pause, and nothing is built or merged into the train
@@ -2471,11 +2589,12 @@ def _run(p, main, ids, defer_verify=False, judged=None):
     if not checks:
         raise cli.UsageError("no checks configured: sampo check add '<cmd>'")
     branch = _git(main, "symbolic-ref", "--short", "-q", "HEAD").stdout.strip()
-    base = _git(main, "rev-parse", "HEAD").stdout.strip()
+    base = stack.base if stack is not None else _git(main, "rev-parse", "HEAD").stdout.strip()
     if not branch or not base:
         raise c.PolicyError(f"{main} is on no branch: check one out for the train to fast-forward")
-    pm_wait(p, main)
-    pre_tree = c.worktree_tree(main)
+    if stack is None:
+        pm_wait(p, main)
+    pre_tree = c.worktree_tree(main) if stack is None else _git(main, "rev-parse", f"{base}^{{tree}}").stdout.strip()
     left, notes = [], []  # notes: (id, what a probe saw that still let the lane on)
     kept_maps = {}  # T-4375: lane id: the docs/map files its merge resolved keeping both sides' lines
     moved_maps = {}  # T-5381: lane id: the map entries its merge moved to keep a map file under its cap
@@ -2767,7 +2886,9 @@ def _run(p, main, ids, defer_verify=False, judged=None):
         return out
 
     def moved():
-        return _git(main, "rev-parse", "HEAD").stdout.strip() != base or \
+        # T-5934: a stacked run's trunk may still be the base it gates on's parent until that train lands
+        heads = (base,) if stack is None else (base, stack.trunk0)
+        return _git(main, "rev-parse", "HEAD").stdout.strip() not in heads or \
             _git(main, "symbolic-ref", "--short", "-q", "HEAD").stdout.strip() != branch
 
     def moved_why(when):
@@ -3025,7 +3146,7 @@ def _run(p, main, ids, defer_verify=False, judged=None):
         sub = _affected_gate(p, wt, base, checks)
         if moved():  # a lane merged meanwhile: don't spend a gate run on a base that is gone
             raise c.PolicyError(moved_why("since the train started"))
-        why = _base_red(p, main, base, sub, own_tests()) if sub and merged and not live else ""
+        why = _base_red(p, main, base, sub, own_tests()) if sub and merged and not live and stack is None else ""
         if why:  # T-3625: the base's affected tests first: a red base is known in minutes
             raise c.PolicyError(f"the base {base[:9]} of {branch} is red; fix it before a train can blame a lane: red on "
                                 f"the base (no lane dropped for it): {why}")
@@ -3045,7 +3166,11 @@ def _run(p, main, ids, defer_verify=False, judged=None):
             raise c.PolicyError("the self-change gate holds the merged batch, nothing landed: " + c.joinmore(slow, 4, "; ")
                                 + "; the next land times each lane and leaves out the one that slowed the hooks")
         phases["timing"] = time.monotonic() - t_ph
+        if merged and not live and stack is None:  # T-5934: a train that starts while this gate runs stacks on this tip
+            _publish_stack(p, base, smoked, [b.id for b, _ in merged])
         ok = not merged or live or gate()
+        if stack is not None and not ok:  # T-5934: a stacked gate red on its base is no verdict: the lanes rerun on trunk
+            raise _Restack("the stacked gate is red on the base it ran on")
         first = list(results)
         last = {r["cmd"]: r for r in results if not r["exit"]}  # each gate's newest passing row
         # T-3602: what each confirm reruns: every gate but the suite whole; the suite whole only if the red cut it off
@@ -3229,10 +3354,12 @@ def _run(p, main, ids, defer_verify=False, judged=None):
                 raise c.PolicyError("the scratch tree could not be reset to the tip before the hook smoke, nothing landed")
         if merged and tip != smoked and (hook := _hook_smoke(wt, main, base)):  # T-5042: the tree that lands (after the blame rebuilds): refused before the gate is marked green
             raise c.PolicyError(f"the hook smoke did not pass on the tree that would land, nothing landed: {hook}")
-        if not live:
-            _mark_green(p)  # T-3625: this env's gate went green
+        if not live and stack is None:  # T-3625: this env's gate went green (T-5934: a stacked one may still restack: the serial run marks)
+            _mark_green(p)
         t2 = time.monotonic()
-        if moved():
+        if stack is not None:
+            stack.land(branch, ids)  # T-5934: the lock first: trunk must be the base the stacked gate ran on
+        elif moved():
             raise c.PolicyError(moved_why("while the train ran"))
         ids_in = [b.id for b, _ in merged]
         for b, _ in merged:  # marked before the fast-forward, so a crash can't leave landed lanes unmarked
@@ -3251,6 +3378,8 @@ def _run(p, main, ids, defer_verify=False, judged=None):
                 cli.mutate(p, b.id, lambda x: x.meta.update(lane_stop=f"refused {c.now()}: the train's fast-forward failed"),
                            "lane_merge", {"train": ids_in, "undone": True})
             raise c.PolicyError(f"fast-forward of {branch} to {tip[:9]} refused: {(ff.stderr or ff.stdout).strip()[:300]}")
+        if stack is not None:
+            stack.landed = True  # T-5934: from here a failure is a result, never a reason to rerun the lanes
         lanes.log_landed(p, ",".join(ids_in), base, tip)  # T-4805: only now it landed; ship and release read it to skip these
         maps =[(i, kept_maps[i]) for i in ids_in if i in kept_maps]  # T-4375: only the lanes that landed this way
         map_task = _map_follow_up(p, maps) if maps else ""

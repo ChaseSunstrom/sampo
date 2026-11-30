@@ -3139,3 +3139,175 @@ class OverlapSplitMergeStatus(unittest.TestCase):
         self.assertEqual(train._lane_head(self.repo), self.git("rev-parse", "HEAD"))
         self.assertIsNone(train._lane_head(""))
         self.assertIsNone(train._lane_head(os.path.join(self.repo, "nope")))
+
+
+
+class Stacked(TrainCase):
+    """T-5934: a train that starts while another train gates stacks on that train's pending tip: its gate runs beside the
+    first one's, and it fast-forwards trunk only once the first has put trunk at its base. A red first train makes it
+    rerun on the new base, so its lanes land on what trunk really is."""
+    def setUp(self):
+        super().setUp()
+        self.fm("check", "rm", "1")
+        self.log = os.path.join(self.tmp, "gate-log")  # per gate run, "S|E pid epoch": its start and its end
+        # a gate that takes 3 s and is red where the merged tree has a BREAK file
+        # "T pid CLEAN|RED" says whether BREAK was on the tree the run gated (no BREAK: a base without the red lane)
+        self.fm("check", "add", f"echo S $$ $(date +%s.%N) >> {self.log}; "
+                                f"echo T $$ $(test -e BREAK && echo RED || echo CLEAN) >> {self.log}; sleep 3; "
+                                f"echo E $$ $(date +%s.%N) >> {self.log}; test ! -e BREAK")
+
+    def gate_spans(self):
+        """[(start, end, pid, state)] of every gate run that has ended, by epoch seconds, in start order."""
+        rows = read(self.log).split("\n") if os.path.exists(self.log) else []
+        spans, opened, states = {}, {}, {}
+        for row in rows:
+            parts = row.split()
+            if len(parts) == 3 and parts[0] == "T":
+                states[parts[1]] = parts[2]
+            elif len(parts) == 3 and parts[0] == "S":
+                opened[parts[1]] = float(parts[2])
+            elif len(parts) == 3 and parts[0] == "E" and parts[1] in opened:
+                spans[parts[1]] = (opened.pop(parts[1]), float(parts[2]), parts[1], states.get(parts[1]))
+        return sorted(spans.values())
+
+    def gate_runs(self):
+        """[(start, end)] of every gate run that has ended, by epoch seconds, in start order."""
+        return [(s, e) for s, e, _, _ in self.gate_spans()]
+
+    def until(self, done, seconds=60):
+        end = time.time() + seconds
+        while time.time() < end:
+            if done():
+                return True
+            time.sleep(0.1)
+        return False
+
+    def land_in_background(self, tid):
+        """`sampo lane train TID` in a thread: (thread, [result])."""
+        out = []
+        t = threading.Thread(target=lambda: out.append(self.fm("lane", "train", tid, check=False)))
+        t.start()
+        return t, out
+
+    def names_on_trunk(self):
+        return self.git("ls-tree", "--name-only", "HEAD").split()
+
+    def test_second_train_gates_while_the_first_gates(self):
+        a = self.lane(1, "a.txt")
+        b = self.lane(2, "b.txt")
+        self.stamp_accepted(a)
+        self.stamp_accepted(b)
+        first, first_out = self.land_in_background(a)
+        self.assertTrue(self.until(lambda: os.path.exists(self.log) and "S " in read(self.log), 60))
+        second, second_out = self.land_in_background(b)
+        first.join(180)
+        second.join(180)
+        self.assertEqual(first_out[0].returncode, 0, first_out[0].stderr)
+        self.assertEqual(second_out[0].returncode, 0, second_out[0].stderr)
+        (s1, e1), (s2, e2) = self.gate_runs()  # two gate runs: the first train's and the second's
+        self.assertLess(s2, e1, f"the second gate started at {s2:.2f}, after the first's ended at {e1:.2f}: trains queued")
+        self.assertIn("a.txt", self.names_on_trunk())
+        self.assertIn("b.txt", self.names_on_trunk())
+
+    def test_a_red_first_train_makes_the_second_rerun_on_the_new_base(self):
+        a = self.lane(1, "BREAK")  # the first train's merged tree is red: its lane is left out
+        b = self.lane(2, "b.txt")
+        self.stamp_accepted(a)
+        self.stamp_accepted(b)
+        first, first_out = self.land_in_background(a)
+        self.assertTrue(self.until(lambda: os.path.exists(self.log) and "S " in read(self.log), 60))
+        second, second_out = self.land_in_background(b)
+        first.join(180)
+        second.join(180)
+        self.assertEqual(second_out[0].returncode, 0, second_out[0].stderr)
+        self.assertIn("b.txt", self.names_on_trunk())
+        self.assertNotIn("BREAK", self.names_on_trunk())  # the second lane landed on the base trunk really is
+        spans = self.gate_spans()
+        first_end = min(e for _, e, _, _ in spans)  # the first train's own gate runs (its bisection reruns included) end later
+        clean = [s for s, _, _, state in spans if s > first_end and state == "CLEAN"]
+        self.assertTrue(clean, f"no gate ran on the corrected base (no BREAK) after the red one ended: {spans}")
+
+
+class StackRecord(unittest.TestCase):  # T-5934 review: the stacking rules for the gating train's record, unit by unit
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.dir, True)
+        os.makedirs(os.path.join(self.dir, "train"))
+        self.p = mock.Mock(dir=self.dir)
+
+    def write(self, rec):
+        with open(os.path.join(self.dir, "train", train.STACK_FILE), "w") as f:
+            f.write(rec if isinstance(rec, str) else json.dumps(rec))
+
+    def record(self, **kw):
+        rec = {"pid": 4242, "base": "trunk0", "tip": "tip1", "ids": ["T-1"]}
+        rec.update(kw)
+        return rec
+
+    def test_a_live_gating_train_of_other_lanes_is_stacked_on(self):
+        self.write(self.record())
+        with mock.patch.object(train.os, "kill"):
+            self.assertEqual(train._stack_for(self.p, ["T-2"]), self.record())
+
+    def test_a_dead_gating_train_is_no_stack(self):
+        self.write(self.record())
+        with mock.patch.object(train.os, "kill", side_effect=ProcessLookupError):
+            self.assertIsNone(train._stack_for(self.p, ["T-2"]))
+
+    def test_a_record_naming_one_of_our_lanes_is_no_stack(self):
+        self.write(self.record(ids=["T-1", "T-2"]))
+        with mock.patch.object(train.os, "kill"):
+            self.assertIsNone(train._stack_for(self.p, ["T-2"]))
+
+    def test_a_malformed_record_is_no_stack(self):
+        bad = ["not json", "[1, 2]", '"text"', json.dumps({"base": "b", "tip": "t", "ids": []}),
+               json.dumps({"pid": "x", "base": "b", "tip": "t"}), json.dumps(self.record(base="")),
+               json.dumps(self.record(tip=None))]
+        for text in bad:
+            with self.subTest(record=text):
+                self.write(text)
+                with mock.patch.object(train.os, "kill"):
+                    self.assertIsNone(train._stack_for(self.p, ["T-2"]))
+
+    def test_no_record_is_no_stack(self):
+        self.assertIsNone(train._stack_for(self.p, ["T-2"]))
+
+
+class StackLand(unittest.TestCase):  # T-5934 review: a stacked train's landing checks trunk and the post-merge red first
+    def setUp(self):
+        self.stack = train._Stack(mock.Mock(), "/repo", {"tip": "tip1", "base": "trunk0"})
+        self.addCleanup(self.stack.close)
+        mock.patch.object(train, "train_lock", return_value=contextlib.nullcontext()).start()
+        mock.patch.object(train, "_train_running", return_value=contextlib.nullcontext()).start()
+        self.pm = mock.patch.object(train, "_pm_check").start()
+        self.addCleanup(mock.patch.stopall)
+
+    def land(self, head, branch="main"):
+        def fake_git(root, *args):
+            return mock.Mock(stdout=head if args[0] == "rev-parse" else branch)
+        with mock.patch.object(train, "_git", side_effect=fake_git):
+            return self.stack.land(branch, ["T-2"])
+
+    def test_trunk_moved_off_the_base_restacks_before_any_red_check(self):
+        with self.assertRaises(train._Restack):
+            self.land("other")
+        self.pm.assert_not_called()
+        self.assertFalse(self.stack.landed)
+
+    def test_a_red_landed_merge_refuses_the_stack_before_it_lands(self):
+        self.pm.side_effect = c.PolicyError("merges wait: the full suite is red on a landed merge")
+        with self.assertRaises(c.PolicyError):
+            self.land("tip1")
+        self.pm.assert_called_once_with(self.stack.p, "/repo")
+        self.assertFalse(self.stack.landed)
+
+    def test_trunk_on_the_base_with_no_red_lands_after_the_check(self):
+        self.land("tip1")
+        self.pm.assert_called_once_with(self.stack.p, "/repo")
+
+    def test_a_serial_rerun_that_cannot_get_the_lock_is_a_refusal_not_a_crash(self):
+        with mock.patch.object(train, "_run", side_effect=RuntimeError("base moved")), \
+                mock.patch.object(train, "_train_run_lock", side_effect=c.LockTimeout("lock busy")), \
+                mock.patch.object(c, "log_event"):
+            with self.assertRaises(c.PolicyError):
+                train._stacked(mock.Mock(), "/repo", ["T-2"], {"tip": "tip1", "base": "trunk0"}, False, None)
