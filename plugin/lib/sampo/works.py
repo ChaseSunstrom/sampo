@@ -542,22 +542,24 @@ def _render(b, work, n):
             tiles["N"] = _tile(work, True, True, ink)
         if work["animated"] and theme == "light":
             tiles["A"] = _tile(work, False, False, ink)
-        page = os.path.join(b.profile.name, f"work-{n}-{theme}.html")
-        with open(page, "w", encoding="utf-8") as f:
-            f.write(_page(bg, list(tiles.values()), th))
-        b.emulate((tw, th * len(tiles)), 1, theme)
-        _load(b, pathlib.Path(page).as_uri())
         shots = {}
-        for i, key in enumerate(tiles):
+        for key, tile in tiles.items():
+            # Each tile alone, at the page's top-left: a rotated drawing rasterises by where it sits, so tiles stacked
+            # at different offsets differ by their antialiasing alone and that reads as text (T-8417: 1.07:1 → 11.4:1).
+            page = os.path.join(b.profile.name, f"work-{n}-{theme}-{key}.html")
+            with open(page, "w", encoding="utf-8") as f:
+                f.write(_page(bg, [tile], th))
+            b.emulate((tw, th), 1, theme)
+            _load(b, pathlib.Path(page).as_uri())
             if key == "A":
                 frames = []
                 for k in range(FRAMES):
                     if k:
                         time.sleep(FRAME_S)
-                    frames.append(_capture(b, i * th, tw, th))
+                    frames.append(_capture(b, 0, tw, th))
                 got["distinct"] = len(set(frames))
             else:
-                shots[key] = simg.decode(_capture(b, i * th, tw, th))
+                shots[key] = simg.decode(_capture(b, 0, tw, th))
         got[theme] = _measure(work, shots, _word(bg))
     return got
 

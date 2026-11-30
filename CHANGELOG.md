@@ -23,6 +23,8 @@
 - Affected tests: the {names} runner is the template's first text script, so an interpreter inside the project no longer drops every test; the union refuses a name repeated in a class or function body (T-8297).
 - sampo cpu when APP PCT caps Sampo's CPU while a named app runs (lifted 15 s after it exits); sampo cpu when off keeps every cap lifted until sampo cpu when on (T-8475).
 - sampo outcomes no longer proposes a task to wire in verbs that are already reached by a caller; sampo at is named by prove --vacuous (T-8342).
+- Shaded panel treatment: the foot bands are ink at .02 to .12 opacity, so labels keep the 4.5:1 contrast bar in both themes (T-8417).
+- Panel sheets are gated like single panels, and the works contrast gate reads rotated and overlaid treatments correctly (T-8417). The shaded treatment's bands are ink at .02 to .12 opacity (fainter at the foot than before), so labels keep the 4.5:1 bar in both themes.
 - Tests: the retiring-model flips and the doctor stats-freshness dates are pinned to table-derived or derived dates (T-8394).
 - The steer checks for the user's standing rules pass again: lazy-compiled patterns in the guard and hooks, the plugin-pin denial keeps its key word, and the Stop wait test reads the timed wait record (T-8406).
 - A linked .fm-scratch no longer makes its target a tail-able log root; the task-plan path for a linked scratch is tested (T-8435).

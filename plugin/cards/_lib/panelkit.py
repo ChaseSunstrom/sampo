@@ -2906,8 +2906,11 @@ def sheet_svg(panels, T, cols=3, gap=18):
     rows = [sizes[i:i + cols] for i in range(0, len(sizes), cols)]
     rh = [max(h for _, h in r) for r in rows]
     W, H = sum(cw) + (cols + 1) * gap, sum(rh) + (len(rows) + 1) * gap
+    # T-7406: the root is labelled as an image, role=img with a title and desc, as every panel is (check_svg reads them)
+    desc = "contact sheet of " + ", ".join(p["kind"] for p in panels)
     out = [f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {N(W)} {N(H)}" width="{N(W)}" height="{N(H)}" '
-           f'font-family="{FONT}"><title>panel kit contact sheet</title>', rect(0, 0, W, H, T.bg, rx=0)]
+           f'role="img" aria-labelledby="st sd" font-family="{FONT}"><title id="st">panel kit contact sheet</title>'
+           f'<desc id="sd">{esc(desc)}</desc>', rect(0, 0, W, H, T.bg, rx=0)]
     for i, p in enumerate(panels):
         r, c = divmod(i, cols)
         x, y = gap + sum(cw[:c]) + c * gap, gap + sum(rh[:r]) + r * gap

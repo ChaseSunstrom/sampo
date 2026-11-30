@@ -573,6 +573,57 @@ class LayersTopFace(unittest.TestCase):  # T-5374: a layer's top face is one pat
                 self.assertEqual(len(tops), len(d["layers"]), f"{style} {scheme}: one top face per layer")
 
 
+class TreatmentsUnderLabels(unittest.TestCase):  # T-8417: an overlay over text dims the text it frames and fails the contrast gate
+    def test_sketch_blueprint_and_shaded_lie_under_the_labels(self):
+        flat = ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">'
+                '<rect x="0" y="0" width="100" height="100" fill="#000000"/>'
+                '<text x="10" y="50" fill="#ffffff">LABEL</text></svg>')
+        for style in kit.STYLES_NAMES:
+            for scheme in ("dark", "light"):
+                T = kit.theme(style, scheme)
+                for treatment in ("sketch", "blueprint", "shaded"):
+                    root = ET.fromstring(panels.treat(flat, treatment, T, "p1"))
+                    tags = [c.tag.rsplit("}", 1)[1] for c in root]
+                    self.assertGreater(len(tags), 2, f"{style} {scheme} {treatment}: no overlay drawn")
+                    self.assertEqual(tags[-1], "text", f"{style} {scheme} {treatment}: {tags}")
+
+
+class TreatmentContrast(unittest.TestCase):  # T-8417: a rotated drawing's raster follows its tile's place on the page, so
+    # the isometric funnel's text read 1.07:1 by the noise of its own shapes; drawn alone at one place, it reads 11:1
+    def test_the_shaded_bands_are_the_ink_colour_and_darken_toward_the_foot_without_a_browser(self):
+        # runs everywhere, so a host without Chromium still checks the shaded treatment's fill and its ramp
+        panel = next(p for p in kit.sample_spec()["panels"] if p["kind"] == "cluster")
+        for scheme in ("dark", "light"):
+            T = kit.theme("board", scheme)
+            svg = panels.treat(kit.panel_svg(panel, T, 2, "p2"), "shaded", T, "p2")
+            bands = sorted((c for c in ET.fromstring(svg) if c.tag.endswith("rect") and c.get("fill") == T.ink
+                            and c.get("opacity") is not None), key=lambda c: float(c.get("y")))
+            self.assertGreaterEqual(len(bands), 6, f"{scheme}: {len(bands)} shaded bands")
+            ops = [float(c.get("opacity")) for c in bands]
+            self.assertEqual(ops, sorted(ops), f"{scheme}: bands must darken toward the foot: {ops}")
+            self.assertEqual(len(set(ops)), len(ops), f"{scheme}: each band must be darker than the last: {ops}")
+
+    @unittest.skipUnless(headless_chrome(), "no headless Chromium here")
+    def test_the_isometric_funnel_and_the_shaded_cluster_pass_the_text_contrast_bar_in_both_themes(self):
+        spec = kit.sample_spec()["panels"]
+        cases = [("isometric", "funnel"), ("shaded", "cluster")]  # T-7407's two named treatments
+        b = works._browser(headless_chrome())
+        try:
+            for treatment, kind in cases:
+                panel = next(p for p in spec if p["kind"] == kind)
+                for scheme in ("dark", "light"):
+                    T = kit.theme("board", scheme)
+                    svg = panels.treat(kit.panel_svg(panel, T, 2, "p2"), treatment, T, "p2")
+                    vb = [float(v) for v in ET.fromstring(svg).get("viewBox").split()]
+                    work = {"svg": svg, "viewbox": vb, "type": "figure", "text": True, "animated": False}
+                    got = works._render(b, work, 0)
+                    ratios = [got[t]["ratio"] for t in ("light", "dark")]
+                    self.assertIsNotNone(ratios[0], f"{treatment} {kind} {scheme}: no text read")
+                    self.assertGreaterEqual(min(ratios), works.TEXT_BAR, f"{treatment} {kind} {scheme}: {ratios}")
+        finally:
+            b.close()
+
+
 class Specs(unittest.TestCase):
     def bad(self, spec, *want):
         errs = kit.check_spec(spec)
@@ -674,12 +725,25 @@ class Project(SampoTestCase):
         write(self.repo, "s.json", self.fm("panels", "sample").stdout)
         self.assertEqual(self.fm("panels", "render", "s.json").returncode, 0)
 
-    def test_sheet_draws_every_kind_in_one_svg(self):
-        self.spec()
+    def test_sheet_draws_its_panels_in_one_svg_that_passes_the_gates(self):
+        self.spec(names=list(KINDS)[:6])
         self.fm("panels", "sheet", "panels.json", "--out", "sheet")
-        text = open(os.path.join(self.repo, "sheet-dark.svg")).read()
-        self.assertEqual(len(re.findall(r"<(?:title|desc) id=", text)), len(KINDS) * 2, "one title and desc per panel")
-        self.assertIn("</svg>", text)
+        for s in ("dark", "light"):
+            text = open(os.path.join(self.repo, f"sheet-{s}.svg")).read()
+            self.assertEqual(len(re.findall(r'<(?:title|desc) id="p\d+[td]"', text)), 6 * 2, "one title and desc per panel")
+            self.assertEqual(kit.check_svg(text), [], s)  # T-7406: the sheet root is an image with a title and desc
+            self.assertEqual([g for g in works.inspect(text.encode(), "figure")["gates"] if g["ok"] is False], [], s)
+            self.assertIn("</svg>", text)
+
+    def test_sheet_gate_refuses_an_oversized_sheet_as_render_refuses_a_panel(self):
+        # T-7406: every kind in one sheet is over the 200 KB works bar: nothing is written and the gate is named
+        self.spec()
+        got = self.fm("panels", "sheet", "panels.json", "--out", "sheet", check=False)
+        self.assertNotEqual(got.returncode, 0, got.stdout)
+        self.assertIn("fails the works gates", got.stdout + got.stderr)
+        self.assertIn("size", got.stdout + got.stderr)
+        self.assertFalse(os.path.exists(os.path.join(self.repo, "sheet-dark.svg")))
+        self.assertFalse(os.path.exists(os.path.join(self.repo, "sheet-light.svg")))
 
     @unittest.skipUnless(headless_chrome(), "no headless Chromium here")
     def test_both_pass_works_check_rendered(self):

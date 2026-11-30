@@ -78,6 +78,13 @@ _VIEW = re.compile(r'viewBox="0 0 ([\d.]+) ([\d.]+)"')
 _LABELS = re.compile(r'\s*(<title\b[^>]*>[^<]*</title>)?\s*(<desc\b[^>]*>[^<]*</desc>)?\s*')
 
 
+def _under_labels(inner, overlay):
+    """The overlay over the drawing's shapes but under its labels: a hatch, grid or band laid over text dims the text it
+    frames and fails the works contrast gate (T-8417). A drawing with no text takes it at the end."""
+    m = re.search(r"<text[\s>]", inner)
+    return inner + overlay if m is None else inner[:m.start()] + overlay + inner[m.start():]
+
+
 def _sketch(W, H, T, ident, inner):
     """A pencil hatch over the drawing: fine diagonal strokes in the line colour, each nudged by the seed, each cut to
     the frame (T-6855: an uncut stroke ran outside the viewBox and the work check failed clip)."""
@@ -87,7 +94,7 @@ def _sketch(W, H, T, ident, inner):
         lo, hi = max(0.0, H + x0 - W), min(H, H + x0)  # the y span where the stroke is inside the frame
         if lo < hi:
             d.append(f"M{kit().N(x0 + H - hi)} {kit().N(hi)}L{kit().N(x0 + H - lo)} {kit().N(lo)}")
-    return inner + f'<path d="{"".join(d)}" fill="none" stroke="{T.line}" stroke-width=".6" opacity=".28"/>'
+    return _under_labels(inner, f'<path d="{"".join(d)}" fill="none" stroke="{T.line}" stroke-width=".6" opacity=".28"/>')
 
 
 def _isometric(W, H, T, ident, inner):
@@ -102,7 +109,7 @@ def _isometric(W, H, T, ident, inner):
 def _blueprint(W, H, T, ident, inner):
     """A technical grid over the drawing: a fine line every 16 units, faint, as on squared paper."""
     d = [f"M0 {y}H{int(W)}" for y in range(16, int(H), 16)] + [f"M{x} 0V{int(H)}" for x in range(16, int(W), 16)]
-    return inner + f'<path d="{"".join(d)}" fill="none" stroke="{T.line}" stroke-width=".5" opacity=".22"/>'
+    return _under_labels(inner, f'<path d="{"".join(d)}" fill="none" stroke="{T.line}" stroke-width=".5" opacity=".22"/>')
 
 
 def _editorial(W, H, T, ident, inner):
@@ -112,12 +119,14 @@ def _editorial(W, H, T, ident, inner):
 
 
 def _shaded(W, H, T, ident, inner):
-    """Shadow falling toward the foot: six bands over the lower half, each darker than the last."""
+    """Shadow falling toward the foot: six bands over the lower half, each darker than the last. Opacity keeps two
+    decimals (kit().N rounds to one, which made bands 2-4 equal) and steps .02 so the text under them still passes
+    the works contrast bar (T-8417)."""
     edge = [round(H * (0.5 + 0.5 * k / 6), 1) for k in range(6)] + [H]  # shared edges: the bands tile with no gap or overlap
     bands = [f'<rect x="0" y="{kit().N(edge[k])}" width="{kit().N(W)}" height="{kit().N(round(edge[k + 1] - edge[k], 1))}" '
-             f'fill="{T.ink}" opacity="{kit().N(0.04 + 0.04 * k)}"/>'
+             f'fill="{T.ink}" opacity="{format(round(0.02 * (k + 1), 2), "g")}"/>'
              for k in range(6)]
-    return inner + "".join(bands)
+    return _under_labels(inner, "".join(bands))
 
 
 _LAYERS = {"sketch": _sketch, "isometric": _isometric, "blueprint": _blueprint, "editorial": _editorial,
@@ -168,21 +177,27 @@ def render(root, spec_path, out=None, style=None, treatment=None):
 
 
 def sheet(root, spec_path, stem, style=None, treatment=None):
-    """{files, source}: every panel in one grid svg, STEM-dark.svg and STEM-light.svg; treatment lays one over the sheet.
-    Refused, as render refuses, when the spec holds private text. The sheet's own size and figure gates are not run yet."""
+    """{files, source, failed}: every panel in one grid svg, STEM-dark.svg and STEM-light.svg; treatment lays one over the
+    sheet. Refused, as render refuses, when the spec holds private text. Gated as render is (T-7406): the works gates
+    (a 200 KB size bar among them) and the structure check run on both svgs, and a sheet that fails any of them is not
+    written; its failures come back in failed."""
     from sampo import readme
     k, spec = kit(), load(spec_path)
     hits = readme.private_hits(json.dumps(spec, ensure_ascii=False))
     if hits:
         raise ValueError(f"the spec holds private text: {readme._said(hits)}")
     th, source = themes(root, style or spec.get("style") or "board")
+    made = [(os.path.abspath(f"{stem}-{s}.svg"), treat(k.sheet_svg(spec["panels"], th[s]), treatment, th[s], "sheet"))
+            for s in ("dark", "light")]
+    failed = _check(made) + [f"{os.path.basename(a)}: {b}" for a, t in made for b in k.check_svg(t)]
+    if failed:
+        return {"files": [], "source": source, "failed": failed}
     files = []
-    for s in ("dark", "light"):
-        path = os.path.abspath(f"{stem}-{s}.svg")
+    for path, text in made:
         os.makedirs(os.path.dirname(path), exist_ok=True)
-        c.write_atomic(path, treat(k.sheet_svg(spec["panels"], th[s]), treatment, th[s], "sheet"))
+        c.write_atomic(path, text)
         files.append(path)
-    return {"files": files, "source": source}
+    return {"files": files, "source": source, "failed": []}
 
 
 # ---------------------------------------------------------------- plan (T-3733)
@@ -453,6 +468,12 @@ def cmd_panels(args):
     try:
         if args.action == "sheet":
             res = sheet(root, os.path.abspath(args.target), args.out or "panels-sheet", args.style, args.treatment)
+            if res["failed"]:  # T-7406: as render does, nothing is written and the failing gates are named
+                text = "\n".join([f"sampo panels sheet: nothing written, drawn in {res['source']} fails the works gates:"]
+                                 + [f"  ✗ {x}" for x in res["failed"]]
+                                 + ["  a sheet holds fewer panels than the spec: split it, or render the panels one by one"])
+                cli.out(args, res, text)
+                raise SystemExit(1)
             cli.out(args, res, f"sampo panels sheet: drawn in {res['source']}:\n" + "\n".join(f"  {p}" for p in res["files"]))
             return None
         from sampo import panelhtml
