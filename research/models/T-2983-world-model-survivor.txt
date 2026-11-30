@@ -1,0 +1,9 @@
+WORLD MODEL SURVIVOR (T-8220 rehearsal kill test): exam tool-call results, held-out runs
+  units: 21028 actions; train 13910, held-out 7118 (a third of runs by hash); held-out failures 342 (4.8%)
+  majority-class (predict ok): balanced accuracy 0.500
+  model (threshold 0.53 chosen on train): balanced accuracy 0.853, accuracy 0.850
+  bar: balanced accuracy gap +35.3 points (needs +15) -> PASS
+  use before a call (flag at the threshold, held-out): flagged 1312, failures caught 293, precision 0.223, recall 0.857, base 0.048, lift 4.65x
+  top weights: k_done=-0.99, k_edit=0.92, vz_nonzero=-0.71, k_search=-0.67, vz_zero=-0.59, seen_target=-0.56
+  data: Smith exam events, not Louhi journals as criterion 1 names; criterion 1 verdict NOT-YET until a Louhi-journal run exists
+VERDICT: NOT-YET (rehearsal kill test on Smith exam data; balanced-accuracy gap is diagnostic only, not the criterion)

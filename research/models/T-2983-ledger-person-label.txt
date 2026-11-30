@@ -1,0 +1,6 @@
+LEDGER SURPRISE (kill test): 1993 closed tasks (task_done); label=person (a person's reverts only). time split at 2026-11-22
+  positives: all 17 (1%); train 1395; test 598 with 2 positive (base rate 0.00)
+  revert-labelled tasks: 17
+  precision at 10% recall on test: 0.00 (top 286 flagged, 2 positives); base 0.00; literal bar 0.50 -> NOT-YET; lift over base 1.05x
+  person-only bar (precision >= max(0.5, base + 0.2), >= 10 test positives): NOT-YET (underpowered)
+  weights (z-scored): log_planned=0.21, log_minutes=-0.15, n_unproven=0.12, strong=0.12, log_outside=-0.11, findings=-0.11

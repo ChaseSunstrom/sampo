@@ -1,5 +1,10 @@
-import json, math, collections, datetime, os
+import json, math, collections, datetime, os, sys
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import person_label
 P = os.path.expanduser('~/.claude/foreman/state/projects/foreman-4a056f/ledger.jsonl')
+# LABEL=refix (default, the T-2983 label: file overlap within 14 days, or any revert event) or LABEL=person (T-8221: a person's reverts only)
+LABEL = os.environ.get('LABEL', 'refix')
+REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 REFIX_DAYS = int(os.environ.get("REFIX_DAYS", "14"))
 rows = []
 for line in open(P, errors='replace'):
@@ -36,13 +41,17 @@ for r in rows:
 # positives: a later FIX task closed within REFIX_DAYS touching the same file (file overlap, not a person's re-fix), or the task itself reverted
 def day(ts):
     return datetime.datetime.strptime(ts, '%Y-%m-%dT%H:%M:%SZ')
+human = person_label.human_reverted_tasks(person_label.load_commits(REPO), person_label.automatic_revert_shas(rows)) if LABEL == 'person' else set()
 fix_tasks = [(tid, ts, d) for tid, (ts, d, _) in done.items() if (d.get('type') or '') == 'FIX']
 units = []
 for tid, (ts, d, c) in done.items():
     if not ts:
         continue
-    pos = tid in reverted
-    if not pos and files[tid]:
+    if LABEL == 'person':
+        pos = tid in human
+    else:
+        pos = tid in reverted
+    if not pos and files[tid] and LABEL != 'person':
         for fid, fts, _ in fix_tasks:
             if fid == tid or not (ts < fts <= (day(ts) + datetime.timedelta(days=REFIX_DAYS)).strftime('%Y-%m-%dT%H:%M:%SZ')):
                 continue
@@ -104,15 +113,20 @@ w, b = fit(train)
 test_scored = [(score(w, b, u), u['y']) for u in test]
 p, k, Pt = prec_at_recall(test_scored, 0.10)
 base = sum(u['y'] for u in test) / max(1, len(test))
-print('LEDGER SURPRISE (kill test): %d closed tasks (task_done); file-overlap re-fix/revert label, not a person-only label. time split at %s' % (n, cut[:10]))
+print('LEDGER SURPRISE (kill test): %d closed tasks (task_done); label=%s (%s). time split at %s' % (n, LABEL, 'a person\'s reverts only' if LABEL == 'person' else 'file-overlap re-fix/revert, not a person-only label', cut[:10]))
 print('  positives: all %d (%.0f%%); train %d; test %d with %d positive (base rate %.2f)' % (
     sum(u['y'] for u in units), 100 * sum(u['y'] for u in units) / n, len(train), len(test), Pt, base))
-print('  revert-labelled tasks: %d; re-fix-labelled: %d' % (
-    sum(1 for u in units if u['task'] in reverted), sum(1 for u in units if u['y'] and u['task'] not in reverted)))
+rev = human if LABEL == 'person' else reverted
+if LABEL == 'person':
+    print('  revert-labelled tasks: %d' % sum(1 for u in units if u['task'] in rev))
+else:
+    print('  revert-labelled tasks: %d; re-fix-labelled: %d' % (
+        sum(1 for u in units if u['task'] in rev), sum(1 for u in units if u['y'] and u['task'] not in rev)))
 if p is None:
     print('  precision at 10%% recall: undefined (no positives reached recall in test)')
 else:
     print('  precision at 10%% recall on test: %.2f (top %d flagged, %d positives); base %.2f; literal bar 0.50 -> %s; lift over base %.2fx' % (
         p, k, Pt, base, 'PASS' if p >= 0.5 else 'NOT-YET', p / max(base, 1e-9)))
-    print('  caveat: the 0.5 bar sits below the base rate, so any ranker with the base rate passes it; lift over base is the real test')
+if LABEL == 'person':
+    print('  person-only bar (precision >= max(0.5, base + 0.2), >= %d test positives): %s' % (person_label.MIN_POSITIVES, person_label.person_only_verdict(p, base, Pt)))
 print('  weights (z-scored): ' + ', '.join('%s=%.2f' % (nm, wi) for nm, wi in sorted(zip(names, w), key=lambda t: -abs(t[1]))[:6]))
