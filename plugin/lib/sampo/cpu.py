@@ -16,7 +16,13 @@ user@N) under the user manager. FOREMAN_CGROUP names the folder the meter reads 
 T-4988: `sampo cpu idle on|off` puts that scope at idle CPU priority (CPUWeight=idle: cgroup cpu.idle=1), so the user's
 own programs get the CPU they ask for first and the session every cycle they leave. Each session start does it
 (idle_at_start) on a scope that holds only that Claude Code's processes and its shell, and a detached waiter puts it back
-when that Claude Code ends; `sampo cpu idle off` turns that off for later sessions."""
+when that Claude Code ends; `sampo cpu idle off` turns that off for later sessions.
+
+T-8475: `sampo cpu when APP PCT` caps every systemd user unit holding Sampo or Claude Code processes at PCT of the
+machine while a process matching APP runs (rules in state/cpu.json; the match is APP with its spaces removed). The
+sampo-appcap.service user unit runs `sampo cpu watch`, a loop every APP_TICK_S that lifts each cap APP_GRACE_S after
+the app is gone (back to the unit's prior cpu.max and cpu.idle). `sampo cpu when off` lifts every cap at once and
+keeps them lifted until `sampo cpu when on`; `sampo cpu when` lists the rules."""
 import json
 import os
 import re
@@ -453,8 +459,251 @@ def idle_at_start(claude_pid, proc="/proc", spawn=True):
         return None
 
 
+# T-8475: a rule per app ("sampo cpu when APP PCT") caps every systemd user unit holding Sampo or Claude Code
+# processes at PCT of the machine while a process matching APP runs, and lifts it APP_GRACE_S after the app is gone.
+# `sampo cpu watch` is the loop (the sampo-appcap.service user unit that `when` installs); its state is in cpu.json.
+APP_TICK_S, APP_GRACE_S, APP_SMALL = 4, 15, 5  # scan interval; the lift's grace; a unit under this many is "small"
+APP_UNIT = "sampo-appcap.service"
+SYS_CGROUP = "/sys/fs/cgroup"
+def _is_sampo(argv):
+    """A Sampo process by its program and first words only: the sampo or foreman command, `python -m sampo`, a hook
+    script, a claude binary. So `vim ~/foreman/notes.md` is not one."""
+    exe = argv[0] if argv else ""
+    if os.path.basename(exe) in ("sampo", "foreman") or "/claude/versions/" in exe:
+        return True
+    return (any(a == "-m" and b == "sampo" for a, b in zip(argv[:5], argv[1:6]))
+            or any(a.endswith("/hooks/hook") for a in argv[1:3]))
+
+
+def _app_state():
+    path, st = _state()
+    app = st.get("app") if isinstance(st.get("app"), dict) else {}
+    return path, st, app
+
+
+def _save_app(path, st, app):
+    st["app"] = app
+    c.write_atomic(path, json.dumps(st))
+
+
+def _unit_dir(rel, root):
+    return os.path.join(root, rel.lstrip("/"))
+
+
+def app_scan(rules, proc="/proc", root=SYS_CGROUP):
+    """(pct of the strictest matching rule or None, {unit dir: {"n": Sampo processes, "game": bool}}, [app names]).
+    A rule matches a process whose comm or argv[0] contains its match text (case-insensitive). Units are systemd user
+    scopes or services (never a slice: that would reach every app the user runs); a unit holding the app is left out."""
+    me, hits, units = os.getpid(), [], {}
+    for pid in os.listdir(proc):
+        if not pid.isdigit() or int(pid) == me:
+            continue
+        comm = (_read(os.path.join(proc, pid, "comm")) or "").strip()
+        argv = [a for a in (_read(os.path.join(proc, pid, "cmdline")) or "").split("\0") if a]
+        if not comm:
+            continue  # gone
+        names = {comm.lower(), os.path.basename(argv[0]).lower() if argv else ""}
+        rule = next((r for r in rules if any(r["match"].lower() in n for n in names if n)), None)
+        cg = next((ln[3:].strip() for ln in (_read(os.path.join(proc, pid, "cgroup")) or "").splitlines()
+                   if ln.startswith("0::")), "")
+        d = _unit_dir(cg, root) if cg else None
+        if rule is not None:
+            hits.append(rule)
+        sampo = rule is None and ("claude" in names or _is_sampo(argv))
+        if not (rule is not None or sampo) or not d or not _session_unit(d):
+            continue
+        u = units.setdefault(d, {"n": 0, "game": False})
+        if rule is not None:
+            u["game"] = True
+        else:
+            u["n"] += 1
+    for d in [d for d, u in units.items() if u["game"]]:  # the app's own unit is never capped
+        del units[d]
+    pct = min((float(r["pct"]) for r in hits), default=None)
+    return pct, units, sorted({r["name"] for r in hits})
+
+
+def split(pct, units, cores=None):
+    """{unit dir: cores}: pct of the machine's cores shared by the units. A unit with few Sampo processes gets a
+    quarter core at most; the rest of the budget is shared by the others. Nothing goes under 5% of a core."""
+    if not units:
+        return {}
+    budget = pct / 100 * (cores or ncores())
+    small = [d for d in sorted(units) if units[d]["n"] < APP_SMALL]
+    big = [d for d in sorted(units) if d not in small]
+    share = {d: min(0.25, budget / len(units)) for d in small}
+    left = budget - sum(share.values())
+    for d in big:
+        share[d] = left / len(big)
+    return {d: max(0.05, v) for d, v in share.items()}
+
+
+def _prior(d):
+    """The unit's cpu.max ("quota period", or "max") and cpu.idle as they were before the cap: the lift gives back
+    exactly that."""
+    return {"max": (_read(os.path.join(d, "cpu.max")) or "max 100000").strip(),
+            "idle": (_read(os.path.join(d, "cpu.idle")) or "0").strip()}
+
+
+def _set_props(unit, quota, weight):
+    """systemctl --user set-property --runtime (quota/weight '' resets); True when it took."""
+    exe = shutil.which("systemctl")
+    if not exe:
+        return False
+    try:
+        r = subprocess.run([exe, "--user", "set-property", "--runtime", unit, f"CPUQuota={quota}",
+                            f"CPUWeight={weight}"], capture_output=True, text=True, timeout=20)
+        return r.returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def _lift_one(d, rec):
+    """Gives the unit back what it had before the cap (its CPUQuota and CPUWeight, idle or default)."""
+    parts = ((rec.get("prior") or {}).get("max") or "max").split()
+    quota = f"{int(parts[0]) / int(parts[1]) * 100:g}%" if len(parts) == 2 and parts[0] != "max" else ""
+    return _set_props(os.path.basename(d), quota, "idle" if (rec.get("prior") or {}).get("idle") == "1" else "")
+
+
+def _lift_all(applied):
+    """Lifts every unit in applied; the ones systemd refused are returned, so the next tick retries them."""
+    return {d: rec for d, rec in applied.items() if not _lift_one(d, rec)}
+
+
+def app_tick(now, proc="/proc", root=SYS_CGROUP, cores=None):
+    """One pass of the watcher: cap the units while a rule's app runs, lift them GRACE after it's gone or on
+    'unlimited'. Returns the {unit: quota} it holds now."""
+    path, st, app = _app_state()
+    applied = app.get("applied") if isinstance(app.get("applied"), dict) else {}
+    if app.get("override") == "unlimited":
+        app["applied"] = _lift_all(applied)
+        _save_app(path, st, app)
+        return {}
+    if not app.get("rules") and not applied:
+        return {}  # nothing to cap and nothing to lift: no scan of /proc, no write, every tick
+    before = json.dumps(app, sort_keys=True)
+    pct, units, names = app_scan(app.get("rules") or [], proc, root)
+    if pct is not None:
+        app["seen"] = now
+    elif applied and now - float(app.get("seen") or 0) < APP_GRACE_S:
+        return {d: r.get("quota") for d, r in applied.items()}
+    want = split(pct, units, cores) if pct is not None else {}
+    for d in [d for d in applied if d not in want]:
+        if _lift_one(d, applied[d]):  # a lift systemd refused stays in applied: the next tick retries it
+            del applied[d]
+    for d in sorted(want):
+        quota = f"{round(want[d] * 100)}%"
+        rec = applied.get(d) or {"prior": _prior(d)}
+        if rec.get("quota") != quota:
+            _set_props(os.path.basename(d), quota, "idle")
+            rec["quota"] = quota
+        applied[d] = rec
+    if _app_state()[2].get("override") == "unlimited":  # `sampo cpu when off` ran during this tick: it wins
+        applied = _lift_all(applied)
+        app["override"] = "unlimited"
+    app["applied"] = applied
+    app["now"] = {"apps": names, "pct": pct, "units": len(units)}
+    if json.dumps(app, sort_keys=True) != before:  # a durable write (fsync) only when something changed
+        _save_app(path, st, app)
+    return {d: r.get("quota") for d, r in applied.items()}
+
+
+def watch(proc="/proc", root=SYS_CGROUP, ticks=None, sleep=time.sleep, clock=time.time):
+    """The loop: app_tick every APP_TICK_S; SIGTERM (a stop) lifts every cap before it exits."""
+    import signal
+
+    def stop(*_):
+        raise SystemExit(0)
+    signal.signal(signal.SIGTERM, stop)
+    n = 0
+    try:
+        while ticks is None or n < ticks:
+            app_tick(clock(), proc, root)
+            sleep(APP_TICK_S)
+            n += 1
+    finally:
+        path, st, app = _app_state()
+        app["applied"] = _lift_all(app.get("applied", {}))
+        _save_app(path, st, app)
+
+
+def _unit_value(v):
+    """v inside a quoted systemd Environment= assignment: a newline would start a new directive, so it is refused; a
+    quote, a backslash or a % (a specifier) is escaped."""
+    if any(ch in v for ch in "\r\n\0"):
+        raise c.PolicyError("sampo cpu when: the state folder path has a line break, which a systemd unit cannot hold")
+    return v.replace("\\", "\\\\").replace('"', '\\"').replace("%", "%%")
+
+
+def _install_watch():
+    """Writes the sampo-appcap.service user unit (it runs `sampo cpu watch`) and starts it. The rule is saved either way;
+    without systemctl --user nothing is capped and the error says so."""
+    exe, ctl = shutil.which("sampo"), shutil.which("systemctl")
+    if not exe or not ctl:
+        raise c.PolicyError("sampo cpu when needs the sampo command and systemctl --user to run its watcher; the rule is "
+                            "saved, not active")
+    # systemd's user manager loads units from $XDG_CONFIG_HOME/systemd/user, else ~/.config/systemd/user
+    unit_dir = os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.join(os.path.expanduser("~"), ".config"),
+                            "systemd", "user")
+    os.makedirs(unit_dir, exist_ok=True)
+    path = os.path.join(unit_dir, APP_UNIT)
+    # the watcher reads and writes the same state folder the rule was saved in (FOREMAN_STATE/FOREMAN_HOME)
+    env = "".join(f'Environment="{k}={_unit_value(os.environ[k])}"\n' for k in ("FOREMAN_STATE", "FOREMAN_HOME")
+                  if os.environ.get(k))
+    c.write_atomic(path, "[Unit]\nDescription=Sampo: cap Sampo's CPU while a named app runs (sampo cpu when)\n"
+                         f"[Service]\nExecStart={exe} cpu watch\n{env}Restart=on-failure\n"
+                         "[Install]\nWantedBy=default.target\n")
+    for args in (["daemon-reload"], ["enable", "--now", APP_UNIT]):
+        r = subprocess.run([ctl, "--user", *args], capture_output=True, text=True, timeout=30)
+        if r.returncode:
+            raise c.PolicyError(f"systemctl --user {' '.join(args)} failed: {(r.stderr or r.stdout).strip()[:300]}")
+    return path
+
+
+def when(value, pct, out):
+    """T-8475: `sampo cpu when` lists the rules; `when APP PCT` sets one (installs the watcher); `when off` lifts every
+    cap now and keeps them lifted; `when on` lets the rules cap again."""
+    path, st, app = _app_state()
+    rules = [r for r in app.get("rules") or [] if isinstance(r, dict) and r.get("name") and r.get("match")]
+    if value in (None, "list"):
+        text = "; ".join(f"{r['name']} {r['pct']:g}%" for r in rules) or "no rules"
+        if app.get("override") == "unlimited":
+            text += "; unlimited (lifted until sampo cpu when on)"
+        return out({"rules": rules, "override": app.get("override"), "active": app.get("now")}, text)
+    if value == "off":
+        app.update(override="unlimited", applied=_lift_all(app.get("applied", {})))
+        _save_app(path, st, app)
+        return out({"override": "unlimited"}, "cpu: unlimited — every cap lifted now, kept lifted until sampo cpu when on")
+    if value == "on":
+        app["override"] = None
+        _save_app(path, st, app)
+        return out({"override": None}, "cpu: rules back on")
+    if pct is None:
+        raise c.PolicyError("sampo cpu when APP PCT (for example: sampo cpu when \"Rocket League\" 40)")
+    try:
+        p = float(pct)
+    except ValueError:
+        p = 0
+    if not 0 < p <= 100:
+        raise c.PolicyError(f"sampo cpu when {value} needs a percent of the machine above 0 and at most 100")
+    match = re.sub(r"\s+", "", value)
+    if not match:
+        raise c.PolicyError("sampo cpu when needs an app name with letters in it, not only spaces")
+    rule = {"name": value, "match": match, "pct": p}
+    app["rules"] = [r for r in rules if r["name"] != value] + [rule]
+    _save_app(path, st, app)
+    where = _install_watch()
+    return out({"rule": rule, "watcher": where}, f"cpu: {value} caps Sampo at {p:g}% of the machine while it runs "
+                                                 f"(watcher {APP_UNIT}; lifted {APP_GRACE_S} s after it exits)")
+
+
 def cmd_cpu(args):
     from sampo import cli
+    if args.action == "when":
+        return when(args.value, getattr(args, "pct", None), lambda data, text: cli.out(args, data, text))
+    if args.action == "watch":
+        watch()
+        return 0
     if args.action == "goal":
         p = cli.resolve(args)
         if args.value is None:

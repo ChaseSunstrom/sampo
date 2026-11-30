@@ -7,6 +7,7 @@ import contextlib
 import io
 import json
 import os
+import shutil
 from unittest import mock
 
 from helpers import ForemanTestCase
@@ -211,3 +212,220 @@ class Cap(Base):
         with mock.patch.dict(os.environ, {"FOREMAN_CGROUP": self.cg}), self.assertRaises(c.PolicyError):
             self.cap("25")
         self.assertEqual(self.calls(), [])
+
+
+class App(Base):
+    """T-8475: sampo cpu when APP PCT caps the units holding Sampo while APP runs, and gives them back GRACE after it
+    exits. A fake /proc, a fake cgroup tree and a fake systemctl; the watcher's unit goes to a scratch folder."""
+
+    def setUp(self):
+        super().setUp()
+        self.fm("init")
+        self.root = os.path.join(self.tmp, "cg")
+        self.rel = lambda d: d[len(self.root):]
+        user = os.path.join(self.root, "user.slice", "user-1000.slice", "user@1000.service")
+        self.game_cg = os.path.join(user, "app.slice", "steam-game.scope")
+        self.other = os.path.join(user, "kitty-2-0.scope")
+        self.slice = os.path.join(user, "app.slice")
+        for d in (self.game_cg, self.other):
+            os.makedirs(d)
+        self.bin = os.path.join(self.tmp, "bin")
+        os.makedirs(self.bin)
+        self.log = os.path.join(self.tmp, "systemctl.log")
+        for name in ("systemctl", "sampo"):
+            path = os.path.join(self.bin, name)
+            with open(path, "w") as f:
+                f.write(f'#!/bin/sh\necho "{name} $@" >> {self.log}\n')
+            os.chmod(path, 0o755)
+        for patch in (mock.patch.dict(os.environ, {"PATH": self.bin + os.pathsep + os.environ["PATH"],
+                                                   "HOME": self.tmp}),
+                      mock.patch.object(cpu, "own_scope", lambda: self.cg)):
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.put(self.cg, "cpu.idle", "0\n")
+        self.entry(10, "claude", ["claude"], self.rel(self.cg))
+        self.entry(11, "python3", ["python3", "-m", "sampo", "lane"], self.rel(self.cg))
+        self.entry(12, "python3", ["python3", "/home/alice/foreman/plugin/hooks/hook", "Stop"], self.rel(self.other))
+
+    def entry(self, pid, comm, argv, cg):
+        d = os.path.join(self.proc, str(pid))
+        os.makedirs(d, exist_ok=True)
+        self.put(d, "comm", comm + "\n")
+        self.put(d, "cmdline", "\0".join(argv) + "\0")
+        self.put(d, "cgroup", f"0::{cg}\n")
+
+    def game(self, running=True):
+        if running:
+            self.entry(50, "RocketLeague", ["/games/RocketLeague/RocketLeague.exe"], self.rel(self.game_cg))
+        else:
+            shutil.rmtree(os.path.join(self.proc, "50"), ignore_errors=True)
+
+    def rule(self, name="Rocket League", pct="40"):
+        with mock.patch.object(cpu, "_install_watch", return_value="unit"):
+            return cpu.when(name, pct, lambda data, text: (data, text))
+
+    def sets(self):
+        try:
+            with open(self.log) as f:
+                return [ln for ln in f.read().splitlines() if "set-property" in ln]
+        except FileNotFoundError:
+            return []
+
+    def lines(self):
+        try:
+            with open(self.log) as f:
+                return f.read().splitlines()
+        except FileNotFoundError:
+            return []
+
+    def scan(self):
+        return cpu.app_scan(cpu._app_state()[2].get("rules") or [], self.proc, self.root)
+
+    def test_scan_finds_the_sampo_units_and_the_app_and_leaves_out_slices(self):
+        self.assertIsNone(self.scan()[0])  # no rule yet
+        self.rule()
+        pct, units, names = self.scan()
+        self.assertIsNone(pct)  # the app isn't running
+        self.assertEqual(units, {self.cg: {"n": 2, "game": False}, self.other: {"n": 1, "game": False}})
+        self.put(os.path.join(self.proc, "11"), "cgroup", f"0::{self.rel(self.slice)}\n")
+        self.assertNotIn(self.slice, self.scan()[1])  # a slice would reach every app the user runs
+        self.game()
+        pct, units, names = self.scan()
+        self.assertEqual((pct, names), (40.0, ["Rocket League"]))
+        self.assertNotIn(self.game_cg, units)
+
+    def test_split_gives_small_units_a_quarter_core_and_the_rest_to_the_big_ones(self):
+        got = cpu.split(40, {"big": {"n": 9}, "small": {"n": 1}}, cores=10)  # 40% of 10 cores = 4 cores
+        self.assertAlmostEqual(got["small"], 0.25)
+        self.assertAlmostEqual(got["big"], 3.75)
+        self.assertEqual(cpu.split(40, {}, cores=10), {})
+
+    def test_caps_while_the_app_runs_and_gives_back_the_prior_state_after_the_grace(self):
+        self.put(self.cg, "cpu.idle", "1\n")  # the user's own idle priority is what the lift puts back
+        self.rule()
+        self.game()
+        cpu.app_tick(0, self.proc, self.root, cores=10)
+        kitty, other = os.path.basename(self.cg), os.path.basename(self.other)
+        self.assertEqual(self.sets(), [f"systemctl --user set-property --runtime {kitty} CPUQuota=25% CPUWeight=idle",
+                                       f"systemctl --user set-property --runtime {other} CPUQuota=25% CPUWeight=idle"])
+        cpu.app_tick(10, self.proc, self.root, cores=10)  # still running: nothing new
+        self.assertEqual(len(self.sets()), 2)
+        self.game(running=False)
+        cpu.app_tick(10, self.proc, self.root, cores=10)  # gone, inside the grace: still capped
+        self.assertEqual(len(self.sets()), 2)
+        cpu.app_tick(16, self.proc, self.root, cores=10)  # 6 s after the last sighting at 10 s: still inside the grace
+        self.assertEqual(len(self.sets()), 2)
+        cpu.app_tick(26, self.proc, self.root, cores=10)  # 16 s after the last sighting: past the 15 s grace, each unit back to its prior state
+        self.assertEqual(self.sets()[2:], [f"systemctl --user set-property --runtime {kitty} CPUQuota= CPUWeight=idle",
+                                           f"systemctl --user set-property --runtime {other} CPUQuota= CPUWeight="])
+        self.assertEqual(cpu._app_state()[2].get("applied"), {})
+
+    def test_a_blank_app_name_is_refused_not_saved(self):
+        with self.assertRaises(c.PolicyError):
+            self.rule("  ", "40")  # an empty match would be inside every process name: nothing would be capped
+        self.assertEqual(cpu._app_state()[2].get("rules") or [], [])
+
+    def test_with_no_rules_the_watcher_does_not_scan_or_write(self):
+        with mock.patch.object(cpu, "app_scan", side_effect=AssertionError("scanned with no rules")):
+            self.assertEqual(cpu.app_tick(0, self.proc, self.root, cores=10), {})
+        self.assertFalse(os.path.exists(cpu._app_state()[0]))  # nothing written every tick either
+
+    def test_when_off_during_a_tick_is_not_undone_by_that_tick(self):
+        self.rule()
+        self.game()
+        real = cpu._set_props
+        first = []
+
+        def off_mid_tick(unit, quota, weight):  # the user's `sampo cpu when off` lands while the tick is setting caps
+            if not first:
+                first.append(unit)
+                self.rule("off", None)
+            return real(unit, quota, weight)
+        with mock.patch.object(cpu, "_set_props", side_effect=off_mid_tick):
+            cpu.app_tick(0, self.proc, self.root, cores=10)
+        app = cpu._app_state()[2]
+        self.assertEqual(app.get("override"), "unlimited")  # the tick did not put the rules back over it
+        self.assertEqual(app.get("applied"), {})
+        self.assertEqual(len(self.sets()), 4)  # two caps, then both lifted at once
+
+    def test_the_watcher_unit_keeps_the_state_folder_it_was_installed_with(self):
+        with mock.patch.dict(os.environ, {"FOREMAN_STATE": os.path.join(self.tmp, "state")}):
+            path = cpu._install_watch()
+        with open(path) as f:
+            self.assertIn(f'Environment="FOREMAN_STATE={os.path.join(self.tmp, "state")}"', f.read())
+
+    def test_the_watcher_unit_is_written_where_systemd_user_loads_it_from(self):
+        xdg = os.path.join(self.tmp, "xdg")
+        with mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": xdg}):
+            path = cpu._install_watch()
+        self.assertEqual(path, os.path.join(xdg, "systemd", "user", cpu.APP_UNIT))
+        self.assertTrue(os.path.exists(path))
+
+    def test_a_newline_in_the_state_folder_is_refused_and_a_quote_or_percent_is_escaped(self):
+        with mock.patch.dict(os.environ, {"FOREMAN_STATE": 'a"b\nExecStart=/bin/evil'}):
+            with self.assertRaises(c.PolicyError):
+                cpu._install_watch()
+        with mock.patch.dict(os.environ, {"FOREMAN_STATE": 'a"b%c'}):
+            path = cpu._install_watch()
+        with open(path) as f:
+            self.assertIn('Environment="FOREMAN_STATE=a\\"b%%c"', f.read())
+
+    def test_a_process_with_a_sampo_word_in_a_file_path_is_not_sampo(self):
+        self.entry(13, "vim", ["vim", "/home/alice/foreman/notes.md"], self.rel(self.cg))
+        self.rule()
+        self.assertEqual(self.scan()[1][self.cg]["n"], 2)  # vim is not a Sampo process: the two sampo ones only
+
+    def test_a_lift_systemd_refuses_is_retried_on_the_next_tick(self):
+        self.rule()
+        self.game()
+        cpu.app_tick(0, self.proc, self.root, cores=10)
+        self.game(running=False)
+        real = cpu._set_props
+        with mock.patch.object(cpu, "_set_props", side_effect=lambda unit, quota, weight:
+                               False if quota == "" else real(unit, quota, weight)):
+            cpu.app_tick(26, self.proc, self.root, cores=10)  # past the grace: systemd refuses the lift
+        self.assertEqual(len(cpu._app_state()[2].get("applied")), 2)  # kept, not forgotten at 25% for good
+        cpu.app_tick(27, self.proc, self.root, cores=10)  # systemd takes it now
+        self.assertEqual(cpu._app_state()[2].get("applied"), {})
+
+    def test_unlimited_lifts_at_once_and_stays_lifted_until_on(self):
+        self.rule()
+        self.game()
+        cpu.app_tick(0, self.proc, self.root, cores=10)
+        self.assertEqual(len(self.sets()), 2)
+        self.rule("off", None)  # sampo cpu when off: lifted now, not at the next tick
+        self.assertEqual(len(self.sets()), 4)
+        cpu.app_tick(1, self.proc, self.root, cores=10)  # the app still runs: unlimited holds
+        self.assertEqual(len(self.sets()), 4)
+        self.rule("on", None)  # sampo cpu when on
+        cpu.app_tick(2, self.proc, self.root, cores=10)
+        self.assertEqual(len(self.sets()), 6)
+
+    def test_when_stores_the_rule_by_name_and_refuses_a_bad_percent(self):
+        self.rule()
+        self.rule("Rocket League", "55")  # the same name replaces the rule
+        data, text = self.rule(None, None)
+        self.assertEqual(data["rules"], [{"name": "Rocket League", "match": "RocketLeague", "pct": 55.0}])
+        self.assertEqual(text, "Rocket League 55%")
+        for bad in ("0", "150", "lots"):
+            with self.assertRaises(c.PolicyError):
+                self.rule("Rocket League", bad)
+
+    def test_the_watcher_unit_runs_sampo_cpu_watch_and_is_started(self):
+        def which(name):
+            path = os.path.join(self.bin, name)
+            return path if os.path.exists(path) else None
+        with mock.patch.object(cpu.shutil, "which", which):
+            cpu.when("Rocket League", "40", lambda data, text: (data, text))
+        with open(os.path.join(self.tmp, ".config", "systemd", "user", cpu.APP_UNIT)) as f:
+            self.assertIn(f"ExecStart={os.path.join(self.bin, 'sampo')} cpu watch", f.read())
+        self.assertIn("systemctl --user daemon-reload", self.lines())
+        self.assertIn(f"systemctl --user enable --now {cpu.APP_UNIT}", self.lines())
+
+    def test_the_watcher_gives_back_what_it_capped_when_it_stops(self):
+        self.rule()
+        self.game()
+        with mock.patch("signal.signal"):
+            cpu.watch(self.proc, self.root, ticks=1, sleep=lambda s: None, clock=lambda: 0)
+        self.assertEqual(len(self.sets()), 4)  # two caps, then the stop's two lifts
+        self.assertEqual(cpu._app_state()[2].get("applied"), {})

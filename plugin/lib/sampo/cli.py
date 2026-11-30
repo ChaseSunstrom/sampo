@@ -13116,10 +13116,13 @@ def _build_parser(only=None):
                  "machine, split by kind (tests, hooks, fm ui, merge queue, git, builders' commands, Claude itself), "
                  "and its cpu.max; goal PCT: the self-check's goal (default 10); cap PCT|off: an optional CPUQuota on "
                  "the session's scope (T-3592); idle on|off: the session's scope at idle CPU priority, so the user's "
-                 "own programs get the CPU first (every session starts idle unless turned off, T-4988)")
-    s.add_argument("action", nargs="?", default="show", choices=["show", "goal", "cap", "idle"])
+                 "own programs get the CPU first (every session starts idle unless turned off, T-4988); when [APP PCT | "
+                 "off | on | list]: a rule that caps Sampo's units at PCT of the machine while APP runs (a game), lifted "
+                 "when it exits; off = unlimited until on (T-8475)")
+    s.add_argument("action", nargs="?", default="show", choices=["show", "goal", "cap", "idle", "when", "watch"])
     s.add_argument("value", nargs="?", help="goal: a percent of the machine; cap: a percent of the machine, or off; "
-                                            "idle: on or off")
+                                            "idle: on or off; when: the app's name, off, on or list")
+    s.add_argument("pct", nargs="?", help="when APP: the percent of the machine while APP runs")
     s.add_argument("--window", type=float, default=5.0, help="show: seconds to measure (default 5)")
 
     s = add("targets", lazy("sampo.targets", "cmd_targets"), tier=("Project and settings", 778),
