@@ -1,6 +1,6 @@
 {
- "updated": "2026-11-30T03:25:26Z",
- "rev": "70d23e8169",
+ "updated": "2026-11-30T05:08:23Z",
+ "rev": "cb68cf26d8",
  "capabilities": [
   {
    "n": 1,
@@ -64893,16 +64893,15 @@
  },
  "not_yet": 8,
  "not_yet_open": 0,
- "unproven": 807,
+ "unproven": 809,
  "unproven_kinds": {
-  "typed": 87,
-  "meaning-user": 66,
   "research-uncited": 30,
-  "meaning-notes": 413,
-  "red": 74,
+  "meaning-user": 66,
+  "typed": 88,
   "perf-typed": 241,
+  "meaning-notes": 416,
+  "red": 74,
   "hollow": 1,
-  "docs": 1,
   "perf-noise": 1
  },
  "next": {
@@ -65247,7 +65246,7 @@
     "novelty": "5",
     "stage": "kill",
     "unblocks": [],
-    "asked": "T-2437"
+    "asked": "T-3777"
    },
    {
     "id": "M-03",
@@ -65261,7 +65260,7 @@
     "novelty": "4",
     "stage": "idea",
     "unblocks": [],
-    "asked": "T-2191"
+    "asked": "T-5645"
    },
    {
     "id": "M-04",
@@ -65289,7 +65288,7 @@
     "novelty": "4",
     "stage": "idea",
     "unblocks": [],
-    "asked": "T-2077"
+    "asked": "T-3471"
    },
    {
     "id": "M-06",
@@ -65303,7 +65302,7 @@
     "novelty": "5",
     "stage": "idea",
     "unblocks": [],
-    "asked": "T-2992"
+    "asked": "T-3779"
    },
    {
     "id": "M-07",
@@ -65331,7 +65330,7 @@
     "novelty": "5",
     "stage": "idea",
     "unblocks": [],
-    "asked": "T-2077"
+    "asked": "T-6640"
    },
    {
     "id": "M-09",
@@ -65389,7 +65388,7 @@
     "unblocks": [
      "M-05"
     ],
-    "asked": "T-2970"
+    "asked": "T-4109"
    },
    {
     "id": "M-13",
@@ -65405,7 +65404,7 @@
     "unblocks": [
      "M-01"
     ],
-    "asked": "T-2077"
+    "asked": "T-5619"
    },
    {
     "id": "M-14",
@@ -65437,7 +65436,7 @@
      "M-04",
      "M-09"
     ],
-    "asked": "T-2077"
+    "asked": "T-5476"
    },
    {
     "id": "M-16",
@@ -65476,7 +65475,7 @@
      "M-08",
      "M-09"
     ],
-    "asked": "T-2977"
+    "asked": "T-4106"
    },
    {
     "id": "M-18",
@@ -65493,7 +65492,7 @@
      "M-02",
      "M-04"
     ],
-    "asked": "T-2077"
+    "asked": "T-3571"
    },
    {
     "id": "M-19",
@@ -65511,7 +65510,7 @@
      "M-08",
      "M-10"
     ],
-    "asked": "T-2077"
+    "asked": "T-4105"
    },
    {
     "id": "M-20",
@@ -65528,7 +65527,7 @@
      "M-01",
      "M-11"
     ],
-    "asked": "T-2077"
+    "asked": "T-5500"
    },
    {
     "id": "M-21",
@@ -65542,7 +65541,7 @@
     "novelty": "5",
     "stage": "idea",
     "unblocks": [],
-    "asked": "T-2077"
+    "asked": "T-5546"
    },
    {
     "id": "M-22",
@@ -65556,7 +65555,7 @@
     "novelty": "4",
     "stage": "idea",
     "unblocks": [],
-    "asked": "T-2191"
+    "asked": "T-5623"
    },
    {
     "id": "M-23",
@@ -65626,7 +65625,7 @@
     "novelty": "5",
     "stage": "idea",
     "unblocks": [],
-    "asked": "T-3928"
+    "asked": "T-5568"
    },
    {
     "id": "M-28",
@@ -65668,7 +65667,7 @@
     "novelty": "4",
     "stage": "idea",
     "unblocks": [],
-    "asked": "T-2077"
+    "asked": "T-3779"
    },
    {
     "id": "M-31",
@@ -65724,7 +65723,7 @@
     "novelty": "5",
     "stage": "idea",
     "unblocks": [],
-    "asked": "T-3482"
+    "asked": "T-5724"
    },
    {
     "id": "M-35",
@@ -65738,7 +65737,7 @@
     "novelty": "4",
     "stage": "idea",
     "unblocks": [],
-    "asked": "T-2978"
+    "asked": "T-4105"
    },
    {
     "id": "M-36",
@@ -65766,7 +65765,7 @@
     "novelty": "4",
     "stage": "idea",
     "unblocks": [],
-    "asked": "T-2077"
+    "asked": "T-6406"
    },
    {
     "id": "M-38",
@@ -65780,7 +65779,7 @@
     "novelty": "5",
     "stage": "idea",
     "unblocks": [],
-    "asked": "T-2908"
+    "asked": "T-3339"
    },
    {
     "id": "M-39",
@@ -65794,7 +65793,7 @@
     "novelty": "4",
     "stage": "idea",
     "unblocks": [],
-    "asked": "T-2077"
+    "asked": "T-4105"
    },
    {
     "id": "M-40",
@@ -65808,7 +65807,7 @@
     "novelty": "5",
     "stage": "idea",
     "unblocks": [],
-    "asked": "T-1651"
+    "asked": "T-5636"
    },
    {
     "id": "M-41",
@@ -65822,7 +65821,7 @@
     "novelty": "4",
     "stage": "idea",
     "unblocks": [],
-    "asked": "T-2077"
+    "asked": "T-6308"
    },
    {
     "id": "M-42",
@@ -65864,7 +65863,7 @@
     "novelty": "4",
     "stage": "idea",
     "unblocks": [],
-    "asked": "T-2327"
+    "asked": "T-3051"
    },
    {
     "id": "M-45",
@@ -65878,7 +65877,7 @@
     "novelty": "4",
     "stage": "idea",
     "unblocks": [],
-    "asked": "T-2077"
+    "asked": "T-3051"
    },
    {
     "id": "M-46",
@@ -65906,7 +65905,7 @@
     "novelty": "4",
     "stage": "idea",
     "unblocks": [],
-    "asked": "T-2546"
+    "asked": "T-4325"
    },
    {
     "id": "M-48",
@@ -65934,7 +65933,7 @@
     "novelty": "5",
     "stage": "idea",
     "unblocks": [],
-    "asked": "T-3770"
+    "asked": "T-5495"
    },
    {
     "id": "M-50",
@@ -65948,7 +65947,7 @@
     "novelty": "4",
     "stage": "idea",
     "unblocks": [],
-    "asked": "T-1803"
+    "asked": "T-3483"
    },
    {
     "id": "M-51",
@@ -65962,7 +65961,7 @@
     "novelty": "5",
     "stage": "idea",
     "unblocks": [],
-    "asked": "T-2963"
+    "asked": "T-4161"
    },
    {
     "id": "M-52",
@@ -65990,7 +65989,7 @@
     "novelty": "5",
     "stage": "idea",
     "unblocks": [],
-    "asked": "T-1407"
+    "asked": "T-3007"
    },
    {
     "id": "M-54",
@@ -66004,7 +66003,7 @@
     "novelty": "4",
     "stage": "idea",
     "unblocks": [],
-    "asked": "T-2077"
+    "asked": "T-4106"
    },
    {
     "id": "M-55",
@@ -66018,7 +66017,7 @@
     "novelty": "5",
     "stage": "idea",
     "unblocks": [],
-    "asked": "T-2967"
+    "asked": "T-4307"
    },
    {
     "id": "M-56",
@@ -66032,7 +66031,7 @@
     "novelty": "5",
     "stage": "idea",
     "unblocks": [],
-    "asked": "T-2077"
+    "asked": "T-5613"
    },
    {
     "id": "M-57",
@@ -66046,7 +66045,7 @@
     "novelty": "4",
     "stage": "idea",
     "unblocks": [],
-    "asked": "T-2104"
+    "asked": "T-3051"
    },
    {
     "id": "M-58",
@@ -66060,7 +66059,7 @@
     "novelty": "4",
     "stage": "idea",
     "unblocks": [],
-    "asked": "T-2077"
+    "asked": "T-3471"
    },
    {
     "id": "M-59",
@@ -66090,7 +66089,7 @@
     "unblocks": [
      "M-22"
     ],
-    "asked": "T-2077"
+    "asked": "T-3781"
    },
    {
     "id": "M-61",
@@ -66106,7 +66105,7 @@
     "unblocks": [
      "M-22"
     ],
-    "asked": "T-2077"
+    "asked": "T-2886"
    }
   ]
  },
@@ -69444,7 +69443,7 @@
     "drift": null,
     "closed": null,
     "delta": null,
-    "idle_h": 524.2,
+    "idle_h": 525.9,
     "spend": 0,
     "missions": 1,
     "restarted": 1794121960.535213,
@@ -69467,7 +69466,7 @@
     "drift": null,
     "closed": null,
     "delta": null,
-    "idle_h": 524.4,
+    "idle_h": 526.1,
     "spend": 0,
     "missions": 1,
     "restarted": 1793931533.599455,
@@ -69490,7 +69489,7 @@
     "drift": null,
     "closed": null,
     "delta": null,
-    "idle_h": 524.2,
+    "idle_h": 525.9,
     "spend": 0,
     "missions": 1,
     "restarted": 1794121967.999056,
@@ -69513,7 +69512,7 @@
     "drift": null,
     "closed": null,
     "delta": null,
-    "idle_h": 524.2,
+    "idle_h": 526.0,
     "spend": 0,
     "missions": 1,
     "restarted": 1793931533.6324291,
@@ -69536,7 +69535,7 @@
     "drift": null,
     "closed": null,
     "delta": null,
-    "idle_h": 524.0,
+    "idle_h": 525.8,
     "spend": 0,
     "missions": 1,
     "restarted": 1794122562.2909884,
@@ -69559,7 +69558,7 @@
     "drift": null,
     "closed": null,
     "delta": null,
-    "idle_h": 524.1,
+    "idle_h": 525.8,
     "spend": 0,
     "missions": 1,
     "restarted": 1793931533.4659588,
@@ -69582,7 +69581,7 @@
     "drift": null,
     "closed": null,
     "delta": null,
-    "idle_h": 523.8,
+    "idle_h": 525.5,
     "spend": 0,
     "missions": 1,
     "restarted": 1794123380.885613,
@@ -69605,7 +69604,7 @@
     "drift": null,
     "closed": null,
     "delta": null,
-    "idle_h": 523.8,
+    "idle_h": 525.6,
     "spend": 0,
     "missions": 1,
     "restarted": 1793931533.498627,
@@ -69628,7 +69627,7 @@
     "drift": null,
     "closed": null,
     "delta": null,
-    "idle_h": 523.9,
+    "idle_h": 525.6,
     "spend": 0,
     "missions": 1,
     "restarted": 1793931533.5147183,
@@ -69651,7 +69650,7 @@
     "drift": null,
     "closed": null,
     "delta": null,
-    "idle_h": 525.6,
+    "idle_h": 527.3,
     "spend": 0,
     "missions": 0,
     "restarted": 1794117043.5747485,
@@ -69674,7 +69673,7 @@
     "drift": null,
     "closed": null,
     "delta": null,
-    "idle_h": 525.2,
+    "idle_h": 526.9,
     "spend": 0,
     "missions": 0,
     "restarted": 1794118380.3416526,
@@ -69697,7 +69696,7 @@
     "drift": null,
     "closed": null,
     "delta": null,
-    "idle_h": 525.2,
+    "idle_h": 526.9,
     "spend": 0,
     "missions": 0,
     "restarted": 1794118361.1994553,
@@ -69720,7 +69719,7 @@
     "drift": null,
     "closed": null,
     "delta": null,
-    "idle_h": 525.3,
+    "idle_h": 527.0,
     "spend": 0,
     "missions": 0,
     "restarted": 1794118199.6757877,
@@ -69743,7 +69742,7 @@
     "drift": null,
     "closed": null,
     "delta": null,
-    "idle_h": 525.3,
+    "idle_h": 527.0,
     "spend": 0,
     "missions": 0,
     "restarted": 1794118077.9765282,
@@ -69766,7 +69765,7 @@
     "drift": null,
     "closed": null,
     "delta": null,
-    "idle_h": 525.1,
+    "idle_h": 526.8,
     "spend": 0,
     "missions": 0,
     "restarted": 1794118859.5629494,
@@ -69789,7 +69788,7 @@
     "drift": null,
     "closed": null,
     "delta": null,
-    "idle_h": 525.0,
+    "idle_h": 526.8,
     "spend": 0,
     "missions": 0,
     "restarted": 1794118976.4831173,
@@ -69812,7 +69811,7 @@
     "drift": null,
     "closed": null,
     "delta": null,
-    "idle_h": 525.1,
+    "idle_h": 526.8,
     "spend": 0,
     "missions": 0,
     "restarted": 1794118909.105619,
@@ -69835,7 +69834,7 @@
     "drift": null,
     "closed": null,
     "delta": null,
-    "idle_h": 525.0,
+    "idle_h": 526.7,
     "spend": 0,
     "missions": 0,
     "restarted": 1794119078.902836,
@@ -69858,7 +69857,7 @@
     "drift": null,
     "closed": null,
     "delta": null,
-    "idle_h": 524.8,
+    "idle_h": 526.6,
     "spend": 0,
     "missions": 0,
     "restarted": 1794119714.3650527,
@@ -69881,7 +69880,7 @@
     "drift": null,
     "closed": null,
     "delta": null,
-    "idle_h": 524.8,
+    "idle_h": 526.5,
     "spend": 0,
     "missions": 0,
     "restarted": 1794119789.0770543,
@@ -69904,7 +69903,7 @@
     "drift": null,
     "closed": null,
     "delta": null,
-    "idle_h": 524.8,
+    "idle_h": 526.5,
     "spend": 0,
     "missions": 0,
     "restarted": 1794119787.6820118,
@@ -69927,7 +69926,7 @@
     "drift": null,
     "closed": null,
     "delta": null,
-    "idle_h": 524.8,
+    "idle_h": 526.5,
     "spend": 0,
     "missions": 0,
     "restarted": 1794119848.5161927,
@@ -69950,7 +69949,7 @@
     "drift": null,
     "closed": null,
     "delta": null,
-    "idle_h": 524.6,
+    "idle_h": 526.3,
     "spend": 0,
     "missions": 0,
     "restarted": 1794120496.255495,
@@ -69973,7 +69972,7 @@
     "drift": null,
     "closed": null,
     "delta": null,
-    "idle_h": 524.6,
+    "idle_h": 526.3,
     "spend": 0,
     "missions": 0,
     "restarted": 1794120635.9146411,
@@ -69996,7 +69995,7 @@
     "drift": null,
     "closed": null,
     "delta": null,
-    "idle_h": 524.6,
+    "idle_h": 526.3,
     "spend": 0,
     "missions": 0,
     "restarted": 1794120649.5444589,
@@ -70019,7 +70018,7 @@
     "drift": null,
     "closed": null,
     "delta": null,
-    "idle_h": 524.7,
+    "idle_h": 526.4,
     "spend": 0,
     "missions": 0,
     "restarted": 1794120343.9599955,
