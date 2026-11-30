@@ -10,6 +10,7 @@
 - **Moons at scale.** `sampo moons grow` fills a grid of 10,000 candidate moons, and a cheap-first funnel (dedupe, kill test, tier, novelty) and families cut them down to the few worth a moon page.
 
 ### Everything else
+- Trunk is green again on DocExamples, SelfCheck, ClonedConfig, ForcedEdit and the private-terms tripwire: each test and its code or doc agree again (T-7822).
 - Lane pilot fix runs read a copy of the brief inside the lane (T-8545).
 - fm lane resume refuses lanes the queue runner capped in the older wording '(resumed N times by the queue runner: no more resumes)': lanes._capped matches only the newer ', the last on <model>' line, so 8 finished lanes sit blocked forever (T-8126).
 - The usage-example test asserts a filled-in example, matching the round-1 fix (T-4151).
