@@ -631,6 +631,35 @@ class Train(TrainCase):
             self.assertIn(" ".join(c.repo_shape_modules()), cmds[0], "a name that is no class id runs the whole set")
             self.assertNotIn("rm", cmds[0])
 
+    def test_shape_run_of_the_land_takes_freed_slots_ahead_of_builders(self):
+        # T-8484: train 1's batch run waited 30 min for a test slot as an ordinary run behind five builders' runs and was
+        # cut at its 1800 s wall: nothing landed. The land's runs (batch, base, extra) ask for priority; a lane's own
+        # stage and the builder return check stay ordinary (a check child carries its own priority in its environment).
+        from sampo import train
+        prio = []
+        with mock.patch.object(c, "run_command", side_effect=lambda *a, **kw: prio.append(kw.get("priority", False)) or (0, "")), \
+                mock.patch.object(c, "run_record", return_value=None):
+            train._shape_run("/t", 5)
+            train._shape_run("/t", 5, "test_docs.Cls", priority=True)
+        self.assertEqual(prio, [False, True])
+        asked = []
+
+        def shape(path, wall=None, classes=None, priority=False):
+            asked.append(priority)
+            return "green", ""
+        with mock.patch.object(train, "_shape_run", side_effect=shape), \
+                mock.patch.object(train, "_shape_tree", return_value=True), \
+                mock.patch.object(train, "_git", return_value=mock.Mock(returncode=0)), \
+                mock.patch.object(train, "_base_shape_cached", return_value=None), \
+                mock.patch.object(c, "scratch_tree", return_value="/nonexistent-t8484"), \
+                mock.patch.object(c, "scratch_release"), mock.patch.object(c, "update_meta"):
+            train._repo_shape_verdict("/t")
+            train._repo_shape_verdict("/t", classes="test_docs.Cls")
+            train._extra_run("/t", ["test_docs.Cls"], 60)
+            train._base_shape_red("/p", "/main", "abc")
+            train._base_shape_rerun("/p", "/main", "abc", "test_docs.Cls")
+        self.assertEqual(asked, [True] * 5, "every run the land makes asks for a freed slot first")
+
     def test_shape_run_a_red_class_that_prints_the_no_match_phrase_stays_red(self):
         # T-5853 review: the phrase is only run.py's own early exit (no test ran); a class's output may echo it
         from sampo import train

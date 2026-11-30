@@ -1661,7 +1661,7 @@ def _repo_shape_verdict(wt, p=None, main=None, base=None, classes=None, files=No
             return ShapeVerdict("green")
         classes = ", ".join(sub)
     t0 = time.monotonic()
-    verdict, names = _shape_run(wt, shape_batch_wall(), classes) if classes else _shape_run(wt, shape_batch_wall())
+    verdict, names = _shape_run(wt, shape_batch_wall(), classes or None, priority=True)
     secs = time.monotonic() - t0
     if verdict == "red" and p is not None and main and base and (not narrowed or _repo_shape_reds(names)):
         try:
@@ -1899,7 +1899,7 @@ def _base_shape_red(p, main, base):
     try:
         if _git(main, "worktree", "add", "-q", "--detach", wt, base).returncode or not _shape_tree(wt):
             return None
-        verdict, names = _shape_run(wt, shape_batch_wall())
+        verdict, names = _shape_run(wt, shape_batch_wall(), priority=True)
     finally:
         _git(main, "worktree", "remove", "--force", wt)
         shutil.rmtree(wt, ignore_errors=True)
@@ -1921,7 +1921,7 @@ def _base_shape_rerun(p, main, base, classes):
     try:
         if _git(main, "worktree", "add", "-q", "--detach", wt, base).returncode or not _shape_tree(wt):
             return ShapeVerdict("cut", "the base tree would not build")
-        verdict, names = _shape_run(wt, shape_batch_wall(), classes)
+        verdict, names = _shape_run(wt, shape_batch_wall(), classes, priority=True)
     finally:
         _git(main, "worktree", "remove", "--force", wt)
         shutil.rmtree(wt, ignore_errors=True)
@@ -7677,7 +7677,7 @@ def _extra_run(path, names, wall):
         if left <= 0:
             unrun += names[k:]
             break
-        verdict, got = _shape_run(path, left, ", ".join(n.replace(".", "::", 1) for n in chunk))
+        verdict, got = _shape_run(path, left, ", ".join(n.replace(".", "::", 1) for n in chunk), priority=True)
         if verdict == "red":
             red += [n.strip() for n in (got or "").split(",") if n.strip()] or chunk
         elif verdict == "cut":
@@ -7700,7 +7700,7 @@ def _shape_selectors(classes):
     return list(dict.fromkeys(n.replace(".", "::") for n in names))
 
 
-def _shape_run(path, wall=None, classes=None):
+def _shape_run(path, wall=None, classes=None, priority=False):
     """T-4542: ('green' | 'red' | 'cut', the failing classes named) for the repo-shape modules run once in the lane's tree,
     niced. Red names the classes its run record carries (else the classes its output names). Cut is no verdict (the
     deadline, a run that left no record and named no class): the lane's own check runs the same classes with --hold.
@@ -7708,12 +7708,15 @@ def _shape_run(path, wall=None, classes=None):
     T-5853: `classes` (the names a red run gave) narrows the run to them: a tree that has none of a class (a lane adds
     its module, and the subset leaves that lane out) is not red there, so run.py's "no test matches" for a name drops
     it and the rest run (none left: green). Only run.py's own line counts (at a line start, no "Ran N tests" line), and
-    a class whose module file is in the tree runs as the bare module (it may fail to import)."""
+    a class whose module file is in the tree runs as the bare module (it may fail to import).
+    T-8484: `priority` (the land's runs: batch, base, extra) takes the next freed test slot ahead of ordinary runs, as
+    the land's gate runs do; a builder-busy machine otherwise spends the whole wall waiting for one and cuts the run."""
     names = _shape_selectors(classes)
     while True:
         cmd = "python3 plugin/tests/run.py " + " ".join(names or c.repo_shape_modules())
         rid = c.new_run_id(cmd)
-        code, out = c.run_command(path, cmd, wall or SHAPE_WALL_S, niced=True, run_id=rid, origin="land")
+        code, out = c.run_command(path, cmd, wall or SHAPE_WALL_S, niced=True, run_id=rid, origin="land",
+                                  priority=priority)
         if code == 0:
             return "green", ""
         gone = {n.strip() for n in m.group(1).split(",")} & set(names) if names and code == 1 and (

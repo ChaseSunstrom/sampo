@@ -1915,7 +1915,7 @@ class SlimGate(TrainCase):
         p = c.find_project(self.repo)
         ran = []
 
-        def shape_run(wt, wall=None, classes=None):
+        def shape_run(wt, wall=None, classes=None, priority=False):
             ran.append(classes)
             return "green", ""
         with mock.patch.object(train, "_shape_tree", lambda wt: True), mock.patch.object(train, "_shape_run", shape_run):
