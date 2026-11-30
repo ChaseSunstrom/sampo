@@ -40,11 +40,13 @@ LOOP, MODEL, UNCLASSIFIED = "loop fault", "model fault", "unclassified"
 RULES = (
     ("time-limit-forced", r"^time limit forced stop\b", LOOP,
      "the caller's time limit ended the run before the loop stopped itself",
-     "Sampo fix: give the run --deadline below the caller's kill, so the loop stops with its trail and --resume carries on"),
+     "Sampo fix: give the run --deadline below the caller's kill, so the loop stops with its trail and --resume carries on "
+     "(guard: test_code.py)"),
     ("turns-used", r"^stopped: the model used all \d+ turns\b", LOOP,
      "all the turns were used before the step was done",
      "Sampo fix: --resume --max-steps N carries on; the explore budget's forced edit and test turns "
-     "(forced_edit, forced_test) show whether the loop explored too long"),
+     "(forced_edit, forced_test) show whether the loop explored too long "
+     "(guard: test_code_loop_break.py, test_code_restart.py)"),
     ("out-of-time", r"^stopped: out of time\b", MODEL,
      "the model was too slow for the step inside --deadline",
      "route: Haiku for that step (a bigger local model is slower still)"),
@@ -60,7 +62,8 @@ RULES = (
      "route: a cheaper model for that step, or --resume with the higher --max-usd the stop names"),
     ("empty", r"^(?:the model's reply was empty|empty reply)\b", LOOP,
      "the model's reply held no action and the run ended",
-     "Sampo fix (not built yet): re-ask once with the offered actions, and force a tool call on the next turn"),
+     "Sampo fix (not built yet): re-ask once with the offered actions, and force a tool call on the next turn "
+     "(guard: test_code_empty_reply.py, not written yet)"),
 )
 _PREFIX = re.compile(r"^(?:(?:fm|sampo) code:\s*)?(?:model:\s*)?", re.I)
 
