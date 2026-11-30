@@ -13220,3 +13220,105 @@ class StallBase(ForemanTestCase):  # T-8247: the stall, local-run made and close
         b = c.find_brief(self.p, tid)
         self.assertFalse(slanes.close_fields(b.section(slanes.CLOSE_FIELDS)), "the base's commits are not the lane's work")
 
+
+class AffectedFirstRunnerToken(ForemanTestCase):  # T-5944: the {names} runner is the template's first project file, no absolute path
+    def test_an_absolute_interpreter_before_the_runner_keeps_the_runners_tests(self):
+        from sampo import cli
+        self.fm("init")
+        for rel, body in {"tests/run.py": "CLASS_IDS = True\n", "tests/test_a.py": "N = 0\n", "src/a.py": "N = 0\n"}.items():
+            os.makedirs(os.path.dirname(os.path.join(self.repo, rel)) or self.repo, exist_ok=True)
+            with open(os.path.join(self.repo, rel), "w") as f:
+                f.write(body)
+        for args in (["add", "-A"], ["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "base"]):
+            subprocess.run(["git", "-C", self.repo, *args], check=True)
+        self.fm("check", "affected", f"{sys.executable} tests/run.py {{names}}")
+        self.fm("task", "new", "note it", "--type", "FIX", "--tier", "S", "--ac", "a :: true", "--step", "s", "--focus")
+        with open(os.path.join(self.repo, "tests/test_a.py"), "a") as f:
+            f.write("M = 1\n")
+        p = c.find_project(self.repo, create=False)
+        cmd, tests, _ = cli.affected(p)
+        self.assertIn("tests/test_a.py", tests, cmd)
+        self.assertIn("test_a", cmd)
+
+    def test_only_the_first_project_file_of_a_template_is_its_runner(self):
+        from sampo import cli
+        for rel in ("tests/run.py", "tests/mark.txt"):
+            os.makedirs(os.path.dirname(os.path.join(self.repo, rel)), exist_ok=True)
+            with open(os.path.join(self.repo, rel), "w") as f:
+                f.write("CLASS_IDS = True\n")
+        self.assertIsNone(cli._template_runner(self.repo, "python3 -m pytest {names} tests/mark.txt"),
+                          "a file after {names} is an argument, not the runner")
+        self.assertEqual(cli._template_runner(self.repo, f"{sys.executable} tests/run.py {{names}} tests/mark.txt"),
+                         "tests/run.py")
+        self.assertTrue(cli._runner_takes_class_ids(self.repo, f"{sys.executable} tests/run.py {{names}}"))
+
+    def test_a_binary_interpreter_inside_the_project_is_not_the_runner(self):  # review: .venv/bin/python is a file here
+        from sampo import cli
+        os.makedirs(os.path.join(self.repo, ".venv", "bin"), exist_ok=True)
+        with open(os.path.join(self.repo, ".venv", "bin", "python"), "wb") as f:
+            f.write(b"\x7fELF\x00\x00\x00\x00binary")
+        os.makedirs(os.path.join(self.repo, "tests"), exist_ok=True)
+        with open(os.path.join(self.repo, "tests", "run.py"), "w") as f:
+            f.write("CLASS_IDS = True\n")
+        self.assertEqual(cli._template_runner(self.repo, ".venv/bin/python tests/run.py {names}"), "tests/run.py")
+
+    def test_a_placeholder_inside_quotes_does_not_raise(self):  # review: the quote before {names} is open in the prefix
+        from sampo import cli
+        self.assertIsNone(cli._template_runner(self.repo, 'sh -c "pytest {names}"'))
+
+    def test_a_quoted_placeholder_never_reads_the_words_after_it(self):  # T-8297: a text file after {names} is no runner
+        from sampo import cli
+        with open(os.path.join(self.repo, "tests", "mark.txt"), "w") as f:
+            f.write("mark\n")
+        self.assertIsNone(cli._template_runner(self.repo, 'pytest "{names}" tests/mark.txt'))
+
+
+class UnionCountClassBodies(unittest.TestCase):  # T-7832: a method that repeats one already in its class is no union
+    BASE = ("class A:\n    def f(self):\n        return 1\n\n    def g(self):\n        return 2\n\n\n"
+            "class B:\n    def z(self):\n        return 0\n")
+
+    def union(self, add_ours, add_theirs, base=None, anchor="        return 2\n"):
+        from sampo import train
+        base = self.BASE if base is None else base
+        ours = base.replace(anchor, anchor + add_ours, 1)
+        theirs = base.replace(anchor, anchor + add_theirs, 1)
+        return train._insertion_union(ours.encode(), base.encode(), theirs.encode())
+
+    def test_a_method_added_beside_one_it_repeats_in_its_class_is_refused(self):
+        merged = self.union("\n    def h(self):\n        return 3\n", "\n    def f(self):\n        return 4\n")
+        self.assertIsNone(merged, "A.f would be bound twice: Python keeps only the last")
+
+    def test_an_overload_stub_added_after_its_implementation_is_refused(self):  # T-8297: the stub shadows f
+        merged = self.union("\n    @overload\n    def f(self):\n        return 5\n", "\n    def k(self):\n        return 4\n")
+        self.assertIsNone(merged, "an @overload def after the plain f replaces it")
+
+    def test_two_different_methods_added_at_one_spot_in_a_class_still_union(self):
+        merged = self.union("\n    def h(self):\n        return 3\n", "\n    def k(self):\n        return 4\n")
+        self.assertIsNotNone(merged)
+        for name in ("def f(", "def g(", "def h(", "def k(", "class B:"):
+            self.assertEqual(merged.decode().count(name), 1, name)
+
+    def test_a_def_repeated_in_its_function_is_refused(self):
+        base = "def outer():\n    def inner():\n        return 1\n\n    return inner\n"
+        merged = self.union("\n    def inner():\n        return 3\n", "\n    def other():\n        return 4\n",
+                            base=base, anchor="        return 1\n")
+        self.assertIsNone(merged, "inner would be bound twice in outer")
+
+    def test_a_property_setter_beside_its_getter_still_unions(self):  # the setter is the same name on purpose
+        base = "class P:\n    @property\n    def x(self):\n        return 1\n\n    def y(self):\n        return 2\n"
+        merged = self.union("\n    @x.setter\n    def x(self, v):\n        pass\n", "\n    def k(self):\n        return 4\n",
+                            base=base)
+        self.assertIsNotNone(merged)
+        self.assertEqual(merged.decode().count("@x.setter"), 1)
+
+    def test_a_second_property_setter_beside_the_first_is_refused(self):  # review: the second would replace the first
+        base = ("class P:\n    @property\n    def x(self):\n        return 1\n\n    @x.setter\n    def x(self, v):\n"
+                "        pass\n\n    def y(self):\n        return 2\n")
+        merged = self.union("\n    @x.setter\n    def x(self, v):\n        self._v = v\n", "\n    def k(self):\n        return 4\n",
+                            base=base)
+        self.assertIsNone(merged, "P.x's setter would be bound twice: Python keeps only the last")
+
+    def test_an_expression_too_deep_to_walk_is_no_class_count(self):  # review: a RecursionError is a None, not a crash
+        from sampo import train
+        self.assertIsNone(train._class_bound("x = a" + ".b" * 1100 + "\n"))
+

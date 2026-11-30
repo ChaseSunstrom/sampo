@@ -16,6 +16,7 @@
 - A headless pilot run in a lane under a Claude config dir now runs in bypassPermissions, confined to its lane by Sampo's guard, so conflict resolvers and the review pilot can edit and commit there instead of ending on a sensitive-file refusal (T-5889).
 - Map merges recount each map row from its group's notes, so two lanes adding a note to one group no longer leave the count one short (T-8711).
 - sampo blocked list names every blocked task with its hours, reason and waits; standing intent rules 11-18 added, each with a check (T-6634).
+- Affected tests: the {names} runner is the template's first text script, so an interpreter inside the project no longer drops every test; the union refuses a name repeated in a class or function body (T-8297).
 - Tests: the retiring-model flips and the doctor stats-freshness dates are pinned to table-derived or derived dates (T-8394).
 - The steer checks for the user's standing rules pass again: lazy-compiled patterns in the guard and hooks, the plugin-pin denial keeps its key word, and the Stop wait test reads the timed wait record (T-8406).
 - A linked .fm-scratch no longer makes its target a tail-able log root; the task-plan path for a linked scratch is tested (T-8435).

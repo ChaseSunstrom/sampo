@@ -8714,14 +8714,39 @@ def _runnable(template, tests):
 CLASS_IDS_MAX = 40  # T-5588: a module with more selected classes than this is named whole (a shorter command line)
 
 
+def _template_runner(root, template):
+    """T-5944: the runner of a {names} template: its first word before the {names} that names a text script of the project
+    by a relative path. An absolute word is never the runner (an interpreter at /usr/bin/python3 or a mark file named by
+    its full path would make every test look outside the runner's folder), a binary is no runner (an interpreter copied
+    into .venv/bin), and no word after {names} is read (a mark file there is an argument). None when there is none."""
+    try:
+        head = shlex.split(template.split("{names}", 1)[0])
+    except ValueError:  # the placeholder sits inside quotes, so the prefix leaves one open: read the words before its mark
+        head = []
+        for w in shlex.split(template.replace("{names}", "NAMESMARK8297")):
+            if "NAMESMARK8297" in w:
+                break
+            head.append(w)
+    return next((w for w in head if not os.path.isabs(w) and _is_script(os.path.join(root, w))), None)
+
+
+def _is_script(path):
+    """T-5944: a file that is text (no NUL byte in its first block), so a script, not an interpreter binary."""
+    try:
+        with open(path, "rb") as f:
+            return b"\0" not in f.read(512)
+    except OSError:  # no such file, or a directory
+        return False
+
+
 def _runner_takes_class_ids(root, template):
-    """T-5588: whether the {names} template's runner says it takes `module::Class`: the first file of the template that is a
-    run.py of the project and holds the CLASS_IDS marker (plugin/tests/run.py does). Another runner finds tests by bare
+    """T-5588: whether the {names} template's runner says it takes `module::Class`: the template's runner (_template_runner)
+    is a run.py of the project and holds the CLASS_IDS marker (plugin/tests/run.py does). Another runner finds tests by bare
     module name, and an older copy of run.py would call `test_x::A` no test."""
     if "{names}" not in template:
         return False
     try:
-        run = next((w for w in shlex.split(template.replace("{names}", "")) if os.path.isfile(os.path.join(root, w))), None)
+        run = _template_runner(root, template)
         if not run or os.path.basename(run) != "run.py":
             return False
         with open(os.path.join(root, run), encoding="utf-8", errors="replace") as f:
@@ -9426,7 +9451,7 @@ def affected(p, b=None, skipped=None, since=None, detail=None, only=None, hold=F
     def home(tpl, ts):  # T-2836: a {names} runner finds tests by bare name, so only the ones in its own folder
         if "{names}" not in tpl:
             return ts
-        run = next((w for w in shlex.split(tpl.replace("{names}", "")) if os.path.isfile(os.path.join(p.root, w))), None)
+        run = _template_runner(p.root, tpl)  # T-5944: the runner, not an absolute word that happens to name a file
         d = os.path.dirname(run) + "/" if run and os.path.dirname(run) else ""
         return [t for t in ts if t.startswith(d)]
 

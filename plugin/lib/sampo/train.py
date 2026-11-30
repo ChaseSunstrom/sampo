@@ -832,10 +832,76 @@ def _bound(source, imports=True):
     assignment target (also annotated), an imported name (the `as` name, else the first dotted part; none when
     `imports` is false). A statement under a top-level if, try, with, for or while binds the same names (T-5937 review),
     never one inside a def or class body. None when it does not parse."""
+    tree = _parse(source)
+    return None if tree is None else _bound_stmts(tree.body, imports)
+
+
+def _parse(source):
+    """The parsed module of python `source` (text), or None when it does not parse."""
     try:
-        body = ast.parse(source).body
-    except (SyntaxError, ValueError):
+        return ast.parse(source)
+    except (SyntaxError, ValueError, RecursionError):
         return None
+
+
+def _overload(stmt):
+    """T-7832: a `@overload` stub: a def that binds its name on purpose more than once. Not a duplicate."""
+    if not isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        return False
+    return any((isinstance(d, ast.Name) and d.id == "overload") or (isinstance(d, ast.Attribute) and d.attr == "overload")
+               for d in stmt.decorator_list)
+
+
+def _accessor(stmt):
+    """T-7832: the key of a property accessor def (`@x.setter`, `@x.getter`, `@x.deleter`): "x.setter" and so on, else None.
+    Each accessor is counted under its own key, so a second `@x.setter` (which would replace the first) is a repeat."""
+    if not isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        return None
+    for d in stmt.decorator_list:
+        if isinstance(d, ast.Attribute) and d.attr in ("setter", "getter", "deleter") and isinstance(d.value, ast.Name):
+            return f"{d.value.id}.{d.attr}"
+    return None
+
+
+def _class_bound(source):
+    """T-7832: how often each class body (and each function body) binds each name: a Counter keyed (the scope's dotted
+    path, name), for every class and def at any depth. A method repeated in its class shadows the first one without a
+    word, and so does a def repeated in its function. None when `source` does not parse."""
+    tree = _parse(source)
+    return None if tree is None else _class_bound_tree(tree)
+
+
+def _class_bound_tree(tree):
+    """_class_bound for a parsed module. None when it is nested too deep to walk."""
+    got = collections.Counter()
+
+    def visit(node, scope):
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+                key = f"{scope}{child.name}" + ("" if isinstance(child, ast.ClassDef) else "()")
+                body = [s for s in child.body if not _overload(s)]
+                got.update((key, n) for n in _bound_stmts([s for s in body if _accessor(s) is None]))
+                got.update((key, _accessor(s)) for s in body if _accessor(s) is not None)
+                # T-8297: an `@overload` stub after its implementation shadows it, so it counts as a repeat (two)
+                plain = set()
+                for s in child.body:
+                    if _overload(s):
+                        if s.name in plain:
+                            got[(key, s.name)] += 2
+                    elif isinstance(s, (ast.FunctionDef, ast.AsyncFunctionDef)) and _accessor(s) is None:
+                        plain.add(s.name)
+                visit(child, key + ".")
+            else:
+                visit(child, scope)
+    try:
+        visit(tree, "")
+    except RecursionError:  # an expression nested too deep for the walk: no count, so no union
+        return None
+    return got
+
+
+def _bound_stmts(body, imports=True):
+    """_bound for a parsed statement list (a module body or a class body)."""
     got = []
 
     def target(t):
@@ -950,7 +1016,8 @@ def _insertion_union(ours, base, theirs):
     class beside a class would join that class), or one starts deeper than the line before the hunk, or one does not
     parse on its own, or both bind one name (a def, a class, an assignment target, an imported name; T-6014: an import
     line both inserted word for word is kept once, not a shared name), or the result
-    does not parse or binds a top-level name more times than either side does."""
+    does not parse, binds a top-level name more times than either side does, or (T-7832) binds a name a second time in
+    one class or function body (a method repeated in its class shadows the first without a word)."""
     if any(_MARK_LINE.match(ln.rstrip(b"\r\n")) for t in (ours, base, theirs) for ln in t.splitlines()):
         return None
     try:
@@ -1001,10 +1068,13 @@ def _insertion_union(ours, base, theirs):
         return None
     merged = b"".join(out)
     try:
-        have, a, z = (_bound(t.decode("utf-8")) for t in (merged, ours, theirs))
+        tree = _parse(merged.decode("utf-8"))  # T-7832: one parse of the merged file serves both counts below
+        have = None if tree is None else _bound_stmts(tree.body)
+        a, z = (_bound(t.decode("utf-8")) for t in (ours, theirs))
+        inside = None if tree is None else _class_bound_tree(tree)
     except UnicodeDecodeError:
         return None
-    if have is None or a is None or z is None:
+    if have is None or a is None or z is None or inside is None:
         return None
     try:  # T-5937: a full compile, not the parse alone: `x = 1` then `global x` in one body parses but does not compile
         compile(merged, "<union>", "exec", dont_inherit=True)
@@ -1013,6 +1083,8 @@ def _insertion_union(ours, base, theirs):
     if any(have.count(n) > max(a.count(n), z.count(n)) for n in set(have)):
         return None
     if any(have.count(n) > 1 for n in added):  # T-5937: the union must not bind a name it inserted a second time
+        return None
+    if any(n.split(".")[0] in added for (_, n), k in inside.items() if k > 1):  # T-7832: nor a method already in its class
         return None
     return merged
 
