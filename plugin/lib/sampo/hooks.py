@@ -10356,7 +10356,8 @@ def subagent_start(pl):
 PASSING_SHAPES = ("**Passing shapes:** the harness refuses `bash -c`, heredocs, `cd X &&`, `export`, `sed`, and `git -C` "
                   "or a $VAR path. These pass: a check script you Write to `.fm-scratch/` and run by its path (for "
                   "compound checks; the brief names the evidence call that takes it); plain `git`; `.venv/bin/python`; "
-                  "`env NAME=v cmd`; Edit.")
+                  "`nice -n 19 cmd`; a venv python under `~/.cache/` (`~/.cache/venv/bin/python -I`); reading "
+                  "`~/.claude/settings.json`; `env NAME=v cmd`; Edit.")
 
 
 def _worktree_agent(pl):

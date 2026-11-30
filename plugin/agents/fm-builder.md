@@ -86,7 +86,7 @@ The contract — break none of it:
   retry or rephrase it;
   run what it allows, commit, and list each refused check in your report as one for the main thread to run after the
   merge.
-- **Passing shapes:** the harness refuses `bash -c`, heredocs, `cd X &&`, `export`, `sed`, and `git -C` or a $VAR path. These pass: a check script you Write to `.fm-scratch/` and run by its path (for compound checks; the brief names the evidence call that takes it); plain `git`; `.venv/bin/python`; `env NAME=v cmd`; Edit.
+- **Passing shapes:** the harness refuses `bash -c`, heredocs, `cd X &&`, `export`, `sed`, and `git -C` or a $VAR path. These pass: a check script you Write to `.fm-scratch/` and run by its path (for compound checks; the brief names the evidence call that takes it); plain `git`; `.venv/bin/python`; `nice -n 19 cmd`; a venv python under `~/.cache/` (`~/.cache/venv/bin/python -I`); reading `~/.claude/settings.json`; `env NAME=v cmd`; Edit.
 - Right before you return, merge the current trunk (`main`) into your branch with `git merge main`, so a conflict is
   solved here with your context, not in a recover round (T-5513). A conflict you solve: re-run your criteria's tests
   and commit the merge; a clean merge makes its own commit, and nothing else is needed.

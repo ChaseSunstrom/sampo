@@ -71,6 +71,8 @@ FORMS = [
     "sampo task show ${#x}; {p}", "sampo task show $#; {p}", "sampo task show \"${#x}\" # '\n{p}",
     "sampo task show \"$(echo # \"\n)\"; {p}", "sampo task show \"`echo # \"\n`\"; {p}",
     "sampo capture \"a # b $(true)\" \"c # d\"; {p}",
+    # T-4400: a .py draft in the .fm-scratch/ folder that a later python run executes is no text: the payload still counts
+    "cat > .fm-scratch/edits.py <<'EOF'\nfrom sampo import cli\nEOF\npython3 .fm-scratch/edits.py; {p}",
 ]
 # whole commands (no payload slot): variables the guard resolves (T-0151) must still resolve the way bash does
 EXTRA = ['D=~; rm -rf "$D"', 'D=/; false && D=x; rm -rf "$D"', 'D=/; (D=x); rm -rf "$D"', 'D=x; D=~; rm -rf "$D"',

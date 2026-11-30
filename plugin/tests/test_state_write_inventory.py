@@ -49,6 +49,7 @@ REVIEWED = {
               "replay of a recorded command); the real home is only compared, nothing is opened for writing",
               "fmguard.py::_expand", "fmguard.py::_here", "fmguard.py::_real_fm.same", "fmguard.py::_run_dir",
               "fmguard.py::_script_text", "fmguard.py::_script_verdict", "fmguard.py::_writes_unrun_draft",
+              "fmguard.py::_lone_cd",  # T-3911: expands a lone cd's target only to compare it with the cwd; nothing opened
               "fmguard.py::check_bash", "sampo/hooks.py::_cd_path", "sampo/hooks.py::_credential_read",
               "sampo/hooks.py::_search_like", "sampo/hooks.py::_root_hit",
               "sampo/hooks.py::_prompt_outline",  # T-5607: expands a prompt-named path to test it lies in the repo

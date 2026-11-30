@@ -26,6 +26,7 @@
 - A refused lane brief no longer leaves an earlier brief file behind for a recovery launch to read (T-8771).
 - lease drop: a lane frees its own tasks' leases only; bare drop names the leases it kept; an explicit path drop says when it was already gone; a symbol drop frees your own file-wide lease (T-6725).
 - Trunk tests green again: private sink, state-write, suite hygiene, map room, lazy patterns, ancestor exit codes, liveness by start ticks, tests-only claim, and the PATH guard for test runners (T-8761).
+- Guard no longer refuses scratch drafts and read-only Sampo imports that were over-refused (eight cases); a script in a draft folder and a printf write to an autoload file are now refused (T-6668).
 - A lane that took trunk in by a fast-forward counts only its own files again (the base comes from the branch's reflog), and LaneRecovery's full-autonomy test writes the builder brief the recovery now needs (T-8742).
 - No user-visible change: the Foreman Code TUI, any-request answers, worker hooks and runner discovery were already wired; this batch only verified them and pointed the criteria at real tests (T-8360).
 - Session and subagent starts carry a Cards line naming up to three calling cards that fit the repo; sampo card funnel, value and stats report per-card offers, outcomes and tokens saved; agents exports list the cards; the Board gets a card health row; the night plan runs card bench (T-6813).

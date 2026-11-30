@@ -360,7 +360,9 @@ def _hint(detail, cat=""):
         return (" A python3 -c that only reads the download as data (json.load(sys.stdin)) passes when every command "
                 "before it, or after it in its pipeline, is a plain data tool that writes no file (curl -s, jq, head, "
                 "tail, sleep) or sets a new name (T=…), and no & runs anything beside it: run a program that writes "
-                "files, or a redirect, as its own command or after python's pipeline (; git log).")
+                "files, or a redirect, as its own command or after python's pipeline (; git log). A curl that writes a "
+                "file is not one of them: `-o`, `-O`, `-c` (cookie jar), `-D` (header dump) and `-K` (config) are "
+                "refused, so drop the flag or download in its own command.")
     if "is written earlier in this command and run here" in detail:  # T-1289
         return " Write the script in one command, run it in the next command (Edit/Write tool or cat > f <<'EOF')."
     if detail == "script nests too deep to read":  # T-1298
@@ -531,8 +533,10 @@ def _message(block, ctx):
         return (f"Ward: blocked confine: {detail}. A builder runs the gates (sampo check, check list, check office) but "
                 f"never changes them: report the gate change you need to the main thread, which sets the project's gates.")
     if cat == "confine":
-        return (f"Ward: blocked confine: {detail} is outside this builder's worktree ({ctx.confine[0]}). A builder "
-                f"writes only there (and in scratch); report what needs changing elsewhere to the main thread.")
+        # T-3720: the harness's worktree isolation is the rule; drafts and check scripts go in the worktree's .fm-scratch/
+        return (f"Ward: blocked confine: worktree isolation (Claude Code) lets a builder write only in its worktree "
+                f"({ctx.confine[0]}) and scratch; {detail} is outside it. Put drafts and check scripts in "
+                f"{ctx.confine[0]}/.fm-scratch/, and report what needs changing elsewhere to the main thread.")
     if cat == "brief" and getattr(ctx, "lane", None):  # T-3534: the lane's task, never a new one in the main checkout
         return f"Sampo: no active task in lane {ctx.lane[0]}, so {detail} can't be edited yet.{ctx.lane[1]}"
     if cat == "brief":
@@ -3034,8 +3038,9 @@ def _strip_heredocs(cmd):
 
 
 def _drop_data_heredocs(cmd, only=None):
-    """T-0171: the command without the bodies of heredocs that only write text: cat or tee as the line's first word,
-    a quoted delimiter (nothing in the body expands) and no pipe or substitution on the line. For the interpreter gate
+    """T-0171: the command without the bodies of heredocs that only write text: cat or tee as the line's first word (after
+    an optional `cd DIR &&`, T-3721), a quoted delimiter (nothing in the body expands) and no pipe or substitution on
+    the line. `only` (T-6668) takes the rest of the test for a cat or tee line. For the interpreter gate
     only: a script written with cat isn't run by writing it. Anything else keeps its body, and so does a data
     heredoc whose line `only` (when given) rejects."""
     lines, out, seen, i = cmd.split("\n"), [], [], 0
@@ -3047,9 +3052,12 @@ def _drop_data_heredocs(cmd, only=None):
         seen.append(line)
         for quote, delim in starts:
             # T-1141: fm edit reads its heredoc as edit blocks it applies through the guard's own Edit check, never runs it
-            data = bool(quote) and not re.search(r"[|`;&]|\$\(", line) and (
+            # T-3721: `cd X && cat > f <<'EOF'` is still a cat line (the cd only moves where it writes)
+            lead = re.match(_CD_WRITE_LEAD, line)
+            head = line[lead.end():] if lead else line
+            data = bool(quote) and not re.search(r"[|`;&]|\$\(", head) and (
                 line.split()[:2] in [[p, "edit"] for p in FM_PROGRAMS]
-                or line.split()[:1] in (["cat"], ["tee"]) and (only is None or only(line)))
+                or head.split()[:1] in (["cat"], ["tee"]) and (only is None or only(line)))
             while i < len(lines) and not _ends_body(lines[i], delim, line):
                 if not data:
                     out.append(lines[i])
@@ -3869,7 +3877,7 @@ _FM_ENTRY_LEAVES = frozenset({_sampo_name(m).split(".")[1] for m in _FM_ENTRY_MO
 # the text gate's own reads: those writes, or a writer named without a call (f = c.write_meta; f(p, 1))
 _FM_MUTATORS = lazy(rf"{_WRITES}|\.\s*(?:{_FM_WRITERS})\b")
 _FROM_FM = lazy(r"\bfrom\s+(?:fm[a-z_]+|sampo(?:\.\w+)?)\s+import\b(\s*\*)?")
-_FROM_NAMES = lazy(rf"\b(?:{_FM_WRITERS}|{'|'.join(sorted(_FM_ENTRY_LEAVES))})\b")
+_FROM_NAMES = lazy(rf"\b(?:{_FM_WRITERS}|{'|'.join(sorted(_FM_ENTRY_LEAVES))})\b")  # T-3723: a used entry name is judged by its members in _fm_writer_named
 
 
 def _nfkc(text):
@@ -4782,7 +4790,8 @@ def _fm_use_refused(tree, idx):
                 if why := _member_unsafe(mods, m, attr):
                     return why
                 break
-        elif isinstance(n, ast.Attribute) and n.attr in _index_methods(idx) and n.attr not in _PLAIN_METHODS:
+        elif isinstance(n, ast.Attribute) and n.attr in _index_methods(idx) and n.attr not in _PLAIN_METHODS \
+                and not (isinstance(n.value, ast.Name) and n.value.id in bound):  # T-3723: a module's member is judged above
             return f".{n.attr} (a Sampo class's method of that name writes)"
     if w := _code_writes(tree):
         return f"{w} beside a Sampo import (a path it computes may be Sampo's state)"
@@ -4794,14 +4803,19 @@ def _fm_writer_named(tree):
     entry module or * in a from-import of a Sampo module (aliases and (…) lists across lines included), or a writer
     read as an attribute (f = c.write_meta). '' when none. Read from the ast, so no list is scanned by a regex."""
     import ast
+    used = None  # T-3723: the names read as attributes, found once and only when a from-import needs them
     for n in ast.walk(tree):
         if isinstance(n, ast.ImportFrom) and (n.module or "").startswith(FM_MODULE_PREFIXES):
             if re.fullmatch(_FM_ENTRY_NAMED, n.module):
                 return n.module
             for a in n.names:
-                if a.name == "*" or _FM_WRITER_NAME.fullmatch(a.name) or (n.module == "sampo" and a.name in _FM_ENTRY_LEAVES):
+                if used is None:
+                    used = {m.value.id for m in ast.walk(tree) if isinstance(m, ast.Attribute) and isinstance(m.value, ast.Name)}
+                # T-3723: an entry module the code reads a member of is judged by that member; a bare one is refused
+                bare = n.module == "sampo" and a.name in _FM_ENTRY_LEAVES and (a.asname or a.name) not in used
+                if a.name == "*" or _FM_WRITER_NAME.fullmatch(a.name) or bare or (n.module == "sampo" and a.name == "main"):
                     return a.name
-        elif isinstance(n, ast.Attribute) and _FM_WRITER_NAME.fullmatch(n.attr):
+        elif isinstance(n, ast.Attribute) and (_FM_WRITER_NAME.fullmatch(n.attr) or n.attr == "main"):  # cli.main([])
             return n.attr
     return ""
 
@@ -5255,37 +5269,216 @@ def _writes_unrun_source(line, cmd, ctx):
     return bool(_SOURCE_DIRS.match(rel)) and len(re.findall(rf"\b{stem}\b", _drop_data_heredocs(cmd))) == 1
 
 
-_DRAFT_EXT = (".txt", ".patch", ".diff", ".md", ".json")
+# T-3610: names python imports or runs by itself from the folder it is run in, whatever the command says
+_AUTOLOAD_NAME = re.compile(r"(?:sitecustomize|usercustomize|conftest)\.py\b")
+# T-6668: a copy or move onto one is a write whatever the command's text (the source's words are never read here):
+# the autoload name is the command's argument (after a path, an = or a quote), within the same command
+_AUTOLOAD_COPY = re.compile(r"\b(?:cp|mv|ln|install|rsync|dd)\b[^\n;&|]*[\s=/\"'](?:sitecustomize|usercustomize|conftest)"
+                            r"\.py[\"']?(?![\w.-])")  # T-6668 review (adversary): `conftest.py>log` and `conftest.py,` are the same file as `conftest.py`
+# T-3610 / T-6668: the `cd DIR && ` lead of a heredoc write (T-3721), shared by the draft and source checks
+_CD_WRITE_LEAD = r"\s*cd\s+([\w./~@+-]+)\s*&&\s*(?=cat\s|tee\s)"
 # review: only flags that take no value (-W/-X would take the script's place, leaving the draft to run)
 _DRAFT_USE = lazy(r"\s*" + FM_NAME_RE + r"\s+edit\b.*|\s*python[0-9.]*\s+(?:-[BEIOPRSbdqsuv]+\s+)*([\w./~@+-]+\.py)\s.*")
 
 
+def _draft_folders(ctx):
+    """T-4400: the folders a draft may be written to and judged as text: the scratch roots, and the project's and the
+    lane's .fm-scratch/ (what fm-builder.md sends drafts to), each by its real path. The main checkout is not one."""
+    main = {os.path.realpath(m) for m in (ctx.confine or ())[1:] if m}  # the lane's main checkout: never a draft folder
+    tops = [r for r in (ctx.project_root, *(ctx.confine or ())[:1]) if r and os.path.realpath(r) not in main]
+    return [os.path.realpath(s) for s in [*ctx.scratch, *(os.path.join(r, ".fm-scratch") for r in tops)] if s]
+
+
 def _writes_unrun_draft(line, cmd, ctx):
-    """T-1917: a data heredoc writing a scratch draft (.txt/.patch…) is text, though it names Sampo's modules, when
-    the command names the draft again only as fm edit's input or a script's argument, never as code: no wider than the
-    two-command form (write the file, then run). Fails closed on anything that could spell its name another way (globs,
-    expansion, quotes, escapes), a cd, a second heredoc, or a script that isn't already a plain file on disk."""
-    m = _SOURCE_WRITE.fullmatch(line.strip())
+    """T-1917: a data heredoc writing a scratch draft is text, though it names Sampo's modules, when the command names
+    the draft again only as fm edit's input or a script's argument, never as code: no wider than the two-command form
+    (write the file, then run). T-6668: any extension counts, a .py too, but a python run in the command that could
+    load the draft (-m, -c, -, a PYTHON setting, or a name or folder of it) fails it as well, and a later command
+    that runs or imports it is judged by _draft_run. Fails closed on anything that could spell its name another way
+    (globs, expansion, quotes, escapes), a cd, a second heredoc, or a script that isn't already a plain file on disk."""
+    # T-3721: `cd X && cat > draft <<'EOF'` names the draft through its cd; the draft's path is resolved from that folder
+    run_dir = ctx.cwd
+    lead = re.match(_CD_WRITE_LEAD, line)
+    if lead:
+        run_dir = _resolve(_expand(lead.group(1), ctx), ctx.cwd)  # a cd that fails writes nothing: no isdir needed
+        if not run_dir:
+            return False
+    m = _SOURCE_WRITE.fullmatch(line[lead.end():].strip() if lead else line.strip())
     if not m:
         return False
-    path = os.path.realpath(_resolve(_expand(m.group(1), ctx), ctx.cwd))
-    if not path.endswith(_DRAFT_EXT) or not any(_strictly_under(path, os.path.realpath(s)) for s in ctx.scratch):
+    path = os.path.realpath(_resolve(_expand(m.group(1), ctx), run_dir))
+    if not any(_strictly_under(path, s) for s in _draft_folders(ctx)):
         return False
     # review: $? and 2>&1 only as whole words (d$?.txt is d0.txt to bash); any ( or ) fails closed (extglob's @(…))
     rest = re.sub(r"(?<!\S)(?:\$\?|2>&1)(?!\S)", "", _drop_data_heredocs(cmd).replace(line, "", 1))
     if "<<" in rest or re.search(r"[*?\[\]{}$`\\'\"()]|\balias\b|\bfunction\b|\bshopt\b|(?:^|[\s;&|])(?:cd|pushd)\b",
                                  rest):
         return False
+    if path.endswith(".py") and _py_runs_draft_text(rest, path, run_dir):
+        return False
     name = re.compile(rf"(?<![\w.-]){re.escape(os.path.basename(path))}(?![\w.-])")
     for seg in re.split(r"[;&|()\n]", rest):
         if not name.search(seg):
             continue
         use = _DRAFT_USE.fullmatch(seg[:name.search(seg).start()] + " ")
-        script = use and use.group(1) and os.path.join(ctx.cwd, os.path.expanduser(use.group(1)))
+        script = use and use.group(1) and os.path.join(run_dir, os.path.expanduser(use.group(1)))
         if not use or script and (os.path.islink(script) or not os.path.isfile(script)
                                   or os.path.realpath(script) == path or name.search(use.group(1))):
             return False
     return True
+
+
+def _py_runs_draft_text(rest, path, run_dir):
+    """T-6668: a .py draft written in a command is data only while no python run in the command can load it: python with
+    -m, -c or - (its code or module is named by the command, its run folder may be the draft's), a PYTHON setting
+    (PYTHONPATH loads sitecustomize), or a python segment naming the draft, its module name or its folder."""
+    if "PYTHON" in rest:
+        return True
+    if not re.search(r"\bpython[0-9.]*\b", rest):
+        return False
+    stem, folder = os.path.splitext(os.path.basename(path))[0], os.path.basename(os.path.dirname(path))
+    if re.search(r"\s-[A-Za-z]*[mc]\b|\s-(?=\s|$)", rest):
+        return True
+    return any(re.search(rf"(?<![\w.-]){re.escape(w)}(?![\w.-])", rest) for w in (stem, folder) if w)
+
+
+def _shell_runs_draft(cmd, ctx):
+    """T-6668: the shell runs a draft that the command writes and that names Sampo's modules (bash edits.yaml, source…):
+    a draft named again by the command other than as fm edit's input is code for the shell, so refused."""
+    if not _FM_INTERNALS.search(_nfkc(cmd)):
+        return ""
+    drafts = _draft_folders(ctx)
+    for line in cmd.split("\n"):
+        lead = re.match(_CD_WRITE_LEAD, line.strip())
+        m = _SOURCE_WRITE.fullmatch(line.strip()[lead.end():] if lead else line.strip())
+        if not m:
+            continue
+        path = os.path.realpath(_resolve(_expand(m.group(1), ctx), ctx.cwd))
+        if not any(_strictly_under(path, s) for s in drafts) or path.endswith(".py"):
+            continue
+        rest = _drop_data_heredocs(cmd).replace(line, "", 1)
+        named = re.search(rf"(?<![\w.-]){re.escape(os.path.basename(path))}(?![\w.-])", rest)
+        if named and not _writes_unrun_draft(line, cmd, ctx):
+            return f"the shell runs the draft {os.path.basename(path)} that the command writes"
+    return ""
+
+
+# T-6668: the most of a draft read for its Sampo names; a larger draft is refused when python runs it. A read bound, not a
+# search cap: its verdict is core (a draft judged), so it is not in the cap inventory (GuardCaps) by name.
+_DRAFT_READ_LIMIT = 1 << 20
+# T-6668 review (adversary): a test runner loads the draft a command names, or the folder it runs in, with no python word in
+# the command; a folder python loads from (PYTHONPATH=dir, sys.path.insert, a folder argument) is walked, up to this many
+# entries, past which it is refused unread. A bound on work, like the read bound: its verdict is core, not a cap.
+_DRAFT_DIR_LIMIT = 400
+_DRAFT_RUNNER = lazy(r"(?:^|[\s;&|(/`])(?:pytest|py\.test|tox|nox|uv\s+run)(?=\s|$|[;&|)`])")
+# T-6668 review (adversary): a command word that is a path (./x.py, dir/x.py) runs that file as a program, shebang and all
+_PATH_FIRST = re.compile(r"""(?:^|[;&|\n])\s*['"]?(?:\.|[^\s;&|'"]*/)""")
+
+
+def _draft_run(cmd, ctx):
+    """T-6668: python in this command runs or imports a draft (a script path, -m or an import name resolved in its run
+    folder or in the folder `cd` reaches) that names Sampo's modules and sits in a draft folder: written by an earlier
+    command, it is code now. '' when none."""
+    heredoc_units, rest, starters, _ = _python_units(cmd, loose=True)
+    c_units, shell, c_starters = _python_c_units("\n".join(rest))
+    units = heredoc_units + c_units
+    folders = {ctx.cwd}
+    lone = _lone_cd(cmd, ctx.cwd)
+    if lone:
+        folders.add(lone)
+    for starter in starters + c_starters:
+        r = _run_dir(starter, ctx.cwd)
+        if r:
+            folders.add(r)
+    folders = {f for f in folders if f}
+    names, paths = set(), set()
+    for code in units:
+        names |= set(re.findall(r"\b(?:import|from)\s+([A-Za-z_]\w*)", code))
+        # T-6668 review (adversary): a module named by a string loads the same file: import_module('x'), __import__('x'),
+        # run_module('x'); a dotted name's first part is its folder's file, as with import
+        names |= set(re.findall(r"""['"]([A-Za-z_]\w*)(?:\.\w+)*['"]""", code))
+    text = "\n".join([shell] + starters)
+    for m in re.finditer(r"\bpython[0-9.]*\b[^\n;&|]*?\s-m\s+([A-Za-z_][\w.]*)", text):
+        names.add(m.group(1).split(".")[0])
+    for m in re.finditer(r"\bpython[0-9.]*\b(?:\s+-\S+)*\s+([^\s;&|()<>'\"=-][^\s;&|()<>'\"]*)", text):
+        paths.add(m.group(1))
+    drafts = _draft_folders(ctx)
+
+    def sampo_draft(p):
+        real = os.path.realpath(p)  # a symlink is judged by its target, which must itself be a draft
+        if not os.path.isfile(real) or not any(_strictly_under(real, d) for d in drafts):
+            return False
+        try:
+            with open(real, encoding="utf-8", errors="replace") as f:
+                text = f.read(_DRAFT_READ_LIMIT + 1)
+        except OSError:
+            return False
+        # T-6668 review (adversary): python reads the whole file, so a draft past the cap is refused, not read in part
+        return len(text) > _DRAFT_READ_LIMIT or bool(_FM_INTERNALS.search(_nfkc(text)))
+
+    def draft_dir(d):
+        # T-6668 review (adversary): python loads every .py in a folder it imports from or collects (PYTHONPATH=dir,
+        # sys.path.insert, pytest DIR, the run folder): each is judged as a draft. Only a draft folder or one inside it is
+        # walked; past _DRAFT_DIR_LIMIT entries the folder is refused unread.
+        real = os.path.realpath(d)
+        if not any(_under(real, x) for x in drafts):
+            return ""
+        seen = 0
+        for root, dirs, files in os.walk(real):
+            seen += len(dirs) + len(files)
+            if seen > _DRAFT_DIR_LIMIT:
+                return f"python loads the folder {os.path.basename(real)}, which holds more than {_DRAFT_DIR_LIMIT} entries"
+            for n in files:
+                if n.endswith(".py") and sampo_draft(os.path.join(root, n)):
+                    return f"python loads the draft {n}, which names Sampo's modules"
+        return ""
+    for r in folders:
+        for p in [os.path.join(r, n + ".py") for n in names] + [os.path.join(r, os.path.expanduser(q)) for q in paths]:
+            if sampo_draft(p):
+                return f"python runs or imports the draft {os.path.basename(p)}, which names Sampo's modules"
+        # T-6668 review (adversary): a script run from a draft folder puts that folder on sys.path, so its other modules
+        # load the draft by name; draft_dir walks only a folder inside a draft folder
+        for q in paths:
+            p = os.path.join(r, os.path.expanduser(q))
+            if os.path.isfile(p) and (why := draft_dir(os.path.dirname(os.path.realpath(p)))):
+                return why
+    # T-6668 review (adversary): python reads a draft by any spelling of its path: exec(open('…')), a quoted path (with
+    # spaces too), runpy.run_path, a relative name after a cd on another line. Each segment that runs python is scanned
+    # for its words and quoted text, in the folders a cd in the command reaches; a cat or echo in another segment is not.
+    # Segments split at && || and newlines only: a `;` inside python -c code stays in its segment.
+    where = None
+    for seg in re.split(r"&&|\|\||\n", cmd):
+        runner = _DRAFT_RUNNER.search(seg)
+        if not (_INTERP.search(seg) or runner):
+            continue
+        where = where or _cd_union(cmd, ctx)
+        quoted = re.findall(r"'([^'\n]*)'", seg) + re.findall(r"\"([^\"\n]*)\"", seg)  # nested quotes each count
+        for word in re.findall(r"[^\s'\"();&|<>=,]+", seg) + quoted:
+            for r in where:
+                p = os.path.join(r, os.path.expanduser(word))
+                if os.path.isfile(p) and sampo_draft(p):  # one stat for the usual word that names no file
+                    return f"python runs or imports the draft {os.path.basename(p)}, which names Sampo's modules"
+                # PYTHONPATH=dir, sys.path.insert(0, 'dir'), pytest dir, python dir: a folder python loads from is walked;
+                # a folder only named (listdir, open) is not (T-6668 review, edge)
+                loads = runner or "PYTHONPATH" in seg or "sys.path" in seg or re.search(
+                    rf"\bpython[0-9.]*\s+(?:-\S+\s+)*['\"]?{re.escape(word)}['\"]?(?:\s|$)", seg)
+                if loads and os.path.isdir(p) and (why := draft_dir(p)):
+                    return why
+        if runner:  # a runner with no folder named collects the folder it runs in
+            for r in where:
+                if why := draft_dir(r):
+                    return why
+    # T-6668 review (adversary): a draft run by its own path, with no python word, runs as a program: its shebang loads
+    # it. A command split at ; && || and newlines whose first word is a path is judged as a draft in the folders a cd reaches.
+    for seg in re.split(r"&&|\|\||[;&|\n]", cmd):
+        words = seg.split()
+        if not words or not ("/" in words[0] or words[0].startswith(".")):
+            continue
+        where = where or _cd_union(cmd, ctx)
+        for r in where:
+            if sampo_draft(os.path.join(r, os.path.expanduser(words[0].strip("'\"")))):
+                return f"the shell runs the draft {os.path.basename(words[0])}, which names Sampo's modules"
+    return ""
 
 
 def _cd_to(d, target, cwd):
@@ -5298,6 +5491,16 @@ def _cd_to(d, target, cwd):
             return None
         target = cwd + target[2:]
     return target if os.path.isabs(target) else os.path.join(d, target) if d else None
+
+
+def _lone_cd(text, cwd):
+    """T-3911: the folder a command's only cd reaches, when that cd leads the command (`cd DIR; python…` or
+    `cd DIR && python…`) and DIR is a folder now; None otherwise. Python after it runs there."""
+    m = re.match(r"\s*cd\s+([\w./~@+:=,-]+)\s*(?:;|&&)", text)
+    if not m or "$'" in text or _cds(text) != 1:
+        return None
+    d = _cd_to(cwd, os.path.expanduser(m.group(1)), cwd)
+    return d if d and os.path.isdir(d) else None
 
 
 def _run_dir(starter, cwd):
@@ -5417,6 +5620,8 @@ def _drives_fm(cmd, cwd=None, cache=None, inline=None):
     for code, run in zip(units + c_units, runs):
         if not _FM_INTERNALS.search(ntext := _nfkc(code)) and not _IMPORT_CALL_TEXT.search(ntext):
             continue
+        if run is None and moved and (lone := _lone_cd(text, cwd)) and not _FM_MUTATORS.search(ntext):
+            run = lone  # T-3911: a leading cd to a folder that exists is python's run folder; the code calls no writer
         try:
             tree = ast.parse(code)
         except (SyntaxError, ValueError, RecursionError, MemoryError):
@@ -5444,7 +5649,8 @@ def _drives_fm(cmd, cwd=None, cache=None, inline=None):
             # index read runs unjudged: a folder, .py, .pyc or extension module by that name
             if run is None:
                 return ("python's run folder is unknown (a cd outside its own `cd DIR && python` chain), so its Sampo "
-                        "import may load another tree")
+                        "import may load another tree (python3 -I ignores the run folder, or run it after a plain "
+                        "`cd DIR && python`)")  # T-3911: the hint names the way out
             if os.path.realpath(run) != os.path.realpath(lib):
                 try:
                     here = os.listdir(run)
@@ -5471,10 +5677,11 @@ def _drives_fm(cmd, cwd=None, cache=None, inline=None):
         # review (T-0286): python - (and -c) imports from its folder first — a json.py there runs
         if modules and run is None:
             return ("python's run folder is unknown (a cd outside its own `cd DIR && python` chain), so an import may "
-                    "load a file there")
+                    "load a file there (python3 -I ignores the run folder)")
         shadow = [m for m in modules for x in (".py", "") if os.path.exists(os.path.join(run, m.split(".")[0] + x))]
-        if modules and shadow:
-            return f"python's run folder holds a file named like its import ({_ident(shadow[0])})"
+        if modules and shadow:  # T-3911: the hint names the way out when the run folder is what makes it refuse
+            return (f"python's run folder holds a file named like its import ({_ident(shadow[0])}): python3 -I ignores "
+                    "the run folder")
         fm_from = [n for n in ast.walk(tree) if isinstance(n, ast.ImportFrom)
                    and (n.module or "").startswith(FM_MODULE_PREFIXES)]
         fm_import = [a for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names
@@ -7188,21 +7395,38 @@ def _interpreter_writes(cmd, ctx):
     Coarse on purpose: a script that names a protected path and writes anything is treated as writing it. Code that
     imports Sampo's modules and calls their writers bypasses fm (the only state writer): that needs core, i.e. the
     user's yes, rather than never-authorizable state-direct, because the text match can't tell code from test data."""
-    if not _INTERP.search(_mask_fm(_drop_data_heredocs(cmd), ctx)):
+    # T-3610: a file python loads by itself (sitecustomize, conftest…) runs wherever a later run reaches it: its write
+    # is refused when its text names Sampo's modules, run in this command or not (T-6668: a copy onto one always)
+    if _AUTOLOAD_COPY.search(cmd) or (_AUTOLOAD_NAME.search(cmd) and _FM_INTERNALS.search(_nfkc(cmd))):
+        return [("core", "interpreter code driving Sampo's modules: a file python loads by itself (sitecustomize.py, "
+                         "conftest.py…) names them (use the fm CLI)")]
+    if why := _shell_runs_draft(cmd, ctx):
+        return [("core", f"interpreter code driving Sampo's modules: {why} (use the fm CLI; to edit a Sampo source file "
+                         "whose text names its modules, use the Edit or Write tool)")]
+    masked_cmd = _mask_fm(_drop_data_heredocs(cmd), ctx)
+    # T-6668 review (adversary): a test runner (pytest, tox, nox, uv run) loads a draft as python does, and a heredoc the
+    # command writes and runs by pytest is code: a runner-only command gets the draft checks and no interpreter checks
+    runner_only = not _INTERP.search(masked_cmd)
+    if runner_only and not _DRAFT_RUNNER.search(masked_cmd) and not _PATH_FIRST.search(masked_cmd):
         return []
     state = ctx.state_dir or (os.path.join(ctx.foreman_home, "state") if ctx.foreman_home else None)
-    if why := _drives_fm(_drop_data_heredocs(cmd, only=lambda line: _writes_unrun_source(line, cmd, ctx)
-                                             or _writes_unrun_draft(line, cmd, ctx)), ctx.cwd,
-                         cache=os.path.join(state, "ward-index") if state and os.path.isdir(state) else None,
-                         inline=getattr(ctx, "index_inline", None)):
+    if why := _draft_run(cmd, ctx) or _drives_fm(
+            _drop_data_heredocs(cmd, only=lambda line: _writes_unrun_source(line, cmd, ctx)
+                                or _writes_unrun_draft(line, cmd, ctx)), ctx.cwd,
+            cache=os.path.join(state, "ward-index") if state and os.path.isdir(state) else None,
+            inline=getattr(ctx, "index_inline", None)):
         # T-0740: 9 repeats in a day; T-0934: `cd DIR; python3 - <<EOF` is refused only because of the `;`. T-1171: 12
         # of 31 refusals in four days wrote a test with cat <<EOF and ran the tests in the same command
+        # T-6668: the hint that the write alone is data only when the write alone is data (a draft the command writes)
+        alone = not _FM_INTERNALS.search(_nfkc(_drop_data_heredocs(cmd, only=lambda line: True)))  # the write is data
         return [("core", f"interpreter code driving Sampo's modules: {why} (use the fm CLI; to edit a Sampo source file "
                          "whose text names its modules, use the Edit or Write tool"
                          + ("; chain the cd with && instead of ;, or pass the path" if re.search(r"\bcd\s+[^\n;&|]+;", cmd)
                             else "")
                          + ("; write the file in one command and run it in the next: the write alone is data"
-                            if re.search(r"\b(?:cat\s*>>?|tee\b)[^\n]*<<", cmd) else "") + ")")]
+                            if alone and re.search(r"\b(?:cat\s*>>?|tee\b)[^\n]*<<", cmd) else "") + ")")]
+    if runner_only:
+        return []
     code = _interp_code(cmd)
     # T-0150/T-0155: a backtick runs code unless every interpreter here treats it as text (markdown in a Python heredoc)
     ticks = "`" in code and any(not _TEXT_TICKS.match(m.group(1)) for m in _INTERP.finditer(cmd))
@@ -9578,7 +9802,9 @@ def _writes_nothing(x, cwds):
         i = 0  # -b reads cookies (a string or a jar it only reads; -c is the jar it writes)
         while i < len(args):
             w, v = args[i], args[i + 1] if i + 1 < len(args) else ""
-            if w in ("-H", "--header", "-A", "--user-agent", "-X", "--request", "-b", "--cookie") or \
+            # T-3722: a request body, its user and its retry count are sent, never written: their value is skipped too
+            if w in ("-H", "--header", "-A", "--user-agent", "-X", "--request", "-b", "--cookie", "-d", "--data",
+                     "--data-raw", "--data-binary", "--data-urlencode", "--json", "-u", "--user", "--retry") or \
                     w in ("-w", "--write-out") and "%output{" not in v or w in ("-o", "--output") and v == "/dev/null" \
                     or _CURL_TIMES.fullmatch(w) and re.fullmatch(r"\d+(?:\.\d+)?", v):
                 i += 2
@@ -14077,9 +14303,21 @@ _FM_WORD = lazy(r"(?<![\w.-])" + FM_NAME_RE + r"(?![\w.-])")
 _FM_SUBST = r"(?:\$\(|`)[^)`]*?(?<![\w.-])" + FM_NAME_RE + r"(?![\w.-])"  # $(command -v sampo), `which fm`
 
 
+def _py_c_blank(text):
+    """T-4955: the literal code of `python -c 'CODE'` blanked, only in a command that is a lone echo or printf: its
+    output is printed, never run, so a sampo name in python's code is no command word. Anywhere else (or with a
+    separator after the echo) the text is judged as it is: python's printed output may be a command the shell runs."""
+    masked = re.sub(r"(\bpython[0-9.]*(?:\s+-[A-Za-z]+)*\s+-c\s+)(?:'[^']*'|\"[^\"]*\")", r"\1''", text)
+    if re.match(r"\s*(?:echo|printf)\b", masked) and not re.search(r"[;&|\n]", masked):
+        return masked
+    return text
+
+
 def _fm_by_subst(text, word, shell):
     """T-3600: a computed command word is sampo's: `text` (its words) holds a substitution naming sampo, or the word is a
     variable the line sets from one (S=$(command -v sampo); $S)."""
+    # T-4955: python -c code is data for python, judged as its own command; its literal is no word the shell fills in
+    text, shell = _py_c_blank(text), _py_c_blank(shell)
     m = re.match(r"\$\{?(\w+)", word)
     return bool(re.search(_FM_SUBST, text) or m and re.search(rf"(?<![\w$]){m[1]}=[\"']?" + _FM_SUBST, shell))
 
@@ -14417,6 +14655,7 @@ def _fm_named_elsewhere(shell, cmds):
     """T-3600 review: the line names sampo more often than it runs it (read C <<< 'sampo serve', f sampo serve, a
     string): a command word the shell fills in there may be sampo, with a verb the guard can't read. T-4922: not a
     sampo word that is a grep or rg pattern (_fm_pattern_texts), text to find, not a command the line can fill in."""
+    shell = _py_c_blank(shell)  # T-4955: python -c code is judged as python's, not as words the line fills in
     for prog, text in _fm_pattern_texts(cmds):
         # the text as written, in the words after the grep that starts a command: a pattern quoted in pieces
         # ('s''ampo') stays counted, and so does a sampo word in a string the line holds

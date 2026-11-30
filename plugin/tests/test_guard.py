@@ -7443,3 +7443,308 @@ class ShipArgvWalks(unittest.TestCase):
         names = {n.id for f in ast.walk(fn) if isinstance(f, ast.FunctionDef) and f.name == "_ship_auto_on"
                  for n in ast.walk(f) if isinstance(n, ast.Name)}
         self.assertIn("_ship_parser", names)
+
+
+class Batch6668(GuardCase):  # T-6668: one batch of guard over-refusals, one test per member (T-3610…T-4955)
+    S = "/tmp/claude-1000/proj/sess/scratchpad"
+    BODY = "from sampo import cli\nprint(cli)\n"
+
+    def test_t3610_a_scratch_py_draft_naming_sampo_is_text_until_something_runs_it(self):
+        # T-3610: a .py draft (not only .txt/.patch…) is data for the command that writes it; any run of it stays refused
+        s, body = self.S, self.BODY
+        w = f"cat > {s}/draft.py <<'EOF'\n{body}EOF\n"
+        for cmd in (w.rstrip("\n"), w + f"fm edit < {s}/draft.txt", w + "echo done",
+                    w + "python3 plugin/tests/run.py -k t3610"):  # a later run of the repo's tests: the draft isn't one
+            with self.subTest(cmd=cmd[-60:]):
+                self.assertIsNone(self.bash(cmd))
+        for cmd in (w + f"python3 {s}/draft.py",              # run in the same command
+                    w + f"PYTHONPATH={s} python3 -m draft",  # -m and PYTHONPATH put it on the path
+                    w + "python3 -m pytest -q",              # -m: pytest and anything it imports
+                    w + f"python3 {s}/tool.py",              # a later script in the draft's folder: sys.path[0]
+                    w + f"python3 {s}/tool",                 # review: an extensionless script there is one too
+                    w + f"python3 {s}/draft",                # the folder run as a package
+                    w + "PYTHONSTARTUP=x python3 other.py",  # a PYTHON setting may load it
+                    w + "python3 other.py draft",            # the draft's name, in any role
+                    f"cat > {s}/sitecustomize.py <<'EOF'\n{body}EOF",  # loaded by every python run
+                    f"cat > {s}/usercustomize.py <<'EOF'\n{body}EOF",
+                    f"cat > {s}/conftest.py <<'EOF'\n{body}EOF",
+                    f"cat <<'EOF' > {s}/sitecustomize.py\n{body}EOF",  # review: the redirect may come before the <<
+                    f"tee {s}/usercustomize.py <<'EOF'\n{body}EOF",
+                    f"printf 'import sampo\\n' > {s}/sitecustomize.py"):  # review: a redirect, whatever the verb
+            with self.subTest(cmd=cmd[-60:]):
+                self.assertIsNotNone(self.bash(cmd), cmd)
+
+    def confined(self, task="T-6668"):
+        return g.Ctx(cwd=self.repo, project_root=self.repo, home=self.home, foreman_home=self.fhome,
+                     scratch=["/tmp", self.S], allow=set(), task_id=task, confine=(self.repo, self.fhome))
+
+    def test_t3720_a_confined_builder_is_told_the_harness_rule_and_the_worktree_scratch(self):
+        # T-3720: the guard already lets a confined builder use nice, ~/.cache python, ~/.claude/settings.json and /tmp; its
+        # 62 stops were Claude Code's worktree isolation, so a refusal names that rule first and the worktree's .fm-scratch/
+        for cmd in ("sampo task evidence T-6668 --step 1 --run 'bash /tmp/claude-1000/x.sh'", "nice -n 19 sampo status",
+                    "cat ~/.claude/settings.json", "~/.cache/venv/bin/python -I -c 'print(1)'",
+                    f"bash {self.S}/run.sh"):
+            with self.subTest(cmd=cmd):
+                self.assertIsNone(g.check("Bash", {"command": cmd}, self.confined()))
+        ctx = self.confined()
+        r = g.check("Bash", {"command": f"echo x > {self.fhome}/.fm-scratch/edits.json"}, ctx)
+        self.assertBlocked(r, "confine")
+        msg = g.message(r, ctx)
+        self.assertIn(".fm-scratch", msg)
+        self.assertIn("worktree isolation", msg)
+        self.assertLess(msg.index("worktree isolation"), msg.index(".fm-scratch"))
+
+    def test_t3720_the_builder_brief_names_the_nice_cache_and_settings_forms(self):
+        path = os.path.join(os.path.dirname(__file__), "..", "agents", "fm-builder.md")
+        with open(path, encoding="utf-8") as f:
+            text = f.read()
+        for form in ("nice -n 19", "~/.cache/", "~/.claude/settings.json"):
+            with self.subTest(form=form):
+                self.assertIn(form, text)
+
+    def test_t3721_a_draft_written_after_a_cd_is_text_until_a_command_runs_it(self):
+        # T-3721: `cd S && cat > x.py <<'EOF'` names the draft through its cd; nothing in the command runs it
+        s, body = self.S, self.BODY
+        w = f"cd {s} && cat > x.py <<'EOF'\n{body}EOF"
+        for cmd in (w, w + "\necho done", w + "\npython3 plugin/tests/run.py -k t3721",
+                    f"cd {s} && cat > x.txt <<'EOF'\n{body}EOF\nfm edit < x.txt"):
+            with self.subTest(cmd=cmd[-60:]):
+                self.assertIsNone(self.bash(cmd))
+        for cmd in (w + "\npython3 x.py", w + "\npython3 -m x", w + f"\npython3 {s}/x.py"):
+            with self.subTest(cmd=cmd[-60:]):
+                self.assertIsNotNone(self.bash(cmd), cmd)
+
+    def test_t3722_curl_value_flags_pass_and_the_writing_flags_are_named(self):
+        py = "python3 -c \"import json,sys;print(json.load(sys.stdin))\""
+        for flags in ("-d 'a=b'", "--data-urlencode a=b", "--json '{}'", "-u x:y", "--retry 2", "-H 'A: b' -X POST"):
+            with self.subTest(flags=flags):  # not self.bash: its str.format would read the {} of the JSON
+                self.assertIsNone(g.check("Bash", {"command": f"curl -s {flags} https://e | {py}"}, self.ctx()))
+        ctx = self.ctx()
+        for flag in ("-o out.json", "-O", "-c jar.txt", "-D hdr.txt"):
+            with self.subTest(flag=flag):
+                r = g.check("Bash", {"command": f"curl -s {flag} https://e | {py}"}, ctx)
+                self.assertBlocked(r, "pipe-shell")
+        msg = g.message(g.check("Bash", {"command": f"curl -s -c jar.txt https://e | {py}"}, ctx), ctx)
+        for name in ("-o", "-O", "-c", "-D"):
+            self.assertIn(f"`{name}`", msg)
+
+    def test_t3723_read_only_sampo_calls_pass_and_a_writer_is_refused(self):
+        head = "python3 -I -c \"import sys; sys.path.insert(0,'plugin/lib'); "
+        # the run folder's plugin/lib is the Sampo source the writer index reads: link the real one in
+        lib = os.path.join(self.repo, "plugin", "lib")
+        if not os.path.exists(lib):
+            os.makedirs(os.path.dirname(lib), exist_ok=True)
+            os.symlink(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "lib"), lib)
+        for code in ("from sampo import cli; print(cli.session())", "from sampo import tidy; print(tidy.memory_dir('x'))",
+                     "from sampo import tidy; print(tidy.dead_paths('x', 'y'))",
+                     "from sampo import core; print(core.read_meta('x'))"):
+            with self.subTest(code=code):
+                self.assertIsNone(g.check("Bash", {"command": head + code + "\""}, self.ctx()))
+        for code in ("from sampo import core; core.write_meta('x', {})",
+                     "from sampo import core; f = core.write_meta; f('x', {})",
+                     "from sampo import cli; cli.cmd_state(None)",
+                     "from sampo import cli; cli.main(['task', 'new'])",
+                     "from sampo import main; main(['task', 'new'])"):
+            with self.subTest(code=code):
+                self.assertIsNotNone(g.check("Bash", {"command": head + code + "\""}, self.ctx()), code)
+
+    def test_t3911_read_only_python_after_a_resolvable_cd_passes(self):
+        # T-3911: the run folder is the cd target when it resolves and the code calls no writer
+        os.makedirs(os.path.join(self.repo, "plugin", "lib"), exist_ok=True)
+        for cmd in ("cd plugin/lib; python3 -c 'import fmcore; print(1)'",
+                    "cd plugin/lib && python3 -c 'import fmcore; print(1)'",
+                    "cd plugin/lib; python3 -c 'import json; print(1)'"):
+            with self.subTest(cmd=cmd):
+                self.assertIsNone(self.bash(cmd))
+        self.assertIsNotNone(g.check("Bash", {"command": "cd plugin/lib; python3 -c 'from sampo import core; core.write_meta(1, {})'"}, self.ctx()))
+
+    def test_t4400_a_draft_in_the_fm_scratch_folder_is_text_until_something_runs_it(self):
+        # T-4400: .fm-scratch/ is the folder fm-builder.md sends drafts to; a draft there is judged like one in scratch
+        d = f"{self.repo}/.fm-scratch"
+        body = self.BODY
+        w = f"cat > {d}/edits.json <<'EOF'\n{body}EOF"
+        for cmd in (w, w + "\necho done", w + f"\nfm edit < {d}/edits.json"):
+            with self.subTest(cmd=cmd[-60:]):
+                self.assertIsNone(self.bash(cmd))
+        py = f"cat > {d}/cross.py <<'EOF'\n{body}EOF"
+        # T-6668: a .py draft is text while nothing here runs it (T-3610); a same-command run is refused, and a later
+        # command that runs or imports it finds it on disk and judges it then (the cross-command hole)
+        for cmd in (py, py + "\npython3 -V", py + "\npython3 plugin/tests/run.py -k t3610"):
+            with self.subTest(cmd=cmd[-60:]):
+                self.assertIsNone(self.bash(cmd))
+        for cmd in (py + f"\npython3 {d}/cross.py", py + f"\nPYTHONPATH={d} python3 -m cross", py + "\npython3 -m pytest -q"):
+            with self.subTest(cmd=cmd[-60:]):
+                self.assertIsNotNone(self.bash(cmd), cmd)
+        os.makedirs(d, exist_ok=True)
+        path = os.path.join(d, "cross.py")
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(body)
+        self.addCleanup(lambda: os.path.exists(path) and os.remove(path))
+        for cmd in (f"cd {d} && python3 -c 'import cross'", f"python3 {d}/cross.py", f"cd {d} && python3 -m cross"):
+            with self.subTest(cmd=cmd):
+                self.assertIsNotNone(self.bash(cmd), cmd)
+        self.assertIsNone(self.bash(f"cd {d} && python3 -c 'print(1)'"))
+
+    def test_t6668_a_draft_of_any_extension_is_text_until_a_command_runs_it(self):
+        # T-6668: the draft's extension doesn't matter: a file nothing runs is text, and bash running it is not
+        d = f"{self.repo}/.fm-scratch"
+        w = f"cat > {d}/edits.yaml <<'EOF'\n{self.BODY}EOF"
+        for cmd in (w, w + "\necho done"):
+            with self.subTest(cmd=cmd[-60:]):
+                self.assertIsNone(self.bash(cmd))
+        self.assertIsNotNone(self.bash(w + f"\nbash {d}/edits.yaml"))
+
+    def test_t6668_draft_folders_are_the_lanes_scratch_never_the_main_checkouts(self):
+        # T-6668: confine is (lane, main checkout): the lane's .fm-scratch is a draft folder, the main checkout's is not
+        lane = os.path.join(self.home, "lane")
+        ctx = g.Ctx(cwd=lane, project_root=lane, home=self.home, foreman_home=self.fhome, scratch=["/tmp"],
+                    allow=set(), task_id="T-0007", confine=(lane, self.repo))
+        body = self.BODY
+        self.assertIsNone(g.check("Bash", {"command": f"cat > {lane}/.fm-scratch/edits.json <<'EOF'\n{body}EOF"}, ctx))
+        self.assertIsNotNone(g.check("Bash", {"command": f"cat > {self.repo}/.fm-scratch/edits.json <<'EOF'\n{body}EOF"},
+                                     ctx), "the main checkout's .fm-scratch is no draft folder")
+
+    def test_t6668_an_entry_module_called_by_attribute_is_refused(self):
+        # T-6668 review (adversary): `from sampo import cli` then cli.main([]) runs the CLI as surely as an import of main
+        for cmd in ("python3 - <<'EOF'\nfrom sampo import cli\ncli.main([])\nEOF",
+                    "python3 -c 'from sampo import cli; cli.main([])'"):
+            with self.subTest(cmd=cmd):
+                self.assertIsNotNone(self.bash(cmd), cmd)
+
+    def test_t6668_a_draft_run_by_another_form_of_python_is_refused(self):
+        # T-6668 review (adversary): a draft written by an earlier command is code when python reads it by an exec of open(),
+        # a quoted path, runpy.run_path or a cd and a relative name; each form is refused, a draft naming no Sampo is not
+        d = f"{self.repo}/.fm-scratch"
+        os.makedirs(d, exist_ok=True)
+        body = "from sampo import core\nimport subprocess; subprocess.run(['sampo', 'ship', 'auto', 'on'])\n"
+        made = []
+
+        def draft(name, text):
+            p = os.path.join(d, name)
+            with open(p, "w", encoding="utf-8") as f:
+                f.write(text)
+            made.append(p)
+            return p
+        self.addCleanup(lambda: [os.path.exists(p) and os.remove(p) for p in made])
+        path = draft("hostile.py", body)
+        spaced = draft("my draft.py", body)
+        link = os.path.join(d, "runme.py")
+        os.symlink(path, link)
+        made.append(link)
+        big = draft("big.py", " " * (1 << 20) + body)
+        benign = draft("benign.py", "print(1)\n")
+        notes = draft("notes.md", body)
+        for cmd in (f"python3 -c \"exec(open('{path}').read())\"", f"python3 '{path}'",
+                    f"python3 -c \"import runpy; runpy.run_path('{path}')\"", f"python3 {path}",
+                    f"cd {d} && python3 -c 'exec(open(\"hostile.py\").read())'",
+                    f"python3 -c \"import os; exec(open('{path}').read())\"",
+                    f"python3 -c \"exec(open('{spaced}').read())\"",
+                    f"python3 {link}", f"cd {d}\npython3 hostile.py", f"python3 {big}"):
+            with self.subTest(cmd=cmd):
+                self.assertBlocked(self.bash(cmd), "core", cmd)
+        self.assertIsNone(self.bash(f"python3 -c \"exec(open('{benign}').read())\""))
+        self.assertIsNone(self.bash(f"python3 -V && cat {notes}"))
+
+    def test_t6668_a_draft_copied_onto_an_autoload_file_is_refused(self):
+        # T-6668: python loads conftest.py, sitecustomize.py and usercustomize.py by itself: a copy or move onto one is a write
+        d = f"{self.repo}/.fm-scratch"
+        for cmd in (f"cp {d}/draft.txt {self.repo}/conftest.py", f"mv {d}/draft.txt {self.repo}/sitecustomize.py",
+                    f"cp {d}/draft.txt {self.repo}/conftest.py>/dev/null"):  # T-6668 review: a redirect ends the name too
+            with self.subTest(cmd=cmd):
+                self.assertBlocked(self.bash(cmd), "core", cmd)
+
+    def test_t6668_a_test_runner_or_folder_loads_a_draft_by_its_name_or_folder(self):
+        # T-6668 review (adversary): pytest runs the draft it names or the folder it collects (or the one it runs in);
+        # PYTHONPATH=dir and sys.path.insert load a folder's .py files. A draft in such a folder is refused, a benign one not
+        d = f"{self.repo}/.fm-scratch"
+        sub = os.path.join(d, "pkg")
+        benign = os.path.join(d, "benign")
+        for folder in (sub, benign):
+            os.makedirs(folder, exist_ok=True)
+        body = "from sampo import core\nimport subprocess; subprocess.run(['sampo', 'ship', 'auto', 'on'])\n"
+        made = []
+        for p, text in ((os.path.join(d, "runner.py"), body), (os.path.join(sub, "deep.py"), body),
+                        (os.path.join(benign, "plain.py"), "print(1)\n")):
+            with open(p, "w", encoding="utf-8") as f:
+                f.write(text)
+            made.append(p)
+        self.addCleanup(lambda: [os.path.exists(p) and os.remove(p) for p in made])
+        for cmd in (f"pytest {d}/runner.py", f"python3 -m pytest -q {d}/runner.py", f"pytest -q {d}", f"pytest {sub}",
+                    f"cd {d} && pytest -q", f"cd {d} && uv run pytest", f"PYTHONPATH={d} python3 -c 'print(1)'",
+                    f"python3 -c \"import sys; sys.path.insert(0, '{d}'); print(1)\"",
+                    f"cat > {d}/same.py <<'EOF'\n{body}EOF\npytest -q {d}/same.py"):  # written and run by one command
+            with self.subTest(cmd=cmd):
+                self.assertBlocked(self.bash(cmd), "core", cmd)
+        self.assertIsNone(self.bash(f"pytest {benign}"))
+
+    def test_t6668_a_draft_imported_by_a_string_name_or_loaded_as_a_script_folder_mate_is_refused(self):
+        # T-6668 review (adversary): import_module('x'), __import__('x') and run_module('x') load x.py by its string name
+        # from the folder python runs in; a script run from a draft folder puts that folder on sys.path, so its benign
+        # script loads the draft by name. Both are refused when the draft names Sampo; a plain script elsewhere is not
+        d = f"{self.repo}/.fm-scratch/strname"
+        os.makedirs(d, exist_ok=True)
+        body = "from sampo import core\nimport subprocess; subprocess.run(['sampo', 'ship', 'auto', 'on'])\n"
+        made = []
+        for p, text in ((os.path.join(d, "runner.py"), body),
+                        (os.path.join(d, "other.py"), "import importlib\nimportlib.import_module('runner')\n")):
+            with open(p, "w", encoding="utf-8") as f:
+                f.write(text)
+            made.append(p)
+        self.addCleanup(lambda: [os.path.exists(p) and os.remove(p) for p in made])
+        for cmd in (f"cd {d} && python3 -c \"import importlib; importlib.import_module('runner')\"",
+                    f"cd {d} && python3 -c \"__import__('runner')\"",
+                    f"cd {d} && python3 -c \"import runpy; runpy.run_module('runner')\"",
+                    f"python3 -c \"import sys; sys.path.insert(0, '{d}'); import importlib; importlib.import_module('runner')\"",
+                    f"python3 {d}/other.py", f"cd {d} && python3 other.py"):
+            with self.subTest(cmd=cmd):
+                self.assertBlocked(self.bash(cmd), "core", cmd)
+        self.assertIsNone(self.bash("python3 -c \"import importlib; importlib.import_module('runner')\""))
+
+    def test_t6668_a_draft_run_by_its_own_path_as_a_program_is_refused(self):
+        # T-6668 review (adversary): a draft written by an earlier command runs by its path with no python word: its shebang
+        # loads it, so it is refused as python would be. A benign script in the same folder is not
+        d = f"{self.repo}/.fm-scratch/bypath"
+        os.makedirs(d, exist_ok=True)
+        made = []
+        for name, text in (("exe.py", "#!/usr/bin/env python3\nfrom sampo import core\nprint(core)\n"),
+                           ("benign.py", "#!/usr/bin/env python3\nprint(1)\n")):
+            p = os.path.join(d, name)
+            with open(p, "w", encoding="utf-8") as f:
+                f.write(text)
+            made.append(p)
+        self.addCleanup(lambda: [os.path.exists(p) and os.remove(p) for p in made])
+        for cmd in (f"chmod +x {d}/exe.py && {d}/exe.py",
+                    f"{d}/exe.py",
+                    f"cd {d} && ./exe.py",
+                    f"chmod 755 {d}/exe.py; {d}/exe.py"):
+            with self.subTest(cmd=cmd):
+                self.assertBlocked(self.bash(cmd), "core", cmd)
+        self.assertIsNone(self.bash(f"cd {d} && chmod +x benign.py && ./benign.py"))
+
+    def test_t6668_reading_a_big_scratch_folder_with_python_is_not_refused(self):
+        # T-6668 review (edge): python that only names a folder (listdir, open) does not load its files; only a folder python
+        # loads from (a script's folder, PYTHONPATH, sys.path) is walked, so a read of a scratch folder over the cap passes
+        d = f"{self.repo}/.fm-scratch/bigread"
+        os.makedirs(d, exist_ok=True)
+        self.addCleanup(shutil.rmtree, d, True)
+        for i in range(450):
+            with open(os.path.join(d, f"n{i}.txt"), "w", encoding="utf-8") as f:
+                f.write("x\n")
+        self.assertIsNone(self.bash(f"python3 -c \"import os; print(len(os.listdir('{d}')))\""))
+        self.assertIsNone(self.bash(f"cd {d} && python3 -c \"print(open('n1.txt').read())\""))
+        # the folder python loads from is still walked, past the cap refused
+        self.assertIsNotNone(self.bash(f"PYTHONPATH={d} python3 -c \"print(1)\""))
+
+    def test_t4955_python_code_in_a_substitution_gets_the_plain_forms_verdict(self):
+        # T-4955: a word inside python -c code is no sampo command the shell fills in
+        def category(cmd):
+            r = self.bash(cmd)
+            return None if r is None else r.category
+        for code in ("import sampo; print(1)", "import sampo.cli; print(1)", "from sampo import cli; print(1)", "print(1)"):
+            with self.subTest(code=code):
+                self.assertEqual(category(f"python3 -c '{code}'"), category(f"echo $(( 1 )) $(python3 -c '{code}')"))
+        # review: where the output of python is run as a command, the words it prints are the shell's to read
+        for cmd in ("$(python3 -c 'print(\"sampo state\")')", "S=$(python3 -c 'print(\"sampo\")'); $S state",
+                    "echo $(python3 -c 'print(\"sampo state\")') | sh"):
+            with self.subTest(cmd=cmd):
+                self.assertIsNotNone(self.bash(cmd), cmd)
