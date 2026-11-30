@@ -2025,7 +2025,7 @@ def hold_jobs():
     """T-5465: how many lanes' holds run at once (SAMPO_HOLD_JOBS, default 4, 1 to 16). Each is a few git and replay
     subprocesses (about 20 s a lane on Sampo's own tree), so threads overlap them; 55 lanes one by one took about 18 min."""
     try:
-        return min(16, max(1, int(os.environ.get(HOLD_JOBS_ENV) or 4)))
+        return min(16, max(1, int(c.env_get(HOLD_JOBS_ENV) or 4)))
     except ValueError:
         return 4
 
@@ -4157,7 +4157,7 @@ def _ship_env(grant, head=""):
     environment: a task's grant gets none, the standing grant gets the one."""
     env = dict(os.environ, FOREMAN_SHIP_AT=head) if head else dict(os.environ)
     env.pop(c.LAND_SHIP_ENV, None)
-    env.pop("SAMPO_" + c.LAND_SHIP_ENV.partition("_")[2], None)
+    env.pop("SAMPO_" + c.LAND_SHIP_ENV.partition("_")[2], None)  # a SAMPO_ name set after import is not mirrored: drop it too
     if grant == c.STANDING_SHIP:  # only the land's own ship may name the standing grant; the marker says so
         env[c.LAND_SHIP_ENV] = "land"
     return c.scrubbed_env(env)
@@ -7048,7 +7048,7 @@ def lane_checks():
     """T-4491: how many lane checks run at once in a project (SAMPO_LANE_CHECKS, default 2, at least 1, at most
     LANE_CHECKS_MAX: each slot is an open lock file). A further one waits as 'check queued' until a running one ends."""
     try:
-        return min(LANE_CHECKS_MAX, max(1, int(os.environ.get(LANE_CHECKS_ENV) or 2)))
+        return min(LANE_CHECKS_MAX, max(1, int(c.env_get(LANE_CHECKS_ENV) or 2)))
     except ValueError:
         return 2
 
@@ -7062,7 +7062,7 @@ def shape_runs():
     (2026-11-17: load 76 on 16 cores, every other run slowed ~5x, and a stage near SHAPE_WALL_S is cut, which also
     keeps its lane out of a batch check). A further one waits as 'shape queued'; the stage's wall starts with its slot."""
     try:
-        return min(LANE_CHECKS_MAX, max(1, int(os.environ.get(SHAPE_RUNS_ENV) or 3)))
+        return min(LANE_CHECKS_MAX, max(1, int(c.env_get(SHAPE_RUNS_ENV) or 3)))
     except ValueError:
         return 3
 _SCRUBBED = ("FM_STALL", c.RUN_ID_ENV, "FOREMAN_TEST_RUN_ID")  # env prefixes a lane's check never inherits: a test's override, a nested run's id (the legacy name too)
@@ -7901,7 +7901,7 @@ def shape_batch_wall():
     """T-5380: the wall of a shape batch's run in seconds (SAMPO_SHAPE_BATCH_WALL_S, a positive whole number; else
     SHAPE_BATCH_WALL_S): a larger tree than one lane's, and a cut one makes every member run its own stage after it."""
     try:
-        got = int(os.environ.get(SHAPE_BATCH_WALL_ENV) or SHAPE_BATCH_WALL_S)
+        got = int(c.env_get(SHAPE_BATCH_WALL_ENV) or SHAPE_BATCH_WALL_S)
     except ValueError:
         return SHAPE_BATCH_WALL_S
     return got if got > 0 else SHAPE_BATCH_WALL_S

@@ -15,6 +15,7 @@
 - Sampo's lane brief no longer leaves a stale brief after a refusal; the capacity refusal has a taught fix (T-8454).
 - sampo scorecard names the command to look at for user asks, landed-not-shipped and steers past their bar; the bars are unchanged (T-8442).
 - Env fallbacks: SAMPO_ names read directly now also take FOREMAN_ (hooks, pilot switch, card bench, train, lanes); a test guards this and a fm-run nested start takes no CPU slot (T-6650).
+- Env fallbacks: SAMPO_ names read directly now also take FOREMAN_ (hooks, pilot switch, card bench, train, lanes, spawn table, drill); a test guards every such read (T-6650).
 - A refused lane brief no longer leaves an earlier brief file behind for a recovery launch to read (T-8771).
 - lease drop: a lane frees its own tasks' leases only; bare drop names the leases it kept; an explicit path drop says when it was already gone; a symbol drop frees your own file-wide lease (T-6725).
 - Trunk tests green again: private sink, state-write, suite hygiene, map room, lazy patterns, ancestor exit codes, liveness by start ticks, tests-only claim, and the PATH guard for test runners (T-8761).

@@ -2163,11 +2163,7 @@ def _bench_one(base, key, model, arm):
             evs = bench_rows(events)
             seen = bench_events(evs, set(cards()[0]))
     finally:
-        for k, v in saved.items():
-            if v is None:
-                os.environ.pop(k, None)
-            else:
-                os.environ[k] = v
+        c.restore_env(saved)
     return dict({"passed": passed, "closed": bool(a.get("done")), "tokens": a.get("tokens") or 0,
                  "seconds": round(secs, 1), "error": a.get("error"), "failure_class": _miss_class(evs, passed)}, **seen)
 

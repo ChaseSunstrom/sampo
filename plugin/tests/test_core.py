@@ -2651,23 +2651,35 @@ class StateFallbackIsolated(ForemanTestCase):
                              "a fake home's marker reached the machine's state")
 
 
-class SampoEnvNames(unittest.TestCase):  # T-3472 (T-3448): mirror_env moves SAMPO_X to FOREMAN_X when sampo.core loads
-    # a read: environ.get(…), getenv(…) or environ[…] not followed by an assignment (a write reaches the child, which mirrors it)
-    READ = re.compile(r"""(?:environ\.get\(|getenv\(|environ\[)\s*["'](SAMPO_\w+)["'](?!\]\s*=[^=])""")
+class SampoEnvNames(unittest.TestCase):  # T-3472 (T-3448), T-6650: mirror_env moves SAMPO_X to FOREMAN_X when sampo.core loads
+    QUOTED = re.compile(r"""["'](SAMPO_\w+)["']""")
+    DEF = re.compile(r"""^\s*(\w+)\s*=\s*["'](SAMPO_\w+)["']""")  # NAME = "SAMPO_X": a constant that names the variable
+    WRITE = re.compile(r"""(?:environ|env)\[\s*["']SAMPO_\w+["']\s*\]\s*=[^=]|["']SAMPO_\w+["']\s*:""")  # reaches a child, which mirrors it
+    READ_OF = r"""(?:environ\.get\(|getenv\(|environ\[|\.pop\()\s*%s\b"""  # a constant named as the argument of a read (not a message)
+    BUILT = re.compile(r"""["']SAMPO_["']\s*\+""")  # the prefix joined to a name at run time
 
-    def test_SAMPO_env_names_read_directly_also_accept_the_FOREMAN_name(self):
+    def test_SAMPO_env_names_read_on_a_line_also_read_the_FOREMAN_name_on_that_line(self):
+        # per line, code only (a comment or docstring naming a name does not count): a line that reads a SAMPO_ name, by
+        # literal or through a constant, must read its FOREMAN_ twin there, or go through core.env_get
         lib = os.path.dirname(os.path.abspath(c.__file__))
         bad = []
         for fn in sorted(os.listdir(lib)):
             if not fn.endswith(".py") or fn == "core.py":
                 continue
             with open(os.path.join(lib, fn), encoding="utf-8") as f:
-                src = f.read()
-            for name in sorted({m.group(1) for m in self.READ.finditer(src)}):
-                # the FOREMAN_ twin must be read too (a comment or docstring naming it does not count)
-                twin = re.compile(r"""(?:environ\.get\(|getenv\(|environ\[)\s*["']FOREMAN_""" + re.escape(name[6:]) + r"""["']""")
-                if not twin.search(src):
-                    bad.append(f"{fn}: {name} is read but FOREMAN_{name[6:]} is never read")
+                lines = f.read().splitlines()
+            consts = {m.group(1): m.group(2) for m in (self.DEF.match(x) for x in lines) if m}
+            for n, raw in enumerate(lines, 1):
+                code = raw.split("#", 1)[0]
+                # a pop is a scrub (a SAMPO_ name set after import is not mirrored, so it is dropped by its own name), not a read
+                if self.DEF.match(code) or self.WRITE.search(code) or "FOREMAN_" in code or "env_get(" in code or ".pop(" in code:
+                    continue
+                names = [m.group(1) for m in self.QUOTED.finditer(code)]
+                names += [v for k, v in consts.items() if re.search(self.READ_OF % re.escape(k), code)]
+                if self.BUILT.search(code):  # "SAMPO_" + name: the name is built, so it can't be checked; a read of it is a miss
+                    names.append("SAMPO_ + ...")
+                if names:
+                    bad.append(f"{fn}:{n}: {names[0]} is read here without its FOREMAN_ twin")
         self.assertEqual(bad, [], "after `import sampo.core` the SAMPO_ name is gone from os.environ")
 
     def test_the_pilot_switch_read_through_its_constant_takes_the_FOREMAN_name_too(self):  # pilotsig.SWITCH is read by a constant
@@ -2688,4 +2700,24 @@ class SelfCheckProbes(unittest.TestCase):  # T-3497 (T-3127): one turn-end self-
         for name, meaning in ahead.MEANS.items():
             self.assertTrue(callable(ahead.PROBES[name]), name)
             self.assertTrue(meaning.strip(), f"{name} has no words for its miss")
+
+    def test_each_reader_probe_passes_its_reader_miss_through_with_a_count_and_none_when_clear(self):
+        # the four probes that wrap a selfcheck or cpu reader: a stubbed miss comes back as its text (it names a number), a
+        # clear reader gives None. idle_lanes, unseen and unanswered read their own state and are covered in test_ahead.
+        from sampo import ahead
+        miss = "3 commits wait unshipped"
+        cases = {"unpushed": ("sampo.selfcheck", "unshipped"), "unproven": ("sampo.selfcheck", "asks_waiting"),
+                 "slow_wait": ("sampo.selfcheck", "slow_jobs"), "cpu": ("sampo.selfcheck", "cpu_goal")}
+        for name, (mod, fn) in cases.items():
+            with self.subTest(probe=name):
+                with mock.patch(f"{mod}.{fn}", return_value=miss) as hit:
+                    got = ahead.PROBES[name]({}, [], 0.0)
+                    self.assertEqual(got, miss)
+                    self.assertTrue(hit.called)
+                with mock.patch(f"{mod}.{fn}", return_value=None):
+                    if name == "slow_wait":
+                        with mock.patch("sampo.selfcheck.wait_turns", return_value=None):
+                            self.assertIsNone(ahead.PROBES[name]({}, [], 0.0))
+                    else:
+                        self.assertIsNone(ahead.PROBES[name]({}, [], 0.0))
 

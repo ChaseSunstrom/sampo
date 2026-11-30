@@ -35,9 +35,7 @@ def enabled():
     """False when SAMPO_SPAWN_TABLE is off (off, 0, false, no); on when unset or anything else. Importing sampo moves
     SAMPO_X to FOREMAN_X in the process's environment (core.mirror_env), so a hook process finds the switch under the
     FOREMAN_ name: both are read, the SAMPO_ one first (T-5837)."""
-    v = os.environ.get("SAMPO_SPAWN_TABLE")
-    if v is None:
-        v = os.environ.get("FOREMAN_SPAWN_TABLE", "")
+    v = os.environ.get("SAMPO_SPAWN_TABLE", os.environ.get("FOREMAN_SPAWN_TABLE", ""))
     return v.strip().lower() not in OFF
 
 

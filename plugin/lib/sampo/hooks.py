@@ -2368,11 +2368,7 @@ def _fm_inline(root, sid, *argv):
                 code = e.code if isinstance(e.code, int) else 1
     finally:
         os.chdir(cwd)
-        for k, v in saved.items():
-            if v is None:
-                os.environ.pop(k, None)
-            else:
-                os.environ[k] = v
+        c.restore_env(saved)
         if had is None:
             os.environ.pop("FOREMAN_SESSION_ID", None)
         else:

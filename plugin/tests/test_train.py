@@ -77,12 +77,29 @@ class NestedStart(unittest.TestCase):  # T-3455 (T-3442): a run.py nested in a s
             self.assertLess(time.monotonic() - t0, 5, "a nested start waited on the slot pool")
 
 
+class MirroredEnvNames(unittest.TestCase):  # T-6650 (T-3472): core.mirror_env moves SAMPO_X to FOREMAN_X at import, so train's constant reads take either name
+    def test_hold_jobs_lane_checks_shape_runs_and_batch_wall_read_either_name(self):
+        from sampo import train
+        for fn, suffix, want in ((train.hold_jobs, "HOLD_JOBS", 2), (train.lane_checks, "LANE_CHECKS", 5),
+                                 (train.shape_runs, "SHAPE_RUNS", 6), (train.shape_batch_wall, "SHAPE_BATCH_WALL_S", 77)):
+            for name in ("FOREMAN_" + suffix, "SAMPO_" + suffix):  # the moved name, and a SAMPO_ name set after import
+                with mock.patch.dict(os.environ, {name: str(want)}):
+                    for other in ("FOREMAN_" + suffix, "SAMPO_" + suffix):
+                        if other != name:
+                            os.environ.pop(other, None)
+                    self.assertEqual(fn(), want, f"{fn.__name__} ignored {name}")
+
+
 class ReusePass(ForemanTestCase):  # T-3654 (T-3548): a close on the train's code tree reuses its pass; its own writes are no change. Regression guard: the code it exercises is unchanged by this diff, so it is not red-first proof.
     def setUp(self):
         super().setUp()
         from test_close_step_times import CloseStepTimes
-        self.write = CloseStepTimes.write.__get__(self)
-        CloseStepTimes.fixture(self)
+        CloseStepTimes.fixture(self)  # it calls self.write, defined below
+
+    def write(self, rel, text):  # the file write the close-step fixture uses, over this test's repo
+        os.makedirs(os.path.dirname(os.path.join(self.repo, rel)), exist_ok=True)
+        with open(os.path.join(self.repo, rel), "w") as f:
+            f.write(text)
 
     def test_reuse_pass_a_close_on_the_trains_code_tree_reuses_it_and_its_own_writes_keep_it(self):
         p, names = self.p, ["test_calc"]

@@ -13,6 +13,7 @@ import subprocess
 import sys
 import threading
 import time
+import unittest
 from unittest import mock
 
 from test_accept_check import AcceptCase, stub
@@ -41,6 +42,25 @@ class Trunk(AcceptCase):
         before = os.environ.get("SAMPO_LANE_CHILD")
         train._run_check([sys.executable, "-c", SHOW], self.repo)
         self.assertEqual(os.environ.get("SAMPO_LANE_CHILD"), before)
+
+
+class LaneMarker(unittest.TestCase):  # T-6650: the lane-child marker, either spelling, stops py.lane_reexec before any checkout test
+    def test_either_spelling_of_the_marker_stops_the_handover_and_its_absence_does_not(self):
+        from sampo import py
+        for name in ("SAMPO_LANE_CHILD", "FOREMAN_LANE_CHILD"):
+            with self.subTest(marker=name), mock.patch.dict(os.environ):
+                os.environ.pop("SAMPO_LANE_CHILD", None)
+                os.environ.pop("FOREMAN_LANE_CHILD", None)
+                os.environ[name] = "1"
+                with mock.patch("os.path.isdir") as isdir:
+                    py.lane_reexec(__file__)
+                isdir.assert_not_called()
+        with mock.patch.dict(os.environ):
+            os.environ.pop("SAMPO_LANE_CHILD", None)
+            os.environ.pop("FOREMAN_LANE_CHILD", None)
+            with mock.patch("os.path.isdir", return_value=False) as isdir:
+                py.lane_reexec(__file__)
+            isdir.assert_called()  # the probe is real: without the marker the check runs
 
 
 class NoResult(AcceptCase):

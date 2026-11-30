@@ -221,6 +221,23 @@ def mirror_env(env):
     return env
 
 
+def env_get(name):
+    """T-6650: the value of SAMPO_X, else FOREMAN_X (None when neither is set). Once this module has loaded, mirror_env has
+    moved a SAMPO_X the user set to FOREMAN_X, so a read of the SAMPO_ name alone finds nothing; a constant read takes this."""
+    if not name.startswith("SAMPO_"):
+        return os.environ.get(name)
+    return os.environ.get(name) or os.environ.get("FOREMAN_" + name[len("SAMPO_"):])
+
+
+def restore_env(saved):
+    """Put back the values a `{name: os.environ.get(name)}` snapshot recorded; a None value removes the name."""
+    for k, v in saved.items():
+        if v is None:
+            os.environ.pop(k, None)
+        else:
+            os.environ[k] = v
+
+
 mirror_env(os.environ)
 claude_path(os.environ)
 
