@@ -453,6 +453,23 @@ class HeadlessEdit(LaneCase):
         self.assertIn("blocked", said("Edit", file_path=state_file, old_string="a", new_string="b"), "an edit of Sampo state")
         self.assertIn("blocked", said("Bash", command=f"echo x > {state_file}"), "a shell write into Sampo state")
 
+    def test_a_write_the_bypass_guard_allows_lands_and_commits_in_the_lane(self):
+        """T-5889 review: the guard's allow is only half of an edit. This is NOT a run: no claude is started (the Popen stub
+        runs no model, and the probe is tested above). It checks, in order, the mode `_headless` hands a run of this lane
+        (through its real argv path, with the folder and probe answers stubbed), the guard's answer for the in-lane write,
+        and that the file lands and commits on the lane's branch by the test's own git calls. A real bypass run is not
+        covered by any test here."""
+        path = os.path.join(self.lane, "plugin", "lib", "sampo", "headless_new.py")
+        with mock.patch.object(pilotsig, "_claude_folder", return_value=True):
+            self.assertEqual(self.mode(self.argv(self.lane)), "bypassPermissions",
+                             "the mode _headless gives a run in this lane")
+        self.assertNotIn("blocked", self.said("Write", file_path=path, content="x = 1\n"), "the allowed write")
+        put(self.lane, "plugin/lib/sampo/headless_new.py", "x = 1\n")
+        self.assertTrue(os.path.isfile(path), "the file landed in the lane")
+        git(self.lane, "add", "plugin/lib/sampo/headless_new.py")
+        git(self.lane, "-c", "user.email=x@x", "-c", "user.name=x", "commit", "-qm", "headless edit")
+        self.assertIn("plugin/lib/sampo/headless_new.py", git(self.lane, "show", "--name-only", "--format=", "HEAD"))
+
 
 class DriveTaskEnv(LaneCase):  # T-6533 review: a FOREMAN_DRIVE_TASK the pilot's own env carries is not passed to a run with no task
     def test_an_inherited_drive_task_is_dropped_unless_a_task_is_given(self):

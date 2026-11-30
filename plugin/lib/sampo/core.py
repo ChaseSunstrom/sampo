@@ -3800,7 +3800,7 @@ def main_worktree(gr):
     memo = _ACTIVE_MEMO  # T-5875: within one hook run a lane's guard context asks twice (find_project, builder_confine):
     if memo is not None and ("main_worktree", gr) in memo:  # one git spawn, not two, under the load that makes each slow
         return memo[("main_worktree", gr)]
-    common = _git(gr, "rev-parse", "--path-format=absolute", "--git-common-dir", timeout=10).strip()
+    common = _git(gr, "rev-parse", "--path-format=absolute", "--git-common-dir", timeout=5).strip()  # T-5889 review: 2 such calls must fit the hook's 20 s
     out = os.path.realpath(os.path.dirname(common)) if os.path.basename(common) == ".git" else None
     if memo is not None and common:  # an empty answer (git failed or timed out) is asked again, as before
         memo[("main_worktree", gr)] = out

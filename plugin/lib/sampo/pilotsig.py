@@ -1071,7 +1071,9 @@ def _permission_mode(lane, plugin=None, agent="", drive_task=None):
     hook that does not load, times out or exits other than 2 is no bound at all, so bypass starts only when _guard_denies
     saw this plugin's guard refuse an outside write just now, else acceptEdits (the run then fails on the refusal, as before).
     A hook that times out on a later call of the run stays fail-open under bypass: accepted, and bounded by MAX_TURNS,
-    MAX_USD and VERB_WALL_S. A lane elsewhere keeps acceptEdits: bypass only where the refusal is.
+    MAX_USD and VERB_WALL_S. T-5889 review: this is a known residual, not a closed gap. The guard's one lane git call is
+    capped at 5 s (core.main_worktree), which keeps a single slow guard call under the hook's 20 s; a guard call that is
+    slow for other reasons can still pass that limit, and the run then has no bound from the guard for that call. A lane elsewhere keeps acceptEdits: bypass only where the refusal is.
     T-6533: `drive_task` (the fix session's task) is the FOREMAN_DRIVE_TASK the probe runs with; the resolver and the review
     pass none and are unchanged."""
     if not _claude_folder(lane):
