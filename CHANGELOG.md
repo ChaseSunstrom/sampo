@@ -10,6 +10,7 @@
 - **Moons at scale.** `sampo moons grow` fills a grid of 10,000 candidate moons, and a cheap-first funnel (dedupe, kill test, tier, novelty) and families cut them down to the few worth a moon page.
 
 ### Everything else
+- A refused lane brief no longer leaves an earlier brief file behind for a recovery launch to read (T-8771).
 - A lane that took trunk in by a fast-forward counts only its own files again (the base comes from the branch's reflog), and LaneRecovery's full-autonomy test writes the builder brief the recovery now needs (T-8742).
 - No user-visible change: the Foreman Code TUI, any-request answers, worker hooks and runner discovery were already wired; this batch only verified them and pointed the criteria at real tests (T-8360).
 - The Stop hook no longer continues a session whose only open work is a background builder wait, so the turn ends and the builder's notification wakes it (T-6311).

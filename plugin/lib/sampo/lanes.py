@@ -4360,6 +4360,17 @@ def brief_line_cut(text):
     return "\n".join(out)
 
 
+def _drop_stale_brief(p, tid):
+    """T-8771: a refused brief removes the audits brief an earlier write left, so a recovery launch never reads it. The
+    id comes from a task's frontmatter, so only a T-<digits> id names a file here (no path walks out of audits/)."""
+    if not re.fullmatch(r"T-\d+", str(tid)):
+        return
+    path = os.path.join(p.dir, "audits", f"{tid}.builder.md")
+    with c.lock(p.dir):
+        if os.path.exists(path):
+            os.remove(path)
+
+
 def brief_size_check(tid, text):
     """T-8158: the brief text when it is within BRIEF_TOTAL_MAX; else a PolicyError naming each section's size, the
     largest first. The brief is refused, not warned: a builder reads megabytes of noise or a truncated brief."""
@@ -7589,6 +7600,7 @@ def builder_brief(p, b, args, resume_branch=None, after="", stacked=None, check=
         # children never pass it on, so one reason cannot lift the cap for every oversize task in a run
         oversize = " ".join(((getattr(args, "oversize", None) or "") if single else "").split())
         if not oversize:
+            _drop_stale_brief(p, b.id)  # T-8771: the refused brief leaves no stale file, as the size check below does
             raise c.PolicyError(size_refusal(p, b, own, full=single))
     if not [v for _, v in b.verify_cmds() if v]:
         raise cli.UsageError(f"{b.id} has no criterion with a verify command: a builder needs checks it can run "
@@ -7826,9 +7838,7 @@ def builder_brief(p, b, args, resume_branch=None, after="", stacked=None, check=
     try:
         text = brief_size_check(b.id, text)
     except c.PolicyError:  # T-8158 review: a refused brief leaves no stale file for a recovery launch to read
-        with c.lock(p.dir):
-            if os.path.exists(path):
-                os.remove(path)
+        _drop_stale_brief(p, b.id)
         raise
     with c.lock(p.dir):
         os.makedirs(os.path.dirname(path), exist_ok=True)

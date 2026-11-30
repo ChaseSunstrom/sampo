@@ -13268,6 +13268,7 @@ class AffectedFirstRunnerToken(ForemanTestCase):  # T-5944: the {names} runner i
 
     def test_a_quoted_placeholder_never_reads_the_words_after_it(self):  # T-8297: a text file after {names} is no runner
         from sampo import cli
+        os.makedirs(os.path.join(self.repo, "tests"), exist_ok=True)  # T-8771: the fixture repo has no tests/ folder yet
         with open(os.path.join(self.repo, "tests", "mark.txt"), "w") as f:
             f.write("mark\n")
         self.assertIsNone(cli._template_runner(self.repo, 'pytest "{names}" tests/mark.txt'))
