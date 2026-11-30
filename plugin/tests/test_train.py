@@ -1603,6 +1603,36 @@ class StandingShip(AcceptCase):
         self.assertIsNone(got)
         ran.assert_not_called()
 
+    def test_an_inline_ship_that_finds_a_ship_running_joins_it_no_longer_than_the_land_waits(self):
+        """T-6887: the non-background _ship() waited up to 1800 s on a running detached ship; the land's bound applies
+        (FOREMAN_LAND_SHIP_WAIT_S, default 0: not waited for), so the ship is named as not started and nothing sleeps."""
+        self.on()
+        env = {k: v for k, v in os.environ.items() if k not in ("FOREMAN_LAND_SHIP_WAIT_S", "SAMPO_LAND_SHIP_WAIT_S")}
+        with mock.patch.dict(os.environ, env, clear=True), \
+                mock.patch.object(train, "_ship_alive", return_value={"pid": 4242}), \
+                mock.patch.object(train, "_sampo", return_value=(0, self.SHIPPED, "")) as ran, \
+                mock.patch.object(train.time, "sleep", side_effect=AssertionError("the inline ship waited for a running ship")):
+            t0 = time.monotonic()
+            got = train._ship(self.p, False, self.repo)
+        self.assertLess(time.monotonic() - t0, 5, "the inline ship waited on the running ship")
+        self.assertIn("4242", got[1])
+        self.assertIn("not shipping beside it", got[1])
+        ran.assert_not_called()
+
+    def test_an_inline_ship_with_no_wait_does_not_say_it_is_waiting(self):  # review: "waiting up to 0s" misled
+        """The default bound is 0: the inline ship says it is not waiting, not that it waits up to 0 s."""
+        import io
+        self.on()
+        env = {k: v for k, v in os.environ.items() if k not in ("FOREMAN_LAND_SHIP_WAIT_S", "SAMPO_LAND_SHIP_WAIT_S")}
+        err = io.StringIO()
+        with mock.patch.dict(os.environ, env, clear=True), \
+                mock.patch.object(train, "_ship_alive", return_value={"pid": 4242}), \
+                mock.patch("sys.stderr", err):
+            train._ship(self.p, False, self.repo)
+        self.assertNotIn("waiting up to", err.getvalue())
+        self.assertIn("not waiting", err.getvalue())
+        self.assertNotIn("=0", err.getvalue(), "unset is not '=0': the message names the default honestly")  # review T-8266
+
     def test_on_a_standing_grant_is_given_when_no_task_holds_one(self):
         from sampo import core
         self.on()

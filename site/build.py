@@ -903,6 +903,8 @@ def build(out):
     except (AttributeError, OSError):
         proj = None
     stats["model_bench"] = louhi.models_view(rows, frozen, p=proj)
+    from sampo import scene  # T-2888: the model scene's lanes, from the same bench rows
+    stats["model_lanes"] = scene.model_lanes(rows)
     stats = roles(stats)
     with open(os.path.join(HERE, "style.css"), encoding="utf-8") as f:
         check_tokens(f.read())

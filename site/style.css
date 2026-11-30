@@ -611,6 +611,8 @@ footer .brand { font-size: 1.3rem; }
 /* benchmarks (T-1222) */
 .stamp.warn { color: var(--signal-ink); }
 .src { color: var(--ink-2); font-size: 0.88rem; margin: 6px 0 0; }
+.model-scene { margin: 8px 0 28px; }
+.model-scene svg { display: block; width: 100%; height: auto; max-width: 880px; }
 .verdicts { margin-top: 28px; overflow-x: auto; background: var(--panel); border: 1px solid var(--rule); border-radius: 14px; box-shadow: var(--shadow); }
 .verdicts table { border-collapse: collapse; width: 100%; min-width: 560px; }
 .verdicts th, .verdicts td { text-align: left; padding: 10px 14px; border-bottom: 1px solid var(--rule); vertical-align: middle; }

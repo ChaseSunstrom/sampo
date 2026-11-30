@@ -188,17 +188,26 @@ def _models(s):
          two(v.get("brier")), v.get("ms") if isinstance(v.get("ms"), (int, float)) else "n/a") for u, v in sorted(rep.items())])
 
 
+def _model_scene(lanes):
+    """T-2888: the animated model scene (every model kind, lit where the bench measured it), its colours the site's own."""
+    if not lanes:
+        return ""
+    from sampo import scene
+    return f'<div class="model-scene">{scene.model_flow(lanes, scene.SITE_PALETTE)}</div>'
+
+
 def _model_bench(s):
     """T-3093: the model bench (louhi.models_view over research/models/bench.jsonl): per use, each backend's latest
     complete run beside the rules path and the majority baseline; 'stale since gen N' once a later run failed or skipped."""
     mb = (s.get("model_bench") or {}).get("uses") or {}
+    scene_html = _model_scene(s.get("model_lanes"))
     if not mb:
-        return "<p>No model bench run yet: it runs once per Rune generation, on this machine, at no cost.</p>"
+        return scene_html + "<p>No model bench run yet: it runs once per Rune generation, on this machine, at no cost.</p>"
     pct = lambda x: f"{x * 100:.1f}%" if isinstance(x, (int, float)) else "n/a"  # noqa: E731
     two = lambda x: f"{x:.3f}" if isinstance(x, (int, float)) else "n/a"  # noqa: E731
     ms = lambda x: f"{x:.0f} ms" if isinstance(x, (int, float)) else "n/a"  # noqa: E731
     secs = lambda x: f"{x:g} s" if isinstance(x, (int, float)) and not isinstance(x, bool) else "n/a"  # noqa: E731
-    out = ""
+    out = scene_html
     for use, d in sorted(mb.items()):
         rows = []
         for b in d["backends"]:

@@ -277,9 +277,15 @@
    "kind": "bars",
    "pct": true,
    "title": "Picking a task's type",
-   "measured": "2026-11-04T19:04:14Z",
+   "measured": "2026-11-10T14:10:44Z",
    "sub": "held-out projects, research/models/bench.jsonl",
    "points": [
+    [
+     "local 4B, kev",
+     0.841,
+     null,
+     false
+    ],
     [
      "Sampo's own model",
      0.836,
@@ -287,38 +293,32 @@
      true
     ],
     [
-     "local 4B, kev",
-     0.81,
-     null,
-     false
-    ],
-    [
      "local 4B, tev1",
-     0.805,
-     null,
-     false
-    ],
-    [
-     "BM25 nearest briefs",
-     0.796,
-     null,
-     false
-    ],
-    [
-     "local 4B, d3",
-     0.783,
-     null,
-     false
-    ],
-    [
-     "always the commonest",
-     0.723,
+     0.816,
      null,
      false
     ],
     [
      "local 9B, kev",
-     0.707,
+     0.795,
+     null,
+     false
+    ],
+    [
+     "BM25 nearest briefs",
+     0.793,
+     null,
+     false
+    ],
+    [
+     "local 4B, d3",
+     0.792,
+     null,
+     false
+    ],
+    [
+     "always the commonest",
+     0.704,
      null,
      false
     ],
@@ -336,13 +336,79 @@
     ],
     [
      "local 0.8B, kev",
-     0.354,
+     0.299,
      null,
      false
     ]
    ],
    "big": "84%",
-   "big_label": "Sampo's own model"
+   "big_label": "local 4B, kev",
+   "lanes": [
+    {
+     "kind": "claude",
+     "name": "Claude Code",
+     "job": "plans and judges",
+     "value": null,
+     "backend": "orchestrator",
+     "metric": "accuracy"
+    },
+    {
+     "kind": "kev",
+     "name": "Kev",
+     "job": "routes and classifies",
+     "value": 0.56,
+     "backend": "kev:4b-q8_0",
+     "metric": "decision accuracy"
+    },
+    {
+     "kind": "jeff",
+     "name": "Jeff",
+     "job": "routes and classifies",
+     "value": 0.52,
+     "backend": "jeff",
+     "metric": "decision accuracy"
+    },
+    {
+     "kind": "selfjev",
+     "name": "SelfJev",
+     "job": "routes and classifies",
+     "value": null,
+     "backend": null,
+     "metric": "accuracy"
+    },
+    {
+     "kind": "embedders",
+     "name": "embedders",
+     "job": "dedupe and recall",
+     "value": 0.85,
+     "backend": "bge-m3:567m",
+     "metric": "recall@1"
+    },
+    {
+     "kind": "rerankers",
+     "name": "rerankers",
+     "job": "order the candidates",
+     "value": null,
+     "backend": null,
+     "metric": "accuracy"
+    },
+    {
+     "kind": "generators",
+     "name": "small generators",
+     "job": "fan out ideas and seeds",
+     "value": null,
+     "backend": null,
+     "metric": "accuracy"
+    },
+    {
+     "kind": "jarvis",
+     "name": "big local models",
+     "job": "builds the change",
+     "value": null,
+     "backend": null,
+     "metric": "accuracy"
+    }
+   ]
   }
  }
 }

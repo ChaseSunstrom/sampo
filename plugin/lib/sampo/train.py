@@ -3995,9 +3995,9 @@ def _ship(p, keep, main=None):
     _ship_reap(p)  # T-5938: a dead ship's marker is cleared with a line, then nothing waits on it
     running = _ship_alive(p)
     if running:  # review: never beside a detached ship (two pushes of one grant, a spent grant given back): join it, bounded
-        secs = float(os.environ.get("FOREMAN_LAND_SHIP_WAIT_S") or 1800)
-        print(f"sampo lane land: a ship is running (pid {running['pid']}); waiting up to {secs:g}s for it", file=sys.stderr,
-              flush=True)
+        secs = _land_ship_wait()  # T-6887: the land's own bound (default 0: not waited for), never the old 1800 s
+        waiting = f"waiting up to {secs:g}s for it" if secs > 0 else "not waiting (FOREMAN_LAND_SHIP_WAIT_S unset or 0)"
+        print(f"sampo lane land: a ship is running (pid {running['pid']}); {waiting}", file=sys.stderr, flush=True)
         if not _ship_wait(p, secs):
             return grant.id, f"a ship is already running (pid {running['pid']}): not shipping beside it"
         grant = _grant_of(p)  # the ship that ended may have spent it
@@ -4604,6 +4604,17 @@ def ship_line(p):
         return (f"Land ship ended at {time.strftime('%H:%M:%S', time.localtime(rec['end']))} ({rec['grant']}'s grant): "
                 f"{rec['line']}")
     return ""
+
+
+def _land_ship_wait():
+    """T-6887 (the T-6858 review's bound): how long a ship that is running is waited for, in seconds, read the same way
+    by the land's own ship and by the non-background _ship(). FOREMAN_LAND_SHIP_WAIT_S, default 0: a bad value ("abc") never
+    stops the land, and nan, inf or a negative never makes the wait endless or a wait at all."""
+    try:
+        secs = float(os.environ.get("FOREMAN_LAND_SHIP_WAIT_S") or 0)
+    except ValueError:
+        secs = 0.0
+    return secs if math.isfinite(secs) and secs >= 0 else 0.0
 
 
 def _ship_wait(p, secs):
@@ -6957,12 +6968,7 @@ def _land_report(p, args, main, t_land):
     elif got.get("ship_asked") and not got["restart"]:  # T-4239: the land's last ship, read if it already ended
         # T-6858 review: the land never waits for its own ship either (the 19:08 land sat 30 min on one); a ship still
         # running is named with its log. SAMPO_LAND_SHIP_WAIT_S (mirrored by core) asks for a bounded wait (tests, hand runs)
-        try:  # T-6896 review: a bad value ("abc") never stops the land, and nan or inf never makes the wait endless
-            secs = float(os.environ.get("FOREMAN_LAND_SHIP_WAIT_S") or 0)
-        except ValueError:
-            secs = 0.0
-        if not math.isfinite(secs) or secs < 0:
-            secs = 0.0
+        secs = _land_ship_wait()
         if _ship_wait(p, secs):
             rec = ship_last(p)
             if rec and float(rec.get("start") or 0) >= t_land - 0.2:  # this land's ship (start is rounded to 0.1 s)

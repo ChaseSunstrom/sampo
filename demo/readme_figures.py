@@ -569,15 +569,16 @@ NAMES = {"majority": "always the commonest", "bm25": "BM25 nearest briefs", "jef
 
 def measure_models(root):
     """Points are [name, accuracy, None, is_sampo's own]; NAMES gives every backend a plain name."""
-    agg, when = {}, ""
+    agg, when, rows = {}, "", []
     # T-3956: Sampo's code comes from this script's repo when the measured root has none (a test's temp root)
     sys.path[:0] = [os.path.join(root, "plugin", "lib"), os.path.join(os.path.dirname(os.path.abspath(__file__)), "..",
                                                                         "plugin", "lib")]
-    from sampo import core  # T-3064: the bench rows live in the project's state, not the repo
+    from sampo import core, scene  # T-3064: the bench rows live in the project's state, not the repo
     p = core.find_project(root)  # no project (a temp root): the repo's own copy, bench_path's first fallback too
     with open(core.bench_path(p) if p else os.path.join(root, core.BENCH_REL), encoding="utf-8") as f:
         for line in f:
             r = json.loads(line)
+            rows.append(r)  # T-2888: the scene reads every arm, not the loo one
             if r.get("arm") != "loo" or r.get("use") != "intake-type" or r.get("accuracy") is None:
                 continue
             key, n = r["backend"], r.get("n") or 1
@@ -597,7 +598,7 @@ def measure_models(root):
     best = pts[0]
     return {"kind": "bars", "pct": True, "title": "Picking a task's type", "measured": when,
             "sub": "held-out projects, research/models/bench.jsonl", "points": pts,
-            "big": f"{best[1]:.0%}", "big_label": best[0]}
+            "big": f"{best[1]:.0%}", "big_label": best[0], "lanes": scene.model_lanes(rows)}
 
 
 def refresh(root, data=None, names=()):
@@ -617,6 +618,18 @@ def refresh(root, data=None, names=()):
 
 
 # ---- the run
+def scene_figures(data):
+    """T-2888: the model scene for the README, per theme: the lanes measure_models put in data.json's models chart,
+    drawn as the still (no motion in an image)."""
+    lanes = ((data or {}).get("charts", {}).get("models") or {}).get("lanes")
+    if not lanes:
+        return {}
+    sys.path[:0] = [os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "plugin", "lib")]
+    from sampo import scene
+    return {f"demo/figures/model-scene-{t}.svg": scene.model_flow(lanes, scene.MODEL_PALETTES[t], still=True)
+            for t in ("dark", "light")}
+
+
 def figures(text, data):
     """{relative path: bytes} for every figure README.md and data.json call for."""
     out = {}
@@ -626,6 +639,7 @@ def figures(text, data):
     for name, c in (data or {}).get("charts", {}).items():
         for theme in THEMES:
             out[f"demo/figures/chart-{name}-{theme}.svg"] = DRAW[c["kind"]](c, THEMES[theme])
+    out.update(scene_figures(data))
     return out
 
 

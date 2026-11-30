@@ -1670,6 +1670,115 @@ def gallery(size=(160, 100), cols=3):
     return (*_sheet(tiles, *size, cols, (17, 17, 17)), said)
 
 
+# ---- T-2888: the model scene, on the site's Models section and in the README. One lane per kind of model Sampo runs
+# with Claude; a lane's number is the bench's own, and a lane the bench has no arm for says so instead of a number.
+MODEL_LANES = (  # kind, name, job, the bench arm that scores it (None: the bench has no such arm yet)
+    ("claude", "Claude Code", "plans and judges", "orchestrator"),  # T-2852: the host, never a bare "Claude"
+    ("kev", "Kev", "routes and classifies", "kev"),
+    ("jeff", "Jeff", "routes and classifies", "jeff"),
+    ("selfjev", "SelfJev", "routes and classifies", "selfjev"),
+    ("embedders", "embedders", "dedupe and recall", "embedding"),
+    ("rerankers", "rerankers", "order the candidates", None),
+    ("generators", "small generators", "fan out ideas and seeds", None),
+    ("jarvis", "big local models", "builds the change", None),  # T-2852: by role, never by endpoint name
+)
+MODEL_PALETTES = {  # the forge's light and dark tokens (site/style.css) as literal colours, for the README
+    "light": {"page": "#F4F5FA", "ink": "#12163A", "muted": "#555B80", "rail": "#D6DBEA", "lit": "#0F6E48",
+              "accent": "#8A5A00", "sans": "Archivo, 'Helvetica Neue', Arial, sans-serif",
+              "display": "'Bodoni Moda', Didot, Georgia, serif"},
+    "dark": {"page": "#0B0E14", "ink": "#EEF0FA", "muted": "#9097BC", "rail": "#2A3142", "lit": "#45E0A0",
+             "accent": "#FFC24D", "sans": "Archivo, 'Helvetica Neue', Arial, sans-serif",
+             "display": "'Bodoni Moda', Didot, Georgia, serif"},
+}
+SITE_PALETTE = {  # the same roles as the site's own variables, so the scene follows the page's light and dark theme
+    "page": "var(--f-plate-bg)", "ink": "var(--f-ink)", "muted": "var(--f-muted)", "rail": "var(--f-line)",
+    "lit": "var(--f-green)", "accent": "var(--f-gold)", "sans": "var(--f-sans)",
+    "display": "var(--f-display)"}
+
+
+def model_lanes(rows):
+    """T-2888: one lane per kind in MODEL_LANES, its number from the bench rows: the decision arm's latest complete
+    run on intake-type (Claude's lane is the orchestrator baseline the bench scores against), the embedding arm's
+    recall@1. A kind with no bench arm, or no complete row, gets value None."""
+    from sampo import louhi
+    view = (louhi.models_view(rows, {}).get("uses") or {}).get("intake-type") or {}
+    decided = [b for b in view.get("backends") or [] if b.get("complete") and isinstance(b.get("accuracy"), (int, float))]
+    recalls = {}
+    for r in rows:
+        if isinstance(r, dict) and r.get("arm") == "embedding" and isinstance(r.get("recall_at_1"), (int, float)):
+            if r.get("backend") not in recalls or str(r.get("at", "")) >= str(recalls[r["backend"]].get("at", "")):
+                recalls[r.get("backend")] = r
+    out = []
+    for kind, name, job, arm in MODEL_LANES:
+        value, backend, metric, calls = None, None, "accuracy", None
+        if arm == "orchestrator":
+            base = view.get("path") or {}
+            value, backend, calls = base.get("accuracy"), "orchestrator", base.get("n")
+        elif arm in ("kev", "jeff", "selfjev"):
+            best = [b for b in decided if str(b.get("backend", "")).startswith(arm)]
+            if best:
+                top = max(best, key=lambda b: b["accuracy"])
+                value, backend, metric, calls = top["accuracy"], top["backend"], "decision accuracy", top.get("n")  # the decision arm, not loo
+        elif arm == "embedding" and recalls:
+            top = max(recalls.values(), key=lambda r: r["recall_at_1"])
+            value, backend, metric, calls = top["recall_at_1"], top["backend"], "recall@1", top.get("n")
+        if not isinstance(value, (int, float)) or isinstance(value, bool):
+            value = None
+        out.append({"kind": kind, "name": name, "job": job, "value": value, "backend": backend, "metric": metric,
+                    "calls": calls})  # the calls behind the number: a lane lights only when some went through it
+    return out
+
+
+def model_flow(lanes, palette=None, still=False):
+    """T-2888: the scene as one SVG. A lane with a number is lit: its rail glows and, unless still, a dot travels it.
+    A lane with none is dimmed and says it is not measured here. Under prefers-reduced-motion the dots go and the lanes
+    stay lit, which is the still; still=True has no CSS and no animation at all (the README figure)."""
+    import html as _html
+    pal = palette or MODEL_PALETTES["light"]
+    width, top, step, x0, x1 = 880, 78, 58, 300, 716
+    height = top + step * len(MODEL_LANES) + 50
+    by_kind = {lane.get("kind"): lane for lane in lanes or [] if isinstance(lane, dict)}
+
+    def text(x, y, s, size, colour, face=None, anchor="start", extra=""):
+        return (f'<text x="{x}" y="{y}" text-anchor="{anchor}" style="font-family:{face or pal["sans"]};'
+                f'font-size:{size}px;fill:{colour};{extra}">{_html.escape(str(s))}</text>')
+
+    parts, dots = [], 0
+    for n, (kind, name, job, _arm) in enumerate(MODEL_LANES):
+        lane, y = by_kind.get(kind) or {}, top + n * step
+        val, calls = lane.get("value"), lane.get("calls")
+        lit = isinstance(val, (int, float)) and not isinstance(val, bool) and isinstance(calls, (int, float)) and calls > 0
+        mid = y + 22  # ponytail: one fixed CSS loop of dots per lit lane, not each call's timing; add when the bench keeps timestamps
+        group = [f'<g class="{"lane lit" if lit else "lane"}">',
+                 text(24, y + 20, name, 17, pal["ink"], pal["display"]),
+                 text(24, y + 40, job, 13, pal["muted"]),
+                 f'<line class="rail" x1="{x0}" x2="{x1}" y1="{mid}" y2="{mid}" style="stroke:'
+                 f'{pal["lit"] if lit else pal["rail"]};stroke-width:{4 if lit else 2}'
+                 f'{"" if lit else ";stroke-dasharray:4 6"}"/>']
+        if lit:
+            group.append(text(856, mid + 4, f"{val * 100:.1f}%", 17, pal["ink"], anchor="end", extra="font-weight:600"))
+            group.append(text(856, mid + 22, f'{lane.get("backend") or ""} · {lane.get("metric") or "accuracy"}', 12,
+                              pal["muted"], anchor="end"))
+            if not still:
+                group.append(f'<circle class="dot" r="5" cx="{x0}" cy="{mid}" style="fill:{pal["accent"]};'
+                             f'animation-delay:{-dots * 0.45:.2f}s"/>')
+                dots += 1
+        else:
+            group.append(text(856, mid + 5, "not measured here", 13, pal["muted"], anchor="end", extra="font-style:italic"))
+        parts.append("".join(group) + "</g>")
+    css = "" if still else ("<style>@keyframes fm-flow{0%{transform:translateX(0);opacity:0}10%{opacity:1}"
+                            "90%{opacity:1}100%{transform:translateX(416px);opacity:0}}"
+                            ".dot{animation:fm-flow 3.6s linear infinite}"
+                            "@media (prefers-reduced-motion: reduce){.dot{display:none}}</style>")
+    head = text(24, 36, "Every model kind in Sampo, on the bench's own numbers", 20, pal["ink"], pal["display"])
+    foot = text(24, height - 20, "The Claude Code lane is the orchestrator baseline the bench scores against. "
+                "A dimmed lane has no number yet.", 12, pal["muted"])
+    return (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {width} {height}" width="{width}" '
+            f'role="img" aria-label="Every model kind in Sampo, lane by lane, on the bench\'s numbers">{css}'
+            f'<rect width="{width}" height="{height}" rx="12" style="fill:{pal["page"]}"/>{head}'
+            + "".join(parts) + foot + "</svg>")
+
+
 def cmd_scene(args):
     import sys
     from sampo import cli

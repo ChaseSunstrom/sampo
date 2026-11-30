@@ -93,6 +93,90 @@ class SharedNav(unittest.TestCase):
             self.assertIn('aria-current="page">Rune<', read_text(os.path.join(out, "genesis", "index.html")))
 
 
+def _scene_rows():
+    """T-2888: the bench rows the scene reads: a decision run (Claude's orchestrator baseline, Kev, Jeff) and the
+    embedding arm. The bench has no reranker, generator, SelfJev or builder arm: those lanes must say so, not invent."""
+    row = lambda backend, acc: {"run": "m1", "gen": 4, "arm": "decision", "use": "intake-type", "backend": backend,  # noqa: E731
+                                "accuracy": acc, "brier": 0.2, "p50_ms": 120, "p95_ms": 900, "n": 250, "errors": 0}
+    return [row("orchestrator", 0.6), row("kev:4b-q8_0", 0.8), row("jeff", 0.7),
+            {"run": "m1", "at": "2026-11-04T04:04:42Z", "arm": "embedding", "use": "title-to-brief",
+             "backend": "bge-m3:567m", "recall_at_1": 0.9, "recall_at_10": 1.0, "p50_ms": 4, "p95_ms": 12, "n": 60,
+             "errors": 0}]
+
+
+class ModelScene(unittest.TestCase):
+    def setUp(self):
+        sys.path.insert(0, os.path.join(PLUGIN, "lib"))
+        from sampo import scene
+        self.scene = scene
+        self.lanes = scene.model_lanes(_scene_rows())
+
+    def test_model_scene_says_which_bench_arm_each_number_is_from(self):  # review: Kev 56% (decision) vs 84.1% (loo) read as one
+        svg = self.scene.model_flow(self.lanes, still=True)
+        self.assertIn("decision accuracy", svg)
+
+    def test_model_scene_draws_every_model_kind_as_a_lane(self):  # T-2888
+        svg = self.scene.model_flow(self.lanes, still=True)
+        for kind in ("Claude Code", "Kev", "Jeff", "SelfJev", "embedders", "rerankers", "generators", "big local models"):
+            self.assertIn(kind, svg)
+
+    def test_model_scene_shows_the_bench_numbers_and_invents_none(self):  # T-2888
+        svg = self.scene.model_flow(self.lanes, still=True)
+        self.assertEqual(sorted(set(re.findall(r"\d+\.\d%", svg))), ["60.0%", "70.0%", "80.0%", "90.0%"])
+        self.assertEqual(svg.count("not measured here"), 4)
+
+    def test_model_scene_lights_only_the_lanes_the_bench_measured(self):  # T-2888
+        svg = self.scene.model_flow(self.lanes, still=True)
+        self.assertEqual(svg.count('class="lane lit"'), 4)
+        self.assertEqual(svg.count('class="lane"'), 4)
+
+    def test_model_scene_still_has_no_motion(self):  # T-2888
+        svg = self.scene.model_flow(self.lanes, still=True)
+        for motion in ("@keyframes", "animation", "<animate", 'class="dot"'):
+            self.assertNotIn(motion, svg)
+
+    def test_model_scene_animates_and_stops_for_reduced_motion(self):  # T-2888
+        svg = self.scene.model_flow(self.lanes)
+        self.assertIn("@keyframes", svg)
+        self.assertIn("@media (prefers-reduced-motion: reduce)", svg)
+        self.assertEqual(svg.count('class="dot"'), 4)  # one flow dot per measured lane, none on the dimmed ones
+
+    def test_model_scene_lights_a_lane_only_when_calls_went_through_it(self):  # T-8266 review: a number alone is not a flow
+        lanes = [dict(lane, calls=0) if lane.get("kind") == "kev" else lane for lane in self.lanes]
+        svg = self.scene.model_flow(lanes)
+        self.assertEqual(svg.count('class="lane lit"'), 3)
+        self.assertEqual(svg.count('class="dot"'), 3, "a lane no call went through gets no dot")
+
+    def test_model_scene_is_well_formed_xml_in_every_form(self):  # T-2888
+        import xml.etree.ElementTree as ET
+        for svg in (self.scene.model_flow(self.lanes), self.scene.model_flow(self.lanes, still=True),
+                    self.scene.model_flow(self.lanes, self.scene.MODEL_PALETTES["dark"]),
+                    self.scene.model_flow([], self.scene.SITE_PALETTE)):
+            ET.fromstring(svg)
+
+    def test_model_scene_on_the_site_takes_the_site_colours_as_variables(self):  # T-2888
+        svg = self.scene.model_flow(self.lanes, palette=self.scene.SITE_PALETTE)
+        self.assertIn("var(--f-", svg)
+        self.assertEqual(re.findall(r"#[0-9A-Fa-f]{6}\b", svg), [])
+
+    def test_model_scene_is_on_the_site_models_section(self):  # T-2888
+        from sampo import louhi
+        pages = site("pages")
+        html = pages._model_bench({"model_bench": louhi.models_view(_scene_rows(), {}), "model_lanes": self.lanes})
+        self.assertIn('class="model-scene"', html)
+        self.assertIn("<svg", html)
+
+    def test_model_scene_figure_for_the_readme_is_drawn_from_the_bench(self):  # T-2888
+        spec = importlib.util.spec_from_file_location("readme_figures", os.path.join(ROOT, "demo", "readme_figures.py"))
+        readme = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(readme)
+        figs = readme.scene_figures({"charts": {"models": {"lanes": self.lanes}}})
+        self.assertEqual(sorted(figs), ["demo/figures/model-scene-dark.svg", "demo/figures/model-scene-light.svg"])
+        self.assertIn("not measured here", figs["demo/figures/model-scene-light.svg"])
+        with open(os.path.join(ROOT, "README.md"), encoding="utf-8") as f:
+            self.assertIn("demo/figures/model-scene-dark.svg", f.read())
+
+
 class ModelBench(unittest.TestCase):
     def test_the_models_section_shows_the_last_good_run_stale_beside_the_baselines(self):  # T-3093
         sys.path.insert(0, os.path.join(PLUGIN, "lib"))
@@ -113,6 +197,25 @@ class ModelBench(unittest.TestCase):
         self.assertIn("<th>errors</th>", timed)
         self.assertNotIn("<th>timeouts</th>", timed, "the column counts failed asks, not timeouts")
         self.assertIn("No model bench run yet", pages._model_bench({}))
+
+    def test_models_the_repo_holds_a_bench_run_and_the_section_shows_its_numbers(self):  # T-7346
+        """The bench has run on this repo: research/models/bench.jsonl exists and the site's Models section, built from
+        it, shows numbers (not the empty state)."""
+        sys.path.insert(0, os.path.join(PLUGIN, "lib"))
+        from sampo import louhi
+        pages = site("pages")
+        path = os.path.join(ROOT, "research", "models", "bench.jsonl")
+        self.assertTrue(os.path.isfile(path), "research/models/bench.jsonl is missing: the bench never ran on this repo")
+        with open(path, encoding="utf-8") as f:
+            rows = [json.loads(x) for x in f if x.strip()]
+        frozen_path = os.path.join(ROOT, "research", "models", "frozen.json")
+        with open(frozen_path, encoding="utf-8") as f:
+            frozen = (json.load(f) or {}).get("ids") or {}
+        view = louhi.models_view(rows, frozen)
+        self.assertTrue(any(r.get("n") for u in view["uses"].values() for r in u["backends"]), "no backend has a number")
+        html = pages._model_bench({"model_bench": view})
+        self.assertNotIn("No model bench run yet", html)
+        self.assertRegex(html, r"\d+\.\d%", "the section shows numbers")
 
 
 class Stories(unittest.TestCase):

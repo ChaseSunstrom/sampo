@@ -736,6 +736,12 @@ Real runs of each kind are on the [Smith page](https://chasesunstrom.github.io/s
 ### Model layer: models advise, proof decides
 
 <p align="center"><picture>
+  <source media="(prefers-color-scheme: dark)" srcset="demo/figures/model-scene-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="demo/figures/model-scene-light.svg">
+  <img src="demo/figures/model-scene-dark.svg" width="640" alt="Every model kind in Sampo working with Claude, lane by lane: Claude plans and judges; Kev, Jeff and SelfJev route and classify; embedders dedupe and recall; rerankers, small generators and big local models are not measured here yet">
+</picture></p>
+
+<p align="center"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="demo/figures/chart-models-dark.svg">
   <source media="(prefers-color-scheme: light)" srcset="demo/figures/chart-models-light.svg">
   <img src="demo/figures/chart-models-dark.svg" width="560" alt="How often each model picks a task's type right on projects it never saw (leave one project out), scored from a local bench log and kept in demo/figures/data.json">
