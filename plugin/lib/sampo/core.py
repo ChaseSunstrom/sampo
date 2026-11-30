@@ -1879,6 +1879,14 @@ def _log_pause(event, rec, hard):
 
 
 def task_base(root, b):
+    """Where a task's own changes start: a lane's answer (lane_base: a lane that merged trunk, T-7918), else the
+    task's own start (_task_start) in the main checkout. Every caller reads the same point, whichever gate asks."""
+    if main_worktree(root):
+        return lane_base(root, b)
+    return _task_start(root, b)
+
+
+def _task_start(root, b):
     """Where a task's own changes start (T-0078): the snapshot of the working files taken at focus, so uncommitted
     work from before the task isn't its change (no commit needed); else its start commit. None when neither exists
     any more (git may prune an unreferenced snapshot after about two weeks)."""
@@ -1910,7 +1918,20 @@ def lane_base(root, b):
         landed = _landed_base(root, head, tip)
         if landed:
             return landed
-    return task_base(root, b) or mb or None  # T-4908: no start left (none recorded, or pruned): the merge-base
+        # T-7278/T-8316: a lane whose HEAD trunk holds (fast-forwarded, or never landed) changed what HEAD holds past the
+        # trunk point it last merged in; trunk's files since its start are not the lane's. No such merge: its task start
+        return _trunk_taken_base(root, start, head) or _task_start(root, b) or head
+    return _task_start(root, b) or mb or None  # T-4908: no start left (none recorded, or pruned): the merge-base
+
+
+def _trunk_taken_base(root, start, head):
+    """T-8316: the trunk point a lane last merged in since its start (the second parent of its newest merge there). What
+    the lane changed is what HEAD holds past it. None when it never merged a branch in."""
+    for line in _git(root, "rev-list", "--merges", "--parents", f"{start}..{head}", timeout=30).splitlines():
+        _, *parents = line.split()
+        if len(parents) == 2:
+            return parents[1]
+    return None
 
 
 def _landed_base(root, head, tip):

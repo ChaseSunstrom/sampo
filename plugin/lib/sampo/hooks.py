@@ -289,7 +289,7 @@ SLOW_HOOK_MS = 1000  # T-4780: a call over this logs its stages (one line); the 
 HOOK_SLOW_MS = 2000  # T-5533: a PreToolUse call over this logs one hook_slow event (tool, slowest phase, load)
 HOOK_SLOW_GAP_S = 30  # T-5533: at most one hook_slow per session in this many seconds (logs/hook-slow.json)
 HOOK_DEADLINE_S = 3.5  # T-5076: of the harness's 5 s kill, from the process's birth: past it the optional parts give way
-HOOK_WATCH_S = 4.5  # T-5731: a PreToolUse call still running this long, of the 5 s kill, writes its hook_timeout row (_hook_killed)
+HOOK_WATCH_S = 18  # T-5731: a PreToolUse call still running this long writes its hook_timeout row (_hook_killed); T-8246: of the 20 s kill, not 4.5 s (a slow call that answers marked and unmarked on every run)
 _WATCH = {}  # T-5731: the watchdog timer of the PreToolUse call in progress
 SNAPSHOT_MIN_S = 0.05  # T-5076: less than this is left for a save: it can't finish, so it is skipped and said
 
@@ -7587,7 +7587,7 @@ def _watch_dir():
 
 def _mark_watch(raw, pid=None):
     """T-5731: a PreToolUse call still running at HOOK_WATCH_S leaves a marker of its process and session. It is not yet a
-    lost turn: a hook that answers before the harness's 5 s kill cost nothing, and _unwatch_hook removes the marker. A marker
+    lost turn: a hook that answers before the harness's 20 s kill cost nothing, and _unwatch_hook removes the marker. A marker
     whose process is gone is a call the harness killed: _sweep_killed writes its row at the next PreToolUse."""
     pl = json.loads(raw) if isinstance(raw, str) else {}
     os.makedirs(_watch_dir(), exist_ok=True)
@@ -7635,7 +7635,7 @@ def _sweep_killed():
 
 
 def _hook_killed(raw, lock):
-    """T-5731: the watchdog's row: a PreToolUse hook still running at HOOK_WATCH_S will be killed by the harness at 5 s, and
+    """T-5731: the watchdog's row: a PreToolUse hook still running at HOOK_WATCH_S will be killed by the harness at 20 s, and
     the code that would have said so never reaches its deadline check. Nonblocking, from a timer thread (_watch_hook).
     It leaves a marker only while its call is still the watched one: _unwatch_hook takes the same lock."""
     try:
@@ -10556,7 +10556,8 @@ def _close_fields(pl):
         if not lane or b.status in c.CLOSED or not os.path.isdir(lane):
             return
         head = c._git(c.main_worktree(p.root) or p.root, "rev-parse", "HEAD", timeout=10).strip()
-        if not head or c._git(lane, "rev-list", "--count", "HEAD", "--not", head, timeout=10).strip() in ("", "0"):
+        if not head or c._git(lane, "rev-list", "--count", "HEAD", "--not", head, *c.lane_bases(b),
+                              timeout=10).strip() in ("", "0"):  # T-8247: the lane's base is not its commit
             return  # no commit since the lane was made: nothing of its own to close
         with c.lock(p.dir, timeout=LOCK_QUICK):
             b = c.find_brief(p, got["id"])

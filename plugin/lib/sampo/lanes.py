@@ -1599,7 +1599,7 @@ def _stalled(p, briefs, limit):
         mine = [e for e in events if e.get("task") == b.id]
         if mine and mine[-1].get("event") in ("lane_merge", "hollow_return"):
             continue
-        ahead = git(path, "rev-list", "--count", "HEAD", "--not", base).stdout.strip()
+        ahead = git(path, "rev-list", "--count", "HEAD", "--not", base, *c.lane_bases(b)).stdout.strip()  # T-8247: its base is not its work
         if ahead not in ("", "0") and not git(path, "status", "--porcelain", "--untracked-files=no").stdout.strip():
             continue  # T-3147: untracked leftovers (an npm install's node_modules) don't make a returned lane hung
         newest = _newest(path, git)
@@ -8191,7 +8191,8 @@ def local_run(p, b):
     except OSError as e:
         rc, why = 1, f"sampo code could not start: {localruns.inert(e)}"
     head = c._git(main, "rev-parse", "HEAD", timeout=10).strip()
-    made = bool(head) and c._git(lane, "rev-list", "--count", "HEAD", "--not", head, timeout=10).strip() not in ("", "0")
+    made = bool(head) and c._git(lane, "rev-list", "--count", "HEAD", "--not", head, *c.lane_bases(b),
+                                 timeout=10).strip() not in ("", "0")  # T-8247: the lane's base is not the run's commit
     if rc == 0 and not made:
         why = "sampo code ended 0 but the lane has no commit of its own"
     # T-6061: the attempt is recorded by lane class; a run that is not green hands over to Claude

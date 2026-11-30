@@ -442,3 +442,50 @@ class ActiveMemo(SampoTestCase):  # T-3577
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Watchdog(unittest.TestCase):  # T-8246: the marker fires just short of the harness's 20 s kill, not at 4.5 s
+    def test_the_watchdog_fires_near_the_harness_kill_not_at_the_old_4_5_s(self):
+        from sampo import hooks
+        self.assertGreaterEqual(hooks.HOOK_WATCH_S, 15, "a call that answers in 5-15 s writes and removes a marker")
+        self.assertLess(hooks.HOOK_WATCH_S, 20, "it must fire before the harness kills the hook at 20 s")
+        hooks._watch_hook("{}")  # no origin: the delay is the full HOOK_WATCH_S
+        try:
+            self.assertEqual(hooks._WATCH["timer"].interval, hooks.HOOK_WATCH_S)
+        finally:
+            hooks._unwatch_hook()
+
+    def test_a_call_still_running_past_the_threshold_gets_its_row_from_the_real_timer(self):  # T-8316 review
+        import threading
+        from sampo import hooks
+        fired, saved = threading.Event(), hooks._hook_killed
+        hooks._hook_killed = lambda raw, lock: fired.set()  # the timer's body, stubbed: only that it runs is measured
+        saved_s, saved_o = hooks.HOOK_WATCH_S, hooks._TIMING.pop("origin", None)  # no origin: the delay is the full s
+        hooks.HOOK_WATCH_S = 0.05
+        try:
+            hooks._watch_hook("{}")
+            self.assertTrue(fired.wait(5), "the armed timer never fired past HOOK_WATCH_S")
+        finally:
+            hooks.HOOK_WATCH_S = saved_s
+            hooks._hook_killed = saved
+            hooks._unwatch_hook()
+            if saved_o is not None:
+                hooks._TIMING["origin"] = saved_o
+
+    def test_a_call_that_answers_before_the_threshold_never_fires(self):  # T-8316 review
+        import threading
+        from sampo import hooks
+        fired, saved = threading.Event(), hooks._hook_killed
+        hooks._hook_killed = lambda raw, lock: fired.set()
+        saved_s, saved_o = hooks.HOOK_WATCH_S, hooks._TIMING.pop("origin", None)
+        hooks.HOOK_WATCH_S = 0.5
+        try:
+            hooks._watch_hook("{}")
+            hooks._unwatch_hook()  # the hook answered first: its timer is cancelled
+            self.assertFalse(fired.wait(1.0), "a call that answered still wrote its hook_timeout row")
+        finally:
+            hooks.HOOK_WATCH_S = saved_s
+            hooks._hook_killed = saved
+            if saved_o is not None:
+                hooks._TIMING["origin"] = saved_o
+

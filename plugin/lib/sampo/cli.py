@@ -2960,7 +2960,8 @@ def _others(p, b):
     since = str(b.meta.get("created") or "")  # ledger order when its focus is in the window: seconds tie
     out = {f: {t} for f, t in c.merged_in(p.root, b).items()}  # T-2784: other lanes' merges since this task started
     for i, e in enumerate(events):
-        if e.get("event") == "touched" and e.get("task") not in (None, b.id) \
+        # T-7158: a lane's tree is its own: an edit another task made in it is the lane's change, not another's to commit
+        if e.get("event") == "touched" and e.get("task") not in (None, b.id) and not p.lane \
                 and (i > first if first is not None else str(e.get("ts", "")) >= since) \
                 and (f := (e.get("data") or {}).get("file")) and f.startswith(p.root.rstrip("/") + "/"):
             out.setdefault(os.path.relpath(f, p.root), set()).add(str(e["task"]))

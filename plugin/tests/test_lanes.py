@@ -12895,3 +12895,257 @@ class TrunkForksMemo(unittest.TestCase):  # T-7834 review: the forks memo answer
 
 if __name__ == "__main__":
     unittest.main()
+
+
+
+class LaneCommit(ForemanTestCase):  # T-7158: a lane's close commits every change of its tree against its base
+    def setUp(self):
+        super().setUp()
+        self.fm("init")
+        self.lane = os.path.join(self.tmp, "lane")
+        subprocess.run(["git", "-C", self.repo, "worktree", "add", "-q", "-b", "foreman/lane", self.lane], check=True)
+
+    git = Lanes.git
+    new = Lanes.new
+    _write = Lanes._write
+
+    def test_a_lane_close_commits_the_files_no_hook_saw_with_the_rest(self):
+        tid = self.new("Lane work", self.lane)
+        self._write(self.lane, "lane.py")  # written by a script: no hook recorded a touch
+        self._write(self.lane, "CHANGELOG.md", "- a line\n")
+        p = c.find_project(self.lane)
+        slanes_cli._commit_task(p, c.find_brief(p, tid), "Lane work")
+        shown = self.git("show", "--name-only", "--format=", "HEAD", cwd=self.lane).split()
+        self.assertIn("lane.py", shown, "the code file was left uncommitted")
+        self.assertIn("CHANGELOG.md", shown)
+        self.assertEqual(self.git("status", "--porcelain", cwd=self.lane).strip(), "", "a change left uncommitted")
+
+    def test_a_lane_that_merged_trunk_after_focus_commits_its_code_with_its_changelog(self):
+        tid = self.new("Lane work", self.lane)
+        self._write(self.repo, "main_work.py")  # trunk moves on after the lane was focused
+        self.git("add", "main_work.py")
+        self.git("commit", "-qm", "main moves")
+        self.git("merge", "-q", "--no-edit", "main", cwd=self.lane)  # the lane takes trunk in
+        self._write(self.lane, "lane.py")
+        self._write(self.lane, "CHANGELOG.md", "- a line\n")
+        p = c.find_project(self.lane)
+        slanes_cli._commit_task(p, c.find_brief(p, tid), "Lane work")
+        shown = self.git("show", "--name-only", "--format=", "HEAD", cwd=self.lane).split()
+        self.assertIn("lane.py", shown, "the code file was left uncommitted")
+        self.assertIn("CHANGELOG.md", shown)
+        self.assertEqual(self.git("status", "--porcelain", cwd=self.lane).strip(), "", "a change left uncommitted")
+
+    def test_a_file_another_task_touched_in_the_lane_is_still_the_lanes_own_change(self):
+        tid = self.new("Lane work", self.lane)
+        self._write(self.lane, "lane.py")
+        self._write(self.lane, "CHANGELOG.md", "- a line\n")
+        p = c.find_project(self.lane)
+        c.log_event(p, "touched", data={"file": os.path.join(self.lane, "lane.py")}, task="T-0999", session="x")
+        slanes_cli._commit_task(p, c.find_brief(p, tid), "Lane work")
+        shown = self.git("show", "--name-only", "--format=", "HEAD", cwd=self.lane).split()
+        self.assertIn("lane.py", shown, "another task's touch in the lane left the code file out")
+        self.assertIn("CHANGELOG.md", shown)
+
+class BaseTree(ForemanTestCase):  # T-7278: a lane task focused long before its close counts only its own files, not trunk's
+    def setUp(self):
+        super().setUp()
+        self.fm("init")
+        self.lane = os.path.join(self.tmp, "lane")
+        subprocess.run(["git", "-C", self.repo, "worktree", "add", "-q", "-b", "foreman/lane", self.lane], check=True)
+
+    git = Lanes.git
+    new = Lanes.new
+    _write = Lanes._write
+
+    def _trunk_moves(self, n):
+        for i in range(n):
+            self._write(self.repo, f"trunk{i}.py")
+            self.git("add", f"trunk{i}.py")
+            self.git("commit", "-qm", f"trunk {i}")
+
+    def test_a_lane_focused_before_trunk_moved_counts_only_its_own_files(self):
+        from sampo import map as smap
+        tid = self.new("Lane work", self.lane)
+        self._trunk_moves(3)  # trunk moves on; the lane never merged it
+        self._write(self.lane, "lane.py")
+        p = c.find_project(self.lane)
+        self.assertEqual(smap.changed(p.root, c.lane_base(p.root, c.find_brief(p, tid))), ["lane.py"])
+
+    def test_a_lane_that_merged_trunk_after_focus_counts_only_its_own_files(self):
+        from sampo import map as smap
+        tid = self.new("Lane work", self.lane)
+        self._trunk_moves(3)
+        self.git("merge", "-q", "--no-edit", "main", cwd=self.lane)  # the lane takes trunk in (a fast-forward: no own commit)
+        self._write(self.lane, "lane.py")
+        p = c.find_project(self.lane)
+        self.assertEqual(smap.changed(p.root, c.lane_base(p.root, c.find_brief(p, tid))), ["lane.py"])
+
+    def test_a_lane_fast_forwarded_into_trunk_by_its_landing_counts_its_own_committed_files(self):  # T-8316 review
+        from sampo import map as smap
+        tid = self.new("Lane work", self.lane)
+        self._write(self.lane, "lane.py")
+        self.git("add", "lane.py", cwd=self.lane)
+        self.git("commit", "-qm", "Lane work", cwd=self.lane)
+        self.git("merge", "-q", "--ff-only", "foreman/lane", cwd=self.repo)  # fm lane merge's fast-forward: its commit is trunk's
+        p = c.find_project(self.lane)
+        b = c.find_brief(p, tid)
+        b.meta["lane_stop"] = f"merged {c.now()}"  # what the landing writes, whichever way it moved trunk
+        c.save_brief(p, b)
+        self.assertEqual(smap.changed(p.root, c.lane_base(p.root, c.find_brief(p, tid))), ["lane.py"],
+                         "its own committed file is still its change once trunk holds it")
+
+    def test_a_lane_that_merged_trunk_then_was_fast_forwarded_counts_only_its_own_files(self):  # T-8316 review
+        from sampo import map as smap
+        tid = self.new("Lane work", self.lane)
+        self._trunk_moves(3)
+        self.git("merge", "-q", "--no-edit", "main", cwd=self.lane)  # the lane takes trunk in: a merge commit
+        self._write(self.lane, "lane.py")
+        self.git("add", "lane.py", cwd=self.lane)
+        self.git("commit", "-qm", "Lane work", cwd=self.lane)
+        self.git("merge", "-q", "--ff-only", "foreman/lane", cwd=self.repo)  # the landing fast-forwards trunk to the lane
+        p = c.find_project(self.lane)
+        b = c.find_brief(p, tid)
+        b.meta["lane_stop"] = f"merged {c.now()}"
+        c.save_brief(p, b)
+        self.assertEqual(smap.changed(p.root, c.lane_base(p.root, c.find_brief(p, tid))), ["lane.py"],
+                         "trunk's files the lane merged in are not its change")
+
+
+class MergedTrunkLaneCloseGates(ForemanTestCase):  # T-7917: close-gate fixtures for a lane that merged trunk after focus
+    def setUp(self):
+        super().setUp()
+        self.fm("init")
+        self.lane = os.path.join(self.tmp, "lane")
+        subprocess.run(["git", "-C", self.repo, "worktree", "add", "-q", "-b", "foreman/lane", self.lane], check=True)
+        self.tid = self.new("Lane work", self.lane)
+        for i in range(3):  # trunk moves on after the focus, and the lane takes it in
+            Lanes._write(self, self.repo, f"trunk{i}.py")
+            self.git("add", f"trunk{i}.py")
+            self.git("commit", "-qm", f"trunk {i}")
+        self.git("merge", "-q", "--no-edit", "main", cwd=self.lane)
+        Lanes._write(self, self.lane, "lane.py")
+        Lanes._write(self, self.lane, "CHANGELOG.md", "- a line\n")
+
+    git = Lanes.git
+    new = Lanes.new
+
+    def _brief(self):
+        p = c.find_project(self.lane)
+        return p, c.find_brief(p, self.tid)
+
+    def test_MergedTrunk_landed_reports_only_the_lanes_own_files(self):
+        p, b = self._brief()
+        self.assertIn("not committed (2 file", slanes_cli._landed(p, b))
+
+    def test_MergedTrunk_commit_takes_the_lanes_own_files_and_leaves_trunks(self):
+        p, b = self._brief()
+        slanes_cli._commit_task(p, b, "Lane work")
+        shown = self.git("show", "--name-only", "--format=", "HEAD", cwd=self.lane).split()
+        self.assertEqual(sorted(shown), ["CHANGELOG.md", "lane.py"])
+
+    def test_MergedTrunk_owed_companions_never_owes_trunks_files(self):
+        p, b = self._brief()
+        b.meta["scope"] = ["lane.py"]
+        owed = slanes_cli._owed_companions(p, b, ["trunk0.py", "trunk1.py", "trunk2.py"])
+        self.assertEqual(owed, set())
+
+    def test_MergedTrunk_audit_tree_past_merges_answers_for_the_lanes_own_tree(self):  # T-8316 review: smoke, no audits yet
+        p, b = self._brief()
+        tree = c.worktree_id(self.lane)
+        self.assertIn(tree, c.audit_tree_past_merges(p, b, tree))
+
+
+class TaskBase(ForemanTestCase):  # T-7918: every task_base caller reads a lane's own start, not the focus snapshot
+    def setUp(self):
+        super().setUp()
+        self.fm("init")
+        self.lane = os.path.join(self.tmp, "lane")
+        subprocess.run(["git", "-C", self.repo, "worktree", "add", "-q", "-b", "foreman/lane", self.lane], check=True)
+
+    git = Lanes.git
+    new = Lanes.new
+    _write = Lanes._write
+
+    def test_a_lane_that_merged_trunk_after_focus_has_its_own_task_base(self):
+        from sampo import map as smap
+        tid = self.new("Lane work", self.lane)
+        for i in range(3):
+            self._write(self.repo, f"trunk{i}.py")
+            self.git("add", f"trunk{i}.py")
+            self.git("commit", "-qm", f"trunk {i}")
+        self.git("merge", "-q", "--no-edit", "main", cwd=self.lane)
+        self._write(self.lane, "lane.py")
+        p = c.find_project(self.lane)
+        self.assertEqual(smap.changed(p.root, c.task_base(p.root, c.find_brief(p, tid))), ["lane.py"])
+
+
+class StallBase(ForemanTestCase):  # T-8247: the stall, local-run made and close checks count a lane's own commits past its base (T-4348)
+    git, stopped_builder = Lanes.git, Lanes.stopped_builder
+    live_stalled_builder, stall_env, mark = LaneRecovery.live_stalled_builder, LaneRecovery.stall_env, LaneRecovery.mark
+    task, brief = LocalBuilder.task, LocalBuilder.brief
+
+    def setUp(self):
+        super().setUp()
+        self.fm("init")
+        self.fm("lane", "max", "20")
+        self.p = c.find_project(self.repo)
+
+    def old_base(self):
+        """A commit on no branch of main's, dated in January: the base a lane was cut from (main never gets it)."""
+        env = {**os.environ, "GIT_AUTHOR_DATE": "2026-01-01T00:00:00", "GIT_COMMITTER_DATE": "2026-01-01T00:00:00"}
+        return subprocess.run(["git", "-C", self.repo, "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "feature base"],
+                              capture_output=True, text=True, check=True, env=env).stdout.strip()
+
+    def age(self, path):
+        t = time.time() - 3600
+        for root, _, names in os.walk(path):
+            if ".git" not in root.split(os.sep):
+                for n in names:
+                    os.utime(os.path.join(root, n), (t, t))
+
+    def test_a_stalled_lane_cut_from_a_non_main_base_is_stalled_not_returned(self):
+        """A quiet builder whose lane holds only its base (the commit it was cut from, not on main) has committed nothing:
+        the base is not a return, so the lane reads stalled."""
+        tid, path = self.live_stalled_builder()
+        base = self.old_base()
+        self.git("reset", "-q", "--hard", base, cwd=path)
+        self.age(path)
+        p = c.find_project(self.repo)
+        b = c.find_brief(p, tid)
+        b.meta["base"] = base
+        c.save_brief(p, b)
+        self.assertIn(tid, slanes._stalled(p, None, 0.02), "the base's commits are not the lane's own work")
+
+    def test_a_local_run_whose_only_commit_is_its_base_made_no_commit_of_its_own(self):
+        tid = self.task()
+        self.brief(tid)
+        base = self.old_base()
+        b0 = c.find_brief(self.p, tid)
+        b0.meta["base"] = base
+        c.save_brief(self.p, b0)
+
+        def code(p, b, lane, name):  # the headless run leaves its lane at the base: nothing of its own committed
+            self.git("reset", "-q", "--hard", base, cwd=lane)
+            return 0
+        with mock.patch.object(slanes, "local_profile", return_value="jarvis"), \
+                mock.patch.object(slanes, "_local_code", side_effect=code), \
+                mock.patch("sampo.pilotsig.spawn") as pilot:
+            slanes.local_run(self.p, c.find_brief(self.p, tid))
+        b = c.find_brief(self.p, tid)
+        self.assertFalse(b.meta.get("builder_returned"), "the base is not a return: no commit of the run's own")
+        pilot.assert_not_called()
+
+    def test_a_close_report_from_a_lane_holding_only_its_base_stores_no_close_fields(self):
+        from sampo import hooks
+        tid = self.task()
+        lane = json.loads(self.fm("lane", "new", tid, "--json").stdout)["path"]
+        base = self.old_base()
+        b0 = c.find_brief(self.p, tid)
+        b0.meta["base"] = base  # after the lane is made: its start point is written then
+        c.save_brief(self.p, b0)
+        self.git("reset", "-q", "--hard", base, cwd=lane)  # the builder reports, but its lane holds nothing of its own
+        hooks._close_fields({"agent_type": "sampo:fm-builder", "cwd": lane,
+                             "last_assistant_message": f"CHANGELOG: Builder work ({tid}).\nTITLE: Builder work ({tid})\n"})
+        b = c.find_brief(self.p, tid)
+        self.assertFalse(slanes.close_fields(b.section(slanes.CLOSE_FIELDS)), "the base's commits are not the lane's work")
+
