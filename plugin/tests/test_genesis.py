@@ -155,7 +155,8 @@ class GenesisExport(ForemanTestCase):
         self.assertEqual(res["path"], os.path.join(out, "genesis.json"))
         self.assertEqual(data["seal"], hashlib.sha256(GEN0_CAPS.encode()).hexdigest()[:8])  # T-2113: the page shows it
         self.assertIn(["Never trade safety for autonomy", ""], data["intent"])  # T-2191: the page's rules show it
-        self.assertEqual(data["intent"][-1][0], "Apply the most recent standing rule the user stated to everything it covers, logos included, not only the example given")  # T-6634: rule 18 is last
+        self.assertEqual(data["intent"][-1][0], "The custom model is the single source of truth for a capability the user discussed")  # T-3158 (rule 26): last
+        self.assertEqual(data["intent"][-9][0], "Apply the most recent standing rule the user stated to everything it covers, logos included, not only the example given")  # T-6634: rule 18
         self.assertEqual(data["intent"][1][0], "Act, don't advise")  # parsed once, here, for the page and the exam alike
         self.assertEqual([(c["n"], c["name"]) for c in data["capabilities"]], [(1, "Initiative"), (2, "Exhaustive thinking")])
         self.assertTrue(data["capabilities"][0]["text"].startswith("Find the real bugs"))

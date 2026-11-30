@@ -8333,7 +8333,8 @@ class AgentFit(HookCase):  # T-5497: an Agent call or a Workflow stage names a S
         self.assertNotIn("additionalContext", deny)
         build = self.note({"prompt": "add a flag to the parser", "description": "add the flag"})
         self.assertIn("sampo:fm-builder", build)
-        self.assertIn("Sonnet", build, "build and review")
+        self.assertIn("(Haiku)", build, "T-5532: a build is a Haiku builder by default")
+        self.assertNotIn("Sonnet for building", build)
         review = self.note({"prompt": "x", "description": "review the diff"})
         self.assertIn("sampo:fm-reviewer", review)
 
@@ -8349,6 +8350,15 @@ class AgentFit(HookCase):  # T-5497: an Agent call or a Workflow stage names a S
         self.assertIn("subagent_type sampo:fm-recon", self.note({"prompt": "Research how the docs describe hooks"}))
         self.assertIn("subagent_type sampo:fm-builder", self.note({"prompt": "the parser drops commas, look at it"}),
                       "no opening lookup word: the builder, which can do anything")
+
+    def test_opus_launch_note_names_haiku_not_sonnet_for_builds(self):
+        # review round 1: the Opus branch told the caller Sonnet builds, against the Haiku default in the same note
+        from sampo import budget, hooks
+        note = hooks.fit_flag({"subagent_type": "sampo:fm-builder", "model": "opus", "prompt": "add a flag"})
+        self.assertIn("Haiku", note)
+        self.assertNotIn("Sonnet for build", note)
+        self.assertNotIn("Sonnet for build", budget.WORKFLOW_OPUS_FIX)
+        self.assertIn("Haiku", budget.WORKFLOW_OPUS_FIX)
 
     def test_agent_fit_names_the_session_opus_only_when_no_model_is_given(self):
         # T-6308: with the table on, Sampo fills the model (haiku), so the note says so and does not claim the session's Opus

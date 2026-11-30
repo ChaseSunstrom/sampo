@@ -36,7 +36,7 @@ class StandingSteers(unittest.TestCase):
         self.assertIn("what it cannot yet see", genesis)
 
     def test_T_3491_after_a_task_review_its_result_and_go_on(self):  # post_task_review
-        # the always-on rules sit at their size cap (test_rules_headroom), so the rule lives in the skill that runs at a task's end
+        # the always-on rules sit near their size cap, so this rule lives in the skill that runs at a task's end
         nxt = flat(NEXT_SKILL)
         self.assertIn("review the result for gaps", nxt)
         self.assertIn("no stop to report while work remains", nxt)
@@ -117,6 +117,66 @@ class BatchSteers(unittest.TestCase):
         for token, phrase in self.RULES.items():
             with self.subTest(token=token):
                 self.assertIn(phrase, intent)
+
+
+# T-6614: the batch of steers T-3158, T-3319, T-4170, T-5448, T-5515, T-5532, T-6167, T-6394, each a rule in the standing
+# intent (items 19-26). Each test holds the rule's distinctive phrases, so an edit that drops one turns its check red.
+# Where a steer names a behaviour, its check reads the code that does it: T-5532's builder default is agents/fm-builder.md
+# and the hook note that names the builder's model. The rules are written; their runtime behaviour (automatic session
+# restart, every automation written, every model surface) is not built here and is not claimed by these checks.
+class StandingSteersBatch(unittest.TestCase):
+    def test_T3158_the_custom_model_is_the_single_source_of_truth_with_a_coverage_list(self):
+        intent = flat(INTENT)
+        self.assertIn("The custom model is the single source of truth for a capability the user discussed", intent)
+        self.assertIn("coverage list marked covered, excluded (with reason) or open", intent)
+        self.assertIn("test each possibility", intent)
+
+    def test_T3319_cost_is_an_efficiency_objective_not_a_ceiling(self):
+        intent = flat(INTENT)
+        self.assertIn("Cost is an efficiency objective, not a ceiling", intent)
+        self.assertIn("never meet a spending limit by dropping, truncating, skipping or weakening the work", intent)
+        self.assertIn("The work still finishes at full scope and quality", intent)
+
+    def test_T4170_continuous_substantial_improvement_is_a_default(self):
+        intent = flat(INTENT)
+        self.assertIn("Continuous, substantial improvement is a default in every task", intent)
+        self.assertIn("don't stop at the minimum", intent)
+        self.assertIn("prove each gain with before and after numbers", intent)
+
+    # T-5448, T-5515, T-6167 and T-6394 hold the RULE TEXT only (the intent file). The restart, the automation, the speed
+    # gate and the model surfaces they name are not checked here: a passing check proves the rule is written, not that the behaviour runs.
+    def test_T5448_a_session_restarts_at_a_good_stopping_point_from_a_handoff(self):
+        intent = flat(INTENT)
+        self.assertIn("Restart or continue a Sampo-driven Claude Code session at a good stopping point", intent)
+        self.assertIn("without waiting to be asked", intent)
+        self.assertIn("from a handoff of what was done, what remains and the next step", intent)
+        self.assertIn("use all Claude Code features from the newer versions", intent)
+
+    def test_T5515_a_deterministic_step_is_automated_before_an_agent_turn(self):
+        intent = flat(INTENT)
+        self.assertIn("Automate before an agent turn", intent)
+        self.assertIn("agents spend no turns on it", intent)
+
+    def test_T5532_builders_default_to_haiku_and_the_surfaces_say_so(self):
+        intent = flat(INTENT)
+        self.assertIn("Builder agents default to Haiku, the cheapest model that does the job well", intent)
+        self.assertIn("a model the user or a task sets by hand wins", intent)
+        self.assertIn("model: haiku", read_text(os.path.join(PLUGIN, "agents", "fm-builder.md")))
+        from sampo import hooks  # behaviour, not source text: the note a plain build call gets names the Haiku builder
+        note = hooks.fit_flag({"prompt": "add a flag to the parser"})
+        self.assertIn("subagent_type sampo:fm-builder (Haiku)", note)
+
+    def test_T6167_speed_and_performance_are_a_standing_acceptance_criterion(self):
+        intent = flat(INTENT)
+        self.assertIn("Speed and performance are a standing acceptance criterion for every change", intent)
+        self.assertIn("reject a blatant slowdown", intent)
+        self.assertIn("never trade speed for cost or cost for speed blindly", intent)
+
+    def test_T6394_mechanical_repeatable_work_is_automated_not_done_by_hand_each_turn(self):
+        intent = flat(INTENT)
+        self.assertIn("Mechanical, repeatable work is automated, not done by hand each turn", intent)
+        self.assertIn("write the script, hook or CI job (one that touches protected core or leaves the machine still needs the user's yes), prove it once", intent)
+        self.assertIn("save model turns for judgment work", intent)
 
 
 if __name__ == "__main__":

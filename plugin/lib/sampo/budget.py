@@ -618,7 +618,7 @@ _WF_NAME = re.compile(r"[\w-]{1,64}")
 _WF_MODEL = re.compile(r"(?i)haiku|sonnet")  # a model name holding either: claude-sonnet-4-5, Haiku
 _WF_FM_LITERAL = re.compile(r"""(['"`])((?:sampo|foreman):(?:fm-)?[\w-]+)\1""")  # a quoted fm type in a dynamic agentType
 WORKFLOW_OPUS_FIX = ("Opus is for art and UI only: drop the model so the stage runs on the model its type is set to "
-                     "(Sonnet for build and review, Haiku for lookups)")  # T-5497: a note, never a refusal
+                     "(Haiku, the default for every Sampo agent)")  # T-5497: a note, never a refusal
 _WF_OPERATORS = frozenset("(,=:[!&|?{};+-*%<>~^")  # a / after one of these opens a regex literal, after a value it divides
 _WF_KEYWORDS = frozenset(("return", "typeof", "case", "do", "else", "in", "of", "new", "delete", "void", "throw",
                           "yield", "await", "instanceof"))

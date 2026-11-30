@@ -6121,7 +6121,7 @@ def fit_flag(ti):
     if _FIT_SAMPO_TYPE.fullmatch(typ):
         if "opus" in model:
             return (f"Sampo: {typ} is launched on Opus. Opus is for art and UI only; drop the model so it runs on the "
-                    "model its type is set to (Sonnet for build and review, Haiku for lookups).")
+                    "model its type is set to (Haiku, the default for every Sampo agent).")
         return None
     from sampo import spawn  # T-6308: the untyped and no-model rules are the spawn table's, read in one place
     if typ and not spawn.untyped_type(typ):
@@ -6132,7 +6132,7 @@ def fit_flag(ti):
         m = _FIT_OPEN.match(f)
         if m:
             opens.add(m.group(1).lower())
-    fit, mdl = "sampo:fm-builder", "Sonnet"
+    fit, mdl = "sampo:fm-builder", "Haiku"  # T-5532: builders default to Haiku (agents/fm-builder.md); a lane's route may still pick Sonnet (lanes.py)
     if not _FIT_BUILD.search(" ".join(fields)):
         if opens & _FIT_REVIEW:
             fit = "sampo:fm-reviewer"
@@ -6149,9 +6149,8 @@ def fit_flag(ti):
     else:
         nomodel = " and no model, so it runs on the session's Opus"
     return (f"Sampo: this agent call {own}{nomodel}. "
-            f"Fit for this job: subagent_type {fit} ({mdl}). Haiku is for lookups and close prep (sampo:fm-scout), "
-            "Sonnet for building, review and research (sampo:fm-builder, sampo:fm-reviewer, sampo:fm-recon); "
-            "Opus only for art and UI.")
+            f"Fit for this job: subagent_type {fit} ({mdl}). Haiku is the default for every Sampo agent (sampo:fm-builder, "
+            "sampo:fm-reviewer, sampo:fm-recon, sampo:fm-scout); Sonnet only for a large, cross-cutting or high-risk build, or after failed rounds; Opus only for art and UI.")
 
 
 def _agent_fit_note(pl):
