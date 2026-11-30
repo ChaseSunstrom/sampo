@@ -10,6 +10,7 @@
 - **Moons at scale.** `sampo moons grow` fills a grid of 10,000 candidate moons, and a cheap-first funnel (dedupe, kill test, tier, novelty) and families cut them down to the few worth a moon page.
 
 ### Everything else
+- The Stop hook no longer continues a session whose only open work is a background builder wait, so the turn ends and the builder's notification wakes it (T-6311).
 - sampo recover restarts one job per project lock (the newest) and no longer fails on a journal record whose pid is out of range (T-7999).
 - A land whose merged lane holds only its own ANDON note or copies of merged files now closes the lane; other leftovers are named once in sampo next (T-8418).
 - A headless pilot run in a lane under a Claude config dir now runs in bypassPermissions, confined to its lane by Sampo's guard, so conflict resolvers and the review pilot can edit and commit there instead of ending on a sensitive-file refusal (T-5889).
