@@ -8414,6 +8414,9 @@ def local_run(p, b):
 # review (adversary): __pycache__ holds only bytecode, so a file under it counts only as a .pyc/.pyo: a notes.md there is work
 _REGEN_CACHE = re.compile(r"(^|/)(\.pytest_cache|\.mypy_cache|\.ruff_cache|\.hypothesis|\.tox|\.nox|htmlcov)(/|$)|"
                           r"(^|/)__pycache__(/?$|/[^/]*\.py[co]$)|"
+                          # T-8971: Sampo's own caches beside the bytecode, under the interpreter's cache tag (py.py's
+                          # regex-*.<tag>.marshal, recall's <name>.<tag>.json); the tag and suffix are both needed
+                          r"(^|/)__pycache__/[^/]+\.(cpython|pypy|graalpy)-?\d+\.(marshal|json)$|"
                           r"\.py[co]$|(^|/)\.coverage(\.[\w.-]+)?$")
 # T-0833 / T-7834: build output (a lane starts with no ignored files, so these are its own builds). A person or a builder
 # may write an untracked file in one of these folders (build/main.c), so an untracked path there is kept: only what git

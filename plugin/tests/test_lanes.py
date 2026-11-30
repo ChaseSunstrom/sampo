@@ -6159,6 +6159,25 @@ class LaneRm(ForemanTestCase):
         self.fm("lane", "rm", self.tid)
         self.assertFalse(os.path.exists(path))
 
+    def test_sampo_own_cache_tagged_files_in_pycache_are_caches(self):
+        # T-8971: py.py's regex marshal and recall's json caches sit in __pycache__ under the interpreter's cache tag;
+        # read as work, they made every hook-run lane "ignored files: a person reads it" (no pilot fix round, no recover)
+        path = self._lane()
+        self._lefts(path, ["plugin/lib/sampo/__pycache__/regex-PreToolUse.cpython-314.marshal",
+                           "plugin/lib/sampo/__pycache__/playbooks.cpython-314.json",
+                           "plugin/lib/sampo/__pycache__/verb-docs.cpython-312.json",
+                           "plugin/lib/sampo/__pycache__/core.cpython-314.pyc"], ignore=True)
+        self.assertEqual(slanes._ignored(path), [])
+        self.fm("lane", "rm", self.tid)
+        self.assertFalse(os.path.exists(path))
+
+    def test_only_tagged_cache_names_count_in_pycache(self):
+        # T-8971 edge: the tag and a cache suffix are both needed; an untagged or other-suffix file there is someone's
+        for rel, cache in (("a/__pycache__/regex-Stop.cpython-314.marshal", True), ("__pycache__/x.pypy310.json", True),
+                           ("__pycache__/notes.json", False), ("__pycache__/x.cpython-314.md", False),
+                           ("__pycache__/sub/x.cpython-314.json", False), ("cache/x.cpython-314.json", False)):
+            self.assertEqual(slanes._cache_name("/nowhere", rel), cache, rel)
+
     def test_a_tracked_edit_is_still_kept(self):
         path = self._lane()
         self._lefts(path, ["__pycache__/lane.cpython-311.pyc", "work.txt"])
