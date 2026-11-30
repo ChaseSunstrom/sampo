@@ -577,12 +577,21 @@ def _builder_caller(p, briefs):
     return False
 
 
+def _lease_rel(p, path):
+    """T-7341: the lease key of a file in the project. A tracked file keys by its path under the root, which lanes share, so
+    a clash there is real. .fm-scratch is git-ignored and per worktree: its key is the resolved path in its own worktree,
+    or two lanes' .fm-scratch/report.txt would be one file and the second lane would be refused by the first."""
+    real = os.path.realpath(path)  # resolved: a symlink to a scratch folder keys the same file as the folder
+    if ".fm-scratch" in os.path.relpath(real, os.path.realpath(p.root)).split(os.sep):  # also a lane nested under the root
+        return real
+    return os.path.relpath(path, p.root)
+
+
 def after_edit(pl, p, path):
     """PostToolUse: lease what this session's edit landed in (a Write leases the file)."""
     sid, tool = _me(pl), pl.get("tool_name")
     if not sid or not path.startswith(p.root.rstrip("/") + "/"):
         return
-    rel = os.path.relpath(path, p.root)
     if tool == "Write":
         names = ["*"]
     else:
@@ -591,7 +600,7 @@ def after_edit(pl, p, path):
                  if (r := _region(text, new)) and (n := enclosing(text, r, outer=True))}
     if not names:
         return
-    if _unmerged(p, rel):  # T-8101: a merge resolution takes no lease on the file its index still holds unmerged
+    if _unmerged(p, os.path.relpath(path, p.root)):  # T-8101: a merge resolution takes no lease on the file its index still holds unmerged
         return
     with c.lock(_dir()):  # T-6238: the return's mark precedes its release, which takes this lock: read the mark under it
         briefs = c.load_briefs(p)
@@ -621,7 +630,7 @@ def after_edit(pl, p, path):
         # T-6238: a lane's edit is tagged "edit" (its return drops it); a main checkout's edit under the focused task is the
         # person's, tagged "take" (its return keeps it, and it replaces a builder's tag on the same key: _claim)
         for n in names:
-            _claim(data, p, sid, task.id, rel, n, LEASE_S,
+            _claim(data, p, sid, task.id, _lease_rel(p, path), n, LEASE_S,
                    by="edit" if (p.lane or lane_tid) else "take")
         _write_leases(data)
 
@@ -928,7 +937,7 @@ def conflict(pl, p, path):
     sid, tool = _me(pl), pl.get("tool_name")
     if not path.startswith(p.root.rstrip("/") + "/"):
         return None
-    rel = os.path.relpath(path, p.root)
+    rel = _lease_rel(p, path)
     # T-1138: a lane's pre-claim (lane-<id>) is advisory: lanes edit separate worktrees and the merge settles overlaps;
     # blocking stalled a parallel builder on a 5,000-line shared file. Explicit leases (fm lease take) still deny.
     # T-6158: builder lanes of one lead share its session id, so in a lane a lease under another task is held whoever's session
@@ -1056,7 +1065,7 @@ def cmd_lease(args):
                 rel, _, sym = t.partition("::")
                 if not os.path.exists(rel) and os.path.exists(os.path.join(p.root, rel)):  # T-1148: root-relative from a subdir
                     rel = os.path.join(p.root, rel)
-                rel = os.path.relpath(os.path.abspath(rel), p.root)
+                rel = _lease_rel(p, os.path.abspath(rel))
                 big = _big_whole(os.path.join(p.root, rel)) if args.action == "take" and sym in ("", "*") else None  # FILE::* is whole too
                 if big and not (getattr(args, "whole", None) or "").strip():  # T-5519: a module-wide claim blocks every builder
                     raise cli.UsageError(

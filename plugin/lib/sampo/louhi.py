@@ -1151,20 +1151,38 @@ def _bench_embed(profile, pairs, timeout, deadline=None):
             "p50_ms": _pct(ms, 0.5), "p95_ms": _pct(ms, 0.95), "n": n, "errors": errors, "timeout": timeout}
 
 
-def _gen_funnel(p, sp, sample):
-    """The kill and tier stages on a scratch store's moons, judged by the review model (the local model is off, so
-    Haiku); tier takes only `sample` of the survivors. {kill: {in, kept}, tier: {in, kept}}."""
-    from sampo import moonscale
-    was = os.environ.get("MOONS_LOCAL")
-    os.environ["MOONS_LOCAL"] = ""
+def _local_judge(name):
+    """T-7347: whether MOONS_LOCAL names a local profile; an unknown or paid name is not, so it is never a judge here."""
+    from sampo import models
     try:
-        st = {}
+        return bool(name.strip()) and bool(models.profile_local(models.resolve(name.strip())))
+    except (models.ModelError, OSError, ValueError):
+        return False
+
+
+def _gen_funnel(p, sp, sample, prof=None):
+    """The kill and tier stages on a scratch store's moons, judged by the review model; tier takes only `sample` of the
+    survivors. T-7347: a local generator's bench is local-only, so its review never reaches a paid model: MOONS_LOCAL
+    is kept when the user set it to a local profile (or to off), else the generator itself is the judge; a cloud one
+    keeps the cheap cloud review. {kill: {in, kept}, tier: {in, kept}}."""
+    from sampo import models, moonscale
+    local_only = bool(prof) and models.profile_local(prof)
+    was = os.environ.get("MOONS_LOCAL")
+    if not local_only:  # a cloud generator: the local judges stay off, so the review is the cheap cloud model (as before)
+        os.environ["MOONS_LOCAL"] = ""
+    elif was is None or (was.strip() and not _local_judge(was)):  # a paid name here would take the local bench's review
+        os.environ["MOONS_LOCAL"] = prof["name"]
+    try:
+        st, why = {}, {"stopped": "done", "error": ""}
         for stage, cap in (("exact", None), ("embed", None), ("kill", None),
                            ("tier", -(-sample // moonscale.JUDGE_BATCH))):
-            st.update(moonscale.funnel(sp, stage=stage, max_calls=cap)["stages"])
+            res = moonscale.funnel(sp, stage=stage, max_calls=cap, local_only=local_only)
+            st.update(res["stages"])
+            if res.get("stopped") not in (None, "", "done") and why["stopped"] == "done":
+                why = {"stopped": res["stopped"], "error": res.get("error", "")}  # a judge that is down is said, not read as no yield
     finally:
         os.environ.pop("MOONS_LOCAL", None) if was is None else os.environ.update(MOONS_LOCAL=was)
-    out = {}
+    out = {"stopped": why["stopped"], "error": why["error"]}
     for stage in ("kill", "tier"):
         v = st.get(stage, {})
         out[stage] = {"in": sum(v.values()), "kept": v.get("kept", 0)}
@@ -1201,12 +1219,14 @@ def bench_generation(p, profiles, k=GEN_K, sample=TIER_SAMPLE, grow_fn=None, fun
         g = {}
         try:
             g = (grow_fn or (lambda pr, n: _gen_grow(p, pr, n)))(prof, k)
-            f = (funnel_fn or (lambda pr, s: _gen_funnel(p, g["scratch"], s)))(prof, sample)
+            f = (funnel_fn or (lambda pr, s: _gen_funnel(p, g["scratch"], s, pr)))(prof, sample)
             add({**base, "use": "moons-yield", "k": k, "n": g["added"], "added": g["added"], "admitted": g["kept"],
                          "kill_in": f["kill"]["in"], "kill_kept": f["kill"]["kept"], "tier_in": f["tier"]["in"],
                          "tier_kept": f["tier"]["kept"], "fallback": g.get("fallback", 0),
                          "moons_per_min": round(g["added"] / (g["seconds"] / 60), 2) if g["seconds"] else None,
-                         "note": f"tier judged a sample of {sample} per profile; kill and tier by the review model"})
+                         "note": f"tier judged a sample of {sample} per profile; kill and tier by the review model"
+                                 + ("" if f.get("stopped", "done") == "done"
+                                    else f"; funnel stopped: {f['stopped']} ({c.fit(f.get('error', ''), 160)})")})
         except Exception as e:  # one profile failing is a row, not the end of the run  # noqa: BLE001
             add({**base, "use": "moons-yield", "k": k, "n": 0, "errors": 1, "note": c.fit(str(e), 160)})
         finally:
@@ -1719,8 +1739,20 @@ def promote_verdict(row, bases, ids, p=None):
         if gain < PROMOTE_POINTS - 1e-9 or pv >= PROMOTE_P:
             fails.append(f"{round(gain * 100, 1)} points over the {name} (p {round(pv, 3)}), need {round(PROMOTE_POINTS * 100)} at p < {PROMOTE_P}")
     probs = [(ok[t][1] - ok[t][0]) ** 2 for t in fz if ok[t][1] is not None]
-    if probs and sum(probs) / len(probs) > acc * (1 - acc) + 1e-9:
-        fails.append(f"Brier {round(sum(probs) / len(probs), 3)} worse than a flat guess {round(acc * (1 - acc), 3)}")
+    if probs:
+        # T-7348: "Brier no worse" is the lower of two bars: a flat guess at the candidate's own accuracy (a model with no
+        # sense of which answers are right), and each baseline (the rules path, the majority) taken as a calibrated
+        # constant at its own accuracy on the same frozen tasks. The baselines state no probability of their own.
+        bars = [("a flat guess at its own accuracy", acc * (1 - acc))]
+        for name in ("path", "majority"):
+            b = bases[name]["ok"]
+            common = [t for t in fz if t in b]
+            base_acc = sum(b[t][0] for t in common) / len(common)
+            bars.append((f"the {name} at its own accuracy", base_acc * (1 - base_acc)))
+        label, bar = min(bars, key=lambda x: x[1])
+        brier = sum(probs) / len(probs)
+        if brier > bar + 1e-9:
+            fails.append(f"Brier {round(brier, 3)} worse than {label} {round(bar, 3)}")
     out["pass"], out["why"] = not fails, "; ".join(fails)
     return out
 
