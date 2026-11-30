@@ -6,7 +6,7 @@ import os
 import subprocess
 
 from helpers import read_text
-from test_bus import Base
+from test_bus import Base, linked_lane
 
 from sampo import core as c
 
@@ -294,3 +294,82 @@ class ClaimsReview(Base):
         bus.release(p, "T-9999")
         bus.preclaim(p, act.id, ["x.py"])
         self.assertIsNone(bus.conflict(pl, p, path), "the lane's own task edits its claim")
+
+
+class LeaseDropScope(Base):  # T-4208, T-4244, T-4475: a bare drop frees only the caller's own leases, says what it kept;
+    # a path drop says which paths were already gone
+
+    def lane_task(self, lane, status="active"):
+        tid = self.task(title="Lane work", tier="S", focus=False)
+        b = c.find_brief(self.project(), tid)
+        b.meta["lane"], b.meta["status"] = lane, status
+        c.save_brief(self.project(), b)
+        return tid
+
+    def test_t4208_a_lane_bare_drop_frees_its_own_three_and_not_another_tasks_same_symbols(self):
+        from sampo import bus
+        three = ["smith.py::guided_profile", "smith.py::phase", "smith.py::loop_break"]
+        one = self.task(title="One", focus=True)
+        self.fm("lease", "take", *three, env=A)
+        lane = linked_lane(self.repo, "t4208-active")
+        self.lane_task(lane)
+        self.fm("lease", "take", *three, env=A, cwd=lane)
+        out = self.fm("lease", "drop", env=A, cwd=lane).stdout
+        self.assertIn("Dropped 3 lease(s)", out)
+        left = [v["task"] for v in bus._leases().values()]
+        self.assertEqual(left, [one] * 3, "the lead's three under the other task stay")
+
+    def test_t4208_a_lane_with_no_active_task_drops_none_of_the_sessions_leases(self):
+        from sampo import bus
+        one = self.task(title="One", focus=True)
+        self.fm("lease", "take", "smith.py::phase", env=A)
+        data = bus._leases()
+        bus._claim(data, self.project(), "sess-a", None, "smith.py", "loop_break", 600)  # a taskless lease of the session
+        bus._write_leases(data)
+        lane = linked_lane(self.repo, "t4208-idle")
+        self.lane_task(lane, status="captured")  # no active task in the lane: the bare drop frees nothing it doesn't own
+        self.assertIn("Dropped 0 lease(s)", self.fm("lease", "drop", env=A, cwd=lane).stdout)
+        held = sorted((str(v["task"]), v["symbol"]) for v in bus._leases().values())
+        self.assertEqual(held, [("None", "loop_break"), (one, "phase")])
+
+    def test_t4244_a_bare_drop_says_what_it_kept_of_the_session(self):
+        one = self.task(title="One", focus=True)
+        self.fm("lease", "take", "a.py", env=A)
+        self.task(title="Two", focus=True)
+        self.fm("lease", "take", "b.py", env=A)
+        out = self.fm("lease", "drop", env=A).stdout
+        self.assertIn("Dropped 1 lease(s)", out)
+        self.assertIn("kept 1 lease(s) of this session", out, "the drop says why a lease stays")
+        self.assertIn(f"a.py::* ({one})", out, "and names the task that holds it")
+
+    def test_t4475_a_path_drop_says_already_gone_when_no_lease_holds_the_path(self):
+        self.fm("lease", "take", "a.py::f", env=A)
+        self.assertIn("Dropped 1 lease(s)", self.fm("lease", "drop", "a.py::f", env=A).stdout)
+        again = self.fm("lease", "drop", "a.py::f", env=A).stdout
+        self.assertIn("Dropped 0 lease(s)", again)
+        self.assertIn("already gone: a.py::f", again, "zero is not read as a miss")
+
+    def test_t4475_a_symbol_path_drop_releases_the_callers_own_whole_file_lease(self):
+        self.fm("lease", "take", "a.py", env=A)
+        out = self.fm("lease", "drop", "a.py::f", env=A).stdout
+        self.assertIn("Dropped 1 lease(s)", out, "the file-wide lease covers f: dropping f frees it")
+        self.assertEqual(self.fm_json("lease", "list")["leases"], [])
+
+    def test_t4475_a_forced_symbol_drop_leaves_another_holders_whole_file_lease(self):  # review: the file-wide match took it
+        B = {"CLAUDE_CODE_SESSION_ID": "sess-b"}
+        self.task(title="One", focus=True)
+        self.fm("lease", "take", "a.py", env=A)
+        self.fm("lease", "drop", "a.py::f", "--force", env=B)
+        left = self.fm_json("lease", "list")["leases"]
+        self.assertEqual([v["symbol"] for v in left], ["*"], "a forced drop of f doesn't take A's whole-file claim")
+
+    def test_t4208_a_lane_whose_own_task_is_closed_still_frees_its_leases(self):  # review: the fix dropped this case
+        from sampo import bus
+        lane = linked_lane(self.repo, "t4208-closed")
+        tid = self.lane_task(lane)
+        self.fm("lease", "take", "smith.py::phase", env=A, cwd=lane)
+        b = c.find_brief(self.project(), tid)
+        b.meta["status"] = "done"
+        c.save_brief(self.project(), b)
+        self.assertIn("Dropped 1 lease(s)", self.fm("lease", "drop", env=A, cwd=lane).stdout)
+        self.assertEqual(bus._leases(), {}, "the lane's own closed task's lease is its to free")

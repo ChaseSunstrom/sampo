@@ -322,26 +322,30 @@ class Ticks(Stubs):
         self.assertEqual(st["outcome"]["returned_open"], 3)
         self.assertIn("regressed", " ".join(st["note"]))
 
+    def pilot_repeat(self, *tasks):
+        # three identical pilot exceptions: a crossed measure (idle has no bar of its own since T-6859's review)
+        return [ev("pilot_done", t, T0 - H, outcome="exception", why="no sampo bin") for t in tasks]
+
     def test_a_crossed_stage_hoists_its_open_task_to_the_top_of_the_queue(self):
-        self.reads([])
+        self.reads(self.pilot_repeat("T-P0", "T-P1", "T-P2"))
         self.stub(working=1, cap=6, briefs=[planned(f"T-P{i}") for i in range(5)])
         with mock.patch("sampo.cli.mutate") as mut:
             st = watchdog.tick(self.p, T0)
-        self.assertEqual(mut.call_args[0][1], "T-P0")
+        self.assertEqual(mut.call_args[0][1], "T-P2")
         self.assertEqual(mut.call_args[0][3], "watchdog_hoist")
-        self.assertEqual(st["hoisted"]["idle"], "T-P0")
-        b = planned("T-P0")
+        self.assertEqual(st["hoisted"]["pilot"], "T-P2")
+        b = planned("T-P2")
         mut.call_args[0][2](b)
         self.assertEqual(b.meta["priority"], "urgent")
 
     def test_a_hoisted_task_still_open_is_the_one_hoisted_again(self):
-        self.reads([])
+        self.reads(self.pilot_repeat("T-P0", "T-P1", "T-P2"))
         self.stub(working=1, cap=6, briefs=[planned(f"T-P{i}") for i in range(5)])
-        self.seed({"hoisted": {"idle": "T-P2"}})
+        self.seed({"hoisted": {"pilot": "T-P0"}})
         with mock.patch("sampo.cli.mutate") as mut:
             st = watchdog.tick(self.p, T0)
-        self.assertEqual(mut.call_args[0][1], "T-P2")
-        self.assertEqual(st["hoisted"]["idle"], "T-P2")
+        self.assertEqual(mut.call_args[0][1], "T-P0")
+        self.assertEqual(st["hoisted"]["pilot"], "T-P0")
 
     def test_an_urgent_task_is_not_mutated_again(self):
         self.reads([])
@@ -371,7 +375,7 @@ class Ticks(Stubs):
         self.stub(working=1, cap=6, briefs=[])
         self.patch("sampo.selfcheck.unshipped_read", return_value=(3, 30 * H))
         with mock.patch("sampo.cli.mutate") as mut, \
-                mock.patch("sampo.eco.capture_once", return_value=(SimpleNamespace(id="T-N"), True)) as cap:
+                mock.patch("sampo.eco.capture_once", return_value=(planned("T-N"), True)) as cap:
             st = watchdog.tick(self.p, T0)
         self.assertEqual(cap.call_count, 1)
         self.assertIn("ship", cap.call_args.kwargs["key"])

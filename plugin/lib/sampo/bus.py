@@ -1021,7 +1021,7 @@ def cmd_lease(args):
                                 + (f"{mid:.1f} min to resolve" if mid is not None else "n/a") + f" (n={r['n']}). "
                                 "Blocks whose lease expired or is still held count as unresolved: expiries aren't logged.")
     me = _sid(cli.session()) or "user"
-    forced, wholes = [], []
+    forced, wholes, already = [], [], []  # already: T-4475, the named paths no live lease held when the drop ran
     if args.force and not (args.action == "drop" and args.target):
         raise cli.UsageError("--force names a lease to drop: fm lease drop FILE[::SYMBOL]... --force")
     with c.lock(_dir()):
@@ -1038,8 +1038,10 @@ def cmd_lease(args):
                 return True  # T-3371: the active task's own lane pre-claims are the caller's (a lane's bare drop said "Dropped 0")
             if v["session"] != me:
                 return False
-            if p.lane and act is not None:
-                return v.get("task") == act.id  # a lane shares its parent's session id: the parent's task-less leases stay
+            if p.lane:  # T-4208: a lane's bare drop frees its own tasks' leases; the parent's taskless and other tasks' stay
+                own = {act.id} if act is not None else set()
+                own |= {b.id for b in briefs if b.id in closed_ids and b.meta.get("lane") == p.lane}  # a closed own task too (review)
+                return v.get("task") in own  # a lane shares its parent's session id: the parent's leases stay
             if act is not None:
                 return v.get("task") in (act.id, None)
             return v.get("task") is None or v["task"] in closed_ids  # T-2870, T-3371: an id this checkout can't see is another lane's
@@ -1091,10 +1093,20 @@ def cmd_lease(args):
             took = []  # T-6238: what was taken, not what was asked: a target a return skips is no take
             for rel, sym in todo:
                 if args.action == "drop":  # T-1216: a file named alone drops each of its symbol leases too
-                    hit = lambda v: v["project"] == p.slug and v["file"] == rel and (sym == "*" or v["symbol"] == sym)
+                    # T-4475: a symbol named drops the file-wide lease that covers it too (a builder's whole-file take)
+                    # T-4475: a symbol drop takes the caller's own file-wide lease; another holder's file-wide claim stays
+                    # (the review: --force on f dropped A's whole-file take), but is named as covering the path
+                    covers = lambda v: v["project"] == p.slug and v["file"] == rel and (sym == "*" or v["symbol"] in (sym, "*"))
+                    hit = lambda v: v["project"] == p.slug and v["file"] == rel and (
+                        sym == "*" or v["symbol"] == sym or (v["symbol"] == "*" and mine(v)))
+                    if not any(covers(v) for v in before.values()):  # T-4475: no live lease holds this path: already gone
+                        already.append(f"{rel}::{sym}")
                     for v in data.values():  # T-3371: another holder's lease goes only with --force
-                        if hit(v) and not mine(v):
-                            if args.force:
+                        if covers(v) and not mine(v):
+                            if not hit(v):
+                                print(f"kept: {rel}::{v['symbol']} is held by {_who(v)} (a file-wide claim, not released by {rel}::{sym})",
+                                      file=sys.stderr)
+                            elif args.force:
                                 forced.append(v)
                             else:
                                 print(f"kept: {rel}::{v['symbol']} is held by {_who(v)} (--force drops it)", file=sys.stderr)
@@ -1121,9 +1133,18 @@ def cmd_lease(args):
         _resolved(p, [v for k, v in before.items() if k not in data])  # T-3950
         # T-1731 review: a lane's pre-claims are held under lane-<ID>, not this session: say they stay
         lane = sum(1 for v in rows if act and v.get("task") == act.id and v["session"] != me) if not args.target else 0
-        return cli.out(args, {"leases": rows, "dropped": len(gone), "released": gone, "lane_claims": lane},
+        # T-4244: a bare drop says which of the session's leases it kept, and whose task holds them (the count alone hid that)
+        kept = [] if args.target else [v for v in before.values()
+                                       if v["project"] == p.slug and v["session"] == me and not mine(v)]
+        kept_text = (f"\nkept {len(kept)} lease(s) of this session under other tasks or none:"
+                     + "".join(f"\nkept: {v['file']}::{v['symbol']} ({v.get('task') or 'no task'})" for v in kept[:8])
+                     + (f"\n… {len(kept) - 8} more" if len(kept) > 8 else "")) if kept else ""
+        return cli.out(args, {"leases": rows, "dropped": len(gone), "released": gone, "lane_claims": lane,
+                              "kept": [f"{v['file']}::{v['symbol']}" for v in kept], "already_gone": already},
                          f"Dropped {len(gone)} lease(s)." + "".join(f"\ndropped: {x}" for x in gone[:8])
                          + (f"\n… {len(gone) - 8} more" if len(gone) > 8 else "")
+                         + kept_text
+                         + (f"\nalready gone: {', '.join(already)}" if already else "")  # T-4475: zero is not a miss
                          + (f"\nstill held: {lane} lane claim(s) of {act.id}, freed when its lane merges or is removed "
                             "(fm lease list)" if lane else ""))  # T-1837: a bare count read as unfinished work
     if args.action == "take":  # T-1748: what this take claimed, only that (overlaps were warned on stderr)
