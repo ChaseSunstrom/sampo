@@ -10,6 +10,7 @@
 - **Moons at scale.** `sampo moons grow` fills a grid of 10,000 candidate moons, and a cheap-first funnel (dedupe, kill test, tier, novelty) and families cut them down to the few worth a moon page.
 
 ### Everything else
+- Sampo's own cache-tagged __pycache__ files count as regenerable caches (T-8971).
 - A background command whose PostToolUse payload is cut off keeps its typing stamp running, and a Stop no longer clears it; a broken payload is scanned, never parsed, so it reads no traceback (T-6753).
 - Research for T-2983: a world-model gate on exam tool calls (survives its held-out kill test as a pre-call warning) and a person-only ledger label (not yet testable: too few human reverts) (T-8462).
 - The watchdog's throughput alarm now reports landed-only numbers and names owner-less lanes by cause, with their task ids (T-8885).
