@@ -21,6 +21,7 @@
 - site/build.py --cards no longer reads this machine's card store when no store is named: it asks for SAMPO_CARDS and exports nothing (T-7302).
 - A hand close from an unset smoke target no longer stalls: a no-target smoke run is logged as not applicable, and a plan whose smoke verify or step has no target is refused at brief time (T-7044, T-7910) (T-8380).
 - Hooks no longer print a traceback when they receive malformed JSON: the bad input is logged as one line and ignored (gates still refuse it) (T-6757).
+- Device surfaces: a refused proof or surface gap names the meta.json surface_commands entry, with the refused command or a model-judged proposal from the project's closes (shown, never saved). Batch members with no verify get one from their scope's test module (T-8283).
 - Lane pilot fix runs read a copy of the brief inside the lane (T-8545).
 - fm lane resume refuses lanes the queue runner capped in the older wording '(resumed N times by the queue runner: no more resumes)': lanes._capped matches only the newer ', the last on <model>' line, so 8 finished lanes sit blocked forever (T-8126).
 - The usage-example test asserts a filled-in example, matching the round-1 fix (T-4151).

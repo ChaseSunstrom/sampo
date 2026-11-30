@@ -5169,8 +5169,8 @@ def _make_batch(p, ids, title, tier=None, gate=None, held=False):
                 crit = [(c._VERIFY_OF.sub("", a.text).strip(), c.verify_of(a.text)) for a in b.acceptance()] or \
                     [(t.strip(), v) for t, v in map(c.split_verify, _DONE_WHEN.findall(  # T-1976
                         b.section("Raw request")))] or [(f"{b.title} works", None)]
-                for text, verify in crit:
-                    h.add_ac(f"{b.id}: {text}", verify)
+                for text, verify in crit:  # T-6976: a member with no verify gets one drafted from its scope's tests
+                    h.add_ac(f"{b.id}: {text}", verify or c.draft_verify(p, b))
                 for s in b.steps() or [None]:  # a planned member's own steps, else one step for it
                     h.add_step(f"{b.id}: {s.text if s else b.title}")
             h.meta["batch"] = ids

@@ -1,0 +1,155 @@
+"""T-4516 (T-4189's surface proof): a project whose surface is a device (an install, a device log, a drive) names its own
+surface commands. The refusal names the exact meta.json entry that adds one, and Sampo proposes the project's surface
+commands from what its own closes ran, judged by a local model (never a fixed list). A proposal is shown, never run and
+never written to meta.json. No test here calls a model: callcards._ask is patched where a model is needed."""
+import json
+from unittest import mock
+
+from helpers import ForemanTestCase
+
+from sampo import concerns as cn
+from sampo import core as c
+
+
+class SurfaceProof(ForemanTestCase):
+    def setUp(self):
+        super().setUp()
+        self.fm("init")
+        self.p = c.find_project(self.repo)
+        meta = c.read_meta(self.p)
+        meta["surface_paths"] = ["device/**"]  # the device's own files are what the user looks at
+        c.write_meta(self.p, meta)
+
+    def task(self, title="install on the car"):
+        return json.loads(self.fm("capture", title, "--type", "FEATURE", "--tier", "S", "--json").stdout)["id"]
+
+    def brief(self, tid):
+        return c.find_brief(self.p, tid)
+
+    def run_line(self, tid, cmd, step=1, ok=True):
+        b = self.brief(tid)
+        if not b.steps():
+            b.add_step("do it")
+        b.add_evidence(cmd, "exit 0" if ok else "✗ exit 1", step=step, ran=True)
+        c.save_brief(self.p, b)
+
+    def touch_device(self, tid):
+        c.log_event(self.p, "touched", task=tid, data={"file": f"{self.repo}/device/install.sh"})
+
+    def model_keeps(self, reply):
+        return mock.patch("sampo.callcards._ask", return_value={"text": json.dumps({"keep": reply}), "model": "x",
+                                                                "usage": {}})
+
+    def test_device_surface_refusal_names_the_exact_meta_entry_that_adds_one(self):
+        tid = self.task()
+        self.touch_device(tid)
+        self.run_line(tid, "python3 plugin/tests/run.py test_x")
+        got = cn.surface_gaps(self.p, self.brief(tid))
+        self.assertEqual(len(got), 1, got)
+        self.assertIn('"surface_commands": ["<the command that shows what the user gets>"]', got[0],
+                      "the refusal names the exact entry to add, with a placeholder when nothing is proposed")
+
+    def test_device_surface_proof_refusal_names_the_entry_too(self):
+        with mock.patch("sampo.callcards._ask", side_effect=ValueError("no local model")):
+            _, why = cn._run_argv(self.p, "make deploy-staging")
+        self.assertIn("make deploy-staging", why or "", "the proof says it is no surface command")
+        self.assertIn('add one to meta.json "surface_commands"', why, "and names the entry that makes it one")
+
+    def test_device_surface_proposes_only_what_the_model_keeps_from_the_closes(self):
+        for i in range(2):
+            self.run_line(self.task(f"deploy {i}"), "make deploy-staging")
+        self.run_line(self.task("log"), "journalctl -u jarvis --since today")
+        self.run_line(self.task("tests"), "python3 plugin/tests/run.py test_x")
+        self.run_line(self.task("wipe"), "rm -rf build")
+        with self.model_keeps(["make deploy-staging", "make invented-by-the-model"]) as ask:
+            got = cn.surface_proposals(self.p)
+        self.assertEqual(got, ["make deploy-staging"], "the model's answers that were asked, nothing it added")
+        prompt = ask.call_args.args[1]
+        self.assertIn("make deploy-staging", prompt)
+        self.assertIn("journalctl", prompt, "a log reader is judged by the model")
+        self.assertNotIn("run.py", prompt, "a test run is never proposed")
+        self.assertNotIn("rm -rf", prompt, "a destructive command is never shown to a model")
+
+    def test_device_surface_proposal_is_shown_not_run_or_written(self):
+        self.run_line(self.task("deploy"), "make deploy-staging")
+        with self.model_keeps(["make deploy-staging"]):
+            hint = cn.add_hint(self.p)
+            self.assertIn('"surface_commands": ["make deploy-staging"]', hint)
+            self.assertIn("proposed from this project's closes", hint)
+        self.assertNotIn("surface_commands", c.read_meta(self.p), "a proposal is never saved to meta.json")
+        tid = self.task("the device")
+        self.touch_device(tid)
+        self.run_line(tid, "make deploy-staging")
+        self.assertEqual(len(cn.surface_gaps(self.p, self.brief(tid))), 1,
+                         "the proposal does not count as a surface run until it is named in meta.json")
+
+    def test_device_surface_without_a_local_model_still_names_the_entry(self):
+        self.run_line(self.task("deploy"), "make deploy-staging")
+        with mock.patch("sampo.callcards._ask", side_effect=ValueError("no local model is configured here")):
+            self.assertEqual(cn.surface_proposals(self.p), [])
+            hint = cn.add_hint(self.p)
+        self.assertIn('add one to meta.json "surface_commands"', hint)
+        self.assertNotIn("proposed from", hint)
+
+    def test_device_surface_a_project_that_names_its_commands_gets_no_hint(self):
+        meta = c.read_meta(self.p)
+        meta["surface_commands"] = ["make deploy-staging"]
+        c.write_meta(self.p, meta)
+        self.assertEqual(cn.add_hint(self.p), "")
+        self.assertEqual(cn.surface_proposals(self.p), [])
+
+    def test_device_surface_proof_refusal_never_names_the_refused_command_as_the_entry(self):
+        with mock.patch("sampo.callcards._ask", side_effect=ValueError("no local model")):
+            _, why = cn._run_argv(self.p, "make deploy-staging")
+        self.assertNotIn('"surface_commands": ["make deploy-staging"]', why,
+                         "naming the refused command would make it a surface command: it is never the entry")
+
+    def test_device_surface_without_a_model_names_the_most_run_close_as_unjudged(self):
+        self.run_line(self.task("deploy"), "make deploy-staging")
+        with mock.patch("sampo.callcards._ask", side_effect=ValueError("no local model is configured here")):
+            hint = cn.add_hint(self.p)
+        self.assertIn('"surface_commands": ["make deploy-staging"]', hint, "the exact entry, not a placeholder")
+        self.assertIn("not judged", hint, "and it says no model judged it")
+
+    def test_device_surface_a_model_that_keeps_nothing_is_not_overridden_by_a_close(self):
+        self.run_line(self.task("deploy"), "make deploy-staging")
+        with self.model_keeps([]):
+            hint = cn.add_hint(self.p)
+        self.assertNotIn("make deploy-staging", hint, "a judgment that keeps nothing is not replaced by a close")
+        self.assertIn("<the command that shows what the user gets>", hint)
+
+    def test_device_surface_a_failed_judgment_is_not_saved_so_the_next_refusal_asks_again(self):
+        self.run_line(self.task("deploy"), "make deploy-staging")
+        with mock.patch("sampo.callcards._ask", side_effect=ValueError("the local model is down")):
+            self.assertEqual(cn.surface_proposals(self.p), [])
+        with self.model_keeps(["make deploy-staging"]) as ask:
+            got = cn.surface_proposals(self.p)
+        self.assertEqual(got, ["make deploy-staging"], "a model that errored first is asked again, not read back as []")
+        self.assertEqual(ask.call_count, 1)
+
+    def test_device_surface_a_string_in_surface_commands_is_not_a_named_list(self):
+        meta = c.read_meta(self.p)
+        meta["surface_commands"] = "make deploy-staging"  # malformed: not a list, so nothing counts as named
+        c.write_meta(self.p, meta)
+        with mock.patch("sampo.callcards._ask", side_effect=ValueError("no local model")):
+            hint = cn.add_hint(self.p)
+        self.assertIn('add one to meta.json "surface_commands"', hint,
+                      "a string in place of the list still gets the hint, so the entry can be fixed")
+
+    def test_device_surface_never_proposes_a_path_to_a_destructive_program_or_a_git_push(self):
+        for i, cmd in enumerate(["/bin/rm -rf build", "git -C . push origin main", "make deploy-staging"]):
+            self.run_line(self.task(f"cmd {i}"), cmd)
+        with self.model_keeps([]) as ask:
+            cn.surface_proposals(self.p)
+        prompt = ask.call_args.args[1]
+        self.assertNotIn("/bin/rm", prompt, "a destructive program reached by its path is never shown to a model")
+        self.assertNotIn("git -C . push", prompt, "a push with a git option before it is never shown to a model")
+        self.assertIn("make deploy-staging", prompt)
+
+    def test_device_surface_judges_the_same_closes_once(self):
+        self.run_line(self.task("deploy"), "make deploy-staging")
+        with self.model_keeps(["make deploy-staging"]) as ask:
+            cn.surface_proposals(self.p)
+            cn.surface_proposals(self.p)
+            cn.add_hint(self.p)
+        self.assertEqual(ask.call_count, 1, "one judgment per set of closes, kept across processes, not one per refusal")

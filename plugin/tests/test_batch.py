@@ -1,6 +1,7 @@
 """fm batch (T-0257): related small requests worked as one host task — one plan, one gate run, one review, one commit —
 each still closed honestly, done in the host."""
 import json
+import os
 
 from helpers import ForemanTestCase, valid_m_plan
 
@@ -273,3 +274,44 @@ class Related(ForemanTestCase):
         show = self.fm("task", "show", host).stdout
         self.assertIn("full gates", show)
         self.assertIn("own new tests", show)
+
+
+class BatchMemberVerify(ForemanTestCase):  # T-6976: a member with no verify gets one from its scope's own test module
+    def setUp(self):
+        super().setUp()
+        self.fm("init")
+
+    def member(self, title, scope, ac="ok"):
+        tid = json.loads(self.fm("task", "new", title, "--type", "FEATURE", "--tier", "S", "--ac", ac, "--step", "s",
+                                 "--json").stdout)["id"]
+        self.fm("task", "set", tid, f"scope={scope}")
+        return tid
+
+    def write(self, rel, text):
+        path = os.path.join(self.repo, rel)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(text)
+
+    def test_a_batch_member_with_no_verify_gets_its_scope_test_module_as_member_verify(self):
+        self.write("plugin/tests/run.py", "# the suite runner\n")
+        self.write("plugin/tests/test_zeta.py", "def test_zeta():\n    assert True\n")
+        ids = [self.member(f"Zeta {i}", "plugin/lib/sampo/zeta.py") for i in range(2)]
+        res = json.loads(self.fm("batch", *ids, "--json").stdout)
+        show = self.fm("task", "show", res["id"]).stdout
+        self.assertIn("verify with `python3 plugin/tests/run.py test_zeta`", show,
+                      "the host's criteria carry the drafted verify, so the plan gate passes with no lead turn")
+
+    def test_a_batch_member_verify_draft_is_only_used_when_the_file_holds_a_test(self):
+        self.write("plugin/tests/test_eta.py", "# no test in here yet\n")
+        ids = [self.member(f"Eta {i}", "plugin/lib/sampo/eta.py") for i in range(2)]
+        out = json.loads(self.fm("batch", *ids, "--json").stdout)
+        self.assertNotIn("test_eta", self.fm("task", "show", out["id"]).stdout,
+                         "a module that collects no test is not a verify: the member is named as before")
+
+    def test_a_draft_never_takes_an_absolute_scope(self):  # the scope is joined into a shell command: only relative ones
+        self.write("plugin/tests/test_theta.py", "def test_theta():\n    assert True\n")
+        ids = [self.member(f"Theta {i}", os.path.join(self.repo, "plugin/lib/sampo/theta.py")) for i in range(2)]
+        out = json.loads(self.fm("batch", *ids, "--json").stdout)
+        self.assertNotIn("test_theta", self.fm("task", "show", out["id"]).stdout,
+                         "an absolute scope drafts no verify: the member is named as before")

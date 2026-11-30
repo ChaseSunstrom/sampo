@@ -11404,6 +11404,72 @@ def verify_of(criterion_text):
     return m.group(1) if m else None
 
 
+_DRAFT_TEST = re.compile(r"^\s*(?:async\s+)?def test_|^\s*class \w*Test\w*\b", re.M)
+
+
+_DRAFT_OTHER = {  # T-8283: other scopes' test modules beside the file: (names for a stem, the test's shape)
+    ".go": (lambda stem: (f"{stem}_test.go",), re.compile(r"^func Test\w*\(", re.M)),
+    ".js": (lambda stem: (f"{stem}.test.js", f"{stem}.spec.js"), re.compile(r"\b(?:test|it)\s*\(")),
+    ".mjs": (lambda stem: (f"{stem}.test.mjs", f"{stem}.spec.mjs"), re.compile(r"\b(?:test|it)\s*\(")),
+}
+
+
+def _holds_test(path, shape=_DRAFT_TEST):
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            return bool(shape.search(f.read(256 * 1024)))
+    except OSError:
+        return False
+
+
+def _draft_py(p, rel, stem):
+    """`dir/x.py` names `test_x.py` in the `tests/` folder beside it or beside the file, walking up to the root; the
+    command runs through that folder's run.py when it has one, else through pytest."""
+    d = os.path.dirname(rel)
+    while True:
+        for folder in (os.path.join(d, "tests"), d):
+            f = os.path.join(folder, f"test_{stem}.py")
+            if os.path.isfile(os.path.join(p.root, f)) and _holds_test(os.path.join(p.root, f)):
+                runner = os.path.join(folder, "run.py")
+                return (f"python3 {shlex.quote(runner)} {shlex.quote(f'test_{stem}')}"
+                        if os.path.isfile(os.path.join(p.root, runner))
+                        else f"python3 -m pytest -q {shlex.quote(f)}")
+        if not d:
+            return None
+        d = os.path.dirname(d)
+
+
+def _draft_other(p, rel, stem, ext):
+    """T-8283: a Go scope's `x_test.go` beside it runs as its package (`go test ./dir`); a JavaScript scope's
+    `x.test.js` or `x.spec.js` beside it runs through node's test runner."""
+    names, shape = _DRAFT_OTHER[ext]
+    d = os.path.dirname(rel)
+    for n in names(stem):
+        f = os.path.join(d, n)
+        if os.path.isfile(os.path.join(p.root, f)) and _holds_test(os.path.join(p.root, f), shape):
+            return f"go test {shlex.quote('./' + d) if d else '.'}" if ext == ".go" else f"node --test {shlex.quote(f)}"
+    return None
+
+
+def draft_verify(p, b):
+    """T-6976, T-8283: a verify command for a brief that has none, drafted from its scope's own test module (see _draft_py,
+    _draft_other for Python, Go and JavaScript scopes). Dry-checked: the module must hold a test, so an empty module
+    drafts nothing. None when no scope file has one: the member is named as before."""
+    for rel in b.meta.get("scope") or []:
+        # a relative path inside the project only: the scope is joined into a shell command below
+        if not isinstance(rel, str) or os.path.isabs(rel) or ".." in rel.split("/"):
+            continue
+        ext = os.path.splitext(rel)[1]
+        stem = os.path.splitext(os.path.basename(rel))[0]
+        if (ext not in (".py", *_DRAFT_OTHER) or stem.startswith("test_") or stem.endswith(("_test", ".test", ".spec"))
+                or "tests" in rel.split("/")):
+            continue
+        cmd = _draft_py(p, rel, stem) if ext == ".py" else _draft_other(p, rel, stem, ext)
+        if cmd:
+            return cmd
+    return None
+
+
 _SENSITIVE_PATH = lazy(r"(?i)(auth|crypt|secret|passw|credential|oauth|jwt|sandbox|guard|sudo|keyring|csrf|"
                              r"xss|saniti[sz])")
 # T-1231: these only at the end of a word of the path (usertoken.py, APIToken.ts) or before a service-like suffix
