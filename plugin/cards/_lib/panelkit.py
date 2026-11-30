@@ -1576,6 +1576,11 @@ def _ms(v):
     return (f"{round(v):,}" if v >= 100 else N(v)) + "ms"
 
 
+def _scale_ms(v):
+    """A ring's scale as drawn: 10ms, 1s, 10s. Seconds past a thousand: "10,000ms" is too wide to sit beside its ring."""
+    return _ms(v) if v < 1000 else f"{round(v / 1000):,}s"
+
+
 def _tick(v):
     return f"{round(v, 6):,.10g}"
 
@@ -1756,7 +1761,9 @@ def _metro_names(br, geo, lane, tags, X, trunk_y, W, ay, T):
                   default=W)
         lim, cnt = min(nxt - 14, bx + 40, W - 1), _num(b["commits"]) if "commits" in b else ""
         full = b["name"]
-        tries = ([(full, cnt)] if cnt else []) + [(full, "")] + [(full[:k - 1] + "…", "") for k in range(len(full) - 1, 3, -1)]
+        short = full.rsplit("/", 1)[-1] or full  # a path's last segment (a name ending in "/" has none, so the whole) reads before a cut: "feat/cart" is "cart", not "feat…"
+        tries = [(n, c) for n in dict.fromkeys((full, short)) for c in ((cnt, "") if cnt else ("",))]
+        tries += [(short[:k - 1] + "…", "") for k in range(len(short) - 1, 3, -1)]
         sides = [y - 9, y + 18] if lane[i] >= 0 else [y + 18, y - 9]
         spot = None
         for name, c in tries:
@@ -1777,7 +1784,8 @@ def _metro_names(br, geo, lane, tags, X, trunk_y, W, ay, T):
         if not spot:
             continue  # nowhere clear, even cut: no name beats a name a line runs through
         x, ly = spot
-        out.append(_tag(txt(x, ly, name, T.txt(i), SZ, weight=700), "bname", branch=b["name"]))
+        out.append(f"<g><title>{esc(full)}</title>"  # the whole name on hover, where a cut or a last segment shows less
+                   + _tag(txt(x, ly, name, T.txt(i), SZ, weight=700), "bname", branch=full) + "</g>")
         if c:
             out.append(txt(x + tw(name) + SZ * GLYPH, ly, c, T.muted, SZ))
         boxes.append(_tbox(x, ly, s))
@@ -2243,7 +2251,7 @@ def _radar(d, W, H, T):
     taken = [_tbox(x + 6, y - 6, str(slot[i] + 1)) for i, (x, y) in enumerate(spots)] if R >= 70 else []
     scale = []
     for v, rr in decades:
-        s, base, best = _ms(v), cy - rr + SZ * .27, None  # base: the baseline that centres the text on the ring's top
+        s, base, best = _scale_ms(v), cy - rr + SZ * .27, None  # base: the baseline that centres the text on the ring's top
         for dy in sorted(range(-6, 17), key=abs):  # further in than out: the rim crowds the outermost ring
             b = _tbox(cx + 7, base + dy, s)
             if b[1] < 0 or not _clear(b, axis, blips, taken, [(cx, cy, R)]):
@@ -2688,7 +2696,9 @@ def _tiles(d, W, H, T):
                    + rect(x0, y0, cw, rh, fill, T.line if idle else None, 6).replace("<rect ", f'<rect data-state="{s}" ', 1)
                    + "</g>")
         cx, cy, two = x0 + cw / 2, y0 + rh / 2, rh >= 50  # the state's word under the label where the tile is tall enough
-        if int((cw - 10) // (SZ * GLYPH)) >= min(len(t["label"]), 6):  # a label cut to fewer than six characters is noise: the colour says it
+        # T-7199 decided: a label is dropped when its room holds fewer characters than the label, up to six (a smaller size would shrink
+        # every tile's label to fix the densest grid); its name stays in the tile's <title>, and the colour says the state
+        if int((cw - 10) // (SZ * GLYPH)) >= min(len(t["label"]), 6):
             out.append(txt(cx, cy + (-2 if two else 4), t["label"], ink, SZ, "middle", 700, maxw=cw - 10))
             if two:
                 out.append(txt(cx, cy + 14, s, ink, SZ, "middle", maxw=cw - 10))

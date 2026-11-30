@@ -71,7 +71,7 @@ class Render(unittest.TestCase):
             words = set(kit._words(kit.KINDS[name]["sample"], []))
             text = kit.panel_svg(dict(kind=name, title="T", data=kit.KINDS[name]["sample"]), kit.theme(), 1)
             drawn = {html.unescape(s) for s in re.findall(r">([^<]+)<", text) if s.strip()}
-            extra = {s for s in drawn if not any(s.strip("…") in w or s in w for w in words) and s not in ("T", "01", "ok", ">>", "$", "output", "gate", "in") and not re.fullmatch(r"[+-]?[\d.,%]+(?:ms|k)?|[A-Z][A-Z\d ]*|[a-z]+: .*", s)}
+            extra = {s for s in drawn if not any(s.strip("…") in w or s in w for w in words) and s not in ("T", "01", "ok", ">>", "$", "output", "gate", "in") and not re.fullmatch(r"[+-]?[\d.,%]+(?:ms|s|k)?|[A-Z][A-Z\d ]*|[a-z]+: .*", s)}
             self.assertEqual(extra, set(), name)
 
     def test_styles_differ_and_hold_their_grounds(self):
@@ -283,6 +283,12 @@ class Round2b(unittest.TestCase):
         for name in ROUND2B:
             if name == "hourglass":  # its label has a column of its own: sixteen characters fit
                 continue
+            if name == "metro":  # a branch shows its last segment whole before any cut (T-5375): "xxxxxxxxxx" fits
+                text = kit.panel_svg(dict(kind=name, title="t", w=kit.MIN_W, h=kit.MIN_H,
+                                          data=long(name, copy.deepcopy(kit.KINDS[name]["sample"]))), kit.theme(), 1)
+                shown = [e.text for e in ET.fromstring(text).iter() if "bname" in (e.get("class") or "").split()]
+                self.assertIn("xxxxxxxxxx", shown, name)  # the last segment shows whole; the full name is its tooltip
+                continue
             text = kit.panel_svg(dict(kind=name, title="t", w=kit.MIN_W, h=kit.MIN_H,
                                       data=long(name, copy.deepcopy(kit.KINDS[name]["sample"]))), kit.theme(), 1)
             self.assertIn("…", text, name)
@@ -489,7 +495,7 @@ class Round2b(unittest.TestCase):
                      if e.get("fill") == "none" and (float(e.get("cx")), float(e.get("cy"))) == (cx, cy)]
             dots = [(float(e.get("cx")), float(e.get("cy")), float(e.get("r")) + 1) for e in cls(root, "blip")]
             kids, labels = list(root), cls(root, "ring")
-            self.assertGreaterEqual(len(labels), 2 if w == kit.MIN_W else len(rings), f"{w}x{h}")  # MIN: blips crowd it
+            self.assertGreaterEqual(len(labels), 3 if w == kit.MIN_W else len(rings), f"{w}x{h}")  # MIN: blips crowd it (T-5375)
             boxes = [tbox(e) for e in labels]
             for e, b in zip(labels, boxes):
                 where = f"{w}x{h} {''.join(e.itertext())!r}"

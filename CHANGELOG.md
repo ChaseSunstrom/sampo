@@ -13,6 +13,7 @@
 - FIX: the pool's share limit for a big file rises from 4 to 16 lanes: 0 of 70 lane pairs on cli.py/lanes.py/core.py/train.py conflict, and the limit holds 293 of 421 planned tasks (T-8225).
 - Trunk is green again on DocExamples, SelfCheck, ClonedConfig, ForcedEdit and the private-terms tripwire: each test and its code or doc agree again (T-7822).
 - A brief whose builder stamp is old with no lane and no live builder is briefed again, instead of being skipped as 'already briefed' forever (T-6977).
+- Panel labels fit more: radar ring scales read in seconds at small sizes, metro branch names cut at the last path segment with the full name on hover, tile labels keep their drop below six characters with the full name on hover (T-8290).
 - Lane pilot fix runs read a copy of the brief inside the lane (T-8545).
 - fm lane resume refuses lanes the queue runner capped in the older wording '(resumed N times by the queue runner: no more resumes)': lanes._capped matches only the newer ', the last on <model>' line, so 8 finished lanes sit blocked forever (T-8126).
 - The usage-example test asserts a filled-in example, matching the round-1 fix (T-4151).
