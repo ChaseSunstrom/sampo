@@ -1901,16 +1901,18 @@ def _unowned(b, busy=UNREAD):
     return busy is not None and not _occupied(path, busy)
 
 
-_CAP_MARKS = (" recoveries: attempt 1 at ",)  # recover's third stop (lanes.recover)
 # T-8126: the queue runner's cap line (serve._block_capped) in both wordings, the newer ', the last on <model>' and the
 # older one without it; anchored at the line's end so a person's block that merely quotes it is not a machine cap
 _CAP_END = re.compile(r"\(resumed \d+ times by the queue runner(?:, the last on [^)]+)?: no more resumes\)\s*$")
+# T-8140: recover's third stop (lanes.recover) is the whole stop line, anchored at its end like the cap line above: its
+# attempts list ends with the last attempt's cause in parentheses, so a person quoting the mark mid-line is not a cap
+_THIRD_STOP = re.compile(r"stopped a third time \([^()]*\) after \d+ recoveries: attempt 1 at .*\([^()]*\)\s*$")
 
 
 def reads_as_cap(text):
-    """T-8126 review: whether text reads as a machine cap (the queue runner's cap wording at its end, or recover's stop
-    mark). fm task block refuses a reason that does, so a person's block is never taken for a cap by _capped."""
-    return bool(_CAP_END.search(text)) or any(m in text for m in _CAP_MARKS)
+    """T-8126 review: whether text reads as a machine cap (the queue runner's cap wording at its end, or recover's third
+    stop line at its end). fm task block refuses a reason that does, so a person's block is never taken for a cap by _capped."""
+    return bool(_CAP_END.search(text) or _THIRD_STOP.search(text))
 
 
 def _capped(b):

@@ -1436,10 +1436,7 @@ def cmd_task(args):
         status = {"block": "blocked", "drop": "dropped", "defer": "deferred"}[sub]
         mistake = status == "dropped" and bool(getattr(args, "mistake", False))
         reason = getattr(args, "reason", None) or ("raised by mistake" if mistake else "")
-        if status == "blocked" and reason:
-            from sampo import lanes as slanes
-            if slanes.reads_as_cap(reason):  # T-8126 review: a person's block never reads as the queue runner's cap
-                raise UsageError("a block reason may not end in the queue runner's cap wording (or recover's stop mark): reword it")
+        reason = " ".join(reason.split())  # T-8140 review: a reason is one log line, so a newline never starts a line of its own
 
         def change(b):
             if status == "dropped" and b.status in ("active", "verifying") and not getattr(args, "force", False):
@@ -1482,6 +1479,13 @@ def cmd_task(args):
         elif until and not re.fullmatch(r"\d{4}-\d\d-\d\d(T([01]\d|2[0-3]):[0-5]\d)?", until):
             raise UsageError("--until takes a date, YYYY-MM-DD[THH:MM], reset, \"when PATH changes\", "
                              "\"installed NAME\" or \"exists PATH\"")
+        if status == "blocked" and reason:
+            from sampo import lanes as slanes
+            # T-8126 review: a person's block never reads as the queue runner's cap; T-8140 review: the log keeps the redacted
+            # reason plus the '(revisit DATE)' tag change() appends, so each of those forms is checked too
+            tag = f" (revisit {args.until})" if getattr(args, "until", None) else ""
+            if any(slanes.reads_as_cap(f) for f in (reason, c.redact(reason), reason + tag, c.redact(reason + tag))):
+                raise UsageError("a block reason may not end in the queue runner's cap wording (or recover's stop mark): reword it")
         cur = need_brief(p, args.id)
         if status == "blocked" and reason.strip() and cur.status != "blocked":  # T-3303: capacity is never a block
             from sampo import blocked as sblocked

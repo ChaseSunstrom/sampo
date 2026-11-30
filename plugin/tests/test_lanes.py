@@ -8855,6 +8855,25 @@ class ResumeUnowned(_LaneRepo):
         self.assertTrue(os.path.isdir(path), "a quoted cap wording that is not the line's end does not free the lane")
         self.assertEqual(c.find_brief(p, tid).meta.get("lane"), path)
 
+    def test_a_persons_block_that_quotes_the_third_stop_mark_is_refused_and_kept(self):
+        # T-8140: recover's third-stop mark is matched as a whole stop line, not a bare substring: a person quoting the mark
+        # mid-line is not a machine cap, so the lane stays
+        tid, path, p = self.unowned(block="the user reads 'recoveries: attempt 1 at 10:00 (usage limit)' and decides")
+        r = self.fm("lane", "resume", tid, check=False)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertTrue(os.path.isdir(path), "a person's quote of recover's mark is their decision: the lane stays")
+        self.assertEqual(c.find_brief(p, tid).meta.get("lane"), path)
+
+    def test_recovers_third_stop_line_reads_as_a_cap_and_a_quote_of_it_does_not(self):
+        # T-8140: the whole stop line (both attempts, each ending in its cause) is the machine cap; a bare mark is not
+        from sampo import lanes as slanes
+        stop = (f"T-1 stopped a third time ({slanes.STOP_CAUSES['uncommitted'][0]}) after 2 recoveries: "
+                f"attempt 1 at 10:00 ({slanes.STOP_CAUSES['stalled'][0]}); "
+                f"attempt 2 at 11:00 ({slanes.STOP_CAUSES['usage_limit'][0]})")
+        self.assertTrue(slanes.reads_as_cap(stop))
+        self.assertFalse(slanes.reads_as_cap("the user reads 'recoveries: attempt 1 at 10:00' and decides"))
+        self.assertFalse(slanes.reads_as_cap(stop + ", the user decides"), "a line that writes more after the stop is not one")
+
     def test_a_persons_task_block_ending_in_the_cap_wording_is_refused(self):
         # T-8126 review: a person's fm task block whose reason ends with the queue runner's cap wording must not become
         # a machine cap that fm lane resume takes back: the block is refused, so the task stays as it was
@@ -8863,6 +8882,37 @@ class ResumeUnowned(_LaneRepo):
         self.assertNotEqual(r.returncode, 0)
         self.assertNotEqual(c.find_brief(p, tid).meta.get("status"), "blocked", "a forged cap is not written")
         self.assertTrue(os.path.isdir(path), "the lane stays")
+
+    def test_a_persons_block_that_only_reads_as_a_stop_once_redacted_is_refused(self):
+        # T-8140 review: the log keeps the redacted reason, so the refusal must check that form too: a secret inside the
+        # reason's tail would otherwise leave a raw reason unmatched and a stored line that reads as recover's stop line
+        tid, path, p = self.unowned(status="active")
+        reason = ("stopped a third time (usage limit) after 2 recoveries: attempt 1 at 10:00 (usage limit) "
+                  "(-----BEGIN PRIVATE KEY----- (inner) -----END PRIVATE KEY-----)")  # pragma: allowlist secret
+        r = self.fm("task", "block", tid, reason, check=False)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertNotEqual(c.find_brief(p, tid).meta.get("status"), "blocked", "a forged stop line is not written")
+        self.assertTrue(os.path.isdir(path), "the lane stays")
+
+    def test_a_persons_block_that_reads_as_a_stop_once_its_revisit_tag_is_logged_is_refused(self):
+        # T-8140 review: --until appends '(revisit DATE)' to the logged line, so the stored line can end in a stop cause
+        # the raw reason does not end with: the refusal checks the stored form too, so the forged stop line is not written
+        tid, path, p = self.unowned(status="active")
+        reason = "stopped a third time (usage limit) after 2 recoveries: attempt 1 at 10:00 (usage limit) and more"
+        r = self.fm("task", "block", tid, reason, "--until", "2030-01-01", check=False)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertNotEqual(c.find_brief(p, tid).meta.get("status"), "blocked", "a forged stop line is not written")
+        self.assertTrue(os.path.isdir(path), "the lane stays")
+
+    def test_a_persons_block_with_a_newline_cannot_write_a_stop_line_on_its_own_log_line(self):
+        # T-8140 review: a reason is one log line: its newline is flattened, so no line of the log reads as a stop or cap
+        from sampo import lanes as slanes
+        tid, path, p = self.unowned(status="active")
+        reason = "stopped a third time (usage limit) after 2 recoveries: attempt 1 at 10:00 (usage limit)\nthe user decides"
+        r = self.fm("task", "block", tid, reason, check=False)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        log = c.find_brief(p, tid).section("Log").splitlines()
+        self.assertFalse(any(slanes.reads_as_cap(ln) for ln in log), "no log line reads as a machine stop")
 
     def test_a_lane_a_process_stands_in_is_refused_and_kept(self):
         tid, path, p = self.unowned()
