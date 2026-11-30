@@ -10,6 +10,7 @@
 - **Moons at scale.** `sampo moons grow` fills a grid of 10,000 candidate moons, and a cheap-first funnel (dedupe, kill test, tier, novelty) and families cut them down to the few worth a moon page.
 
 ### Everything else
+- the queue runner no longer takes back a lane accepted at its head (the land owns it); a land park still does (T-8833).
 - sampo lane recover on a changes-needed lane with no builder merges trunk and prints a fix brief; the land skips a retry whose failing classes are red on trunk; sampo task prove caps the red run at 120 s and counts a hang as red (T-6822).
 - Sampo's lane brief no longer leaves a stale brief after a refusal; the capacity refusal has a taught fix (T-8454).
 - sampo scorecard names the command to look at for user asks, landed-not-shipped and steers past their bar; the bars are unchanged (T-8442).
