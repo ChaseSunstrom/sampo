@@ -10,6 +10,7 @@
 - **Moons at scale.** `sampo moons grow` fills a grid of 10,000 candidate moons, and a cheap-first funnel (dedupe, kill test, tier, novelty) and families cut them down to the few worth a moon page.
 
 ### Everything else
+- file-map index lines cut to 160 characters with their shard links (T-5361, T-4562 room) (T-7364).
 - a pilot fix round whose fix session wrote the lane's ANDON.md (as fm-fixer.md asks) now commits instead of stopping as "left a git-ignored file"; the note stays on the board, and a linked, oversized or nested one is still refused (T-8849).
 - Visual-variety layer (variety.py): no-repeat memory per repo, scene-graph writer and judge with deterministic fallback, isometric and mechanism engine kinds, art-card engine check, fmkalevala docs on held-out scorecard and CARD_WEAK (T-8860).
 - the queue runner no longer takes back a lane accepted at its head (the land owns it); a land park still does (T-8833).
