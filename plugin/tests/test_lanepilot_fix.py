@@ -111,6 +111,17 @@ if os.environ.get("FOREMAN_DRIVE_TASK"):  # the fix session
         drop_bad()
         with open(os.path.join(lane, "cache.out"), "w") as f:
             f.write("changed\n")
+    elif mode == "andon":  # T-8849: a real fix, and the andon note fm-fixer.md asks for (git-ignored by Sampo's exclude)
+        drop_bad()
+        with open(os.path.join(lane, "ANDON.md"), "a") as f:
+            f.write("# ANDON: a decision above the brief\n\nAssumption I proceed on: the reading in the brief.\n")
+    elif mode == "andonsub":  # T-8849: a real fix, and an ANDON.md in an ignored folder, not at the lane's root
+        drop_bad()
+        with open(os.path.join(lane, "sub", "ANDON.md"), "w") as f:
+            f.write("not the root note\n")
+    elif mode == "andonlink":  # T-8849: a real fix, and an ANDON.md that is a symlink: never a note
+        drop_bad()
+        os.symlink(os.path.join(os.path.dirname(lane), "elsewhere.md"), os.path.join(lane, "ANDON.md"))
     elif mode == "symlink":  # a real fix, and an untracked symlink out of the lane (Edit and Write would follow it)
         drop_bad()
         os.symlink(os.path.dirname(lane), os.path.join(lane, "escape"))
@@ -1125,6 +1136,54 @@ class AfterSession(FixCase):
         self.assertIn("git-ignored", r["reason"])
         self.assertIn("cache.out", r["reason"])
         self.assertEqual(len(self.kinds("review")), 5)
+        self.assertFalse(self.accepted())
+
+    def test_an_andon_note_the_fix_session_writes_stays_on_the_board_and_the_round_commits(self):
+        """T-8849: fm-fixer.md asks a fixer to write ANDON.md for a decision above its brief and proceed. The note is
+        Sampo's own (git-ignored by its exclude): the round commits the fix, and the note stays in the lane, where
+        sampo lane list, sampo next and the andon alarm read it, until sampo lane andon or the lane's removal keeps it."""
+        c._keep_scratch_out_of_git(self.lane_path)  # as sampo lane new leaves every lane (T-6950)
+        os.environ["STUB_FIX"] = "andon"
+        r = self.pilot()
+        self.assertEqual(r["outcome"], "accepted", r)
+        self.assertIn("Fix review findings, round 1", self.lgit("log", "-1", "--format=%s"))
+        note = os.path.join(self.lane_path, "ANDON.md")
+        self.assertTrue(os.path.isfile(note), "the note stays where the board reads it")
+        self.assertNotIn("ANDON.md", self.lgit("ls-files"), "never committed")
+        self.assertTrue(c.andon_first(self.lane_path), "the board still shows the fixer's question")
+
+    def test_an_andon_note_already_there_that_the_fix_session_edits_is_kept_too(self):
+        c._keep_scratch_out_of_git(self.lane_path)
+        with open(os.path.join(self.lane_path, "ANDON.md"), "w") as f:
+            f.write("# ANDON: the builder's question\n")
+        os.environ["STUB_FIX"] = "andon"
+        r = self.pilot()
+        self.assertEqual(r["outcome"], "accepted", r)
+        with open(os.path.join(self.lane_path, "ANDON.md")) as f:
+            self.assertIn("the builder's question", f.read())
+
+    def test_an_andon_md_that_is_a_symlink_is_still_refused(self):
+        c._keep_scratch_out_of_git(self.lane_path)
+        os.environ["STUB_FIX"] = "andonlink"
+        r = self.pilot()
+        self.assertEqual(r["outcome"], "exception", r)
+        self.assertIn("ANDON.md", r["reason"])
+        self.assertFalse(self.accepted())
+
+    def test_an_andon_md_below_the_root_is_still_refused(self):
+        """Only the root note is Sampo's: a nested ANDON.md the exclude does not name is ordinary work, and one an
+        ignore rule hides is an ignored file like any other."""
+        with open(os.path.join(self.lane_path, ".gitignore"), "a") as f:
+            f.write("sub/\n")
+        self.lgit("add", ".gitignore")
+        self.lgit("commit", "-q", "-m", "ignore a folder")
+        self.returned()
+        os.makedirs(os.path.join(self.lane_path, "sub"))
+        c._keep_scratch_out_of_git(self.lane_path)
+        os.environ["STUB_FIX"] = "andonsub"
+        r = self.pilot()
+        self.assertEqual(r["outcome"], "exception", r)
+        self.assertIn("sub/", r["reason"])
         self.assertFalse(self.accepted())
 
 

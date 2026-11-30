@@ -1715,7 +1715,10 @@ def _commit_fix(main, b, tip, ign0, links0, n, answer="", made=None):
     if _hardlinked(now):
         return c.plain(f"the lane's git-ignored file {_hardlinked(now)} has several hard links (an edit would reach "
                        f"another path)")
-    changed = sorted(x for x in now if x not in ign0 or now[x] != ign0[x])
+    # T-8849: the root ANDON.md is Sampo's own note (fm-fixer.md asks for it; SCRATCH_EXCLUDES ignores it): it stays
+    # where sampo lane list, sampo next and the andon alarm read it. A linked, oversized or nested one is still refused.
+    changed = sorted(x for x in now if (x not in ign0 or now[x] != ign0[x])
+                     and not (x == "ANDON.md" and lanes._andon_note(lane)))
     if changed:
         what = "left" if changed[0] not in ign0 else "edited"
         return c.plain(f"the fix session {what} a git-ignored file ({changed[0]}): never committed, but read by "
