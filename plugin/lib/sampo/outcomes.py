@@ -320,13 +320,13 @@ NO_WRITER = {"rival read": "a rival read is written to the brief, not the ledger
 
 def gate_report(p, days=GATE_WINDOW_DAYS):
     """T-5716: {rows, lines, window_days, since}: per gate and process tier, the runs, seconds and catches over the last
-    `days`, from the events the ledger already holds: close_steps (seconds per step), close_affected (a run is a close
-    that ran its command: not waived, sized out, reused or cached; a catch is a non-zero exit), finding (a run is a
-    judged, lens-tagged verdict; a catch is a confirmed one), audit (a run is a clean lens, result ok; its catch is zero),
-    panel_outcome (runs; a catch is an adopted item) and the
-    refusals, plan_gate_refused and gate_refused (each refusal is a run and its catch). A count no writer records is None,
-    printed not recorded, never a zero. A gate with runs, a recorded catch count of zero and at least SKIP_RUNS runs is a
-    skip candidate; nothing is skipped."""
+    `days`, from the events the ledger already holds: close_steps (seconds and tokens per step; a close's tokens are
+    its own step counts, and a total short of its closes says how many closes it covers), close_affected (a run is a
+    close that ran its command: not waived, sized out, reused or cached; a catch is a non-zero exit), finding (a run is
+    a judged, lens-tagged verdict; a catch is a confirmed one), audit (a run is a clean lens, result ok; its catch is
+    zero), panel_outcome (runs; a catch is an adopted item) and the refusals, plan_gate_refused and gate_refused (each
+    refusal is a run and its catch). A count no writer records is None, printed not recorded, never a zero. A gate with
+    runs, a recorded catch count of zero and at least SKIP_RUNS runs is a skip candidate; nothing is skipped."""
     since = c.iso(c.clock().timestamp() - days * 86400)  # clock(): FOREMAN_NOW pins the window like every ledger read
     briefs = {b.id: b for b in c.load_briefs(p, include_archive=True)}
     tiers = {}
@@ -340,7 +340,8 @@ def gate_report(p, days=GATE_WINDOW_DAYS):
                 tiers[tid] = "?"
         return tiers[tid]
 
-    acc = collections.defaultdict(lambda: {"runs": 0, "seconds": None, "catches": None})
+    acc = collections.defaultdict(lambda: {"runs": 0, "seconds": None, "tokens": None, "catches": None,
+                                           "closes": 0, "token_closes": 0})  # closes: close_steps carrying the gate
 
     def row(gate, tid):
         return acc[(gate, tier(tid))]
@@ -358,9 +359,14 @@ def gate_report(p, days=GATE_WINDOW_DAYS):
                     continue
                 r = row(g, tid)
                 r["runs"] += g != "affected"  # the affected runs are close_affected's own events
+                r["closes"] += 1
                 s = steps[g]
                 if isinstance(s, (int, float)) and not isinstance(s, bool):
                     r["seconds"] = round((r["seconds"] or 0) + s, 1)
+                t = d.get("tokens").get(g) if isinstance(d.get("tokens"), dict) else None  # T-5704: the same step's tokens
+                if isinstance(t, int) and not isinstance(t, bool) and t >= 0:
+                    r["tokens"] = (r["tokens"] or 0) + t
+                    r["token_closes"] += 1  # the total is partial when some closes of this gate carry no count
         elif kind == "close_affected":
             if "exit" not in d or d.get("reused") or d.get("cached"):  # a waived, sized-out, reused or cached close ran nothing
                 continue
@@ -394,11 +400,12 @@ def gate_report(p, days=GATE_WINDOW_DAYS):
             r["catches"] = (r["catches"] or 0) + 1
     rows = []
     for (gate, ptier), r in acc.items():
-        rows.append({"gate": gate, "ptier": ptier, "runs": r["runs"], "seconds": r["seconds"], "catches": r["catches"],
-                     "skip": r["catches"] == 0 and r["runs"] >= SKIP_RUNS})
+        rows.append({"gate": gate, "ptier": ptier, "runs": r["runs"], "seconds": r["seconds"], "tokens": r["tokens"],
+                     "token_closes": r["token_closes"], "closes": r["closes"],
+                     "catches": r["catches"], "skip": r["catches"] == 0 and r["runs"] >= SKIP_RUNS})
     for gate, why in NO_WRITER.items():
-        rows.append({"gate": gate, "ptier": "-", "runs": None, "seconds": None, "catches": None, "skip": False,
-                     "why": why})
+        rows.append({"gate": gate, "ptier": "-", "runs": None, "seconds": None, "tokens": None, "token_closes": 0,
+                     "closes": 0, "catches": None, "skip": False, "why": why})
     order = list(c.PTIERS) + ["?", "-"]
     rows.sort(key=lambda r: (r["gate"], order.index(r["ptier"]) if r["ptier"] in order else len(order)))
     lines = []
@@ -407,8 +414,11 @@ def gate_report(p, days=GATE_WINDOW_DAYS):
             lines.append(f"{r['gate']}: not recorded (no writer): {r['why']}")
             continue
         secs = "not recorded" if r["seconds"] is None else f"{r['seconds']:g}s"
+        toks = "not recorded" if r["tokens"] is None else str(r["tokens"])
+        if r["tokens"] is not None and r["token_closes"] < r["closes"]:  # T-5704: a partial total says how many closes it covers
+            toks += f" ({r['token_closes']} of {r['closes']} closes)"
         catches = "not recorded" if r["catches"] is None else str(r["catches"])
-        line = f"{r['gate']} · {r['ptier']}: runs {r['runs']}, seconds {secs}, catches {catches}"
+        line = f"{r['gate']} · {r['ptier']}: runs {r['runs']}, seconds {secs}, tokens {toks}, catches {catches}"
         if r["skip"]:
             line += f"; no catch in {r['runs']} runs over {days:g} days: a skip candidate (nothing is skipped)"
         lines.append(line)

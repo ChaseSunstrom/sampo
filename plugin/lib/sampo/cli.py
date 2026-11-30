@@ -1848,7 +1848,10 @@ def _log_steps(p, args):
         total = time.monotonic() - args.t_start
         steps = {k: round(v, 1) for k, v in args.steps.items()}
         steps["other"] = round(max(0.0, total - sum(args.steps.values())), 1)
-        c.log_event(p, "close_steps", task=args.id, data={"s": round(total, 1), "steps": steps,
+        # T-5704: the close's steps are commands, the close's pure-Python score (verifier.close_score) and git: no model
+        # call, so each step's token count is a real zero. A model-spending gate writes its own events (audit, finding)
+        tokens = {k: 0 for k in steps}
+        c.log_event(p, "close_steps", task=args.id, data={"s": round(total, 1), "steps": steps, "tokens": tokens,
                                                            "notes": dict(args.step_notes)}, session=session())
     except Exception:  # noqa: BLE001
         pass

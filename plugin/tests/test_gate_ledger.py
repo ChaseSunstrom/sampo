@@ -1,6 +1,6 @@
-"""T-5716 (T-5704 part d): `sampo outcomes --gates`, the gate ledger. Per gate and process tier: the runs, seconds and
-catches over a window (14 days), read from the close, finding, panel and refusal events the ledger already holds. A gate
-with no writer is named as not recorded; a gate with runs and no catch is a skip candidate, and nothing is skipped."""
+"""T-5716 (T-5704 part d): `sampo outcomes --gates`, the gate ledger. Per gate and process tier: the runs, seconds, tokens
+and catches over a window (14 days), read from the close, finding, panel and refusal events the ledger already holds. A
+gate with no writer is named as not recorded; a gate with runs and no catch is a skip candidate, and nothing is skipped."""
 import time
 
 from helpers import ForemanTestCase
@@ -114,6 +114,49 @@ class GateLedger(ForemanTestCase):
         self.assertEqual((rows[("affected", self.ptier(a))]["runs"], rows[("affected", self.ptier(a))]["catches"]),
                          (5, 0))
         self.assertEqual(outcomes.gate_report(self.p, days=30)["window_days"], 30)
+
+    def test_each_gate_row_records_its_tokens_next_to_its_seconds(self):  # T-5704 review: a gate's cost is tokens and seconds
+        a = self.brief("Add session cache", "S")
+        self.event("close_steps", a, s=100.0, steps={"verify": 60.0, "affected": 30.0, "other": 10.0},
+                   tokens={"verify": 1200, "affected": 300}, notes={})
+        self.event("close_steps", a, s=20.0, steps={"verify": 20.0}, notes={})  # no tokens recorded for this close
+        rep = outcomes.gate_report(self.p)
+        rows = {(r["gate"], r["ptier"]): r for r in rep["rows"]}
+        pa = self.ptier(a)
+        self.assertEqual((rows[("verify", pa)]["seconds"], rows[("verify", pa)]["tokens"]), (80.0, 1200))
+        self.assertEqual(rows[("affected", pa)]["tokens"], 300)
+        text = "\n".join(rep["lines"])
+        # the total says it covers one of the two closes: a partial sum never reads as the gate's whole cost
+        self.assertIn("verify · %s: runs 2, seconds 80s, tokens 1200 (1 of 2 closes), catches not recorded" % pa, text)
+        out = self.fm("outcomes", "--gates").stdout  # the observable verb, not only the report's lines
+        self.assertIn("verify · %s: runs 2, seconds 80s, tokens 1200 (1 of 2 closes)" % pa, out)
+
+    def test_a_bool_or_negative_token_count_is_no_count(self):  # T-5704 review: the guard has a test that fails without it
+        a = self.brief("Add session cache", "S")
+        self.event("close_steps", a, s=5.0, steps={"verify": 5.0}, tokens={"verify": True}, notes={})
+        self.event("close_steps", a, s=5.0, steps={"commit": 5.0}, tokens={"commit": -7}, notes={})
+        rows = {(r["gate"], r["ptier"]): r for r in outcomes.gate_report(self.p)["rows"]}
+        self.assertIsNone(rows[("verify", self.ptier(a))]["tokens"])
+        self.assertIsNone(rows[("commit", self.ptier(a))]["tokens"])
+
+    def test_a_close_writes_a_zero_token_count_per_step_that_the_report_reads(self):
+        # the production writer: a close's step counts are model-free zeros, so the report reads a recorded 0, not "not recorded"
+        from sampo import cli
+        a = self.brief("Add session cache", "S")
+        args = type("Args", (), {})()
+        args.id, args.t_start = a, cli.time.monotonic() - 3.0
+        args.steps, args.step_notes = {"verify": 2.0, "commit": 0.5}, {"verify": "ran"}
+        cli._log_steps(self.p, args)
+        rows = {(r["gate"], r["ptier"]): r for r in outcomes.gate_report(self.p)["rows"]}
+        self.assertEqual(rows[("verify", self.ptier(a))]["tokens"], 0)
+        self.assertEqual(rows[("commit", self.ptier(a))]["tokens"], 0)
+
+    def test_a_gate_without_token_counts_reads_tokens_not_recorded(self):
+        a = self.brief("Add session cache", "S")
+        self.event("close_steps", a, s=5.0, steps={"verify": 5.0}, notes={})
+        rows = {(r["gate"], r["ptier"]): r for r in outcomes.gate_report(self.p)["rows"]}
+        self.assertIsNone(rows[("verify", self.ptier(a))]["tokens"])
+        self.assertIn("tokens not recorded", "\n".join(outcomes.gate_report(self.p)["lines"]))
 
     def test_a_plan_refusal_logs_one_gate_event(self):
         tid = self.brief("Add session cache", "S")

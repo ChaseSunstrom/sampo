@@ -493,8 +493,10 @@ class LinkedTestsMustHaveRun(TierOn, AcceptCase):
                     "python3 -m pytest --version test_mod", "python3 -m pytest -V test_mod", "python3 -m pytest --fixtures test_mod",
                     "python3 -m pytest --markers test_mod", "python3 -m pytest --setup-plan test_mod"):
             self.assertFalse(c.ran_green([cmd], "test_mod.py"), cmd)
-        for cmd in ("env -i PATH=/usr/bin python3 plugin/tests/run.py test_mod",
-                    "env -i -u HOME python3 plugin/tests/run.py test_mod", "python3 -X dev plugin/tests/run.py test_mod",
+        # a PATH set before the run is no run (round 5 below, which owns those cases). This is the green-credit reader
+        # (ran_green fails closed); test_wrapper_sets' _is_test_run is the cost classifier and still counts such a line
+        # as a test run, so the two predicates differ on purpose
+        for cmd in ("env -i -u HOME python3 plugin/tests/run.py test_mod", "python3 -X dev plugin/tests/run.py test_mod",
                     "uv run --no-project --python 3.12 python plugin/tests/run.py test_mod", "uv run pytest test_mod",
                     "poetry run pytest plugin/tests/test_mod.py", "npx jest test_mod.js", "jest test_mod.js",
                     "tox -e py test_mod", "cargo test test_mod"):
@@ -574,7 +576,9 @@ class LinkedTestsMustHaveRun(TierOn, AcceptCase):
         at a stub, so no run; a backslash-newline joins two lines (bash removes it), so `echo foo\\<newline>python3 ...` is
         one echo; an escaped backslash before a newline is no continuation; env -S splits a string the guard splits."""
         run = "python3 plugin/tests/run.py test_mod"
-        for cmd in ("PATH=/tmp/e " + run, "export PATH=/tmp/e; " + run, "env PATH=/tmp/e " + run,
+        # The green-credit reader (ran_green fails closed) is not test_wrapper_sets' _is_test_run, the cost classifier,
+        # which still counts a PATH-set line as a test run: the two predicates differ on purpose
+        for cmd in ("PATH=/tmp/e " + run, "env -i PATH=/usr/bin " + run, "export PATH=/tmp/e; " + run, "env PATH=/tmp/e " + run,
                     "PATH=/tmp/e:$PATH; " + run, "source ./env.sh; " + run, ". ./env.sh; " + run,
                     "echo foo\\\n" + run, "env -S 'python3 plugin/tests/run.py test_mod'", "env -Spython3 plugin/tests/run.py test_mod"):
             self.assertFalse(c.ran_green([cmd], "test_mod.py"), cmd)

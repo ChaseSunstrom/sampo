@@ -112,13 +112,16 @@ class Risk(HookCase):
         self.fm("init")
         self.spend(blocks=2)
         self.fm("risk", "set", "--day", "2", "--because", "test")
+        # T-6311: a wait alone (a reviewer running, nothing queued) ends the turn with no reason, so the lead's own work
+        # carries the drive (a non-empty reason, so the check below is not vacuous); the spent budget is named by
+        # risk.slowed (the source of its wording), never as pace
         self.task("Current work")
-        self.hook("SubagentStart", {"agent_id": "a1", "agent_type": "sampo:fm-reviewer"})
         r = self.hook("Stop", {"stop_hook_active": False, "last_assistant_message": "Waiting for the review.",
                                "session_id": "sess-1"})
         reason = json.loads(r.stdout).get("reason", "")
-        self.assertIn("risk budget is spent", reason)
+        self.assertIn("Sampo drive", reason)  # the open task drives the turn on: the Stop reason is that line
         self.assertNotIn("ahead of pace", reason)
+        self.assertIn("risk budget is spent", risk.slowed(self.project()) or "")  # the wording a budget note would use
 
     def test_every_reader_of_autonomy_sees_the_step_down(self):
         # review: fm decide --ask read the stored autonomy and self-decided under a spent budget; fm autonomy blamed plans
