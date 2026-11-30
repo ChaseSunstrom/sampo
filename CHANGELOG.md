@@ -15,6 +15,7 @@
 - A returned in-process builder counts as stopped, so sampo lane resume takes its lane without --force (T-6982).
 - sampo lane rm removes a lane whose only leftovers are known build caches (__pycache__, *.pyc) without --force, and a cache folder is removed whole (T-5907).
 - Big tasks read their children one way: an archived child that landed counts as done, so a big task can close after tidy archives it (T-6741).
+- Planning an M task takes one call: lane brief fills a percent worded "confidence 70%" and an Undo line on a check-only step, and waits for the cold rival read in the same call (T-5890).
 - After T-6360 (trains keep every non-overlapping lane), lanes that overlap only by file… (T-7134).
 - A builder's auto lane start that times out (10 s, load 40+) is killed and refused, and… (T-8120).
 - Builder briefs carry whole files: lanes.speed_brief(files) is passed _scope_files'… (T-8158).
