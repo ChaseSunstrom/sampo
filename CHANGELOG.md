@@ -10,6 +10,7 @@
 - **Moons at scale.** `sampo moons grow` fills a grid of 10,000 candidate moons, and a cheap-first funnel (dedupe, kill test, tier, novelty) and families cut them down to the few worth a moon page.
 
 ### Everything else
+- The lane pilot runs up to 6 headless conflict resolvers at once instead of 2, so conflicted lanes stop queueing behind each other while accepted lanes wait to land (T-8463).
 - FIX: the land's repo-shape runs take freed test slots ahead of builders: train 1 waited 30 min for a slot as an ordinary run and was cut at the 1800 s wall, nothing landed (T-8484).
 - Batch fixes: the export and traces conflict is refused, the state read is silent, the first plan refuses a verify that can't fail, lanes read the process table through one path, and the landing page drops its unused cue styles (T-6601).
 - A returned in-process builder counts as stopped, so sampo lane resume takes its lane without --force (T-6982).
