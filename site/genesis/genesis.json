@@ -1,6 +1,6 @@
 {
- "updated": "2026-11-30T21:44:33Z",
- "rev": "099527f9bc",
+ "updated": "2026-11-30T23:59:22Z",
+ "rev": "faf1db2b2f",
  "capabilities": [
   {
    "n": 1,
@@ -64933,13 +64933,13 @@
  },
  "not_yet": 8,
  "not_yet_open": 0,
- "unproven": 824,
+ "unproven": 829,
  "unproven_kinds": {
   "research-uncited": 35,
-  "meaning-user": 68,
+  "meaning-user": 69,
   "typed": 89,
   "perf-typed": 244,
-  "meaning-notes": 421,
+  "meaning-notes": 425,
   "red": 74,
   "hollow": 1
  },
@@ -65085,6 +65085,70 @@
   [
    "Never trade safety for autonomy",
    ""
+  ],
+  [
+   "Unblock everything and review blocked work constantly",
+   "list every blocked task and stalled plan and act on each; nothing sits blocked."
+  ],
+  [
+   "Before calling work done, review it as the user would",
+   "walk through the result as they will see it and check each thing they asked; the user should never have to point out a gap."
+  ],
+  [
+   "Every standard the user gave for the merge lanes applies to all work, not only the merge lanes",
+   ""
+  ],
+  [
+   "Decide for yourself which quality concerns apply, performance and everything unlisted, without being asked",
+   ""
+  ],
+  [
+   "Before choosing a tool, command, skill, subagent, model, API or config option, confirm it is used for what it is made for",
+   ""
+  ],
+  [
+   "Monitor every issue met during any task, related or not, and treat it as in scope to notice and record",
+   ""
+  ],
+  [
+   "Each steer is evidence of a gap",
+   "analyze why it wasn't figured out unasked, for this session and the others."
+  ],
+  [
+   "Apply the most recent standing rule the user stated to everything it covers, logos included, not only the example given",
+   ""
+  ],
+  [
+   "Cost is an efficiency objective, not a ceiling",
+   "never meet a spending limit by dropping, truncating, skipping or weakening the work. The work still finishes at full scope and quality; cut cost by avoiding redundant calls, re-reads and retries, reusing results, and matching model size to each step."
+  ],
+  [
+   "Continuous, substantial improvement is a default in every task",
+   "don't wait to be asked and don't stop at the minimum. Improve reasoning, speed, efficiency, cost and quality together, find problems before the user does, and prove each gain with before and after numbers."
+  ],
+  [
+   "Restart or continue a Sampo-driven Claude Code session at a good stopping point (task done and verified, work committed, nothing mid-flight) without waiting to be asked, from a handoff of what was done, what remains and the next step; use all Claude Code features from the newer versions",
+   ""
+  ],
+  [
+   "Automate before an agent turn",
+   "whatever a deterministic tool can do (format, lint, test, build, codegen, file moves, version bumps, status collection) is one script or hook command that returns a short pass or fail with only the failing output; agents spend no turns on it."
+  ],
+  [
+   "Builder agents default to Haiku, the cheapest model that does the job well; a builder escalates to Sonnet or higher only when a task is demonstrably beyond Haiku (repeated failed attempts, or a large, cross-cutting or high-risk task); a model the user or a task sets by hand wins",
+   ""
+  ],
+  [
+   "Speed and performance are a standing acceptance criterion for every change, alongside correctness, tests and cost",
+   "measure each hot path before and after, reject a blatant slowdown, and never trade speed for cost or cost for speed blindly."
+  ],
+  [
+   "Mechanical, repeatable work is automated, not done by hand each turn",
+   "when a step would be done by hand a second time, write the script, hook or CI job (one that touches protected core or leaves the machine still needs the user's yes), prove it once and document its invocation; save model turns for judgment work (design, debugging, review, tradeoffs)."
+  ],
+  [
+   "The custom model is the single source of truth for a capability the user discussed",
+   "put it in the model definition, not a one-off path; enumerate its full space of possibilities, keep a coverage list marked covered, excluded (with reason) or open, and test each possibility. The live list is standing-intent-coverage.md; its rows are open until code and tests back them."
   ]
  ],
  "scorecard": [
@@ -69482,7 +69546,7 @@
     "drift": null,
     "closed": null,
     "delta": null,
-    "idle_h": 542.5,
+    "idle_h": 544.8,
     "spend": 0,
     "missions": 1,
     "restarted": 1794121960.535213,
@@ -69505,7 +69569,7 @@
     "drift": null,
     "closed": null,
     "delta": null,
-    "idle_h": 542.7,
+    "idle_h": 545.0,
     "spend": 0,
     "missions": 1,
     "restarted": 1793931533.599455,
@@ -69528,7 +69592,7 @@
     "drift": null,
     "closed": null,
     "delta": null,
-    "idle_h": 542.5,
+    "idle_h": 544.8,
     "spend": 0,
     "missions": 1,
     "restarted": 1794121967.999056,
@@ -69551,7 +69615,7 @@
     "drift": null,
     "closed": null,
     "delta": null,
-    "idle_h": 542.6,
+    "idle_h": 544.8,
     "spend": 0,
     "missions": 1,
     "restarted": 1793931533.6324291,
@@ -69574,7 +69638,7 @@
     "drift": null,
     "closed": null,
     "delta": null,
-    "idle_h": 542.4,
+    "idle_h": 544.6,
     "spend": 0,
     "missions": 1,
     "restarted": 1794122562.2909884,
@@ -69597,7 +69661,7 @@
     "drift": null,
     "closed": null,
     "delta": null,
-    "idle_h": 542.4,
+    "idle_h": 544.6,
     "spend": 0,
     "missions": 1,
     "restarted": 1793931533.4659588,
@@ -69620,7 +69684,7 @@
     "drift": null,
     "closed": null,
     "delta": null,
-    "idle_h": 542.1,
+    "idle_h": 544.4,
     "spend": 0,
     "missions": 1,
     "restarted": 1794123380.885613,
@@ -69643,7 +69707,7 @@
     "drift": null,
     "closed": null,
     "delta": null,
-    "idle_h": 542.2,
+    "idle_h": 544.4,
     "spend": 0,
     "missions": 1,
     "restarted": 1793931533.498627,
@@ -69666,7 +69730,7 @@
     "drift": null,
     "closed": null,
     "delta": null,
-    "idle_h": 542.2,
+    "idle_h": 544.5,
     "spend": 0,
     "missions": 1,
     "restarted": 1793931533.5147183,
@@ -69689,7 +69753,7 @@
     "drift": null,
     "closed": null,
     "delta": null,
-    "idle_h": 543.9,
+    "idle_h": 546.1,
     "spend": 0,
     "missions": 0,
     "restarted": 1794117043.5747485,
@@ -69712,7 +69776,7 @@
     "drift": null,
     "closed": null,
     "delta": null,
-    "idle_h": 543.5,
+    "idle_h": 545.8,
     "spend": 0,
     "missions": 0,
     "restarted": 1794118380.3416526,
@@ -69735,7 +69799,7 @@
     "drift": null,
     "closed": null,
     "delta": null,
-    "idle_h": 543.5,
+    "idle_h": 545.8,
     "spend": 0,
     "missions": 0,
     "restarted": 1794118361.1994553,
@@ -69758,7 +69822,7 @@
     "drift": null,
     "closed": null,
     "delta": null,
-    "idle_h": 543.6,
+    "idle_h": 545.8,
     "spend": 0,
     "missions": 0,
     "restarted": 1794118199.6757877,
@@ -69781,7 +69845,7 @@
     "drift": null,
     "closed": null,
     "delta": null,
-    "idle_h": 543.6,
+    "idle_h": 545.9,
     "spend": 0,
     "missions": 0,
     "restarted": 1794118077.9765282,
@@ -69804,7 +69868,7 @@
     "drift": null,
     "closed": null,
     "delta": null,
-    "idle_h": 543.4,
+    "idle_h": 545.6,
     "spend": 0,
     "missions": 0,
     "restarted": 1794118859.5629494,
@@ -69827,7 +69891,7 @@
     "drift": null,
     "closed": null,
     "delta": null,
-    "idle_h": 543.4,
+    "idle_h": 545.6,
     "spend": 0,
     "missions": 0,
     "restarted": 1794118976.4831173,
@@ -69850,7 +69914,7 @@
     "drift": null,
     "closed": null,
     "delta": null,
-    "idle_h": 543.4,
+    "idle_h": 545.6,
     "spend": 0,
     "missions": 0,
     "restarted": 1794118909.105619,
@@ -69873,7 +69937,7 @@
     "drift": null,
     "closed": null,
     "delta": null,
-    "idle_h": 543.3,
+    "idle_h": 545.6,
     "spend": 0,
     "missions": 0,
     "restarted": 1794119078.902836,
@@ -69896,7 +69960,7 @@
     "drift": null,
     "closed": null,
     "delta": null,
-    "idle_h": 543.2,
+    "idle_h": 545.4,
     "spend": 0,
     "missions": 0,
     "restarted": 1794119714.3650527,
@@ -69919,7 +69983,7 @@
     "drift": null,
     "closed": null,
     "delta": null,
-    "idle_h": 543.1,
+    "idle_h": 545.4,
     "spend": 0,
     "missions": 0,
     "restarted": 1794119789.0770543,
@@ -69942,7 +70006,7 @@
     "drift": null,
     "closed": null,
     "delta": null,
-    "idle_h": 543.1,
+    "idle_h": 545.4,
     "spend": 0,
     "missions": 0,
     "restarted": 1794119787.6820118,
@@ -69965,7 +70029,7 @@
     "drift": null,
     "closed": null,
     "delta": null,
-    "idle_h": 543.1,
+    "idle_h": 545.4,
     "spend": 0,
     "missions": 0,
     "restarted": 1794119848.5161927,
@@ -69988,7 +70052,7 @@
     "drift": null,
     "closed": null,
     "delta": null,
-    "idle_h": 542.9,
+    "idle_h": 545.2,
     "spend": 0,
     "missions": 0,
     "restarted": 1794120496.255495,
@@ -70011,7 +70075,7 @@
     "drift": null,
     "closed": null,
     "delta": null,
-    "idle_h": 542.9,
+    "idle_h": 545.1,
     "spend": 0,
     "missions": 0,
     "restarted": 1794120635.9146411,
@@ -70034,7 +70098,7 @@
     "drift": null,
     "closed": null,
     "delta": null,
-    "idle_h": 542.9,
+    "idle_h": 545.1,
     "spend": 0,
     "missions": 0,
     "restarted": 1794120649.5444589,
@@ -70057,7 +70121,7 @@
     "drift": null,
     "closed": null,
     "delta": null,
-    "idle_h": 543.0,
+    "idle_h": 545.2,
     "spend": 0,
     "missions": 0,
     "restarted": 1794120343.9599955,
