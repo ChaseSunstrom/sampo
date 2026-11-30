@@ -336,12 +336,34 @@ def stale_line(p, briefs=None):
             + (f"; {len(rows) - 1} more stale block(s): sampo blocked review" if len(rows) > 1 else ""))
 
 
+def blocked_items(p, briefs=None, now=None):
+    """T-3302 (blocked_items): every blocked item in this checkout's queue, one row each, longest first: {id, hours,
+    reason, waits_on, revisit, action}. action is the last review's proposed action for it (None until a review names
+    it). Reads the briefs and the last review's record only; it asks no model and changes nothing."""
+    now = now or c.clock()
+    briefs = c.load_briefs(p) if briefs is None else briefs
+    last = {x.get("id"): x.get("action") for x in load(p).get("stale") or [] if isinstance(x, dict)}
+    rows = []
+    for b in briefs:
+        if b.status != "blocked":
+            continue
+        ts, reason = last_block(b)
+        rows.append({"id": b.id, "hours": None if _hours(ts, now) is None else round(_hours(ts, now), 1),
+                     "reason": reason, "waits_on": list(b.meta.get("depends_on") or []),
+                     "revisit": b.meta.get("revisit") or None, "action": last.get(b.id)})
+    return sorted(rows, key=lambda r: -(r["hours"] or 0))
+
+
 def cmd_blocked(args):
     from sampo import cli
     p = cli.resolve(args)
     if args.action == "list":
-        d = load(p)
-        return cli.out(args, d, _render(d, "Last review"))
+        old = load(p)
+        d = dict(old, items=blocked_items(p))
+        lines = [f"  blocked {x['id']} ({x['hours'] if x['hours'] is not None else '?'} h): "
+                 f"{c.plain(x['reason'] or 'no reason given')}" for x in d["items"]]
+        head = _render(old, "Last review").partition("\n")[0] if old else ""  # the summary once; the items below are the rows
+        return cli.out(args, d, "\n".join(([head] if head else []) + lines) or "No blocked items.")
     res = review(p, apply=not args.dry_run)
     return cli.out(args, res, _render(res, "Would free" if args.dry_run else "Review"))
 

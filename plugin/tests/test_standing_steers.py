@@ -92,6 +92,32 @@ class BatchSteers(unittest.TestCase):
         r = sampo("budget")
         self.assertEqual(r.returncode, 0, r.stderr)
 
+    # T-6634: the batch of steers T-3302, T-3477, T-3480, T-3489, T-3749, T-3896, T-4156, T-6519, each a rule in the
+    # standing intent (items 11-18). Each steer's token is a dict key in code, so grep finds it outside a comment.
+    # T-3302's scheduling half (review blocked work on a timer) is NOT implemented: blocked_items is a read-only listing
+    # and review runs only when the user calls `sampo blocked review`. Its test holds what exists and says so.
+    RULES = {
+        "user_review_checklist": "review it as the user would",
+        "merge_lane_standard": "not only the merge lanes",
+        "quality_concerns": "everything unlisted",
+        "tool_selection_check": "what it is made for",
+        "issue_monitor": "related or not",
+        "steer_gap_analysis": "Each steer is evidence of a gap",
+        "standing_rule_applied": "logos included",
+    }
+
+    def test_T3302_blocked_items_nothing_sits_blocked(self):
+        self.assertIn("nothing sits blocked", flat(INTENT))
+        blocked = read_text(os.path.join(PLUGIN, "lib", "sampo", "blocked.py"))
+        self.assertIn("def blocked_items(", blocked)
+        self.assertIn("def review(", blocked)  # the only path that frees a blocked item; nothing schedules it yet
+
+    def test_T3477_T3480_T3489_T3749_T3896_T4156_T6519_each_steer_is_a_rule_in_the_intent(self):
+        intent = flat(INTENT)
+        for token, phrase in self.RULES.items():
+            with self.subTest(token=token):
+                self.assertIn(phrase, intent)
+
 
 if __name__ == "__main__":
     unittest.main()

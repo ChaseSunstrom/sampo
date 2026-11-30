@@ -275,3 +275,28 @@ class BlockedReview(ForemanTestCase):
         self.assertIn("0 freed, 1 kept", out)  # no model on the test machine: the block stands
         self.fm("blocked", "review")
         self.assertEqual(self.fm_json("blocked", "list")["kept"], ["T-0003"])
+
+    def test_the_list_names_every_blocked_item(self):
+        """T-3302 (blocked_items): the list has each blocked task, longest first, with its reason and waits."""
+        self.block("T-0003", "the vendor's API key hasn't arrived", T0)
+        self.block("T-0002", "the user hasn't said which domain to use", LATER)
+        items = self.fm_json("blocked", "list")["items"]
+        self.assertEqual([x["id"] for x in items], ["T-0003", "T-0002"])
+        self.assertEqual(items[0]["reason"], "the vendor's API key hasn't arrived")
+        self.assertGreater(items[0]["hours"], items[1]["hours"])
+        self.assertIsNone(items[0]["action"])  # no review has named it yet
+
+    def test_the_list_prints_each_item_once_after_a_review(self):  # T-6634 review: stale lines were printed twice
+        self.block("T-0003", "the user hasn't said which domain to use")
+        self.review(Stub(holds="real", action="ask"))
+        out = self.fm("blocked", "list").stdout
+        self.assertEqual(out.count("T-0003"), 1, out)
+
+    def test_the_list_prints_a_reason_with_escape_codes_as_text(self):  # T-6634 review: a reason is printed plain
+        self.block("T-0002", "waiting\x1b]0;pwned\x07 on the vendor")
+        out = self.fm("blocked", "list").stdout
+        self.assertNotIn("\x1b", out)
+        self.assertIn("waiting", out)
+
+    def test_the_list_says_so_when_nothing_is_blocked(self):  # T-6634 review: the empty queue
+        self.assertIn("No blocked items.", self.fm("blocked", "list").stdout)
