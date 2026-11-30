@@ -284,7 +284,7 @@ One line per module, so two changes to different modules never touch the same li
 - `fmshade` (T-1846: a GLSL ES fragment-shader subset compiled to Python and run… [→ files-lib-8](docs/map/files-lib-8.md)
 - `fmshape` (T-3275: `sampo shape FILE`, the companions a new file is owed, learned from git history: a companion that… [→ files-lib-8](docs/map/files-lib-8.md)
 - `fmshot` (T-1636: `sampo shot URL|FILE...`, a viewport shot, frames in real… [→ files-lib-4](docs/map/files-lib-4.md)
-- `fmkillsafe` (T-5900, T-6095: `sampo/killsafe.py`, the one guarded os.kill/os.killpg; plain-int pids above 1 only [→ files-lib-8](docs/map/files-lib-8.md))
+- `fmkillsafe` (T-5900, T-6095: `sampo/killsafe.py`, the one guarded kill; plain-int pids above 1 only… [→ files-lib-8](docs/map/files-lib-8.md)
 - `fmsinks` (T-5902: `sampo/sinks.py`, the destructive sinks a diff adds or a test reaches, for the audit prep brief… [→ files-lib-8](docs/map/files-lib-8.md)
 - `fmspawn` (T-5835: `sampo/spawn.py`, the one spawn table: model by agent type… [→ files-lib-8](docs/map/files-lib-8.md)
 - `fmsmallcards`… [→ files-lib-4](docs/map/files-lib-4.md)
@@ -454,7 +454,7 @@ Precedence: your current message > project CLAUDE.md and rules > `rules/sampo.md
 | design, figma (synced) | turned off locally | not doing design work |
 | Grafana/InfluxDB/telegraf | history | `plugin/observability/`; enable once the collector endpoint is known |
 
-`sampo next` also names, while a task executes, up to three installed skills that fit its stage (T-0205): enabled plugins', the user's and the project's skills whose name or first description sentence carries the stage's words (UI words when the scope has UI files), ones invoked before in this project first, then Claude Code's own (`/security-review`, `/simplify`); skills for authoring skills or plugins and ones duplicating Sampo's process are left out. The index is cached in the project's state until the plugin registry, settings or a skills folder changes. Re-enable anything with `claude plugin enable <id>`; `plugin/uninstall.sh` lists what Sampo disabled.
+`sampo next` also names up to three installed skills that fit a task's stage (T-0205); the rules are in [ops-1](docs/map/ops-1.md).
 
 ## 8. Relationship to BUILD_PROMPT.md and the repo
 
@@ -533,16 +533,16 @@ Each note below is one index line: the first words of its full note and a link t
 - Defect classes (T-1164, `fmlanes.defect_classes`): every builder brief carries… [→ ops-1](docs/map/ops-1.md)
 - Merge-prone files (T-1161, `fmlanes.hot_files`): a conflicting… [→ ops-1](docs/map/ops-1.md)
 - Changed text still found elsewhere (T-2861, `fmlanes.twins`): a merged… [→ ops-1](docs/map/ops-1.md)
-- Overlapping lanes (T-3285, `fmlane_overlap.scan`): `sampo lane list` prints one OVERLAP line per pair of open lanes that add the same def or touch the same file… [→ files-lib-2](docs/map/files-lib-2.md)
+- Overlapping lanes (T-3285, `fmlane_overlap.scan`): `sampo lane list` prints OVERLAP lines… [→ files-lib-2](docs/map/files-lib-2.md)
 - Dropped builder redo (T-1823): `sampo lane rm ID --why REASON` (main thread… [→ ops-1](docs/map/ops-1.md)
 - Cut-off lane repair (T-2257): a lane whose creation was interrupted (0-byte… [→ ops-1](docs/map/ops-1.md)
 - Stalled builders (T-1156, `fmlanes.stalled`): a lane whose builder process is… [→ ops-1](docs/map/ops-1.md)
-- Parked lanes resumed by the queue runner (T-7110, `fmserve._kept_lanes` / `fmlanes.resume_cause`): a lane the land parked (red after merge, repo shape, conflict), or a lane the pilot left at "changes needed" with no live builder, or one whose resolve gave up, goes back to its task in its own worktree ahead of new tasks, even when the task is done; the prompt carries the park reason and the findings. After `RECOVERIES_MAX` resumes the next one runs once on sonnet (T-7797, `lanes.RESUME_MODEL`); the stop after it blocks the task with the diagnosis (`RESUME_CAP`). A live builder or uncommitted work is never taken.
+- Parked lanes resumed by the queue runner (T-7110, `fmserve._kept_lanes`): a parked lane resumes first… [→ files-lib-6](docs/map/files-lib-6.md)
 - Lanes (T-0134): a linked git worktree of a registered repo is a lane of its… [→ ops-1](docs/map/ops-1.md)
 - Lane claims (T-1068, `fmbus`): `sampo lease take FILE[::SYM]...` refuses the… [→ ops-1](docs/map/ops-1.md)
 - Local builders (T-5884, `fmlanes.local_profile/local_launch/local_run`): `sampo lane brief ID --model local`… [→ ops-1](docs/map/ops-1.md)
 - Racing builders (T-1069, `fmlanes.race/score/pick`): `sampo lane race T` (S/M… [→ ops-1](docs/map/ops-1.md)
-- Headless pilot permission mode (T-5889, `pilotsig._permission_mode`): a lane under a Claude dir runs `claude -p` in bypass… [→ files-lib-8](docs/map/files-lib-8.md)
+- Headless pilot permission mode (T-5889, `pilotsig._permission_mode`): a lane runs `claude -p` in bypass… [→ files-lib-8](docs/map/files-lib-8.md)
 
 ### Evidence, gates and verification
 
@@ -558,8 +558,8 @@ Each note below is one index line: the first words of its full note and a link t
 - Evidence and gates: `sampo task evidence ID --step N --run "<cmd>"` runs the… [→ ops-5](docs/map/ops-5.md)
 - Affected tests per runner (T-1131, T-1135)… [→ ops-5](docs/map/ops-5.md)
 - Auto-evidence: a Bash command that is exactly an acceptance criterion's verify… [→ ops-5](docs/map/ops-5.md)
-- Run records (T-4268): every `tests/run.py` run leaves one JSON record in the shared run cache, and `python3 plugin/tests/run.py --last` prints the failed classes and first failure lines of this tree's newest run without running anything. [→ ops-1](docs/map/ops-1.md)
-- Known red first (T-4269): a class whose newest run record is red on the same inputs (under `SAMPO_KNOWN_RED_MIN` = 60 minutes old) runs first and is named at once, so a gate that will be red says so in seconds; one that turns green says "flaky?". [→ ops-1](docs/map/ops-1.md)
+- Run records (T-4268): every `tests/run.py` run leaves a JSON record; `run.py --last` prints its failures… [→ ops-1](docs/map/ops-1.md)
+- Known red first (T-4269): a class red on its newest record runs first and is named at once… [→ ops-1](docs/map/ops-1.md)
 - Cheaper runs: `sampo check` reuses the newest full run when it was on the exact… [→ ops-5](docs/map/ops-5.md)
 - Verification memory: a FIX task can't be done without red→green proof, a… [→ ops-5](docs/map/ops-5.md)
 - Recurring failures (T-2272): a failure signature recorded under 3+ distinct… [→ ops-5](docs/map/ops-5.md)
@@ -669,7 +669,7 @@ Each note below is one index line: the first words of its full note and a link t
 - Night gardening (T-1071): `sampo night` runs two free jobs: compost… [→ ops-3](docs/map/ops-3.md)
 - Repeat-session skip (T-1825, `fmserve._repeat_key`): `sampo run`'s serial loop… [→ ops-3](docs/map/ops-3.md)
 - Run units (T-7051): `sampo run --service on|off|status` writes an enabled per-project user unit; back after reboot [→ ops-3](docs/map/ops-3.md)
-- Plan left (T-4524, `concerns.plan_next`): an empty queue with an open request's or a message's plan document still having a part no done task names queues that part, not "say so and stop"; under full autonomy a final reply is refused once per part while one is left, whatever it says [→ ops-3](docs/map/ops-3.md)
+- Plan left (T-4524, `concerns.plan_next`): an empty queue with an unnamed plan part queues it… [→ ops-3](docs/map/ops-3.md)
 
 ### Crash, snapshots and rollback
 
