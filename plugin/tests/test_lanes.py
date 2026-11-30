@@ -13358,3 +13358,42 @@ class UnionCountClassBodies(unittest.TestCase):  # T-7832: a method that repeats
         from sampo import train
         self.assertIsNone(train._class_bound("x = a" + ".b" * 1100 + "\n"))
 
+
+class CapacityRefusal(ForemanTestCase):  # T-8454 (T-8168): the capacity refusal is a known obstacle, its fix found by signature
+    def test_capacity_refusal_text_has_a_fix_its_signature_finds(self):
+        import contextlib
+        import io
+        from sampo import blocked as sblocked
+        from sampo import fixes, recall
+        self.fm("init")
+        p = c.find_project(self.repo)
+        tid = self.fm_json("task", "new", "Build it", "--type", "FEATURE", "--tier", "S", "--ac", "works :: true",
+                           "--step", "do it")["id"]
+
+        def refusal(pr):  # the real `sampo task block` path: a capacity-only verdict, printed as cli.main prints a refusal
+            err = io.StringIO()
+            here = os.getcwd()
+            os.chdir(self.repo)
+            try:
+                with mock.patch.object(sblocked, "capacity", return_value={"choice": "capacity", "probability": pr,
+                                                                           "cleared": True}), \
+                        contextlib.redirect_stderr(err):
+                    rc = slanes_cli.main(["task", "block", tid, "waiting for a builder slot"])
+            finally:
+                os.chdir(here)
+            self.assertNotEqual(rc, 0, "a capacity-only block is refused")
+            self.assertIn("capacity is never a block", err.getvalue())
+            return err.getvalue()
+
+        text = refusal(0.92)
+        sig = recall.failure_signature(text)
+        self.assertTrue(sig, "the refusal names a signature of its own")
+        fixes.add(p, {"sig": sig, "do": "leave the task planned (sampo task set ID status=planned): it runs when there is "
+                                        "room; do not block it for capacity", "cmd": "", "from": p.slug})
+        # another reading of the same refusal normalizes to the same signature, and the lookup finds the fix taught for it
+        again = refusal(0.75)
+        self.assertEqual(recall.failure_signature(again), sig)
+        best = fixes.best(p, recall.failure_signature(again))
+        self.assertIsNotNone(best, "the lookup finds the fix taught for this refusal")
+        self.assertIn("status=planned", best["do"])
+

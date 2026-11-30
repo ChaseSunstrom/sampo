@@ -527,3 +527,25 @@ class FilesClasses(ForemanTestCase):  # T-6388: sampo repeats --all-projects --f
         from sampo import night
         argv = [args for _, args, _ in night.jobs(self.p)]
         self.assertTrue(any(a[:1] == ["repeats"] and "--all-projects" in a and "--file" in a for a in argv), argv)
+
+
+class JsonDecodeObstacle(ForemanTestCase):  # T-8454 (T-8213): no Sampo hook dies on empty stdin with a JSON decode error
+    def test_json_decode_obstacle_no_hook_fails_on_empty_stdin(self):
+        import subprocess
+        import sys
+        hooks = os.path.join(c.PLUGIN_ROOT, "hooks")
+        env = dict(os.environ, FOREMAN_HOME=self.home, HOME=self.home, FOREMAN_DOCTOR_BENCH="0")  # no hook writes the real ~/.claude
+        py = []
+        for name in sorted(os.listdir(hooks)):
+            path = os.path.join(hooks, name)
+            if not os.path.isfile(path):
+                continue
+            with open(path, "rb") as f:
+                if f.readline().startswith(b"#!/usr/bin/env python3"):
+                    py.append(path)
+        self.assertTrue(py, "the hooks are python scripts")
+        for path in py:
+            r = subprocess.run([sys.executable, path], input=b"", capture_output=True, timeout=60, env=env, cwd=self.repo)
+            err = r.stderr.decode("utf-8", "replace")
+            self.assertNotIn("JSONDecodeError", err, f"{os.path.basename(path)} read empty stdin as JSON")
+            self.assertNotIn("Expecting value", err, f"{os.path.basename(path)} read empty stdin as JSON")

@@ -7581,6 +7581,9 @@ def builder_brief(p, b, args, resume_branch=None, after="", stacked=None, check=
     if resume_branch is None and _merged_in_head(p.root, b.id):
         # T-3168: T-3034 was briefed anew though its commits were in main and only its close was pending
         raise c.PolicyError(f"{b.id} is merged: re-run its criteria and finish it (a commit naming it is already in HEAD)")
+    # T-8454: past the refusals above (an active, held or merged task keeps its brief: a running builder may read it),
+    # a refused call below leaves no stale brief behind
+    _drop_stale_brief(p, b.id)
     from sampo import big  # T-4222: a child of a big task is cut from the parent's integration branch, after its siblings
     anchor = big.anchor(p, b)
     if anchor:

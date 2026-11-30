@@ -11,6 +11,7 @@
 
 ### Everything else
 - sampo lane recover on a changes-needed lane with no builder merges trunk and prints a fix brief; the land skips a retry whose failing classes are red on trunk; sampo task prove caps the red run at 120 s and counts a hang as red (T-6822).
+- Sampo's lane brief no longer leaves a stale brief after a refusal; the capacity refusal has a taught fix (T-8454).
 - sampo scorecard names the command to look at for user asks, landed-not-shipped and steers past their bar; the bars are unchanged (T-8442).
 - Env fallbacks: SAMPO_ names read directly now also take FOREMAN_ (hooks, pilot switch, card bench, train, lanes); a test guards this and a fm-run nested start takes no CPU slot (T-6650).
 - A refused lane brief no longer leaves an earlier brief file behind for a recovery launch to read (T-8771).
