@@ -362,14 +362,25 @@ class Train(TrainCase):
         self.assertEqual(got.verdict, "green", "a red the base could not judge is left to the verify, blamed on no lane")
         self.assertIn("test_state_write_inventory", unrun.call_args.args[1])
 
-    def shape_trunk(self, red_when):
+    def shape_trunk(self, red_when, lease=None):
         """T-5806: a live project whose trunk has a stand-in shape runner: red (class test_docs) when `red_when(files)` holds
-        of the data files present in its tree. Returns the file that counts each run."""
+        of the data files present in its tree. Returns the file that counts each run.
+        T-8258: `lease` = (file, symbol) is a builder's lease of another session the runner writes into the bus on its
+        first run, as a builder takes one while the batch is judged: a lane that changes it is left out of a subset build."""
         self.fm("lane", "mode", "live")
         count = os.path.join(self.tmp, "shape-runs")
         os.makedirs(os.path.join(self.repo, "plugin", "tests"))
+        first_run = ""
+        if lease:
+            from sampo import bus
+            rec = {"session": "sess-other", "task": "T-9999", "project": c.find_project(self.repo).slug, "file": lease[0],
+                   "symbol": lease[1], "until": time.time() + 3600, "advisory": False, "by": "scope"}
+            path = os.path.join(bus._dir(), "leases.json")  # the bus dir: the runner's process reads the same state
+            first_run = (f"if not os.path.exists({count!r}):\n"
+                         f"    open({path!r}, 'w').write({json.dumps({'other': rec})!r})\n")
         with open(os.path.join(self.repo, "plugin", "tests", "run.py"), "w") as f:
             f.write("import os, sys\n"
+                    f"{first_run}"
                     f"open({count!r}, 'a').write(os.getcwd() + ' ' + ','.join(sorted(os.listdir('.'))) + '\\n')\n"
                     f"if {red_when}:\n    print('  failed class: test_docs')\n    sys.exit(1)\n")
         self.git("add", "plugin")
@@ -404,6 +415,35 @@ class Train(TrainCase):
         self.assertRegex(out, rf"left out {p1}: .*test_docs")
         self.assertRegex(out, rf"left out {p2}: .*test_docs")
         self.assertNotRegex(out, rf"left out {c3}")
+
+    def test_live_shape_a_lane_another_builder_leases_is_left_out_of_a_subset_and_the_rest_lands(self):
+        # T-8258: 16:40 2026-11-29: a lane whose change lands in a symbol a live session leases refused a subset build, and
+        # the subset's "does not merge" cut stopped the whole land with 0 of 31 lanes landed; the lane waits, the rest lands
+        self.shape_trunk("os.path.exists('RED.txt')", lease=("b.txt", "*"))
+        a, bad, b = self.lane(1, "a.txt"), self.lane(2, "RED.txt"), self.lane(3, "b.txt")
+        r = self.train(a, bad, b, env={"FM_POSTMERGE_CMD": "true", "FOREMAN_NO_BACKGROUND": "1"})
+        out = r.stdout + r.stderr
+        self.assertTrue(os.path.exists(os.path.join(self.repo, "a.txt")), f"a.txt landed: {out}")
+        self.assertFalse(os.path.exists(os.path.join(self.repo, "RED.txt")), "the culprit is not landed")
+        self.assertFalse(os.path.exists(os.path.join(self.repo, "b.txt")), "the leased lane is not landed")
+        self.assertRegex(out, rf"left out {bad}: .*test_docs")
+        self.assertRegex(out, rf"left out {b}: .*leases")
+        self.assertNotRegex(out, rf"left out {a}")
+        self.assertNotRegex(out, r"does not merge", "a subset that merged its other lanes is judged, not cut")
+
+    def test_live_shape_a_leased_lane_first_in_the_merge_order_is_a_prefix_of_its_own_and_the_rest_lands(self):
+        # T-8258: a prefix of the merge order that is only the leased lane merges nothing: it is the base's tree, judged
+        # green, not a cut that stops the land (the search's prefixes are the lanes in merge order)
+        self.shape_trunk("os.path.exists('RED.txt')", lease=("b.txt", "*"))
+        b, a, bad = self.lane(1, "b.txt"), self.lane(2, "a.txt"), self.lane(3, "RED.txt")
+        r = self.train(b, a, bad, env={"FM_POSTMERGE_CMD": "true", "FOREMAN_NO_BACKGROUND": "1"})
+        out = r.stdout + r.stderr
+        self.assertTrue(os.path.exists(os.path.join(self.repo, "a.txt")), f"a.txt landed: {out}")
+        self.assertFalse(os.path.exists(os.path.join(self.repo, "RED.txt")), "the culprit is not landed")
+        self.assertFalse(os.path.exists(os.path.join(self.repo, "b.txt")), "the leased lane is not landed")
+        self.assertRegex(out, rf"left out {bad}: .*test_docs")
+        self.assertRegex(out, rf"left out {b}: .*leases")
+        self.assertNotRegex(out, r"does not merge", "a subset that merged nothing is no cut")
 
     def test_shape_cull_tries_the_lanes_the_red_classes_name_first_and_stops_on_a_cut(self):
         # T-5806: the culprit-first split costs one run beyond the red one, and the batch's red is run once more (a rerun)

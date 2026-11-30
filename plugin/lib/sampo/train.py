@@ -2961,10 +2961,14 @@ def _run(p, main, ids, defer_verify=False, judged=None):
             def shape(sel, fresh=False):
                 trunk_watch()  # a moved trunk ends the search: its verdicts are of a base that is gone
                 n = len(left)
-                build(base, [(b, tips[b.id]) for b, _ in pool if b.id in sel])
+                got = build(base, [(b, tips[b.id]) for b, _ in pool if b.id in sel])
                 conflicts, left[n:] = left[n:], []  # a merge conflict of a subset is the final build's to name
-                if conflicts:  # the lane is judged absent there: no verdict, as a cut
-                    return ShapeVerdict("cut", f"the subset does not merge ({conflicts[0][0]}: {conflicts[0][1]})")
+                if conflicts and not got:  # nothing of the subset merged
+                    if sum(1 for b, _ in pool if b.id in sel) == len(pool):  # the whole batch refused: nothing lands, as a cut
+                        return ShapeVerdict("cut", f"the subset does not merge ({conflicts[0][0]}: {conflicts[0][1]})")
+                    return ShapeVerdict("green")  # T-8258: an empty subset is the base's tree: no lane of it is red there
+                # T-8258: a lane the subset leaves out (a builder's lease, a conflict) is absent from its tree: the subset is
+                # judged on the lanes that merged, and the kept build names the lane, so it never stops the land
                 ensure_wt()
                 key = _git(wt, "rev-parse", "HEAD^{tree}").stdout.strip()
                 if key in seen and not fresh:
