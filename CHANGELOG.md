@@ -10,6 +10,7 @@
 - **Moons at scale.** `sampo moons grow` fills a grid of 10,000 candidate moons, and a cheap-first funnel (dedupe, kill test, tier, novelty) and families cut them down to the few worth a moon page.
 
 ### Everything else
+- sampo recover restarts one job per project lock (the newest) and no longer fails on a journal record whose pid is out of range (T-7999).
 - Tests: the retiring-model flips and the doctor stats-freshness dates are pinned to table-derived or derived dates (T-8394).
 - The steer checks for the user's standing rules pass again: lazy-compiled patterns in the guard and hooks, the plugin-pin denial keeps its key word, and the Stop wait test reads the timed wait record (T-8406).
 - A linked .fm-scratch no longer makes its target a tail-able log root; the task-plan path for a linked scratch is tested (T-8435).
