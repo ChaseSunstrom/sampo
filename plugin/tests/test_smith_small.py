@@ -774,8 +774,11 @@ class PlanForm(CodeCase):
 
     def test_m_form_downgrade_twice_over_a_replan_is_reported_once_for_the_plan_that_stands(self):
         passes = dict(M_ONE, criteria=[{"text": "calc.add adds two numbers", "verify": "test -f calc.py"}])
-        f, r = self.go(*[plan(passes)] * 3, {"text": "nope"}, *[plan(M_ONE)] * 3, {"text": "nope"}, FIX_EDIT, DONE,
-                       CLOSE)
+        # the replies report the prompt they were sent (the fake's default of 5 tokens reads as a truncated prompt once
+        # the replan chain's history passes 8000 characters: check_truncated, T-1404)
+        read = {"in": 4000}
+        f, r = self.go(*[dict(plan(passes), **read)] * 3, dict({"text": "nope"}, **read),
+                       *[dict(plan(M_ONE), **read)] * 3, dict({"text": "nope"}, **read), FIX_EDIT, DONE, CLOSE)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual((self.task()["tier"], self.task()["status"]), ("S", "done"), r.stdout + r.stderr)
         self.assertEqual(r.stdout.count("plan filed as S"), 1, r.stdout)
