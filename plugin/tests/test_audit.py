@@ -1486,6 +1486,11 @@ class FromReviewRows(unittest.TestCase):
         self.assertEqual([(r["lens"], r["how"], r["result"], r["ok"]) for r in bare],
                          [("operator", "the reviewer's report", "clean", True)])
 
+    def test_every_finding_is_named_in_the_stored_result(self):  # T-6768: a fourth finding is not cut to '(+1 more)'
+        text = "## lens: edge\n" + "".join(f"- HIGH — `a.py:{i}` — gap {i} — fix — high\n" for i in range(1, 5))
+        got = self.rows(text)[0]["result"]
+        self.assertEqual(got, "4 findings: HIGH gap 1; HIGH gap 2; HIGH gap 3; HIGH gap 4")
+
     def test_only_a_clean_or_low_only_lens_may_count_as_covered(self):  # T-5954 round 2: a changes-needed lens is no audit
         def ok(text):
             return [r["ok"] for r in self.rows(text)]

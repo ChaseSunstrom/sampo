@@ -4810,16 +4810,14 @@ def _review_result(sec):
     heading passes, else what its heading says ('not checked …'). A cut report never reads as clean."""
     found = sec["findings"]
     if found:
-        text = f"{len(found)} finding{'s' if len(found) != 1 else ''}: " + "; ".join(f"{s} {i}" for s, i in found[:3])
-        if len(found) > 3:
-            text += f" (+{len(found) - 3} more)"
+        text = f"{len(found)} finding{'s' if len(found) != 1 else ''}: " + "; ".join(f"{s} {i}" for s, i in found)  # T-6768: every finding, none cut
     elif sec["more"]:
         return "findings cut from the report"
     elif _clean_suffix(sec["suffix"]):
         return "clean"
     else:
-        return sec["suffix"][:300] or "not clean"
-    return (text + (" (more omitted)" if sec["more"] else ""))[:300]
+        return sec["suffix"] or "not clean"  # T-5555: whole, as the report says it
+    return text + (" (more omitted)" if sec["more"] else "")  # T-5555: whole
 
 
 def _recordable(sec):
@@ -4860,7 +4858,7 @@ def review_audits(msg):
                 cur["how"].append(m.group(1).strip())
             continue
         if (f := _FINDING.match(line)):
-            cur["findings"].append((_severity(f.group(1)), c.redact(f.group(3)).split(" — ")[0][:200]))
+            cur["findings"].append((_severity(f.group(1)), c.redact(f.group(3)).split(" — ")[0]))  # T-5555: its whole issue (fix and confidence are fields of their own)
         elif _OMITTED.match(line):
             cur["more"] = True
     for sec in sections:  # per section, before the merge: a second section's heading must not be lost in it
@@ -4880,7 +4878,7 @@ def review_audits(msg):
         m["suffix"] = sec["suffix"]
     rows = []
     for lens, sec in merged.items():
-        how = c.redact(" ".join(sec["how"]))[:300] or REVIEW_HOW
+        how = c.redact(" ".join(sec["how"])) or REVIEW_HOW  # T-5555: whole
         rows.append({"lens": lens, "how": how, "result": c.redact(_review_result(sec)),
                      "findings": len(sec["findings"]), "ok": sec["ok"]})
     return rows

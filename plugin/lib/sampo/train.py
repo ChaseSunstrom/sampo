@@ -7963,7 +7963,7 @@ def accept(p, b, main, args):
     added = 0
     for lens, how, result in rows:
         _, new = cli.mutate(p, b.id, lambda x, lens=lens, how=how, result=result: _add_audit_once(x, lens, how, result, tree),
-                            "audit", {"lens": lens, "how": how[:200], "result": result[:300]})
+                            "audit", {"lens": lens, "how": how, "result": result})  # T-5555: whole, as the task keeps it
         added += bool(new)
     if tip and (rows or counted):  # T-5359: the review saw this tip: for a lane whose launcher lives (no builder_returned)
         # that is its return, so the awaiting test below counts it; accepted_at is still stamped only when the lane really

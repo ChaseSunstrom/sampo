@@ -4712,7 +4712,7 @@ def log_event(p, event, task=None, data=None, session=None, seal=None, wait=True
     with, and a failing one leaves the event unmarked. wait=False (T-5731): a busy ledger skips the line (returns None)
     instead of waiting for its lock: a hook's best-effort row never holds the hook past its deadline."""
     rec = {"ts": now(), "session_id": session or session_id(), "project": p.slug,
-           "task": task, "event": event, "data": cap_payload(redact_obj(data or {}))}
+           "task": task, "event": event, "data": redact_obj(data or {}) if event == "audit" else cap_payload(redact_obj(data or {}))}  # T-6768: an audit's result is kept whole, as the task file keeps it
     os.makedirs(p.dir, exist_ok=True)
     # T-1065: each line carries prev, the hash of the line before it (fm verify-ledger walks the chain). Under an flock
     # on the ledger, so racing writers chain in the order they land: read the last line, then one O_APPEND write.
@@ -5626,7 +5626,10 @@ class Brief:
     def add_step(self, text):
         steps = self.steps()
         has_current = any(s.current and not s.done for s in steps)
-        steps.append(Step(len(steps) + 1, False, text.strip(), not has_current))
+        # T-4896: a step is one line in the Steps section. Its later lines were read as no step (the bullets of
+        # 'Delete the following:' went, and the CURRENT mark landed on the last bullet), so the lines join; every word stays.
+        one = " ".join(part.strip() for part in str(text).splitlines() if part.strip())
+        steps.append(Step(len(steps) + 1, False, one, not has_current))
         self._write_steps(steps)
         return steps[-1].n
 
@@ -5646,8 +5649,10 @@ class Brief:
             raise KeyError(f"no step {n}")
         if self.has_evidence(step=n):
             raise PolicyError(f"{self.id} step {n} already has evidence, so it stays as it is; add a step instead")
-        self.append_log(f"step {n} text: {s.text} → {text.strip()}")
-        s.text = text.strip()
+        # T-4896: one line, as add_step keeps it: a line break here drops the lines after the first on read
+        one = " ".join(part.strip() for part in str(text).splitlines() if part.strip())
+        self.append_log(f"step {n} text: {s.text} → {one}")
+        s.text = one
         self._write_steps(steps)
 
     def remove_step(self, n):

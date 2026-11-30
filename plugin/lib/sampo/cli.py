@@ -934,7 +934,7 @@ def _audit_from_review(p, args):
             added.append(_train._add_audit_once(x, lens, how, result, tree))
             return added[-1]
 
-        b, _ = mutate(p, args.id, add, "audit", {"lens": lens, "how": how[:200], "result": result[:300]})
+        b, _ = mutate(p, args.id, add, "audit", {"lens": lens, "how": how, "result": result})  # T-5555: whole, as the task keeps it
         got.append({"lens": lens, "how": how, "result": result, "recorded": added[0]})
         lines.append(f"{b.id}: audit ({lens}) {'recorded' if added[0] else 'already recorded'}: {result}")
     out(args, dict(c.brief_summary(b), recorded=got, refused=refused), "\n".join(lines))
@@ -1211,7 +1211,7 @@ def cmd_task(args):
         pre = need_brief(p, args.id)
         tree = c.worktree_id(task_root(p, pre))  # T-5517: the files the audit read are the lane's, called from anywhere
         b, _ = mutate(p, args.id, lambda b: b.add_audit(args.lens, args.how, args.result, tree=tree),
-                      "audit", {"lens": args.lens, "how": args.how[:200], "result": args.result[:300]})
+                      "audit", {"lens": args.lens, "how": args.how, "result": args.result})  # T-5555: whole
         return out(args, c.brief_summary(b), f"{b.id}: audit ({args.lens}) recorded.")
     if sub == "done":
         from sampo import docs as sdocs

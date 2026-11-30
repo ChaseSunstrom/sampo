@@ -472,6 +472,12 @@ class Cap(_Chain):
         self.assertEqual(len(c.cap_payload({"s": "a" * 9999})["s"]), c.LEDGER_STR_CAP)
         self.assertEqual(c.cap_payload(None), None)
 
+    def test_an_audit_result_is_kept_whole_in_the_ledger(self):  # T-6768: the ledger and the task file hold the same text
+        text = "x" * 9000
+        c.log_event(self.p, "audit", data={"lens": "edge", "how": "h", "result": text})
+        self.assertEqual(json.loads(self.lines()[-1])["data"]["result"], text)
+        self.assertEqual(self.verify().returncode, 0)
+
     def test_accept_damage_acks_every_key_in_chunks(self):
         from sampo import ledger
         dmg = [{"key": f"k{i}", "at": f"ledger.jsonl:{i}", "what": "zeroed"} for i in range(250)]
