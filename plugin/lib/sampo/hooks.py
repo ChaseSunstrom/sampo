@@ -7838,6 +7838,7 @@ def _post_tool_use(pl, ok=True):
         m = re.search(r"resumedAgentId\W+([\w-]+)", json.dumps(pl.get("tool_response")))  # a dict or its JSON text
         if m:
             _event({"kind": "bg_start", "session_id": pl.get("session_id"), "id": m.group(1), "agent": True})
+            _mark_builder(pl, False, resumed=m.group(1))  # T-6982: a resumed builder is at work: its return stands no more
     nav = _nav_note(pl, ti) if ok and p else None  # T-5592: before the Bash branch, so every call counts in its window
     routed = _output_note(pl, ti) if ok and tool in ("Bash", "Read") else ""  # T-3857: a land's left-out or hand-close line
     if ok and p and tool == "Bash":  # loads its skill at the moment it prints
@@ -10361,11 +10362,13 @@ def subagent_context(pl):
     return {"hookSpecificOutput": {"hookEventName": "SubagentStart", "additionalContext": text}} if text else None
 
 
-def _mark_builder(pl, returned):
+def _mark_builder(pl, returned, resumed=""):
     """T-3145: a sampo:fm-builder's own start or stop marks the task whose lane is its worktree (agent-<id>), so the
-    builder cap sees a returned builder even while the session that launched it (builder_proc) lives on."""
-    aid = str(pl.get("agent_id") or "")
-    if pl.get("agent_type") not in c.EDITING_AGENT_NAMES or not re.fullmatch(r"[\w-]{4,64}", aid):
+    builder cap sees a returned builder even while the session that launched it (builder_proc) lives on.
+    T-6982: `resumed` is the id of an agent a SendMessage resumed (it records no SubagentStart): its lane is at work
+    again, so its return stamp is cleared whatever the agent's type (the resume's response names no type)."""
+    aid = str(resumed or pl.get("agent_id") or "")
+    if (not resumed and pl.get("agent_type") not in c.EDITING_AGENT_NAMES) or not re.fullmatch(r"[\w-]{4,64}", aid):
         return
     def mine(b):  # open, and its lane is this builder's worktree
         # T-6238: the folder's name, not a suffix: "myagent-<id>" is another lane, not this builder's worktree

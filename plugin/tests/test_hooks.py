@@ -494,6 +494,19 @@ class StopOnlyWaits(HookCase):  # T-6311: a Stop whose only open work is a backg
         self.assertEqual(out.get("decision"), "block", out)
         self.assertIn(f"sampo lane brief {small}", out.get("reason", ""))
 
+    def test_a_returned_builder_resumed_by_sendmessage_is_not_stopped(self):  # T-6982: a resume is at work, its return stands no more
+        tid = self.held_lane()
+        self.lane_of(tid, "a1b2c3d4")
+        self.builder("a1b2c3d4")
+        self.hook("SubagentStop", {"agent_id": "a1b2c3d4", "agent_type": "sampo:fm-builder", "session_id": "sess-1"})
+        p = self.project()
+        self.assertTrue(c.find_brief(p, tid).meta.get("builder_returned"), "the return is stamped")
+        self.hook("PostToolUse", {"tool_name": "SendMessage", "tool_input": {"to": "a1b2c3d4"}, "session_id": "sess-1",
+                                  "tool_response": {"message": "Resuming agent a1b2c3d4", "resumedAgentId": "a1b2c3d4"}})
+        b = c.find_brief(p, tid)
+        self.assertIsNone(b.meta.get("builder_returned"), "the resumed builder is at work: its return no longer stands")
+        self.assertIsNone(b.meta.get("returned_tip"))
+
     def test_a_held_lane_whose_builder_is_gone_is_still_named(self):  # nothing would wake the session: the lane is named
         tid = self.held_lane()
         self.builder()

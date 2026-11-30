@@ -12124,6 +12124,24 @@ class ReturnedBuilderStopped(ForemanTestCase):  # T-6982: an in-process builder 
         r = self.fm("lane", "resume", tid, check=False)
         self.assertNotEqual(r.returncode, 0, "a re-briefed live builder is not resumed without --force")
 
+    def test_a_returned_builder_that_wrote_after_its_return_is_not_stopped(self):  # HIGH review: resumed by SendMessage, at work
+        tid, path = self.returned_builder()
+        p = c.find_project(self.repo)
+        b = c.find_brief(p, tid)
+        b.meta["builder"] = "1999-12-31T00:00:00Z"
+        b.meta["builder_returned"] = "2000-01-01T00:00:00Z"  # the lane's files are newer than this return
+        c.save_brief(p, b)
+        self.assertNotIn(tid, slanes.stopped(p), "a file written after the return: the builder is working again")
+        self.assertNotEqual(self.fm("lane", "resume", tid, check=False).returncode, 0, "not taken without --force")
+
+    def test_the_quiet_answer_is_kept_for_a_minute_per_brief(self):  # T-6982 review: watch asks every tick; the lane is walked once
+        from unittest import mock
+        tid, path = self.returned_builder()
+        p = c.find_project(self.repo)
+        self.assertIn(tid, slanes.stopped(p))
+        with mock.patch.object(slanes, "_newest", side_effect=AssertionError("walked the lane again")):
+            self.assertIn(tid, slanes.stopped(p), "the next tick within the minute reads the kept answer")
+
     def test_resume_refuses_a_returned_lane_while_git_holds_its_index(self):  # MEDIUM review: the lane is in use right now
         tid, path = self.returned_builder()
         lock = slanes._git(path, "rev-parse", "--git-path", "index.lock").stdout.strip()
@@ -12157,6 +12175,18 @@ class ReturnedBuilderStopped(ForemanTestCase):  # T-6982: an in-process builder 
         b.meta["builder"] = "not a time"
         c.save_brief(p, b)
         self.assertNotIn(tid, slanes.stopped(p))
+
+    def test_recover_reads_a_returned_in_process_builder_as_ended(self):  # review: stop_causes is what recover reports
+        tid, path = self.returned_builder()
+        p = c.find_project(self.repo)
+        self.assertIn(tid, slanes.stop_causes(p), "its builder returned and its lane is quiet: ended, not 'review its branch'")
+
+    def test_stop_causes_leaves_a_returned_builder_a_review_pilot_holds(self):  # review: same predicate as stopped()
+        from unittest import mock
+        tid, path = self.returned_builder()
+        p = c.find_project(self.repo)
+        with mock.patch("sampo.pilotsig.held", return_value=True):
+            self.assertNotIn(tid, slanes.stop_causes(p))
 
 
 class DerivedChangelogLand(tll.LandCase):  # T-6524: the land gate for a subject-only lane (the helper is DerivedChangelog's)

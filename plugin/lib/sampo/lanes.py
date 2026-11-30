@@ -1521,13 +1521,14 @@ def stopped(p, briefs=None):
     """T-1028: ids of open tasks with a worktree whose builder's Claude Code process (on this host) has ended.
     T-6982: or whose builder returned after its launch (_returned_since_launch) with no review pilot or resolver holding
     the lane (_pilot_has_b): an in-process Agent-tool builder's builder_proc is the lead's own process, which lives on,
-    so the return is what stops it. A return needs no builder_proc (a builder with no Claude Code ancestor has none)."""
+    so the return is what stops it, while the lane is quiet since the return (_quiet_since_return: a builder resumed by
+    SendMessage and writing again is at work). A return needs no builder_proc (a builder with no Claude Code ancestor has none)."""
     from sampo import bus
     out = []
     for b in (c.load_briefs(p) if briefs is None else briefs):
         if not b.meta.get("lane") or b.status in c.CLOSED:
             continue
-        if _returned_since_launch(b) and not _pilot_has_b(b):
+        if _returned_since_launch(b) and _quiet_since_return(b) and not _pilot_has_b(b):
             out.append(b.id)
         elif b.meta.get("builder_proc") and bus.proc_state(b.meta["builder_proc"]) == "stopped":
             out.append(b.id)
@@ -2186,7 +2187,10 @@ def stop_causes(p, briefs=None, fresh=False):
             continue
         if kind in _STOP_KINDS and _moved_past(b, at, git):
             kind = None  # T-5765: resolved in place after the park: the old stop is no cause, the normal path judges it
-        ended = state == "stopped" or (state == "alive" and kind not in _STOP_KINDS and _returned_quiet(b, git))  # T-6104
+        # T-6104, T-6982 review: a returned live one is ended by the predicate stopped() uses (strictly after its launch,
+        # quiet since the return, no review pilot holding the lane), so recover and resume agree on it
+        ended = state == "stopped" or (state == "alive" and kind not in _STOP_KINDS and _returned_since_launch(b)
+                                       and _quiet_since_return(b) and not _pilot_has_b(b))
         if kind in _STOP_KINDS and (state == "stopped" or _reported_stop(p, b, kind, git, fresh) or (
                 (time.time() - at) / 60 >= _stall_limit() and _newest(b.meta["lane"], git) <= at + 2)):
             out[tid] = (_STOP_KINDS[kind], "")
@@ -12669,6 +12673,26 @@ def _returned_since_launch(b):
         return False
     launched = c.parse_ts(b.meta.get("builder") or "")
     return bool(launched) and c.parse_ts(b.meta["builder_returned"]) > launched
+
+
+_QUIET_MEMO = {}  # T-6982 review: {brief id: (its stamps, monotonic time, quiet)}; watch asks stopped() every tick
+
+
+def _quiet_since_return(b):
+    """T-6982: _returned_quiet (nothing in the lane newer than the return, or its tree still at the return's tip). A
+    returned in-process builder's session lives on, so watch asks every tick: the answer is kept 60 s per brief and its
+    stamps (FM_STALL_CACHE_S, as _returned_park). A git that failed reads as not quiet (_newest's inf)."""
+    key = tuple(str(b.meta.get(k) or "") for k in ("lane", "builder", "builder_returned", "returned_tip", "pilot_done_for"))
+    try:
+        ttl = float(os.environ.get("FM_STALL_CACHE_S") or 60)
+    except ValueError:
+        ttl = 60
+    hit = _QUIET_MEMO.get(b.id)
+    if hit and hit[0] == key and 0 <= time.monotonic() - hit[1] < ttl:
+        return hit[2]
+    got = _returned_quiet(b, functools.partial(_git, timeout=10))
+    _QUIET_MEMO[b.id] = (key, time.monotonic(), got)
+    return got
 
 
 def lane_bytecode(p, briefs=None, skip=(), budget=SIZE_BUDGET_S, busy=None):
