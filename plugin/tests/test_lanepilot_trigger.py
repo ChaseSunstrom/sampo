@@ -578,6 +578,34 @@ class LanePilot(PilotCase):
             self.assertEqual(pilotsig.tick(self.p), [live], "the freed place starts the waiting park")
             self.assertEqual(popen.call_count, 1)
 
+    def test_PilotAtPark_six_resolvers_run_and_a_seventh_waits(self):  # T-8463: MAX_LIVE is 6
+        self.assertEqual(pilotsig.MAX_LIVE, 6)
+        self.park()
+        self.claude()
+        self.background()
+        for n in range(6):
+            self.fm("task", "new", f"Held {n}", "--type", "FEATURE", "--tier", "S", "--ac", "works :: true", "--step", "do it")
+        busy = self.live_pid()
+        held = [x for x in c.load_briefs(self.p) if x.id != TID]
+        self.assertGreaterEqual(len(held), 6)
+        for x in held[:5]:
+            x.meta["pilot_pid"], x.meta["pilot_kind"] = str(busy), pilotsig.KIND
+            c.save_brief(self.p, x)
+        live = self.live_pid()
+        with mock.patch.object(pilotsig, "budget_high", return_value=False), \
+                mock.patch.object(lanes, "stop_causes", return_value={TID: ("merge_conflict", "")}), \
+                mock.patch.object(pilotsig, "_start", return_value=mock.Mock(pid=live)) as popen:
+            self.assertEqual(pilotsig.tick(self.p), [live], "five held: the sixth resolver starts")
+            self.assertEqual(popen.call_count, 1)
+            tb = c.find_brief(self.p, TID)
+            tb.meta.pop("pilot_pid")  # the sixth run ends its claim: the park is free to be asked again
+            c.save_brief(self.p, tb)
+            x = held[5]
+            x.meta["pilot_pid"], x.meta["pilot_kind"] = str(busy), pilotsig.KIND
+            c.save_brief(self.p, x)  # six held now
+            self.assertEqual(pilotsig.tick(self.p), [], "six held: the seventh waits quietly")
+            self.assertEqual(popen.call_count, 1, "no seventh start while six run")
+
     def test_PilotAtPark_a_paused_project_starts_no_tick_resolve_or_review_pilot(self):  # T-5876 review 2
         self.park()
         self.claude()
@@ -980,6 +1008,7 @@ class LanePilot(PilotCase):
         self.assertNotIn(long, prompt, "a name is cut")
         self.assertIn(c.DEFANGED.strip(), prompt, "instruction-like text in a name is marked as data")
 
+    @mock.patch.object(pilotsig, "MAX_LIVE", 2)  # T-8463: the cap is a value; this test pins the 2-run house
     def test_resolve_review_at_most_two_headless_runs_live_across_lanes(self):  # review 5
         self.park()
         self.claude()
