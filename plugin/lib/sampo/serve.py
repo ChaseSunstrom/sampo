@@ -2690,7 +2690,7 @@ def _integrate_lane(p, tid, path):
 
 
 def _prompt(p, b):
-    nxt = c.next_action(b, "full", c.last_change(p, b.id))
+    nxt = c.next_action(b, "full", c.last_change(p, b.id), root=p.root)
     title = re.sub(r"[\x00-\x1f\"]", " ", b.title)[:200]  # task text is data: one quoted line
     again = (" Your lane already holds a previous session's uncommitted work on it (that session ran out of time or "
              "stopped): read git status and git diff first, keep what is good, and finish from there."

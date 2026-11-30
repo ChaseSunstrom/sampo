@@ -136,6 +136,33 @@ def has_target(smoke):
                 or (isinstance(http, dict) and isinstance(http.get("url"), str) and http["url"].strip()))
 
 
+NO_TARGET = "nothing to check yet"  # what `sampo smoke` says, and exits 1, when the project has no target
+_CHECK = re.compile(r"(?:sampo|fm)[ \t]+smoke(?:[ \t]+(?!(?:set|off)\b)[\w.=/-]+)*")  # a plain check: no shell operator, no quotes, one line
+_MENTION = re.compile(r"(?<![\w.-])(?:sampo|fm)[ \t]+smoke(?![\w-])(?![ \t]+(?:set|off)\b)")  # a check run anywhere in a command
+
+
+def is_check(cmd):
+    """T-7044: whether a verify command is a plain `sampo smoke` check (fm smoke too; `set`, `off` and compound commands
+    are not, so a compound one stays judged by its whole run). A newline is never a space here: a second line is a
+    second command."""
+    return bool(_CHECK.fullmatch((cmd or "").strip()))
+
+
+def runs_smoke(cmd):
+    """T-8380: whether a command runs a `sampo smoke` check anywhere, compound or not (`set` and `off` excluded): such a
+    verify can't pass where there is no target, so the plan judges it at brief time. Never used to excuse a red run."""
+    return bool(_MENTION.search(cmd or ""))
+
+
+def unset(p):
+    """T-7044: whether project p has no smoke target now (has_target is false on its meta), so `sampo smoke` has nothing to
+    check there. A project that cannot be read is not unset: nothing is excused without a reading."""
+    try:
+        return not has_target(c.read_meta(p).get("smoke"))
+    except (OSError, ValueError):  # CorruptState is a ValueError
+        return False
+
+
 def nudge(surfaces, meta):
     """fm doctor's line for a project that ships a web UI nobody checks (None when there's nothing to say)."""
     if "web UI" in surfaces and not meta.get("smoke"):  # {"web": url}, or {"off": why} for a UI no URL serves

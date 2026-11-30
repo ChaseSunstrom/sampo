@@ -2058,6 +2058,13 @@ class LeftoverBackoff(LandCase):
         self.assertIsNotNone(self.asked(self.refused(self.lane(3, "c.txt", when=OLD), [5], why=mixed)),
                              "a proof gap the land can't draft: the backoff holds")
 
+    def test_leftover_backoff_a_no_target_smoke_refusal_retries_at_new_code(self):
+        # T-8380: refusals cached under older code ('nothing to check yet') are excused by the newer code: retried at once
+        nt = "sampo smoke: nothing to check yet"
+        b = self.refused(self.lane(1, "a.txt", when=OLD), [300, 200, 5], why=nt)
+        self.assertIsNone(self.asked(b), "no smoke target, the code changed since: retried at once")
+        self.assertEqual(self.asked(b, code="old"), nt, "the same code: no retry, as before")
+
     def refused(self, tid, ages_min, why=None, tip="abc1234", code="old"):
         """The brief's Log after refusals made `ages_min` minutes ago (oldest first), and the brief."""
         p = c.find_project(self.repo)

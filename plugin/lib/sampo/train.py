@@ -6330,6 +6330,9 @@ def _refused_before(b, tip):
     if not at or last.group(3, 4) != (_brief_hash(b), tip or NO_FIELD):
         return None
     same_code = (last.group(5) or NO_FIELD) == (_code_id() or NO_FIELD)
+    from sampo import smoke  # T-8380: stdlib only and small
+    if not same_code and smoke.NO_TARGET in last.group(2):  # T-8380: newer code excuses a no-target smoke run: at once
+        return None
     if not same_code and n <= 2 and _all_draftable(last.group(2)):  # T-7329: newer code drafts these lines: at once, twice at most
         return None
     wait = (REFUSAL_TTL_S if same_code

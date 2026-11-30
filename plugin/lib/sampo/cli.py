@@ -140,7 +140,7 @@ def mutate(p, tid, fn, event, data=None):
     """Load a brief under the project lock, apply fn(brief), save, log; regenerate the views after the lock (T-3556)."""
     with c.lock(p.dir):
         b = need_brief(p, tid)
-        before = c.stage(b)  # T-1137: in-memory only, no extra loads
+        before = c.stage(b, root=p.root)  # T-1137: in-memory only, no extra loads
         was = b.status
         result = fn(b)
         if b.status in ("dropped", "deferred") and was != b.status:  # T-4743: a host that won't run: no one reads its follow-ups
@@ -158,7 +158,7 @@ def mutate(p, tid, fn, event, data=None):
                 print(f"sampo: warning: leases of {b.id} not released: {e}", file=sys.stderr)
         if event and result is not False:  # None: fn logged its own events (one per step, T-3958); False: fn changed nothing (T-5981)
             c.log_event(p, event, task=b.id, data=data or {}, session=session())
-        after = c.stage(b)
+        after = c.stage(b, root=p.root)
         if after != before:  # pane splits read these instead of proxy events
             c.log_event(p, "stage", task=b.id, data={"from": before, "to": after}, session=session())
         c.export_mirror(p)
@@ -2085,6 +2085,9 @@ def _task_finish(p, args):
     dat = dataproof.for_task(p, b)
     if dat:
         results.append(("final", None, "fm prove --data", *dat))
+    # T-7044: judged over every result, the appended finals too: a red infra, migration or data check is never excused
+    na = _no_target_smoke(p, results, forgiven)  # a red sampo smoke with no target to check is not applicable
+    excused = {**forgiven, **na}  # every red record the close does not count: its criterion or step is ticked past it
     if getattr(args, "defer_changelog", False) and _trunk_unsteady(p, trunk0):  # nothing recorded: the next land closes it on the new trunk
         raise c.PolicyError(f"{b.id} not finished: {TREE_MOVED}; nothing recorded, the next land runs them again")
     tree = c.worktree_id(p.root)
@@ -2098,9 +2101,12 @@ def _task_finish(p, args):
                            **({} if kind == "final" else {kind: n}))
             if not code and kind != "final":
                 x.check_ac(n) if kind == "ac" else x.mark_step(n)
-            elif (kind, n) in forgiven:  # T-7667: its newest run is the red one: check_ac would refuse it, so tick past it
-                x._tick(n)
-        if not any(code and (kind, n) not in forgiven for kind, n, _, code, _ in results):
+            elif (kind, n) in excused:  # T-7667: its newest run is the red one: check_ac would refuse it, so tick past it
+                if kind == "ac":  # T-7044: a step a no-target smoke run failed is excused, not marked by a pass
+                    x._tick(n)
+                elif kind == "step":
+                    x.excuse_step(n)
+        if not any(code and (kind, n) not in excused for kind, n, _, code, _ in results):
             small = _self_alone(b, ptier) and all(lens != "self" for lens, _ in lenses)  # T-0129: --audit is the self audit
             for lens, result in lenses + ([("self", args.result)] if small else []):
                 x.add_audit(lens, args.audit, result, tree=tree)
@@ -2134,7 +2140,7 @@ def _task_finish(p, args):
     failed = [f"{kind}{f' {n}' if n else ''}: {cmd} → " + (  # T-2385: every failing infra file, not only the last output lines
         " / ".join(l for l in output.splitlines() if l.startswith("fail"))[:600] if cmd == "fm prove --infra" else
         c.run_result(code, output) + "".join("\n" + x for x in c.class_lines(c.failed_classes(output), "      "))  # T-3397
-        ) for kind, n, cmd, code, output in results if code and (kind, n) not in forgiven]
+        ) for kind, n, cmd, code, output in results if code and (kind, n) not in excused]
     if failed:
         raise c.PolicyError(f"{b.id} not finished; failing (recorded):\n  - " + "\n  - ".join(failed))
     with _span(args, "affected"):  # T-4600: the step that held 8 to 18 minutes of a land's closes
@@ -2156,6 +2162,8 @@ def _task_finish(p, args):
         f"claim ({t}): {c.fit(x, 90)}" for t, x, _ in claims if t != "checked"]
     args.not_verified += [f"outside its scope, red on the base: criterion {n}: {', '.join(f)}"  # T-7667: the close record names them
                           for (_, n), f in forgiven.items()]
+    args.not_verified += [f"not applicable here: {kind}{f' {n}' if n else ''}: {why}"  # T-7044: logged, never silent
+                          for (kind, n), why in na.items()]
     with _span(args, "done"):
         rc = cmd_task(args)
     why = (getattr(args, "why_not_caught", None) or "").strip()
@@ -5401,8 +5409,8 @@ def plan_file(p, args):
         for x, old, (_, _, crit, steps) in zip(planned, before, todo):
             c.log_event(p, "task_plan", task=x.id, data={"ac": len(crit), "step": len(steps), "file": True},
                         session=session())
-            if c.stage(x) != c.stage(old):  # as mutate logs it: the pane splits read these
-                c.log_event(p, "stage", task=x.id, data={"from": c.stage(old), "to": c.stage(x)}, session=session())
+            if c.stage(x, root=p.root) != c.stage(old, root=p.root):  # as mutate logs it: the pane splits read these
+                c.log_event(p, "stage", task=x.id, data={"from": c.stage(old, root=p.root), "to": c.stage(x, root=p.root)}, session=session())
         c.export_mirror(p)
     c.regen_views(p, mirror=False)  # every brief re-read: never while hooks queue on the project lock
     from sampo import redfirst  # T-6155: each S/M plan's red tests are written by a detached job, never awaited here
@@ -5912,7 +5920,7 @@ def cmd_focus(args):
     with c.lock(p.dir):
         target = need_brief(p, args.id)  # read again under the lock: an edit made meanwhile is kept
         _focus_refusal(p, target)
-        stage_before = c.stage(target)  # T-1137: focus saves outside mutate, so it logs its own stage move
+        stage_before = c.stage(target, root=p.root)  # T-1137: focus saves outside mutate, so it logs its own stage move
         was_active = target.status in ("active", "verifying")  # T-4626
         resumed, first_focus, hits, related, snapped, shifted = _focus_edit(p, target, once, blast)
         for b in c.load_briefs(p):
@@ -5936,8 +5944,8 @@ def cmd_focus(args):
         if other.get("id"):
             warn = f"note: another Claude Code session ({other['id'][:8]}) was active in this project within 10 minutes"
         c.log_event(p, "focus", task=target.id, session=session())
-        if c.stage(target) != stage_before:
-            c.log_event(p, "stage", task=target.id, data={"from": stage_before, "to": c.stage(target)}, session=session())
+        if c.stage(target, root=p.root) != stage_before:
+            c.log_event(p, "stage", task=target.id, data={"from": stage_before, "to": c.stage(target, root=p.root)}, session=session())
         c.export_mirror(p)
     cargo_line = ""
     if p.lane:  # T-4717, T-4764: a builder's own cargo commands reach the lane's own target folder (a hint: never fails a focus)
@@ -7908,6 +7916,19 @@ def _base_in(p, b, events):
             return None, True
         return {n for r in rows for n in r.get("failing") or []}, True
     return None, False
+
+
+def _no_target_smoke(p, results, forgiven):
+    """T-7044: {(kind, n): why} for the red runs that are a plain `sampo smoke` answering "nothing to check yet" in a
+    project with no smoke target (a check that can never pass here). Only when every red run left is one of them: a red
+    test or a real defect beside it refuses the close as before. Nothing is excused without a reading of the target."""
+    from sampo import smoke
+    red = [(kind, n, cmd, output) for kind, n, cmd, code, output in results if code and (kind, n) not in forgiven]
+    if not red or not all(smoke.is_check(cmd) and smoke.NO_TARGET in (output or "") for _, _, cmd, output in red):
+        return {}
+    if not smoke.unset(p):
+        return {}
+    return {(kind, n): f"no smoke target here, so {cmd} has nothing to check" for kind, n, cmd, _ in red}
 
 
 def _baseline_scope(p, b, forgiven, results):

@@ -5714,9 +5714,21 @@ class Brief:
             raise PolicyError(f"{self.id} step {n} has {why} it with "
                               f"`sampo task evidence {self.id} --step {n} --run \"<cmd>\"`")
         self._refuse_failed_run(step=n)
+        self._set_step_done(steps, s)
+
+    def excuse_step(self, n):
+        """T-7044: step n is done though its newest run failed, because the close found that run not applicable (a
+        `sampo smoke` in a project with no smoke target). The caller logs the reason; nothing else ticks past a red run."""
+        steps = self.steps()
+        s = next((s for s in steps if s.n == n), None)
+        if s is None:
+            raise KeyError(f"no step {n}")
+        self._set_step_done(steps, s)
+
+    def _set_step_done(self, steps, s):
         was_current, s.done, s.current = s.current, True, False
         if was_current:
-            nxt = next((x for x in steps if x.n > n and not x.done), None) or next((x for x in steps if not x.done), None)
+            nxt = next((x for x in steps if x.n > s.n and not x.done), None) or next((x for x in steps if not x.done), None)
             if nxt:
                 nxt.current = True
         self._write_steps(steps)
@@ -7290,6 +7302,24 @@ def door_gap(label):
             f"a {label} that doesn't delete untracked data (or name the path in the request, plainly)")
 
 
+def _smoke_gaps(b, root):
+    """T-7910 (T-7044's brief half): a criterion whose verify is a plain `sampo smoke` can never pass in a project with no
+    smoke target ('nothing to check yet', exit 1), so the plan waits for a verify that runs. root names the project; with
+    none, or no project there, nothing is judged (no target is guessed)."""
+    from sampo import smoke  # stdlib only and small; imported where a plan is judged
+    bad = [(a.n, v) for a in b.acceptance() if (v := verify_of(a.text)) and smoke.runs_smoke(v)]  # T-8380: compound too
+    bad_steps = [(s.n, s.text.strip()) for s in b.steps() if smoke.runs_smoke(s.text)]  # T-7910: a brief carries the step too
+    if not (bad or bad_steps) or not root:
+        return []
+    p = find_project(root)
+    if p is None or not smoke.unset(p):
+        return []
+    return [f"a verify that runs on criterion {n} (`{v}` has no smoke target here: fm smoke set web <url>, or a command "
+            f"that runs)" for n, v in bad] + [
+        f"a step that runs `{t}` on step {n} (no smoke target here: fm smoke set web <url>, or a step that checks something "
+        f"that runs)" for n, t in bad_steps]
+
+
 def door_gaps(b, root):
     """T-2342: the Undo line each marked one-way step still needs before fm focus lets the task start."""
     return [door_gap(label) for label, _ in _door_open(b, root)]
@@ -7888,6 +7918,7 @@ def plan_gaps(b, autonomy="standard", root=None):
                  and not (name == "Approach" and is_big(b.tier) and b.section("Design").strip())]
     if not _started(b) and not own:  # a task already started (even if paused back to planned) isn't re-gated
         gaps += _content_gaps(b, pt)
+        gaps += _smoke_gaps(b, root)  # T-7910: a verify that can never pass in this project is not planned
         if m_plan and b.meta.get("source") == "user" and not b.meta.get("batch") and _users_words(b):
             # T-2914: meaning is planned, not labelled after (a batch host's members were each planned already)
             from sampo import recall
@@ -8172,14 +8203,15 @@ def read_hunks(old, new, first=1, cap=READ_HUNK_CAP):
     return "\n".join(out)
 
 
-def stage(b, autonomy="standard", since=None, ptier=None):
-    """ptier (T-5715 review): the process tier the caller measured (ptier_hint); none reads the stamped or claimed one."""
+def stage(b, autonomy="standard", since=None, ptier=None, root=None):
+    """ptier (T-5715 review): the process tier the caller measured (ptier_hint); none reads the stamped or claimed one.
+    root (T-7044): the project folder the plan gate reads a smoke target from; none judges no smoke verify or step."""
     if b.status in CLOSED or b.status in ("blocked", "deferred"):
         return b.status
     if b.status == "captured":
         return "captured"
     if b.status == "planned":
-        return "planning" if plan_gaps(b, autonomy) else "ready"
+        return "planning" if plan_gaps(b, autonomy, root) else "ready"
     if any(not s.done for s in b.steps()):
         return "executing"
     if any(not a.checked for a in b.acceptance()):
@@ -8190,10 +8222,10 @@ def stage(b, autonomy="standard", since=None, ptier=None):
     return "auditing" if b.audit_blockers(since, groups=groups) else "closing"
 
 
-def next_action(b, autonomy="standard", since=None, ptier=None):
+def next_action(b, autonomy="standard", since=None, ptier=None, root=None):
     """The one next required action for a brief, with the procedure to use: the harness decides, not recall. ptier
     (T-5715 review): the process tier the caller measured (ptier_hint), so the finish hint asks for what the close will."""
-    st, tid = stage(b, autonomy, since, ptier), b.id
+    st, tid = stage(b, autonomy, since, ptier, root), b.id
     ptier = ptier or ptier_now(b)[0]
     owes = owes_close_fields(ptier, b.tier)
     if st == "captured":
@@ -8203,7 +8235,7 @@ def next_action(b, autonomy="standard", since=None, ptier=None):
             from sampo import big
             if line := big.next_line(b):
                 return line
-        return f"{tid}: plan is missing {', '.join(plan_gaps(b, autonomy))} (sampo task set/ac/step; /sampo:intake)"
+        return f"{tid}: plan is missing {', '.join(plan_gaps(b, autonomy, root))} (sampo task set/ac/step; /sampo:intake)"
     if st == "ready":
         return f"{tid}: sampo focus {tid}"
     finish = (f"sampo task finish {tid} --audit \"<how>\"" + (" --lens …" if audit_groups(b.tier, ptier) != [{"self"}] else "")
@@ -9930,7 +9962,7 @@ def _next_for(p, briefs=None, concerns=None):
                              f"no longer holds, then sampo task log {b.id} \"replan: <what changed>\"")
     since = last_change(p, b.id, str(b.meta.get("created") or ""))
     pt = ptier_hint(p, b)  # T-5715 review: the tier the close will use, measured from the touched files
-    st, action = stage(b, autonomy, since, pt), next_action(b, autonomy, since, pt)
+    st, action = stage(b, autonomy, since, pt, p.root), next_action(b, autonomy, since, pt, p.root)
     if is_big(b.tier) and st in ("ready", "executing") and b.status not in CLOSED and not p.lane:  # T-4222: the wave
         try:
             from sampo import big
@@ -10278,7 +10310,7 @@ def state_dict(p, briefs=None, concerns=None):
     if act:
         changed = last_change(p, act.id, str(act.meta.get("created") or ""))
         pt = ptier_hint(p, act)  # T-5715 review: the tier the close will use
-        active = dict(brief_summary(act), stage=stage(act, autonomy, changed, pt), audits=audit_progress(act, changed, pt))
+        active = dict(brief_summary(act), stage=stage(act, autonomy, changed, pt, p.root), audits=audit_progress(act, changed, pt))
     return {
         "project": p.slug, "root": p.root,
         "active": active,

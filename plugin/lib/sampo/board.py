@@ -184,7 +184,7 @@ def part_loop(p):
             "criteria": [{"text": _t(a.text.partition(" :: ")[0], 90), "ok": a.checked} for a in b.acceptance()[:6]],
             "steps": [{"text": _t(s.text, 70), "done": s.done, "current": s.current} for s in b.steps()[:9]],
             "choice": c.stated_confidence(b.section("Approach (options → choice → why)")),
-            "stage": c.stage(b, c.effective_autonomy(p))}
+            "stage": c.stage(b, c.effective_autonomy(p), root=p.root)}
 
 
 def part_library(p):

@@ -171,13 +171,13 @@ def focus(p):
         return None
     steps = b.steps()
     return {"id": b.id, "title": b.title, "step": f"{sum(s.done for s in steps)}/{len(steps)}",
-            "stage": c.stage(b, c.effective_autonomy(p))}
+            "stage": c.stage(b, c.effective_autonomy(p), root=p.root)}
 
 
 def queue(p):
     open_, a = sorted((b for b in _briefs(p) if b.status in c.RUNNABLE), key=c._key)[:12], c.effective_autonomy(p)
     return [{"id": b.id, "title": b.title, "type": b.type, "tier": b.tier, "status": b.status,
-             "step": f"{sum(s.done for s in b.steps())}/{len(b.steps())}", "stage": c.stage(b, a)} for b in open_]  # T-3044
+             "step": f"{sum(s.done for s in b.steps())}/{len(b.steps())}", "stage": c.stage(b, a, root=p.root)} for b in open_]  # T-3044
 
 
 def _closed_today(p):
@@ -208,7 +208,7 @@ def lanes(p):
         if auto is None:  # T-6013: read once per build: it loads meta.json and the risk budget, and a build has 100+ lanes
             auto = c.effective_autonomy(p)
         out.append({"task": b.id, "waiting": wait, "title": b.title, "model": b.meta.get("builder_model"), "since": b.meta.get("updated"),
-                    "step": f"{sum(s.done for s in steps)}/{len(steps)}", "stage": c.stage(b, auto)})
+                    "step": f"{sum(s.done for s in steps)}/{len(steps)}", "stage": c.stage(b, auto, root=p.root)})
     return out
 
 
@@ -927,7 +927,7 @@ def machine():
                 briefs = c.load_briefs(p)
                 b = c.active_brief(briefs, p.lane)
                 row = {"slug": p.slug, "name": name, "sensitive": False, "drive": bool(meta.get("drive", True)),
-                       "task": b.id if b else None, "stage": c.stage(b, c.effective_autonomy(p, meta)) if b else None,
+                       "task": b.id if b else None, "stage": c.stage(b, c.effective_autonomy(p, meta), root=p.root) if b else None,
                        "queue": sum(x.status in c.RUNNABLE for x in briefs)}
             except Exception:  # one unreadable project doesn't hide the rest
                 row = {"slug": p.slug, "name": name, "sensitive": False}

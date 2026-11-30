@@ -855,7 +855,7 @@ def view(p):
         changed = c.last_change(p, act.id)
         pt = c.ptier_hint(p, act)  # T-5715 review: the tier the close will use
         prog = c.audit_progress(act, changed, pt)
-        active = dict(c.brief_detail(act), stage=c.stage(act, autonomy, changed, pt), stages=list(c.STAGES),
+        active = dict(c.brief_detail(act), stage=c.stage(act, autonomy, changed, pt, root=p.root), stages=list(c.STAGES),
                       audits={"done": prog["done"], "need": prog["required"]},
                       blockers=act.done_blockers(changed, ptier=pt)[:6], **_ledger_lines(act))
     events = c.ledger_tail(p, 5000)

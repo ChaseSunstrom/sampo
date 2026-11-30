@@ -983,7 +983,7 @@ def _agent_line(p):
     else:
         line = f"Sampo, after compaction: {b.id} {b.title} in lane {lane}."
         try:
-            line += f" Next: {c.next_action(b)}"
+            line += f" Next: {c.next_action(b, root=p.root)}"
         except Exception:
             log_error("SessionStart", _tb())
     return c.fit(re.sub(r"[\x00-\x1f\x7f]", " ", line), 300)
@@ -9999,7 +9999,7 @@ def _drive_push(p, sd, briefs, pl, g, saved=True):
     tid, first = work["id"], f"{work['id']} is next"
     rest, hint, extras, nst = [], "", [], None
     try:
-        first = c.next_action(wb, sd.get("autonomy") or "standard")  # next_for may name another (a waiting one)
+        first = c.next_action(wb, sd.get("autonomy") or "standard", root=p.root)  # next_for may name another (a waiting one)
         nb, nst, action = c.next_for(p, briefs)
         if nb is not None and nb.id == tid:
             head, *rest = action.split(" · ")

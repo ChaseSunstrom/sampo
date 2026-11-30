@@ -15,6 +15,7 @@
 - A brief whose builder stamp is old with no lane and no live builder is briefed again, instead of being skipped as 'already briefed' forever (T-6977).
 - Panel labels fit more: radar ring scales read in seconds at small sizes, metro branch names cut at the last path segment with the full name on hover, tile labels keep their drop below six characters with the full name on hover (T-8290).
 - site/build.py --cards no longer reads this machine's card store when no store is named: it asks for SAMPO_CARDS and exports nothing (T-7302).
+- A hand close from an unset smoke target no longer stalls: a no-target smoke run is logged as not applicable, and a plan whose smoke verify or step has no target is refused at brief time (T-7044, T-7910) (T-8380).
 - Lane pilot fix runs read a copy of the brief inside the lane (T-8545).
 - fm lane resume refuses lanes the queue runner capped in the older wording '(resumed N times by the queue runner: no more resumes)': lanes._capped matches only the newer ', the last on <model>' line, so 8 finished lanes sit blocked forever (T-8126).
 - The usage-example test asserts a filled-in example, matching the round-1 fix (T-4151).
