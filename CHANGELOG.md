@@ -11,6 +11,7 @@
 
 ### Everything else
 - A lane that took trunk in by a fast-forward counts only its own files again (the base comes from the branch's reflog), and LaneRecovery's full-autonomy test writes the builder brief the recovery now needs (T-8742).
+- No user-visible change: the Foreman Code TUI, any-request answers, worker hooks and runner discovery were already wired; this batch only verified them and pointed the criteria at real tests (T-8360).
 - The Stop hook no longer continues a session whose only open work is a background builder wait, so the turn ends and the builder's notification wakes it (T-6311).
 - sampo recover restarts one job per project lock (the newest) and no longer fails on a journal record whose pid is out of range (T-7999).
 - A land whose merged lane holds only its own ANDON note or copies of merged files now closes the lane; other leftovers are named once in sampo next (T-8418).
