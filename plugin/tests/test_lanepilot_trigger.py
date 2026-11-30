@@ -1158,7 +1158,7 @@ class LanePilot(PilotCase):
         self.assertEqual(len([x for x in self.lines() if TID in x]), 1)
 
 
-class ChangesAskedRelay(ForemanTestCase):  # T-6967: a lane the pilot handed back changes_asked gets one fix round from the tick
+class _Relay(ForemanTestCase):  # a lane the pilot handed back changes_asked: ChangesAskedRelay's and BriefInLane's setting
     def setUp(self):
         super().setUp()
         self.fm("init")
@@ -1222,6 +1222,8 @@ class ChangesAskedRelay(ForemanTestCase):  # T-6967: a lane the pilot handed bac
         with open(path, encoding="utf-8") as f:
             return f.read().splitlines()
 
+
+class ChangesAskedRelay(_Relay):  # T-6967: a lane the pilot handed back changes_asked gets one fix round from the tick
     def test_a_quiet_handed_back_lane_gets_one_fix_round_from_the_tick(self):
         self.claude(commit=True)
         with self.pinned(), mock.patch.object(pilotsig, "_start", return_value=mock.Mock(pid=os.getpid())) as popen:
@@ -1308,6 +1310,71 @@ class ChangesAskedRelay(ForemanTestCase):  # T-6967: a lane the pilot handed bac
         with self.pinned(), mock.patch.object(pilotsig, "_start", side_effect=AssertionError("a builder at work")):
             self.assertEqual(pilotsig.tick(self.p), [])
         self.assertEqual(self.claude_calls(), [])
+
+
+class BriefInLane(_Relay):  # T-8545: a headless fix run has only --add-dir <lane>, so the brief it reads is in the lane
+    TEXT = "# T-0001 Build it\nThe retry loop stops after three tries.\n"
+
+    def setUp(self):
+        super().setUp()
+        self.audits = os.path.join(self.p.dir, "audits")
+        self.write("builder", self.TEXT)
+
+    def write(self, kind, text):
+        os.makedirs(self.audits, exist_ok=True)
+        with open(os.path.join(self.audits, f"{TID}.{kind}.md"), "w", encoding="utf-8") as f:
+            f.write(text)
+
+    def named(self, prompt):
+        import re
+        return re.findall(r"(/\S+?\.(?:builder|conflict)\.md)", prompt)
+
+    def assertInLane(self, path, text):
+        lane = os.path.realpath(self.lane) + os.sep
+        self.assertTrue(os.path.realpath(path).startswith(lane), f"{path} is outside the lane {self.lane}")
+        with open(path, encoding="utf-8") as f:
+            self.assertEqual(f.read(), text)
+        status = subprocess.run(["git", "-C", self.lane, "status", "--porcelain"], capture_output=True, text=True).stdout
+        self.assertEqual(status, "", "the brief's copy shows in the lane's git status")
+
+    def test_the_changes_asked_prompt_names_a_fresh_copy_inside_the_lane(self):
+        got = self.named(pilotsig._asked_prompt(self.p, c.find_brief(self.p, TID), self.lane))
+        self.assertEqual(len(got), 1, got)
+        self.assertTrue(got[0].endswith(f"{TID}.builder.md"))
+        self.assertInLane(got[0], self.TEXT)
+        self.write("builder", self.TEXT + "Step 2: log each try.\n")  # the brief changed since: the copy follows it
+        again = self.named(pilotsig._asked_prompt(self.p, c.find_brief(self.p, TID), self.lane))
+        self.assertInLane(again[0], self.TEXT + "Step 2: log each try.\n")
+
+    def test_the_stopped_lane_prompt_names_a_copy_inside_the_lane(self):
+        from sampo import lanes
+        with mock.patch.object(lanes, "stop_causes", return_value={TID: ("uncommitted", "")}):
+            got = pilotsig.plan(self.p, c.find_brief(self.p, TID))
+        self.assertEqual(got[2], "uncommitted", got)
+        paths = self.named(got[3])
+        self.assertEqual(len(paths), 1, got[3])
+        self.assertInLane(paths[0], self.TEXT)
+
+    def test_the_conflict_prompt_names_copies_of_both_briefs_inside_the_lane(self):
+        self.write("conflict", "Clashed in plugin/lib/sampo/core.py\n")
+        paths = self.named(pilotsig._conflict_prompt(self.p, c.find_brief(self.p, TID), self.lane, self.lane))
+        self.assertEqual(sorted(os.path.basename(x) for x in paths), [f"{TID}.builder.md", f"{TID}.conflict.md"], paths)
+        for path in paths:
+            self.assertInLane(path, self.TEXT if path.endswith("builder.md") else "Clashed in plugin/lib/sampo/core.py\n")
+
+    def test_a_linked_scratch_folder_is_not_followed(self):
+        outside = os.path.join(self.tmp, "outside")
+        os.makedirs(outside)
+        os.symlink(outside, os.path.join(self.lane, ".fm-scratch"))
+        got = self.named(pilotsig._asked_prompt(self.p, c.find_brief(self.p, TID), self.lane))
+        self.assertEqual(os.listdir(outside), [], "a brief was written through the linked .fm-scratch")
+        self.assertEqual(got, [os.path.join(self.audits, f"{TID}.builder.md")], "the prompt names no brief at all")
+
+    def test_a_missing_brief_names_the_audit_path_and_writes_nothing(self):
+        os.remove(os.path.join(self.audits, f"{TID}.builder.md"))
+        got = self.named(pilotsig._asked_prompt(self.p, c.find_brief(self.p, TID), self.lane))
+        self.assertEqual(got, [os.path.join(self.audits, f"{TID}.builder.md")])
+        self.assertFalse(os.path.exists(os.path.join(self.lane, ".fm-scratch", "briefs", f"{TID}.builder.md")))
 
 
 class ResolverLoop(ForemanTestCase):  # T-7014: a changes_asked fix round's child reads its own claim as held, exits none, and its tick restarts it
