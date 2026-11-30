@@ -5999,7 +5999,8 @@ def _stale_stamp(b, landed=None):
     builder process alive (its builder_proc, up to LIVE_BUILDER_CEIL_H), and either one land cycle has passed since it
     (a land recorded after the stamp, the stamp at least LAND_GRACE_S old) or it is older than FM_BRIEF_STALE_H hours
     (default 6, never under LAND_GRACE_S): a launch that never happened (T-5733 and friends were stamped days ago and
-    stayed 'already briefed' forever). An unreadable stamp counts as old.
+    stayed 'already briefed' forever). An unreadable stamp counts as old, unless its builder process is alive (then it is
+    a live launch: the live check comes first).
     `landed` is _last_land_at(p). Never a sweep: the next brief overwrites the stamp, so a launch in flight is never
     cleared under it."""
     if b.meta.get("lane") or _builder_returned(b):
