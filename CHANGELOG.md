@@ -17,6 +17,7 @@
 - Big tasks read their children one way: an archived child that landed counts as done, so a big task can close after tidy archives it (T-6741).
 - Planning an M task takes one call: lane brief fills a percent worded "confidence 70%" and an Undo line on a check-only step, and waits for the cold rival read in the same call (T-5890).
 - After T-6360 (trains keep every non-overlapping lane), lanes that overlap only by file… (T-7134).
+- The eight T-6680 user steers are not yet recorded as standing decisions: no `fm decide --cites 'user steer' --check CMD` records or checks exist for them yet (T-6680).
 - A builder's auto lane start that times out (10 s, load 40+) is killed and refused, and… (T-8120).
 - Builder briefs carry whole files: lanes.speed_brief(files) is passed _scope_files'… (T-8158).
 - Trunk red: test_ship_waits_for_ship Liveness finds recover._alive, a pid-only os.kill check outside PID_ONLY (T-8137).
