@@ -21,17 +21,21 @@ class RetiredTable(unittest.TestCase):
             self.assertIsNone(m.retired(active, "2026-10-22"), active)
 
     def test_an_alias_is_retired_on_its_date_and_retiring_within_60_days_before(self):
-        # T-1433: gpt-4 and gpt-4-turbo are aliases of models the page retires 2026-10-23
-        self.assertIsNone(m.retired("gpt-4", "2026-10-22"))
-        got = m.retiring("gpt-4", "2026-10-22")
-        self.assertEqual((got["date"], got["replacement"]), ("2026-10-23", "gpt-5.6-sol"))
+        # T-1433: gpt-4 and gpt-4-turbo are aliases of models the page retired 2026-10-23 (models._RETIRED_ROWS)
+        self.assertIsNone(m.retiring("gpt-4", "2026-10-22"))
         self.assertEqual(m.retired("gpt-4", "2026-10-23")["replacement"], "gpt-5.6-sol")
-        self.assertIsNone(m.retiring("gpt-4", "2026-10-23"), "retired is not retiring")
         self.assertEqual(m.retired("openai/GPT-4-turbo", "2026-11-01")["date"], "2026-10-23")
         self.assertEqual(m.retired("o1-mini", "2026-10-22")["replacement"], "o4-mini")
-        # 60 days out is in, 61 is out: sonnet 4.5 retires 2026-11-30
-        self.assertIsNotNone(m.retiring("claude-sonnet-4-5-20250929", "2026-10-01"))
-        self.assertIsNone(m.retiring("claude-sonnet-4-5-20250929", "2026-09-30"))
+        # sonnet 4.5 retired 2026-11-30 (models._RETIRED_ROWS): retired from that day, not retiring before
+        self.assertEqual(m.retired("claude-sonnet-4-5-20250929", "2026-11-30")["replacement"], "claude-sonnet-5-5")
+        self.assertIsNone(m.retired("claude-sonnet-4-5-20250929", "2026-11-29"))
+        self.assertIsNone(m.retiring("claude-sonnet-4-5-20250929", "2026-11-29"))
+        # 60 days out is in, 61 is out: gpt-5-mini's RETIRING row (models._RETIRING_ROWS) sets the date
+        got = m.retiring("gpt-5-mini-2025-08-07", "2026-10-12")
+        self.assertEqual((got["date"], got["replacement"]), ("2026-12-11", "gpt-5.6-terra"))
+        self.assertIsNone(m.retiring("gpt-5-mini-2025-08-07", "2026-10-11"))
+        self.assertIsNone(m.retiring("gpt-5-mini-2025-08-07", "2026-12-11"), "retired is not retiring")
+        self.assertEqual(m.retired("gpt-5-mini-2025-08-07", "2026-12-11")["replacement"], "gpt-5.6-terra")
         self.assertIsNone(m.retiring("claude-sonnet-5-5", "2026-10-22"))
         self.assertIsNone(m.retiring(None, "2026-10-22"))
 
@@ -82,17 +86,18 @@ class RunnersCheck(CodeCase):
         self.assertNotIn("fresh (claude-sonnet-5-5) was retired", text)
 
     def test_check_notes_a_model_retiring_soon_and_the_help_names_both_checks(self):
-        profs = {"alias": {"kind": "openai", "base_url": "https://api.openai.com/v1", "model": "gpt-4"},
-                 "far": {"kind": "openai", "base_url": "https://api.openai.com/v1", "model": "gpt-4.1-2025-04-14"}}
+        url = "https://api.openai.com/v1"
+        profs = {"alias": {"kind": "openai", "base_url": url, "model": "gpt-5-mini-2025-08-07"},
+                 "far": {"kind": "openai", "base_url": url, "model": "gpt-5.3-codex"}}
         with open(os.path.join(self.home, "models.json"), "w") as f:
             json.dump({"profiles": profs}, f)
-        env = {"PATH": self.bin, "FOREMAN_TODAY": "2026-10-22"}
+        env = {"PATH": self.bin, "FOREMAN_TODAY": "2026-12-01"}
         got = {x["name"]: x for x in json.loads(self.code("runners", "--check", "--json", env=env).stdout)["models"]}
-        self.assertEqual((got["alias"]["retiring_on"], got["alias"]["replacement"]), ("2026-10-23", "gpt-5.6-sol"))
+        self.assertEqual((got["alias"]["retiring_on"], got["alias"]["replacement"]), ("2026-12-11", "gpt-5.6-terra"))
         self.assertNotIn("retiring_on", got["far"])
-        self.assertIn("alias (gpt-4) is retiring on 2026-10-23 -> gpt-5.6-sol",
+        self.assertIn("alias (gpt-5-mini-2025-08-07) is retiring on 2026-12-11 -> gpt-5.6-terra",
                       self.code("runners", "--check", env=env).stdout)
-        env["FOREMAN_TODAY"] = "2026-10-24"
+        env["FOREMAN_TODAY"] = "2026-12-12"
         got = {x["name"]: x for x in json.loads(self.code("runners", "--check", "--json", env=env).stdout)["models"]}
         self.assertTrue(got["alias"]["retired"])
         helptext = self.code("runners", "--help").stdout

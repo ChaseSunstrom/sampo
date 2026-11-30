@@ -115,12 +115,13 @@ LOCAL_CONTEXT = 8192
 # models only; Google's are its "earliest possible" dates. Dates came through a page summary, not byte-checked
 # (medium confidence). Rows run newest first within each provider. ponytail: static and dated, so a stale table
 # reads as stale; re-read the pages to refresh.
-RETIRED_AS_OF = "2026-10-22"
+RETIRED_AS_OF = "2026-11-30"
 RETIRING_DAYS = 60
 _PAGES = {"anthropic": "https://platform.claude.com/docs/en/about-claude/model-deprecations",
           "openai": "https://developers.openai.com/api/docs/deprecations",
           "gemini": "https://ai.google.dev/gemini-api/docs/deprecations"}
 _RETIRED_ROWS = [  # provider, retired on, replacement, ids
+    ("anthropic", "2026-11-30", "claude-sonnet-5-5", "claude-sonnet-4-5-20250929"),
     ("anthropic", "2026-08-05", "claude-opus-4-8", "claude-opus-4-1-20250805"),
     ("anthropic", "2026-06-15", "claude-opus-4-8", "claude-opus-4-20250514"),
     ("anthropic", "2026-06-15", "claude-sonnet-5-5", "claude-sonnet-4-20250514"),
@@ -133,6 +134,13 @@ _RETIRED_ROWS = [  # provider, retired on, replacement, ids
     ("anthropic", "2025-07-21", "claude-sonnet-5-5", "claude-3-sonnet-20240229"),
     ("anthropic", "2024-11-06", "claude-haiku-4-5-20251001",
      "claude-1.0 claude-1.1 claude-1.2 claude-1.3 claude-instant-1.0 claude-instant-1.1 claude-instant-1.2"),
+    ("openai", "2026-10-23", "gpt-5.6-terra",
+     "gpt-3.5-turbo-0125 gpt-3.5-turbo gpt-3.5-turbo-completions o4-mini o4-mini-2025-04-16"),
+    ("openai", "2026-10-23", "gpt-5.6-sol",
+     "gpt-4-0613 gpt-4 gpt-4-completions gpt-4-0613-completions gpt-4-1106-preview gpt-4-turbo "
+     "gpt-4-turbo-2024-04-09 gpt-4-turbo-completions gpt-4o-2024-05-13 o1 o1-2024-12-17 o3-mini "
+     "o3-mini-2025-01-31 o1-pro o1-pro-2025-03-19"),
+    ("openai", "2026-10-23", "gpt-5.6-luna", "gpt-4.1-nano"),
     ("openai", "2026-10-01", "the most capable cyber model available to you", "gpt-5.4-cyber"),
     ("openai", "2026-09-28", "gpt-5.6-terra", "gpt-3.5-turbo-instruct babbage-002 davinci-002 gpt-3.5-turbo-1106"),
     ("openai", "2026-08-10", "gpt-5.6-sol", "gpt-5.2-chat-latest gpt-5.3-chat-latest"),
@@ -163,8 +171,7 @@ _RETIRED_ROWS = [  # provider, retired on, replacement, ids
      "gemini-2.5-pro-preview-03-25 gemini-2.5-pro-preview-05-06 gemini-2.5-pro-preview-06-05"),
     ("gemini", "2025-11-18", "gemini-3.6-flash", "gemini-2.5-flash-preview-05-20"),
 ]
-_RETIRING_ROWS = [  # provider, retires on, replacement, ids: dates after RETIRED_AS_OF
-    ("anthropic", "2026-11-30", "claude-sonnet-5-5", "claude-sonnet-4-5-20250929"),
+_RETIRING_ROWS = [  # provider, retires on, replacement, ids: dates after RETIRED_AS_OF (vendor policy dates, literal by design)
     ("openai", "2027-04-01", "gpt-6-sol", "gpt-5.3-codex gpt-5.1"),
     ("openai", "2027-04-01", "gpt-6-luna", "gpt-5.4-nano"),
     ("openai", "2027-01-14", "gpt-6-luna",
@@ -172,13 +179,6 @@ _RETIRING_ROWS = [  # provider, retires on, replacement, ids: dates after RETIRE
     ("openai", "2026-12-11", "gpt-5.6-sol", "gpt-5-2025-08-07 o3-2025-04-16 o3-pro-2025-06-10 gpt-5-pro-2025-10-06"),
     ("openai", "2026-12-11", "gpt-5.6-terra", "gpt-5-mini-2025-08-07"),
     ("openai", "2026-12-11", "gpt-5.6-luna", "gpt-5-nano-2025-08-07"),
-    ("openai", "2026-10-23", "gpt-5.6-terra",
-     "gpt-3.5-turbo-0125 gpt-3.5-turbo gpt-3.5-turbo-completions o4-mini o4-mini-2025-04-16"),
-    ("openai", "2026-10-23", "gpt-5.6-sol",
-     "gpt-4-0613 gpt-4 gpt-4-completions gpt-4-0613-completions gpt-4-1106-preview gpt-4-turbo "
-     "gpt-4-turbo-2024-04-09 gpt-4-turbo-completions gpt-4o-2024-05-13 o1 o1-2024-12-17 o3-mini "
-     "o3-mini-2025-01-31 o1-pro o1-pro-2025-03-19"),
-    ("openai", "2026-10-23", "gpt-5.6-luna", "gpt-4.1-nano"),
     ("gemini", "2027-05-07", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite"),
 ]
 

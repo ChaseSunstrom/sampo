@@ -3,6 +3,7 @@ by capacity (a model reads the reason; no answer keeps the block), sampo task bl
 a block over 48 h that can't move is named on the Next line with one proposed action, the user-only ones told once a
 day. The model is replaced by a stub here: blocked._ask is the one place a model is asked."""
 import contextlib
+import datetime
 import io
 import os
 from unittest import mock
@@ -15,6 +16,7 @@ from sampo import core as c
 
 T0 = "2026-11-01T00:00:00Z"  # when the blocks are written
 LATER = "2026-11-03T02:00:00Z"  # 50 hours on: past STALE_H
+UNTIL = datetime.datetime.fromisoformat(T0.replace("Z", "+00:00")) + datetime.timedelta(days=30)  # a block's --until
 
 
 class Stub:
@@ -94,17 +96,17 @@ class BlockedReview(ForemanTestCase):
         self.assertEqual(self.status("T-0002"), "blocked")
 
     def test_a_capacity_only_block_goes_back_to_planned(self):
-        self.block("T-0003", "no free builder slot right now")
+        self.block("T-0003", "the vendor's API key hasn't arrived")
         res = self.review(Stub(holds="capacity"))
         self.assertEqual([x["id"] for x in res["freed"]], ["T-0003"])
         self.assertEqual(self.status("T-0003"), "planned")
         self.assertIn("capacity is never a block", c.find_brief(self.p, "T-0003").section("Log"))
 
     def test_capacity_frees_it_beside_an_open_task_it_names_and_tasks_does_not(self):
-        self.block("T-0003", "no builder slot: T-0002 holds the lane")
+        self.block("T-0003", "waits for T-0002's API key")
         self.review(Stub(holds="tasks"))
         self.assertEqual(self.status("T-0003"), "blocked")  # T-0002 is open: a tasks reading can't free it
-        self.block("T-0003", "no builder slot while T-0002 holds the lane", LATER)
+        self.block("T-0003", "waits for T-0002's API key, still missing", LATER)
         self.review(Stub(holds="capacity"), now="2026-11-03T03:00:00Z")
         self.assertEqual(self.status("T-0003"), "planned")
 
@@ -123,11 +125,11 @@ class BlockedReview(ForemanTestCase):
         self.assertEqual({x["id"] for x in after["stale"]}, {"T-0001", "T-0002"})
 
     def test_a_block_until_a_date_is_left_alone_until_then(self):
-        self.block("T-0003", "no free builder slot right now", T0, "--until", "2026-12-01")
+        self.block("T-0003", "the vendor's API key hasn't arrived", T0, "--until", UNTIL.date().isoformat())
         stub = Stub(holds="capacity", action="ask")
         res = self.review(stub)
         self.assertEqual((self.status("T-0003"), res["stale"], stub.asked), ("blocked", [], []))
-        self.review(stub, now="2026-12-01T09:00:00Z")
+        self.review(stub, now=(UNTIL + datetime.timedelta(hours=9)).strftime("%Y-%m-%dT%H:%M:%SZ"))
         self.assertEqual(self.status("T-0003"), "planned")
 
     def test_a_real_block_is_kept_and_its_verdict_is_not_asked_again(self):
@@ -141,7 +143,7 @@ class BlockedReview(ForemanTestCase):
 
     def test_no_answer_keeps_the_block_and_ends_the_reviews_questions(self):
         for tid in ("T-0001", "T-0002", "T-0003"):
-            self.block(tid, f"no free builder slot for {tid}")
+            self.block(tid, f"the vendor's API key for {tid} hasn't arrived")
         stub = Stub(down=True)
         self.review(stub, now="2026-11-01T02:00:00Z")
         self.assertEqual(len(stub.asked), 1)  # a backend that gives no answer isn't asked twice in one review
@@ -150,7 +152,7 @@ class BlockedReview(ForemanTestCase):
         self.assertEqual({self.status(t) for t in ("T-0001", "T-0002", "T-0003")}, {"blocked"})
 
     def test_an_answer_under_the_bar_keeps_the_block_and_waits_before_asking_again(self):
-        self.block("T-0003", "no free builder slot right now")
+        self.block("T-0003", "the vendor's API key hasn't arrived")
         stub = Stub(holds="capacity", sure=False)
         self.review(stub, now="2026-11-01T02:00:00Z")
         self.review(stub, now="2026-11-01T04:00:00Z")
@@ -169,9 +171,9 @@ class BlockedReview(ForemanTestCase):
             self.assertTrue(blocked.due(self.p))  # the hourly review still runs on time
 
     def test_a_task_blocked_again_after_the_review_freed_it_stays_blocked_a_day(self):
-        self.block("T-0003", "no free builder slot right now")
+        self.block("T-0003", "the vendor's API key hasn't arrived")
         self.review(Stub(holds="capacity"))
-        self.block("T-0003", "still no slot, holding it", LATER)
+        self.block("T-0003", "still no key, holding it", LATER)
         self.review(Stub(holds="capacity"), now="2026-11-03T05:00:00Z")
         self.assertEqual(self.status("T-0003"), "blocked")
         self.review(Stub(holds="capacity"), now="2026-11-04T03:00:00Z")
@@ -179,9 +181,9 @@ class BlockedReview(ForemanTestCase):
 
     def test_a_failure_part_way_keeps_the_record(self):
         self.block("T-0002", "the vendor's API key hasn't arrived")
-        self.block("T-0003", "no free builder slot right now")
-        holds = Stub(holds=lambda prompt: "capacity" if "slot" in prompt else "real",  # the stub's own fixture rule
-                     action="decide")
+        self.block("T-0003", "the vendor's key is still missing")
+        # the stub's own fixture rule: the one reason that reads as capacity is the still-missing one
+        holds = Stub(holds=lambda prompt: "capacity" if "still missing" in prompt else "real", action="decide")
         with mock.patch.object(blocked, "_free", side_effect=OSError("disk full")):
             with self.assertRaises(OSError):
                 self.review(holds)
@@ -209,7 +211,7 @@ class BlockedReview(ForemanTestCase):
         self.assertEqual(seen, [{"timeout": blocked.BLOCK_TIMEOUT, "n": 1}])
 
     def test_task_block_keeps_the_block_when_no_model_answers(self):
-        self.block("T-0001", "waiting on the merge queue")  # the test machine has no model: no answer
+        self.block("T-0001", "the vendor's API key hasn't arrived")  # the test machine has no model: no answer
         self.assertEqual(self.status("T-0001"), "blocked")
 
     def test_a_stale_block_is_named_with_one_action_and_the_user_told_once_a_day(self):
@@ -257,7 +259,7 @@ class BlockedReview(ForemanTestCase):
 
     def test_the_tick_runs_the_review_once_an_hour(self):
         from sampo import night
-        self.block("T-0003", "no free builder slot right now")
+        self.block("T-0003", "the vendor's API key hasn't arrived")
         with mock.patch.object(blocked, "_ask", Stub(holds="capacity")), \
                 mock.patch.dict(os.environ, {"FOREMAN_NOW": LATER}):
             res = night.tick(self.p, fetch_ci=False)
@@ -269,7 +271,7 @@ class BlockedReview(ForemanTestCase):
             self.assertTrue(blocked.due(self.p))
 
     def test_the_verb_reports_the_review(self):
-        self.block("T-0003", "no free builder slot right now")
+        self.block("T-0003", "the vendor's API key hasn't arrived")
         out = self.fm("blocked", "review", "--dry-run").stdout
         self.assertIn("Would free", out)
         self.assertIn("0 freed, 1 kept", out)  # no model on the test machine: the block stands
