@@ -547,8 +547,18 @@ class CardsExport(unittest.TestCase):
             self.assertIn("6 cards", p.stdout)
             self.assertEqual(json.loads(read_text(os.path.join(dest, "index.json")))["count"], 6)
 
+    def test_the_cli_without_a_named_store_fails_clearly_and_reads_no_state(self):  # T-7302: no silent state-dir default
+        with tempfile.TemporaryDirectory() as d:
+            dest = os.path.join(d, "out")
+            env = {k: v for k, v in os.environ.items() if k not in ("SAMPO_CARDS", "FOREMAN_CARDS")}
+            p = subprocess.run([sys.executable, os.path.join(ROOT, "site", "build.py"), "--cards", dest],
+                               capture_output=True, text=True, timeout=120, env=env)
+            self.assertNotEqual(p.returncode, 0, "a standalone --cards must not read the machine's state by default")
+            self.assertIn("SAMPO_CARDS", p.stderr, p.stderr)
+            self.assertFalse(os.path.exists(dest), "nothing exported")
 
-EXAMPLES = {"K-000003": {"html": '<button type="button">Save draft</button>', "h": 64}}
+
+EXAMPLES ={"K-000003": {"html": '<button type="button">Save draft</button>', "h": 64}}
 KIT = {"button": {"html": "<button>Kit button</button>", "h": 60},
        "table": {"html": "<table><tr><td>Kit table</td></tr></table>", "h": 70}}
 

@@ -1021,6 +1021,8 @@ if __name__ == "__main__":
         print("site/style.css: tokens block written from design/sampo/tokens.json")
         sys.exit()
     if sys.argv[1:2] == ["--cards"] and len(sys.argv) <= 3:  # T-3101: the card store → site/cards, committed for CI
+        if not (os.environ.get("SAMPO_CARDS") or os.environ.get("FOREMAN_CARDS")):  # T-7302: name the store; never read this machine's state by default
+            sys.exit("build.py: --cards needs the card store folder named: set SAMPO_CARDS to it; nothing exported, nothing removed")
         sys.path.insert(0, os.path.join(ROOT, "plugin", "lib"))
         from sampo import smallcards
         store, rows = os.path.join(smallcards.home(), smallcards.CARDS), smallcards.rows()
