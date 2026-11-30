@@ -3524,6 +3524,25 @@ class PluginChanges(GuardCase):
             with self.subTest(cmd=cmd):
                 self.assertBlocked(self.bash(cmd, allow=["plugin"]), "plugin")
 
+    def test_extglob_words_are_refused_unread(self):
+        # T-5001 review: an unquoted extglob word is split at its ( by the reader, and bash expands it to a name once
+        # extglob is on (set on an earlier line), so the stored --cmd would hide in it; quoted, it is data
+        self.run_table([
+            ("shopt -s extglob\nfm board panel add x --kind tanks --title t --user --@(cmd|cmd2) 'date'", "self-authorize"),
+            # T-5001 review: a glob may fill the verb, the panel word or the flags; the stored --cmd can hide in any of them
+            ("touch panel && fm board p?nel add x --kind tanks --title t --user --cmd 'date'", "self-authorize"),
+            ("fm b?ard panel add x --kind tanks --title t --user --cmd 'date'", "self-authorize"),
+            ("fm board panel a?d x --kind tanks --title t --user --cmd 'date'", "self-authorize"),
+            ("fm board panel add x --kind tanks --title t --u?er --cmd 'date'", "self-authorize"),
+            ("echo @(a|b)", "system"),
+            ("echo +(a)", "system"),
+            ("echo '@(a|b)' \"!(x)\"", None),
+            ("grep -l panel src/*.py", None),
+        ], self.bash)
+        # a granted system must not let the stored command through either
+        self.assertBlocked(self.bash("touch panel && fm board p?nel add x --kind tanks --title t --user --cmd 'date'",
+                                     allow=["system"]), "self-authorize")
+
     def test_commands_fm_runs_for_claude_are_checked_too(self):
         # T-0024/T-0025: fm task evidence --run and fm check run commands the Bash guard would otherwise never see
         self.run_table([
@@ -3576,6 +3595,32 @@ class PluginChanges(GuardCase):
             ("fm concerns show K-ABC123 --proof 'git:HEAD'", None),
             ("fm check --fresh", None),
             ("fm smoke set cmd 'curl -fsS localhost:8000/health'", None),
+            # T-5001 review: a custom Board panel's --cmd is stored in the user's config and run on every cadence
+            ("fm board panel add x --kind tanks --title t --user --cmd 'rm -rf ~'", "self-authorize"),  # ranked above rm-outside: the user stores a board command, first
+            ("fm board panel add x --kind tanks --title t --user --cmd='rm -rf ~'", "self-authorize"),  # ranked above rm-outside: the user stores a board command, first
+            ("fm board panel add x --kind tanks --title t --user --replace --cmd 'npm publish'", "self-authorize"),  # ranked above publish: the user stores a board command, first
+            ("fm board panel add x --kind tanks --title t --user --cmd \"$X\"", "self-authorize"),  # a word the shell fills in
+            # T-5001 adversary review: a stored command runs unattended on every cadence, so only the user stores one
+            ("fm board panel add x --kind tanks --title t --user --cmd 'date'", "self-authorize"),
+            ("fm board panel add x --kind tanks --title t --user --cmd='date'", "self-authorize"),
+            ("fm board panel add x --kind tanks --title t --cmd 'date'", None),
+            # T-5001 review round 2: a quoted ; and a board-level option before panel must not hide the stored command
+            ("fm board panel add x --title 'a;b' --user --cmd 'date'", "self-authorize"),
+            ("fm board --json panel add x --kind tanks --title t --user --cmd 'date'", "self-authorize"),
+            ("fm board -p x panel add x --kind tanks --title t --user --cmd 'date'", "self-authorize"),
+            # T-5001 review round 3: a value that fills in the verb, or a variable that fills in --user, is read as its value
+            ("S=board; fm $S panel add x --kind tanks --title t --user --cmd 'date'", "self-authorize"),
+            # T-5001 review round 4: a word the shell fills in can be --cmd or --user; escaped spellings are the same flag
+            ("fm board panel add x --kind tanks --title t --user --$(echo cmd) 'rm -rf ~'", "self-authorize"),
+            ("fm board panel add x --kind tanks --title t {{--user,--cmd}} 'rm -rf ~'", "self-authorize"),
+            ("fm board panel add x --kind tanks --title t --cm? 'date'", "self-authorize"),
+            ("fm board panel add x --kind tanks --title t --us[e]r --cmd 'date'", "self-authorize"),
+            ("fm board panel add x --kind tanks --title t --us$(echo er) --cmd 'date'", "self-authorize"),
+            ("fm board panel add x --kind tanks --title t --user --\\cmd 'date'", "self-authorize"),
+            ("fm board panel add x --kind tanks --title t --user '--cmd' 'date'", "self-authorize"),
+            ("U=--user; fm board panel add x --kind tanks --title t $U --cmd 'date'", "self-authorize"),
+            ("fm $S panel add x --kind tanks --title t --user --cmd 'date'", "self-authorize"),  # a verb the shell fills in: the stored --cmd is the user's (T-5001 review: a grant of system would let it through)
+            ("fm board panel add x --kind tanks --title t --file data.json", None),
         ], self.bash)
 
     def test_installed_plugin_files_are_the_users(self):

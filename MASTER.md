@@ -139,6 +139,7 @@ One line per module, so two changes to different modules never touch the same li
 - `fmcpu` (T-3592: `sampo cpu`, this session's CPU from its cgroup by kind; the 10% goal self-check… [→ files-lib-5](docs/map/files-lib-5.md)
 - `fmcpubudget` (T-5105: shim for the old import path, kept for two releases (T-2742); the module is… [→ files-lib-5](docs/map/files-lib-5.md)
 - `fmcritique` (T-1642: `sampo critique URL|FILE`, a computed-style census of the… [→ files-lib-5](docs/map/files-lib-5.md)
+- `fmcustompanels` (T-5001: `sampo board panel add|list|rm|preview`, custom Board panels: a panel-kit kind and a JSON… [→ files-lib-5](docs/map/files-lib-5.md)
 - `fmdataproof`… [→ files-lib-5](docs/map/files-lib-5.md)
 - `fmdebug` (`sampo whyred --suspects`, `sampo whyred`, `sampo record`: a red… [→ files-lib-5](docs/map/files-lib-5.md)
 - `fmdemo` (`sampo demo`: the real sampo CLI and guard fix a seeded bug in a… [→ files-lib-5](docs/map/files-lib-5.md)

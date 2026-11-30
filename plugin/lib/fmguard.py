@@ -106,7 +106,7 @@ FM_GATED = {"plugins", "night", "agents", "serve", "cpu", "run"}  # T-3600 (serv
 FM_TRAILING = ("quiet", "at")  # T-4785 round 12: verbs whose trailing words are a command sampo runs (_fm_runs)
 FM_CMD_FLAGS = {"task": ("--bench", "--probe"), "capture": ("--signal",), "readme": ("--cmd",), "ship": ("--test",),
                 "goal": ("--done-when",), "exam": ("--test-cmd",), "bench": ("--tests", "--reviewer"), "mcp": ("--wrap",),
-                "decide": ("--check",), "code": ("--worker",)}  # T-5345: verb -> its options whose value sampo stores or runs as
+                "decide": ("--check",), "code": ("--worker",), "board": ("--cmd",)}  # T-5345: verb -> its options whose value sampo stores or runs as
 # a command (_fm_stored reads each, in both spellings). A new such option adds its verb and flag here; a test walks sampo's
 # parser for every option that takes a command and fails on one neither read here nor exempted with a reason
 FM_STORING = tuple(dict.fromkeys(("task", "intake", "check", "smoke", "notify", "record", "whyred", "sandbox", "conductor")
@@ -2696,6 +2696,18 @@ _RUNS_HERE = lazy(  # T-0590: code this shell runs that the line doesn't show: e
     r"(?:builtin\s+|command\s+)?(?:eval|source|\.)(?=\s)")
 # an unquoted word that runs a string again in this shell (eval, source, trap, mapfile -C, alias), anywhere on the line
 _EVAL_WORD = lazy(r"(?<![\w.$/-])(?:eval|source|trap|mapfile|readarray|alias)(?![\w.=/-])")
+
+
+_EXTGLOB = lazy(r"[?*+@!]\(")  # T-5001 review: an extglob word (@(…), +(…), !(…)) that the guard's reader splits at its (
+
+
+def _extglob_unreadable(cmd):
+    """T-5001 review: an unquoted extglob word is split at its ( by the guard's reader, so the words after it are read as
+    a command of their own, and bash expands it to a name (shopt -s extglob on an earlier line; a file --cmd then makes
+    --@(cmd|cmd2) into --cmd). Refused whole: no grant can say what it makes. Quoted, it is data."""
+    if _EXTGLOB.search(_mask_quotes(cmd)):
+        return "an extglob word (@(…), +(…), !(…)) can't be read: bash expands it to the names it matches"
+    return None
 
 
 def _ifs_unreadable(cmd):
@@ -10811,7 +10823,7 @@ def check_bash(cmd, ctx, depth=0, tails=True, at=False):
     # the whole command only: a nested shell's text alone would miss what its caller set (BASH_ENV=… bash -c '…')
     cmd = _mktemp_literal(_join_continued(cmd)) if depth == 0 else _join_continued(cmd)
     cmd = _decode_ansi_c(cmd)  # T-1480: $'cat' is cat
-    unreadable = _ifs_unreadable(cmd)  # added last, never instead: a granted system mustn't let the rest through
+    unreadable = _ifs_unreadable(cmd) or _extglob_unreadable(cmd)  # added last, never instead: a granted system mustn't let the rest through
     cmd = _ifs_spaces(cmd)  # T-0576: rm${IFS}-rf ~ is "rm -rf ~" to bash (IFS splits the expansion into words)
     cmd = _expand_literal_loops(cmd)  # T-0411: a loop over literal words, as the commands it runs
     found = (_interpreter_writes(cmd, ctx) + _interpreter_reads(cmd, ctx)  # every depth: an fm --run command is read
@@ -11252,6 +11264,7 @@ def check_bash(cmd, ctx, depth=0, tails=True, at=False):
                     and not (sub == "pause" and _pause_is_agents(ctx)):  # flag order is free
                 word, why, typed = USER_ONLY_FM[sub]
                 found.append(("self-authorize", f"{why} (they can type ! {typed})"))
+            found += _board_store_hit(sub, rest)  # T-5001: the expanded words, as the USER_ONLY check reads them
             # T-4785 round 3: a builder's words as typed, not through the values the line sets (a V=x after the call, in a
             # subshell or behind a && that doesn't run leaves $V unset in the shell: it is read here as x); a builder
             # types the literal. Round 4: and the verb `check` itself too: V="check add"; sampo $V list is `check` through
@@ -11260,6 +11273,7 @@ def check_bash(cmd, ctx, depth=0, tails=True, at=False):
             typed = _fm_known(argv if fm_computed else args[1:] if name not in FM_PROGRAMS else args, {},
                               xodd if via_xargs else None)
             tsub, trest = _fm_subcommand(typed)
+            found += _board_store_hit(tsub, trest)  # T-5001: and as typed, where a value only fills in a flag
             if typed != fm_args:  # round 7: a command fm keeps or runs is read as typed too (its verb chain is no value's)
                 again = [val if eq else b for a, b in zip(typed, typed[1:] + [""])
                          for flag, eq, val in [a.partition("=")] if flag.startswith("--r") and "--run".startswith(flag)]
@@ -11396,7 +11410,36 @@ def check_bash(cmd, ctx, depth=0, tails=True, at=False):
         # above still read it as computed too, as the value may not be the one it has when it runs
         chain.append(Cmd(c.argv if val is None else c.argv[:len(c.argv) - len(argv)] + val.split() + args, c.redirs,
                          c.piped))
+    masked = _mask_quotes(cmd)
+    if re.search(r"[*?\[\]{}$`(]|[+@!]\(", masked) and re.search(r"\b(?:fm|sampo)\b", masked) \
+            and re.search(r"\b(?:panel|board)\b|--user|--cmd", masked):
+        # T-5001 review: an unquoted word the shell fills in (a glob, brace, $, extglob) in a command that names fm and a
+        # board panel (or --user/--cmd) may hide the stored --cmd the user alone types: the reader can't see which words
+        # are which (a glob can fill panel, board or the verb itself), so no grant lifts it
+        return found + [("self-authorize", "an fm command with a word the shell fills in at run time and a board panel "
+                                           "(or --user/--cmd) can store a command the Board runs unattended: the user "
+                                           "types it")]
     return found + [("system", unreadable)] if unreadable else found
+
+
+def _board_store_hit(sub, rest):
+    """T-5001 adversary review: `board panel add … --user --cmd CMD` stores a command the Board runs on every cadence while
+    it is open, unattended, so only the user stores one (the rule the USER_ONLY_FM table keeps for the other verbs). A
+    project panel's --cmd is refused at run time, and a board verb's --cmd elsewhere is read as a command (FM_CMD_FLAGS).
+    Fails closed: a board command with panel and add among its words is refused when it has both --user and --cmd, and
+    when a word the shell fills in could be one of them."""
+    if sub != "board" or "panel" not in rest or "add" not in rest:
+        return []
+    if any(set(a) & set("$`{[*?(|") for a in rest):  # a word the shell fills in may be --user or --cmd ($(echo cmd), {,},
+        # a glob, an extglob's ( or |): not a grant's to lift, so it is the user's to type (self-authorize is never grantable)
+        return [("self-authorize", "a Board panel add with a word the shell fills in at run time stores a command the Board "
+                                   "runs unattended if that word is --user --cmd: the user types it (sampo board panel add "
+                                   "NAME --kind K --title T --user --cmd '…')")]
+    if any(_user_only_hit("--user", a) for a in rest) and any(_user_only_hit("--cmd", a) for a in rest):
+        return [("self-authorize", "a Board panel stored with --user --cmd runs that command on every cadence while the "
+                                   "Board is open: the user stores it (they type ! sampo board panel add NAME --kind K "
+                                   "--title T --user --cmd '…')")]
+    return []
 
 
 def _opt_values(args, *flags):
@@ -13910,7 +13953,7 @@ def _fm_stored(sub, rest, fm_args):
     an intake `DONE-WHEN: x :: CMD`), `fm task assume --check`, `--same`, `--stack-check`, `fm check add`/`affected`
     ({tests} and {names} read as one word), `fm smoke set cmd`, `fm notify` ($1 read as NOTIFY_PROBE), and the CMD of
     `fm record` / `fm whyred`, and each verb's FM_CMD_FLAGS option (T-5345: `task --bench`, `capture --signal`, `readme
-    --cmd`, ...). A capture's text runs nothing, so it isn't one."""
+    --cmd`, `board --cmd` for a custom panel, ...). A capture's text runs nothing, so it isn't one."""
     out, words = [], _fm_words(rest)
     section = ""
     for a, b in zip(fm_args, fm_args[1:] + [""]):  # fm refuses abbreviated options, so these are the spellings
@@ -13918,7 +13961,7 @@ def _fm_stored(sub, rest, fm_args):
         v = v if eq else b
         if flag in ("--verify", "--same", "--stack-check") or (flag == "--check" and words[:1] == ["assume"]):
             out.append(v)
-        elif flag in FM_CMD_FLAGS.get(sub, ()):  # T-5345: this verb's other command options
+        elif flag in FM_CMD_FLAGS.get(sub, ()):  # T-5345: this verb's other command options (board --cmd: T-5001)
             out.append(v)
         elif flag == "--ac" and " :: " in v:
             out.append(v.rpartition(" :: ")[2])
