@@ -38,6 +38,9 @@ DRIFT_TICKS, REFILE_TICKS = 2, 24  # misses in a row that make a task; a closed 
 LABELS = {"asks": "user asks not landed", "shipped": "landed not shipped", "lanes": "lanes waiting",
           "cpu": "agent CPU share", "tokens": "tokens per closed task", "steers": "steers per day",
           "towers": "Kalevala towers climbing"}
+# T-8442: the command to look at for a backlog measure past its bar, named in the verb's line and in the drift task
+# (asks names its own: sampo concerns lists only the steer meter's concerns, so an ask counted from briefs names the brief)
+ACTIONS = {"shipped": "`sampo ship`, which needs the publish grant", "steers": "`sampo steers`"}
 
 
 def _num(v):
@@ -52,8 +55,10 @@ def asks(p, briefs, now):
     if not rows:
         return {"value": 0, "count": 0, "detail": "none open"}
     made, first = rows[0]
-    return {"value": round(made * 24, 1), "count": len(rows),
-            "detail": f"{len(rows)} ask(s), the oldest {selfcheck._age(made * 86400)} ({first['id'] if held else first.id})"}
+    fid = first["id"] if held else first.id
+    act = f"`sampo concerns answer {fid} \"<text>\"`" if held else f"`sampo task show {fid}`"
+    return {"value": round(made * 24, 1), "count": len(rows), "action": act,
+            "detail": f"{len(rows)} ask(s), the oldest {selfcheck._age(made * 86400)} ({fid})"}
 
 
 def shipped(p, briefs, now):
@@ -153,16 +158,21 @@ def compute(p, now=None, fresh=False):
         except Exception as e:  # noqa: BLE001: one unreadable measure never costs the others
             got = {"value": None, "detail": f"not read: {c.fit(c.plain(str(e)), 120)}"}
         bar = got.pop("bar", bar)
+        act = got.pop("action", ACTIONS.get(name))
         v = got.get("value")
         ok = None if v is None else (v <= bar if op == "<=" else v >= bar)
-        out.append({"name": name, "label": LABELS[name], "value": v, "bar": bar, "op": op, "unit": unit, "ok": ok, **got})
+        row = {"name": name, "label": LABELS[name], "value": v, "bar": bar, "op": op, "unit": unit, "ok": ok, **got}
+        if ok is False and act:  # T-8442: only a measure past its bar names the command to look at
+            row["action"] = act
+        out.append(row)
     return out
 
 
 def line(r):
     mark = {True: "✓", False: "✗", None: "·"}[r["ok"]]
     bar = f"bar {r['op']} {_num(r['bar'])}{(' ' + r['unit']) if r['unit'] else ''}"
-    return f"{mark} {r['label']}: {r['detail']} ({bar}" + (")" if r["ok"] is not None else "; n/a)")
+    act = f" → {r['action']}" if r.get("action") else ""
+    return f"{mark} {r['label']}: {r['detail']} ({bar}" + (")" if r["ok"] is not None else "; n/a)") + act
 
 
 def cmd_scorecard(args):
@@ -209,7 +219,8 @@ def _text(r, n):
     return (f"Scorecard: {r['label']} is past its bar\n\n"
             f"{r['label']} reads {val} against its bar of {bar}, on {n} ticks in a row (research/direction.md section 8, "
             f"the direction's measures). {r.get('detail') or ''}\n\n"
-            f"Find what holds it there and move it: `sampo scorecard` prints every measure, its bar and its mark.")
+            f"Find what holds it there and move it: "
+            + (f"{r['action']}." if r.get("action") else "`sampo scorecard` prints every measure, its bar and its mark."))
 
 
 def drift(p, rows, now=None):

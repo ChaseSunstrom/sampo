@@ -10,6 +10,7 @@
 - **Moons at scale.** `sampo moons grow` fills a grid of 10,000 candidate moons, and a cheap-first funnel (dedupe, kill test, tier, novelty) and families cut them down to the few worth a moon page.
 
 ### Everything else
+- sampo scorecard names the command to look at for user asks, landed-not-shipped and steers past their bar; the bars are unchanged (T-8442).
 - A refused lane brief no longer leaves an earlier brief file behind for a recovery launch to read (T-8771).
 - lease drop: a lane frees its own tasks' leases only; bare drop names the leases it kept; an explicit path drop says when it was already gone; a symbol drop frees your own file-wide lease (T-6725).
 - A lane that took trunk in by a fast-forward counts only its own files again (the base comes from the branch's reflog), and LaneRecovery's full-autonomy test writes the builder brief the recovery now needs (T-8742).

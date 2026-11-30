@@ -58,7 +58,7 @@ class Scorecard(ForemanTestCase):
         rows = scorecard.compute(self.p, time.time())
         self.assertEqual([r["name"] for r in rows], NAMES)
         for r in rows:
-            self.assertEqual(set(r), {"name", "label", "value", "bar", "op", "unit", "ok", "detail"} | ({"count"} if r["name"] == "asks" else set()), r)
+            self.assertEqual(set(r) - {"action"}, {"name", "label", "value", "bar", "op", "unit", "ok", "detail"} | ({"count"} if r["name"] == "asks" else set()), r)
             self.assertIn(r["ok"], (True, False, None))
             self.assertIn(r["op"], ("<=", ">="))
             self.assertIsInstance(r["bar"], (int, float))
@@ -83,6 +83,26 @@ class Scorecard(ForemanTestCase):
         self.assertGreaterEqual(by["asks"]["value"], 29)
         self.assertEqual(by["shipped"]["bar"], scorecard.SHIP_OLDEST_H)
         self.assertEqual(data["failing"], [n for n in NAMES if by[n]["ok"] is False])
+
+    def test_scorecard_backlog_names_the_command_that_moves_it(self):  # T-8442 step 1: asks and landed-not-shipped
+        self.ask("an ask from two days ago", 50)
+        self.land("a.txt", 30)
+        self.git("update-ref", "refs/foreman/shipped", "HEAD")
+        self.land("b.txt", 5)
+        out = self.fm("scorecard").stdout
+        self.assertRegex(out, r"✗ user asks not landed: 1 ask\(s\), the oldest 50 h \(T-\d+\) \(bar <= 24 h\) → `sampo task show T-\d+`")  # no steer read: the brief is the ask
+        self.assertRegex(out, r"✗ landed not shipped: 1 commit\(s\), the oldest 5 h .*→ `sampo ship`, which needs the publish grant")
+        self.assertNotIn("→", next(ln for ln in out.splitlines() if "lanes waiting" in ln), "a passing measure names no command")
+
+    def test_scorecard_steers_names_the_steer_meter_in_the_line_and_the_drift_task(self):  # T-8442 step 2
+        with unittest.mock.patch("sampo.steermeter.rate", return_value=(7 * 30, 400)):
+            r = self.rows()["steers"]
+        self.assertIs(r["ok"], False)
+        self.assertTrue(scorecard.line(r).endswith("→ `sampo steers`"), scorecard.line(r))
+        self.assertIn("`sampo steers`", scorecard._text(r, 2))
+        with unittest.mock.patch("sampo.steermeter.rate", return_value=(7, 40)):
+            ok = self.rows()["steers"]
+        self.assertNotIn("→", scorecard.line(ok), "within the bar: nothing to move")
 
     def test_asks_pass_when_none_is_old_and_count_only_the_users_open_ones(self):
         self.assertTrue(self.rows()["asks"]["ok"])
