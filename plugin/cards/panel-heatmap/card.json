@@ -1,0 +1,115 @@
+{
+ "name": "panel-heatmap",
+ "kind": "py",
+ "deterministic": true,
+ "purpose": "Draw a heatmap panel as dark and light SVG in the Board look (or blueprint, paper): rows by columns, each cell shaded from the panel colour to the accent by its value on 0 to 100 (five shades), the row labels at the left and the column labels on top, values written in the cells that have room.",
+ "examples": [
+  "draw a heatmap panel",
+  "a heatmap of load by service and weekday",
+  "a grid of the error rate per service per hour, shaded by its value"
+ ],
+ "inputs": {
+  "type": "object",
+  "required": [
+   "out",
+   "title",
+   "data"
+  ],
+  "additionalProperties": false,
+  "properties": {
+   "out": {
+    "type": "string",
+    "format": "newpath",
+    "description": "the file stem: STEM-dark.svg and STEM-light.svg are written"
+   },
+   "title": {
+    "type": "string",
+    "minLength": 1,
+    "maxLength": 40
+   },
+   "style": {
+    "enum": [
+     "board",
+     "blueprint",
+     "paper"
+    ],
+    "default": "board"
+   },
+   "stat": {
+    "type": "string",
+    "maxLength": 24
+   },
+   "foot": {
+    "type": "string",
+    "maxLength": 70
+   },
+   "w": {
+    "type": "integer",
+    "minimum": 420,
+    "maximum": 2400,
+    "default": 640
+   },
+   "h": {
+    "type": "integer",
+    "minimum": 260,
+    "maximum": 1600,
+    "default": 360
+   },
+   "data": {
+    "type": "object",
+    "properties": {
+     "columns": {
+      "type": "array",
+      "items": {
+       "type": "string",
+       "minLength": 1,
+       "maxLength": 8
+      },
+      "minItems": 1,
+      "maxItems": 12
+     },
+     "rows": {
+      "type": "array",
+      "items": {
+       "type": "object",
+       "properties": {
+        "label": {
+         "type": "string",
+         "minLength": 1,
+         "maxLength": 14
+        },
+        "values": {
+         "type": "array",
+         "items": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 100
+         },
+         "minItems": 1,
+         "maxItems": 12
+        }
+       },
+       "required": [
+        "label",
+        "values"
+       ],
+       "additionalProperties": false
+      },
+      "minItems": 1,
+      "maxItems": 8
+     }
+    },
+    "required": [
+     "columns",
+     "rows"
+    ],
+    "additionalProperties": false,
+    "description": "the heatmap's data: columns (the column names), rows (each a label and its values, 0 to 100, one per column)"
+   }
+  }
+ },
+ "creates": [
+  "$out-dark.svg",
+  "$out-light.svg"
+ ]
+}

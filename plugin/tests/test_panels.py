@@ -19,7 +19,7 @@ from sampo import readme
 
 ROUND2 = ["constellation", "sequence", "statemachine", "conveyor", "network", "chord", "layers", "circuit"]
 ROUND2B = ["metro", "flame", "treemap", "rain", "radar", "hourglass", "dtree", "bloom"]
-ROUND3 = ["tiles"]
+ROUND3 = ["tiles", "waterfall", "heatmap"]
 KINDS = ["cluster", "funnel", "transform", "globe", "lanes", "filetree", "terminal", "tanks", "orbit", "coremap", "river",
          "gate", "arch"] + ROUND2 + ROUND2B + ROUND3
 kit = panels.kit()
@@ -71,7 +71,7 @@ class Render(unittest.TestCase):
             words = set(kit._words(kit.KINDS[name]["sample"], []))
             text = kit.panel_svg(dict(kind=name, title="T", data=kit.KINDS[name]["sample"]), kit.theme(), 1)
             drawn = {html.unescape(s) for s in re.findall(r">([^<]+)<", text) if s.strip()}
-            extra = {s for s in drawn if not any(s.strip("…") in w or s in w for w in words) and s not in ("T", "01", "ok", ">>", "$", "output", "gate", "in") and not re.fullmatch(r"[\d.,%]+(?:ms|k)?|[A-Z][A-Z\d ]*|[a-z]+: .*", s)}
+            extra = {s for s in drawn if not any(s.strip("…") in w or s in w for w in words) and s not in ("T", "01", "ok", ">>", "$", "output", "gate", "in") and not re.fullmatch(r"[+-]?[\d.,%]+(?:ms|k)?|[A-Z][A-Z\d ]*|[a-z]+: .*", s)}
             self.assertEqual(extra, set(), name)
 
     def test_styles_differ_and_hold_their_grounds(self):

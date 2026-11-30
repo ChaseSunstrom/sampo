@@ -135,5 +135,76 @@ class Draw(unittest.TestCase):
                         self.assertEqual(text, kit.panel_svg(p, T, 1, "p"), "deterministic: " + where)
 
 
+class NewCharts(unittest.TestCase):  # T-3735: the waterfall (a bridge) and the heatmap (a grid shaded by value)
+    NEW = ("waterfall", "heatmap")
+
+    def body(self, name, data, W=600, H=300, T=None):
+        text = "\n".join(kit.KINDS[name]["draw"](data, W, H, T or kit.theme()))
+        return ET.fromstring(f'<svg xmlns="http://www.w3.org/2000/svg">{text}</svg>')
+
+    def test_T3735_both_are_registered_with_a_schema_a_sample_and_a_brief(self):
+        for name in self.NEW:
+            k = kit.KINDS[name]
+            self.assertTrue(callable(k["draw"]) and k["brief"] and k["sample"], name)
+            self.assertEqual(kit.check_data(name, k["sample"]), [], name)
+
+    def test_T3735_the_schema_refuses_a_value_off_the_scale_and_a_bad_step(self):
+        self.assertTrue(kit.check_data("heatmap", {"columns": ["a"], "rows": [{"label": "r", "values": [101]}]}))
+        self.assertTrue(kit.check_data("waterfall", {"steps": [{"label": "only", "value": 1}]}))  # two steps at least
+        self.assertTrue(kit.check_data("waterfall", {"steps": [{"label": "a", "value": "x"}, {"label": "b", "value": 1}]}))
+
+    def test_T3735_waterfall_draws_a_bar_per_step_and_ends_each_on_the_level_before_the_next(self):
+        sample = kit.KINDS["waterfall"]["sample"]
+        root = self.body("waterfall", sample)
+        bars = [r for r in root.iter(SVG + "rect") if r.get("data-bar") is not None]
+        self.assertEqual(len(bars), len(sample["steps"]))
+        connectors = [ln for ln in root.iter(SVG + "path") if ln.get("stroke-dasharray")]
+        self.assertEqual(len(connectors), len(sample["steps"]) - 1)  # one between each pair of bars
+
+    def test_T3735_waterfall_a_total_stands_at_its_value_and_the_steps_move_the_level(self):
+        data = {"steps": [{"label": "a", "value": 10, "total": True}, {"label": "up", "value": 5},
+                          {"label": "down", "value": -5}, {"label": "end", "value": 10, "total": True}]}
+        root = self.body("waterfall", data)
+        bars = [r for r in root.iter(SVG + "rect") if r.get("data-bar") is not None]
+        self.assertEqual(bars[0].get("height"), bars[3].get("height"))  # both totals are 10 tall from zero
+        texts = [t.text for t in root.iter(SVG + "text")]
+        self.assertIn("10", texts)
+        self.assertIn("+5", texts)
+        self.assertIn("-5", texts)
+
+    def test_T3735_waterfall_colours_a_rise_and_a_fall_apart_and_a_total_its_own(self):
+        T = kit.theme()
+        data = {"steps": [{"label": "a", "value": 10, "total": True}, {"label": "up", "value": 5},
+                          {"label": "down", "value": -5}]}
+        fills = [r.get("fill") for r in self.body("waterfall", data, T=T).iter(SVG + "rect") if r.get("data-bar") is not None]
+        self.assertEqual(len(set(fills)), 3, fills)
+
+    def test_T3735_heatmap_has_one_cell_per_value_and_a_hotter_cell_is_darker(self):
+        data = {"columns": ["a", "b", "c"], "rows": [{"label": "x", "values": [0, 50, 100]}, {"label": "y", "values": [100, 0]}]}
+        cells = [c for c in self.body("heatmap", data).iter(SVG + "rect") if c.get("data-value") is not None]
+        self.assertEqual([c.get("data-value") for c in cells], ["0", "50", "100", "100", "0"])
+        fill = {c.get("data-value"): c.get("fill") for c in cells}
+        self.assertNotEqual(fill["0"], fill["100"])
+
+    def test_T3735_every_style_and_scheme_draws_both_at_min_default_and_one_item(self):
+        cases = {"waterfall": [kit.KINDS["waterfall"]["sample"], {"steps": [{"label": "a", "value": 1}, {"label": "b", "value": 1}]}],
+                 "heatmap": [kit.KINDS["heatmap"]["sample"],
+                             {"columns": ["c"], "rows": [{"label": "r", "values": [7]}]}]}
+        for name, datas in cases.items():
+            for style in kit.STYLES_NAMES:
+                for scheme in ("dark", "light"):
+                    T = kit.theme(style, scheme)
+                    for data in datas:
+                        for w, h in ((kit.MIN_W, kit.MIN_H), (kit.DEF_W, kit.DEF_H), kit.KINDS[name]["size"]):
+                            p = dict(kind=name, title=name, w=w, h=h, data=data)
+                            where = f"{name} {style} {scheme} {w}x{h}"
+                            text = kit.panel_svg(p, T, 1, "p")
+                            self.assertEqual(kit.check_svg(text), [], where)
+                            bad = [g for g in works.inspect(text.encode(), "figure")["gates"] if g["ok"] is False]
+                            self.assertEqual(bad, [], where)
+                            self.assertIn(f">{name.upper()}<", text, where)
+                            self.assertEqual(text, kit.panel_svg(p, T, 1, "p"), "deterministic: " + where)
+
+
 if __name__ == "__main__":
     unittest.main()

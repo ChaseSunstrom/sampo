@@ -1,0 +1,62 @@
+[
+ {
+  "name": "the sample data draws a dark and a light panel",
+  "inputs": {
+   "out": "img/p",
+   "title": "heatmap",
+   "data": {
+    "columns": ["mon", "tue", "wed", "thu", "fri", "sat", "sun"],
+    "rows": [
+     {"label": "api", "values": [12, 40, 66, 81, 95, 20, 8]},
+     {"label": "web", "values": [30, 35, 52, 60, 44, 10, 4]},
+     {"label": "worker", "values": [70, 72, 64, 58, 77, 90, 85]},
+     {"label": "cron", "values": [5, 5, 40, 5, 5, 5, 5]}
+    ]
+   }
+  },
+  "expect": "applied"
+ },
+ {
+  "name": "one cell is the least it draws",
+  "inputs": {
+   "out": "img/one",
+   "title": "heatmap",
+   "data": {
+    "columns": ["all"],
+    "rows": [{"label": "api", "values": [50]}]
+   }
+  },
+  "expect": "applied"
+ },
+ {
+  "name": "known-bad input: a value over 100 is named",
+  "inputs": {
+   "out": "img/p",
+   "title": "heatmap",
+   "data": {
+    "columns": ["mon"],
+    "rows": [{"label": "api", "values": [140]}]
+   }
+  },
+  "expect": "generator_failed",
+  "error_has": [
+   "data.rows[0].values"
+  ]
+ },
+ {
+  "name": "known-bad input: a field that isn't one is named",
+  "inputs": {
+   "out": "img/p",
+   "title": "heatmap",
+   "data": {
+    "columns": ["mon"],
+    "rows": [{"label": "api", "values": [40]}],
+    "bogus": 1
+   }
+  },
+  "expect": "generator_failed",
+  "error_has": [
+   "data.bogus"
+  ]
+ }
+]

@@ -1,0 +1,102 @@
+{
+ "name": "panel-waterfall",
+ "kind": "py",
+ "deterministic": true,
+ "purpose": "Draw a waterfall (bridge) panel as dark and light SVG in the Board look (or blueprint, paper): a start total, each step a bar floating from the level before it (rises and falls in two accents), connectors between the bars, and a closing total.",
+ "examples": [
+  "draw a waterfall panel",
+  "a bridge chart from the start budget through the changes to the end balance",
+  "a waterfall of how the test count moved each week"
+ ],
+ "inputs": {
+  "type": "object",
+  "required": [
+   "out",
+   "title",
+   "data"
+  ],
+  "additionalProperties": false,
+  "properties": {
+   "out": {
+    "type": "string",
+    "format": "newpath",
+    "description": "the file stem: STEM-dark.svg and STEM-light.svg are written"
+   },
+   "title": {
+    "type": "string",
+    "minLength": 1,
+    "maxLength": 40
+   },
+   "style": {
+    "enum": [
+     "board",
+     "blueprint",
+     "paper"
+    ],
+    "default": "board"
+   },
+   "stat": {
+    "type": "string",
+    "maxLength": 24
+   },
+   "foot": {
+    "type": "string",
+    "maxLength": 70
+   },
+   "w": {
+    "type": "integer",
+    "minimum": 420,
+    "maximum": 2400,
+    "default": 640
+   },
+   "h": {
+    "type": "integer",
+    "minimum": 260,
+    "maximum": 1600,
+    "default": 360
+   },
+   "data": {
+    "type": "object",
+    "properties": {
+     "steps": {
+      "type": "array",
+      "items": {
+       "type": "object",
+       "properties": {
+        "label": {
+         "type": "string",
+         "minLength": 1,
+         "maxLength": 12
+        },
+        "value": {
+         "type": "number",
+         "minimum": -1000000000,
+         "maximum": 1000000000
+        },
+        "total": {
+         "type": "boolean"
+        }
+       },
+       "required": [
+        "label",
+        "value"
+       ],
+       "additionalProperties": false
+      },
+      "minItems": 2,
+      "maxItems": 12
+     }
+    },
+    "required": [
+     "steps"
+    ],
+    "additionalProperties": false,
+    "description": "the waterfall's data: steps, a start total first, a closing total last (total true), each other step a signed change"
+   }
+  }
+ },
+ "creates": [
+  "$out-dark.svg",
+  "$out-light.svg"
+ ]
+}

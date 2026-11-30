@@ -9703,3 +9703,26 @@ class CompactResume(HookCase):
         self.assertIn(tid, ctx, "the active task is named after the compaction")
         self.assertIn("split it", ctx, "and its current step is the resume point")
         self.assertIn("sampo next", ctx, "the next step comes from sampo next")
+
+
+class BypassWaves(HookCase):  # T-3710: bypass permissions on, a routine call is waved through: no ask, no deny from Sampo
+    def pre(self, tool_input, tool="Bash", mode="bypassPermissions"):
+        return self.hook("PreToolUse", {"tool_name": tool, "tool_input": tool_input, "cwd": self.repo,
+                                        "permission_mode": mode})
+
+    def decision(self, r):
+        return ((parse(r) or {}).get("hookSpecificOutput") or {}).get("permissionDecision")
+
+    def test_T3710_a_routine_bash_or_read_in_bypass_gets_no_prompt_from_sampo(self):
+        # the grant is a parity check: bypass must never be stricter than the default mode for the same routine call
+        self.fm("init")
+        self.task()  # a focused task, as in a live session
+        calls = [({"command": c}, "Bash") for c in
+                 ("ls", "git status", "python3 -m unittest test_risk", "pytest -q plugin/tests/test_risk.py")]
+        calls.append(({"file_path": os.path.join(self.repo, "README.md")}, "Read"))
+        for tool_input, tool in calls:
+            r = self.pre(tool_input, tool=tool)
+            self.assertEqual(r.returncode, 0, tool_input)
+            self.assertNotIn(self.decision(r), ("ask", "deny"), tool_input)
+            default = self.pre(tool_input, tool=tool, mode="default")
+            self.assertEqual(self.decision(r), self.decision(default), f"bypass matches default for {tool_input}")

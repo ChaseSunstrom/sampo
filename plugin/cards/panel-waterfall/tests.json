@@ -1,0 +1,69 @@
+[
+ {
+  "name": "the sample data draws a dark and a light panel",
+  "inputs": {
+   "out": "img/p",
+   "title": "waterfall",
+   "data": {
+    "steps": [
+     {"label": "start", "value": 120, "total": true},
+     {"label": "fixed", "value": 18},
+     {"label": "added", "value": 34},
+     {"label": "dropped", "value": -27},
+     {"label": "retried", "value": -12},
+     {"label": "end", "value": 133, "total": true}
+    ]
+   }
+  },
+  "expect": "applied"
+ },
+ {
+  "name": "two steps are the least it draws",
+  "inputs": {
+   "out": "img/two",
+   "title": "waterfall",
+   "data": {
+    "steps": [
+     {"label": "start", "value": 10, "total": true},
+     {"label": "end", "value": 0, "total": true}
+    ]
+   }
+  },
+  "expect": "applied"
+ },
+ {
+  "name": "known-bad input: a step with no value is named",
+  "inputs": {
+   "out": "img/p",
+   "title": "waterfall",
+   "data": {
+    "steps": [
+     {"label": "start", "total": true},
+     {"label": "end", "value": 0, "total": true}
+    ]
+   }
+  },
+  "expect": "generator_failed",
+  "error_has": [
+   "data.steps[0]"
+  ]
+ },
+ {
+  "name": "known-bad input: a field that isn't one is named",
+  "inputs": {
+   "out": "img/p",
+   "title": "waterfall",
+   "data": {
+    "steps": [
+     {"label": "start", "value": 10, "total": true},
+     {"label": "end", "value": 0, "total": true}
+    ],
+    "bogus": 1
+   }
+  },
+  "expect": "generator_failed",
+  "error_has": [
+   "data.bogus"
+  ]
+ }
+]

@@ -2695,6 +2695,94 @@ def _tiles(d, W, H, T):
     return out
 
 
+# T-3735: two more real charts. A waterfall bridges a start to an end through signed steps; a heatmap shades a grid of rows
+# by columns by its value. Both use only the theme's accents, panel and ink, so every style and scheme draws them alike.
+
+@kind("waterfall", "a bridge chart: a start total, each step a bar floating from the level before it (rises in one accent, "
+      "falls in the other), connectors between the bars and a closing total",
+      OBJ({"steps": ARR(OBJ({"label": STR(12), "value": NUM(-1e9, 1e9), "total": {"type": "boolean"}}, ["label", "value"]),
+                         2, 12)}, ["steps"]),
+      {"steps": [{"label": "start", "value": 120, "total": True}, {"label": "fixed", "value": 18},
+                 {"label": "added", "value": 34}, {"label": "dropped", "value": -27},
+                 {"label": "retried", "value": -12}, {"label": "end", "value": 133, "total": True}]},
+      size=(640, 360))
+def _waterfall(d, W, H, T):
+    steps, out = d["steps"], []
+    n = len(steps)  # a total's value is the level it stands at; a step's value is its change
+    slot = W / n
+    bw = min(64, slot * .62)
+    level, bars = 0.0, []
+    for s in steps:  # the running level after each bar: a total is an absolute level (its value), a step moves it
+        if s.get("total"):
+            level = s["value"]
+            bars.append((0.0, level, level))
+        else:
+            bars.append((level, level + s["value"], s["value"]))
+            level += s["value"]
+    lo = min(0.0, min(min(a, b) for a, b, _ in bars))
+    hi = max(0.0, max(max(a, b) for a, b, _ in bars))
+    y0, y1 = 22, H - 34
+    span = hi - lo or 1.0
+
+    def y(v):
+        return y1 - (v - lo) / span * (y1 - y0)
+
+    out.append(line(0, y(0), W, y(0), T.line, 1, op=.6))
+    prev_end = None
+    for i, (s, (a, b, v)) in enumerate(zip(steps, bars)):
+        cx = slot * (i + .5)
+        top, bot = y(max(a, b)), y(min(a, b))
+        if s.get("total"):
+            fill, ink = T.a(0), T.on(T.a(0))
+        elif v >= 0:
+            fill, ink = T.a(3), T.on(T.a(3))
+        else:
+            fill, ink = T.a(2), T.on(T.a(2))
+        if prev_end is not None:  # the connector: the level the last bar ended on, carried across the gap
+            out.append(line(cx - slot + bw / 2, prev_end, cx - bw / 2, prev_end, T.muted, 1, dash="3 3"))
+        out.append(f"<g><title>{esc(s['label'])}</title>"
+                   + rect(cx - bw / 2, top, bw, max(bot - top, 2), fill, rx=3).replace("<rect ", '<rect data-bar="" ', 1)
+                   + "</g>")
+        label = f"{b:g}" if s.get("total") else f"{v:+g}"
+        out.append(txt(cx, top - 6 if top > y0 + 12 else top + 13, label, T.ink, SZ, "middle", 700))
+        out.append(txt(cx, H - 3, s["label"], T.ink, SZ, "middle", maxw=slot - 4))
+        prev_end = y(b)
+    return out
+
+
+@kind("heatmap", "a heatmap: rows by columns, each cell shaded from the panel to the accent by its value on 0 to 100, "
+      "the row and column labels at its edges",
+      OBJ({"columns": ARR(STR(8), 1, 12),
+           "rows": ARR(OBJ({"label": STR(14), "values": ARR(NUM(0, 100), 1, 12)}, ["label", "values"]), 1, 8)},
+          ["columns", "rows"]),
+      {"columns": ["mon", "tue", "wed", "thu", "fri", "sat", "sun"],
+       "rows": [{"label": "api", "values": [12, 40, 66, 81, 95, 20, 8]}, {"label": "web", "values": [30, 35, 52, 60, 44, 10, 4]},
+                {"label": "worker", "values": [70, 72, 64, 58, 77, 90, 85]}, {"label": "cron", "values": [5, 5, 40, 5, 5, 5, 5]}]},
+      size=(640, 360))
+def _heatmap(d, W, H, T):
+    cols, rows, out = d["columns"], d["rows"], []
+    lw = min(96, W * .28)  # the row labels' column
+    head = 16  # the column labels' row
+    gap = 2
+    cw = (W - lw - gap * (len(cols) - 1)) / len(cols) if cols else 0
+    rh = min(72, (H - head - gap * (len(rows) - 1)) / max(len(rows), 1))  # rows grow to fill the panel, capped
+    top = max(0, (H - (head + len(rows) * rh + gap * (len(rows) - 1))) / 2)  # the grid block sits centred, not at the top
+    for j, c in enumerate(cols):
+        out.append(txt(lw + j * (cw + gap) + cw / 2, top + 10, c, T.muted, SZ, "middle", maxw=cw - 2))
+    for i, r in enumerate(rows):
+        y0 = top + head + i * (rh + gap)
+        out.append(txt(lw - 6, y0 + rh / 2 + 4, r["label"], T.ink, SZ, "end", 700, maxw=lw - 12))
+        for j, v in enumerate(r["values"][:len(cols)]):
+            x0 = lw + j * (cw + gap)
+            fill = mix(T.panel, T.a(0), round(v / 100 * 4) / 4)  # five shades, so a grid stays inside the palette gate
+            out.append(f"<g><title>{esc(r['label'])}</title>"
+                       + rect(x0, y0, cw, rh, fill, T.line, 3, sw=.5).replace("<rect ", f'<rect data-value="{v:g}" ', 1)
+                       + "</g>")
+            if cw >= 26 and rh >= 16:
+                out.append(txt(x0 + cw / 2, y0 + rh / 2 + 4, f"{v:g}", T.on(fill), SZ, "middle", 700))
+    return out
+
+
 # ---------------------------------------------------------------- panel chrome, spec, render
 
 PANEL = OBJ({"kind": {"type": "string", "enum": list(KINDS)}, "title": STR(40), "stat": STR(24, 0), "foot": STR(70, 0),

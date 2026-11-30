@@ -3,6 +3,8 @@ Each check reads the rule where it lives, so an edit that drops the rule turns i
 checkable rule (kith held, the usage cap that expired 2026-11-25, the open-ended cost and runner work) are not here:
 they are blocked in the task with their reasons."""
 import os
+import subprocess
+import tempfile
 import unittest
 
 from helpers import PLUGIN, read_text
@@ -44,6 +46,51 @@ class StandingSteers(unittest.TestCase):
         debug = flat(DEBUG_SKILL)
         self.assertIn("A failed command gets the same: its root cause", debug)
         self.assertIn("no helper script to route around it", debug)
+
+
+# T-6656's steers (batch): each standing decision is recorded in the ledger with this module as its --check. The
+# ledger is per-user state (the tests run with a fresh FOREMAN_HOME), so these tests hold the repo fact each rule rests
+# on, not the record itself. The sudo credential is never written here: its steer is checked by the absence of any
+# pipe of a value into sudo.
+REPO = os.path.abspath(os.path.join(PLUGIN, "..", ".."))
+
+
+def sampo(*args):
+    return subprocess.run(["sampo", *args], cwd=REPO, capture_output=True, text=True, timeout=120)
+
+
+def git_grep_finds_nothing(pattern):
+    """True when git grep ran and matched nothing (exit 1); a git error (128) is not 'nothing found'."""
+    r = subprocess.run(["git", "grep", "-qiE", pattern, "--", "plugin", "docs"], cwd=REPO, capture_output=True)
+    return r.returncode == 1
+
+
+class BatchSteers(unittest.TestCase):
+    def test_T3754_a_repeated_correction_is_a_standing_rule_with_a_check(self):
+        # a user steer recorded by decide is a rule: without --check decide warns that it will be flagged, with one it does
+        # not (run in a scratch home and folder, so no real ledger is written)
+        with tempfile.TemporaryDirectory() as home:
+            env = dict(os.environ, FOREMAN_HOME=home)
+            base = ["decide", "Keep answers short", "--why", "the user repeated it", "--cites", "user steer: keep answers short"]
+            bare = subprocess.run(["sampo", *base], cwd=home, env=env, capture_output=True, text=True, timeout=120)
+            self.assertIn("no --check", bare.stderr, "a steer recorded with no check is flagged")
+            with_check = subprocess.run(["sampo", *base, "--check", "sampo doctor"], cwd=home, env=env,
+                                        capture_output=True, text=True, timeout=120)
+            self.assertNotIn("no --check", with_check.stderr, "a steer recorded with a check is not flagged")
+
+    def test_T3889_the_sudo_credential_is_never_piped_into_sudo_from_a_file(self):
+        self.assertTrue(git_grep_finds_nothing(r"[|] *sudo -S"))
+
+    def test_T4095_aura_has_one_meaning_in_the_repo(self):
+        self.assertTrue(git_grep_finds_nothing(r"AURA[^a-z]{0,40}(stands for|means)"))
+
+    def test_T4112_the_model_family_is_chosen_on_evidence(self):
+        # the model is picked by a measured bench, not by a classifier default
+        self.assertIn("bench", sampo("card", "--help").stdout)
+
+    def test_T5551_subagents_are_pre_authorized_within_the_budget(self):
+        r = sampo("budget")
+        self.assertEqual(r.returncode, 0, r.stderr)
 
 
 if __name__ == "__main__":

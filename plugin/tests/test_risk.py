@@ -276,6 +276,20 @@ class RiskOff(HookCase):
         self.assertFalse(os.path.exists(glob))
         self.assertEqual(c.effective_autonomy(p), "standard")
 
+    def test_T3493_a_project_off_means_no_risk_budget_gates_or_reports_it(self):
+        # T-3493: "you don't need a risk budget, so disable it for this project": the project's switch alone turns it off
+        self.fm("init")
+        self.fm("autonomy", "full")
+        p = self.spend(blocks=2)
+        self.fm("risk", "set", "--day", "2", "--because", "test")
+        self.assertIn("risk", budget.degrade(p) or "")  # spent and on: optional work is dropped
+        self.off(here=True)  # the user's switch for this project only
+        self.assertEqual(risk.off(p)["scope"], "here")
+        self.assertIsNone(budget.degrade(p))  # nothing slowed
+        self.assertEqual(c.effective_autonomy(p), "full")
+        self.assertIsNone(risk.slowed(p))
+        self.assertIn("risk budget off (by you", self.fm("risk").stdout)  # the one place it is reported: the user's switch
+
     def test_an_agent_cannot_turn_it_off_but_the_user_can_with_a_bang(self):
         self.fm("init")
         for cmd in ("fm risk off", "sampo risk off --here", "fm risk set --day 99 --because x"):
