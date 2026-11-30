@@ -6,11 +6,14 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 import time
 import types
+import unittest
 from unittest import mock
 
 from helpers import FM, ForemanTestCase, git_repo, read_text
+from test_code import CLOSE, CodeCase, plan
 
 from sampo import cli as scli
 from sampo import core as c
@@ -3036,3 +3039,142 @@ class ReexecHandoff(ForemanTestCase):
         self.assertEqual(finished, 0)
         self.assertEqual([ln for ln in self.events() if ln.startswith("start ")], [],
                          "a usage limit hit before the re-exec still holds: no session starts")
+
+
+# T-6601: one regression test per batch member (the batch's criteria select them by these class names)
+class ExportTracesConflict(ForemanTestCase):  # T-3025: --export and --traces together are refused, not one ignored
+    def test_export_and_traces_together_are_refused_with_a_reason(self):
+        self.fm("init")
+        r = self.fm("exam", "models", "--export", os.path.join(self.tmp, "lake"), "--traces",
+                    os.path.join(self.tmp, "traces"), check=False)
+        self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("separate runs", r.stdout + r.stderr)
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, "traces")), "nothing is written when refused")
+
+
+class ReadStateSilent(ForemanTestCase):  # T-4745: reading the state sends no notice
+    def test_state_dict_never_calls_the_step_down_notice(self):
+        from sampo import risk
+        self.fm("init")
+        p = c.find_project(self.repo)
+        # T-6601: the real step_down runs (held count and line included); only its inputs are set: a spent budget, full autonomy
+        with mock.patch.object(risk, "slowed", return_value="budget spent"), \
+                mock.patch.object(c, "project_autonomy", return_value="full"), \
+                mock.patch.object(risk, "announce") as announce, mock.patch.object(risk, "_spawn_tell") as spawn:
+            self.assertIsNotNone(risk.step_down(p), "the step-down must fire, or the test proves nothing")
+            c.state_dict(p)
+        announce.assert_not_called()
+        spawn.assert_not_called()
+
+
+class CantFailFirstPlan(unittest.TestCase):  # T-4762: the first plan's check refuses a verify that can't fail
+    PLAN = {"type": "FIX", "tier": "S", "title": "Fix add", "steps": ["fix add"]}
+
+    def test_first_plan_with_an_echo_verify_is_refused(self):
+        from sampo import smith
+        bad = dict(self.PLAN, criteria=[{"text": "add works", "verify": "echo ok"}])
+        why = smith.check_plan(bad)
+        self.assertIsNotNone(why)
+        self.assertIn("can't fail", why)
+
+    def test_first_plan_with_a_real_verify_passes(self):
+        from sampo import smith
+        good = dict(self.PLAN, criteria=[{"text": "add works", "verify": "python3 -c 'import calc'"}])
+        self.assertIsNone(smith.check_plan(good))
+
+
+class HeldPathsProc(unittest.TestCase):  # T-4772: _held_paths and _busy_dirs read the PROC constant, not a literal /proc
+    def test_held_paths_and_busy_dirs_walk_the_proc_constant(self):
+        from sampo import lanes
+        with tempfile.TemporaryDirectory() as root:
+            proc = os.path.join(root, "proc")
+            os.makedirs(os.path.join(proc, "self"))
+            os.makedirs(os.path.join(proc, "42", "fd"))
+            os.symlink("/held/cwd", os.path.join(proc, "42", "cwd"))
+            os.symlink("/held/exe", os.path.join(proc, "42", "exe"))
+            os.symlink("/held/file", os.path.join(proc, "42", "fd", "3"))
+            with mock.patch.object(lanes, "PROC", proc):
+                held = lanes._held_paths()
+                busy = lanes._busy_dirs()
+        self.assertEqual(sorted(held), ["/held/cwd", "/held/exe", "/held/file"])
+        self.assertEqual(busy, ["/held/cwd"])
+
+    def test_cwds_and_agent_lock_read_the_proc_constant(self):  # T-6601: two sites still said "/proc" literally
+        from sampo import lanes
+        with tempfile.TemporaryDirectory() as root:
+            proc = os.path.join(root, "proc")
+            os.makedirs(os.path.join(proc, "self"))
+            os.makedirs(os.path.join(proc, "42", "fd"))
+            os.symlink("/held/cwd", os.path.join(proc, "42", "cwd"))
+            # /proc/N/stat: the start time is field 22, the 20th token after the ")" of the command name
+            with open(os.path.join(proc, "42", "stat"), "w") as f:
+                f.write("42 (claude) S " + " ".join(["0"] * 18) + " 777 0\n")
+            with mock.patch.object(lanes, "PROC", proc):
+                self.assertEqual(lanes._cwds(), ["/held/cwd"])
+                self.assertFalse(lanes.agent_lock_dead("claude agent agent-x (pid 42 start 777)"))
+                self.assertTrue(lanes.agent_lock_dead("claude agent agent-x (pid 42 start 999)"))
+
+
+class PlanAnswerNoKeyError(CodeCase):  # T-4790: a whole replacement that answers is not read as a plan (no KeyError)
+    def test_a_whole_replacement_that_answers_is_not_taken_as_the_plan(self):
+        from test_smith_repair import DONE, FIRST, FIX_EDIT
+        self.serve("openai", plan(FIRST), {"text": "I do not know"},
+                   {"text": json.dumps({"answer": "no change needed"})}, FIX_EDIT, DONE, CLOSE)
+        r = self.code("fix add", "--model", "fake", check=False)
+        self.assertNotIn("KeyError", r.stdout + r.stderr)
+        self.assertNotIn("Traceback", r.stdout + r.stderr)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+
+class FirstStateHeldByCheck(unittest.TestCase):  # T-5310: a held lane named --first says it is held by its check
+    def test_a_held_lane_says_what_its_check_holds_it_for(self):
+        from sampo import train
+        held = "held by its check: the land's checks run first (T-4013)"
+        self.assertEqual(train._first_state(None, "T-1", "", set(), held_why=held), held)
+        self.assertEqual(train._first_state(None, "T-1", "parked for a red check", set(), held_why=held),
+                         "parked: parked for a red check")
+
+
+class ForgeCssOrphans(unittest.TestCase):  # T-5311: every class a forge.css rule styles is in the landing's markup
+    def test_the_forge_rules_name_only_classes_the_markup_uses(self):
+        root = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..")
+        css = read_text(os.path.join(root, "site", "forge.css"))
+        markup = read_text(os.path.join(root, "site", "index.html")) + read_text(os.path.join(root, "site", "build.py"))
+        self.assertNotRegex(css, r"\.cue\b|@keyframes cue\b|animation:cue\b",
+                            "no markup has class cue, so no .cue rule or its keyframes may stay")
+        for cls in ("copy", "also", "acts", "side", "label", "text", "record", "foot"):
+            self.assertRegex(markup, r'class="[^"]*\b%s\b' % cls, f"forge.css styles .{cls}, which no markup uses")
+
+
+class ImportGuardWriteMeta(unittest.TestCase):  # T-5312: `from sampo.core import(write_meta as w)` is a reference
+    def test_a_parenthesised_import_is_read_as_a_reference(self):
+        import ast
+        from sampo import wired
+        src = "def write_meta(p, x):\n    pass\n\ndef set_panic(on):\n    pass\n"
+        g = wired.Graph({"core": ast.parse(src)}, {"core": ast.parse(src)})
+        refs = wired.text_refs(g, "from sampo.core import(write_meta as w); w(p,1)")
+        self.assertTrue(any("write_meta" in str(x) for x in refs), refs)
+        refs = wired.text_refs(g, "from sampo.core import set_panic")
+        self.assertTrue(any("set_panic" in str(x) for x in refs), refs)
+
+    def test_every_name_in_an_import_list_is_a_reference(self):  # T-6601: the second name of a list was missed
+        import ast
+        from sampo import wired
+        src = "def write_meta(p, x):\n    pass\n\ndef set_panic(on):\n    pass\n"
+        g = wired.Graph({"core": ast.parse(src)}, {"core": ast.parse(src)})
+        refs = wired.text_refs(g, "from sampo.core import set_panic, write_meta")
+        self.assertTrue(any("write_meta" in str(x) for x in refs), refs)
+        refs = wired.text_refs(g, "from sampo.core import (\n    set_panic,\n    write_meta as w,\n)")
+        self.assertTrue(any("write_meta" in str(x) for x in refs), refs)
+        refs = wired.text_refs(g, "from sampo import core, wired\ncore.write_meta(p, 1)")
+        self.assertTrue(any("write_meta" in str(x) for x in refs), refs)
+
+    def test_a_backslash_continued_import_list_is_read_whole(self):  # T-6601: `\` + newline left set_panic unseen
+        import ast
+        from sampo import wired
+        src = "def write_meta(p, x):\n    pass\n\ndef set_panic(on):\n    pass\n"
+        g = wired.Graph({"core": ast.parse(src)}, {"core": ast.parse(src)})
+        refs = wired.text_refs(g, "from sampo.core import \\\n    set_panic\n")
+        self.assertTrue(any("set_panic" in str(x) for x in refs), refs)
+        refs = wired.text_refs(g, "from sampo.core import \\\n    set_panic, \\\n    write_meta\n")
+        self.assertTrue(any("write_meta" in str(x) for x in refs), refs)

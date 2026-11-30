@@ -52,9 +52,16 @@ def _read(path):
 
 
 # a python snippet in a string or shell script: `from sampo import x; x.f(`, `from sampo.x import f`, `sampo.x.f(`
-_IMP_MOD = re.compile(r"from\s+sampo\s+import\s+(\w+)(?:\s+as\s+(\w+))?")
-_IMP_NAME = re.compile(r"from\s+sampo\.(\w+)\s+import\s+(\w+)(?:\s+as\s+(\w+))?")
+# T-5312: `import(x)` is an import too. T-6601: the tail is the whole list, `(a, b as c)` or `a, b as c` on one line
+_IMP_MOD = re.compile(r"from\s+sampo\s+import\s*(\([^)]*\)|(?:\\\n|[^\n;])*)")
+_IMP_NAME = re.compile(r"from\s+sampo\.(\w+)\s+import\s*(\([^)]*\)|(?:\\\n|[^\n;])*)")
+_IMP_ITEM = re.compile(r"\s*\(?\s*(\w+)(?:\s+as\s+(\w+))?")
 _DOTTED = re.compile(r"\bsampo\.(\w+)\.(\w+)")
+
+
+def _import_items(tail):
+    """(name, alias) for each name in an import list; an item that isn't a name (a comment, a bare paren) is skipped."""
+    return [m.groups() for m in (_IMP_ITEM.match(p) for p in tail.replace("\\\n", " ").split(",")) if m]
 
 
 def text_refs(g, text, dotted=True):
@@ -69,12 +76,13 @@ def text_refs(g, text, dotted=True):
                 out.add(got)
 
     for mm in _IMP_MOD.finditer(text):
-        mod, alias = mm.group(1), mm.group(2) or mm.group(1)
-        hit(mod, None)
-        for call in re.finditer(r"\b" + re.escape(alias) + r"\.(\w+)", text):
-            hit(mod, call.group(1))
+        for mod, alias in _import_items(mm.group(1)):
+            hit(mod, None)
+            for call in re.finditer(r"\b" + re.escape(alias or mod) + r"\.(\w+)", text):
+                hit(mod, call.group(1))
     for mm in _IMP_NAME.finditer(text):
-        hit(mm.group(1), mm.group(2))
+        for name, _alias in _import_items(mm.group(2)):
+            hit(mm.group(1), name)
     for mm in _DOTTED.finditer(text) if dotted else ():
         hit(mm.group(1), mm.group(2))
     return out

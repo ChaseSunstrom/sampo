@@ -1833,7 +1833,7 @@ _git_quick = functools.partial(c._git, timeout=10, proc=True)  # T-7153 review: 
 def _cwds():
     """T-7153: every process's working directory, or None when they can't be read (lsof failing on a system without
     /proc): an unread list is no list, so nothing is judged left on it."""
-    return _busy_dirs() if os.path.isdir("/proc/self") else _lsof_paths(["-d", "cwd"], 10)
+    return _busy_dirs() if _proc_ok() else _lsof_paths(["-d", "cwd"], 10)  # T-6601: PROC, as the other readers
 
 
 def orphaned(b, busy=UNREAD, now=None):
@@ -11295,16 +11295,25 @@ def _worktrees(main):
     return out
 
 
+def _proc_ok():
+    """T-4772: the process table is PROC here (line 131); a host without it (macOS) lists processes through lsof."""
+    return os.path.isdir(os.path.join(PROC, "self"))
+
+
+def _proc_pids():
+    """T-4772: the process ids in PROC, the one list _busy_dirs and _held_paths both walk."""
+    return [d for d in os.listdir(PROC) if d.isdigit()]
+
+
 def _busy_dirs():
     """Every process's working directory: a lane some process stands in is in use, whoever it belongs to."""
     out = []
-    if os.path.isdir("/proc/self"):
-        for d in os.listdir("/proc"):
-            if d.isdigit():
-                try:
-                    out.append(os.readlink(f"/proc/{d}/cwd"))
-                except OSError:  # gone, or another user's
-                    pass
+    if _proc_ok():
+        for d in _proc_pids():
+            try:
+                out.append(os.readlink(os.path.join(PROC, d, "cwd")))
+            except OSError:  # gone, or another user's
+                pass
         return out
     return _lsof_paths(["-d", "cwd"], 10) or []
 
@@ -11371,9 +11380,9 @@ def agent_lock_dead(reason):
     if not m or int(m[1]) < 1:
         return False
     pid, start = int(m[1]), int(m[2])
-    if os.path.isdir("/proc/self"):
+    if _proc_ok():
         try:
-            with open(f"/proc/{pid}/stat", encoding="utf-8", errors="replace") as f:
+            with open(os.path.join(PROC, str(pid), "stat"), encoding="utf-8", errors="replace") as f:
                 return int(f.read().rsplit(")", 1)[1].split()[19]) != start
         except FileNotFoundError:
             return True
@@ -11633,24 +11642,23 @@ def _held_paths(deadline=None):
     lsof failing, not 'nothing is open'). None where neither can be read, or when `deadline` (a time.monotonic() value)
     passes first (the caller then removes nothing and says so: it can't tell what is in use). A process of another
     user, or one that ends meanwhile, is skipped."""
-    if not os.path.isdir("/proc/self"):
+    if not _proc_ok():
         left = 30 if deadline is None else min(30, deadline - time.monotonic())
         return _lsof_paths([], left, full=True) if left > 0 else None
     out = []
-    for d in os.listdir("/proc"):
-        if not d.isdigit():
-            continue
+    for d in _proc_pids():
         if deadline is not None and time.monotonic() >= deadline:
             return None
+        here = os.path.join(PROC, d)
         for name in ("cwd", "exe"):
             try:
-                out.append(os.readlink(f"/proc/{d}/{name}"))
+                out.append(os.readlink(os.path.join(here, name)))
             except OSError:
                 pass
         try:
-            for fd in os.listdir(f"/proc/{d}/fd"):
+            for fd in os.listdir(os.path.join(here, "fd")):
                 try:
-                    out.append(os.readlink(f"/proc/{d}/fd/{fd}"))
+                    out.append(os.readlink(os.path.join(here, "fd", fd)))
                 except OSError:
                     pass
         except OSError:
