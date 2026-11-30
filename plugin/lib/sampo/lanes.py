@@ -3137,8 +3137,9 @@ def _cache_line(path, ln, base=""):
 
 
 def _drop_untracked_fast(path, status, base=""):
-    """T-5078: unlink the lane's untracked fast-build outputs (_cache_line's `??` lines) before git removes the lane:
-    git refuses a worktree holding any untracked file. Only regular files named by _FAST_BUILD, never a link."""
+    """T-5078/T-5907: remove the lane's untracked cache outputs (_cache_line's `??` lines: the fast build's file, or a
+    regenerable cache file or folder such as __pycache__ or *.pyc) before git removes the lane: git refuses a worktree
+    holding any untracked file. Never a link, and never a file _cache_line keeps as work."""
     for ln in status.splitlines():
         if ln.startswith("?? ") and _cache_line(path, ln, base):
             full = os.path.join(path, ln[3:])
@@ -8223,7 +8224,9 @@ def local_run(p, b):
 
 # what a build or test run leaves and rebuilds, never anyone's work (T-0377: python's; T-0408: the test, lint, package
 # and bundler caches builders' runs leave, which JARVIS deleted by hand before each fm lane rm)
-_REGEN_CACHE = re.compile(r"(^|/)(__pycache__|\.pytest_cache|\.mypy_cache|\.ruff_cache|\.hypothesis|\.tox|\.nox|htmlcov)(/|$)|"
+# review (adversary): __pycache__ holds only bytecode, so a file under it counts only as a .pyc/.pyo: a notes.md there is work
+_REGEN_CACHE = re.compile(r"(^|/)(\.pytest_cache|\.mypy_cache|\.ruff_cache|\.hypothesis|\.tox|\.nox|htmlcov)(/|$)|"
+                          r"(^|/)__pycache__(/?$|/[^/]*\.py[co]$)|"
                           r"\.py[co]$|(^|/)\.coverage(\.[\w.-]+)?$")
 # T-0833 / T-7834: build output (a lane starts with no ignored files, so these are its own builds). A person or a builder
 # may write an untracked file in one of these folders (build/main.c), so an untracked path there is kept: only what git

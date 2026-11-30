@@ -6145,6 +6145,15 @@ class LaneRm(ForemanTestCase):
         self.assertIn("build/", r.stderr, "the refusal names the untracked path")
         self.assertTrue(os.path.isfile(os.path.join(path, "build", "main.c")), "the untracked source survives")
 
+    def test_a_non_bytecode_file_in_an_untracked_pycache_is_kept(self):
+        # review (adversary): __pycache__ names a folder of bytecode only; a notes.md in it is the user's work
+        path = self._lane()
+        self._lefts(path, ["__pycache__/lane.cpython-311.pyc", "__pycache__/notes.md"])
+        r = self.fm("lane", "rm", self.tid, check=False)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertTrue(os.path.isfile(os.path.join(path, "__pycache__", "notes.md")), "the user's note survives")
+        self.assertTrue(os.path.exists(path))
+
     def test_an_untracked_dist_target_node_modules_or_next_folder_is_kept_and_named(self):
         # T-7834: the same for every build-output folder git lists untracked: only git's own ignore makes it a cache
         path = self._lane()
