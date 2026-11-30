@@ -1919,9 +1919,30 @@ def lane_base(root, b):
         if landed:
             return landed
         # T-7278/T-8316: a lane whose HEAD trunk holds (fast-forwarded, or never landed) changed what HEAD holds past the
-        # trunk point it last merged in; trunk's files since its start are not the lane's. No such merge: its task start
-        return _trunk_taken_base(root, start, head) or _task_start(root, b) or head
+        # trunk point it last took in; trunk's files since its start are not the lane's. T-8629: a fast-forward of trunk
+        # leaves no merge commit, only the branch's reflog line; the later of the two trunk points wins. Neither: its start
+        merged, ff = _trunk_taken_base(root, start, head), _ff_taken_base(root, start, head)
+        if merged and ff:
+            later = _git(root, "merge-base", "--is-ancestor", ff, merged, timeout=10, proc=True).returncode == 0
+            return merged if later else ff
+        return merged or ff or _task_start(root, b) or head
     return _task_start(root, b) or mb or None  # T-4908: no start left (none recorded, or pruned): the merge-base
+
+
+def _ff_taken_base(root, start, head):
+    """T-8629: the trunk point a lane last fast-forwarded to since its start (`git merge trunk` with no own commit yet):
+    the newest "merge …: Fast-forward" line of its branch's reflog (shared by every worktree) that descends from the
+    start and HEAD holds. None when it never fast-forwarded, or the reflog is gone (expired, or logging off). A
+    fast-forward to the start itself (a dependency's tip taken in at focus) is not one: the focus snapshot is better."""
+    ref = _git(root, "symbolic-ref", "-q", "HEAD", timeout=10).strip() or "HEAD"
+    for line in _git(root, "reflog", "show", "--format=%H %gs", ref, "--", timeout=10).splitlines():
+        sha, _, subject = line.partition(" ")
+        if not (subject.startswith(("merge ", "pull")) and subject.endswith(": Fast-forward")) or sha == start:
+            continue
+        if all(_git(root, "merge-base", "--is-ancestor", a, d, timeout=10, proc=True).returncode == 0
+               for a, d in ((start, sha), (sha, head))):
+            return sha
+    return None
 
 
 def _trunk_taken_base(root, start, head):

@@ -3840,6 +3840,10 @@ class LaneRecovery(ForemanTestCase):
 
     def test_next_in_full_autonomy_is_the_recovery_with_the_agent_line_and_the_old_notes_are_gone(self):
         tid, _ = self.stopped_builder()
+        audits = os.path.join(c.find_project(self.repo).dir, "audits")  # T-8465: the launched builder's brief, as fm
+        os.makedirs(audits, exist_ok=True)  # lane brief wrote it; with none the recovery offers no launch (T-8158 review)
+        with open(os.path.join(audits, f"{tid}.builder.md"), "w") as f:
+            f.write("# brief\n")
         self.fm("autonomy", "full")
         out = self.fm("next").stdout
         self.assertIn(f"fm lane recover {tid}", out)
@@ -13048,7 +13052,7 @@ class BaseTree(ForemanTestCase):  # T-7278: a lane task focused long before its 
         from sampo import map as smap
         tid = self.new("Lane work", self.lane)
         self._trunk_moves(3)
-        self.git("merge", "-q", "--no-edit", "main", cwd=self.lane)  # the lane takes trunk in: a merge commit
+        self.git("merge", "-q", "--no-edit", "main", cwd=self.lane)  # the lane takes trunk in (a fast-forward: no own commit)
         self._write(self.lane, "lane.py")
         self.git("add", "lane.py", cwd=self.lane)
         self.git("commit", "-qm", "Lane work", cwd=self.lane)
@@ -13059,6 +13063,23 @@ class BaseTree(ForemanTestCase):  # T-7278: a lane task focused long before its 
         c.save_brief(p, b)
         self.assertEqual(smap.changed(p.root, c.lane_base(p.root, c.find_brief(p, tid))), ["lane.py"],
                          "trunk's files the lane merged in are not its change")
+
+    def test_a_fast_forward_then_a_later_merge_of_trunk_counts_from_the_later_trunk_point(self):  # T-8629
+        from sampo import map as smap
+        tid = self.new("Lane work", self.lane)
+        self._trunk_moves(2)
+        self.git("merge", "-q", "--no-edit", "main", cwd=self.lane)  # first a fast-forward
+        self._write(self.lane, "lane.py")
+        self.git("add", "lane.py", cwd=self.lane)
+        self.git("commit", "-qm", "Lane work", cwd=self.lane)
+        self._write(self.repo, "later.py")
+        self.git("add", "later.py")
+        self.git("commit", "-qm", "trunk later")
+        self.git("merge", "-q", "--no-edit", "main", cwd=self.lane)  # then a real merge of the later trunk
+        self.git("merge", "-q", "--ff-only", "foreman/lane", cwd=self.repo)
+        p = c.find_project(self.lane)
+        self.assertEqual(smap.changed(p.root, c.lane_base(p.root, c.find_brief(p, tid))), ["lane.py"],
+                         "the later trunk point wins over the earlier fast-forward")
 
 
 class MergedTrunkLaneCloseGates(ForemanTestCase):  # T-7917: close-gate fixtures for a lane that merged trunk after focus
