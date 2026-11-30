@@ -40,8 +40,10 @@ def log_ok(p, path):
     """T-5591 review: a log a registry row may name is a file under the project's state, ~/.cache, or a temp or scratch
     run folder, and never a credential. A row's log is tailed by sampo pulse, so this is what it may read."""
     real = os.path.realpath(str(path))
+    scratch = os.path.join(p.root, ".fm-scratch")
+    # T-7642: a linked .fm-scratch is no root: resolving the link would widen the roots to its target, outside the repo
     roots = [p.dir, os.path.join(os.path.expanduser("~"), ".cache"), tempfile.gettempdir(),
-             os.path.join(p.root, ".fm-scratch")]
+             *([] if os.path.islink(scratch) else [scratch])]
     inside = any(real == os.path.realpath(r) or real.startswith(os.path.realpath(r).rstrip(os.sep) + os.sep)
                  for r in roots if r)
     return inside and not is_secret(real, p.root)

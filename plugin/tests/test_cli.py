@@ -2335,3 +2335,44 @@ class EmptyModule(unittest.TestCase):
         self.assertIn("plugin/lib/sampo/cli.py is empty", r.stderr)
         self.assertIn("git -C", r.stderr)
         self.assertNotIn("Traceback", r.stderr)
+
+
+class PlanLeftLinkedScratch(ForemanTestCase):
+    """T-7641: cli._plan_left, the `sampo task plan` path, with a linked .fm-scratch: each gap's draft line says why there
+    is no draft (the link), and nothing is written through the link. Unlinked, the same task gets its draft line."""
+
+    def plan_one(self):
+        tid = json.loads(self.fm("task", "new", "Plan me", "--type", "FIX", "--tier", "M", "--raw", "plan me",
+                                 "--ac", "it works", "--step", "do it", "--json").stdout)["id"]
+        p = c.find_project(self.repo)
+        return tid, cli._plan_left(p, [c.find_brief(p, tid)])
+
+    def test_T7641_a_linked_scratch_says_why_and_writes_nothing_through_the_link(self):
+        outside = os.path.join(self.tmp, "outside")
+        os.makedirs(outside)
+        os.symlink(outside, os.path.join(self.repo, ".fm-scratch"))
+        tid, (left, text) = self.plan_one()
+        self.assertIn(tid, left, "the new task still has gaps, so it gets a draft line")
+        self.assertIn("is a link", text, "the lead is told why there is no draft")
+        self.assertIn("nothing is written through it", text)
+        self.assertNotIn("sampo task plan --file", text, "no draft path is handed out through the link")
+        self.assertEqual(os.listdir(outside), [], "no skeleton written through the link")
+
+    def test_T7641_a_linked_plans_folder_says_why_and_writes_nothing_through_it(self):
+        outside = os.path.join(self.tmp, "outside")
+        os.makedirs(outside)
+        os.makedirs(os.path.join(self.repo, ".fm-scratch"))
+        os.symlink(outside, os.path.join(self.repo, ".fm-scratch", "plans"))
+        tid, (left, text) = self.plan_one()
+        self.assertIn(tid, left)
+        self.assertIn("is a link", text, "a linked plans folder is named as the reason too")
+        self.assertNotIn("sampo task plan --file", text)
+        self.assertEqual(os.listdir(outside), [], "no skeleton written through the linked plans folder")
+
+    def test_T7641_an_unlinked_scratch_gets_the_draft_line(self):
+        tid, (left, text) = self.plan_one()
+        self.assertIn(tid, left)
+        self.assertIn("sampo task plan --file", text)
+        self.assertNotIn("is a link", text)
+        self.assertTrue(os.path.isfile(os.path.join(self.repo, ".fm-scratch", "plans", f"{tid}.PLANS.json")))
+

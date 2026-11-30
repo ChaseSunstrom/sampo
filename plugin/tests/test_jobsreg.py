@@ -203,5 +203,40 @@ class Jobsreg(ForemanTestCase):
         self.assertNotEqual(self.fm("jobs", "end", "zzzzzz", check=False).returncode, 0)
 
 
+class LinkedScratchIsNoLogRoot(ForemanTestCase):
+    """T-7642: a linked .fm-scratch is no tail-able log root: its target is outside the repo, so a log there is refused
+    (the realpath of the link used to widen the roots to the target). A real .fm-scratch folder still is a root."""
+
+    def setUp(self):
+        super().setUp()
+        self.fm("init")
+        self.p = c.find_project(self.repo)
+        # the temp folder is a root too: point it away from the test's own tree so only .fm-scratch decides
+        for patch in (mock.patch.object(jobsreg.tempfile, "gettempdir",
+                                        lambda: os.path.join(self.tmp, "no-such-temp")),):
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.outside = os.path.join(self.tmp, "outside")
+        os.makedirs(self.outside)
+        self.log = os.path.join(self.outside, "run.log")
+        with open(self.log, "w", encoding="utf-8") as f:
+            f.write("tail me\n")
+
+    def test_T7642_a_log_under_a_linked_scratch_is_refused(self):
+        os.symlink(self.outside, os.path.join(self.repo, ".fm-scratch"))
+        self.assertFalse(jobsreg.log_ok(self.p, self.log), "the link's target is not a root")
+        self.assertFalse(jobsreg.log_ok(self.p, os.path.join(self.repo, ".fm-scratch", "run.log")))
+        with self.assertRaises(ValueError):
+            jobsreg.add(self.p, "tail", "a linked scratch log", log=self.log)
+
+    def test_T7642_a_log_under_a_real_scratch_folder_is_still_allowed(self):
+        scratch = os.path.join(self.repo, ".fm-scratch")
+        os.makedirs(scratch)
+        log = os.path.join(scratch, "run.log")
+        with open(log, "w", encoding="utf-8") as f:
+            f.write("tail me\n")
+        self.assertTrue(jobsreg.log_ok(self.p, log))
+
+
 if __name__ == "__main__":
     unittest.main()
