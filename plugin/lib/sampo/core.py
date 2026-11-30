@@ -4781,11 +4781,15 @@ SPENDING_EVENTS = ("close_affected", "lane_red_after_merge")  # a failed close (
 TURN_WASTE_CAUSES = ("refused_command", "guard_refusal", "hook_timeout", "retried_command", "workaround_script")
 TURN_WASTE_VERB = lazy(r"(?:^|[\s;&|(])(?:sampo|fm)\s+([a-z][a-z-]*)")
 TURN_WASTE_WHAT = lazy(r"[A-Za-z][\w.:-]{0,39}")  # one word: a verb, a tool, a hook event, a script's git
+TURN_WASTE_PY_IMPORT = lazy(r"from[ \t]+(?:sampo|fm)[ \t]+import\b|(?<![^\n;])[ \t]*import[ \t]+(?:sampo|fm)\b")  # T-8414: a Python import (`from sampo import x` anywhere; a bare `import sampo` starting a line or after `;`), not a verb call; `sampo import sampo.x` stays the verb
+GUARD_PROBE_SESSION = "pilot-guard-probe"  # T-8414: the session pilotsig's guard probe sends (pilotsig._guard_answer); its refusal is the answer it wants
 
 
 def turn_waste_verb(text):
-    """T-5731: the first sampo verb (`sampo X` or `fm X`) a command or a script's text calls, or ""."""
-    m = TURN_WASTE_VERB.search(str(text or ""))
+    """T-5731: the first sampo verb (`sampo X` or `fm X`) a command or a script's text calls, or "". T-8414: a Python
+    `from sampo import x` line is an import of the package, not a verb call, so it names no verb."""
+    text = TURN_WASTE_PY_IMPORT.sub(" ", str(text or ""))
+    m = TURN_WASTE_VERB.search(text)
     return m.group(1) if m else ""
 
 
@@ -4793,8 +4797,9 @@ def log_turn_waste(p, cause, what="", gap="", session=None, wait=True):
     """T-5731: one turn lost to a cause, as a turn_waste row: `what` names the sampo verb, tool or script behind it, `gap`
     says why in a few words. Never a command's text (the ledger redacts what it keeps): a `what` that is not one word
     is dropped, since the targets read it into a filed title. It never raises: its callers are a refusal, a guard's
-    deny, a hook's deadline and a tool call, which must answer the same with or without the row. wait=False: see log_event."""
-    if not p or cause not in TURN_WASTE_CAUSES:
+    deny, a hook's deadline and a tool call, which must answer the same with or without the row. wait=False: see log_event.
+    T-8414: the guard probe's own refusals (session GUARD_PROBE_SESSION) cost no turn and are not ledgered."""
+    if not p or cause not in TURN_WASTE_CAUSES or session == GUARD_PROBE_SESSION:
         return None
     what = str(what or "")
     what = what if TURN_WASTE_WHAT.fullmatch(what) else ""

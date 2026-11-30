@@ -31,6 +31,8 @@ import traceback
 from sampo import core as c
 from sampo import killsafe
 
+GUARD_PROBE_SESSION = c.GUARD_PROBE_SESSION  # T-8414: the session the probe sends; core.log_turn_waste keeps its refusals out of the ledger
+
 SWITCH = "SAMPO_LANE_PILOT"  # off | 0 | no | false: no pilot starts, and the lead reads each lane as before
 OFF = ("off", "0", "no", "false")
 NICE = 19  # background work: the user's session goes first (train.spawn_land, selfcheck._spawn)
@@ -1021,7 +1023,7 @@ def _guard_answer(hook, lane, agent, path, drive_task=None):
     """The PreToolUse hook's answer to a Write of `path` from a headless run of `agent` in `lane` (its environment, a cwd that is
     no project's): "deny" (exit 2, or a permissionDecision of deny), "other" (it ran and did not deny), or None (it did not
     run or answer inside GUARD_PROBE_S)."""
-    payload = {"hook_event_name": "PreToolUse", "session_id": "pilot-guard-probe", "cwd": tempfile.gettempdir(),
+    payload = {"hook_event_name": "PreToolUse", "session_id": GUARD_PROBE_SESSION, "cwd": tempfile.gettempdir(),
                "permission_mode": "bypassPermissions", "tool_name": "Write",
                "tool_input": {"file_path": path, "content": "probe"}}
     try:
