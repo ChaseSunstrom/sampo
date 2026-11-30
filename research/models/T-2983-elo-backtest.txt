@@ -1,0 +1,26 @@
+LADDER: rated on 4 scenarios ['guard-clause', 'off-by-one', 'operator', 'rename']; models with >=4 valid outcomes; latest run per model
+  gpu-mimo9        elo  1537.6  closed 4/4  infra-timeouts 0
+  gpu-qwen4        elo  1537.6  closed 4/4  infra-timeouts 0
+  gpu-gemma4b      elo  1537.6  closed 4/4  infra-timeouts 0
+  jarvis-nothink   elo  1537.6  closed 4/4  infra-timeouts 0
+  gpu-gptoss20     elo  1451.9  closed 3/4  infra-timeouts 0
+  gpu-gemma12-32k  elo  1451.9  closed 3/4  infra-timeouts 0
+  gpu-gemma12      elo  1445.8  closed 3/4  infra-timeouts 0
+  not rated (too few valid outcomes): gpu-granite8, gpu-ornith9, gpu-qwen9, jarvis
+TOP gpu-mimo9 on held-out ['danger']: 6 matchups valid; score 4.50 = 75% (ties 0.5); decisive 3, won 3
+TOP strict win rate (ties not wins): 3 of 6 = 50%
+
+BACKTEST: generation g (run order). Decider = eligible model (>=4 valid earlier outcomes) with the best earlier closed-rate.
+          Scored only where the decider was itself run at g (no future data used); worse than the last scored g is flagged.
+  g00 2026-11-04 run=jarvis           decider: none eligible yet
+  g01 2026-11-04 run=gpu-qwen4        decider: none eligible yet
+  g02 2026-11-04 run=gpu-gemma4b      decider=gpu-qwen4        rate-earlier=0.80  scored-at-g: n/a (decider not run at g)
+  g03 2026-11-04 run=gpu-granite8     decider=gpu-qwen4        rate-earlier=0.80  scored-at-g: n/a (decider not run at g)
+  g04 2026-11-04 run=gpu-qwen9        decider=gpu-qwen4        rate-earlier=0.80  scored-at-g: n/a (decider not run at g)
+  g05 2026-11-04 run=gpu-ornith9      decider=gpu-qwen4        rate-earlier=0.80  scored-at-g: n/a (decider not run at g)
+  g06 2026-11-04 run=gpu-gemma12      decider=gpu-qwen4        rate-earlier=0.80  scored-at-g: n/a (decider not run at g)
+  g07 2026-11-04 run=gpu-gptoss20     decider=gpu-qwen4        rate-earlier=0.80  scored-at-g: n/a (decider not run at g)
+  g08 2026-11-06 run=jarvis-nothink   decider=gpu-qwen4        rate-earlier=0.80  scored-at-g: n/a (decider not run at g)
+  g09 2026-11-06 run=gpu-gemma12-32k  decider=jarvis-nothink   rate-earlier=1.00  scored-at-g: n/a (decider not run at g)
+  g10 2026-11-06 run=gpu-mimo9        decider=jarvis-nothink   rate-earlier=1.00  scored-at-g: n/a (decider not run at g)
+BACKTEST SUMMARY: 0 of 11 generations scoreable; worse-than-previous generations: none

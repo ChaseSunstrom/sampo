@@ -1,0 +1,5 @@
+RULEBOOK distilled from decider (train 46, held 26): 1 rules (cap 40), default 1
+  if "a" -> 1
+held-out: decider accuracy vs truth 0.885; rulebook agreement with decider 0.885; rulebook accuracy vs truth 1.000
+kill bar: rulebook within 5 points of the decider accuracy (0.885 -> >= 0.835) and under 40 rules -> NOT-YET
+triviality check: truth constant or every rule repeats the default -> TRIVIAL (no readable rule learned)

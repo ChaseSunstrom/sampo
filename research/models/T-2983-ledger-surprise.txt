@@ -1,0 +1,6 @@
+LEDGER SURPRISE (kill test): 1880 closed tasks (task_done); re-fix/revert label. time split at 2026-11-22
+  positives: all 1204 (64%); train 1316; test 564 with 343 positive (base rate 0.61)
+  revert-labelled tasks: 26; re-fix-labelled: 1178
+  precision at 10% recall on test: 0.74 (top 47 flagged, 343 positives); base 0.61; literal bar 0.50 -> PASS; lift over base 1.22x
+  caveat: the 0.5 bar sits below the base rate, so any ranker with the base rate passes it; lift over base is the real test
+  weights (z-scored): log_files=1.03, log_planned=-0.60, audits=0.44, log_minutes=0.36, log_changed=-0.31, n_unproven=-0.30

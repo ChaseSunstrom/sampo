@@ -78,6 +78,7 @@
 - A builder's auto lane start that times out (10 s, load 40+) is killed and refused, and… (T-8120).
 - Builder briefs carry whole files: lanes.speed_brief(files) is passed _scope_files'… (T-8158).
 - Trunk red: test_ship_waits_for_ship Liveness finds recover._alive, a pid-only os.kill check outside PID_ONLY (T-8137).
+- T-2983 research: five kill tests on Sampo's own data (world model, ledger surprise, rulebook, Elo ladder, time-travel backtest) filed under research/models; one literal pass (ledger surprise, weak lift) and four not-yet; survivors captured as T-8220 to T-8223 (T-2983).
 - FIX: the runner's free slots fill: _batch's passed-task holds stop starving free tasks, the tally mirrors _batch, the backlog pass plans past room (T-8108).
 - FIX: `fm lane resume` takes back a lane only for recover's whole third-stop line, as it does for the queue runner's cap line; a person's block that merely quotes the mark mid-line keeps its lane (T-8140).
 - FIX: trunk red test_ship_waits_for_ship.Liveness: recover._alive (T-7793/T-7999) is a pid-only check outside PID_ONLY (T-8110).

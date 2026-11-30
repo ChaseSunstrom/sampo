@@ -1,0 +1,8 @@
+WORLD MODEL (kill test): tool-result prediction from exam events (Smith runs under exam/)
+  units: 21028 actions in 934 runs; train 13910, held-out 7118 (a third of runs by hash); failures (refused/error) 4.8% of held-out
+  majority-class (predict ok): accuracy 0.952, balanced accuracy 0.500
+  model: accuracy 0.832, balanced accuracy 0.849
+  literal bar (plain accuracy >= majority + 15 points): -12.0 points -> NOT-YET
+  diagnostic only (balanced accuracy gap, not the criterion): +34.9 points
+  data: Smith exam events, not Louhi journals as criterion 1 names; criterion 1 verdict NOT-YET until a Louhi-journal run exists
+  top weights: k_done=-1.02, k_edit=0.93, vz_nonzero=-0.72, k_search=-0.68, vz_zero=-0.60, seen_target=-0.57
