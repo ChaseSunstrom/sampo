@@ -568,6 +568,7 @@ class Bigs(SampoTestCase):
             for b in got:
                 if b.id in kids:
                     b.meta["parent"] = parent
+                    b.meta["big_key"] = f"k-{b.id}"  # big._have counts only children that carry a plan key (T-6741)
         return got
 
     def setUp(self):
@@ -656,7 +657,7 @@ console.log(JSON.stringify(out));
 CTX = r"""
 // a 2D context that records what a real canvas would throw on (negative radii, stops off [0, 1]) or draw nowhere (NaN)
 function ctx() {
-  const st = {ops: 0, bad: [], texts: [], px: []}, o = {};
+  const st = {ops: 0, bad: [], texts: [], px: [], spans: []}, o = {};
   let px = 10;
   const check = (k, a) => {
     if (a.some((x) => typeof x === "number" && !isFinite(x))) st.bad.push(k + " got a non-finite number");
@@ -671,7 +672,12 @@ function ctx() {
         check(k, a);
         return {addColorStop(u, c) { if (!(u >= 0 && u <= 1)) st.bad.push("a gradient stop off [0, 1]"); }};
       };
-      if (k === "fillText") return (t, ...a) => { st.ops++; check(k, a); st.texts.push(String(t)); st.px.push([px, String(t)]); };
+      if (k === "fillText") return (t, ...a) => {  // spans: where each text runs, [left, right] in css px (monospace ~0.6 em a char)
+        st.ops++; check(k, a);
+        const s = String(t), wd = s.length * px * 0.6, al = o.textAlign || "start";
+        const l = al === "right" || al === "end" ? a[0] - wd : al === "center" ? a[0] - wd / 2 : a[0];
+        st.texts.push(s); st.px.push([px, s]); st.spans.push([l, l + wd, s]);
+      };
       return (...a) => { st.ops++; check(k, a); };
     },
     set(_, k, v) {
@@ -718,6 +724,27 @@ const [snap, key, w, h] = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
 const p = B.boardModel(snap, []).panels.find((x) => x.key === key), {g, st} = ctx();
 B.DRAW[key].base(g, p.data, w, h, B.TOKENS, {});
 console.log(JSON.stringify(st.texts));
+"""
+
+
+OVER = r"""
+const B = require(process.argv[1]);
+const fs = require("fs");
+""" + CTX + r"""
+// every text the named drawers draw, base and live, at a phone's and a desktop's card sizes: where it runs
+const [cases, keys] = JSON.parse(fs.readFileSync(process.argv[2], "utf8")), out = [];
+cases.forEach(([snap, hidden]) => {
+  for (const p of B.boardModel(snap, [], hidden).panels) {
+    if (!keys.includes(p.key) || p.data == null) continue;
+    for (const [w, h] of [[340, 230], [430, 260], [520, 300], [760, 360]]) {
+      const mem = {}, {g, st} = ctx();
+      B.DRAW[p.key].base(g, p.data, w, h, B.TOKENS, mem);
+      for (const t of [0, 3.3, 7.25]) if (B.DRAW[p.key].live) B.DRAW[p.key].live(g, p.data, w, h, t, B.TOKENS, mem);
+      for (const [l, r, t] of st.spans) if (t.trim() && (l < -0.5 || r > w + 0.5)) out.push(`${p.key} ${w}x${h}: "${t}" runs ${Math.round(l)} to ${Math.round(r)} px in ${w}`);
+    }
+  }
+});
+console.log(JSON.stringify(out));
 """
 
 
@@ -1026,6 +1053,25 @@ class Model(SampoTestCase):
             ship = next(p for p in self.run_model([[snap, []]])[0]["m"]["panels"] if p["key"] == "ship")
             self.assertEqual(ship["data"]["ships"][0]["state"], state)
             self.assertTrue(any(say in t for t in self.texts(snap, "ship", 760, 360)), state)
+
+    def test_the_ship_card_and_all_mode_footers_run_inside_their_card_at_every_size(self):  # T-8009
+        """CTX recorded only each text and its px, so a footer could run past its card and no test failed. Every text
+        the SHIP card draws, alone and in All mode (its footer names the pushes not drawn), base and live, must start
+        and end inside the card, at a phone's and a desktop's size, with long subjects and project names."""
+        node = shutil.which("node") or self.skipTest("no node to run the page's drawers")
+        typical = json.loads(read_text(os.path.join(FIX, "snap-5.json")))
+        b = typical["board"]
+        long = "fix: " + "a very long commit subject that keeps going " * 6
+        one = dict(typical, board=dict(b, ship=dict(b["ship"], subject=long, unshipped=12)))
+        many = self.all_snap(ships=[dict(b["ship"], project=f"project-with-a-long-name-{i}", subject=long, unshipped=3)
+                                    for i in range(9)])
+        src = os.path.join(self.tmp, "over.json")
+        with open(src, "w") as f:
+            json.dump([[[one, []], [many, []]], ["ship"]], f)
+        out = subprocess.run([node, "-e", OVER, os.path.join(WEB, "board.js"), src], capture_output=True, text=True,
+                             timeout=60)
+        self.assertEqual(out.returncode, 0, out.stderr[-2000:])
+        self.assertEqual(json.loads(out.stdout), [], "a footer runs past its card")
 
     def test_the_new_pictures_never_draw_text_under_nine_px(self):  # review: 7.5-8 px labels were hard to read
         node = shutil.which("node") or self.skipTest("no node to run the page's drawers")

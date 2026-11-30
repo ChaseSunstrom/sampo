@@ -37,6 +37,7 @@ SIZE = (1280, 800)
 MAX_FRAMES, MIN_EVERY, MAX_EVERY = 60, 10, 10000
 MAX_WIDTH, MAX_VIEWS = 10000, 12  # --width: a viewport's width, and how many of them one run shoots per page
 MAX_HEIGHT, MAX_FULL = 10000, 16384  # --height: a viewport's height; --full: the tallest page shot, in css px
+FULL_ROUNDS = 8  # --full: measures until the page's layout fits the viewport it is shot in (T-8008; 2 at most in practice)
 LOAD_S, CALL_S, SETTLE_S = 30, 30, 0.5
 FONTS_S = 10  # the fonts check: its own 5 s wait plus the walk; a slow page leaves fonts unchecked, not the run hung
 NOISY = 0.05  # a baseline floor over this share of the page's pixels: an animated baseline, a loose pass line
@@ -275,24 +276,61 @@ class Browser:
     def png(self):
         return base64.b64decode(self.call("Page.captureScreenshot", self.sid, format="png")["data"])
 
-    def full(self):
-        """(png, note) of the whole page, not the viewport (T-6029): its content height from Page.getLayoutMetrics,
-        at least the viewport's and at most MAX_FULL css px (the pure-Python decoder's side and pixel caps, one
-        texture's height), captured beyond the viewport at the viewport's width. The note says when it was cut.
-        RuntimeError when the browser gives no content size."""
+    def _content_height(self):
+        """The page's content height in css px at the viewport now set (Page.getLayoutMetrics); RuntimeError when
+        the browser gives none."""
         m = self.call("Page.getLayoutMetrics", self.sid)
         tall = (m.get("cssContentSize") or m.get("contentSize") or {}).get("height")
         if isinstance(tall, bool) or not isinstance(tall, (int, float)) or not tall > 0:
             raise RuntimeError("Page.getLayoutMetrics gave no content size")
+        return math.ceil(tall)  # a fractional height rounds up: never a pixel cut off
+
+    def full(self):
+        """(png, note) of the whole page, not the viewport (T-6029): its content height from Page.getLayoutMetrics,
+        at least the viewport's and at most MAX_FULL css px (the pure-Python decoder's side and pixel caps, one
+        texture's height). The note says when it was cut.
+
+        T-8008: a page whose heights follow the viewport (vh, the Board's cards) lays out taller once the viewport
+        grows, so a capture beyond the viewport cut its bottom off. The viewport is therefore set to the height it is
+        shot at first, the page is measured there, and the measure repeats until the layout fits the viewport it is
+        captured in; the viewport is then set back. RuntimeError when the browser gives no content size."""
         width, vh = self.size
-        tall = max(math.ceil(tall), vh)  # a fractional height rounds up: never a pixel cut off
         dpr = max(1, math.ceil(self.scale))
         cap = max(1, min(MAX_FULL, simg.MAX_SIDE // dpr, simg.MAX_PIXELS // (width * dpr * dpr)))
-        note = None if tall <= cap else (f"the page is {tall} px tall; --full shot its first {cap} px "
-                                         f"(at most {MAX_FULL}, and {simg.MAX_PIXELS >> 20} M pixels)")
-        data = self.call("Page.captureScreenshot", self.sid, format="png", captureBeyondViewport=True,
-                         clip={"x": 0, "y": 0, "width": width, "height": min(tall, cap), "scale": 1})["data"]
-        return base64.b64decode(data), note
+        h = applied = vh
+        tall, settled = None, False
+        try:
+            for _ in range(FULL_ROUNDS):
+                if h != applied:
+                    self._viewport(width, h)
+                    applied = h
+                tall = max(self._content_height(), vh)
+                want = min(tall, cap)
+                if want <= h:  # the page as laid out fits the viewport it is measured in
+                    settled = True
+                    break
+                h = want
+            if h != applied:  # the last height it asked for is the viewport it is shot in
+                self._viewport(width, h)
+                applied = h
+            notes = []
+            if tall > cap:
+                notes.append(f"the page is {tall} px tall; --full shot its first {cap} px "
+                             f"(at most {MAX_FULL}, and {simg.MAX_PIXELS >> 20} M pixels)")
+            if not settled:
+                notes.append(f"the page's height follows the viewport and did not settle in {FULL_ROUNDS} measures: "
+                             "its bottom may be cut")
+            # a settled page fits the viewport, so no capture beyond it (which would resize it and lay it out taller)
+            data = self.call("Page.captureScreenshot", self.sid, format="png", captureBeyondViewport=not settled,
+                             clip={"x": 0, "y": 0, "width": width, "height": min(tall, cap), "scale": 1})["data"]
+        finally:
+            if applied != vh:
+                self._viewport(width, vh)
+        return base64.b64decode(data), "; ".join(notes) or None
+
+    def _viewport(self, width, height):
+        self.call("Emulation.setDeviceMetricsOverride", self.sid, width=width, height=height,
+                  deviceScaleFactor=self.scale, mobile=False)
 
     def close(self):
         if self.pid:

@@ -166,6 +166,31 @@ class FullPage(ForemanTestCase):
             [p] = self.shoot("--frames", "0", "--full", *extra)
             self.assertEqual(self.size(p["shots"][0]), want, extra)
 
+    def test_full_keeps_the_bottom_of_a_page_whose_height_follows_the_viewport(self):  # T-8008
+        """The Board's cards are 28vh tall, clamped to 236-330 px: a page 1190 px tall at the 800 px viewport is 1660
+        px once the capture resizes the viewport to fit it. --full measures the page at the size it captures it at,
+        so the green last row (the page's end) is in the PNG and the PNG is the 1660 px that was laid out."""
+        page = os.path.join(self.repo, "vh.html")
+        panels = "".join("<div style='height:clamp(236px,28vh,330px);background:#222'></div>" for _ in range(5))
+        with open(page, "w") as f:
+            f.write("<style>body{margin:0}</style>" + panels + "<div style='height:10px;background:#0f0'></div>")
+        [p] = self.shoot("--frames", "0", "--full", page=page)
+        from sampo import img
+        i = img.load(p["shots"][0])
+        self.assertEqual(i.height, 5 * 330 + 10)
+        last = (i.height - 1) * i.width * 4  # the bottom row's first pixel: the green strip, not a panel cut short
+        self.assertEqual(i.rgba[last:last + 4], bytes((0, 255, 0, 255)))
+
+    def test_full_says_so_when_a_page_never_settles_under_its_viewport(self):  # T-8008, review round 1
+        """A 100vh block with a 10 px strip under it grows by 10 px each time the viewport grows: no height fits it.
+        --full stops after FULL_ROUNDS measures and must say its bottom may be cut, not shoot a stale viewport silently."""
+        page = os.path.join(self.repo, "vh-grow.html")
+        with open(page, "w") as f:
+            f.write("<style>body{margin:0}</style><div style='height:100vh;background:#222'></div>"
+                    "<div style='height:10px;background:#0f0'></div>")
+        [p] = self.shoot("--frames", "0", "--full", page=page)
+        self.assertTrue(any("did not settle" in n for n in p["notes"]), p["notes"])
+
     def test_full_shoots_every_frame_the_poster_and_every_view_whole(self):
         page = os.path.join(self.repo, "spin.html")
         with open(page, "w") as f:
