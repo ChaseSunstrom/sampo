@@ -80,11 +80,10 @@ def _grant(p):
 
 
 def _land_marker():
-    """T-5938: whether the land's marker (core.LAND_SHIP_ENV, or its SAMPO_ mirror) is set; both spellings are taken out of
-    this process's environment either way (a plain `or` popped only the first that was set), so the ship's own test run
-    inherits no claim to the land's standing grant."""
-    got = [os.environ.pop(name, "") for name in (c.LAND_SHIP_ENV, "SAMPO_" + c.LAND_SHIP_ENV.partition("_")[2])]
-    return any(got)
+    """T-5938: whether the land's marker (core.LAND_SHIP_ENV) is set; it is taken out of this process's environment either
+    way, so the ship's own test run inherits no claim to the land's standing grant. core.mirror_env moved any SAMPO_
+    spelling to the FOREMAN_ name at import, so that one name is enough."""
+    return bool(os.environ.pop(c.LAND_SHIP_ENV, ""))
 
 
 def _named_grant(p, tid, land=False):
@@ -1883,11 +1882,9 @@ def ship(p, args):
     # review: read once, then gone from the env: the ship's own test run (os.environ minus GIT_*) runs suites that run
     # `fm ship` in scratch repos, where this sha isn't a commit
     os.environ.pop("FOREMAN_SHIP_AT", None)
-    os.environ.pop("SAMPO_SHIP_AT", None)
     # T-5985: the land's phase file, read once and gone from the env for the same reason: a suite that runs `fm ship` in a
     # scratch repo must not write the land's phases. The replan below (the same args) keeps it.
     from_land = os.environ.pop(PHASE_ENV, None)
-    os.environ.pop("SAMPO_SHIP_PHASE_FILE", None)
     args._phase_file = getattr(args, "_phase_file", None) or from_land
     _phase(args, "prepare")
     at = _git(root, "rev-parse", "--verify", "-q", "--end-of-options", f"{pin or 'HEAD'}^{{commit}}", ok=True).strip()

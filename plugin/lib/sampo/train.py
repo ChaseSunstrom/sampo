@@ -4153,11 +4153,10 @@ def _hms():
 def _ship_env(grant, head=""):
     """The environment of one `sampo ship --task GRANT`, the land's own (detached and in line): the snapshot it pins
     (FOREMAN_SHIP_AT), no test override (T-4289), and T-5938: the marker that says the land runs it, for the standing
-    grant alone. Neither spelling of the marker (FOREMAN_ and its SAMPO_ mirror) comes through from the land's own
-    environment: a task's grant gets none, the standing grant gets the one."""
+    grant alone. The marker does not come through from the land's own environment (core.LAND_SHIP_ENV, the FOREMAN_ name
+    core.mirror_env gives any SAMPO_ spelling at import): a task's grant gets none, the standing grant gets the one."""
     env = dict(os.environ, FOREMAN_SHIP_AT=head) if head else dict(os.environ)
     env.pop(c.LAND_SHIP_ENV, None)
-    env.pop("SAMPO_" + c.LAND_SHIP_ENV.partition("_")[2], None)  # a SAMPO_ name set after import is not mirrored: drop it too
     if grant == c.STANDING_SHIP:  # only the land's own ship may name the standing grant; the marker says so
         env[c.LAND_SHIP_ENV] = "land"
     return c.scrubbed_env(env)

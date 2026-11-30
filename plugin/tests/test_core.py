@@ -2655,32 +2655,43 @@ class SampoEnvNames(unittest.TestCase):  # T-3472 (T-3448), T-6650: mirror_env m
     QUOTED = re.compile(r"""["'](SAMPO_\w+)["']""")
     DEF = re.compile(r"""^\s*(\w+)\s*=\s*["'](SAMPO_\w+)["']""")  # NAME = "SAMPO_X": a constant that names the variable
     WRITE = re.compile(r"""(?:environ|env)\[\s*["']SAMPO_\w+["']\s*\]\s*=[^=]|["']SAMPO_\w+["']\s*:""")  # reaches a child, which mirrors it
-    READ_OF = r"""(?:environ\.get\(|getenv\(|environ\[|\.pop\()\s*%s\b"""  # a constant named as the argument of a read (not a message)
+    READ_OF = r"""(?:environ\.get\(|getenv\(|environ\[|\.pop\()\s*(?:\w+\.)?%s\b"""  # a constant named as the argument of a read, its own or a module's (not a message)
     BUILT = re.compile(r"""["']SAMPO_["']\s*\+""")  # the prefix joined to a name at run time
 
     def test_SAMPO_env_names_read_on_a_line_also_read_the_FOREMAN_name_on_that_line(self):
         # per line, code only (a comment or docstring naming a name does not count): a line that reads a SAMPO_ name, by
         # literal or through a constant, must read its FOREMAN_ twin there, or go through core.env_get
         lib = os.path.dirname(os.path.abspath(c.__file__))
-        bad = []
+        files = {}
         for fn in sorted(os.listdir(lib)):
-            if not fn.endswith(".py") or fn == "core.py":
+            if fn.endswith(".py"):
+                with open(os.path.join(lib, fn), encoding="utf-8") as f:
+                    files[fn] = f.read().splitlines()
+        consts = {}  # NAME -> the SAMPO_ values it is set to, in every lib module (core's too): a read through NAME reads them
+        for lines in files.values():
+            for x in lines:
+                m = self.DEF.match(x)
+                if m:
+                    consts.setdefault(m.group(1), set()).add(m.group(2))
+        bad = []
+        for fn, lines in files.items():
+            if fn == "core.py":
                 continue
-            with open(os.path.join(lib, fn), encoding="utf-8") as f:
-                lines = f.read().splitlines()
-            consts = {m.group(1): m.group(2) for m in (self.DEF.match(x) for x in lines) if m}
             for n, raw in enumerate(lines, 1):
                 code = raw.split("#", 1)[0]
-                # a pop is a scrub (a SAMPO_ name set after import is not mirrored, so it is dropped by its own name), not a read
-                if self.DEF.match(code) or self.WRITE.search(code) or "FOREMAN_" in code or "env_get(" in code or ".pop(" in code:
+                if self.DEF.match(code) or self.WRITE.search(code) or "env_get(" in code:
                     continue
+                # a pop is a read too: the scrubs are gone (mirror_env moves the SAMPO_ name to FOREMAN_ at import)
                 names = [m.group(1) for m in self.QUOTED.finditer(code)]
-                names += [v for k, v in consts.items() if re.search(self.READ_OF % re.escape(k), code)]
-                if self.BUILT.search(code):  # "SAMPO_" + name: the name is built, so it can't be checked; a read of it is a miss
-                    names.append("SAMPO_ + ...")
-                if names:
-                    bad.append(f"{fn}:{n}: {names[0]} is read here without its FOREMAN_ twin")
-        self.assertEqual(bad, [], "after `import sampo.core` the SAMPO_ name is gone from os.environ")
+                names += [v for k, vs in consts.items() if re.search(self.READ_OF % re.escape(k), code) for v in sorted(vs)]
+                for name in names:  # the twin is the literal FOREMAN_ name on this line, or the "FOREMAN_" + prefix form
+                    twin = "FOREMAN_" + name[len("SAMPO_"):]
+                    if re.search(r"""["']%s["']""" % re.escape(twin), code) or re.search(r"""["']FOREMAN_["']\s*\+""", code):
+                        continue
+                    bad.append(f"{fn}:{n}: {name} is read here without its FOREMAN_ twin")
+                if self.BUILT.search(code) and not re.search(r"""["']FOREMAN_["']\s*\+""", code):  # a built name can't be checked; its FOREMAN_ twin must be built beside it
+                    bad.append(f"{fn}:{n}: SAMPO_ + ... is read here without its FOREMAN_ twin")
+        self.assertEqual(bad, [],"after `import sampo.core` the SAMPO_ name is gone from os.environ")
 
     def test_the_pilot_switch_read_through_its_constant_takes_the_FOREMAN_name_too(self):  # pilotsig.SWITCH is read by a constant
         from sampo import pilotsig
