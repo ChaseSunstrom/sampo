@@ -16,7 +16,8 @@ SERVE_REPLY = json.dumps({"scope": ["src/app.py"], "verify": ["python3 -m unitte
 
 
 class Starve(SampoTestCase):
-    repo_seed = ("seed", (("src/app.py", "x = 1\n"), ("src/other.py", "y = 2\n")))
+    repo_seed = ("seed", (("src/app.py", "x = 1\n"), ("src/other.py", "y = 2\n"),
+                          ("docs/café.md", "# c\n"), ('docs/a"b.md', "# q\n")))
 
     def setUp(self):
         super().setUp()
@@ -82,6 +83,28 @@ class Starve(SampoTestCase):
         def ask(prompt):
             raise OSError("claude is not installed")
         self.assertIn("no scope", sserve.plan_head(self.p, self.brief(tid), ask=ask))
+
+    def test_a_failed_model_call_is_not_repeated_until_PLAN_RETRY_passes(self):  # T-6880: a failing planner is not re-called per pass
+        tid = self.task("tidy the app", "--tier", "S")
+        calls = []
+
+        def ask(prompt):
+            calls.append(prompt)
+            raise OSError("claude is not installed")
+        sserve._PLAN_FAILS.clear()
+        self.assertIn("no scope", sserve.plan_head(self.p, self.brief(tid), ask=ask))
+        self.assertIn("no scope", sserve.plan_head(self.p, self.brief(tid), ask=ask))
+        self.assertEqual(len(calls), 1, "a failed call is remembered: the next pass does not call the planner again")
+        sserve._PLAN_FAILS[(self.p.root, tid)] -= sserve.PLAN_RETRY  # the failure is PLAN_RETRY old
+        sserve.plan_head(self.p, self.brief(tid), ask=ask)
+        self.assertEqual(len(calls), 2, "after PLAN_RETRY the planner is tried again")
+
+    def test_a_tracked_file_with_quoted_or_non_ASCII_name_is_scoped(self):  # T-6880: ls-files -z, names come raw
+        for name in ("docs/café.md", 'docs/a"b.md'):
+            tid = self.task(f"tidy {name}", "--tier", "S")
+            reply = json.dumps({"scope": [name], "verify": []})
+            self.assertEqual(sserve.plan_head(self.p, self.brief(tid), ask=lambda prompt: reply), "", name)
+            self.assertEqual(self.brief(tid).meta.get("scope"), [name])
 
     def test_a_batch_inherits_its_members_scopes_and_verify_commands(self):
         a = self.task("first", "--tier", "S", "--scope", "src/app.py")

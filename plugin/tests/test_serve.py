@@ -1457,6 +1457,14 @@ class DeadEndResume(LaneResume):
         for bad in ("`", "$", "\"ignore", "\n", "<b>"):
             self.assertNotIn(bad, prompt.split("took this lane back", 1)[1].split("Fix that", 1)[0], bad)
 
+    def test_DeadEndResume_apostrophe_park_reason_keeps_its_apostrophe(self):  # T-7218: the apostrophes stay in the prompt
+        tid, path = self.lane("one")
+        self.mark(tid, path, resolve_reported="cap", run_kept=path,
+                  resume_why="the pilot's findings: the builder's test isn't green")
+        p = c.find_project(self.repo)
+        prompt = sserve._prompt(p, c.find_brief(p, tid))
+        self.assertIn("because the pilot's findings: the builder's test isn't green.", prompt)
+
 
 RELAY = ("changes needed: adversary, edge after 1 fix round (1 fix round spent); marked changes_asked, not accepted: "
          "sampo next names the relay")

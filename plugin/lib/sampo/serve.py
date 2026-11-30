@@ -1177,19 +1177,34 @@ def _written_plan(p, b, entry, known):
     return ""
 
 
+_PLAN_FAILS = {}  # T-6880: {(project root, task id): when its planning call failed}: not called again for PLAN_RETRY seconds
+
+
+def _tracked(p):
+    """T-6880: the tracked files, raw: -z keeps a quoted name (a quote or a control character) whole. '' on a git failure."""
+    return [f for f in c._git(p.root, "ls-files", "-z", timeout=30).split("\0") if f]
+
+
+def _plan_failed_recently(p, tid):
+    return time.time() - _PLAN_FAILS.get((p.root, tid), float("-inf")) < PLAN_RETRY
+
+
 def plan_head(p, b, ask=None):
     """T-6426: the planning pass for the queued task b that a free slot would take. A planned S or M task with no scope
     gets one cheap call (ask(prompt) -> the reply's text; Haiku by default): the tracked files the reply names, which git
     lists, become its scope and its verify commands its plan_verify, so the picker can take it. Returns '' when b has a
     scope now, else the one concrete gap that keeps it off a lane (a big tier, unplanned, no tracked file named, a failed
-    call). A gap writes nothing."""
+    call). A gap writes nothing. T-6880: a failed call is remembered for PLAN_RETRY seconds, so each pass does not re-call."""
     gap = _unplannable(b, p)
     if gap or b.meta.get("scope"):
         return gap
-    tracked = [f for f in c._git(p.root, "ls-files", timeout=30).splitlines() if f]  # "" on a failure: no tracked file
+    if _plan_failed_recently(p, b.id):
+        return f"{b.id}: no scope: the planning pass failed (not retried for {PLAN_RETRY} s)"
+    tracked = _tracked(p)
     try:
         reply = (ask or _haiku_plan)(_plan_prompt([b], tracked, _verify_line(p)))
     except Exception as e:  # noqa: BLE001 - a planner that can't run names the gap; the run goes on
+        _PLAN_FAILS[(p.root, b.id)] = time.time()
         return f"{b.id}: no scope: the planning pass failed ({type(e).__name__})"
     return _written_plan(p, b, _plan_doc(reply), set(tracked))
 
@@ -1411,16 +1426,21 @@ def plan_heads(p, heads, ask=None):
             gaps[b.id] = f"{gap}; fill refused: {refused[b.id]}" if b.id in refused else gap  # T-7372: the reason, once
         elif b.meta.get("scope"):
             gaps[b.id] = ""
+        elif _plan_failed_recently(p, b.id):  # T-6880: its last call failed; not re-called for PLAN_RETRY seconds
+            gaps[b.id] = f"{b.id}: no scope: the planning pass failed (not retried for {PLAN_RETRY} s)"
         else:
             todo.append(b)
     if not todo:
         return gaps
-    tracked = [f for f in c._git(p.root, "ls-files", timeout=30).splitlines() if f]
+    tracked = _tracked(p)
     try:
         reply = (ask or (lambda prompt: _haiku_plan(prompt, PLAN_MANY_SYSTEM)))(_plan_prompt(todo, tracked,
                                                                                             _verify_line(p)))
     except Exception as e:  # noqa: BLE001 - a planner that can't run names the head's gap; the run goes on
         # only the head is named: the others were never tried, so the pool must not skip them
+        now = time.time()
+        for b in todo:  # T-6880: the call was made for these, so none is re-called for PLAN_RETRY seconds
+            _PLAN_FAILS[(p.root, b.id)] = now
         gaps[heads[0].id] = f"{heads[0].id}: no scope: the planning pass failed ({type(e).__name__})"
         return gaps
     plans = _plan_doc(reply).get("plans")
@@ -1851,6 +1871,18 @@ def _clear_return(p, b):
     return True
 
 
+def _clear_resume_why(p, tid):
+    """T-7137: the resumed builder's prompt carries its park reason, so the brief drops it before the session starts:
+    a later pass or prompt must not carry a stale reason. False when the project lock is busy: the task keeps its
+    place and the pool asks again, with its reason still on the brief (as _clear_return does)."""
+    from sampo import cli
+    try:
+        cli.mutate(p, tid, lambda x: x.meta.pop("resume_why", None), None)
+    except c.LockTimeout:
+        return False
+    return True
+
+
 HANDOFF_NAME = "run.handoff.json"  # T-7360: what a re-exec'd `fm run` takes over, in the project's state dir
 HANDOFF_MAX_S = 600  # a handoff older than this belongs to a run that is gone: ignored
 CODE_CHECK_S = 30  # T-7360: with sessions live, the pool's wait ends at least this often to look for changed code
@@ -2129,6 +2161,8 @@ def _run_pool(p, args, models, log, skip, told, fit, n, left, fails=0):
                 except (OSError, subprocess.SubprocessError) as e:
                     print(f"fm run: couldn't block {b.id}: {e}", file=sys.stderr)
                 return True
+        if b.meta.get("resume_why") and not _clear_resume_why(p, b.id):  # T-7137: cleared before the launch (its prompt
+            return False  # is built from b in memory), so a busy lock never leaves a stale reason for the next prompt
         out = tempfile.TemporaryFile("w+", errors="replace")
         try:
             proc = subprocess.Popen(_session_cmd(p, b, args, _routed(p, b, models, args)), cwd=path, stdout=out,
@@ -2666,6 +2700,11 @@ def _prompt(p, b):
         # T-7203: an apostrophe stays: the prompt is one argv item (no shell), and the pilot's prose reads "builder's"
         why = re.sub(r"[\x00-\x1f\"`$<>\\{}\[\]|;&]", " ", str(b.meta["resume_why"]))[:600]
         again += f" The queue runner took this lane back because {why}. Fix that in this lane, commit, and finish the task again."
+    verify = b.meta.get("plan_verify")  # T-6880: the planning pass's verify commands reach the builder, not only a batch head
+    cmds = [re.sub(r"[\x00-\x1f\"`]", " ", str(x)).strip()[:200] for x in (verify if isinstance(verify, list) else [])]
+    cmds = [x for x in cmds if x][:3]
+    if cmds:
+        again += f" The planning pass's verify commands for this task: {'; '.join(cmds)}."
     return (f"Sampo worker (fm run): work task {b.id} (titled \"{title}\") until it is done, following the Sampo rules.{again} "
             f"Autonomy is full: never ask; decide with your default and record it (fm decide). If it can't be "
             f"finished, record why with fm task block {b.id} \"<why>\". Next: {nxt}")
