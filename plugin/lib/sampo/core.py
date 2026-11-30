@@ -9357,6 +9357,28 @@ def andons(briefs):
     return out
 
 
+ANDON_STALL_S = 2 * 3600  # T-7222: an andon this long with no answer is a stall: sampo next leads with it and says so
+
+
+def andon_stalls(briefs):
+    """T-7222: [(task id, hours, the andon's first line)] for open tasks whose lane's ANDON.md was written more than
+    ANDON_STALL_S ago (a regular file, as andon_first reads it). Only the file's age is read: no file is opened."""
+    import stat
+    out = []
+    for b in briefs:
+        lane = b.meta.get("lane")
+        if not lane or b.status in CLOSED:
+            continue
+        try:
+            st = os.lstat(os.path.join(lane, "ANDON.md"))
+        except OSError:
+            continue
+        age = time.time() - st.st_mtime
+        if stat.S_ISREG(st.st_mode) and age >= ANDON_STALL_S and (first := andon_first(lane)) is not None:
+            out.append((b.id, age / 3600, first))
+    return out
+
+
 def repeat_andons(p):
     """T-6180: today's urgent andons for a failure that repeated (pilotsig.repeat_check raised one per reason per day):
     their texts, newest last. One ledger tail read, no subprocess: sampo next asks it."""
@@ -9679,10 +9701,18 @@ def next_for(p, briefs=None, checks=True, concerns=None):
     if recovery:  # T-5735: a parked pipeline lane leads whatever is under way: every fix behind it waits on it
         action = recovery + " · " + action if idle_now or recovery.startswith(slanes.PIPELINE_LEAD) else action + " · " + recovery
     raised = andons(briefs)  # T-0648: a lane stopped to ask
-    if raised:
-        tid, text = raised[0]
+    stalls = andon_stalls(briefs)  # T-7222: one that sat unanswered past the bound leads, and says it is a stall
+    if stalls:
+        tid, hours, text = stalls[0]
+        action += (f" · STALLED andon from {tid}'s lane ({hours:.1f} h with no action): answer it now (sampo bus send, or "
+                   f"edit its brief), then delete its ANDON.md: {text[:160]}"
+                   + (f"; {len(stalls) - 1} more" if len(stalls) > 1 else ""))
+    stalled = {s[0] for s in stalls}
+    fresh = [r for r in raised if r[0] not in stalled]  # T-8276 review: a stall never hides a fresh andon
+    if fresh:
+        tid, text = fresh[0]
         action += (f" · andon from {tid}'s lane: {text[:160]} — answer it (sampo bus send, or edit its brief), then delete "
-                   f"its ANDON.md" + (f"; {len(raised) - 1} more" if len(raised) > 1 else ""))
+                   f"its ANDON.md" + (f"; {len(fresh) - 1} more" if len(fresh) > 1 else ""))
     try:  # T-6180: a failure that repeated today rides along, urgent, until it is fixed
         rep = repeat_andons(p)
     except Exception:

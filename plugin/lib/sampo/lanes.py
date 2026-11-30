@@ -1140,10 +1140,16 @@ def _new_lane(p, b, main, branch, spike=False):
     return path, pruned
 
 
+DRY_ALLOWED = ("rm", "pilot", "list", "stats")  # T-6879: --dry is only a preview (rm, pilot's plan) or a read; every other verb
+# changes state or runs something, so a --dry that the verb ignored would act on the lane it was meant to preview (max and mode wrote, T-8276 review)
+
+
 def cmd_lane(args):
     from sampo import cli
     p = cli.resolve(args)
     main = c.main_worktree(p.root) or p.root  # from inside a lane: its main checkout
+    if getattr(args, "dry", False) and args.action not in DRY_ALLOWED:  # T-6879: refused, never run as if --dry were not given
+        raise c.PolicyError(f"sampo lane {args.action} has no --dry: nothing was run (drop --dry to run it)")
     if args.action == "start":  # T-3958
         return start(p, args)
     if args.action == "max":  # T-1089: how many builders may be out at once
@@ -1425,6 +1431,15 @@ def cmd_lane(args):
     if why and p.lane:  # like --unverified: a builder can't judge its own work
         raise c.PolicyError("--why is for the main thread: a builder can't drop its own work")
     drop = {"why": why, "check": _last_refusal(p, b.id)} if why else None  # T-1823: the redo's brief starts from it
+    if getattr(args, "dry", False):  # T-6879: --dry previews and acts on nothing: the folder, the branch and the record stay
+        lane = b.meta.get("lane")
+        if lane and drop is None and _done_unmerged(main, b, lane):  # T-6970 review: the preview says what remove() does
+            text = (f"{b.id}: would refuse: it is done and its lane {lane} holds work not in main (--dry: nothing removed; "
+                    "land it, or drop it with --why)")
+        else:
+            text = (f"{b.id}: would remove lane {lane} (its branch too, if merged; --dry: nothing removed; its refusals run "
+                    "without --dry)" if lane else f"{b.id}: would free its builder slot (--dry: nothing changed)")
+        return cli.out(args, {"id": b.id, "path": lane or None, "dry": True}, text)
     if not b.meta.get("lane"):
         if b.meta.get("builder"):  # briefed, never launched (or its worktree went): the slot comes back
             def free(x):
@@ -11042,6 +11057,22 @@ def close_lane(p, b):
     return f"{b.id}: lane {path} removed (its branch is merged)" + (f"; {text}" if text else "")
 
 
+def _done_unmerged(main, b, path):
+    """T-6970: a done task whose lane's HEAD is not in main's HEAD: remove() refuses it unless dropped with --why."""
+    if b.status != "done" or not os.path.isdir(path):
+        return False
+    tip = _git(path, "rev-parse", "HEAD").stdout.strip()
+    if not tip:
+        return False
+    if not _git(main, "merge-base", "--is-ancestor", tip, "HEAD").returncode:
+        return False  # the lane's HEAD is in main: landed as is
+    # T-6970 review: a squash lands the same change under a new id; git cherry matches it by patch-id
+    cherry = _git(main, "cherry", "HEAD", tip)
+    if cherry.returncode:
+        return True  # cannot tell: keep the lane
+    return any(line.startswith("+") for line in cherry.stdout.splitlines())  # "-": its patch is in main already
+
+
 def remove(p, b, main, drop=None, keep=False, ended=None):
     """fm lane rm (and fm tidy --apply, T-0186): the lane's folder, its registration and its branch if merged; never
     uncommitted or ignored files (PolicyError). (path, the branches kept because they aren't merged). drop (T-1823,
@@ -11057,7 +11088,11 @@ def remove(p, b, main, drop=None, keep=False, ended=None):
     # harness-named branch) — never one it was switched to since, and never a default branch
     branches = [x for x in dict.fromkeys([f"foreman/{b.id}", b.meta.get("lane_branch")])
                 if x and x not in fmguard.DEFAULT_BRANCHES]
-    conflict = os.path.join(p.dir, "audits", f"{b.id}.conflict.md")
+    if drop is None and _done_unmerged(main, b, path):  # T-6970, T-7472: a done task's unmerged work stays
+        raise c.PolicyError(f"{b.id} is done but its lane's branch isn't merged: land the work (sampo lane merge "
+                            f"{b.id}) or reopen the task (sampo task set {b.id} status=planned); "
+                            f"sampo lane rm {b.id} --why \"<reason>\" drops the work and keeps its branch")
+    conflict =os.path.join(p.dir, "audits", f"{b.id}.conflict.md")
     if os.path.isdir(path) and os.path.exists(conflict) and b.status not in c.CLOSED:  # T-1136
         tip = _git(path, "rev-parse", "HEAD").stdout.strip()
         if tip and _git(main, "merge-base", "--is-ancestor", tip, "HEAD").returncode:

@@ -2084,8 +2084,8 @@ def _run_pool(p, args, models, log, skip, told, fit, n, left, fails=0):
     stall_s = getattr(args, "stall", 20) * 60
     serving = bool(c.read_meta(p).get("serve"))
 
-    def watch(proc, path, deadline):
-        code, why = _watch(proc, path, deadline, stall_s)
+    def watch(proc, path, deadline, tid):
+        code, why = _watch(proc, path, deadline, stall_s, landed=lambda: _task_done_idle(p, tid, path))
         if code is None:
             _stop(proc, signal)  # the whole process group: tools the session started go too
         return code, why
@@ -2141,7 +2141,7 @@ def _run_pool(p, args, models, log, skip, told, fit, n, left, fails=0):
             raise
         t0 = time.monotonic()
         ph(b.id)["wait"] = t0 - first_seen.get(b.id, t0)  # T-6434: from its first turn as the head to its session
-        live[watch_pool.submit(watch, proc, path, t0 + args.timeout * 60)] = (b, path, proc, out, t0)
+        live[watch_pool.submit(watch, proc, path, t0 + args.timeout * 60, b.id)] = (b, path, proc, out, t0)
         return True
 
     def ended(b, path, proc, out, t0, code, why):
@@ -2155,6 +2155,8 @@ def _run_pool(p, args, models, log, skip, told, fit, n, left, fails=0):
             sys.exit(STOPPED_EXIT)
         if why == "stalled":  # T-0447
             c.log_event(p, "run_stalled", task=tid, data={"minutes": args.stall, "lane": path})
+        if why == "landed":  # T-8037: stopped by the look (its task closed with an idle lane); its slot is free now
+            c.log_event(p, "run_landed", task=tid, data={"lane": path})
         out.seek(0)
         text = out.read()
         out.close()
@@ -2262,7 +2264,7 @@ def _run_pool(p, args, models, log, skip, told, fit, n, left, fails=0):
             _stop(proc, signal)
             out.close()
             continue
-        live[watch_pool.submit(watch, proc, h["path"], h["t0"] + args.timeout * 60)] = (b, h["path"], proc, out, h["t0"])
+        live[watch_pool.submit(watch, proc, h["path"], h["t0"] + args.timeout * 60, b.id)] = (b, h["path"], proc, out, h["t0"])
     pin0 = _pin_sha()  # T-7360: a control pin that moves while this run goes on is a reason to re-exec too
     retry_at = 0.0  # T-7360: a refused re-exec is asked again after CODE_CHECK_S, not every wake
     base = getattr(args, "max", left) - left  # the tasks this run's earlier images finished: a handoff carries the total
@@ -2450,9 +2452,20 @@ def _transcript_mark(cwd, since):
     return newest if newest >= since else None
 
 
-def _watch(proc, cwd, deadline, stall_s):
+def _task_done_idle(p, tid, path):
+    """T-8037: the task landed or was closed and its lane holds no work: its worker has nothing left to do and keeps a
+    slot (T-7922 ran on after it landed). A closed task whose lane still holds work is left to its session."""
+    try:
+        b = c.find_brief(p, tid)
+    except (OSError, c.CorruptState):  # T-8037 review: an unreadable brief is not "done"; the look retries and the worker keeps its slot
+        return False
+    return b is not None and b.status in c.CLOSED and not _lane_has_work(p, path)
+
+
+def _watch(proc, cwd, deadline, stall_s, landed=None):
     """(exit code, None) when the session ends; (None, "timeout") at the deadline (monotonic); (None, "stalled") once
-    its transcript stops moving for stall_s seconds; (None, "paused") within 2 s of fm pause --now (T-1821)."""
+    its transcript stops moving for stall_s seconds; (None, "paused") within 2 s of fm pause --now (T-1821);
+    (None, "landed") once landed() is true at a look (T-8037: its task landed or closed while the session ran on)."""
     since, mark, moved, looked = time.time() - 1, None, time.monotonic(), 0.0
     poll = max(0.5, min(30.0, stall_s / 3))
     while True:
@@ -2468,6 +2481,8 @@ def _watch(proc, cwd, deadline, stall_s):
         if now - looked < poll:
             continue
         looked = now
+        if landed is not None and landed():  # T-8037: the look's one brief read; the caller stops the group
+            return None, "landed"
         m = _transcript_mark(cwd, since)
         if m is not None and m != mark:
             mark, moved = m, now
@@ -2484,9 +2499,12 @@ def _lane_has_work(p, path):
     """Anything uncommitted in the lane, or commits on it the main checkout's HEAD doesn't have (then it is kept)."""
     git = lambda root, *a: subprocess.run(["git", "-C", root, *a], capture_output=True, text=True, timeout=60)
     try:
-        head = git(p.root, "rev-parse", "HEAD").stdout.strip()
-        return bool(git(path, "status", "--porcelain").stdout.strip()
-                    or git(path, "log", "--oneline", f"{head}..HEAD").stdout.strip())
+        runs = [git(p.root, "rev-parse", "HEAD"), git(path, "status", "--porcelain")]
+        if any(r.returncode for r in runs):  # T-8037 review: git that cannot read says nothing, so it is not "no work"
+            return True
+        head = runs[0].stdout.strip()
+        log = git(path, "log", "--oneline", f"{head}..HEAD")
+        return log.returncode != 0 or bool(runs[1].stdout.strip() or log.stdout.strip())
     except (OSError, subprocess.SubprocessError):
         return True
 

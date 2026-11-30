@@ -648,13 +648,14 @@ class Lanes(ForemanTestCase):
             f.write("y = 1\n")
         self.fm("task", "drop", dropped, "not needed")
         self.assertIn(f"stale_lane: {done}", self.fm("tidy", env=home).stdout)
-        self.fm("tidy", "--apply", env=home)
-        self.assertFalse(os.path.isdir(path))
+        swept = self.fm("tidy", "--apply", env=home).stdout
+        self.assertTrue(os.path.isdir(path), "T-6970: a done task's unmerged work is kept, not swept")
+        self.assertIn("isn't merged", swept, "tidy says why it kept the lane")
         self.assertTrue(os.path.isdir(kept), "uncommitted work is never discarded")
         self.assertIn(f"foreman/{done}", self.git("branch", "--list", "foreman/T-*"), "not merged yet: kept")
         self.git("merge", "-q", f"foreman/{done}")
-        self.assertIn(f"merged_lane_branch: foreman/{done}", self.fm("tidy", env=home).stdout)
-        self.fm("tidy", "--apply", env=home)
+        self.fm("tidy", "--apply", env=home)  # its work is in main now: the lane goes, then its merged branch
+        self.assertFalse(os.path.isdir(path))
         self.assertNotIn(f"foreman/{done}", self.git("branch", "--list", "foreman/T-*"))
 
     def test_conflict_brief_resolves_from_where_the_main_session_stands(self):
@@ -6313,6 +6314,349 @@ class LaneRm(ForemanTestCase):
         self.assertIn("\\x1b", out, "the name is shown escaped")
         self.assertIn("that removing it would delete", out, "the refusal reads as a sentence, with its space")
         self.assertTrue(os.path.isfile(os.path.join(path, "build", "k\x1b[2J.key")), "the secret is kept")
+
+
+class LaneRmDry(ForemanTestCase):  # T-6879: `lane rm ID --dry` previews the removal and acts on nothing
+    def test_dry_removes_nothing_and_says_so(self):
+        self.fm("init")
+        self.tid = first(self.fm("task", "new", "Lane work", "--type", "FEATURE", "--tier", "S",
+                                "--ac", "ok :: true", "--step", "s", "--json").stdout)["id"]
+        path = json.loads(self.fm("lane", "new", self.tid, "--json").stdout)["path"]
+        r = self.fm("lane", "rm", self.tid, "--dry", check=False)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("nothing removed", r.stdout + r.stderr)
+        self.assertTrue(os.path.isdir(path), "the lane folder is still there")
+        branch = subprocess.run(["git", "-C", self.repo, "branch", "--list", f"foreman/{self.tid}"],
+                                capture_output=True, text=True).stdout.strip()
+        self.assertTrue(branch, "the lane's branch is still there")
+        self.assertEqual(c.find_brief(c.find_project(self.repo), self.tid).meta.get("lane"), path, "the lane is still recorded")
+        self.fm("lane", "rm", self.tid)  # without --dry the same verb still removes it
+        self.assertFalse(os.path.exists(path))
+
+    def test_dry_on_a_verb_that_changes_state_is_refused(self):  # T-6879: a --dry the verb would ignore is no preview
+        self.fm("init")
+        self.tid = first(self.fm("task", "new", "Lane work", "--type", "FEATURE", "--tier", "S",
+                                "--ac", "ok :: true", "--step", "s", "--json").stdout)["id"]
+        path = json.loads(self.fm("lane", "new", self.tid, "--json").stdout)["path"]
+        r = self.fm("lane", "recover", self.tid, "--dry", check=False)
+        self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("has no --dry", r.stdout + r.stderr)
+        self.assertTrue(os.path.isdir(path))
+
+    def test_dry_says_a_done_unmerged_lane_would_be_refused(self):  # T-6970 review: the preview matches what rm does
+        self.fm("init")
+        self.tid = first(self.fm("task", "new", "Lane work", "--type", "FEATURE", "--tier", "S",
+                                "--ac", "ok :: true", "--step", "s", "--json").stdout)["id"]
+        path = json.loads(self.fm("lane", "new", self.tid, "--json").stdout)["path"]
+        with open(os.path.join(path, "work.txt"), "w") as f:  # an unmerged commit in the lane
+            f.write("work\n")
+        subprocess.run(["git", "-C", path, "add", "work.txt"], check=True)
+        subprocess.run(["git", "-C", path, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "work"], check=True)
+        p = c.find_project(self.repo)
+        b = c.find_brief(p, self.tid)
+        b.meta["status"] = "done"
+        c.save_brief(p, b)
+        r = self.fm("lane", "rm", self.tid, "--dry", check=False)
+        self.assertIn("would refuse", r.stdout + r.stderr)
+        self.assertNotIn("would remove", r.stdout + r.stderr)
+        self.assertNotEqual(self.fm("lane", "rm", self.tid, check=False).returncode, 0, "the real rm refuses it too")
+        self.assertTrue(os.path.isdir(path), "the unmerged work is still there")
+
+    def test_dry_on_max_and_mode_writes_nothing_and_is_refused(self):  # T-6879: every verb but rm's preview refuses --dry
+        self.fm("init")
+        before = self.fm("lane", "max", "--json").stdout
+        for verb in (["max", "3"], ["mode", "live"], ["brief", "T-0001"], ["verify", "T-0001"]):
+            r = self.fm("lane", *verb, "--dry", check=False)
+            self.assertNotEqual(r.returncode, 0, f"{verb}: {r.stdout + r.stderr}")
+            self.assertIn("has no --dry", r.stdout + r.stderr, verb)
+        self.assertEqual(self.fm("lane", "max", "--json").stdout, before, "max was not written")
+
+
+class AndonStall(_LaneRepo):  # T-7222: an andon nobody answers for hours is a stall: sampo next names it and leads with it
+    def write_andon(self, path, hours):
+        note = os.path.join(path, "ANDON.md")
+        with open(note, "w") as f:
+            f.write("Which port?\nassume 80\n")
+        when = time.time() - hours * 3600
+        os.utime(note, (when, when))
+
+    def test_an_andon_that_sat_for_hours_is_a_stall_and_next_says_so(self):
+        path = self.lane("x = 1\n")
+        self.write_andon(path, hours=3)
+        briefs = c.load_briefs(c.find_project(self.repo))
+        stalls = c.andon_stalls(briefs)
+        self.assertEqual([x[0] for x in stalls], ["T-0001"])
+        self.assertGreaterEqual(stalls[0][1], 2.9)
+        out = self.fm("next").stdout
+        self.assertIn("STALLED andon from T-0001", out)
+        self.assertIn("Which port?", out)
+
+    def test_a_stalled_andon_does_not_hide_a_fresh_one_from_next(self):  # T-7222 review: both are the lead's to see
+        path = self.lane("x = 1\n")
+        self.write_andon(path, hours=3)
+        fresh = json.loads(self.fm("task", "new", "Other lane", "--type", "FEATURE", "--tier", "S", "--ac", "ok :: true",
+                                   "--step", "s", "--json").stdout)["id"]
+        other = json.loads(self.fm("lane", "new", fresh, "--json").stdout)["path"]
+        with open(os.path.join(other, "ANDON.md"), "w") as f:
+            f.write("Which dir?\nassume /srv\n")
+        out = self.fm("next").stdout
+        self.assertIn("STALLED andon from T-0001", out)
+        self.assertIn(f"andon from {fresh}", out, "the fresh andon still leads its own line")
+
+    def test_a_fresh_andon_is_not_a_stall(self):
+        path = self.lane("x = 1\n")
+        self.write_andon(path, hours=0.1)
+        briefs = c.load_briefs(c.find_project(self.repo))
+        self.assertEqual(c.andon_stalls(briefs), [])
+        self.assertEqual(c.andons(briefs), [("T-0001", "Which port?")])
+        self.assertNotIn("STALLED", self.fm("next").stdout)
+
+
+class LaneBranchMissing(ForemanTestCase):  # T-7765 / T-8024: a lane task with no lane_branch on record still runs in its lane
+    def setUp(self):
+        super().setUp()
+        self.fm("init")
+        self.tid = json.loads(self.fm("task", "new", "Lane work", "--type", "FEATURE", "--tier", "S",
+                                      "--ac", "ok :: true", "--step", "s", "--json").stdout)["id"]
+        self.path = json.loads(self.fm("lane", "new", self.tid, "--json").stdout)["path"]
+        with open(os.path.join(self.path, "work.txt"), "w") as f:  # an unmerged commit: the lane's branch is not in main
+            f.write("work\n")
+        subprocess.run(["git", "-C", self.path, "add", "work.txt"], check=True)
+        subprocess.run(["git", "-C", self.path, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "work"],
+                       check=True)
+        self.p = c.find_project(self.repo)
+        slanes_cli.mutate(self.p, self.tid, lambda x: x.meta.pop("lane_branch", None), "task_set", {})
+
+    def test_the_lane_is_still_the_task_root_from_main(self):
+        b = c.find_brief(self.p, self.tid)
+        self.assertEqual(os.path.realpath(slanes_cli.task_root(self.p, b)), os.path.realpath(self.path))
+
+    def test_a_lane_whose_branch_is_not_checked_out_says_the_run_went_to_main(self):
+        subprocess.run(["git", "-C", self.path, "checkout", "-q", "--detach"], check=True)
+        r = self.fm("task", "evidence", self.tid, "--step", "1", "--run", "true", check=False)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("not used", r.stdout, "a run that skips the recorded lane says so (T-7765)")
+        self.assertIn(self.path, r.stdout)
+        self.assertNotIn("ran in lane", r.stdout)
+
+    def test_a_run_whose_lane_folder_is_gone_says_so(self):  # T-7765 review: not "merged or not checked out" for a folder gone
+        import shutil
+        shutil.rmtree(self.path)
+        r = self.fm("task", "evidence", self.tid, "--step", "1", "--run", "true", check=False)
+        self.assertIn("is gone", r.stdout, "a vanished lane folder is named as gone (T-7765)")
+        self.assertNotIn("merged here", r.stdout)
+
+    def test_prove_and_check_evidence_from_main_say_the_lane_is_not_used(self):  # T-7765 review: every run path says so
+        subprocess.run(["git", "-C", self.path, "checkout", "-q", "--detach"], check=True)
+        r = self.fm("task", "prove", self.tid, "--run", "true", check=False)
+        self.assertIn("not used", r.stdout, "task prove from main says the lane was not used (T-7765)")
+        self.fm("check", "add", "true")
+        self.fm("check", "--evidence", self.tid, "--step", "1", check=False)
+        recorded = " ".join(ln for ln in c.find_brief(self.p, self.tid).evidence() if "sampo check" in ln)
+        self.assertIn("not used", recorded, "check --evidence from main records that the lane was not used (T-7765)")
+
+
+class TaskRootLaneBranch(ForemanTestCase):  # T-8024: lane new records the lane's branch; task_root reads the lane by it
+    def test_lane_new_records_the_branch_and_task_root_is_the_lane_from_main(self):
+        self.fm("init")
+        tid = json.loads(self.fm("task", "new", "Lane work", "--type", "FEATURE", "--tier", "S",
+                                 "--ac", "ok :: true", "--step", "s", "--json").stdout)["id"]
+        path = json.loads(self.fm("lane", "new", tid, "--json").stdout)["path"]
+        with open(os.path.join(path, "work.txt"), "w") as f:  # an unmerged commit, so the lane is not yet trunk's
+            f.write("work\n")
+        subprocess.run(["git", "-C", path, "add", "work.txt"], check=True)
+        subprocess.run(["git", "-C", path, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "work"], check=True)
+        p = c.find_project(self.repo)
+        b = c.find_brief(p, tid)
+        self.assertEqual(b.meta.get("lane_branch"), f"foreman/{tid}", "lane new writes the branch it made")
+        self.assertEqual(os.path.realpath(slanes_cli.task_root(p, b)), os.path.realpath(path))
+
+
+class UnmergedLaneRm(ForemanTestCase):  # T-7472: a task closed done with two unmerged commits in its lane keeps both
+    def setUp(self):
+        super().setUp()
+        self.fm("init")
+        self.tid = first(self.fm("task", "new", "Closed in lane", "--type", "FEATURE", "--tier", "S",
+                                "--ac", "ok :: true", "--step", "s", "--json").stdout)["id"]
+        self.path = json.loads(self.fm("lane", "new", self.tid, "--json").stdout)["path"]
+        for n in ("one", "two"):  # T-6570: 2 unmerged commits
+            with open(os.path.join(self.path, f"{n}.txt"), "w") as f:
+                f.write(n + "\n")
+            subprocess.run(["git", "-C", self.path, "add", f"{n}.txt"], check=True)
+            subprocess.run(["git", "-C", self.path, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", n],
+                           check=True)
+        p = c.find_project(self.repo)
+        b = c.find_brief(p, self.tid)
+        b.meta["status"] = "done"
+        c.save_brief(p, b)
+
+    def branch(self):
+        return subprocess.run(["git", "-C", self.repo, "branch", "--list", f"foreman/{self.tid}"],
+                              capture_output=True, text=True).stdout.strip()
+
+    def test_lane_rm_refuses_and_keeps_the_lane_and_its_commits(self):
+        r = self.fm("lane", "rm", self.tid, check=False)
+        self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertTrue(os.path.isdir(self.path), "the lane folder stays")
+        self.assertTrue(self.branch(), "the branch with its two commits stays")
+
+    def test_tidy_apply_keeps_the_lane_and_reports_it_for_a_person(self):
+        home = {"HOME": self.tmp}  # tidy's global checks stay off the real ~/.claude
+        out = self.fm("tidy", "--apply", env=home, check=False)
+        self.assertIn("isn't merged", out.stdout + out.stderr)
+        self.assertTrue(os.path.isdir(self.path), "the sweep does not take the lane")
+        self.assertTrue(self.branch(), "the sweep does not take the branch")
+
+
+class DoneUnmerged(ForemanTestCase):  # T-6970 / T-7472: a done task whose lane branch never merged keeps its lane
+    def setUp(self):
+        super().setUp()
+        self.fm("init")
+        self.tid = first(self.fm("task", "new", "Lane work", "--type", "FEATURE", "--tier", "S",
+                                "--ac", "ok :: true", "--step", "s", "--json").stdout)["id"]
+        self.path = json.loads(self.fm("lane", "new", self.tid, "--json").stdout)["path"]
+        self.p = c.find_project(self.repo)
+
+    def set_done(self):
+        b = c.find_brief(self.p, self.tid)
+        b.meta["status"] = "done"
+        c.save_brief(self.p, b)
+
+    def branch(self):
+        return subprocess.run(["git", "-C", self.repo, "branch", "--list", f"foreman/{self.tid}"],
+                              capture_output=True, text=True).stdout.strip()
+
+    def commit_in_lane(self):
+        with open(os.path.join(self.path, "work.txt"), "w") as f:
+            f.write("work\n")
+        subprocess.run(["git", "-C", self.path, "add", "work.txt"], check=True)
+        subprocess.run(["git", "-C", self.path, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "work"],
+                       check=True)
+
+    def test_a_done_task_with_an_unmerged_lane_keeps_its_lane_and_names_both_ways_out(self):
+        self.commit_in_lane()
+        self.set_done()
+        r = self.fm("lane", "rm", self.tid, check=False)
+        self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+        text = r.stdout + r.stderr
+        self.assertIn("isn't merged", text)
+        self.assertIn("lane merge", text, "the refusal names landing the work")
+        self.assertIn("status=planned", text, "the refusal names reopening the task")
+        self.assertTrue(os.path.isdir(self.path), "the lane folder stays")
+        self.assertTrue(self.branch(), "the branch stays")
+        self.assertEqual(c.find_brief(self.p, self.tid).meta.get("lane"), self.path, "the lane is still recorded")
+
+    def test_the_land_path_says_not_merged_and_keeps_the_lane(self):  # T-6970 review: train's wording for the same refusal
+        from sampo import train
+        self.commit_in_lane()
+        self.set_done()
+        p = c.find_project(self.repo)
+        why, _ = train._close(p, c.main_worktree(p.root) or p.root, self.tid)
+        self.assertTrue(why.startswith("not merged; its lane stays"), why)
+        self.assertIn("isn't merged", why)
+        self.assertTrue(os.path.isdir(self.path), "the lane folder stays")
+
+    def test_a_refusal_that_is_not_an_unmerged_branch_is_not_called_not_merged(self):  # T-6970 review: only that case says so
+        from unittest import mock
+        from sampo import train, lanes as sl
+        self.commit_in_lane()
+        self.set_done()
+        p = c.find_project(self.repo)
+        with mock.patch.object(sl, "remove", side_effect=c.PolicyError("T-0001 has uncommitted work")):
+            why, _ = train._close(p, c.main_worktree(p.root) or p.root, self.tid)
+        self.assertEqual(why, "its lane stays: T-0001 has uncommitted work", why)
+
+    def test_a_done_lane_whose_change_landed_as_a_squash_is_removed(self):  # T-6970 review: a squash is landed, not unmerged
+        self.commit_in_lane()
+        self.set_done()
+        tip = subprocess.run(["git", "-C", self.path, "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+        ident = ["-c", "user.name=t", "-c", "user.email=t@t"]
+        subprocess.run(["git", "-C", self.repo, *ident, "commit", "-q", "--allow-empty", "-m", "main moves on"], check=True)
+        # main moved past the lane's base, so the cherry-pick makes a new commit (no fast-forward): the same change, new id
+        picked = subprocess.run(["git", "-C", self.repo, *ident, "cherry-pick", tip], capture_output=True, text=True)
+        self.assertEqual(picked.returncode, 0, picked.stdout + picked.stderr)
+        r = self.fm("lane", "rm", self.tid, check=False)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertFalse(os.path.exists(self.path), "a squash-landed lane is removed as before T-6970")
+
+    def test_drop_with_why_removes_the_done_lane_and_keeps_its_branch(self):
+        self.commit_in_lane()
+        self.set_done()
+        self.fm("lane", "rm", self.tid, "--why", "dropped on purpose")
+        self.assertFalse(os.path.exists(self.path))
+        self.assertTrue(self.branch(), "a dropped lane's branch is kept")
+
+    def test_a_done_task_whose_lane_is_merged_is_removed(self):
+        self.set_done()  # no commit of its own: the lane's tip is in main already
+        self.fm("lane", "rm", self.tid)
+        self.assertFalse(os.path.exists(self.path))
+
+
+class WorkerStop(ForemanTestCase):  # T-8037: a worker whose task landed or closed mid-run is stopped, its slot reused
+    def setUp(self):
+        super().setUp()
+        self.fm("init")
+        self.tid = first(self.fm("task", "new", "Lane work", "--type", "FEATURE", "--tier", "S",
+                                "--ac", "ok :: true", "--step", "s", "--json").stdout)["id"]
+        self.path = json.loads(self.fm("lane", "new", self.tid, "--json").stdout)["path"]
+        self.p = c.find_project(self.repo)
+
+    def set_status(self, status):
+        b = c.find_brief(self.p, self.tid)
+        b.meta["status"] = status
+        c.save_brief(self.p, b)
+
+    def test_a_live_worker_is_reported_landed_at_the_next_look_and_its_group_can_be_stopped(self):
+        from sampo import serve as sserve
+        proc = subprocess.Popen(["sleep", "30"], start_new_session=True)
+        try:
+            t0 = time.monotonic()
+            code, why = sserve._watch(proc, self.path, time.monotonic() + 60, 0, landed=lambda: True)
+            self.assertLess(time.monotonic() - t0, 10, "it looks at once, not at the deadline")
+            self.assertIsNone(code)
+            self.assertEqual(why, "landed")
+            self.assertIsNone(proc.poll(), "_watch reports; the runner stops the group")
+            sserve._stop(proc, signal)
+            self.assertIsNotNone(proc.poll(), "the worker is stopped")
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+
+    def test_without_a_landed_check_a_worker_runs_to_the_deadline(self):
+        from sampo import serve as sserve
+        proc = subprocess.Popen(["sleep", "30"], start_new_session=True)
+        try:
+            code, why = sserve._watch(proc, self.path, time.monotonic() + 1, 0)
+            self.assertEqual((code, why), (None, "timeout"))
+        finally:
+            sserve._stop(proc, signal)
+
+    def test_a_read_that_fails_keeps_the_worker_and_its_lane(self):  # T-8037 review: an error is never "nothing to do"
+        from sampo import serve as sserve
+        self.set_status("done")
+        with mock.patch.object(c, "find_brief", side_effect=FileNotFoundError("gone")):
+            self.assertFalse(sserve._task_done_idle(self.p, self.tid, self.path), "a failed brief read is not idle")
+        with mock.patch.object(c, "find_brief", side_effect=c.CorruptState("no frontmatter")):  # review: one bad brief must not stop the pool
+            self.assertFalse(sserve._task_done_idle(self.p, self.tid, self.path), "an unreadable brief is not idle")
+        def failing_status(args, **kw):  # the index can't be read: git says so and prints nothing
+            code = 128 if "status" in args else 0
+            return subprocess.CompletedProcess(args, code, stdout="", stderr="fatal")
+        with mock.patch.object(sserve.subprocess, "run", side_effect=failing_status):
+            self.assertTrue(sserve._lane_has_work(self.p, self.path), "a failed git status counts as work")
+
+    def test_a_task_that_is_closed_with_an_idle_lane_is_done_with_its_worker(self):
+        from sampo import serve as sserve
+        self.assertFalse(sserve._task_done_idle(self.p, self.tid, self.path), "an open task keeps its worker")
+        self.set_status("done")
+        self.assertTrue(sserve._task_done_idle(self.p, self.tid, self.path), "closed, and the lane holds nothing")
+        with open(os.path.join(self.path, "work.txt"), "w") as f:
+            f.write("work\n")
+        subprocess.run(["git", "-C", self.path, "add", "work.txt"], check=True)
+        subprocess.run(["git", "-C", self.path, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "work"],
+                       check=True)
+        self.assertFalse(sserve._task_done_idle(self.p, self.tid, self.path),
+                         "a closed task whose lane still holds work is left to its session")
 
 
 class VerifyTimeout(ForemanTestCase):  # T-3418

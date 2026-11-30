@@ -1049,6 +1049,17 @@ class EditCriterion(ForemanTestCase):
         self.assertIn("grep -q x README", c.find_brief(c.find_project(self.repo), "T-0001").section("Acceptance criteria"))
 
 
+class UnknownAction(ForemanTestCase):  # T-3869: an action-shaped word that isn't an action is a usage error, never step text
+    def test_an_unknown_action_word_is_a_usage_error_not_step_text(self):
+        self.fm("task", "new", "x", "--type", "FIX", "--tier", "S")
+        for word in ("List", "LIST", "Show", "lists", "shw", "lst", "sow", "Done", "ADD"):
+            p = self.fm("task", "step", "T-0001", word, check=False)
+            self.assertNotEqual(p.returncode, 0, word)
+            self.assertEqual(len(c.find_brief(c.find_project(self.repo), "T-0001").steps()), 0, word)
+        self.assertEqual(self.fm("task", "step", "T-0001", "CHANGELOG").returncode, 0)  # T-1903: a word nothing resembles
+        self.assertEqual([s.text for s in c.find_brief(c.find_project(self.repo), "T-0001").steps()], ["CHANGELOG"])
+
+
 class AcEdit(ForemanTestCase):  # T-6027: `ac ID edit N "new text"` takes the text after N, as `ac add` takes its text
     def _task(self):
         self.fm("task", "new", "A", "--type", "FIX", "--tier", "S", "--ac", "typo gone", "--ac", "old :: false")

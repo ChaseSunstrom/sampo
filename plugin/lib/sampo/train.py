@@ -6472,7 +6472,9 @@ def _close(p, main, tid, settled=None, commit_wait=None):
         try:
             lanes.remove(p, b, main)
         except (c.PolicyError, cli.UsageError) as e:
-            return f"merged; its lane stays: {str(e).splitlines()[0]}", ""
+            reason = str(e).splitlines()[0]  # T-6970 review: "not merged" only when the lane really is unmerged
+            return (f"not merged; its lane stays: {reason}" if "isn't merged" in reason
+                    else f"its lane stays: {reason}"), ""
         return "", f"{b.title} — already closed in its lane"
     sha = _git(path, "rev-parse", "--short", "HEAD").stdout.strip() if path else ""
     last = float(_git(path, "log", "-1", "--format=%ct").stdout.strip() or 0) if path else 0.0

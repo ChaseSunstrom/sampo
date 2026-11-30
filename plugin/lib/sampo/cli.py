@@ -1062,7 +1062,7 @@ def cmd_task(args):
         run_file = getattr(args, "run_file", None)
         # T-5517: where a run goes (a lane-held task's lane), and whose files the tree stamp names; a typed result or a
         # --bench (timed on the caller's tree) stays with the caller
-        run_root = p.root
+        run_root, pre0 = p.root, None
         if bench is None and args.cmd is None:
             pre0 = c.find_brief(p, args.id)
             run_root = task_root(p, pre0) if pre0 else p.root
@@ -1172,7 +1172,7 @@ def cmd_task(args):
             result += " · files changed during the run" if tree != (start_tree or None) else ""
             tree = start_tree or None
         if args.run is not None and bench is None:
-            result += _ran_in(p, run_root)  # T-5517: the lane it ran in, when that isn't where it was called
+            result += _ran_in(p, run_root, pre0)  # T-5517: the lane it ran in, when that isn't where it was called
         ran = args.run is not None or bench is not None
         if not ran:
             tried = None
@@ -3977,9 +3977,17 @@ def task_root(p, b):
     return p.root
 
 
-def _ran_in(p, root):
-    """T-5517: the note a recorded result carries when it ran in a folder other than the caller's."""
-    return f" · ran in lane {os.path.relpath(root, p.root)}" if root != p.root else ""
+def _ran_in(p, root, b=None):
+    """T-5517: the note a recorded result carries when it ran in a folder other than the caller's. T-7765: a task whose
+    recorded lane is not where the run went (merged into the caller's HEAD, or its folder not on the branch) says so."""
+    if root != p.root:
+        return f" · ran in lane {os.path.relpath(root, p.root)}"
+    lane = b.meta.get("lane") if b else None
+    if lane and os.path.realpath(lane) != os.path.realpath(p.root):
+        if not os.path.isdir(lane):  # T-7765 review: a vanished folder is not a merged branch
+            return f" · lane {lane} is gone: ran in {p.root}"
+        return f" · lane {lane} not used (its branch is merged here or not checked out there): ran in {p.root}"
+    return ""
 
 
 def _repair_touches_red(start, now, output):
@@ -4092,12 +4100,13 @@ def task_prove(p, args):
             c._git(p.root, "worktree", "prune", timeout=30)
     green = c.run_command(root, args.run, args.timeout, pipefail=True)
     tree = c.worktree_id(root)
+    note = _ran_in(p, root, b)  # T-7765: a recorded lane that this run did not use says so, as evidence does
 
     def record(b):
         b.add_evidence(args.run, c.run_result(*red) + (" (start tree: baseline, a test-only repair of a trunk red)" if baseline
                                                       else " (start tree + this task's tests)"), step=args.step, ac=args.ac,
                        tree=tree, ran=True)
-        b.add_evidence(args.run, c.run_result(*green), step=args.step, ac=args.ac, tree=tree, ran=True)
+        b.add_evidence(args.run, c.run_result(*green) + note, step=args.step, ac=args.ac, tree=tree, ran=True)
     mutate(p, b.id, record, "prove", {"cmd": c.cmd_for_log(args.run, 200), "red": red[0], "green": green[0], "baseline": baseline,
                                       "tests": [f for f in tests if f not in kept][:10], "kept": kept[:10]})
     real = bool(red[0])
@@ -4132,7 +4141,7 @@ def task_prove(p, args):
     out(args, {"proved": proved, "red": red[0], "green": green[0], "tests": tests, "kept": kept, "baseline": baseline},
         f"{b.id}: {verdict}\n  start tree + {len([f for f in tests if f not in kept])} test file(s): {c.run_result(*red)}"
         f"\n  current tree: "
-        f"{c.run_result(*green)}")
+        f"{c.run_result(*green)}{note}")
     return 0 if proved else 1
 
 
@@ -7436,8 +7445,8 @@ def _check_project(args, say=True):
     if getattr(args, "evidence", None) and args.action == "run" and not getattr(args, "lock", False):
         b = c.find_brief(p, args.evidence)
         root = task_root(p, b) if b else p.root
+        args.ran_in = _ran_in(p, root, b)[3:]  # T-7765: also the note for a lane this run did not use
         if root != p.root:
-            args.ran_in = _ran_in(p, root)[3:]
             if say:
                 print(f"sampo: {b.id} is held by a lane: the gates run in {root}", file=sys.stderr, flush=True)
             return c.Project(p.slug, root, p.dir, lane=root)
@@ -14170,11 +14179,13 @@ def _task_shape(parser, argv):
     lone = (len(rest) > 1 and not rest[1].startswith("-") and not rest[1].isdigit()  # an option or a step number
             and not (len(rest) > 2 and not rest[2].startswith("-")))  # T-2540: a second bare word is unquoted text
     word = rest[1] if len(rest) > 1 else ""  # T-4067: `step ID list` filed a step 'list'; any task verb is a verb
-    verbish = re.fullmatch(r"[a-z]+", word) and (sub == "ac" or word in set(tsub.choices) | {
-        x for s in tsub.choices.values() for a in s._actions if not a.option_strings and a.choices for x in a.choices})
+    verbs = set(tsub.choices) | {x for s in tsub.choices.values() for a in s._actions if not a.option_strings and a.choices
+                                 for x in a.choices}  # T-3869: a verb in any case, or one a typo is near, is no step text
+    verbish = re.fullmatch(r"[a-z]+", word) and (sub == "ac" or word in verbs)
     # T-3372: `ac ID list` is a verb, never a criterion: argparse refuses it, naming the verbs
     if acts and "add" in acts and lone and not verbish and _TASK_ID.match(rest[0]) and rest[1] not in acts and (
-            " " in rest[1] or not difflib.get_close_matches(rest[1].lower(), acts)):
+            " " in rest[1] or not (difflib.get_close_matches(rest[1].lower(), acts)
+                                   or difflib.get_close_matches(rest[1].lower(), verbs))):
         rest = [rest[0], "add"] + rest[1:]  # review: a one-word typo stays an error; T-1903: a lone word nothing resembles is one
     return argv[:lead + 2] + rest
 
