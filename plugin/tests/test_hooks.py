@@ -9832,3 +9832,96 @@ class BypassWaves(HookCase):  # T-3710: bypass permissions on, a routine call is
             self.assertNotIn(self.decision(r), ("ask", "deny"), tool_input)
             default = self.pre(tool_input, tool=tool, mode="default")
             self.assertEqual(self.decision(r), self.decision(default), f"bypass matches default for {tool_input}")
+
+
+class CardCallBytes(HookCase):  # T-5615: a card call's tool event carries its result's size, for `sampo card value`
+    def test_card_call_event_carries_its_result_size_and_other_bash_does_not(self):
+        big = {"stdout": "x" * 300}
+        self.hook("PostToolUse", {"tool_name": "Bash", "tool_input": {"command": "sampo card call shout path=a.txt"},
+                                  "session_id": "sess-1", "tool_response": big})
+        self.hook("PostToolUse", {"tool_name": "Bash", "tool_input": {"command": "ls"}, "session_id": "sess-1",
+                                  "tool_response": big})
+        calls = [e for e in self.events() if e.get("kind") == "tool" and e.get("tool") == "Bash"]
+        self.assertGreater(calls[0]["bytes"], 300)
+        self.assertNotIn("bytes", calls[1])
+
+
+class CardsLine(HookCase):  # T-5611: a session's and a subagent's start name the calling cards that fit this repo
+    def card_dir(self, name, files=("**/*.qq",), purpose="shout a text file"):
+        d = os.path.join(self.tmp, "cards", name)
+        os.makedirs(d, exist_ok=True)
+        spec = {"name": name, "purpose": purpose, "examples": ["shout the probe"], "kind": "py", "deterministic": False,
+                "inputs": {"type": "object", "additionalProperties": False, "required": ["path"],
+                           "properties": {"path": {"type": "string", "format": "path"}}}, "files": list(files)}
+        with open(os.path.join(d, "card.json"), "w") as f:
+            json.dump(spec, f)
+        for fn in ("gen.py", "check.py"):
+            with open(os.path.join(d, fn), "w") as f:
+                f.write("pass\n")
+        return {"SAMPO_CALLCARDS": os.path.join(self.tmp, "cards")}
+
+    def probe(self):
+        os.makedirs(os.path.join(self.repo, "probe"), exist_ok=True)
+        with open(os.path.join(self.repo, "probe", "x.qq"), "w") as f:
+            f.write("probe\n")
+
+    def cards_lines(self, proc):
+        return [x for x in self.ctx_of(proc).split("\n") if x.startswith("Cards:")]
+
+    def test_session_card_line_names_at_most_three_fitting_cards_within_300_characters(self):
+        self.fm("init")
+        self.probe()
+        env = None
+        names = [f"shout{i}-text" for i in range(5)]
+        for n in names:
+            env = self.card_dir(n, purpose="shout a text file " * 6)
+        line = self.cards_lines(self.hook("SessionStart", {"source": "startup"}, env=env))
+        self.assertEqual(len(line), 1, "one Cards: line in the session's start")
+        self.assertLessEqual(len(line[0]), 300)
+        self.assertLessEqual(sum(n in line[0] for n in names), 3, "at most three cards are named")
+        self.assertGreaterEqual(sum(n in line[0] for n in names), 1)
+
+    def test_session_card_line_never_names_a_card_whose_files_miss_this_repo(self):
+        self.fm("init")
+        env = self.card_dir("shout-text", files=("**/*.zz",))  # the repo has no .zz file: this card never fits
+        line = self.cards_lines(self.hook("SessionStart", {"source": "startup"}, env=env))
+        self.assertNotIn("shout-text", line[0] if line else "")
+
+    def test_session_card_line_new_in_your_deck_tail_appears_once_per_deck_change(self):
+        self.fm("init")
+        self.probe()
+        env = self.card_dir("shout-text")
+        first = self.cards_lines(self.hook("SessionStart", {"source": "startup"}, env=env))
+        self.assertEqual(len(first), 1)
+        self.assertNotIn("new in your deck", first[0], "the deck as first seen is not news")
+        env = self.card_dir("whisper-text")
+        second = self.cards_lines(self.hook("SessionStart", {"source": "startup"}, env=env))
+        self.assertIn("new in your deck: whisper-text", second[0], "the deck changed: the tail names the new card")
+        third = self.cards_lines(self.hook("SessionStart", {"source": "startup"}, env=env))
+        self.assertNotIn("new in your deck", third[0], "the same deck again: no tail")
+
+    def test_subagent_card_line_reaches_a_scout_and_a_reviewer_but_not_a_builder(self):
+        self.fm("init")
+        self.probe()
+        env = self.card_dir("shout-text")
+        for agent in ("sampo:fm-scout", "sampo:fm-reviewer"):
+            got = self.cards_lines(self.hook("SubagentStartContext", {"agent_type": agent, "agent_id": "a1",
+                                                                       "session_id": "sess-1"}, env=env))
+            self.assertEqual(len(got), 1, f"{agent} carries the Cards: line")
+            self.assertLessEqual(len(got[0]), 300)
+        builder = self.cards_lines(self.hook("SubagentStartContext", {"agent_type": "sampo:fm-builder",
+                                                                       "agent_id": "b1", "session_id": "sess-1"},
+                                             env=env))
+        self.assertEqual(builder, [], "a builder's start carries no Cards: line")
+
+    def test_subagent_card_line_leaves_the_deck_seen_memo_alone(self):
+        self.fm("init")
+        self.probe()
+        env = self.card_dir("shout-text")
+        self.hook("SessionStart", {"source": "startup"}, env=env)  # the deck as the session first saw it
+        env = self.card_dir("whisper-text")
+        sub = self.cards_lines(self.hook("SubagentStartContext", {"agent_type": "sampo:fm-scout", "agent_id": "s9",
+                                                                   "session_id": "sess-1"}, env=env))
+        self.assertNotIn("new in your deck", sub[0], "a subagent's start never spends the tail")
+        sess = self.cards_lines(self.hook("SessionStart", {"source": "startup"}, env=env))
+        self.assertIn("new in your deck: whisper-text", sess[0], "the session still gets the tail after it")

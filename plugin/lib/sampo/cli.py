@@ -11970,7 +11970,7 @@ def _build_parser(only=None):
                  "drafts a card, admitted only when its own tests pass confined; admit DIR...: card folders "
                  "another agent wrote join the store through the same confined gate (--writer names who wrote "
                  "them); grow: author the pending card requests in a batch under --max-calls)")
-    s.add_argument("action", nargs="?", choices=["list", "show", "help", "call", "test", "rank", "suggest", "reach", "bench", "author", "admit", "grow"])
+    s.add_argument("action", nargs="?", choices=["list", "show", "help", "call", "test", "rank", "suggest", "reach", "bench", "author", "admit", "grow", "funnel", "stats", "value"])
     s.add_argument("name", nargs="?", help="suggest: how many cards, at most 10 (default 10)")
     s.add_argument("rest", nargs="*", help="call: key=value inputs; rank: the task's words")
     s.add_argument("--inputs", metavar="JSON", help="call: the inputs as one JSON object")

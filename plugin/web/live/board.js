@@ -165,7 +165,9 @@ const SampoBoard = (() => {
     for (const k of LIB_GRIDS) dots[k] = counts[k] ? Math.max(1, Math.floor(counts[k] * scale)) : 0;
     const hourly = arr(lib.hourly).slice(-24).map(int);
     while (hourly.length < 24) hourly.unshift(0);
-    return {known: !!b.library, counts, total, dots, grew, hourly,
+    const health = arr(lib.health).slice(0, 200).map((r) => ({card: str(obj(r).card, 40),
+      last: typeof obj(r).last_class === "string" ? obj(r).last_class : "", calls: int(obj(r).calls)}));  // T-5622
+    return {known: !!b.library, counts, total, dots, grew, hourly, health,
       recent: arr(lib.recent).slice(-6).map((r) => ({grid: str(obj(r).grid, 12), at: str(obj(r).at, 32), kept: int(obj(r).kept)}))};
   }
 
@@ -1146,6 +1148,16 @@ const SampoBoard = (() => {
         txt(g, k, pad + 12, y, T.muted, 8.5);
         txt(g, fmt(d.counts[k]), pad + 96, y, T.ink, 8.5, "right", 500);
         if (d.grew[k]) txt(g, `+${fmt(d.grew[k])}`, pad + 102, y, T.green, 8);
+      });
+      // T-5622: calling-card health, a cell per card in the left column under the legend: its last real call's colour,
+      // grey when it was never called
+      const hc = {pass: T.green, check_failed: T.red, failed: T.red, refused: T.yellow, machine: T.yellow}, cell = 5, step = 7;
+      const perRow = Math.max(1, Math.floor((gx - R - pad - 8) / step)), hTop = pad + 8 + LIB_GRIDS.length * 15 + 6;
+      d.health.forEach((r, i) => {
+        const x = pad + (i % perRow) * step, y = hTop + Math.floor(i / perRow) * step;
+        if (y + cell > hy0 - 4) return;
+        g.fillStyle = hc[r.last] || T.dim;
+        g.fillRect(x, y, cell, cell);
       });
       // kept per hour, the last 24
       const top = Math.max(0, ...d.hourly), peak = Math.max(1, top), bw = (w - 2 * pad) / 24;

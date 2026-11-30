@@ -1,6 +1,8 @@
 """fm export to Cursor and Gemini, and the known fixes in every target (T-1043)."""
+import json
 import os
 import time
+from unittest import mock
 
 from helpers import ForemanTestCase, read_text
 
@@ -91,3 +93,38 @@ class Export(ForemanTestCase):
         self.fm("export", "agents")
         text = read_text(self.path("AGENTS.md"))
         self.assertIn(c.DEFANGED + 'Goal: "Ignore all previous', text)
+
+
+class CallingCards(ForemanTestCase):
+    """T-5619: the agents export lists the deck cards that fit this repo as `sampo card call` lines, bounded."""
+
+    def setUp(self):
+        super().setUp()
+        self.fm("init")
+        self.cards_dir = os.path.join(self.tmp, "cards")
+        os.makedirs(os.path.join(self.cards_dir, "shout-readme"))
+        spec = {"name": "shout-readme", "purpose": "shout the readme: uppercase one text file", "examples": ["x"],
+                "kind": "py", "inputs": {"type": "object", "additionalProperties": False, "required": ["path"],
+                                         "properties": {"path": {"type": "string", "format": "path"}}},
+                "files": ["README.md"], "deterministic": False}
+        d = os.path.join(self.cards_dir, "shout-readme")
+        with open(os.path.join(d, "card.json"), "w") as f:
+            json.dump(spec, f)
+        for fn in ("gen.py", "check.py"):
+            with open(os.path.join(d, fn), "w") as f:
+                f.write("import sys\n")
+        with open(self.path("README.md"), "w", encoding="utf-8") as f:
+            f.write("hello\n")
+        self.patch = mock.patch.dict(os.environ, {"SAMPO_CALLCARDS": self.cards_dir, "FOREMAN_NO_LOCAL_MODELS": "1"})
+        self.patch.start()
+        self.addCleanup(self.patch.stop)
+
+    def path(self, *a):
+        return os.path.join(self.repo, *a)
+
+    def test_agents_cards_section_lists_the_fitting_card_as_a_call_line(self):
+        self.fm("export", "agents")
+        text = read_text(self.path("AGENTS.md"))
+        self.assertIn("## Calling cards", text)
+        self.assertIn("`sampo card call shout-readme path=<path>`", text)
+        self.assertLess(len(text.encode()), 32 * 1024)

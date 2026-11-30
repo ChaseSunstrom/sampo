@@ -2552,5 +2552,294 @@ class Hooks(Steps):
         self.assertEqual(len(calls), 2, "no hook declared: no extra process")
 
 
+class Funnel(Base):
+    """T-5614: every offer writes an offered row, and `sampo card funnel` prints per card the offered, called, passed
+    and leak (offered minus called) counts: the leak between offer and call is a number. Bench and test calls are not
+    real calls, so they do not count as called."""
+
+    def note(self, card, status, n=1, origin="cli"):
+        for _ in range(n):
+            callcards._record_call(card, callcards._result(card, status), 0.5, origin)
+
+    def seed(self):
+        callcards.record_offers(["shout", "shout", "shout", "upper"], "session")
+        self.note("shout", "applied", 2)
+        self.note("shout", "checker_failed")
+        self.note("upper", "applied", 1, origin="bench")  # a bench call is not a real call
+
+    def test_funnel_offered_called_passed_and_leak_from_a_seeded_ledger(self):
+        self.card("shout")
+        self.card("upper")
+        self.seed()
+        got = {x["card"]: x for x in callcards.funnel()}
+        self.assertEqual(got["shout"], {"card": "shout", "offered": 3, "called": 3, "passed": 2, "leak": 0})
+        self.assertEqual(got["upper"], {"card": "upper", "offered": 1, "called": 0, "passed": 0, "leak": 1})
+
+    def test_funnel_cli_lists_each_card_as_json(self):
+        self.card("shout")
+        self.card("upper")
+        self.seed()
+        out = json.loads(self.fm("card", "funnel", "--json").stdout)
+        got = {x["card"]: x for x in out["cards"]}
+        self.assertEqual((got["upper"]["offered"], got["upper"]["called"], got["upper"]["leak"]), (1, 0, 1))
+        self.assertEqual((got["shout"]["offered"], got["shout"]["passed"]), (3, 2))
+
+    def test_funnel_a_session_start_offer_is_counted(self):
+        self.card("shout", files=["**/*.txt"])
+        callcards.start_line(self.repo, new=True)
+        got = {x["card"]: x for x in callcards.funnel()}
+        self.assertEqual(got["shout"]["offered"], 1, "the Cards line names shout, so the offer is on the ledger")
+
+
+class Bounds(Base):
+    """T-5621: a calls.jsonl row whose seconds are negative or over 4 x TIMEOUT is no real measure: call_stats drops it
+    and counts it as bad_rows, so it moves neither a pass rate nor a published seconds total."""
+
+    def test_bounds_an_impossible_seconds_row_is_dropped_and_counted(self):
+        self.card("shout")
+        callcards._record_call("shout", callcards._result("shout", "applied"), 0.5)
+        p = callcards.calls_path()
+        for sec in (-5, 1e9):
+            row = {"at": "2026-11-30T00:00:00Z", "card": "shout", "class": "pass", "seconds": sec, "cached": False,
+                   "via": "cli"}
+            with open(p, "a") as f:
+                f.write(json.dumps(row) + "\n")
+        stats = callcards.call_stats()["shout"]
+        self.assertEqual((stats["calls"], stats["seconds"]), (1, 0.5), "a bad row is not one of the card's calls")
+        out = json.loads(self.fm("card", "rank", "shout", "--json").stdout)
+        self.assertEqual(out["bad_rows"], 2)
+
+
+class HandReceipt(Base):
+    """T-5616: a card whose card.json says what its by-hand path takes (hand: {calls, tokens}) writes that into its call's
+    ledger row, with the result's own tokens, so a card's saving is a number; `sampo card stats` prints each card's calls,
+    pass rate and tokens saved (hand_tokens minus result_tokens, on the passes). A card with no hand writes none."""
+
+    def rows(self):
+        with open(callcards.calls_path()) as f:
+            return [json.loads(x) for x in f]
+
+    def test_hand_receipt_a_call_to_a_card_with_hand_writes_its_hand_path(self):
+        self.card("shout", hand={"calls": 3, "tokens": 1200})
+        callcards.call("shout", {"path": "a.txt"}, self.repo)
+        row, = self.rows()
+        self.assertEqual((row["hand_calls"], row["hand_tokens"]), (3, 1200))
+        self.assertIsInstance(row["result_tokens"], int)
+
+    def test_hand_receipt_a_card_with_no_hand_writes_none(self):
+        self.card("upper")
+        callcards.call("upper", {"path": "a.txt"}, self.repo)
+        row, = self.rows()
+        self.assertFalse({"hand_calls", "hand_tokens", "result_tokens"} & set(row))
+
+    def test_hand_receipt_a_hand_that_is_no_pair_of_counts_is_a_broken_card(self):
+        self.card("shout", hand={"calls": "three", "tokens": 1200})
+        self.assertIn("shout", callcards.cards(self.repo)[1])
+
+    @confined  # T-3238: tokens saved counts a pass only; a call that can't be confined refuses
+    def test_card_stats_prints_calls_pass_rate_and_tokens_saved_per_card(self):
+        self.card("shout", hand={"calls": 3, "tokens": 1200})
+        callcards.call("shout", {"path": "a.txt"}, self.repo)
+        row, = self.rows()
+        out = json.loads(self.fm("card", "stats", "--json").stdout)
+        got = {x["card"]: x for x in out["cards"]}["shout"]
+        self.assertEqual(got["calls"], 1)
+        self.assertEqual(got["tokens_saved"], row["hand_tokens"] - row["result_tokens"])
+        self.assertIn("shout", self.fm("card", "stats").stdout)
+
+
+class DeckTail(Base):
+    """T-5611 review: the 'new in your deck' memo moves only when a start carries a Cards: line, so a deck change made
+    while no card fits this repo still reaches the first start that carries one."""
+
+    @staticmethod
+    def card(name):
+        return {"name": name, "purpose": "shout a text file", "files": ["**/*.qq"]}
+
+    def test_a_deck_change_while_no_card_fits_is_announced_by_the_next_start_that_carries_a_line(self):
+        one = {"shout-text": self.card("shout-text")}
+        both = dict(one, **{"whisper-text": self.card("whisper-text")})
+        shortlist = lambda found: [(1, found[n]) for n in sorted(found)]  # noqa: E731
+        with mock.patch.object(callcards, "cards", side_effect=lambda root=None: (one, [])), \
+                mock.patch.object(callcards, "_shortlist", side_effect=lambda root, found: shortlist(one)):
+            callcards.start_line("/repo", new=True)  # the deck as the session first saw it
+        with mock.patch.object(callcards, "cards", side_effect=lambda root=None: (both, [])), \
+                mock.patch.object(callcards, "_shortlist", side_effect=lambda root, found: []):
+            self.assertEqual(callcards.start_line("/repo", new=True), "", "no card fits: no line")
+        with mock.patch.object(callcards, "cards", side_effect=lambda root=None: (both, [])), \
+                mock.patch.object(callcards, "_shortlist", side_effect=lambda root, found: shortlist(both)):
+            got = callcards.start_line("/repo", new=True)
+        self.assertIn("new in your deck: whisper-text", got, "the change is news: the start that carries a line says it")
+
+
+class Value(Base):
+    """T-5615: `sampo card value` ranks cards by whether their result ended the question: of a card's calls in the
+    recorded sessions, the share with no Read or Grep of the call's file in the next three tool calls, with the median
+    result bytes (a card call's Bash event carries its result's size)."""
+
+    @staticmethod
+    def ev(session, tool, target, bytes_=None):
+        e = {"session_id": session, "kind": "tool", "tool": tool, "target": target, "ok": True, "project": "p",
+             "ts": "2026-11-30T10:00:00Z"}
+        if bytes_ is not None:
+            e["bytes"] = bytes_
+        return e
+
+    def fixture(self):
+        return [
+            self.ev("s1", "Bash", "sampo card call shout path=a.txt", 400),  # re-read: the file is read next
+            self.ev("s1", "Read", "a.txt"),
+            self.ev("s2", "Bash", "sampo card call shout path=a.txt", 100),  # ends the question: three other calls
+            self.ev("s2", "Bash", "ls"), self.ev("s2", "Bash", "ls"), self.ev("s2", "Bash", "git status"),
+            self.ev("s3", "Bash", "sampo card call upper path=b.txt", 900),  # re-read by a Grep
+            self.ev("s3", "Grep", "b.txt"),
+            self.ev("s4", "Bash", "ls"),  # no card call: not counted
+        ]
+
+    def test_value_ranks_cards_by_whether_their_result_ended_the_question(self):
+        got = callcards.value(events=self.fixture())
+        self.assertEqual([x["card"] for x in got], ["shout", "upper"], "the card whose result ends more questions first")
+        shout, upper = got
+        self.assertEqual((shout["calls"], shout["enders"], shout["re_reads"]), (2, 1, 1))
+        self.assertEqual(shout["median_result_bytes"], 250)
+        self.assertEqual((upper["calls"], upper["enders"], upper["re_reads"]), (1, 0, 1))
+        self.assertEqual(upper["median_result_bytes"], 900)
+
+    def test_a_read_of_a_file_whose_name_contains_the_call_file_is_not_a_re_read(self):  # T-5615 review
+        evs = [self.ev("s5", "Bash", "sampo card call shout path=a.txt", 50),
+               self.ev("s5", "Read", "data.txt"),  # contains "a.txt" as text, but it is another file
+               self.ev("s5", "Read", "/repo/notes/ba.txt")]
+        got = {x["card"]: x for x in callcards.value(events=evs)}
+        self.assertEqual((got["shout"]["enders"], got["shout"]["re_reads"]), (1, 0), "a.txt was not read again")
+
+    def test_a_read_of_the_same_file_under_another_spelling_is_a_re_read(self):  # T-5615 review
+        evs = [self.ev("s6", "Bash", "sampo card call shout path=./a.txt", 50), self.ev("s6", "Read", "a.txt")]
+        got = {x["card"]: x for x in callcards.value(events=evs)}
+        self.assertEqual((got["shout"]["enders"], got["shout"]["re_reads"]), (0, 1), "./a.txt is a.txt")
+
+    def test_a_grep_re_reads_when_its_pattern_names_the_file(self):  # T-5615 review: a Grep's target is its pattern
+        evs = [self.ev("s7", "Bash", "sampo card call shout path=a.txt", 50), self.ev("s7", "Grep", "TODO a.txt")]
+        got = {x["card"]: x for x in callcards.value(events=evs)}
+        self.assertEqual((got["shout"]["enders"], got["shout"]["re_reads"]), (0, 1))
+
+    def test_a_grep_of_a_longer_name_does_not_re_read_a_shorter_one(self):  # T-5615 review: whole name, not a substring
+        evs = [self.ev("s7", "Bash", "sampo card call shout path=a.txt", 50), self.ev("s7", "Grep", "data.txt")]
+        got = {x["card"]: x for x in callcards.value(events=evs)}
+        self.assertEqual((got["shout"]["enders"], got["shout"]["re_reads"]), (1, 0), "data.txt is not a.txt")
+
+    def test_the_file_list_fallback_stops_at_its_time_budget(self):  # T-5611 review: the walk is bounded too
+        import tempfile
+        d = tempfile.mkdtemp()
+        os.makedirs(os.path.join(d, "sub"))
+        for rel in ("a.txt", os.path.join("sub", "b.txt")):
+            with open(os.path.join(d, rel), "w") as f:
+                f.write("x\n")
+        self.assertEqual(callcards.repo_files(d, budget_s=0), ["a.txt"], "a zero budget stops after the top folder")
+        self.assertEqual(sorted(callcards.repo_files(d)), ["a.txt", os.path.join("sub", "b.txt")])
+
+    def test_the_shortlist_is_keyed_and_computed_from_one_file_list(self):  # T-5611 review
+        # the key and suggest() must see the same list: one listing per start
+        calls = []
+
+        def listing(root, budget_s):
+            calls.append(root)
+            return ["a.txt"], True
+        found = {"shout": {"name": "shout", "purpose": "p", "files": ["**/*.txt"], "inputs": {}}}
+        with mock.patch.object(callcards, "_listing", side_effect=listing):
+            callcards._shortlist("/repo-x", found)
+        self.assertEqual(len(calls), 1, "one listing per start: the key and the matcher see the same list")
+
+    def test_a_file_name_that_is_not_utf8_does_not_lose_the_shortlist(self):  # T-5611 review: surrogateescape names
+        import tempfile
+        d = tempfile.mkdtemp()
+        with open(os.path.join(d.encode(), b"caf\xe9.txt"), "w") as f:  # a Latin-1 name on disk
+            f.write("x\n")
+        found = {"shout": {"name": "shout", "purpose": "p", "files": ["**/*.txt"], "inputs": {}}}
+        self.assertIsInstance(callcards._shortlist(d, found), list, "the start still answers; no encode error")
+
+    def test_the_hook_path_budgets_the_file_list_at_the_hook_timeout(self):  # T-5611 review
+        seen = []
+
+        def record(root, budget_s):
+            seen.append(budget_s)
+            return ["a.txt"], True
+        found = {"shout": {"name": "shout", "purpose": "p", "files": ["**/*.txt"], "inputs": {}}}
+        with mock.patch.object(callcards, "_listing", side_effect=record):
+            callcards._shortlist("/repo-y", found)
+        self.assertEqual(seen, [callcards.REPO_FILES_S], "a session start gets the hook's budget")
+        self.assertGreater(callcards.REPO_FILES_MAX_S, callcards.REPO_FILES_S, "a card run keeps the full budget")
+
+    def test_a_cut_short_listing_is_answered_but_never_cached(self):  # T-5611 review: a partial list is not the repo
+        found = {"shout": {"name": "shout", "purpose": "p", "files": ["**/*.txt"], "inputs": {}}}
+        with mock.patch.object(callcards, "_listing", return_value=(["a.txt"], False)), \
+                mock.patch.object(callcards.c, "write_atomic") as write:
+            self.assertIsInstance(callcards._shortlist("/repo-z", found), list)
+        self.assertFalse(any("shortlist.json" in str(a[0]) for a, _ in write.call_args_list), "nothing stored")
+
+    def test_a_card_run_refuses_a_scope_from_a_cut_short_listing(self):  # T-5611 review: root-only files are no scope
+        card = {"name": "shout", "purpose": "p", "files": ["**/*.txt"], "inputs": {}}
+        with mock.patch.object(callcards, "_listing", return_value=([], False)):
+            with self.assertRaises(ValueError):
+                callcards._scope(card, {}, "/repo-w")
+
+    def test_one_time_budget_covers_the_git_call_and_the_walk_together(self):  # T-5611 review
+        import tempfile
+        d = tempfile.mkdtemp()
+        with open(os.path.join(d, "a.txt"), "w") as f:
+            f.write("x\n")
+        seen = []
+
+        def slow_git(argv, **kw):
+            seen.append(kw.get("timeout"))
+            raise subprocess.TimeoutExpired(argv, kw.get("timeout"))
+        with mock.patch.object(callcards.subprocess, "run", side_effect=slow_git):
+            self.assertEqual(callcards.repo_files(d, budget_s=0.5), ["a.txt"])
+        self.assertLessEqual(seen[0], 0.5, "git takes the budget's remainder, never more than the whole budget")
+
+    def test_a_walk_after_a_slow_git_keeps_its_share_past_the_root(self):  # T-6813 review: the deadline counts from now
+        import tempfile
+        d = tempfile.mkdtemp()
+        os.makedirs(os.path.join(d, "sub"))
+        with open(os.path.join(d, "a.txt"), "w") as f:
+            f.write("x\n")
+        with open(os.path.join(d, "sub", "b.txt"), "w") as f:
+            f.write("x\n")
+        clock = [100.0]
+
+        def slow_git(argv, **kw):
+            clock[0] += 0.7  # git used 0.7 of a 1.0 budget, past its 0.6 share
+            raise subprocess.TimeoutExpired(argv, kw.get("timeout"))
+        with mock.patch.object(callcards.subprocess, "run", side_effect=slow_git), \
+                mock.patch.object(callcards.time, "monotonic", side_effect=lambda: clock[0]):
+            files = callcards.repo_files(d, budget_s=1.0)
+        self.assertIn(os.path.join("sub", "b.txt"), files, "the walk gets its 40% share after git, not a past deadline")
+
+    def test_suggest_read_only_leaves_out_write_cards(self):  # T-6813 review: a write card is no call line
+        found = {"a-read": {"name": "a-read", "purpose": "p", "files": ["*.txt"], "inputs": {}, "read": True},
+                 "b-write": {"name": "b-write", "purpose": "p", "files": ["*.txt"], "inputs": {}, "read": False}}
+        names = [cd["name"] for _, cd in callcards.suggest("/repo-r", listing=["x.txt"], found=found, read_only=True)]
+        self.assertEqual(names, ["a-read"])
+        both = [cd["name"] for _, cd in callcards.suggest("/repo-r", listing=["x.txt"], found=found)]
+        self.assertEqual(sorted(both), ["a-read", "b-write"], "the default still lists every card")
+
+    def test_the_export_call_lines_skip_write_cards_and_odd_input_keys(self):  # T-6813 review: AGENTS.md text is raw
+        from sampo import cost
+
+        class P:
+            root = "/repo-e"
+        odd = {"name": "a-read", "purpose": "p", "read": True,
+               "inputs": {"required": ["ok", "bad\nkey"], "properties": {}}}
+        with mock.patch.object(callcards, "suggest", return_value=[(1, odd)]) as sug:
+            lines = cost._calling_cards(P())
+        self.assertTrue(sug.call_args.kwargs.get("read_only"), "the export asks for read cards only")
+        self.assertEqual(len(lines), 1)
+        self.assertIn("sampo card call a-read ok=<ok>", lines[0])
+        self.assertNotIn("bad", lines[0], "a key that isn't a plain word never reaches the export")
+
+    def test_value_cli_prints_the_json_shape(self):
+        out = json.loads(self.fm("card", "value", "--json").stdout)
+        self.assertEqual(out["cards"], [], "no recorded session holds a card call in this fresh home")
+
+
 if __name__ == "__main__":
     unittest.main()

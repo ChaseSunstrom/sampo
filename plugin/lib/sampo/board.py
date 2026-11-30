@@ -26,6 +26,7 @@ DAY_S = 86400
 CLOSE_WRITE_S = 10  # T-5820: an empty close mark this fresh is a close writing its pid; older, a crash left it
 PARKED = {"conflict", "refused"}  # lane_stop kinds that park a lane until someone acts
 ORPHAN_TTL_S = 60  # T-7153: how long the board keeps its set of lanes their builders left (git status per open lane)
+HEALTH_MAX = 200  # T-5622: the calling-card health row shows at most this many cells
 GROWS = {"cards_grow": "cards", "moons_grow": "moons", "cards_author": "calling cards"}  # T-5642: an author run's admits
 MODELS = re.compile(r"ollama|llama-server|llama_server|\bvllm\b|\bjeff\b", re.I)  # local model servers and their runners
 SLOW = {"train": 30, "library": 30, "state": 10, "deps": 5, "tests": 10, "commands": 3, "bigs": 5, "bigs_more": 5,
@@ -202,7 +203,11 @@ def part_library(p):
         if 0 <= h < 24:
             hourly[h] += kept
         recent.append({"grid": GROWS[e["event"]], "at": e["ts"], "kept": kept})
-    return {"calling": len(callcards.cards()[0]), "hourly": hourly, "recent": recent[-6:]}
+    found = callcards.cards()[0]  # T-5622: one health cell per calling card, grey when never called
+    seen = callcards.health(sorted(found)[:HEALTH_MAX])
+    health = [{"card": n, "last_class": seen.get(n, {}).get("last_class"), "calls": seen.get(n, {}).get("calls", 0)}
+              for n in sorted(found)[:HEALTH_MAX]]
+    return {"calling": len(found), "hourly": hourly, "recent": recent[-6:], "health": health}
 
 
 def part_deps(p):

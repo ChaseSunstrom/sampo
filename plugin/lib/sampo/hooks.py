@@ -1078,6 +1078,19 @@ def _within_cap(text, pieces):
     return text + "".join("\n\n" + placed[i] for i in sorted(placed))
 
 
+def _cards_line(p, new):
+    """T-5611: the 'Cards:' line a start carries (callcards.start_line): the calling cards that fit this repo, and a
+    session's start also the deck's news. "" when no card fits, or when the line could not be made (logged)."""
+    if not p:
+        return ""
+    try:
+        from sampo import callcards
+        return callcards.start_line(p.root, new=new)
+    except Exception:
+        log_error("SessionStart" if new else "SubagentStart", _tb())
+        return ""
+
+
 def session_start(pl):
     if _subagent_compact(pl):  # T-5685: before the session's own clear, notes and views: one line for a subagent
         return _subagent_start(pl)
@@ -1297,7 +1310,8 @@ def session_start(pl):
     repo_full = repo_note or ""  # T-6342: the model gets the note itself: the hook commands, MCP servers and allow rules it names
     repo_short = plugins.REPO_MODEL_SHORT if repo_note else ""
     routine_pair = (macros.start_line(routines) if routines else "", macros.count_line(routines) if routines else "")
-    pieces = [(prof, prof_short), (repo_full, repo_short), routine_pair]  # the addons, as _within_cap places them
+    cards_line = "" if os.environ.get("FOREMAN_WORKER_OF") or _oneoff() else _cards_line(p, new=True)  # T-5611
+    pieces = [(prof, prof_short), (repo_full, repo_short), routine_pair, (cards_line, "")]  # the addons, as _within_cap places them
     if pl.get("source") == "compact":  # T-6342 review: the resume line and the requests count inside CTX_BUDGET, with the core
         if sd["active"]:  # T-6125: a compaction at a task boundary resumes from sampo next, not from the summary alone
             out["additionalContext"] += ("\n\nResume: the Active line above is where the window was cut; sampo next "
@@ -7766,6 +7780,8 @@ def _post_tool_use(pl, ok=True):
         rec["book"] = book.rsplit("/skills/playbooks/references/", 1)[1][:-3][:200]  # target, so fm usage lost it
     if not ok:
         rec["error"] = str(pl.get("error") or "").split("\n")[0][:120]
+    if tool == "Bash" and "sampo card call" in rec["target"]:  # T-5615: a card call's result size, for sampo card value
+        rec["bytes"] = len(json.dumps(pl.get("tool_response"), default=str))
     if p and tool == "Bash":  # T-5731: read before this call's own row lands, so the two rows before it are the prior calls
         try:
             _retry_waste(p, pl, rec)
@@ -10373,7 +10389,9 @@ def subagent_context(pl):
         log_error("SubagentStart", _tb())
         text = ""
     from sampo import macros  # T-3923: the one-call routines, one line (a builder keeps its own contract above)
-    text = "\n\n".join(part for part in (text, PASSING_SHAPES if _worktree_agent(pl) else "", macros.start_line()) if part)
+    cards = _cards_line(c.find_project(_project_cwd(pl)), new=False)  # T-5611: the calling cards that fit, no news
+    text = "\n\n".join(part for part in (text, PASSING_SHAPES if _worktree_agent(pl) else "", macros.start_line(), cards)
+                       if part)
     return {"hookSpecificOutput": {"hookEventName": "SubagentStart", "additionalContext": text}} if text else None
 
 

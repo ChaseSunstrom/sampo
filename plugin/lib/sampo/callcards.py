@@ -63,6 +63,7 @@ MAX_STEPS, MAX_DEPTH = 8, 4  # a chain's steps; how deep chains may nest
 CACHE_KEEP, CACHE_WRITES = 256, 1 << 20  # cached results kept; the most a cached result's files may hold
 DIFF_CAP = 8 << 10
 TEXT_CAP = 8000  # text(): what a model reads back from one call
+HAND_MAX = 1_000_000  # T-5616: the most calls or tokens a card.json "hand" may claim for its by-hand path
 LEXICAL_FLOOR = 0.15  # pick(): a card scoring under this doesn't fit
 BRIEF_FLOOR = 0.25  # T-5605: a builder brief names a read card scoring at this or over (LEXICAL_FLOOR names generic titles)
 BRIEF_SHARED, BRIEF_DF = 2, 5  # brief_fits: the task words a card shares with it, each in at most BRIEF_DF cards
@@ -241,6 +242,10 @@ def _load(d):
         raise ValueError("a template card's render maps each target to a template file in its folder")
     for key in ("files", "creates", "examples"):
         _strings(spec, key)
+    hand = spec.get("hand")  # T-5616: what the card's by-hand path takes, for the receipt of each call
+    if hand is not None and not (isinstance(hand, dict) and set(hand) == {"calls", "tokens"} and all(
+            type(hand[k]) is int and 0 <= hand[k] <= HAND_MAX for k in hand)):
+        raise ValueError(f"hand: {{calls, tokens}} whole numbers up to {HAND_MAX}, the by-hand path's calls and tokens")
     lib = _digest(LIB) if os.path.isdir(LIB) else hashlib.sha256()
     return dict(spec, name=name, kind=kind, dir=d, read=bool(spec.get("read")), render=render,
                 deterministic=bool(spec.get("deterministic")), digest=_digest(d, lib).hexdigest())
@@ -575,22 +580,37 @@ def check_inputs(card, inputs, root):
 
 # --- scope -----------------------------------------------------------------------------------------------------------
 
-def repo_files(root):
-    """The worktree's files: git's tracked and unignored ones, else a walk past the usual heavy folders."""
+REPO_FILES_S = 3  # T-5611 review: the session-start hook's file list takes at most this; the SessionStart hook is killed at 5 s
+REPO_FILES_MAX_S = 30  # a card run or find takes the whole list (its scope must not be a cut-short one)
+
+
+def repo_files(root, budget_s=REPO_FILES_MAX_S):
+    return _listing(root, budget_s)[0]
+
+
+def _listing(root, budget_s):
+    """(files, complete): the worktree's files, git's tracked and unignored ones, else a walk past the usual heavy folders.
+    Git and the walk share one budget_s. complete is False when the budget or the walk's cap cut the list short."""
+    start = time.monotonic()
     try:
         r = subprocess.run(["git", "-C", root, "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
-                           capture_output=True, timeout=30)
+                           capture_output=True, timeout=0.6 * budget_s)  # T-5611 review: git never takes the whole budget
         if r.returncode == 0:
-            return sorted({x for x in r.stdout.decode("utf-8", "surrogateescape").split("\0") if x})
+            return sorted({x for x in r.stdout.decode("utf-8", "surrogateescape").split("\0") if x}), True
     except (OSError, subprocess.TimeoutExpired):
         pass
-    out = []
+    # a slow git leaves the walk its share (40%), so the fallback is never empty but root-level files. The walk's
+    # deadline counts from now, not from the call's start: a deadline already past would cut the walk at the root
+    now = time.monotonic()
+    deadline = now + max(budget_s - (now - start), 0.4 * budget_s)
+    out, complete = [], True
     for top, dirs, files in os.walk(root):
         dirs[:] = sorted(x for x in dirs if x not in SKIP_DIRS)
         out += [os.path.relpath(os.path.join(top, n), root) for n in files]
-        if len(out) > 100_000:
+        if len(out) > 100_000 or time.monotonic() >= deadline:
+            complete = False  # conservative: a cut at the last folder counts as cut
             break
-    return sorted(out)
+    return sorted(out), complete
 
 
 def _globs(card):
@@ -651,16 +671,20 @@ def _fits(card, files):
     return hits
 
 
-def suggest(root, n=SUGGEST_N, per_family=SUGGEST_FAMILY):
+def suggest(root, n=SUGGEST_N, per_family=SUGGEST_FAMILY, listing=None, found=None, read_only=False):
     """[(count, card)], best first: the cards whose files entries match this worktree's files, at most n, and at most
     per_family per name family (the text before the first '-'), so one family of many file-fact cards can't fill the
-    list. A card with no match is not listed. Only the `card suggest` verb calls it today; the session-start hand
+    list. A card with no match is not listed. read_only keeps only the read cards (a write card is no suggestion to
+    call from a export). Only the `card suggest` verb calls it today; the session-start hand
     (smith.py still uses lib.suggest) and the compact card list are later tasks (T-5611, T-5606) that will route
     through it."""
-    found, _ = cards(root)
-    files = [f for f in repo_files(root) if _rel_ok(f) is None]  # a credential file fits no card
+    if found is None:
+        found, _ = cards(root)
+    files = [f for f in (repo_files(root) if listing is None else listing) if _rel_ok(f) is None]  # no credential file
     scored = []
     for cd in found.values():
+        if read_only and not cd.get("read"):
+            continue
         k = len(_fits(cd, files))
         if k:
             scored.append((k, cd))
@@ -681,7 +705,87 @@ def _brief(card):
     """A card's purpose on one line, at most 60 characters; a control character (a card's text is written by a model)
     is a space, so it can't move the cursor or end the line early."""
     text = "".join(ch if ch.isprintable() else " " for ch in str(card.get("purpose", "")))
-    return " ".join(text.split())[:60]
+    return c.defang(" ".join(text.split())[:60])  # T-5611 review: this line reaches a session's context, so it stays data
+
+
+CARDS_LINE = 300  # T-5611: the Cards: line a session's or a subagent's start carries, in characters
+CARDS_LINE_N = 3  # the most cards that line names
+NEW_TAIL = 100  # the most characters the 'new in your deck' tail keeps
+
+
+def _deck_seen_path():
+    return os.path.join(c.state_dir(), "callcards", "deck-seen.json")
+
+
+def _deck_tail(found):
+    """T-5611: the names of the deck's cards the session start has not yet said, once per deck change: "" when the deck
+    is as last seen (or never seen: the first start stores it silently). Stores the deck it saw, so the tail comes once."""
+    names = sorted(found)
+    try:
+        with open(_deck_seen_path()) as f:
+            seen = json.load(f).get("names")
+    except (OSError, ValueError, AttributeError):
+        seen = None
+    if not isinstance(seen, list) or seen != names:
+        _store_deck(names)
+    if not isinstance(seen, list) or seen == names:
+        return ""
+    fresh = [n for n in names if n not in seen]
+    return c.fit("; new in your deck: " + ", ".join(fresh), NEW_TAIL) if fresh else ""
+
+
+def _store_deck(names):
+    try:
+        os.makedirs(os.path.dirname(_deck_seen_path()), exist_ok=True)
+        c.write_atomic(_deck_seen_path(), json.dumps({"names": names}), durable=False)
+    except OSError:
+        pass
+
+
+def _shortlist(root, found):
+    """T-5611: suggest(root, CARDS_LINE_N), cached in state: the answer depends only on the repo's root and file list and on
+    each card's files and inputs, so a start pays a hash, not the matcher (~0.6 s on a 10,000-file repo, cold)."""
+    h = hashlib.sha256(os.fsencode(root))  # the raw list: the credential filter (_rel_ok) runs on a miss only
+    for name in sorted(found):
+        h.update(json.dumps([name, found[name].get("files"), found[name].get("inputs")], sort_keys=True).encode())
+    listing, complete = _listing(root, REPO_FILES_S)  # the one list: the key hashes it and suggest() matches it
+    h.update("\0".join(listing).encode("utf-8", "surrogateescape"))  # a non-UTF-8 name is still a name
+    key, path = h.hexdigest(), os.path.join(c.state_dir(), "callcards", "shortlist.json")
+    if complete:  # a cut-short list is never cached: the next start must not be answered from it
+        try:
+            with open(path) as f:
+                got = json.load(f)
+            if got["key"] == key and all(n in found for _, n in got["rows"]):
+                return [(k, found[n]) for k, n in got["rows"]]
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
+    out = suggest(root, n=CARDS_LINE_N, listing=listing, found=found)
+    if complete:
+        try:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            c.write_atomic(path, json.dumps({"key": key, "rows": [[k, cd["name"]] for k, cd in out]}), durable=False)
+        except OSError:
+            pass
+    return out
+
+
+def start_line(root, new=False):
+    """T-5611: the 'Cards:' line a session's start (new=True) or a subagent's start (new=False) carries, CARDS_LINE
+    characters or fewer: the cards whose files match this repo, at most CARDS_LINE_N, best first, each with its purpose.
+    new=True also appends the 'new in your deck' tail once per deck change; a subagent's start leaves that memo alone.
+    "" when no card fits this repo (the memo does not move then, so no news is held back)."""
+    if not root:
+        return ""
+    found, _ = cards(root)
+    shortlist = _shortlist(root, found)
+    if not shortlist:
+        return ""  # no card fits: the deck memo stays, so the next start that carries a line still says what is new
+    tail = _deck_tail(found) if new else ""
+    record_offers([cd["name"] for _, cd in shortlist], "session" if new else "subagent")  # T-5614: offered
+    body = "Cards: " + "; ".join(f"{cd['name']} ({_brief(cd)})" for _, cd in shortlist)
+    if not tail:
+        return c.fit(body, CARDS_LINE)
+    return c.fit(body, CARDS_LINE - len(tail)) + tail
 
 
 def _scope(card, inputs, root):
@@ -690,7 +794,10 @@ def _scope(card, inputs, root):
     for pat in _expand(card.get("files", []), inputs, card):
         lit = re.sub(r"\[(.)\]", r"\1", pat)
         if glob.escape(lit) != pat:  # a pattern, not one name (an escaped input is one name)
-            listing = repo_files(root) if listing is None else listing
+            if listing is None:
+                listing, complete = _listing(root, REPO_FILES_MAX_S)
+                if not complete:
+                    raise ValueError("the file list was cut short, so the card cannot tell its scope; try again")
             hits = [f for f in listing if _match(f, pat)]
         else:
             hits = [os.path.normpath(lit)]
@@ -1453,15 +1560,23 @@ def origin_of(origin="cli"):
     return origin if origin in ORIGINS else "cli"
 
 
-def _record_call(name, r, seconds, origin="cli"):
+def _text_tokens(text):
+    """T-5616: a rough token count of a result as a model reads it (about four characters a token)."""
+    return -(-len(text) // 4)
+
+
+def _record_call(name, r, seconds, origin="cli", hand=None):
     """One outcome row for one call: the card, its class, the seconds, whether a cache answered, and its via (origin_of).
-    Never the inputs or any file text. A write that fails (a full disk) never fails the call; the file rotates to
-    calls.jsonl.1 past CALLS_CAP."""
+    hand (T-5616: the card's {calls, tokens} by-hand path, when it has one) adds hand_calls, hand_tokens and the result's
+    own result_tokens. Never the inputs or any file text. A write that fails (a full disk) never fails the call; the
+    file rotates to calls.jsonl.1 past CALLS_CAP."""
     cls = outcome_class(r.get("status"))
     if cls is None:
         return
     row = {"at": c.now(), "card": name, "class": cls, "seconds": round(seconds, 3), "cached": bool(r.get("cached")),
            "via": origin_of(origin)}
+    if hand:
+        row |= {"hand_calls": hand["calls"], "hand_tokens": hand["tokens"], "result_tokens": _text_tokens(text(r))}
     p = calls_path()
     try:
         os.makedirs(os.path.dirname(p), exist_ok=True)
@@ -1475,10 +1590,173 @@ def _record_call(name, r, seconds, origin="cli"):
         pass
 
 
-def call_stats(since=None):
+OFFERS_CAP = 256 << 10  # offers.jsonl rotates to offers.jsonl.1 past this many bytes
+SITES = ("session", "subagent", "smith", "suggest")  # T-5614: the places a card is offered (a row's site)
+
+
+def offers_path():
+    return os.path.join(c.state_dir(), "callcards", "offers.jsonl")
+
+
+def record_offers(names, site):
+    """T-5614: one offered row per card named at an offer site (a session's or a subagent's Cards line, fm code's pick,
+    `sampo card suggest`): the top of the funnel. Only the card's name and the site are written, never the inputs or a
+    file's text. A write that fails never fails the offer."""
+    if not names:
+        return
+    p = offers_path()
+    try:
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        if os.path.getsize(p) > OFFERS_CAP:
+            os.replace(p, p + ".1")
+    except OSError:
+        pass
+    at = c.now()
+    for n in names:
+        row = {"at": at, "card": str(n), "site": site if site in SITES else "other"}
+        try:
+            c.append_line(p, json.dumps(row))
+        except OSError:
+            return
+
+
+def _offer_counts(since=None):
+    """{card: offers} summed from offers.jsonl and the file it rotated to; a torn or foreign row is skipped."""
+    out = {}
+    for p in (offers_path() + ".1", offers_path()):
+        try:
+            with open(p, errors="replace") as f:
+                lines = f.readlines()
+        except OSError:
+            continue
+        for line in lines:
+            try:
+                row = json.loads(line)
+            except (ValueError, RecursionError):
+                continue
+            if not isinstance(row, dict) or not isinstance(row.get("card"), str):
+                continue
+            if since and not (isinstance(row.get("at"), str) and row["at"] >= since):
+                continue
+            out[row["card"]] = out.get(row["card"], 0) + 1
+    return out
+
+
+def health(names=()):
+    """T-5622: {card: {"last_class", "calls"}} for the named cards, from calls.jsonl and the file it rotated to alone (no
+    card runs): the outcome class of each card's last real call and how many real calls are on record. A card never
+    called is absent. A torn or foreign row is skipped; bench and test calls are left out, as call_stats leaves them."""
+    want, out = set(names), {}
+    for p in (calls_path() + ".1", calls_path()):
+        try:
+            with open(p, errors="replace") as f:
+                lines = f.readlines()
+        except OSError:
+            continue
+        for line in lines:
+            try:
+                row = json.loads(line)
+            except (ValueError, RecursionError):
+                continue
+            if (not isinstance(row, dict) or not isinstance(row.get("card"), str) or row["card"] not in want
+                    or row.get("class") not in CLASSES or row.get("via") in NOT_REAL):
+                continue
+            s = out.setdefault(row["card"], {"last_class": None, "calls": 0})
+            s["calls"] += 1
+            s["last_class"] = row["class"]
+    return out
+
+def funnel(since=None):
+    """T-5614: one row per card offered or called: {card, offered, called, passed, leak}. offered counts the offered
+    rows, called and passed the real calls (call_stats: a bench arm's or a test's call is none of them), and leak is
+    offered minus called: the offers a call never followed. Most leak first, then by name."""
+    offered, stats = _offer_counts(since), call_stats(since)
+    rows = []
+    for name in set(offered) | set(stats):
+        s = stats.get(name, {})
+        called = s.get("calls", 0)
+        rows.append({"card": name, "offered": offered.get(name, 0), "called": called, "passed": s.get("pass", 0),
+                     "leak": offered.get(name, 0) - called})
+    return sorted(rows, key=lambda r: (-r["leak"], r["card"]))
+
+
+def _hand_row(row):
+    """T-5616: whether a calls.jsonl row carries a by-hand receipt (whole-number hand_tokens and result_tokens)."""
+    return all(type(row.get(k)) is int and row[k] >= 0 for k in ("hand_tokens", "result_tokens"))
+
+
+VALUE_WINDOW = 3  # T-5615: the tool calls after a card call in which a Read or Grep of its file counts as a re-read
+VALUE_DAYS = 30  # T-5615: the window `sampo card value` reads the recorded tool events over
+CARD_CALL = re.compile(r"sampo card call ([a-z0-9][a-z0-9-]*)")  # a Bash event's target naming a card call
+CALL_PATH = re.compile(r"\bpath=(\S+)")  # the call's file, as its target shows it
+
+
+def _same_file(file, target):
+    """T-5615: a tool event's target names the file when it is the call's path or ends in it as whole path parts, in
+    either spelling (./a.txt is a.txt): data.txt is not a.txt, and /repo/notes/ba.txt is not a.txt."""
+    t = os.path.normpath(str(target or "").replace("\\", "/"))
+    f = os.path.normpath(file.replace("\\", "/"))
+    return t == f or t.endswith("/" + f)
+
+
+def _re_reads(event, file):
+    """T-5615: whether a later tool event looks at the call's file again: a Read of it; a Grep whose target (its
+    pattern, not a path: the hook records no path) names it as whole path parts (data.txt is not a.txt); any Read or Grep
+    when the call named none."""
+    tool = event.get("tool")
+    if tool not in ("Read", "Grep"):
+        return False
+    if file is None:
+        return True
+    if tool == "Read":
+        return _same_file(file, event.get("target"))
+    return re.search(r"(?<![\w.-])" + re.escape(os.path.normpath(file)) + r"(?![\w-])", str(event.get("target") or "")) \
+        is not None
+
+
+def value(events=None, since=None):
+    """T-5615: per card, from the recorded sessions' tool events: calls (a Bash `sampo card call NAME`), enders (no Read
+    or Grep of the call's file in the next VALUE_WINDOW tool calls of its session: the result ended the question),
+    re_reads, and median_result_bytes (the event's bytes, when the hook recorded them). Ranked by the ender share, then
+    by calls. events: the tool events (default: the last VALUE_DAYS of the global events)."""
+    import collections
+    import statistics
+    if events is None:
+        since = since or c.iso(c.clock().timestamp() - VALUE_DAYS * 86400)
+        events = c.global_events(since)
+    by = collections.defaultdict(list)
+    for e in events:
+        if isinstance(e, dict) and e.get("kind") == "tool" and e.get("session_id"):
+            by[str(e["session_id"])].append(e)
+    rows = collections.defaultdict(lambda: {"calls": 0, "enders": 0, "re_reads": 0, "sizes": []})
+    for evs in by.values():
+        for i, e in enumerate(evs):
+            m = CARD_CALL.search(str(e.get("target") or "")) if e.get("tool") == "Bash" else None
+            if not m:
+                continue
+            p = CALL_PATH.search(str(e["target"]))
+            file = p.group(1) if p else None
+            again = any(_re_reads(f, file) for f in evs[i + 1:i + 1 + VALUE_WINDOW])
+            r = rows[m.group(1)]
+            r["calls"] += 1
+            r["re_reads"] += again
+            r["enders"] += not again
+            if isinstance(e.get("bytes"), int) and not isinstance(e.get("bytes"), bool):
+                r["sizes"].append(e["bytes"])
+    out = []
+    for name, r in rows.items():
+        out.append({"card": name, "calls": r["calls"], "enders": r["enders"], "re_reads": r["re_reads"],
+                    "ender_share": round(r["enders"] / r["calls"], 3),
+                    "median_result_bytes": statistics.median(r["sizes"]) if r["sizes"] else None})
+    return sorted(out, key=lambda x: (-x["ender_share"], -x["calls"], x["card"]))
+
+
+def call_stats(since=None, bad=None):
     """{card: {calls, pass, check_failed, refused, failed, cached, seconds, rate}} summed from calls.jsonl and the file
     it rotated to; a torn or foreign row is skipped. rate: pass_rate over the fresh runs (a cache hit repeats one).
-    since: an ISO time (now()'s format): only the rows at or after it (T-5613: the doctor's 14-day line)."""
+    since: an ISO time (now()'s format): only the rows at or after it (T-5613: the doctor's 14-day line).
+    bad: a dict that counts per card the rows dropped for impossible seconds (T-5621: not a number, negative, or over
+    4 x TIMEOUT); such a row moves no count, rate or seconds."""
     out = {}
     for p in (calls_path() + ".1", calls_path()):
         try:
@@ -1497,11 +1775,19 @@ def call_stats(since=None):
                 continue
             if since and not (isinstance(row.get("at"), str) and row["at"] >= since):
                 continue
+            sec = row.get("seconds")
+            if isinstance(sec, bool) or not isinstance(sec, (int, float)) or not 0 <= sec <= 4 * TIMEOUT:
+                if bad is not None:
+                    bad[row["card"]] = bad.get(row["card"], 0) + 1
+                continue
             s = out.setdefault(row["card"], {"calls": 0, "pass": 0, "check_failed": 0, "refused": 0, "failed": 0,
-                                             "machine": 0, "cached": 0, "seconds": 0.0, "fresh": 0, "fresh_pass": 0})
+                                             "machine": 0, "cached": 0, "seconds": 0.0, "fresh": 0, "fresh_pass": 0,
+                                             "saved": 0})
             s["calls"] += 1
             s[row["class"]] += 1
-            s["seconds"] += row["seconds"] if isinstance(row.get("seconds"), (int, float)) else 0
+            s["seconds"] += sec
+            if row["class"] == "pass" and _hand_row(row):  # T-5616: what the by-hand path would have cost, less this
+                s["saved"] += row["hand_tokens"] - row["result_tokens"]
             if row.get("cached"):
                 s["cached"] += 1
             elif row["class"] != "machine":  # the machine's failure says nothing of the card
@@ -1524,16 +1810,16 @@ def call(name, inputs, root, *, cache=True, inject=None, inject_facts=None, guar
          record=True, origin="cli"):
     """_call, and one outcome row for it (calls.jsonl, its via the origin): not for a card's own test case (record=False,
     or inject*), which is no call that happened."""
-    t0 = time.monotonic()
+    t0, box = time.monotonic(), {}
     r = _call(name, inputs, root, cache=cache, inject=inject, inject_facts=inject_facts, guard=guard, via=via,
-              inject_model=inject_model, origin=origin)
+              inject_model=inject_model, origin=origin, box=box)
     if record and inject is None and inject_facts is None and inject_model is None:
-        _record_call(name, r, time.monotonic() - t0, origin)
+        _record_call(name, r, time.monotonic() - t0, origin, hand=box.get("hand"))
     return r
 
 
 def _call(name, inputs, root, *, cache=True, inject=None, inject_facts=None, guard=None, via=None, inject_model=None,
-          origin="cli"):
+          origin="cli", box=None):
     """Call a card: the result's status is applied or facts (ok), else bad_input, no_card, confinement, environment
     (something the card needs isn't installed here, or no local model answered), generator_failed, checker_failed,
     timeout, scope, stale or refused, with an error that says what to change. guard({rel: bytes}) runs before a checked
@@ -1547,6 +1833,8 @@ def _call(name, inputs, root, *, cache=True, inject=None, inject_facts=None, gua
         near = _near(name, found, 0.0) if found else None
         why = f"no card is named {name!r}" + (f" ({broken[name]})" if name in broken else "")
         return _result(name, "no_card", error=why + (f": did you mean {near!r}?" if near else ""))
+    if box is not None and card.get("hand"):  # T-5616: the caller's record of this card's by-hand path
+        box["hand"] = card["hand"]
     clean, errors = check_inputs(card, inputs, root)
     if errors:
         return _result(name, "bad_input", error="; ".join(errors))
@@ -2295,11 +2583,12 @@ def cmd_card(args):
         text = " ".join([args.name or ""] + args.rest).strip()
         if not text:
             raise cli.UsageError("sampo card rank \"<the task in words>\"")
-        stats = call_stats()
+        bad = {}
+        stats = call_stats(bad=bad)
         r = [dict(summary(cd, s), fits=s >= LEXICAL_FLOOR, calls=stats.get(cd["name"], {}).get("calls", 0),
                   pass_rate=round(pass_rate(stats.get(cd["name"])), 3))
              for s, cd in rank(text, root=root)]  # a look: none filed
-        print(json.dumps({"cards": r, "floor": LEXICAL_FLOOR}) if js else "\n".join(
+        print(json.dumps({"cards": r, "floor": LEXICAL_FLOOR, "bad_rows": sum(bad.values())}) if js else "\n".join(
             f"{x['score']:.3f}{'  ' if x['fits'] else '- '} {x['name']}: {x['purpose']}"
             + (f" [{x['calls']} call(s), pass rate {x['pass_rate']:.2f}]" if x["calls"] else "") for x in r) or "no cards yet")
         return 0
@@ -2310,6 +2599,7 @@ def cmd_card(args):
         if n < 1:
             raise cli.UsageError(f"sampo card suggest [N]: N is a count from 1 to {SUGGEST_N}")
         r = suggest(root, n=n)
+        record_offers([cd["name"] for _, cd in r], "suggest")  # T-5614: offered
         if js:
             print(json.dumps({"cards": [{"name": cd["name"], "count": k, "read": cd["read"], "purpose": _brief(cd)}
                                         for k, cd in r]}))
@@ -2318,6 +2608,39 @@ def cmd_card(args):
             print(f"{k} {cd['name']}: {_brief(cd)}")
         if not r:
             print("no card fits this worktree's files")
+        return 0
+    if act == "funnel":  # T-5614: per card, offered, called, passed and the leak between an offer and its call
+        rows = funnel()
+        if js:
+            print(json.dumps({"cards": rows}))
+            return 0
+        for r in rows:
+            print(f"{r['card']:<22} offered {r['offered']}  called {r['called']}  passed {r['passed']}  leak {r['leak']}")
+        if not rows:
+            print("no offers or calls yet")
+        return 0
+    if act == "value":  # T-5615: which cards' results end the question, from the recorded sessions' tool events
+        rows = value()
+        if js:
+            print(json.dumps({"cards": rows}))
+            return 0
+        for r in rows:
+            print(f"{r['card']:<22} calls {r['calls']}  ended {r['enders']}  re-read {r['re_reads']}  "
+                  f"median {r['median_result_bytes']} bytes")
+        if not rows:
+            print("no card calls in the recorded sessions yet")
+        return 0
+    if act == "stats":  # T-5616: per card, its calls, pass rate and the tokens its by-hand receipts saved
+        stats = call_stats()
+        rows = [{"card": n, "calls": stats.get(n, {}).get("calls", 0), "pass_rate": round(pass_rate(stats.get(n)), 3),
+                 "tokens_saved": stats.get(n, {}).get("saved", 0)} for n in sorted(found)]
+        if js:
+            print(json.dumps({"cards": rows}))
+            return 0
+        for r in rows:
+            print(f"{r['card']:<22} calls {r['calls']}  pass {r['pass_rate']:.2f}  saved {r['tokens_saved']} tokens")
+        if not rows:
+            print("no cards yet")
         return 0
     if act == "reach":  # T-5609: a look at the lexical ranker; nothing is filed or run
         r = reach(root)

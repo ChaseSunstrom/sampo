@@ -4205,6 +4205,7 @@ class Run:
                     self.cards_offer = callcards.pick(f"{self.request or ''}\n{(self.plan or {}).get('title') or ''}",
                                                       root=self.root)["cards"]
                     names = [cd["name"] for cd in self.cards_offer]  # the card bench's record of what a run was offered
+                    callcards.record_offers(names, "smith")  # T-5614: the funnel's offered row for each
                     self.emit("note", f"calling cards offered: {', '.join(names) or 'none fits'}", quiet=True,
                               cards=names)
             except (ImportError, OSError, ValueError) as e:  # an offer, never a reason for the run to stop

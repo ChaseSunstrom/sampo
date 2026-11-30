@@ -570,6 +570,19 @@ class NightMoons(ForemanTestCase):  # T-2916: zero-dollar Moons jobs on the loca
             c.write_meta(self.p, {**c.read_meta(self.p), "sensitive": False})
             self.assertNotIn("model bench", names(), "no local model answers")
 
+    def test_card_bench_is_a_free_night_job_on_the_newest_exam_run_when_a_local_model_answers(self):  # T-5623
+        from sampo import night
+        names = lambda: [n for n, _, _ in night.jobs(self.p)]  # noqa: E731
+        with mock.patch.object(self.ms, "_local", return_value={"name": "jarvis"}):
+            self.assertNotIn("card bench", names(), "no saved exam run yet")
+            for run in ("s1-001", "s1-002"):
+                os.makedirs(os.path.join(self.p.dir, "exam", run))
+            got = {n: (argv, usd) for n, argv, usd in night.jobs(self.p)}
+            self.assertEqual(got["card bench"], (["card", "bench", "s1-002", "--model", "jarvis"], 0.0))
+            self.assertIn("card bench", night.NAMES)
+        with mock.patch.object(self.ms, "_local", return_value=None):
+            self.assertNotIn("card bench", names(), "no local model answers")
+
     def test_the_local_next_request_guess_is_a_free_night_job(self):  # T-2912: local_tick had no caller
         from sampo import foresight, night
         with mock.patch.object(self.ms, "_local", return_value={"name": "jarvis"}):
@@ -862,6 +875,13 @@ class NightLand(ForemanTestCase):  # T-4278: a heavy job (evolve, bench) waits w
         self.assertIn("model lesion x", err)
         self.assertIn("the land ended", err)  # and ends, saying how long it waited
         self.assertIn("60 s", err)
+
+    def test_a_card_bench_replays_exam_arms_so_it_waits_for_a_land_too(self):  # T-5623 review
+        jobs = [("card bench", ["card", "bench", "s1-002", "--model", "jarvis"], 0.0)]
+        res, _, err, pauses = self.night(jobs, lands=[True, False])
+        self.assertEqual([j["name"] for j in res["ran"]], ["card bench"], "it ran, after the land")
+        self.assertEqual(len(pauses), 1, "one poll while the land held its lock")
+        self.assertIn("waiting for a sampo lane land", err)
 
     def test_a_cheap_job_does_not_wait_for_a_land(self):
         jobs = [("scout", ["stub", "a"], 0.0), ("compost", ["stub", "c"], 0.0)]

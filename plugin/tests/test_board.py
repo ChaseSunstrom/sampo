@@ -233,6 +233,23 @@ class Collect(SampoTestCase):
         self.assertEqual([r["grid"] for r in lib["recent"]], ["calling cards"])
         self.assertEqual(live.FLOW_OF["cards_author"][0], "calling cards")
 
+    def test_library_health_reads_each_cards_last_real_call_and_runs_no_card(self):  # T-5622
+        from sampo import callcards as cc
+        path = cc.calls_path()
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        rows = [{"card": "a", "class": "pass", "via": "cli"}, {"card": "a", "class": "check_failed", "via": "cli"},
+                {"card": "b", "class": "pass", "via": "bench"}, {"card": "c", "class": "failed", "via": "cli"}]
+        with open(path, "w") as f:
+            for r in rows:
+                f.write(json.dumps(r) + "\n")
+        found = {"a": {}, "b": {}, "d": {}}
+        with mock.patch("sampo.callcards.cards", return_value=(found, {})), \
+                mock.patch("sampo.callcards.call", side_effect=AssertionError("the Board runs no card")):
+            lib = board.part_library(self.p)
+        self.assertEqual(lib["health"], [{"card": "a", "last_class": "check_failed", "calls": 2},
+                                         {"card": "b", "last_class": None, "calls": 0},
+                                         {"card": "d", "last_class": None, "calls": 0}])
+
     def test_train_library_state_and_deps_read_the_ledger_and_the_state_folder(self):
         now = time.time()
         ts = lambda ago: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now - ago))

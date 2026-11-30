@@ -3006,6 +3006,27 @@ EXPORTS = {"agents": "AGENTS.md", "gemini": "GEMINI.md", "cursor": os.path.join(
 CURSOR_HEAD = "---\ndescription: How work is done in this repo (Sampo): rules, corrections, fixes, lessons\nalwaysApply: true\n---\n"
 
 
+def _calling_cards(p, n=8):
+    """T-5619: the n read cards that fit this repo best, one `sampo card call` line each (the call's inputs as key=value
+    placeholders). A write card is never offered here. A card that can't be read is skipped; the export still goes out
+    without the section. A name or input key that isn't a plain word is left out of the line: the line goes into
+    AGENTS.md raw, and a card's text is written by a model."""
+    from sampo import callcards
+    lines = []
+    try:
+        for _, cd in callcards.suggest(p.root, n=n, read_only=True):
+            if not isinstance(cd.get("name"), str) or not re.fullmatch(r"[\w-]+", cd["name"]):
+                continue
+            inputs = cd.get("inputs") or {}
+            keys = list(inputs.get("required") or []) or list((inputs.get("properties") or {}))[:1]
+            keys = [k for k in keys if isinstance(k, str) and re.fullmatch(r"\w+", k)]
+            args = " ".join(f"{k}=<{k}>" for k in keys)
+            lines.append(f"- `sampo card call {cd['name']} {args}`".rstrip() + f" — {callcards._brief(cd)}")
+    except Exception:  # an unreadable deck or tree: the rest of the export still helps
+        return []
+    return lines
+
+
 def agents_md(p, target="agents"):
     """T-0246: AGENTS.md for other harnesses — the working rules, the user's corrections, the map, lessons, decisions
     and the playbook index — redacted, each section bounded, the whole under AGENTS_CAP."""
@@ -3038,6 +3059,9 @@ def agents_md(p, target="agents"):
         parts += ["", "## Known fixes (obstacles met and got past here; try these first)"] + [
             f"- `{c.fit(c.defang(c.plain(f['sig'])), 120).replace('`', chr(39))}` -> {c.fit(c.defang(c.plain(f['do'])), 200)}"
             for f in fixes]
+    cards = [] if private else _calling_cards(p)  # T-5619: the deck's cards that fit this repo, one call line each
+    if cards:
+        parts += ["", "## Calling cards (sampo card call NAME key=value; `sampo card show NAME` lists its inputs)"] + cards
     try:
         parts += ["", "## Project map", smap.render(smap.load(p))]
     except Exception:  # no git, an unreadable tree: the rest still helps

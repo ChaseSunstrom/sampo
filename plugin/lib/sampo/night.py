@@ -27,10 +27,10 @@ JOB_TIMEOUT = 3 * 3600  # seconds one night job may take
 KALEVALA_MAX_S = 4 * 3600  # T-3265: the wall-clock cap on one night's Kalevala rounds (env KALEVALA_MAX_S overrides)
 NIGHT_LAND_WAIT_S = 30 * 60  # T-4278: longest a heavy job waits for a running land before it is skipped
 LAND_POLL_S = 30  # T-4278: how often the wait looks at the land's lock
-HEAVY = ("evolve", "bench", "exam", "sentinel")  # T-4278: a replayed session, exam arms or a bisect's test suites: by a
+HEAVY = ("evolve", "bench", "exam", "sentinel", "card")  # T-4278: a replayed session, exam arms or a bisect's test suites: by a
 # job's first word; such a job never starts while a land runs
 _LEASE = None  # T-0921: the open lock file of a running night
-NAMES = ("scout", "dream", "spar", "cold files", "guard cases", "steer checks", "compost", "consolidate", "sentinel", "moons grow", "moons funnel", "cards grow", "model bench", "long exam", "next request", "smoke", "pre-plan", "model lesion", "second session", "landscape", "research debt", "court", "evolve candidate", "no-lead drill", "queue", "draft", "kalevala rounds", "fits", "headroom", "census")
+NAMES = ("scout", "dream", "spar", "cold files", "guard cases", "steer checks", "compost", "consolidate", "sentinel", "moons grow", "moons funnel", "cards grow", "model bench", "card bench", "long exam", "next request", "smoke", "pre-plan", "model lesion", "second session", "landscape", "research debt", "court", "evolve candidate", "no-lead drill", "queue", "draft", "kalevala rounds", "fits", "headroom", "census")
 
 
 GENERATORS = ("moons grow", "moons funnel", "cards grow", "headroom", "census")  # T-3296: the bulk CPU users; they take the project lock only briefly per row; T-3328: headroom's git log and local-model calls, at idle too; T-5239: census parses every module (~10 s of CPU)
@@ -138,6 +138,10 @@ def jobs(p, warn=None):
     from sampo import louhi, models
     if not meta.get("sensitive") and moonscale._local(False) and louhi.bench_due(p):  # T-3093: free: once a Rune generation
         out.append(("model bench", ["exam", "models", "run", "--night"], 0.0))  # T-3487: its own exam lock; T-2886: it takes the grow's lock too, so a busy grow skips it
+    loc = None if meta.get("sensitive") else moonscale._local(False)  # T-5623: free: the newest saved exam run, cards off and on, on the local model
+    runs = louhi.runs(p) if loc and loc.get("name") else []
+    if runs:  # a rerun resumes the arms the bench already holds, so a finished run costs nothing more
+        out.append(("card bench", ["card", "bench", runs[-1], "--model", str(loc["name"])], 0.0))
     gap_run = None if meta.get("sensitive") or budget.degrade(p) or not models.claude_on(p) else louhi.gap_pending(p)  # T-5584
     if gap_run:  # T-3930: Haiku on the held-out split a local profile answered, at most weekly (reused inside 7 days)
         out.append(("frontier gap", ["exam", "gap", gap_run, "--ref"], budget.estimate("exam-arm", 3, 0.5)))
