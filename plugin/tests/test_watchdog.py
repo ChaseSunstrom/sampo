@@ -459,6 +459,33 @@ class Ticks(Stubs):
         watchdog.tick(self.p, now)
         self.assertIsNone(watchdog.tick(self.p, now + 60))
 
+    def test_ownerless_lanes_and_landed_only_numbers_ride_the_regressed_note(self):
+        # three lanes returned 30 h ago and never landed (a stall), one lane landed in an hour
+        evs = [returned(f"T-{i}", T0 - 30 * H) for i in range(3)] + landed("T-L", T0 - 2 * H, 1)
+        self.reads(evs)
+        briefs = [SimpleNamespace(id="T-1", status="blocked", priority="normal", meta={})]
+        self.stub(working=1, cap=6, briefs=briefs)
+        self.patch("sampo.lanes.stop_causes", return_value={"T-0": ("stalled", "")})
+        with mock.patch("sampo.cli.mutate"):
+            st = watchdog.tick(self.p, T0)
+        note = "; ".join(st["note"])  # as note() joins them
+        self.assertIn("landed only: median 1.0 h, p90 1.0 h over 1 timed", note)
+        self.assertIn("owner-less returned lanes: blocked 1 (T-1); dormant 1 (T-2); stalled 1 (T-0)", note)
+        self.assertEqual(st["ownerless"]["stalled"], {"n": 1, "ids": ["T-0"]})
+        self.assertEqual(st["ownerless"]["dormant"], {"n": 1, "ids": ["T-2"]})
+
+    def test_the_regressed_note_names_every_owner_less_id_not_the_first_four(self):
+        # six lanes returned 30 h ago, none landed, no builder alive: all six ids reach the alarm text
+        evs = [returned(f"T-{i}", T0 - 30 * H) for i in range(6)]
+        self.reads(evs)
+        self.stub(working=1, cap=6, briefs=[])
+        self.patch("sampo.lanes.stop_causes", return_value={})
+        with mock.patch("sampo.cli.mutate"):
+            st = watchdog.tick(self.p, T0)
+        note = "; ".join(st["note"])
+        self.assertIn("dormant 6 (T-0, T-1, T-2, T-3, T-4, T-5)", note)
+        self.assertNotIn("...", note)
+
 
 class AdviceNoEffect(ForemanTestCase):
     """An action Next recommended that ran and left its metric where it was raises the stage's alarm, not a repeat."""
@@ -535,3 +562,42 @@ class Advice(Stubs):
         acted = watchdog._acted(None, {"parked": T0 + 600, "idle": T0 + 400})
         self.assertFalse(acted["parked"])
         self.assertTrue(acted["idle"])
+
+
+class Ownerless(ForemanTestCase):
+    """T-8885: the returned lanes not landed that no live builder holds, counted by cause with their ids."""
+
+    def test_ownerless_lanes_are_counted_by_cause_with_ids(self):
+        ids = ["T-st", "T-bl", "T-wa", "T-dr", "T-al"]
+        got = watchdog.ownerless(ids, causes={"T-st": ("stalled", "")}, waiting={"T-wa"}, blocked={"T-bl"},
+                                 alive={"T-al", "T-st"})
+        self.assertEqual(got, {"stalled": {"n": 1, "ids": ["T-st"]}, "blocked": {"n": 1, "ids": ["T-bl"]},
+                               "waiting_land": {"n": 1, "ids": ["T-wa"]}, "dormant": {"n": 1, "ids": ["T-dr"]}})
+
+    def test_ownerless_keeps_every_id_for_the_state_file(self):
+        ids = [f"T-{i}" for i in range(6)]
+        got = watchdog.ownerless(ids, causes={}, waiting=set(), blocked=set(), alive=set())
+        self.assertEqual(got, {"dormant": {"n": 6, "ids": ids}})
+
+    def test_ownerless_andon_and_other_host_lanes_have_their_own_causes(self):
+        got = watchdog.ownerless(["T-a", "T-h", "T-b"], causes={}, waiting=set(), blocked={"T-a"}, alive=set(),
+                                 unknown={"T-h"}, andon={"T-b"})
+        self.assertEqual(got, {"blocked": {"n": 1, "ids": ["T-a"]}, "other_host": {"n": 1, "ids": ["T-h"]},
+                               "andon": {"n": 1, "ids": ["T-b"]}})
+
+    def test_a_cause_on_record_wins_over_blocked_and_waiting(self):
+        got = watchdog.ownerless(["T-x"], causes={"T-x": ("changes_asked", "")}, waiting={"T-x"}, blocked={"T-x"},
+                                 alive=set())
+        self.assertEqual(got, {"changes_asked": {"n": 1, "ids": ["T-x"]}})
+
+    def test_a_live_builder_with_no_cause_is_not_owner_less(self):
+        self.assertEqual(watchdog.ownerless(["T-a"], causes={}, waiting=set(), blocked=set(), alive={"T-a"}), {})
+
+    def test_landed_only_median_and_p90_sit_beside_the_censored_ones(self):
+        evs = landed("T-1", T0 - 2 * H, 2) + landed("T-2", T0 - 2 * H, 4) + [returned("T-3", T0 - 100 * H)]
+        o = watchdog.outcome_of(evs, T0)
+        self.assertEqual(o["median_h"], 4.0)  # censored: the open lane's 100 h counts
+        self.assertEqual(o["landed_n"], 2)
+        self.assertEqual(o["landed_median_h"], 3.0)
+        self.assertEqual(o["landed_p90_h"], 4.0)
+        self.assertEqual(o["stuck_ids"], ["T-3"])

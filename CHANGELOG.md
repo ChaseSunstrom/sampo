@@ -12,6 +12,7 @@
 ### Everything else
 - A background command whose PostToolUse payload is cut off keeps its typing stamp running, and a Stop no longer clears it; a broken payload is scanned, never parsed, so it reads no traceback (T-6753).
 - Research for T-2983: a world-model gate on exam tool calls (survives its held-out kill test as a pre-call warning) and a person-only ledger label (not yet testable: too few human reverts) (T-8462).
+- The watchdog's throughput alarm now reports landed-only numbers and names owner-less lanes by cause, with their task ids (T-8885).
 - file-map index lines cut to 160 characters with their shard links (T-5361, T-4562 room) (T-7364).
 - Trunk red fixed: MASTER.md is back under its 10 KB-room bound and its index lines fit 160 characters (test_map_room.MapRoom); the sampo next skill-index paragraph moved to docs/map/ops-1.md (T-6838).
 - a pilot fix round whose fix session wrote the lane's ANDON.md (as fm-fixer.md asks) now commits instead of stopping as "left a git-ignored file"; the note stays on the board, and a linked, oversized or nested one is still refused (T-8849).

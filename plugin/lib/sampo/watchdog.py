@@ -16,7 +16,8 @@ cadence is theirs, never faster than GAP_S and no slower than the one that calls
 A measure past its bar is a crossing: a lane parked past 2 h, a pilot exception repeated PILOT_REPEAT times, a land or a
 ship waiting past its hours. Idle slots with tasks queued have no bar of their own. A regressed outcome (the median or p90 past its bar, or no lane
 landed while MIN_N returned) names the item stage most items sit in (parked, held, land), or idle when tasks are queued
-and no item stage holds anything, and names ship beside it. Each crossing names its stage and that stage's fix, once; the
+and no item stage holds anything, and names ship beside it. T-8885: that note also gives the landed-only median and p90 beside the censored ones, and the
+returned lanes not landed by cause (ownerless()) with their ids. Each crossing names its stage and that stage's fix, once; the
 stage's task goes to the top of the queue (priority urgent), or one new task is captured when the stage has none open.
 The advice is checked after WAIT_S: an action of the stage's kinds that ran and left its count where it was raises the
 stage's alarm and is not repeated as advice; a count that moved clears the advice and any alarm. An open alarm is in every
@@ -88,7 +89,9 @@ def outcome_of(evs, now, days=WINDOW_DAYS, closed=(), returns=None):
     timed from its first builder return to its landing (when it has a return before the landing). A lane returned but not
     landed is timed to now, unless its task is in `closed`. `returns` ({task: epoch}) is each open lane's current return from
     its brief: it sets the return of a lane not landed, so a return older than the ledger's read still counts. n counts the
-    timed lanes; median_h and p90_h are None with none. per_hour is the lanes landed in the window an hour."""
+    timed lanes; median_h and p90_h are None with none. per_hour is the lanes landed in the window an hour.
+    T-8885: landed_median_h and landed_p90_h time only the lanes landed in the window (landed_n of them), beside the
+    censored median and p90 that include the open lanes; stuck_ids names the returned lanes not landed."""
     marks = {}
     for e in evs:
         ev, t = e.get("event"), _at(e.get("ts"))
@@ -107,21 +110,25 @@ def outcome_of(evs, now, days=WINDOW_DAYS, closed=(), returns=None):
                 m.setdefault("returned", t)
             else:
                 m["returned"] = t
-    since, hours, landed, stuck = now - days * 86400, [], 0, 0
+    since, hours, done, landed, stuck, stuck_ids = now - days * 86400, [], [], 0, 0, []
     for tid, m in marks.items():
         if "landed" in m:
             if since <= m["landed"] <= now:
                 landed += 1
                 if "returned" in m and m["landed"] >= m["returned"]:
-                    hours.append((m["landed"] - m["returned"]) / 3600)
+                    done.append((m["landed"] - m["returned"]) / 3600)
         elif "returned" in m and tid not in closed and m["returned"] <= now:
             stuck += 1
+            stuck_ids.append(tid)
             hours.append((now - m["returned"]) / 3600)
+    hours += done
     window_h = days * 24
-    return {"n": len(hours), "landed": landed, "returned_open": stuck,
+    return {"n": len(hours), "landed": landed, "returned_open": stuck, "stuck_ids": sorted(stuck_ids),
             "median_h": round(statistics.median(hours), 2) if hours else None,
             "p90_h": round(_p90(hours), 2) if hours else None, "per_hour": round(landed / window_h, 3),
-            "window_h": window_h}
+            "window_h": window_h, "landed_n": len(done),
+            "landed_median_h": round(statistics.median(done), 2) if done else None,
+            "landed_p90_h": round(_p90(done), 2) if done else None}
 
 
 def pilot_repeats(evs):
@@ -162,6 +169,50 @@ def verdict(out, census):
         stage, count = None, 0
     fix = FIXES[stage] if stage else (None if ship else "no stage holds items: the hours are spent in the builders' own work")
     return {"stage": stage, "count": count, "fix": fix, "ship": ship}
+
+
+def ownerless(ids, causes, waiting, blocked, alive, unknown=(), andon=()):
+    """T-8885: {cause: {n, ids}} over the returned lanes not landed (ids) that no live builder holds. A cause the lane has
+    on record (lanes.stop_causes and unbuilt_causes: its label, e.g. stalled, changes_asked, merge_conflict) wins; else
+    andon (its lane holds an ANDON.md), blocked (its status), waiting_land (finished, waiting on a merge), other_host (its
+    builder was recorded on another host or PID namespace, so it cannot be read), else dormant: its process ended or was
+    never on record. A lane whose builder is alive with no cause on record is owned, so it is not counted."""
+    out = {}
+    for tid in ids:
+        if tid in causes:
+            cause = causes[tid][0]
+        elif tid in andon:
+            cause = "andon"
+        elif tid in blocked:
+            cause = "blocked"
+        elif tid in waiting:
+            cause = "waiting_land"
+        elif tid in unknown:
+            cause = "other_host"
+        elif tid in alive:
+            continue
+        else:
+            cause = "dormant"
+        row = out.setdefault(cause, {"n": 0, "ids": []})
+        row["n"] += 1
+        row["ids"].append(tid)
+    return out
+
+
+def _owner_less(p, briefs, out, cen):
+    """ownerless() read from the project: the causes lanes.stop_causes gives, the builders' process records, the blocked
+    statuses and the lanes the census counts as waiting on a land."""
+    from sampo import bus, lanes
+    ids = out["stuck_ids"]
+    if not ids:
+        return {}
+    causes = {**lanes.unbuilt_causes(p, briefs), **lanes.stop_causes(p, briefs)}
+    procs = {b.id: bus.proc_state(b.meta.get("builder_proc")) for b in briefs if b.id in ids}
+    alive = {i for i, s in procs.items() if s == "alive"}
+    unknown = {i for i, s in procs.items() if s == "unknown"}
+    andon = {i for i, _ in c.andons([b for b in briefs if b.id in ids])}
+    blocked = {b.id for b in briefs if b.status == "blocked"}
+    return ownerless(ids, causes, set(cen["ids"]["land"]), blocked, alive, unknown=unknown, andon=andon)
 
 
 def crossings(cen):
@@ -331,14 +382,24 @@ def tick(p, now=None):
     out = outcome_of(_read(p, OUTCOME_KINDS, now - LOOKBACK_DAYS * 86400), now, closed=closed, returns=returns)
     cen = census(p, now, briefs)
     check_advice(st, cen, _acted(p, {s: a["at"] for s, a in st["advice"].items()}), now)
-    notes, v = [], verdict(out, cen)
+    notes, v, own = [], verdict(out, cen), {}
     found = {}  # stage: (count, why), in order
     for stage, count, why in crossings(cen):
         found.setdefault(stage, (count, why))
     if v:
         notes.append(f"throughput regressed: builder-done to on trunk median {out['median_h']} h, p90 {out['p90_h']} h "
-                     f"(watchdog defaults {MEDIAN_BAR_H} h and {P90_BAR_H} h, not set by you); {out['landed']} landed in "
-                     f"{out['window_h']} h, {out['returned_open']} returned and not landed")
+                     f"(open lanes counted at now; watchdog defaults {MEDIAN_BAR_H} h and {P90_BAR_H} h, not set by you); "
+                     f"landed only: median {out['landed_median_h']} h, p90 {out['landed_p90_h']} h over "
+                     f"{out['landed_n']} timed; {out['landed']} landed in {out['window_h']} h, "
+                     f"{out['returned_open']} returned and not landed")
+        try:
+            own = _owner_less(p, briefs, out, cen)
+        except Exception as e:  # the causes that cannot be read never cost the alarm's numbers
+            notes.append(f"owner-less lanes not read ({c.fit(c.plain(str(e)), 120)})")
+        if own:
+            notes.append("owner-less returned lanes: " + "; ".join(
+                f"{cause} {r['n']} ({', '.join(r['ids'])})"
+                for cause, r in sorted(own.items(), key=lambda kv: (-kv[1]["n"], kv[0]))))
         if v["stage"]:
             found.setdefault(v["stage"], (v["count"], "the builder-done hours regressed"))
         if v["ship"]:
@@ -354,6 +415,6 @@ def tick(p, now=None):
             moved = f"not hoisted ({c.fit(c.plain(str(e)), 120)})"
         notes.append(f"{count} item(s) at {stage} ({why}): {fix}; {moved}")
     notes += [_alarm_note(s, al, cen.get(s, 0), now) for s, al in st["alarm"].items()]
-    st.update({"at": now, "outcome": out, "census": cen, "note": notes})
+    st.update({"at": now, "outcome": out, "census": cen, "ownerless": own, "note": notes})
     c.write_atomic(_path(p), json.dumps(st, indent=1, sort_keys=True))
     return st
