@@ -1607,6 +1607,33 @@ def _save_census(p, unwired):
     c.write_atomic(path, json.dumps({"unwired": len(unwired), "previous": prev, "at": c.now()}, indent=2) + "\n")
 
 
+REACHED = {  # T-8342: a verb no Bash call names can still be reached. Each entry: who reaches it and when (the census's
+    # reach note), the file whose code emits the needle (the text a default path prints or runs). The census flags a verb
+    # `never used` until a Bash call names it in the window: a trigger that has not fired is a frequency, not dead code.
+    # test_lanepilot_trigger calls each emitter and checks the needle comes out of it. The 4th item is the wiring: the
+    # caller in a non-test source file (the hook, guard, doctor, dispatch or stub) that reaches the emitter, and a needle
+    # its source must contain, so removing that call site fails the test. A static check: the run path itself is not
+    # executed (T-8738). A verb with no entry here is captured as a task.
+    "outcomes": ("the doctor's outcomes check names it when a shipped feature never showed its outcome",
+                 "plugin/lib/sampo/doctor.py", "sampo outcomes --silent",
+                 ("plugin/lib/sampo/doctor.py", "results.append(check_outcomes(projects))")),
+    "adopt": ("sampo next names it on a repo new to Sampo", "plugin/lib/sampo/core.py", "sampo adopt",
+              ("plugin/lib/sampo/core.py", "= _next_for(p, briefs, concerns)")),
+    "agents": ("sampo mcp names it as the way to wire its server for Codex or Gemini", "plugin/lib/sampo/mcp.py",
+               "fm agents install", ("plugin/lib/sampo/mcp.py", "return cmd_register(args)")),
+    "ahead": ("the turn-end hook of an interactive session starts its tick", "plugin/lib/sampo/ahead.py", "ahead --tick",
+              ("plugin/lib/sampo/hooks.py", "ahead.spawn_detached(p, sid, msg)")),
+    "approve-reads": ("the guard names it as the category a person grants", "plugin/lib/fmguard.py",
+                      "sampo approve-reads on", ("plugin/lib/fmguard.py", "return check_bash(cmd, ctx)")),
+    "ask": ("the guard names `sampo ask ID CATEGORY` when it refuses", "plugin/lib/fmguard.py", "sampo ask",
+            ("plugin/lib/fmguard.py", "_message(block, ctx) + where")),
+    "at": ("sampo task prove --vacuous names it for a check that passes on the start tree", "plugin/lib/sampo/cli.py",
+           "sampo at", ("plugin/lib/sampo/cli.py", "return task_prove_vacuous(p, b, args)")),
+    "autonomy": ("the intake procedure tells the lead to check the level with it", "plugin/skills/intake/references/procedure.md",
+                 "`sampo autonomy`", ("plugin/skills/intake/SKILL.md", "references/procedure.md")),
+}
+
+
 def census(p, days=14, save=False):
     """Every verb, skill, playbook, night job and hook note at three levels over the last days: exists, used (a run or
     load outside a builder), effective (an action followed in the same session). T-5239: plus the unwired functions and
@@ -1614,6 +1641,8 @@ def census(p, days=14, save=False):
     items = _census_items(p, days)
     for i in items:
         i["flag"] = "never used" if not i["used"] else "used, never effective" if i["effective"] == 0 else ""
+        if i["kind"] == "verb" and i["name"] in REACHED:
+            i["reach"] = REACHED[i["name"]][0]
     unwired = _unwired_items(p)
     if unwired is not None:
         items += unwired
@@ -1640,7 +1669,8 @@ def census_captures(p, items, limit=10):
     """Titles for the flagged items, at most limit. The 2026-11-08 seed verbs first; then the other kinds take turns
     (runtime and unwired alike), so a long list of one kind never starves the rest. An item already on the board
     (archived briefs too: done or dropped) is never captured again, even when its flag has since changed."""
-    bad = [i for i in items if i["flag"] and i["kind"] != "hook"]
+    bad = [i for i in items if i["flag"] and i["kind"] != "hook"
+           and not (i["kind"] == "verb" and i["name"] in REACHED and i["flag"] == "never used")]  # T-8342: a reached verb's frequency only
     seeds = sorted((i for i in bad if i["kind"] == "verb" and i["name"] in CENSUS_SEEDS), key=lambda i: i["name"])
     groups = collections.defaultdict(list)
     for i in sorted(bad, key=lambda i: (i["kind"], i["name"])):
@@ -1733,7 +1763,8 @@ def cmd_probes(args, p):
             not (k == "verb" and i["name"] in CENSUS_SEEDS), i["flag"] != "used, never effective", -i["used"], i["name"]))
         show += mine[:12]
     shown = [f"  {i['kind']} {i['name']}: {i['flag']} ({i['file']}:{i['line']})" if i.get("unwired")  # T-5239: a static row
-             else f"  {i['kind']} {i['name']}: {i['flag']} (used {i['used']}, effective {i['effective']})" for i in show]
+             else f"  {i['kind']} {i['name']}: {i['flag']} (used {i['used']}, effective {i['effective']})"
+             + (f" — reached: {i['reach']}" if i.get("reach") else "") for i in show]  # T-8342: a named caller shows here
     return cli.out(args, {"items": items, "captured": made},
                    "\n".join(head + shown + [f"  … {len([i for i in flags if i['kind'] != 'hook']) - len(show)} more "
                                              "(--json)"]))

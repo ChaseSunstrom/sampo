@@ -5,13 +5,17 @@ landed median and the lead turns per landed lane. Review round 1: an absent verb
 bin run by this python; a return is reported once (the claim carries the return it serves); a failed settle still sends
 the lead its line; a hung verb's children die with it; the answer is the last JSON line; pilot.log is capped; the pilot
 runs in the main checkout; the landing metric counts the lead's kinds in a window and splits comma-list task ids."""
+import contextlib
+import io
 import json
 import os
+import shlex
 import subprocess
 import sys
 import tempfile
 import time
 import unittest
+import types
 from unittest import mock
 
 from helpers import ForemanTestCase, git_repo
@@ -19,6 +23,7 @@ from helpers import ForemanTestCase, git_repo
 from sampo import core as c
 from sampo import hooks
 from sampo import lanes
+from sampo import outcomes
 from sampo import pilotsig
 
 AGENT = "a1b2c3d4e5f6"  # a builder's lane is .claude/worktrees/agent-<its agent id>
@@ -1609,3 +1614,114 @@ class ClosedUnmerged(PilotCase):
         with mock.patch.object(pilotsig, "spawn", return_value=1), mock.patch.object(pilotsig, "tick", return_value=[]):
             res = pilotsig.resolve_run(self.p, TID)
         self.assertEqual(res["outcome"], "returned", res)
+
+
+REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+
+class OutcomeCensusReached(ForemanTestCase):  # T-8342: the 14-day census's never-used verbs that a default path reaches
+    """Each verb the census flagged is either reached by a default path that prints or runs it (outcomes.REACHED), so it is
+    never captured as a task, or it is captured. Each emitter runs here (the function that prints or runs the verb), and
+    its output must name the verb: an emitter that stops naming it (a line commented out, a message reworded) fails its
+    test. The guard's two refusals go through fmguard's own check and message code; the hook path above the Stop emitter
+    is not run here (T-8738)."""
+
+    def setUp(self):
+        super().setUp()
+        self.fm("init")
+        self.p = c.find_project(self.repo)
+
+    def guard_ctx(self):
+        import fmguard
+        return fmguard.Ctx(cwd=self.repo, project_root=self.repo, home=self.tmp, foreman_home=self.home,
+                           state_dir=c.state_dir(), state_fallbacks=[])
+
+    def emitted(self, verb):
+        """The text the verb's default path prints or runs, produced by calling that path's code."""
+        if verb == "outcomes":  # the doctor's check names it for a shipped feature that never showed its outcome
+            from sampo import doctor
+            flagged = [{"task": "T-1", "signal": "s", "status": "done"}]
+            with mock.patch.object(outcomes, "probes", return_value=[]), \
+                    mock.patch.object(outcomes, "flagged", return_value=flagged):
+                return doctor.check_outcomes([types.SimpleNamespace(slug="x")]).detail
+        if verb == "adopt":  # sampo next, on a repo Sampo has not closed a task in
+            from sampo import core
+            return core._next_for(self.p, briefs=[])[2]
+        if verb == "agents":  # sampo mcp register codex: the wiring line for a harness with no confirmed format
+            from sampo import mcp
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                mcp.cmd_register(types.SimpleNamespace(words=["codex"]))
+            return buf.getvalue()
+        if verb == "ahead":  # the Stop hook's part: the detached `fm ahead --tick --say`
+            from sampo import ahead
+            with mock.patch.dict(os.environ), mock.patch("subprocess.Popen") as popen:
+                for k in ("FOREMAN_NO_BACKGROUND", "FOREMAN_BENCH"):
+                    os.environ.pop(k, None)
+                ahead.spawn_detached(self.p, "sid-t8342", "a reply")
+            return " ".join(popen.call_args[0][0]) if popen.call_args else ""
+        if verb == "approve-reads":  # the guard refuses an agent's `sampo approve-reads on` and names the grant
+            import fmguard
+            ctx = self.guard_ctx()
+            return " ".join(d for cat, d in fmguard.check_bash("sampo approve-reads on", ctx) if cat == "self-authorize")
+        if verb == "ask":  # the guard's refusal for a protected category names `sampo ask ID CATEGORY`
+            import fmguard
+            block = types.SimpleNamespace(category="core", detail="a change to Sampo's code")
+            return fmguard._message(block, self.guard_ctx())
+        if verb == "at":  # prove --vacuous: a criterion that passes on the start tree names its check, run by `at`
+            from sampo import cli
+            b = types.SimpleNamespace(id="T-1", verify_cmds=lambda: [(1, "python3 -m x | grep y")])
+            with mock.patch.object(cli, "mutate"), mock.patch.object(cli, "out") as out_, \
+                    mock.patch.object(c, "task_base", return_value="abc"), \
+                    mock.patch.object(cli, "_run_at", return_value=(0, "")):
+                cli.task_prove_vacuous(self.p, b, types.SimpleNamespace(timeout=1))
+            return out_.call_args[0][2]
+        if verb == "autonomy":  # the intake procedure the lead reads
+            with open(os.path.join(REPO, outcomes.REACHED["autonomy"][1]), encoding="utf-8") as f:
+                return f.read()
+        raise AssertionError(f"{verb}: no probe for its reacher")
+
+    def reached(self, verb):
+        self.assertIn(verb, outcomes.REACHED, f"{verb} names no default-path caller")
+        who, path, needle, (wiring_path, wiring_needle) = outcomes.REACHED[verb]
+        self.assertTrue(os.path.exists(os.path.join(REPO, path)), f"{verb}: {path} is gone ({who})")
+        self.assertIn(needle, self.emitted(verb), f"{verb}: its default path no longer names it ({who})")
+        # the wiring: the hook, guard, doctor, dispatch or stub source still calls the emitter (or names its file)
+        with open(os.path.join(REPO, wiring_path), encoding="utf-8") as f:
+            self.assertIn(wiring_needle, f.read(), f"{verb}: {wiring_path} no longer reaches it ({who})")
+        item = {"kind": "verb", "name": verb, "exists": True, "used": 0, "effective": None}
+        with mock.patch.object(outcomes, "_census_items", return_value=[item]), \
+                mock.patch.object(outcomes, "_unwired_items", return_value=None):
+            items = outcomes.census(self.p)  # the real census path: its reach note, then its captures
+        self.assertEqual(items[0]["flag"], "never used", f"{verb}: the census still shows its frequency")
+        self.assertIn(who, items[0]["reach"])
+        self.assertEqual(outcomes.census_captures(self.p, items), [], f"{verb} is reached, so it is not captured")
+        worse = dict(items[0], used=3, effective=0, flag="used, never effective")  # only the never-used frequency is excused
+        self.assertEqual(len(outcomes.census_captures(self.p, [worse])), 1, f"{verb}: a used, never effective flag is captured")
+
+    def test_T6902_outcomes_is_named_by_the_doctor_when_a_feature_never_showed_its_outcome(self):
+        self.reached("outcomes")
+
+    def test_T6907_adopt_is_named_by_sampo_next_on_a_repo_new_to_sampo(self):
+        self.reached("adopt")
+
+    def test_T7252_agents_is_named_by_sampo_mcp_for_codex_and_gemini(self):
+        self.reached("agents")
+
+    def test_T7255_ahead_is_run_by_the_turn_end_hook(self):
+        self.reached("ahead")
+
+    def test_T7625_approve_reads_is_a_guard_category_a_person_grants(self):
+        self.reached("approve-reads")
+
+    def test_T7629_ask_is_what_the_guard_names_when_it_refuses(self):
+        self.reached("ask")
+
+    def test_T7946_at_is_named_by_prove_vacuous_and_the_hint_runs_back_as_the_same_command(self):
+        self.reached("at")
+        from sampo import cli
+        cmd = "python3 -m x | grep 'y z'"  # a pipe and a quote: the hint must hand `at` the command as one word
+        self.assertEqual(shlex.split(cli.vacuous_hint("T-1", cmd)), ["sampo", "at", "T-1", "--", cmd])
+
+    def test_T7950_autonomy_is_named_by_the_intake_procedure(self):
+        self.reached("autonomy")

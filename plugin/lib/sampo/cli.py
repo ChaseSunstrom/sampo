@@ -4201,6 +4201,12 @@ def cmd_at(args):
     return code
 
 
+def vacuous_hint(bid, cmd):
+    """T-8342: the line that runs a criterion's check on its start tree. `sampo at` takes the command as one word, so the
+    hint quotes it: a check with a pipe or a quote pastes back as the same command, not as shell text."""
+    return f"sampo at {bid} -- {shlex.quote(cmd)}"
+
+
 def task_prove_vacuous(p, b, args):
     """T-0457: a criterion whose check also passes on the tree the task started from doesn't test this change."""
     base = c.task_base(p.root, b)
@@ -4215,8 +4221,8 @@ def task_prove_vacuous(p, b, args):
            "prove_vacuous", {"hollow": [n for n, _ in hollow]})
     out(args, {"vacuous": [{"ac": n, "cmd": cmd} for n, cmd in hollow]},
         f"{b.id}: " + ("every criterion's check fails on the start tree: each tests the change" if not hollow else
-                       "\n".join(f"criterion {n} passes on the start tree too, so it doesn't test this change: {cmd}"
-                                 for n, cmd in hollow)))
+                       "\n".join(f"criterion {n} passes on the start tree too, so it doesn't test this change: {cmd} "
+                                 f"({vacuous_hint(b.id, cmd)} runs it there)" for n, cmd in hollow)))  # T-8342: `at`'s reach
     return 1 if hollow else 0
 
 
