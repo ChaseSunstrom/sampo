@@ -1514,6 +1514,42 @@ class ResumeCauseChanges(LaneResume):
                        reason="changes needed: edge (not accepted; its clean lenses are recorded)")
         self.assertEqual([b.id for b, _ in sserve._kept_lanes(p, set())], [tid])
 
+    def test_ResumeCauseChanges_an_accept_at_the_head_holds_the_lane_for_the_land(self):
+        """T-8833: the lead accepted T-6650 at the very tip the pilot asked changes on; the land put it in a train and the
+        runner took it back anyway, so a worker reopened a lane the running train was merging. An accept at the lane's head
+        is the land's: no pilot cause (hand-back, dead end, resolve cap) and no orphan takes it back. A land park still does,
+        and a commit past the accepted tip frees the pilot causes again."""
+        from sampo import lanes as slanes
+        tid, path = self.lane("one")
+        head = subprocess.run(["git", "-C", path, "rev-parse", "HEAD"], capture_output=True, text=True,
+                              check=True).stdout.strip()
+        held = dict(accepted_at=str(time.time()), accepted_tip=head)
+        p = self.asked(tid, path, **held)
+        self.finding(p, tid, "the cap is never read after load")
+        self.assertEqual(slanes.resume_cause(p, c.find_brief(p, tid)), "", "an accepted hand-back is the land's")
+        self.assertEqual(sserve._kept_lanes(p, set()), [])
+        for i, cause in enumerate((dict(pilot_outcome="exception", pilot_reason="reviewed at 1a2b3c4d5e6f, changes "
+                                        "needed: waiting for the builder's next commit"), dict(resolve_reported="cap"))):
+            t2, p2 = self.lane(f"dead{i}")
+            h2 = subprocess.run(["git", "-C", p2, "rev-parse", "HEAD"], capture_output=True, text=True,
+                                check=True).stdout.strip()
+            self.mark(t2, p2, accepted_at=str(time.time()), accepted_tip=h2, **cause)
+            self.assertEqual(slanes.resume_cause(p, c.find_brief(p, t2)), "", f"{cause}: accepted at its head")
+        t3, p3 = self.lane("parked")
+        self.park(t3, p3, "conflict", accepted_at=str(time.time()),
+                  accepted_tip=subprocess.run(["git", "-C", p3, "rev-parse", "HEAD"], capture_output=True, text=True,
+                                              check=True).stdout.strip())
+        self.assertIn("merge_conflict", slanes.resume_cause(p, c.find_brief(p, t3)), "a land park still takes it back")
+        b = c.find_brief(p, tid)
+        b.meta["accepted_tip"] = "0" * 40  # an accept of an older tip: the head moved past it, the pilot cause stands
+        c.save_brief(p, b)
+        self.assertIn("asked for changes", slanes.resume_cause(p, c.find_brief(p, tid)))
+        b = c.find_brief(p, tid)
+        b.meta["accepted_tip"] = head
+        b.meta.pop("accepted_at")  # a voided accept (no queue time) holds nothing
+        c.save_brief(p, b)
+        self.assertIn("asked for changes", slanes.resume_cause(p, c.find_brief(p, tid)))
+
     def test_ResumeCauseChanges_a_lane_past_the_reviewed_tip_or_with_no_tip_is_not_taken(self):
         tid, path = self.lane("one")
         base = subprocess.run(["git", "-C", path, "rev-parse", "HEAD~1"], capture_output=True, text=True,

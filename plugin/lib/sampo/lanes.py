@@ -1954,6 +1954,20 @@ def _asked_changes(b, lane, said):
     return not head.returncode and head.stdout.strip() == tip
 
 
+def _land_holds(b, lane):
+    """T-8833: the lane is accepted at its head (accepted_at set, accepted_tip the lane's HEAD): the land owns it, so no
+    pilot cause or orphan takes it back (T-6650 was reopened by a worker while its train merged it). A commit past the
+    accepted tip, or a voided accept, holds nothing. HEAD is read from the git files, as _asked_changes does."""
+    tip = str(b.meta.get("accepted_tip") or "")
+    if not tip or not b.meta.get("accepted_at"):
+        return False
+    from sampo import hooks
+    if head := hooks._lane_head(lane):
+        return head == tip
+    head = _git_quick(lane, "rev-parse", "HEAD")
+    return not head.returncode and head.stdout.strip() == tip
+
+
 def _finding_lines(p, b, room):
     """T-7386: the review's open findings (fixes_for), one short line each, as many as fit in `room` characters: the
     resumed session reads them in its prompt, since `sampo lane fixes` needs a builder agent id a headless lane lacks."""
@@ -1994,6 +2008,8 @@ def resume_cause(p, b, busy=UNREAD, hollow=None):
     asked = found = dead_end = False  # T-7797: found: a dead end or a hand-back that names the review's open findings
     if kind in _STOP_KINDS and parked(b):
         why = f"the land parked the lane: {_STOP_KINDS[kind]}" + (f" ({str(arg)[:200]})" if arg else "")
+    elif _land_holds(b, lane):
+        return ""  # T-8833: accepted at its head, the lane is the land's until it lands or parks it
     elif b.meta.get("pilot_outcome") == "exception" and "waiting for the builder's next commit" in said:
         found = dead_end = True
         why = "the lane pilot left it at 'changes needed: waiting for the builder's next commit'"
