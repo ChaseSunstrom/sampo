@@ -41,6 +41,11 @@ class RecoverFixture(ForemanTestCase):
                        "boot": boot, "project": self.p.slug, "start": time.time() - ago}, f)
         return path
 
+    def age(self, path):
+        os.utime(path, (time.time() - 3600,) * 2)
+
+
+class Recover(RecoverFixture):
     def test_a_run_that_re_execs_under_systemd_inhibit_leaves_no_record_behind(self):
         """T-7793: the exec'd fm run journals itself under its new pid; the record the first process wrote had no
         finally to remove it, so each fm run left one, and the next reboot restarted every one of them."""
@@ -111,11 +116,6 @@ class RecoverFixture(ForemanTestCase):
             self.assertFalse(os.path.exists(gone))
             self.assertTrue(os.path.exists(live))
 
-    def age(self, path):
-        os.utime(path, (time.time() - 3600,) * 2)
-
-
-class Recover(RecoverFixture):
     def test_a_job_journals_itself_and_clears_on_any_exit(self):
         with recover.journal(self.p, "land", ["lane", "land"]):
             (e,) = recover.entries(self.p)

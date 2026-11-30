@@ -57,6 +57,8 @@ REVIEWED_UNROUTED = {
     ("draft.py", "ahead"): _MSG_ID + " (the draft's commit)",
     ("draft.py", "cmd_draft"): _MSG_ID + " (the draft's commit)",
     ("lanes.py", "resume"): _MSG_ID + " (the WIP commit of a stopped builder)",
+    ("custompanels.py", "_edit"): _EDIT + " (one panels defs file of the project, read and rewritten under a lock)",
+    ("custompanels.py", "cmd_board"): _EDIT + " (a panel def the user typed, written into the project's defs file)",
     ("louhi.py", "_lanes_drill"): _SCRATCH + " (a drill's fake repo commits)",
     ("louhi.py", "do"): _SCRATCH + " (a drill's fake repo commits)",
     ("louhi.py", "gate_mutations"): _SCRATCH + " (a mutation run's scratch repo commits)",
@@ -271,7 +273,10 @@ STATE_CALLS = {"state_dir", "mkdtemp", "gettempdir", "mkstemp", "TemporaryDirect
                # T-5033 ratchet: state helpers that only ever return a state, home or install-manifest path. base() is
                # cardauthor's callcards folder under state_dir(); foreman_home() is Foreman's machine home (slug aliases);
                # paths() is setup's install paths, whose written keys (settings, CLAUDE.md, manifest) sit under home or state
-               "base", "foreman_home", "paths"}
+               "base", "foreman_home", "paths",
+               # T-8475: cpu's one state file, <state_dir>/cpu.json (_state_path; cpu's writes all go through it).
+               # Only the qualified cpu name: a bare `_state` also matches lanepilot's unrelated _state(main, b)
+               "_state_path"}
 STATE_NAMES = {"tmp", "tmpdir", "tmp_dir", "scratch", "state", "state_dir", "folder_state", "TMP", "STATE", "wt", "lane",
                "state_path"}  # headroom._write: its callers pass only the state folder's cache and asked files
 
@@ -416,7 +421,8 @@ KNOWN_ROUTED = {("sync.py", "export"), ("repeats.py", "file"), ("repeats.py", "d
 KNOWN_ROUTERS = {("sync.py", "_outgoing"), ("profile.py", "scrub"), ("release.py", "shown")}
 
 
-UNCLASSIFIED_MAX = 242  # T-7903: still 242 after wardhead's exports and readme's shots.json were routed through redact_local by
+UNCLASSIFIED_MAX = 240  # T-8795: 240 once cpu's state writes (_state, _state_path, _save_app: the state folder) are placed
+# and custompanels' _edit and cmd_board are reviewed. Was 242 (T-7903: still 242 after wardhead's exports and readme's shots.json were routed through redact_local by
 # value and fleet's three writers placed; the unplaced ones now include lanes' _pm_revert, _restore_andon, levelcache.put.
 # The cap is kept, not raised. Was 242 (T-5033):
 # measured 238 over the sampo package, then 242 once the walk also covers plugin/lib's top level:

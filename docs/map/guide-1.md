@@ -1,6 +1,14 @@
 # Sampo map: guide (part guide-1)
 
-Full text of [MASTER.md](../../MASTER.md) sections 2 (how to prompt it), 5 (lifecycle walkthrough) and 10 (known limitations). MASTER.md keeps each heading and links here, so the index stays under its cap with room for new entries (T-4562).
+Full text of [MASTER.md](../../MASTER.md) sections 1 (what Sampo is), 2 (how to prompt it), 5 (lifecycle walkthrough) and 10 (known limitations). MASTER.md keeps each heading and links here, so the index stays under its cap with room for new entries (T-4562).
+
+### 1. What Sampo is
+
+Sampo is a local discipline layer for coding agents: a small state CLI `sampo` and one hook dispatcher, packaged as a Claude Code plugin (hooks, skills, always-on rules, read-only agents) and wired into Codex, Gemini CLI (legacy: Code Assist Enterprise/API keys; individuals moved to Antigravity `agy`) and opencode by `sampo agents install`, with `sampo smith` running the same loop on any model. It runs every request, however terse, through one loop:
+
+**capture → expand → ground → plan → execute → verify → reflect → record**
+
+It keeps one central, current record per project (what's active, what's queued, what was decided, what was learned), refuses "done" without recorded evidence, captures new ideas instead of chasing them, resumes at the exact step after `/compact`, `/clear` or a new session, blocks dangerous commands in bypass mode, audits finished work through independent lenses before it counts as done, asks for consent in plain chat (never by making you run a command), brainstorms open-ended requests, and keeps working through the queue ("drive", optionally in full autonomy) until it's empty or it needs you. It's cheap: ~62 always-on instruction lines and ~1.3k tokens of skill/agent descriptions; hooks run at p50 ≈ 29 ms, p95 ≤ 33 ms (no `traceback` or `dataclasses` on the hook path: `fmcore.record` stands in for `@dataclass`, tracebacks load only on errors; `tests/test_core.py` keeps it that way).
 
 ### 2. How to prompt it
 

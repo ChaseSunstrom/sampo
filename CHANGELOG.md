@@ -13,6 +13,7 @@
 - sampo scorecard names the command to look at for user asks, landed-not-shipped and steers past their bar; the bars are unchanged (T-8442).
 - A refused lane brief no longer leaves an earlier brief file behind for a recovery launch to read (T-8771).
 - lease drop: a lane frees its own tasks' leases only; bare drop names the leases it kept; an explicit path drop says when it was already gone; a symbol drop frees your own file-wide lease (T-6725).
+- Trunk tests green again: private sink, state-write, suite hygiene, map room, lazy patterns, ancestor exit codes, liveness by start ticks, tests-only claim, and the PATH guard for test runners (T-8761).
 - A lane that took trunk in by a fast-forward counts only its own files again (the base comes from the branch's reflog), and LaneRecovery's full-autonomy test writes the builder brief the recovery now needs (T-8742).
 - No user-visible change: the Foreman Code TUI, any-request answers, worker hooks and runner discovery were already wired; this batch only verified them and pointed the criteria at real tests (T-8360).
 - The Stop hook no longer continues a session whose only open work is a background builder wait, so the turn ends and the builder's notification wakes it (T-6311).

@@ -11878,6 +11878,15 @@ class BuilderChores(HookCase):  # T-6158: Sampo does a builder's bookkeeping; th
         self.assertFalse(hooks._pid_alive("4242"))
         self.assertTrue(hooks._pid_alive(os.getpid()))
 
+    def test_pid_alive_a_reused_pid_with_other_start_ticks_is_another_process(self):  # T-8761: ticks tell a reused pid apart
+        from sampo import hooks
+        from sampo import core as sc
+        ticks = sc.proc_ticks(os.getpid())
+        if not ticks:
+            self.skipTest("no /proc start ticks here")
+        self.assertTrue(hooks._pid_alive(os.getpid(), ticks))
+        self.assertFalse(hooks._pid_alive(os.getpid(), ticks + 1))  # the same pid, another start: not this process
+
     def test_a_start_output_is_capped_at_8_KiB(self):  # T-8120: a long output is read bounded; a missing one reads as ""
         import tempfile
         from sampo import hooks

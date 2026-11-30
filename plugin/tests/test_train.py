@@ -3244,6 +3244,13 @@ class StackRecord(unittest.TestCase):  # T-5934 review: the stacking rules for t
         rec.update(kw)
         return rec
 
+    def test_a_reused_pid_with_other_start_ticks_is_no_stack(self):  # T-8761: the record's ticks name its process
+        self.write(self.record(ticks=7))
+        with mock.patch.object(c, "proc_ticks", return_value=8):
+            self.assertIsNone(train._stack_for(self.p, ["T-2"]))
+        with mock.patch.object(c, "proc_ticks", return_value=7):
+            self.assertEqual(train._stack_for(self.p, ["T-2"]), self.record(ticks=7))
+
     def test_a_live_gating_train_of_other_lanes_is_stacked_on(self):
         self.write(self.record())
         with mock.patch.object(train.os, "kill"):

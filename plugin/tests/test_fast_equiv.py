@@ -738,7 +738,7 @@ class Concurrent(Base):
         a, b, built, _ = self.pair_builds()
 
         class Own(Passthrough):
-            """Passthrough's claim against one checkout's tree and build."""
+            """reruns: Passthrough's claim against one checkout's tree and build (T-5879: both checkouts at once)."""
 
             def __init__(self, tree, binary):
                 super().__init__("test_shim_with_binary_decides_and_a_stale_source_defers")

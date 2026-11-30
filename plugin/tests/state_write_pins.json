@@ -228,6 +228,30 @@
 ],
 1
 ],
+"sampo/cpu.py::_install_watch": [
+[
+"expanduser"
+],
+1
+],
+"sampo/custompanels.py::_cmd_data": [
+[
+"expanduser"
+],
+1
+],
+"sampo/custompanels.py::_file_data": [
+[
+"expanduser"
+],
+1
+],
+"sampo/custompanels.py::config_dir": [
+[
+"expanduser"
+],
+1
+],
 "sampo/demo.py::cmd_release_check": [
 [
 "HOME"

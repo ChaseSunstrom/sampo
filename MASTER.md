@@ -11,11 +11,7 @@ Not loaded every session (`~/.claude/rules/foreman.md` points here). Read it whe
 
 ## 1. What Sampo is
 
-Sampo is a local discipline layer for coding agents: a small state CLI `sampo` and one hook dispatcher, packaged as a Claude Code plugin (hooks, skills, always-on rules, read-only agents) and wired into Codex, Gemini CLI (legacy: Code Assist Enterprise/API keys; individuals moved to Antigravity `agy`) and opencode by `sampo agents install`, with `sampo smith` running the same loop on any model. It runs every request, however terse, through one loop:
-
-**capture → expand → ground → plan → execute → verify → reflect → record**
-
-It keeps one central, current record per project (what's active, what's queued, what was decided, what was learned), refuses "done" without recorded evidence, captures new ideas instead of chasing them, resumes at the exact step after `/compact`, `/clear` or a new session, blocks dangerous commands in bypass mode, audits finished work through independent lenses before it counts as done, asks for consent in plain chat (never by making you run a command), brainstorms open-ended requests, and keeps working through the queue ("drive", optionally in full autonomy) until it's empty or it needs you. It's cheap: ~62 always-on instruction lines and ~1.3k tokens of skill/agent descriptions; hooks run at p50 ≈ 29 ms, p95 ≤ 33 ms (no `traceback` or `dataclasses` on the hook path: `fmcore.record` stands in for `@dataclass`, tracebacks load only on errors; `tests/test_core.py` keeps it that way).
+Sampo is a local discipline layer for coding agents: a small state CLI `sampo` and one hook dispatcher, packaged as a Claude Code plugin and wired into Codex, Gemini CLI and opencode, with `sampo smith` running the same loop on any model. Every request runs one loop, capture → expand → ground → plan → execute → verify → reflect → record, and the full description, the loop and its cost figures are in [docs/map/guide-1.md](docs/map/guide-1.md).
 
 ## 2. How to prompt it
 
@@ -288,7 +284,7 @@ One line per module, so two changes to different modules never touch the same li
 - `fmshade` (T-1846: a GLSL ES fragment-shader subset compiled to Python and run… [→ files-lib-8](docs/map/files-lib-8.md)
 - `fmshape` (T-3275: `sampo shape FILE`, the companions a new file is owed, learned from git history: a companion that… [→ files-lib-8](docs/map/files-lib-8.md)
 - `fmshot` (T-1636: `sampo shot URL|FILE...`, a viewport shot, frames in real… [→ files-lib-4](docs/map/files-lib-4.md)
-- `fmkillsafe` (T-5900, T-6095: `sampo/killsafe.py`, the one guarded os.kill/os.killpg; signals only a plain int pid above 1 that this process started (its Popen registry, a live child, or itself for a stop); kill_other/killpg_other for a checked record of another process… [→ files-lib-8](docs/map/files-lib-8.md)
+- `fmkillsafe` (T-5900, T-6095: `sampo/killsafe.py`, the one guarded os.kill/os.killpg; plain-int pids above 1 only [→ files-lib-8](docs/map/files-lib-8.md))
 - `fmsinks` (T-5902: `sampo/sinks.py`, the destructive sinks a diff adds or a test reaches, for the audit prep brief… [→ files-lib-8](docs/map/files-lib-8.md)
 - `fmspawn` (T-5835: `sampo/spawn.py`, the one spawn table: model by agent type… [→ files-lib-8](docs/map/files-lib-8.md)
 - `fmsmallcards`… [→ files-lib-4](docs/map/files-lib-4.md)

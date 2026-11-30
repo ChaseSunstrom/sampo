@@ -3439,7 +3439,7 @@ def _tests_only_gaps(p, b):
     verb = b.meta.get("tests_only")
     if not verb or b.meta.get("rival_at") or os.environ.get("FOREMAN_NO_RIVAL", "0") not in ("", "0"):
         return []
-    base = c.lane_base(p.root, b) if c.git_root(p.root) else None  # T-7297: a lane that merged trunk: its own change only
+    base = c.task_base(p.root, b) if c.git_root(p.root) else None  # T-7297: a lane that merged trunk: its own change only
     if not base:  # fail closed: a claim the close can't check is not one it may wave through
         return [f"its plan was let through as test-only despite the one-way word {verb!r}, but the close could not read "
                 f"what it changed (no git root or start point): a cold rival read first (sampo second rival {b.id})"]

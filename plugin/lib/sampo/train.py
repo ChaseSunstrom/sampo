@@ -2510,7 +2510,7 @@ def _publish_stack(p, base, tip, ids):
     path = _stack_path(p)
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path + ".tmp", "w") as f:
-        json.dump({"pid": os.getpid(), "base": base, "tip": tip, "ids": list(ids)}, f)
+        json.dump({"pid": os.getpid(), "ticks": c.proc_ticks(os.getpid()), "base": base, "tip": tip, "ids": list(ids)}, f)
     os.replace(path + ".tmp", path)
 
 
@@ -2530,9 +2530,8 @@ def _stack_for(p, ids):
     try:
         with open(_stack_path(p)) as f:
             rec = json.load(f)
-        os.kill(int(rec["pid"]), 0)
-    except ProcessLookupError:
-        return None
+        if not c.same_process(int(rec["pid"]), rec.get("ticks") or 0):  # T-5985: pid AND start ticks, not a pid alone
+            return None
     except (OSError, ValueError, KeyError, TypeError):
         return None
     if not isinstance(rec, dict) or not rec.get("base") or not rec.get("tip") or set(rec.get("ids") or ()) & set(ids):

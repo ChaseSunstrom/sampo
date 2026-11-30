@@ -1845,7 +1845,7 @@ def _lane_start_memo(p, key, entry=None):
 
     def fresh(k, v):
         try:  # T-8120: the window of a detached start is the cap; the rest keep the retry window
-            if isinstance(v, dict) and "pid" in v and k.startswith("flight|") and _pid_alive(v.get("pid")):
+            if isinstance(v, dict) and "pid" in v and k.startswith("flight|") and _pid_alive(v.get("pid"), v.get("ticks")):
                 return True  # ponytail: a live detached start is kept until it ends; a hung one is cleared by an explicit lane start
             window = LANE_START_CAP_S if isinstance(v, dict) and "pid" in v else LANE_START_RETRY_S
             return isinstance(v, dict) and 0 <= now - float(v["at"]) < window  # T-6158 review: a future stamp expires too
@@ -2032,16 +2032,13 @@ def _start_output(path):
         return ""
 
 
-def _pid_alive(pid):
-    """T-8120: whether a detached start's process still lives: signal 0 asks, and nothing is ever stopped from here. A
-    zombie (ended, not reaped) is dead, and a pid that is not a positive int is dead."""
+def _pid_alive(pid, ticks=0):
+    """T-8120: whether a detached start's process still lives: its pid AND start ticks (T-5985: a reused pid is another
+    process), and nothing is ever stopped from here. A zombie (ended, not reaped) is dead, and a pid that is not a positive
+    int is dead."""
     if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
         return False
-    try:
-        os.kill(pid, 0)
-    except PermissionError:
-        return True
-    except OSError:
+    if not c.same_process(pid, ticks if isinstance(ticks, int) else 0):
         return False
     try:
         with open(f"/proc/{pid}/stat") as f:
@@ -2092,7 +2089,7 @@ def _lane_start_spawn(p, pl, lane, tid, key, tries):
     try:
         proc.wait(timeout=LANE_START_S)
     except subprocess.TimeoutExpired:  # T-8120: the child outlives this call: it is not stopped, its pid is the memo
-        _lane_start_memo(p, _flight_key(lane), {"pid": proc.pid, "tid": tid, "tries": tries})
+        _lane_start_memo(p, _flight_key(lane), {"pid": proc.pid, "ticks": c.proc_ticks(proc.pid), "tid": tid, "tries": tries})
         log_error("PreToolUse", f"lane start for {tid} is still running detached: its calls are refused until it ends "
                                 f"(sampo lane start {tid} is the way out)")
         return _in_flight_refusal(tid), False, ""
@@ -2140,7 +2137,7 @@ def _lane_start_first(p, pl):
             _lane_start_drop(p, lane)
             return ("Sampo: the lane's start record is unreadable, so nothing was focused. Run sampo lane start ID "
                     "for the task you work."), False, ""
-        if _pid_alive(flight.get("pid")):
+        if _pid_alive(flight.get("pid"), flight.get("ticks")):
             return _in_flight_refusal(tid), False, ""
         _locks_left_by_kill(lane)  # T-8120: a child that died may have left git's lock files behind
         if flight.get("tries") == 1:

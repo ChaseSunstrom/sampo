@@ -11147,8 +11147,11 @@ def _done_unmerged(main, b, path):
     tip = _git(path, "rev-parse", "HEAD").stdout.strip()
     if not tip:
         return False
-    if not _git(main, "merge-base", "--is-ancestor", tip, "HEAD").returncode:
+    rc = _git(main, "merge-base", "--is-ancestor", tip, "HEAD").returncode
+    if rc == 0:
         return False  # the lane's HEAD is in main: landed as is
+    if rc != 1:
+        return True  # T-5981: a git fault (124, 127, 128) is not "not an ancestor": cannot tell, keep the lane
     # T-6970 review: a squash lands the same change under a new id; git cherry matches it by patch-id
     cherry = _git(main, "cherry", "HEAD", tip)
     if cherry.returncode:

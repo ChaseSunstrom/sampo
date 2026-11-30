@@ -500,6 +500,14 @@ class LinkedTestsMustHaveRun(TierOn, AcceptCase):
                     "tox -e py test_mod", "cargo test test_mod"):
             self.assertTrue(c.ran_green([cmd], "test_mod.py"), cmd)
 
+    def test_ran_green_a_system_path_is_a_run_and_any_other_path_is_not(self):  # T-8761: only fixed system folders pass
+        run = "python3 plugin/tests/run.py test_mod"
+        for cmd in ("env -i PATH=/usr/bin:/bin " + run, "PATH=/usr/local/bin:/usr/bin " + run):
+            self.assertTrue(c.ran_green([cmd], "test_mod.py"), cmd)
+        for cmd in ("PATH=/tmp/x:/usr/bin " + run, "env PATH=/home/me/bin:/usr/bin " + run, "PATH=/usr/bin:$PATH " + run,
+                    "PATH=./bin " + run, "export PATH=/tmp/e; " + run, "PATH=/usr/bin: " + run):
+            self.assertFalse(c.ran_green([cmd], "test_mod.py"), cmd)
+
     def test_ran_green_real_runner_review_holes(self):
         """T-5862 review: an exit, exec or a grouping before the runner, an argparse prefix of a no-run flag, a runner
         outside the repo's tree, and a test method named like another module are no green run of that module; a

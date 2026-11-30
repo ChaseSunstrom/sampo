@@ -11430,13 +11430,13 @@ def verify_of(criterion_text):
     return m.group(1) if m else None
 
 
-_DRAFT_TEST = re.compile(r"^\s*(?:async\s+)?def test_|^\s*class \w*Test\w*\b", re.M)
+_DRAFT_TEST = lazy(r"^\s*(?:async\s+)?def test_|^\s*class \w*Test\w*\b", re.M)
 
 
 _DRAFT_OTHER = {  # T-8283: other scopes' test modules beside the file: (names for a stem, the test's shape)
-    ".go": (lambda stem: (f"{stem}_test.go",), re.compile(r"^func Test\w*\(", re.M)),
-    ".js": (lambda stem: (f"{stem}.test.js", f"{stem}.spec.js"), re.compile(r"\b(?:test|it)\s*\(")),
-    ".mjs": (lambda stem: (f"{stem}.test.mjs", f"{stem}.spec.mjs"), re.compile(r"\b(?:test|it)\s*\(")),
+    ".go": (lambda stem: (f"{stem}_test.go",), lazy(r"^func Test\w*\(", re.M)),
+    ".js": (lambda stem: (f"{stem}.test.js", f"{stem}.spec.js"), lazy(r"\b(?:test|it)\s*\(")),
+    ".mjs": (lambda stem: (f"{stem}.test.mjs", f"{stem}.spec.mjs"), lazy(r"\b(?:test|it)\s*\(")),
 }
 
 
@@ -11852,6 +11852,16 @@ def _repo_runner(tok):
     return tok.endswith("tests/run.py") and _in_tree(tok)
 
 
+_SYSTEM_PATH_DIRS = ("/usr/bin", "/bin", "/usr/local/bin", "/usr/sbin", "/sbin")
+
+
+def _system_path(value):
+    """T-5862 / T-8761: whether a PATH value names only the system's fixed folders (no $, no relative or user-writable
+    folder), so the runner it reaches is the system's python, not a stub; any other value may be a stub (fail closed)."""
+    dirs = value.strip("'\"").split(":")
+    return bool(dirs) and all(d in _SYSTEM_PATH_DIRS for d in dirs)
+
+
 def _runner_modules(cmd, values=False):
     """T-5862: the test names a command really hands a test runner (plugin/tests/run.py, python -m unittest or pytest,
     or pytest itself): the NAME arguments of each such segment, minus the values of -k, --deadline and the like. Text
@@ -11897,8 +11907,10 @@ def _runner_modules(cmd, values=False):
               default=-1)
     if any(seg[_head(seg):_head(seg) + 1] == ["function"] for seg, _ in segs):  # a function may stand in for the runner: no run
         return []
-    # a PATH set anywhere (inline, exported, in env) or a sourced file may point the runner's name at a stub: no run
-    if any("=" in w and w.split("=", 1)[0].endswith("PATH") for seg, _ in segs for w in seg) or any(
+    # a PATH set anywhere (inline, exported, in env) or a sourced file may point the runner's name at a stub: no run;
+    # only a PATH of the system's own fixed folders (env -i PATH=/usr/bin, the repo's wrapper form) is no such stub
+    if any("=" in w and w.split("=", 1)[0].endswith("PATH") and not _system_path(w.split("=", 1)[1])
+           for seg, _ in segs for w in seg) or any(
             seg[_head(seg):_head(seg) + 1] in (["source"], ["."]) for seg, _ in segs):
         return []
     out = []

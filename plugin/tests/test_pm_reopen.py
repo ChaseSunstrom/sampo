@@ -318,6 +318,22 @@ class PmReopen(ForemanTestCase):
             return real(root, *args, **kw)
         return unittest.mock.patch.object(slanes, "_git", git)
 
+    def test_done_unmerged_keeps_the_lane_unless_git_says_not_an_ancestor(self):  # T-5981/T-8761: a git fault keeps it
+        b = unittest.mock.Mock(status="done")
+        cases = ((0, "", False),        # landed as is
+                 (1, "- x\n", False),   # not an ancestor, but its patch is in main (squash)
+                 (1, "+ x\n", True),    # not an ancestor, its patch is not in main
+                 (124, "", True), (127, "", True), (128, "- x\n", True))  # a git fault: cannot tell, keep
+        for code, cherry, want in cases:
+            def git(root, *args, _code=code, _cherry=cherry, **kw):
+                if args[:1] == ("rev-parse",):
+                    return subprocess.CompletedProcess(args, 0, "tip\n", "")
+                if args[:1] == ("cherry",):
+                    return subprocess.CompletedProcess(args, 0, _cherry, "")
+                return subprocess.CompletedProcess(args, _code, "", "")  # merge-base --is-ancestor
+            with self.subTest(code=code, cherry=cherry), unittest.mock.patch.object(slanes, "_git", git):
+                self.assertEqual(slanes._done_unmerged(self.repo, b, self.repo), want)
+
     def stored(self):
         try:
             return json.load(open(os.path.join(slanes._pm_dir(self.p), "sweep.json")))["head"]
@@ -447,6 +463,8 @@ class AncestorExitCodes(ForemanTestCase):
         ("sampo/headroom.py", "raised"): "a fault drops the cached range and rescans by --since: slower, the same answer",
         # the code is assigned to anc and compared on the next line: a fault and a non-ancestor both return False (T-6482)
         ("sampo/lanes.py", "_changes_asked_ended"): "anc != 0 returns False: 1 (moved off the return) and git's faults alike",
+        # the code is assigned to rc and compared on the next two lines: 0 is landed, 1 falls to git cherry, any other code keeps
+        ("sampo/lanes.py", "_done_unmerged"): "rc == 0 is landed, rc != 1 returns True (keep the lane), 1 asks git cherry",
         ("sampo/lanes.py", "close_lane"): "a fault returns None: the lane is left open, not closed",
         ("sampo/lanes.py", "finished"): "a fault skips the lane: it is not swept as finished",
         # the code is assigned to rc and compared on the next line: a code outside (0, 1) returns unknown, never False (T-7848)

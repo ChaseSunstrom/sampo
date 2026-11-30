@@ -175,8 +175,12 @@ def top(got):
     return max(rows.items(), key=lambda kv: kv[1]) if rows else None
 
 
+def _state_path():
+    return os.path.join(c.state_dir(), "cpu.json")  # the one state file: the walk in test_private_sink_inventory places it
+
+
 def _state():
-    path = os.path.join(c.state_dir(), "cpu.json")
+    path = _state_path()
     try:
         with open(path, encoding="utf-8") as f:
             d = json.load(f)
@@ -481,9 +485,9 @@ def _app_state():
     return path, st, app
 
 
-def _save_app(path, st, app):
+def _save_app(st, app):
     st["app"] = app
-    c.write_atomic(path, json.dumps(st))
+    c.write_atomic(_state_path(), json.dumps(st))
 
 
 def _unit_dir(rel, root):
@@ -573,11 +577,11 @@ def _lift_all(applied):
 def app_tick(now, proc="/proc", root=SYS_CGROUP, cores=None):
     """One pass of the watcher: cap the units while a rule's app runs, lift them GRACE after it's gone or on
     'unlimited'. Returns the {unit: quota} it holds now."""
-    path, st, app = _app_state()
+    _, st, app = _app_state()
     applied = app.get("applied") if isinstance(app.get("applied"), dict) else {}
     if app.get("override") == "unlimited":
         app["applied"] = _lift_all(applied)
-        _save_app(path, st, app)
+        _save_app(st, app)
         return {}
     if not app.get("rules") and not applied:
         return {}  # nothing to cap and nothing to lift: no scan of /proc, no write, every tick
@@ -604,7 +608,7 @@ def app_tick(now, proc="/proc", root=SYS_CGROUP, cores=None):
     app["applied"] = applied
     app["now"] = {"apps": names, "pct": pct, "units": len(units)}
     if json.dumps(app, sort_keys=True) != before:  # a durable write (fsync) only when something changed
-        _save_app(path, st, app)
+        _save_app(st, app)
     return {d: r.get("quota") for d, r in applied.items()}
 
 
@@ -622,9 +626,9 @@ def watch(proc="/proc", root=SYS_CGROUP, ticks=None, sleep=time.sleep, clock=tim
             sleep(APP_TICK_S)
             n += 1
     finally:
-        path, st, app = _app_state()
+        _, st, app = _app_state()
         app["applied"] = _lift_all(app.get("applied", {}))
-        _save_app(path, st, app)
+        _save_app(st, app)
 
 
 def _unit_value(v):
@@ -663,7 +667,7 @@ def _install_watch():
 def when(value, pct, out):
     """T-8475: `sampo cpu when` lists the rules; `when APP PCT` sets one (installs the watcher); `when off` lifts every
     cap now and keeps them lifted; `when on` lets the rules cap again."""
-    path, st, app = _app_state()
+    _, st, app = _app_state()
     rules = [r for r in app.get("rules") or [] if isinstance(r, dict) and r.get("name") and r.get("match")]
     if value in (None, "list"):
         text = "; ".join(f"{r['name']} {r['pct']:g}%" for r in rules) or "no rules"
@@ -672,11 +676,11 @@ def when(value, pct, out):
         return out({"rules": rules, "override": app.get("override"), "active": app.get("now")}, text)
     if value == "off":
         app.update(override="unlimited", applied=_lift_all(app.get("applied", {})))
-        _save_app(path, st, app)
+        _save_app(st, app)
         return out({"override": "unlimited"}, "cpu: unlimited — every cap lifted now, kept lifted until sampo cpu when on")
     if value == "on":
         app["override"] = None
-        _save_app(path, st, app)
+        _save_app(st, app)
         return out({"override": None}, "cpu: rules back on")
     if pct is None:
         raise c.PolicyError("sampo cpu when APP PCT (for example: sampo cpu when \"Rocket League\" 40)")
@@ -691,7 +695,7 @@ def when(value, pct, out):
         raise c.PolicyError("sampo cpu when needs an app name with letters in it, not only spaces")
     rule = {"name": value, "match": match, "pct": p}
     app["rules"] = [r for r in rules if r["name"] != value] + [rule]
-    _save_app(path, st, app)
+    _save_app(st, app)
     where = _install_watch()
     return out({"rule": rule, "watcher": where}, f"cpu: {value} caps Sampo at {p:g}% of the machine while it runs "
                                                  f"(watcher {APP_UNIT}; lifted {APP_GRACE_S} s after it exits)")

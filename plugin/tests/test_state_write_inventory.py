@@ -157,6 +157,16 @@ REVIEWED = {
               "a recorded command's cwd; nothing is opened", "sampo/wardhead.py::replay_verdict.verdict"),
     **_review("read", "reads the guard's own test corpora under tests/fixtures and replays their commands; the account's home "
               "is only the replay root for a case with no cwd; nothing is written", "sampo/wardhead.py::corpus_families"),
+    **_review("mixed", "writes the watcher's systemd user unit under XDG_CONFIG_HOME or the account's ~/.config (the only folder "
+              "systemd --user loads from) and enables it with systemctl --user; the cpu-when tests set HOME to their own "
+              "folder and stub systemctl (T-8475)", "sampo/cpu.py::_install_watch"),
+    **_review("write", "returns the folder a user's panels.json is written into (XDG_CONFIG_HOME, or the account's ~/.config): "
+              "_edit writes it for sampo board panel add --user; the tests point XDG_CONFIG_HOME at a temp folder (T-8475)",
+              "sampo/custompanels.py::config_dir"),
+    **_review("mixed", "opens a user's panel data file under the config folder or the project with O_NONBLOCK and O_NOFOLLOW, "
+              "and reads it; nothing is written (T-8475)", "sampo/custompanels.py::_file_data"),
+    **_review("read", "runs the user's own panel command (a user panel only, never a repo's) with the config folder as its cwd, "
+              "and reads its output; Sampo writes nothing of its own (T-8475)", "sampo/custompanels.py::_cmd_data"),
 }
 
 
