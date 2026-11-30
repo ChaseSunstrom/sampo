@@ -1,4 +1,5 @@
 """fm doctor: each check passes on good fixtures and fails on bad ones; the command runs end to end."""
+import datetime
 import json
 import os
 import re
@@ -1041,22 +1042,32 @@ class StaleSiteStats(ForemanTestCase):
         os.remove(os.path.join(self.repo, "site", "data", "stats.json"))
         self.assertIn("readable", d.check_stats_fresh([self.p], today="2026-11-17").detail)
 
-    def test_with_live_publishing_on_the_day_main_was_refreshed_is_what_counts(self):
+    def test_T7885_live_publishing_main_refresh_goes_stale_two_weeks_after_its_day(self):
         # the tree's own file only changes when a data commit is merged back, so judging it would warn forever
+        # T-7885: the late day is derived from the refresh day, so no future literal date sits in the test to go stale
         from sampo import prove
+        late = (datetime.date(2026, 11, 16) + datetime.timedelta(days=14)).isoformat()
         self.stats("2026-11-02")
         prove.remember(self.repo)  # a trusted tree: live publishing can run its stats script
         c.update_meta(self.p, genesis_live={"remote": "origin", "since": "2026-11-01T00:00:00Z", "stats_day": "2026-11-16",
                                             "last": {"at": "2026-11-17T01:00:00Z", "result": "waiting: fm ship is testing"}})
         self.assertEqual(d.check_stats_fresh([self.p], today="2026-11-17").status, "PASS")
-        r = d.check_stats_fresh([self.p], today="2026-11-30")
+        r = d.check_stats_fresh([self.p], today=late)
         self.assertEqual(r.status, "WARN")
         self.assertIn("on main was last refreshed 2026-11-16", r.detail)
         self.assertIn("waiting: fm ship is testing", r.detail)  # the live loop's own record says why
         self.assertNotIn("python3 site/stats.py", r.detail, "live publishing doesn't run it by hand")
-        c.update_meta(self.p, genesis_live={"remote": "origin", "since": "2026-11-20T00:00:00Z"})  # never refreshed: dated by since
-        self.assertEqual(d.check_stats_fresh([self.p], today="2026-11-21").status, "PASS")
-        self.assertEqual(d.check_stats_fresh([self.p], today="2026-11-30").status, "WARN")
+
+    def test_T7886_never_refreshed_live_stats_go_stale_ten_days_after_since(self):
+        # T-7886: a live tree never refreshed is dated by its since day, not by a stats day
+        from sampo import prove
+        since = datetime.date(2026, 11, 20)
+        self.stats("2026-11-02")
+        prove.remember(self.repo)
+        c.update_meta(self.p, genesis_live={"remote": "origin", "since": f"{since.isoformat()}T00:00:00Z"})
+        self.assertEqual(d.check_stats_fresh([self.p], today=(since + datetime.timedelta(days=1)).isoformat()).status, "PASS")
+        late = (since + datetime.timedelta(days=10)).isoformat()
+        self.assertEqual(d.check_stats_fresh([self.p], today=late).status, "WARN")
 
 
     def test_live_publishing_with_an_untrusted_stats_script_names_the_trust_step_not_a_stale_alarm(self):
