@@ -815,6 +815,60 @@ class SparCrashes(HookCase):  # T-3324: the two crashes T-3281's fuzzer found
         self.assertEqual(p.returncode, 2)
         self.assertIn("malformed", p.stderr)
 
+    def _bad_input(self, event, raw):  # T-4451 and kin: one hook run on input that is not one JSON object
+        self.fm("init")
+        e = dict(os.environ, FOREMAN_HOME=self.home)
+        p = subprocess.run([sys.executable, HOOK, event], input=raw, env=e, cwd=self.repo,
+                           capture_output=True, text=True)
+        self.assertNotIn("Traceback", p.stderr + self.hooks_log(), event)  # bad input is a logged line, not a crash
+        return p
+
+    def test_pre_tool_use_truncated_json(self):  # T-4451: Unterminated string
+        p = self._bad_input("PreToolUse", '{"tool_name": "Bash", "tool_input": {"command": "echo hi')
+        self.assertEqual(p.returncode, 2)  # the guard fails closed
+        self.assertIn("malformed", p.stderr)
+        self.assertIn("malformed", self.hooks_log())
+
+    def test_session_start_bad_json_key(self):  # T-4793: Expecting property name enclosed in double quotes (a cut)
+        p = self._bad_input("SessionStart", '{"session_id": "spar", ')  # the spar seed cut after its comma
+        self.assertEqual(p.returncode, 0)
+        self.assertIn("malformed", self.hooks_log())
+
+    def test_pre_tool_use_bad_json_delimiter(self):  # T-4794: Expecting ':' delimiter
+        p = self._bad_input("PreToolUse", '{"tool_name" "Bash"}')
+        self.assertEqual(p.returncode, 2)
+        self.assertIn("malformed", p.stderr)
+
+    def test_post_tool_use_validate_bad_json_property(self):  # T-4795: PostToolUseValidate, unquoted key
+        p = self._bad_input("PostToolUseValidate", '{"session_id": "spar", ')  # the same cut
+        self.assertEqual(p.returncode, 0)
+        self.assertIn("malformed", self.hooks_log())
+
+    def test_pre_tool_use_empty_value_json(self):  # T-4969: Expecting value
+        p = self._bad_input("PreToolUse", '{"tool_name": }')
+        self.assertEqual(p.returncode, 2)
+        self.assertIn("malformed", p.stderr)
+
+    def test_post_tool_use_malformed_input_logged(self):  # T-5347: logged once, then ignored
+        p = self._bad_input("PostToolUse", '{"session_id": "spar", "tool_name": "Edit"')
+        self.assertEqual(p.returncode, 0)
+        self.assertEqual(self.hooks_log().count("malformed"), 1)
+
+    def test_post_tool_use_failure_malformed_input_logged(self):  # T-5348: the same for PostToolUseFailure
+        p = self._bad_input("PostToolUseFailure", '{"session_id": "spar", "tool_name": "Edit"')
+        self.assertEqual(p.returncode, 0)
+        self.assertEqual(self.hooks_log().count("malformed"), 1)
+
+    def test_pre_tool_use_bad_property_name(self):  # T-5391: Expecting property name, unquoted key
+        p = self._bad_input("PreToolUse", "{tool_name: 'Bash'}")
+        self.assertEqual(p.returncode, 2)
+        self.assertIn("malformed", p.stderr)
+
+    def test_a_deeply_nested_payload_is_refused_not_a_traceback(self):  # T-4451 kin: json.loads raises RecursionError here
+        p = self._bad_input("PreToolUse", "[" * 100_000)
+        self.assertEqual(p.returncode, 2)
+        self.assertIn("malformed", p.stderr)
+
     def test_a_wrong_typed_prompt_is_read_as_empty(self):
         self.fm("init")
         p = self.hook("UserPromptSubmit", {"prompt": 5})
@@ -826,6 +880,39 @@ class SparCrashes(HookCase):  # T-3324: the two crashes T-3281's fuzzer found
         p = self.hook("UserPromptSubmit", {"prompt": "hello", "session_id": None})
         self.assertEqual(p.returncode, 0)
         self.assertNotIn("KeyError", self.hooks_log())
+
+
+class MalformedJsonClasses(HookCase):  # T-6757: spar's JSON error classes (comma, value, colon) on the hooks it crashed
+    def _malformed(self, event, raw):
+        self.fm("init")
+        e = dict(os.environ, FOREMAN_HOME=self.home)
+        p = subprocess.run([sys.executable, HOOK, event], input=raw, env=e, cwd=self.repo,
+                           capture_output=True, text=True)
+        self.assertNotIn("Traceback", p.stderr + self.hooks_log(), event)  # bad input is a logged line, not a crash
+        self.assertEqual(p.returncode, 0, event)  # a non-gate event ignores bad input
+        self.assertIn("malformed hook input", self.hooks_log(), event)  # and says so, once
+        return p
+
+    def test_session_start_bad_json_comma(self):  # T-4548: Expecting ',' delimiter
+        self._malformed("SessionStart", '{"session_id": "s1" "cwd": "/x"}')
+
+    def test_post_tool_use_bad_json_comma(self):  # T-4619: Expecting ',' delimiter
+        self._malformed("PostToolUse", '{"session_id": "s1" "tool_name": "Bash"}')  # no tool_use_id: _typed_done parses it
+
+    def test_user_prompt_submit_bad_json_value(self):  # T-4695: Expecting value
+        self._malformed("UserPromptSubmit", '{"session_id": "s1", "prompt": }')
+
+    def test_pre_compact_bad_json_value(self):  # T-4698: Expecting value
+        self._malformed("PreCompact", '{"session_id": "s1", "trigger": }')
+
+    def test_pre_compact_bad_json_delimiter(self):  # T-4796: Expecting ':' delimiter
+        self._malformed("PreCompact", '{"session_id" "s1"}')
+
+    def test_post_tool_use_bad_json_value(self):  # T-4883: Expecting value
+        self._malformed("PostToolUse", '{"session_id": "s1", "tool_name": }')  # no tool_use_id: _typed_done parses it
+
+    def test_pre_model_switch_bad_json_value(self):  # T-4887: Expecting value
+        self._malformed("PreModelSwitch", '{"session_id": "s1", "to": }')
 
 
 class HookMs(HookCase):
@@ -3339,6 +3426,25 @@ class FmSwitchPrompt(HookCase):
         self.post("toolu_f", event="PostToolUseFailure", error="boom")
         self.assertFalse(read_json(os.path.join(self.typed_dir(), "toolu_f"))["running"])
         self.refused()
+
+    def test_a_truncated_post_still_ends_its_call(self):  # T-4451 kin: a broken Post is scanned, so its stamp still stops
+        self.bash("tmux send-keys -t 0 x", tuid="toolu_t")
+        raw = '{"session_id": "s", "tool_use_id": "toolu_t", "tool_name": "Bash"'  # cut before the closing brace
+        p = subprocess.run([sys.executable, HOOK, "PostToolUse"], input=raw, capture_output=True, text=True,
+                           env=dict(os.environ, FOREMAN_HOME=self.home), cwd=self.repo)
+        self.assertNotIn("Traceback", p.stderr + self.hooks_log())
+        self.assertFalse(read_json(os.path.join(self.typed_dir(), "toolu_t"))["running"])
+
+    def test_a_truncated_post_that_moved_to_the_background_keeps_its_job_id(self):  # T-4747 review: resp = raw scans the cut text
+        self.bash("sleep 200; tmux send-keys -t 0 x", tuid="toolu_tb")
+        raw = ('{"session_id": "s", "tool_use_id": "toolu_tb", "tool_name": "Bash", "tool_response": '
+               '"Command was moved to the background (ID: trunc1). Output at /tmp/y"')  # cut before the closing brace
+        p = subprocess.run([sys.executable, HOOK, "PostToolUse"], input=raw, capture_output=True, text=True,
+                           env=dict(os.environ, FOREMAN_HOME=self.home), cwd=self.repo)
+        self.assertNotIn("Traceback", p.stderr + self.hooks_log())
+        self.assertTrue(read_json(os.path.join(self.typed_dir(), "toolu_tb"))["running"])  # the job is still out there
+        self.type("<task-notification><task-id>trunc1</task-id><status>killed</status></task-notification>")
+        self.assertFalse(read_json(os.path.join(self.typed_dir(), "toolu_tb"))["running"])
 
     def test_fm_switch_forge_a_denied_call_leaves_no_stamp(self):
         p = self.bash("tmux send-keys -t 0 '/fm-risk off' Enter", tuid="toolu_x")  # the guard refuses: it never runs

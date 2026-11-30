@@ -15,16 +15,17 @@ class Breaker(ForemanTestCase):
 
     def bad(self, event):
         """A hook whose handler fails: a planted fault (a sitecustomize), since malformed input is a refusal that never
-        trips the breaker (T-3324) and any real crash a payload finds gets fixed (T-3281's spar files it)."""
+        trips the breaker (T-3324) and any real crash a payload finds gets fixed (T-3281's spar files it). The fault
+        skips _unreadable's up-front parse (outside the handler, so no breaker count) and fires in the handler's own."""
         import subprocess
         import sys
         from helpers import HOOK
         fault = os.path.join(self.tmp, "fault")
         os.makedirs(fault, exist_ok=True)
         with open(os.path.join(fault, "sitecustomize.py"), "w") as f:
-            f.write("import json\n_loads = json.loads\n"
+            f.write("import json, sys\n_loads = json.loads\n"
                     "def loads(s, *a, **k):\n"
-                    "    if s == '{\"planted\": \"fault\"}':\n"
+                    "    if s == '{\"planted\": \"fault\"}' and sys._getframe(1).f_code.co_name != '_unreadable':\n"
                     "        raise RuntimeError('planted fault')\n"
                     "    return _loads(s, *a, **k)\n"
                     "json.loads = loads\n")

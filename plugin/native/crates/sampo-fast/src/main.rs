@@ -78,7 +78,7 @@ const MS_EPOCH: f64 = 1e11; // T-4669: budget.MS_EPOCH
 const MIRRORS: [(&str, &str); 32] = [
     ("hooks.run", "e9a5910273f5"),
     ("hooks._run", "eb973d02be8f"),
-    ("hooks._run_body", "1a62178417c1"),
+    ("hooks._run_body", "9c3667d205ae"),
     ("hooks._pre_tool_use", "6cecd64f4118"),
     ("hooks._credential_like", "08fce2b10d8f"),
     ("hooks._credential_read", "6ed174ed2226"),

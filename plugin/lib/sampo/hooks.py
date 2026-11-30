@@ -165,6 +165,29 @@ def _as_loaded(raw):
     return done
 
 
+def _unreadable(raw):
+    """T-4451, T-4793, T-4794, T-4795, T-4969, T-5347, T-5348, T-5391: True when the hook's input is not one JSON object.
+    Read once, up front: each hook's own json.loads then never sees bad text, and no hook logs a traceback per bad input
+    (spar files each traceback as a crash). Empty input reads as {}, as before."""
+    if not raw.strip():
+        return False
+    try:
+        return not isinstance(json.loads(raw), dict)
+    except (ValueError, RecursionError):  # a deeply nested payload (spar's "[[[…") is RecursionError, not ValueError
+        return True
+
+
+def _malformed(event):
+    """Bad input from outside (_unreadable) is a logged line, never the hook failing (no breaker). A gate fails closed on
+    input it can't read; every other event ignores it."""
+    if event in UNBREAKABLE:
+        log_error(event, "malformed hook input (not a JSON object); refused")
+        print("Sampo: the hook's input was malformed, so it is refused.", file=sys.stderr)
+        return 2
+    log_error(event, "malformed hook input (not a JSON object); ignored")
+    return 0
+
+
 def _run(event, raw):
     try:
         return _run_body(event, raw)
@@ -176,12 +199,15 @@ def _run(event, raw):
 def _run_body(event, raw):
     t0 = time.monotonic()
     os.environ["SAMPO_LOCK_WAIT"] = "5"  # T-3350: every fm a hook spawns fails fast (rc 3) instead of waiting out its kill
+    bad = _unreadable(raw)
     if event in ("PostToolUse", "PostToolUseFailure"):
-        _typed_done(raw, event)  # T-4747: first of all: the quiet/lite/paused returns below must not leave a call "running"
-    elif event in ("Stop", "SubagentStop", "SessionEnd"):
+        _typed_done(raw, event, bad)  # T-4747: first of all: the quiet/lite/paused returns below must not leave a call "running"
+    elif not bad and event in ("Stop", "SubagentStop", "SessionEnd"):
         _typed_end(raw, event)  # T-4747: the thread's calls no Post reported are over
     if event != "PreToolUse" and (_quiet() or (event not in LITE_KEEPS and _lite(raw))):  # lite keeps the gates
         return 0
+    if bad:
+        return _malformed(event)
     if event == "PostToolUse" and _lite(raw):  # lite: only the grant an approved fm ask dialog gives
         try:
             pl = json.loads(raw) if raw.strip() else {}
@@ -209,16 +235,7 @@ def _run_body(event, raw):
             return 0  # T-0087: paused after failing in a row; fm doctor and the band say so
         held = _as_loaded(raw)  # T-2879: an old session's names; written out in the finally below
         try:
-            try:
-                payload = json.loads(raw) if raw.strip() else {}
-                if not isinstance(payload, dict):
-                    raise ValueError(payload)
-            except ValueError:  # T-3324: bad input from outside is a refusal, not the hook failing (no breaker)
-                log_error(event, "malformed hook input (not a JSON object); ignored")
-                if event in UNBREAKABLE:  # a gate fails closed on input it can't read
-                    print("Sampo: the hook's input was malformed, so it is refused.", file=sys.stderr)
-                    return 2
-                return 0
+            payload = json.loads(raw) if raw.strip() else {}  # T-3324: bad input never gets here (_unreadable above)
             if not isinstance(payload.get("prompt", ""), str):  # a wrong-typed prompt reads as empty
                 payload["prompt"] = ""
             handler = HANDLERS.get(event)
@@ -3162,17 +3179,18 @@ _BG_ID = c.lazy(r"\bID:?\s*([\w-]+)|backgroundTaskId\W+([\w-]+)")
 _BG_MOVED = c.lazy(r"moved to the background \(ID:\s*([\w-]+)|Monitor started \(task\s+([\w-]+)")
 
 
-def _typed_done(raw, event="PostToolUse"):
+def _typed_done(raw, event="PostToolUse", bad=False):
     """T-4747: PostToolUse and PostToolUseFailure, before anything that can return early: the call's typing stamp (if it
     left one) stops running and starts its quiet time. Found by a scan, not a parse: a Post that stamped nothing costs a
     stat. A call that left a job behind (run_in_background, a Monitor, a command the harness moved to the background)
-    keeps running under the job's id until that job's bg_done."""
+    keeps running under the job's id until that job's bg_done. A broken payload (bad) is scanned too, never parsed, so
+    its call's stamp still stops (a truncated Post left it running, and that refuses /fm-risk and /fm-trust)."""
     try:
         i = raw.find('"tool_use_id"')
         m = _TOOL_USE_ID.match(raw, i) if i >= 0 else None
         if m:
             key = m.group(1)
-        elif i < 0 and '"session_id"' in raw:
+        elif i < 0 and '"session_id"' in raw and not bad:  # a broken payload's session id is not trusted: no clear
             key = f"{json.loads(raw).get('session_id')}.noid"
         else:
             return
@@ -3183,7 +3201,7 @@ def _typed_done(raw, event="PostToolUse"):
         if event == "PostToolUseFailure" or not (rec.get("bg") or "moved to the background" in raw):
             c.typed_done(key)
             return
-        resp = json.dumps((json.loads(raw) or {}).get("tool_response"))
+        resp = raw if bad else json.dumps((json.loads(raw) or {}).get("tool_response"))
         mm = (_BG_ID if rec.get("bg") else _BG_MOVED).search(resp) or _BG_MOVED.search(resp)
         c.typed_done(key, task=(mm.group(1) or mm.group(2)) if mm else "")
     except Exception:
