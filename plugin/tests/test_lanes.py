@@ -4883,6 +4883,32 @@ class DesignRace(RaceBase):
         self.assertIn("sampo lane race T-1", c.race_line(c.Brief.parse("---\nid: T-1\ntier: L\n---\n# x\n")))
 
 
+class CheckSkip(ForemanTestCase):  # T-3451 (T-3445): a re-land is reverted on the reds of the suite it lands on; a red-first module another task names is left out
+    RED = "import unittest\n\n\nclass Red(unittest.TestCase):\n    def test_red(self):\n        self.fail('not yet')\n"
+    GREEN = "import unittest\n\n\nclass Green(unittest.TestCase):\n    def test_green(self):\n        pass\n"
+
+    def _suite(self):
+        tdir = os.path.join(self.tmp, "suite", "tests")
+        os.makedirs(tdir, exist_ok=True)
+        shutil.copy(os.path.join(os.path.dirname(os.path.abspath(__file__)), "run.py"), tdir)
+        for name, body in (("test_green.py", self.GREEN), ("test_red.py", self.RED)):
+            with open(os.path.join(tdir, name), "w", encoding="utf-8") as f:
+                f.write(body)
+        return os.path.join(tdir, "run.py")
+
+    def _run(self, skip=None):
+        env = {k: v for k, v in os.environ.items() if k not in ("FOREMAN_SKIP_TESTS", "SAMPO_SKIP_TESTS")}
+        if skip is not None:
+            env["FOREMAN_SKIP_TESTS"] = skip
+        return subprocess.run([sys.executable, self._suite()], capture_output=True, text=True, env=env, timeout=300)
+
+    def test_a_red_module_named_to_skip_is_left_out_and_the_run_is_green_without_it(self):
+        self.assertEqual(self._run().returncode, 1, "the red module must fail the run when nothing skips it")
+        r = self._run(skip="test_red")
+        self.assertEqual(r.returncode, 0, r.stderr[-400:])
+        self.assertIn("test_red", r.stderr, "the run must say what it left out")
+
+
 class SelfChangeGate(ForemanTestCase):
     """T-2352: a branch changing Foreman's own plugin/ merges only if the guard blocks no less, no hook gets slower and
     the always-on footprint doesn't grow with no cut; only the user's yes after a refusal passes it."""

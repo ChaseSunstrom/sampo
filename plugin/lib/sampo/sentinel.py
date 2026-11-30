@@ -152,7 +152,7 @@ def _disk_free(path):
 def lead_sid(slug):
     """The lead: SAMPO_LEAD_SID, else the newest live session of this project that runs in a tmux pane (the lead does;
     the lanes' builders don't). None when no session qualifies."""
-    sid = os.environ.get("SAMPO_LEAD_SID")
+    sid = os.environ.get("SAMPO_LEAD_SID") or os.environ.get("FOREMAN_LEAD_SID")  # T-3472: mirror_env moves the name
     if sid:
         return sid
     from sampo import bus

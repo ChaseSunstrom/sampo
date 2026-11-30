@@ -63,6 +63,47 @@ def read(path):
         return f.read()
 
 
+class NestedStart(unittest.TestCase):  # T-3455 (T-3442): a run.py nested in a slot takes no slot and never waits on the pool. Regression guard: cpu_slot already yields None under SAMPO_SLOT on base, so this round's diff does not turn it red-first.
+    def test_nested_start_takes_no_slot_and_does_not_wait_on_the_pool(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location(
+            "run_nested_start", os.path.join(os.path.dirname(os.path.abspath(__file__)), "run.py"))
+        run = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(run)
+        with mock.patch.dict(os.environ, {"SAMPO_SLOT": "1"}):
+            t0 = time.monotonic()
+            with run.cpu_slot(wait=600) as got:
+                self.assertIsNone(got, "a nested run.py must not hold a pool slot")
+            self.assertLess(time.monotonic() - t0, 5, "a nested start waited on the slot pool")
+
+
+class ReusePass(ForemanTestCase):  # T-3654 (T-3548): a close on the train's code tree reuses its pass; its own writes are no change. Regression guard: the code it exercises is unchanged by this diff, so it is not red-first proof.
+    def setUp(self):
+        super().setUp()
+        from test_close_step_times import CloseStepTimes
+        self.write = CloseStepTimes.write.__get__(self)
+        CloseStepTimes.fixture(self)
+
+    def test_reuse_pass_a_close_on_the_trains_code_tree_reuses_it_and_its_own_writes_keep_it(self):
+        p, names = self.p, ["test_calc"]
+        c.log_event(p, "check_run", data={
+            "tree": "0" * 12, "code_tree": c.code_tree(self.repo), "env": c.env_id(), "train": ["T-1"],
+            "results": [{"cmd": "python3 tests/run.py", "exit": 0, "affected": names}]})
+
+        def hit(why):
+            snap = c.worktree_tree(self.repo)
+            return cli._cached_pass(p, list(c.read_meta(p).get("checks") or []), snap[:12], (),
+                                    c.code_tree(self.repo, snap), names, why)
+
+        self.assertTrue(hit([]), "the train's pass on this code tree was not reused")
+        self.write("CHANGELOG.md", "# notes\n")
+        self.assertTrue(hit([]), "a close's own changelog line counted as a code change")
+        self.write("calc.py", "def add(a, b):\n    return a - b\n")
+        why = []
+        self.assertIsNone(hit(why), "a code change reused a pass it does not match")
+        self.assertTrue(why, "the miss must say why")
+
+
 class CheckLog(AcceptCase):
     def runner(self, argv, wall=300):
         """_run_check in a process of its own whose stdout is a log file, as the detached check's is: (Popen, log, result file)."""

@@ -4270,7 +4270,7 @@ def _session_slot(prof, wait=SLOT_WAIT):
     Polls until one frees or `wait` s pass, then goes on unheld (a stuck holder never stops an exam). Yields {held,
     waited, gated}; gated is False with no count, no base_url or a slot dir it can't trust."""
     n, url = _sessions(prof), str(prof.get("base_url") or "")
-    d = os.environ.get("SAMPO_SESSION_SLOTS_DIR") or os.path.join(tempfile.gettempdir(), f"sampo-slots-{os.getuid()}")
+    d = os.environ.get("SAMPO_SESSION_SLOTS_DIR") or os.environ.get("FOREMAN_SESSION_SLOTS_DIR") or os.path.join(tempfile.gettempdir(), f"sampo-slots-{os.getuid()}")
     try:
         os.makedirs(d, mode=0o700, exist_ok=True)
         st = os.lstat(d)

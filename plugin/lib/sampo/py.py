@@ -325,7 +325,7 @@ def lane_reexec(me):
     No git call: the nearest `.git` above the cwd must be a file naming a worktrees/<x> folder of the .git dir beside this bin
     whose own `gitdir` file names that .git file back, and the lane, that file and the bin must be ours and not group/world-writable."""
     try:
-        if os.environ.get("SAMPO_LANE_CHILD"):
+        if os.environ.get("SAMPO_LANE_CHILD") or os.environ.get("FOREMAN_LANE_CHILD"):  # T-3472: the child's core moved it
             return
         me = os.path.realpath(me)
         git = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(me))), ".git")

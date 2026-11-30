@@ -2650,3 +2650,42 @@ class StateFallbackIsolated(ForemanTestCase):
             self.assertFalse(os.path.exists(os.path.join(machine, d, ".foreman-state.json")),
                              "a fake home's marker reached the machine's state")
 
+
+class SampoEnvNames(unittest.TestCase):  # T-3472 (T-3448): mirror_env moves SAMPO_X to FOREMAN_X when sampo.core loads
+    # a read: environ.get(…), getenv(…) or environ[…] not followed by an assignment (a write reaches the child, which mirrors it)
+    READ = re.compile(r"""(?:environ\.get\(|getenv\(|environ\[)\s*["'](SAMPO_\w+)["'](?!\]\s*=[^=])""")
+
+    def test_SAMPO_env_names_read_directly_also_accept_the_FOREMAN_name(self):
+        lib = os.path.dirname(os.path.abspath(c.__file__))
+        bad = []
+        for fn in sorted(os.listdir(lib)):
+            if not fn.endswith(".py") or fn == "core.py":
+                continue
+            with open(os.path.join(lib, fn), encoding="utf-8") as f:
+                src = f.read()
+            for name in sorted({m.group(1) for m in self.READ.finditer(src)}):
+                # the FOREMAN_ twin must be read too (a comment or docstring naming it does not count)
+                twin = re.compile(r"""(?:environ\.get\(|getenv\(|environ\[)\s*["']FOREMAN_""" + re.escape(name[6:]) + r"""["']""")
+                if not twin.search(src):
+                    bad.append(f"{fn}: {name} is read but FOREMAN_{name[6:]} is never read")
+        self.assertEqual(bad, [], "after `import sampo.core` the SAMPO_ name is gone from os.environ")
+
+    def test_the_pilot_switch_read_through_its_constant_takes_the_FOREMAN_name_too(self):  # pilotsig.SWITCH is read by a constant
+        from sampo import pilotsig
+        keys = (pilotsig.SWITCH, "FOREMAN_" + pilotsig.SWITCH[len("SAMPO_"):])
+        for env, on in (({}, True), ({keys[1]: "off"}, False), ({keys[0]: "off"}, False), ({keys[0]: "on"}, True)):
+            with mock.patch.dict(os.environ, {k: "" for k in keys}, clear=False):
+                for k in keys:
+                    os.environ.pop(k, None)
+                os.environ.update(env)
+                self.assertEqual(pilotsig.enabled(), on, env)
+
+
+class SelfCheckProbes(unittest.TestCase):  # T-3497 (T-3127): one turn-end self-check per miss class. Regression guard: exercises code this diff does not change, so it is not red-first proof.
+    def test_self_check_has_one_probe_per_miss_class_and_each_names_its_miss(self):
+        from sampo import ahead
+        self.assertEqual(set(ahead.PROBES), set(ahead.MEANS))
+        for name, meaning in ahead.MEANS.items():
+            self.assertTrue(callable(ahead.PROBES[name]), name)
+            self.assertTrue(meaning.strip(), f"{name} has no words for its miss")
+

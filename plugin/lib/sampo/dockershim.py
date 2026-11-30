@@ -23,7 +23,7 @@ class DockerError(Exception):
 
 
 def binary():
-    return os.environ.get("SAMPO_DOCKER") or "docker"
+    return os.environ.get("SAMPO_DOCKER") or os.environ.get("FOREMAN_DOCKER") or "docker"
 
 
 def docker(*args, stdin=None, timeout=300, out_only=False):

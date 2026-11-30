@@ -129,6 +129,18 @@ class WaitEnv(unittest.TestCase):
         self.assertEqual(seen, ["1"])
         self.assertNotEqual(os.environ.get("SAMPO_LOCK_WAIT"), "1")
 
+    def test_inline_fm_restores_each_wait_name_without_copying_the_other(self):  # T-3472: FOREMAN_ value never leaks to SAMPO_
+        for k in ("SAMPO_LOCK_WAIT", "FOREMAN_LOCK_WAIT"):
+            os.environ.pop(k, None)
+        os.environ["FOREMAN_LOCK_WAIT"] = "10"
+        try:
+            with mock.patch.object(cli, "main", return_value=0), tempfile.TemporaryDirectory() as d:
+                hooks._fm_inline(d, "s", "x")
+            self.assertNotIn("SAMPO_LOCK_WAIT", os.environ)
+            self.assertEqual(os.environ.get("FOREMAN_LOCK_WAIT"), "10")
+        finally:
+            os.environ.pop("FOREMAN_LOCK_WAIT", None)
+
     def test_inline_fm_returns_inside_the_hook_budget_when_the_lock_is_held(self):
         d = self.enterContext(tempfile.TemporaryDirectory())
         LockWait.holder(self, d, 4)

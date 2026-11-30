@@ -303,7 +303,7 @@ def grade(task, box):
 
 
 def _check_room():
-    need = float(os.environ.get("SAMPO_BENCH_MIN_FREE_GB", MIN_FREE_GB))
+    need = float(os.environ.get("SAMPO_BENCH_MIN_FREE_GB") or os.environ.get("FOREMAN_BENCH_MIN_FREE_GB") or MIN_FREE_GB)
     have = dockershim.free_gb()
     if have < need:
         raise Stop(f"only {have:.0f} GB free, under the {need:.0f} GB budget: free disk (or set SAMPO_BENCH_MIN_FREE_GB)")

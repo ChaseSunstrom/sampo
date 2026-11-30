@@ -217,6 +217,17 @@ class RunCase(ServeCase):
         return self.fm("run", *args, check=check, env=self.env())
 
 
+class StatusPane(RunCase):  # T-0328 (T-3672 pane): the desktop pane's active and queue counts are the task files'
+    def test_pane_status_active_and_queue_count_the_open_task_files(self):
+        self.serve()
+        a = json.loads(self.fm("task", "new", "first", "--type", "FIX", "--tier", "S", "--ac", "works",
+                               "--step", "fix it", "--focus", "--json").stdout)["id"]
+        b = self.task("second")
+        u = json.loads(self.serve("status", "--json").stdout)["units"][0]
+        self.assertEqual(u["active"], a, "the focused task is the pane's active one")
+        self.assertEqual(u["queue"], 1, "the other open task is the one queued")
+        self.assertEqual(c.find_brief(c.find_project(self.repo), b).status, "planned")
+
 class Run(RunCase):
     def test_a_usd_contract_counts_each_sessions_cost_without_max_usd(self):  # T-1158
         for t in ("one", "two", "three"):

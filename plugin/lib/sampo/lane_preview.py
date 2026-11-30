@@ -14,7 +14,7 @@ from sampo import core as c
 
 def _budget():  # the env var is for the test run under load; a bad value is the default, never an import error
     try:
-        s = float(os.environ.get("SAMPO_LANE_PREVIEW_BUDGET_S") or 20)
+        s = float(os.environ.get("SAMPO_LANE_PREVIEW_BUDGET_S") or os.environ.get("FOREMAN_LANE_PREVIEW_BUDGET_S") or 20)
     except ValueError:
         return 20.0
     return s if math.isfinite(s) and s >= 0 else 20.0

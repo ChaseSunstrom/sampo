@@ -5173,7 +5173,7 @@ def reexec_on_new_code(watch, execv=None):
     is unchanged, SAMPO_NO_REEXEC is set, the command can't be rebuilt or the exec fails (an OSError: said once on stderr;
     the watch takes the new stamp, so the loop goes on on the old code and is not retried until the code changes again);
     it only returns True from a stubbed execv."""
-    if os.environ.get("SAMPO_NO_REEXEC") or not watch.changed():
+    if os.environ.get("SAMPO_NO_REEXEC") or os.environ.get("FOREMAN_NO_REEXEC") or not watch.changed():  # T-3472
         return False
     argv = list(getattr(sys, "orig_argv", None) or [sys.executable, *sys.argv])[1:]  # python's own name first: ours below
     if not argv:

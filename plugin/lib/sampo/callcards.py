@@ -2145,7 +2145,9 @@ def _bench_one(base, key, model, arm):
     """One arm of one exam scenario: fm code on model with SAMPO_CARDS=arm in a throwaway copy (louhi's smith arm and
     its isolation); passed is the grader's hidden checks on the tree it leaves, as for an exam's fix."""
     from sampo import louhi
-    old, old_origin, t0 = os.environ.get("SAMPO_CARDS"), os.environ.get("SAMPO_CARD_ORIGIN"), time.monotonic()
+    # T-3472: the parent may hold either name (core.mirror_env moved a user's SAMPO_ to FOREMAN_): save both, restore both
+    names = ("SAMPO_CARDS", "SAMPO_CARD_ORIGIN", "FOREMAN_CARDS", "FOREMAN_CARD_ORIGIN")
+    saved, t0 = {k: os.environ.get(k) for k in names}, time.monotonic()
     os.environ["SAMPO_CARDS"] = arm  # the box keeps SAMPO_ names; the child's core.mirror_env reads it
     os.environ["SAMPO_CARD_ORIGIN"] = "bench"  # T-5613: every call the arm's fm code makes is a bench row, not a real one
     try:
@@ -2161,14 +2163,11 @@ def _bench_one(base, key, model, arm):
             evs = bench_rows(events)
             seen = bench_events(evs, set(cards()[0]))
     finally:
-        if old is None:
-            os.environ.pop("SAMPO_CARDS", None)
-        else:
-            os.environ["SAMPO_CARDS"] = old
-        if old_origin is None:
-            os.environ.pop("SAMPO_CARD_ORIGIN", None)
-        else:
-            os.environ["SAMPO_CARD_ORIGIN"] = old_origin
+        for k, v in saved.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
     return dict({"passed": passed, "closed": bool(a.get("done")), "tokens": a.get("tokens") or 0,
                  "seconds": round(secs, 1), "error": a.get("error"), "failure_class": _miss_class(evs, passed)}, **seen)
 

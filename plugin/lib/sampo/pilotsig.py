@@ -73,8 +73,9 @@ def is_pilot(sid):
     return str(sid or "").startswith(PREFIX)
 
 
-def enabled():
-    return os.environ.get(SWITCH, "on").strip().lower() not in OFF
+def enabled():  # core.mirror_env moves SAMPO_LANE_PILOT to FOREMAN_LANE_PILOT at import: read both (T-3472)
+    value = os.environ.get(SWITCH) or os.environ.get("FOREMAN_" + SWITCH[len("SAMPO_"):]) or "on"
+    return value.strip().lower() not in OFF
 
 
 def _off(p):

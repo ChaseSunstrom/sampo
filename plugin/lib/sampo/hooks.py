@@ -326,7 +326,7 @@ def _hook_origin():
     except (OSError, ValueError, IndexError):  # no procfs (macOS)
         pass
     try:  # T-5731: a re-exec child (hooks/hook under a supported Python) counts from its dispatcher's birth too
-        up = float(os.environ.get("SAMPO_HOOK_ORIGIN", ""))
+        up = float(os.environ.get("SAMPO_HOOK_ORIGIN") or os.environ.get("FOREMAN_HOOK_ORIGIN") or "")  # T-3472
         if 0 <= t0 - up <= 5:
             origin = min(origin, up)
     except ValueError:
@@ -2354,7 +2354,9 @@ def _fm_inline(root, sid, *argv):
     import io
     from sampo import cli
     out, err, cwd, had = io.StringIO(), io.StringIO(), os.getcwd(), os.environ.get("FOREMAN_SESSION_ID")
-    waited = os.environ.get("SAMPO_LOCK_WAIT")
+    # T-3472: mirror_env moves the name; each name is saved and restored on its own, so a FOREMAN_ value never leaks
+    # into SAMPO_ (or back)
+    saved = {k: os.environ.get(k) for k in ("SAMPO_LOCK_WAIT", "FOREMAN_LOCK_WAIT")}
     try:
         os.environ["SAMPO_LOCK_WAIT"] = "1"  # T-3350: inside a hook's 5 s, a held lock fails fast (exit 3), never 60 s
         os.chdir(root)
@@ -2366,10 +2368,11 @@ def _fm_inline(root, sid, *argv):
                 code = e.code if isinstance(e.code, int) else 1
     finally:
         os.chdir(cwd)
-        if waited is None:
-            os.environ.pop("SAMPO_LOCK_WAIT", None)
-        else:
-            os.environ["SAMPO_LOCK_WAIT"] = waited
+        for k, v in saved.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
         if had is None:
             os.environ.pop("FOREMAN_SESSION_ID", None)
         else:
