@@ -82,9 +82,15 @@ class Mentions(_Stubbed):
         self.fm("capture", "export the report as CSV, reading what T-0003 parses", "--tier", "M")
         self.fm("capture", "rename the CLI", "--tier", "M")
         self.fm("capture", "parse the report", "--tier", "M")
-        self.assertEqual(self.inbox(), ["T-0001", "T-0002", "T-0003"])
+        # T-6940: the asks sort by a one-second stamp, so the captures' order is only what the stamps say under load; the
+        # claim is that the mentioned task moves ahead of the one that names it, and the rest keep their order
+        before = self.inbox()
+        self.assertEqual(sorted(before), ["T-0001", "T-0002", "T-0003"])
         self.fm("relate", "--no-child", env=self.env)
-        self.assertEqual(self.inbox(), ["T-0003", "T-0001", "T-0002"])
+        after = self.inbox()
+        self.assertEqual(after[0], "T-0003")
+        self.assertLess(after.index("T-0003"), after.index("T-0001"))
+        self.assertEqual([i for i in after if i != "T-0003"], [i for i in before if i != "T-0003"])
         self.assertIn("inferred_deps: [T-0003]", self.fm("task", "show", "T-0001").stdout)
         self.assertEqual(self.calls(), [])  # mentions are free: no child
 

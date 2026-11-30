@@ -3761,6 +3761,11 @@ def _lanes_drill(base, key):
                 c.write_atomic(snap, json.dumps({"rate_limits": {"five_hour": {"used_percentage": 100,
                                                                               "resets_at": time.time() + 600}}}))
             code, out = fm("lane", "recover", tid)
+            for _ in range(40):  # T-7709: the builder's record lands a moment after its start under load; wait for it, not give up
+                if code or "has no builder to recover" not in out:
+                    break
+                time.sleep(0.5)
+                code, out = fm("lane", "recover", tid)
             if code and "usage limit" in out:
                 row["cause"] = row["cause"] or "usage_limit"
                 walled.add(tid)

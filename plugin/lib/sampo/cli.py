@@ -7646,17 +7646,25 @@ def _cmd_check(args):
         if code == 124 and (hl := c.host_load()):  # T-3174: a timeout says the load it ran under
             output += f"\n(load {hl[0] / hl[1]:.1f} per CPU, deadline {gate_timeout:g}s)"
         slow = time.monotonic() - t0 > _slow_gate()  # a slow gate isn't rerun whole: its failure costs enough already
-        narrow = _narrow_rerun(cmd, output) if code == 1 and slow and not failure_class(output) else None  # T-1678
+        # T-1678; T-4488: any red whose names are vouched for reruns just those alone, twice (the brief's second alone run)
+        narrow = _narrow_rerun(cmd, output) if code == 1 and slow and not failure_class(output) else None
         if code and (not slow or narrow):
             code2, output2 = c.run_command(p.root, narrow or cmd, gate_timeout, env=env, priority=not p.lane,
                                            niced=bool(p.lane))  # T-4197
+            if not code2 and narrow:  # T-4488: green alone once is not enough; the same names run alone a second time
+                code2, output2 = c.run_command(p.root, narrow, gate_timeout, env=env, priority=not p.lane,
+                                               niced=bool(p.lane))
             if not code2 and _flaky_count(p, cmd) >= 2:  # a racy bug passes half the time: not "flaky" forever
                 notes[cmd] = "flaky again (failed first in 3+ recent runs): treated as a failure; find the race"
             elif not code2:
                 reruns.append((cmd, code, output))  # T-0274 review: the names from the failing first run
+                hl = c.host_load()
+                load = f", load {hl[0] / hl[1]:.1f} per CPU" if hl else ""
                 code, output, notes[cmd] = 0, output2, (
-                    f"flaky: its {len(c.failing_tests(output))} failing test(s) passed on a rerun of just them"
+                    f"flaky: its {len(c.failing_tests(output))} failing test(s) green alone 2 of 2{load}"
                     if narrow else "flaky: failed, then passed on a rerun")
+                c.log_event(p, "flaky_verdict", task=act.id if act else None,  # T-4488: the lane's log names the verdict
+                            data={"gate": cmd, "verdict": notes[cmd], "alone": narrow or "", "load": load.strip(", ")})
             elif before.get(cmd):
                 notes[cmd] = "pre-existing: it also failed before this task"
         env_note = failure_class(output) if code else None  # T-4285: not env, which every gate still runs under

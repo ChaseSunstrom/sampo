@@ -1194,7 +1194,7 @@ class Checks(ForemanTestCase):
         slow = {"FOREMAN_SLOW_GATE": "0"}  # every gate counts as slow
         p = self.fm("check", "--fresh", env=slow, check=False)
         self.assertEqual(p.returncode, 0, p.stdout)
-        self.assertIn("passed on a rerun of just them", p.stdout)
+        self.assertIn("green alone 2 of 2", p.stdout)  # T-4488: the narrow path's verdict (cli.py flaky note)
         self.assertEqual(c.load_briefs(c.find_project(self.repo)), [], "no baseline task for a load-spike failure")
         from sampo import cli
         self.assertIsNone(cli._narrow_rerun("python3 run.py two", "FAIL: t (m.C.t)\nFAILED (failures=2)\n"),

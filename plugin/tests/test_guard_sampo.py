@@ -45,6 +45,14 @@ def corpus():
 
 
 class SameAsFm(GuardCase):
+    def setUp(self):
+        super().setUp()
+        # T-7859: the script-read budgets are CPU seconds, and a cold read past them is judged by the literal scan
+        # instead: a verdict that depends on the machine's load. The corpus compares verdicts, not timings, so the
+        # budgets are set high here (the env is restored with the case's patch)
+        os.environ["FM_GUARD_SCRIPT_BUDGET"] = "30"
+        os.environ["FM_GUARD_SCRIPT_HARD"] = "60"
+
     def cat(self, cmd, cwd):
         try:
             r = self.bash(cmd, cwd=cwd)

@@ -1339,8 +1339,9 @@ class KeepGrow(_Moons):  # T-3046: the goal counts kept moons, so grow and the f
             return {"stages": {"novelty": {"kept": per_funnel} if per_funnel else {}}, "calls": fun_calls,
                     "stopped": "done", "error": "", "models": {}}
 
-        def grow(p, target=None, batch=8, seed=0, max_calls=None, workers=None, think=None, local_only=False):
-            seen.append(("grow", max_calls, local_only))
+        def grow(p, target=None, batch=8, seed=0, max_calls=None, workers=None, think=None, local_only=False,
+                 keep=None, _held=False):  # the signature moonscale.grow has: _keep passes _held=True (T-7546, T-7960)
+            seen.append(("grow", max_calls, local_only, _held))
             st["n"] += grow_add
             return {"calls": 4, "added": grow_add, "kept": grow_add, "rejected": 0,
                     "stopped": next(stops, grow_stop) if stops else grow_stop, "error": "",
@@ -1354,6 +1355,7 @@ class KeepGrow(_Moons):  # T-3046: the goal counts kept moons, so grow and the f
         self.assertEqual((r["stopped"], r["survivors"], r["rounds"]), ("keep", 12, 4))
         self.assertEqual([s[0] for s in seen], ["funnel", "grow"] * 3 + ["funnel"])
         self.assertTrue(all(s[2] for s in seen), "--local-only reaches both jobs")
+        self.assertTrue(all(s[3] for s in seen if s[0] == "grow"), "a round's grow runs held inside _keep's lock")
         self.assertIn("12 kept of 10", self.ms.grow_line(r))
 
     def test_pace_gives_kept_per_hour_eta_and_the_stage_that_drops_most(self):  # T-3514

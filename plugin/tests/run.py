@@ -59,11 +59,19 @@ def override_prefixes():
     global _OVERRIDES
     if _OVERRIDES is None:
         _OVERRIDES = ()
-        with contextlib.suppress(OSError, ValueError, SyntaxError):
+        why = None
+        try:
             with open(os.path.join(HERE, "..", "lib", "sampo", "core.py"), encoding="utf-8") as f:
                 m = re.search(r"^TEST_OVERRIDES = (\(.*?\))$", f.read(), re.M | re.S)
             if m:
                 _OVERRIDES = tuple(ast.literal_eval(m.group(1)))
+            else:
+                why = "no TEST_OVERRIDES line matches in core.py"
+        except (OSError, ValueError, SyntaxError) as e:
+            why = f"core.py unreadable ({e.__class__.__name__})"
+        if why:
+            # T-4488: say so once; the test-env scrub then runs without the override names
+            print(f"run.py: {why}; test override names are not scrubbed", file=sys.stderr)
     return _OVERRIDES
 
 # T-3625: switches an operator sets for one run (either prefix); a test that needs one sets it itself

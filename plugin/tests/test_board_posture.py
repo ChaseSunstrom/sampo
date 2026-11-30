@@ -11,6 +11,9 @@ import test_bench_family as tbf
 
 from sampo import core as c
 from sampo import hooks as shooks
+# T-7163: killsafe wraps subprocess.Popen.__init__ when it is first imported. The tripwire tests stub Popen with a mock,
+# so a first import inside a test (alone, or first in a run) set __init__ on the mock and errored. Import it here, first.
+from sampo import killsafe  # noqa: F401
 
 
 class BoardPosture(ForemanTestCase):
