@@ -105,9 +105,11 @@ class Author(Base):
         self.assertEqual(cardauthor.outcomes()[r["request"]]["reason"], r["reason"])
 
     def test_author_takes_a_writers_unfit_verdict_and_keeps_the_last_reply(self):
-        w = Writer('{"unfit": "a change to Sampo, not a tool over files"}')
+        w = Writer('{"unfit": "a change to Sampo, not a tool over files"}',
+                   '{"unfit": "a change to Sampo, not a tool over files"}')
         r = cardauthor.author(self.p, {"text": "FIX: the gate denied subagents"}, ask=w, root=self.repo)
-        self.assertEqual((r["verdict"], r["tries"]), ("unfit", 1), r)  # no paid writer asked to confirm it
+        self.assertEqual((r["verdict"], r["tries"]), ("unfit", 2), r)  # T-4927: a second writer confirmed the decline
+        self.assertEqual([x for x, _ in w.asked], ["local", "sonnet"])
         self.assertIn("not a tool over files", r["reason"])
         self.request("FIX: the gate denied subagents")
         self.assertEqual(cardauthor.pending(self.repo), [])
@@ -121,9 +123,9 @@ class Author(Base):
 
     def test_author_takes_a_writers_covered_verdict_naming_a_card_that_does_it(self):
         cardauthor.author(self.p, {"text": "count the words in a text file"}, ask=Writer(reply()), root=self.repo)
-        w = Writer("=== covered\ncount-words\n")
+        w = Writer("=== covered\ncount-words\n", "=== covered\ncount-words\n")  # T-4927: a second writer confirms
         r = cardauthor.author(self.p, {"text": "how long is this essay in words"}, ask=w, root=self.repo)
-        self.assertEqual((r["verdict"], r["card"], r["tries"]), ("covered", "count-words", 1), r)
+        self.assertEqual((r["verdict"], r["card"], r["tries"]), ("covered", "count-words", 2), r)
         self.assertIn("count-words: Count the words", w.asked[0][1])  # the writer sees the catalogue
         self.request("how long is this essay in words")
         self.assertEqual(cardauthor.pending(self.repo, retry=True), [])
@@ -131,6 +133,55 @@ class Author(Base):
         r = cardauthor.author(self.p, {"text": "sum a column"}, ask=w, root=self.repo, writer="local")
         self.assertEqual(r["verdict"], "rejected")  # a card that isn't there covers nothing
         self.assertIn("no card named 'no-such-card'", w.asked[1][1])  # and the retry is told so
+
+    def test_a_local_decline_is_not_final_a_second_writer_can_admit_the_card(self):  # T-4927
+        w = Writer('{"unfit": "no"}', reply())
+        r = cardauthor.author(self.p, {"text": "count the words in a text file"}, ask=w, root=self.repo)
+        self.assertEqual((r["verdict"], r["tries"]), ("admitted", 2), r)
+        self.assertEqual([x for x, _ in w.asked], ["local", "sonnet"])
+
+    def test_a_local_decline_and_a_gate_refusal_by_the_second_writer_is_rejected_not_unfit(self):  # T-4927
+        w = Writer('{"unfit": "no"}', '{"files": {"card.json": null, "gen.py": null}}')
+        r = cardauthor.author(self.p, {"text": "count the words in a text file"}, ask=w, root=self.repo)
+        self.assertEqual(r["verdict"], "rejected", r)  # the second writer tried a real draft: a real attempt, kept to retry
+
+    def test_a_local_only_decline_is_re_asked_by_retry_and_not_by_plain_grow(self):  # T-4927
+        self.request("count the words")
+        w = Writer('{"unfit": "no"}')
+        r = cardauthor.author(self.p, {"text": "count the words"}, ask=w, root=self.repo, writer="local")
+        self.assertEqual(r["verdict"], "unfit", r)  # no second writer to confirm it: the local answer stands for now
+        self.assertEqual(cardauthor.pending(self.repo), [])
+        self.assertEqual([q["text"] for q in cardauthor.pending(self.repo, retry=True)], ["count the words"])
+
+    def test_a_decline_confirmed_by_a_second_writer_stands_even_with_retry(self):  # T-4927
+        self.request("count the words")
+        w = Writer('{"unfit": "no"}', '{"unfit": "no"}')
+        cardauthor.author(self.p, {"text": "count the words"}, ask=w, root=self.repo)
+        self.assertEqual(cardauthor.pending(self.repo, retry=True), [])
+
+    def test_a_local_decline_the_second_writer_cannot_answer_is_no_verdict_yet(self):  # T-4927
+        from sampo import models
+        self.request("count the words")
+        def ask(system, prompt, writer, paid):
+            if writer == "local":
+                return '{"unfit": "no"}', "m"
+            raise models.ModelError("paid model outage")
+        r = cardauthor.author(self.p, {"text": "count the words"}, ask=ask, root=self.repo)
+        self.assertEqual(r["verdict"], "error", r)  # an unconfirmed decline is no final unfit: the request stays pending
+        self.assertEqual([q["text"] for q in cardauthor.pending(self.repo)], ["count the words"])
+
+    def test_a_call_budget_of_two_still_asks_the_second_opinion(self):  # T-4927
+        w = Writer('{"unfit": "no"}', '{"unfit": "no"}')
+        r = cardauthor.author(self.p, {"text": "count the words"}, ask=w, root=self.repo, max_calls=2)
+        self.assertEqual([x for x, _ in w.asked], ["local", "sonnet"], r)
+        self.assertEqual(r["verdict"], "unfit", r)
+
+    def test_retry_sorts_fresh_requests_ahead_of_re_asked_declines(self):  # T-4927
+        self.request("count the words")
+        self.request("sort the invoice lines")
+        cardauthor.author(self.p, {"text": "count the words"}, ask=Writer('{"unfit": "no"}'), root=self.repo, writer="local")
+        self.assertEqual([q["text"] for q in cardauthor.pending(self.repo, retry=True)],
+                         ["sort the invoice lines", "count the words"])
 
     def test_author_asks_the_named_local_model_first(self):
         from sampo import moonscale
@@ -429,7 +480,7 @@ class Propose(Base):
         self.assertIn("no ideas asked", cardauthor.grow_line(dict(r, remaining=0)))
 
     def test_unfit_and_covered_reasons_are_plain_text(self):
-        got = cardauthor.author(self.p, {"text": "rename the thing across the repo"}, ask=Writer("=== unfit\nno job \x1b[2J here"), root=self.repo)
+        got = cardauthor.author(self.p, {"text": "rename the thing across the repo"}, ask=Writer("=== unfit\nno job \x1b[2J here", "=== unfit\nno job \x1b[2J here"), root=self.repo)
         self.assertEqual(got["verdict"], "unfit", got)
         self.assertNotIn("\x1b", got["reason"], got)  # a local writer's reason is printed by grow's line
 

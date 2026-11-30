@@ -1,7 +1,7 @@
 {
   "name": "git-ignore-add",
   "kind": "py",
-  "kinds": ["exam:config"],
+  "kinds": ["cases:config"],
   "deterministic": true,
   "purpose": "Add one pattern as the last line of the worktree's .gitignore (creating the file when it is missing), unless the file already lists it, keeping the file's own line endings and changing nothing else.",
   "examples": ["ignore the build folder in git", "add dist/ to .gitignore", "make git skip the coverage output", "stop tracking the local env file pattern", "add *.log to the gitignore"],

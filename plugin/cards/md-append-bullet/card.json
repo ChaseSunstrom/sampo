@@ -1,7 +1,7 @@
 {
   "name": "md-append-bullet",
   "kind": "py",
-  "kinds": ["exam:docs"],
+  "kinds": ["cases:docs"],
   "deterministic": true,
   "purpose": "Append '- TEXT' as the last bullet of the section under one heading of a Markdown file (before the next heading of the same or a higher level), leaving every other line untouched.",
   "examples": ["add an entry under Unreleased in CHANGELOG.md", "append a bullet to the Notes section", "add a line to the Todo list in the README", "log a change under the Changelog heading", "add an item to the section"],

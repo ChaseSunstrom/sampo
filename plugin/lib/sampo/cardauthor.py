@@ -162,14 +162,23 @@ def covered(text, root=None, score=None):
     return max(hits)[1] if hits else None
 
 
+def _stands(row, retry):
+    """Whether a request's latest authoring row settles it (grow skips it). An admitted card does; an unfit or covered
+    verdict does unless only local writers were asked and --retry is given (T-4927: a weak model's decline is re-asked
+    then); a rejected draft does unless --retry."""
+    v = (row or {}).get("verdict")
+    if v in ("unfit", "covered"):
+        return not (retry and all(w == "local" for w in row.get("asked") or []))
+    return v == "admitted" or (v == "rejected" and not retry)
+
+
 def pending(root=None, retry=False):
-    """The requests no card covers and no writer has answered yet (retry: the rejected ones too; an unfit or covered
-    verdict stands), most repeated first."""
+    """The requests no card covers and no writer has answered yet (retry: the rejected ones too, and the declines only
+    a local writer gave), most repeated first."""
     done = outcomes()
-    stands = ("admitted", "unfit", "covered") + (() if retry else ("rejected",))
     score = cc.scorer(root)  # the cards read once for every request
-    return [q for q in requests() if (done.get(q["id"]) or {}).get("verdict") not in stands
-            and not covered(q["text"], root, score)]
+    todo = [q for q in requests() if not _stands(done.get(q["id"]), retry) and not covered(q["text"], root, score)]
+    return sorted(todo, key=lambda q: q["id"] in done)  # fresh first: a re-asked decline waits behind them (T-4927)
 
 
 def _json_object(text):
@@ -378,6 +387,16 @@ def _record(row):
     c.append_line(ledger(), json.dumps(row))
 
 
+def _declined(req, rid, e, used, asked):
+    """The recorded verdict of a decline (Unfit or Covered) that stands: `asked` names the writer kinds that answered."""
+    kind = "unfit" if isinstance(e, Unfit) else "covered"
+    row = {"at": c.now(), "request": rid, "text": c.fit(req["text"], 300), "verdict": kind,
+           "card": str(e) if kind == "covered" else None, "reason": f"{kind}: {e}", "tries": len(used),
+           "writers": used, "asked": asked}
+    _record(row)
+    return dict(row)
+
+
 def author(p, req, writer=None, ask=None, root=None, max_calls=None, model=None):
     """Draft, gate and admit one card for req ({text, why?}): {request, verdict admitted|rejected|unfit|covered|error,
     card, reason, tries, writers}; error (no writer answered) is never recorded. model: the local profile asked first (a strong coder; default moonscale's order). ask(system,
@@ -387,9 +406,15 @@ def author(p, req, writer=None, ask=None, root=None, max_calls=None, model=None)
     ask = ask or _ask(p, model)
     rid = request_id(req["text"])
     feedback, used, reason, paid, kept, last = None, [], "", 0, None, None
+    asked, drafted, declined = [], False, None  # T-4927: a decline stands only when a different writer confirms it
     have = cc.cards(root)[0]
     catalogue = [f"- {n}: {c.fit(' '.join(str(cd.get('purpose') or '').split()), 140)}" for n, cd in sorted(have.items())]
-    for w in _writers(writer)[:max_calls]:
+    ws = _writers(writer)
+    if writer is None and max_calls is not None:  # a small budget keeps the second opinion: one local, then sonnet
+        ws = ws[:1] + ws[LOCAL_TRIES:] + ws[1:LOCAL_TRIES]
+    for w in ws[:max_calls]:
+        if declined is not None and w == declined[0]:  # the same writer is not a second opinion
+            continue
         try:
             text, answered = ask(SYSTEM, _prompt(req, feedback, catalogue), w, paid)
         except budget.BudgetError:
@@ -399,24 +424,25 @@ def author(p, req, writer=None, ask=None, root=None, max_calls=None, model=None)
             reason = f"{w}: {c.fit(' '.join(str(e).split()), 300)}"
             continue
         used.append(answered)
+        asked.append(w)
         paid += w != "local"
         last = str(text)
         try:
             files = parse(text)
-        except (Unfit, Covered) as e:  # the writer declines: no dearer writer is asked, and the verdict stands
+        except (Unfit, Covered) as e:  # a decline: a second, different writer must confirm it (T-4927)
             if isinstance(e, Covered) and str(e) not in have:
                 reason = f"covered: no card named {str(e)!r}; name one from the catalogue or write the card"
                 feedback = (str(text), reason)
                 continue
-            kind = "unfit" if isinstance(e, Unfit) else "covered"
-            row = {"at": c.now(), "request": rid, "text": c.fit(req["text"], 300), "verdict": kind,
-                   "card": str(e) if kind == "covered" else None, "reason": f"{kind}: {e}", "tries": len(used),
-                   "writers": used}
-            _record(row)
-            return dict(row)
+            if declined is None:
+                declined = (w, e)
+                continue
+            return _declined(req, rid, e, used, asked)  # the second writer confirmed it: the verdict stands
         except ValueError as e:
+            drafted = True
             reason, feedback = f"reply: {e}", (str(text), f"reply: {e}")
             continue
+        drafted = True
         name, why, staged = _try(files, root)
         if staged:
             if kept:
@@ -428,6 +454,11 @@ def author(p, req, writer=None, ask=None, root=None, max_calls=None, model=None)
             _record(row)
             return dict(row)
         reason, feedback = why, (_as_blocks(files), why)
+    if declined is not None and not drafted:
+        if writer is None:  # the second writer never answered: the decline is unconfirmed, so no verdict yet (T-4927)
+            return {"at": c.now(), "request": rid, "text": c.fit(req["text"], 300), "verdict": "error", "card": None,
+                    "reason": reason or "no second writer answered", "tries": len(used), "writers": used}
+        return _declined(req, rid, declined[1], used, asked)  # an explicit writer's decline stands, with who asked
     if last is None:  # review: no writer answered (an outage): no verdict on the request, so it stays pending
         return {"at": c.now(), "request": rid, "text": c.fit(req["text"], 300), "verdict": "error", "card": None,
                 "reason": reason or "no writer answered", "tries": len(used), "writers": used}
