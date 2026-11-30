@@ -3211,7 +3211,11 @@ def _typed_done(raw, event="PostToolUse", bad=False):
         if event == "PostToolUseFailure" or not (rec.get("bg") or "moved to the background" in raw):
             c.typed_done(key)
             return
-        resp = raw if bad else json.dumps((json.loads(raw) or {}).get("tool_response"))
+        if bad:  # scanned, never parsed: only from the response on, so the command's own text names no job (T-6753)
+            k = raw.find('"tool_response"')
+            resp = raw[k:] if k >= 0 else ""
+        else:
+            resp = json.dumps((json.loads(raw) or {}).get("tool_response"))
         mm = (_BG_ID if rec.get("bg") else _BG_MOVED).search(resp) or _BG_MOVED.search(resp)
         c.typed_done(key, task=(mm.group(1) or mm.group(2)) if mm else "")
     except Exception:

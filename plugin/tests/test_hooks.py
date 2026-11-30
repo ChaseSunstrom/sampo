@@ -897,7 +897,7 @@ class MalformedJsonClasses(HookCase):  # T-6757: spar's JSON error classes (comm
         self._malformed("SessionStart", '{"session_id": "s1" "cwd": "/x"}')
 
     def test_post_tool_use_bad_json_comma(self):  # T-4619: Expecting ',' delimiter
-        self._malformed("PostToolUse", '{"session_id": "s1" "tool_name": "Bash"}')  # no tool_use_id: _typed_done parses it
+        self._malformed("PostToolUse", '{"session_id": "s1" "tool_name": "Bash"}')  # no tool_use_id: _typed_done only scans it
 
     def test_user_prompt_submit_bad_json_value(self):  # T-4695: Expecting value
         self._malformed("UserPromptSubmit", '{"session_id": "s1", "prompt": }')
@@ -909,7 +909,7 @@ class MalformedJsonClasses(HookCase):  # T-6757: spar's JSON error classes (comm
         self._malformed("PreCompact", '{"session_id" "s1"}')
 
     def test_post_tool_use_bad_json_value(self):  # T-4883: Expecting value
-        self._malformed("PostToolUse", '{"session_id": "s1", "tool_name": }')  # no tool_use_id: _typed_done parses it
+        self._malformed("PostToolUse", '{"session_id": "s1", "tool_name": }')  # no tool_use_id: _typed_done only scans it
 
     def test_pre_model_switch_bad_json_value(self):  # T-4887: Expecting value
         self._malformed("PreModelSwitch", '{"session_id": "s1", "to": }')
@@ -3887,6 +3887,72 @@ class FmSwitchPrompt(HookCase):
         self.assertTrue(read_json(os.path.join(self.typed_dir(), "toolu_mv"))["running"])
         self.type("<task-notification><task-id>mvtask</task-id><status>killed</status></task-notification>")
         self.assertFalse(read_json(os.path.join(self.typed_dir(), "toolu_mv"))["running"])
+
+    def test_fm_switch_forge_a_truncated_background_post_keeps_its_stamp_under_the_id_the_cut_leaves(self):
+        # T-6753: a broken payload is scanned, never parsed (no traceback), and the background call's stamp keeps
+        # running as background: a Stop does not clear it, whichever id the cut text leaves
+        self.bg_bash("sleep 600 && tmux send-keys -t 0 x", "toolu_tr")  # a valid Post that read no job id
+        self.assertTrue(read_json(os.path.join(self.typed_dir(), "toolu_tr"))["running"])
+        raw = ('{"session_id": "sess-1", "tool_use_id": "toolu_tr", "tool_response": "Command running in '
+               'background with ID: trj'  # cut inside the id: trunk reads the id as far as the text goes
+               )
+        e = dict(os.environ, FOREMAN_HOME=self.home)
+        p = subprocess.run([sys.executable, HOOK, "PostToolUse"], input=raw, env=e, cwd=self.repo,
+                           capture_output=True, text=True)
+        self.assertNotIn("Traceback", p.stderr + self.hooks_log())
+        rec = read_json(os.path.join(self.typed_dir(), "toolu_tr"))
+        self.assertTrue(rec["running"], rec)
+        self.assertTrue(rec.get("bg"), rec)
+        self.assertEqual(rec["task"], "trj", rec)
+        self.hook("Stop", {"session_id": "sess-1", "stop_hook_active": False, "last_assistant_message": "Done."})
+        self.assertTrue(read_json(os.path.join(self.typed_dir(), "toolu_tr"))["running"])  # a Stop never clears it
+
+    def test_fm_switch_forge_a_broken_post_reads_its_job_id_from_the_response_not_the_command(self):
+        # T-6753 review (security): a broken payload is scanned from its tool_response on; the command's own text
+        # ("echo ID: zzz") names no job
+        self.bg_bash("sleep 600 && tmux send-keys -t 0 x", "toolu_cr")
+        raw = ('{"session_id": "sess-1", "tool_use_id": "toolu_cr", "tool_input": {"command": "echo ID: zzz"}, '
+               '"tool_response": "Command running in background with ID: trj'  # cut inside the response's id
+               )
+        subprocess.run([sys.executable, HOOK, "PostToolUse"], input=raw, env=dict(os.environ, FOREMAN_HOME=self.home),
+                       cwd=self.repo, capture_output=True, text=True)
+        self.assertEqual(read_json(os.path.join(self.typed_dir(), "toolu_cr"))["task"], "trj")
+
+    def test_fm_switch_forge_a_cut_moved_to_the_background_post_keeps_its_id_through_a_stop(self):
+        # T-6753 review (adversary): a foreground call whose broken Post reads a moved job's id must not lose it to a
+        # Stop, or /fm-risk and /fm-trust unblock while the moved job still types
+        self.hook("PreToolUse", {"tool_name": "Bash", "tool_input": {"command": "sleep 200; tmux send-keys -t 0 x"},
+                                 "tool_use_id": "toolu_cm"})
+        raw = ('{"session_id": "sess-1", "tool_use_id": "toolu_cm", "tool_response": "Command was moved to the '
+               'background (ID: cmjob'  # cut inside the id
+               )
+        subprocess.run([sys.executable, HOOK, "PostToolUse"], input=raw, env=dict(os.environ, FOREMAN_HOME=self.home),
+                       cwd=self.repo, capture_output=True, text=True)
+        self.assertEqual(read_json(os.path.join(self.typed_dir(), "toolu_cm"))["task"], "cmjob")
+        self.hook("Stop", {"session_id": "sess-1", "stop_hook_active": False, "last_assistant_message": "Done."})
+        self.assertTrue(read_json(os.path.join(self.typed_dir(), "toolu_cm"))["running"])
+
+    def test_fm_switch_forge_a_whole_id_in_a_truncated_background_post_ends_on_its_notification(self):
+        # T-6753: the id is whole in the cut text (the text goes on past it), so the job's own notification ends it
+        self.bg_bash("sleep 600 && tmux send-keys -t 0 x", "toolu_wi")
+        raw = ('{"session_id": "sess-1", "tool_use_id": "toolu_wi", "tool_response": "Command running in '
+               'background with ID: wijob. Output is being written to /tmp/x"')  # cut before its closing brace
+        subprocess.run([sys.executable, HOOK, "PostToolUse"], input=raw, env=dict(os.environ, FOREMAN_HOME=self.home),
+                       cwd=self.repo, capture_output=True, text=True)
+        self.assertEqual(read_json(os.path.join(self.typed_dir(), "toolu_wi"))["task"], "wijob")
+        self.type("<task-notification><task-id>wijob</task-id><status>completed</status></task-notification>")
+        self.assertFalse(read_json(os.path.join(self.typed_dir(), "toolu_wi"))["running"])
+
+    def test_fm_switch_forge_a_truncated_foreground_post_stops_its_stamp(self):
+        # T-6753: a foreground call has no job left running, so its broken Post stops the stamp (the T-4747 case)
+        self.hook("PreToolUse", {"tool_name": "Bash", "tool_input": {"command": "tmux send-keys -t 0 x"},
+                                 "tool_use_id": "toolu_fg"})
+        self.assertTrue(read_json(os.path.join(self.typed_dir(), "toolu_fg"))["running"])
+        raw = '{"session_id": "sess-1", "tool_use_id": "toolu_fg", "tool_response": "x'  # cut mid-string
+        e = dict(os.environ, FOREMAN_HOME=self.home)
+        subprocess.run([sys.executable, HOOK, "PostToolUse"], input=raw, env=e, cwd=self.repo,
+                       capture_output=True, text=True)
+        self.assertFalse(read_json(os.path.join(self.typed_dir(), "toolu_fg"))["running"])
 
     def test_fm_switch_forge_a_detached_typer_waits_two_hours_not_fifteen_minutes(self):
         # (systemd-run is the guard's own deny, so it never runs and leaves no stamp)
