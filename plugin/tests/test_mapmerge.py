@@ -5,6 +5,7 @@ version trunk changed or moved: on 2026-11-21 23 stale MASTER.md bullets returne
 driver knows a map line by its module key (- `name`), so a lane's unchanged line takes trunk's state, absence
 included, and a lane's change replaces trunk's unchanged line wherever trunk put it."""
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -99,6 +100,28 @@ class Resolve(unittest.TestCase):
         out, conflicts = mapmerge.merge(base, ours, theirs, keep_both=True)
         self.assertEqual(conflicts, 1, "kept twice is still counted, so the train asks for a read")
         self.assertEqual(out, text("- `fma` trunk's new words", "- `fma` the lane's words", "- `fmb` two"))
+
+    def test_both_sides_adding_a_note_to_one_group_recount_its_map_row(self):
+        """T-8711: trunk and the lane each add a note to one ### group and bump its map row 11 -> 12; the merge keeps
+        both notes, so the row must say 13 (test_docs.MasterShape: the map's count is true)."""
+        def master(count, notes):
+            table = ["| Group | What's in it | Notes |", "|---|---|---|",
+                     f"| [Lanes and builders](#lanes-and-builders) | Linked worktrees | {count} |"]
+            return text("## 9. Operations", "", *table, "", "### Lanes and builders", "",
+                        *[f"- {n}" for n in notes], "", "## 10. Known limitations")
+        old = [f"note {k}" for k in range(11)]
+        base = master(11, old)
+        ours = master(12, old + ["trunk's note"])
+        theirs = master(12, old + ["lane's note"])
+        out, conflicts = self.merge(base, ours, theirs)
+        self.assertEqual(conflicts, 0)
+        self.assertEqual(out, master(13, old + ["trunk's note", "lane's note"]))
+
+    def test_the_real_master_is_a_fixed_point_of_a_merge(self):
+        """T-8711: the recount leaves a file whose map rows are already true as it is (merging it with itself)."""
+        with open(os.path.join(ROOT, "MASTER.md"), encoding="utf-8", newline="") as f:
+            master = f.read()
+        self.assertEqual(mapmerge.merge(master, master, master), (master, 0))
 
     def test_one_module_both_sides_added_at_two_places_is_a_conflict(self):
         """A stale lane branch adding a module line trunk already added elsewhere: never two lines for one module."""

@@ -15,7 +15,8 @@ most once never comes out twice (both moved it, to two places), and a module key
 than either side, with other words (both added it), is a conflict. Within a stretch both changed, lines come out in
 the base's order, so trunk reordering lines the lane also changed is not kept. A conflict is written with
 git's markers; keep_both=True keeps both versions instead (trunk's first) and still counts it, for the lane train,
-which then asks for a read of the entry.
+which then asks for a read of the entry. T-8711: once the text is clean, each map table row that links a ### group
+(MASTER.md section 9) takes that group's note count, so two lanes' notes beside one row make 13, not 12.
 
 Runs as the git merge driver `sampo-map` (python3 -I mapmerge.py %O %A %B %P %L: the standard library only, no sampo
 import) and is used by the lane train for a map conflict git left. ensure(repo) writes the driver into a repo's config,
@@ -32,6 +33,8 @@ NAME = "sampo-map"
 LINE_CHARS = 2000  # T-6103: doctor.MAP_LINE_CHARS (the Read cuts a longer line; test_docs.MapShards pins it)
 _KEY = re.compile(r"- `([^`]+)`")
 _TOKEN = re.compile(r"\w+|\s+|[^\w\s]")
+_GROUP = re.compile(r"^### (.+?)\s*$")
+_MAP_ROW = re.compile(r"^(\| \[[^\]]*\]\(#([^)]*)\) \|.*\| )(\d+)( \|\s*)$")
 
 
 def _key(line):
@@ -236,6 +239,33 @@ def _settle(out, keep_both, size, path):
     return conflicts
 
 
+def _anchor(title):
+    """The heading anchor a map table links a ### group by (test_docs.MasterShape builds it the same way)."""
+    return re.sub(r"[^a-z0-9 -]", "", title.lower()).replace(" ", "-")
+
+
+def _recount(lines):
+    """T-8711: a map table row's count (its last cell) is the number of '- ' notes under the ### group it links. Trunk
+    and a lane that each add a note to one group and bump its row to the same number merge to both notes and one row,
+    so each linked row is recounted. A row already right, or whose group heading is absent or repeated, is left."""
+    heads, notes, cur = collections.Counter(), collections.Counter(), None
+    for line in lines:
+        if line.startswith("## "):
+            cur = None
+        elif (g := _GROUP.match(line)) is not None:
+            cur = _anchor(g.group(1))
+            heads[cur] += 1
+        elif cur is not None and line.startswith("- "):
+            notes[cur] += 1
+    out = []
+    for line in lines:
+        m = _MAP_ROW.match(line)
+        if m and heads[m.group(2)] == 1 and int(m.group(3)) != notes[m.group(2)]:
+            line = f"{m.group(1)}{notes[m.group(2)]}{m.group(4)}"
+        out.append(line)
+    return out
+
+
 def _doubled(out, ours, theirs, keep_both, size, path):
     """A merge never makes a line or a module key commoner than both sides have it. A line each side holds at most
     once that the result holds twice (both moved it, to two places, or both added it) keeps one copy, the lane's
@@ -286,6 +316,8 @@ def merge(base, ours, theirs, keep_both=False, size=7, path=""):
             lines += x
         elif x is not None:
             lines.append(x)
+    if not conflicts or keep_both:  # no conflict markers in the text to miscount
+        lines = _recount(lines)
     end = ours if ours else theirs
     return "\n".join(lines) + ("\n" if lines and (end.endswith("\n") or not end) else ""), conflicts
 
