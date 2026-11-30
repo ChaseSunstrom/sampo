@@ -1552,6 +1552,35 @@ class TestOnlyBaseline(ForemanTestCase):
         self.assertNotIn("test-only repair", r.stdout)
 
 
+class HangingRedRun(ForemanTestCase):
+    """T-6141: a start-tree run whose old-code test hangs is cut short (the red run's own cap, not the 600 s limit) and
+    counts as red: the change is proved, and the evidence says the run timed out. The cap is set here by
+    FOREMAN_PROVE_RED_T, a tiny one: the cap is raised to its 10 s floor, so the test runs in seconds and a tiny override
+    cannot cut a passing run red (T-6822)."""
+    HANG = ("import sys, time\nif open('app.txt').read().strip() == 'new':\n    sys.exit(0)\ntime.sleep(60)\nsys.exit(1)\n")
+
+    def setUp(self):
+        super().setUp()
+        self.fm("init")
+        write(self.repo, {"app.txt": "old\n"})
+        subprocess.run(["git", "-C", self.repo, "add", "-A"], check=True)
+        subprocess.run(["git", "-C", self.repo, "commit", "-qm", "base"], check=True)
+        self.fm("task", "new", "Fix the app hang", "--type", "FIX", "--tier", "S", "--ac", "ok :: true",
+                "--step", "s", "--focus")
+        write(self.repo, {"test_app.py": self.HANG, "app.txt": "new\n"})
+        subprocess.run(["git", "-C", self.repo, "add", "-A"], check=True)
+        subprocess.run(["git", "-C", self.repo, "commit", "-qm", "fix"], check=True)
+
+    def test_hang_counts_red_and_is_cut_at_the_red_cap(self):
+        r = self.fm("task", "prove", "T-0001", "--run", "python3 test_app.py", check=False, timeout=120,
+                    env={"FOREMAN_PROVE_RED_T": "0.001"})
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("proved: fails without the change", r.stdout)
+        from sampo import core as c
+        b = c.find_brief(c.find_project(self.repo), "T-0001")
+        self.assertTrue(any("timed out after 10s" in line for line in b.evidence()), b.evidence())
+
+
 REAL_STATE_CHECK = sprove._state_is_real  # before any test's setUp patches it (helpers.SampoTestCase)
 APP = "def used():\n    return 1\n\n\ndef unused():\n    return 2\n"
 SUITE = "import unittest\nimport app\n\n\nclass T(unittest.TestCase):\n    def test_used(self):\n        self.assertEqual(app.used(), 1)\n"

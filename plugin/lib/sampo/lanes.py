@@ -1370,6 +1370,8 @@ def cmd_lane(args):
         return resume(p, b, main, args, unowned=free)
     if args.action == "recover":  # T-2354: the one recovery for why the lane stopped; never over a live builder
         if not b.meta.get("builder"):
+            if unbuilt_changes(p, b):  # T-5748: a lane whose audit asked for changes gets its brief, not a refusal
+                return changes_brief(p, b, main, args)
             raise cli.UsageError(f"{b.id} has no builder to recover (fm lane brief {b.id})")
         return recover(p, b, main, args)
     if args.action == "precheck":  # T-3444: a queue runner checks the next lanes while one merge lands
@@ -2166,6 +2168,15 @@ def _changes_asked_age(b):
     return time.time() - at.timestamp() if at else 0
 
 
+def unbuilt_causes(p, briefs=None):
+    """T-5748: {task id: ("changes_asked", "")} for the lanes unbuilt_changes names. Kept out of stop_causes: the sweep and
+    lane recover --all launch every cause stop_causes reports, and a changes-needed lane with no builder is recovered
+    by an explicit `fm lane recover ID` (its brief is the route), which fm next names through _recovery_line."""
+    if p.lane:
+        return {}
+    return {b.id: ("changes_asked", "") for b in (c.load_briefs(p) if briefs is None else briefs) if unbuilt_changes(p, b)}
+
+
 def stop_causes(p, briefs=None, fresh=False):
     """T-2354: {task id: (cause, detail)} for lanes whose builder came back without the work merged. A stopped process
     (this host) is proof it ended. A live one proves nothing (builder_proc is the main session's): it is a cause only
@@ -2338,9 +2349,14 @@ def _recovery_line(p, briefs, full):
     waits on a merge (no_report) is fm next's finished-lane note."""
     by = {b.id: b for b in briefs}
     causes = {t: v for t, v in stop_causes(p, briefs).items() if v[0] != "no_report"}
-    parts, grants, launch, pipe = [], [], [], []
+    unbuilt = {t: v for t, v in unbuilt_causes(p, briefs).items() if t not in causes}  # T-5748: fm next's route only
+    causes.update(unbuilt)
+    parts, grants, launch, pipe, asked = [], [], [], [], []
     for tid, (cause, detail) in sorted(causes.items()):
         text = f"{tid} ({STOP_CAUSES[cause][0]}): {recovery_text(cause, tid, detail)}"
+        if tid in unbuilt:  # T-6822: changes asked with no builder: its route is named, never ordered (full autonomy runs orders)
+            asked.append(f"{tid} (its audit asked for changes): {recovery_text(cause, tid, detail)}")
+            continue
         if cause == "guard_refused":  # a grant is the user's, and a rebuild would meet the same refusal
             grants.append(text)
             continue
@@ -2358,17 +2374,20 @@ def _recovery_line(p, briefs, full):
         if (cause in ("uncommitted", "merge_conflict", "red_after_merge") and used < RECOVERIES_MAX
                 and os.path.exists(brief_file)):
             launch.append(f"{AGENT_HEAD}, {agent_prompt(os.path.join(p.dir, 'audits', f'{tid}.builder.md'))}")
-    if not parts and not grants and not pipe:
+    if not parts and not grants and not pipe and not asked:
         return ""
     lead = (PIPELINE_LEAD + " (it changes the pipeline's own modules, so every fix behind it waits on it): "
             + "; ".join(pipe) + ". ") if pipe else ""
     rest = bool(parts or grants)
     if not full:
-        return lead + ("Builder lane(s) came back before their merge: " + "; ".join(parts + grants) + "." if rest else "")
+        return (lead + ("Builder lane(s) came back before their merge: " + "; ".join(parts + grants) + "." if rest else "")
+                + (" Changes asked, no builder yet (a route, not an order): " + "; ".join(asked) + "." if asked else "")).strip()
     return (lead + ("Builder lane(s) came back before their merge." if rest else "")
             + (" Recover now, no need to ask: " + "; ".join(parts) + "." if parts else "")
             + (" Each fm lane recover prints its Agent line; launch it (" + "; ".join(launch) + ")." if launch else "")
-            + (" A guard refused; only the user grants it: " + "; ".join(grants) + "." if grants else "")).strip()
+            + (" A guard refused; only the user grants it: " + "; ".join(grants) + "." if grants else "")
+            + (" Changes asked, no builder yet (a route, not an order: run it when you choose): " + "; ".join(asked) + "."
+               if asked else "")).strip()
 
 
 def awaiting_merge(p, briefs, quiet_min=30, fresh=False):
@@ -2542,6 +2561,59 @@ def recover(p, b, main, args):
         after = "The previous builder's process ended before it reported."
     rec = {"cause": cause, "attempt": len(tried) + 1, "agent_stopped": agent_stopped}
     return resume(p, b, main, args, ended=True, recover=rec, after=after)
+
+
+def unbuilt_changes(p, b):
+    """T-5748: [(lens, audit text)] for the task's newest audit per lens that says changes needed, when its lane is kept
+    with no builder to take them (a merged-then-parked or hand-closed lane): the one route to a fix is changes_brief.
+    [] for anything else, including a closed or blocked task and a lane with a builder (recover handles that)."""
+    if b.meta.get("builder") or b.status in c.CLOSED or b.status == "blocked":
+        return []
+    lane = b.meta.get("lane") or ""
+    if not lane or not os.path.isdir(lane):
+        return []
+    newest = {}
+    for (lens, _, _), text in zip(b.audits(), [x for x in b.evidence() if c._AUDIT_RE.match(x)]):
+        newest[lens] = text
+    return [(lens, text) for lens, text in sorted(newest.items()) if "→ changes needed" in text]
+
+
+def changes_brief(p, b, main, args):
+    """T-5748: the route from a changes-needed audit to a fix when the lane has no builder. Trunk is merged into the kept
+    lane first, so the builder's commits sit on trunk; the brief carries each asking audit verbatim and names the lane to
+    work in. It is printed, and written to audits/ID.changes.md; the land re-merges the lane and re-audits what it commits.
+    Refused with a dirty lane (its work is the builder's to commit first) or a trunk merge that conflicts (aborted)."""
+    from sampo import cli
+    path = b.meta["lane"]
+    asks = unbuilt_changes(p, b)
+    if (dirty := _git(path, "status", "--porcelain").stdout.strip()):
+        raise c.PolicyError(f"{b.id}'s lane {path} has uncommitted work: commit or remove it, then fm lane recover {b.id} "
+                            f"again ({c.joinmore([x[3:] for x in dirty.splitlines()], 5)})")
+    trunk_sha = _git(main, "rev-parse", "HEAD").stdout.strip()  # the sha, not the name: a detached main reads "HEAD"
+    trunk = _git(main, "rev-parse", "--abbrev-ref", "HEAD").stdout.strip()
+    trunk = trunk_sha[:12] if trunk in ("", "HEAD") else trunk  # display only: the merge above is by sha
+    if (r := _lane_git(path, "merge", "--no-edit", "-q", trunk_sha)).returncode:
+        _lane_git(path, "merge", "--abort")  # nothing is left half merged
+        first = (r.stderr or r.stdout).strip().splitlines()[:1]
+        raise c.PolicyError(f"{b.id}'s lane {path} can't take trunk ({trunk}) cleanly: {first[0] if first else 'merge failed'}. "
+                            f"Merge it by hand there (git merge {trunk}), resolve, commit, then fm lane recover {b.id} again; "
+                            f"the merge was aborted, nothing else changed")
+    sha = _git(path, "rev-parse", "--short", "HEAD").stdout.strip()
+    lines = [f"# Changes needed: {b.id} {b.title}", "",
+             f"The audit asked for changes and the lane has no builder. Trunk ({trunk}) is merged into the lane at {sha}.",
+             f"Work in the lane {path} on its branch: fix each finding below test-first, run the task's tests, and commit. "
+             f"Do not merge or close the task: the land re-merges the lane and re-audits what you commit.", ""]
+    for lens, text in asks:
+        lines += [f"## Audit: {lens}", text.strip(), ""]
+    brief = "\n".join(lines).rstrip() + "\n"
+    folder = os.path.join(p.dir, "audits")
+    os.makedirs(folder, exist_ok=True)
+    with open(os.path.join(folder, f"{b.id}.changes.md"), "w", encoding="utf-8") as f:
+        f.write(brief)
+    lensnames = [lens for lens, _ in asks]
+    cli.mutate(p, b.id, lambda x: x.append_log(f"changes brief: {', '.join(lensnames)} (trunk {trunk} merged at {sha})"),
+               "lane_changes_brief", {"lenses": lensnames, "trunk": trunk, "tip": sha})
+    return cli.out(args, {"id": b.id, "lane": path, "lenses": lensnames, "brief": brief}, brief)
 
 
 FIXES_MAX = 20  # T-5477: the findings a review-fixes message carries (a reviewer's report is capped near this)

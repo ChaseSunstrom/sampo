@@ -4032,6 +4032,10 @@ def _has_testcase(root, f):
         return False
 
 
+PROVE_RED_T = 120  # T-6141: the start tree's (red) run is cut at this many s; a test that hangs there is killed and counts as red
+PROVE_RED_MIN = 10  # T-6822: FOREMAN_PROVE_RED_T can't cut the red run below this many s
+
+
 def task_prove(p, args):
     """T-0059: run a test on the tree the task started from with only this task's test files brought over (it must
     fail there) and on the current tree (it must pass). Both runs are recorded, so red→green holds for FIX tasks."""
@@ -4106,7 +4110,15 @@ def task_prove(p, args):
                 if new:
                     raise UsageError(f"{b.id}: --run names {new[0]}, absent at the start tree {base[:12]}: it would "
                                      f"fail there as 'not found', not as the bug")
-            red = c.run_command(wt, args.run, args.timeout, pipefail=True)
+            red_cap = PROVE_RED_T
+            try:  # T-6141: a hang here is red, not a 600 s wait; a garbled override keeps the default
+                red_cap = float(os.environ.get("FOREMAN_PROVE_RED_T") or PROVE_RED_T)
+            except ValueError:
+                pass
+            # T-6822: a non-positive or tiny override is raised to the floor: a cap of a second cuts a passing run and counts it red
+            red_cap = max(red_cap if red_cap > 0 else PROVE_RED_T, PROVE_RED_MIN)
+            # T-6822: one cap for the whole red run, as CHANGELOG says (120 s), however many changed test files it runs
+            red = c.run_command(wt, args.run, min(args.timeout, red_cap), pipefail=True)
             start_src = {f: pathlib.Path(wt, f).read_text(errors="replace") for f in tests} if baseline else {}
         finally:
             c._git(p.root, "worktree", "remove", "--force", wt, timeout=60)

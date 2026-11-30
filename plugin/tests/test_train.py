@@ -2089,6 +2089,17 @@ class LeftoverKnownRed(LeftoverBase):
         self.assertIn("red on trunk", hand[a], hand)
         self.assertEqual(c.find_brief(self.p, a).status, "active", "left merged and open: no verdict on it")
 
+    def test_trunk_red_retry_skip_is_not_closed_again_at_each_train_boundary(self):  # T-6137: the land's observable, not _red_retry's
+        a, b = self.leftovers(2)
+        self.refuse(a, self.red_why())
+        self.new_lane(9)
+        self.new_lane(10)
+        got, err, events = self.run_land(self.red_now)
+        self.assertGreaterEqual(len([1 for k, _ in events if k == "train"]), 1, err)
+        self.assertNotIn(a, [t for k, t in events if k == "close"], "a doomed close is not re-run at a train boundary")
+        self.assertEqual(len(re.findall(rf"(?m)^sampo lane land: {a}: close skipped: ", err)), 1, err)
+        self.assertIn(b, [t for k, t in events if k == "close"], "the leftover with no such refusal still closes")
+
     def test_the_skipped_leftover_is_requeued_when_the_classes_go_green(self):
         a, b = self.leftovers(2)
         self.refuse(a, self.red_why())
@@ -2865,6 +2876,8 @@ class EveryPathToTrunkIsReviewed(unittest.TestCase):
         ("pr.py", "train"): "pull requests are reviewed on GitHub, not as lanes (review=False)",
         ("pr.py", "_retest"): "a scratch worktree testing a PR head, nothing reaches a trunk",
         ("lanes.py", "_start"): "fast-forwards the lane's own new branch to its base (T-7053 moved it from start to _start)",
+        # T-5748: merges trunk INTO the changes-asked lane's own branch (its tip moves, no trunk does); the land re-merges it
+        ("lanes.py", "changes_brief"): "merges trunk into the lane's own branch, reaching no trunk: the land re-merges and re-audits",
         ("louhi.py", "_lanes_drill.do"): "a drill's scratch repo",
         ("mapmerge.py", "main"): "merges map files, not lane commits",
         # T-7922: T-7750 builds the revert off the worktree, then fast-forwards main to that one commit

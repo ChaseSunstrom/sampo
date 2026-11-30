@@ -5461,6 +5461,7 @@ def _land_trains(p, main, batch, owed, closer=None):
 
     queued = set()  # T-5368: the ids put on the closer (once each)
     redwait, red_look, drained = {}, [0.0], [False]  # T-5912: {leftover: classes} skipped as red on trunk; next look; drained
+    red_tip = {}  # T-6822: {leftover: its lane's tip when skipped}: a new commit on the lane may be the fix, so it closes again
     fixwait, freed = {}, set()  # T-5791: {task: the express FIX its close waits for}, and the (task, FIX) pairs released
 
     def ensure_pm():  # T-5791: a pending behind verify with no runner gets one; never costs the land anything
@@ -5480,6 +5481,13 @@ def _land_trains(p, main, batch, owed, closer=None):
         if (fid := _fix_open(p, why, tid)) and (tid, fid) not in freed and _fix_wait(p, main, tid, why):
             fixwait[tid] = fid
             print(f"sampo lane land: {tid}: its close waits for {fid} (an express trunk-red FIX) to land", file=sys.stderr, flush=True)
+            return True
+        # T-6137: a refusal that names only classes red on trunk would be retried at every train boundary and fail the same
+        # way: it waits in redwait (not queued again), and look_red queues it once those classes go green
+        if named := _red_retry(p, main, tid, why):
+            redwait[tid], red_tip[tid] = named, _skip_tip(p, tid)
+            print(f"sampo lane land: {tid}: close skipped: its refusal names only classes red on trunk "
+                  f"({c.joinmore(sorted(named), 6)}): it closes again when they go green", file=sys.stderr, flush=True)
             return True
         return False
 
@@ -5535,11 +5543,14 @@ def _land_trains(p, main, batch, owed, closer=None):
             return False
         red_look[0] = time.monotonic() + KNOWN_RED_POLL_S
         still = _red_waiting(p, main, list(redwait))
-        out = [t for t in list(redwait) if t not in still]
+        moved = {t for t in redwait if _skip_tip(p, t) != red_tip.get(t)}  # T-6822: a new commit on the lane may be the fix
+        out = [t for t in list(redwait) if t not in still or t in moved]
         for t in out:
             redwait.pop(t)
-            print(f"sampo lane land: {t}: its failing classes are no longer red on trunk: the close is queued again",
-                  file=sys.stderr, flush=True)
+            red_tip.pop(t, None)
+            why = ("its lane has a new commit" if t in moved
+                   else "its failing classes are no longer red on trunk")
+            print(f"sampo lane land: {t}: {why}: the close is queued again", file=sys.stderr, flush=True)
         if drained[0]:  # before the leftovers' own drain, drain_left queues them with the rest
             to_close(out, leftover=True)
         return bool(out)
@@ -5744,6 +5755,7 @@ def _land_trains(p, main, batch, owed, closer=None):
     # leftover whose last close failed only on classes red on trunk waits for them (skipped, said once, looked at again at
     # each train); the others go on the closer once the first train's merges are done (drain_left), up to _close_par at once
     redwait.update(_red_waiting(p, main, [t for t in left if t not in fixwait]))
+    red_tip.update({t: _skip_tip(p, t) for t in redwait if t not in red_tip})  # T-6822: the tip these waits were read at
     for t, named in redwait.items():
         print(f"sampo lane land: {t}: close skipped: its last refusal names only classes red on trunk "
               f"({c.joinmore(sorted(named), 6)}): it closes again when they go green", file=sys.stderr, flush=True)
@@ -6597,6 +6609,32 @@ def _red_waiting(p, main, ids):
         return {}
     red = _known_red(main, set().union(*want.values()))
     return {t: named for t, named in want.items() if named <= set(red)}
+
+
+def _skip_tip(p, tid):
+    """T-6822: the short tip of the task's lane ('' when it has none or it can't be read). A close skipped as red on trunk
+    waits for its classes only while its lane is at the tip it was skipped at: a new commit may be the fix."""
+    from sampo import cli
+    try:
+        path = cli.need_brief(p, tid).meta.get("lane") or ""
+        return _git(path, "rev-parse", "--short", "HEAD").stdout.strip() if os.path.isdir(path) else ""
+    except Exception:  # noqa: BLE001 — an unreadable lane is no tip: nothing is known to have changed
+        return ""
+
+
+def _red_retry(p, main, tid, why):
+    """T-6137: the failing classes a close's refusal names when every one is red on trunk now (run.py's own records), so
+    a retry at the next train boundary would fail the same way again: the close waits for them (look_red), as a leftover
+    whose last refusal says so waits at the land's start (_red_waiting). set() for any other refusal: one that names no
+    class, a class the lane's own tests add (unknown ownership counts as its own, T-5982), or one not red on trunk."""
+    named = _failed_named(why or "")  # the structured parts only: a class in a lint or build line's prose counts for nothing
+    if not named or len(named) > KNOWN_RED_MAX:
+        return set()
+    own = _lane_own(p, tid, main)
+    if any(c.is_own_test(n, own) for n in named):
+        return set()
+    red = _known_red(main, named)
+    return named if named <= set(red) else set()
 
 
 SETTLE_LOCK_S = 30  # T-5535: the wait for the brief's lock before a close settles its gaps (a timeout leaves them to finish)

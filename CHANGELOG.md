@@ -10,6 +10,7 @@
 - **Moons at scale.** `sampo moons grow` fills a grid of 10,000 candidate moons, and a cheap-first funnel (dedupe, kill test, tier, novelty) and families cut them down to the few worth a moon page.
 
 ### Everything else
+- sampo lane recover on a changes-needed lane with no builder merges trunk and prints a fix brief; the land skips a retry whose failing classes are red on trunk; sampo task prove caps the red run at 120 s and counts a hang as red (T-6822).
 - sampo scorecard names the command to look at for user asks, landed-not-shipped and steers past their bar; the bars are unchanged (T-8442).
 - Env fallbacks: SAMPO_ names read directly now also take FOREMAN_ (hooks, pilot switch, card bench, train, lanes); a test guards this and a fm-run nested start takes no CPU slot (T-6650).
 - A refused lane brief no longer leaves an earlier brief file behind for a recovery launch to read (T-8771).

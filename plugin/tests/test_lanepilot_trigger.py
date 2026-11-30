@@ -934,6 +934,20 @@ class LanePilot(PilotCase):
             train._pilot_parks(self.p, [("T-0001", "conflicts with main")])
         self.assertEqual(tick.call_count, 1)
 
+    def test_a_changes_asked_lane_with_no_builder_is_a_route_not_an_order_in_full_autonomy(self):  # T-6822
+        self.park(kind="refused")
+        briefs = c.load_briefs(self.p)
+        with mock.patch.object(lanes, "stop_causes", return_value={}), \
+                mock.patch.object(lanes, "unbuilt_causes", return_value={TID: ("changes_asked", "")}), \
+                mock.patch.object(lanes, "_ignored", return_value=False), mock.patch.object(lanes, "_pilot_has", return_value=False):
+            full = lanes._recovery_line(self.p, briefs, True)
+            standard = lanes._recovery_line(self.p, briefs, False)
+        self.assertIn(TID, full, "the lead still hears of it")
+        self.assertNotIn("Recover now", full, "an agent must not rebuild a changes-needed lane unasked")
+        self.assertIn(TID, standard, "standard names the route as before")
+        self.assertIn("Changes asked, no builder yet", standard, "its own sentence, not the builder-came-back one")
+        self.assertNotIn("came back before their merge", standard)
+
     def test_resolve_review_an_ignored_file_in_the_lane_starts_none(self):  # review 10: _recovery_line's own skip
         self.park()
         self.claude()
