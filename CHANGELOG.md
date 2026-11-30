@@ -10,6 +10,7 @@
 - **Moons at scale.** `sampo moons grow` fills a grid of 10,000 candidate moons, and a cheap-first funnel (dedupe, kill test, tier, novelty) and families cut them down to the few worth a moon page.
 
 ### Everything else
+- FIX: the land's repo-shape runs take freed test slots ahead of builders: train 1 waited 30 min for a slot as an ordinary run and was cut at the 1800 s wall, nothing landed (T-8484).
 - After T-6360 (trains keep every non-overlapping lane), lanes that overlap only by file… (T-7134).
 - A builder's auto lane start that times out (10 s, load 40+) is killed and refused, and… (T-8120).
 - Builder briefs carry whole files: lanes.speed_brief(files) is passed _scope_files'… (T-8158).
