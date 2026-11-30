@@ -80,6 +80,22 @@ class Check(Base):
         self.plan(tid, breakdown(C1, C2, C3.replace("covers: 3\n", "")), integration=INTEGRATION + "covers: 3\n")
         self.assertEqual(self.problems(tid), [])
 
+    def test_check_a_plan_whose_covers_all_sit_in_integration_is_named(self):
+        tid = self.make()
+        bd = breakdown(C1.replace("covers: 1\n", ""), C2.replace("covers: 2\n", ""), C3.replace("covers: 3\n", ""))
+        self.plan(tid, bd, integration=INTEGRATION + "covers: 1, 2, 3\n")
+        self.assertTrue(any(x.startswith("Breakdown:") and "no child covers" in x for x in self.problems(tid)),
+                        self.problems(tid))
+
+    def test_check_a_child_check_that_reaches_a_service_or_reads_state_is_named(self):
+        tid = self.make()
+        self.plan(tid, breakdown(C1, C2.replace("grep -q run lib/runner.py", "kubectl get pods"), C3))
+        self.assertTrue(any(x.startswith("c2:") and "reaches a live service" in x for x in self.problems(tid)),
+                        self.problems(tid))
+        self.plan(tid, breakdown(C1, C2.replace("grep -q run lib/runner.py", "grep -q run .sampo/tasks.json"), C3))
+        self.assertTrue(any(x.startswith("c2:") and "reads Sampo's state" in x for x in self.problems(tid)),
+                        self.problems(tid))
+
     def test_check_a_child_above_m_is_named(self):
         tid = self.make()
         self.plan(tid, breakdown(C1.replace("tier: M", "tier: L"), C2, C3))
@@ -554,3 +570,22 @@ class Bounds(Base):
                          for i in range(big.MAX_BLOCKS + 5))
         self.plan(tid, blocks)
         self.assertTrue(any("more than" in x for x in self.problems(tid)), self.problems(tid))
+
+
+class TiersSingleSource(ForemanTestCase):
+    """T-4299: the big tiers are core's one constant; big.py and bigview.py hold no copy of the names or of is_big."""
+
+    def test_big_tiers_single_source(self):
+        import inspect
+        import re
+        import types
+
+        from sampo import bigview
+        self.assertFalse(hasattr(big, "big_tiers"), "big.py keeps its own big_tiers next to core's BIG_TIERS")
+        self.assertFalse(hasattr(big, "is_big"), "big.py keeps its own is_big next to core's")
+        self.assertEqual([t for t in c.TIERS if c.is_big(types.SimpleNamespace(tier=t))], list(c.BIG_TIERS))
+        for mod in (big, bigview):
+            src = inspect.getsource(mod)
+            self.assertIsNone(re.search(r"[\"']XL[\"'],\s*[\"']HUGE[\"'],\s*[\"']GIANT[\"']", src),
+                              f"{mod.__name__} spells the big-tier set itself")
+            self.assertNotIn("def big_tiers", src, f"{mod.__name__} keeps its own big_tiers")

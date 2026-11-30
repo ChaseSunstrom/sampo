@@ -222,7 +222,7 @@ class BigQuiet(BigCase):
         self.fm("task", "new", "Small fix", "--type", "FIX", "--tier", "S", "--ac", "works :: true",
                 "--step", "fix", "--focus")
         sys.modules.pop("sampo.bigview", None)
-        self.assertIsNone(c._big_segment(c.load_briefs(self.p), None))
+        self.assertIsNone(c._big_segment(self.p, c.load_briefs(self.p), None))
         self.assertNotIn("sampo.bigview", sys.modules, "a status with no big task imports nothing of the big view")
 
 

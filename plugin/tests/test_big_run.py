@@ -608,3 +608,58 @@ class Review(Base):
         briefs = c.load_briefs(self.p)
         self.assertIn(kids["c2"], c.finished_lanes(self.p, briefs, quiet_min=0, fresh=True))
         self.assertEqual(lanes.stop_causes(self.p, briefs)[kids["c2"]][0], "no_report")
+
+
+class KidsOf(Base):
+    """T-4354: every reader of a big task's children reads them through big._have: an archived child, a child made
+    just before the parent's record was written, and a recorded child whose brief is gone each read the same way."""
+
+    def archive(self, kid):
+        path = c.find_brief(self.p, kid).path
+        os.makedirs(os.path.join(self.p.dir, "archive"), exist_ok=True)
+        os.replace(path, os.path.join(self.p.dir, "archive", os.path.basename(path)))
+
+    def ids(self, got):
+        return {k: i for k, (i, _) in got.items()}
+
+    def test_kids_of_reads_have_an_archived_child(self):
+        tid, kids = self.big()
+        self.archive(kids["c1"])
+        parent = c.find_brief(self.p, tid)
+        full = big.kids_of(self.p, parent)  # a full read: the archive included
+        self.assertEqual(self.ids(full), kids)
+        # the caller's own list (live briefs only) must not drop the archived child: sampo next holds that list
+        self.assertEqual(big.kids_of(self.p, parent, c.load_briefs(self.p)), full)
+
+    def test_kids_of_reads_have_a_child_made_before_the_record(self):
+        tid, kids = self.big()
+        parent = c.find_brief(self.p, tid)
+        # the kill: the child's brief is written, the parent's Children record is not
+        with unittest.mock.patch.object(big, "_children", return_value={}):
+            got = big.kids_of(self.p, parent, c.load_briefs(self.p))
+        self.assertEqual(self.ids(got), kids)
+
+    def test_kids_of_reads_have_a_deleted_child_stays_visible_as_a_problem(self):
+        tid, kids = self.big()
+        os.remove(c.find_brief(self.p, kids["c2"]).path)
+        got = big.kids_of(self.p, c.find_brief(self.p, tid), c.load_briefs(self.p))
+        self.assertEqual(got["c2"][0], kids["c2"])  # wave_state reports the missing brief from this entry
+
+    def test_kids_of_reads_have_the_tree_counts_an_archived_child(self):
+        from sampo import bigview
+        tid, kids = self.big()
+        self.archive(kids["c1"])
+        got = [b.id for b in bigview._kids(self.p, c.load_briefs(self.p), c.find_brief(self.p, tid))]
+        self.assertEqual(got, [kids["c1"], kids["c2"], kids["c3"]])
+
+    def test_wave_state_and_close_count_an_archived_landed_child_as_landed(self):
+        tid, kids = self.big()
+        done = c.find_brief(self.p, kids["c1"])
+        done.meta["status"] = "done"
+        c.save_brief(self.p, done)
+        self.archive(kids["c1"])
+        parent = c.find_brief(self.p, tid)
+        st = big.wave_state(self.p, parent)
+        self.assertEqual([r["id"] for r in st["landed"]], [kids["c1"]])  # not "its brief is missing"
+        self.assertEqual(st["problems"], [])
+        self.assertNotIn(kids["c1"], [r["id"] for r in big._open_children(self.p, parent)])  # the close does not wait for it

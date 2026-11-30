@@ -54,7 +54,7 @@ def landed(p, g, scores, prev):
     if parent is None:
         return {"giant": gid, "note": f"GIANT {gid} has no brief", "rows": []}
     rows = []
-    for _key, (kid_id, _sig) in big.kids_of(parent).items():
+    for _key, (kid_id, _sig) in big.kids_of(p, parent, list(briefs.values())).items():
         kid = briefs.get(kid_id)
         if kid is None:
             rows.append({"id": kid_id, "status": "missing", "title": "", "tower": None, "before": None, "after": None,

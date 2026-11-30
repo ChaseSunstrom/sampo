@@ -12,10 +12,6 @@ from sampo import core as c
 LEDGER_TAIL = 5000  # the close's minutes and attempts are read from the newest of these ledger lines (run_stats' bound)
 
 
-def big_tiers():
-    return tuple(c.BIG_TIERS)  # one constant (part A's): every big-tier check reads it
-
-
 def jsonl_path(p):
     return os.path.join(p.dir, "big.jsonl")
 
@@ -42,8 +38,16 @@ def _int(x):
         return None
 
 
-def _kids(briefs, tid):
-    return sorted((b for b in briefs if b.meta.get("parent") == tid), key=lambda b: c.id_num(b.id))
+def _kids(p, briefs, b):
+    """b's children for the tree views (T-4354): the ones big._have reads (live or archived, keyed on big_key), so the tree,
+    the board and the wave count agree with big.kids_of. A `sampo split` part has no big_key and is not a child here.
+    An archived child is read from its file."""
+    from sampo import big
+    have, _ = big._have(p, b, briefs)
+    by = {x.id: x for x in briefs}
+    ids = {i for i, _ in have.values()}
+    out = [by.get(i) or big.archived_brief(p, i) for i in ids]
+    return sorted((k for k in out if k is not None), key=lambda k: c.id_num(k.id))
 
 
 def _layers(kids):
@@ -97,7 +101,7 @@ def _estimate(p, kids, briefs, ctx):
 
 
 def _tree(p, b, briefs, ctx):
-    kids = _kids(briefs, b.id)
+    kids = _kids(p, briefs, b)
     lay = _layers(kids)
     stats = ctx["stats"]
     got = [stats.get(k.id, (None, None)) for k in kids]
@@ -145,15 +149,15 @@ def _line(t):
 
 
 def _tops(briefs):
-    return [b for b in briefs if b.tier in big_tiers()]
+    return [b for b in briefs if b.tier in c.BIG_TIERS]
 
 
 def _need(p, args):
     from sampo import cli
     b = cli.need_brief(p, args.id)
-    if b.tier not in big_tiers():
+    if b.tier not in c.BIG_TIERS:
         raise cli.UsageError(f"{b.id} is tier {b.tier}: big status, estimate and report are for "
-                             f"{', '.join(big_tiers())} tasks")
+                             f"{', '.join(c.BIG_TIERS)} tasks")
     return b
 
 
@@ -188,7 +192,7 @@ def task_estimate(p, args):
     from sampo import cli
     b = _need(p, args)
     briefs = c.load_briefs(p)
-    kids = _kids(briefs, b.id)
+    kids = _kids(p, briefs, b)
     ctx = _ctx(p, briefs)
     est = _estimate(p, kids, briefs, ctx)
     if not kids:
@@ -216,18 +220,18 @@ def task_report(p, args):
     return cli.out(args, t, "\n".join(lines))
 
 
-def segment(briefs, active_id=None):
+def segment(p, briefs, active_id=None):
     """The big task in view for the status surfaces: 'T-… XL 3/7 · wave 2'. The focused tree first, else the oldest
     open tree that has children; None when no big task has children."""
     byid = {b.id: b for b in briefs}
     parents = {b.meta.get("parent") for b in briefs if b.meta.get("parent")}
-    open_trees = [b for b in briefs if b.tier in big_tiers() and b.status not in c.CLOSED and b.id in parents]
+    open_trees = [b for b in briefs if b.tier in c.BIG_TIERS and b.status not in c.CLOSED and b.id in parents]
     if not open_trees:
         return None
     act = byid.get(active_id)
     parent = act.meta.get("parent") if act else None
     pick = next((b for b in open_trees if b.id in (active_id, parent)), None) or min(open_trees, key=lambda b: c.id_num(b.id))
-    kids = _kids(briefs, pick.id)
+    kids = _kids(p, briefs, pick)
     wave = _wave(kids)
     done = sum(_finished(k) for k in kids)
     return f"{pick.id} {pick.tier} {done}/{len(kids)} · " + (f"wave {wave}" if wave else "all in")
@@ -251,7 +255,7 @@ def record_close(p, b):
     """Append one row for a closed big task: its tree as it closed. Once per tree state: a second close of the same
     tree adds nothing (returns False), a changed tree adds its row (True). Read and append under one lock."""
     briefs = c.load_briefs(p)
-    kids = _kids(briefs, b.id)
+    kids = _kids(p, briefs, b)
     state = c.sha1(json.dumps([b.status] + [[k.id, k.status] for k in kids]).encode()).hexdigest()[:12]
     t = _tree(p, b, briefs, _ctx(p, briefs))
     row = {"id": b.id, "title": b.title, "tier": b.tier, "children": t["total"], "done": t["done"],

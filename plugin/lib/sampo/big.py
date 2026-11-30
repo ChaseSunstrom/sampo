@@ -64,14 +64,6 @@ def _clash(a, b):
     return fnmatch.fnmatchcase(b, a) or fnmatch.fnmatchcase(a, b)
 
 
-def big_tiers():
-    return tuple(getattr(c, "BIG_TIERS", ("XL", "HUGE", "GIANT")))  # part A owns the literals
-
-
-def is_big(b):
-    return b.tier in big_tiers()
-
-
 def _problem(block, problem, fix):
     return {"block": block, "problem": problem, "fix": fix}
 
@@ -164,38 +156,21 @@ def folded(b):
 
 
 def waves(blocks):
-    """([[keys of one wave]], [keys left in a cycle]): a block's wave is one past the highest wave of its `after`."""
-    keys = {x["key"] for x in blocks}
-    deps = {b["key"]: [a for a in b["after"] if a in keys and a != b["key"]] for b in blocks}
-    level, left = {}, list(deps)
-    while left:
-        ready = [k for k in left if all(d in level for d in deps[k])]
-        if not ready:
-            break
-        for k in ready:
-            level[k] = 1 + max((level[d] for d in deps[k]), default=-1)
-        left = [k for k in left if k not in level]
+    """([[keys of one wave]], [keys left in a cycle]): a block's wave is one past the highest wave of its `after`. The
+    order and the cycle find are core's (_topo, _cycles), so a plan and the queue agree on what a cycle is."""
+    keys = [x["key"] for x in blocks]
+    pos = {k: (i,) for i, k in enumerate(keys)}
+    deps = {b["key"]: [a for a in b["after"] if a in pos and a != b["key"]] for b in blocks}
+    order, left = c._topo(keys, deps, pos, {}, 0)
+    level = {}
+    for k in order:
+        level[k] = 1 + max((level[d] for d in deps[k]), default=-1)
     out = []
-    for k in deps:
-        if k in level:
-            while len(out) <= level[k]:
-                out.append([])
-            out[level[k]].append(k)
+    for k in order:
+        while len(out) <= level[k]:
+            out.append([])
+        out[level[k]].append(k)
     return out, left
-
-
-def _cycle(blocks, left):
-    """One cycle among the keys left over, as 'c1 → c3 → c1'."""
-    deps = {b["key"]: [a for a in b["after"] if a in left] for b in blocks if b["key"] in left}
-    start = left[0]
-    path, at = [start], start
-    while True:
-        at = next((d for d in deps.get(at, []) if d in left), None)
-        if at is None:
-            return " → ".join(left)
-        if at in path:
-            return " → ".join(path[path.index(at):] + [at])
-        path.append(at)
 
 
 def _shared(blocks):
@@ -293,7 +268,9 @@ def analyse(b, root="."):
     problems += _fold_gaps(b, blocks)
     wv, left = waves(blocks)
     if left:
-        problems.append(_problem(left[0], f"cycle: {_cycle(blocks, left)}", "no block may wait, however far round, on itself: "
+        loops = c._cycles({x["key"]: [a for a in x["after"] if a in left] for x in blocks if x["key"] in left})
+        shown = "; ".join(" → ".join(s) for s in loops) or " → ".join(left)
+        problems.append(_problem(left[0], f"cycle: {shown}", "no block may wait, however far round, on itself: "
                                  "drop one of those after links"))
     elif not giant:
         problems += _shared(blocks)
@@ -304,6 +281,9 @@ def analyse(b, root="."):
             if not 1 <= m <= n:
                 problems.append(_problem(x["key"], f"covers {m}, but {b.id} has {n} criteria", "name a criterion number "
                                          "that exists"))
+    if blocks and not any(x["covers"] for x in blocks):  # T-4299: Integration may cover a criterion, the children must deliver some
+        problems.append(_problem("Breakdown", "no child covers any criterion: every covers line sits in Integration",
+                                 "add 'covers: N' to the child that delivers each criterion"))
     for a in b.acceptance():
         if a.n not in covered:
             problems.append(_problem("Breakdown", f"criterion {a.n} ({c.fit(c.strip_verify(a.text), 50)}) is covered by no "
@@ -340,12 +320,15 @@ def _fold_gaps(b, blocks):
     return out
 
 
+_BLOCKING = ("can't fail", "reaches a live service", "reads Sampo's state")  # T-4299: a plan's check must be a behaviour check
+
+
 def _weak(block, text, verify, root):
     if not verify:
         return [_problem(block, f"criterion {c.fit(text, 40)!r} has no verify command", "end it with ' :: <a command that "
                          "fails when the criterion doesn't hold>'")]
     return [_problem(block, f"criterion {c.fit(text, 40)!r}: {w}", "use a command that can fail")
-            for w in _weakness(verify, str(root)) if "can't fail" in w]
+            for w in _weakness(verify, str(root)) if any(k in w for k in _BLOCKING)]
 
 
 @functools.lru_cache(maxsize=512)
@@ -356,7 +339,7 @@ def _weakness(verify, root):
 
 def gate_gaps(b, root="."):
     """core.plan_gaps's entry: [] for a task that isn't big or was started; else one gap that names the first problems."""
-    if not is_big(b):
+    if not c.is_big(b):
         return []
     if c._started(b):  # a started plan is not re-checked whole, but what was folded in stays accounted for
         got = _fold_gaps(b, parse_blocks(b.section("Breakdown"))[0])
@@ -444,8 +427,8 @@ def task_plan(p, args):
 
 def _need_big(b):
     from sampo import cli
-    if not is_big(b):
-        raise cli.UsageError(f"{b.id} is tier {b.tier}: a full plan is for {', '.join(big_tiers())} tasks "
+    if not c.is_big(b):
+        raise cli.UsageError(f"{b.id} is tier {b.tier}: a full plan is for {', '.join(c.BIG_TIERS)} tasks "
                              f"(an L task plans with Interpretation, Approach and Risks)")
 
 
@@ -483,22 +466,26 @@ def _children(b):
     return out
 
 
-def _have(p, b):
+def _have(p, b, briefs=None):
     """({block key: (child id, sig)} of the children that exist, {block key: id} of recorded ones whose brief is gone).
     A child carries its own plan key from its first write, so the tasks whose parent is b are the truth and the
-    parent's Children record only adds to them: a kill between the two leaves nothing to make twice."""
+    parent's Children record only adds to them: a kill between the two leaves nothing to make twice. `briefs` is the
+    list the caller already holds (live or with the archive); none means a full read, the archive included. A recorded
+    child the list lacks is alive when its brief sits in the archive (by name, nothing parsed)."""
     rec = _children(b)
-    briefs = sorted(c.load_briefs(p, include_archive=True), key=lambda x: c.id_num(x.id))
+    pool = sorted(c.load_briefs(p, include_archive=True) if briefs is None else briefs, key=lambda x: c.id_num(x.id))
     have = {}
-    for kid in briefs:
+    for kid in pool:
         k = kid.meta.get("big_key")
         if k and kid.meta.get("parent") == b.id and k not in have:
             have[k] = (kid.id, str(kid.meta.get("big_sig") or rec.get(k, ("", ""))[1]))
-    alive = {kid.id for kid in briefs}
+    alive = {kid.id for kid in pool}
+    missing = [k for k in rec if k not in have and rec[k][0] not in alive]
+    archived = c.archived_ids(p) if missing else set()  # the archive is walked only for a recorded child not in the list
     gone = {}
     for k, (i, sig) in rec.items():
         if k not in have:
-            if i in alive:
+            if i in alive or i in archived:
                 have[k] = (i, sig)
             else:
                 gone[k] = i  # the brief was deleted: absent, made again
@@ -992,11 +979,29 @@ def task_fold(p, args):
 
 # ---------------------------------------------------------------- the integration branch (T-4222, part C1)
 
-def kids_of(b):
-    """{key: (child id, signature)}: the Children record of the big task b. EVERY reader of a parent's children in the wave
-    (wave_state, unmet, _need_expanded, wave_line, task_run) goes through this one function, so reading the record another
-    way (T-4223's `_have`) is a change here and nowhere else."""
-    return _children(b)
+def archived_brief(p, tid):
+    """An archived brief by id, read from its file: the one file that matches, nothing else parsed. None when there is none."""
+    for path in c.brief_paths(p, include_archive=True):
+        m = c._BRIEF_FILE.match(os.path.basename(path))
+        if m and m.group(1) == tid and os.sep + "archive" + os.sep in path:
+            return c._read_brief(path)
+    return None
+
+
+def kids_of(p, b, briefs=None):
+    """{key: (child id, signature)} of the big task b, in its Children record's order: the children that exist, read by
+    _have (so an archived child and one made before the record was written count), and a recorded child whose brief is
+    gone (its record, so the wave names it). EVERY reader of a parent's children in the wave (wave_state, unmet,
+    _need_expanded, wave_line, task_run) goes through this one function. `briefs`: the list the caller holds."""
+    have, gone = _have(p, b, briefs)
+    rec = _children(b)
+    out = {}
+    for k in list(rec) + list(have):
+        if k in have:
+            out.setdefault(k, have[k])
+        elif k in gone:
+            out.setdefault(k, rec[k])
+    return out
 
 
 def _main(p):
@@ -1031,7 +1036,7 @@ def anchor(p, b, by_id=None):
         up = by_id.get(pid) if by_id is not None else c.find_brief(p, pid)
         if up is None:
             return None
-        if is_big(up):
+        if c.is_big(up):
             return up
         cur = up
     return None
@@ -1072,8 +1077,8 @@ def _landed(p, up, ids):
     return lanes._merged_among(_main(p), list(ids), name) if ids and _ref(p, name) else set()
 
 
-def _sibling_deps(kid, up):
-    sib = {i for i, _ in kids_of(up).values()}
+def _sibling_deps(p, kid, up, by_id=None):
+    sib = {i for i, _ in kids_of(p, up, list(by_id.values()) if by_id is not None else None).values()}
     return [d for d in c._deps(kid) if d in sib]
 
 
@@ -1083,7 +1088,7 @@ def unmet(p, kid, up, by_id=None):
     from it), or when it was dropped (its dependents are freed of it); any other dependency is met once closed, as
     everywhere."""
     from sampo import lanes
-    sib = set(_sibling_deps(kid, up))
+    sib = set(_sibling_deps(p, kid, up, by_id))
     on = None
     out = []
     for d in c._deps(kid):
@@ -1103,7 +1108,7 @@ def unmet(p, kid, up, by_id=None):
 
 def proved(p, kid, up):
     """The siblings `kid` comes after whose commits are on up's integration branch right now (what a brief may claim)."""
-    deps = _sibling_deps(kid, up)
+    deps = _sibling_deps(p, kid, up)
     on = _landed(p, up, deps)
     return [d for d in deps if d in on]
 
@@ -1551,7 +1556,7 @@ def wave_state(p, b, briefs=None):
     from sampo import lanes
     briefs = c.load_briefs(p) if briefs is None else briefs
     by_id = {x.id: x for x in briefs}
-    kids = kids_of(b)
+    kids = kids_of(p, b, briefs)
     ids = [i for i, _ in kids.values()]
     name = f"big/{b.id}"
     landed = _landed(p, b, ids)
@@ -1560,6 +1565,8 @@ def wave_state(p, b, briefs=None):
     out = {k: [] for k in ("landed", "dropped", "running", "problems", "waiting", "ready")}
     for key, (kid_id, _) in kids.items():
         kid = by_id.get(kid_id)
+        if kid is None and kid_id in c.archived_ids(p):  # an archived child: landed work, read from its file
+            kid = archived_brief(p, kid_id)
         row = {"id": kid_id, "key": key, "title": kid.title if kid else ""}
         if kid is None:
             out["problems"].append({**row, "reason": "its brief is missing", "choices": [
@@ -1596,10 +1603,10 @@ def wave_state(p, b, briefs=None):
     return out
 
 
-def _need_expanded(b):
+def _need_expanded(p, b):
     from sampo import cli
     _need_big(b)
-    if not kids_of(b):
+    if not kids_of(p, b):
         raise cli.UsageError(f"{b.id} has no children yet: sampo big check {b.id}, then sampo big expand {b.id}")
     if b.status in c.CLOSED:
         raise cli.UsageError(f"{b.id} is {b.status}")
@@ -1634,7 +1641,7 @@ def _hand_out(p, args):
     import io
     from sampo import cli, lanes
     b = cli.need_brief(p, args.id)
-    _need_expanded(b)
+    _need_expanded(p, b)
     st = wave_state(p, b)
     giant = b.tier == "GIANT"
     dry = bool(getattr(args, "dry_run", False))
@@ -1710,14 +1717,14 @@ def _hand_out(p, args):
         lines += [f"  waits: {x['id']}: {'; '.join(x['why'])}" for x in st["waiting"]]
     if st["dropped"] and not st["all_landed"]:
         lines.append(f"dropped: {', '.join(x['id'] for x in st['dropped'])} (built nothing; their dependents are freed of them)")
-    lines.append(f"landed: {len(st['landed'])} of {len(kids_of(b))}")
+    lines.append(f"landed: {len(st['landed'])} of {len(kids_of(p, b))}")
     return cli.out(args, r, "\n".join(lines))
 
 
 def wave_line(p, b, briefs=None):
     """The next action for a focused, expanded big task, from the wave ('' when there is nothing to say). `briefs` is the
     list the caller (`sampo next`, every turn) already holds: without it every brief is read again."""
-    if not is_big(b) or b.status in c.CLOSED or not kids_of(b):
+    if not c.is_big(b) or b.status in c.CLOSED or not kids_of(p, b, briefs):
         return ""
     st = wave_state(p, b, briefs)
     n = min(len(st["ready"]), st["free"])

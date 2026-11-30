@@ -10247,7 +10247,7 @@ def state_dict(p, briefs=None, concerns=None):
         "session": meta.get("session") or {},
         "genesis": _genesis(p, everything),  # T-2118: the tower's next action, on every surface that reads this
         "goal": _goal_count(p, everything),
-        "big": _big_segment(everything, act.id if act else None),  # T-4223: "T-… XL 3/7 · wave 2" on every status surface
+        "big": _big_segment(p, everything, act.id if act else None),  # T-4223: "T-… XL 3/7 · wave 2" on every status surface
     }
 
 
@@ -10258,14 +10258,14 @@ def _push_held(meta):
     return need if isinstance(need, str) and need else None
 
 
-def _big_segment(briefs, active_id):
+def _big_segment(p, briefs, active_id):
     """T-4223: the big task in view, as the status surfaces print it; None when none has children or it can't be read
     (a broken tree costs its segment, never the state). No big-tier brief: no import (T-3577: state_dict runs per hook)."""
     if not any(b.tier in BIG_TIERS for b in briefs):
         return None
     try:
         from sampo import bigview
-        return bigview.segment(briefs, active_id)
+        return bigview.segment(p, briefs, active_id)
     except Exception:
         return None
 

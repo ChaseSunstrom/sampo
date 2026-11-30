@@ -14,6 +14,7 @@
 - Batch fixes: the export and traces conflict is refused, the state read is silent, the first plan refuses a verify that can't fail, lanes read the process table through one path, and the landing page drops its unused cue styles (T-6601).
 - A returned in-process builder counts as stopped, so sampo lane resume takes its lane without --force (T-6982).
 - sampo lane rm removes a lane whose only leftovers are known build caches (__pycache__, *.pyc) without --force, and a cache folder is removed whole (T-5907).
+- Big tasks read their children one way: an archived child that landed counts as done, so a big task can close after tidy archives it (T-6741).
 - After T-6360 (trains keep every non-overlapping lane), lanes that overlap only by file… (T-7134).
 - A builder's auto lane start that times out (10 s, load 40+) is killed and refused, and… (T-8120).
 - Builder briefs carry whole files: lanes.speed_brief(files) is passed _scope_files'… (T-8158).
