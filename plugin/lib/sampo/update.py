@@ -212,12 +212,18 @@ def _plan(top):
     base = {"from": frm, "to": to, "version": {"from": _version(top, frm), "to": _version(top, to)}}
     if frm == to:
         return {**base, "status": "current", "ahead": 0}
-    if _git(top, "merge-base", "--is-ancestor", to, frm)[0] == 0:
+    rc, _, err = _git(top, "merge-base", "--is-ancestor", to, frm)
+    if rc == 0:
         _, n, _ = _git(top, "rev-list", "--count", f"{to}..{frm}")
         return {**base, "status": "current", "ahead": int(n or 0)}
-    if _git(top, "merge-base", "--is-ancestor", frm, to)[0] != 0:
+    if rc != 1:  # 1 is "not an ancestor"; anything else (124 hang, 127 no git, git's own error) is no answer
+        return _refuse(f"can't compare history with origin/{RELEASE} ({_line(err or 'no answer')}): nothing was changed")
+    rc, _, err = _git(top, "merge-base", "--is-ancestor", frm, to)
+    if rc == 1:
         return _refuse(f"history has diverged from origin/{RELEASE} (local commits it doesn't have, and it has some "
                        f"you don't): merge or rebase by hand, then run sampo update; nothing was changed")
+    if rc != 0:
+        return _refuse(f"can't compare history with origin/{RELEASE} ({_line(err or 'no answer')}): nothing was changed")
     _, n, _ = _git(top, "rev-list", "--count", f"{frm}..{to}")
     _, log, _ = _git(top, "log", f"--max-count={SHOWN}", "--format=%h%x09%s", f"{frm}..{to}")
     commits = [{"sha": _line(sha), "subject": _line(subject)}

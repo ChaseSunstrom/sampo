@@ -6060,7 +6060,8 @@ def _merged_lanes(p, main):
         branch = b.meta.get("lane_branch") or f"foreman/{b.id}"
         tip = _git(main, "rev-parse", "--verify", "-q", f"{branch}^{{commit}}").stdout.strip()
         head = _git(path, "rev-parse", "--verify", "-q", "HEAD^{commit}").stdout.strip() if os.path.isdir(path) else ""
-        if not tip or any(_git(main, "merge-base", "--is-ancestor", t, "HEAD").returncode for t in (tip, head) if t):
+        if not tip or not all(_git(main, "merge-base", "--is-ancestor", t, "HEAD").returncode == 0
+                              for t in (tip, head) if t):
             continue  # not merged (or no branch left to judge): the sweep's business ends here
         if first_parent is None:
             first_parent = set(_git(main, "rev-list", "--first-parent", "HEAD").stdout.split())

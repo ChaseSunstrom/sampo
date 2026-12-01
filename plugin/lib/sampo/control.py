@@ -199,7 +199,7 @@ def main(argv):
             root = _trunk_from_cwd(os.getcwd())
             sha = resolve(root, argv[1])
             # T-7045 review: a lane builder can cd here and name its own commit; only trunk's history may be pinned
-            if _git(root, "merge-base", "--is-ancestor", sha, "HEAD").returncode != 0:
+            if not (_git(root, "merge-base", "--is-ancestor", sha, "HEAD").returncode == 0):
                 raise ControlError(f"{sha[:12]} is not on the trunk checkout's history; pin only a commit that is merged. "
                                    "Fix: sampo control promote <merged sha>")
             sha = promote(root, sha)

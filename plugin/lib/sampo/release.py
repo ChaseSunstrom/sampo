@@ -619,7 +619,7 @@ def _push(ctx):
             _git(root, "worktree", "remove", "--force", wt, ok=True)
     print(f"  pushed Sampo {v} to {remote} main (the publish grant is spent)")
     clean = not _git(root, "status", "--porcelain", ok=True).strip()
-    if clean and not c._git(root, "merge-base", "--is-ancestor", "HEAD", landed, timeout=60, proc=True).returncode:
+    if clean and c._git(root, "merge-base", "--is-ancestor", "HEAD", landed, timeout=60, proc=True).returncode == 0:
         if not c._git(root, "merge", "-q", "--ff-only", landed, timeout=300, proc=True).returncode:
             print("  the branch follows the landed release, so the next one merges from main's history")
 
@@ -950,7 +950,8 @@ def _verified(p, root, said, base, last, at="HEAD", pin=""):
     held = (shas[top] if top < len(shas) else "", shas[max(red)]) if red else None
     proof = _proof_trees(p, root, said, recs, dict(zip(shas, trees)))
     for sha, tree in zip(shas[top:], trees[top:]):
-        if tree in proof and not (last and c._git(root, "merge-base", "--is-ancestor", last, sha, timeout=60, proc=True).returncode):
+        if tree in proof and (not last or c._git(root, "merge-base", "--is-ancestor", last, sha, timeout=60,
+                                                 proc=True).returncode == 0):
             return sha, proof[tree], held, ""
     return None, None, held, pin if pin in shas[top:] else ""
 
@@ -1897,7 +1898,7 @@ def ship(p, args):
         sha = "" if x.startswith("-") else _git(root, "rev-parse", "--verify", "-q", "--end-of-options", f"{x}^{{commit}}", ok=True).strip()
         picks.append(sha or _err(f"{x!r} isn't a commit here"))
     last = _git(root, "rev-parse", "--verify", "-q", SHIPPED, ok=True).strip()  # T-1945: main may hold these under another patch
-    if last and c._git(root, "merge-base", "--is-ancestor", last, at, timeout=60, proc=True).returncode:
+    if last and not (c._git(root, "merge-base", "--is-ancestor", last, at, timeout=60, proc=True).returncode == 0):
         last = ""  # rebased or another branch: git cherry alone
     def _files(a, b):
         return set(_git(root, "diff", "--name-only", a, b).splitlines())
@@ -2102,7 +2103,8 @@ def ship(p, args):
                      "after the gates; nothing was pushed")
             for attempt in range(3):  # T-2555: a writer that lands between this fetch and the push is re-picked over too
                 _git(root, "fetch", "-q", remote, "main")
-                if c._git(root, "merge-base", "--is-ancestor", "FETCH_HEAD", tip, timeout=60, proc=True).returncode:
+                if not (c._git(root, "merge-base", "--is-ancestor", "FETCH_HEAD", tip, timeout=60,
+                               proc=True).returncode == 0):
                     # T-2511: a move in files the shipped commits never touch (fm genesis live's tower publishes) can't
                     # change what was tested: re-pick onto the new main and push; any shared file refuses as before
                     new = _git(root, "rev-parse", "FETCH_HEAD").strip()

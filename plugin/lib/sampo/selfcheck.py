@@ -58,7 +58,7 @@ def unshipped_read(p, now):
     """T-3845: (commits since the last sampo ship, the age in seconds of the oldest), (0, 0) when everything shipped;
     None when there is no ship ref or it isn't on this history. The read unshipped and sampo scorecard share."""
     last = "refs/foreman/shipped"  # release.SHIPPED; re-picked or rebased past it, the range isn't what main lacks
-    if c._git(p.root, "merge-base", "--is-ancestor", last, "HEAD", proc=True, timeout=10).returncode:
+    if not (c._git(p.root, "merge-base", "--is-ancestor", last, "HEAD", proc=True, timeout=10).returncode == 0):
         return None
     times = c._git(p.root, "log", "--first-parent", "--format=%ct", f"{last}..HEAD", timeout=10).split()
     return (len(times), max(0, now - int(times[-1]))) if times else (0, 0)

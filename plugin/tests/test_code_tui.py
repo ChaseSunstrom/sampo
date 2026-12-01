@@ -2556,9 +2556,7 @@ class Cards(unittest.TestCase):  # T-1762 (T-1755, T-1756, T-1761)
             if ideas._cmdline(runner.pid)[0].startswith(b"sleep"):
                 break
             time.sleep(0.01)
-        os.makedirs(os.path.dirname(smith._registry(runner.pid)), exist_ok=True)
-        with open(smith._registry(runner.pid), "w") as f:
-            f.write(f"{ideas._starttime(runner.pid)} {child.pid} {ideas._starttime(child.pid)}")
+        smith._register(runner.pid, owner=child.pid)
         app.child = child
         return app, runner
 
@@ -2598,9 +2596,7 @@ class Cards(unittest.TestCase):  # T-1762 (T-1755, T-1756, T-1761)
             if ideas._cmdline(runner_pid)[0].startswith(b"sleep"):
                 break
             time.sleep(0.01)
-        os.makedirs(os.path.dirname(smith._registry(runner_pid)), exist_ok=True)
-        with open(smith._registry(runner_pid), "w") as f:
-            f.write(f"{ideas._starttime(runner_pid)} {helper.pid} {ideas._starttime(helper.pid)}")
+        smith._register(runner_pid, owner=helper.pid)
         T, app = self.app()
         app.child = helper
         app.stopping = app._runners_of_child()

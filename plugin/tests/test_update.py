@@ -122,6 +122,20 @@ class Refusals(Fixture):
         self.assertIn("diverged", self.refused())
         self.assertEqual(self.head(), mine)
 
+    def test_a_git_that_cannot_answer_the_ancestor_check_is_not_called_a_divergence(self):
+        self.release()
+        real = update._git
+
+        def broken(root, *args, **kw):  # 127: git couldn't run; 124: it hung. No answer is not "not an ancestor".
+            if args[:1] == ("merge-base",):
+                return 127, "", "git couldn't run (No such file or directory)"
+            return real(root, *args, **kw)
+
+        with mock.patch.object(update, "_git", side_effect=broken):
+            why = self.refused(check=True)
+        self.assertIn("compare", why)
+        self.assertNotIn("diverged", why)
+
     def test_an_origin_that_cannot_be_reached_is_refused(self):
         git(self.app, "remote", "set-url", "origin", os.path.join(self.tmp, "gone.git"))
         self.assertIn("origin", self.refused())

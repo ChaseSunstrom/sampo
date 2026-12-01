@@ -445,40 +445,9 @@ class AncestorExitCodes(ForemanTestCase):
     merge a timed-out git could not place reads as off trunk, and its task is reopened. This walks plugin/lib for every call
     and asserts each compares the exit code to 0 and 1 explicitly (`== 0`, `== 1`, `!= 1`, `in/not in (0, 1)`); a site that
     does not is named in ALLOWED with the reason its failure is safe, so a new one is a decision, never an accident."""
-    # (file under plugin/lib, enclosing function) -> why a git failure read as "not an ancestor" does no harm there
-    ALLOWED = {
-        # the code is assigned first and compared explicitly on the next line, which the walk does not follow
-        ("sampo/lanes.py", "_pm_anc"): "True on 0, False on 1, None on any other code",
-        ("sampo/lanepilot.py", "fix_delta_base"): "0 returns the prior base, any code but 1 returns None: no delta base",
-        ("sampo/lanes.py", "ancestor"): "focus: a code outside (0, 1) raises, nothing is focused",
-        ("sampo/reverify.py", "scan"): "124 and 127 retry next time, 0 reads the range, 1 and 128 read none",
-        # the code is assigned to r and compared on the next two lines: 0 is landed, 1 falls to the merged-in-HEAD check,
-        # any other code returns False (not known landed, so served)
-        ("sampo/pilotsig.py", "settled"): "0 returns True, 1 asks the merged-in-HEAD check, any other code is not known landed",
-        # the failure lands on the side that keeps or refuses; none reopens, closes or removes anything on a git fault
-        # `!= 0` refuses the pin on any code but 0: 1 (off trunk) and git's faults (124, 127, 128) alike; it pins nothing on a fault
-        ("sampo/control.py", "main"): "only 0 pins a commit: a fault refuses like 'not on trunk', nothing is pinned",
-        ("sampo/cli.py", "_merged_lane_tip"): "a fault returns None: the lane reads as unmerged, nothing is diffed or closed",
-        ("sampo/cli.py", "_lane_merge"): "read-only diff bounds for a display: a fault diffs from the first parent instead",
-        ("sampo/headroom.py", "raised"): "a fault drops the cached range and rescans by --since: slower, the same answer",
-        # the code is assigned to anc and compared on the next line: a fault and a non-ancestor both return False (T-6482)
-        ("sampo/lanes.py", "_changes_asked_ended"): "anc != 0 returns False: 1 (moved off the return) and git's faults alike",
-        # the code is assigned to rc and compared on the next two lines: 0 is landed, 1 falls to git cherry, any other code keeps
-        ("sampo/lanes.py", "_done_unmerged"): "rc == 0 is landed, rc != 1 returns True (keep the lane), 1 asks git cherry",
-        ("sampo/lanes.py", "close_lane"): "a fault returns None: the lane is left open, not closed",
-        ("sampo/lanes.py", "finished"): "a fault skips the lane: it is not swept as finished",
-        # the code is assigned to rc and compared on the next line: a code outside (0, 1) returns unknown, never False (T-7848)
-        ("sampo/lanes.py", "landed"): "rc not in (0, 1) returns unknown: a git fault is never read as 'not on trunk'",
-        ("sampo/lanes.py", "remove"): "a fault refuses the removal (the branch reads as unmerged); nothing is removed",
-        ("sampo/release.py", "_push"): "a fault skips the fast-forward of the branch: the next release merges as before",
-        ("sampo/release.py", "_verified"): "a fault skips that candidate commit: no verified base is claimed",
-        ("sampo/release.py", "ship"): "a fault reads as rebased: git cherry alone / a re-pick, or the shared-file refusal",
-        ("sampo/rune.py", "_gapmap_row"): "a fault adds a 'redraw it' complaint: a gate refusal, never a write",
-        ("sampo/rune.py", "sweep"): "a fault lists the lane as unmerged: a report line, never a close",
-        ("sampo/selfcheck.py", "unshipped_read"): "a fault returns None: 'not on this history', no count is claimed",
-        ("sampo/train.py", "_merged_lanes"): "a fault reads as not merged: the sweep's business ends, nothing is closed",
-        ("sampo/update.py", "_plan"): "a fault reads as diverged: the update refuses and changes nothing",
-    }
+    # T-6000: every site compares its exit code to 0 or 1 explicitly; nothing is allowlisted. A git fault (124, 127,
+    # 128) reads as its own branch at each site, never as "not an ancestor" by accident.
+    ALLOWED = {}
 
     def sites(self):
         import ast
@@ -498,7 +467,7 @@ class AncestorExitCodes(ForemanTestCase):
                         while up in parent and not isinstance(up, (ast.FunctionDef, ast.AsyncFunctionDef)):
                             up = parent[up]
                         found.append((os.path.relpath(path, lib), getattr(up, "name", "<module>"), n.lineno,
-                                      self.explicit(n, parent)))
+                                      self.explicit(n, parent, up)))
         return found
 
     @staticmethod
@@ -517,7 +486,9 @@ class AncestorExitCodes(ForemanTestCase):
         return False
 
     @staticmethod
-    def explicit(call, parent):
+    def explicit(call, parent, scope):
+        """The exit code is compared to 0 or 1 where the call is, or stored in a name compared on one of the next three
+        lines of the same function (`rc = git(...).returncode` then `if rc == 0:`) (T-6000)."""
         import ast
         node = call
         up = parent.get(node)
@@ -525,9 +496,25 @@ class AncestorExitCodes(ForemanTestCase):
             node, up = up, parent.get(up)
         elif isinstance(up, ast.Subscript) and isinstance(up.slice, ast.Constant) and up.slice.value == 0:
             node, up = up, parent.get(up)
-        if not (isinstance(up, ast.Compare) and up.left is node and len(up.ops) == 1):
+        if isinstance(up, ast.Assign) and len(up.targets) == 1 and isinstance(up.targets[0], ast.Name):
+            name, extracted = up.targets[0].id, node is not call  # the code itself, or the whole result (.returncode)
+            def holds(x):
+                if isinstance(x, ast.Attribute) and x.attr == "returncode" and isinstance(x.value, ast.Name):
+                    return x.value.id == name
+                return extracted and isinstance(x, ast.Name) and x.id == name
+            return any(isinstance(c, ast.Compare) and holds(c.left)
+                       and up.lineno < c.lineno <= up.lineno + 3 and AncestorExitCodes.compared_ok(c)
+                       for c in ast.walk(scope))
+        if not (isinstance(up, ast.Compare) and up.left is node):
             return False
-        op, to = up.ops[0], up.comparators[0]
+        return AncestorExitCodes.compared_ok(up)
+
+    @staticmethod
+    def compared_ok(cmp):
+        import ast
+        if len(cmp.ops) != 1:
+            return False
+        op, to = cmp.ops[0], cmp.comparators[0]
         if isinstance(to, ast.Constant) and isinstance(to.value, int):
             return (isinstance(op, ast.Eq) and to.value in (0, 1)) or (isinstance(op, ast.NotEq) and to.value == 1)
         if isinstance(to, ast.Tuple) and isinstance(op, (ast.In, ast.NotIn)):

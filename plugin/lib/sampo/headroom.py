@@ -221,7 +221,7 @@ def raised(root, entries=None, days=180):
     cache = _load(root)
     ev, last = cache.get("events", []), cache.get("head")
     if last != head:
-        rng = [f"{last}..{head}"] if last and _git_ok(root, "merge-base", "--is-ancestor", last, head) else []
+        rng = [f"{last}..{head}"] if last and _git_rc(root, "merge-base", "--is-ancestor", last, head) == 0 else []
         if not rng:
             ev = []
         log = _git(root, "log", "-p", "-U0", f"-G{GREP}", "--pretty=format:@@commit %H %ct", "--no-color",
@@ -238,12 +238,17 @@ def raised(root, entries=None, days=180):
     return counts
 
 
-def _git_ok(root, *args):
+def _git_rc(root, *args, timeout=120):
+    """git's exit code, never raising: 124 on a timeout, 127 when git can't run (T-6000: callers compare it to 0).
+    GIT_* variables are dropped, as core._git does: a hook's GIT_DIR would otherwise pick the repository."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
     try:
-        _git(root, *args)
-        return True
-    except HeadroomError:
-        return False
+        return subprocess.run(["git", "-C", root, *args], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                              timeout=timeout, env=env).returncode
+    except subprocess.TimeoutExpired:
+        return 124
+    except OSError:
+        return 127
 
 
 # ---------------------------------------------------------------- T-3328: orphans, rank, the model pass

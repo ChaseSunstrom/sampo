@@ -437,5 +437,17 @@ class CliTest(ForemanTestCase):
             self.assertNotIn("headroom", [n for n, _, _ in night.jobs(self.p)])
 
 
+class GitRcTest(unittest.TestCase):  # T-6000 review: a GIT_* variable (a hook's GIT_DIR) must not pick the repository
+    def test_git_rc_ignores_git_dir_from_the_environment(self):
+        ident = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}
+        with tempfile.TemporaryDirectory() as root, tempfile.TemporaryDirectory() as other:
+            subprocess.run(["git", "init", "-q", root], check=True)
+            subprocess.run(["git", "init", "-q", other], check=True)
+            subprocess.run(["git", "-C", other, "commit", "-q", "--allow-empty", "-m", "x"], check=True,
+                           env=dict(os.environ, **ident))
+            with mock.patch.dict(os.environ, {"GIT_DIR": os.path.join(other, ".git")}):
+                self.assertEqual(h._git_rc(root, "rev-parse", "--verify", "-q", "HEAD"), 1)  # no commit here: 1, not 0
+
+
 if __name__ == "__main__":
     unittest.main()

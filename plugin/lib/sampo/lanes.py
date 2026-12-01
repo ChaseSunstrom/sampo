@@ -2164,7 +2164,7 @@ def _changes_asked_ended(p, b, git=None):
     if st.returncode or any(not x.startswith("!! ") or not _is_cache(lane, x[3:], base=base) for x in st.stdout.split("\0") if x):
         return False  # a tracked or untracked change, or an ignored path that is no cache: the builder's or a person's work
     anc = git(lane, "merge-base", "--is-ancestor", tip, "HEAD").returncode
-    if anc != 0:  # 1 is "moved off its return", any other code is git's fault: both read False (T-6482)
+    if not (anc == 0):  # 1 is "moved off its return", any other code is git's fault: both read False (T-6482)
         return False  # the lane was moved off its return: its commits since are not known
     log = git(lane, "log", "-n", "201", "--format=%H", f"{tip}..HEAD")
     if log.returncode:
@@ -11390,7 +11390,7 @@ def close_lane(p, b):
     if p.lane or not path or not os.path.isdir(path):
         return None
     tip = _git(path, "rev-parse", "HEAD").stdout.strip()
-    if not tip or _git(main, "merge-base", "--is-ancestor", tip, "HEAD").returncode:
+    if not (tip and _git(main, "merge-base", "--is-ancestor", tip, "HEAD").returncode == 0):
         return None
     ended = {}
     try:
@@ -11442,7 +11442,7 @@ def remove(p, b, main, drop=None, keep=False, ended=None):
     conflict =os.path.join(p.dir, "audits", f"{b.id}.conflict.md")
     if os.path.isdir(path) and os.path.exists(conflict) and b.status not in c.CLOSED:  # T-1136
         tip = _git(path, "rev-parse", "HEAD").stdout.strip()
-        if tip and _git(main, "merge-base", "--is-ancestor", tip, "HEAD").returncode:
+        if tip and not (_git(main, "merge-base", "--is-ancestor", tip, "HEAD").returncode == 0):
             raise c.PolicyError(f"{b.id}'s last merge conflicted and its branch isn't merged ({conflict}): resolve it "
                                 f"on the branch and run fm lane merge {b.id}; to abandon the lane, fm task drop "
                                 f"{b.id} --force first (the branch is kept either way)")
@@ -11484,7 +11484,8 @@ def remove(p, b, main, drop=None, keep=False, ended=None):
             if r.returncode and "claude agent" in r.stderr and "locked" in r.stderr:
                 # T-0725: Claude Code keeps a finished builder's worktree locked; once its work is in main it can go
                 tip = _git(path, "rev-parse", "HEAD").stdout.strip()
-                if drop is None and (not tip or _git(main, "merge-base", "--is-ancestor", tip, "HEAD").returncode):
+                if drop is None and not (tip and _git(main, "merge-base", "--is-ancestor", tip,
+                                                      "HEAD").returncode == 0):
                     raise cli.UsageError(f"lane {path} is locked by a Claude Code agent and its branch isn't merged: "
                                            f"merge it first (fm lane merge {b.id}), drop it (fm lane rm {b.id} --why "
                                            f"\"<reason>\"; its branch is kept), or let the agent finish")
@@ -11853,8 +11854,8 @@ def finished(p, briefs, budget=SIZE_BUDGET_S, now=None, busy=None):
             kind = "done_lane"
         if _mid_operation(path):
             continue
-        if _git(main, "merge-base", "--is-ancestor", w["head"], trunk,
-                timeout=max(1, min(30, _left(deadline)))).returncode:
+        if not (_git(main, "merge-base", "--is-ancestor", w["head"], trunk,
+                     timeout=max(1, min(30, _left(deadline)))).returncode == 0):
             continue
         idle = _idle_days(path, now)
         if idle is None or idle < FINISHED_LANE_DAYS:

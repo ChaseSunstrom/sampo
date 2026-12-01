@@ -6039,12 +6039,13 @@ def _registry(pid=""):
     return os.path.join(core.state_dir(), "code-procs", str(pid))
 
 
-def _register(pid):
-    """T-1337: a runner on record (its start time, and this fm code's pid and start time), so the next fm code start
-    can stop it if this one is killed outright (SIGKILL, a closed terminal) before its own kill runs."""
+def _register(pid, owner=None):
+    """T-1337: a runner on record (its start time, and its owner's pid and start time; this fm code unless `owner` is
+    given), so the next fm code start can stop it if its owner is killed outright (SIGKILL, a closed terminal) before
+    the owner's own kill runs."""
     from sampo import ideas
     try:
-        me = os.getpid()
+        me = os.getpid() if owner is None else owner
         core.write_atomic(_registry(pid), f"{ideas._starttime(pid)} {me} {ideas._starttime(me)}")
     except (OSError, IndexError):  # no state folder, or the runner already gone: its own kill still runs
         pass

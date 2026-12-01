@@ -3077,7 +3077,7 @@ def _merged_lane_tip(p, b):
     if not br or not c.git_root(p.root):
         return None
     tip = (c._git(p.root, "rev-parse", "--verify", "-q", br + "^{commit}", fail="") or "").strip()
-    if not tip or c._git(p.root, "merge-base", "--is-ancestor", tip, "HEAD", proc=True).returncode != 0:
+    if not (tip and c._git(p.root, "merge-base", "--is-ancestor", tip, "HEAD", proc=True).returncode == 0):
         return None
     if tip == (c._git(p.root, "rev-parse", "HEAD", fail="") or "").strip():
         return None  # closed in its own lane (or fast-forwarded): the working files may hold uncommitted work
@@ -3094,7 +3094,7 @@ def _lane_merge(p, base, tip):
     line = (c._git(p.root, "rev-list", "--first-parent", "--ancestry-path", f"{tip}..HEAD", timeout=60, fail="")
             or "").split()
     m = line[-1] if line else ""
-    if m and c._git(p.root, "merge-base", "--is-ancestor", tip, m + "^1", proc=True).returncode != 0:
+    if m and not (c._git(p.root, "merge-base", "--is-ancestor", tip, m + "^1", proc=True).returncode == 0):
         return m + "^1", m
     if not line:
         mine = set((c._git(p.root, "rev-list", tip, timeout=60, fail="") or "").split())

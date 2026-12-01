@@ -4320,8 +4320,8 @@ def _gapmap_row(p, n):
         bad.append(f"its Drawn at ({c.fit(at, 40) or 'none'}) isn't a commit here")
     else:
         rv = _review_head(_doc(d, f"gen-{n}/review.md") or "", "Drawn at")
-        if re.fullmatch(r"[0-9a-f]{7,40}", rv) and subprocess.run(g + ["merge-base", "--is-ancestor", rv, at],
-                                                                  capture_output=True, timeout=10).returncode:
+        if re.fullmatch(r"[0-9a-f]{7,40}", rv) and not (
+                subprocess.run(g + ["merge-base", "--is-ancestor", rv, at], capture_output=True, timeout=10).returncode == 0):
             bad.append(f"drawn at {at[:8]}, older than the review's {rv[:8]}: redraw it")
     rows = _gap_rows(text)
     bad += [f"no row for #{num} {name}" for num, name, _ in all_caps(p) if name.lower() not in rows]
@@ -4532,7 +4532,7 @@ def sweep(p, n, agent="foreman"):
         path, b = os.path.realpath(f.get("worktree", "")), None
         b = held.get(path)
         if f.get("branch") and not f["branch"].startswith("refs/heads/draft/ahead-") \
-                and slanes._git(main, "merge-base", "--is-ancestor", f["branch"], "HEAD").returncode \
+                and not (slanes._git(main, "merge-base", "--is-ancestor", f["branch"], "HEAD").returncode == 0) \
                 and not (b and b.status == "blocked" and _block_reason(b)):  # queued for the user (core) is allowed;
             # T-2474: fm draft-ahead's speculative plan (T-2407) is never merged by design, so it is no unmerged lane
             lanes.append(f"{path} ({f['branch'].replace('refs/heads/', '')}{', ' + b.id if b else ''}) isn't merged")
