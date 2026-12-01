@@ -10,6 +10,7 @@
 - **Moons at scale.** `sampo moons grow` fills a grid of 10,000 candidate moons, and a cheap-first funnel (dedupe, kill test, tier, novelty) and families cut them down to the few worth a moon page.
 
 ### Everything else
+- FIX: the plain Claude Code reference never takes a measured run: sampo cost --native-record FILE... writes the project's native-reference.json from bench results (11-25: 3 tasks, 11-27 T-7521: 5 tasks), so --vs-native stops using the 11-22 one-task USD 0.93 figure (T-9071).
 - FIX: the pool's hold set stops cascading: a task passed over only behind another passed task's files holds nothing (T-8214).
 - sampo task wait rescans its run folder only when it changed (5 s backstop): less disk work per waiting process (T-5554).
 - Placebench: child rows (folded into a big task) are scored apart and never count as misses. louhi.adopt_models takes only the run id from its caller and recomputes its verdicts from the bench rows; a torn bench line no longer blocks demotion; an unknown run id is an error (T-6853).
