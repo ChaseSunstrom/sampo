@@ -62,7 +62,7 @@ class Fixture(unittest.TestCase):
         self.repo = os.path.join(self.top, "repo")
         self.tests = os.path.join(self.repo, "plugin", "tests")
         os.makedirs(self.tests)
-        for name in ("run.py", "runcover.py"):
+        for name in ("run.py", "runcover.py", "_run_sampo.py"):  # T-9185: the helper run.py loads by path, beside it
             shutil.copy(os.path.join(run.HERE, name), os.path.join(self.tests, name))
         os.symlink(LIB, os.path.join(self.repo, "plugin", "lib"))  # Sampo's redactor, as in a real checkout
         with open(os.path.join(self.repo, ".gitignore"), "w") as f:

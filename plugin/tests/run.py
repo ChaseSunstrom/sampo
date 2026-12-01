@@ -47,7 +47,9 @@ def child_env(tmp):
     (T-3229: the moons tests leaned on this box's Ollama embedders, passed here and failed on every CI run)."""
     env = {k: v for k, v in os.environ.items() if not (k.startswith(("FOREMAN_", "SAMPO_")) and k.split("_", 1)[1] in OPERATOR_SWITCHES)  # T-3625
            and not k.startswith(override_prefixes())}  # T-4289: a test sets its own FM_STALL_ and kin, never its caller
-    return dict(env, TMPDIR=tmp, FOREMAN_NO_LOCAL_MODELS=os.environ.get("FOREMAN_NO_LOCAL_MODELS", "1"))
+    # T-9185: the class's scratch trees go in its own folder, never the real cache home's sampo-scratch-<uid>
+    return dict(env, TMPDIR=tmp, FOREMAN_NO_LOCAL_MODELS=os.environ.get("FOREMAN_NO_LOCAL_MODELS", "1"),
+                FOREMAN_SCRATCH_ROOT=os.path.join(tmp, "scratch"))
 
 
 _OVERRIDES = None
@@ -1518,19 +1520,29 @@ def fail_entries(results, owner, cpu_red):
                    "own": True} for c, s, _, why in cpu_red]
 
 
+_SAMPO = []  # T-9185: [the helper module or None], loaded once
+
+
+def sampo_helper():
+    """T-9185: plugin/tests/_run_sampo.py, loaded by path from this folder: every use of Sampo's own modules is there, so
+    this file names none. None for a copy of run.py alone (the helper beside it missing), where each use falls back."""
+    if not _SAMPO:
+        import importlib.util
+        path = os.path.join(HERE, "_run_sampo.py")
+        mod = None
+        if os.path.isfile(path):
+            spec = importlib.util.spec_from_file_location("_run_sampo", path)
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+        _SAMPO.append(mod)
+    return _SAMPO[0]
+
+
 def _redactor():
     """Sampo's redactor, imported only now (a failure to write down) from the lib beside the tests folder; None for a
     copy of run.py alone (test_check_paths), where nothing is known to be safe to keep."""
-    lib = os.path.join(os.path.dirname(HERE), "lib")
-    if not os.path.isdir(os.path.join(lib, "sampo")):
-        return None
-    try:
-        if lib not in sys.path:
-            sys.path.insert(0, lib)
-        from sampo import core
-        return core.redact
-    except Exception:
-        return None
+    helper = sampo_helper()
+    return helper.redactor() if helper else None
 
 
 def safe_entries(entries, redact):
@@ -2941,13 +2953,7 @@ COVER_PY = []  # T-3593: the venv python recording each class's reads (cover_pyt
 def sandboxed(argv, tmp, env):
     """T-3222: argv and env for a class in Sampo's job sandbox: the repo read-only, only its own temp folder
     writable, no network, credential folders empty, secret variables gone."""
-    lib = os.path.join(os.path.dirname(HERE), "lib")
-    if lib not in sys.path:
-        sys.path.insert(0, lib)
-    from sampo import sandbox
-    repo = os.path.dirname(os.path.dirname(HERE))  # T-3246: readable even under /tmp (sampo ship's scratch tree)
-    return (sandbox.argv(argv, tmp, cwd=HERE, nest=True, reads=[repo]),  # nest: tests that run bwrap themselves
-            sandbox.job_env(env, tmp))
+    return sampo_helper().sandboxed(argv, tmp, env, HERE)  # T-9185: in _run_sampo.py (SANDBOX is set only with it)
 
 
 def run_one(cid, k, timeout=480, deadline=None, small=False, joins=None, narrow=False):
@@ -3692,10 +3698,8 @@ def _suite(a):
     if any(re.search(r"\s", k) for k in a.k + a.names):  # T-0357: '-k "a or b"' matched nothing and failed only at the end
         ap.error("-k matches a substring of test ids; repeat -k for each pattern (-k test_guard -k test_cli)")
     if a.sandbox:
-        lib = os.path.join(os.path.dirname(HERE), "lib")
-        sys.path.insert(0, lib)
-        from sampo import sandbox
-        ok, why = sandbox.available()
+        helper = sampo_helper()
+        ok, why = helper.sandbox_status() if helper else (False, "sampo is not beside this runner")
         if ok:
             SANDBOX.append(why)
         else:

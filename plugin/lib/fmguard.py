@@ -1763,22 +1763,28 @@ def classify_write(path, ctx, real=True):
     return list(dict.fromkeys(cats))  # a/link/../x: the caller judges where it really goes too (_walk, _judge: T-4667)
 
 
-_TRUSTED_ROOTS = {}  # (FOREMAN_SCRATCH_ROOT, temp root) -> the scratch root as named and as it really is (T-6189)
+_TRUSTED_ROOTS = {}  # (FOREMAN_SCRATCH_ROOT, temp root, XDG_CACHE_HOME, home) -> the scratch roots as named and as they are (T-6189)
 
 
 def _trusted_tree(p, main):
     """T-6189: a path inside a folder Sampo's own code later executes, though it lies in a scratch folder: its scratch
     root (named, or through a link: verify, brief, ship and train trees), a fallback root or a fork server's folder (both
     named in the temp root by prefix), or another lane's worktree (main's lanes folder). A builder's own scratchpad and
-    other temp files stay scratch. Pure path checks, the scratch root cached per process."""
+    other temp files stay scratch. Pure path checks, the scratch roots cached per process. T-9185: the default root is
+    sampo's scratch_default() (the cache home's sampo-scratch-<uid>, mirrored here), and the temp root's folder of that
+    name, an earlier default, stays one while nothing names another root."""
     import tempfile  # T-3577, T-6231: lazy, loaded on the first call only, so the hooks that never reach this check load no tempfile (shutil, bz2, lzma, random)
     tmp = tempfile.gettempdir()
     uid = getattr(os, "getuid", lambda: 0)()
-    key = (os.environ.get("FOREMAN_SCRATCH_ROOT"), tmp)
+    xdg = os.environ.get("XDG_CACHE_HOME", "")
+    home = os.path.expanduser("~")
+    key = (os.environ.get("FOREMAN_SCRATCH_ROOT"), tmp, xdg, home)
     roots = _TRUSTED_ROOTS.get(key)
     if roots is None:
-        named = os.path.abspath(key[0] or os.path.join(tmp, f"sampo-scratch-{uid}"))
-        roots = _TRUSTED_ROOTS[key] = tuple(dict.fromkeys(x for x in (named, os.path.realpath(named))
+        cache = xdg if os.path.isabs(xdg) else os.path.join(home, ".cache")
+        named = os.path.abspath(key[0] or os.path.join(cache, f"sampo-scratch-{uid}"))
+        legacy = [] if key[0] else [os.path.join(tmp, f"sampo-scratch-{uid}")]
+        roots = _TRUSTED_ROOTS[key] = tuple(dict.fromkeys(x for n in (named, *legacy) for x in (os.path.abspath(n), os.path.realpath(n))
                                                           if x != os.path.realpath(tmp)))
     if any(_under(p, r) for r in roots):
         return True

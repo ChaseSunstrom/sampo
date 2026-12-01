@@ -1046,6 +1046,19 @@ class ChildEnv(unittest.TestCase):
                     os.environ[k] = v
         self.assertEqual({k for k in keep if k in env}, {"FOREMAN_HOME", "PIP_QUIET"})
 
+    def test_a_class_scratch_root_is_its_own_temp_folder_never_the_real_cache(self):  # T-9185 review: no test pinned this
+        saved = os.environ.get("FOREMAN_SCRATCH_ROOT")
+        os.environ["FOREMAN_SCRATCH_ROOT"] = "/home/someone/.cache/sampo-scratch-1000"  # a shell's real root must not leak in
+        try:
+            env = run.child_env("/tmp/x")
+        finally:
+            if saved is None:
+                os.environ.pop("FOREMAN_SCRATCH_ROOT", None)
+            else:
+                os.environ["FOREMAN_SCRATCH_ROOT"] = saved
+        self.assertEqual(env["FOREMAN_SCRATCH_ROOT"], os.path.join("/tmp/x", "scratch"))
+        self.assertEqual(env["TMPDIR"], "/tmp/x")
+
 
 ORIGIN_USE = "import os, sys, unittest\nsys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'lib'))\n"
 ORIGIN_ONE = ORIGIN_USE + "import mod_a\nclass One(unittest.TestCase):\n    def test_a(self):\n        self.assertTrue(mod_a.A)\n"

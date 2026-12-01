@@ -75,17 +75,30 @@ class Scratch(SampoTestCase):
         self.assertEqual(self.mode(proj_dir), 0o700)
         self.assertNotEqual(os.path.dirname(tree), self.base)
 
-    def test_the_default_root_is_a_named_folder_under_the_temp_root(self):
-        with mock.patch.dict(os.environ):
+    def test_the_default_root_is_a_named_folder_in_the_cache_home_not_the_temp_root(self):
+        """T-9185: the default is outside the temp root (the ward reads that root as a draft folder, T-6668)."""
+        cache = os.path.join(self.tmp, "cache")
+        with mock.patch.dict(os.environ, {"XDG_CACHE_HOME": cache}):
             os.environ.pop("FOREMAN_SCRATCH_ROOT")
             tree = c.scratch_tree("sampo-base-", self.proj)
             self.addCleanup(c.scratch_release, tree)
             root = os.path.dirname(os.path.dirname(tree))
-            self.assertEqual(os.path.dirname(root), self.base)
+            self.assertEqual(os.path.dirname(root), cache)
+            self.assertNotEqual(os.path.dirname(root), self.base)
             self.assertIn(str(os.getuid()), os.path.basename(root), "named for the user")
             self.assertTrue(os.path.basename(root).startswith("sampo-scratch-"))
             self.assertFalse(os.path.basename(root).startswith(("sampo-train-", "sampo-base-", "sampo-probe-", "sampo-batch-", "sampo-shape-")))
             self.assertEqual(self.mode(root), 0o700)
+
+    def test_an_earlier_default_root_in_the_temp_root_is_still_read_by_tidy(self):
+        """T-9185: the root the default made in the temp root before it moved is swept with the rest, and a named root
+        (FOREMAN_SCRATCH_ROOT) reads only that root."""
+        legacy = os.path.join(self.base, f"sampo-scratch-{os.getuid()}")
+        os.makedirs(legacy, mode=0o700)
+        with mock.patch.dict(os.environ, {"XDG_CACHE_HOME": os.path.join(self.tmp, "cache")}):
+            os.environ.pop("FOREMAN_SCRATCH_ROOT")
+            self.assertIn(legacy, c.scratch_bases())
+        self.assertEqual(c.scratch_bases(), [self.root], "a named root reads only itself")
 
     def test_a_root_that_is_a_link_is_never_followed(self):
         elsewhere = os.path.join(self.tmp, "elsewhere")

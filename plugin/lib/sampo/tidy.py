@@ -789,10 +789,11 @@ def check_global(apply, actions, plugins=False):
 
 
 def scratch_findings(apply, actions):
-    """T-4735: trees in Sampo's own scratch root (<temp root>/sampo-scratch-<uid>/) left by an owner that is gone (a killed
+    """T-4735: trees in Sampo's own scratch root (~/.cache/sampo-scratch-<uid>/, or $XDG_CACHE_HOME; T-9185 moved it out of
+    the temp root, and an earlier temp-root folder is still read) left by an owner that is gone (a killed
     train, a verify cut off). Each tree holds a lock beside it while its owner lives, so only a tree whose lock is free AND
     whose owner pid is gone is listed or removed (--apply: the folder, its git registration, its lock file). Nothing
-    outside that root is ever read, and a young tree with no lock yet is left alone."""
+    outside those roots is ever read, and a young tree with no lock yet is left alone."""
     found = c.scratch_leftovers()
     if not found:
         return []

@@ -2599,19 +2599,29 @@ def held(folder):
     return lock_held(os.path.join(folder, RUNLOCK))
 
 
-SCRATCH_ENV = "FOREMAN_SCRATCH_ROOT"  # tests (and anyone) name the scratch root; else <temp root>/sampo-scratch-<uid>
+SCRATCH_ENV = "FOREMAN_SCRATCH_ROOT"  # tests (and anyone) name the scratch root; else scratch_default()
 SCRATCH_FALLBACK_PREFIX = "sampo-scratch-%d-"  # a private root made in the temp root when the named one is not ours
 SCRATCH_YOUNG_S = 600  # a folder in the root with no lock yet is being made until it is this old
 _SCRATCH = {}  # tree path -> (its open lock file, when it was made): the trees this process owns
 _SCRATCH_ELSEWHERE = {}  # a root that could not be used (a link, another user's) -> the private one made instead
 
 
+def scratch_default():
+    """T-9185: the default scratch root, <cache home>/sampo-scratch-<uid> (the cache home is $XDG_CACHE_HOME when that is an
+    absolute path, else ~/.cache). Not the temp root: the ward reads every folder of the temp root as a draft folder
+    (T-6668), so a tree there refused its own fm. Only the path: nothing is made."""
+    cache = os.environ.get("XDG_CACHE_HOME", "")
+    if not os.path.isabs(cache):
+        cache = os.path.join(os.path.expanduser("~"), ".cache")
+    return os.path.join(cache, f"sampo-scratch-{os.getuid()}")
+
+
 def scratch_base():
     """T-4735: the folder Sampo's own long-lived scratch trees (a train's, a probe's, a post-merge verify's, a ship's) are
-    made in: <temp root>/sampo-scratch-<uid> (the temp root's own file system, so a memory one keeps its speed), or
-    $FOREMAN_SCRATCH_ROOT. Named for Sampo and the user, so no cleanup of the temp root by a tree's own name (sampo-train-*)
-    or by a prefix reaches it. Only the path: nothing is made."""
-    want = os.environ.get(SCRATCH_ENV) or os.path.join(gettempdir(), f"sampo-scratch-{os.getuid()}")
+    made in: scratch_default() (its own folder, outside the temp root), or $FOREMAN_SCRATCH_ROOT. Named for Sampo and the
+    user, so no cleanup of the temp root by a tree's own name (sampo-train-*) or by a prefix reaches it. Only the path:
+    nothing is made."""
+    want = os.environ.get(SCRATCH_ENV) or scratch_default()
     want = os.path.abspath(want)
     return _SCRATCH_ELSEWHERE.get(want, want)
 
@@ -2649,7 +2659,7 @@ def scratch_root(repo=None, create=True):
         path = os.path.join(base, f"{name}-{sha1(real.encode()).hexdigest()[:6]}")
     if not create:
         return path
-    intended = os.path.abspath(os.environ.get(SCRATCH_ENV) or os.path.join(gettempdir(), f"sampo-scratch-{os.getuid()}"))
+    intended = os.path.abspath(os.environ.get(SCRATCH_ENV) or scratch_default())
     if not _own_dir_chain(base):  # not ours: a private folder in its place for this process, never the planted one
         _scratch_event(repo, "untrusted", root=base)
         base = tempfile.mkdtemp(prefix=SCRATCH_FALLBACK_PREFIX % os.getuid())
@@ -2704,8 +2714,13 @@ def _scratch_register(root):
 
 def scratch_bases():
     """T-4735: every scratch root worth reading: the named one, then the private fallback roots recorded in the registry
-    (only those still there, ours and private, named as a fallback is; a gone one is dropped from the registry)."""
+    (only those still there, ours and private, named as a fallback is; a gone one is dropped from the registry).
+    T-9185: with no FOREMAN_SCRATCH_ROOT, the temp-root folder the default used before the move is read too (trusted
+    only, swept like the rest; it is never made again)."""
     out = [scratch_base()]
+    legacy = os.path.join(gettempdir(), f"sampo-scratch-{os.getuid()}")  # T-9185: the root made before the default moved
+    if not os.environ.get(SCRATCH_ENV) and legacy not in out and os.path.lexists(legacy) and _trusted(legacy):
+        out.append(legacy)  # swept like the rest: a tree of a dead owner goes, a locked one stays
     try:
         with open(_scratch_registry()) as f:
             recorded = [ln.strip() for ln in f if ln.strip()]

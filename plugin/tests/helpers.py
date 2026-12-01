@@ -454,6 +454,10 @@ class SampoTestCase(unittest.TestCase):
                   "FOREMAN_DRIVE_TASK", "FOREMAN_PILOT_HEADLESS"):  # T-6342: a pilot's headless shell is not the test's
             os.environ.pop(k, None)
         os.environ["XDG_STATE_HOME"] = os.path.join(self.tmp, "xdg")  # a state fallback never reaches the real one
+        # T-9185: a test's scratch trees (the default is the cache home's sampo-scratch-<uid>) live in its own folder, never
+        # the real cache; a test that tests the default sets its own cache home
+        os.environ["FOREMAN_SCRATCH_ROOT"] = os.path.join(self.tmp, "scratch")
+        os.environ["XDG_CACHE_HOME"] = os.path.join(self.tmp, "cache")
         try:  # T-2871: one test is one command: a spend recorded in an earlier test is not this one's
             from sampo import budget as _budget
             _budget.RUN["usd"] = 0.0

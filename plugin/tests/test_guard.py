@@ -2450,6 +2450,60 @@ class ConfineScratchRoot(GuardCase):
                 self.assertNotIn("confine", {c for c, _ in g.findings("Bash", {"command": f"echo x > {path}"}, ctx)})
 
 
+class ScratchTreeRun(GuardCase):  # T-9185: the ward judged a scratch tree's fm as a draft in the temp root (T-6668 refusals)
+    """A verify, brief or ship tree Sampo made runs its own plugin/bin/fm as a stored command; the ward refused it while the
+    tree sat in the temp root, a folder the ward reads as a draft folder. A draft that imports sampo in that folder is still
+    refused until something runs it."""
+
+    def setUp(self):
+        super().setUp()
+        base = os.path.join(self.__class__._tmp.name, "scratch-run")
+        self.tmpdir, self.cache = os.path.join(base, "tmpdir"), os.path.join(base, "cache")  # TMPDIR; XDG_CACHE_HOME
+        self.fhome, self.proj = os.path.join(base, "fh"), os.path.join(base, "proj")
+        for d in (self.tmpdir, self.cache, self.proj, os.path.join(self.fhome, "state")):
+            os.makedirs(d, exist_ok=True)
+        env = mock.patch.dict(os.environ, {"TMPDIR": self.tmpdir, "XDG_CACHE_HOME": self.cache})
+        env.start()
+        self.addCleanup(env.stop)
+        os.environ.pop("FOREMAN_SCRATCH_ROOT", None)
+        tmp = mock.patch.object(tempfile, "tempdir", self.tmpdir)
+        tmp.start()
+        self.addCleanup(tmp.stop)
+
+    def test_a_stored_fm_in_a_scratch_tree_runs(self):
+        from sampo import cli, core
+        tree = core.scratch_tree("sampo-verify-", self.proj)
+        self.addCleanup(core.scratch_release, tree)
+        fm = os.path.join(tree, "plugin", "bin", "fm")
+        os.makedirs(os.path.dirname(fm))
+        with open(fm, "w") as f:
+            f.write("#!/usr/bin/env python3\nfrom sampo import cli\n")
+        with mock.patch.object(core, "foreman_home", return_value=self.fhome), \
+                mock.patch.object(core, "state_dir", return_value=os.path.join(self.fhome, "state")), \
+                mock.patch.object(core, "state_fallbacks", return_value=[]), mock.patch.object(core, "trusted",
+                                                                                              return_value=False):
+            cli.guard_stored(None, None, f"python3 {fm} check --affected")  # runs: the tree is not a draft folder
+            draft = os.path.join(self.tmpdir, "draft.py")  # a draft that imports sampo, in the temp root: still refused
+            with open(draft, "w") as f:
+                f.write("from sampo import cli\n")
+            with self.assertRaises(core.PolicyError):
+                cli.guard_stored(None, None, f"python3 {draft}")
+
+    def test_the_default_and_the_legacy_scratch_roots_are_trusted_trees(self):
+        # T-9185 review: the default root moved to the cache home; the temp root's older sampo-scratch-<uid> stays trusted
+        uid = os.getuid()
+        cached = os.path.join(self.cache, f"sampo-scratch-{uid}", "sampo-train-x", "plugin", "lib", "fmguard.py")
+        legacy = os.path.join(self.tmpdir, f"sampo-scratch-{uid}", "sampo-ship-y", "plugin", "bin", "fm")
+        plain = os.path.join(self.tmpdir, "builder-notes.txt")
+        for p in (cached, legacy, plain):
+            os.makedirs(os.path.dirname(p), exist_ok=True)
+            with open(p, "w") as f:
+                f.write("x")
+        self.assertTrue(g._trusted_tree(cached, None), "the cache home's scratch root is a trusted tree")
+        self.assertTrue(g._trusted_tree(legacy, None), "the temp root's legacy scratch root stays a trusted tree")
+        self.assertFalse(g._trusted_tree(plain, None), "a temp file outside every scratch root is not trusted")
+
+
 class ScratchNames(GuardCase):
     def test_a_scratch_folder_reached_through_a_link_is_still_scratch(self):
         # T-1249: macOS's /tmp is a link to /private/tmp; the resolved path wasn't under the unresolved scratch folder,
