@@ -1651,5 +1651,16 @@ class Installer(Base):
         self.assertEqual(oct(os.stat(os.path.join(self.native, fastbuild.BIN)).st_mode & 0o777), "0o755")
 
 
+class MirrorsRunBody(Base):
+    """T-6891: MIRRORS in sampo-fast's main.rs lists hooks._run_body (the PreToolUse body sampo-fast answers for) and
+    hooks._run at their current hashes; a change to either without main.rs being re-checked fails here."""
+
+    def test_run_body_and_run_are_listed_at_their_current_hashes(self):
+        got = json.loads(subprocess.run([self.bin, "--consts"], capture_output=True, text=True, timeout=30).stdout)
+        want = mirror_hashes()
+        for name in ("hooks._run_body", "hooks._run"):
+            self.assertEqual(got["mirrors"].get(name), want[name], name)
+
+
 if __name__ == "__main__":
     unittest.main()

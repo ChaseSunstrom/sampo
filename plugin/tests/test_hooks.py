@@ -1145,13 +1145,14 @@ class HookDeadline(HookCase):
         try:
             hooks.STAGES.update(t0=now, event="PreToolUse", imports=now)
             with mock.patch.object(hooks, "_born", return_value=now - 0.5), \
-                    mock.patch.dict(os.environ, {"SAMPO_HOOK_ORIGIN": repr(now - 2.5)}):
+                    mock.patch.object(hooks, "_CHILD_UP", now - 2.5):  # T-8320: read once at import, from the child's env
                 self.assertAlmostEqual(hooks._hook_origin(), now - 2.5, delta=0.01)
             with mock.patch.object(hooks, "_born", return_value=now - 0.5), \
-                    mock.patch.dict(os.environ, {"SAMPO_HOOK_ORIGIN": "junk"}):
+                    mock.patch.object(hooks, "_CHILD_UP", None):  # junk or absent: the child's own birth
                 self.assertAlmostEqual(hooks._hook_origin(), now - 0.5, delta=0.01)
         finally:
             hooks.STAGES.clear()
+
 
     def test_born_reads_the_real_proc_stat(self):
         """T-5076 review: _born parses this process's own /proc/self/stat; its age agrees with ps (Linux; elsewhere skipped)."""
@@ -7727,6 +7728,49 @@ class ModelSwitchBack(ForemanTestCase):  # T-3742: a refusal fallback is recorde
         self.stop(2)
         out = parse(self.hook("PreModelSwitch", pl, env=self.env))
         self.assertEqual(out["hookSpecificOutput"]["permissionDecision"], "allow")
+
+
+
+class OriginOnlyInChild(unittest.TestCase):  # T-8320: SAMPO_HOOK_ORIGIN is read by the re-exec child only, never passed on
+    def test_only_a_re_exec_child_reads_the_origin_and_it_is_popped(self):
+        from sampo import hooks
+        with mock.patch.dict(os.environ, {"SAMPO_HOOK_ORIGIN": "1.5", "FOREMAN_HOOK_ORIGIN": "2.5"}, clear=False):
+            os.environ.pop("FOREMAN_PY_CHILD", None)
+            self.assertIsNone(hooks._child_origin())
+            self.assertNotIn("SAMPO_HOOK_ORIGIN", os.environ)
+            self.assertNotIn("FOREMAN_HOOK_ORIGIN", os.environ)
+        with mock.patch.dict(os.environ, {"FOREMAN_PY_CHILD": "1", "SAMPO_HOOK_ORIGIN": "1.5"}):
+            self.assertEqual(hooks._child_origin(), 1.5)
+            self.assertNotIn("SAMPO_HOOK_ORIGIN", os.environ)
+        with mock.patch.dict(os.environ, {"FOREMAN_PY_CHILD": "1", "SAMPO_HOOK_ORIGIN": "junk"}):
+            self.assertIsNone(hooks._child_origin())
+
+    def test_a_grandchild_process_gets_no_origin(self):
+        from sampo import hooks
+        lib = os.path.dirname(os.path.dirname(os.path.abspath(hooks.__file__)))
+        code = ("import os, subprocess, sys\n"
+                "from sampo import hooks\n"
+                "print(hooks._CHILD_UP)\n"
+                "print(subprocess.run([sys.executable, '-c', \"import os; print(os.environ.get('SAMPO_HOOK_ORIGIN'))\"],"
+                "capture_output=True, text=True).stdout.strip())\n")
+        env = dict(os.environ, FOREMAN_PY_CHILD="1", SAMPO_HOOK_ORIGIN="1.5", PYTHONPATH=lib)
+        out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, env=env, timeout=120).stdout
+        self.assertEqual(out.split(), ["1.5", "None"])
+
+
+class AskParseWritesNoRefusal(unittest.TestCase):  # T-8320: the hook's read of an `fm ask` line logs no turn_waste row
+    def test_a_bad_ask_flag_logs_nothing_from_the_hook_side(self):
+        from sampo import hooks
+        with mock.patch.object(c, "log_turn_waste") as lost:
+            problems = hooks._ask_target(["ask", "T-1", "core", "--no-such-flag"])[3]
+        self.assertTrue(problems)
+        lost.assert_not_called()
+
+    def test_a_bad_ask_word_appends_no_unknown_word_row_from_the_hook_side(self):  # T-8320: the same refusal, logged once
+        from sampo import hooks
+        with mock.patch.object(c, "append_line") as app:
+            hooks._ask_target(["ask", "T-1", "core", "--no-such-flag"])
+        self.assertFalse([x for x in app.call_args_list if "unknown_word" in str(x)])
 
 
 if __name__ == "__main__":

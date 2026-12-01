@@ -18,6 +18,7 @@
 - sampo capture --new files a task on every fold path; scratch and state folders never fold a capture, at any depth; killsafe's kill_other and killpg_other refuse our own pid and group (T-8305).
 - Smith small mode: a refused plan now quotes fm's full refusal reason, and a verify that writes an untracked repo file is refused before the task is made (T-3706).
 - Git ancestor checks compare exit codes explicitly, so a git timeout or missing git no longer reads as 'not an ancestor'; headroom ignores GIT_* variables (T-8298).
+- Sampo: replay test passes at any clock time; spooled turn_waste rows keep their instant; hook origin honoured only in its re-exec child; ask-line parses log no refusal; ward head: a failed attacker family no longer aborts the run and the shadow score row never waits (T-8320).
 - test_draft_verify imports helpers so sampo is on the path; it was red alone on trunk and refused the ship (T-9173).
 - sampo batch splits an oversize batch by shared file, adds --drop to take one member back to the queue, and lane brief --ready no longer makes an oversize host (T-9058).
 - Lanes that the close would refuse are refused at accept, before the merge, so a merged lane always closes (T-9061).

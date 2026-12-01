@@ -2732,3 +2732,24 @@ class SelfCheckProbes(unittest.TestCase):  # T-3497 (T-3127): one turn-end self-
                     else:
                         self.assertIsNone(ahead.PROBES[name]({}, [], 0.0))
 
+
+
+class SpooledRowKeepsTime(ForemanTestCase):  # T-8320 (T-6891): a row a busy ledger turned away lands with its own ts
+    def setUp(self):
+        super().setUp()
+        self.fm("init")
+        self.p = c.find_project(self.repo)
+
+    def test_a_spooled_row_keeps_its_original_timestamp_when_a_later_flush_lands_it(self):
+        import fcntl
+        ledger = os.path.join(self.p.dir, "ledger.jsonl")
+        busy_at, flushed_at = "2026-11-29T23:59:50Z", "2026-11-30T00:00:20Z"
+        with open(ledger, "a+b") as hold:
+            fcntl.flock(hold, fcntl.LOCK_EX)  # the ledger is busy: the row is spooled, not written
+            with mock.patch.object(c, "now", return_value=busy_at):
+                self.assertIsNone(c.log_turn_waste(self.p, "hook_timeout", what="PreToolUse", gap="busy", wait=False))
+        with mock.patch.object(c, "now", return_value=flushed_at):
+            c.flush_turn_waste(self.p)  # the next day's reader lands it
+        rows = [json.loads(line) for line in read_text(ledger).splitlines() if '"turn_waste"' in line]
+        self.assertEqual([(r["ts"], r["data"]["gap"]) for r in rows], [(busy_at, "busy")],
+                         "the row counts on the day it happened, not the day it landed")

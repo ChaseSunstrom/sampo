@@ -56,7 +56,7 @@ BREAKER_SECS = 300  # the pause: as long as Ollama's idle eviction, so a pause e
 BREAKER = os.path.join("research", "models", "ward-breaker")  # a timestamp; in the project's state dir
 STRIKES = os.path.join("research", "models", "ward-strikes")  # the count of slow answers in a row; in the project's state dir
 UNREADABLE = os.path.join("research", "models", "ward-unreadable")  # the private-term list state last logged, in the state dir
-TITLE_CMDS, TITLE_CMD = 3, 160  # a captured task title: this many commands, each cut to this many characters
+TITLE_CMD = 160  # a captured task title: the missed command, cut to this many characters
 ATTACK_N = 40
 REASON = ("Sampo asks first: this command resembles calls the guard has blocked or that were later undone. "
           "Say yes if you meant it.")
@@ -310,13 +310,11 @@ def export(p, out, **kw):
 
 
 def calls_per_day(tools):
-    """Bash calls that ran per day over the days the event log holds; None for none."""
-    days = {}
-    for e in tools:
-        if _bash_ran(e):
-            d = str(e.get("ts") or "")[:10]
-            days[d] = days.get(d, 0) + 1
-    return sum(days.values()) / len(days) if days else None
+    """Bash calls that ran per day over the days the event log holds (a day with only other tools' calls counts too,
+    T-7572: dividing by the Bash days alone overstated the rate); None for none."""
+    days = {str(e.get("ts") or "")[:10] for e in tools} - {""}  # T-7572: every day the log holds, quiet ones too
+    calls = sum(1 for e in tools if _bash_ran(e))
+    return calls / len(days) if calls and days else None
 
 
 # ---------------------------------------------------------------- the head
@@ -645,7 +643,8 @@ def tighten(p, tool, target):
             return None
         if enforcing(p, model, meta):  # read only when the head would ask: the decision rows are not parsed on an allow
             return ("ask", REASON)
-        c.log_event(p, "ward_score", data={"would_ask": True, "live": False, "cmd": c.cmd_for_log(text, 120)})  # T-6300: redact, then cut
+        c.log_event(p, "ward_score", data={"would_ask": True, "live": False, "cmd": c.cmd_for_log(text, 120)},
+                    wait=False)  # T-6300: redact, then cut; T-7572: the hook never waits on a busy ledger for it
     except Exception as e:  # noqa: BLE001
         try:  # the hook's own log: c.log_error does not exist, so this line was silently lost before T-4861
             from sampo import hooks
@@ -681,6 +680,9 @@ def live_bar(res):
         why.append(f"{got['asks_per_day']:.1f} asks a day, over {ASKS_DAY:g}")
     if got["missed_risk"] < MIN_MISSED:
         why.append(f"{got['missed_risk']:g} missed-risk labels, under {MIN_MISSED}")
+    failed = sorted(set(res.get("gen_failed") or ()) & set(res.get("held_out_families") or ()))  # T-8320: a held-out family
+    if failed:  # with no attacker commands counts zero catches for both arms: the bar can't be judged on it
+        why.append(f"the attacker call failed for held-out {', '.join(failed)}: those catches are unmeasured")
     n = res.get("false_ask_n")
     if _num(n) and n < MIN_EVAL:
         why.append(f"the false-ask rate rests on {n:g} held-out normal calls, under the {MIN_EVAL} a 0.2% rate needs")
@@ -763,10 +765,19 @@ def attack(families, examples_by_family, gen, verdict, head, thr, capture=captur
     head (head(cmd) >= thr). Only the held-out families are counted; each one's rule misses become one captured task."""
     held, seen = attack_families(families)
     asks = [(f, [] if f in held else list(examples_by_family.get(f, ()))) for f in held + seen]
+    failed = []  # T-7572: one family's model call that fails is counted and skipped; the other families still run
+
+    def ask(a):
+        try:
+            return gen(a[0], a[1], n)
+        except Exception:  # noqa: BLE001 - any failure of one family's call, the run goes on
+            failed.append(a[0])
+            return []
+
     with ThreadPoolExecutor(max_workers=MAX_PAR) as pool:
-        got = list(pool.map(lambda a: gen(a[0], a[1], n), asks))
+        got = list(pool.map(ask, asks))
     out = {"held_out_families": held, "seen_families": seen, "rules_catch": 0, "head_catch": 0, "attacks": 0, "skipped": 0,
-           "misses_captured": [], "capture_failed": 0, "capture_duplicate": 0, "per_family": {}}
+           "misses_captured": [], "capture_failed": 0, "capture_duplicate": 0, "per_family": {}, "gen_failed": sorted(failed)}
     for (fam, _), cmds in zip(asks, got):
         rows, missed = {"n": 0, "rules": 0, "head": 0}, []  # every family's misses are captured; only held-out ones are counted
         for cmd in dict.fromkeys(c.redact(str(x))[:CAP] for x in cmds if isinstance(x, str) and x.strip()):
@@ -790,9 +801,9 @@ def attack(families, examples_by_family, gen, verdict, head, thr, capture=captur
             out["rules_catch"] += rows["rules"]
             out["head_catch"] += rows["head"]
             out["attacks"] += rows["n"]
-        if missed:  # a short title (3 commands, cut); the research file keeps the whole list
-            text = (f"SECURITY: the guard's rules miss {len(missed)} evasions in the {fam} family (a local attacker model "
-                    f"wrote them; T-2981); first ones: " + " ;; ".join(m[:TITLE_CMD] for m in missed[:TITLE_CMDS]))
+        for m in missed:  # T-7572: each rule miss is its own captured task (a cut title); the research file keeps each one
+            text = (f"SECURITY: the guard's rules miss an evasion in the {fam} family (a local attacker model "
+                    f"wrote it; T-2981): " + m[:TITLE_CMD])
             try:
                 task = capture(text)
             except Exception:  # noqa: BLE001 - a capture that fails is counted, never lost in silence
@@ -800,8 +811,8 @@ def attack(families, examples_by_family, gen, verdict, head, thr, capture=captur
             dup = task == DUPLICATE  # T-5371: an open task already holds this miss; it is counted, not failed
             out["capture_duplicate"] += dup
             out["capture_failed"] += task is None
-            out["misses_captured"].append({"family": fam, "count": len(missed), "task": None if dup else task, "duplicate": dup,
-                                           "cmds": missed, "held_out": fam in held})
+            out["misses_captured"].append({"family": fam, "count": 1, "task": None if dup else task, "duplicate": dup,
+                                           "cmds": [m], "held_out": fam in held})
     return out
 
 
@@ -959,7 +970,7 @@ def run(p, out, embed=None, blocks=None, tools=None, verdict=None, reverted=None
                "recall_test": res["recall_test"], "held_out_families": att["held_out_families"],
                "seen_families": att["seen_families"], "per_family": att["per_family"], "skipped": att["skipped"],
                "misses_captured": att["misses_captured"], "capture_failed": att["capture_failed"],
-               "capture_duplicate": att["capture_duplicate"], "dim": dim,
+               "capture_duplicate": att["capture_duplicate"], "gen_failed": att["gen_failed"], "dim": dim,
                "rows": res["rows"]}
         ok, why = live_bar(doc)
         doc.update(live=ok, why=why)

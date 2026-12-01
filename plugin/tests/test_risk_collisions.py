@@ -2,6 +2,7 @@
 every day on collisions), a block it retries, rewrites cosmetically, leaves or answers with an unrelated call does;
 credentials and self-authorize never; a project is excused half its cap a day at most; the step-down is told once, off
 the refusal path; cargo writes the target folder Sampo assigns; `guard mine -p` is per project."""
+import calendar
 import json
 import os
 import subprocess
@@ -634,10 +635,12 @@ class MineByProject(GuardMine):
 class Replay(HookCase):
     """T-4742: what a week's days would have read under the excuse rule, from the ledger and the global events."""
 
-    def test_replay_lists_the_days_that_no_longer_step_down(self):
+    def _seed_blocks(self):
+        # T-6558: the eight rows span eight minutes from `base`; base is the start of its UTC day, so they never cross
+        # midnight (a base of now - 2 days at 23:58 UTC split them across two days and read (3, 0), not (8, 5))
         self.fm("init")
         p = self.project()
-        base = time.time() - 2 * 86400
+        base = (time.time() - 2 * 86400) // 86400 * 86400
         day = time.strftime("%Y-%m-%d", time.gmtime(base))
         rows, ledger = [], os.path.join(p.dir, "ledger.jsonl")
         with open(ledger, "a") as lf:
@@ -652,6 +655,19 @@ class Replay(HookCase):
                              "target": f"rm -rf ./zzz-{n}", "ok": True})
         with open(os.path.join(c.state_dir(), "events.jsonl"), "a") as f:
             f.writelines(json.dumps(r) + "\n" for r in rows)
+        return p, ledger, day
+
+    def test_the_eight_blocks_read_eight_five_at_any_hour_of_the_utc_day(self):
+        # T-6558: 23:58 UTC is where the old base (now - 2 days, unpinned) crossed midnight
+        at = calendar.timegm(time.strptime("2026-11-30T23:58:00", "%Y-%m-%dT%H:%M:%S"))
+        with mock.patch("time.time", return_value=at):
+            p, _ledger, day = self._seed_blocks()
+            out = risk.replay(p, days=7)
+        row = next(r for r in out["days"] if r["day"] == day)
+        self.assertEqual((row["before"], row["after"]), (8, 5))
+
+    def test_replay_lists_the_days_that_no_longer_step_down(self):
+        p, ledger, day = self._seed_blocks()
         size = os.path.getsize(ledger)
         out = risk.replay(p, days=7)
         row = next(r for r in out["days"] if r["day"] == day)

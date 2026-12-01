@@ -4828,11 +4828,12 @@ def genuine_prompts(p, since=""):
     return out
 
 
-def log_event(p, event, task=None, data=None, session=None, seal=None, wait=True):
+def log_event(p, event, task=None, data=None, session=None, seal=None, wait=True, ts=None):
     """seal (T-4844): a function of the finished record returning a MAC for data["mac"]; it sees the ts this line lands
     with, and a failing one leaves the event unmarked. wait=False (T-5731): a busy ledger skips the line (returns None)
-    instead of waiting for its lock: a hook's best-effort row never holds the hook past its deadline."""
-    rec = {"ts": now(), "session_id": session or session_id(), "project": p.slug,
+    instead of waiting for its lock: a hook's best-effort row never holds the hook past its deadline. ts (T-8320): the
+    instant the event happened, for a row spooled and landed later; default now()."""
+    rec = {"ts": ts or now(), "session_id": session or session_id(), "project": p.slug,
            "task": task, "event": event, "data": redact_obj(data or {}) if event == "audit" else cap_payload(redact_obj(data or {}))}  # T-6768: an audit's result is kept whole, as the task file keeps it
     os.makedirs(p.dir, exist_ok=True)
     # T-1065: each line carries prev, the hash of the line before it (fm verify-ledger walks the chain). Under an flock
@@ -4857,7 +4858,7 @@ def log_event(p, event, task=None, data=None, session=None, seal=None, wait=True
                 rec["after_damage"] = ledger_hash(before.rsplit(b"\n", 1)[-1] if before else _archived_last(p))
         except OSError:  # no flock here (NFS) or an unreadable archive: the event lands unchained, a gap
             pass  # fm verify-ledger reports; it is never lost
-        rec["ts"] = now()  # in landing order, so fm tidy's monthly roll never reorders the chain
+        rec["ts"] = ts or now()  # in landing order, so fm tidy's monthly roll never reorders the chain; a spooled row (T-8320) keeps its instant
         if seal:  # T-4844: over the ts the line lands with
             try:
                 mac = seal(rec)
@@ -4893,7 +4894,7 @@ def turn_waste_verb(text):
     return m.group(1) if m else ""
 
 
-def log_turn_waste(p, cause, what="", gap="", session=None, wait=True):
+def log_turn_waste(p, cause, what="", gap="", session=None, wait=True, ts=None):
     """T-5731: one turn lost to a cause, as a turn_waste row: `what` names the sampo verb, tool or script behind it, `gap`
     says why in a few words. Never a command's text (the ledger redacts what it keeps): a `what` that is not one word
     is dropped, since the targets read it into a filed title. It never raises: its callers are a refusal, a guard's
@@ -4905,9 +4906,9 @@ def log_turn_waste(p, cause, what="", gap="", session=None, wait=True):
     what = what if TURN_WASTE_WHAT.fullmatch(what) else ""
     gap = fit(plain(str(gap)), 120)
     try:
-        rec = log_event(p, "turn_waste", session=session, data={"cause": cause, "what": what, "gap": gap}, wait=wait)
+        rec = log_event(p, "turn_waste", session=session, data={"cause": cause, "what": what, "gap": gap}, wait=wait, ts=ts)
         if rec is None and not wait:  # a busy ledger: the row waits in the spool, landed by the next reader (flush_turn_waste)
-            _spool_turn_waste(p, redact_obj({"cause": cause, "what": what, "gap": gap, "session": session}))  # as the ledger's
+            _spool_turn_waste(p, redact_obj({"ts": ts or now(), "cause": cause, "what": what, "gap": gap, "session": session}))  # as the ledger's
         return rec
     except Exception:
         return None
@@ -4951,7 +4952,7 @@ def flush_turn_waste(p):
             # wait=False: a reader (a status or misses report) never blocks on a busy ledger; the row goes back to the spool
             # (log_turn_waste re-spools it) and the next reader lands it
             log_turn_waste(p, row.get("cause"), what=row.get("what"), gap=row.get("gap"), session=row.get("session"),
-                           wait=False)
+                           wait=False, ts=row.get("ts"))
         try:
             os.remove(claimed)
         except OSError:

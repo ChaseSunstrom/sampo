@@ -45,9 +45,25 @@ class LoggedRefusal(UsageError):
     exit code (LOGGED_RC) to know, and logs nothing more, never the refusal's text."""
 
 
+_SILENT = [False]  # T-8320: set while a parse only reads an argv (a hook reading `fm ask`): no refusal row
+
+
+@contextlib.contextmanager
+def silent_refusals():
+    """T-8320: a parse that only reads an argv logs no refusal row: the real command logs its own, so a hook's read of
+    the same `fm ask` line would count one lost turn twice."""
+    prev, _SILENT[0] = _SILENT[0], True
+    try:
+        yield
+    finally:
+        _SILENT[0] = prev
+
+
 def _turn_lost(cause, what, gap):
     """T-5731: the turn a refusal cost the lead, ledgered as a turn_waste row. The refusal's answer stands with or without
     the row, so a cwd that is gone (os.getcwd raises) or any other failure here costs the row, never the answer."""
+    if _SILENT[0]:  # T-8320
+        return
     try:
         c.log_turn_waste(c.find_project(os.getcwd()), cause, what=what, gap=gap)
     except Exception:
@@ -10988,7 +11004,7 @@ class _Parser(argparse.ArgumentParser):
         if gone:
             super().error(f"{word} is gone ({gone})")
         _turn_lost("refused_command", words[0] if words else "", message)  # T-5731: a mistyped verb or flag costs a turn
-        if word and not re.fullmatch(r"T-\d+", word) and not re.search(r"\s", word):  # T-2382: a vote for a verb or flag
+        if not _SILENT[0] and word and not re.fullmatch(r"T-\d+", word) and not re.search(r"\s", word):  # T-2382: a vote for a verb or flag
             # that isn't there (fm friction); T-4402: a word with a space is prose a value was given, never a verb
             try:
                 c.append_line(os.path.join(c.state_dir(), "events.jsonl"), json.dumps(c.redact_obj(

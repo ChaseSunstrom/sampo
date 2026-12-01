@@ -311,6 +311,21 @@ _WATCH = {}  # T-5731: the watchdog timer of the PreToolUse call in progress
 SNAPSHOT_MIN_S = 0.05  # T-5076: less than this is left for a save: it can't finish, so it is skipped and said
 
 
+def _child_origin():
+    """T-8320: the dispatcher's birth (hooks/hook passes it in SAMPO_HOOK_ORIGIN), honoured only in its re-exec child
+    (FOREMAN_PY_CHILD=1). Both names are popped here, at import, so no process this one starts inherits an origin."""
+    up, old = os.environ.pop("SAMPO_HOOK_ORIGIN", None), os.environ.pop("FOREMAN_HOOK_ORIGIN", None)  # T-3472
+    if os.environ.get("FOREMAN_PY_CHILD") != "1":
+        return None
+    try:
+        return float(up or old or "")
+    except ValueError:
+        return None
+
+
+_CHILD_UP = _child_origin()  # T-8320: read once, at import
+
+
 def _hook_origin():
     """T-5076: the instant (CLOCK_BOOTTIME s) the deadline counts from: this process's birth (the fork, the wrapper
     shell, the interpreter's start: 1 to 2 s on a loaded box), else the stage clock's first line, else now."""
@@ -325,12 +340,9 @@ def _hook_origin():
             origin = born
     except (OSError, ValueError, IndexError):  # no procfs (macOS)
         pass
-    try:  # T-5731: a re-exec child (hooks/hook under a supported Python) counts from its dispatcher's birth too
-        up = float(os.environ.get("SAMPO_HOOK_ORIGIN") or os.environ.get("FOREMAN_HOOK_ORIGIN") or "")  # T-3472
-        if 0 <= t0 - up <= 5:
-            origin = min(origin, up)
-    except ValueError:
-        pass
+    up = _CHILD_UP  # T-5731: a re-exec child (hooks/hook under a supported Python) counts from its dispatcher's birth too
+    if up is not None and 0 <= t0 - up <= 5:
+        origin = min(origin, up)
     return origin
 
 
@@ -6449,7 +6461,8 @@ def _ask_target(args):
     import io
     from sampo import cli
     try:
-        with contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()):  # -h prints
+        with cli.silent_refusals(), contextlib.redirect_stderr(io.StringIO()), \
+                contextlib.redirect_stdout(io.StringIO()):  # -h prints; T-8320: a bad argv logs no turn_waste row here
             ns = cli.build_parser().parse_args(args)
     except SystemExit:
         return "", [], "", ["arguments sampo ask doesn't accept"], None, False, False
