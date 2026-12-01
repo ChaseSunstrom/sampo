@@ -1145,7 +1145,9 @@ class AfterSession(FixCase):
         c._keep_scratch_out_of_git(self.lane_path)  # as sampo lane new leaves every lane (T-6950)
         os.environ["STUB_FIX"] = "andon"
         r = self.pilot()
-        self.assertEqual(r["outcome"], "accepted", r)
+        # T-9061: an open andon is a close refusal, so the round commits but the task is not accepted
+        self.assertEqual(r["outcome"], "exception", r)
+        self.assertIn("ANDON.md", r["reason"])
         self.assertIn("Fix review findings, round 1", self.lgit("log", "-1", "--format=%s"))
         note = os.path.join(self.lane_path, "ANDON.md")
         self.assertTrue(os.path.isfile(note), "the note stays where the board reads it")
@@ -1158,7 +1160,8 @@ class AfterSession(FixCase):
             f.write("# ANDON: the builder's question\n")
         os.environ["STUB_FIX"] = "andon"
         r = self.pilot()
-        self.assertEqual(r["outcome"], "accepted", r)
+        self.assertEqual(r["outcome"], "exception", r)  # T-9061: an open andon refuses the close
+        self.assertIn("ANDON.md", r["reason"])
         with open(os.path.join(self.lane_path, "ANDON.md")) as f:
             self.assertIn("the builder's question", f.read())
 
