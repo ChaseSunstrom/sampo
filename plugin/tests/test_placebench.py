@@ -33,6 +33,21 @@ def row(rule, model, truth):
     return pb.Row("planted", rule, model, truth, "2026-11-25T10:00:00Z")
 
 
+class ChildRowsScoredApart(ForemanTestCase):  # T-6478: no placer outputs a child by the rule, so a child is never a miss
+    def test_child_rows_are_not_misses_for_the_rule_or_the_model(self):
+        rs = [row("merge", "merge", "merge")] * 6 + [row("new", "new", "child")] * 6
+        s = pb.score(rs)
+        self.assertEqual((s["n"], s["model_n"], s["model_hits"], s["rule_hits"]), (6, 6, 6, 6))  # the children stay out
+        self.assertEqual((s["child_n"], s["child_model_hits"], s["child_rule_hits"]), (6, 0, 0))  # scored apart
+
+    def test_child_rows_leave_the_rates_the_live_decision_reads_alone(self):
+        base = [row("merge", "merge", "merge")] * 6 + [row("merge", "new", "merge")] * 6
+        with_children = base + [row("new", "new", "child")] * 40
+        self.assertEqual(pb.score(with_children)["lower"], pb.score(base)["lower"])
+        self.assertEqual(pb.score(with_children)["model_n"], pb.score(base)["model_n"])
+        self.assertEqual(pb.score(with_children)["rule_hits"], pb.score(base)["rule_hits"])
+
+
 class Placebench(ForemanTestCase):
     def setUp(self):
         super().setUp()
@@ -93,7 +108,8 @@ class Placebench(ForemanTestCase):
 
     def test_a_child_verdict_can_hit_a_child_row(self):
         s = pb.score([row("new", "child", "child"), row("new", "new", "child")])
-        self.assertEqual((s["model_n"], s["model_hits"], s["rule_hits"]), (2, 1, 0))  # the verb the rule never yields
+        self.assertEqual((s["child_n"], s["child_model_hits"], s["child_rule_hits"]), (2, 1, 0))  # the verb the rule never yields
+        self.assertEqual((s["model_n"], s["model_hits"], s["rule_hits"]), (0, 0, 0))  # and not in the main score
 
     def test_an_event_without_a_placed_record_is_no_row(self):
         c.log_event(self.p, "capture", task=self.open_host, data={"source": "user", "type": "FEATURE"})

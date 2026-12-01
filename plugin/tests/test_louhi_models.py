@@ -505,6 +505,43 @@ def _oks(hits, ids, p, flat=False, right=None):
     return {t: [int(t in right), None if p is None else p if flat or t in right else round(1 - p, 3)] for t in ids}
 
 
+class AdoptReadsOwnRows(ForemanTestCase):  # T-6494: adopt_models reads the run's rows from the bench, not the caller's result
+    def setUp(self):
+        super().setUp()
+        self.fm("init")
+        self.p = c.find_project(self.repo)
+
+    def test_adopt_reads_its_rows_not_a_caller_result_that_says_adopt(self):
+        rows, truth = _pool(lose_on="c")  # the bench rows say: not adopted (the model loses on c)
+        res = louhi.loo_models(self.p, rows=rows, contestants={"mixed": _model(truth, lose_on="c")})
+        self.assertFalse(res["adopt"]["intake-type"]["adopt"])
+        forged = {**res, "adopt": {"intake-type": {**res["adopt"]["intake-type"], "adopt": True, "delta_lb": 0.9}}}
+        self.assertEqual(louhi.adopt_models(self.p, forged)["intake-type"][0], "shadow")
+        self.assertFalse(models.live(self.p, "intake-type"))
+
+    def test_adopt_reads_its_rows_not_a_caller_result_that_says_shadow(self):
+        rows, truth = _pool()  # the bench rows say: adopted
+        res = louhi.loo_models(self.p, rows=rows, contestants={"good": _model(truth)})
+        self.assertTrue(res["adopt"]["intake-type"]["adopt"])
+        forged = {**res, "adopt": {"intake-type": {**res["adopt"]["intake-type"], "adopt": False}}}
+        self.assertEqual(louhi.adopt_models(self.p, forged)["intake-type"][0], "live")
+        self.assertTrue(models.live(self.p, "intake-type"))
+
+    def test_a_corrupt_bench_line_does_not_stop_the_demotion(self):
+        rows, truth = _pool()
+        louhi.adopt_models(self.p, louhi.loo_models(self.p, rows=rows, contestants={"good": _model(truth)}))
+        self.assertTrue(models.live(self.p, "intake-type"))
+        bad_rows, _ = _pool(lose_on="c")
+        res = louhi.loo_models(self.p, rows=bad_rows, contestants={"mixed": _model(truth, lose_on="c")})
+        with open(os.path.join(self.p.dir, louhi.BENCH), "a") as f:
+            f.write('{"arm": "lo\n')  # a torn line in the bench: the rows around it still count
+        self.assertEqual(louhi.adopt_models(self.p, res)["intake-type"][0], "shadow")
+        self.assertFalse(models.live(self.p, "intake-type"))
+
+    def test_a_run_with_no_rows_in_the_bench_adopts_nothing_and_does_not_raise(self):  # T-6853: exam --adopt still demotes
+        self.assertEqual(louhi.adopt_models(self.p, {"run": "m20261125-171500123", "adopt": {}}), {})
+
+
 class BenchMigrates(ForemanTestCase):  # T-3064: the bench moved to the state dir; an old copy is carried over, once
     ROW = '{"use": "x", "n": 1}\n'
 

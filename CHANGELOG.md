@@ -11,6 +11,7 @@
 
 ### Everything else
 - sampo task wait rescans its run folder only when it changed (5 s backstop): less disk work per waiting process (T-5554).
+- Placebench: child rows (folded into a big task) are scored apart and never count as misses. louhi.adopt_models takes only the run id from its caller and recomputes its verdicts from the bench rows; a torn bench line no longer blocks demotion; an unknown run id is an error (T-6853).
 - test_draft_verify imports helpers so sampo is on the path; it was red alone on trunk and refused the ship (T-9173).
 - sampo batch splits an oversize batch by shared file, adds --drop to take one member back to the queue, and lane brief --ready no longer makes an oversize host (T-9058).
 - Lanes that the close would refuse are refused at accept, before the merge, so a merged lane always closes (T-9061).

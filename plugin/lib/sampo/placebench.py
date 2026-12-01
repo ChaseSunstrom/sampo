@@ -108,13 +108,20 @@ def rows(p):
 
 
 def score(rs):
-    """{n, model_n, model_hits, rule_hits, lower}: over every row, n; over the rows a model answered (model_n), the
-    model's hits, the rule's hits on those same rows, and the model's Wilson lower bound."""
+    """{n, model_n, model_hits, rule_hits, lower, child_n, child_model_hits, child_rule_hits}: over every main row, n;
+    over the main rows a model answered (model_n), the model's hits, the rule's hits on those same rows, and the model's
+    Wilson lower bound. T-6478: a child row (folded into a big task) is scored apart, never in the main numbers: no
+    caller yet lets a rule answer child, so its rows would count as misses for both and move the live decision."""
     rs = list(rs)
+    kids = [r for r in rs if r.truth == "child"]
+    rs = [r for r in rs if r.truth != "child"]
     mine = [r for r in rs if r.model is not None]
     model_hits = sum(r.model == r.truth for r in mine)
+    kid_mine = [r for r in kids if r.model is not None]
     return {"n": len(rs), "model_n": len(mine), "model_hits": model_hits,
-            "rule_hits": sum(r.rule == r.truth for r in mine), "lower": models.wilson_lower(model_hits, len(mine))}
+            "rule_hits": sum(r.rule == r.truth for r in mine), "lower": models.wilson_lower(model_hits, len(mine)),
+            "child_n": len(kids), "child_model_hits": sum(r.model == r.truth for r in kid_mine),
+            "child_rule_hits": sum(r.rule == r.truth for r in kids)}
 
 
 def adopt(p, run):

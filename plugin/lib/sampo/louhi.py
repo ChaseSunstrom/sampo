@@ -1543,13 +1543,33 @@ def _verdicts(rows):
     return out
 
 
+def _run_rows(p, run):
+    """T-6494: the loo rows the bench file holds for `run`, read here (a caller's copy is never the basis). A torn line
+    is skipped alone: it must not take the rest of the bench, and so the demotion, down with it."""
+    out = []
+    try:
+        with open(c.bench_path(p), encoding="utf-8") as f:
+            for x in f:
+                try:
+                    r = json.loads(x)
+                except ValueError:
+                    continue
+                if isinstance(r, dict) and r.get("arm") == "loo" and r.get("run") == run:
+                    out.append(r)
+    except OSError:
+        return []
+    return out
+
+
 def adopt_models(p, res):
     """T-2976: per use, 'model-live' into decisions.md (citing the bench run) when the verdict adopts and the use isn't
     live yet; 'model-shadow' when it doesn't and the use is live. Returns {use: (state, why)}; a second call with the
-    same result writes nothing."""
+    same result writes nothing. T-6494: only res["run"] is taken from the caller: the verdicts are recomputed from the
+    rows that run wrote to the bench, so a caller-supplied adopt cannot authorise a live model."""
     from sampo import models
-    out = {}
-    for use, v in res["adopt"].items():
+    rows = _run_rows(p, res["run"])
+    out = {}  # T-6853: no rows (every contestant marked down) adopts nothing, so the caller's demote still runs
+    for use, v in _verdicts(rows).items():
         was = models.live(p, use)
         if v["adopt"]:
             if not was:
