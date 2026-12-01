@@ -44,7 +44,8 @@ def _gates(root, files, checks):
         found.append("python3 -m pytest -q")  # T-0850: a command that runs, not "pytest (or unittest)"
     if "package.json" in names:
         try:
-            scripts = json.load(open(os.path.join(root, "package.json"))).get("scripts") or {}
+            with open(os.path.join(root, "package.json")) as fh:
+                scripts = json.load(fh).get("scripts") or {}
             found += [f"npm run {k}" for k in ("test", "lint", "typecheck", "build") if k in scripts]
         except (OSError, ValueError, AttributeError):
             pass
@@ -258,7 +259,8 @@ def load(p, rebuild=False):
     """The map, rebuilt when HEAD has moved since it was built, it was built by older code, or on request."""
     path = os.path.join(p.dir, "map.json")
     try:
-        m = json.load(open(path))
+        with open(path) as fh:
+            m = json.load(fh)
     except (OSError, ValueError):
         m = None
     head = _git(p.root, "rev-parse", "HEAD").strip()
