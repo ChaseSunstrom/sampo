@@ -2724,7 +2724,7 @@ class MergeHubs(RunCase):
                          ["src/y.py", "src/x.py"], "a map companion never keeps two tasks apart")
 
 
-class ReexecHandoff(ForemanTestCase):
+class ReexecCase(ForemanTestCase):  # T-7360, T-9285: the rig the re-exec tests share (a stub claude, the merge stand-in, the pool)
     """T-7360: sampo run never loaded landed code. Its pick loop now hands its live sessions to a re-exec'd image between
     rounds (never during a merge, never with a finished watcher unprocessed); the new image adopts them by pid and goes
     on, and a refused exec keeps the run as it was. The stub claude is the one test_parallel uses."""
@@ -2821,6 +2821,7 @@ class ReexecHandoff(ForemanTestCase):
         from sampo import core as c
         return [f for f in c._git(p.root, "ls-files", timeout=30).splitlines() if f][0]
 
+class ReexecHandoff(ReexecCase):  # T-7360: the handoff's tests (the rig above is ReexecCase)
     def test_a_busy_resume_holds_the_free_slot_so_no_new_task_starts_that_tick(self):
         import contextlib
         import io
@@ -2885,12 +2886,18 @@ class ReexecHandoff(ForemanTestCase):
                          "handoff": os.path.exists(serve._handoff_path(p))})
             return False
 
-        with mock.patch.object(c, "code_changed", return_value=True), mock.patch.object(serve, "_exec_self", refused):
+        # T-9285: a drain starts no session, so the code is seen changed once a session has started (it stays changed)
+        changed = {"on": False}
+
+        def code_changed(*a, **k):
+            changed["on"] = changed["on"] or any(ln.startswith("start ") for ln in self.events())
+            return changed["on"]
+
+        with mock.patch.object(c, "code_changed", side_effect=code_changed), mock.patch.object(serve, "_exec_self", refused):
             finished, _ = self.pool(self.merging(secs=2))
         self.assertEqual(finished, 2)
         self.assertTrue(seen, "the pool asked to hand over once code changed")
         self.assertFalse(any(s["merge"] for s in seen), f"no hand-over while a merge is in flight: {seen}")
-        self.assertTrue(any(s["live"] > 0 for s in seen), f"a session was live at a hand-over: {seen}")
         self.assertTrue(all(s["handoff"] for s in seen), f"the handoff is on disk before the exec: {seen}")
 
     def test_a_refused_exec_keeps_the_sessions_and_removes_the_handoff(self):
@@ -2908,8 +2915,9 @@ class ReexecHandoff(ForemanTestCase):
             raise OSError(errno.EPERM, "refused")
 
         with mock.patch.object(c, "code_changed", return_value=True), mock.patch("os.execv", side_effect=refuse):
-            finished, _ = self.pool(self.merging(secs=0))
+            finished, out = self.pool(self.merging(secs=0))
         self.assertEqual(finished, 2, "the sessions went on in this process")
+        self.assertNotIn("re-exec onto new code", out, "a refused exec prints only its refusal (on stderr), never the line")
         self.assertTrue(seen and all(seen), "the handoff was written before the exec was tried")
         self.assertFalse(os.path.exists(serve._handoff_path(p)), "a refused exec removes its handoff")
         self.assertEqual(sum(1 for ln in self.events() if ln.startswith("end ")), 2)
@@ -3149,6 +3157,172 @@ class ReexecHandoff(ForemanTestCase):
 
 
 # T-6601: one regression test per batch member (the batch's criteria select them by these class names)
+class Handover(Exception):  # T-9285: the exec in a test: it stops the run where a real exec would replace the image
+    pass
+
+
+class ReexecDrain(ReexecCase):  # T-9285: a due re-exec drains the merges: none new, the queued ones carried to the new image
+    def test_a_due_exec_cancels_the_queued_merges_and_the_new_image_merges_them_first(self):
+        import contextlib
+        import io
+        from types import SimpleNamespace
+        from unittest import mock
+        from sampo import core as c
+        from sampo import serve
+        for i in (1, 2, 3):
+            self.task(f"task {i}", f"work-T-000{i}.txt")
+        p = c.find_project(self.repo)
+        log = os.path.join(self.tmp, "run.log")
+        changed = {"on": False}  # the code changes once a merge is under way and all three sessions have ended; it stays changed
+        exec_seen = []
+
+        def code_changed(*a, **k):
+            if not changed["on"]:
+                changed["on"] = self.merge_open() and sum(1 for ln in self.events() if ln.startswith("end ")) >= 3
+            return changed["on"]
+
+        def exec_stub(*a, **k):  # the exec: what the run looks like at the moment it would replace the image
+            exec_seen.append({"merges": [ln.split()[1] for ln in self.events() if ln.startswith("merge-start")],
+                              "open": self.merge_open(), "live": self.live()})
+            raise Handover()
+
+        out = io.StringIO()
+        with contextlib.ExitStack() as st:
+            st.enter_context(mock.patch.object(c, "code_changed", side_effect=code_changed))
+            st.enter_context(mock.patch.object(serve, "_exec_self", exec_stub))
+            st.enter_context(mock.patch.object(serve, "CODE_CHECK_S", 0.2))
+            st.enter_context(mock.patch.object(serve, "_claude_cmd", lambda *a: [os.path.join(self.bin, "claude")]))
+            st.enter_context(mock.patch.object(serve, "_integrate", self.merging(secs=2)))
+            st.enter_context(contextlib.redirect_stdout(out))
+            with self.assertRaises(Handover):
+                serve._run_pool(p, SimpleNamespace(timeout=1, _handoff=None), {}, log, set(), set(), False, 3, 3)
+        first = exec_seen[0]
+        self.assertEqual(len(first["merges"]), 1, f"one merge ran before the exec; the queued two were cancelled: {first}")
+        self.assertFalse(first["open"], "the exec came once the running merge had ended")
+        self.assertEqual(first["live"], 0)
+        hand = serve._handoff_take(p) or {}
+        carried = [m["tid"] for m in hand.get("to_merge") or []]
+        self.assertEqual(sorted(carried), sorted(set(c_.id for c_ in c.load_briefs(p)) - set(first["merges"])),
+                         f"the two queued lanes are carried in the handoff: {hand}")
+        announce = hand.get("announce") or ""  # T-9285: the new image prints this line as it takes the handoff
+        self.assertIn("fm run: re-exec onto new code: live none", announce, f"the handoff carries the line: {hand}")
+        for tid in carried:
+            self.assertIn(tid, announce, "the line names each carried merge")
+        self.assertNotIn("re-exec onto new code", out.getvalue(), "the old image prints no line: it would be printed before the exec")
+        second = io.StringIO()
+        with contextlib.ExitStack() as st:  # the new image: the code is as it is now, the carried merges go first
+            st.enter_context(mock.patch.object(c, "code_changed", return_value=False))
+            st.enter_context(mock.patch.object(serve, "_claude_cmd", lambda *a: [os.path.join(self.bin, "claude")]))
+            st.enter_context(mock.patch.object(serve, "_integrate", self.merging(secs=0)))
+            st.enter_context(contextlib.redirect_stdout(second))
+            finished, _, _ = serve._run_pool(p, SimpleNamespace(timeout=1, _handoff=hand), {}, log, set(), set(), False, 3, 2)
+        starts = [ln.split()[1] for ln in self.events() if ln.startswith("merge-start")]
+        self.assertEqual(starts[1:], carried, f"the new image merges the carried lanes first, in order: {starts}")
+        self.assertEqual(finished, 2, "both carried lanes landed on the new image")
+
+    def test_a_drain_starts_no_lane_while_a_merge_runs_and_the_pool_holds_to_max(self):  # T-9285 review: n=2, max=2, 3 tasks
+        import contextlib
+        import io
+        from types import SimpleNamespace
+        from unittest import mock
+        from sampo import core as c
+        from sampo import serve
+        for i in (1, 2, 3):
+            self.task(f"task {i}", f"work-T-000{i}.txt")
+        p = c.find_project(self.repo)
+        changed = {"on": False}  # changed once a merge is under way and a lane has ended; it stays changed (a drain)
+        exec_seen = []
+
+        def code_changed(*a, **k):
+            if not changed["on"]:
+                changed["on"] = self.merge_open() and sum(1 for ln in self.events() if ln.startswith("end ")) >= 1
+            return changed["on"]
+
+        def exec_stub(*a, **k):  # the exec: the lanes started so far, and whether a merge is still open
+            exec_seen.append({"starts": [ln.split()[1] for ln in self.events() if ln.startswith("start ")],
+                              "live": self.live(), "open": self.merge_open()})
+            raise Handover()
+
+        with contextlib.ExitStack() as st:
+            st.enter_context(mock.patch.object(c, "code_changed", side_effect=code_changed))
+            st.enter_context(mock.patch.object(serve, "_exec_self", exec_stub))
+            st.enter_context(mock.patch.object(serve, "CODE_CHECK_S", 0.2))
+            st.enter_context(mock.patch.object(serve, "_claude_cmd", lambda *a: [os.path.join(self.bin, "claude")]))
+            st.enter_context(mock.patch.object(serve, "_integrate", self.merging(secs=2)))
+            st.enter_context(contextlib.redirect_stdout(io.StringIO()))
+            try:
+                serve._run_pool(p, SimpleNamespace(timeout=1, _handoff=None), {}, os.path.join(self.tmp, "run.log"),
+                                set(), set(), False, 2, 2)
+            except Handover:
+                pass
+        self.assertEqual(len(exec_seen), 1, "the drain re-execs once the running merge has ended")
+        self.assertEqual(len(exec_seen[0]["starts"]), 2, f"the third lane starts for no slot past max: {exec_seen}")
+
+    def test_a_drain_that_clears_lands_the_merges_it_held_in_this_image(self):  # T-9285 review: the drain clears, nothing is lost
+        import contextlib
+        import io
+        from types import SimpleNamespace
+        from unittest import mock
+        from sampo import core as c
+        from sampo import serve
+        for i in (1, 2, 3):
+            self.task(f"task {i}", f"work-T-000{i}.txt")
+        p = c.find_project(self.repo)
+        exec_seen, window = [], {"seen": False}
+
+        def code_changed(*a, **k):  # changed only while the first merge runs: the drain is on, then it flips back off
+            on = self.merge_open() and sum(1 for ln in self.events() if ln.startswith("merge-start")) == 1
+            window["seen"] = window["seen"] or on
+            return on
+
+        def exec_stub(*a, **k):
+            exec_seen.append(True)
+            raise AssertionError("the code is not changed once the first merge has ended: no exec")
+
+        with contextlib.ExitStack() as st:
+            st.enter_context(mock.patch.object(c, "code_changed", side_effect=code_changed))
+            st.enter_context(mock.patch.object(serve, "_exec_self", exec_stub))
+            st.enter_context(mock.patch.object(serve, "CODE_CHECK_S", 0.2))
+            st.enter_context(mock.patch.object(serve, "_claude_cmd", lambda *a: [os.path.join(self.bin, "claude")]))
+            st.enter_context(mock.patch.object(serve, "_integrate", self.merging(secs=2)))
+            st.enter_context(contextlib.redirect_stdout(io.StringIO()))
+            finished, _, _ = serve._run_pool(p, SimpleNamespace(timeout=1, _handoff=None), {},
+                                             os.path.join(self.tmp, "run.log"), set(), set(), False, 3, 3)
+        self.assertTrue(window["seen"], "the drain was on while the first merge ran (the window the test relies on)")
+        self.assertEqual(exec_seen, [])
+        merged = [ln.split()[1] for ln in self.events() if ln.startswith("merge-start")]
+        self.assertEqual(len(merged), 3, f"the merges the drain held were submitted again once it cleared: {merged}")
+        self.assertEqual(finished, 3, "all three lanes landed in this image")
+
+
+class ReexecIdle(ReexecCase):  # T-9285: a run with no session and no merge takes changed code too, not only when it ends
+    def test_an_idle_run_with_changed_code_re_execs_before_it_returns(self):
+        import contextlib
+        import io
+        from types import SimpleNamespace
+        from unittest import mock
+        from sampo import core as c
+        from sampo import serve
+        p = c.find_project(self.repo)
+        exec_seen = []
+
+        def exec_stub(*a, **k):  # the handoff is on disk when the exec is tried: the new image prints its announce from it
+            exec_seen.append(serve._handoff_take(p) or {})
+            raise Handover()
+
+        out = io.StringIO()
+        with contextlib.ExitStack() as st:
+            st.enter_context(mock.patch.object(c, "code_changed", return_value=True))
+            st.enter_context(mock.patch.object(serve, "_exec_self", exec_stub))
+            st.enter_context(contextlib.redirect_stdout(out))
+            with self.assertRaises(Handover):  # the pool has nothing live and nothing to merge: it still re-execs
+                serve._run_pool(p, SimpleNamespace(timeout=1, _handoff=None), {}, os.path.join(self.tmp, "run.log"),
+                                set(), set(), False, 1, 0)
+        self.assertEqual(len(exec_seen), 1)
+        self.assertEqual(exec_seen[0].get("announce"), "fm run: re-exec onto new code: live none; carried merges none")
+        self.assertNotIn("re-exec onto new code", out.getvalue(), "the old image prints nothing before its exec")
+
+
 class ExportTracesConflict(ForemanTestCase):  # T-3025: --export and --traces together are refused, not one ignored
     def test_export_and_traces_together_are_refused_with_a_reason(self):
         self.fm("init")

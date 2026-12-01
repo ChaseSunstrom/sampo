@@ -2138,8 +2138,12 @@ def _hand_over(p, args, live, skip, told, fails, done, extra=None):
             entries.append({"tid": b.id, "pid": proc.pid, "path": path, "t0": t0, "out": fd})
         if lock is not None:
             os.set_inheritable(lock, True)
+        # T-9285: the line is said by the new image, as it takes the handoff: an exec that succeeds never returns here
+        carried_ids = [m["tid"] for m in (extra or {}).get("to_merge") or []]
+        announce = (f"fm run: re-exec onto new code: live {', '.join(e['tid'] for e in entries) or 'none'}; "
+                    f"carried merges {', '.join(carried_ids) or 'none'}")
         _handoff_write(p, {"live": entries, "skip": sorted(skip), "told": sorted(told), "fails": fails,
-                           "finished": done, "lock": lock, **(extra or {})})
+                           "finished": done, "lock": lock, "announce": announce, **(extra or {})})
         if _exec_self():
             return True  # not reached: the exec replaced this image
     except OSError as e:
@@ -2264,8 +2268,11 @@ def _run_pool(p, args, models, log, skip, told, fit, n, left, fails=0):
             fails = 0  # (finished is counted when its lane lands)
             if after.meta.get("run_kept"):
                 _mutate_waiting(p, tid, lambda x: x.meta.pop("run_kept", None))
-            beat(p, "run", 2 * 3600, f"{tid}: merging its lane")  # gates may take an hour
-            merging[merge_pool.submit(_timed_land, p, tid, path, ph(tid))] = after
+            if draining:  # T-9285: a due re-exec submits no merge: the lane is carried, and the new image merges it first
+                to_merge.append((after, path))
+                unlanded.add(tid)  # what waits on it still waits, as for a lane that is not landed
+                return
+            land_later(after, path)
             return
         skip.add(tid)  # not this run again; an empty lane frees the task for the next
         worked = False
@@ -2329,9 +2336,15 @@ def _run_pool(p, args, models, log, skip, told, fit, n, left, fails=0):
     retry_note = f"planned again in {PLAN_RETRY // 60} min, or once it has a scope"
     slot_s = idle_s = 0.0  # T-6434: the pool's slot seconds, and those no lane held
     yielded = set()  # T-7190: heads this pick passed over (no lane takes them yet), so the next head gets the slot
+    to_merge, draining = [], False  # T-9285: finished lanes whose merge a due re-exec held back: (brief, lane path), carried
 
     def ph(tid):
         return phases.setdefault(tid, dict.fromkeys(PHASES, 0.0))
+
+    def land_later(b, path):  # T-9285: one finished lane's merge, queued on the one merge worker; its path is kept for a carry
+        lanes[b.id] = path
+        beat(p, "run", 2 * 3600, f"{b.id}: merging its lane")  # gates may take an hour
+        merging[merge_pool.submit(_timed_land, p, b.id, path, ph(b.id))] = b
     hand = getattr(args, "_handoff", None) or {}  # T-7360: the previous image's live sessions, adopted by pid once
     args._handoff = None
     # T-7360: the bookkeeping a re-exec must not forget: a usage limit stays hit, a kept lane's dependents stay held
@@ -2354,6 +2367,10 @@ def _run_pool(p, args, models, log, skip, told, fit, n, left, fails=0):
             out.close()
             continue
         live[watch_pool.submit(watch, proc, h["path"], h["t0"] + args.timeout * 60, b.id)] = (b, h["path"], proc, out, h["t0"])
+    for m in hand.get("to_merge") or []:  # T-9285: the merges the old image carried are queued first, before any new work
+        b = c.find_brief(p, m.get("tid", ""))
+        if b is not None and b.status == "done" and m.get("path"):
+            land_later(b, m["path"])
     pin0 = _pin_sha()  # T-7360: a control pin that moves while this run goes on is a reason to re-exec too
     retry_at = 0.0  # T-7360: a refused re-exec is asked again after CODE_CHECK_S, not every wake
     base = getattr(args, "max", left) - left  # the tasks this run's earlier images finished: a handoff carries the total
@@ -2363,11 +2380,22 @@ def _run_pool(p, args, models, log, skip, told, fit, n, left, fails=0):
         resumed.add(b.id)
     try:
         while True:
+            draining = _reexec_due(pin0) and time.monotonic() >= retry_at  # T-9285: changed code is taken on as soon as it is seen
+            if draining:  # the queued merges are cancelled (one under way is not) and carried to the re-exec's image
+                for fut in [f for f in list(merging) if f.cancel()]:
+                    after = merging.pop(fut)
+                    to_merge.append((after, lanes[after.id]))
+                    unlanded.add(after.id)
+            elif to_merge:  # T-9285: the drain is off (the control pin moved back, or a refused exec's wait): they land here
+                for b, path in to_merge:
+                    land_later(b, path)
+                to_merge.clear()
             running = [b for b, *_ in live.values()] + list(merging.values())  # a lane waiting to merge still holds its files
-            room = min(n - len(live), left - finished - len(live) - len(merging))
+            # the carried merges count toward --max: they land in this image or the next, so no new lane takes their place
+            room = min(n - len(live), left - finished - len(live) - len(merging) - len(to_merge))
             deferred = False
             if (room > 0 and len(merging) < slanes.UNMERGED_MAX  # back-pressure: the merges are the narrow part
-                    and not limited and fails < FAILS_MAX and not c.panicked()):
+                    and not limited and fails < FAILS_MAX and not c.panicked() and not draining):  # no new lane while draining
                 while resumes and room > 0:  # T-6442: before any new task, in the lane that holds its work
                     rb, rpath = resumes.pop(0)
                     print(f"{rb.id}: resuming in its lane {rpath}", flush=True)
@@ -2462,6 +2490,16 @@ def _run_pool(p, args, models, log, skip, told, fit, n, left, fails=0):
                         break
                 if batch:
                     beat(p, "run", args.timeout * 60, " ".join(b.id for b, *_ in live.values()))
+            # T-7360, T-9285: changed code (or a moved pin) is taken on at a round boundary: no merge under way and no finished
+            # watcher waiting to be processed (exec ends the watcher threads), so nothing is lost by the new image. The queued
+            # merges were cancelled above and go in the handoff: the new image merges them first. Idle runs take it too.
+            if draining and not merging and not any(f.done() for f in live):
+                carried = {"limited": limited, "unlanded": sorted(unlanded), "resumed": sorted(resumed),
+                           "planned": sorted(planned), "yielded": sorted(yielded), "busy_starts": busy_starts,
+                           "gapped": gapped, "to_merge": [{"tid": b.id, "path": path} for b, path in to_merge]}
+                if not _hand_over(p, args, live, skip, told, fails, base + finished, extra=carried):
+                    retry_at, draining = time.monotonic() + CODE_CHECK_S, False  # refused: the next pass lands the carried merges here
+                    continue  # the next round starts the work this one held back (draining is off for CODE_CHECK_S)
             if not live and not merging:
                 if not deferred:
                     break
@@ -2476,18 +2514,9 @@ def _run_pool(p, args, models, log, skip, told, fit, n, left, fails=0):
             t_w, live_n = time.monotonic(), len(live)
             # T-7190: with a slot free, pick again every REPICK_S: a land, a closed dependency or an expired planning
             # gap frees work that no lane exit announces (before, a free slot slept until a lane ended)
-            free_now = min(n - len(live), left - finished - len(live) - len(merging)) > 0
-            # T-7360: changed code (or a moved pin) is taken on at a round boundary: no merge under way and no finished
-            # watcher waiting to be processed (exec ends the watcher threads), so nothing is lost by the new image
-            if (live and not merging and not any(f.done() for f in live) and time.monotonic() >= retry_at
-                    and _reexec_due(pin0)):
-                carried = {"limited": limited, "unlanded": sorted(unlanded), "resumed": sorted(resumed),
-                           "planned": sorted(planned), "yielded": sorted(yielded), "busy_starts": busy_starts,
-                           "gapped": gapped}
-                if not _hand_over(p, args, live, skip, told, fails, base + finished, extra=carried):
-                    retry_at = time.monotonic() + CODE_CHECK_S
+            free_now = not draining and min(n - len(live), left - finished - len(live) - len(merging) - len(to_merge)) > 0
             wait_s = _wait_timeout(deferred, free_now)
-            if live:  # T-7360: with sessions live the wait ends at least every CODE_CHECK_S, so a change is seen
+            if live or merging:  # T-7360, T-9285: with sessions or a merge live the wait ends at least every CODE_CHECK_S
                 wait_s = CODE_CHECK_S if wait_s is None else min(wait_s, CODE_CHECK_S)
             done, _ = wait(list(live) + list(merging), timeout=wait_s, return_when=FIRST_COMPLETED)
             yielded.clear()  # the heads passed over are looked at again after each wakeup
@@ -2969,6 +2998,8 @@ def _cmd_run(args):
     hand = _handoff_take(p)  # T-7360: a run that re-exec'd itself with sessions in flight picks them up here
     if hand:
         args._handoff = hand
+        if hand.get("announce"):  # T-9285: the re-exec's line, said once by the image that took the handoff
+            print(hand["announce"], flush=True)
     lockf = _inherited_lock(p, hand["lock"]) if hand and hand.get("lock") is not None else None
     if lockf is None:
         lockf = open(os.path.join(p.dir, "run.lock"), "w")
@@ -3047,7 +3078,7 @@ def _cmd_run(args):
         b = _next_runnable(p, skip, told, fit=fit)
         kept = args.parallel > 1 or serving  # T-6442: lanes an earlier run kept with work are resumed by the pool
         kept = kept and _kept_lanes(p, skip)
-        handed = bool((getattr(args, "_handoff", None) or {}).get("live"))  # T-7360: sessions a re-exec left go to the pool
+        handed = bool(any((getattr(args, "_handoff", None) or {}).get(k) for k in ("live", "to_merge")))  # T-7360, T-9285: sessions and carried merges a re-exec left go to the pool
         if not b and not kept and not handed:
             break
         width = min(args.parallel, _pool_cap(p), args.max - finished)

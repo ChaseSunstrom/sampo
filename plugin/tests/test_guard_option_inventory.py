@@ -691,6 +691,10 @@ NOT_RUN = {
     "exam search": "exam run's --search is a count 1..8 or auto (cli._search_arg refuses any other value): a number, never a "
                    "command; it reaches the arm's own `fm code --search N` argv as a number",
     "card name": "a card name looked up in the store",
+    "run models": "TIER=MODEL pairs (serve._models: tier S/M/L checked, model name matched to [\\w.:-]+), each model a claude "
+                  "--model argv value, never a command",
+    "run runner": "a runner name, checked against the runners fm code can run (serve._cmd_run: smith.all_runners with work) "
+                  "before it becomes a --worker argv value",
     "bench repro label": "a bench label",
     "bench compare a": "a bench label",
     "bench compare b": "a bench label",
