@@ -10,6 +10,7 @@
 - **Moons at scale.** `sampo moons grow` fills a grid of 10,000 candidate moons, and a cheap-first funnel (dedupe, kill test, tier, novelty) and families cut them down to the few worth a moon page.
 
 ### Everything else
+- FIX: a lane a lease refuses in every subset build is left out and the land goes on, never a cut that stops it (T-9437).
 - the dead-ask stamp goes on a fresh brief read under the project lock, never this pass's stale snapshot (T-9431).
 - Runner idles behind stuck lanes: a passed wide queue head holds its whole scope behind lanes looping in exception or changes_asked; close-gate refusals of the pilot's accept loop as exception; the land re-holds dead changes_asked lanes every pass (T-9372).
 - Doctor's disk line no longer counts a finished lane's target that a live process holds as freeable: tidy keeps it, and the line says why when the open files can't be read (T-6760).
