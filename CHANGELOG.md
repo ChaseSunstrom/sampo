@@ -10,6 +10,7 @@
 - **Moons at scale.** `sampo moons grow` fills a grid of 10,000 candidate moons, and a cheap-first funnel (dedupe, kill test, tier, novelty) and families cut them down to the few worth a moon page.
 
 ### Everything else
+- CLEAN: close the package.json read in map.py with a with block (T-9632).
 - Tests: the two AfterSession andon-note tests expect the T-9061 close refusal (outcome exception, reason names ANDON.md) instead of accepted; the gate is unchanged (T-9313).
 - a lane the lane list calls DORMANT is recovered without TaskStop; one dormant predicate drives the label, stop_causes and recover; a file edited in the lane counts as work (T-9619).
 - a brief naming a lane's own per-lane file (ANDON.md) is not refused as a missing file; a real missing file still is (T-9585).
