@@ -448,6 +448,19 @@ class Train(TrainCase):
         self.assertRegex(out, rf"left out {b}: .*leases")
         self.assertNotRegex(out, r"does not merge", "a subset that merged nothing is no cut")
 
+    def test_live_shape_a_lane_leased_after_the_first_build_is_left_out_and_the_land_goes_on(self):
+        # T-9437: 06:33 2026-12-01: a one-lane train merged, its repo-shape run was red, and a builder's lease taken while
+        # it ran refused the lane in every subset build: the whole pool refused read as a cut and stopped the land with
+        # "nothing landed and no lane parked" (04:12 the same, T-8341 on a map file); the lane waits, the land goes on
+        self.shape_trunk("os.path.exists('RED.txt')", lease=("RED.txt", "*"))
+        bad = self.lane(1, "RED.txt")
+        r = self.train(bad, check=False, env={"FM_POSTMERGE_CMD": "true", "FOREMAN_NO_BACKGROUND": "1"})
+        out = r.stdout + r.stderr
+        self.assertFalse(os.path.exists(os.path.join(self.repo, "RED.txt")), "the leased lane is not landed")
+        # the refusal carries the lane (_none's `left`), which sampo lane land parks before the next train (T-3500)
+        self.assertRegex(out, rf"nothing landed: {bad}: .*leases")
+        self.assertNotRegex(out, r"does not merge|no lane parked", "a whole pool a lease refused is no cut")
+
     def test_shape_cull_tries_the_lanes_the_red_classes_name_first_and_stops_on_a_cut(self):
         # T-5806: the culprit-first split costs one run beyond the red one, and the batch's red is run once more (a rerun)
         from sampo import train

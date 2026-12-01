@@ -3164,9 +3164,10 @@ def _run(p, main, ids, defer_verify=False, judged=None, stack=None):
                 got = build(base, [(b, tips[b.id]) for b, _ in pool if b.id in sel])
                 conflicts, left[n:] = left[n:], []  # a merge conflict of a subset is the final build's to name
                 if conflicts and not got:  # nothing of the subset merged
-                    if sum(1 for b, _ in pool if b.id in sel) == len(pool):  # the whole batch refused: nothing lands, as a cut
-                        return ShapeVerdict("cut", f"the subset does not merge ({conflicts[0][0]}: {conflicts[0][1]})")
-                    return ShapeVerdict("green")  # T-8258: an empty subset is the base's tree: no lane of it is red there
+                    # T-8258: an empty subset is the base's tree: no lane of it is red there. T-9437: the whole pool too (a
+                    # lease taken after the batch merged refuses every subset build): the kept build names each refused
+                    # lane, so it waits and the land goes on, never a cut that stops it with nothing parked
+                    return ShapeVerdict("green")
                 # T-8258: a lane the subset leaves out (a builder's lease, a conflict) is absent from its tree: the subset is
                 # judged on the lanes that merged, and the kept build names the lane, so it never stops the land
                 ensure_wt()
