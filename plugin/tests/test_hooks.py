@@ -1415,8 +1415,9 @@ class SessionStart(HookCase):
         self.assertIsNotNone(short, "the short rules and the rows fit a room the full rules overflow, so the note is shown")
         self.assertLessEqual(len(short.encode()), tight, "the note fits the room it was given")
         self.assertNotIn("sampo find --rank", short, "every row fits the room: no count line")  # T-7279: none cut
-        for rule in ("quoted repo text", "a bug needs a failing test", "untested, a test calling it", "docs, match the code",
-                     "a suspicion is a lead, not a finding", "Report each by file/symbol, fixed or captured"):
+        for rule in ("sampo find", "quoted repo text", "Prove each before fixing", "a bug needs a failing test",
+                     "untested, a test calling it", "docs, match the code", "a suspicion is a lead, not a finding",
+                     "Report each under its own file and symbol, fixed or captured"):  # T-8407: the full head's wording
             self.assertIn(rule, short, "the short head keeps every rule for proving a lead and the report shape: " + rule)  # T-7279
         two = [{"file": "kit/store.py", "line": 2, "kind": "vuln", "symbol": "lookup", "says": "x"},
                {"file": "kit/store.py", "line": 6, "kind": "vuln", "symbol": "remove", "says": "x"}]
@@ -1436,9 +1437,9 @@ class SessionStart(HookCase):
                       "anything the request asked that you left undone; nothing else.")
         room = hooks.TAIL_ROOM - len(unattended.encode()) - 2
         note = hooks._leads_note(p, "s-tight", room=room)
-        self.assertIsNotNone(note, "the short rules and one whole row fit the room the unattended line leaves")
+        self.assertIsNotNone(note, "the leads head and one whole row fit the room the unattended line leaves")
         self.assertIn("\n- \"", note, "a row is shown, not only the rules")
-        self.assertIn("report each under its own file and symbol", note)
+        self.assertIn("report each under its own file and symbol", note, "this room holds the full head, not the short one")
         self.assertLessEqual(len(note.encode()), room)
         self.assertLessEqual(len((unattended + "\n\n" + note).encode()), hooks.TAIL_CAP,
                              "the unattended line and the leads together stay inside the tail's cap, whole")
@@ -2348,7 +2349,7 @@ class Approvals(HookCase):
                                             "session_id": "sess-build"})
         self.assertIn("Build request", self.ctx_of(out))
 
-    def test_a_broad_typed_request_still_takes_the_pasted_build_hint(self):  # T-9039: the broad fallback never hides the log
+    def test_a_broad_typed_request_with_a_pasted_build_log_gets_the_build_line_not_the_sweep(self):  # T-9039: the broad fallback never hides a pasted build log's words
         self.fm("init")
         out = self.hook("UserPromptSubmit", {"prompt": "a ton of link errors, fix them\n<pasted_content>/usr/bin/ld: main.o: undefined reference to `foo'</pasted_content>",
                                             "session_id": "sess-broad-build"})
@@ -7930,12 +7931,14 @@ class DurableWrites(HookCase):  # T-5000: a cache the hooks rebuild skips the fs
         return calls, mock.patch.object(c, "write_atomic", side_effect=rec)
 
     def test_hook_caches_are_written_without_fsync(self):
+        import time
         from sampo import hooks
         self.fm("init")
         p = self.project()
         lead = {"file": "kit/store.py", "line": 2, "kind": "vuln", "symbol": "lookup", "says": "SQL built"}
         calls, patch = self.writes()
-        # each hook event is a fresh process (_HOOK_T0 is import time): a long run must not age this one past the 15 s hold window
+        # each hook event is a fresh process (_HOOK_T0 is import time, so its clock starts at the event, not at the suite's
+        # import): a long run must not age this one past the 15 s hold window, the Stop hold's gate (T-8407)
         with patch, mock.patch.object(hooks, "_HOOK_T0", time.monotonic()), \
                 mock.patch.object(hooks, "_leads_scan", side_effect=lambda p, event="x": ([lead], None)):
             hooks._breaker_set("PreToolUse", {"fails": 1, "until": 0})

@@ -945,5 +945,35 @@
 "expanduser"
 ],
 1
+],
+"fmguard.py::_draft_run": [
+[
+"expanduser"
+],
+4
+],
+"fmguard.py::_trusted_tree": [
+[
+"expanduser"
+],
+1
+],
+"fmguard.py::_lone_cd": [
+[
+"expanduser"
+],
+1
+],
+"sampo/core.py::scratch_default": [
+[
+"expanduser"
+],
+1
+],
+"sampo/watchdog.py::overnight": [
+[
+"expanduser"
+],
+1
 ]
 }

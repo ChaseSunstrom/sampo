@@ -1615,7 +1615,54 @@ def _dep_hold(p, b, main):
     tip = _lane_tip(main, dep) if dep and dep.status != "dropped" else ""
     if not tip or _git(main, "merge-base", "--is-ancestor", tip, "HEAD").returncode != 1:
         return None
+    if dep.status == "blocked":
+        return _blocked_base_hold(p, b, dep)
     return f"held: built on {dep_id}, whose lane tip is not on main yet; it joins once {dep_id} has landed"
+
+
+STACK_REQUEUE_H = 24  # T-7322: a stack held on a blocked base puts that base back in the queue at most this often
+
+
+def _blocked_base_hold(p, b, dep):
+    """T-7322: a stack on a blocked base waited with no end (T-6309/T-6312 on T-5731, 7+ hours, "joins once T-5731 has
+    landed" every land). The hold names the base's block reason, and the base goes back in the queue (its recovery runs
+    again) at most once a day: a base blocked again keeps the stack held and waits another day for its next re-queue."""
+    from sampo import blocked as sblocked
+    from sampo import cli
+    from sampo import lanes
+    _, reason = sblocked.last_block(dep)
+    why = f"held: built on {dep.id}, which is blocked ({reason or 'no reason recorded'}); "
+    if not dep.meta.get("lane_stop") or not lanes._capped(dep):  # T-8407: only a machine cap a lane stop made is reopened; a person's block (even on a stale lane_stop) is its owner's
+        return why + f"{dep.id} is blocked and not by a lane stop, so it waits for its owner to move it"
+    if len(lanes._recoveries(dep)) >= lanes.RECOVERIES_MAX:  # T-8407: the cap stands; a base at it stays blocked for a person
+        return why + f"{dep.id} has used its {lanes.RECOVERIES_MAX} recoveries, so it stays blocked for a person"
+    now = c.now()
+    if _requeued_today(dep, now):
+        return why + f"it is back in the queue once a day ({STACK_REQUEUE_H} h after {dep.meta['stack_requeued']})"
+
+    def back(x):  # under the project lock: the checks again on the brief as it is now, not as the hold loaded it
+        if not x.meta.get("lane_stop") or not lanes._capped(x) or len(lanes._recoveries(x)) >= lanes.RECOVERIES_MAX or _requeued_today(x, now):
+            raise c.PolicyError(f"{x.id} changed since the hold read it")
+        kept = x.meta.get("recoveries")  # reopen() clears the count; the cap (lanes.RECOVERIES_MAX) must still see it
+        sblocked.reopen(x, f"unblocked: lane {b.id} is stacked on it and held")
+        if kept:
+            x.meta["recoveries"] = kept
+        x.meta["stack_requeued"] = now
+    try:
+        cli.mutate(p, dep.id, back, "task_unblock", {"reason": f"stacked lane {b.id} held on this blocked base", "by": "stack"},
+                   wait=0)  # T-9379: the land polls this every pass; a busy lock is named and retried next land, never waited on
+    except c.LockTimeout:  # another process holds the lock: nothing changed, and the next land asks again
+        return why + f"{dep.id} is not re-queued yet: the project lock is busy, the next land tries again"
+    except c.PolicyError:  # no longer blocked by a lane stop (closed, re-queued or moved on): the hold names what it is
+        return why + "it is no longer blocked by a lane stop: the hold clears when its lane lands"
+    return why + f"{dep.id} is back in the queue to retry its recovery"
+
+
+def _requeued_today(dep, now):
+    """T-7322: a stack re-queued this base less than STACK_REQUEUE_H ago. A stamp later than now (a clock set ahead, a
+    hand-edited brief) is not that: it would hold the base until the clock caught up."""
+    last = c.parse_ts(dep.meta.get("stack_requeued") or "")
+    return last is not None and 0 <= (c.parse_ts(now) - last).total_seconds() < STACK_REQUEUE_H * 3600
 
 
 def _lane_hold(p, b, sha, main, memo=None):

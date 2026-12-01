@@ -14,6 +14,8 @@
 - the dead-ask stamp goes on a fresh brief read under the project lock, never this pass's stale snapshot (T-9431).
 - Runner idles behind stuck lanes: a passed wide queue head holds its whole scope behind lanes looping in exception or changes_asked; close-gate refusals of the pilot's accept loop as exception; the land re-holds dead changes_asked lanes every pass (T-9372).
 - Doctor's disk line no longer counts a finished lane's target that a live process holds as freeable: tidy keeps it, and the line says why when the open files can't be read (T-6760).
+- Fixed the merge conflict in plugin/tests/test_hooks.py: the DurableWrites comment keeps both the _HOOK_T0 import-time note and the hold-window note (T-9446).
+- Stacked lanes on a blocked base keep the base's recovery cap on the daily re-queue; the review and inventory fixes for T-7303, T-7322, T-7323 and T-7362 land together (T-8407).
 - A genesis uplift row whose bench raises a KeyError is recorded as a skipped row that names it; two concurrent selects no longer write a second bench or gap row for one generation (T-8431).
 - Trunk tests no longer depend on the machine: ModelBench reads a rows fixture when bench.jsonl is absent; the disk line counts a finished lane's cargo folder; the runner factor honours a replaced calibration loop (T-9302).
 - Runner never loads landed code while merges stream: the re-exec waits for an empty merge queue that a run of lane-pilot merges never empties (T-9252 on disk since 00:05, not loaded at 00:38) (T-9285).

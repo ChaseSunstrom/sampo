@@ -939,6 +939,27 @@ class TaskLifecycle(ForemanTestCase):
         self.fm("task", "drop", "T-0001", "not needed")
         self.assertEqual(self.brief().status, "dropped")
 
+    def test_a_person_block_drops_a_stale_lane_stop(self):
+        # T-9379 review (adversary, operator, T-8407): a lane stop left on a brief makes the stack's re-queue read the block as
+        # the machine's; a person's block must clear it, so the stop no longer names a lane stop
+        cli.mutate(self.p, "T-0001", lambda x: x.meta.update(lane_stop="red_after_merge 2026-11-30T20:00:00Z"), "task_set")
+        self.fm("task", "block", "T-0001", "only the user can move it")
+        self.assertNotIn("lane_stop", self.brief().meta)
+        self.assertEqual(self.brief().status, "blocked")
+
+    def test_a_person_set_blocked_drops_a_stale_lane_stop(self):
+        # T-9379 adversary (T-8407): `task set status=blocked` is a person's block too; it must clear a stale machine stop
+        cli.mutate(self.p, "T-0001", lambda x: x.meta.update(lane_stop="red_after_merge 2026-11-30T20:00:00Z"), "task_set")
+        self.fm("task", "set", "T-0001", "status=blocked")
+        self.assertNotIn("lane_stop", self.brief().meta)
+        self.assertEqual(self.brief().status, "blocked")
+
+    def test_a_block_keeps_a_merged_lane_stop_its_close_waits_on(self):
+        # T-9379: "merged" means the lane landed and waits on its close (triggers, watch read it); a block keeps it
+        cli.mutate(self.p, "T-0001", lambda x: x.meta.update(lane_stop="merged 2026-11-30T20:00:00Z"), "task_set")
+        self.fm("task", "block", "T-0001", "waiting on the user")
+        self.assertEqual(self.brief().meta.get("lane_stop"), "merged 2026-11-30T20:00:00Z")
+
     def test_drop_refuses_the_task_in_hand_unless_forced(self):
         # T-3088: a cleanup loop must not drop an active task silently
         self.fm("task", "ac", "T-0001", "add", "works", "--verify", "true")

@@ -157,9 +157,10 @@ def render_compact(b):  # T-5687: a builder's `task show` in its lane: the crite
     return "\n".join(rows) + "\n"
 
 
-def mutate(p, tid, fn, event, data=None):
-    """Load a brief under the project lock, apply fn(brief), save, log; regenerate the views after the lock (T-3556)."""
-    with c.lock(p.dir):
+def mutate(p, tid, fn, event, data=None, wait=None):
+    """Load a brief under the project lock, apply fn(brief), save, log; regenerate the views after the lock (T-3556).
+    T-9379: wait bounds the lock wait (None: the default LOCK_WAIT); a poll that must not stall passes 0."""
+    with c.lock(p.dir, timeout=wait):
         b = need_brief(p, tid)
         before = c.stage(b, root=p.root)  # T-1137: in-memory only, no extra loads
         was = b.status
@@ -1479,6 +1480,8 @@ def cmd_task(args):
             if status != "dropped" and b.status in ("active", "verifying"):
                 c.pause_snapshot(p.root, b)  # T-0136
             b.meta["status"] = status
+            if status == "blocked" and not str(b.meta.get("lane_stop") or "").startswith("merged"):  # T-9379: a block is not a lane stop: a stale conflict or red stop would read it as the machine's; "merged" waits on its close, so it stays
+                b.meta.pop("lane_stop", None)
             if status == "dropped":  # T-4693: a drop's meaning is a field foresight reads, never words of the Log
                 if mistake:
                     b.meta["dropped_as"] = "mistake"
@@ -5760,6 +5763,8 @@ def task_set(p, args):
         if b.status == "dropped" and changes.get("status") not in (None, "dropped"):
             b.meta["dropped_as"] = "mistake"  # T-4693: bringing a drop back says the drop was wrong; foresight reads this
             b.append_log("the drop was a mistake (restored)")
+        if changes.get("status") == "blocked" and not str(b.meta.get("lane_stop") or "").startswith("merged"):
+            b.meta.pop("lane_stop", None)  # T-9379 (T-8407): a person's block drops a stale machine stop, as `task block` does
         for k, v in changes.items():
             if k == "title":
                 b.preamble = f"# {c.plain(v)}\n"

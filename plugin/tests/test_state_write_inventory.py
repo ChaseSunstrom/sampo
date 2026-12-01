@@ -50,6 +50,8 @@ REVIEWED = {
               "fmguard.py::_expand", "fmguard.py::_here", "fmguard.py::_real_fm.same", "fmguard.py::_run_dir",
               "fmguard.py::_script_text", "fmguard.py::_script_verdict", "fmguard.py::_writes_unrun_draft",
               "fmguard.py::_lone_cd",  # T-3911: expands a lone cd's target only to compare it with the cwd; nothing opened
+              "fmguard.py::_draft_run",  # T-6668: expands each script or path word a command names, to test it for a draft; read only
+              "fmguard.py::_trusted_tree",  # T-8407: the trusted scratch roots, only to test a path lies under one; nothing is made
               "fmguard.py::check_bash", "sampo/hooks.py::_cd_path", "sampo/hooks.py::_credential_read",
               "sampo/hooks.py::_search_like", "sampo/hooks.py::_root_hit",
               "sampo/hooks.py::_prompt_outline",  # T-5607: expands a prompt-named path to test it lies in the repo
@@ -142,6 +144,12 @@ REVIEWED = {
     **_review("write", "expands the checkout a user names (`sampo update --repo PATH`, a ~ as the shell would) or the one this "
               "sampo runs from, and writes that install's own files; it is not state. Every test names a temp checkout "
               "(test_update's --repo and its temp roots)", "sampo/update.py::run"),
+    **_review("read", "reads the free space of the account's home filesystem for the disk floor a watch tick checks; "
+              "a read of the disk's size, nothing is opened or made (T-8407)", "sampo/watchdog.py::overnight"),
+    **_review("write", "returns the default scratch root under the cache home (XDG_CACHE_HOME, or the account's ~/.cache), "
+              "which scratch_base writes Sampo's scratch trees into: a write by hand through this path, not a read of a home "
+              "(it is not one of the five read-only expanduser sites). FOREMAN_SCRATCH_ROOT moves it, and a test names that (T-4735)",
+              "sampo/core.py::scratch_default"),
     **_review("read", "reads the lane's git config, the attributes files of its git dirs and the core.attributesFile path, "
               "expanded the way git expands it (a ~ too), to refuse a driver before a git call; read-only, runs nothing "
               "(T-5707, a2d4511b6)", "sampo/lanepilot.py::_driver_problem"),
