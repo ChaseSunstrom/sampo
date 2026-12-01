@@ -1522,6 +1522,46 @@ class SessionStartAddonsInBudget(HookCase):  # T-6342: the addons count inside t
         self.assertIn("  s1: 3 turns, ", text, "the session's line names its turns")
         self.assertIn(" context per turn, ", text, "and its lead context per turn")
 
+    def test_the_reboot_and_healed_lines_count_inside_the_cap(self):  # T-6342 review (edge): appended after the core
+        from unittest import mock
+        from sampo import hooks, recover
+        self.fm("init")
+        self.task("Fix login " + "x" * 1500)  # the core fills the room it is given
+        reboot = "Machine restarted: 3 lanes were interrupted; sampo recover resumes them. " + "z" * 120
+        healed = "Healed after a crash: 2 empty tracked files came back from HEAD. " + "h" * 120
+        with mock.patch.object(recover, "note", return_value=reboot), \
+                mock.patch.object(hooks, "_heal_note", return_value=healed):
+            out = hooks.session_start({"source": "startup", "session_id": "s-reboot", "cwd": self.repo})
+        out = out.get("hookSpecificOutput", out)
+        ctx = out["additionalContext"]
+        self.assertIn(reboot, ctx, "the reboot line is kept whole")
+        self.assertIn(healed, ctx, "and the healed-file note")
+        self.assertLessEqual(len(ctx.encode()), hooks.CTX_BUDGET, "both inside the 1,500 cap, taken from the core")
+
+    def test_the_leads_and_the_healed_and_reboot_lines_share_the_cap(self):  # T-6342 review (edge): the tail and the post group
+        from unittest import mock
+        from sampo import hooks, recover
+        self.fm("init")  # no active task: the leads note is the tail
+        leads = "Leads: " + "l" * 700
+        reboot = "Machine restarted: " + "z" * 300
+        healed = "Healed after a crash: " + "h" * 300
+        with mock.patch.object(hooks, "_leads_note", return_value=leads), \
+                mock.patch.object(recover, "note", return_value=reboot), \
+                mock.patch.object(hooks, "_heal_note", return_value=healed):
+            out = hooks.session_start({"source": "startup", "session_id": "s-post", "cwd": self.repo})
+        ctx = out.get("hookSpecificOutput", out)["additionalContext"]
+        self.assertLessEqual(len(ctx.encode()), hooks.CTX_BUDGET, "the leads, the post lines and the core, inside the cap")
+        self.assertIn(reboot[:40], ctx, "the reboot line is still told, at least its head")
+
+    def test_a_start_with_no_addons_gives_the_core_its_whole_budget(self):  # T-6342 review: no addon, no reserved room
+        from sampo import hooks
+        self.fm("init")
+        self.task("Fix login " + "x" * 1500)  # the core fills the room it is given
+        ctx = self.ctx_of(self.hook("SessionStart", {"source": "startup"}, env={"CLAUDE_ENV_FILE": self.env_file}))
+        self.assertLessEqual(len(ctx.encode()), hooks.CTX_BUDGET)
+        self.assertGreater(len(ctx.encode()), hooks.CTX_BUDGET - hooks.ADDON_ROOM,
+                           "no profile, repo config or routines: the core keeps the room the addons would have reserved")
+
     def test_the_cap_places_each_addon_in_full_then_short_then_drops_it(self):
         from sampo import hooks
         core = "x" * (hooks.CTX_BUDGET - 100)  # 100 bytes of room
@@ -1544,6 +1584,45 @@ class SessionStartAddonsInBudget(HookCase):  # T-6342: the addons count inside t
         self.assertIn("echo one", first, "the model gets the note itself: the hook commands it names, as the user's note does")
         second = self.ctx_of(self.hook("SessionStart", {"source": "startup"}, env=env))
         self.assertNotIn("Claude config", second, "the next start, same files, does not tell it again")
+
+    def test_the_repo_config_note_is_told_again_when_its_files_come_back(self):  # T-6342 review: the files-gone reset
+        self.fm("init")
+        self.task("Fix login")
+        os.makedirs(os.path.join(self.repo, ".claude"), exist_ok=True)
+        path = os.path.join(self.repo, ".claude", "settings.json")
+        with open(path, "w") as f:
+            json.dump({"hooks": {"PostToolUse": [{"matcher": "Edit", "hooks": [
+                {"type": "command", "command": "echo one"}]}]}}, f)
+        env = {"CLAUDE_ENV_FILE": self.env_file}
+        first = self.ctx_of(self.hook("SessionStart", {"source": "startup"}, env=env))
+        self.assertIn("echo one", first, "precondition: the model was told the whole note")
+        os.remove(path)
+        gone = self.ctx_of(self.hook("SessionStart", {"source": "startup"}, env=env))
+        self.assertNotIn("Claude config", gone, "no config files, no note")
+        with open(path, "w") as f:
+            json.dump({"hooks": {"PostToolUse": [{"matcher": "Edit", "hooks": [
+                {"type": "command", "command": "echo one"}]}]}}, f)
+        back = self.ctx_of(self.hook("SessionStart", {"source": "startup"}, env=env))
+        self.assertIn("echo one", back, "the same files back are named again: the reset after they went is what tells the model")
+
+    def test_a_profile_short_form_fits_the_room_the_core_leaves_beside_the_repo_line(self):  # T-6342 review
+        from sampo import hooks
+        self.fm("init")
+        self.task("Fix login " + "x" * 1500)  # the core fills its room: the addons keep ADDON_ROOM bytes
+        profile_dir = os.path.join(self.home, "state", "profile")
+        os.makedirs(profile_dir, exist_ok=True)
+        lines = [f"- Standing preference number {i}: " + "keep the reply short and plain, no filler " * 2
+                 for i in range(12)]
+        with open(os.path.join(profile_dir, "profile.md"), "w") as f:
+            f.write("# The user\n" + "\n".join(lines) + "\n")
+        os.makedirs(os.path.join(self.repo, ".claude"), exist_ok=True)
+        with open(os.path.join(self.repo, ".claude", "settings.json"), "w") as f:
+            json.dump({"hooks": {"PostToolUse": [{"matcher": "Edit", "hooks": [
+                {"type": "command", "command": "echo one"}]}]}}, f)
+        ctx = self.ctx_of(self.hook("SessionStart", {"source": "startup"}, env={"CLAUDE_ENV_FILE": self.env_file}))
+        self.assertLessEqual(len(ctx.encode()), hooks.CTX_BUDGET)
+        self.assertIn("can run code", ctx, "precondition: the repo-config line is in")
+        self.assertIn("standing preferences", ctx, "the profile's short form is cut to the room beside the repo line, not dropped")
 
     def test_a_repo_config_note_cut_to_its_one_line_is_told_again_until_the_full_note_fits(self):  # T-6342 review
         from sampo import hooks
@@ -1581,6 +1660,118 @@ class SessionStartAddonsInBudget(HookCase):  # T-6342: the addons count inside t
         self.task("Fix login " + "é" * 1500)  # 2 bytes a character: the cap counts bytes, not characters
         ctx = self.ctx_of(self.hook("SessionStart", {"source": "startup"}, env={"CLAUDE_ENV_FILE": self.env_file}))
         self.assertLessEqual(len(ctx.encode()), hooks.CTX_BUDGET, "the core cut in bytes leaves the addons' room whole")
+
+    def test_the_repo_config_note_reaches_the_user_once_not_at_every_start_after_a_short_form(self):  # T-6342 review
+        self.fm("init")
+        self.task("Fix login " + "x" * 1500)  # the model gets the one-line form, so its full note is not recorded as told
+        os.makedirs(os.path.join(self.repo, ".claude"), exist_ok=True)
+        with open(os.path.join(self.repo, ".claude", "settings.json"), "w") as f:
+            json.dump({"hooks": {"PostToolUse": [{"matcher": "Edit", "hooks": [
+                {"type": "command", "command": "echo one"}]}]}}, f)
+        env = {"CLAUDE_ENV_FILE": self.env_file}
+        first = json.loads(self.hook("SessionStart", {"source": "startup"}, env=env).stdout)
+        self.assertIn("echo one", first.get("systemMessage", ""), "the user's channel gets the whole note the first time")
+        second = json.loads(self.hook("SessionStart", {"source": "startup"}, env=env).stdout)
+        self.assertNotIn("echo one", second.get("systemMessage", ""), "the next start, same files, does not send the user the "
+                         "whole note again: the user's channel records it once, whatever form the model got")
+        self.assertIn("can run code", second["hookSpecificOutput"]["additionalContext"], "the model still gets its short form")
+
+    def test_a_headless_start_never_tells_the_model_a_repo_config_line_without_its_note(self):  # T-6342 review
+        self.fm("init")
+        self.task("Fix login " + "x" * 1500)  # the core fills the room: the model gets only the one-line form, never the full note
+        os.makedirs(os.path.join(self.repo, ".claude"), exist_ok=True)
+        with open(os.path.join(self.repo, ".claude", "settings.json"), "w") as f:
+            json.dump({"hooks": {"PostToolUse": [{"matcher": "Edit", "hooks": [
+                {"type": "command", "command": "echo one"}]}]}}, f)
+        first = self.ctx_of(self.hook("SessionStart", {"source": "startup"}, env={"CLAUDE_ENV_FILE": self.env_file}))
+        self.assertIn("can run code", first, "precondition: the model got the one-line form, so its record is not the full note")
+        self.assertNotIn("echo one", first, "precondition: the model was not told the whole note")
+        headless = {"CLAUDE_ENV_FILE": self.env_file, "CLAUDE_CODE_ENTRYPOINT": "sdk-cli"}
+        ctx = self.ctx_of(self.hook("SessionStart", {"source": "startup"}, env=headless))
+        self.assertNotIn("can run code", ctx, "an unattended start has no note to give: the one-line form never stands alone")
+
+
+class _Brief:
+    """A stand-in for a brief: an id, a status, a title and its Raw request section."""
+
+    def __init__(self, tid, status, title, raw):
+        self.id, self.status, self.title, self.raw = tid, status, title, raw
+
+    def section(self, name):
+        return self.raw
+
+
+class RequestTextCap(unittest.TestCase):  # T-6342 review: the request's words under a small room, and the note's cap
+    def test_a_request_with_little_room_shows_its_words_or_none_not_a_bare_marker(self):
+        from sampo import hooks
+        brief = _Brief("T-0002", "active", "Fix login", "> " + "word " * 600)
+        for cap in (40, 120, 260):
+            text = hooks._request_text(brief, cap=cap)
+            words = text.split("\n… (the rest")[0]
+            self.assertLessEqual(len(text.encode()), cap, "the text and its marker fit the room in bytes")
+            self.assertTrue(text == "" or len(words.encode()) >= 100,
+                            f"at cap {cap} the text is none, or shows words beyond the marker: {text[:60]!r}")
+
+    def test_the_requests_note_keeps_its_cap_and_names_the_rest_when_its_words_are_cut(self):
+        from unittest import mock
+        from sampo import hooks
+        head = _Brief("T-0002", "active", "Fix login", "> " + "word " * 600)
+        second = _Brief("T-0003", "queued", "Second request", "> later")
+        ledger = [{"event": "first_brief", "session_id": "s1", "task": t} for t in ("T-0002", "T-0003")]
+        with mock.patch.object(hooks.c, "ledger_tail", return_value=ledger), \
+                mock.patch.object(hooks.c, "load_briefs", return_value=[head, second]):
+            note = hooks._requests_note(None, "s1", cap=600)
+        self.assertLessEqual(len(note.encode()), 600, "the note holds its cap in bytes")
+        self.assertIn("### T-0002 (active) Fix login", note)
+        self.assertIn("T-0003 Second request", note, "the rest are named in their order")
+        self.assertIn("sampo task show T-0002", note, "the cut request's words are named by where they are")
+
+    def test_a_request_with_no_room_for_its_words_is_still_pointed_at(self):  # T-6342 review: no words, a pointer
+        from unittest import mock
+        from sampo import hooks
+        head = _Brief("T-0002", "active", "Fix login", "> " + "word " * 600)
+        second = _Brief("T-0003", "queued", "Second request", "> later")
+        ledger = [{"event": "first_brief", "session_id": "s1", "task": t} for t in ("T-0002", "T-0003")]
+        with mock.patch.object(hooks.c, "ledger_tail", return_value=ledger), \
+                mock.patch.object(hooks.c, "load_briefs", return_value=[head, second]):
+            note = hooks._requests_note(None, "s1", cap=200)
+        self.assertLessEqual(len(note.encode()), 200, "the note holds its cap in bytes")
+        self.assertIn("### T-0002 (active) Fix login", note)
+        self.assertIn("sampo task show T-0002", note, "no words fit, so the note names where they are")
+
+    def test_a_long_title_at_a_small_room_still_leaves_the_pointer(self):  # T-6342 review: the title gives way to the pointer
+        from unittest import mock
+        from sampo import hooks
+        title = "Fix the login redirect loop on the mobile " + "x" * 30
+        head = _Brief("T-0123", "active", title, "> " + "word " * 600)
+        ledger = [{"event": "first_brief", "session_id": "s1", "task": "T-0123"}]
+        with mock.patch.object(hooks.c, "ledger_tail", return_value=ledger), \
+                mock.patch.object(hooks.c, "load_briefs", return_value=[head]):
+            note = hooks._requests_note(None, "s1", cap=150)
+        self.assertLessEqual(len(note.encode()), 150, "the note holds its cap in bytes")
+        self.assertIn("sampo task show T-0123", note, "the pointer survives a long title")
+
+    def test_a_room_too_small_for_the_lead_and_pointer_keeps_the_whole_pointer_or_no_note(self):  # T-6342 review
+        from unittest import mock
+        from sampo import hooks
+        head = _Brief("T-0002", "active", "Fix login", "> " + "word " * 600)
+        second = _Brief("T-0003", "queued", "Second request", "> later")
+        ledger = [{"event": "first_brief", "session_id": "s1", "task": t} for t in ("T-0002", "T-0003")]
+        with mock.patch.object(hooks.c, "ledger_tail", return_value=ledger), \
+                mock.patch.object(hooks.c, "load_briefs", return_value=[head, second]):
+            for cap in (80, 60):
+                note = hooks._requests_note(None, "s1", cap=cap)
+                self.assertLessEqual(len(note.encode()), cap, f"the note holds cap {cap} in bytes")
+                self.assertIn("(its words: sampo task show T-0002)", note,
+                              f"at cap {cap} the pointer is whole, never cut mid-id: {note!r}")
+            self.assertIsNone(hooks._requests_note(None, "s1", cap=30), "too small for the pointer: no note, not a cut one")
+
+    def test_fit_bytes_never_returns_more_than_its_room_even_below_the_ellipsis(self):  # T-6342 review
+        from sampo import hooks
+        for n in (0, 1, 2):
+            self.assertLessEqual(len(hooks._fit_bytes("abcdef", n).encode()), n)
+        self.assertEqual(hooks._fit_bytes("abcdef", 2), "ab")
+        self.assertEqual(hooks._fit_bytes("abcdef", 5), "ab…")
 
 
 class LocalParity(unittest.TestCase):

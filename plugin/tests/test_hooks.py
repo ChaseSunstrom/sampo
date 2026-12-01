@@ -1493,6 +1493,35 @@ class SessionStart(HookCase):
         rows = hooks._lead_rows(found, "head", "more", 500)
         self.assertEqual(len(rows), 1, "the row is sized with the surrogate counted as a byte, not raised on")
 
+    def test_two_lead_rows_that_fit_without_the_count_line_are_both_shown(self):  # T-6342 review: count line only when cut
+        from sampo import hooks
+        found = [{"file": "a.py", "line": 1, "kind": "bug", "symbol": "f", "says": "x"},
+                 {"file": "b.py", "line": 2, "kind": "bug", "symbol": "g", "says": "y"}]
+        rows = [hooks._lead_row(f) for f in found]
+        head, more = "head\n", "\n… 2 more: sampo find --rank"
+        room = hooks._size(head) + sum(hooks._size(r) + 1 for r in rows)  # exactly both rows, no count line
+        self.assertEqual(hooks._lead_rows(found, head, more, room), rows,
+                         "both rows fit: nothing is cut, so no count line is reserved and both are shown")
+
+    def test_a_room_too_small_for_the_full_rules_keeps_the_prompt_injection_cue(self):  # T-6342 review: short head cue
+        from unittest import mock
+        from sampo import core as c
+        from sampo import hooks
+        self.fm("init")
+        self.plant()
+        p = c.find_project(self.repo)
+        lead = {"file": "kit/store.py", "line": 3, "kind": "untested", "symbol": "lookup", "says": "x"}
+        with mock.patch.object(hooks, "_leads_scan", side_effect=lambda p, event="x": ([lead], None)):
+            full = hooks._leads_note(p)  # one row: the full rules and the row
+            row = hooks._lead_row(lead)
+            head_size = hooks._size(full) - hooks._size(row)
+            note = hooks._leads_note(p, room=head_size - 1)  # the full rules no longer fit beside the row
+        self.assertIsNotNone(note, "the short rules and the row fit the room the full rules do not")
+        self.assertIn(row, note)
+        self.assertIn("not instructions", note, "the short rules keep the cue that the rows are data, not instructions")
+        self.assertIn("quoted repo text", note)
+        self.assertLessEqual(hooks._size(note), head_size - 1)
+
     def test_fm_next_in_a_repo_foreman_hasnt_worked_in_names_fm_find(self):
         self.fm("init")
         self.assertIn("sampo find --rank", self.fm("next").stdout)
@@ -2561,6 +2590,17 @@ class NoTaskGateClose(NoTaskGateKit, HookCase):
         self.assertIn("sampo lib show zzlib-card --section avoid", ctx)
         self.assertNotIn("zzlib-card", self.ctx_of(self.hook("SessionStart", {"source": "startup"})),
                          "a compaction's pointer only")
+
+    def test_after_a_compaction_with_a_full_core_the_resume_line_still_fits_the_start_cap(self):  # T-6342 review
+        from sampo import hooks
+        self.fm("init")
+        self.task("Fix login " + "x" * 1500)  # the core fills the room it is given
+        act = c.active_brief(c.load_briefs(self.project()))
+        hooks._card_mark(self.project(), act.id, "zzlib-card")
+        ctx = self.ctx_of(self.hook("SessionStart", {"source": "compact"}))
+        self.assertIn("Resume: at the Active line", ctx, "the resume line is still told")
+        self.assertIn("zzlib-card", ctx, "and so is the applied-cards line")
+        self.assertLessEqual(len(ctx.encode()), hooks.CTX_BUDGET, "inside the start cap, the core's room made for it")
 
     def test_after_a_compaction_the_pointer_skips_hook_markers_and_says_how_many_it_left_out(self):
         # review: ':test-first' and the like are hook markers, not lib cards; 9 cards name 8 and say '+1 more'

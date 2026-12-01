@@ -1026,6 +1026,7 @@ ADDON_ROOM = 260  # T-6342: bytes the SessionStart addons keep inside CTX_BUDGET
 CORE_FLOOR = 500  # T-6342: the core's least room; the core gives way to the tail, never the tail to the core
 TAIL_CAP = CTX_BUDGET - CORE_FLOOR - ADDON_ROOM  # T-6342: the tail's own lines (unattended line, leads, goal, mandate) are kept whole up to this; the core floor and the addons' room stay whole behind it
 TAIL_ROOM = CTX_BUDGET - ADDON_ROOM - CORE_FLOOR  # T-6342: the leads take at most this room beyond the unattended line
+POST_CAP = 480  # T-6342 review: the healed-file, reboot and compaction resume lines together, inside TAIL_CAP beside the tail
 
 
 def _addon_reserve(pieces):
@@ -1046,7 +1047,9 @@ def _fit_bytes(text, n):
     raw = text.encode("utf-8", "replace")
     if len(raw) <= n:
         return raw.decode("utf-8")
-    return raw[:max(0, n - 3)].decode("utf-8", "ignore") + "…"
+    if n < 3:  # no room for the ellipsis's three bytes: the cut alone, never more than n
+        return raw[:max(0, n)].decode("utf-8", "ignore")
+    return raw[:n - 3].decode("utf-8", "ignore") + "…"
 
 
 def _json_fit(text, n):
@@ -1078,7 +1081,7 @@ def _within_cap(text, pieces):
     return text + "".join("\n\n" + placed[i] for i in sorted(placed))
 
 
-def _cards_line(p, new, short=False):
+def _cards_line(p, new, hold=False, short=False):
     """T-5611: the 'Cards:' line a start carries (callcards.start_line): the calling cards that fit this repo, and a
     session's start also the deck's news; short=True, the names only (a compaction's start, T-8892). "" when no card
     fits, or when the line could not be made (logged)."""
@@ -1086,7 +1089,7 @@ def _cards_line(p, new, short=False):
         return ""
     try:
         from sampo import callcards
-        return callcards.start_line(p.root, new=new, short=short)
+        return callcards.start_line(p.root, new=new, hold=hold, short=short)
     except Exception:
         log_error("SessionStart" if new else "SubagentStart", _tb())
         return ""
@@ -1174,16 +1177,20 @@ def session_start(pl):
                 contract.clear_ended(p, meta)
             except Exception:
                 log_error("SessionStart", _tb())
-        repo_note, repo_digest = None, None
+        user_note, user_digest, repo_note, repo_digest, repo_short = None, None, None, None, ""
         try:  # T-1472: the repo's own hooks, MCP servers and allow rules, once per content hash; an unattended
             from sampo import plugins  # run has nobody to read it, so it waits for the user's next session
-            digest, repo_note = (meta.get("repo_config"), None) if _headless() else plugins.repo_config(p.root)
-            if digest == meta.get("repo_config"):
-                repo_note = None
-            elif repo_note is None:  # None once the files are gone, so the same files back are named again
-                meta["repo_config"] = digest
-            else:  # T-6342: the digest is kept once the model is told of the note (persisted after the cap below)
-                repo_digest = digest
+            digest, note = (meta.get("repo_config"), None) if _headless() else plugins.repo_config(p.root)
+            if digest != meta.get("repo_config"):
+                if note is None:  # the files are gone: the same files back are named again
+                    meta["repo_config"] = digest
+                else:  # T-6342: the user's record is kept once the note is in the reply, whatever form the model got
+                    user_note, user_digest = note, digest
+            if digest is None:  # the files are gone: the model is told the note again when they are back
+                meta["repo_model_config"] = None
+            elif note is not None and digest != meta.get("repo_model_config"):  # the model's record is kept once it is told the whole note (below)
+                repo_note, repo_digest = note, digest  # note is None only unattended (headless): no note, so no one-line form either
+                repo_short = plugins.REPO_MODEL_SHORT  # inside the guard: a failed import never costs the session its start
         except Exception:
             log_error("SessionStart", _tb())
         if not second and not _headless():  # a claude -p never takes the holder's place
@@ -1283,9 +1290,45 @@ def session_start(pl):
         leads = _leads_note(p, sid, room=room) if room > 0 else None
         if leads:
             tail += "\n\n" + leads
-    # T-6342: the tail's lines fit whole up to the cap (the unattended line, the leads, a mandate); the core takes what is left
-    tail = _fit_bytes(tail + own, TAIL_CAP)
-    budget = max(CORE_FLOOR, CTX_BUDGET - _size(tail) - ADDON_ROOM)  # T-6342: the addons' room stays inside the cap, in bytes
+    # T-6342: the profile digest, the repo-config note and the routines count inside CTX_BUDGET with the core: each one's
+    # full text when the room left holds it (shortest first), else its short form (the profile's headline, the repo
+    # note's one line, the routines' count); the user's system message keeps the full repo-config note. They are built
+    # before the core, which keeps only the room their first forms need (none when there are none), at most ADDON_ROOM
+    from sampo import macros
+    routines = {} if os.environ.get("FOREMAN_WORKER_OF") or _oneoff() else macros.load()[0]  # T-3923: one line
+    prof = _profile_note(sid)  # T-3672: the user's machine-local profile (profile.DIGEST_MAX, LIVE_MAX)
+    prof_short = _profile_note(sid, short=True) if prof else ""  # T-6342: the digest's items in BRIEF_MAX, not its header
+    repo_full = repo_note or ""  # T-6342: the model gets the note itself: the hook commands, MCP servers and allow rules it names
+    # T-8892: a compaction's start keeps both addons in their short forms (the routines' count, the cards' names): the
+    # startup said the rest, and the replayed session stays inside test_context_tax's SessionStart budget
+    compact = pl.get("source") == "compact"
+    routine_pair = ("" if compact or not routines else macros.start_line(routines),
+                    macros.count_line(routines) if routines else "")
+    cards_line = "" if os.environ.get("FOREMAN_WORKER_OF") or _oneoff() else _cards_line(p, new=not compact, hold=True, short=compact)  # T-5611
+    addon_room = min(ADDON_ROOM, _addon_reserve([(prof, prof_short), (repo_full, repo_short), routine_pair, (cards_line, "")]))  # bytes
+    # T-6342 review: the core leaves only addon_room bytes, so the profile's short form takes what the other addons' short
+    # forms leave of it (its own separator counted): cut to fit beside them, never dropped whole for being over the room
+    prof_short = _fit_bytes(prof_short, addon_room - _addon_reserve([(repo_full, repo_short), routine_pair]) - 2)
+    pieces = [(prof, prof_short), (repo_full, repo_short), routine_pair, (cards_line, "")]  # the addons, as _within_cap places them
+    resume = ""  # T-6342 review: the compaction's resume and applied-cards lines take their room from the core's budget too
+    if pl.get("source") == "compact" and sd["active"]:  # T-6125: a compaction at a task boundary resumes from sampo next
+        resume = "\n\nResume: at the Active line; sampo next gives the next step."
+        applied = _cards_applied(p, sd["active"]["id"])  # T-3985: each card's note was in the cut window: name them
+        if applied:
+            shown = applied[:8]  # review: the cut is said, not silent; the marker sits after the command
+            more = f" (+{len(applied) - len(shown)} more)" if len(applied) > len(shown) else ""
+            resume += (f"\nStack cards already applied to {sd['active']['id']}; their Avoid "
+                       f"again: sampo lib show {' '.join(shown)} --section avoid{more}")
+    reboot = ""
+    if not os.environ.get("FOREMAN_WORKER_OF"):  # T-3928: what a restart nobody announced interrupted, in one line
+        from sampo import recover
+        reboot = recover.note(p)
+    # T-6342 review (edge): the healed-file, reboot and resume lines are one post group after the tail, kept whole up to
+    # POST_CAP; the tail takes what the group leaves of TAIL_CAP, so tail + group never exceed TAIL_CAP, and the core's
+    # floor cannot push the total past the cap
+    post = _fit_bytes("".join("\n\n" + x for x in (healed_note, reboot) if x) + resume, POST_CAP)
+    tail = _fit_bytes(tail + own, TAIL_CAP - _size(post))  # T-6342: the tail's lines fit whole up to the room the group leaves
+    budget = max(CORE_FLOOR, CTX_BUDGET - _size(tail) - addon_room - _size(post))  # T-6342: the addons' room stays inside the cap, in bytes
     out = {"hookEventName": "SessionStart", "additionalContext": session_context(p, sd, other_note, sid, budget,
                                                                               dedupe=pl.get("source") in (None, "startup"))}
     if _headless():
@@ -1295,41 +1338,10 @@ def session_start(pl):
             out["additionalContext"] = _fit_bytes(line, budget)  # bytes, as the cap counts them
     out["additionalContext"] += tail
     addon = len(out["additionalContext"])
-    if healed_note:
-        out["additionalContext"] += "\n\n" + healed_note
-    if not os.environ.get("FOREMAN_WORKER_OF"):  # T-3928: what a restart nobody announced interrupted, in one line
-        from sampo import recover
-        if reboot := recover.note(p):
-            out["additionalContext"] += "\n\n" + reboot
-    # T-6342: the profile digest, the repo-config note and the routines count inside CTX_BUDGET with the core: each one's
-    # full text when the room left holds it (shortest first), else its short form (the profile's headline, the repo
-    # note's one line, the routines' count); the user's system message keeps the full repo-config note
-    from sampo import macros
-    routines = {} if os.environ.get("FOREMAN_WORKER_OF") or _oneoff() else macros.load()[0]  # T-3923: one line
-    prof = _profile_note(sid)  # T-3672: the user's machine-local profile (profile.DIGEST_MAX, LIVE_MAX)
-    prof_short = _profile_note(sid, short=True) if prof else ""  # T-6342: the digest's items in BRIEF_MAX, not its header
-    repo_full = repo_note or ""  # T-6342: the model gets the note itself: the hook commands, MCP servers and allow rules it names
-    repo_short = plugins.REPO_MODEL_SHORT if repo_note else ""
-    # T-8892: a compaction's start keeps both addons in their short forms (the routines' count, the cards' names): the
-    # startup said the rest, and the replayed session stays inside test_context_tax's SessionStart budget
-    compact = pl.get("source") == "compact"
-    routine_pair = ("" if compact or not routines else macros.start_line(routines),
-                    macros.count_line(routines) if routines else "")
-    cards_line = ("" if os.environ.get("FOREMAN_WORKER_OF") or _oneoff()
-                  else _cards_line(p, new=not compact, short=compact))  # T-5611
-    pieces = [(prof, prof_short), (repo_full, repo_short), routine_pair, (cards_line, "")]  # the addons, as _within_cap places them
-    if pl.get("source") == "compact":  # T-6342 review: the resume line and the requests count inside CTX_BUDGET, with the core
-        if sd["active"]:  # T-6125: a compaction at a task boundary resumes from sampo next, not from the summary alone
-            out["additionalContext"] += ("\n\nResume: at the Active line; sampo next "
-                                         "gives the next step.")
-            applied = _cards_applied(p, sd["active"]["id"])  # T-3985: each card's note was in the cut window: name them
-            if applied:
-                shown = applied[:8]  # review: the cut is said, not silent; the marker sits after the command
-                more = f" (+{len(applied) - len(shown)} more)" if len(applied) > len(shown) else ""
-                out["additionalContext"] += (f"\nCards applied to {sd['active']['id']}; Avoid again: "
-                                             f"sampo lib show {' '.join(shown)} --section avoid{more}")
+    out["additionalContext"] += post  # T-6342 review: the post group, sized into the cap above
+    if pl.get("source") == "compact":  # T-6342 review: the requests count inside CTX_BUDGET, with the core
         try:
-            # bytes: the note takes what the core and resume leave, less the addons' first forms (review: they keep their room)
+            # bytes: the note takes what the core and post group leave, less the addons' first forms (review: they keep their room)
             room = CTX_BUDGET - _size(out["additionalContext"]) - 2 - _addon_reserve(pieces)
             note = _requests_note(p, sid, cap=min(REQUEST_TEXT_CAP, room)) if room > 0 else None
             if note and _size(note) <= room:
@@ -1337,18 +1349,10 @@ def session_start(pl):
         except Exception:
             log_error("SessionStart", _tb())
     out["additionalContext"] = _within_cap(out["additionalContext"], pieces)
-    told_full = bool(repo_note) and repo_full in out["additionalContext"]  # the model was told the whole note
-    if repo_digest is not None and told_full:
-        # T-6342: only the full note is recorded as told. The one-line form is not: the next start with the same config
-        # names it again, so the model never holds a short form as if it were the note (a full note that fits is kept)
-        try:  # T-6342: a busy lock here is contention, not a failure
-            with contextlib.ExitStack() as held:
-                _lock_retry(held, p.dir)
-                meta = c.read_meta(p)
-                meta["repo_config"] = repo_digest
-                c.write_meta(p, meta)
-        except c.LockTimeout:
-            pass
+    if cards_line:  # T-6342 review: the deck's news is stored only when its Cards line made it into the context
+        from sampo import callcards
+        callcards.settle_deck(cards_line in out["additionalContext"])
+    told_full =bool(repo_note) and repo_full in out["additionalContext"]  # the model was told the whole note
     _ADDONS["SessionStart"] = len(out["additionalContext"]) - addon  # T-2589: the repo note and recap, capped apart
     if pl.get("source") in (None, "startup", "resume", "fork") and (name := _session_title(sid, sd)):
         out["sessionTitle"] = name  # T-0781
@@ -1358,13 +1362,32 @@ def session_start(pl):
     res = {"hookSpecificOutput": out, "terminalSequence": _title_seq(sd)}
     try:
         # T-1472: the user too, with the whole note (review: a busy queue left the model only the one-line form and the user
-        # got nothing, so the user's channel never depends on the room). The record below keeps only a full note as told,
-        # so the next start names the model the full note when it got the short form.
-        news = "\n\n".join(filter(None, [_whats_new_note(headless=_headless()), repo_note]))
+        # got nothing, so the user's channel never depends on the room). The user's record is kept whatever form the model
+        # got; the model's record keeps only a full note, so the next start names the model the full note after a short form.
+        news = "\n\n".join(filter(None, [_whats_new_note(headless=_headless()), user_note]))
         if news:
             res["systemMessage"] = news
     except Exception:
         log_error("SessionStart", _tb())
+    # the records of what was told, written once the reply holds them: a failure above is told again, never missed
+    told = {}
+    if user_digest is not None and user_note in res.get("systemMessage", ""):
+        told["repo_config"] = user_digest
+    if repo_digest is not None and told_full:
+        # T-6342: only the full note is recorded as told to the model. The one-line form is not: the next start with the
+        # same config names it again, so the model never holds a short form as if it were the note (a full note that fits is kept)
+        told["repo_model_config"] = repo_digest
+    if told:
+        try:  # T-6342: a busy lock here is contention, not a failure
+            with contextlib.ExitStack() as held:
+                _lock_retry(held, p.dir)
+                meta = c.read_meta(p)
+                meta.update(told)
+                c.write_meta(p, meta)
+        except c.LockTimeout as e:  # counted like the other hooks' busy locks; the note is told again at the next start
+            _lock_busy("SessionStart", e)
+        except Exception:  # a failed write never takes the reply with it: the note is told again at the next start
+            log_error("SessionStart", _tb())
     return res
 
 
@@ -2427,6 +2450,7 @@ def _queue_requests(p, sid, reqs):
 
 
 REQUEST_TEXT_CAP = 6000  # Claude Code saves a hook context over ~10 KB to a file and shows a 2 KB preview
+REQUEST_TEXT_MIN = 100  # bytes: a fragment shorter than this beside its marker reads as the whole request, so none is shown
 
 
 def _request_text(b, cap=REQUEST_TEXT_CAP):
@@ -2438,7 +2462,7 @@ def _request_text(b, cap=REQUEST_TEXT_CAP):
         return text
     rest = f"\n… (the rest: sampo task show {b.id})"
     body = text.encode("utf-8", "replace")[:max(0, cap - _size(rest))].decode("utf-8", "ignore")
-    return body + rest if body.strip() else ""
+    return body + rest if body.strip() and _size(body) >= REQUEST_TEXT_MIN else ""
 
 
 def _next_request(p, sid, queued):
@@ -2481,10 +2505,11 @@ def _requests_note(p, sid, cap=REQUEST_TEXT_CAP):
     head, rest = left[0], left[1:]
     lead = ("The request being worked, word for word (a compaction summary keeps its name and drops its rules: follow "
             "this, not the summary):\n\n")
-    tag = f"### {head.id} ({head.status}) {head.title}\n"
-    if _size(lead) + _size(tag) > cap:  # T-6342 review: a small room keeps the id and a short lead, never a note over the cap
+    whole_tag = f"### {head.id} ({head.status}) {head.title}\n"
+    if _size(lead) + _size(whole_tag) > cap:  # T-6342 review: a small room keeps the id and a short lead, never a note over the cap
         lead = "The request being worked, word for word (follow it, not the summary):\n\n"
-    tag = _fit_bytes(tag, max(0, cap - _size(lead)))
+    pointer = f"(its words: sampo task show {head.id})\n"  # the room it takes is kept for the case where no words fit
+    tag = _fit_bytes(whole_tag, max(0, cap - _size(lead) - _size(pointer)))
     more = ("\n\nStill open after it, in order (sampo focus ID prints each one's text): "
             + "; ".join(f"{b.id} {b.title}" for b in rest)) if rest else ""
     # T-6342: the cap holds the whole note in bytes: the rest's list keeps at most half of it (its head stays readable),
@@ -2493,7 +2518,15 @@ def _requests_note(p, sid, cap=REQUEST_TEXT_CAP):
     text = _request_text(head, max(0, cap - _size(lead) - _size(tag) - _size(more)))
     if not text:  # T-6342 review: no room for the request's words, so the note does not claim to carry them word for word
         lead = "The request being worked (follow it, not the summary):\n\n"
+        tag = _fit_bytes(whole_tag, max(0, cap - _size(lead) - _size(pointer)))  # the title gets the room the shorter lead leaves
         text = _request_text(head, max(0, cap - _size(lead) - _size(tag) - _size(more)))
+    if not text:  # no room for any words: the note names where they are, so the request is never left unpointed
+        text = pointer
+        if _size(lead + tag + text) > cap:  # the lead and the title give way: the pointer alone is the note
+            lead, tag = "", ""
+        if _size(text) > cap:  # too small for even the pointer: no note, rather than one cut mid-id
+            return None
+        more = _fit_bytes(more, max(0, cap - _size(lead) - _size(tag) - _size(text)))  # the rest's list gives way to it
     return _fit_bytes(lead + tag + text + more, cap)  # the cap holds in every case: the caller's room is never overrun
 
 

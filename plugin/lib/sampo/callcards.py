@@ -719,9 +719,22 @@ def _deck_seen_path():
     return os.path.join(c.state_dir(), "callcards", "deck-seen.json")
 
 
-def _deck_tail(found):
+_HELD = []  # T-6342 review: the deck a held start line announced; stored only once settle_deck says its line was placed
+
+
+def settle_deck(placed):
+    """T-6342 review: a held start line (start_line hold=True) stores the deck it announced only when the context kept
+    the line (placed); a line the core's budget dropped leaves its news for the next start that carries one."""
+    if placed:
+        for names in _HELD:
+            _store_deck(names)
+    _HELD[:] = []
+
+
+def _deck_tail(found, hold=False):
     """T-5611: the names of the deck's cards the session start has not yet said, once per deck change: "" when the deck
-    is as last seen (or never seen: the first start stores it silently). Stores the deck it saw, so the tail comes once."""
+    is as last seen (or never seen: the first start stores it silently). Stores the deck it saw, so the tail comes once;
+    a held one (hold) waits for settle_deck."""
     names = sorted(found)
     try:
         with open(_deck_seen_path()) as f:
@@ -729,7 +742,10 @@ def _deck_tail(found):
     except (OSError, ValueError, AttributeError):
         seen = None
     if not isinstance(seen, list) or seen != names:
-        _store_deck(names)
+        if hold:
+            _HELD[:] = [names]
+        else:
+            _store_deck(names)
     if not isinstance(seen, list) or seen == names:
         return ""
     fresh = [n for n in names if n not in seen]
@@ -771,10 +787,11 @@ def _shortlist(root, found):
     return out
 
 
-def start_line(root, new=False, short=False):
+def start_line(root, new=False, hold=False, short=False):
     """T-5611: the 'Cards:' line a session's start (new=True) or a subagent's start (new=False) carries, CARDS_LINE
     characters or fewer: the cards whose files match this repo, at most CARDS_LINE_N, best first, each with its purpose.
     new=True also appends the 'new in your deck' tail once per deck change; a subagent's start leaves that memo alone.
+    hold=True leaves the memo to settle_deck, once the caller knows the line was placed (T-6342 review).
     short=True (T-8892, a compaction's start: the startup already said the purposes and recorded the offer): the names
     and where their purposes are, no tail, no offer recorded.
     "" when no card fits this repo (the memo does not move then, so no news is held back)."""
@@ -786,7 +803,7 @@ def start_line(root, new=False, short=False):
         return ""  # no card fits: the deck memo stays, so the next start that carries a line still says what is new
     if short:
         return c.fit("Cards: " + ", ".join(cd["name"] for _, cd in shortlist) + " (sampo card show NAME)", CARDS_LINE)
-    tail = _deck_tail(found) if new else ""
+    tail = _deck_tail(found, hold) if new else ""
     record_offers([cd["name"] for _, cd in shortlist], "session" if new else "subagent")  # T-5614: offered
     body = "Cards: " + "; ".join(f"{cd['name']} ({_brief(cd)})" for _, cd in shortlist)
     if not tail:

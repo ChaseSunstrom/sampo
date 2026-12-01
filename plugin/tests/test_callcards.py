@@ -2671,6 +2671,22 @@ class DeckTail(Base):
             got = callcards.start_line("/repo", new=True)
         self.assertIn("new in your deck: whisper-text", got, "the change is news: the start that carries a line says it")
 
+    def test_a_held_start_line_the_context_dropped_leaves_the_deck_news_for_the_next_start(self):  # T-6342 review
+        one = {"shout-text": self.card("shout-text")}
+        both = dict(one, **{"whisper-text": self.card("whisper-text")})
+        shortlist = lambda found: [(1, found[n]) for n in sorted(found)]  # noqa: E731
+        with mock.patch.object(callcards, "cards", side_effect=lambda root=None: (one, [])), \
+                mock.patch.object(callcards, "_shortlist", side_effect=lambda root, found: shortlist(one)):
+            callcards.start_line("/repo", new=True)  # the deck as the session first saw it
+        with mock.patch.object(callcards, "cards", side_effect=lambda root=None: (both, [])), \
+                mock.patch.object(callcards, "_shortlist", side_effect=lambda root, found: shortlist(both)):
+            self.assertIn("new in your deck: whisper-text", callcards.start_line("/repo", new=True, hold=True))
+            callcards.settle_deck(False)  # the core left no room: the line was not placed
+            again = callcards.start_line("/repo", new=True, hold=True)
+            self.assertIn("new in your deck: whisper-text", again, "a line the context dropped is news still")
+            callcards.settle_deck(True)  # placed: the news is said once
+            self.assertNotIn("new in your deck", callcards.start_line("/repo", new=True), "said once, then stored")
+
 
 class Value(Base):
     """T-5615: `sampo card value` ranks cards by whether their result ended the question: of a card's calls in the
