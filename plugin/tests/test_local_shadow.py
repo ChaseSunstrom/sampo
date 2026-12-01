@@ -32,8 +32,8 @@ class ShadowSkip(unittest.TestCase):
     def test_a_busy_local_server_is_skipped_and_never_queued(self):
         self.assertEqual(shadow.skip_reason("S", self.VERIFY, server="busy"), "skipped: busy")
 
-    def test_an_absent_local_server_is_skipped(self):
-        self.assertEqual(shadow.skip_reason("S", self.VERIFY, server="absent"), "skipped: absent")
+    def test_an_absent_local_server_is_no_shadow_model(self):  # T-8197: no server answered = no shadow model, no tree
+        self.assertEqual(shadow.skip_reason("S", self.VERIFY, server="absent"), "no shadow model")
 
     def test_the_child_runs_niced_and_under_a_deadline(self):
         argv = shadow.argv("T-1", "/usr/bin/python3", "/plugin")
@@ -325,6 +325,9 @@ class ShadowGrade(unittest.TestCase):
         self.assertEqual(shadow.test_modules("grep x"), [])
 
 
+RAN = {"tokens": 4000, "model": {"family": "qwen", "size": "27b"}}  # a row that really ran (T-8197 Dud rule)
+
+
 class Record(unittest.TestCase):
     def test_the_model_is_recorded_as_family_and_size_only(self):
         self.assertEqual(shadow.model_label("qwen3:27b-instruct-q4"), {"family": "qwen", "size": "27b"})
@@ -356,16 +359,16 @@ class Record(unittest.TestCase):
         self.assertNotIn("qwen3", str(d))  # the model's own name never reaches the event
 
     def test_the_weekly_rollup_lists_the_classes_a_local_model_matches_claude_on(self):
-        rows = [{"class": "S/feature", "tests_pass": True, "claude_pass": True, "graded": True}] * 5 + \
-               [{"class": "S/bug", "tests_pass": False, "claude_pass": True, "graded": True}] * 5  # graded: the grade wrote the verdict (T-7026)
+        rows = [{"class": "S/feature", "tests_pass": True, "claude_pass": True, "graded": True, **RAN}] * 5 + \
+               [{"class": "S/bug", "tests_pass": False, "claude_pass": True, "graded": True, **RAN}] * 5  # graded: the grade wrote the verdict (T-7026)
         r = shadow.rollup(rows)
         self.assertEqual(r["S/feature"]["matched"], 5)
         self.assertEqual(r["S/bug"]["matched"], 0)
         self.assertEqual(shadow.matches(rows), ["S/feature"])
 
     def test_a_row_without_a_measured_claude_verdict_is_no_match_figure(self):
-        rows = [{"class": "S/feature", "tests_pass": True, "claude_pass": None}] * 5 + \
-               [{"class": "S/feature", "tests_pass": False, "claude_pass": True, "graded": True}] * 5
+        rows = [{"class": "S/feature", "tests_pass": True, "claude_pass": None, **RAN}] * 5 + \
+               [{"class": "S/feature", "tests_pass": False, "claude_pass": True, "graded": True, **RAN}] * 5
         r = shadow.rollup(rows)
         self.assertEqual(r["S/feature"]["n"], 5)  # the unmeasured rows never count as agreeing with Claude
         self.assertEqual(r["S/feature"]["matched"], 0)
@@ -376,9 +379,9 @@ class Record(unittest.TestCase):
         self.assertEqual(shadow.matches(rows), [])
 
     def test_the_rollup_counts_failures_and_reworks_with_their_causes(self):
-        rows = [{"class": "S/feature", "tests_pass": False, "claude_pass": True, "graded": True, "why": "timeout", "review": "changes needed"},
-                {"class": "S/feature", "tests_pass": False, "claude_pass": True, "graded": True, "why": "", "review": "ok"},
-                {"class": "S/feature", "tests_pass": True, "claude_pass": True, "graded": True, "why": "", "review": "changes needed"}]
+        rows = [{"class": "S/feature", "tests_pass": False, "claude_pass": True, "graded": True, "why": "timeout", "review": "changes needed", **RAN},
+                {"class": "S/feature", "tests_pass": False, "claude_pass": True, "graded": True, "why": "", "review": "ok", **RAN},
+                {"class": "S/feature", "tests_pass": True, "claude_pass": True, "graded": True, "why": "", "review": "changes needed", **RAN}]
         s = shadow.rollup(rows)["S/feature"]
         self.assertEqual(s["failed"], 2)
         self.assertEqual(s["reworked"], 2)
@@ -391,16 +394,16 @@ class Record(unittest.TestCase):
         self.assertFalse(d["graded"])
 
     def test_the_weekly_rollup_keys_each_week_apart(self):
-        rows = [{"class": "S/feature", "tests_pass": True, "claude_pass": True, "graded": True, "week": "2026-W47"}] * 5 + \
-               [{"class": "S/feature", "tests_pass": False, "claude_pass": True, "graded": True, "week": "2026-W48"}] * 5
+        rows = [{"class": "S/feature", "tests_pass": True, "claude_pass": True, "graded": True, "week": "2026-W47", **RAN}] * 5 + \
+               [{"class": "S/feature", "tests_pass": False, "claude_pass": True, "graded": True, "week": "2026-W48", **RAN}] * 5
         w = shadow.weekly(rows)
         self.assertEqual(list(w), ["2026-W47", "2026-W48"])
         self.assertEqual(w["2026-W47"]["S/feature"]["rate"], 1.0)
         self.assertEqual(w["2026-W48"]["S/feature"]["rate"], 0.0)
 
     def test_the_weekly_rollup_says_which_classes_match_in_each_week(self):
-        good = [{"class": "S/feature", "tests_pass": True, "claude_pass": True, "graded": True, "week": "2026-W47"}] * 5
-        bad = [{"class": "S/feature", "tests_pass": False, "claude_pass": True, "graded": True, "week": "2026-W48"}] * 5
+        good = [{"class": "S/feature", "tests_pass": True, "claude_pass": True, "graded": True, "week": "2026-W47", **RAN}] * 5
+        bad = [{"class": "S/feature", "tests_pass": False, "claude_pass": True, "graded": True, "week": "2026-W48", **RAN}] * 5
         w = shadow.weekly(good + bad)
         self.assertTrue(w["2026-W47"]["S/feature"]["match"])
         self.assertFalse(w["2026-W48"]["S/feature"]["match"])
@@ -408,15 +411,15 @@ class Record(unittest.TestCase):
     def test_the_shadow_text_with_no_rows_is_one_sentence_and_with_rows_lists_each_model(self):
         from sampo import cost
         self.assertIn("No shadow build has finished yet", cost.shadow_text({"rows": 0, "per_model": {}, "weekly": {}, "matches": []}))
-        rows = [{"class": "S/FEATURE", "tests_pass": True, "claude_pass": True, "graded": True, "model": {"family": "qwen", "size": "27b"}}]
+        rows = [{"class": "S/FEATURE", "tests_pass": True, "claude_pass": True, "graded": True, **RAN}]
         text = cost.shadow_text({"rows": 1, "per_model": shadow.per_model(rows), "weekly": {}, "matches": []})
         self.assertIn("qwen 27b", text)
         self.assertNotIn("landed 0", text)  # a shadow is never merged: no row prints a landed figure
         self.assertIn("matches Claude (5+ builds, 80%+ agree): none yet", text)
 
     def test_a_27b_row_and_an_8b_row_never_pool(self):
-        rows = [{"class": "S/feature", "tests_pass": True, "claude_pass": True, "graded": True, "model": {"family": "qwen", "size": "27b"}}] * 5 \
-            + [{"class": "S/feature", "tests_pass": False, "claude_pass": True, "graded": True, "model": {"family": "llama", "size": "8b"}}] * 5
+        rows = [{"class": "S/feature", "tests_pass": True, "claude_pass": True, "graded": True, **RAN}] * 5 \
+            + [{"class": "S/feature", "tests_pass": False, "claude_pass": True, "graded": True, "tokens": 4000, "model": {"family": "llama", "size": "8b"}}] * 5
         pm = shadow.per_model(rows)
         self.assertEqual(pm["qwen 27b"]["S/feature"]["rate"], 1.0)
         self.assertEqual(pm["llama 8b"]["S/feature"]["rate"], 0.0)
@@ -612,16 +615,17 @@ class WatchProbe(unittest.TestCase):
         from types import SimpleNamespace
         from unittest import mock
         b = SimpleNamespace(id="T-1", tier="S", type="FEATURE")
+        gone = {"who": None, "url": None, "key_env": None, "loopback": False, "state": "none"}
         with mock.patch.object(shadow, "served_model", return_value=""), \
-                mock.patch.object(shadow, "server_state", return_value="absent") as ss, \
+                mock.patch.object(shadow, "pick", return_value=gone) as ss, \
                 mock.patch.object(shadow, "run", wraps=shadow.run) as rn, \
                 mock.patch.object(shadow, "grade", side_effect=AssertionError("not graded")), \
                 mock.patch.object(shadow.c, "log_event") as ev:
             shadow._watch("P", b, "/main", "abc", "python3 plugin/tests/run.py test_local_shadow -k Record")
         ss.assert_called_once_with()
-        self.assertEqual(rn.call_args.args[4], "absent")
+        self.assertEqual(rn.call_args.args[4], "none")
         ev.assert_called_once_with("P", "local_build_skipped", task="T-1",
-                                   data={"reason": "skipped: absent", "class": "S/FEATURE"})
+                                   data={"reason": "no shadow model", "class": "S/FEATURE"})
 
     def test_a_graded_build_drops_its_worktree_and_its_temp_home_together(self):  # T-7834 review: the finally that drops the home had no test
         from types import SimpleNamespace
@@ -629,7 +633,8 @@ class WatchProbe(unittest.TestCase):
         b = SimpleNamespace(id="T-1", tier="S", type="FEATURE")
         proc = SimpleNamespace(worktree="/tmp/shadow-T-1/wt", home="/tmp/shadow-home-T-1")
         with mock.patch.object(shadow, "served_model", return_value="m"), \
-                mock.patch.object(shadow, "server_state", return_value="idle"), \
+                mock.patch.object(shadow, "pick", return_value={"who": "jarvis", "url": "https://lan.example/v1",
+                                                                "key_env": None, "loopback": False, "state": "idle"}), \
                 mock.patch.object(shadow, "run", return_value=(proc, None)), \
                 mock.patch.object(shadow, "_reap_group"), \
                 mock.patch.object(shadow, "grade", return_value=(True, "")), \
@@ -677,6 +682,388 @@ class ShadowLeftovers(unittest.TestCase):
         shadow._clear_tests(wt)
         self.assertTrue(os.path.exists(os.path.join(outside, "keep.py")))
         self.assertFalse(os.path.exists(os.path.join(wt, "plugin", "tests")))
+
+
+def _project_fixture(root, state, meta_extra=None):
+    """A Sampo project in a fake install: its meta (path = root, with trust and standing keys), one brief per id."""
+    import json
+    slug = "proj-test01"
+    pdir = os.path.join(state, "projects", slug)
+    os.makedirs(os.path.join(pdir, "tasks"))
+    os.makedirs(root, exist_ok=True)
+    meta = {"path": root, "slug": slug, "autonomy": "full", "trust": {"on": True, "secret": "SECRET-TRUST"},  # pragma: allowlist secret
+            "standing": {"core": "SECRET-STANDING"}}
+    meta.update(meta_extra or {})
+    with open(os.path.join(pdir, "meta.json"), "w") as fh:
+        json.dump(meta, fh)
+    for name in ("T-0001-first.md", "T-0002-second.md"):
+        with open(os.path.join(pdir, "tasks", name), "w") as fh:
+            fh.write(f"# {name}\n")
+    return slug, pdir
+
+
+class Seed(unittest.TestCase):
+    """T-7981: the child's temp HOME holds copies (never links) of its project's meta and its one brief, so `sampo code
+    --task ID` finds the task there; the trust and standing keys never reach the child."""
+
+    def setUp(self):
+        from unittest import mock
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.root = os.path.join(self.tmp, "project")
+        self.state = os.path.join(self.tmp, "install", "state")
+        self.home = os.path.join(self.tmp, "child-home")
+        os.makedirs(self.home)
+        self.slug, self.pdir = _project_fixture(self.root, self.state)
+        patch = mock.patch.dict(os.environ, {"FOREMAN_STATE": self.state})
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def test_seed_copies_the_project_and_its_one_brief_so_the_child_finds_its_task(self):
+        from unittest import mock
+        self.assertTrue(shadow._seed(self.home, self.root, "T-0001"))
+        child_state = os.path.join(self.home, ".claude", "foreman", "state")
+        seeded = os.path.join(child_state, "projects", self.slug)
+        self.assertEqual(sorted(os.listdir(os.path.join(seeded, "tasks"))), ["T-0001-first.md"])
+        for rel in ("meta.json", os.path.join("tasks", "T-0001-first.md")):
+            copy = os.path.join(seeded, rel)
+            source = os.path.join(self.pdir, rel)
+            self.assertFalse(os.path.islink(copy), copy)
+            self.assertNotEqual(os.stat(copy).st_ino, os.stat(source).st_ino, "a copy, not a hard link")
+        with mock.patch.dict(os.environ, {"HOME": self.home}):
+            os.environ.pop("FOREMAN_STATE", None)
+            os.environ.pop("FOREMAN_HOME", None)
+            found = shadow.c.find_project(self.root)
+        self.assertIsNotNone(found, "the child's sampo finds its project under its temp home")
+        self.assertEqual(found.slug, self.slug)
+        self.assertTrue(os.path.isfile(os.path.join(found.dir, "tasks", "T-0001-first.md")))
+
+    def test_a_secret_key_of_the_project_meta_is_never_seeded(self):
+        self.assertTrue(shadow._seed(self.home, self.root, "T-0001"))
+        seeded = os.path.join(self.home, ".claude", "foreman", "state", "projects", self.slug, "meta.json")
+        with open(seeded, encoding="utf-8") as fh:
+            text = fh.read()
+        self.assertNotIn("SECRET-TRUST", text)
+        self.assertNotIn("SECRET-STANDING", text)
+        self.assertNotIn('"trust"', text)
+        self.assertNotIn('"standing"', text)
+        self.assertIn(self.root, text, "the project's own path is kept")
+
+    def test_no_project_seeds_nothing_and_makes_no_state(self):
+        self.assertFalse(shadow._seed(self.home, os.path.join(self.tmp, "nowhere"), "T-0001"))
+        self.assertFalse(os.path.exists(os.path.join(self.home, ".claude")))
+
+    def test_the_run_seeds_the_child_home_before_the_child_starts(self):
+        from unittest import mock
+        with mock.patch.object(shadow, "throwaway", return_value="/tmp/shadow-T-1/wt"), \
+                mock.patch.object(shadow, "_git_identity", return_value={}), \
+                mock.patch.object(shadow.subprocess, "Popen") as popen, \
+                mock.patch.object(shadow.tempfile, "mkdtemp", return_value=self.home):
+            proc, reason = shadow.run("T-0001", self.root, "S", "python3 plugin/tests/run.py test_local_shadow -k Seed", "idle")
+        self.assertIsNone(reason)
+        self.assertTrue(os.path.isfile(os.path.join(self.home, ".claude", "foreman", "state", "projects", self.slug,
+                                                    "tasks", "T-0001-first.md")))
+        self.assertNotIn("FOREMAN_STATE", popen.call_args.kwargs["env"])
+
+
+class Pick(unittest.TestCase):
+    """T-8197: the user's own LAN servers are tried first, loopback only while local models are on, and no shadow runs
+    when none answers (skip reason 'no shadow model', no tree, no test run)."""
+    VERIFY = "python3 plugin/tests/run.py test_local_shadow -k Pick"
+    LAN = [("jarvis", "http://lan.example/llm/v1", None)]
+    LOOP = ["http://127.0.0.1:11434/v1"]
+
+    def test_the_lan_server_is_probed_first_and_loopback_not_at_all_when_it_answers(self):
+        seen = []
+
+        def probe(url):
+            seen.append(url)
+            return "idle"
+        got = shadow.pick(lan=self.LAN, loopback=self.LOOP, local_on=True, probe=probe)
+        self.assertEqual((got["who"], got["state"], got["url"]), ("jarvis", "idle", "http://lan.example/llm/v1"))
+        self.assertEqual(seen, ["http://lan.example/llm/v1"])
+
+    def test_loopback_answers_when_no_lan_server_does(self):
+        probes = {"http://lan.example/llm/v1": "absent", "http://127.0.0.1:11434/v1": "idle"}
+        got = shadow.pick(lan=self.LAN, loopback=self.LOOP, local_on=True, probe=lambda u: probes[u])
+        self.assertEqual((got["who"], got["state"]), (shadow.LOCAL_MODEL, "idle"))
+        self.assertEqual(got["url"], "http://127.0.0.1:11434/v1")
+
+    def test_loopback_is_never_probed_while_local_models_are_off(self):
+        probes = []
+        got = shadow.pick(lan=[], loopback=self.LOOP, local_on=False,
+                          probe=lambda u: probes.append(u) or "idle")
+        self.assertEqual(probes, [])
+        self.assertEqual(got["state"], "none")
+
+    def test_none_answering_is_no_shadow_model_and_no_tree_or_test_run(self):
+        from unittest import mock
+        got = shadow.pick(lan=self.LAN, loopback=self.LOOP, local_on=True, probe=lambda u: "absent")
+        self.assertEqual(got["state"], "none")
+        self.assertEqual(shadow.skip_reason("S", self.VERIFY, got["state"]), "no shadow model")
+        with mock.patch.object(shadow, "throwaway", side_effect=AssertionError("no tree")), \
+                mock.patch.object(shadow.subprocess, "Popen", side_effect=AssertionError("no test run")):
+            self.assertEqual(shadow.run("T-1", "/lane", "S", self.VERIFY, got["state"]), (None, "no shadow model"))
+
+    def test_a_server_up_but_busy_is_busy_not_no_model(self):
+        got = shadow.pick(lan=self.LAN, loopback=[], local_on=True, probe=lambda u: "busy")
+        self.assertEqual(got["state"], "busy")
+        self.assertEqual(shadow.skip_reason("S", self.VERIFY, got["state"]), "skipped: busy")
+
+    def test_a_keyed_lan_server_is_probed_with_its_key_so_an_auth_refusal_is_not_busy(self):
+        from unittest import mock
+        from sampo import models
+        seen = []
+        with mock.patch.object(models, "secret", return_value="k1"):
+            got = shadow.pick(lan=[("jarvis", "https://lan.example/v1", "LLM_API_KEY")], loopback=[], local_on=True,
+                              probe=lambda u, key=None: seen.append(key) or "idle")
+        self.assertEqual(seen, ["k1"])
+        self.assertEqual(got["state"], "idle")
+
+    def test_a_keyed_lan_server_with_no_key_set_is_skipped_and_never_probed(self):
+        from unittest import mock
+        from sampo import models
+        probes = []
+        with mock.patch.object(models, "secret", return_value=""):
+            got = shadow.pick(lan=[("jarvis", "http://lan.example/v1", "LLM_API_KEY")], loopback=[], local_on=True,
+                              probe=lambda u, key=None: probes.append(u) or "idle")
+        self.assertEqual(probes, [])
+        self.assertEqual(got["state"], "none")
+
+    def test_the_probe_sends_the_key_as_a_bearer_header(self):
+        from unittest import mock
+        import urllib.request
+        opener = mock.Mock()
+        with mock.patch.object(shadow, "_OPEN", opener):
+            self.assertEqual(shadow.probe_state("http://lan.example/v1", "k1"), "idle")
+        req = opener.open.call_args.args[0]
+        self.assertIsInstance(req, urllib.request.Request)
+        self.assertEqual(req.get_header("Authorization"), "Bearer k1")
+
+    def test_the_probe_never_follows_a_redirect_with_the_key(self):
+        import urllib.request
+        import urllib.error
+        from http.server import BaseHTTPRequestHandler, HTTPServer
+        import threading
+        seen = []
+
+        class Redirect(BaseHTTPRequestHandler):
+            def do_GET(self):
+                seen.append(self.headers.get("Authorization"))
+                self.send_response(302)
+                self.send_header("Location", "http://127.0.0.1:9/elsewhere")
+                self.end_headers()
+
+            def log_message(self, *a):
+                pass
+
+        srv = HTTPServer(("127.0.0.1", 0), Redirect)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        try:
+            url = f"http://127.0.0.1:{srv.server_address[1]}/v1"
+            self.assertEqual(shadow.probe_state(url, "k1"), "busy")  # the 302 is the answer, not followed
+        finally:
+            srv.shutdown()
+            srv.server_close()
+        self.assertEqual(seen, ["Bearer k1"])
+
+    def test_an_own_server_on_any_loopback_spelling_is_not_a_lan_server(self):
+        profs = [{"name": "a", "base_url": "http://127.0.0.2:8000/v1", "own": True},
+                 {"name": "b", "base_url": "http://0.0.0.0:8000/v1", "own": True},
+                 {"name": "c", "base_url": "http://192.168.1.9:8000/v1", "own": True}]
+        self.assertEqual([n for n, _, _ in shadow.lan_servers(profs)], ["c"])
+
+    def test_a_lan_name_that_resolves_to_this_machine_is_not_probed_while_local_models_are_off(self):  # T-8500 review
+        from unittest import mock
+        from sampo import models
+        probed = []
+        lan = [("ollama.home", "http://ollama.home:11434/v1", None)]
+        with mock.patch.object(models, "_names_loopback", return_value=True):
+            got = shadow.pick(lan=lan, loopback=[], local_on=False, probe=lambda u, k=None: probed.append(u) or "idle")
+        self.assertEqual((got["who"], got["state"], probed), (None, "none", []))
+
+    def test_a_lan_name_that_is_this_machine_is_loopback_when_local_models_are_on(self):  # T-8500 review: it takes the duty share
+        from unittest import mock
+        from sampo import models
+        lan = [("jarvis", "http://jarvis:8080/v1", None)]
+        with mock.patch.object(models, "_names_loopback", return_value=True):
+            got = shadow.pick(lan=lan, loopback=[], local_on=True, probe=lambda u, k=None: "idle")
+        self.assertEqual((got["who"], got["loopback"]), ("jarvis", True))
+
+    def test_the_served_model_asks_only_the_urls_it_is_given(self):  # T-8500 review: no fallback to the loopback ports
+        calls = []
+        self.assertEqual(shadow.served_model([], opener=lambda *a, **k: calls.append(a)), "")
+        self.assertEqual(calls, [])
+
+    def test_a_keyed_lan_server_on_plain_http_is_never_probed_with_its_key(self):
+        from unittest import mock
+        from sampo import models
+        probes = []
+        with mock.patch.object(models, "secret", return_value="k1"):
+            got = shadow.pick(lan=[("jarvis", "http://192.168.1.50:8000/v1", "LLM_API_KEY")], loopback=[], local_on=True,
+                              probe=lambda u, key=None: probes.append((u, key)) or "idle")
+        self.assertEqual(probes, [])  # the key never goes over plain http to a LAN host
+        self.assertEqual(got["state"], "none")
+
+    def test_the_watcher_never_switches_the_kind_of_server_launch_picked(self):
+        from unittest import mock
+        import types
+        b = types.SimpleNamespace(id="T-1", tier="S", type="feature")
+        skipped = []
+        loop = {"who": shadow.LOCAL_MODEL, "url": "http://127.0.0.1:11434/v1", "key_env": None, "loopback": True, "state": "idle"}
+        with mock.patch.object(shadow, "pick", return_value=loop), \
+                mock.patch.object(shadow, "skip_log", side_effect=lambda p, b, why: skipped.append(why)), \
+                mock.patch.object(shadow, "run", side_effect=AssertionError("no build on a server launch did not pick")):
+            shadow._watch_build(None, b, "/main", "tip", self.VERIFY, 600.0, 0.0, loop=False)
+        self.assertEqual(skipped, ["skipped: server changed since launch"])
+
+    def test_a_child_that_fails_before_its_watcher_closes_the_duty_record_it_inherited(self):
+        from unittest import mock
+        import types
+        b = types.SimpleNamespace(id="T-1", tier="S", type="feature", verify_cmds=lambda: [("", self.VERIFY)])
+        closed = []
+        loop = {"who": shadow.LOCAL_MODEL, "url": "http://127.0.0.1:11434/v1", "key_env": None, "loopback": True, "state": "idle"}
+        with mock.patch.object(shadow, "pick", return_value=loop), \
+                mock.patch.object(shadow, "_duty_claim", return_value=(600.0, "", 123.0)), \
+                mock.patch.object(shadow, "_duty_close", side_effect=lambda s, n: closed.append(s)), \
+                mock.patch.object(shadow.os, "fork", return_value=0), \
+                mock.patch.object(shadow.os, "setsid", side_effect=RuntimeError("no session")), \
+                mock.patch.object(shadow.os, "_exit", side_effect=SystemExit(0)):
+            with self.assertRaises(SystemExit):
+                shadow.launch(None, b, "/main", "tip")
+        self.assertEqual(closed, [123.0])
+
+    def test_the_own_servers_are_read_from_the_profiles_with_their_key_name(self):
+        from unittest import mock
+        from sampo import models
+        profs = [{"name": "jarvis", "base_url": "https://lan.example/v1", "own": True, "key_env": "LLM_API_KEY"},
+                 {"name": "home", "base_url": "http://192.168.1.9:8000/v1", "own": True, "key_env": None},
+                 {"name": "ollama", "base_url": "http://127.0.0.1:11434/v1", "own": True, "key_env": None},
+                 {"name": "cloud", "base_url": "https://api.example.com/v1", "key_env": "CLOUD_KEY"}]
+        with mock.patch.object(models, "profiles", return_value=profs):
+            self.assertEqual(shadow.lan_servers(), [("jarvis", "https://lan.example/v1", "LLM_API_KEY"),
+                                                    ("home", "http://192.168.1.9:8000/v1", None)])
+
+
+class Dud(unittest.TestCase):
+    """T-8197: a row with 0 tokens or no model is a build that never ran: it is counted as not run, never as matched."""
+
+    def row(self, tests_pass, claude_pass, tokens=0, family="qwen"):
+        model = {"family": family, "size": "27b"} if family else {}
+        return {"class": "S/FEATURE", "tests_pass": tests_pass, "claude_pass": claude_pass, "graded": True,
+                "tokens": tokens, "model": model}
+
+    def test_zero_token_rows_agreeing_on_empty_diffs_are_not_a_match(self):
+        rows = [self.row(False, False) for _ in range(6)]
+        self.assertEqual(shadow.rollup(rows), {})
+        self.assertEqual(shadow.matches(rows), [])
+        self.assertEqual(shadow.not_run(rows), 6)
+
+    def test_a_row_with_no_model_is_not_run(self):
+        rows = [self.row(True, True, tokens=900, family=""), self.row(True, True, tokens=900)]
+        self.assertEqual(shadow.rollup(rows)["S/FEATURE"]["n"], 1)
+        self.assertEqual(shadow.not_run(rows), 1)
+
+    def test_only_the_rows_that_ran_count_toward_the_rate(self):
+        rows = [self.row(False, False) for _ in range(5)] + [self.row(True, True, tokens=4000)]
+        cls = shadow.rollup(rows)["S/FEATURE"]
+        self.assertEqual((cls["n"], cls["matched"], cls["rate"]), (1, 1, 1.0))
+        self.assertEqual(shadow.not_run(rows), 5)
+
+
+class Duty(unittest.TestCase):
+    """T-8197: loopback shadows run one at a time and at most DUTY_SHARE of any DUTY_WINDOW_S; a start gets only the
+    time left under that share, so the child's timeout is that budget."""
+    NOW = 1_000_000.0
+
+    def test_an_open_record_stamped_in_the_future_is_not_a_live_run(self):
+        now = 10000.0
+        budget, why = shadow.duty_budget(now, rows=[(now + 3600, None)])  # a clock stepped back: no run is in flight
+        self.assertEqual(why, "")
+        self.assertGreater(budget, 0)
+
+    def test_a_loopback_that_ran_half_the_window_is_capped_out(self):
+        budget, reason = shadow.duty_budget(now=self.NOW, rows=[(self.NOW - 600, self.NOW - 300)])
+        self.assertEqual((budget, reason), (0.0, "skipped: duty cap"))
+
+    def test_the_budget_is_the_time_left_under_the_share_in_the_window(self):
+        budget, reason = shadow.duty_budget(now=self.NOW, rows=[(self.NOW - 500, self.NOW - 400)])  # 100 s of busy
+        self.assertEqual((budget, reason), (200.0, ""))
+
+    def test_time_outside_the_window_does_not_count(self):
+        budget, reason = shadow.duty_budget(now=self.NOW, rows=[(self.NOW - 900, self.NOW - 800)])
+        self.assertEqual((budget, reason), (shadow.DUTY_SHARE * shadow.DUTY_WINDOW_S, ""))
+
+    def test_one_loopback_at_a_time(self):
+        budget, reason = shadow.duty_budget(now=self.NOW, rows=[(self.NOW - 10, None)])
+        self.assertEqual((budget, reason), (0.0, "skipped: one at a time"))
+
+    def test_an_open_record_past_its_deadline_is_stale_and_dropped(self):
+        budget, reason = shadow.duty_budget(now=self.NOW, rows=[(self.NOW - shadow.DUTY_STALE_S - 5, None)])
+        self.assertEqual(reason, "")
+        self.assertEqual(budget, shadow.DUTY_SHARE * shadow.DUTY_WINDOW_S)
+
+    def test_the_child_timeout_is_the_budget_never_more(self):
+        argv = shadow.argv("T-1", "/usr/bin/python3", "/plugin", deadline=200)
+        self.assertEqual(argv[:3], ["timeout", "200", "nice"])
+
+    def test_a_duty_record_opens_and_closes_in_the_state_folder(self):
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as state, mock.patch.object(shadow.c, "state_dir", return_value=state):
+            _, _, t0 = shadow._duty_claim(self.NOW)
+            self.assertEqual(shadow._duty_load(), [(self.NOW, None)])
+            shadow._duty_close(t0, self.NOW + 5)
+            self.assertEqual(shadow._duty_load(), [(self.NOW, self.NOW + 5)])
+
+    def test_duty_records_are_read_and_written_under_one_lock(self):
+        from unittest import mock
+        import fcntl
+        taken = []
+        real = fcntl.flock
+        with tempfile.TemporaryDirectory() as state, mock.patch.object(shadow.c, "state_dir", return_value=state), \
+                mock.patch.object(shadow.fcntl, "flock", side_effect=lambda fd, op: taken.append(op) or real(fd, op)):
+            shadow._duty_claim(self.NOW)
+            shadow._duty_close(self.NOW, self.NOW + 5)
+        self.assertEqual(taken, [fcntl.LOCK_EX, fcntl.LOCK_EX])  # one exclusive lock per read-modify-write
+
+    def test_the_budget_check_and_the_open_record_are_one_locked_step(self):  # T-8500 review: two launches must not both pass
+        from unittest import mock
+        import fcntl
+        taken, seen = [], []
+        real = fcntl.flock
+
+        real_budget = shadow.duty_budget
+
+        def budget(now, rows=None):
+            seen.append(len(taken))  # how many locks were taken when the budget is read
+            return real_budget(now, rows)
+
+        with tempfile.TemporaryDirectory() as state, mock.patch.object(shadow.c, "state_dir", return_value=state), \
+                mock.patch.object(shadow.fcntl, "flock", side_effect=lambda fd, op: taken.append(op) or real(fd, op)), \
+                mock.patch.object(shadow, "duty_budget", side_effect=budget):
+            shadow._duty_claim(self.NOW)
+        self.assertEqual(seen, [1])  # the budget is read while the lock is held
+        self.assertEqual(taken, [fcntl.LOCK_EX])  # and the open record is written under that same lock
+
+    def test_a_second_claim_while_one_runs_is_refused(self):
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as state, mock.patch.object(shadow.c, "state_dir", return_value=state):
+            budget, reason, t0 = shadow._duty_claim(self.NOW)
+            self.assertEqual((reason, t0), ("", self.NOW))
+            budget, reason, t1 = shadow._duty_claim(self.NOW + 1)
+            self.assertEqual((budget, reason, t1), (0.0, "skipped: one at a time", None))
+
+    def test_launch_skips_a_loopback_shadow_over_the_cap_and_forks_nothing(self):
+        from unittest import mock
+        lane = Launch().lane()
+        with mock.patch.object(shadow.c, "log_event") as ev, \
+                mock.patch.object(shadow, "pick", return_value={"who": shadow.LOCAL_MODEL, "url": None, "state": "idle",
+                                                                 "key_env": None, "loopback": True}), \
+                mock.patch.object(shadow, "_duty_claim", return_value=(0.0, "skipped: duty cap", None)), \
+                mock.patch.object(shadow.os, "fork", side_effect=AssertionError("no watcher")):
+            self.assertEqual(shadow.launch("P", lane, "/main", "abc"), "skipped: duty cap")
+        ev.assert_called_once_with("P", "local_build_skipped", task="T-1",
+                                   data={"reason": "skipped: duty cap", "class": "S/FEATURE"})
 
 
 if __name__ == "__main__":

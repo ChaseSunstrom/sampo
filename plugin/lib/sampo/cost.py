@@ -2376,7 +2376,7 @@ def _local_parity(p, args, cli):
     from sampo import shadow  # T-3117/T-4168: the shadow local builds, per model (family and size) and per week
     srows = shadow.parity_rows(p)
     sh = {"per_model": shadow.per_model(srows), "weekly": shadow.weekly(srows), "matches": shadow.matches(srows),
-          "rows": len(srows)}
+          "rows": len(srows), "not_run": shadow.not_run(srows)}
     lines += ["", shadow_text(sh)]
     return cli.out(args, {"parity": out, "window": lanepilot.PARITY_WINDOW, "floor": lanepilot.PARITY_FLOOR,
                           "builders": builders, "shadow": sh}, "\n".join(lines))
@@ -2392,6 +2392,8 @@ def shadow_text(sh):
     if not sh["rows"]:
         return head + "\nNo shadow build has finished yet."
     out = [head]
+    if sh.get("not_run"):  # T-8197: a row with 0 tokens or no model never ran: counted here, never as matched or differed
+        out.append(f"  {sh['not_run']} build(s) did not run (0 tokens or no model): counted as not run, never as matched.")
     for model, roll in sh["per_model"].items():
         for cls, s in roll.items():
             causes = ", ".join(f"{k} {v}" for k, v in sorted(s.get("causes", {}).items()))

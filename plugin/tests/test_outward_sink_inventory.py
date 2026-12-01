@@ -55,6 +55,7 @@ REVIEWED = {
     ("sampo/pr.py", "train"): ("fixed", "merge by PR number, pinned to the tested head sha; carries no text", ['gh write merge --match-head-commit --merge']),
     ("sampo/readme.py", "_answers"): ("fixed", "a GET of a link the project's own docs publish, to see that it answers; the link is the only thing sent", ['urlopen to a built URL']),
     ("sampo/research.py", "fetch"): ("fixed", "GET of a public https page a research source names (public_https checked on each hop); the URL is the only thing sent", ['urllib Request to a built URL']),
+    ("sampo/shadow.py", "probe_state"): ("fixed", "GET of a model server's /models route (a LAN or loopback server from the model profile) to see whether it is up; the key, when the server wants one, is a bearer header sent only where models._check_url allows it; no text of ours leaves", ['urllib Request to a built URL']),
     ("sampo/smoke.py", "_other_checks"): ("fixed", "GET of the project's own smoke-check URL from its config", ['urlopen to a built URL']),
 }
 

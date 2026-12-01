@@ -3,6 +3,8 @@ a throwaway worktree, niced: never merged, never waited on. The shadow is graded
 as one local_build_parity event (the model as family and size only). The lane's verdict never depends on it: models advise,
 proof decides."""
 import collections
+import contextlib
+import fcntl
 import json
 import os
 import re
@@ -16,6 +18,7 @@ import sys
 import tempfile
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 from sampo import core as c
@@ -25,10 +28,23 @@ MATCH_MIN = 5  # local_build_parity rows a class needs before a local model is s
 MATCH_RATE = 0.8  # the share of those rows where the local tests verdict agrees with Claude's
 PROBE_S = 2.0  # seconds a local endpoint gets to answer GET /models before the server counts as busy
 DEADLINE_S = 1800  # the brief's ceiling on one shadow build: timeout ends the child past it
+DUTY_WINDOW_S = 600  # T-8197: the loopback duty window: a loopback shadow may hold the box for DUTY_SHARE of any such window
+DUTY_SHARE = 0.5  # the share of DUTY_WINDOW_S a loopback shadow may run in; a start gets only the time left under it
 GRADE_S = 900  # ponytail: the named tests' ceiling on the shadow's tree; a timeout grades the build as failed
+# an open duty record older than this has no live watcher left (a crash): it is dropped. The watcher holds the record through
+# the child and both grades (T-8500 review), so the bound covers the build's ceiling plus two grades and a margin.
+DUTY_STALE_S = DEADLINE_S + 2 * GRADE_S + 60
+SEED_DROP = ("trust", "trust_seen", "standing", "mandate", "session", "second_session", "pending_approvals")  # never seeded
 TAIL_BYTES = 1 << 20  # the child's output tail read for its last tokens event
 LOCAL_MODEL = "local"  # the profile the shadow runs on: a local server only, never a keyed cloud model
-_OPEN = urllib.request.build_opener(urllib.request.ProxyHandler({}))  # a local URL never goes through HTTP_PROXY
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """T-8500: a 3xx is the probe's answer, never followed: the bearer key goes to the URL the user set and no other."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None  # urllib raises HTTPError for the 3xx: probe_state reads that as busy
+
+
+_OPEN = urllib.request.build_opener(_NoRedirect, urllib.request.ProxyHandler({}))  # a local URL never goes through HTTP_PROXY
 _SIZE = re.compile(r"(\d+(?:\.\d+)?)b\b", re.I)
 _FAMILY = re.compile(r"^([a-z]+)")
 _SAFE = re.compile(r"[^A-Za-z0-9_-]")
@@ -67,23 +83,81 @@ def test_modules(verify):
 
 def skip_reason(tier, verify, server="idle"):
     """None when a shadow build runs for this lane, else the reason it is logged with: an S task only, a verify that names
-    a test module, and a local server that is up and idle (never queued behind lanes)."""
+    a test module, and a model server that is up and idle (never queued behind lanes). 'none' (pick: no server answered,
+    or loopback is off) is 'no shadow model': no tree is made and no test runs."""
     if tier != "S":
         return "not an S task"
     if not test_modules(verify):
         return "its command selects no test class"
-    if server == "absent":
-        return "skipped: absent"
+    if server in ("none", "absent"):
+        return "no shadow model"
     if server == "busy":
         return "skipped: busy"
     return None
 
 
-def probe_state(url):
+def lan_servers(profiles=None):
+    """(name, base_url, key_env) of the user's own servers that are not on this machine (T-8197): the profiles marked own
+    whose host is not loopback, in profile order. key_env is None for an unkeyed server."""
+    from sampo import models
+    out = []
+    for p in (models.profiles() if profiles is None else profiles):
+        url = str(p.get("base_url") or "")
+        host = (urllib.parse.urlsplit(url).hostname or "") if url else ""
+        if p.get("own") and url and not models._loopback(host):  # every loopback spelling is this machine (T-5884)
+            out.append((str(p.get("name") or ""), url, p.get("key_env") or None))
+    return out
+
+
+def pick(lan=None, loopback=None, local_on=None, probe=None):
+    """T-8197: the server a shadow runs on, tried in order: the user's own LAN servers first, then the loopback endpoints
+    only while local models are on. Returns {who, url, key_env, loopback, state}: the first idle server (state 'idle'), else
+    'busy' when one answered but is busy, else 'none' (no shadow model). The loopback endpoints are never probed while local
+    models are off, and a LAN server that answers stops the probing (loopback is not touched)."""
+    from sampo import models
+    lan = lan_servers() if lan is None else lan
+    if local_on is None:
+        local_on = not models.local_off()
+    if loopback is None:
+        loopback = [u for _, u in models.LOCAL] if local_on else []
+    elif not local_on:
+        loopback = []
+    probe = probe_state if probe is None else probe
+    # a LAN name that resolves to this machine is local (T-8500 review): with local models off it is not probed or run, and
+    # with them on it is a loopback server, so its build holds the duty share like one
+    cands = []
+    for who, url, key in lan:
+        here = models._names_loopback({"base_url": url})
+        if here and not local_on:
+            continue
+        cands.append((who, url, key, here))
+    cands += [(LOCAL_MODEL, u, None, True) for u in loopback]
+    state = "none"
+    for who, url, key, loop in cands:
+        secret = None
+        if key:  # a keyed server is probed with its key, so a server that wants one answers idle rather than refusing (T-8500)
+            secret = models.secret(key)
+            if not secret:  # its key is not set: a build on it could never start, so it is not picked
+                continue
+            try:  # the key goes only where models would send it: https, or a loopback or no-key host (T-8500)
+                models._check_url({"name": who, "key_env": key}, url, secret)
+            except models.ModelError:
+                continue
+        st = probe(url) if secret is None else probe(url, secret)
+        if st == "idle":
+            return {"who": who, "url": url, "key_env": key, "loopback": loop, "state": "idle"}
+        if st == "busy":
+            state = "busy"
+    return {"who": None, "url": None, "key_env": None, "loopback": False, "state": state}
+
+
+def probe_state(url, key=None):
     """'idle' when the endpoint answers GET /models, 'busy' when it answers late or with an error (a server still generating
-    a reply), 'absent' when nothing listens. The proxy environment is ignored (_OPEN): a local server reads as up."""
+    a reply), 'absent' when nothing listens. key, when given, is sent as the bearer token the server asks for. The proxy
+    environment is ignored (_OPEN): a local server reads as up."""
+    req = urllib.request.Request(url.rstrip("/") + "/models", headers={"Authorization": f"Bearer {key}"} if key else {})
     try:
-        _OPEN.open(url.rstrip("/") + "/models", timeout=PROBE_S).close()
+        _OPEN.open(req, timeout=PROBE_S).close()
         return "idle"
     except urllib.error.HTTPError:  # the server answered: it is up, but not free to take a build
         return "busy"
@@ -109,7 +183,7 @@ def served_model(urls=None, opener=None):
     The name is only labelled (model_label): a shadow row carries family and size, never the name itself."""
     if opener is None:
         from sampo import models
-        urls = urls or [u for _, u in models.LOCAL]
+        urls = [u for _, u in models.LOCAL] if urls is None else urls  # an empty list asks nothing (no fallback to loopback)
         opener = _OPEN.open
     for u in urls:
         try:
@@ -124,11 +198,12 @@ def served_model(urls=None, opener=None):
     return ""
 
 
-def argv(tid, python, plugin_root):
-    """The shadow's command: `sampo code --task ID --lane` on the local profile, under nice (the lowest priority) and the
-    deadline. The profile is pinned: without it the child would take whatever model `sampo code` picks by default."""
-    return ["timeout", str(DEADLINE_S), "nice", "-n", "19", python, os.path.join(plugin_root, "bin", "sampo"), "code",
-            "--task", tid, "--model", LOCAL_MODEL, "--lane", "--json"]  # --json: the child's tokens events reach the watcher
+def argv(tid, python, plugin_root, model=LOCAL_MODEL, deadline=DEADLINE_S):
+    """The shadow's command: `sampo code --task ID --lane` on the picked profile (model), under nice (the lowest priority)
+    and timeout's deadline (seconds; a loopback start gets only its duty budget, T-8197). The profile is pinned: without it
+    the child would take whatever model `sampo code` picks by default."""
+    return ["timeout", f"{deadline:g}", "nice", "-n", "19", python, os.path.join(plugin_root, "bin", "sampo"), "code",
+            "--task", tid, "--model", model, "--lane", "--json"]  # --json: the child's tokens events reach the watcher
 
 
 def throwaway(lane_dir, tid, rev="HEAD"):
@@ -170,16 +245,27 @@ def parity_rows(p):
     return [dict(e.get("data") or {}) for e in c.ledger_events(p, kinds=["local_build_parity"])]
 
 
+def ran(r):
+    """True when a shadow row is a build that ran: it spent tokens and names its model. A row with 0 tokens or no model
+    never ran (T-8197: the 65 dud builds of 2026-11-27 agreed on empty diffs, which read as matches)."""
+    return int(r.get("tokens") or 0) > 0 and bool((r.get("model") or {}).get("family"))
+
+
+def not_run(rows):
+    """How many shadow rows never ran (ran() is False): counted apart, never as matched or differed."""
+    return sum(1 for r in rows if not ran(r))
+
+
 def rollup(rows):
     """{class: {n, matched, rate, failed, reworked, causes}} over local_build_parity rows. Only a row whose Claude verdict was
-    measured (claude_pass is not None) counts: matched is the rows where the local tests verdict agrees with Claude's own.
-    failed counts the local builds whose tests failed, causes says why (the grade's why, or 'tests fail'); reworked counts
-    the rows the local reviewer sent back ('changes needed'). A row counts only when its Claude verdict was written by the grade
-    ('graded'): rows written before that carried an assumed verdict and count nowhere. A shadow is never merged, so there is
-    no landed figure here."""
+    measured (claude_pass is not None) and whose build ran (ran) counts: matched is the rows where the local tests verdict
+    agrees with Claude's own. failed counts the local builds whose tests failed, causes says why (the grade's why, or 'tests
+    fail'); reworked counts the rows the local reviewer sent back ('changes needed'). A row counts only when its Claude verdict
+    was written by the grade ('graded'): rows written before that carried an assumed verdict and count nowhere. A shadow is
+    never merged, so there is no landed figure here."""
     out = {}
     for r in rows:
-        if r.get("claude_pass") is None or r.get("graded") is not True:
+        if not ran(r) or r.get("claude_pass") is None or r.get("graded") is not True:
             continue
         s = out.setdefault(str(r.get("class") or ""), {"n": 0, "matched": 0, "failed": 0, "reworked": 0, "causes": {}})
         s["n"] += 1
@@ -233,11 +319,119 @@ def week_of(ts=None):
     return time.strftime("%G-W%V", time.gmtime(ts or time.time()))
 
 
-def run(tid, lane_dir, tier, verify, server, rev="HEAD", out=None):
+def _seed(home, lane_dir, tid):
+    """T-7981: copy the lane's project into the child's temp home, so `sampo code --task ID` finds its task there: the project's
+    meta without the SEED_DROP keys (trust, standing and the like never reach the child), the models.json the profiles read,
+    and the one brief the build is for. Copies, never links: the child reads its own files, never the real state. False when
+    the lane has no project (nothing is seeded)."""
+    try:
+        p = c.find_project(lane_dir)
+        if p is None:
+            return False
+        with open(os.path.join(p.dir, "meta.json"), encoding="utf-8") as fh:
+            meta = json.load(fh)
+        state = os.path.join(home, ".claude", "foreman", "state")
+        dst = os.path.join(state, "projects", p.slug)
+        os.makedirs(os.path.join(dst, "tasks"), exist_ok=True)
+        meta = {k: v for k, v in meta.items() if k not in SEED_DROP}
+        with open(os.path.join(dst, "meta.json"), "w", encoding="utf-8") as fh:
+            json.dump(meta, fh)
+        for name in os.listdir(os.path.join(p.dir, "tasks")):
+            if name == f"{tid}.md" or name.startswith(f"{tid}-"):
+                shutil.copyfile(os.path.join(p.dir, "tasks", name), os.path.join(dst, "tasks", name))
+        models_json = os.path.join(c.foreman_home(), "models.json")
+        if os.path.isfile(models_json):
+            shutil.copyfile(models_json, os.path.join(home, ".claude", "foreman", "models.json"))
+        return True
+    except (OSError, ValueError, AttributeError):  # an unreadable project seeds nothing: the child finds no task, as before
+        return False
+
+
+DUTY_FILE = "shadow-duty.json"  # T-8197: the loopback duty records under the state folder: [[start, end or null], ...]
+
+
+def _duty_load():
+    """The loopback duty records as [(start, end or None)]; [] when there are none or the file cannot be read."""
+    try:
+        with open(os.path.join(c.state_dir(), DUTY_FILE), encoding="utf-8") as fh:
+            return [(float(s), None if e is None else float(e)) for s, e in json.load(fh)]
+    except (OSError, ValueError, TypeError):
+        return []
+
+
+def _duty_save(rows, now):
+    """Write the duty records, dropping the closed ones older than the window (they can no longer count)."""
+    keep = [(s, e) for s, e in rows if e is None or now - e <= DUTY_WINDOW_S]
+    try:
+        os.makedirs(c.state_dir(), exist_ok=True)
+        c.write_atomic(os.path.join(c.state_dir(), DUTY_FILE), json.dumps([[s, e] for s, e in keep]))
+    except OSError:  # no state folder: the record is not kept, and a loopback start then sees no duty (never a crash)
+        pass
+
+
+@contextlib.contextmanager
+def _duty_lock():
+    """T-8500: one exclusive flock around a duty read-modify-write, so two sessions' records both land. No state folder
+    means no record is kept either way (_duty_save), so the body then runs unlocked."""
+    fd = None
+    try:
+        os.makedirs(c.state_dir(), exist_ok=True)
+        fd = os.open(os.path.join(c.state_dir(), DUTY_FILE + ".lock"), os.O_RDWR | os.O_CREAT, 0o600)
+    except OSError:
+        fd = None
+    if fd is None:
+        yield
+        return
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
+
+
+def _duty_claim(now):
+    """T-8500: the budget check and the open record in one locked step, so two launches cannot both read a free duty share
+    and both start. Returns (budget, reason, start): reason set (and start None) when the shadow is skipped, else its record's
+    start, written by the parent before the fork so a start right after sees it running."""
+    with _duty_lock():
+        budget, reason = duty_budget(now)
+        if reason:
+            return budget, reason, None
+        _duty_save(_duty_load() + [(now, None)], now)
+    return budget, "", now
+
+
+def _duty_close(start, now):
+    """Close the open record that started at start, at now (the watcher's last act)."""
+    with _duty_lock():
+        rows = [(s, now if (s == start and e is None) else e) for s, e in _duty_load()]
+        _duty_save(rows, now)
+
+
+def duty_budget(now, rows=None):
+    """T-8197: (seconds, reason) a loopback shadow started at now may run: the share (DUTY_SHARE) of DUTY_WINDOW_S left once the
+    loopback shadows' busy time in the window ending now is taken out, capped at DEADLINE_S. (0.0, reason) when one is still
+    running ('skipped: one at a time') or the share is spent ('skipped: duty cap'). An open record older than DUTY_STALE_S has
+    no watcher left (a crash) and is ignored."""
+    rows = _duty_load() if rows is None else rows
+    live = [(s, e) for s, e in rows if e is not None or now - DUTY_STALE_S <= s <= now + 5]  # a future start is a clock fault, not a run
+    if any(e is None for _, e in live):
+        return 0.0, "skipped: one at a time"
+    lo = now - DUTY_WINDOW_S
+    busy = sum(max(0.0, min(e, now) - max(s, lo)) for s, e in live)
+    left = DUTY_SHARE * DUTY_WINDOW_S - busy
+    if left <= 0:
+        return 0.0, "skipped: duty cap"
+    return min(left, DEADLINE_S), ""
+
+
+def run(tid, lane_dir, tier, verify, server, rev="HEAD", out=None, who=LOCAL_MODEL, key=None, deadline=DEADLINE_S):
     """Launch the niced shadow for a returned S lane, its cwd a throwaway worktree of rev (the lane's commit, never the
     lane's own tree): (Popen, None) when started, or (None, reason) when skipped (the reason is logged by the caller). The
     child runs in its own session, so a stopped caller does not take it down through the lane's group. out, a file the
-    child's stdout goes to (its tokens events), else nothing is kept."""
+    child's stdout goes to (its tokens events), else nothing is kept. who is the profile the child runs on (pick's), key the
+    name of that profile's key: a keyed server is never built on (its key would reach the unsandboxed build), so a
+    key skips the build. deadline its timeout."""
     reason = skip_reason(tier, verify, server)
     if reason:
         return None, reason
@@ -254,13 +448,20 @@ def run(tid, lane_dir, tier, verify, server, rev="HEAD", out=None):
         except OSError:
             _drop(lane_dir, wt)
             return None, "skipped: no temp home"
+        _seed(home, lane_dir, tid)  # T-7981: the child's own copy of its project and brief, before it starts
         try:  # the env is read before the child: a failure there is the env's, named as such, never a child that never started
             env = _child_env(home, _git_identity(lane_dir))
         except OSError:
             _drop(lane_dir, wt, home)
             return None, "skipped: no child env"
+        # A keyed server's key is never put in the build child's env: the unsandboxed build runs model-chosen commands
+        # that would read it (adversary review, T-8500). A keyed LAN server is not picked for a shadow build instead.
+        # ponytail: keyed servers skipped, a per-build scoped token or a sandbox is the upgrade when they must build.
+        if key:
+            _drop(lane_dir, wt, home)
+            return None, "skipped: keyed server (its key would reach the build)"
         try:
-            proc = subprocess.Popen(argv(tid, sys.executable, c.PLUGIN_ROOT), cwd=wt, env=env,
+            proc = subprocess.Popen(argv(tid, sys.executable, c.PLUGIN_ROOT, model=who, deadline=deadline), cwd=wt, env=env,
                                     stdin=subprocess.DEVNULL,
                                     stdout=out if out is not None else subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                                     start_new_session=True)
@@ -348,9 +549,9 @@ def _git_identity(lane_dir):
 def _child_env(home, ident=None):
     """The build child's environment: _home_env, plus the git identity _git_identity read (ident), so its commit still
     carries the user's name. Only HOME and the XDG dirs are redirected. FOREMAN_HOME and FOREMAN_STATE are not set and no
-    link or copy of the real state is made (T-7834 review: a link let model code reach the real trust record), so the
-    child's foreman home resolves under its temp HOME, with no Sampo project in it: it cannot read its task until a seeded
-    state exists (follow-up). ponytail: an env redirect, not a sandbox: code that asks the passwd database or opens an
+    link to the real state is made (T-7834 review: a link let model code reach the real trust record): the child's foreman
+    home resolves under its temp HOME, where _seed (run) copies in the one project and brief it needs (T-7981).
+    ponytail: an env redirect, not a sandbox: code that asks the passwd database or opens an
     absolute path still reaches the real state; upgrade to
     unshare/bwrap when it must hold."""
     return dict(_home_env(home), **(ident or {}))
@@ -499,11 +700,26 @@ def launch(p, b, main, tip, server=None):
     of the lane's tip, waits for it, grades it by the verify's named tests, and logs the one local_build_parity event.
     Returns the skip reason, or '' when the watcher started."""
     verify = next((v for _, v in b.verify_cmds() if v), "")
-    reason = skip_reason(b.tier, verify, server or server_state())
+    if server is None:
+        picked = pick()  # T-8197: the own LAN servers first, loopback only while local models are on
+    else:  # a state the caller probed (tests, the pilot's own probe): the loopback profile
+        picked = {"who": LOCAL_MODEL, "url": None, "key_env": None, "loopback": True, "state": server}
+    reason = skip_reason(b.tier, verify, picked["state"])
     if reason:
         skip_log(p, b, reason)
         return reason
-    pid = os.fork()
+    budget, t0 = DEADLINE_S, None
+    if picked["loopback"]:  # T-8197: a loopback shadow runs one at a time and only within its duty share of the window
+        budget, reason, t0 = _duty_claim(time.time())  # the check and the parent's record, under one lock (T-8500)
+        if reason:
+            skip_log(p, b, reason)
+            return reason
+    try:
+        pid = os.fork()
+    except OSError:
+        if t0 is not None:
+            _duty_close(t0, time.time())
+        raise
     if pid:  # the caller: the watcher is its child's problem, not the lane's
         return ""
     try:  # the watcher: a session of its own, no stdio shared with the lane's caller
@@ -513,9 +729,10 @@ def launch(p, b, main, tip, server=None):
             os.dup2(devnull, fd)
         # the lane's open files (a project lock is an flock on one) must not stay held for the whole build: close them all
         os.closerange(3, 65536)
-        _watch(p, b, main, tip, verify)
+        _watch(p, b, main, tip, verify, budget=budget, duty=t0)
     except Exception:  # noqa: BLE001 — a failing watcher is no lane's failure: the verdict never depends on the shadow
-        pass
+        if t0 is not None:  # it failed before _watch could close the parent's record: close it here (idempotent) (T-8500)
+            _duty_close(t0, time.time())
     finally:
         os._exit(0)
 
@@ -547,15 +764,29 @@ def _reap_group(proc):
         _kill_group(pid)
 
 
-def _watch(p, b, main, tip, verify):
-    """The watcher's whole job: start the niced build (run), wait for it, grade it, log the event, drop the throwaway tree."""
+def _watch(p, b, main, tip, verify, budget=DEADLINE_S, duty=None):
+    """The watcher's whole job: start the niced build (run), wait for it, grade it, log the event, drop the throwaway tree.
+    budget is the child's deadline (a loopback start's duty share); duty, the launch's open duty record, is closed last."""
     t0 = time.time()
-    model = served_model() or LOCAL_MODEL  # the name the idle server serves, read before the child starts (labelled only)
+    try:
+        return _watch_build(p, b, main, tip, verify, budget, t0, loop=duty is not None)
+    finally:
+        if duty is not None:
+            _duty_close(duty, time.time())
+
+
+def _watch_build(p, b, main, tip, verify, budget, t0, loop=False):
+    picked = pick()  # the server is probed again here, not assumed: one gone since launch's probe is skipped, never graded as a failure
+    # loop: the kind launch picked (a loopback start holds a duty record). An idle server of the other kind has no duty record
+    # and no budget for it, so the build is skipped, never run (T-8500)
+    if picked["state"] == "idle" and picked["loopback"] != loop:
+        return skip_log(p, b, "skipped: server changed since launch")
+    model = served_model([picked["url"]] if picked["url"] else []) or picked["who"] or LOCAL_MODEL  # the name it serves (labelled only)
     fd, out = tempfile.mkstemp(prefix="shadow-out-")  # the child's stdout: its tokens events, read after it ends
     try:
         with os.fdopen(fd, "w") as fh:
-            # the server is probed again here, not assumed: one gone since launch's probe is skipped, never graded as a failure
-            proc, why = run(b.id, main, b.tier, verify, server_state(), rev=tip, out=fh)
+            proc, why = run(b.id, main, b.tier, verify, picked["state"], rev=tip, out=fh, who=picked["who"] or LOCAL_MODEL,
+                            key=picked["key_env"], deadline=budget if picked["loopback"] else DEADLINE_S)
         if proc is None:
             return skip_log(p, b, why)
         wt = proc.worktree
