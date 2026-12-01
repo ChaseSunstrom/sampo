@@ -77,7 +77,9 @@ class Independent(Base):
         from sampo import cli
         from sampo import lanes
         self.assertIn("reproducer", cli._REVIEW_OUT)
-        self.assertIn("weakest link", lanes.contract("T-9", "abc", "/m"))
+        # T-8007: the report paragraph (with the weakest link) is the agent definition's, which every builder loads as its
+        # system prompt; contract() cuts the rules before that paragraph on purpose (lanes.py contract(): "\n\nReport in")
+        self.assertIn("weakest link", lanes.agent_text())
 
 
 class Forge(Base):

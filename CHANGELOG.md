@@ -15,6 +15,7 @@
 - The throughput watchdog now also starts the overnight fixes while you are away: a finished lane waiting with no land running gets its land started, and queued tasks with no runner get the runner started (detached, 30 min gate per check, never while the disk is under 9 GB free; output in watchdog-starts.log) (T-8460).
 - The throughput watchdog now also checks the overnight items while you are away: disk under 9 GB free is noted, and a finished lane waiting with no land running or queued tasks with no runner get their fix started (detached, at most once per 30 min each, never while the disk is under the floor).
 - sampo next leads with an ANDON line when finished lanes sit held 'not reviewed at this tip' past a land, counted per cause; a lane tip that is only a clean merge of trunk over reviewed work now keeps that review instead of being held (T-8364).
+- Post-merge verify: a timed-out alone rerun is no verdict (no revert, the full suite decides); the agent contract's 'weakest link' check reads the agent definition (T-8300).
 - Research: brainstorm note on Sampo's intelligence and quality, with its nine build tasks (T-8991..T-8999) (T-8878).
 - Build playbooks: the build index and its seven toolchain books are reached when a prompt is about a build or compile failure; the census stops flagging them as never used (T-8344).
 - Sampo's own cache-tagged __pycache__ files count as regenerable caches (T-8971).

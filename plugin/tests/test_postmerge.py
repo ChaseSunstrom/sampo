@@ -270,6 +270,46 @@ class PmShapeFirst(PmCase):
         self.assertEqual(self.rec(sha)["state"], "green")
 
 
+    def test_shape_first_a_timed_out_alone_rerun_of_a_shape_red_falls_through_to_the_full_suite(self):  # T-6039
+        self.env(FM_POSTMERGE_RERUN="exit 124")
+        self.both()
+        head = self.git("rev-parse", "HEAD")
+        short, reds = [], []
+        self.assertFalse(slanes._pm_green_at(self.p, self.repo, head, reds=reds, short=short, since=self.base))
+        self.assertEqual(short, [], "a timed-out alone rerun is no short answer: it says nothing of the suite")
+        self.assertIn("full", self.ran(), "a timed-out alone rerun is no red alone and no green: the full suite decides")
+
+    def test_shape_first_a_timed_out_rerun_keeps_the_partial_plan_from_going_green_on_nothing(self):  # T-6039
+        self.env(FM_POSTMERGE_RERUN="exit 124")
+        self.both()
+        head = self.git("rev-parse", "HEAD")
+        part, short = [], []
+        with unittest.mock.patch.object(slanes, "_pm_partial", return_value=("", [])):  # a plan that selects no test
+            ok = slanes._pm_green_at(self.p, self.repo, head, reds=[], short=short, part=part, since=self.base)
+        self.assertFalse(ok, "a plan that selects nothing must not stand as a green after a timed-out rerun")
+        self.assertEqual(part, [], "no partial plan: the full suite decides")
+        self.assertIn("full", self.ran())
+
+    def test_shape_first_a_timed_out_alone_rerun_in_verify_leaves_the_merge_pending_and_reverts_nothing(self):  # T-6039
+        self.env(FM_POSTMERGE_RERUN="exit 124")
+        a, b = self.both()
+        slanes.pm_run(self.p, self.repo)
+        self.assertIn("full", self.ran(), "a shape red whose alone rerun timed out still gets the full suite's verdict")
+        self.assertIn(self.rec(b)["state"], ("pending", "timeout"), "a timed-out alone run blames no merge: no revert")
+        slanes.pm_run(self.p, self.repo)
+        self.assertEqual((self.rec(b)["state"], self.rec(b).get("timeout_classes")), ("timeout", ["m.B"]),
+                         "after the tries: timeout, never reverted; the full run's red class is kept on the record")
+        self.assertNotIn("reverted", [r["state"] for r in slanes.pm_records(self.p).values()])
+
+    def test_shape_first_a_shape_red_in_verify_whose_alone_rerun_times_out_still_gets_the_full_suite(self):  # T-6039
+        self.env(FM_POSTMERGE_RERUN="exit 124")
+        a, b = self.both()
+        slanes.pm_set(self.p, a, state="green")  # the older merge is settled: verify claims b, the newer one
+        slanes.pm_verify(self.p, self.repo, b)  # the shape block of verify itself, not the HEAD probe's
+        self.assertIn("full", self.ran(), "a timed-out alone rerun gives no verdict: verify falls through to the full suite")
+        self.assertIn(self.rec(b)["state"], ("pending", "timeout"), "and the merge is never reverted for the timeout")
+
+
 class PmSemanticRed(PmCase):
     """Lane A and lane B each pass the shape modules alone; merged together they fail m.B (the first parent, with only
     B on it, is green). No one lane is to blame, so no revert: one express FIX names both."""

@@ -13678,3 +13678,42 @@ class CapacityRefusal(ForemanTestCase):  # T-8454 (T-8168): the capacity refusal
         self.assertIsNotNone(best, "the lookup finds the fix taught for this refusal")
         self.assertIn("status=planned", best["do"])
 
+
+class PmJudgeTimeout(unittest.TestCase):  # T-6039: a timed-out alone-rerun is no red alone, so no parent run judges it
+    FAILED_OUT = "FAIL: test_x (test_x.Foo.test_one)\n"
+
+    def judge(self, alone, parent=(1, FAILED_OUT)):
+        """_pm_judge of a red run whose one class (test_x.Foo) is re-run alone with the result `alone`, and the first
+        parent's rerun gives `parent`; every run is recorded in self.runs (the first is the alone-rerun, the next the parent's)."""
+        self.runs = []
+
+        def run(cwd, cmd, *a, **k):
+            self.runs.append(cmd)
+            return alone if len(self.runs) == 1 else parent
+
+        with mock.patch.object(slanes, "_pm_files", return_value=["plugin/lib/sampo/x.py"]), \
+                mock.patch.object(slanes, "_pm_unread", return_value=[]), \
+                mock.patch.object(slanes, "_git", return_value=mock.Mock(returncode=0)), \
+                mock.patch.object(slanes, "pm_rerun_cmd", return_value="python3 plugin/tests/run.py test_x.Foo"), \
+                mock.patch.object(slanes.c, "run_command", side_effect=run), \
+                mock.patch.object(slanes.c, "wait_for_load"):
+            return slanes._pm_judge("/main", "/wt", "a" * 40, [], 1, self.FAILED_OUT)
+
+    def test_pm_judge_timeout_in_the_alone_rerun_is_no_verdict_and_no_parent_run(self):
+        with self.assertRaises(slanes._PmTimedOut) as cm:
+            self.judge((124, "timed out after 900s"))
+        self.assertEqual(len(self.runs), 1, "a timed-out alone run is no verdict: the parent is not run to excuse or blame")
+        self.assertEqual(cm.exception.classes, ["test_x.Foo"], "the full run's red classes stay on the record, not dropped")
+
+    def test_a_red_alone_rerun_still_asks_the_parent_and_excuses_what_it_also_fails(self):
+        reds, reach, flaky, inherited, unrelated, files = self.judge((1, self.FAILED_OUT))
+        self.assertEqual(len(self.runs), 2, "red alone: the first parent is run")
+        self.assertEqual(reach, [])
+        self.assertEqual(inherited, ["test_x.Foo"])
+
+    def test_a_timed_out_first_parent_rerun_is_no_verdict_so_the_merge_is_not_blamed_for_it(self):  # T-8300
+        with self.assertRaises(slanes._PmTimedOut) as cm:
+            self.judge((1, self.FAILED_OUT), parent=(124, "timed out after 900s"))
+        self.assertEqual(len(self.runs), 2, "red alone, parent timed out: no class is named, so none is inherited or blamed")
+        self.assertEqual(cm.exception.classes, ["test_x.Foo"])
+
