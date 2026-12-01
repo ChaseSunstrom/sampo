@@ -79,6 +79,7 @@
 - The queue runner's builder prompt now includes the planning pass's verify commands; a resumed builder no longer carries a stale park reason (T-8329).
 - The lane pilot runs up to 6 headless conflict resolvers at once instead of 2, so conflicted lanes stop queueing behind each other while accepted lanes wait to land (T-8463).
 - lane rm refuses a done task's unmerged lane (squash-landed lanes are removed); --dry only previews rm/pilot/list/stats; a headless worker stops when its task closes with an idle lane; stale-lane tidy keeps unmerged lanes; evidence notes say when a recorded lane is not used or is gone (T-8276).
+- Audit prep diffs a round-2 lane against the trunk point it merged, not a stale main checkout; each map shard lists a module once (fmselfcheck, fmahead, fmlanes, fmguard, train and others: further facets are indented lines under the one bullet), and test_docs refuses a module key listed twice (T-8293).
 - FIX: the land's repo-shape runs take freed test slots ahead of builders: train 1 waited 30 min for a slot as an ordinary run and was cut at the 1800 s wall, nothing landed (T-8484).
 - Batch fixes: the export and traces conflict is refused, the state read is silent, the first plan refuses a verify that can't fail, lanes read the process table through one path, and the landing page drops its unused cue styles (T-6601).
 - A returned in-process builder counts as stopped, so sampo lane resume takes its lane without --force (T-6982).

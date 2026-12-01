@@ -1917,16 +1917,22 @@ def _task_start(root, b):
     return None
 
 
-def lane_base(root, b):
+def lane_base(root, b, trunk_point=False):
     """T-3696: where a lane's own changes start, for picking tests: once the lane merged the main checkout's branch,
     the merge-base of its HEAD and the main checkout's HEAD (when it descends from the task's start commit), so the
-    files main changed since aren't the lane's. Else task_base; the main checkout (no main worktree) always is.
+    files main changed since aren't the lane's. Else task_base. T-7669: trunk_point=True (audit prep only) answers the
+    trunk commit the lane last merged in instead, so a round-2 lane's diff is its own change; gates keep the start.
     T-4908: a lane whose task has no start left (captured, then handed a lane by hand; or a snapshot git pruned) answers
     from where it left the main checkout's branch, not HEAD, which would count nothing as changed."""
     start, main = b.meta.get("base"), main_worktree(root)
     tip = _git(main, "rev-parse", "HEAD", timeout=10).strip() if main else ""
     head = _git(root, "rev-parse", "HEAD", timeout=10).strip()
     mb = _git(root, "merge-base", "HEAD", tip, timeout=10).strip() if tip else ""
+    if trunk_point and main and start and head:  # T-7669: the main checkout can sit behind the trunk the lane merged
+        point = _merged_trunk_point(root, main, start, head)  # from (a stale or detached checkout): the trunk commit the
+        if point and (not mb or mb == point or _git(root, "merge-base", "--is-ancestor", mb, point, timeout=10,
+                                                    proc=True).returncode == 0):  # lane took in, when newer than the
+            return point  # checkout's merge-base (T-8293: a checkout detached between start and that merge is no base)
     if mb and start and mb != start and _git(root, "merge-base", "--is-ancestor", start, mb, timeout=10,
                                              proc=True).returncode == 0:
         if mb != head:
@@ -1969,6 +1975,38 @@ def _trunk_taken_base(root, start, head):
     for line in _git(root, "rev-list", "--merges", "--parents", f"{start}..{head}", timeout=30).splitlines():
         _, *parents = line.split()
         if len(parents) == 2:
+            return parents[1]
+    return None
+
+
+def _merged_trunk_point(root, main, start, head):
+    """T-7669: the trunk commit a lane last merged in: the second parent of the newest merge on its own first-parent line
+    since start that the trunk branch holds (the main checkout's branch, or origin's default branch when that checkout
+    is detached; a commit only the lane holds is a forged merge, and a builder can write one, so it is no base).
+    T-8293: a builder can also make any branch or remote-tracking ref at any commit (git branch x C), so only the trunk
+    branch counts as a holder.
+    A merge brings the trunk's tree in, so the lane's own change is the diff from that commit to head, whatever trunk
+    looks like now. None when the lane never merged trunk, or git can't say."""
+    if not re.fullmatch(r"[0-9a-f]{40,64}", start or "") or not re.fullmatch(r"[0-9a-f]{40,64}", head or ""):
+        return None
+    trunk = _git(main, "symbolic-ref", "--short", "-q", "HEAD", timeout=10).strip()
+    if not trunk:  # T-8293: a detached main checkout reads origin's default branch, as lanepilot.trunk_base does
+        from sampo import foresight
+        trunk = foresight.default_branch(main)
+    if not re.fullmatch(r"[\w./-]{1,60}", trunk or ""):
+        return None
+    own_line = set(_git(root, "rev-list", "--first-parent", f"{start}..{head}", timeout=30).split())
+    for line in _git(root, "rev-list", "--merges", "--parents", "--first-parent", f"{start}..{head}",
+                     timeout=30).splitlines():
+        parents = line.split()[1:]
+        if len(parents) != 2 or parents[1] in own_line or parents[1] == head:  # a forged merge takes its own line
+            continue  # or a commit on it (head, or an earlier lane commit) as the trunk: never a trunk point
+        holders = _git(root, "for-each-ref", "--contains", parents[1], "--format=%(objectname)",
+                       f"refs/heads/{trunk}", timeout=30).split()
+        if any(sha != head for sha in holders) and _git(root, "merge-base", "--is-ancestor", start, parents[1],
+                                                        timeout=10, proc=True).returncode == 0:
+            # a branch at head is the lane's own, detached or not; and a trunk point older than the task's start
+            # is no merge of trunk since start (a forged merge can name any old trunk commit: T-8293)
             return parents[1]
     return None
 

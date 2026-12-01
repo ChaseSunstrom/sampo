@@ -1412,6 +1412,53 @@ class MapShards(unittest.TestCase):  # T-2915: MASTER.md opens whole in one Read
 BIG = "- `fmbig` (" + "w" * 1888 + ")"  # T-6103: a map bullet of 1900 characters
 
 
+class MapNearCopies(unittest.TestCase):  # T-5698, T-7383: a module's bullets are distinct facets, never copies of one line
+    root = os.path.dirname(PLUGIN)
+
+    @staticmethod
+    def near_copies(text):
+        """The (module key, first bullet, second bullet) triples of module bullets ("- `key` ...") whose first 150
+        characters match: a merge that keeps both sides lists that module twice, one copy stale."""
+        first, pairs = {}, []
+        for ln in text.splitlines():
+            m = re.match(r"- `([^`]+)`", ln)  # a key with no closing backtick is no module bullet, never an IndexError
+            if m:
+                k = (m.group(1), ln[:150])
+                if k in first:
+                    pairs.append((k[0], first[k], ln))
+                else:
+                    first[k] = ln
+        return pairs
+
+    def test_near_copy_two_bullets_of_one_module_whose_first_150_characters_match_are_refused(self):
+        same = "- `fmx` (T-1: " + "words " * 40
+        self.assertEqual(len(self.near_copies(same + "\n" + same + " more\n")), 1)
+        self.assertEqual(self.near_copies(same + "\n" + "- `fmx` (T-2: a different first line)\n"), [])
+        self.assertEqual(self.near_copies(same + "\n" + "- `fmy` " + same[len("- `fmx` "):] + "\n"), [], "one module's pair only")
+
+    def test_near_copy_no_map_shard_lists_a_module_bullet_twice_within_its_first_150_characters(self):
+        from sampo import core
+        shards = core.map_shards(self.root)
+        self.assertGreater(len(shards), 4, "the File map and Operations moved into docs/map shards")
+        for path in shards:
+            with self.subTest(path=os.path.relpath(path, self.root)):
+                self.assertEqual(self.near_copies(read_text(path)), [])
+
+    def test_near_copy_the_fmselfcheck_bullet_is_listed_once_in_files_lib_4(self):  # T-5698: trunk listed it twice
+        text = read_text(os.path.join(self.root, "docs", "map", "files-lib-4.md"))
+        self.assertEqual(len([ln for ln in text.splitlines() if ln.startswith("- `fmselfcheck`")]), 1)
+
+    def test_same_key_shards_list_each_module_key_as_one_bullet(self):  # T-7383: a facet is a continuation line, never a twin
+        """files-lib-1/2/5/6 listed fmahead, fmlanes, fmguard, train and others as two to six bullets of one key, which
+        a keep-both merge could double again (T-6457's _twinned allows what trunk already lists twice). A module's
+        further facets are indented lines under its one bullet, so trunk lists no key twice and every twin is refused."""
+        from sampo import core
+        for path in [*core.map_shards(self.root), os.path.join(self.root, "MASTER.md")]:
+            keys = re.findall(r"(?m)^- `([^`]+)`", read_text(path))
+            with self.subTest(path=os.path.relpath(path, self.root)):
+                self.assertEqual(sorted({k for k in keys if keys.count(k) > 1}), [])
+
+
 class MapLineSplit(unittest.TestCase):
     """T-6103: a map bullet near the 2000-character limit takes no more text. Two sides that each append a clause to it
     write the lane's version as its own bullet (kept and counted for a read) instead of one line past the limit, and a

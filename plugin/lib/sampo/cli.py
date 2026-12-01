@@ -10214,7 +10214,7 @@ def cmd_audit(args):
     b = need_brief(p, args.id)
     if getattr(args, "forge", False):  # T-0652: try to break the checks before trusting them
         return _forge_brief(p, b, args)
-    base = args.base or c.lane_base(p.root, b)  # T-7297: the audit's diff is the lane's own change
+    base = args.base or c.lane_base(p.root, b, trunk_point=True)  # T-7297, T-7669: the audit's diff is the lane's own change
     if not base:
         raise UsageError(f"{b.id} has no start commit on record (focused before sampo kept one): "
                          f"sampo audit prep {b.id} --base <rev>")
