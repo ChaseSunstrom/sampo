@@ -10,6 +10,7 @@
 - **Moons at scale.** `sampo moons grow` fills a grid of 10,000 candidate moons, and a cheap-first funnel (dedupe, kill test, tier, novelty) and families cut them down to the few worth a moon page.
 
 ### Everything else
+- A genesis uplift row whose bench raises a KeyError is recorded as a skipped row that names it; two concurrent selects no longer write a second bench or gap row for one generation (T-8431).
 - Runner never loads landed code while merges stream: the re-exec waits for an empty merge queue that a run of lane-pilot merges never empties (T-9252 on disk since 00:05, not loaded at 00:38) (T-9285).
 - Runner never starts the cold rival read for a planned head held only by one: _fill_plans… (T-9262).
 - Sentinel mail and state now redact JSON-quoted, backslash-escaped and unclosed credentials (token, password, api key), and keep non-secret counts such as tokens_used (T-9310).

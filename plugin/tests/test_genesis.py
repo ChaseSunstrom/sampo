@@ -416,6 +416,90 @@ class GenesisExport(ForemanTestCase):
             tower_file(rune.home(p), "exam.jsonl", "")
             rune._uplift_after_close(p, 1)  # select's hook swallows it: a model advises, it never gates
 
+    def test_uplift_a_key_error_from_the_bench_writes_a_skipped_row_that_names_it(self):  # T-7598
+        p, mock, louhi, rune, smallcards, loop, cards = self._uplift_fixture()
+        with mock.patch.object(smallcards, "coverage", return_value=cards):
+            with mock.patch.object(louhi, "exam_loop", side_effect=KeyError("gemma")):
+                r = rune.uplift(p, 1)
+        self.assertIn("KeyError", r["skipped"])  # the type, not only str(KeyError) which is just the key
+        self.assertIn("gemma", r["skipped"])
+        self.assertEqual([x["gen"] for x in rune._uplift_rows(p)], [1])  # the row is written, so the skip is recorded
+
+    def test_uplift_a_runtime_error_from_the_bench_writes_a_skipped_row_that_names_it(self):  # T-8431
+        p, mock, louhi, rune, smallcards, loop, cards = self._uplift_fixture()
+        with mock.patch.object(louhi, "exam_loop", side_effect=RuntimeError("bad state")):
+            r = rune.uplift(p, 1)  # no raise: the close it follows stands
+        self.assertIn("RuntimeError", r["skipped"])
+        self.assertIn("bad state", r["skipped"])
+        self.assertEqual([x["gen"] for x in rune._uplift_rows(p)], [1])  # the row is written, so the skip is recorded
+
+    def _two_processes(self, fn):
+        """T-7600: fn runs in two forked processes at once; returns each one's exit status (0 when fn returned)."""
+        pids = []
+        for _ in range(2):
+            pid = os.fork()
+            if pid == 0:
+                status = 1
+                try:
+                    fn()
+                    status = 0
+                except BaseException:
+                    import traceback
+                    traceback.print_exc()
+                finally:
+                    os._exit(status)
+            pids.append(pid)
+        return [os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]) for pid in pids]
+
+    def _raw_uplift_rows(self, p, gen):
+        """T-8431: the rows as written to the file, before _uplift_rows collapses duplicates by key."""
+        path = os.path.join(p.root, "research", "uplift.jsonl")
+        with open(path, encoding="utf-8") as f:
+            return [json.loads(ln) for ln in f if ln.strip() and json.loads(ln).get("gen") == gen]
+
+    def test_uplift_two_concurrent_selects_write_one_bench_row(self):  # T-7600
+        import multiprocessing
+        p, mock, louhi, rune, smallcards, loop, cards = self._uplift_fixture()
+        both = multiprocessing.Barrier(2, timeout=20)  # both pass the unlocked check before either one appends
+
+        def bench(pp, profiles=None, rounds=1, n=3, run=None):
+            both.wait()
+            return loop(0.2)(pp, profiles, rounds, n, run)
+        with mock.patch.object(smallcards, "coverage", return_value=cards), mock.patch.object(louhi, "gap_load", return_value=[]):
+            with mock.patch.object(louhi, "exam_loop", side_effect=bench):
+                codes = self._two_processes(lambda: rune.uplift(p, 1))
+        self.assertEqual(codes, [0, 0])
+        rows = self._raw_uplift_rows(p, 1)
+        self.assertEqual(len(rows), 1)  # the second close finds the first one's row under the lock and writes nothing
+
+    def test_uplift_two_concurrent_closes_write_one_gap_row(self):  # T-7600
+        import time
+        p, mock, louhi, rune, smallcards, loop, cards = self._uplift_fixture()
+        with mock.patch.object(smallcards, "coverage", return_value=cards), mock.patch.object(louhi, "gap_load", return_value=[]):
+            with mock.patch.object(louhi, "exam_loop", side_effect=loop(0.2)):
+                self.assertIsNone(rune.uplift(p, 1)["gap"])  # the bench row keeps its note: no gap saved yet
+        gap = [{"profile": m, "gap": 40.0, "at": "a", "run": "r1"} for m in ("gemma", "qwen")]
+
+        def slow_gap_load(*a, **k):  # the gap is saved now: both closes read it before either one appends
+            time.sleep(0.5)
+            return gap
+        with mock.patch.object(smallcards, "coverage", return_value=cards), mock.patch.object(louhi, "gap_load", side_effect=slow_gap_load):
+            codes = self._two_processes(lambda: rune.uplift(p, 1))
+        self.assertEqual(codes, [0, 0])
+        rows = self._raw_uplift_rows(p, 1)
+        self.assertEqual(len(rows), 2)  # the bench row and one gap row, not a second gap row
+        self.assertEqual(sum(1 for r in rows if r.get("gap") is not None), 1)
+
+    def test_uplift_rows_count_a_generations_bench_and_gap_once_even_when_a_race_wrote_both(self):  # T-7600
+        p, mock, louhi, rune, smallcards, loop, cards = self._uplift_fixture()
+        bench = {"gen": 1, "run": "r1", "parse": 80.0, "profiles": ["gemma"], "gap": None, "at": "a"}
+        gap = dict(bench, gap=40.0, gap_run="r1", gap_at="a")
+        path = os.path.join(p.root, "research", "uplift.jsonl")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as f:  # rows written before the lock: two benches, two gap rows of one run
+            f.write("".join(json.dumps(x) + "\n" for x in (bench, bench, gap, gap)))
+        self.assertEqual(rune._uplift_rows(p), [bench, gap])
+
     def test_export_carries_the_uplift_rows_and_a_tower_without_them_is_unchanged(self):  # T-3971
         p, mock, louhi, rune, smallcards, loop, cards = self._uplift_fixture()
         out = os.path.join(self.tmp, "site")

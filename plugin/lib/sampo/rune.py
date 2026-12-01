@@ -2625,7 +2625,8 @@ UPLIFT_FILE = os.path.join("research", "uplift.jsonl")  # one row per closed gen
 
 
 def _uplift_rows(p):
-    """The uplift rows of this tower, oldest first; a damaged line or a row without a generation is skipped."""
+    """The uplift rows of this tower, oldest first; a damaged line or a row without a generation is skipped. A
+    generation's first benched row and its first gap row (per run) count once: a race before T-7600's lock wrote more."""
     out = []
     try:
         with open(os.path.join(p.root, UPLIFT_FILE), encoding="utf-8", errors="replace") as f:
@@ -2638,7 +2639,16 @@ def _uplift_rows(p):
                     out.append(x)
     except OSError:
         pass
-    return out
+    seen, kept = set(), []
+    for x in out:
+        if x.get("skipped"):
+            kept.append(x)
+            continue
+        key = ("gap", x["gen"], x.get("gap_run")) if x.get("gap") is not None else ("bench", x["gen"])
+        if key not in seen:
+            seen.add(key)
+            kept.append(x)
+    return kept
 
 
 def _uplift_export(p, keep=60):
@@ -2749,7 +2759,21 @@ def _regap(p, last):
         return last
     row = {k: v for k, v in last.items() if k != "gap_note"}
     row.update(gap, at=c.now())
-    c.append_line(os.path.join(p.root, UPLIFT_FILE), json.dumps(row) + "\n")
+    return _append_uplift(p, row, lambda x: x.get("gen") == row["gen"] and x.get("gap") is not None
+                          and x.get("gap_run") == row.get("gap_run"))
+
+
+def _append_uplift(p, row, held):
+    """T-7600: the re-check and the append of one uplift row are one step under the project lock: two closes (or a
+    close and a regap) can't both write it. held(x) marks a row that already holds this one; that row is returned
+    instead of a second copy. The bench itself runs outside the lock (it takes minutes)."""
+    path = os.path.join(p.root, UPLIFT_FILE)
+    with c.lock(p.dir, timeout=120):  # a bench took minutes: a busy project lock must not drop its row at the default wait
+        kept = [x for x in _uplift_rows(p) if held(x)]
+        if kept:
+            return kept[-1]
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        c.append_line(path, json.dumps(row) + "\n")
     return row
 
 
@@ -2783,6 +2807,8 @@ def uplift(p, n):
                 got = louhi.exam_loop(p, run=run)
             except (ValueError, OSError, models.ModelError) as e:
                 row["skipped"] = c.fit(str(e), 160) or "the local models did not answer"
+            except Exception as e:  # T-7598/T-8431: any bench error writes its skipped row, named by type (str(KeyError) is only the key)
+                row["skipped"] = c.fit(f"{type(e).__name__}: {e}", 160)
     good = [x for x in got if x.get("class") and isinstance(x.get("rate"), (int, float)) and isinstance(x.get("n"), int)]
     if run and "skipped" not in row and not good:
         row["skipped"] = next((x["skipped"] for x in got if x.get("skipped")), "no local model answered")
@@ -2807,10 +2833,7 @@ def uplift(p, n):
         row["cards"] = {k: cov[k] for k in ("total", "filled", "grid")}
     except (ValueError, OSError, KeyError):
         row["cards"] = None
-    path = os.path.join(p.root, UPLIFT_FILE)
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    c.append_line(path, json.dumps(row) + "\n")
-    return row
+    return _append_uplift(p, row, lambda x: x.get("gen") == n and not x.get("skipped"))  # T-7600: one benched row per generation
 
 
 def _prod(p, n, agent, baseline):
