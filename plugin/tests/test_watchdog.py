@@ -564,6 +564,188 @@ class Advice(Stubs):
         self.assertTrue(acted["idle"])
 
 
+REAL_LAUNCH = watchdog.launch  # T-8460: kept before Overnight stubs it, for the env and log test
+
+
+class Overnight(Stubs):
+    """T-8186, T-8230 and T-8460: the overnight checks run in the tick only while the user is away; each broken one is a note
+    line, and a land or the runner is started (launch is stubbed: no test starts a process)."""
+    stub, reads = Ticks.stub, Ticks.reads  # the tick's lane stubs, shared with Ticks
+
+    def setUp(self):
+        super().setUp()
+        self.fm("init")
+        self.p = c.find_project(self.repo)
+        self.launch = self.patch("sampo.watchdog.launch", return_value=True)
+
+    def census(self, **kw):
+        cen = {"parked": 0, "held": 0, "land": 0, "land_wait_h": 0, "ship": 0, "ship_wait_h": 0, "idle": 0,
+               "queued": 0, "pilot": 0, "ids": {}}
+        cen.update(kw)
+        return cen
+
+    def disk(self, gb):
+        self.patch("sampo.watchdog.shutil.disk_usage", return_value=SimpleNamespace(free=int(gb * 1e9)))
+
+    def test_disk_under_the_floor_is_a_line_and_disk_above_it_is_not(self):
+        self.patch("sampo.train.landing", return_value=True)
+        self.patch("sampo.watchdog.runner_alive", return_value=True)
+        self.disk(5)
+        self.assertIn("under the 9 GB floor", " ".join(watchdog.overnight(self.p, self.census())))
+        self.disk(40)
+        self.assertEqual(watchdog.overnight(self.p, self.census()), [])
+
+    def test_finished_lanes_with_no_land_running_name_the_land(self):
+        self.disk(40)
+        self.patch("sampo.watchdog.runner_alive", return_value=True)
+        self.patch("sampo.train.landing", return_value=False)
+        got = watchdog.overnight(self.p, self.census(land=2), T0)
+        self.assertEqual(got, ["2 finished lane(s) wait to land and no land runs: started `fm lane land --bg` "
+                               "(detached; output in watchdog-starts.log)"])
+        self.launch.assert_called_once_with(self.p, ["lane", "land", "--bg"])
+        self.patch("sampo.train.landing", return_value=True)
+        self.assertEqual(watchdog.overnight(self.p, self.census(land=2), T0), [])
+        self.launch.assert_called_once()
+
+    def test_a_broken_check_starts_its_fix_once_per_half_hour(self):
+        self.disk(40)
+        self.patch("sampo.train.landing", return_value=False)
+        self.patch("sampo.watchdog.runner_alive", return_value=True)
+        started = {}
+        watchdog.overnight(self.p, self.census(land=1), T0, started)
+        again = watchdog.overnight(self.p, self.census(land=1), T0 + watchdog.GAP_S - 1, started)
+        self.assertEqual(self.launch.call_count, 1)
+        self.assertIn("was started 29 min ago", again[0])
+        watchdog.overnight(self.p, self.census(land=1), T0 + watchdog.GAP_S, started)
+        self.assertEqual(self.launch.call_count, 2)
+
+    def test_a_check_whose_start_fails_says_so_and_is_not_marked_started(self):
+        self.disk(40)
+        self.patch("sampo.train.landing", return_value=False)
+        self.patch("sampo.watchdog.runner_alive", return_value=True)
+        self.launch.return_value = False
+        got = watchdog.overnight(self.p, self.census(land=1), T0)
+        self.assertIn("could not start `fm lane land --bg`", got[0])
+        self.launch.return_value = True
+        self.assertIn("started `fm lane land --bg`", watchdog.overnight(self.p, self.census(land=1), T0)[0])
+
+    def test_a_stamp_ahead_of_the_clock_never_reopens_the_gate_early(self):
+        self.disk(40)
+        self.patch("sampo.train.landing", return_value=False)
+        self.patch("sampo.watchdog.runner_alive", return_value=True)
+        near = {"land": T0 + 60}  # the clock stepped back a minute: the gate still holds
+        got = watchdog.overnight(self.p, self.census(land=1), T0, near)
+        self.assertIn("was started 0 min ago", got[0])
+        self.launch.assert_not_called()
+        far = {"land": T0 + 2 * watchdog.GAP_S}  # a stamp two gaps ahead is a bad clock: taken as stale, one start now
+        watchdog.overnight(self.p, self.census(land=1), T0, far)
+        self.launch.assert_called_once_with(self.p, ["lane", "land", "--bg"])
+        self.assertEqual(far["land"], T0)  # and the stamp is reset to now, so the gate runs from the real time
+
+    def test_the_start_gets_no_pilot_settings_and_its_output_goes_to_the_log(self):
+        popen = self.patch("sampo.watchdog.subprocess.Popen")
+        with mock.patch.dict(os.environ, {"FOREMAN_PILOT_LANE": "x", "KEEP_ME": "y"}):
+            self.assertTrue(REAL_LAUNCH(self.p, ["run"]))
+        args, kw = popen.call_args
+        self.assertEqual(args[0][1:], ["run"])
+        self.assertNotIn("FOREMAN_PILOT_LANE", kw["env"])
+        self.assertEqual(kw["env"]["KEEP_ME"], "y")
+        self.assertTrue(kw["start_new_session"])
+        self.assertTrue(os.path.isfile(os.path.join(self.p.dir, watchdog.LAUNCH_LOG)))
+
+    def test_queued_tasks_with_no_runner_start_the_runner(self):
+        self.disk(40)
+        self.patch("sampo.train.landing", return_value=True)
+        self.patch("sampo.watchdog._on_trunk", return_value=True)
+        self.patch("sampo.watchdog.runner_alive", return_value=False)
+        self.assertIn("started `fm run --parallel 32 --max 60`", " ".join(watchdog.overnight(self.p, self.census(queued=3), T0)))
+        self.launch.assert_called_once_with(self.p, ["run", "--parallel", "32", "--max", "60"])
+        self.patch("sampo.watchdog.runner_alive", return_value=True)
+        self.assertEqual(watchdog.overnight(self.p, self.census(queued=3), T0 + watchdog.GAP_S), [])
+
+    def test_the_runner_starts_only_once_t7801_is_on_trunk(self):
+        self.disk(40)
+        self.patch("sampo.train.landing", return_value=True)
+        self.patch("sampo.watchdog.runner_alive", return_value=False)
+        self.patch("sampo.watchdog._on_trunk", return_value=False)
+        self.assertEqual(watchdog.overnight(self.p, self.census(queued=3), T0), [])
+        self.launch.assert_not_called()
+        self.patch("sampo.watchdog._on_trunk", return_value=True)
+        self.assertIn("started `fm run", " ".join(watchdog.overnight(self.p, self.census(queued=3), T0)))
+        self.launch.assert_called_once()
+
+    def test_disk_under_the_floor_is_a_note_never_a_start(self):
+        self.patch("sampo.train.landing", return_value=True)
+        self.patch("sampo.watchdog.runner_alive", return_value=True)
+        self.disk(5)
+        self.assertIn("under the 9 GB floor", " ".join(watchdog.overnight(self.p, self.census(), T0)))
+        self.launch.assert_not_called()
+
+    def test_under_the_floor_a_queued_runner_and_a_land_are_not_started(self):
+        self.disk(5)
+        self.patch("sampo.train.landing", return_value=False)
+        self.patch("sampo.watchdog.runner_alive", return_value=False)
+        got = " ".join(watchdog.overnight(self.p, self.census(land=1, queued=3), T0))
+        self.assertIn("not started while the disk is under the floor", got)
+        self.launch.assert_not_called()
+
+    def test_a_clock_that_steps_back_does_not_reopen_the_gate(self):
+        self.disk(40)
+        self.patch("sampo.train.landing", return_value=False)
+        self.patch("sampo.watchdog.runner_alive", return_value=True)
+        watchdog.overnight(self.p, self.census(land=1), T0, {"land": T0 + 60})
+        self.launch.assert_not_called()
+
+    def test_runner_alive_reads_proc_for_sampo_run_or_fm_run(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            procs = {"1": b"/usr/bin/python3\0/x/sampo\0run\0", "2": b"sshd\0-D\0", "3": b"/x/sampo\0night\0--tick\0",
+                     "4": b"grep\0sampo\0run\0", "5": b"/bin/bash\0-c\0fm run\0"}
+            paths = []
+            for pid, raw in procs.items():
+                path = os.path.join(d, pid)
+                with open(path, "wb") as f:
+                    f.write(raw)
+                paths.append(path)
+            self.patch("sampo.watchdog.glob.glob", return_value=paths)
+            self.assertTrue(watchdog.runner_alive())
+            self.patch("sampo.watchdog.glob.glob", return_value=[paths[1], paths[2]])
+            self.assertFalse(watchdog.runner_alive())
+            self.patch("sampo.watchdog.glob.glob", return_value=[paths[3], paths[4]])  # a grep or a shell naming the words
+            self.assertFalse(watchdog.runner_alive())
+            self.assertTrue(watchdog._is_run(["python3", "-I", "/x/fm", "run"]))  # an interpreter's option before the script
+            self.assertFalse(watchdog._is_run(["grep", "fm", "run"]))
+
+    def test_the_tick_adds_the_overnight_lines_only_while_the_user_is_away(self):
+        self.reads([])
+        self.stub(working=1, cap=6, merge=[object()], briefs=[])
+        self.disk(5)
+        self.patch("sampo.train.landing", return_value=False)
+        with mock.patch("sampo.watchdog.away_now", return_value=False):
+            st = watchdog.tick(self.p, T0)
+        self.assertNotIn("floor", " ".join(st["note"]))
+        with mock.patch("sampo.watchdog.away_now", return_value=True):
+            st = watchdog.tick(self.p, T0 + 6 * H)
+        note = " ".join(st["note"])
+        self.assertIn("under the 9 GB floor", note)
+        self.assertIn("not started while the disk is under the floor", note)
+        self.launch.assert_not_called()
+        self.disk(40)  # the disk is freed: the next tick, an hour on and still waiting, starts the land
+        with mock.patch("sampo.watchdog.away_now", return_value=True):
+            st = watchdog.tick(self.p, T0 + 7 * H)
+        self.assertIn("started `fm lane land --bg`", " ".join(st["note"]))
+        self.assertEqual(watchdog._load(self.p)["launched"], {"land": T0 + 7 * H})  # the last start is kept in watchdog.json
+        self.launch.assert_called_once_with(self.p, ["lane", "land", "--bg"])
+
+    def test_away_now_is_true_only_when_the_silence_reaches_now(self):
+        self.patch("sampo.away.since", return_value=(c.iso(T0 - 3 * H), 3 * H))
+        self.assertTrue(watchdog.away_now(self.p, T0))
+        self.patch("sampo.away.since", return_value=(c.iso(T0 - 3 * H), 2 * H))
+        self.assertFalse(watchdog.away_now(self.p, T0))
+        self.patch("sampo.away.since", return_value=None)
+        self.assertFalse(watchdog.away_now(self.p, T0))
+
+
 class Ownerless(ForemanTestCase):
     """T-8885: the returned lanes not landed that no live builder holds, counted by cause with their ids."""
 

@@ -22,11 +22,19 @@ stage's task goes to the top of the queue (priority urgent), or one new task is 
 The advice is checked after WAIT_S: an action of the stage's kinds that ran and left its count where it was raises the
 stage's alarm and is not repeated as advice; a count that moved clears the advice and any alarm. An open alarm is in every
 tick's note until it clears. State: watchdog.json in the project folder, written atomically. The note the lead reads is
-state["note"]."""
+state["note"].
+
+While the user is away (away_now: their silence runs up to now), each tick also checks the overnight items, model-free, and
+notes each broken one: the disk under DISK_FLOOR_GB, finished lanes waiting to land with no land running, queued tasks with
+no runner (overnight). Two of them the tick starts itself (T-8460): a land or the runner, detached and awaited by no one, at
+most once per GAP_S. The disk and the rest stay notes: the lead runs the fix the note names."""
+import glob
 import json
 import math
 import os
+import shutil
 import statistics
+import subprocess
 import time
 
 from sampo import core as c
@@ -40,6 +48,10 @@ WAIT_S = 2 * GAP_S  # after advice, the watchdog waits this long before the ledg
 PARKED_BAR_S = 2 * 3600  # the user's bar: a lane parked longer than this is a crossing
 LAND_BAR_H = SHIP_BAR_H = 24  # watchdog defaults: a finished lane or a landed commit waiting longer than this
 PILOT_REPEAT = 3  # the user's bar: the same pilot exception this many times in the window
+DISK_FLOOR_GB = 9  # T-8186: under this much free, free lane caches before any train starts
+OVERNIGHT_KEYS = ("land", "runner")  # T-8460: the overnight checks the tick starts the fix of, once per GAP_S each
+RUNNER_ARGV = ["run", "--parallel", "32", "--max", "60"]  # T-8460: the runner run_keeper.sh keeps (its pgrep matches this form)
+RUNNER_GATE = "T-7801"  # T-8460: the runner starts only once this task is on trunk (the user's one-night gate)
 STAGES = ("parked", "held", "land", "ship", "idle", "pilot")
 ITEM_STAGES = ("parked", "held", "land")  # the stages whose items are open work; idle, ship and pilot are judged apart
 FIXES = {
@@ -265,6 +277,108 @@ def advise(st, stage, count, now):
     return FIXES[stage]
 
 
+def _is_run(argv):
+    """T-8460: argv is a `sampo run` or `fm run`: the CLI is the program, or the script an interpreter runs, and `run` is its
+    command. A grep or a shell that merely names the words is not a runner."""
+    if not argv:
+        return False
+    prog = os.path.basename(argv[0])
+    i = 1 if prog.startswith(("python", "bash", "sh", "zsh", "node")) else 0
+    while i < len(argv) and argv[i].startswith("-"):  # an interpreter's options (python3 -I, -u): the script follows them
+        i += 1
+    return i + 1 < len(argv) and os.path.basename(argv[i]) in ("sampo", "fm") and argv[i + 1] == "run"
+
+
+def runner_alive():
+    """T-8230: True while a `sampo run` (or `fm run`) process runs. Read from /proc: the check starts no subprocess."""
+    for path in glob.glob("/proc/[0-9]*/cmdline"):
+        try:
+            with open(path, "rb") as f:
+                argv = [a.decode("utf-8", "replace") for a in f.read().split(b"\0")]
+        except OSError:
+            continue
+        if _is_run(argv):
+            return True
+    return False
+
+
+LAUNCH_LOG = "watchdog-starts.log"  # T-8460: the started commands' output, in the project folder, appended
+
+
+def launch(p, argv):
+    """T-8460: start `fm ARGV` detached, in the project, and return at once: nothing is awaited, and the output goes to
+    LAUNCH_LOG. The pilots' FOREMAN_PILOT_* settings are not passed on (a standing rule). False when the CLI cannot start."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith("FOREMAN_PILOT_")}
+    try:
+        with open(os.path.join(p.dir, LAUNCH_LOG), "ab") as log:
+            subprocess.Popen([os.path.join(c.PLUGIN_ROOT, "bin", "fm"), *argv], cwd=p.root, env=env, stdin=subprocess.DEVNULL,
+                             stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+        return True
+    except OSError:
+        return False
+
+
+def away_now(p, now):
+    """T-8186: True when the user's silence runs up to now (their last prompt is at least 2 h back)."""
+    from sampo import away
+    got = away.since(p, now)
+    return bool(got) and abs(c.parse_ts(got[0]).timestamp() + got[1] - now) < 1
+
+
+def _start(p, key, argv, why, launched, now, ok):
+    """T-8460: start the fix of a broken overnight check, at most once per GAP_S per check (a land that exits at once is not
+    started again in a loop; a clock that steps back does not reopen the gate). launched maps the check to the time it was last
+    started; ok is False while the disk is under the floor, so the free-up comes first. The note says what happened."""
+    cmd = "fm " + " ".join(argv)
+    last = launched.get(key)
+    if not ok:
+        return f"{why}: not started while the disk is under the floor; free the disk, then the check starts it"
+    # A stamp up to GAP_S ahead (the clock stepped back a little) still holds the gate; a stamp further ahead is a bad clock,
+    # so it is taken as stale: at most one extra start per step-back, never a runner idle for days.
+    if last is not None and -GAP_S <= now - last < GAP_S:
+        return f"{why}: `{cmd}` was started {max(0, int((now - last) // 60))} min ago; read its log before a second start"
+    if not launch(p, argv):
+        return f"{why}: could not start `{cmd}`; run it by hand"
+    launched[key] = now
+    return f"{why}: started `{cmd}` (detached; output in {LAUNCH_LOG})"
+
+
+def _on_trunk(p, tid):
+    """T-8460: True when a commit of task tid is on trunk (the project checkout's HEAD). The runner's gate: the one night's
+    runner starts only once the task the user named is merged."""
+    return bool(c._git(p.root, "log", "-1", "--format=%h", "-E", f"--grep={tid}([^0-9]|$)").strip())
+
+
+def overnight(p, cen, now=None, launched=None):
+    """T-8186, T-8230 and T-8460: the overnight checks, model-free, one note line per broken check (none when all is sane): the
+    disk under DISK_FLOOR_GB (a note: freeing caches deletes data, so the lead picks what goes); finished lanes waiting to land
+    with no land running (started); queued tasks with no runner (started, once RUNNER_GATE is on trunk). The parked and stalled
+    lanes and the idle slots are the census's own measures, not repeated here. Not done by the tick (T-8460 gap, open): trunk
+    health (a red trunk fixed in a lane or its merge reverted), stuck-lane fixers and the builder and CPU checks."""
+    from sampo import train
+    now = time.time() if now is None else now
+    launched = {} if launched is None else launched
+    gb = shutil.disk_usage(os.path.expanduser("~")).free / 1e9
+    out = []
+    ok = gb >= DISK_FLOOR_GB
+    if not ok:
+        out.append(f"disk {gb:.1f} GB free, under the {DISK_FLOOR_GB} GB floor: free lane caches before any train starts")
+    if cen.get("land") and not train.landing(p):
+        out.append(_start(p, "land", ["lane", "land", "--bg"],
+                          f"{cen['land']} finished lane(s) wait to land and no land runs", launched, now, ok))
+    if cen.get("queued") and _on_trunk(p, RUNNER_GATE) and not runner_alive():
+        out.append(_start(p, "runner", RUNNER_ARGV, f"{cen['queued']} task(s) queued and no runner runs", launched, now, ok))
+    return out
+
+
+def _overnight_notes(p, cen, now, launched):
+    """The overnight checks while the user is away; [] otherwise. A failing check never costs the tick's note."""
+    try:
+        return overnight(p, cen, now, launched) if away_now(p, now) else []
+    except Exception as e:
+        return [f"overnight checks: {c.fit(c.plain(str(e)), 120)}"]
+
+
 def _path(p):
     return os.path.join(p.dir, "watchdog.json")
 
@@ -288,8 +402,11 @@ def _load(p):
     at = st.get("at")
     hoisted = st.get("hoisted")
     hoisted = {s: v for s, v in hoisted.items() if s in STAGES and isinstance(v, str)} if isinstance(hoisted, dict) else {}
+    launched = st.get("launched")
+    launched = {k: float(v) for k, v in launched.items() if k in OVERNIGHT_KEYS and _num(v)} \
+        if isinstance(launched, dict) else {}
     return {"at": float(at) if _num(at) else None, "advice": _entries(st.get("advice")), "alarm": _entries(st.get("alarm")),
-            "hoisted": hoisted}
+            "hoisted": hoisted, "launched": launched}
 
 
 def note(p, now):
@@ -414,6 +531,7 @@ def tick(p, now=None):
         except Exception as e:  # a hoist that fails never costs the tick's note
             moved = f"not hoisted ({c.fit(c.plain(str(e)), 120)})"
         notes.append(f"{count} item(s) at {stage} ({why}): {fix}; {moved}")
+    notes += _overnight_notes(p, cen, now, st["launched"])
     notes += [_alarm_note(s, al, cen.get(s, 0), now) for s, al in st["alarm"].items()]
     st.update({"at": now, "outcome": out, "census": cen, "ownerless": own, "note": notes})
     c.write_atomic(_path(p), json.dumps(st, indent=1, sort_keys=True))

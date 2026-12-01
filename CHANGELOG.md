@@ -11,6 +11,8 @@
 
 ### Everything else
 - Lead context per turn cut further: the nine skill bodies over 2600 bytes split into a stub and references/procedure.md, and the SessionStart profile, repo-config note and routines count fit inside the start cap (T-6342).
+- The throughput watchdog now also starts the overnight fixes while you are away: a finished lane waiting with no land running gets its land started, and queued tasks with no runner get the runner started (detached, 30 min gate per check, never while the disk is under 9 GB free; output in watchdog-starts.log) (T-8460).
+- The throughput watchdog now also checks the overnight items while you are away: disk under 9 GB free is noted, and a finished lane waiting with no land running or queued tasks with no runner get their fix started (detached, at most once per 30 min each, never while the disk is under the floor).
 - Research: brainstorm note on Sampo's intelligence and quality, with its nine build tasks (T-8991..T-8999) (T-8878).
 - Build playbooks: the build index and its seven toolchain books are reached when a prompt is about a build or compile failure; the census stops flagging them as never used (T-8344).
 - Sampo's own cache-tagged __pycache__ files count as regenerable caches (T-8971).
