@@ -11293,25 +11293,8 @@ def build_parser():
     and fmrecall's command search each asked for it again."""
     global _PARSER
     if _PARSER is None:
-        _PARSER = _with_task_escalate(_untranslated(_build_parser))
+        _PARSER = _untranslated(_build_parser)
     return _PARSER
-
-
-def _with_task_escalate(ap):
-    """T-9063: `task escalate` is registered here, beside _build_parser, not inside it: another lane leases that function
-    (its land parked this change), so the verb's parser sits in its own helper until that lease frees. Both builders
-    (build_parser and _parser_for's per-command parsers) call this on what _build_parser returned."""
-    root = next((a for a in ap._actions if isinstance(a, argparse._SubParsersAction)), None)
-    task = root.choices.get("task") if root else None
-    if task is None:  # a per-command parser for some other verb
-        return ap
-    tsp = next(a for a in task._actions if isinstance(a, argparse._SubParsersAction))
-    t = tsp.add_parser("escalate", help="an outcome target regressed again while this capture is open: log the reading, "
-                                        "urgent, refire count")
-    t.add_argument("--json", action="store_true")
-    t.add_argument("id")
-    t.add_argument("text", help="the new reading, appended to the brief's Log")
-    return ap
 
 
 def _untranslated(build, *a, **kw):
@@ -11353,7 +11336,7 @@ def _parser_for(argv):
     if _PARSER is not None or not name or name.startswith("-"):
         return build_parser()
     if name not in _PARTS:
-        ap = _with_task_escalate(_untranslated(_build_parser, only=name))
+        ap = _untranslated(_build_parser, only=name)
         sub = next(a for a in ap._actions if isinstance(a, argparse._SubParsersAction))
         _PARTS[name] = ap if name in sub.choices else None
     return _PARTS[name] or build_parser()
@@ -11697,7 +11680,8 @@ def _build_parser(only=None):
         "assume": "add or verify an assumption", "done": "mark the task done", "block": "mark it blocked, with why",
         "drop": "drop a task, with why or --done-in the one that did it", "unblock": "put a blocked task back in the queue",
         "defer": "put a task off until later",
-        "wait": "wait for the task's background evidence runs (--background) and print their results"}
+        "wait": "wait for the task's background evidence runs (--background) and print their results",
+        "escalate": "an outcome target regressed again while this capture is open: log the reading, urgent, refire count"}
 
     def tadd(name):
         t = tsp.add_parser(name, help=task_help[name])
@@ -11966,6 +11950,9 @@ def _build_parser(only=None):
     t.add_argument("--until", help="YYYY-MM-DD[THH:MM]: sampo next names it again from that day or local minute (T-0450); "
                                    "reset: the weekly usage reset (T-1802); \"when PATH changes\": once that file "
                                    "changes (T-0958); \"installed NAME\" / \"exists PATH\" (T-1183)")
+    t = tadd("escalate")  # T-9063: a re-read regression: the reading logged, urgent, the refire count (decision 2026-12-01)
+    t.add_argument("id")
+    t.add_argument("text", help="the new reading, appended to the brief's Log")
 
     s = add("map", lazy("sampo.map", "cmd_map"), tier=("Finding your way", 370), help="project map: gates, layout, entry points, hot files, test links")
     s.add_argument("--rebuild", action="store_true", help="rebuild even though HEAD hasn't moved")

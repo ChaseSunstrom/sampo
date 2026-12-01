@@ -63,7 +63,9 @@ def capture_once(p, text, type_, source, key=None, trigger=None, bound=None, tri
     with c.lock(p.dir):
         if tk:
             c.log_event(p, "trigger_seen", data={"key": tk, "trigger": trigger})
-        line = re.compile(r"(?m)^(?:> ?)?" + re.escape(key) + r"(?![0-9A-Za-z_])") if key else None  # review: a whole line of Foreman's,
+        # the word-end guard only when the key ends in a word character: "CONTEXT: <url>, " ends in a space, so "opened" follows it
+        tail = r"(?![0-9A-Za-z_])" if key and re.search(r"[0-9A-Za-z_]$", key) else ""
+        line = re.compile(r"(?m)^(?:> ?)?" + re.escape(key) + tail) if key else None  # review: a whole line of Foreman's,
         for b in c.load_briefs(p, include_archive=bool(key)):                   # never text inside a quoted issue
             if (line.search(b.section("Raw request")) and (not open_only or b.status not in c.CLOSED)) if key else (
                     b.status not in c.CLOSED and b.title == title):
