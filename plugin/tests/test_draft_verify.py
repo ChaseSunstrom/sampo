@@ -6,6 +6,7 @@ import types
 import unittest
 
 import helpers  # noqa: F401  (puts plugin/lib on the import path)
+from helpers import ForemanTestCase  # noqa: F401 (puts plugin/lib on the path before sampo imports)
 from sampo import core as c
 
 

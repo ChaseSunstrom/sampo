@@ -6632,6 +6632,23 @@ def _deps(b):
     return list(dict.fromkeys(list(b.meta.get("depends_on") or []) + inferred))
 
 
+def open_deps(b, by_id):
+    """T-8848: what b still waits on, the one rule every start gate reads. An explicit depends_on holds b while it is a
+    known task not done or dropped (a blocked one too, T-7319); one that is no task here (archived by fm tidy, or never
+    made) is met, as order_queue and _open_dep treat it (T-3430). An inferred one (fm relate's guess, T-0383) holds b
+    only while that task is being worked: active or verifying, or a builder lane holds it unmerged. A queued or blocked
+    guess held 198 of 330 queued tasks on 2026-11-30 while the runner's file gates already keep real clashes apart.
+    None for an urgent b. by_id maps ids to briefs: every brief, never a lane view."""
+    held = [d for d in (b.meta.get("depends_on") or []) if d in by_id and by_id[d].status not in CLOSED]
+    if b.priority != "urgent":
+        for d in b.meta.get("inferred_deps") or []:
+            x = by_id.get(d)
+            if x is not None and x.status not in CLOSED and (x.status in ACTIVE_STATUS or (
+                    x.meta.get("builder") and not str(x.meta.get("lane_stop") or "").startswith("merged"))):
+                held.append(d)
+    return list(dict.fromkeys(held))
+
+
 def _topo(ids, deps, key, group, lead, brk=False):
     """T-0383: ids in key order, each after the ids it waits on (deps: id -> ids among ids), and the ready members of
     the group the last one placed belongs to next — unless key[:lead] (active, urgent) says otherwise. With brk a
@@ -9995,10 +10012,9 @@ def _next_for(p, briefs=None, concerns=None):
         waits = f" · {risky}" if risky else ""  # T-1080: fm next says why the autonomy slowed
     # T-0289: waits for the user, never picked; T-1478: nor, in the main checkout, a task a builder lane holds
     # T-1708: nor a task whose dependency is still open (a lane holds it, or it waits on the user)
-    open_ids = {x.id for x in briefs if x.status not in CLOSED}
+    by_id = {x.id: x for x in briefs}  # T-8848: open_deps, the rule every start gate reads
     mine = lambda x: not (x.meta.get("confirm") and needs_approval(x)) and not (
-        not p.lane and x.meta.get("builder") and x.status not in CLOSED) and not any(
-        d in open_ids for d in _deps(x))
+        not p.lane and x.meta.get("builder") and x.status not in CLOSED) and not open_deps(x, by_id)
     held = _round_held(p, briefs)  # T-2327: Foreman's own captures wait for an open Genesis round the user put first
     concerns = inherit_concerns(briefs, concerns)
     b = active_brief(briefs, p.lane) or next(filter(mine, order_queue(briefs, concerns=concerns)[0]), None) or \

@@ -2702,7 +2702,7 @@ def _big_hold(p, sd, briefs, pl, g, saved=True):
     landed_ids = {k.id for k in landed}
     blocked = [k for k in open_ if k.status == "blocked"]
     ready = [k for k in open_ if k.status in c.RUNNABLE and k.id != act.id and k.id not in landed_ids
-             and not k.meta.get("builder") and all((byid.get(x) is None or byid[x].status in c.CLOSED) for x in c._deps(k))]
+             and not k.meta.get("builder") and not c.open_deps(k, byid)]  # T-8848
     state = "|".join([b.id] + [f"{k.id}:{k.status}:{'L' if k.id in landed_ids else ''}" for k in kids])
     h = c.sha1(state.encode()).hexdigest()[:16]
     d = g.setdefault("big", {}).setdefault(b.id, {})
@@ -9830,8 +9830,8 @@ def _drive_push(p, sd, briefs, pl, g, saved=True):
     # T-1469: a task a builder lane holds is running work: fm focus refuses it ('held by lane')
     held = sorted(b.id for b in briefs if b.meta.get("builder") and b.status not in c.CLOSED)
     # T-1708: a queued task whose dependency is still open (in a lane, or waiting) isn't work yet
-    open_ids, by_id = {b.id for b in briefs if b.status not in c.CLOSED}, {b.id: b for b in briefs}
-    blocked = {i for i, b in by_id.items() if any(d in open_ids for d in c._deps(b))}
+    by_id = {b.id: b for b in briefs}
+    blocked = {i for i, b in by_id.items() if c.open_deps(b, by_id)}  # T-8848: the rule every start gate reads
     blocked |= c._round_held(p, briefs)  # T-2464: what fm drive --round-first holds isn't pushed or listed either
     work = next((w for w in ([sd["active"]] if sd["active"] else []) + [q for q in sd["queue"] if q["id"] not in blocked]
                  if w["id"] not in waiting and w["id"] not in held and (not scope or w["id"] == scope)), None)
@@ -10258,7 +10258,7 @@ def _side_work(sd, briefs, work, full, offered, p, lane_only=False, startable=Fa
     for x in sd["queue"] + (sd["inbox"] if full else []):
         b = by_id.get(x["id"])
         if (b is None or x["id"] == work["id"] or x["id"] in offered or x["id"] == gated or x["id"] in held
-                or any(d in by_id and by_id[d].status not in c.CLOSED for d in c._deps(b))
+                or c.open_deps(b, by_id)  # T-8848
                 or b.meta.get("builder") or any(s.done for s in b.steps())  # T-0429: under way here already
                 or b.section("Verification evidence").strip()):
             continue

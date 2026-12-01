@@ -418,15 +418,15 @@ def _repeat_key(p, b):
 
 
 def _next_runnable(p, skip, told, fit=False):
-    briefs = c.lane_view(c.load_briefs(p), p.lane)  # T-0134: never another lane's task
+    every = c.load_briefs(p)
+    briefs = c.lane_view(every, p.lane)  # T-0134: never another lane's task
     meta = c.read_meta(p)
     pending, autonomy = c.pending_tasks(meta), c.effective_autonomy(p, meta)  # T-1061
     act = c.active_brief(briefs, p.lane)
     queue = c.order_queue(briefs)[0]
-    if fit:  # T-0732: small first, so more finish before a limit; a task waiting on an open one keeps waiting
-        state = {x.id: x.status for x in briefs}
-        queue = sorted((x for x in queue if all(state.get(d) in c.CLOSED for d in c._deps(x))),
-                       key=lambda x: c.tier_rank(x.tier))
+    if fit:  # T-0732: small first, so more finish before a limit; a task waiting on an open one keeps waiting (T-8848)
+        by_id = {x.id: x for x in every}
+        queue = sorted((x for x in queue if not c.open_deps(x, by_id)), key=lambda x: c.tier_rank(x.tier))
     try:  # T-2139: a standing goal's next item's task goes first among what this picker already accepts, never added to it
         from sampo import mandate
         g = mandate.progress(p, briefs)
@@ -857,8 +857,9 @@ LANE_TIERS = tuple(t for t in c.TIERS if t not in c.BIG_TIERS)  # T-7190: builde
 
 def _open_dep(b, by_id):
     """T-7319: the first dependency of b that is still open, or "". A dependency that isn't a task in by_id (archived,
-    or never made) is satisfied, as order_queue treats it; one that is open but not runnable (blocked) still holds b."""
-    return next((d for d in c._deps(b) if d in by_id and by_id[d].status not in c.CLOSED), "")
+    or never made) is satisfied, as order_queue treats it; one that is open but not runnable (blocked) still holds b.
+    T-8848: core.open_deps, the rule every start gate reads (an inferred guess holds only while its task is worked)."""
+    return next(iter(c.open_deps(b, by_id)), "")
 
 
 def _batch(p, head, skip, n, running=None, landing=True, past=False, trace=None):
@@ -881,7 +882,7 @@ def _batch(p, head, skip, n, running=None, landing=True, past=False, trace=None)
     def free(b):
         return (b.tier in LANE_TIERS and b.status == "planned" and b.meta.get("scope") and b.id not in skip
                 and not c.waits_on_user(b, pending, autonomy, p.root)
-                and all(d in by_id and by_id[d].status in c.CLOSED for d in c._deps(b))  # T-0383: inferred too
+                and not c.open_deps(b, by_id)  # T-0383: inferred too, while their task is worked (T-8848)
                 # T-7053: a lane takes only a plan its lane start takes; the pool skips the rest, naming the gap
                 and not _lane_gaps(p, b, autonomy))
 
@@ -909,8 +910,15 @@ def _batch(p, head, skip, n, running=None, landing=True, past=False, trace=None)
     wide = []  # T-6412: in the pool a wide task waits until no lane runs and nothing narrow fits, and blocks nothing
     hid, run_ids = head.id if head is not None else None, {x.id for x in running or ()}
     # T-8108: a running task holds its files already (run, waiting): passed over, its own scope would hold a head's files
-    for i, b in enumerate(([head] if head is not None else []) + c.order_queue(briefs)[0]):
+    order = ([head] if head is not None else []) + c.order_queue(briefs)[0]
+    for i, b in enumerate(order):
         if len(batch) >= n or (i and b.id == hid) or b.id in run_ids or not free(b):
+            continue
+        # T-8848: a queued guess frees b, but never beside what it guessed: a guessed dep already in this pick, or a free
+        # one still ahead of b in the queue (b first would otherwise be added before it)
+        deps = set(c._deps(b))
+        if deps & ({x.id for x in batch} | {x.id for x in order[i + 1:] if x.id in deps and free(x)}):
+            note(b, "waits on a task in this pick")
             continue
 
         if running is not None and _wide(p, b):
@@ -1469,7 +1477,7 @@ def _plan_group(p, head, every, skip, k):
             break
         if (b.id != hid and b.id not in skip and b.tier in LANE_TIERS and b.status == "planned"
                 and not b.meta.get("scope") and not c.waits_on_user(b, pending, autonomy, p.root)
-                and all(d in by_id and by_id[d].status in c.CLOSED for d in c._deps(b))):
+                and not c.open_deps(b, by_id)):  # T-8848
             group.append(b)
     return group
 
@@ -1535,7 +1543,7 @@ def _held_back(p, skip, running, head=None, unlanded=()):
                else "unplanned" if b.status != "planned" else "no scope" if not b.meta.get("scope")
                else "waits on you" if c.waits_on_user(b, pending, autonomy, p.root)
                else "waits on a kept lane" if kept & set(c._deps(b))  # T-8029: kept, not landed, is not done
-               else "deps open" if not all(d in by_id and by_id[d].status in c.CLOSED for d in c._deps(b))
+               else "deps open" if c.open_deps(b, by_id)  # T-8848: the rule _batch's free() reads
                else "plan gap" if _lane_gaps(p, b, autonomy)  # T-7053: the lane start would refuse the plan
                else trace.get(b.id, "free"))
         tally[why] = tally.get(why, 0) + 1

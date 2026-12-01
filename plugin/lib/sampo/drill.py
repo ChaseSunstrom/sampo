@@ -440,11 +440,11 @@ def status_line(p):
 def ready_s(p, skip=()):
     """The first unblocked S task the queue would run next (what sampo run would take), or None. skip: ids to pass over."""
     briefs = c.load_briefs(p)
-    state = {b.id: b.status for b in briefs}
+    by_id = {b.id: b for b in briefs}
     meta = c.read_meta(p)
     pending, autonomy = c.pending_tasks(meta), c.effective_autonomy(p, meta)
     return next((b for b in c.order_queue(briefs)[0] if b.tier == "S" and b.status in c.RUNNABLE and b.id not in skip
-                 and all(state.get(d) in c.CLOSED for d in c._deps(b)) and not c.waits_on_user(b, pending, autonomy)), None)
+                 and not c.open_deps(b, by_id) and not c.waits_on_user(b, pending, autonomy)), None)  # T-8848
 
 
 def _stage_cmd(argv):

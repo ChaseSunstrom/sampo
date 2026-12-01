@@ -331,3 +331,118 @@ class Order(ForemanTestCase):
         for order in ([b.id for b in q], [b.id for b in r]):  # still after what each waits on
             pos = {i: n for n, i in enumerate(order)}
             self.assertTrue(all(pos[f"T-{i - 1:04d}"] < pos[f"T-{i:04d}"] for i in range(2, 301) if i % 3))
+
+
+class OpenDeps(ForemanTestCase):
+    """T-8848: every start gate reads one rule for what a task still waits on (c.open_deps). An explicit depends_on holds
+    while it is a known task not done or dropped; one that is no task here (archived by fm tidy, or never made) is met.
+    An inferred one (fm relate's guess) holds only while its task is being worked: active, verifying, or a builder lane
+    holds it and has not merged. None for an urgent task. Queued or blocked guesses held 198 of 330 queued tasks on
+    2026-11-30, and each planning pass scoped 1-3 tasks, so the runner filled 2 of 6 slots."""
+
+    brief = staticmethod(Order.brief)
+
+    @staticmethod
+    def by_id(*briefs):
+        return {b.id: b for b in briefs}
+
+    def test_an_explicit_dep_holds_while_open_and_a_missing_one_is_met(self):
+        from sampo import core as c
+        for status, held in (("planned", True), ("blocked", True), ("active", True), ("done", False),
+                             ("dropped", False)):
+            a, b = self.brief("T-0001", status), self.brief("T-0002")
+            b.meta["depends_on"] = ["T-0001"]
+            self.assertEqual(c.open_deps(b, self.by_id(a, b)), ["T-0001"] if held else [], status)
+        b = self.brief("T-0002")
+        b.meta["depends_on"] = ["T-0099"]  # archived by fm tidy, or never made
+        self.assertEqual(c.open_deps(b, self.by_id(b)), [])
+
+    def test_an_inferred_dep_holds_only_while_its_task_is_worked(self):
+        from sampo import core as c
+        lane = "2026-11-30T00:00:00Z"
+        for status, builder, stop, held in (("planned", None, None, False), ("blocked", None, None, False),
+                                            ("captured", None, None, False), ("active", None, None, True),
+                                            ("verifying", None, None, True), ("planned", lane, None, True),
+                                            ("planned", lane, "merged at abc1234", False), ("done", lane, None, False)):
+            a, b = self.brief("T-0001", status), self.brief("T-0002", inferred=["T-0001"])
+            if builder:
+                a.meta["builder"] = builder
+            if stop:
+                a.meta["lane_stop"] = stop
+            self.assertEqual(c.open_deps(b, self.by_id(a, b)), ["T-0001"] if held else [], (status, builder, stop))
+
+    def test_an_urgent_task_ignores_inferred_deps_but_not_explicit_ones(self):
+        from sampo import core as c
+        a, d = self.brief("T-0001", "active"), self.brief("T-0003")
+        b = self.brief("T-0002", priority="urgent", inferred=["T-0001"])
+        b.meta["depends_on"] = ["T-0003"]
+        self.assertEqual(c.open_deps(b, self.by_id(a, b, d)), ["T-0003"])
+
+    def queue(self, *scoped):
+        from sampo import core as c
+        self.fm("init")
+        for n, title in enumerate(("base", "builds on it", "free", "unscoped")):
+            scope = ["--scope", "abcd"[n] + ".txt"] if n < 3 else []
+            self.fm("task", "new", title, "--type", "FEATURE", "--tier", "S", *scope, "--ac", "ok :: true",
+                    "--step", "a")
+        p = c.find_project(self.repo)
+        self.set_meta(p, "T-0002", inferred_deps=["T-0001"])
+        self.set_meta(p, "T-0004", inferred_deps=["T-0001"])
+        return p
+
+    @staticmethod
+    def set_meta(p, tid, **kw):
+        from sampo import core as c
+        b = c.find_brief(p, tid)
+        b.meta.update(kw)
+        c.save_brief(p, b)
+
+    def test_the_runner_starts_and_plans_a_task_whose_guessed_base_is_blocked(self):
+        from sampo import core as c
+        from sampo import serve
+        p = self.queue()
+        self.fm("task", "block", "T-0001", "waits on a vendor fix")
+        ids = lambda bs: [b.id for b in bs]
+        head = c.find_brief(p, "T-0002")
+        self.assertEqual(ids(serve._batch(p, head, set(), 3)), ["T-0002", "T-0003"], "the serial path")
+        self.assertEqual(ids(serve._batch(p, head, set(), 3, [])), ["T-0002", "T-0003"], "the pool")
+        self.assertNotIn("deps open", serve._held_back(p, set(), [], head))
+        self.assertIn("T-0004", ids(serve._plan_group(p, None, c.load_briefs(p), set(), 3)))
+
+    def test_a_guessed_base_in_the_same_pick_or_in_a_lane_still_holds(self):
+        from sampo import core as c
+        from sampo import serve
+        p = self.queue()
+        ids = lambda bs: [b.id for b in bs]
+        base = c.find_brief(p, "T-0001")
+        self.assertEqual(ids(serve._batch(p, base, set(), 3, [])), ["T-0001", "T-0003"], "never in one pick")
+        self.set_meta(p, "T-0001", builder="2026-11-30T00:00:00Z")  # its builder lane runs
+        running = [c.find_brief(p, "T-0001")]
+        self.assertEqual(ids(serve._batch(p, None, set(), 3, running)), ["T-0003"])
+        self.assertIn("1 deps open", serve._held_back(p, {"T-0001"}, running))
+        self.assertNotIn("T-0004", ids(serve._plan_group(p, None, c.load_briefs(p), set(), 3)))
+
+    def test_a_dependent_that_heads_the_queue_never_starts_beside_its_free_guessed_base(self):
+        from sampo import core as c
+        from sampo import serve
+        p = self.queue()
+        got = [b.id for b in serve._batch(p, c.find_brief(p, "T-0002"), set(), 3, [])]
+        self.assertIn("T-0001", got, "the base is free and starts")
+        self.assertNotIn("T-0002", got, "the head waits for its guessed base, which is still ahead of it in the queue")
+
+    def test_a_blocked_guessed_base_frees_its_dependent_for_draft_drill_and_night(self):
+        # T-8848 review: draft._top, drill.ready_s and night's queue job read the one open_deps rule. The base is an L
+        # task (never a draft, drill or queue candidate) and blocked: the S task it guesses at is free under the rule.
+        from sampo import core as c
+        from sampo import draft, drill, night
+        self.fm("init")
+        self.fm("task", "new", "base", "--type", "FEATURE", "--tier", "L", "--scope", "a.txt", "--ac", "ok :: true",
+                "--step", "a")
+        self.fm("task", "new", "builds on it", "--type", "FEATURE", "--tier", "S", "--scope", "b.txt", "--ac", "ok :: true",
+                "--step", "a")
+        p = c.find_project(self.repo)
+        self.set_meta(p, "T-0002", inferred_deps=["T-0001"])
+        self.fm("task", "block", "T-0001", "waits on a vendor fix")
+        self.assertEqual(draft._top(p).id, "T-0002", "draft: a blocked guess holds nothing")
+        self.assertEqual(drill.ready_s(p).id, "T-0002", "drill: a blocked guess holds nothing")
+        self.assertIn("queue", [n for n, _, _ in night.jobs(p)], "night: the queue job runs")

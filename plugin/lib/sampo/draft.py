@@ -16,9 +16,8 @@ TIMEOUT = 1800
 def _top(p):
     """The first queued S task whose dependencies are closed, or None."""
     briefs = c.load_briefs(p)
-    state = {b.id: b.status for b in briefs}
-    return next((b for b in c.order_queue(briefs)[0]
-                 if b.tier == "S" and all(state.get(d) in c.CLOSED for d in c._deps(b))), None)
+    by_id = {b.id: b for b in briefs}
+    return next((b for b in c.order_queue(briefs)[0] if b.tier == "S" and not c.open_deps(b, by_id)), None)  # T-8848
 
 
 def _fp(b):

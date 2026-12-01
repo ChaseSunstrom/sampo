@@ -189,12 +189,12 @@ def jobs(p, warn=None):
         out.append((f"evolve candidate {cand}", ["bench", "versions", cand, "--max", "2", "--budget",
                                                  f"{max(0.1, est / 4):.2f}"], est))
     briefs = c.load_briefs(p)
-    state = {b.id: b.status for b in briefs}
+    by_id = {b.id: b for b in briefs}
     from sampo import drill  # T-5771: one real queued S task, run with the lead's tool calls forbidden
     drilled = drill.ready_s(p)
     if drilled:  # pinned to this task, which the queue job below then leaves alone
         out.append(("no-lead drill", ["drill", "no-lead", "--task", drilled.id], budget.estimate("run", 1, 0.5)))
-    if any(b.tier in ("S", "M") and all(state.get(d) in c.CLOSED for d in c._deps(b))
+    if any(b.tier in ("S", "M") and not c.open_deps(b, by_id)  # T-8848
            for b in c.order_queue(briefs)[0]):  # T-1046: an unblocked small task is waiting: fm run works it
         out.append(("queue", ["run", "--fit", "--max", "2", "--wait", "0"] + (["--skip", drilled.id] if drilled else []),
                     budget.estimate("run", 2, 0.5)))

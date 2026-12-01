@@ -412,7 +412,7 @@ def inbox_spec(p, path, limit=100):
 def inbox_first(p, limit=5):
     """T-1664: small items ready to start, in inbox order: tier S, waiting on nothing open, each with why."""
     briefs = c.load_briefs(p)
-    open_ids = {b.id for b in briefs if b.status not in c.CLOSED}
+    by_id = {b.id: b for b in briefs}
     wanted = {}
     for b in briefs:
         for d in c._deps(b) if b.status not in c.CLOSED else ():
@@ -420,7 +420,7 @@ def inbox_first(p, limit=5):
     return [{"id": b.id, "title": b.title, "why": f"S {b.type}, waits on nothing"
              + (f", unblocks {wanted[b.id]}" if wanted.get(b.id) else "")
              + (", asked by the user" if b.meta.get("source") == "user" else "")}
-            for b in c.rank_inbox(briefs) if b.tier == "S" and not any(d in open_ids for d in c._deps(b))][:limit]
+            for b in c.rank_inbox(briefs) if b.tier == "S" and not c.open_deps(b, by_id)][:limit]  # T-8848
 
 
 def swipe_apply(p, spec, undo=None):
@@ -628,8 +628,8 @@ def inbox_pick(p, limit=4, epsilon=0.1, rng=random):
     T-1860: an item waiting on an open one isn't offered, and with probability epsilon an item meets a farther one of
     its kind instead (the order then learns beyond its neighbours)."""
     briefs = c.load_briefs(p)
-    open_ids = {b.id for b in briefs if b.status not in c.CLOSED}
-    ranked = [b for b in c.rank_inbox(briefs) if not any(d in open_ids for d in c._deps(b))]
+    by_id = {b.id: b for b in briefs}
+    ranked = [b for b in c.rank_inbox(briefs) if not c.open_deps(b, by_id)]  # T-8848: the rule every start gate reads
     pairs, used = [], set()
     for i, a in enumerate(ranked):
         if len(pairs) >= limit:

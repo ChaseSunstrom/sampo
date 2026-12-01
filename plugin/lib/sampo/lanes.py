@@ -6385,7 +6385,7 @@ def brief_ready(p, args):
             waits = big.unmet(p, b, anchor, by_id)
         else:  # T-5725: a dependency whose finished lane has not landed is built on, not waited for; a building one is named
             sb = stk[b.id] = stack_base(p, b, briefs) if b.meta.get("depends_on") else StackBase()  # builder_brief reuses it
-            open_deps = [d for d in c._deps(b) if d not in by_id or by_id[d].status not in c.CLOSED]
+            open_deps = c.open_deps(b, by_id)  # T-8848: the rule every start gate reads
             met = _merged_deps(c.main_worktree(p.root) or p.root, open_deps) if open_deps else set()  # T-6105: on HEAD is met
             waits = [f"{d} (still building)" if d in sb.building else f"{d} (stopped, unreported)" if d in sb.unreported else d
                      for d in open_deps
@@ -6436,7 +6436,7 @@ def brief_ready(p, args):
             return (b.tier == "S" and b.status == "planned" and nr(b) is None and concrete(b)
                     and not (b.meta.get("race") or b.meta.get("race_of")) and not overlap(concrete(b), claimed)
                     and b.acceptance() and all(c.verify_of(a.text) for a in b.acceptance())
-                    and all(d in by_id and by_id[d].status in c.CLOSED for d in c._deps(b)))
+                    and not c.open_deps(b, by_id))  # T-8848
         made = _batch_ready(p, [b for b in todo if batchable(b)], concrete, overlap, autonomy)
         if made:
             briefs = c.load_briefs(p)
