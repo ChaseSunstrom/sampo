@@ -9,6 +9,7 @@ import unittest
 
 import helpers  # noqa: F401  (puts plugin/lib on the path)
 from sampo import claims
+from test_fleet_focus import FleetFocus  # noqa: F401  (T-3330: the focus and edit-hook refusals run with this module too)
 
 T0 = 1_800_000_000.0
 

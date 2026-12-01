@@ -1,6 +1,7 @@
 """T-3321 (Fleet part 1): cross-machine claims on git refs. A claim is the ref refs/sampo/<slug>/claim/<key> (key: a
 task id, tower:<name>, kgen:<N>; ':' is written %3A) pointing at an empty-tree commit whose message is JSON
-{key, machine, name?, session, at, until, fingerprint}. The slug is the repo's root commit, so every clone agrees on it.
+{key, machine, clone, host, name?, session, at, until, fingerprint, parts, n}. The slug is the repo's root commit, so
+every clone agrees on it (a shallow clone's root can differ: a known gap, captured as a follow-up).
 Every write is `git push --atomic --force-with-lease=<ref>:<old-or-empty>`, so the remote picks exactly one winner among
 racers; no leader, any git remote works. A claim is expired only when its body parsed and until + 5 min slack has passed
 on the taker's clock, and the writer's `at` is not more than the slack ahead of the taker's clock (a writer far ahead
@@ -13,6 +14,7 @@ import hashlib
 import json
 import os
 import re
+import socket
 import subprocess
 import time
 
@@ -70,6 +72,10 @@ class Claims:
         self.remote = remote or os.environ.get("FOREMAN_CLAIMS_REMOTE") or "origin"
         from sampo import eco
         self.me = eco.machine()
+        # T-3330: two clones on one machine share its id; the clone's own path tells them apart (a hash, never the path)
+        self.clone = hashlib.sha256(os.path.realpath(str(root)).encode()).hexdigest()[:16]
+        # T-3330: cloned VMs share the machine id; the hostname hash (never the name) tells their claims apart too
+        self.host = hashlib.sha256(socket.gethostname().encode()).hexdigest()[:16]
         self.slug = slug or self._root_slug()
         # stable per machine and project: a CLI call each time is still the same holder
         self.session = session or os.environ.get("CLAUDE_CODE_SESSION_ID") or f"{self.me['id']}-{self.slug[:8]}"
@@ -109,7 +115,8 @@ class Claims:
         return data if isinstance(data, dict) else None
 
     def _commit(self, key, now):
-        body = {"key": key, "machine": self.me["id"], "session": self.session, "at": iso(now),
+        body = {"key": key, "machine": self.me["id"], "clone": self.clone, "host": self.host, "session": self.session,
+                "at": iso(now),
                 "until": iso(now + TTL), "fingerprint": fingerprint(self.parts), "parts": self.parts,
                 "n": os.urandom(4).hex()}
         if self.me["named"]:  # a hostname is never written unasked
@@ -131,11 +138,16 @@ class Claims:
             return "offline"
         return "lost" if any(refs.get(ref, "") != old for ref, old, _ in updates) else "error"
 
-    def _mine_now(self, by):
-        return bool(by) and by.get("machine") == self.me["id"] and by.get("session") == self.session
+    def _mine(self, by, any_session=False):
+        """This clone on this host and machine, in this session (in any session of it when any_session). Two clones
+        of one repo on one machine share the machine id and, with no session id set, the session too: clone and host
+        tell them apart."""
+        return bool(by) and by.get("machine") == self.me["id"] and by.get("clone") == self.clone \
+            and by.get("host") == self.host and (any_session or by.get("session") == self.session)
 
-    def take(self, key, now=None):
-        """{result: taken|held|lost|offline|error, by?, sha?}. Taking your own live claim renews it."""
+    def take(self, key, now=None, same_machine=False):
+        """{result: taken|held|lost|offline|error, by?, sha?}. Taking your own live claim renews it; same_machine also
+        takes one an earlier session of this clone left (a resumed or restarted session is still us)."""
         now = time.time() if now is None else now
         ref = self.ref(key)
         refs = self._remote_refs()
@@ -148,7 +160,8 @@ class Claims:
                 return {"result": "drift", "differs": d}
         if old:
             by = self._body(ref, old)
-            if not self._mine_now(by) and not expired(by, now):
+            ours = self._mine(by, any_session=same_machine)
+            if not ours and not expired(by, now):
                 return {"result": "held", "by": by or {}}
         new = self._commit(key, now)
         if not new:
@@ -165,7 +178,7 @@ class Claims:
         if not old:
             return {"result": "released"}
         by = self._body(ref, old)
-        if not self._mine_now(by):
+        if not self._mine(by):
             return {"result": "held", "by": by or {}}
         st = self._push([(ref, old, None)])
         return {"result": {"ok": "released"}.get(st, st)}

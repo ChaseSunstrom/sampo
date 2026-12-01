@@ -184,6 +184,9 @@ def mutate(p, tid, fn, event, data=None):
             c.log_event(p, "stage", task=b.id, data={"from": before, "to": after}, session=session())
         c.export_mirror(p)
     c.regen_views(p, mirror=False)  # every brief re-read: never while hooks queue on the project lock
+    if (b.status in c.CLOSED or b.status in ("blocked", "deferred")) and was != b.status:  # T-3330: on the change into it only
+        from sampo import fleet  # a task no longer worked frees its fleet claim (a no-op unless fleet took one)
+        fleet.release(p, b.id)
     return b, result
 
 
@@ -6087,36 +6090,59 @@ def cmd_focus(args):
             _focus_edit(p, peek, once, blast)
         except Exception:  # the locked pass reads what is missing and reports what fails
             pass
-    with c.lock(p.dir):
-        target = need_brief(p, args.id)  # read again under the lock: an edit made meanwhile is kept
-        _focus_refusal(p, target)
-        stage_before = c.stage(target, root=p.root)  # T-1137: focus saves outside mutate, so it logs its own stage move
-        was_active = target.status in ("active", "verifying")  # T-4626
-        resumed, first_focus, hits, related, snapped, shifted = _focus_edit(p, target, once, blast)
-        for b in c.load_briefs(p):
-            if b.status in ("active", "verifying") and b.id != target.id and b.meta.get("lane") == p.lane:
-                if b.meta.get("base_tree") and (tree := once("snap", lambda: c.worktree_tree(p.root))):
-                    b.meta["paused_tree"] = tree  # T-0136 (c.pause_snapshot): the files as it leaves them
-                b.meta["status"] = "planned"
-                b.append_log(f"paused: focus moved to {target.id}")
-                c.save_brief(p, b)
-        if hits:
-            from sampo import recall
-            recall.log_shown(p, hits, target.id)  # T-0617
-        c.save_brief(p, target)
-        other = c.read_meta(p).get("session") or {}
-        age = c.age_days(other.get("seen"))
-        from sampo import bus
-        if not (other.get("id") and session() and other["id"] != session() and age is not None and age < 10 / 1440
-                and not (other.get("pid") and other["pid"] == bus.claude_pid())):  # T-0841: a resume is no other
-            m = session() and c.other_live_session(session(), 10, bus.claude_pid(), p.slug)  # T-3422: a non-owner's marker
-            other = {"id": m[0]} if m else {}
-        if other.get("id"):
-            warn = f"note: another Claude Code session ({other['id'][:8]}) was active in this project within 10 minutes"
-        c.log_event(p, "focus", task=target.id, session=session())
-        if c.stage(target, root=p.root) != stage_before:
-            c.log_event(p, "stage", task=target.id, data={"from": stage_before, "to": c.stage(target, root=p.root)}, session=session())
-        c.export_mirror(p)
+    claimed = False
+    if peek and peek.status not in c.CLOSED:  # T-3330: the fleet claim after the peek's gates and before the lock: it is
+        from sampo import fleet  # several git calls on the network, and every hook and verb queues on the project lock
+        refused, note = fleet.take(p, peek.id)
+        if refused:
+            raise c.PolicyError(refused)
+        # T-3330: a task this machine already works (active or verifying) keeps its claim when the locked pass fails:
+        # its take was a renewal of a claim that is still live, not a fresh one the failure should give back
+        claimed = peek.status not in ("active", "verifying")
+        if note:
+            print(note, file=sys.stderr)
+    failed = claimed  # T-3330: a failure of the locked pass after the claim gives the claim back (in the finally)
+    paused = []  # T-3330: the tasks this focus moves to planned; their claims are released after the lock
+    try:
+        with c.lock(p.dir):
+            target = need_brief(p, args.id)  # read again under the lock: an edit made meanwhile is kept
+            _focus_refusal(p, target)  # refused after all: the finally gives the claim back
+            stage_before = c.stage(target, root=p.root)  # T-1137: focus saves outside mutate, so it logs its own stage move
+            was_active = target.status in ("active", "verifying")  # T-4626
+            resumed, first_focus, hits, related, snapped, shifted = _focus_edit(p, target, once, blast)
+            for b in c.load_briefs(p):
+                if b.status in ("active", "verifying") and b.id != target.id and b.meta.get("lane") == p.lane:
+                    if b.meta.get("base_tree") and (tree := once("snap", lambda: c.worktree_tree(p.root))):
+                        b.meta["paused_tree"] = tree  # T-0136 (c.pause_snapshot): the files as it leaves them
+                    b.meta["status"] = "planned"
+                    paused.append(b.id)
+                    b.append_log(f"paused: focus moved to {target.id}")
+                    c.save_brief(p, b)
+            if hits:
+                from sampo import recall
+                recall.log_shown(p, hits, target.id)  # T-0617
+            c.save_brief(p, target)
+            other = c.read_meta(p).get("session") or {}
+            age = c.age_days(other.get("seen"))
+            from sampo import bus
+            if not (other.get("id") and session() and other["id"] != session() and age is not None and age < 10 / 1440
+                    and not (other.get("pid") and other["pid"] == bus.claude_pid())):  # T-0841: a resume is no other
+                m = session() and c.other_live_session(session(), 10, bus.claude_pid(), p.slug)  # T-3422: a non-owner's marker
+                other = {"id": m[0]} if m else {}
+            if other.get("id"):
+                warn = f"note: another Claude Code session ({other['id'][:8]}) was active in this project within 10 minutes"
+            c.log_event(p, "focus", task=target.id, session=session())
+            if c.stage(target, root=p.root) != stage_before:
+                c.log_event(p, "stage", task=target.id, data={"from": stage_before, "to": c.stage(target, root=p.root)}, session=session())
+            c.export_mirror(p)
+        failed = False
+    finally:
+        if failed:  # no claim is kept for a task that did not start; the release's network calls run outside the lock
+            fleet.release(p, peek.id)
+        if paused:  # a paused task is planned, so it holds no claim (the docs: a claim lasts while the task is worked)
+            from sampo import fleet as paused_fleet
+            for pid in paused:
+                paused_fleet.release(p, pid)
     cargo_line = ""
     if p.lane:  # T-4717, T-4764: a builder's own cargo commands reach the lane's own target folder (a hint: never fails a focus)
         try:
