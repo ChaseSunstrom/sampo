@@ -10,6 +10,7 @@
 - **Moons at scale.** `sampo moons grow` fills a grid of 10,000 candidate moons, and a cheap-first funnel (dedupe, kill test, tier, novelty) and families cut them down to the few worth a moon page.
 
 ### Everything else
+- Runner never starts the cold rival read for a planned head held only by one: _fill_plans… (T-9262).
 - Measure: _audits_needed's per-call cost is timed on demand (NUMBERS form), and a pipeline task whose lane has no record keeps its Measured gain line (T-6525, T-7074) (T-8318).
 - Fixed: the ProvingData parity fixture rows carry tokens, so the rollup counts them as run again (test_site_sections red → green) (T-9314).
 - Tests: the AncestorExitCodes scanner reads a tuple-unpacked exit code (rc, _, err = _git(...)) as explicit when rc is compared to 0 or 1; a loose tuple stays flagged (T-9312).
