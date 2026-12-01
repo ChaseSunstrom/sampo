@@ -49,6 +49,7 @@
 - sampo capture --new no longer folds a discovered or followup item onto an open task: a --new capture files its own task (T-9060).
 - Test fix: the PlanGate assertion message keeps both T-8108 review tags after the T-8848 merge conflict (T-9139).
 - a guessed (inferred) dependency holds a task only while that task is being worked or its lane is unmerged, so the queue runner fills its slots: 140 of 327 queued tasks held instead of 198 (T-8848).
+- Guard: sampo batch --help, plugin/bin/sampo calls with pipes or redirects, and a builder's run.py --deadline are no longer refused as computed or TMPDIR state moves; real state moves still ask (T-9057).
 - Research: brainstorm note on Sampo's intelligence and quality, with its nine build tasks (T-8991..T-8999) (T-8878).
 - Build playbooks: the build index and its seven toolchain books are reached when a prompt is about a build or compile failure; the census stops flagging them as never used (T-8344).
 - The shot harness starts each session on its own settings: the installed mod stays off, /model and the other settings commands (/config, /plugin, ...) are refused when typed whole or split, and keys refuses control characters (delete and cursor keys) that could edit a typed command; --model is quoted (T-8269).

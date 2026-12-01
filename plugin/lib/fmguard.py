@@ -8744,12 +8744,13 @@ def _state_flat(text, facts):
     _state_code(text, facts)
 
 
-def _state_read(path, facts, depth, shell=True):
+def _state_read(path, facts, depth, shell=True, exec_path=False):
     """A script a command runs (a shell's or source's file, a path program, an interpreter's file): its text is read for
     Rule A and read as code for Rule B; a shell's file is also walked as shell (an interpreter's is not: a Python file
     walked as shell reads its dict literals as computed names). A file past _STATE_SCRIPT_MAX is read up to that size
     (its tail is never read; a file is never asked for its size alone). A binary is no script. A path not on disk is the command's own text (the command may write the file: printf >
-    s.sh; ./s.sh). An unreadable file passes: a residual."""
+    s.sh; ./s.sh). An unreadable file passes: a residual. exec_path (T-9057): the command runs the file by its own path, so
+    the kernel reads its shebang; a Python one's top-level "==" lines are code, not a command that starts with "="."""
     p = path if os.path.isabs(path) else os.path.join(facts["cwd"], path)
     try:
         if not os.path.exists(p):
@@ -8775,7 +8776,20 @@ def _state_read(path, facts, depth, shell=True):
     _state_unquoted(body, facts)  # a name with a value in a word no quote holds
     _state_code(body, facts)  # the code's own setters, and a Sampo word with a generic set (a shell reads its words below)
     if shell:
-        _state_walk(body, facts, depth + 1)
+        # T-9057: a Python file run by its own path is walked as shell still (its $( ) bodies in strings are shell), but its
+        # top-level "==" lines are code, not a command that starts with "=" (see _state_walk's computed-name rule)
+        prev = facts.get("code_walk")
+        first = body.split("\n", 1)[0]  # the kind comes from the same bytes that are walked, not from a second read
+        words = first[2:].split() if first.startswith("#!") else []
+        interp = _shebang(first)[0]
+        bare_env = bool(words) and os.path.basename(words[0]) == "env" and "/" not in interp  # env NAME: PATH decides
+        relative = not os.path.isabs(interp) and not bare_env  # a relative path resolves against this process's cwd: no proof
+        kind = _shebang_kind(body[:256].encode("utf-8", "replace")) if exec_path and not relative else None
+        facts["code_walk"] = depth + 1 if kind == "py" else None
+        try:
+            _state_walk(body, facts, depth + 1)
+        finally:
+            facts["code_walk"] = prev
 
 
 def _state_walk(cmd, facts, depth):
@@ -8799,7 +8813,8 @@ def _state_walk(cmd, facts, depth):
                 _state_close(facts, outer)
             outer = (facts["sets"], facts["sampo"])
             facts["sets"], facts["sampo"], facts["persistent"] = set(), False, False
-        if x.argv and x.argv[0].startswith("="):  # $(echo NAME)=x: the parser ends the command there, no program runs
+        # T-9057: a Python file's own top-level text (code_walk) is no shell command, so its "==" lines are no computed name
+        if x.argv and x.argv[0].startswith("=") and facts.get("code_walk") != depth:  # $(echo NAME)=x: the parser ends the command there, no program runs
             _add_set(facts, _STATE_COMPUTED)
             facts["other"] = True
             continue
@@ -8881,7 +8896,7 @@ def _state_walk(cmd, facts, depth):
         here = [t for op, t in feeds if op == "<<<"]
         heredoc = any(op != "<<<" for op, _ in feeds)
         if "/" in argv[0] and not (_C_SHELLS.match(name) or _STATE_INTERP.match(name) or name in _STATE_DOT):
-            _state_read(argv[0], facts, depth)  # a program named by its path: its script may set a name
+            _state_read(argv[0], facts, depth, exec_path=True)  # a program named by its path: its script may set a name
         if name == "trap" and args:  # trap 'sampo state' EXIT: the text runs later, once the set is in place
             facts["later"].append(args[0])  # walked after the loop: the names it sees are the whole text's
         elif name == "eval":

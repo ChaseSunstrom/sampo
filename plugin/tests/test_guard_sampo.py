@@ -415,6 +415,48 @@ class StateEnvAsk(ForemanTestCase):
                 self.assertIsNone(self.ask(cmd), cmd)
                 self.assertFalse(g.state_env_run(cmd, self.ROOT), cmd)
 
+    FALSE_POSITIVES = (
+        # T-9057: a path-form run of Sampo's own script is a run of the same code, not a state move; a pipe, a redirect or
+        # a ./ prefix changes nothing, and the lane's own test runner with --deadline is plugin code too
+        "sampo batch --help", "plugin/bin/sampo batch --help", "plugin/bin/sampo capture 'FIX: x' | tail -3",
+        "sampo capture 'FIX: x' | tail -3", "plugin/bin/sampo status >>LOG 2>&1", "./plugin/bin/sampo status",
+        "python3 plugin/tests/run.py test_serve -k x --deadline 400",
+    )
+    REAL_MOVES = (
+        # T-9057: a real state move still asks, bare or through the path form; bash FILE reads its file as shell, so it asks too
+        "FOREMAN_STATE=/x sampo x", "FOREMAN_STATE=/x plugin/bin/sampo status", "FOREMAN_STATE=/x bash plugin/bin/sampo status",
+        "HOME=/x; bash plugin/bin/sampo status",
+    )
+
+    def test_state_move_false_positives_pass_and_a_real_state_move_asks(self):
+        for cmd in self.FALSE_POSITIVES:
+            with self.subTest(cmd=cmd):
+                self.assertIsNone(self.ask(cmd), cmd)
+                self.assertFalse(g.state_env_run(cmd, self.ROOT), cmd)
+        for cmd in self.REAL_MOVES:
+            with self.subTest(cmd=cmd):
+                got = self.ask(cmd)
+                self.assertIsNotNone(got, cmd)
+                self.assertEqual(got[0], "ask")
+                self.assertTrue(g.state_env_run(cmd, self.ROOT), cmd)
+
+    def test_state_move_false_a_python_file_run_by_path_still_walks_its_shell_bodies(self):
+        """T-9057 adversary review: a Python file run by its path keeps the shell walk, so a $( ) body in its strings that
+        sets a Sampo state asks; a relative shebang (#!./python3, a link to sh) is no proof of Python and reads as shell."""
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            py = os.path.join(tmp, "s.py")
+            with open(py, "w", encoding="utf-8") as f:
+                f.write('#!/usr/bin/env python3\nimport os\nos.system("echo $(FOREMAN_STATE=/tmp/x sampo status)")\n')
+            os.chmod(py, 0o755)
+            self.assertTrue(g.state_env_run("./s.py", tmp))
+            os.symlink("/bin/sh", os.path.join(tmp, "python3"))
+            link = os.path.join(tmp, "s2")
+            with open(link, "w", encoding="utf-8") as f:
+                f.write('#!./python3\necho "$(FOREMAN_STATE=/tmp/x sampo status)"\n')
+            os.chmod(link, 0o755)
+            self.assertTrue(g.state_env_run("./s2", tmp))
+
     def test_a_script_path_too_long_to_search_is_read_as_written(self):
         """T-5547: a path past the search bound is taken as written, so the command's text is read and the answer asks."""
         import tempfile
