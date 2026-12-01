@@ -200,6 +200,7 @@ class Train(TrainCase):
 
     def test_live_land_shape_base_red_lands_a_batch_red_only_where_its_base_is_and_refuses_a_new_class(self):
         # T-5805: the whole land, with a trunk whose runner is red on test_docs
+        self.fm("private", "add", "zorblat-private.example")  # T-8010: a made-up term list, so the scan never reads this machine's (absent) one
         self.fm("lane", "mode", "live")
         os.makedirs(os.path.join(self.repo, "plugin", "tests"))
         with open(os.path.join(self.repo, "plugin", "tests", "run.py"), "w") as f:

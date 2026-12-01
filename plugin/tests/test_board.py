@@ -1129,6 +1129,26 @@ class Model(SampoTestCase):
         self.assertEqual(out.returncode, 0, out.stderr[-2000:])
         self.assertEqual(json.loads(out.stdout)[:40], [])
 
+    def test_the_ship_footer_cuts_on_whole_words_never_mid_word(self):  # T-3731 review (T-8009): "pushed 40 s ago" cut mid-word
+        ship = dict(json.loads(read_text(os.path.join(FIX, "snap-5.json")))["board"]["ship"], age_s=40, unshipped=12)
+        fulls = ("pushed 40 s ago", "12 commits not pushed")
+        seen = []
+        for w, h in [(300, 300), (360, 300), (420, 300)]:  # the wide card: its footer is cw - 20 px, 120 to 210 px card
+            for t in self.texts({"board": dict(json.loads(read_text(os.path.join(FIX, "snap-5.json")))["board"], ship=ship)},
+                                "ship", w, h):
+                if "pushed" not in t and t.strip():  # the footers are the lines with 'pushed'; a blank one is checked below
+                    continue
+                self.assertTrue(t.strip(), f"{w}x{h}: a blank footer was drawn")  # review: "" was skipped as not a footer
+                seen.append(t)
+                card = min(210, max(120, round(w * 0.32)))  # the wide card's footer is card - 20 px at 9 px (0.6 em a glyph here)
+                self.assertLessEqual(len(t) * 9 * 0.6, card - 20 + 0.01, f"{w}x{h}: {t!r} overflows the card")
+                if t.endswith("…"):
+                    base = t[:-1]
+                    self.assertTrue(any(f == base or f.startswith(base + " ") for f in fulls), f"{w}x{h}: {t!r} cut mid-word")
+                else:
+                    self.assertIn(t, fulls, f"{w}x{h}")
+        self.assertTrue(seen, "the footer lines were not drawn at any size")
+
     def test_the_loop_panel_waits_until_the_first_snapshot_and_the_live_green_is_the_boards(self):
         # T-4078: on a cold server the loop panel said 'no task in focus' before anything was read (sampo shot, 1600
         # light, 2026-11-09); sampo critique found the near-duplicate greens #0A8656 and #0E8A5F

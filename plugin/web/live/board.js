@@ -852,7 +852,7 @@ const SampoBoard = (() => {
         txt(g, nm, pad + 7 + dot + (dot ? 3 : 0), y + bh / 2 + 3, k, 8.5, "left", 500);
         g.font = `400 8px ${FONT}`;
         const tw = g.measureText(nm + "  ").width * 1.06 + dot + (dot ? 3 : 0);
-        if (bh >= 14) txt(g, fitWords(g, x.title, lw - 14 - tw, 2), pad + 7 + tw, y + bh / 2 + 3, T.dim, 8);
+        if (bh >= 14) txt(g, fitWords(g, x.title, lw - 14 - tw, 2) || fit(g, x.title, lw - 14 - tw), pad + 7 + tw, y + bh / 2 + 3, T.dim, 8);
         g.fillStyle = k;
         g.fillRect(pad, y + bh - 2, Math.max(4, Math.round((lw * Math.min(24, x.files)) / 24)), 2);
         const ty = fy - fh * 0.4 + (W.length > 1 ? (i * fh * 0.8) / (W.length - 1) : fh * 0.4);
@@ -1620,7 +1620,7 @@ const SampoBoard = (() => {
         txt(g, fit(g, "no big tasks yet", w - 16), w / 2, cy + (big ? 2 : 3), T.muted, px, "center");
         if (big) {
           g.font = `400 8.5px ${FONT}`;
-          txt(g, fitWords(g, "a task of tier XL, HUGE or GIANT shows here once sampo big plan splits it", w - 2 * pad, 3), w / 2, cy + 18,
+          txt(g, fitWords(g, "a task of tier XL, HUGE or GIANT shows here once sampo big plan splits it", w - 2 * pad, 3) || fit(g, "a task of tier XL, HUGE or GIANT shows here once sampo big plan splits it", w - 2 * pad), w / 2, cy + 18,
             T.dim, 8.5, "center");
         }
         return;
@@ -2051,7 +2051,7 @@ const SampoBoard = (() => {
         const mwid = more ? g.measureText(more).width + 12 : 0;
         if (more) txt(g, more, w - pad, pad + 6, T.muted, 9, "right");
         g.font = `400 9.5px ${FONT}`;
-        txt(g, fitWords(g, r.title, w - pad - mwid - hx, 1), hx, pad + 6, T.ink, 9.5);
+        txt(g, fitWords(g, r.title, w - pad - mwid - hx, 1) || fit(g, r.title, w - pad - mwid - hx), hx, pad + 6, T.ink, 9.5);
       }
       Object.assign(mem, {x0, x1, y0, y1});
       mem.quiet = false;
@@ -2111,7 +2111,7 @@ const SampoBoard = (() => {
       const aw = g.measureText(ago).width;
       txt(g, ago, cx0 + cw - 8, cy0 + ch / 2 + 3, T.dim, 9, "right");
       g.font = `400 9.5px ${FONT}`;
-      txt(g, fitWords(g, s.subject, cw - pw - aw - 30, 1), cx0 + pw + 14, cy0 + ch / 2 + 3, T.ink, 9.5);
+      txt(g, fitWords(g, s.subject, cw - pw - aw - 30, 1) || fit(g, s.subject, cw - pw - aw - 30), cx0 + pw + 14, cy0 + ch / 2 + 3, T.ink, 9.5);
     } else {
       const pw = pill(g, s.sha, cx0 + 10, cy0 + 15, T.green, T.bg, 9, "left");
       g.font = `400 9px ${FONT}`;
@@ -2119,8 +2119,9 @@ const SampoBoard = (() => {
       g.font = `400 9.5px ${FONT}`;
       const lines = wrap(g, s.subject, cw - 20, Math.max(1, Math.min(3, Math.floor((ch - 66) / 13) + 1)));
       lines.forEach((l, i) => txt(g, l, cx0 + 10, cy0 + 39 + i * 13, T.ink, 9.5));
-      txt(g, `pushed ${dur(s.age)} ago`, cx0 + 10, cy0 + ch - (s.unshipped ? 23 : 10), T.dim, 9);
-      if (s.unshipped) txt(g, `${plural(s.unshipped, "commit")} not pushed`, cx0 + 10, cy0 + ch - 10, T.yellow, 9);
+      g.font = `400 9px ${FONT}`;  // the card's two footer lines fit its width, whole words only
+      txt(g, fitWords(g, `pushed ${dur(s.age)} ago`, cw - 20, 1) || fit(g, `pushed ${dur(s.age)} ago`, cw - 20), cx0 + 10, cy0 + ch - (s.unshipped ? 23 : 10), T.dim, 9);
+      if (s.unshipped) txt(g, fitWords(g, `${plural(s.unshipped, "commit")} not pushed`, cw - 20, 1) || fit(g, `${plural(s.unshipped, "commit")} not pushed`, cw - 20), cx0 + 10, cy0 + ch - 10, T.yellow, 9);
     }
     // the jobs, grouped by workflow, a lane each fed from the commit
     const jx0 = narrow ? pad : cx0 + cw + Math.max(36, Math.round(w * 0.07)), jx1 = w - pad;
@@ -2199,12 +2200,20 @@ const SampoBoard = (() => {
         y += rh;
       }
     });
-    if (s.more && rh >= 11) txt(g, `+${fmt(s.more)} more jobs`, jx0, y + rh / 2 + 3, T.dim, 9);
+    if (s.more && rh >= 11) {
+      g.font = `400 9px ${FONT}`;
+      const mj = `+${fmt(s.more)} more jobs`;
+      txt(g, fitWords(g, mj, jx1 - jx0, 1) || fit(g, mj, jx1 - jx0), jx0, y + rh / 2 + 3, T.dim, 9);
+    }
   }
   function shipMany(g, ships, more, w, h, T, mem) {  // All mode: a row per project's last push, its jobs as a strip of cells
     const pad = 14, foot = more ? 16 : 0, room = h - 2 * pad - foot, rh = Math.min(60, room / ships.length);
     const top = pad + Math.max(0, (room - rh * ships.length) / 2);
-    if (more) txt(g, `+${fmt(more)} more ${more === 1 ? "push" : "pushes"} not drawn`, pad + 8, Math.min(h - pad + 2, top + rh * ships.length + 13), T.dim, 9);
+    if (more) {
+      const mt = `+${fmt(more)} more ${more === 1 ? "push" : "pushes"} not drawn`;
+      g.font = `400 9px ${FONT}`;
+      txt(g, fitWords(g, mt, w - 2 * pad - 8, 1) || fit(g, mt, w - 2 * pad - 8), pad + 8, Math.min(h - pad + 2, top + rh * ships.length + 13), T.dim, 9);
+    }
     ships.forEach((s, i) => {
       const y = top + i * rh, c = (s.pc && T[s.pc]) || T.green, cc = CI_COL(T)[s.state] || T.dim, two = rh >= 30, three = rh >= 52;
       const l1 = three ? y + rh * 0.26 : two ? y + rh * 0.36 : y + rh / 2;
@@ -2224,7 +2233,7 @@ const SampoBoard = (() => {
       const aw = g.measureText(ago).width;
       txt(g, ago, w - pad, l1 + 3, T.dim, 9, "right");
       g.font = `400 9.5px ${FONT}`;
-      txt(g, fitWords(g, s.subject, w - pad - aw - 10 - x, 1), x, l1 + 3, T.ink, 9.5);
+      txt(g, fitWords(g, s.subject, w - pad - aw - 10 - x, 1) || fit(g, s.subject, w - pad - aw - 10 - x), x, l1 + 3, T.ink, 9.5);
       if (!two) return;
       const l2 = three ? y + rh * 0.52 : y + rh * 0.72, st = `CI ${CI_WORD[s.state] || s.state}`;
       if (three) {  // the jobs that matter by name: what failed, else what runs, else how many passed
@@ -2232,19 +2241,23 @@ const SampoBoard = (() => {
         const bad = pick((j) => /failure|timed_out|startup_failure/.test(j.conclusion)), run = pick((j) => j.status === "in_progress");
         const [say, sc] = bad.length ? [`failed: ${bad.join(", ")}`, T.red] : run.length ? [`running: ${run.join(", ")}`, T.yellow]
           : s.jobs.length ? [`${s.jobs.filter((j) => j.conclusion === "success").length}/${s.jobs.length} jobs green`, T.muted] : ["", T.dim];
-        const not = s.unshipped ? `${plural(s.unshipped, "commit")} not pushed` : "";
         g.font = `400 9px ${FONT}`;
+        const notTxt = s.unshipped ? `${plural(s.unshipped, "commit")} not pushed` : "";
+        const not = notTxt ? fitWords(g, notTxt, w - 2 * pad - 8, 1) || fit(g, notTxt, w - 2 * pad - 8) : "";
         const nw = not ? g.measureText(not).width + 12 : 0;
         if (not) txt(g, not, w - pad, y + rh * 0.78 + 3, T.yellow, 9, "right");
         g.font = `400 9px ${FONT}`;
-        txt(g, fitWords(g, say, w - 2 * pad - 8 - nw, 1), pad + 8, y + rh * 0.78 + 3, sc, 9);
+        txt(g, fitWords(g, say, w - 2 * pad - 8 - nw, 1) || fit(g, say, w - 2 * pad - 8 - nw), pad + 8, y + rh * 0.78 + 3, sc, 9);
       }
       g.font = `500 9px ${FONT}`;
       const sw = g.measureText(st).width;
       txt(g, st, w - pad, l2 + 3, cc, 9, "right", 500);
       const room = w - 2 * pad - 8 - sw - 14, cw = s.jobs.length ? Math.min(14, room / s.jobs.length) : 0;
       g.font = `400 9px ${FONT}`;
-      if (!s.jobs.length) txt(g, fitWords(g, CI_SAY[s.state] || "no jobs listed", room, 1), pad + 8, l2 + 3, T.dim, 9);
+      if (!s.jobs.length) {
+        const say = CI_SAY[s.state] || "no jobs listed";
+        txt(g, fitWords(g, say, room, 1) || fit(g, say, room), pad + 8, l2 + 3, T.dim, 9);
+      }
       s.jobs.forEach((j, k) => {
         const jx = pad + 8 + k * cw, jc = JOB_COL(T, j);
         g.fillStyle = rgba(jc, j.status === "completed" ? 0.85 : 0.45);
