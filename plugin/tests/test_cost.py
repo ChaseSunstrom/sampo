@@ -1024,6 +1024,132 @@ class VsNative(HookCase):
         self.assertEqual((ref["usd_per_task"], ref["n"], ref["measured"]), (0.93, 1, False))
         self.assertIn("s8-049", ref["source"])
 
+    def bench(self, name, asof, cases):
+        """A bench file shaped as the cases are read: {asof, cases: [{task, native: {usd}, judge: {native_meets_all}}]}."""
+        path = os.path.join(self.tmp, name)
+        rows = [{"task": t, "native": {"usd": usd}, "sampo": {"usd": 0.1}, "judge": {"native_meets_all": ok}}
+                for t, usd, ok in cases]
+        with open(path, "w") as f:
+            json.dump({"asof": asof, "cases": rows}, f)
+        return path
+
+    def stored(self):
+        """The project's measured native-reference.json, or None when none was written."""
+        path = os.path.join(self.p.dir, "native-reference.json")
+        if not os.path.exists(path):
+            return None
+        with open(path) as f:
+            return json.load(f)
+
+    def reference(self, **ref):
+        os.makedirs(self.p.dir, exist_ok=True)
+        with open(os.path.join(self.p.dir, "native-reference.json"), "w") as f:
+            json.dump(ref, f)
+
+    def record(self, *paths):
+        return self.fm("cost", "--native-record", *paths, check=False, env={"CLAUDE_CONFIG_DIR": self.cfg})
+
+    def test_native_record_writes_the_measured_reference_from_the_bench_files(self):
+        a = self.bench("bench-a.json", "2026-11-25", [("T-1", 1.0, True), ("T-2", 3.0, False), ("T-3", 2.0, True)])
+        b = self.bench("bench-b.json", "2026-11-27", [("T-4", 0.5, True), ("T-5", 4.0, False)])
+        proc = self.record(a, b)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        ref = self.stored()
+        self.assertEqual((ref["measured"], ref["n"], ref["solved"]), (True, 5, 3))
+        self.assertEqual(ref["usd_per_task"], 2.0, "the median of 1, 3, 2, 0.5 and 4")
+        self.assertAlmostEqual(ref["usd_per_solved"], 10.5 / 3, places=8,
+                               msg="all five cases' dollars (1 + 3 + 2 + 0.5 + 4) over the three solved, not the solved cases alone")
+        self.assertEqual(ref["date"], "2026-11-27", "the newest asof")
+        self.assertEqual([(f["file"], f["asof"]) for f in ref["files"]], [(a, "2026-11-25"), (b, "2026-11-27")])
+        self.assertIn(a, ref["source"])
+        self.assertIn(b, ref["source"])
+
+    def test_native_record_is_what_native_reference_returns_over_the_stored_figure(self):
+        from sampo import cost
+        self.rig(ref=False)
+        self.assertEqual(self.record(self.bench("bench-a.json", "2026-11-27", [("T-1", 2.0, True)])).returncode, 0)
+        ref = cost.native_reference(self.p)
+        self.assertEqual((ref["usd_per_task"], ref["n"], ref["measured"]), (2.0, 1, True))
+        self.assertNotIn("s8-049", ref["source"])
+
+    def test_native_record_refuses_a_file_with_no_cases_naming_it_and_writes_nothing(self):
+        empty = self.bench("empty.json", "2026-11-27", [])
+        proc = self.record(empty)
+        self.assertNotEqual(proc.returncode, 0, proc.stdout)
+        self.assertIn("empty.json", proc.stderr)
+        self.assertIn("refused:", proc.stderr, "a policy refusal, not argparse's usage error")
+        self.assertNotIn("Traceback", proc.stderr)
+        self.assertIsNone(self.stored())
+
+    def test_native_record_refuses_a_bad_usd_naming_its_file_and_writes_nothing_even_beside_a_good_file(self):
+        good = self.bench("good.json", "2026-11-27", [("T-1", 1.0, True)])
+        for name, usd in (("zero", 0), ("negative", -1.0), ("text", "1.2"), ("flag", True), ("null", None)):
+            with self.subTest(name):
+                bad = self.bench(f"{name}.json", "2026-11-27", [("T-2", usd, True)])
+                proc = self.record(good, bad)
+                self.assertNotEqual(proc.returncode, 0, proc.stdout)
+                self.assertIn(f"{name}.json", proc.stderr)
+                self.assertIn("refused:", proc.stderr)
+                self.assertIsNone(self.stored())
+
+    def test_native_record_refuses_a_file_that_is_not_json_naming_it(self):
+        path = os.path.join(self.tmp, "garbage.json")
+        with open(path, "w") as f:
+            f.write("{not json")
+        proc = self.record(path)
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("garbage.json", proc.stderr)
+        self.assertIn("refused:", proc.stderr)
+        self.assertIsNone(self.stored())
+
+    def test_native_record_refuses_zero_solved_and_leaves_an_earlier_measured_reference_as_it_was(self):
+        self.assertEqual(self.record(self.bench("won.json", "2026-11-26", [("T-1", 1.0, True)])).returncode, 0)
+        before = self.stored()
+        proc = self.record(self.bench("lost.json", "2026-11-27", [("T-2", 2.0, False), ("T-3", 3.0, False)]))
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("lost.json", proc.stderr)
+        self.assertIn("refused:", proc.stderr)
+        self.assertIn("solved", proc.stderr)
+        self.assertEqual(self.stored(), before, "a refused run writes nothing: the earlier reference stands")
+
+    def test_native_record_counts_a_file_named_twice_once(self):
+        a = self.bench("twice.json", "2026-11-27", [("T-1", 2.0, True), ("T-2", 4.0, False)])
+        self.assertEqual(self.record(a, a).returncode, 0)
+        ref = self.stored()
+        self.assertEqual((ref["n"], ref["solved"]), (2, 1), "the one file's two cases, not four")
+        self.assertEqual(len(ref["files"]), 1)
+
+    def test_native_record_refuses_a_case_with_no_judge_field_naming_it_and_writes_nothing(self):
+        path = os.path.join(self.tmp, "unjudged.json")
+        with open(path, "w") as f:
+            json.dump({"asof": "2026-11-27", "cases": [{"task": "T-1", "native": {"usd": 1.0}}]}, f)
+        proc = self.record(path)
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("refused:", proc.stderr)
+        self.assertIn("unjudged.json", proc.stderr)
+        self.assertIn("T-1", proc.stderr)
+        self.assertNotIn("Traceback", proc.stderr)
+        self.assertIsNone(self.stored())
+
+    def test_vs_native_ratio_uses_usd_per_solved_when_the_measured_reference_has_it(self):
+        self.rig(ref=False)
+        self.reference(usd_per_task=0.02, usd_per_solved=0.05, n=4, solved=2, measured=True, source="bench",
+                       date="2026-11-27")
+        got = self.vs()
+        self.assertAlmostEqual(got["ratio"], got["lane_usd_median"] / 0.05, places=3)
+        self.assertAlmostEqual(got["target_usd"], 0.005, places=8, msg="the 10x line is a tenth of the per-solved figure")
+        self.assertEqual(got["reference"]["usd_per_task"], 0.02, "the per-task median is kept beside it")
+
+    def test_vs_native_text_prints_the_reference_n_the_per_task_median_the_per_solved_figure_and_the_dates(self):
+        self.rig(ref=False)
+        self.reference(usd_per_task=0.02, usd_per_solved=0.05, n=4, solved=2, measured=True, date="2026-11-27",
+                       source="bench", files=[{"file": "/x/bench-a.json", "asof": "2026-11-25"},
+                                              {"file": "/x/bench-b.json", "asof": "2026-11-27"}])
+        text = self.fm("cost", "--vs-native", env={"CLAUDE_CONFIG_DIR": self.cfg}).stdout
+        for part in ("$0.05 per solved task", "n 4", "solved 2", "per-task median $0.02", "2026-11-27", "2026-11-25",
+                     "0.14x", "$0.0050 per lane"):
+            self.assertIn(part, text)
+
     def review(self, hours, task, usd, model=None, tokens=(100, 10, 0, 0)):
         """A review_cost event as `fm audit run` writes it (T-5842): one per run, the usd and the tokens of its lenses."""
         i, o, cr, cw = tokens

@@ -1893,17 +1893,108 @@ def usd(rec, table=None):
             "tokens": {k: round(rec.get(k, 0)) for k in PER_LANE_KINDS}}
 
 
+def _positive_usd(v):
+    """T-9071: a dollar figure that is a positive finite number (a bool, a string, zero, NaN or inf is none)."""
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and 0 < v < float("inf")
+
+
+def native_path(p):
+    """The project's measured native reference file (written by `sampo cost --native-record`)."""
+    return os.path.join(p.dir, NATIVE_FILE)
+
+
 def native_reference(p):
-    """{usd_per_task, n, source, date, measured} the plain Claude Code arm's dollars per solved task: the project's own
-    native-reference.json (a measured one) over the stored exam figure (plugin/data/native-reference.json: exam s8-049,
-    one task, marked unmeasured); None when neither is a positive number."""
-    for path in (os.path.join(p.dir, NATIVE_FILE), NATIVE_REFERENCE):
+    """{usd_per_task, usd_per_solved, solved, n, files, source, date, measured} the plain Claude Code arm's dollars: the
+    project's own native-reference.json (a measured one, T-9071: the per-task median, the dollars per solved task, and the
+    bench files with their asof) over the stored exam figure (plugin/data/native-reference.json: exam s8-049, one task,
+    marked unmeasured, no per-solved figure); None when neither is a positive number."""
+    for path in (native_path(p), NATIVE_REFERENCE):
         got = _json_file(path)
         v = got.get("usd_per_task") if got else None
-        if isinstance(v, (int, float)) and not isinstance(v, bool) and v > 0 and v == v and v != float("inf"):
-            return {"usd_per_task": v, "n": got.get("n"), "source": str(got.get("source") or path)[:300],
+        if _positive_usd(v):
+            per = got.get("usd_per_solved") if _positive_usd(got.get("usd_per_solved")) else None
+            raw = got.get("files") if isinstance(got.get("files"), list) else []
+            files = [{"file": str(f.get("file") or "")[:300], "asof": str(f.get("asof") or "")[:40]}
+                     for f in raw[:50] if isinstance(f, dict)]
+            return {"usd_per_task": v, "usd_per_solved": per, "solved": got.get("solved") if per else None,
+                    "files": files,
+                    "n": got.get("n"), "source": str(got.get("source") or path)[:300],
                     "date": got.get("date"), "measured": bool(got.get("measured"))}
     return None
+
+
+def native_basis(ref):
+    """T-9071: the dollars a Sampo lane is compared against: the reference's dollars per solved task when it has one,
+    else its per-task median (the stored exam figure has no per-solved one)."""
+    return ref.get("usd_per_solved") or ref["usd_per_task"]
+
+
+NATIVE_BENCH_MAX = 20 << 20  # T-9071: a bench file over 20 MB is refused unread (no native run's file is near it)
+
+
+def _bench_file(path):
+    """T-9071: one bench file read as {file, asof, n, solved, rows: [(usd, solved)]}, shaped {asof, cases: [{task, native:
+    {usd}, judge: {native_meets_all}}]}; a refusal names the file and its fault and writes nothing."""
+    try:
+        if os.path.getsize(path) > NATIVE_BENCH_MAX:
+            raise c.PolicyError(f"sampo cost --native-record: {path} is larger than {NATIVE_BENCH_MAX >> 20} MB: refused unread")
+    except OSError:
+        raise c.PolicyError(f"sampo cost --native-record: cannot read {path}")
+    got = _json_file(path)
+    if got is None:
+        raise c.PolicyError(f"sampo cost --native-record: {path} is not a bench file (it is not a JSON object)")
+    cases = got.get("cases")
+    if not isinstance(cases, list) or not cases:
+        raise c.PolicyError(f"sampo cost --native-record: {path} has no cases")
+    rows = []
+    for i, case in enumerate(cases):
+        name = str(case.get("task") if isinstance(case, dict) else "") or f"case {i + 1}"
+        name = name[:80]
+        native = case.get("native") if isinstance(case, dict) else None
+        usd_ = native.get("usd") if isinstance(native, dict) else None
+        if not _positive_usd(usd_):
+            raise c.PolicyError(f"sampo cost --native-record: {path}: {name} has no positive native usd "
+                                f"(got {str(usd_)[:40]!r}); nothing written")
+        judge = case.get("judge") if isinstance(case, dict) else None
+        met = judge.get("native_meets_all") if isinstance(judge, dict) else None
+        if not isinstance(met, bool):  # a case with no judged solved field is never counted as unsolved
+            raise c.PolicyError(f"sampo cost --native-record: {path}: {name} has no judge native_meets_all (true or false); "
+                                "nothing written")
+        rows.append((usd_, met))
+    return {"file": path, "asof": str(got.get("asof") or "")[:40], "n": len(rows),
+            "solved": sum(ok for _, ok in rows), "rows": rows}
+
+
+def native_record(p, paths):
+    """T-9071: write the project's measured native reference from bench files (`sampo cost --native-record FILE...`):
+    {measured: true, n: every case, solved: the cases the plain arm landed (judge native_meets_all), usd_per_task: the median
+    native dollars per case, usd_per_solved: all cases' dollars over the solved count, date: the newest asof, files:
+    [{file, asof, n, solved}], source}. Any refusal (no cases, a non-positive or non-numeric usd, zero solved) raises before
+    anything is written, so an earlier measured reference stands. Returns the written reference."""
+    if not paths:
+        raise c.PolicyError("sampo cost --native-record: name at least one bench file")
+    seen, uniq = set(), []
+    for path in paths:  # the same file named twice (or through a link) counts once
+        if (key := os.path.realpath(path)) not in seen:
+            seen.add(key)
+            uniq.append(path)
+    paths = uniq
+    files = [_bench_file(path) for path in paths]
+    rows = [row for f in files for row in f["rows"]]
+    solved = sum(ok for _, ok in rows)
+    if not solved:
+        raise c.PolicyError(f"sampo cost --native-record: no solved case in {', '.join(paths)} (the plain arm landed none, "
+                            "so there is no dollars-per-solved figure); nothing written")
+    per = sum(u for u, _ in rows) / solved  # every case's dollars over the solved count, as the help text says
+    if not _positive_usd(per):  # the sum of huge dollars overflows to inf: no figure, and json would write Infinity
+        raise c.PolicyError(f"sampo cost --native-record: the dollars in {', '.join(paths)} sum past any figure; nothing written")
+    dates = [f["asof"] for f in files if f["asof"]]
+    ref = {"measured": True, "n": len(rows), "solved": solved, "usd_per_task": _med([u for u, _ in rows]),
+           "usd_per_solved": per, "date": max(dates) if dates else None,
+           "files": [{"file": f["file"], "asof": f["asof"], "n": f["n"], "solved": f["solved"]} for f in files],
+           "source": "sampo cost --native-record: " + ", ".join(paths)}
+    c.write_atomic(native_path(p), json.dumps(ref, indent=2) + "\n", durable=True, mode=0o644)
+    return ref
 
 
 def _med(xs):
@@ -1983,11 +2074,11 @@ def vs_native(p, days, r=None):
     ref = native_reference(p)
     per = None if no_price else _med([_lane_usd(roles) for roles in lanes.values()])
     builder = med.get("builder", {}).get("usd")
-    ratio = lambda v: round(v / ref["usd_per_task"], 4) if ref and v is not None else None  # noqa: E731
+    ratio = lambda v: round(v / native_basis(ref), 4) if ref and v is not None else None  # noqa: E731
     return {"days": days, "landed": r["landed"], "prices": {"date": table["date"], "source": table["source"]},
             "lanes": lanes, "median": med, "lane_usd_median": per, "builder_usd_median": builder, "reference": ref,
             "ratio": ratio(per), "builder_ratio": ratio(builder), "target_ratio": NATIVE_TARGET,
-            "target_usd": ref["usd_per_task"] * NATIVE_TARGET if ref else None,
+            "target_usd": native_basis(ref) * NATIVE_TARGET if ref else None,
             "landed_at": r.get("landed_at", {}), "no_price": no_price, "highest": table["highest"],
             "unpriced": sorted({m for roles in lanes.values() for x in roles.values() for m in x["assumed"]})}
 
@@ -2010,9 +2101,9 @@ def native_series(p, days=NATIVE_DAYS, priced=None):
         got = by_day.get(day, [])
         d = None if None in got else _med(got)  # a lane of that day with no price: the day has no figure
         rows.append({"day": day, "lanes": len(by_day.get(day, [])), "usd": None if d is None else round(d, 6),
-                     "ratio": round(d / ref["usd_per_task"], 4) if d is not None and ref else None})
+                     "ratio": round(d / native_basis(ref), 4) if d is not None and ref else None})
     return {"reference": ref, "target_ratio": NATIVE_TARGET,
-            "target_usd": ref["usd_per_task"] * NATIVE_TARGET if ref else None, "days": rows}
+            "target_usd": native_basis(ref) * NATIVE_TARGET if ref else None, "days": rows}
 
 
 def vs_native_text(v):
@@ -2041,10 +2132,17 @@ def vs_native_text(v):
     if not ref:
         out.append("no native reference: the plain Claude Code arm's dollars per solved task is not recorded, so no ratio")
         return "\n".join(out)
-    out.append(f"Native (plain Claude Code) reference: ${ref['usd_per_task']:.2f} per solved task, n {ref['n']}, "
-               f"{ref['date']}: {ref['source']}"
-               + ("" if ref["measured"] else " [not measured: one exam task, n 1; Claude exam runs are paused by the user, "
-                  "so no measured figure is possible now]"))
+    if ref.get("usd_per_solved"):  # T-9071: a measured reference: the per-solved figure, the per-task median, n and the dates
+        out.append(f"Native (plain Claude Code) reference: ${ref['usd_per_solved']:.2f} per solved task (solved {ref['solved']} "
+                   f"of n {ref['n']}), per-task median ${ref['usd_per_task']:.2f}, n {ref['n']}, {ref['date']}: {ref['source']}")
+        files = ref.get("files") or []
+        out.append("  bench files: " + ", ".join(f"{f['file']} (asof {f['asof']})" for f in files) if files
+                   else "  bench files: none recorded")
+    else:
+        out.append(f"Native (plain Claude Code) reference: ${ref['usd_per_task']:.2f} per solved task, n {ref['n']}, "
+                   f"{ref['date']}: {ref['source']}"
+                   + ("" if ref["measured"] else " [not measured: one exam task, n 1; Claude exam runs are paused by the user, "
+                      "so no measured figure is possible now]"))
     if v["ratio"] is not None:
         alone = "" if v["builder_ratio"] is None else f" (builder alone {v['builder_ratio']:.2f}x)"
         out.append(f"Ratio, Sampo per lane over native: {v['ratio']:.2f}x{alone}; "
@@ -2057,6 +2155,14 @@ def vs_native_text(v):
 
 def _vs_native(p, args, cli):
     return cli.out(args, (v := vs_native(p, args.days)), vs_native_text(v))
+
+
+def _native_record(p, args, cli):
+    """T-9071: `sampo cost --native-record FILE...`: the measured reference from bench files; a refusal names its file."""
+    ref = native_record(p, args.native_record)
+    return cli.out(args, ref, f"Native reference written to {native_path(p)}: measured, n {ref['n']}, {ref['solved']} solved, "
+                              f"${ref['usd_per_task']:.4f} per task (median), ${ref['usd_per_solved']:.4f} per solved task, "
+                              f"date {ref['date']}")
 
 
 CPU_ORIGINS = ("builder", "land", "verify", "ship", "probe", "other")  # tests/run.py's ORIGINS, and what none of them is
@@ -2343,6 +2449,8 @@ def cmd_cost(args):
         return _cpu(args, p, cli)
     if getattr(args, "turns", False):  # T-5731
         return _turns(args, p, cli)
+    if getattr(args, "native_record", None):  # T-9071
+        return _native_record(p, args, cli)
     if getattr(args, "vs_native", False):  # T-6060
         return _vs_native(p, args, cli)
     if any(getattr(args, k, False) for k in ("per_lane", "save_baseline", "compare_baseline")):  # T-5950
