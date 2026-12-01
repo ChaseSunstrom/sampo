@@ -5621,7 +5621,25 @@ def _land_trains(p, main, batch, owed, closer=None):
     pilot_asked, review_memo = set(), {}  # T-5968: lanes whose review the land asked the lane pilot for; one review look per lane and tip
     held = set()  # T-4767: lanes the check hold left out: read again when a train starts or one is named --first
     held_why = {}  # T-4013: lane -> the hold's line when it was left out (read with `held` only)
-    dead_said = set()  # T-9372: lanes whose dead changes ask the land has already named: held, not named again each pass
+    dead_said = set()  # T-9372: (lane, tip) pairs whose dead changes ask the land has already named: held, not named again each pass
+    def named_dead(b, sha):
+        """T-9372, T-9431: a dead changes ask at `sha` is named once per tip. The brief keeps the tip it was named at
+        (dead_ask_said), so a later land run (another process: the train's own runs each start fresh) holds it silently;
+        a new tip is named again. Returns True when it was already named; else stamps the brief and returns False."""
+        if (b.id, sha) in dead_said or str(b.meta.get("dead_ask_said") or "") == sha:
+            dead_said.add((b.id, sha))
+            return True
+        b.meta["dead_ask_said"] = sha
+        try:  # `b` is this pass's snapshot: the stamp goes on a fresh read under the project lock, never undoing a newer write
+            with c.lock(p.dir, timeout=5):
+                nb = c.find_brief(p, b.id)
+                if nb is not None and str(nb.meta.get("dead_ask_said") or "") != sha:
+                    nb.meta["dead_ask_said"] = sha
+                    c.save_brief(p, nb, touch=False)
+        except (OSError, c.LockTimeout) as e:  # the stamp is a convenience: a busy lock or a brief that can't be written never stops the land
+            print(f"sampo lane land: {b.id}: its dead-ask stamp was not saved: {type(e).__name__}: {e}", file=sys.stderr, flush=True)
+        dead_said.add((b.id, sha))
+        return False
     checking, mine = set(), set()  # T-5561: lanes whose check this land started, and those still running (or waiting for a
     # slot): a land with nothing else to train waits for the second set
     failed, census = {}, []  # T-5561 review: lane -> when a check that would not start may be tried again; the running checks, counted once per poll
@@ -5665,10 +5683,8 @@ def _land_trains(p, main, batch, owed, closer=None):
     def sort(bs):  # a conflict never costs a criteria or gate run (an old git without merge-tree: no check)
         for b in sorted(bs, key=lambda x: land_key(x, pipeline_lane(main, tip(x)))):  # T-5735: a pipeline fix leads
             if why := hold(b):  # T-4286: its check is running, red or cut off at this tip: left out; T-4767: no passing check at the tip at all; T-5561: a stale lane's check is started
-                if why != lanes.DEAD_ASK_HELD or b.id not in dead_said:  # T-9372: a dead changes ask is named once, then held silently
+                if why != lanes.DEAD_ASK_HELD or not named_dead(b, tip(b)):  # T-9372: a dead changes ask is named once per tip, then held silently
                     print(f"sampo lane land: {b.id}: {why}", file=sys.stderr, flush=True)
-                if why == lanes.DEAD_ASK_HELD:
-                    dead_said.add(b.id)
                 held.add(b.id)
                 held_why[b.id] = why
                 continue
@@ -5705,7 +5721,8 @@ def _land_trains(p, main, batch, owed, closer=None):
         for t in ids:
             b = now.get(t)
             if b and (why := hold(b)):
-                print(f"sampo lane land: {t}: {why}", file=sys.stderr, flush=True)
+                if why != lanes.DEAD_ASK_HELD or not named_dead(b, tip(b)):  # T-9431: named once per tip, as in sort
+                    print(f"sampo lane land: {t}: {why}", file=sys.stderr, flush=True)
                 held.add(t)
                 held_why[t] = why
             else:

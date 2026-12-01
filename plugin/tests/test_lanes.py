@@ -10758,6 +10758,15 @@ class DeadHold(tll.LandCase):  # T-9372
         again = dict(re.findall(r"(?m)^sampo lane land: (T-\d+): (.*)$", self.land(check=False).stderr))
         self.assertNotIn(dead, again, "the land named a dead changes ask again on its second pass")
 
+    def test_a_dead_changes_ask_is_named_again_at_a_new_tip(self):  # T-9431: the stamp is the tip it was named at
+        dead = self.asked_lane(1, capped=True)
+        self.land(check=False)
+        b = self.brief(dead)
+        b.meta["dead_ask_said"] = "0" * 40  # a tip the land did not name: the lane has moved on
+        c.save_brief(c.find_project(self.repo), b)
+        again = dict(re.findall(r"(?m)^sampo lane land: (T-\d+): (.*)$", self.land(check=False).stderr))
+        self.assertIn(dead, again, "a dead changes ask at a new tip was not named")
+
 
 RF_MOD ="def alpha(x):\n    return x + 1\n\n\ndef beta(y):\n    return alpha(y) * 2\n"
 RF_TESTS = ("import unittest\n\n\nclass T(unittest.TestCase):\n    def test_beta(self):\n        self.assertEqual(2, 2)\n\n\n"
