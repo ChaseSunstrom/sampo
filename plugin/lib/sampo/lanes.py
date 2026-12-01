@@ -11950,7 +11950,8 @@ def spent_lane_targets(p, paths, briefs=None):
     """T-4951: the lanes among `paths` (real paths of lanes that stay) whose own ./target tidy --apply takes: the lane's
     work is finished (core.finished_lanes: committed, clean, quiet or accepted, no live builder) and its cargo folder
     under Sampo's cache exists, so ./target is a copy no build of the lane needs (kith, 2026-11-17: 79 GB of them).
-    drop_lane_target still proves each one cargo's output and unheld. A set; empty when a read fails."""
+    drop_lane_target still proves each one cargo's output and unheld; lane_build_output drops the held or busy ones
+    from the spent list (T-6760). A set; empty when a read fails."""
     if not paths:
         return set()
     try:
@@ -11967,6 +11968,9 @@ def spent_lane_targets(p, paths, briefs=None):
     return {x for x in paths if x in done and os.path.isdir(c.cargo_lane_dir(p.slug, x))}
 
 
+HELD_READ_S = 10.0  # T-6760: doctor's read of what the open files hold, when a finished lane's target/ is counted as freed
+
+
 def lane_build_output(p, skip=(), budget=SIZE_BUDGET_S, spent=None):
     """T-4575: (label, bytes, details) of the cargo build output of this project's lanes that stay: the target/ folder of
     each lane worktree (under <repo>.lanes/ or <repo>/.claude/worktrees/) that holds a Cargo.toml, each lane's own
@@ -11976,7 +11980,9 @@ def lane_build_output(p, skip=(), budget=SIZE_BUDGET_S, spent=None):
     3.1 GB", "cargo lane folders 4.3 GB of 4.0 GB"]); a sizing that ran out of `budget` says so ("could not size"),
     never nothing. Only a target/ proven cargo's output counts (_cargo_output). Reads only: doctor names it, nothing is
     deleted. `spent` (a list): T-4951: a finished lane's target/ that tidy --apply takes (spent_lane_targets) is moved
-    out of the count into it as (path, bytes), so doctor counts it as freeable, once."""
+    out of the count into it as (path, bytes), so doctor counts it as freeable, once. T-6760: only the ones tidy would
+    take: a target a live process holds, a lane some process stands in or a cargo build runs in stays counted here, and
+    when the open files can't be read every one does (the kept row says so)."""
     deadline = time.monotonic() + budget
     main = c.main_worktree(p.root) or p.root
     if not c.git_root(main):
@@ -11985,8 +11991,24 @@ def lane_build_output(p, skip=(), budget=SIZE_BUDGET_S, spent=None):
     rows = _lane_targets(main, skip, deadline)
     if rows is None:
         return unsized
+    unread = False
     if spent is not None:
         gone = spent_lane_targets(p, [path for path, size in rows if size])
+        if gone:  # what tidy --apply keeps (drop_lane_target, and its busy check): a held target, a lane a process stands in
+            # (the same reads tidy makes), a running build. The read has its own slice (HELD_READ_S); a slow read takes
+            # from the sizing below, which then says what it could not size: kept and named, never counted as freed.
+            # An unreadable view keeps every one, and so does a lane not checked before the slice ends
+            slice_end = min(time.monotonic() + HELD_READ_S, deadline)  # never past the caller's budget
+            held, busy = _read_held(slice_end), _busy_dirs()
+            freed_ok = set()
+            for x in gone:
+                if held is None or time.monotonic() >= slice_end:  # this one and the rest stay kept, and the row says why
+                    unread = True
+                    break
+                if not _holds(held, os.path.join(x, "target")) and not _in_use(x, busy) \
+                        and not _build_running(x, os.path.join(x, "target"), True):
+                    freed_ok.add(x)
+            gone = freed_ok
         spent.extend(r for r in rows if r[0] in gone)
         rows = [r for r in rows if r[0] not in gone]
     n, total = len(rows), sum(size for _, size in rows)
@@ -12015,7 +12037,8 @@ def lane_build_output(p, skip=(), budget=SIZE_BUDGET_S, spent=None):
         return None
     what = ", ".join(([f"{n} target folder{'s' if n > 1 else ''}"] if n else [])
                      + ([f"{len(folders)} cargo folder{'s' if len(folders) > 1 else ''}"] if folders else [])
-                     + (["gate"] if gate else []) + (["old shared"] if old else []))
+                     + (["gate"] if gate else []) + (["old shared"] if old else [])
+                     + (["finished lanes' targets kept: open files not read (unreadable or out of time)"] if unread else []))
     details = [f"{os.path.basename(path)} target {human(size)}" for path, size in sorted(rows, key=lambda r: -r[1])]
     details += [f"lane {name} cargo folder {human(size)}" for name, size in sorted(folders, key=lambda r: -r[1])]
     if folders:

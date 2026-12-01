@@ -10,6 +10,7 @@
 - **Moons at scale.** `sampo moons grow` fills a grid of 10,000 candidate moons, and a cheap-first funnel (dedupe, kill test, tier, novelty) and families cut them down to the few worth a moon page.
 
 ### Everything else
+- Doctor's disk line no longer counts a finished lane's target that a live process holds as freeable: tidy keeps it, and the line says why when the open files can't be read (T-6760).
 - A genesis uplift row whose bench raises a KeyError is recorded as a skipped row that names it; two concurrent selects no longer write a second bench or gap row for one generation (T-8431).
 - Trunk tests no longer depend on the machine: ModelBench reads a rows fixture when bench.jsonl is absent; the disk line counts a finished lane's cargo folder; the runner factor honours a replaced calibration loop (T-9302).
 - Runner never loads landed code while merges stream: the re-exec waits for an empty merge queue that a run of lane-pilot merges never empties (T-9252 on disk since 00:05, not loaded at 00:38) (T-9285).

@@ -1620,6 +1620,13 @@ class LaneOwnTarget(RustCase):
         self.assertGreaterEqual(mine[0], BLOCK * 20)
         self.assertLess(sum(n for _, n in kept), BLOCK * 20, f"not counted twice: {kept}")
 
+    def test_a_finished_target_a_live_process_holds_is_kept_not_counted_as_freeable(self):  # T-6760 review
+        lane, big = self.waiting("T-6011")
+        with unittest.mock.patch.object(lanes, "_held_paths", return_value=[os.path.join(lane, "target")]):
+            freed, kept = d.disk_reclaimables([(self.p, None)])
+        self.assertFalse([label for label, _ in freed if "T-6011" in label], f"held, so tidy keeps it: {freed}")
+        self.assertGreaterEqual(sum(n for _, n in kept), BLOCK * 20, f"the held target still takes the disk: {kept}")
+
     def test_a_cargo_folder_the_budget_cut_short_is_named_not_counted_silently(self):  # T-9302 review
         lane, _ = self.waiting("T-6010")
         cargo = c.cargo_lane_dir(self.p.slug, lane)
@@ -1629,10 +1636,34 @@ class LaneOwnTarget(RustCase):
             return None if path == cargo else real(path, deadline, detail)
 
         with unittest.mock.patch.object(lanes, "dir_bytes", side_effect=spent):
-            freed, _ = d.disk_reclaimables([(self.p, None)])
+            freed, kept = d.disk_reclaimables([(self.p, None)])
         mine = [label for label, _ in freed if "T-6010" in label]
         self.assertEqual(len(mine), 1, freed)
-        self.assertIn("not measured", mine[0], "a partial figure says so beside the lane")
+        self.assertNotIn("not measured", mine[0], "the target's own bytes are complete: its cargo folder is not in this row")
+        self.assertTrue(any("could not size" in label for label, _ in kept), f"the unsized cargo folder is named as kept: {kept}")
+
+    def test_a_lane_a_process_stands_in_or_a_running_build_is_kept_as_tidy_keeps_it(self):  # T-6760 review
+        lane, _ = self.waiting("T-6014")
+        for patch_name, value in (("_busy_dirs", [lane]), ("_build_running", True)):
+            with self.subTest(patch_name), unittest.mock.patch.object(lanes, patch_name, return_value=value):
+                freed, kept = d.disk_reclaimables([(self.p, None)])
+            self.assertFalse([label for label, _ in freed if "T-6014" in label], f"{patch_name}: {freed}")
+            self.assertGreaterEqual(sum(n for _, n in kept), BLOCK * 20, f"{patch_name}: {kept}")
+
+    def test_a_target_whose_open_files_cannot_be_read_stays_kept(self):  # T-6760 review
+        lane, _ = self.waiting("T-6012")
+        with unittest.mock.patch.object(lanes, "_held_paths", return_value=None):
+            freed, kept = d.disk_reclaimables([(self.p, None)])
+        self.assertFalse([label for label, _ in freed if "T-6012" in label], f"tidy keeps what it cannot read: {freed}")
+        self.assertGreaterEqual(sum(n for _, n in kept), BLOCK * 20, f"kept: {kept}")
+        self.assertTrue([label for label, _ in kept if "open files not read" in label], f"the kept row names why: {kept}")
+
+    def test_a_held_read_cut_short_by_its_slice_keeps_the_target_and_says_so(self):  # T-6760 review
+        lane, _ = self.waiting("T-6013")
+        with unittest.mock.patch.object(lanes, "HELD_READ_S", 0.0):
+            freed, kept = d.disk_reclaimables([(self.p, None)])
+        self.assertFalse([label for label, _ in freed if "T-6013" in label], f"no lane is checked in a zero slice: {freed}")
+        self.assertTrue([label for label, _ in kept if "open files not read" in label], f"the kept row names why: {kept}")
 
 
 class TheOldSharedFolder(RustCase):
