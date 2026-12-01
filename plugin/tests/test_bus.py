@@ -693,11 +693,46 @@ class Bus(Base):
         self.assertNotIn("Traceback", p.stderr)
         self.assertIn('fm bus send <session|all> "<text>"', p.stderr)
 
+    def test_unread_writes_the_seen_mark_only_when_there_is_new_mail(self):  # T-5301: no mail, no fsync per tool call
+        from unittest import mock
+        self.fm("bus", "send", "sess-2", "use the new parser", env={"CLAUDE_CODE_SESSION_ID": "sess-1"})
+        with mock.patch.object(c, "write_atomic", wraps=c.write_atomic) as w:
+            self.assertEqual([m["text"] for m in bus.unread("sess-2")], ["use the new parser"])
+            self.assertEqual(w.call_count, 1, "new mail is shown and marked once")
+            self.assertEqual(bus.unread("sess-2"), [])
+            self.assertEqual(w.call_count, 1, "a call with no new mail writes nothing")
+            self.fm("bus", "send", "sess-2", "second note", env={"CLAUDE_CODE_SESSION_ID": "sess-1"})
+            self.assertEqual([m["text"] for m in bus.unread("sess-2")], ["second note"])
+            self.assertEqual(w.call_count, 2, "newer mail is marked")
+            self.assertEqual(bus.unread("sess-2"), [])
+            self.assertEqual(w.call_count, 2)
+
     def test_unread_mail_keeps_a_session_from_stopping(self):
         self.fm("bus", "send", "sess-9", "one more thing: bump the version")
         r = parse(self.hook("Stop", {"stop_hook_active": False, "last_assistant_message": "Done.", "session_id": "sess-9"}))
         self.assertEqual((r or {}).get("decision"), "block")
         self.assertIn("bump the version", r["reason"])
+
+    def test_a_fix_taught_after_the_failed_index_was_built_is_flagged_before_it_runs(self):  # T-6795: fixes.pre_note's index
+        def fail(cmd, s):
+            self.hook("PostToolUseFailure", {"tool_name": "Bash", "tool_input": {"command": cmd}, "session_id": s,
+                                             "error": "Exit code 127\n/bin/sh: line 1: pytest: command not found"})
+
+        def ok(cmd, s):
+            self.hook("PostToolUse", {"tool_name": "Bash", "tool_input": {"command": cmd}, "session_id": s,
+                                      "tool_response": {"stdout": "3 passed", "stderr": ""}})
+
+        def ctx(cmd, s):
+            return self.note(s, ti={"command": cmd})[1].get("additionalContext", "")
+
+        fail("pytest -q tests", "sess-a1")
+        ok("ls tests", "sess-a1")
+        ok("python3 -m pytest -q tests", "sess-a1")
+        self.assertNotIn("failed here before", ctx("ls -la", "sess-a2"))  # builds the index for the store as it is
+        fail("pytest -q other", "sess-a3")
+        ok("ls other", "sess-a3")
+        ok("python3 -m pytest -q other", "sess-a3")
+        self.assertIn("failed here before", ctx("pytest -q other", "sess-a4"))
 
 
 class Watch(Base):

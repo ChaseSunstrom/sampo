@@ -35,6 +35,7 @@ _WRITES = c.lazy(r"\bsed\s+(?:-[a-zA-Z]*i|--in-place)|\bperl\s+-[a-zA-Z]*i|\b(?:
                  r"\bgit\s+(?:apply|checkout|restore|reset|stash)\b|\btee\s+(?!/dev/null\b)\S|"
                  r"(?<![\d&<>])>>?\s*(?!&|/dev/null\b)[\w./~\"'$]")
 ESCALATE = 3  # a failure met this often with no fix captures a task
+_INDEX_V = 1  # T-6795: the version of fixes-failed.json's keys and normalized values; bump with _norm or read()
 
 
 def _shared():
@@ -385,12 +386,42 @@ def on_edit(sid):
             _save(spath, sess)
 
 
+def _failed_set(p):
+    """T-6795: the normalized failed commands in each store, as read() gives them (each store parsed in full, so the
+    same _norm of the same text). Every Bash call used to parse every record (the machine's store is ~850 KB) to find
+    the one or none that matches. Kept in fixes-failed.json keyed by each store's mtime, size and ctime (utime cannot
+    set ctime) and by _INDEX_V: a store that changed is parsed once, and the calls after it test their command against
+    the set. Bump _INDEX_V whenever _norm or read() changes, so an older build's entries are never trusted."""
+    path = os.path.join(_shared(), "fixes-failed.json")
+    idx = _load(path)
+    out, fresh = set(), {}
+    for sp in stores(p):
+        try:
+            st = os.stat(sp)
+        except OSError:
+            continue
+        key = [_INDEX_V, st.st_mtime_ns, st.st_size, st.st_ctime_ns]
+        ent = idx.get(sp)
+        if isinstance(ent, dict) and ent.get("at") == key and isinstance(ent.get("norm"), list):
+            vals = ent["norm"]
+        else:
+            vals = sorted({_norm(x["failed"]) for x in read(sp) if x.get("failed")})
+            fresh[sp] = {"at": key, "norm": vals}
+        out.update(v for v in vals if isinstance(v, str))
+    if fresh:
+        try:
+            c.write_atomic(path, json.dumps(dict(idx, **fresh)))
+        except OSError:
+            pass  # the next call parses again; nothing is lost
+    return out
+
+
 def pre_note(p, sid, cmd):
     """PreToolUse, Bash: a command that failed before, about to run again, once a session: what worked instead.
     Only a fix this machine trusts: one that came with the repo never speaks before a command."""
     norm = c.cmd_for_log(_norm(cmd), 300)
     paths = [x for x in stores(p) if os.path.exists(x)]
-    if not paths or not norm:
+    if not paths or not norm or norm not in _failed_set(p):  # T-6795: most calls match none; no full parse for those
         return None
     st = _load(_stats_path())
     f = next((x for x in known(p, st) if x["trusted"] and x.get("failed") and _norm(x["failed"]) == norm

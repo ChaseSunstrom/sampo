@@ -144,9 +144,11 @@ def unread(sid, mark=True):
         seen, first = 0.0, True
     out = [m for m in msgs if m.get("t", 0) > seen and _for(m, sid)
            and not (first and m.get("to") == "all" and m.get("t", 0) < time.time() - FRESH_ALL_S)]
-    if mark and msgs:
+    newest = max((m.get("t", 0) for m in msgs), default=None)
+    # T-5301: the mark is written only when mail is newer than it (or none is stored): a call with no new mail does no fsync
+    if mark and newest is not None and (first or newest > seen):
         try:
-            c.write_atomic(cur, str(max(m.get("t", 0) for m in msgs)))
+            c.write_atomic(cur, str(newest))
         except OSError:
             pass  # T-1449: a full disk shows the mail again next call rather than losing it
     return out

@@ -116,6 +116,28 @@ class KnownFixes(ForemanTestCase):
             with open(path, encoding="utf-8") as f:
                 self.assertNotIn(key[:20], f.read())
 
+    def test_a_fix_taught_after_a_command_was_checked_is_flagged_before_it_runs(self):  # T-6795: the index follows the store
+        self.learn()
+        self.assertEqual(self.context(self.pre("ls -la", session="s8")), "")  # builds the index for the store as it is
+        self.run_fail("pytest -q other", session="s9")  # a second fix is learned: the store changes
+        self.ok("ls other", session="s9")
+        self.ok("python3 -m pytest -q other", session="s9")
+        self.assertEqual(self.context(self.pre("ls -la", session="s10")), "")
+        self.assertIn("failed here before", self.context(self.pre("pytest -q other", session="s11")))
+
+    def test_an_index_from_an_older_build_is_rebuilt_not_trusted(self):  # T-6795: a normalizer change must not hide a fix
+        from sampo import fixes
+        self.learn()
+        self.pre("ls -la", session="s8")  # builds the index
+        path = os.path.join(fixes._shared(), "fixes-failed.json")
+        with open(path, encoding="utf-8") as f:
+            idx = json.load(f)
+        # what an older build wrote: the same store stamp (mtime, size), a normalized list that no longer matches
+        stale = {sp: {"at": e["at"][:2], "norm": ["pytest -q nothing"]} for sp, e in idx.items()}
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(stale, f)
+        self.assertIn("python3 -m pytest -q tests", self.context(self.pre("pytest -q tests", session="s11")))
+
     def test_project_fixes_travel_with_the_repo(self):
         self.learn()
         self.fm("sync", "on")
