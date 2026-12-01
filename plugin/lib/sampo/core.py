@@ -12389,7 +12389,7 @@ def unittest_misses(cmd, root):
     return out
 
 
-_UT_RUN = re.compile(r"(?<![\w$])(?:python[0-9.]*|\$\{?\w*PYTHON\w*\}?)\s?(?:[^;&|<>\n]*?\s)?-m\s*unittest\b([^;&|<>]*)")  # any interpreter word, -B/-W flags, -munittest
+_UT_RUN = lazy(r"(?<![\w$])(?:python[0-9.]*|\$\{?\w*PYTHON\w*\}?)\s?(?:[^;&|<>\n]*?\s)?-m\s*unittest\b([^;&|<>]*)")  # any interpreter word, -B/-W flags, -munittest
 
 
 def _ut_misses(words, root):
