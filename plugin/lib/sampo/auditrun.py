@@ -806,3 +806,51 @@ def run(p, args):
     if failed:
         # T-6011: each lens's own reason rides the message (bounded, redacted): the pilot's log line is this text
         raise cli.UsageError("fm audit run: no verdict for " + ", ".join(f"{k} ({_reason(v)})" for k, v in failed.items()))
+
+
+READY_STEP_TIMEOUT_S = 600  # the same bound the lane's own audit children get (lanes.py)
+
+
+def ready(args, p):
+    """T-7943: the routine the audits repeat (sampo gates ID, then sampo audit prep ID, then the reviewer), as one verb.
+    Each step runs as its own sampo verb in a fresh process, in the project named by -p (or the cwd's), so its own
+    refusal is the one shown; the first refusal stops the routine. Then the line that starts the review: a shell step
+    cannot spawn an agent, so the reviewer stays a prompt for the main thread, one sampo:fm-reviewer per brief, each
+    reading its brief by path, its reply saved as prep says."""
+    from sampo import cli
+    from sampo import train
+    tid = (args.id or "").upper()
+    if not re.fullmatch(r"T-\d+", tid):  # T-5971: refused before any id is joined into a path
+        raise cli.UsageError(f"sampo audit ready needs a task id (T-NNNN), not {(args.id or '')[:40]!r}")
+    for flag in ("print", "forge", "split", "rehearse", "lens", "base", "note"):  # shared audit options it does not take
+        if getattr(args, flag, None):  # review 1: a silently ignored --rehearse would still stamp a review round
+            raise cli.UsageError(f"sampo audit ready takes only a task id: drop --{flag}")
+    done = {}
+    for name, argv in (("gates", ["gates", tid, "--json"]), ("prep", ["audit", "prep", tid, "--json"])):
+        rc, text, err = train._sampo(["-p", p.slug, *argv], timeout=READY_STEP_TIMEOUT_S)
+        shown = f"sampo {' '.join(argv[:-1])}"
+        if rc:  # the first refusal stops the routine: its reason is the message
+            raise cli.UsageError(f"sampo audit ready {tid}: stopped at `{shown}`: {train._why(err or text)}")
+        try:
+            done[name] = json.loads(text)
+        except ValueError:
+            raise cli.UsageError(f"sampo audit ready {tid}: `{shown}` printed no JSON to read")
+    gates = [g["gate"] for g in done["gates"].get("gates", [])]
+    briefs = [b for b in (done["prep"].get("briefs") or [done["prep"].get("brief")]) if b]
+    if not briefs:
+        raise cli.UsageError(f"sampo audit ready {tid}: audit prep wrote no brief to review")
+    prompts = [f"Read {b} and do the review it describes." for b in briefs]
+    if len(prompts) == 1:  # the same save step audit prep prints, so the reply is kept (review 1)
+        hand = (f'Run one sampo:fm-reviewer subagent with the prompt "{prompts[0]}"; save its reply with sampo research '
+                f"add {tid}-review --from-agent <its output file>")
+    else:
+        hand = (f"Run {len(prompts)} sampo:fm-reviewer subagents in parallel, one per brief, each with the prompt: "
+                + " | ".join(f'"{x}"' for x in prompts)
+                + f"; save each reply with sampo research add {tid}-review-N --from-agent <its output file>")
+    lenses = done["prep"].get("lenses") or []
+    text = "\n".join([
+        f"sampo audit ready {tid}: gates for {done['gates'].get('type')} {done['gates'].get('tier')}: "
+        + ("; ".join(gates) or "none"),
+        f"audit prep: {', '.join(briefs)} ({', '.join(lenses) or 'no lenses'})",
+        f"Next: {hand}; record each lens with sampo task audit {tid} <lens> …"])
+    cli.out(args, {"task": tid, "gates": gates, "briefs": briefs, "lenses": lenses, "reviewer": hand}, text)

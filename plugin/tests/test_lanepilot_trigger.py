@@ -1908,3 +1908,10 @@ class OutcomeSkillsReached(ForemanTestCase):  # T-8345: the 14-day census's neve
         self.reached("improve")
         self.assertEqual(c.think_request("improve sampo itself"), "improve")
         self.assertEqual(c.think_request("improve the skill for writing tests"), "skill-writing")
+
+    def test_T7943_audit_ready_is_a_verb_and_refuses_a_non_task_id(self):
+        # the verb's own refusal runs only if `ready` is dispatched: deleting it makes argparse say "invalid choice"
+        r = self.fm("audit", "ready", "not-a-task", check=False)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("sampo audit ready needs a task id", r.stdout + r.stderr)
+        self.assertNotIn("invalid choice", r.stdout + r.stderr)

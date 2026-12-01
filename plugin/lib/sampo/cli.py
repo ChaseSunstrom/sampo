@@ -10381,6 +10381,9 @@ def cmd_audit(args):
             raise UsageError("sampo audit run needs a task id")
         from sampo import auditrun
         return auditrun.run(p, args)
+    if args.action == "ready":  # T-7943: the routine: gates, then prep, then the reviewer's hand-off line
+        from sampo import auditrun
+        return auditrun.ready(args, p)
     if args.action == "ahead":  # T-3276: the objections past reviews raised on this diff, before the review
         if not args.id:
             raise UsageError("sampo audit ahead needs a task id")
@@ -12894,10 +12897,11 @@ def _build_parser(only=None):
     s.add_argument("--limit", help="rows to show (default 50)")
 
     s = add("audit", cmd_audit, tier=("Finding your way", 420), help="prep audits: freeze the task's diff and write one review brief for one reviewer")
-    s.add_argument("action", choices=["prep", "scan", "run", "ahead"], help="prep ID: review brief for a task; scan: mechanical "
+    s.add_argument("action", choices=["prep", "scan", "run", "ahead", "ready"], help="prep ID: review brief for a task; scan: mechanical "
                                                                     "pre-audit of any diff (--base, default: the main branch); "
                                                                     "run ID: headless reviewers, one per lens (T-1186); "
-                                                                    "ahead ID: the objections past reviews raised on this diff (T-3276)")
+                                                                    "ahead ID: the objections past reviews raised on this diff (T-3276); "
+                                                                    "ready ID: sampo gates, then prep, then the reviewer's hand-off (T-7943)")
     s.add_argument("--model", default=None, help="run: the reviewers' model (default: the review depth map's, T-5841)")
     s.add_argument("--timeout", type=int, default=900, help="run: seconds the reviewers get")
     s.add_argument("id", nargs="?")

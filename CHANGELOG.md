@@ -10,6 +10,7 @@
 - **Moons at scale.** `sampo moons grow` fills a grid of 10,000 candidate moons, and a cheap-first funnel (dedupe, kill test, tier, novelty) and families cut them down to the few worth a moon page.
 
 ### Everything else
+- sampo audit ready ID runs the done gates and the audit prep in one command, then names the reviewer to start (T-7943).
 - FIX: a lane a lease refuses in every subset build is left out and the land goes on, never a cut that stops it (T-9437).
 - Lanes past their recovery cap or blocked with work get one follow-up task; a verify command that matches no test is caught and not counted green; a land's exception tries file a task at the limit (T-8419).
 - the dead-ask stamp goes on a fresh brief read under the project lock, never this pass's stale snapshot (T-9431).
