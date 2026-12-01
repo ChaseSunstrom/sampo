@@ -3441,7 +3441,8 @@ def _run(p, main, ids, defer_verify=False, judged=None, stack=None):
         elif moved():
             raise c.PolicyError(moved_why("while the train ran"))
         ids_in = [b.id for b, _ in merged]
-        for b, _ in merged:  # marked before the fast-forward, so a crash can't leave landed lanes unmarked
+        for b, _ in merged:  # marked before the fast-forward, so a crash can't leave landed lanes unmarked: this lane_stop
+            # is the ledger's mark of the merge; _run's merged_at below is the moment the fast-forward returned
             def done(x, b=b):
                 for k in ("base", "base_tree", "paused_tree"):
                     x.meta.pop(k, None)
@@ -3450,7 +3451,7 @@ def _run(p, main, ids, defer_verify=False, judged=None, stack=None):
                 x.meta.update(lane_stop=f"merged {c.now()}")
             cli.mutate(p, b.id, done, "lane_merge", {"train": ids_in})
         ff, kept = _fast_forward(main, tip)
-        merged_at = round(time.time(), 3)  # T-7441: the fast-forward's moment, not the gate's or the summary's
+        merged_at = round(time.time(), 3)  # T-7441: the moment the fast-forward returned, not the gate's or the summary's
         if kept:
             notes.append((branch, kept))
         if ff.returncode:

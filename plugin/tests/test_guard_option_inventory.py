@@ -236,14 +236,15 @@ class Flow:
             if callees:  # a function of this tree: what it returns of its parameters, by its own summary
                 return self.union([self.via_ret(e, g) for g in callees])
             name = fname or (e.func.attr if isinstance(e.func, ast.Attribute) else "")
+            recv = self.ev(e.func.value) if isinstance(e.func, ast.Attribute) else EMPTY
             if name not in PASS and not name[:1].isupper():  # a call this tree doesn't define and that isn't a string or
-                if not isinstance(e.func, ast.Attribute) or not self.ev(e.func.value)[0]:  # path transform gives back
-                    return EMPTY  # something new (a file's text, a lookup, a time), not its argument; a module's function
-                # (`shlex.quote(args.x)`) has no labelled receiver. T-7205 lead 1: a method of a labelled value derives
-                # from its receiver and its arguments (`args.base.joinpath(args.x)`, `args.x.resolve()`)
+                if not recv[0]:  # path transform gives back something new (a file's text, a lookup, a time), not its
+                    return EMPTY  # argument; a module's function (`shlex.quote(args.x)`) has no labelled receiver.
+                # T-7205 lead 1: a method of a labelled value derives from its receiver and its arguments
+                # (`args.base.joinpath(args.x)`, `args.x.resolve()`)
             parts = [self.ev(a) for a in e.args] + [self.ev(k.value) for k in e.keywords]
             if isinstance(e.func, ast.Attribute):
-                parts.append(self.ev(e.func.value))
+                parts.append(recv)
             return self.strip(self.union(parts))
         if isinstance(e, (ast.List, ast.Tuple, ast.Set)):
             parts = [self.ev(x) for x in e.elts]
@@ -302,8 +303,9 @@ class Flow:
         # `args.run` is the option; `args.run.x` is a part of the option's value: it reaches a command as `run` does, and
         # is never an option of its own
         labs = frozenset((p, name if p in self.fn.ns else None) for p, b in base[0] if b is None)
-        labs |= frozenset(base[0] & frozenset((p, b) for p, b in base[0] if b is not None))  # T-7205 lead 2: an object built
-        return labs, frozenset((lab, "H") for lab in labs)  # from a value keeps its labels on each attribute
+        # T-7205 lead 2: an object built from a value keeps its labels on each attribute
+        labs |= frozenset((p, b) for p, b in base[0] if b is not None)
+        return labs, frozenset((lab, "H") for lab in labs)
 
     def bind(self, t, v):
         if isinstance(t, ast.Name):
@@ -669,7 +671,9 @@ NOT_RUN_DEST = {
                "code": {"cmd_code"}, "evolve": {"cmd_evolve"}, "exam": {"cmd_exam"}}),
     "label": ("a bench run's label: a file name under the project's bench folder",
               {"bench run": {"cmd_bench"}, "bench court": {"cmd_bench"}}),
-    "source": ("a git repo's folder, given to git as its working directory (bench versions' _safe_git cwd), never a command",
+    "source": ("a git repo's folder that bench versions checks REV out of and runs (its bin/fm and plugin, from a worktree "
+               "of it): a folder, not a command string the guard can read; it is not limited to this repo yet (follow-up "
+               "in the task log: restrict it to the repo this plugin runs from)",
                {"bench versions": {"cmd_bench"}}),
     "mutate_model": ("a model profile's name, given to the model CLI as one argument value, never a command",
                      {"evolve": {"cmd_evolve"}}),
@@ -681,6 +685,8 @@ def dest_exempt(key, handlers):
     verb, _, dest = key.rpartition(" ")
     entry = NOT_RUN_DEST.get(dest)
     return entry is not None and entry[1].get(verb) == set(handlers)
+
+
 NOT_RUN = {
     "exam search": "exam run's --search is a count 1..8 or auto (cli._search_arg refuses any other value): a number, never a "
                    "command; it reaches the arm's own `fm code --search N` argv as a number",

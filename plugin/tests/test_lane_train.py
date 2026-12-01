@@ -3930,9 +3930,10 @@ class FastForwardMoment(TrainCase):
         real = train._fast_forward
 
         def stamped(main, tip):
-            time.sleep(1)  # the gate's and the fast-forward's own time: a stamp taken at the start of _run would be 1 s early
+            time.sleep(1)  # the gate ran before this: a stamp taken at the start of _run or before the gate is 1 s early
+            start = time.time()
             out = real(main, tip)
-            moments.append(time.time())
+            moments.append((start, time.time()))
             return out
 
         with mock.patch.object(train, "_fast_forward", side_effect=stamped):
@@ -3940,7 +3941,9 @@ class FastForwardMoment(TrainCase):
         self.assertEqual(got["merged"], [a])
         self.assertEqual(len(moments), 1, "one fast-forward")
         self.assertIn("merged_at", got)
-        self.assertLessEqual(abs(got["merged_at"] - moments[0]), 0.5, "the fast-forward's moment, not the gate's")
+        start, end = moments[0]
+        self.assertTrue(start - 0.001 <= got["merged_at"] <= end + 0.001,
+                        "merged_at lies inside the fast-forward, not before it (the gate's time) or after it")
 
 
 if __name__ == "__main__":
