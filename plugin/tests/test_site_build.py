@@ -198,14 +198,33 @@ class ModelBench(unittest.TestCase):
         self.assertNotIn("<th>timeouts</th>", timed, "the column counts failed asks, not timeouts")
         self.assertIn("No model bench run yet", pages._model_bench({}))
 
+    def test_the_models_section_shows_numbers_from_a_rows_fixture(self):  # T-9302
+        """The Models section shows numbers for any rows of the shape louhi.models_view reads (the test runs on a fresh
+        checkout, where research/models/bench.jsonl is gitignored and absent: T-7346)."""
+        sys.path.insert(0, os.path.join(PLUGIN, "lib"))
+        from sampo import louhi
+        pages = site("pages")
+        row = lambda run, gen, backend, acc, **kw: {"run": run, "gen": gen, "arm": "decision", "use": "intake-type",  # noqa: E731
+                                                    "backend": backend, "accuracy": acc, "brier": 0.2, "p50_ms": 120,
+                                                    "p95_ms": 900, "n": 250, "errors": 0, **kw}
+        rows = [row("m1", 4, "kev", 0.8), row("m1", 4, "orchestrator", 0.6), row("m1", 4, "majority", 0.5, ceiling=0.9)]
+        view = louhi.models_view(rows, {})
+        self.assertTrue(any(r.get("n") for u in view["uses"].values() for r in u["backends"]), "no backend has a number")
+        html = pages._model_bench({"model_bench": view})
+        self.assertNotIn("No model bench run yet", html)
+        self.assertRegex(html, r"\d+\.\d%", "the section shows numbers")
+        for want in ("80.0%", "60.0%", "50.0%", "Noise ceiling 90.0%"):  # the fixture's own numbers, read from its rows
+            self.assertIn(want, html, "the section shows the rows' numbers, not just some percentage")
+
     def test_models_the_repo_holds_a_bench_run_and_the_section_shows_its_numbers(self):  # T-7346
-        """The bench has run on this repo: research/models/bench.jsonl exists and the site's Models section, built from
-        it, shows numbers (not the empty state)."""
+        """Where the bench has run on this machine (research/models/bench.jsonl, machine-local, so absent on a fresh
+        checkout and in CI: the check is skipped there), the site's Models section, built from it, shows numbers."""
         sys.path.insert(0, os.path.join(PLUGIN, "lib"))
         from sampo import louhi
         pages = site("pages")
         path = os.path.join(ROOT, "research", "models", "bench.jsonl")
-        self.assertTrue(os.path.isfile(path), "research/models/bench.jsonl is missing: the bench never ran on this repo")
+        if not os.path.isfile(path):
+            self.skipTest("research/models/bench.jsonl is machine-local and absent: the bench has not run here")
         with open(path, encoding="utf-8") as f:
             rows = [json.loads(x) for x in f if x.strip()]
         frozen_path = os.path.join(ROOT, "research", "models", "frozen.json")

@@ -294,11 +294,17 @@ class DoctorCountsLaneBuildOutput(DiskCase):
         self.assertIn("sampo tidy --apply", r.detail)
 
     def test_a_finished_lane_is_counted_once_as_the_lane(self):
+        base = subprocess.run(["git", "-C", self.repo, "rev-parse", "HEAD"], capture_output=True, text=True,
+                              check=True).stdout.strip()  # the fork commit `fm lane new` records in the brief (T-7834)
         done = self.lane("T-4002", size=100, merged=True)
         self.grow(done, 1_200_000)
         self.grow_cargo(done, 800_000)
+        self.fm("task", "new", "closed lane", "--type", "FIX", "--tier", "S")
+        b = c.find_brief(self.p, "T-0001")
+        b.meta.update(lane=done, status="done", base=base)  # a finished lane: its task closed, its lane named
+        c.save_brief(self.p, b, touch=False)
         r = d.check_disk(self.tmp, self.low, [(self.p, {})])
-        self.assertRegex(r.detail, r"(done|no-task) lane T-4002 1\.[2-3] MB")
+        self.assertRegex(r.detail, r"done lane T-4002 2\.[0-1] MB", "the lane's target and its cargo folder, one row")
         self.assertNotIn("lane build output", r.detail, "tidy removes the whole lane, target and cargo folder included")
 
     def test_a_project_without_a_cargo_toml_names_none(self):

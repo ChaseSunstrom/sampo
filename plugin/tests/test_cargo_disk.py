@@ -1620,6 +1620,20 @@ class LaneOwnTarget(RustCase):
         self.assertGreaterEqual(mine[0], BLOCK * 20)
         self.assertLess(sum(n for _, n in kept), BLOCK * 20, f"not counted twice: {kept}")
 
+    def test_a_cargo_folder_the_budget_cut_short_is_named_not_counted_silently(self):  # T-9302 review
+        lane, _ = self.waiting("T-6010")
+        cargo = c.cargo_lane_dir(self.p.slug, lane)
+        real = lanes.dir_bytes
+
+        def spent(path, deadline=None, detail=False):
+            return None if path == cargo else real(path, deadline, detail)
+
+        with unittest.mock.patch.object(lanes, "dir_bytes", side_effect=spent):
+            freed, _ = d.disk_reclaimables([(self.p, None)])
+        mine = [label for label, _ in freed if "T-6010" in label]
+        self.assertEqual(len(mine), 1, freed)
+        self.assertIn("not measured", mine[0], "a partial figure says so beside the lane")
+
 
 class TheOldSharedFolder(RustCase):
     """T-4575's one folder per project is retired: tidy removes that exact folder, and nothing around it."""

@@ -106,12 +106,14 @@ def calibrate_ms(loops=3):
     return best
 
 
-def runner_factor(env, calib=calibrate_ms):
+def runner_factor(env, calib=None):
     """T-4137: how much slower this box is than the dev box, from the calibration loop, bounded to [1, 3]. Off CI it is 1:
     the budget stays the promise. On a hosted runner the hook budgets scale by it, so runner noise does not fail them, and
-    a real regression of more than 3x the budget still fails there."""
+    a real regression of more than 3x the budget still fails there. The loop is looked up at call time (T-9302): a default
+    bound at import would ignore a replaced calibrate_ms."""
     if not env.get("GITHUB_ACTIONS"):
         return 1.0
+    calib = calibrate_ms if calib is None else calib
     return min(RUNNER_MAX, max(RUNNER_MIN, calib() / CALIB_REF_MS))
 
 

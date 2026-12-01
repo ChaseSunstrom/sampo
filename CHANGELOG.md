@@ -11,6 +11,7 @@
 
 ### Everything else
 - A genesis uplift row whose bench raises a KeyError is recorded as a skipped row that names it; two concurrent selects no longer write a second bench or gap row for one generation (T-8431).
+- Trunk tests no longer depend on the machine: ModelBench reads a rows fixture when bench.jsonl is absent; the disk line counts a finished lane's cargo folder; the runner factor honours a replaced calibration loop (T-9302).
 - Runner never loads landed code while merges stream: the re-exec waits for an empty merge queue that a run of lane-pilot merges never empties (T-9252 on disk since 00:05, not loaded at 00:38) (T-9285).
 - Runner never starts the cold rival read for a planned head held only by one: _fill_plans… (T-9262).
 - Sentinel mail and state now redact JSON-quoted, backslash-escaped and unclosed credentials (token, password, api key), and keep non-secret counts such as tokens_used (T-9310).

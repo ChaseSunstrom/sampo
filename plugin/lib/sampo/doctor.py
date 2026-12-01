@@ -2364,7 +2364,13 @@ def disk_reclaimables(projects, budget=RECLAIM_BUDGET_S, details=None):
         try:
             done = slanes.reclaimables(p, budget=max(0.0, deadline - time.monotonic()))
             for r in done:
-                freed.append((f"{slanes._KINDS[r['kind']]} {os.path.basename(r['path'])}", r["bytes"] or 0))
+                # T-9302: tidy takes a finished lane whole, its cargo folder under the cache included (drop_lane_cargo_dir)
+                cargo = c.cargo_lane_dir(p.slug, r["path"])
+                sized = slanes.dir_bytes(cargo, deadline) if os.path.isdir(cargo) and not os.path.islink(cargo) else 0
+                label = f"{slanes._KINDS[r['kind']]} {os.path.basename(r['path'])}"
+                if sized is None:  # the budget ran out before the cargo folder was sized: the row is short, and says so
+                    label += " (cargo folder not measured: time budget spent)"
+                freed.append((label, (r["bytes"] or 0) + (sized or 0)))
             # T-4575: a Rust project's lanes' cargo output (their target/ folders, the shared one); a finished lane's is
             # in its own row (tidy takes the lane whole), so only the lanes that stay are counted here
             spent = []  # T-4951: a finished lane's own target/ beside its cargo folder: tidy --apply takes it
