@@ -496,15 +496,21 @@ class AncestorExitCodes(ForemanTestCase):
             node, up = up, parent.get(up)
         elif isinstance(up, ast.Subscript) and isinstance(up.slice, ast.Constant) and up.slice.value == 0:
             node, up = up, parent.get(up)
-        if isinstance(up, ast.Assign) and len(up.targets) == 1 and isinstance(up.targets[0], ast.Name):
-            name, extracted = up.targets[0].id, node is not call  # the code itself, or the whole result (.returncode)
-            def holds(x):
-                if isinstance(x, ast.Attribute) and x.attr == "returncode" and isinstance(x.value, ast.Name):
-                    return x.value.id == name
-                return extracted and isinstance(x, ast.Name) and x.id == name
-            return any(isinstance(c, ast.Compare) and holds(c.left)
-                       and up.lineno < c.lineno <= up.lineno + 3 and AncestorExitCodes.compared_ok(c)
-                       for c in ast.walk(scope))
+        if isinstance(up, ast.Assign) and len(up.targets) == 1:
+            target, extracted = up.targets[0], node is not call  # the code itself, or the whole result (.returncode)
+            if isinstance(target, ast.Tuple) and target.elts and node is call:
+                # `rc, _, err = _git(...)`: the code is the first element (_git returns (code, stdout, stderr), T-9312)
+                target, extracted = target.elts[0], True
+            if isinstance(target, ast.Name):
+                name = target.id
+
+                def holds(x):
+                    if isinstance(x, ast.Attribute) and x.attr == "returncode" and isinstance(x.value, ast.Name):
+                        return x.value.id == name
+                    return extracted and isinstance(x, ast.Name) and x.id == name
+                return any(isinstance(c, ast.Compare) and holds(c.left)
+                           and up.lineno < c.lineno <= up.lineno + 3 and AncestorExitCodes.compared_ok(c)
+                           for c in ast.walk(scope))
         if not (isinstance(up, ast.Compare) and up.left is node):
             return False
         return AncestorExitCodes.compared_ok(up)
@@ -530,3 +536,19 @@ class AncestorExitCodes(ForemanTestCase):
                                    "'not an ancestor'): compare it to 0/1, or list it in ALLOWED with the reason")
         self.assertFalse(sorted(set(self.ALLOWED) - loose), "ALLOWED names a site that is now explicit or gone: drop it")
         self.assertTrue(all(self.ALLOWED.values()), "every entry says why")
+
+    def test_a_tuple_unpacked_exit_code_reads_explicit_only_when_its_first_element_is_compared(self):  # T-9312
+        import ast
+
+        def reads_explicit(src):
+            tree = ast.parse(src)
+            parent = {ch: n for n in ast.walk(tree) for ch in ast.iter_child_nodes(n)}
+            call = next(n for n in ast.walk(tree) if isinstance(n, ast.Call) and AncestorExitCodes.names_it(n))
+            return AncestorExitCodes.explicit(call, parent, tree)
+
+        git = "_git(top, 'merge-base', '--is-ancestor', a, b)"
+        self.assertTrue(reads_explicit(f"rc, _, err = {git}\nif rc == 0:\n    pass\n"))
+        self.assertTrue(reads_explicit(f"rc, _, err = {git}\nif rc == 1:\n    pass\n"))
+        self.assertFalse(reads_explicit(f"ok, _, err = {git}\nif ok:\n    pass\n"), "a loose tuple reads as loose")
+        self.assertFalse(reads_explicit(f"_, rc, err = {git}\nif rc == 0:\n    pass\n"),
+                         "only the first element is the exit code")
