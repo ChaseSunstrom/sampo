@@ -11,6 +11,7 @@
 
 ### Everything else
 - FIX: the T-6668 ward refuses Sampo's own code in temp folders, so trunk and every ship stay red (64 refusals in ship-test.log) (T-9185).
+- Confirmed live: Claude Code wakes an idle session when an asyncRewake Stop hook exits 2 (note asyncrewake-wake); no code change (T-4532).
 - FIX: the plain Claude Code reference never takes a measured run: sampo cost --native-record FILE... writes the project's native-reference.json from bench results (11-25: 3 tasks, 11-27 T-7521: 5 tasks), so --vs-native stops using the 11-22 one-task USD 0.93 figure (T-9071).
 - FIX: the pool's hold set stops cascading: a task passed over only behind another passed task's files holds nothing (T-8214).
 - sampo task wait rescans its run folder only when it changed (5 s backstop): less disk work per waiting process (T-5554).
