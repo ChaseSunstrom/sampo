@@ -5524,6 +5524,16 @@ def _plan_into(x, e, crit, steps):
         raise c.PolicyError(f"{x.id} is already planned with criteria; set \"replan\": true to re-plan it")
     if x.status == "captured":
         x.meta["status"] = "planned"
+    # T-9305: each plan scope entry is one path, as written (a space in a name is not a split). A scope written by a plan
+    # never becomes the task's: it would waive the one-way step gate (_one_way reads a stated scope as evidence), so it is
+    # logged only. The task's scope is set by task new --scope or a scope already on the brief.
+    sc = e.get("scope") or []
+    named = list(dict.fromkeys(str(v).strip() for v in ([sc] if isinstance(sc, str) else sc) if str(v).strip()))
+    if named and x.meta.get("scope"):
+        kept = [x.meta["scope"]] if isinstance(x.meta["scope"], str) else x.meta["scope"]  # a hand-written `scope: a.py`: one path
+        x.append_log(f"plan: scope kept {', '.join(kept)}; the plan named {', '.join(named)}")
+    elif named:
+        x.append_log(f"plan: named scope {', '.join(named)} (not taken: set it with task new --scope)")
     for name, key in (("Interpretation", "interpretation"), ("Approach", "approach"), ("Risks and rollback", "risks")):
         if e.get(key):
             x.set_section(name, _plan_field(e[key]))
@@ -5575,6 +5585,11 @@ def plan_file(p, args):
         if not (isinstance(crit, list) and isinstance(steps, list) and all(isinstance(x, str) for x in crit + steps)
                 and all(isinstance(e.get(k, ""), str) for k in ("interpretation", "approach", "risks"))):
             problems.append(f"{b.id}: interpretation, approach, risks, criteria and steps are text (criteria and steps are lists)")
+            continue
+        scope = e.get("scope") or []  # T-9305: a scope is a list of paths, as a brief's is: a string is refused, not split
+        if not (isinstance(scope, list) and all(isinstance(s, str) for s in scope)) or any(
+                ord(ch) < 32 for s in scope for ch in s):  # a line break in a path would write a front matter line of its own
+            problems.append(f"{b.id}: scope is a list of file paths (no line breaks)")
             continue
         if any(c.TODO_MARK in t for t in [e.get("interpretation", ""), e.get("approach", ""), e.get("risks", ""), *crit, *steps]):
             problems.append(f"{b.id} still has a {c.TODO_MARK} …> mark from the skeleton: write each one in your own words")

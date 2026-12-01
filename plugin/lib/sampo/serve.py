@@ -1206,24 +1206,36 @@ def _plan_prompt(heads, tracked, forms=""):
     return forms + tasks + "\nFiles:\n" + "\n".join(_plan_files(heads, tracked))
 
 
+class _Scoped(c.PolicyError):  # T-9305: a scope written after the pass read the brief; the pass's own is not written
+    pass
+
+
 def _written_plan(p, b, entry, known):
     """T-7054: write one task's plan from its entry of a reply: its scope (tracked files only, at most 6) and its verify
     commands (at most 3). Returns the gap it names when there is no usable scope ('' once written); nothing is written
-    then."""
+    then. T-9305: a scope already on the brief when the write happens stands, and the task is scoped, so ''."""
     from sampo import cli
+
+    def gap(text):  # T-9305: a brief scoped since the read names no gap, whatever the reply named
+        return "" if c.find_brief(p, b.id).meta.get("scope") else text
     if not isinstance(entry, dict):
-        return f"{b.id}: no scope: the planning pass named no tracked file"
+        return gap(f"{b.id}: no scope: the planning pass named no tracked file")
     named = entry.get("scope") if isinstance(entry.get("scope"), list) else []
     scope = [x.strip() for x in named if isinstance(x, str) and x.strip() in known][:6]
     if not scope:
-        return f"{b.id}: no scope: the planning pass named no tracked file"
+        return gap(f"{b.id}: no scope: the planning pass named no tracked file")
     named = entry.get("verify") if isinstance(entry.get("verify"), list) else []
     verify = [x.strip() for x in named if isinstance(x, str) and x.strip()][:3]
 
     def plan(x):
+        if x.meta.get("scope"):  # T-9305: a scope written after the pass read the brief (a plan, a hand) stands
+            raise _Scoped(f"{x.id} has a scope now: nothing written")
         x.meta["scope"], x.meta["plan_verify"] = scope, verify
         x.append_log(f"planning pass: scope {', '.join(scope)}")
-    cli.mutate(p, b.id, plan, None)
+    try:
+        cli.mutate(p, b.id, plan, None)
+    except _Scoped:  # the task is scoped now, so no gap is named for it; nothing of the pass's is written
+        pass
     return ""
 
 

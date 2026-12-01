@@ -496,6 +496,27 @@ class RunRoute(RunCase):
         self.assertEqual(c.find_brief(p, tid).meta.get("route_probe"), "1")
 
 
+class PlanScope(RunCase):  # T-9305: the planning pass never overwrites a scope written after it read the brief
+    def test_PlanScopeRefusesOverwrite_a_scope_written_after_the_read_is_kept_and_no_gap_is_named(self):
+        p = c.find_project(self.repo)
+        tid = self.task("tidy the part")
+        stale = c.find_brief(p, tid)  # the pass read the brief with no scope
+        scli.mutate(p, tid, lambda x: x.meta.__setitem__("scope", ["src/written.py"]), None)  # a plan wrote one since
+        gap = sserve._written_plan(p, stale, {"scope": ["src/ask.py"], "verify": ["true"]},
+                                   {"src/written.py", "src/ask.py"})
+        self.assertEqual(gap, "", "the task is scoped now: no gap for the pass to name")
+        self.assertEqual(c.find_brief(p, tid).meta.get("scope"), ["src/written.py"],
+                         "the scope written after the read stands, not the pass's own")
+
+    def test_PlanScopeEmptyReply_a_scope_written_after_the_read_is_no_gap_even_when_the_reply_names_no_file(self):
+        p = c.find_project(self.repo)
+        tid = self.task("tidy the other part")
+        stale = c.find_brief(p, tid)  # the pass read the brief with no scope
+        scli.mutate(p, tid, lambda x: x.meta.__setitem__("scope", ["src/written.py"]), None)  # a plan wrote one since
+        gap = sserve._written_plan(p, stale, {"scope": []}, {"src/written.py"})
+        self.assertEqual(gap, "", "the task is scoped now, whatever the reply named: no gap for the pass to name")
+
+
 class Failover(ServeCase):
     def task(self, title):
         return json.loads(self.fm("task", "new", title, "--type", "FIX", "--tier", "S", "--ac", "works",
