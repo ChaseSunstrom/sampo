@@ -6632,13 +6632,22 @@ def _ask_rank(b):
     return (0, str(b.meta.get("created") or "")) if is_asked(b) else (1, "")
 
 
+def refires(b):
+    """T-9063: how many times an outcome target regressed again while this capture was open (the brief's count, 0 if none)."""
+    try:
+        return int(b.meta.get("refires") or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
 def _key(b, link=None):
-    """Active first, urgent next (the hoists), then the user's own asks (T-5494: the oldest first), then a task linked
-    to an open concern (T-4201), then type, then age. A derived task keeps today's type order; an asked one is
-    ordered by when it was said, the type only breaking a tie (an intake block made in one second stays canonical)."""
+    """Active first, then a capture whose target regressed again twice (T-9063: the queue front), urgent next (the
+    hoists), then the user's own asks (T-5494: the oldest first), then a task linked to an open concern (T-4201), then
+    type, then age. A derived task keeps today's type order; an asked one is ordered by when it was said, the type only
+    breaking a tie (an intake block made in one second stays canonical)."""
     asked, created = _ask_rank(b)
-    return (0 if b.status in ("active", "verifying") else 1, 0 if b.priority == "urgent" else 1, asked,
-            concern_rank(link), created, RANK.get(b.type, 99), id_num(b.id))
+    return (0 if b.status in ("active", "verifying") else 1, 0 if refires(b) >= 2 else 1,
+            0 if b.priority == "urgent" else 1, asked, concern_rank(link), created, RANK.get(b.type, 99), id_num(b.id))
 
 
 def _deps(b):

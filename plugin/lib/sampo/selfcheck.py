@@ -476,13 +476,19 @@ def targets_regressed(p, briefs, now):
     if firm:
         worst = max(firm, key=_over)
         title = targets.title(worst)
+        open_ = targets.open_capture(briefs, worst["name"])  # T-9063: still open → escalate it, file no second one
+        if open_:
+            return Hit(title, action=_fm("task", "escalate", open_.id, title), lead=True, target=worst["name"])
         return Hit(title, action=_fm("capture", "--source", "discovered", title), lead=True, target=worst["name"])
     # T-5736: the CPU target leads when it is past, its title naming the largest share the next fix should cut: once a day
-    # (claimed like a filing, so every refresh doesn't lead again), and the other provisional rows tell as before
-    cpu = [r for r in rows if r["name"] == "cpu_per_lane" and targets.claim_filing(p, "cpu_per_lane", now)]
+    # (rows already skip a target filed in the last day; act's _may_file records the filing), and the other provisional
+    # rows tell as before. T-9063: the claim used to be taken here too, so act's own claim refused the pick: never filed
+    cpu = [r for r in rows if r["name"] == "cpu_per_lane"]
     if cpu:  # a led pick files its fix (a lead with no action is no pick); the title names the share to cut
         title = targets.title(cpu[0])
-        return Hit(title, action=_fm("capture", "--source", "discovered", title), tell=True, lead=True, target="cpu_per_lane")
+        open_ = targets.open_capture(briefs, "cpu_per_lane")  # T-9063: still open → escalate it, as the firm targets do
+        argv = _fm("task", "escalate", open_.id, title) if open_ else _fm("capture", "--source", "discovered", title)
+        return Hit(title, action=argv, tell=True, lead=True, target="cpu_per_lane")
     rest = [r for r in rows if r["name"] != "cpu_per_lane"]
     return Hit(targets.title(max(rest, key=_over)), tell=True) if rest else None
 

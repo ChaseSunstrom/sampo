@@ -789,6 +789,14 @@ def filed_recently(p, name, now):
     return _num(at) and 0 <= now - at < FILE_GAP_S
 
 
+def open_capture(briefs, name):
+    """T-9063: the oldest open task that is this target's capture (its title starts with the target's prefix), or None.
+    A regression while one is open escalates it instead of filing another: the open task is the record of the target."""
+    pre = f"{PREFIX}{name} "
+    found = [b for b in briefs or [] if b.status in c.OPEN and str(b.title).startswith(pre)]
+    return min(found, key=lambda b: c.id_num(b.id)) if found else None
+
+
 def claim_filing(p, name, now):
     """Records this target's filing now, unless it filed in the last FILE_GAP_S: the check and the record in one locked
     step, so two runs (the Stop hook, the hourly sweep) can't both file. True when it may file. Waits only for that step."""

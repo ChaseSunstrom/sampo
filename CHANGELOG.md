@@ -32,6 +32,7 @@
 - Sampo: replay test passes at any clock time; spooled turn_waste rows keep their instant; hook origin honoured only in its re-exec child; ask-line parses log no refusal; ward head: a failed attacker family no longer aborts the run and the shadow score row never waits (T-8320).
 - hold's fallback fold (a said-again concern whose first message is older than the tail) is cached in concerns_fold.json while the steer book, events, ledger and tasks folder are unchanged: on a synthetic 50,000-event book one held concern took 18.9 s before and 0.65 s after, cached (T-4483).
 - Local shadow builds: LAN servers first, loopback only while local models are on, one at a time within a duty share; a build that never ran is counted as not run; the cost output says how many (T-8500).
+- Outcome targets: a regressed target whose earlier capture is still open now escalates that capture (new task escalate verb: logs the reading, raises it to urgent, counts refires) instead of filing another; at the second refire it leads the queue. The CPU lead is filed by act rather than refused by its own claim (T-9063).
 - test_draft_verify imports helpers so sampo is on the path; it was red alone on trunk and refused the ship (T-9173).
 - sampo batch splits an oversize batch by shared file, adds --drop to take one member back to the queue, and lane brief --ready no longer makes an oversize host (T-9058).
 - Lanes that the close would refuse are refused at accept, before the merge, so a merged lane always closes (T-9061).

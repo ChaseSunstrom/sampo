@@ -1068,6 +1068,16 @@ def cmd_task(args):
             except Exception as e:  # the log is kept whatever the case store does
                 print(f"sampo: warning: steer case not saved: {e}", file=sys.stderr)
         return out(args, c.brief_summary(b), f"{b.id}: logged.")
+    if sub == "escalate":  # T-9063: a re-read regression: the reading logged, urgent, and the refire counted (2 = queue front)
+        from sampo import targets  # only an outcome target's own capture can be escalated, never any open task
+        def bump(b):
+            if not str(b.title).startswith(targets.PREFIX):
+                raise UsageError(f"{b.id} is not an outcome target's capture (its title starts with {targets.PREFIX!r}): escalate only those")
+            b.append_log(args.text)
+            b.meta["priority"] = "urgent"
+            b.meta["refires"] = c.refires(b) + 1
+        b, _ = mutate(p, args.id, bump, "escalate", {"text": args.text[:300]})
+        return out(args, c.brief_summary(b), f"{b.id}: escalated, refire {c.refires(b)}.")
     if sub == "hypo":
         return task_hypo(p, args)
     if sub == "wait":
@@ -11262,8 +11272,25 @@ def build_parser():
     and fmrecall's command search each asked for it again."""
     global _PARSER
     if _PARSER is None:
-        _PARSER = _untranslated(_build_parser)
+        _PARSER = _with_task_escalate(_untranslated(_build_parser))
     return _PARSER
+
+
+def _with_task_escalate(ap):
+    """T-9063: `task escalate` is registered here, beside _build_parser, not inside it: another lane leases that function
+    (its land parked this change), so the verb's parser sits in its own helper until that lease frees. Both builders
+    (build_parser and _parser_for's per-command parsers) call this on what _build_parser returned."""
+    root = next((a for a in ap._actions if isinstance(a, argparse._SubParsersAction)), None)
+    task = root.choices.get("task") if root else None
+    if task is None:  # a per-command parser for some other verb
+        return ap
+    tsp = next(a for a in task._actions if isinstance(a, argparse._SubParsersAction))
+    t = tsp.add_parser("escalate", help="an outcome target regressed again while this capture is open: log the reading, "
+                                        "urgent, refire count")
+    t.add_argument("--json", action="store_true")
+    t.add_argument("id")
+    t.add_argument("text", help="the new reading, appended to the brief's Log")
+    return ap
 
 
 def _untranslated(build, *a, **kw):
@@ -11305,7 +11332,7 @@ def _parser_for(argv):
     if _PARSER is not None or not name or name.startswith("-"):
         return build_parser()
     if name not in _PARTS:
-        ap = _untranslated(_build_parser, only=name)
+        ap = _with_task_escalate(_untranslated(_build_parser, only=name))
         sub = next(a for a in ap._actions if isinstance(a, argparse._SubParsersAction))
         _PARTS[name] = ap if name in sub.choices else None
     return _PARTS[name] or build_parser()

@@ -191,6 +191,69 @@ class Targets(ForemanTestCase):
         self.assertTrue(hit.lead, "a regressed target sorts first in sampo next")
         self.assertIn("Outcome target regressed: sampo_vs_bare", hit)
 
+    def test_escalate_open(self):
+        """T-9063: a target that regresses again while its capture is still open escalates that capture (the new reading
+        logged, urgent, and at the second refire the queue front) instead of filing another. A target with no open
+        capture still files one; a closed capture is no open one."""
+        self.values(accept_to_merge=12.0, rework_rounds=0.5, tokens_per_change=1_000_000, sampo_vs_bare=1.0)
+        self.write_state("cpu.json", {"samples": {}})
+        first = selfcheck.targets_regressed(self.p, [], self.now)
+        self.assertEqual(first.action[-4:-1], ["capture", "--source", "discovered"], first.action)
+        filed = types.SimpleNamespace(id="T-9001", title=first.action[-1], status="captured", priority="normal", meta={})
+        second_at = self.now + DAY + 60
+        self.values(at=second_at, accept_to_merge=12.0, rework_rounds=0.5, tokens_per_change=1_000_000, sampo_vs_bare=1.0)
+        second = selfcheck.targets_regressed(self.p, [filed], second_at)
+        self.assertEqual(second.action[-4:-1], ["task", "escalate", "T-9001"], second.action)
+        self.assertTrue(second.lead, "the escalated capture leads sampo next")
+        self.assertEqual(second.target, "sampo_vs_bare", "its day's claim is the target's, as a filing's is")
+        spawned = []
+        selfcheck.act(self.p, [filed], second_at, checks=(selfcheck.targets_regressed,),
+                      spawn=lambda p, argv: spawned.append(argv) or 4242, tell=lambda p, text: None)
+        self.assertEqual([a[-4:-1] for a in spawned], [["task", "escalate", "T-9001"]], "one escalation, no second capture")
+        closed = types.SimpleNamespace(id="T-9001", title=filed.title, status="done", priority="normal", meta={})
+        third_at = second_at + DAY + 60
+        self.values(at=third_at, accept_to_merge=12.0, rework_rounds=0.5, tokens_per_change=1_000_000, sampo_vs_bare=1.0)
+        third = selfcheck.targets_regressed(self.p, [closed], third_at)
+        self.assertEqual(third.action[-4:-1], ["capture", "--source", "discovered"],
+                         "a closed capture is not open: the next regression files one")
+
+    def test_escalate_open_verb_logs_the_reading_raises_urgent_and_counts_refires(self):
+        """T-9063 review: named escalate_open so the criterion's -k escalate_open slice runs the real verb too."""
+        self.fm("capture", "--source", "discovered", "Outcome target regressed: sampo_vs_bare 1 ratio vs target 0.5")
+        b = next(x for x in c.load_briefs(self.p) if x.title.startswith("Outcome target regressed: sampo_vs_bare"))
+        self.assertEqual(targets.open_capture(c.load_briefs(self.p), "sampo_vs_bare").id, b.id)
+        self.assertIsNone(targets.open_capture(c.load_briefs(self.p), "rework_rounds"), "no open capture for another target")
+        self.fm("task", "escalate", b.id, "Outcome target regressed: sampo_vs_bare 1.2 ratio vs target 0.5")
+        self.fm("task", "escalate", b.id, "Outcome target regressed: sampo_vs_bare 1.3 ratio vs target 0.5")
+        b = c.find_brief(self.p, b.id)
+        self.assertEqual(b.priority, "urgent")
+        self.assertEqual(int(b.meta.get("refires") or 0), 2)
+        self.assertIn("1.2 ratio", b.section("Log"), "each refire's reading is logged on the open capture")
+        self.assertIn("1.3 ratio", b.section("Log"))
+
+    def test_escalate_refuses_a_task_that_is_no_target_capture(self):
+        """T-9063 review: the verb escalates an outcome target's capture only; any other open task is refused untouched."""
+        self.fm("capture", "--source", "discovered", "Ordinary capture, not an outcome target")
+        b = next(x for x in c.load_briefs(self.p) if x.title.startswith("Ordinary capture"))
+        r = self.fm("task", "escalate", b.id, "a reading that is no target's", check=False)
+        self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+        b = c.find_brief(self.p, b.id)
+        self.assertEqual(b.priority, "normal")
+        self.assertEqual(int(b.meta.get("refires") or 0), 0)
+        self.assertNotIn("a reading that is no target's", b.section("Log"))
+
+    def test_escalated_at_the_second_refire_the_queue_front(self):
+        def brief(i, **meta):
+            b = c.Brief.new(i, f"task {i}", "FIX", "S", now="2026-01-01T00:00:00Z")
+            b.meta["status"] = "planned"
+            b.meta["priority"] = meta.pop("priority", "normal")
+            b.meta.update(meta)
+            return b
+        briefs = [brief("T-0001", priority="urgent", asked="verbatim"), brief("T-0002", priority="urgent", refires=1),
+                  brief("T-0003", priority="urgent", refires=2), brief("T-0004", asked="verbatim")]
+        self.assertEqual([b.id for b in c.order_queue(briefs)[0]], ["T-0003", "T-0001", "T-0002", "T-0004"],
+                         "a task refired twice leads the queue; one refire is still in urgent's order")
+
     def test_regression_files_one_capture_per_target_per_day_even_when_the_capture_folds(self):
         self.values(accept_to_merge=12.0, rework_rounds=0.5, tokens_per_change=1_000_000, sampo_vs_bare=1.0)
         self.write_state("cpu.json", {"samples": {}})
@@ -321,6 +384,19 @@ class Targets(ForemanTestCase):
         self.assertIn("discovered", hit.action)
         self.assertIn("cpu_per_lane", hit)
         self.assertIn("largest share: gates 20%", hit)
+
+    def test_regression_cpu_lead_is_filed_by_act_not_refused_by_its_own_claim(self):
+        """T-9063: the CPU lead's filing is recorded once, by act; the check used to claim the day first, so act refused it."""
+        self.values(accept_to_merge=12.0, rework_rounds=0.5, tokens_per_change=6_000_000, sampo_vs_bare=0.4,
+                    cpu_per_lane=200.0, cpu_largest=["gates", 20.0], notes={"cpu_per_lane": "largest share: gates 20%"})
+        self.write_state("cpu.json", {"samples": {}})
+        spawned = []
+        out = selfcheck.act(self.p, [], self.now, checks=(selfcheck.targets_regressed,),
+                            spawn=lambda p, argv: spawned.append(argv) or 4242, tell=lambda p, text: None)
+        self.assertEqual([k for k, what, _ in out if what == "act"], ["targets_regressed"], out)
+        self.assertEqual(spawned[0][-4:-1], ["capture", "--source", "discovered"], spawned)
+        again = selfcheck.targets_regressed(self.p, [], self.now)
+        self.assertFalse(again is not None and again.lead, "filed today: the CPU pick does not lead again")
 
     def test_regression_leads_the_next_line(self):
         def plain(p, briefs, now):
