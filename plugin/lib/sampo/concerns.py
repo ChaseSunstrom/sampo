@@ -41,6 +41,7 @@ HOLD_CHUNK = 8 * 1024   # T-4202: the Stop hook's hold reads the book, the event
 HOLD_STALE = 40    # ... the book until this many rows in a row are older than the turn (a tick books a backlog out of order)
 HOLD_MAX = 32 * 1024    # ... and never more than this of the book or of the events
 HOLD_LEDGER_MAX = 128 * 1024  # ... nor of the ledger (a capture it misses holds a concern once more, never twice)
+FOLD_CACHE = "concerns_fold.json"  # T-4483: hold's full fold, kept while _fold_key is unchanged (a cache: rebuilt when missing)
 PROOF_S = 120      # a num proof's command gets this long
 URL_S = 10         # a url proof gets this long to answer
 PLANS = "plans.json"  # T-4524: the open concerns' plan documents, written by note_plans (no model) for the drive's hook path
@@ -686,6 +687,56 @@ def _wanted(x, session, floor, told, active=None):
         and t is not None and t >= floor
 
 
+def _fold_key(p, briefs=None):
+    """T-4483: what a full fold reads, as a string: the steer book, the events, the ledger (a capture links a task) and
+    the tasks folder (a brief's status and title). Each append moves a file's size; the folder's stamp is None until it
+    settled (c._folder_stamp), and then no cache is kept (the racy guard). A caller's briefs list (the Stop hook's own
+    load) is keyed by a digest of its paths, meta and sections, so the cache serves only the fold of those briefs.
+    The key also takes this module's own file stamp, so a cache a different sampo version wrote is folded again.
+    ponytail: the digest reads every brief's text per call; ceiling: a big project's briefs, a cheaper key is the stamps."""
+    from sampo import steermeter as sm
+    stamp, settled = c._folder_stamp(os.path.join(p.dir, "tasks"))
+    if not settled:
+        return None
+    sigs = [_file_sig(os.path.join(p.dir, n)) for n in (sm.STEERS, CONCERNS, "ledger.jsonl")]
+    sigs.append(_file_sig(__file__))
+    bsig = None
+    if briefs is not None:
+        try:
+            h = hashlib.sha256()
+            for b in briefs:
+                h.update(json.dumps([b.path, b.meta, b.sections], sort_keys=True, default=str).encode("utf-8"))
+        except (OSError, TypeError, ValueError, AttributeError):
+            return None
+        bsig = h.hexdigest()
+    return json.dumps([sigs, stamp, bsig])
+
+
+def _full_fold(p, briefs):
+    """fold(p, briefs), kept in the project's state folder (FOLD_CACHE) while _fold_key is unchanged. A said-again concern
+    whose first message is before the tail needs the whole fold, and every saying of it used to fold again. A cache
+    only: a missing, unreadable or stale file folds, and the result is written again. The key covers the briefs the
+    caller passes (None: the briefs read from disk), so each list gets the fold of its own briefs."""
+    briefs = None if briefs is None else list(briefs)
+    key = _fold_key(p, briefs)
+    path = os.path.join(p.dir, FOLD_CACHE)
+    if key is not None:
+        try:
+            with open(path, encoding="utf-8") as f:
+                got = json.load(f)
+            if isinstance(got, dict) and got.get("key") == key:
+                return got["out"]
+        except (OSError, ValueError):
+            pass
+    out = fold(p, briefs)
+    if key is not None:
+        try:
+            c.write_atomic(path, json.dumps({"key": key, "out": out}), durable=False)
+        except (OSError, TypeError, ValueError):
+            pass  # a cache: the next hold folds again
+    return out
+
+
 def hold(p, session, floor, told=(), briefs=None, limit=5, active=None):
     """T-4202: ([the open concerns the Stop hook holds a stop for, oldest first, at most limit], [the sayings handled])
     for this session: said at or after floor (epoch), with no linked task, whose latest saying (saying(): the message's
@@ -714,7 +765,7 @@ def hold(p, session, floor, told=(), briefs=None, limit=5, active=None):
     fresh_keys = {saying(r) for r in fresh}
     if any(_norm(rows[root[i]].get("repeat_of")) and par[root[i]] is None
            for i, r in enumerate(rows) if saying(r) in fresh_keys):
-        full = fold(p, briefs)  # a said-again concern whose first message is before the tail
+        full = _full_fold(p, briefs)  # a said-again concern whose first message is before the tail (T-4483: cached)
     else:
         full = _fold(p, rows, events, briefs, root, hold=True)
     wanted = [x for x in full if _wanted(x, session, floor, told, active)]

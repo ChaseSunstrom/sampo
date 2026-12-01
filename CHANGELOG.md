@@ -20,6 +20,7 @@
 - Smith small mode: a refused plan now quotes fm's full refusal reason, and a verify that writes an untracked repo file is refused before the task is made (T-3706).
 - Git ancestor checks compare exit codes explicitly, so a git timeout or missing git no longer reads as 'not an ancestor'; headroom ignores GIT_* variables (T-8298).
 - Sampo: replay test passes at any clock time; spooled turn_waste rows keep their instant; hook origin honoured only in its re-exec child; ask-line parses log no refusal; ward head: a failed attacker family no longer aborts the run and the shadow score row never waits (T-8320).
+- hold's fallback fold (a said-again concern whose first message is older than the tail) is cached in concerns_fold.json while the steer book, events, ledger and tasks folder are unchanged: on a synthetic 50,000-event book one held concern took 18.9 s before and 0.65 s after, cached (T-4483).
 - test_draft_verify imports helpers so sampo is on the path; it was red alone on trunk and refused the ship (T-9173).
 - sampo batch splits an oversize batch by shared file, adds --drop to take one member back to the queue, and lane brief --ready no longer makes an oversize host (T-9058).
 - Lanes that the close would refuse are refused at accept, before the merge, so a merged lane always closes (T-9061).

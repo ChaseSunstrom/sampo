@@ -306,6 +306,80 @@ class Cost(Case):
         self.assertLess(read, self.BUDGET)
 
 
+class FoldOnce(Case):
+    """T-4483: a said-again concern whose first message is older than the tail needs the whole fold. The fold is kept
+    while the files it reads are unchanged, so each saying (each hold) does not fold the book again."""
+
+    def setUp(self):
+        super().setUp()
+        tasks = os.path.join(self.p.dir, "tasks")  # the store settles: a folder changed in the last 2 s is not cached
+        os.utime(tasks, (time.time() - 60, time.time() - 60))
+        self.book("u1", "the work reaches GitHub", at=stamp(7200))  # first said before the tail
+        self.book("u2", "the work reaches GitHub", at=stamp(60), repeat_of="u1", text="I said the work must reach GitHub")
+
+    def holds(self, times):
+        """cn.hold `times` times on the same book (told is empty each time): the results and the number of full folds."""
+        from unittest import mock
+        floor = time.time() - 600
+        with mock.patch.object(cn, "fold", wraps=cn.fold) as fold:
+            outs = [cn.hold(self.p, "sess-1", floor) for _ in range(times)]
+        return outs, fold.call_count
+
+    def test_a_said_again_old_concern_folds_the_book_once_per_file_state(self):
+        outs, folds = self.holds(3)
+        self.assertEqual(outs[0][0], outs[1][0], "the same concern is held")
+        self.assertEqual(outs[1][0], outs[2][0])
+        self.assertEqual(len(outs[0][0]), 1)
+        self.assertEqual(folds, 1, f"three holds on one file state folded {folds} times")
+
+    def test_a_new_saying_changes_the_files_so_the_book_folds_again(self):
+        self.holds(2)
+        self.book("u3", "the work reaches GitHub", at=stamp(30), repeat_of="u2", text="again: the work must reach GitHub")
+        outs, folds = self.holds(1)
+        self.assertEqual(folds, 1, "a file changed since the last fold: it folds again")
+        self.assertEqual(len(outs[0][0]), 1)
+        self.assertEqual(outs[0][0][0]["said"], 3)
+
+    def test_a_new_version_of_the_fold_code_folds_again(self):
+        """The key covers the code that folds: a cache written by another sampo version is not served as this one's."""
+        import shutil, tempfile
+        from unittest import mock
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        path = os.path.join(d, "concerns.py")
+        with open(path, "w") as f:
+            f.write("version one")
+        with mock.patch.object(cn, "__file__", path):
+            self.holds(1)
+            with open(path, "w") as f:
+                f.write("version two, longer")
+            _, folds = self.holds(1)
+        self.assertEqual(folds, 1, "the fold code changed since the cache was written: it folds again")
+
+    def test_a_caller_briefs_list_is_never_served_from_the_disk_cache(self):
+        """The cache key covers the caller's briefs: a list the disk did not give (say []) folds to its own answer,
+        never the cached fold of the briefs read from disk; the same list again is served from the cache."""
+        from unittest import mock
+        self.holds(1)  # the cache now holds the fold of the briefs read from disk
+        with mock.patch.object(cn, "fold", wraps=cn.fold) as fold:
+            got = cn._full_fold(self.p, [])
+            self.assertEqual(fold.call_count, 1, "a caller's list not in the cache folds")
+            cn._full_fold(self.p, [])
+            self.assertEqual(fold.call_count, 1, "the same list again is served from the cache")
+        self.assertEqual(got, cn.fold(self.p, []))
+
+    def test_the_stop_hooks_own_briefs_list_is_cached_too(self):
+        """hooks._concern_hold passes its load_briefs(p) list: that path folds the book once per file state as well."""
+        from unittest import mock
+        floor = time.time() - 600
+        briefs = c.load_briefs(self.p)
+        with mock.patch.object(cn, "fold", wraps=cn.fold) as fold:
+            outs = [cn.hold(self.p, "sess-1", floor, briefs=briefs) for _ in range(3)]
+        self.assertEqual(len(outs[0][0]), 1, "the concern is held")
+        self.assertEqual(outs[1][0], outs[0][0])
+        self.assertEqual(fold.call_count, 1, f"three holds with the hook's briefs folded {fold.call_count} times")
+
+
 class Release(Case):
     def test_release_a_task_made_from_the_message_lets_it_go(self):
         self.prompt()
