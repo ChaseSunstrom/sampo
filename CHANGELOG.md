@@ -10,6 +10,7 @@
 - **Moons at scale.** `sampo moons grow` fills a grid of 10,000 candidate moons, and a cheap-first funnel (dedupe, kill test, tier, novelty) and families cut them down to the few worth a moon page.
 
 ### Everything else
+- FIX: the pool's hold set stops cascading: a task passed over only behind another passed task's files holds nothing (T-8214).
 - sampo task wait rescans its run folder only when it changed (5 s backstop): less disk work per waiting process (T-5554).
 - Placebench: child rows (folded into a big task) are scored apart and never count as misses. louhi.adopt_models takes only the run id from its caller and recomputes its verdicts from the bench rows; a torn bench line no longer blocks demotion; an unknown run id is an error (T-6853).
 - test_draft_verify imports helpers so sampo is on the path; it was red alone on trunk and refused the ship (T-9173).
