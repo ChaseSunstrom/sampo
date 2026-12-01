@@ -2989,6 +2989,6 @@ def cmd(p, args, main):
     if one:
         print(answer(rows[0]))  # T-6011: one lane's answer is one compact line (the trigger reads the last line); --all keeps {lanes}
     if any(r["outcome"] == "exception" for r in rows):  # one line, nonzero: the top level prints the message once
-        raise cli.UsageError(text)
+        raise cli.OutcomeError(text)
     if not one:
         cli.out(args, {"lanes": rows}, text)

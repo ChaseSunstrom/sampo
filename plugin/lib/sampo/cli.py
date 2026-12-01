@@ -32,6 +32,11 @@ class UsageError(Exception):
     """Bad input or unknown object. Exit code 1."""
 
 
+class OutcomeError(UsageError):
+    """A verb's run ended in an outcome it reports once, its text the whole message (exit 1): no usage example, since
+    the call was right (T-4151 names a call for a bad call only)."""
+
+
 LOGGED_RC = 6  # T-6049: exit code of a land's finish (--defer-changelog) refused on missing lines it has logged per gate
 
 
@@ -14471,7 +14476,7 @@ def main(argv=None):
         return 3
     except (UsageError, KeyError) as e:
         print(f"sampo: {e.args[0] if e.args else e}", file=sys.stderr)
-        eg = _usage_line(build_parser(), _typed_words(argv)) if isinstance(e, UsageError) else ""
+        eg = _usage_line(build_parser(), _typed_words(argv)) if isinstance(e, UsageError) and not isinstance(e, OutcomeError) else ""
         if eg:  # T-4151: a refused verb names its one filled-in call (the same line as argparse's usage errors)
             print(eg.strip("\n"), file=sys.stderr)
         if getattr(e, "then", None):  # T-1334: the one command to run next, when the error knows it

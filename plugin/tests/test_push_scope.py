@@ -6,9 +6,9 @@ import types
 import unittest
 from unittest import mock
 
+from test_hooks import HookCase  # sets plugin/lib on sys.path before the sampo imports below
 from sampo import cli, release
 from sampo import core as c
-from test_hooks import HookCase
 
 GITHUB_SCOPE = (" ! [remote rejected] HEAD -> main (refusing to allow a Personal Access Token to create or update workflow "
                 "`.github/workflows/ci.yml` without `workflow` scope)")

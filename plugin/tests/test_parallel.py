@@ -281,6 +281,12 @@ class Parallel(ForemanTestCase):
 
         def integrate(p, tid, path, timing=None):  # T-6851: the runner passes its phase timing
             time.sleep(secs)
+            # the merge lands the lane's branch on main, then removes the lane: lane rm refuses a branch that isn't merged
+            # (T-8276), so the stand-in merges it first, as _integrate_lane does
+            branch = subprocess.run(["git", "-C", path, "rev-parse", "--abbrev-ref", "HEAD"], capture_output=True,
+                                    text=True, check=True).stdout.strip()
+            subprocess.run(["git", "-C", self.repo, "-c", "user.name=test", "-c", "user.email=test@example.com",
+                            "merge", "--no-edit", branch], capture_output=True, text=True, check=True)
             self.fm("lane", "rm", tid, check=False)  # a merge removes the lane it landed (_integrate_lane)
             with open(self.log, "a") as f:
                 f.write(f"merge-end {tid}\n")

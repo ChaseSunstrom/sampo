@@ -30,6 +30,7 @@ import time
 import urllib.parse
 
 from sampo import core as c
+from sampo import killsafe  # imported before the Popen below: it records the child's pid (T-5900)
 from sampo import panels
 
 MAX_BYTES = 1_000_000  # a reply, a file or a command's output; past it the source is an error, never a truncated read
@@ -355,7 +356,7 @@ def _cmd_data(d):
                     break
         finally:
             try:  # the command and whatever it started, on every path: a background child outlives a normal exit too
-                os.killpg(p.pid, signal.SIGKILL)
+                killsafe.killpg(p.pid, signal.SIGKILL)  # the group this Popen leads (start_new_session), never a stub's pid
             except OSError:  # the group is already gone
                 pass
             p.wait()

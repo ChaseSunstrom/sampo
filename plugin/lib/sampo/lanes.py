@@ -9443,7 +9443,7 @@ def cpu_env(p, gate=True):
     """T-3757: a gate run's environment: tests/run.py holds each test class's CPU to the project's baseline (the median
     of its last green runs) and records a green run as the next usual; with `gate` (the train), a class over its margin
     fails like a red test, so the train's probes leave out the lane that made it. Other test runners ignore both."""
-    env = lane_env(p, {k: v for k, v in os.environ.items() if k not in ("FOREMAN_SKIP_TESTS", "SAMPO_CPU_GATE")})  # as run_command
+    env = lane_env(p, {k: v for k, v in os.environ.items() if k not in ("FOREMAN_SKIP_TESTS", "SAMPO_CPU_GATE", "FOREMAN_CPU_GATE")})  # as run_command
     env["SAMPO_CPU_BASE"] = os.path.join(p.dir, "test-cpu.json")
     return {**env, "SAMPO_CPU_GATE": "1"} if gate else env
 

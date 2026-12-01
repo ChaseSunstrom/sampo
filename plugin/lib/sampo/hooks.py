@@ -1078,14 +1078,15 @@ def _within_cap(text, pieces):
     return text + "".join("\n\n" + placed[i] for i in sorted(placed))
 
 
-def _cards_line(p, new):
+def _cards_line(p, new, short=False):
     """T-5611: the 'Cards:' line a start carries (callcards.start_line): the calling cards that fit this repo, and a
-    session's start also the deck's news. "" when no card fits, or when the line could not be made (logged)."""
+    session's start also the deck's news; short=True, the names only (a compaction's start, T-8892). "" when no card
+    fits, or when the line could not be made (logged)."""
     if not p:
         return ""
     try:
         from sampo import callcards
-        return callcards.start_line(p.root, new=new)
+        return callcards.start_line(p.root, new=new, short=short)
     except Exception:
         log_error("SessionStart" if new else "SubagentStart", _tb())
         return ""
@@ -1309,19 +1310,24 @@ def session_start(pl):
     prof_short = _profile_note(sid, short=True) if prof else ""  # T-6342: the digest's items in BRIEF_MAX, not its header
     repo_full = repo_note or ""  # T-6342: the model gets the note itself: the hook commands, MCP servers and allow rules it names
     repo_short = plugins.REPO_MODEL_SHORT if repo_note else ""
-    routine_pair = (macros.start_line(routines) if routines else "", macros.count_line(routines) if routines else "")
-    cards_line = "" if os.environ.get("FOREMAN_WORKER_OF") or _oneoff() else _cards_line(p, new=True)  # T-5611
+    # T-8892: a compaction's start keeps both addons in their short forms (the routines' count, the cards' names): the
+    # startup said the rest, and the replayed session stays inside test_context_tax's SessionStart budget
+    compact = pl.get("source") == "compact"
+    routine_pair = ("" if compact or not routines else macros.start_line(routines),
+                    macros.count_line(routines) if routines else "")
+    cards_line = ("" if os.environ.get("FOREMAN_WORKER_OF") or _oneoff()
+                  else _cards_line(p, new=not compact, short=compact))  # T-5611
     pieces = [(prof, prof_short), (repo_full, repo_short), routine_pair, (cards_line, "")]  # the addons, as _within_cap places them
     if pl.get("source") == "compact":  # T-6342 review: the resume line and the requests count inside CTX_BUDGET, with the core
         if sd["active"]:  # T-6125: a compaction at a task boundary resumes from sampo next, not from the summary alone
-            out["additionalContext"] += ("\n\nResume: the Active line above is where the window was cut; sampo next "
-                                         "gives the step to take from there.")
+            out["additionalContext"] += ("\n\nResume: at the Active line; sampo next "
+                                         "gives the next step.")
             applied = _cards_applied(p, sd["active"]["id"])  # T-3985: each card's note was in the cut window: name them
             if applied:
                 shown = applied[:8]  # review: the cut is said, not silent; the marker sits after the command
                 more = f" (+{len(applied) - len(shown)} more)" if len(applied) > len(shown) else ""
-                out["additionalContext"] += (f"\nStack cards already applied to {sd['active']['id']}; their Avoid "
-                                             f"again: sampo lib show {' '.join(shown)} --section avoid{more}")
+                out["additionalContext"] += (f"\nCards applied to {sd['active']['id']}; Avoid again: "
+                                             f"sampo lib show {' '.join(shown)} --section avoid{more}")
         try:
             # bytes: the note takes what the core and resume leave, less the addons' first forms (review: they keep their room)
             room = CTX_BUDGET - _size(out["additionalContext"]) - 2 - _addon_reserve(pieces)

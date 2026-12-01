@@ -1918,8 +1918,9 @@ class DataPythonAfter(GuardCase):
                     self.assertIsNone(g.check("Bash", {"command": cmd}, ctx))
             for cmd in refused:
                 with self.subTest(cmd=cmd):  # T-5547: BASH_ENV= is a code-loading variable, refused as system first
-                    self.assertBlocked(g.check("Bash", {"command": cmd}, ctx),
-                                       "system" if cmd.startswith("BASH_ENV=") else "pipe-shell")
+                    # 046b6b0f55 (T-7903): a BASH_ENV= whose file is missing is pipe-shell; 04fbdac271 (T-7974, side
+                    # branch) had flipped the BASH_ENV= rows to system and is not the deliberate rule
+                    self.assertBlocked(g.check("Bash", {"command": cmd}, ctx), "pipe-shell")
 
 
 class InterpreterCd(GuardCase):
@@ -3303,7 +3304,7 @@ class PluginChanges(GuardCase):
             ("fm run --max $N", "system"),  # a shell-filled word may split into --service: refused, the value typed literally
             ("fm run --max=$N", "system"),
             ("fm run $N", "system"),
-            ("fm run --service=$S", "system"),
+            ("fm run --service=$S", "plugin"),  # f7f27b2797 (T-7822 round 2): a shell-filled --service value is plugin, not system
             ("fm night --tick", None),
             ("claude plugin list --json", None),
             ("claude plugin details x@y", None),

@@ -5270,11 +5270,11 @@ def _writes_unrun_source(line, cmd, ctx):
 
 
 # T-3610: names python imports or runs by itself from the folder it is run in, whatever the command says
-_AUTOLOAD_NAME = re.compile(r"(?:sitecustomize|usercustomize|conftest)\.py\b")
+_AUTOLOAD_NAME = lazy(r"(?:sitecustomize|usercustomize|conftest)\.py\b")
 # T-6668: a copy or move onto one is a write whatever the command's text (the source's words are never read here):
 # the autoload name is the command's argument (after a path, an = or a quote), within the same command
-_AUTOLOAD_COPY = re.compile(r"\b(?:cp|mv|ln|install|rsync|dd)\b[^\n;&|]*[\s=/\"'](?:sitecustomize|usercustomize|conftest)"
-                            r"\.py[\"']?(?![\w.-])")  # T-6668 review (adversary): `conftest.py>log` and `conftest.py,` are the same file as `conftest.py`
+_AUTOLOAD_COPY = lazy(r"\b(?:cp|mv|ln|install|rsync|dd)\b[^\n;&|]*[\s=/\"'](?:sitecustomize|usercustomize|conftest)"
+                      r"\.py[\"']?(?![\w.-])")  # T-6668 review (adversary): `conftest.py>log` and `conftest.py,` are the same file as `conftest.py`
 # T-3610 / T-6668: the `cd DIR && ` lead of a heredoc write (T-3721), shared by the draft and source checks
 _CD_WRITE_LEAD = r"\s*cd\s+([\w./~@+-]+)\s*&&\s*(?=cat\s|tee\s)"
 # review: only flags that take no value (-W/-X would take the script's place, leaving the draft to run)
@@ -5372,7 +5372,7 @@ _DRAFT_READ_LIMIT = 1 << 20
 _DRAFT_DIR_LIMIT = 400
 _DRAFT_RUNNER = lazy(r"(?:^|[\s;&|(/`])(?:pytest|py\.test|tox|nox|uv\s+run)(?=\s|$|[;&|)`])")
 # T-6668 review (adversary): a command word that is a path (./x.py, dir/x.py) runs that file as a program, shebang and all
-_PATH_FIRST = re.compile(r"""(?:^|[;&|\n])\s*['"]?(?:\.|[^\s;&|'"]*/)""")
+_PATH_FIRST = lazy(r"""(?:^|[;&|\n])\s*['"]?(?:\.|[^\s;&|'"]*/)""")
 
 
 def _draft_run(cmd, ctx):
@@ -5460,9 +5460,13 @@ def _draft_run(cmd, ctx):
                     return f"python runs or imports the draft {os.path.basename(p)}, which names Sampo's modules"
                 # PYTHONPATH=dir, sys.path.insert(0, 'dir'), pytest dir, python dir: a folder python loads from is walked;
                 # a folder only named (listdir, open) is not (T-6668 review, edge)
+                # the folder test first: a word that names no folder (most do) never pays the scan of the segment below
+                # (T-8892: 3000 from-imports on one line made 12000 such scans, 6.5 s)
+                if not os.path.isdir(p):
+                    continue
                 loads = runner or "PYTHONPATH" in seg or "sys.path" in seg or re.search(
                     rf"\bpython[0-9.]*\s+(?:-\S+\s+)*['\"]?{re.escape(word)}['\"]?(?:\s|$)", seg)
-                if loads and os.path.isdir(p) and (why := draft_dir(p)):
+                if loads and (why := draft_dir(p)):
                     return why
         if runner:  # a runner with no folder named collects the folder it runs in
             for r in where:

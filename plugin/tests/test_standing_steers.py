@@ -71,10 +71,13 @@ class BatchSteers(unittest.TestCase):
         # not (run in a scratch home and folder, so no real ledger is written)
         with tempfile.TemporaryDirectory() as home:
             env = dict(os.environ, FOREMAN_HOME=home)
+            folder = os.path.join(home, "app")  # decide needs a project here: a scratch one, made in the scratch home
+            os.makedirs(folder)
+            subprocess.run(["sampo", "init"], cwd=folder, env=env, capture_output=True, text=True, timeout=120, check=True)
             base = ["decide", "Keep answers short", "--why", "the user repeated it", "--cites", "user steer: keep answers short"]
-            bare = subprocess.run(["sampo", *base], cwd=home, env=env, capture_output=True, text=True, timeout=120)
+            bare = subprocess.run(["sampo", *base], cwd=folder, env=env, capture_output=True, text=True, timeout=120)
             self.assertIn("no --check", bare.stderr, "a steer recorded with no check is flagged")
-            with_check = subprocess.run(["sampo", *base, "--check", "sampo doctor"], cwd=home, env=env,
+            with_check = subprocess.run(["sampo", *base, "--check", "sampo doctor"], cwd=folder, env=env,
                                         capture_output=True, text=True, timeout=120)
             self.assertNotIn("no --check", with_check.stderr, "a steer recorded with a check is not flagged")
 

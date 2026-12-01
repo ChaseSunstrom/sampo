@@ -675,8 +675,8 @@ class PlanGate(RunCase):  # T-7053: the pool takes only what core.plan_gaps lets
         self.assertIn(f"{gappy}: no lane can take it", p.stdout)
         self.assertIn("Approach", p.stdout)
         self.assertEqual(self.sessions(), 0, "no lane session ran")
-        self.assertEqual(self.fills(), 2, "T-7339: a planning call tried to fill it; a reply with no plan writes none. "
-                                          )
+        self.assertEqual(self.fills(), 1, "T-7339: a planning call tried to fill it; a reply with no plan writes none. "
+                                          "T-8108 review round 1 (5845db9c37): no retry, one fill call")
         self.assertEqual(c.find_brief(c.find_project(self.repo), gappy).status, "planned")
 
     def test_a_held_back_tally_names_the_plan_gap(self):

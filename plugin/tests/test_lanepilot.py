@@ -1057,6 +1057,7 @@ class ExceptionLines(PilotCase):
         self.assertEqual(len(lines), 1, lines)
         self.assertIn(self.tid, lines[0])
         self.assertIn("exception", lines[0])
+        self.assertNotIn("e.g.:", p.stdout + p.stderr)  # T-8892 review: an outcome names no usage example (OutcomeError)
         self.assertNotEqual(p.returncode, 0)
         self.assertEqual(self.calls(), [])
         self.assertFalse(self.accepted())
