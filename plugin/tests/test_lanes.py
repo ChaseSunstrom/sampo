@@ -3059,15 +3059,15 @@ class Lanes(ForemanTestCase):
     def test_resume_refuses_to_delete_ignored_files(self):
         tid, path = self.stopped_builder()
         with open(os.path.join(path, ".gitignore"), "w") as f:
-            f.write(".venv/\n")
-        os.makedirs(os.path.join(path, ".venv"))
-        with open(os.path.join(path, ".venv", "x"), "w") as f:
+            f.write("notes/\n")
+        os.makedirs(os.path.join(path, "notes"))
+        with open(os.path.join(path, "notes", "x"), "w") as f:
             f.write("1")
         p = self.fm("lane", "resume", tid, check=False)
         self.assertNotEqual(p.returncode, 0)
-        self.assertIn(".venv", p.stderr)
+        self.assertIn("notes", p.stderr)
         self.assertTrue(os.path.isdir(path))
-        self.fm("lane", "resume", tid, "--force", "venv is rebuilt")
+        self.fm("lane", "resume", tid, "--force", "notes are rebuilt")
         self.assertFalse(os.path.isdir(path))
 
     def test_resume_leaves_secrets_out_of_the_wip_commit_and_stops(self):
@@ -3191,6 +3191,38 @@ class Lanes(ForemanTestCase):
     def test_resume_markers_escape_a_control_byte_in_a_name(self):  # T-5865: no raw C1 byte reaches the terminal
         from sampo import lanes
         self.assertEqual(lanes._shown("a\x9bb.py"), "a\\x9bb.py")
+
+
+class ResumeAndon(ForemanTestCase):  # T-9570: resume keeps Sampo's own ANDON.md note and takes a .venv cache
+    def setUp(self):
+        super().setUp()
+        self.fm("init")
+        self.lane = os.path.join(self.tmp, "lane")
+        subprocess.run(["git", "-C", self.repo, "worktree", "add", "-q", "-b", "foreman/lane", self.lane], check=True)
+
+    stopped_builder = Lanes.stopped_builder
+
+    def test_resume_andon_note_alone_in_ignored_is_kept_and_resumes(self):  # T-9570
+        tid, path = self.stopped_builder()
+        with open(os.path.join(path, ".gitignore"), "w") as f:
+            f.write("ANDON.md\n")
+        with open(os.path.join(path, "ANDON.md"), "w") as f:
+            f.write("Which port?\n")
+        self.fm("lane", "resume", tid)
+        self.assertFalse(os.path.isdir(path), "the lane is taken back")
+        kept = os.path.join(c.find_project(self.repo).dir, "audits", f"{tid}.andon.md")
+        with open(kept) as f:
+            self.assertEqual(f.read(), "Which port?\n", "the note is kept beside the brief")
+
+    def test_resume_venv_alone_in_ignored_is_a_cache_and_resumes(self):  # T-9570
+        tid, path = self.stopped_builder()
+        with open(os.path.join(path, ".gitignore"), "w") as f:
+            f.write(".venv/\n")
+        os.makedirs(os.path.join(path, ".venv", "bin"))
+        with open(os.path.join(path, ".venv", "bin", "python"), "w") as f:
+            f.write("1")
+        self.fm("lane", "resume", tid)
+        self.assertFalse(os.path.isdir(path), "a recreatable .venv does not block the resume")
 
 
 class StartRefusalRecord(unittest.TestCase):  # T-7053 review: a git fault is no gate's refusal, so it is never recorded
@@ -6198,6 +6230,13 @@ class LaneRm(ForemanTestCase):
                            ("__pycache__/notes.json", False), ("__pycache__/x.cpython-314.md", False),
                            ("__pycache__/sub/x.cpython-314.json", False), ("cache/x.cpython-314.json", False)):
             self.assertEqual(slanes._cache_name("/nowhere", rel), cache, rel)
+
+    def test_venv_is_a_cache_only_when_git_ignores_it(self):  # T-9570 review: a global cache rule deleted untracked notes
+        self.assertFalse(slanes._cache_name("/nowhere", ".venv/notes.md", build=False))
+        self.assertFalse(slanes._cache_name("/nowhere", ".venv", build=False))
+        self.assertFalse(slanes._cache_name("/nowhere", "pkg/.venv/notes.md", build=False))
+        self.assertTrue(slanes._cache_name("/nowhere", ".venv/bin/python"))
+        self.assertTrue(slanes._cache_name("/nowhere", "pkg/.venv/bin/python"))
 
     def test_a_tracked_edit_is_still_kept(self):
         path = self._lane()

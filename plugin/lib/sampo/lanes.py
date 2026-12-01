@@ -3298,7 +3298,8 @@ def _cache_name(path, rel, build=True):
     outputs (T-5078), or the lane's own cargo config. A build-output name (build/, dist/, target/, node_modules/) counts
     only when build is set and the file is not source code: T-7834, an untracked one is kept (git lists it only because
     nothing ignores it), and a source file under an ignored build/ is someone's work the .gitignore merely hides."""
-    return bool(_REGEN_CACHE.search(rel) or (build and _BUILD_OUT.search(rel) and (_NODE_TREE.search(rel) or not _SOURCE_NAME.search(rel)))
+    return bool(_REGEN_CACHE.search(rel) or (build and _VENV_CACHE.search(rel))
+                or (build and _BUILD_OUT.search(rel) and (_NODE_TREE.search(rel) or not _SOURCE_NAME.search(rel)))
                 or _LANE_CACHE.search(rel)
                 or _FAST_BUILD.search(rel) or _own_cargo_config(path, rel))
 
@@ -3500,6 +3501,7 @@ def resume(p, b, main, args, ended=False, recover=None, after="", unowned=False)
         with open(stale, encoding="utf-8", errors="replace") as f:
             brief_size_check(b.id, f.read())
     path, branch = b.meta.get("lane"), f"foreman/{b.id}"
+    andon = kept = None  # T-9570: set below when the lane holds a lone ANDON.md note; named in the task log
     if path and os.path.isdir(path):
         # T-6982 review: a returned builder's process lives on, so the return alone can't prove the lane is idle; a git
         # operation holding the index (index.lock) in it is work in progress, and resume leaves the lane alone then.
@@ -3509,6 +3511,9 @@ def resume(p, b, main, args, ended=False, recover=None, after="", unowned=False)
                                 f"then fm lane resume {b.id} again; a stale lock from a killed git: fm lane resume "
                                 f"{b.id} --force \"<why>\"")
         ignored = _ignored(path, str(b.meta.get("base") or ""))
+        andon = "ANDON.md" in ignored and _andon_note(path)  # T-9570: Sampo's own note is no work; kept beside the brief below
+        if andon:
+            ignored = [x for x in ignored if x != "ANDON.md"]
         if ignored and not why:  # any git-ignored file (not a cache) is refused without --force, pilot's lane or not
             raise c.PolicyError(f"lane {path} has ignored files ({c.joinmore([_shown(x) for x in ignored], 5)}) that removing it would "
                                 f"delete: move them, or fm lane resume {b.id} --force \"<why>\"")
@@ -3549,8 +3554,11 @@ def resume(p, b, main, args, ended=False, recover=None, after="", unowned=False)
             raise c.PolicyError(f"a process now stands in {path} (or the cwds can't be read): {b.id}'s lane is left as "
                                 f"it is, its work committed on {branch}")
         _git(main, "worktree", "unlock", path)  # Claude Code locks a builder's worktree to its (dead) process
+        kept = _keep_andon(p, b, path) if andon else None  # T-9570: the note is copied beside the brief, then git removes the lane
         r = _git(main, "worktree", "remove", *(["--force"] if why else []), path)
         if r.returncode:
+            if kept:  # the removal refused: the note goes back beside the lane's files (the copy in audits/ stays)
+                _restore_andon(kept, path)
             raise cli.UsageError(f"git worktree remove failed: {r.stderr.strip()[:300]}")
         from sampo import landlock
         landlock.forget_anchor(path)  # T-5974: the old worktree's record of its git layout goes with it
@@ -3569,6 +3577,7 @@ def resume(p, b, main, args, ended=False, recover=None, after="", unowned=False)
         if x.status in ("active", "verifying"):
             x.meta["status"] = "planned"
         x.append_log(f"builder stopped: lane {path} removed" + (f", work kept on {branch}" if have else "")
+                     + (f", ANDON.md note kept at {kept}" if kept else "")
                      + (f" (forced: {why})" if why else "")
                      + (f" — recovery {recover['attempt']} of {RECOVERIES_MAX}: {STOP_CAUSES[recover['cause']][0]}"
                         if recover else ""))
@@ -8482,6 +8491,9 @@ def local_run(p, b):
 # what a build or test run leaves and rebuilds, never anyone's work (T-0377: python's; T-0408: the test, lint, package
 # and bundler caches builders' runs leave, which JARVIS deleted by hand before each fm lane rm)
 # review (adversary): __pycache__ holds only bytecode, so a file under it counts only as a .pyc/.pyo: a notes.md there is work
+# T-9570: a .venv is a recreatable environment (pip or uv rebuilds it), so a lane's ignored one is a cache too; kept out of
+# _REGEN_CACHE (global: removal_left and lane rm use it) so an untracked .venv/notes.md stays work (_VENV_CACHE, build only)
+_VENV_CACHE = re.compile(r"(^|/)\.venv(/|$)")
 _REGEN_CACHE = re.compile(r"(^|/)(\.pytest_cache|\.mypy_cache|\.ruff_cache|\.hypothesis|\.tox|\.nox|htmlcov)(/|$)|"
                           r"(^|/)__pycache__(/?$|/[^/]*\.py[co]$)|"
                           # T-8971: Sampo's own caches beside the bytecode, under the interpreter's cache tag (py.py's
