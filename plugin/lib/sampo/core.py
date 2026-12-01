@@ -9805,6 +9805,14 @@ def next_for(p, briefs=None, checks=True, concerns=None):
                 merge += " [" + "; ".join(f"{t} {n}" for t, n in sorted(notes.items())) + "]"
         except Exception:
             pass
+        try:  # T-6971: finished lanes the land holds as unreviewed past one land cycle: an andon, counted per cause
+            from sampo import lanes as slanes
+            stalls = slanes.held_stalls(p, briefs, done)
+            if stalls:
+                merge = ("ANDON: " + "; ".join(f"{n} finished lane(s) held '{cause}' past one land (oldest {h:.1f} h)"
+                                               for cause, (n, h) in sorted(stalls.items())) + " · " + merge)
+        except Exception:  # a lane that can't be read never costs the next action
+            pass
         action = merge + " · " + action if idle_now else action + " · " + merge
     if recovery:  # T-5735: a parked pipeline lane leads whatever is under way: every fix behind it waits on it
         action = recovery + " · " + action if idle_now or recovery.startswith(slanes.PIPELINE_LEAD) else action + " · " + recovery

@@ -13436,6 +13436,210 @@ class UnionCountClassBodies(unittest.TestCase):  # T-7832: a method that repeats
         self.assertIsNone(train._class_bound("x = a" + ".b" * 1100 + "\n"))
 
 
+
+def _g(cwd, *args):
+    return subprocess.run(["git", "-C", cwd, *args], capture_output=True, text=True, check=True).stdout.strip()
+
+
+class T7716TrunkMergeTipCarriesReview(tll.LandCase):  # T-7716
+    """T-7716: a lane's audits were recorded at its tip, then trunk was merged into the lane. The merge is only trunk's
+    own changes, so the review carries across the merge tip; a merge with any hand edit in it is held as before."""
+    HELD = "held: not reviewed at this tip"
+
+    def setUp(self):
+        super().setUp()
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(self.repo)
+        self.p = c.find_project(self.repo)
+        self.trunk = _g(self.repo, "rev-parse", "--abbrev-ref", "HEAD")
+
+    def audited_lane(self):
+        tid = self.lane(1, "lane1.txt", reviewed=False)
+        self.returned(tid, "Lane 1")
+        path = self.brief(tid).meta["lane"]
+        self.fm("task", "audit", tid, "self", "one fm-reviewer pass on the branch", "no findings", cwd=path)
+        return tid, path
+
+    def trunk_commit(self, name="trunk.txt"):
+        with open(os.path.join(self.repo, name), "w") as f:
+            f.write("trunk\n")
+        _g(self.repo, "add", name)
+        _g(self.repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", f"trunk {name}")
+
+    def hold(self, tid, path):
+        return slanes.review_hold(self.brief(tid), _g(path, "rev-parse", "HEAD"))
+
+    def merge_trunk(self, path):
+        _g(path, "-c", "user.name=t", "-c", "user.email=t@t", "merge", "-q", "--no-ff", "--no-edit", self.trunk)
+
+    def test_control_the_audited_tip_is_released(self):
+        tid, path = self.audited_lane()
+        self.assertEqual(self.hold(tid, path), "", "control: the audits cover the tip they were recorded at")
+
+    def test_a_clean_trunk_merge_over_audited_work_carries_the_review(self):
+        tid, path = self.audited_lane()
+        self.trunk_commit()
+        self.merge_trunk(path)
+        self.assertEqual(len(_g(path, "rev-list", "--parents", "-n", "1", "HEAD").split()), 3, "the tip is a merge")
+        self.assertEqual(self.hold(tid, path), "", "a merge that takes only trunk's files carries the audits")
+
+    def test_a_hand_edit_in_the_trunk_merge_is_held(self):
+        tid, path = self.audited_lane()
+        self.trunk_commit()
+        self.merge_trunk(path)
+        with open(os.path.join(path, "lane1.txt"), "w") as f:  # the lane's own, unaudited change in the merge
+            f.write("changed by hand in the merge\n")
+        # amended INTO the merge: the tip is still a two-parent merge, so only the content check can hold it (review)
+        _g(path, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qa", "--amend", "--no-edit")
+        self.assertEqual(len(_g(path, "rev-list", "--parents", "-n", "1", "HEAD").split()), 3, "the tip is a merge")
+        self.assertTrue(self.hold(tid, path).startswith(self.HELD), "a hand edit is not trunk's, so it is not carried")
+
+    def test_a_commit_a_lane_names_trunk_is_not_trunk(self):
+        # review: a builder writes a ref under a trunk name (`master`, `trunk`) at its own commit and merges it: only
+        # the main checkout's HEAD is trunk, a bare name any worktree can write is not
+        tid, path = self.audited_lane()
+        _g(path, "-c", "user.name=t", "-c", "user.email=t@t", "checkout", "-q", "-b", "side")
+        with open(os.path.join(path, "side.txt"), "w") as f:
+            f.write("unreviewed\n")
+        _g(path, "add", "side.txt")
+        _g(path, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "side")
+        for name in ("master", "trunk", "main"):
+            if name != self.trunk:
+                _g(path, "branch", "-f", name, "side")
+        _g(path, "checkout", "-q", "foreman/lane1")
+        _g(path, "-c", "user.name=t", "-c", "user.email=t@t", "merge", "-q", "--no-ff", "--no-edit", "side")
+        self.assertTrue(self.hold(tid, path).startswith(self.HELD), "a ref a lane wrote never vouches for a commit")
+
+    def test_a_failed_diff_carries_nothing(self):
+        tid, path = self.audited_lane()
+        self.trunk_commit()
+        self.merge_trunk(path)
+        real = slanes._git
+
+        def failing(cwd, *args, **kw):
+            if "--name-only" in args:
+                return subprocess.CompletedProcess(args, 128, "", "fatal: timed out")
+            return real(cwd, *args, **kw)
+        with mock.patch.object(slanes, "_git", failing):
+            self.assertTrue(self.hold(tid, path).startswith(self.HELD), "a diff that failed checked nothing: held")
+
+    def test_a_merge_of_a_commit_that_is_not_trunk_is_held(self):
+        tid, path = self.audited_lane()
+        _g(path, "-c", "user.name=t", "-c", "user.email=t@t", "checkout", "-q", "-b", "side")
+        with open(os.path.join(path, "side.txt"), "w") as f:
+            f.write("side\n")
+        _g(path, "add", "side.txt")
+        _g(path, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "side")
+        _g(path, "checkout", "-q", f"foreman/lane1")
+        _g(path, "-c", "user.name=t", "-c", "user.email=t@t", "merge", "-q", "--no-ff", "--no-edit", "side")
+        self.assertTrue(self.hold(tid, path).startswith(self.HELD), "only trunk's own commits carry a review")
+
+    def test_the_carried_review_needs_the_audited_parent_to_be_reviewed(self):
+        tid = self.lane(1, "lane1.txt", reviewed=False)
+        self.returned(tid, "Lane 1")  # no audit at all: nothing to carry
+        path = self.brief(tid).meta["lane"]
+        self.trunk_commit()
+        self.merge_trunk(path)
+        self.assertTrue(self.hold(tid, path).startswith(self.HELD), "an unaudited parent carries nothing")
+
+    def test_a_pilot_changes_ask_on_the_merge_tip_holds_it_though_the_parent_is_reviewed(self):
+        tid, path = self.audited_lane()
+        self.trunk_commit()
+        self.merge_trunk(path)
+        self.assertEqual(self.hold(tid, path), "", "control: the clean merge carries")
+        b = self.brief(tid)
+        b.meta["changes_asked"] = "lane-pilot"
+        b.meta["changes_asked_at"] = "2026-11-25T00:00:00Z"
+        b.meta["changes_asked_tree"] = c.worktree_id(path)  # the merge's own tree: the pilot read this tip
+        c.save_brief(self.p, b)
+        self.assertTrue(self.hold(tid, path).startswith(self.HELD), "the pilot's ask on this tip is not carried away")
+
+    def test_a_mode_only_change_in_the_merge_is_a_hand_edit_not_carried(self):
+        tid, path = self.audited_lane()
+        self.trunk_commit()
+        _g(path, "-c", "user.name=t", "-c", "user.email=t@t", "merge", "-q", "--no-ff", "--no-commit", self.trunk)
+        os.chmod(os.path.join(path, "trunk.txt"), 0o755)  # same bytes as trunk's, a different mode: still a hand change
+        _g(path, "add", "trunk.txt")
+        _g(path, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "merge with a mode edit")
+        self.assertTrue(self.hold(tid, path).startswith(self.HELD), "a mode a hand set is the lane's, not trunk's")
+
+
+class T6971HeldStallsAndon(tll.LandCase):  # T-6971
+    """T-6971: a finished lane the land holds as 'not reviewed at this tip' past one land cycle is an andon, counted and
+    aged per cause (held_stalls); a lane committed after the newest land, or reviewed, is not a stall."""
+    HELD = "held: not reviewed at this tip"
+
+    def setUp(self):
+        super().setUp()
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(self.repo)
+        self.p = c.find_project(self.repo)
+        slanes._STALL_CACHE.clear()  # each case is its own repo: no andon or memo carries from another
+        slanes._STALL_MEMO.clear()
+
+    def stalls(self, tids, landed):
+        with mock.patch.object(slanes, "_last_land_at", return_value=landed):
+            return slanes.held_stalls(self.p, c.load_briefs(self.p), list(tids))
+
+    def test_an_unreviewed_lane_older_than_a_land_is_an_andon_with_its_cause_and_age(self):
+        tid = self.lane(1, "a.txt", when=tll.OLD, reviewed=False)
+        self.returned(tid, "Lane 1")
+        got = self.stalls([tid], time.time())
+        self.assertEqual(list(got), ["no review is recorded at this tip"], got)
+        n, hours = got["no review is recorded at this tip"]
+        self.assertEqual(n, 1)
+        self.assertGreater(hours, 24, "committed 2026-01-01: far older than one land cycle")
+
+    def test_lanes_count_per_cause_and_keep_the_oldest_age(self):
+        a = self.lane(1, "a.txt", when=tll.OLD, reviewed=False)
+        b = self.lane(2, "b.txt", when="2026-06-01T00:00:00", reviewed=False)
+        for tid in (a, b):
+            self.returned(tid, tid)
+        got = self.stalls([a, b], time.time())
+        n, hours = got["no review is recorded at this tip"]
+        self.assertEqual(n, 2)
+        self.assertGreater(hours, 24 * 30 * 4, "the oldest of the two sets the age: committed 2026-01-01")
+
+    def test_no_land_recorded_means_no_stall_yet(self):
+        tid = self.lane(1, "a.txt", when=tll.OLD, reviewed=False)
+        self.returned(tid, "Lane 1")
+        self.assertEqual(self.stalls([tid], None), {})
+
+    def test_a_tip_committed_after_the_newest_land_waits_its_turn(self):
+        tid = self.lane(1, "a.txt", when=tll.OLD, reviewed=False)
+        self.returned(tid, "Lane 1")
+        self.assertEqual(self.stalls([tid], 1.0), {}, "the land came before the lane's commit")
+
+    def test_a_lane_that_finished_after_the_newest_land_waits_its_turn(self):
+        # review: an old tip whose builder returned after the land was not finished when that land ran
+        tid = self.lane(1, "a.txt", when=tll.OLD, reviewed=False)
+        b = self.brief(tid)
+        b.meta["builder_returned"] = c.now()
+        c.save_brief(self.p, b)
+        self.assertEqual(self.stalls([tid], time.time() - 120), {}, "the land came before the builder returned")
+        slanes._STALL_CACHE.clear()
+        self.assertEqual(list(self.stalls([tid], time.time() + 1)), [slanes.NO_REVIEW_WHY],
+                         "control: a land after the return counts")
+
+    def test_a_reviewed_lane_is_not_a_stall(self):
+        tid = self.lane(1, "a.txt", when=tll.OLD, reviewed=True)
+        self.returned(tid, "Lane 1")
+        self.assertEqual(self.stalls([tid], time.time()), {})
+
+    def test_only_the_lanes_read_as_done_are_asked(self):
+        tid = self.lane(1, "a.txt", when=tll.OLD, reviewed=False)
+        self.returned(tid, "Lane 1")
+        self.assertEqual(self.stalls([], time.time()), {})
+
+    def test_sampo_next_leads_with_the_andon_for_a_stall_past_a_land(self):
+        tid = self.lane(1, "a.txt", when=tll.OLD, reviewed=False)
+        self.returned(tid, "Lane 1")
+        with mock.patch.object(slanes, "_last_land_at", return_value=time.time()):
+            text = str(c.next_for(self.p))
+        self.assertIn("ANDON: 1 finished lane(s) held 'no review is recorded at this tip' past one land", text)
+        with mock.patch.object(slanes, "_last_land_at", return_value=None):
+            self.assertNotIn("ANDON:", str(c.next_for(self.p)), "no land yet: no andon")
+
 class CapacityRefusal(ForemanTestCase):  # T-8454 (T-8168): the capacity refusal is a known obstacle, its fix found by signature
     def test_capacity_refusal_text_has_a_fix_its_signature_finds(self):
         import contextlib

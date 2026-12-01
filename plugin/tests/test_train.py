@@ -2937,6 +2937,7 @@ class EveryPathToTrunkIsReviewed(unittest.TestCase):
         ("pr.py", "train"): "pull requests are reviewed on GitHub, not as lanes (review=False)",
         ("pr.py", "_retest"): "a scratch worktree testing a PR head, nothing reaches a trunk",
         ("lanes.py", "_start"): "fast-forwards the lane's own new branch to its base (T-7053 moved it from start to _start)",
+        ("lanes.py", "_held_stalls"): "the andon reads review_hold to count finished lanes held past a land; it moves no commit",
         # T-5748: merges trunk INTO the changes-asked lane's own branch (its tip moves, no trunk does); the land re-merges it
         ("lanes.py", "changes_brief"): "merges trunk into the lane's own branch, reaching no trunk: the land re-merges and re-audits",
         ("louhi.py", "_lanes_drill.do"): "a drill's scratch repo",

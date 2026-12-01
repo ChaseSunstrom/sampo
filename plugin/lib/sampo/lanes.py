@@ -2431,6 +2431,52 @@ def awaiting_merge(p, briefs, quiet_min=30, fresh=False):
             and not (i in by_id and parked(by_id[i]))]  # T-3500: a builder with no process record too
 
 
+_STALL_MEMO = {}  # T-6971: review_hold's memo for held_stalls, kept across calls (a hold is re-read after REVIEW_MEMO_S)
+_STALL_CACHE = {}  # T-6971: project dir -> (key, monotonic time, andon): the whole andon for one REVIEW_MEMO_S window
+
+
+def held_stalls(p, briefs, done):
+    """T-6971: {cause: (lanes, oldest hours)} for the finished lanes in `done` that the land holds as REVIEW_HELD and
+    whose tip was committed before the newest land: a land came and went with the lane still unreviewed, so the stall
+    is a pilot stall, not a lane that is still due its turn. The cause is the hold's first clause. {} when no land is
+    recorded (there is no land cycle to sit through yet) or no lane qualifies. Only the lanes in `done` are read; the
+    result is kept for REVIEW_MEMO_S while the land and the done set stay the same (next_for runs on every drive step)."""
+    landed = _last_land_at(p)
+    if landed is None or not done:
+        return {}
+    key, now = (landed, tuple(done)), time.monotonic()
+    if (hit := _STALL_CACHE.get(p.dir)) and hit[0] == key and now - hit[1] < REVIEW_MEMO_S:
+        return hit[2]
+    out = _held_stalls(briefs, done, landed)
+    _STALL_CACHE[p.dir] = (key, now, out)
+    return out
+
+
+def _held_stalls(briefs, done, landed):
+    by_id, now, out = {b.id: b for b in briefs}, time.time(), {}
+    for tid in done:
+        b = by_id.get(tid)
+        path = str(b.meta.get("lane") or "") if b else ""
+        if not path or not os.path.isdir(path):
+            continue
+        tip = _git(path, "rev-parse", "HEAD").stdout.strip()
+        committed = _git(path, "log", "-1", "--format=%ct", tip).stdout.strip() if tip else ""
+        if not committed.isdigit():
+            continue
+        # review: the lane was finished at its tip's commit or its builder's return, whichever is later: an old tip
+        # whose builder returned after the land was still being built while that land ran, so it is not held past it
+        ret = c.parse_ts(str(b.meta.get("builder_returned") or ""))
+        if max(int(committed), ret.timestamp() if ret else 0) >= landed:
+            continue
+        why = review_hold(b, tip, _STALL_MEMO)  # shared across next_for's calls: the drive asks every few seconds
+        if not why.startswith(REVIEW_HELD):
+            continue
+        cause = why[len(REVIEW_HELD):].lstrip(": ").split("; ")[0]
+        n, oldest = out.get(cause, (0, 0.0))
+        out[cause] = (n + 1, max(oldest, (now - int(committed)) / 3600))
+    return out
+
+
 ORPHAN_H = 24  # T-4938: a finished lane nobody accepted this long is named, not left to sit unseen
 LAND_HOLD_TRAINS = 2  # T-4938: a new builder waits while more than this many trains of lanes wait to land
 
@@ -6171,7 +6217,9 @@ LAND_GRACE_S = 30 * 60  # T-6977: no stamp is expired before this old, so a laun
 
 def _last_land_at(p):
     """T-6977: when the newest land recorded its train (the ledger's land_train line), as epoch seconds; None when none."""
-    evs = c.ledger_tail(p, 3000, ["land_train"])
+    # review: a fixed 3000-line tail missed the land once a project's ledger grew past it, so held_stalls saw no land
+    # (and held every lane); ledger_events reads the kind through the index, archives included, with no line cap
+    evs = c.ledger_events(p, ("land_train",))
     at = c.parse_ts(evs[-1].get("ts") or "") if evs else None
     return at.timestamp() if at else None
 
@@ -8880,31 +8928,83 @@ def _review_hold(b, tip):
     Reviewed is the accept's own stamp for this very commit (meta accepted_tip, or reviewed_tip: the audits it recorded),
     else audits on the brief recorded against the lane's tree while the lane sits clean on that tip (the same rule
     `sampo lane accept` counts by, train._counted_lenses): at least one audit, and the lens groups its process tier asks.
-    A lane whose tip moved since its accept has neither, so it is reviewed again. An unreadable lane or tree is a hold
+    A lane whose tip moved since its accept has neither, so it is reviewed again (T-7716: unless the tip is only a clean
+    trunk merge over a reviewed parent, which carries the parent's review). An unreadable lane or tree is a hold
     (fails closed); the stamp is never read for another commit."""
-    from sampo import cli
-    if not tip:
+    if not tip or _stamped(b, tip):
         return ""
     m = b.meta
-    if tip in (str(m.get("accepted_tip") or ""), str(m.get("reviewed_tip") or "")):
-        return ""
-    path, why, tree = str(m.get("lane") or ""), "no review is recorded at this tip", ""
+    path, tree = str(m.get("lane") or ""), ""
     # the audits speak for the worktree as it sits now: they count for `tip` only when that worktree is clean ON `tip`
     # (a later commit with audits of its own must not release an earlier tip: the tip argument is read, never assumed)
     if (path and os.path.isdir(path) and _lane_tree(path, m.get("lane_branch") or f"foreman/{b.id}")
             and _git(path, "rev-parse", "HEAD").stdout.strip() == tip):
         tree = c.worktree_id(path)
+    why = _reviewed_why(b, tip, tree)
+    if not why:
+        return ""
+    # T-7716: a clean tip that is only a trunk merge over reviewed work carries that review (its own tree is the reviewed
+    # one plus trunk's changes, which no audit of the lane covers and no lane wrote). Only a tip nobody reviewed carries:
+    # a pilot's ask or a recorded gap on this tip is this tip's own finding, which the parent's review does not answer.
+    if why == NO_REVIEW_WHY and tree and (parent := _trunk_merge_parent(path, tip)):
+        ptree = _git(path, "rev-parse", "--verify", "-q", f"{parent}^{{tree}}").stdout.strip()[:12]
+        if ptree and not _reviewed_why(b, parent, ptree):
+            return ""
+    return (f"{REVIEW_HELD}: {why}; the lane pilot reviews it (sampo lane pilot {b.id}), or sampo lane accept {b.id} "
+            "--audit LENS HOW RESULT")
+
+
+NO_REVIEW_WHY = "no review is recorded at this tip"
+
+
+def _stamped(b, rev):
+    """T-7716: True when the accept's own stamp for `b` names `rev` (accepted_tip, or reviewed_tip: its audits)."""
+    m = b.meta
+    return rev in (str(m.get("accepted_tip") or ""), str(m.get("reviewed_tip") or ""))
+
+
+def _reviewed_why(b, rev, tree):
+    """T-7716: '' when the lane `b` was reviewed at `rev` (the accept's stamps for it, or the pilot and the audits on the
+    tree `tree` the lane holds there), else why it was not. `tree` is '' when no tree is read for rev."""
+    from sampo import cli
+    if _stamped(b, rev):
+        return ""
     # T-6322: the pilot's own verdicts hold the lane whatever ok audits another lens of its round recorded on the tree
-    if asked := _pilot_says_changes(b, tip, tree):
-        why = asked
-    elif tree and any(t == tree for _, _, t in b.audits()):
+    if asked := _pilot_says_changes(b, rev, tree):
+        return asked
+    if tree and any(t == tree for _, _, t in b.audits()):
         ptier = c.ptier_now(b)[0]
         gaps = cli._audit_gaps(b, [], b.audit_blockers(tree=tree, groups=c.audit_groups(b.tier, ptier)), ptier)
         if not gaps:
             return ""
-        why = "; ".join(gaps)
-    return (f"{REVIEW_HELD}: {why}; the lane pilot reviews it (sampo lane pilot {b.id}), or sampo lane accept {b.id} "
-            "--audit LENS HOW RESULT")
+        return "; ".join(gaps)
+    return NO_REVIEW_WHY
+
+
+def _trunk_merge_parent(path, tip):
+    """T-7716: the audited parent of `tip` when `tip` is a merge of trunk over it that takes nothing by hand: its first
+    parent is the lane's own work, its second a trunk commit, and every file the merge changes holds exactly the trunk
+    side's content (a conflict edit or any hand change in the merge is the lane's, so it is not carried). '' otherwise."""
+    parts = _git(path, "rev-list", "--parents", "-n", "1", tip).stdout.split()
+    if len(parts) != 3:  # not a merge (or no such commit): nothing carries
+        return ""
+    first, second = parts[1], parts[2]
+    # review: trunk is the main checkout's HEAD commit, never a bare trunk name: refs are shared by every worktree, so a
+    # builder could point `master` or `trunk` at its own commit and merge that (fails closed with no main checkout)
+    main = c.main_worktree(path)
+    trunk = _git(main, "rev-parse", "--verify", "-q", "HEAD^{commit}").stdout.strip() if main else ""
+    # review: the second parent must be trunk's current HEAD, not any trunk ancestor: an older trunk commit would
+    # revert the files the lane's audited commit changed, and the content check below would still pass
+    if not trunk or second != trunk:
+        return ""
+    diff = _git(path, "diff", "--name-only", "--no-renames", "-z", first, tip)
+    if diff.returncode:  # review: a failed or timed-out diff listed nothing, which would read as nothing to check
+        return ""
+    names = [f for f in diff.stdout.split("\0") if f]
+    # one diff for all of them: it compares content and mode, so a mode a hand set (no content change) is a hand change
+    if names and _git(path, "--literal-pathspecs", "diff", "--quiet", second, tip, "--", *names).returncode:
+        return ""
+    return first
 
 
 def _pilot_says_changes(b, tip, tree):
