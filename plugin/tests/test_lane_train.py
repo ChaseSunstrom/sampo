@@ -3920,5 +3920,28 @@ class TrunkTurnLock(ForemanTestCase):
                 pass
 
 
+class FastForwardMoment(TrainCase):
+    """T-7441 (T-5004 follow-up): _run returns the moment its fast-forward landed the lanes as merged_at, not the time
+    the gate ran or the summary was written."""
+    def test_run_returns_the_fast_forward_moment_as_merged_at(self):
+        a = self.lane(1, "a.txt")
+        p = c.find_project(self.repo)
+        moments = []
+        real = train._fast_forward
+
+        def stamped(main, tip):
+            time.sleep(1)  # the gate's and the fast-forward's own time: a stamp taken at the start of _run would be 1 s early
+            out = real(main, tip)
+            moments.append(time.time())
+            return out
+
+        with mock.patch.object(train, "_fast_forward", side_effect=stamped):
+            got = train._run(p, self.repo, [a])
+        self.assertEqual(got["merged"], [a])
+        self.assertEqual(len(moments), 1, "one fast-forward")
+        self.assertIn("merged_at", got)
+        self.assertLessEqual(abs(got["merged_at"] - moments[0]), 0.5, "the fast-forward's moment, not the gate's")
+
+
 if __name__ == "__main__":
     unittest.main()

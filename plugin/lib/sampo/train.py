@@ -3450,6 +3450,7 @@ def _run(p, main, ids, defer_verify=False, judged=None, stack=None):
                 x.meta.update(lane_stop=f"merged {c.now()}")
             cli.mutate(p, b.id, done, "lane_merge", {"train": ids_in})
         ff, kept = _fast_forward(main, tip)
+        merged_at = round(time.time(), 3)  # T-7441: the fast-forward's moment, not the gate's or the summary's
         if kept:
             notes.append((branch, kept))
         if ff.returncode:
@@ -3491,6 +3492,7 @@ def _run(p, main, ids, defer_verify=False, judged=None, stack=None):
                 "confirm": round(confirm_s[0] / 60, 1), "land": round((t3 - t2) / 60, 1)}  # T-4676: gate + confirm = the gates
         return {"merged": ids_in, "left_out": left, "notes": notes, "kept": kept, "map_merged": maps,
                 "test_merged": unions, "map_follow_up": map_task, "gate_runs": runs[0], "verify_owed": bool((claims or part) and defer_verify),
+                "merged_at": merged_at,
                 "map_moved": [(i, "; ".join(moved_maps[i])) for i in ids_in if moved_maps.get(i)],  # T-5381
                 "reach_left": bool(unrun or unknown_reach),  # T-5365: the left-out lanes' reach (or its unknown one) is left to the post-merge verify
                 "probes": probes[0], "tip": tip, "branch": branch, "affected": part, "minutes": mins, "phases": phases, "classes": {k: round(v, 1) for k, v in classwall.items()}, "probes_skipped": sum(

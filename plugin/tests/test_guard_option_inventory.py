@@ -237,7 +237,10 @@ class Flow:
                 return self.union([self.via_ret(e, g) for g in callees])
             name = fname or (e.func.attr if isinstance(e.func, ast.Attribute) else "")
             if name not in PASS and not name[:1].isupper():  # a call this tree doesn't define and that isn't a string or
-                return EMPTY  # path transform gives back something new (a file's text, a lookup, a time), not its argument
+                if not isinstance(e.func, ast.Attribute) or not self.ev(e.func.value)[0]:  # path transform gives back
+                    return EMPTY  # something new (a file's text, a lookup, a time), not its argument; a module's function
+                # (`shlex.quote(args.x)`) has no labelled receiver. T-7205 lead 1: a method of a labelled value derives
+                # from its receiver and its arguments (`args.base.joinpath(args.x)`, `args.x.resolve()`)
             parts = [self.ev(a) for a in e.args] + [self.ev(k.value) for k in e.keywords]
             if isinstance(e.func, ast.Attribute):
                 parts.append(self.ev(e.func.value))
@@ -296,9 +299,11 @@ class Flow:
         return allv, head
 
     def attr(self, base, name):
-        # `args.run` is the option; `args.run.x` is a part of its value, not an option (a value's attribute is no command)
+        # `args.run` is the option; `args.run.x` is a part of the option's value: it reaches a command as `run` does, and
+        # is never an option of its own
         labs = frozenset((p, name if p in self.fn.ns else None) for p, b in base[0] if b is None)
-        return labs, frozenset((lab, "H") for lab in labs)
+        labs |= frozenset(base[0] & frozenset((p, b) for p, b in base[0] if b is not None))  # T-7205 lead 2: an object built
+        return labs, frozenset((lab, "H") for lab in labs)  # from a value keeps its labels on each attribute
 
     def bind(self, t, v):
         if isinstance(t, ast.Name):
@@ -654,14 +659,20 @@ NOT_RUN_DEST = {
     "project": ("a registry slug, resolved to a folder: the walk reaches it through the project object a helper hands "
                 "to a subprocess's cwd, which is not its command (the container-field imprecision)",
                 {**{v: {"cmd_bench"} for v in _BENCH_VERBS}, "adopt": {"cmd_adopt"}, "blocked": {"cmd_blocked"},
-                 "card": {"cmd_card"}, "cost": {"cmd_cost"}, "exam": {"cmd_exam"}, "genesis": {"cmd_genesis"},
-                 "night": {"cmd_night"}, "run": {"cmd_run"}}),
+                 "card": {"cmd_card"}, "cost": {"cmd_cost"}, "code": {"cmd_code"}, "draft": {"cmd_draft"},
+                 "evolve": {"cmd_evolve"}, "exam": {"cmd_exam"}, "genesis": {"cmd_genesis"}, "ideas": {"cmd_ideas"},
+                 "night": {"cmd_night"},
+                 "run": {"cmd_run"}}),
     "model": ("a model profile's name, looked up (and given to the model CLI as one argument value), never a command",
               {**{v: {"cmd_bench"} for v in ("bench court", "bench duel", "bench run", "bench seed-review", "bench soak",
                                              "bench stranger", "bench swe", "bench tbench", "bench versions")},
                "code": {"cmd_code"}, "evolve": {"cmd_evolve"}, "exam": {"cmd_exam"}}),
     "label": ("a bench run's label: a file name under the project's bench folder",
               {"bench run": {"cmd_bench"}, "bench court": {"cmd_bench"}}),
+    "source": ("a git repo's folder, given to git as its working directory (bench versions' _safe_git cwd), never a command",
+               {"bench versions": {"cmd_bench"}}),
+    "mutate_model": ("a model profile's name, given to the model CLI as one argument value, never a command",
+                     {"evolve": {"cmd_evolve"}}),
 }
 
 
@@ -853,6 +864,19 @@ class TaintReading(unittest.TestCase):
             with self.subTest(body=body):
                 self.assertEqual(self.reach(body, helpers)[0], {"x"})
         self.assertEqual(self.reach("go('true', args.x)", helpers)[0], set())  # the second parameter is not run
+
+    def test_a_value_through_a_method_call_or_an_objects_attribute_is_still_found(self):
+        # T-7205 (T-4240 audit lead 1): a method this tree does not define (`.resolve()`) gave back nothing, so the value
+        # ran unread; lead 2: a constructed object's attribute dropped the labels it was built from
+        helpers = "class Thing:\n    def __init__(self, v):\n        self.cmd = v\n"
+        for body, want in (("subprocess.run([args.x.resolve()])", {"x"}),
+                           ("subprocess.run(args.x.expanduser().resolve(), shell=True)", {"x"}),
+                           ("o = Thing(args.x)\nsubprocess.run(o.cmd, shell=True)", {"x"}),
+                           ("subprocess.run(args.base.joinpath(args.x), shell=True)", {"base", "x"})):  # a method's arguments too
+            with self.subTest(body=body):
+                self.assertEqual(self.reach(body, helpers)[0], want)
+        # an option's value's attribute reaches a command as that option does, never as an option of its own
+        self.assertEqual(self.reach("subprocess.run(args.run.x, shell=True)", helpers)[0], {"run"})
 
     def test_a_value_handed_to_the_guard_in_process_is_marked_guarded(self):
         helpers = "def guard_stored(ctx, what, cmd):\n    return cmd\n"  # cli's own shape: the command is the third argument
