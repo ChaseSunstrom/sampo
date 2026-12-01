@@ -1477,7 +1477,7 @@ class MapLineSplit(unittest.TestCase):
         return self.git(wt, "rev-parse", "main"), wt
 
     def _fake_shape(self, seen):
-        def run(path, wall=None, classes=None):
+        def run(path, wall=None, classes=None, keep=None):
             seen.append((classes, os.path.isfile(os.path.join(path, "docs", "map", "ops-1.md"))))
             with open(os.path.join(path, "docs", "map", "ops-1.md"), encoding="utf-8") as f:
                 text = f.read()

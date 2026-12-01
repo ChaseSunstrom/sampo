@@ -1387,7 +1387,8 @@ def cmd_lane(args):
             raise c.PolicyError(f"{b.id}: every criterion is green, but nothing was recorded: the lane has tracked "
                                 "edits or isn't on its branch's tip, so a pass there isn't what merges (commit, then "
                                 "precheck)")
-        why = _return_shape(b.meta["lane"], b.meta.get("lane_branch") or branch, _git(main, "rev-parse", "HEAD").stdout.strip(), b.id)  # T-6103
+        why = _return_shape(b.meta["lane"], b.meta.get("lane_branch") or branch, _git(main, "rev-parse", "HEAD").stdout.strip(), b.id,
+                            keep=os.path.join(p.dir, f"precheck-shape-{b.id}.log"))  # T-6103; T-7901: its output kept
         if why:
             raise c.PolicyError(why)
         return cli.out(args, {"id": b.id, "tree": tree}, f"{b.id}: every criterion is green in its lane; fm lane merge "
@@ -8531,10 +8532,13 @@ _RETURN_SHAPE = ("test_docs", "test_left_out", "test_run.EnvClassified")  # T-61
 _RETURN_SHAPE_WALL_S = 300  # T-6103: a precheck's cap on those runs; a cut is no verdict (the land's gate runs them)
 
 
-def _return_shape(wt, branch, trunk, tid):
+def _return_shape(wt, branch, trunk, tid, keep=None):
     """T-6103: '' when the lane's merge with trunk keeps _RETURN_SHAPE green, or can't be judged here (a conflict the
     merge refuses at land, no merge tree, a cut run); else the refusal naming the red classes. The merged tree is
-    archived into a scratch folder and run there, so the lane's own tree is never touched."""
+    archived into a scratch folder and run there, so the lane's own tree is never touched.
+    T-7901: as the land does (its base rerun), the red classes run once more on trunk's own tree, and a class red there
+    too is not the lane's (none left: ''); a cut or unbuildable trunk tree forgives nothing. `keep` (a file path) gets
+    the merged run's output and the refusal names it; a pass removes a stale one."""
     from sampo import train
     if not trunk or not branch:
         return ""
@@ -8543,19 +8547,31 @@ def _return_shape(wt, branch, trunk, tid):
     if not tree:
         return ""
     git_env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
-    tmp = tempfile.mkdtemp(prefix="fm-return-")
-    try:
+
+    def run(rev, classes, out=None):
+        tmp = tempfile.mkdtemp(prefix="fm-return-")
         try:
-            _extract_archive(wt, tree, tmp, env=git_env)
-        except (OSError, ValueError, tarfile.TarError):  # ValueError: past the archive cap (T-6329)
-            return ""  # no tree to examine here: the land's gate runs the same classes
-        verdict, names = train._shape_run(tmp, _RETURN_SHAPE_WALL_S, " ".join(_RETURN_SHAPE))
-    finally:
-        shutil.rmtree(tmp, ignore_errors=True)
-    if verdict != "red":
+            try:
+                _extract_archive(wt, rev, tmp, env=git_env)
+            except (OSError, ValueError, tarfile.TarError):  # ValueError: past the archive cap (T-6329)
+                return "cut", ""  # no tree to examine here: the land's gate runs the same classes
+            return train._shape_run(tmp, _RETURN_SHAPE_WALL_S, classes, keep=out)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    verdict, names = run(tree, " ".join(_RETURN_SHAPE), keep)
+    red = [n.strip() for n in names.split(",") if n.strip()] if verdict == "red" else []
+    if red:
+        base, base_names = run(trunk, ", ".join(red))
+        red = [k for k in red if not (base == "red" and train._names_red(k, base_names))]
+    if not red:
+        if keep:
+            with contextlib.suppress(OSError):
+                os.remove(keep)
         return ""
-    return (f"{tid}: its merge with trunk breaks the repo-shape check ({names}): fix it on the lane (merge trunk in, "
-            "then precheck again)")
+    kept = f"; its output: {keep}" if keep and os.path.isfile(keep) else ""
+    return (f"{tid}: its merge with trunk breaks the repo-shape check ({', '.join(red)}): fix it on the lane (merge "
+            f"trunk in, then precheck again){kept}")
 
 
 def _lane_tree(wt, branch):

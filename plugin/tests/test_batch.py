@@ -78,6 +78,17 @@ class Batch(ForemanTestCase):
             show = json.loads(self.fm("task", "show", tid, "--json").stdout)
             self.assertEqual((show["meta"]["status"], show["meta"].get("done_in")), ("done", host))
 
+    def test_a_member_dropped_while_batched_stays_dropped_when_its_host_closes(self):
+        # T-8990: _settle_batch skipped only done members, so T-8440's finish would have closed its dropped T-8118 done
+        from sampo import cli, core as c
+        host = json.loads(self.fm("batch", *self.ids, "--json").stdout)["id"]
+        self.fm("task", "drop", self.ids[0], "moved to its own task")
+        p = c.find_project(self.repo)
+        cli._settle_batch(p, c.find_brief(p, host), done=True)
+        statuses = [c.find_brief(p, tid).status for tid in self.ids]
+        self.assertEqual(statuses, ["dropped", "done", "done"])
+        self.assertNotIn("done_in", c.find_brief(p, self.ids[0]).meta)
+
     def test_started_or_single_items_are_refused(self):
         self.assertNotEqual(self.fm("batch", self.ids[0], check=False).returncode, 0, "one item isn't a batch")
         self.fm("task", "set", self.ids[0], "tier=S")

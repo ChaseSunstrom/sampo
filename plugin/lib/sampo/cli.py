@@ -5229,7 +5229,9 @@ def _settle_batch(p, h, done):
             if not b or b.status == "done" or b.meta.get("batched_in") != h.id:
                 continue
             b.meta.pop("batched_in", None)
-            if done:
+            if b.status in c.CLOSED:  # T-8990: a member dropped while batched stays dropped, never closed in the host
+                b.append_log(f"left out of {h.id}'s close: it was {b.status} first")
+            elif done:
                 b.meta["status"], b.meta["done_in"] = "done", h.id
                 b.append_log(f"done in {h.id} (batch)")
                 from sampo import triggers  # T-4743: no one will settle this closed member's appended follow-ups

@@ -694,6 +694,59 @@ class Train(TrainCase):
         self.assertEqual(len(cmds), 2, cmds)
         self.assertTrue(cmds[1].endswith("run.py test_bad"), "the bare module stays, the class of no module is dropped")
 
+    def test_shape_run_keeps_a_red_runs_output_where_it_is_asked_and_a_green_run_keeps_none(self):  # T-7901
+        keep = os.path.join(self.tmp, "kept", "precheck-shape-T-9.log")
+
+        def red(path, cmd, wall, **kw):
+            return 1, "F\nRan 1 test\nFAILED (failures=1)\n  failed class: test_docs.MapShards\nAssertionError: a line\n"
+        with mock.patch.object(c, "run_command", side_effect=red), mock.patch.object(c, "run_record", return_value=None):
+            self.assertEqual(train._shape_run("/t", 5, "test_docs.MapShards", keep=keep), ("red", "test_docs.MapShards"))
+        with open(keep, encoding="utf-8") as f:
+            self.assertIn("AssertionError: a line", f.read(), "the red run's own output is kept for the refusal to name")
+        green = os.path.join(self.tmp, "kept", "green.log")
+        with mock.patch.object(c, "run_command", return_value=(0, "ok\n")):
+            self.assertEqual(train._shape_run("/t", 5, "test_docs.MapShards", keep=green), ("green", ""))
+        self.assertFalse(os.path.exists(green))
+
+    def _return_shape_with(self, merged_red, trunk_red):
+        """lanes._return_shape over a faked merge: the merged tree runs red on `merged_red`, trunk's own tree on
+        `trunk_red` (None: trunk's tree is never run). (the refusal, the runs made as (tree, classes, keep))"""
+        runs, keep = [], os.path.join(self.tmp, "precheck-shape-T-9.log")
+
+        def extract(wt, rev, dst, **kw):
+            with open(os.path.join(dst, "REV"), "w") as f:
+                f.write(rev)
+
+        def shape(path, wall=None, classes=None, priority=False, keep=None):
+            with open(os.path.join(path, "REV")) as f:
+                rev = f.read()
+            runs.append((rev, classes, keep))
+            red = merged_red if rev == "mergedtree" else trunk_red
+            if keep:
+                with open(keep, "w") as f:
+                    f.write("the run's output\n")
+            return ("red", ", ".join(red)) if red else ("green", "")
+        with mock.patch.object(lanes, "_git", return_value=mock.Mock(returncode=0, stdout="mergedtree\n")), \
+                mock.patch.object(lanes, "_extract_archive", side_effect=extract), \
+                mock.patch.object(train, "_shape_run", side_effect=shape):
+            return lanes._return_shape("/wt", "lane", "trunksha", "T-9", keep=keep), runs, keep
+
+    def test_shape_run_at_precheck_forgives_a_class_red_on_trunks_own_tree_and_names_the_kept_output(self):  # T-7901
+        why, runs, keep = self._return_shape_with(["test_docs.MapShards", "test_run.EnvClassified"],
+                                                  ["test_docs.MapShards"])
+        self.assertEqual([r[0] for r in runs], ["mergedtree", "trunksha"], "the red classes run again on trunk's tree")
+        self.assertEqual(runs[0][2], keep, "the merged run keeps its output")
+        self.assertEqual(runs[1][1], "test_docs.MapShards, test_run.EnvClassified", "only the red classes run again")
+        self.assertIn("test_run.EnvClassified", why)
+        self.assertNotIn("(test_docs.MapShards", why, "a class trunk's own tree fails too is not the lane's")
+        self.assertIn(keep, why, "the refusal names the kept output")
+        why, runs, _ = self._return_shape_with(["test_docs.MapShards"], ["test_docs.MapShards"])
+        self.assertEqual(why, "", "every red class is red on trunk too: the lane breaks nothing (the land lets it by)")
+        why, runs, _ = self._return_shape_with(["test_docs.MapShards"], [])
+        self.assertIn("test_docs.MapShards", why, "green on trunk's tree: the merge turned it red")
+        why, runs, _ = self._return_shape_with([], None)
+        self.assertEqual((why, len(runs)), ("", 1), "a green merge runs nothing more")
+
     def test_live_shape_refuses_a_batch_when_the_base_has_no_shape_verdict_and_parks_no_lane(self):
         # T-5806 review: a base cut says so (no lane is blamed for a class the base may carry), and names no wall it was not cut at
         self.shape_trunk("os.path.exists('RED.txt') or (not os.path.exists('a.txt') and sys.exit(1))")  # the bare base: no class named
@@ -1087,17 +1140,35 @@ class Train(TrainCase):
         self.assertEqual(self.git("ls-files", "-u"), "")
         self.assertEqual(self.git("status", "--porcelain", "--untracked-files=no"), "")
 
+    PROSE = "Ops notes: the work is done here.\n"
+
     def test_map_rewrite_on_both_sides_keeps_both_lines_and_says_so(self):
-        """T-4375, T-5472: two lanes that rewrite the same words of one entry both land, both versions kept (the lane's
-        after trunk's), and the train names the lane and file for a read."""
+        """T-4375, T-5472: two lanes that rewrite the same words of one prose line both land, both versions kept (the
+        lane's after trunk's), and the train names the lane and file for a read. T-8440: a prose line, because a module
+        entry rewritten on both sides is refused instead (T-6754: the next test)."""
+        self.map_base(text=self.PROSE)
+        a = self.lane(1, self.MAP, "Ops notes: lane one's words.\n")
+        b = self.lane(2, self.MAP, "Ops notes: lane two's words.\n")
+        r = self.train(a, b)
+        self.assertNotIn("left out", r.stdout)
+        self.assertEqual(self.read(self.MAP), "Ops notes: lane one's words.\nOps notes: lane two's words.\n")
+        self.assertIn(f"merged {b} keeping both sides' lines in {self.MAP}", r.stdout)
+        self.assertNotIn(f"merged {a} keeping", r.stdout, "the first lane merged cleanly")
+        self.assertEqual(self.git("ls-files", "-u"), "")
+
+    def test_a_module_entry_rewritten_on_both_sides_leaves_the_second_lane_out(self):
+        """T-6754, T-8440: two lanes that rewrite one module's entry would list the module twice, one copy stale: the
+        second lane is left out naming the map, trunk keeps the first lane's entry once, and nothing is captured."""
         self.map_base()
         a = self.lane(1, self.MAP, "- `ops.py`: Lane one's words.\n")
         b = self.lane(2, self.MAP, "- `ops.py`: Lane two's words.\n")
         r = self.train(a, b)
-        self.assertNotIn("left out", r.stdout)
-        self.assertEqual(self.read(self.MAP), "- `ops.py`: Lane one's words.\n- `ops.py`: Lane two's words.\n")
-        self.assertIn(f"merged {b} keeping both sides' lines in {self.MAP}", r.stdout)
-        self.assertNotIn(f"merged {a} keeping", r.stdout, "the first lane merged cleanly")
+        self.assertIn(f"left out {b}: conflicts with an earlier lane in the train: {self.MAP}", r.stdout)
+        self.assertTrue(self.meta(a)["lane_stop"].startswith("merged"), r.stdout)
+        self.assertFalse(self.meta(b).get("lane_stop", "").startswith("merged"), r.stdout)
+        self.assertEqual(self.read(self.MAP), "- `ops.py`: Lane one's words.\n")
+        self.assertNotIn("keeping both", r.stdout)
+        self.assertEqual(self.followups(), [])
         self.assertEqual(self.git("ls-files", "-u"), "")
 
     def test_a_lane_beside_a_master_line_main_repointed_keeps_no_stale_copy(self):
@@ -1386,11 +1457,11 @@ class Train(TrainCase):
     def test_map_union_follow_up(self):
         """T-4375: one follow-up per train that merged this way, naming each lane and file; a train with no such merge
         captures none."""
-        self.map_base()
+        self.map_base(text=self.PROSE)
         self.map_base("docs/map/files.md", "- `f.py`: files.\n")
-        a = self.lane(1, self.MAP, "- `ops.py`: One.\n")  # T-5472: rewrites of one span, so both are kept
-        b = self.lane(2, self.MAP, "- `ops.py`: Two.\n")
-        d = self.lane(3, self.MAP, "- `ops.py`: Three.\n")
+        a = self.lane(1, self.MAP, "Ops notes: One.\n")  # T-5472: rewrites of one span, so both are kept (T-8440: prose)
+        b = self.lane(2, self.MAP, "Ops notes: Two.\n")
+        d = self.lane(3, self.MAP, "Ops notes: Three.\n")
         r = self.train(a, b, d)
         got = self.followups()
         self.assertEqual(len(got), 1, [x.title for x in got])
@@ -2581,8 +2652,8 @@ class Covered(AffectedBase):
     MAP = Train.MAP
     ENTRY = Train.ENTRY
 
-    def map_base(self):
-        self.base_file(self.MAP, self.ENTRY)
+    def map_base(self, text=ENTRY):
+        self.base_file(self.MAP, text)
 
     def followups(self):
         p = c.find_project(self.repo)
@@ -2611,10 +2682,10 @@ class Covered(AffectedBase):
     def test_a_green_owner_probe_keeps_the_map_follow_up_of_a_lane_merged_before_the_blamed_one(self):
         """T-3809 review: the probe merges the owner (d) alone on the base, which pops its kept-both-sides entry; it is
         put back, so the follow-up of the train still names d (it merged on a's line of the same entry)."""
-        self.map_base()
+        self.map_base(Train.PROSE)
         self.base_file("test_xb.py", self.XDEP.replace("'bad' + '.txt'", "'b' + '.txt'"))  # red with b.txt in the tree
-        a = self.lane(1, self.MAP, "- `ops.py`: One.\n")  # T-5472: rewrites of one span, so both are kept
-        d = self.lane(2, self.MAP, "- `ops.py`: Two.\n", ac="sh suite.sh test_xb")
+        a = self.lane(1, self.MAP, "Ops notes: One.\n")  # T-5472: rewrites of one span, so both are kept (T-8440: prose)
+        d = self.lane(2, self.MAP, "Ops notes: Two.\n", ac="sh suite.sh test_xb")
         b = self.lane(3, "b.txt")
         r = self.train(a, d, b)
         self.assertIn(f"left out {b}: its merge turns the gates red", r.stdout)

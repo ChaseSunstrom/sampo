@@ -263,6 +263,16 @@ class CullAllRed(unittest.TestCase):
         self.assertEqual(got, {}, "red on the base: no lane is blamed for it")
         self.assertEqual((asked, notes), (["test_x.K"], []))
 
+    def test_cull_a_base_rerun_red_only_on_other_classes_keeps_the_park(self):
+        # T-8440: a base whose runner is red on test_docs, asked for test_run alone, says nothing of test_run
+        def shape(sel, fresh=False):
+            return train.ShapeVerdict("red", "test_run", 1.0) if "a" in sel else train.ShapeVerdict("green", "", 1.0)
+        for ids in (["a"], ["a", "b"]):
+            got = train._shape_cull(ids, shape, base_rerun=lambda k: train.ShapeVerdict("red", "test_docs", 1.0))
+            self.assertEqual((list(got), got["a"][1]), (["a"], "test_run"), ids)
+        got = train._shape_cull(["a"], shape, base_rerun=lambda k: train.ShapeVerdict("red", "test_run.Run", 1.0))
+        self.assertEqual(got, {}, "a class inside the asked module, red on the base, is no lane's")
+
     def test_cull_all_red_no_base_rerun_given_parks_as_before_and_a_cut_rerun_parks_nothing(self):
         self.assertEqual(sorted(train._shape_cull(["a", "b"], self.shape())), ["a", "b"])
         with self.assertRaises(train.c.PolicyError) as e:

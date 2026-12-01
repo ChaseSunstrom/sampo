@@ -1762,6 +1762,12 @@ def _repo_shape_reds(names):
 SHAPE_CULL_WALLS = 2  # T-5806: the fresh shape seconds one cull may spend, in batch walls (shape_batch_wall()); cache hits are free
 
 
+def _names_red(k, names):
+    """T-8440: whether a run whose red named `names` (joined) is red on the class `k`: k itself or a name inside it (k a
+    module, the run named its class). A base whose runner is red on test_docs, asked for test_run, is not red on test_run."""
+    return any(n == k or n.startswith(k + ".") for n in (x.strip() for x in (names or "").split(",")) if n)
+
+
 def _shape_cull(ids, shape, suspects=(), budget=None, base_rerun=None, notes=None, own=()):
     """T-5806: {lane id: (why, its classes)} the lanes to park so the rest of `ids` (merge order) is green on the repo-shape
     classes, from `shape(ids subset, fresh=False) -> ShapeVerdict` (the caller merges that subset on a fresh tree and
@@ -1833,6 +1839,8 @@ def _shape_cull(ids, shape, suspects=(), budget=None, base_rerun=None, notes=Non
         every = set.intersection(*sets) if len(ids) > 1 and all_parked else set()  # red in every tree
         for k in sorted(k for k in set.union(*sets) if not c.is_own_test(k, own)):
             v = base_rerun(k)  # the class alone on the base, once, as the subset trees ran it
+            if v.verdict == "red" and not _names_red(k, v.names):  # T-8440: a base red only on other classes is green on k
+                v = ShapeVerdict("green", "", v.secs)
             if v.verdict == "cut":
                 if all_parked:
                     raise c.PolicyError(f"the repo-shape class {k} is named by a parked lane's red and its rerun on the "
@@ -7955,7 +7963,20 @@ def _shape_selectors(classes):
     return list(dict.fromkeys(n.replace(".", "::") for n in names))
 
 
-def _shape_run(path, wall=None, classes=None, priority=False):
+SHAPE_KEEP_BYTES = 200_000  # T-7901: the tail of a red repo-shape run a refusal keeps beside it
+
+
+def _keep_output(path, out):
+    """T-7901: a red or cut repo-shape run's output (redacted, its last SHAPE_KEEP_BYTES) written to `path`, for the
+    refusal to name; a file nobody can write is left unwritten (the refusal still names its classes)."""
+    try:
+        os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+        c.write_atomic(path, c.redact(out or "")[-SHAPE_KEEP_BYTES:])
+    except OSError:
+        pass
+
+
+def _shape_run(path, wall=None, classes=None, priority=False, keep=None):
     """T-4542: ('green' | 'red' | 'cut', the failing classes named) for the repo-shape modules run once in the lane's tree,
     niced. Red names the classes its run record carries (else the classes its output names). Cut is no verdict (the
     deadline, a run that left no record and named no class): the lane's own check runs the same classes with --hold.
@@ -7965,7 +7986,8 @@ def _shape_run(path, wall=None, classes=None, priority=False):
     it and the rest run (none left: green). Only run.py's own line counts (at a line start, no "Ran N tests" line), and
     a class whose module file is in the tree runs as the bare module (it may fail to import).
     T-8484: `priority` (the land's runs: batch, base, extra) takes the next freed test slot ahead of ordinary runs, as
-    the land's gate runs do; a builder-busy machine otherwise spends the whole wall waiting for one and cuts the run."""
+    the land's gate runs do; a builder-busy machine otherwise spends the whole wall waiting for one and cuts the run.
+    T-7901: `keep` (a file path) gets a run's output when it isn't green (_keep_output), so a refusal can name it."""
     names = _shape_selectors(classes)
     while True:
         cmd = "python3 plugin/tests/run.py " + " ".join(names or c.repo_shape_modules())
@@ -7990,6 +8012,8 @@ def _shape_run(path, wall=None, classes=None, priority=False):
         if not (names := list(dict.fromkeys(left))):
             return "green", ""
     rec = c.run_record(path, cmd, rid) if code else None
+    if keep:
+        _keep_output(keep, out)
     if code == 124 or (rec or {}).get("not_run"):
         return "cut", ""
     got = sorted({f["class"] for f in (rec or {}).get("failed") or [] if f.get("class")}) or c.failed_classes(out)
