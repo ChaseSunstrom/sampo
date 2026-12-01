@@ -442,6 +442,7 @@ PROVING_EXAM = "\n".join([
     '{"run": "s9-001", "agent": "plain", "keyed": 3}',  # no goal-set grade: not a goal-set run
     "not json", ""])
 PROVING_PARITY = [{"class": "S/FEATURE", "tests_pass": True, "claude_pass": True, "graded": True,  # T-7026: only a graded verdict counts
+                   "tokens": 1200,  # T-8500: a row counts as run only when it spent tokens (shadow.ran)
                    "model": {"family": "qwen", "size": "27b"}, "week": "2026-W47"}] * 5
 
 

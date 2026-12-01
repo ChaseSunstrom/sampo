@@ -11,6 +11,7 @@
 
 ### Everything else
 - Measure: _audits_needed's per-call cost is timed on demand (NUMBERS form), and a pipeline task whose lane has no record keeps its Measured gain line (T-6525, T-7074) (T-8318).
+- Fixed: the ProvingData parity fixture rows carry tokens, so the rollup counts them as run again (test_site_sections red → green) (T-9314).
 - Runner slots idle: passed-over tasks fill big files' share budget, so 82 tasks wait behind the queue's head with 30 slots free (T-9252).
 - sampo cost --per-lane: --top N (default 10) prints the N largest unattributed runs and a count of the rest; the JSON still lists every run (T-5967).
 - FIX: the T-6668 ward refuses Sampo's own code in temp folders, so trunk and every ship stay red (64 refusals in ship-test.log) (T-9185).
