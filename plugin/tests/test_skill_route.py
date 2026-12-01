@@ -17,12 +17,15 @@ ALL = (PS, COV, SW)
 class Routing(ForemanTestCase):
     def test_the_think_table_is_sound_and_every_hint_names_a_skill_the_model_may_load(self):
         r = read_json(os.path.join(c.PLUGIN_ROOT, "skills", "routing.json"))
-        self.assertEqual(set(r["think_words"]), {"problem-solving", "coverage", "skill-writing"})
+        self.assertEqual(set(r["think_words"]), {"problem-solving", "coverage", "skill-writing", "build"})  # T-8344: build
         self.assertIsNone(c.routing_problem(r))
         self.assertIn("think_words must", c.routing_problem(dict(r, think_words={"coverage": "all"})))
         self.assertIn("think_words must", c.routing_problem(dict(r, think_words=["why is"])))
         self.assertEqual(set(c.THINK_FOR), set(r["think_words"]))
         for key, hint in c.THINK_FOR.items():
+            if key == "build":  # T-8344: names the build index's book, not a skill
+                self.assertIn("sampo playbooks show build/INDEX", hint)
+                continue
             name = hint.split("sampo:")[1]
             self.assertEqual(name, key)
             with open(os.path.join(c.PLUGIN_ROOT, "skills", name, "SKILL.md"), encoding="utf-8") as f:

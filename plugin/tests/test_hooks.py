@@ -2341,6 +2341,28 @@ class Approvals(HookCase):
         self.hook("UserPromptSubmit", {"prompt": "yes", "session_id": "sess-2"})
         self.assertEqual((self.allow(tid), len(self.pending())), ([], 1))
 
+    def test_a_pasted_compile_error_gets_the_build_hint(self):  # T-8344: the pasted log is the build request's evidence
+        self.fm("init")
+        out = self.hook("UserPromptSubmit", {"prompt": "it fails, fix\n<pasted_content>/usr/bin/ld: main.o: undefined reference to `foo'</pasted_content>",
+                                            "session_id": "sess-build"})
+        self.assertIn("Build request", self.ctx_of(out))
+
+    def test_a_broad_typed_request_still_takes_the_pasted_build_hint(self):  # T-9039: the broad fallback never hides the log
+        self.fm("init")
+        out = self.hook("UserPromptSubmit", {"prompt": "a ton of link errors, fix them\n<pasted_content>/usr/bin/ld: main.o: undefined reference to `foo'</pasted_content>",
+                                            "session_id": "sess-broad-build"})
+        ctx = self.ctx_of(out)
+        self.assertIn("Build request", ctx)
+        self.assertNotIn("Broad request", ctx)
+
+    def test_pasted_words_other_than_build_words_do_not_route_the_prompt(self):  # T-8344: a pasted log is not the request
+        self.fm("init")
+        out = self.hook("UserPromptSubmit", {"prompt": "summarise this\n<pasted_content>why does foo return None; all cases pass</pasted_content>",
+                                            "session_id": "sess-paste"})
+        ctx = self.ctx_of(out)
+        self.assertNotIn("Broad request", ctx)
+        self.assertNotIn("Why question", ctx)
+
     def test_pasted_yes_does_not_count(self):
         self.fm("init")
         tid = self.task()

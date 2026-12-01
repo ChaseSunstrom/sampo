@@ -1644,6 +1644,22 @@ REACHED = {  # T-8342: a verb no Bash call names can still be reached. Each entr
 }
 
 
+BOOK_REACHED = {  # T-8344: a playbook the census flags `never used` is reached by a default path. A load through
+    # `sampo playbooks show` is a Bash run, not a Read, so the census can't credit it: each book names who reaches it.
+    # The build index is named by core.THINK_FOR's build hint, on a prompt about a build or compile failure; each
+    # toolchain book is linked from it (test_lanepilot_trigger checks both links).
+    "build/INDEX": "the prompt router names build/INDEX on a build or compile failure (core.THINK_FOR build)",
+    **{f"build/{b}": "build/INDEX links it, and the prompt router names the index on a build or compile failure"
+       for b in ("cpp-build", "csharp-build", "embedded-build", "game-build", "go-build", "jvm-build", "mobile-build")},
+}
+
+
+def _reached(i):
+    """A census item a default path reaches (REACHED's verb, BOOK_REACHED's book): its `never used` flag is the true
+    count, and its capture is excused (census_captures)."""
+    return (i["kind"] == "verb" and i["name"] in REACHED) or (i["kind"] == "playbook" and i["name"] in BOOK_REACHED)
+
+
 def census(p, days=14, save=False):
     """Every verb, skill, playbook, night job and hook note at three levels over the last days: exists, used (a run or
     load outside a builder), effective (an action followed in the same session). T-5239: plus the unwired functions and
@@ -1653,6 +1669,8 @@ def census(p, days=14, save=False):
         i["flag"] = "never used" if not i["used"] else "used, never effective" if i["effective"] == 0 else ""
         if i["kind"] == "verb" and i["name"] in REACHED:
             i["reach"] = REACHED[i["name"]][0]
+        if i["kind"] == "playbook" and i["name"] in BOOK_REACHED:  # T-8344: the reach note; the flag stays the true count
+            i["reach"] = BOOK_REACHED[i["name"]]
     unwired = _unwired_items(p)
     if unwired is not None:
         items += unwired
@@ -1680,7 +1698,7 @@ def census_captures(p, items, limit=10):
     (runtime and unwired alike), so a long list of one kind never starves the rest. An item already on the board
     (archived briefs too: done or dropped) is never captured again, even when its flag has since changed."""
     bad = [i for i in items if i["flag"] and i["kind"] != "hook"
-           and not (i["kind"] == "verb" and i["name"] in REACHED and i["flag"] == "never used")]  # T-8342: a reached verb's frequency only
+           and not (_reached(i) and i["flag"] == "never used")]  # T-8342, T-8344: a reached verb's or book's frequency only
     seeds = sorted((i for i in bad if i["kind"] == "verb" and i["name"] in CENSUS_SEEDS), key=lambda i: i["name"])
     groups = collections.defaultdict(list)
     for i in sorted(bad, key=lambda i: (i["kind"], i["name"])):

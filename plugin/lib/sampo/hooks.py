@@ -3779,8 +3779,12 @@ def user_prompt_submit(pl):
     ui_note = f"{ {'design': 'Design', 'readme': 'README', 'panels': 'Panels'}.get(ui, 'UI')} request: {c.SKILL_FOR[ui]}" if ui else ""
     if ui_note and room(len(ui_note) + 2) and _skill_once(sid, c.SKILL_FOR[ui]):
         parts.append(ui_note)
-    think = c.think_request(text)  # T-3855: the category skills, on the prompt's words; after the UI note, whole or not at all
-    think_note = f"{ {'skill-writing': 'Skill request', 'problem-solving': 'Why question'}.get(think, 'Broad request')}: " \
+    # T-3855: the category skills, on the prompt's words; T-8344: a pasted log's build words alone make a build request
+    # (its other words, e.g. 'all cases' in a pasted document, never route the prompt); after the UI note, whole or not at all
+    think = c.think_request(text)
+    if think in ("", "coverage"):  # T-9039: the broad fallback never hides a pasted build log's words
+        think = c.think_request(" ".join(_PASTED.findall(pl.get("prompt") or "")), only="build") or think
+    think_note = f"{ {'skill-writing': 'Skill request', 'problem-solving': 'Why question', 'build': 'Build request'}.get(think, 'Broad request')}: " \
                  f"{c.THINK_FOR[think]}" if think else ""
     if think_note and room(len(think_note) + 2) and _skill_once(sid, c.THINK_FOR[think]):
         parts.append(think_note)

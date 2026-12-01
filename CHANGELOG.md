@@ -12,6 +12,7 @@
 ### Everything else
 - Lead context per turn cut further: the nine skill bodies over 2600 bytes split into a stub and references/procedure.md, and the SessionStart profile, repo-config note and routines count fit inside the start cap (T-6342).
 - Research: brainstorm note on Sampo's intelligence and quality, with its nine build tasks (T-8991..T-8999) (T-8878).
+- Build playbooks: the build index and its seven toolchain books are reached when a prompt is about a build or compile failure; the census stops flagging them as never used (T-8344).
 - Sampo's own cache-tagged __pycache__ files count as regenerable caches (T-8971).
 - A background command whose PostToolUse payload is cut off keeps its typing stamp running, and a Stop no longer clears it; a broken payload is scanned, never parsed, so it reads no traceback (T-6753).
 - Research for T-2983: a world-model gate on exam tool calls (survives its held-out kill test as a pre-call warning) and a person-only ledger label (not yet testable: too few human reverts) (T-8462).

@@ -7172,6 +7172,8 @@ THINK_FOR = {
     "skill-writing": "load: Skill sampo:skill-writing",
     "problem-solving": "load: Skill sampo:problem-solving",
     "coverage": "load: Skill sampo:coverage",
+    # T-8344: a build or compile failure in the prompt names the build index, whose links reach each toolchain's book
+    "build": "load: sampo playbooks show build/INDEX, then the book for the toolchain it names",
 }
 _THINK_RX = []  # routing.json's think_words, one pattern per skill, built on first use
 
@@ -7188,14 +7190,15 @@ def _think_rx():
     return _THINK_RX[0]
 
 
-def think_request(text):
+def think_request(text, only=None):
     """T-3855: the THINK_FOR key a prompt's words call for ("skill-writing", "problem-solving", "coverage"), else "".
-    A request in bulk or for everything is coverage's too (is_broad, is_exhaustive)."""
+    A request in bulk or for everything is coverage's too (is_broad, is_exhaustive). only (T-8344): test just that
+    THINK_FOR key, so a pasted log can make a build request without its other words making any other."""
     t = text if isinstance(text, str) else ""
     for skill, rx in _think_rx().items():
-        if rx.search(t):
+        if (only is None or skill == only) and rx.search(t):
             return skill
-    return "coverage" if is_broad(t) or is_exhaustive(t) else ""
+    return "" if only else "coverage" if is_broad(t) or is_exhaustive(t) else ""
 
 
 def skill_for(b, st):

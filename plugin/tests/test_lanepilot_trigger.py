@@ -1739,3 +1739,88 @@ class OutcomeCensusReached(ForemanTestCase):  # T-8342: the 14-day census's neve
 
     def test_T7950_autonomy_is_named_by_the_intake_procedure(self):
         self.reached("autonomy")
+
+
+BUILD_BOOKS = os.path.join("plugin", "skills", "playbooks", "references", "build")
+BUILD_CHILDREN = {  # T-8344: each build playbook, the census ticket that flags it, and a prompt that names its toolchain
+    "cpp-build": ("T7250", "cmake configure failed with an undefined reference in the linker"),
+    "csharp-build": ("T7253", "dotnet build failed: NU1101 unable to find package"),
+    "embedded-build": ("T7256", "platformio build failed at the link step"),
+    "game-build": ("T7627", "godot export failed on import"),
+    "go-build": ("T7944", "go build error: no required module provides package"),
+    "jvm-build": ("T7948", "gradle build failed with a compile error"),
+    "mobile-build": ("T7952", "xcode build failed after the expo build"),
+}
+
+
+class BuildPlaybooksReached(ForemanTestCase):  # T-8344: the build index is reached on build words; each child is linked from it
+    """The build index (build/INDEX) is what the prompt router names when a request is about a build or compile failure
+    (core.THINK_FOR's build). Each language book is linked from that index, so a session that reads the index reaches
+    it. The census credits a book only on a Read, so each one keeps its true `never used` flag with a reach note
+    (outcomes.BOOK_REACHED), and its capture is excused; only a used, never effective flag is captured.
+    Each test checks the router, the link, and the census."""
+
+    def setUp(self):
+        super().setUp()
+        self.fm("init")
+        self.p = c.find_project(self.repo)
+
+    def index_text(self):
+        with open(os.path.join(REPO, BUILD_BOOKS, "INDEX.md"), encoding="utf-8") as f:
+            return f.read()
+
+    def census_for(self, name):
+        item = {"kind": "playbook", "name": name, "exists": True, "used": 0, "effective": None}
+        with mock.patch.object(outcomes, "_census_items", return_value=[item]), \
+                mock.patch.object(outcomes, "_unwired_items", return_value=None):
+            return outcomes.census(self.p)[0]
+
+    def census_checks(self, name):
+        item = self.census_for(name)
+        self.assertEqual(item["flag"], "never used", f"{name}: a book with no loads keeps its true never-used flag")
+        self.assertIn("build/INDEX", item.get("reach", ""), f"{name}: the census names no reach through the index")
+        self.assertEqual(outcomes.census_captures(self.p, [item]), [], f"{name} is reached, so it is not captured")
+        worse = dict(item, used=3, effective=0, flag="used, never effective")  # only the never-used frequency is excused
+        self.assertEqual(len(outcomes.census_captures(self.p, [worse])), 1, f"{name}: a used, never effective flag is captured")
+
+    def reached_through_index(self, book, prompt):
+        """The route a session takes: the router names the index on the prompt, the index links the book, and the census
+        shows the book reached (not flagged never used, reach note through the index)."""
+        self.assertEqual(c.think_request(prompt), "build", f"{book}: the router no longer reaches the build index")
+        self.assertIn("sampo playbooks show build/INDEX", c.THINK_FOR["build"])
+        self.assertIn(f"references/build/{book}.md", self.index_text(), f"the index no longer links {book}")
+        self.assertTrue(os.path.exists(os.path.join(REPO, BUILD_BOOKS, f"{book}.md")))
+        self.census_checks(f"build/{book}")
+
+    def test_T6905_build_index_is_named_by_the_router_on_build_words(self):
+        self.assertEqual(c.think_request("the build failed with a compile error"), "build")
+        self.assertNotEqual(c.think_request("add a godot scene for the title screen"), "build")  # T-8344: a bare tool name is no build
+        self.assertIn("sampo playbooks show build/INDEX", c.THINK_FOR["build"])
+        self.assertTrue(os.path.exists(os.path.join(REPO, BUILD_BOOKS, "INDEX.md")))
+        self.census_checks("build/INDEX")
+
+    def test_child_books_are_linked_from_the_index_and_reached_through_it(self):
+        for book, (ticket, prompt) in BUILD_CHILDREN.items():
+            with self.subTest(ticket=ticket, book=book):
+                self.reached_through_index(book, prompt)
+
+    def test_T7250_cpp_build_is_reached_through_the_index(self):
+        self.reached_through_index("cpp-build", BUILD_CHILDREN["cpp-build"][1])
+
+    def test_T7253_csharp_build_is_reached_through_the_index(self):
+        self.reached_through_index("csharp-build", BUILD_CHILDREN["csharp-build"][1])
+
+    def test_T7256_embedded_build_is_reached_through_the_index(self):
+        self.reached_through_index("embedded-build", BUILD_CHILDREN["embedded-build"][1])
+
+    def test_T7627_game_build_is_reached_through_the_index(self):
+        self.reached_through_index("game-build", BUILD_CHILDREN["game-build"][1])
+
+    def test_T7944_go_build_is_reached_through_the_index(self):
+        self.reached_through_index("go-build", BUILD_CHILDREN["go-build"][1])
+
+    def test_T7948_jvm_build_is_reached_through_the_index(self):
+        self.reached_through_index("jvm-build", BUILD_CHILDREN["jvm-build"][1])
+
+    def test_T7952_mobile_build_is_reached_through_the_index(self):
+        self.reached_through_index("mobile-build", BUILD_CHILDREN["mobile-build"][1])
