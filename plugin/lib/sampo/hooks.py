@@ -3716,6 +3716,10 @@ def user_prompt_submit(pl):
             parts.append(f"Urgent: sampo checkpoint {a['id']} now and switch to it (don't finish {a['id']} first)")
     if c.is_plan_only(text):
         parts.append("Plan-only request: drive won't start implementation until the next message")
+    # T-9039/T-9307: a pasted log's build words beat the broad fallback, on both lines that would name it
+    pasted_build = c.think_request(" ".join(_PASTED.findall(pl.get("prompt") or "")), only="build")
+    typed_think = c.think_request(text)
+    pasted_takes = bool(pasted_build) and typed_think in ("", "coverage")  # the one case the label below lets the pasted build word win
     if r.overrides:
         parts.append("Override word: " + ", ".join(r.overrides))
     elif c.is_exhaustive(text):
@@ -3724,7 +3728,7 @@ def user_prompt_submit(pl):
     elif not r.items and c.is_open_ended(text):
         parts.append("Open-ended request with no concrete target; the Sampo procedure for it is /sampo:brainstorm, "
                      "seeded by sampo mission --request \"<their words>\"")
-    elif c.is_broad(text):
+    elif c.is_broad(text) and not pasted_takes and (typed_think in ("", "coverage") or not _skill_once(sid, c.THINK_FOR[typed_think], peek=True)):  # T-9307: a specific category keeps its own line; once that line was told this session, the broad line returns
         parts.append("Broad request: sweep the whole space before planning (sampo ideas --lens 'capability map' "
                      "--lens approaches, or a capability list in the brief)")
     if not r.items and not r.overrides and not _not_intake(p) and c.is_friction(text):  # T-1332; T-5898: not a lane's: friction starts a round unasked
@@ -3793,9 +3797,9 @@ def user_prompt_submit(pl):
         parts.append(ui_note)
     # T-3855: the category skills, on the prompt's words; T-8344: a pasted log's build words alone make a build request
     # (its other words, e.g. 'all cases' in a pasted document, never route the prompt); after the UI note, whole or not at all
-    think = c.think_request(text)
-    if think in ("", "coverage"):  # T-9039: the broad fallback never hides a pasted build log's words
-        think = c.think_request(" ".join(_PASTED.findall(pl.get("prompt") or "")), only="build") or think
+    think = typed_think
+    if pasted_takes:  # T-9039: the broad fallback never hides a pasted build log's words
+        think = pasted_build
     think_note = f"{ {'skill-writing': 'Skill request', 'problem-solving': 'Why question', 'build': 'Build request'}.get(think, 'Broad request')}: " \
                  f"{c.THINK_FOR[think]}" if think else ""
     if think_note and room(len(think_note) + 2) and _skill_once(sid, c.THINK_FOR[think]):

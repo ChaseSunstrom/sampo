@@ -2356,6 +2356,23 @@ class Approvals(HookCase):
         self.assertIn("Build request", ctx)
         self.assertNotIn("Broad request", ctx)
 
+    def test_a_typed_skill_request_with_a_pasted_build_log_keeps_its_own_hint(self):  # T-9307: sweep line matches the label gate
+        self.fm("init")
+        out = self.hook("UserPromptSubmit", {"prompt": "write a skill for a ton of link errors\n<pasted_content>/usr/bin/ld: main.o: undefined reference to `foo'</pasted_content>",
+                                            "session_id": "sess-skill-build"})
+        ctx = self.ctx_of(out)
+        self.assertIn("Skill request", ctx)
+        self.assertNotIn("Build request", ctx)
+        self.assertNotIn("Broad request", ctx)
+
+    def test_a_second_specific_broad_prompt_in_a_session_still_gets_the_broad_line(self):  # T-9307: its skill line was told once
+        self.fm("init")
+        sid = "sess-skill-twice"
+        self.hook("UserPromptSubmit", {"prompt": "write a skill for a ton of link errors", "session_id": sid})
+        ctx = self.ctx_of(self.hook("UserPromptSubmit", {"prompt": "write a skill for a ton of link errors", "session_id": sid}))
+        self.assertIn("Broad request", ctx)
+        self.assertNotIn("Skill request", ctx)
+
     def test_pasted_words_other_than_build_words_do_not_route_the_prompt(self):  # T-8344: a pasted log is not the request
         self.fm("init")
         out = self.hook("UserPromptSubmit", {"prompt": "summarise this\n<pasted_content>why does foo return None; all cases pass</pasted_content>",
@@ -7918,7 +7935,9 @@ class DurableWrites(HookCase):  # T-5000: a cache the hooks rebuild skips the fs
         p = self.project()
         lead = {"file": "kit/store.py", "line": 2, "kind": "vuln", "symbol": "lookup", "says": "SQL built"}
         calls, patch = self.writes()
-        with patch, mock.patch.object(hooks, "_leads_scan", side_effect=lambda p, event="x": ([lead], None)):
+        # each hook event is a fresh process (_HOOK_T0 is import time): a long run must not age this one past the 15 s hold window
+        with patch, mock.patch.object(hooks, "_HOOK_T0", time.monotonic()), \
+                mock.patch.object(hooks, "_leads_scan", side_effect=lambda p, event="x": ([lead], None)):
             hooks._breaker_set("PreToolUse", {"fails": 1, "until": 0})
             self.busy_once()
             hooks._leads_note(p, "s5000")

@@ -16,6 +16,7 @@
 - Measure: _audits_needed's per-call cost is timed on demand (NUMBERS form), and a pipeline task whose lane has no record keeps its Measured gain line (T-6525, T-7074) (T-8318).
 - Fixed: the ProvingData parity fixture rows carry tokens, so the rollup counts them as run again (test_site_sections red → green) (T-9314).
 - Tests: the AncestorExitCodes scanner reads a tuple-unpacked exit code (rc, _, err = _git(...)) as explicit when rc is compared to 0 or 1; a loose tuple stays flagged (T-9312).
+- Session-start hint: a pasted build log's words now take the hint over the broad fallback, so Broad request no longer shows beside Build request; a typed skill request keeps its own Skill request line, because the broad line now yields to a specific category (T-9307).
 - Runner slots idle: passed-over tasks fill big files' share budget, so 82 tasks wait behind the queue's head with 30 slots free (T-9252).
 - sampo cost --per-lane: --top N (default 10) prints the N largest unattributed runs and a count of the rest; the JSON still lists every run (T-5967).
 - Test fixture: NewSkipsScopeFold's capture now shares a title word with its host, as the T-6991 fold rule requires; the eleven red-class batch is green again (T-8335).
