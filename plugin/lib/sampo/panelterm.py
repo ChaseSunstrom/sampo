@@ -7,8 +7,8 @@ none (NO_COLOR), where the shapes still draw as ▀ ▄ █ and braille.
 
 The rasterizer reads the svg subset the kit writes (svg, g, rect, circle, ellipse, path M L H V C Q Z, line, polyline,
 polygon, text, tspan; translate; hex colours) and fails loudly, naming it, on anything else. SMIL animation (animate,
-animateTransform, animateMotion, animateColor, set) is drawn as its static frame: the terminal holds still, so the
-element keeps its own attributes, which are the frame at time 0 (T-5552; a full player is T-5148)."""
+animateTransform, animateMotion, animateColor, set) is skipped and the static attributes are drawn: the terminal holds
+one frame (T-5552). panelmotion.frame (T-5148) is for the k5 frames only (panelcells), not the --term output."""
 import math
 import re
 import shutil
@@ -16,14 +16,16 @@ import unicodedata
 import xml.etree.ElementTree as ET
 from functools import lru_cache
 
+from sampo import panelmotion
+
 MIN_W, MAX_W, PANE = 20, 400, 79
 MAX_ROWS = 2000
 _NUM = r"[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?"
 _PATH_TOK = re.compile(rf"[A-Za-z]|{_NUM}")
-_TRANSLATE = re.compile(rf"\s*translate\(\s*({_NUM})(?:[\s,]+({_NUM}))?\s*\)\s*$")
+_XF = re.compile(r"([a-zA-Z]+)\s*\(([^()]*)\)")  # one transform function: its name and its numbers
+_IDENT = (1.0, 0.0, 0.0, 1.0, 0.0, 0.0)  # an affine as SVG's matrix(a b c d e f): x' = a x + c y + e, y' = b x + d y + f
 _HEX = re.compile(r"#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$")
-SKIP = {"title", "desc", "metadata"}
-SMIL = {"animate", "animateTransform", "animateMotion", "animateColor", "set"}  # T-5552: drawn at rest, never moved
+SKIP = {"title", "desc", "metadata", "animate", "animateTransform", "animateMotion", "animateColor", "set"}
 SHAPES = {"rect", "circle", "ellipse", "path", "line", "polyline", "polygon"}
 REFUSE = {"style", "clip-path", "mask", "filter", "marker-start", "marker-mid", "marker-end", "href"}
 BITS = {(0, 0): 1, (0, 1): 2, (0, 2): 4, (1, 0): 8, (1, 1): 0x10, (1, 2): 0x20, (0, 3): 0x40, (1, 3): 0x80}
@@ -47,12 +49,10 @@ def render(root, spec_path, style=None, width=None):
 def draw(spec, theme, width, depth):
     """The panels as lines of exactly `width` cells (clamped to 20..400): one panel per 79 columns, side by side, a
     blank line between rows of panels."""
-    from sampo import panels
-    k, width = panels.kit(), _clamp(width)
-    per = max(1, (width + 1) // PANE)
-    pane = (width - (per - 1)) // per
-    blocks = [raster(k.panel_svg(p, theme, i, f"t{i}-"), pane, depth, theme.panel)
-              for i, p in enumerate(spec["panels"], 1)]
+    from sampo import panelcells
+    width = _clamp(width)
+    per, pane = panelcells.layout(width)
+    blocks = [[ansi_line(r, depth) for r in rows] for rows in panelcells.grid(spec, width, 0.0, theme=theme, depth=depth)]
     out = []
     for g in range(0, len(blocks), per):
         if out:
@@ -89,9 +89,49 @@ def _num(el, name, default=0.0):
     if v is None:
         return default
     try:
-        return float(v.strip().removesuffix("px"))
+        n = float(v.strip().removesuffix("px"))
     except ValueError:
         raise ValueError(f"<{_tag(el)} {name}={v!r}>: a plain number only") from None
+    if not math.isfinite(n):  # float() takes inf and nan; a coordinate or size can be neither (review, T-5150)
+        raise ValueError(f"<{_tag(el)} {name}={v!r}>: a plain number only")
+    return n
+
+
+def _mul(m, n):
+    """The affine m after n (SVG's order): a point is taken by n, then by m."""
+    ma, mb, mc, md, me, mf = m
+    na, nb, nc, nd, ne, nf = n
+    return (ma * na + mc * nb, mb * na + md * nb, ma * nc + mc * nd, mb * nc + md * nd,
+            ma * ne + mc * nf + me, mb * ne + md * nf + mf)
+
+
+def _own(v):
+    """An element's own transform as one affine: translate, rotate, scale and matrix, applied in the order written."""
+    if _XF.sub("", v).strip():
+        raise ValueError(f"the transform {v!r} can't be drawn in a terminal: translate, rotate, scale or matrix only")
+    m = _IDENT
+    for name, args in _XF.findall(v):
+        try:
+            n = [float(x) for x in args.replace(",", " ").split()]
+        except ValueError:
+            raise ValueError(f"{name}({args}): numbers only") from None
+        if not all(math.isfinite(x) for x in n):  # float() takes nan, inf and 1e400; a transform takes none of them
+            raise ValueError(f"{name}({args}): finite numbers only")
+        if name == "translate" and len(n) in (1, 2):
+            t = (1.0, 0.0, 0.0, 1.0, n[0], n[1] if len(n) == 2 else 0.0)
+        elif name == "scale" and len(n) in (1, 2):
+            t = (n[0], 0.0, 0.0, n[1] if len(n) == 2 else n[0], 0.0, 0.0)
+        elif name == "rotate" and len(n) in (1, 3):
+            a = math.radians(n[0])
+            t = (math.cos(a), math.sin(a), -math.sin(a), math.cos(a), 0.0, 0.0)
+            if len(n) == 3:  # rotate(a, cx, cy) is translate(cx, cy) rotate(a) translate(-cx, -cy)
+                t = _mul(_mul((1.0, 0.0, 0.0, 1.0, n[1], n[2]), t), (1.0, 0.0, 0.0, 1.0, -n[1], -n[2]))
+        elif name == "matrix" and len(n) == 6:
+            t = tuple(n)
+        else:
+            raise ValueError(f"{name}({args}) can't be drawn in a terminal: translate, rotate, scale or matrix, plain numbers")
+        m = _mul(m, t)
+    return m
 
 
 def _ctx(el, up):
@@ -101,11 +141,7 @@ def _ctx(el, up):
         if k.rsplit("}", 1)[-1] in REFUSE:
             raise ValueError(f"<{_tag(el)}> has {k.rsplit('}', 1)[-1]}=, which a terminal drawing can't honour")
     if el.get("transform") is not None:
-        m = _TRANSLATE.match(el.get("transform"))
-        if not m:
-            raise ValueError(f"the transform {el.get('transform')!r} can't be drawn in a terminal: translate only")
-        ctx["tx"] += float(m.group(1))
-        ctx["ty"] += float(m.group(2) or 0)
+        ctx["aff"] = _mul(ctx["aff"], _own(el.get("transform")))
     for name, key in (("fill", "fill"), ("stroke", "stroke")):
         if el.get(name) is not None:
             ctx[key] = _paint(el.get(name))
@@ -400,11 +436,13 @@ class Canvas:
             if w == 2:
                 self.text[(row, c0 + 1)] = (" ",) + self.text[(row, c0 + 1)][1:]
 
-    def lines(self, depth, paper):
+    def cell_rows(self, depth, paper):
+        """The cells row by row, each (char, fg, bg, bold) with hex colours: fg None where a cell has no ink, and the
+        char '' for the right half of a wide character. Writing them (ansi_line) is the only colour step."""
         out = []
         for r in range(self.rows):
             top_row, bot_row = self.px[2 * r], self.px[2 * r + 1]
-            parts, last = [], None
+            cells = []
             for col in range(self.cols):
                 top, bot = top_row[col], bot_row[col]
                 back = _mean((top, bot))
@@ -412,6 +450,7 @@ class Canvas:
                 if t:
                     ch, fg, bold = t[0], _mix(back, t[1], t[3]), t[2]
                     if ch == "":
+                        cells.append(("", None, _hex(back), False))
                         continue
                 else:
                     bits, ink = 0, []
@@ -430,14 +469,8 @@ class Canvas:
                         ch, fg, back = " ", None, top
                     else:
                         ch, fg, back = "▀", top, bot
-                if depth:
-                    fgc = _code(_hex(fg), depth, 3) if fg is not None else (last[0] if last else "")
-                    key = (fgc, _code(_hex(back), depth, 4), bold)
-                    if key != last:
-                        parts.append(f"\x1b[0{';1' if bold else ''}{key[0]}{key[1]}m")
-                        last = key
-                parts.append(ch)
-            out.append("".join(parts) + (RESET if depth else ""))
+                cells.append((ch, None if fg is None else _hex(fg), _hex(back), bold))
+            out.append(cells)
         return out
 
 
@@ -470,10 +503,77 @@ def _code(h, depth, ground):
 
 # ---------------------------------------------------------------- svg → canvas
 
-def raster(svg_text, cols, depth, bg):
-    """The svg drawn `cols` cells wide: a list of lines, each exactly cols cells. ValueError names what it can't draw."""
+def _no_doctype(svg_text):
     if "<!DOCTYPE" in svg_text or "<!ENTITY" in svg_text:
         raise ValueError("a DOCTYPE or ENTITY can't be drawn in a terminal: the kit's svg declares none")
+
+
+def still(svg_text, t=0.0):
+    """The svg at phase t of its loop, its SMIL written into its own attributes (T-5148): the k5 frames (panelcells)."""
+    _no_doctype(svg_text)
+    return panelmotion.frame(svg_text, t)
+
+
+def raster(svg_text, cols, depth, bg):
+    """The svg's static attributes drawn `cols` cells wide (T-5552): a list of ANSI lines, each exactly cols cells."""
+    _no_doctype(svg_text)
+    return [ansi_line(runs_of(r), depth) for r in raster_cells(svg_text, cols, depth, bg)]
+
+
+class Run(tuple):
+    """A run of (text, fg, bg): unpacks as three values. Its weight is the bold attribute (not a tuple item), so a
+    caller that unpacks three values keeps working."""
+
+    def __new__(cls, text, fg, bg, bold=False):
+        self = super().__new__(cls, (text, fg, bg))
+        object.__setattr__(self, "bold", bool(bold))
+        return self
+
+    def __setattr__(self, name, value):  # a grid is cached and shared: a run is read-only once made
+        raise AttributeError(f"a run is read-only: {name}")
+
+    def __delattr__(self, name):
+        raise AttributeError(f"a run is read-only: {name}")
+
+    def __getnewargs__(self):  # copy and pickle rebuild a run with its weight
+        return (*self, self.bold)
+
+
+def runs_of(row):
+    """A row of cells as runs (text, fg, bg; .bold): neighbours with the same colours and weight share a run, and a wide
+    character's right half is dropped."""
+    out = []
+    for ch, fg, bg, bold in row:
+        if ch == "":
+            continue
+        if out and out[-1][1:] == (fg, bg) and out[-1].bold == bold:
+            out[-1] = Run(out[-1][0] + ch, fg, bg, bold)
+        else:
+            out.append(Run(ch, fg, bg, bold))
+    return tuple(out)
+
+
+def ansi_line(runs, depth):
+    """One line of runs as ANSI for a terminal of colour depth 8, 24 or 256 (0: plain text, no colour): an SGR where the
+    colour or weight changes, a reset at the end. A run with no ink keeps the colour before it."""
+    if not depth:
+        return "".join(run[0] for run in runs)
+    parts, last = [], None
+    for run in runs:
+        text, fg, bg = run
+        bold = run.bold
+        fgc = _code(fg, depth, 3) if fg is not None else (last[0] if last else "")
+        key = (fgc, _code(bg, depth, 4), bold)
+        if key != last:
+            parts.append(f"\x1b[0{';1' if bold else ''}{key[0]}{key[1]}m")
+            last = key
+        parts.append(text)
+    return "".join(parts) + RESET
+
+
+def raster_cells(svg_text, cols, depth, bg):
+    """The still svg (see still) drawn `cols` cells wide: rows of cells, see Canvas.cell_rows. ValueError names what it
+    can't draw."""
     try:
         root = ET.fromstring(svg_text)
     except ET.ParseError as e:
@@ -494,16 +594,16 @@ def raster(svg_text, cols, depth, bg):
         raise ValueError(f"the svg is {rows} rows tall at {cols} columns: {MAX_ROWS} at most")
     paper = _rgb(bg)
     cv = Canvas(cols, rows, paper)
-    ctx = {"tx": -mx, "ty": -my, "fill": (0.0, 0.0, 0.0), "stroke": None, "sw": 1.0, "fs": 16.0, "op": 1.0, "fop": 1.0,
-           "sop": 1.0, "bold": False, "anchor": "start", "dash": None}
-    _children(root, _ctx(root, ctx) | {"tx": -mx, "ty": -my}, cv, s)
-    return cv.lines(depth, paper)
+    ctx = {"aff": (1.0, 0.0, 0.0, 1.0, -mx, -my), "fill": (0.0, 0.0, 0.0), "stroke": None, "sw": 1.0, "fs": 16.0,
+           "op": 1.0, "fop": 1.0, "sop": 1.0, "bold": False, "anchor": "start", "dash": None}
+    _children(root, _ctx(root, ctx), cv, s)
+    return cv.cell_rows(depth, paper)
 
 
 def _children(el, ctx, cv, s):
     for ch in el:
         tag = _tag(ch)
-        if tag in SKIP or tag in SMIL:
+        if tag in SKIP:
             continue
         if tag == "g":
             _children(ch, _ctx(ch, ctx), cv, s)
@@ -524,9 +624,19 @@ def _points(el):
     return list(zip(nums[::2], nums[1::2]))
 
 
+def _outline(cv, pts, fill, fa, stroke, sa, sw, dash):
+    """A closed outline in cells, filled and stroked: how a shape drawn rotated or scaled is set."""
+    if fill and len(pts) > 2:
+        ys = [p[1] for p in pts]
+        cv.fill(_poly_spans([pts]), min(ys), max(ys), fill, fa)
+    if stroke:
+        cv.stroke([(pts, True)], sw, dash, stroke, sa)
+
+
 def _shape(tag, el, ctx, cv, s):
-    tx, ty = ctx["tx"], ctx["ty"]
-    P = lambda p: ((p[0] + tx) * s, (p[1] + ty) * s)  # noqa: E731
+    a, b, c, d, tx, ty = ctx["aff"]
+    lin = (a, b, c, d) != _IDENT[:4]  # rotated, scaled or skewed: drawn as outlines, the axis-aligned fast paths skipped
+    P = lambda p: ((a * p[0] + c * p[1] + tx) * s, (b * p[0] + d * p[1] + ty) * s)  # noqa: E731
     fill, stroke = ctx["fill"], ctx["stroke"]
     fa, sa, sw = ctx["op"] * ctx["fop"], ctx["op"] * ctx["sop"], ctx["sw"] * s
     dash = [d * s for d in ctx["dash"]] if ctx["dash"] else None
@@ -537,7 +647,11 @@ def _shape(tag, el, ctx, cv, s):
         rx, ry = _num(el, "rx", None), _num(el, "ry", None)
         rx = ry if rx is None else rx
         ry = rx if ry is None else ry
-        rx, ry = min(max(rx or 0, 0), w / 2) * s, min(max(ry or 0, 0), h / 2) * s
+        rx, ry = min(max(rx or 0, 0), w / 2), min(max(ry or 0, 0), h / 2)  # user units
+        if lin:
+            _outline(cv, [P(p) for p in _rrect_outline(x, y, w, h, rx, ry)], fill, fa, stroke, sa, sw, dash)
+            return
+        rx, ry = rx * s, ry * s
         (x, y), w, h = P((x, y)), w * s, h * s
         if w < 1 or h < 1:
             cv.dot_box(x, y, w, h, fill or stroke, fa if fill else sa)
@@ -554,11 +668,15 @@ def _shape(tag, el, ctx, cv, s):
             cv.stroke([(_rrect_outline(x, y, w, h, rx, ry), True)], sw, dash, stroke, sa)
         return
     if tag in ("circle", "ellipse"):
-        cx, cy = P((_num(el, "cx"), _num(el, "cy")))
-        if tag == "circle":
-            rx = ry = _num(el, "r") * s
-        else:
-            rx, ry = _num(el, "rx") * s, _num(el, "ry") * s
+        ux, uy = _num(el, "cx"), _num(el, "cy")
+        urx, ury = (_num(el, "r"),) * 2 if tag == "circle" else (_num(el, "rx"), _num(el, "ry"))
+        if lin:
+            if urx > 0 and ury > 0:
+                n = max(12, min(256, math.ceil(2 * math.pi * max(urx, ury) * s * 1.5)))
+                _outline(cv, [P(p) for p in _ring(ux, uy, urx, ury, n=n)], fill, fa, stroke, sa, sw, dash)
+            return
+        cx, cy = P((ux, uy))
+        rx, ry = urx * s, ury * s
         if rx <= 0 or ry <= 0:
             return
         if max(rx, ry) < .75:
@@ -611,6 +729,9 @@ def _cells(runs):
 
 
 def _text(el, ctx, cv, s):
+    a, b, c, d, tx, ty = ctx["aff"]
+    if (a, b, c, d) != _IDENT[:4]:
+        raise ValueError("<text> rotated or scaled can't be drawn in a terminal: glyphs are set upright at their own size")
     runs = [(el.text or "", ctx["fill"], ctx["bold"], ctx["op"] * ctx["fop"])]
     for ch in el:
         if _tag(ch) != "tspan":
@@ -619,8 +740,10 @@ def _text(el, ctx, cv, s):
             if ch.get(k) is not None:
                 raise ValueError(f"<tspan {k}=…> can't be drawn in a terminal: tspans flow inline")
         sub = _ctx(ch, ctx)
+        if sub["aff"] != ctx["aff"]:
+            raise ValueError("<tspan transform> can't be drawn in a terminal: tspans flow inline")
         runs.append((ch.text or "", sub["fill"], sub["bold"], sub["op"] * sub["fop"]))
         runs.append((ch.tail or "", ctx["fill"], ctx["bold"], ctx["op"] * ctx["fop"]))
     cells = [c for c in _cells(runs) if c[1] is not None]
-    x, y = (_num(el, "x") + ctx["tx"]) * s, (_num(el, "y") - .35 * ctx["fs"] + ctx["ty"]) * s
+    x, y = (_num(el, "x") + tx) * s, (_num(el, "y") - .35 * ctx["fs"] + ty) * s
     cv.put_text(x, y, cells, ctx["anchor"])

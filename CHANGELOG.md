@@ -358,6 +358,10 @@
 - `sampo outcomes --gates` is the gate ledger: per gate and process tier, the runs, seconds and catches over 14 days (`--days N` to widen), read from the events Sampo already writes. A mistyped `lane accept --audit` now logs a `gate_refused` event too, as the other accept refusals do. A gate with 5 or more runs and no catch is flagged as a skip candidate, and nothing is skipped; a gate no writer records prints as not recorded (T-5716).
 - Outward posts (PR comments, ticket comments) redact the body strictly before sending; a sink inventory test pins every outside request that carries text to a reviewed reason (T-5288).
 - sampo's loop-fault stop reasons (time limit forced, turns used) now name the test modules that guard their fixes, and a test fails if a named guard is missing or does not exercise the flag its fix names (T-5070).
+- The terminal draws rotated and scaled shapes as outlines; rotated or scaled text is refused by name. New panelcells module: panel grids as cell runs, one source for --term, cached (T-5150).
+- sampo run hands each finished lane to the lane pilot (review, then the accept queues it into the land train) instead of holding it as unreviewed and running an hour-long gate per lane; with the pilot off, the old serial merge stays (T-6480).
+- When `sampo run` has a free slot and fills none, it prints why, once per change: how many queued tasks are held for no scope, open dependencies, no plan, the L tier, waiting on you, or files a running lane holds (T-6487).
+- sampo panels render --term draws every kit kind's SMIL animation at phase 0 through panelmotion.frame, which evaluates the subset into a still svg; out-of-subset animation is refused by name (T-5148).
 - sampo run: a task scoping a whole big folder no longer holds the rolling pool; narrow tasks fill the lanes first and the wide one starts alone once no lane runs (T-6412).
 - Audit prep trusts a lane_landed record by git alone; the commit-subject check T-6313's fix round added is gone (T-6376).
 - The Sampo pane and band redraw about once a second while Claude works and repaint what moves by blit, cutting the mod's motion cost to a fraction of a core (T-5546).

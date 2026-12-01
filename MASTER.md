@@ -252,6 +252,8 @@ One line per module, so two changes to different modules never touch the same li
 - `fmraster` (T-1631: an integer rasteriser, edge functions, a 1/z z-buffer and… [→ files-lib-3](docs/map/files-lib-3.md)
 - `fmpanels` (T-3662: `sampo panels render SPEC.json [--style board|blueprint|paper] [--out DIR]`, `sheet`, `sample`… [→ files-lib-3](docs/map/files-lib-3.md)
 - `fmpanelhtml` (T-3734: `sampo panels render SPEC --html [--feed URL]`, the panels as one self-contained animated… [→ files-lib-3](docs/map/files-lib-3.md)
+- `fmpanelcells` (T-5150: the panels as cell data: `grid` and `frames` give rows of (text, fg, bg) runs, cached… [→ files-lib-3](docs/map/files-lib-3.md)
+- `fmpanelmotion` (T-5148: the kit's SMIL subset evaluated at phase t into a still svg… [→ files-lib-3](docs/map/files-lib-3.md)
 - `fmpanelterm` (T-3734: `sampo panels render SPEC --term [--width N]`, the panels drawn in the terminal: each… [→ files-lib-3](docs/map/files-lib-3.md)
 - `fmreadme` (T-3703: `sampo readme plan|shots|diagram|check`, a README's figures for any proj… [→ files-lib-3](docs/map/files-lib-3.md)
 - `fmrecall` (T-2546's MASTER-clause matcher and `sampo recall --backtest-built`… [→ files-lib-3](docs/map/files-lib-3.md)
