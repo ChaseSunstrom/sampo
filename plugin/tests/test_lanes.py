@@ -2387,6 +2387,12 @@ class Lanes(ForemanTestCase):
         old = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - hours * 3600))
         b.meta.update({"updated": old, "builder": old, **meta})
         c.save_brief(p, b, touch=False)
+        lane = b.meta.get("lane")
+        if hours >= 1 and lane and os.path.isdir(lane):  # T-9619: silent means its files are as quiet as its brief
+            stamp = time.time() - hours * 3600
+            for root, _, names in os.walk(lane):
+                for n in names:
+                    os.utime(os.path.join(root, n), (stamp, stamp))
         return p
 
     def second_task(self):
@@ -2437,6 +2443,9 @@ class Lanes(ForemanTestCase):
             tids[name] = (tid, path)
         p = self.age_brief(tids["blocked"][0], 1, status="blocked")
         self.age_brief(tids["silent"][0], 7)
+        old = time.time() - 7 * 3600  # T-9619: silent means its files are 6 h quiet too, not only its commit and brief
+        for f in (os.path.join(tids["silent"][1], "silent.py"), os.path.join(tids["silent"][1], ".git")):
+            os.utime(f, (old, old))
         self.age_brief(tids["committed"][0], 7)
         subprocess.run(["git", "-C", tids["committed"][1], "add", "committed.py"], check=True)
         subprocess.run(["git", "-C", tids["committed"][1], "commit", "-qm", "built"], check=True)
@@ -4268,6 +4277,69 @@ class LaneRecovery(ForemanTestCase):
         ev = [e for e in c.ledger_events(c.find_project(self.repo), ["lane_recover"]) if e.get("task") == tid]
         self.assertEqual(len(ev), 2, "a blocked third stop is not a third recovery")
         self.assertNotIn(f"fm lane recover {tid}", self.fm("next").stdout, "a blocked task is not recovered")
+
+
+class DormantRecover(ForemanTestCase):
+    """T-9619: a lane the lane list calls DORMANT (silent STALL_QUIET_H h, its builder_proc a live session) is recovered
+    by fm lane recover; one with a commit or brief change inside that window is still refused. Temporary repos only."""
+    git, stopped_builder = Lanes.git, Lanes.stopped_builder
+
+    def setUp(self):
+        super().setUp()
+        self.fm("init")
+
+    def silent_lane(self, hours=7):
+        """A lane whose builder_proc is this test's own process, its one commit and its brief `hours` old, the tree clean
+        and every file in it as old: no merge attempt, no builder return. The shape the lane list reads as DORMANT."""
+        from sampo import bus
+        tid, path = self.stopped_builder(proc=f"{bus.host_id()}|{os.getpid()}|{bus._proc(os.getpid())[1]}", wip="d.py")
+        old = time.time() - hours * 3600
+        when = c.iso(old)
+        env = {**os.environ, "GIT_AUTHOR_DATE": when, "GIT_COMMITTER_DATE": when}
+        subprocess.run(["git", "-C", path, "add", "-A"], check=True)
+        subprocess.run(["git", "-C", path, "commit", "-qm", "built"], check=True, env=env)
+        for root, _, names in os.walk(path):
+            for n in names:
+                os.utime(os.path.join(root, n), (old, old))  # .git (the worktree's file) included: a fresh lane's time
+        p = c.find_project(self.repo)
+        b = c.find_brief(p, tid)
+        b.meta["builder"] = when
+        b.meta["updated"] = when
+        c.save_brief(p, b, touch=False)
+        return tid, path
+
+    def test_a_silent_live_lane_is_dormant_and_recover_proceeds(self):  # T-9619 (a)
+        from sampo import lanes as slanes
+        tid, _ = self.silent_lane(hours=7)
+        p = c.find_project(self.repo)
+        briefs = c.load_briefs(p)
+        self.assertIn(tid, slanes._slots(p, briefs)[2], "the lane list calls it DORMANT")
+        self.assertEqual(slanes.stop_causes(p, briefs, fresh=True).get(tid, ("",))[0], "stalled",
+                         "the same predicate gives recover its cause")
+        args = SimpleNamespace(agent_stopped=False, force=None, json=False)
+        with mock.patch.object(slanes, "resume", return_value=None) as resume:
+            slanes.recover(p, c.find_brief(p, tid), self.repo, args)  # no PolicyError: a dormant lane is recovered
+        self.assertTrue(resume.call_args.kwargs["recover"]["agent_stopped"],
+                        "the 6 h silence is the stop: no TaskStop is needed first")
+
+    def test_a_live_lane_with_a_commit_inside_the_window_is_still_refused(self):  # T-9619 (b)
+        from sampo import lanes as slanes
+        tid, _ = self.silent_lane(hours=7)
+        p = c.find_project(self.repo)
+        path = c.find_brief(p, tid).meta["lane"]
+        when = c.iso(time.time() - 3600)  # the lane's one new commit, an hour old
+        env = {**os.environ, "GIT_AUTHOR_DATE": when, "GIT_COMMITTER_DATE": when}
+        with open(os.path.join(path, "e.py"), "w") as f:
+            f.write("z = 3\n")
+        subprocess.run(["git", "-C", path, "add", "-A"], check=True)
+        subprocess.run(["git", "-C", path, "commit", "-qm", "more"], check=True, env=env)
+        briefs = c.load_briefs(p)
+        self.assertNotIn(tid, slanes._slots(p, briefs)[2], "a commit inside 6 h: not dormant")
+        args = SimpleNamespace(agent_stopped=False, force=None, json=False)
+        with mock.patch.object(slanes, "resume", return_value=None) as resume:
+            with self.assertRaises(c.PolicyError):
+                slanes.recover(p, c.find_brief(p, tid), self.repo, args)
+        resume.assert_not_called()
 
 
 class RecoverAfterStop(ForemanTestCase):

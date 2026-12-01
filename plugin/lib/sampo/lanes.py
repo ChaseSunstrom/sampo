@@ -1614,8 +1614,9 @@ def _stalled(p, briefs, limit):
     return out
 
 
-def _newest(path, git):
-    """The newest file change (tracked or untracked, not ignored) or commit in a lane, as an epoch.
+def _newest(path, git, nots=None):
+    """The newest file change (tracked or untracked, not ignored) or commit in a lane, as an epoch. `nots` (T-9619): the
+    commits that are not the lane's own (main's head, its cuts): then only its own commits count, not the base it sits on.
     T-5789: `git status` names what differs from HEAD (git's own index stat cache, in C), so only those files are
     stat'd: an edit to a tracked file, a new untracked file, a rename. A clean tracked file has no newer mtime that
     matters (its content is its commit's). The worktree's .git file (written once, when the lane was made) carries a
@@ -1643,7 +1644,7 @@ def _newest(path, git):
             newest = max(newest, dot.st_mtime)
     except OSError:
         pass
-    last = git(path, "log", "-1", "--format=%ct")
+    last = git(path, "log", "-1", "--format=%ct", "HEAD", *(["--not", *nots] if nots else []))
     if last.returncode:
         return float("inf")
     return max(newest, float(last.stdout.strip() or 0))
@@ -2250,7 +2251,8 @@ def stop_causes(p, briefs=None, fresh=False):
             out[tid] = ("changes_asked", "")
         elif state == "alive" and not ended:
             idle = stalled(p, all_briefs if fresh else None) if idle is None else idle
-            if tid in idle:
+            # T-9619: the lane list's DORMANT reading (_stalled_ids, one predicate for the label and recover) is a stall too
+            if tid in idle or tid in _stalled_ids(p, [b]):
                 out[tid] = ("stalled", "")
         else:  # the process ended (T-2362): commits ahead of main on a clean tree wait on a merge, however fresh;
             # finished_lanes' 30 quiet minutes are for a builder that may still be at work, which an ended one isn't
@@ -2594,6 +2596,9 @@ def recover(p, b, main, args):
     if cause == "usage_limit":
         raise c.PolicyError(f"{b.id} stopped at the usage limit: {recovery_text(cause, b.id, detail)}")
     agent_stopped = bool(getattr(args, "agent_stopped", False))
+    # T-9619: a lane silent STALL_QUIET_H h (the lane list's DORMANT reading) has no agent writing in it: no TaskStop first
+    dormant = cause == "stalled" and b.id in _stalled_ids(p, [b])
+    agent_stopped = agent_stopped or dormant
     if cause == "stalled" and not agent_stopped:
         raise c.PolicyError(f"{b.id} is stalled with a live process: {recovery_text(cause, b.id)}. Resuming a lane its "
                             f"agent may still be writing in would race it")
@@ -6346,6 +6351,10 @@ def _stalled_ids(p, live):
                     continue
                 last = _git(lane, "log", "-1", "--format=%ct", "HEAD", "--not", main_head, timeout=10).stdout.strip()
                 if last and now - float(last) < STALL_QUIET_H * 3600:
+                    continue
+                # T-9619: a file edited in the lane counts as work too (a builder mid-edit is not silent); a git that
+                # fails reads as inf, so the lane stays working
+                if _newest(lane, functools.partial(_git, timeout=10), [main_head, *c.lane_bases(x)]) > now - STALL_QUIET_H * 3600:
                     continue
             out.add(x.id)
         except (ValueError, OSError, TypeError):
