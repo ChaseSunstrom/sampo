@@ -28,7 +28,8 @@ class Merged(LandCase):
         """n lanes each with one commit, audited and reported: what a finished lane's close needs (`bare`: lane
         numbers whose builder never reported, so their briefs hold no close fields; `per`: lane number -> lane()
         keywords)."""
-        ids = [self.lane(i, f"f{i}.txt", when=OLD, **((per or {}).get(i) or {})) for i in range(1, n + 1)]
+        ids = [self.lane(i, f"f{i}.txt", when=OLD, bare=i in bare, **((per or {}).get(i) or {}))  # T-9061: no close line
+               for i in range(1, n + 1)]
         self.audited(*ids)
         for i, tid in enumerate(ids, 1):
             if i not in bare:
@@ -185,6 +186,23 @@ class Merged(LandCase):
             self.assertIn("land --merged: left active", self.brief(tid).section("Log"), tid)
         self.assertTrue(os.path.exists(os.path.join(self.tmp, "lane2", "wip.txt")), "nothing was discarded")
         self.assertNotIn(okay, r.stdout.split("left")[-1])
+
+    def test_none_left_open_after_a_land_of_lanes_accepted_under_the_close_rule(self):  # T-9061
+        ids = [self.lane(n, f"f{n}.txt", when=OLD, reviewed=False, bare=n == 3) for n in (1, 2, 3)]
+        for n in (1, 2):
+            self.returned(ids[n - 1], f"Lane {n}")  # its report's CHANGELOG line: its close can take it
+        for tid in ids:  # lane 3's builder never reported: no CHANGELOG line, so its close would be refused
+            self.fm("lane", "accept", tid, "--audit", "intent", "read the diff", "no findings",
+                    env={"FOREMAN_NO_BACKGROUND": "1"}, check=False)
+        r = self.land()
+        self.assertTrue(self.done(ids[0]) and self.done(ids[1]), r.stdout + r.stderr)
+        merged = subprocess.run(["git", "-C", self.repo, "merge-base", "--is-ancestor", "foreman/lane3", "HEAD"],
+                                capture_output=True).returncode == 0
+        self.assertFalse(merged, "the lane its close would refuse is not merged: " + r.stdout + r.stderr)
+        self.assertFalse(self.done(ids[2]))
+        with self.in_project():
+            on, left, _ = train._merged_lanes(c.find_project(self.repo), self.repo)
+        self.assertEqual((on, left), ([], []), "no merged lane is left open")
 
     def test_merged_closes_a_lane_whose_only_leftover_is_its_own_andon_note(self):  # T-7411
         ids = self.lanes_ready(2)

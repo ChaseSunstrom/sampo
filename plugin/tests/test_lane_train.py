@@ -49,9 +49,10 @@ class TrainCase(ForemanTestCase):
         self.unreviewed_ids.discard(tid)
         return tip
 
-    def lane(self, n, name, text=None, ac="true", when=None, tier="S", reviewed=True):
+    def lane(self, n, name, text=None, ac="true", when=None, tier="S", reviewed=True, bare=False):
         """A lane worktree with a task and one commit writing `name` (dated `when`, else now); its task id. T-5968: it is
-        accepted at that commit unless `reviewed=False` (the review hold's own tests)."""
+        accepted at that commit unless `reviewed=False` (the review hold's own tests). T-9061: its subject names the task
+        as a builder's does, so its close line is derived; `bare=True` keeps the plain 'lane N' subject (no close line)."""
         path = os.path.join(self.tmp, f"lane{n}")
         subprocess.run(["git", "-C", self.repo, "worktree", "add", "-q", "-b", f"foreman/lane{n}", path], check=True)
         plan = (["--interpretation", "Reading 1: the lane's change. Reading 2: none.",
@@ -65,7 +66,8 @@ class TrainCase(ForemanTestCase):
         with open(os.path.join(path, name), "w") as f:
             f.write(text or f"{n}\n")
         self.git("add", name, cwd=path)
-        subprocess.run(["git", "-C", path, "commit", "-qm", f"lane {n}"], check=True, capture_output=True,
+        subject = f"lane {n}" if bare else f"lane {n} ({tid})"  # T-9061: fm-builder's "<what> (<ID>)" subject
+        subprocess.run(["git", "-C", path, "commit", "-qm", subject], check=True, capture_output=True,
                        env=dict(os.environ, GIT_AUTHOR_DATE=when, GIT_COMMITTER_DATE=when) if when else None)
         if reviewed:
             self.stamp_accepted(tid, path)
@@ -3336,8 +3338,8 @@ class SelfResolve(TrainCase):
         self.git("add", "CHANGELOG.md")
         self.git("commit", "-qm", "changelog")
 
-    def lane(self, n, name, text=None, ac="true", when=None, tier="S", reviewed=True):
-        tid = super().lane(n, name, text=text, ac=ac, when=when, tier=tier, reviewed=reviewed)
+    def lane(self, n, name, text=None, ac="true", when=None, tier="S", reviewed=True, bare=False):
+        tid = super().lane(n, name, text=text, ac=ac, when=when, tier=tier, reviewed=reviewed, bare=bare)
         self.record_clean_run(tid)  # the land holds a lane with no passing affected run at its tip
         return tid
 

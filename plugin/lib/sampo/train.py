@@ -6328,7 +6328,11 @@ def _docs_file(name):
 
 def _docs_readable(path, base):
     """T-7957: whether the land can read a lane's commits for its docs impact (a lane folder, a base that is a commit id)."""
-    return bool(path and os.path.isdir(path) and re.fullmatch(r"[0-9a-f]{7,64}", base or ""))
+    if not (path and os.path.isdir(path) and re.fullmatch(r"[0-9a-f]{7,64}", base or "")):
+        return False
+    # T-9061: a base the lane's repo doesn't hold (gc'd, shallow) cannot be read: _drafts would print nothing
+    # T-9061 review: sampo's git runner, which drops GIT_* variables (a hook's GIT_DIR would answer for another repo)
+    return _git(path, "cat-file", "-e", f"{base}^{{commit}}").returncode == 0
 
 
 def _lands_drafts(gap, path, base):
@@ -7900,6 +7904,33 @@ def _accept_gaps(b, path, main, rows, counted=(), p=None, tier_out=None):
     return gaps + speed
 
 
+def _close_refusals(p, b, path, ptier=None):
+    """T-9061: what the close would refuse for the lane at `path` that the land cannot settle itself: each close line the
+    brief lacks (_close_gaps) that the land does not draft (_lands_drafts), and the brief-and-diff gates finish checks
+    before its runs (scope, children, self docs, file map, test-only plans, .fmproved proofs). A red→green proof is one
+    of them: the land cannot record it, so the lane must (sampo task prove). Read before anything is recorded or merged,
+    so a lane that could not close is never merged into the trunk. An open andon (the lane's ANDON.md) is a gap too: the
+    lane stopped to ask, so it cannot close until the andon is answered (the land itself keeps trunk's ANDON.md, _andon_off)."""
+    from sampo import cli, miss, triggers, grants
+    from sampo import docs as sdocs
+    base = b.meta.get("base") or ""
+    gaps = [g for g in _close_gaps(b, ptier) if not _lands_drafts(g, path, base)]
+    lb = c.lane_base(path, b)  # the lane's own start: its files are read from the lane, which the trunk has not got yet
+    names = c.task_diff(path, lb, "--name-only", "--no-renames") if lb else None
+    view = cli._own_view(p, b, lb, changed=set(names.splitlines()), landing=False) if names is not None else None
+    touches, _risky, _gone, _diff = cli._task_view(p, b)
+    gaps += cli._scope_gaps(p, b, touches) + cli._child_gaps(p, b) + cli._self_docs_gaps(p, b, view) \
+        + cli._file_map_gaps(p, b, view) + cli._tests_only_gaps(p, b, view) + cli._proved_gaps(p, b, view=view)
+    gaps += cli._kind_gaps(b, c.first_touch(p, b.id))  # the CLEAN lock and the RESEARCH decision: the brief and the hooks
+    if lb and c.owes_close_fields(ptier or c.ptier_now(b)[0], b.tier):  # docs drift, read from the lane (T-6026's base)
+        gaps += sdocs.task_docs(path, b.section("Docs impact"), lb)[0]
+    gaps += miss.safe_gaps(p, b) + triggers.safe_follow_gaps(p, b) + grants.safe_secret_gaps(p, b)
+    first = c.andon_first(path)  # T-9061 review: an open andon names itself as a gap, first line only
+    if first is not None:
+        gaps.append(f"an open andon in the lane's ANDON.md: {first[:160]} (answer it with sampo lane andon)")
+    return gaps
+
+
 SHAPE_WALL_S = 900  # T-4542: the repo-shape modules in a lane before its long check; past it, no verdict (the check runs them)
 
 
@@ -8233,9 +8264,10 @@ def accept(p, b, main, args):
     counted = _counted_lenses(b, path)  # T-5516: audits already on the brief for the lane's tree count, typed or not
     tier = {}  # T-5715: the process tier the lane's diff scored, filled by _accept_gaps
     gaps = _accept_gaps(b, path, main, rows, counted, p=p, tier_out=tier)
+    gaps += _close_refusals(p, b, path, tier.get("ptier") or None)  # T-9061: the land merges only a lane its close accepts
     if gaps:  # T-4487: refused before anything is recorded or started: the close would refuse the lane for these
         msg = (f"{b.id} not accepted, nothing recorded: the close would refuse this lane: {'; '.join(gaps)}. "
-               f"Accept again with the audits it names ({AUDIT_FORM}, one per lens)")
+               f"Accept again with the audits it names ({AUDIT_FORM}, one per lens) and the lines it names")
         c.log_gate_refused(p, "accept:gaps", task=b.id, where="accept", why=msg)
         if not rows and not counted:  # T-5516: nothing typed and nothing on the brief after the tip: a usage refusal
             raise cli.UsageError(msg)

@@ -12,6 +12,7 @@
 ### Everything else
 - test_draft_verify imports helpers so sampo is on the path; it was red alone on trunk and refused the ship (T-9173).
 - sampo batch splits an oversize batch by shared file, adds --drop to take one member back to the queue, and lane brief --ready no longer makes an oversize host (T-9058).
+- Lanes that the close would refuse are refused at accept, before the merge, so a merged lane always closes (T-9061).
 - The lane precheck's repo-shape run keeps a red run's output and reruns red classes on trunk's tree before refusing, the shape cull keeps a park when the base is red only on other classes, and a batch member dropped while batched stays dropped when its host closes (T-8440).
 - The census no longer flags eight skills (capture, coverage, debug-test, design-extract, directions, doctor, genesis, improve) as unreachable: each has a named path to it. improve is reached by a prompt word; the doctor names /sampo:doctor when a check fails (T-8345).
 - Lead context per turn cut further: the nine skill bodies over 2600 bytes split into a stub and references/procedure.md, and the SessionStart profile, repo-config note and routines count fit inside the start cap (T-6342).

@@ -3393,21 +3393,23 @@ def _done_only_gaps(p, b, args, ptier=None):
     return gaps + _child_gaps(p, b) + _kind_gaps(b, c.first_touch(p, b.id))
 
 
-def _self_docs_gaps(p, b):
+def _self_docs_gaps(p, b, view=None):
     """CLEAN T-0764: a close that touches fmcli.py or plugin/skills must leave Sampo's own docs naming real commands
-    and skills (fm doctor's self docs check), so the close is refused, not caught later."""
+    and skills (fm doctor's self docs check), so the close is refused, not caught later. view: the task's own change
+    as the caller read it (T-9061: accept reads the lane's files, not the main checkout's)."""
     from sampo import doctor
     base = c.lane_base(p.root, b) if c.git_root(p.root) else None  # T-7297: a lane that merged trunk: its own change only
     if not base or not any(f == "plugin/lib/sampo/cli.py" or f.startswith("plugin/skills/")
-                           for f in _own_view(p, b, base).files):
+                           for f in (view or _own_view(p, b, base)).files):
         return []
     res = doctor.check_self_docs()
     return [f"self docs: {res.detail}"] if res.status == "FAIL" else []
 
 
-def _proved_gaps(p, b, then=()):
+def _proved_gaps(p, b, then=(), view=None):
     """T-2222: a close that changed a path the repo's .fmproved lists (globs, one a line, # comments) needs a red→green
-    proof whatever its type: scores, grades, money, auth, whatever the repo names. A FIX has its own gate."""
+    proof whatever its type: scores, grades, money, auth, whatever the repo names. A FIX has its own gate. view: see
+    _self_docs_gaps."""
     import fnmatch
     try:
         with open(os.path.join(p.root, ".fmproved"), encoding="utf-8") as f:
@@ -3415,7 +3417,7 @@ def _proved_gaps(p, b, then=()):
     except OSError:
         return []
     base = c.lane_base(p.root, b) if globs and b.type != "FIX" and c.git_root(p.root) else None  # T-7297
-    mine = _own_view(p, b, base).files if base else []  # T-4635: the task's own change, not base..tree
+    mine = (view or _own_view(p, b, base)).files if base else []  # T-4635: the task's own change, not base..tree
     mine = sorted(set(mine) - set(_theirs(p, b, mine)))  # T-2791: other lanes' merges aren't this task's change
     hit = sorted(x for x in mine if any(fnmatch.fnmatch(x, g) for g in globs))
     gap = b.proof_gap(then=then, force=True) if hit else None
@@ -3423,15 +3425,16 @@ def _proved_gaps(p, b, then=()):
             f".fmproved: {gap}"] if gap else []
 
 
-def _file_map_gaps(p, b):
-    """T-1179: a close that adds a plugin/<entry> MASTER.md's file map doesn't list is refused, not left for release-check."""
+def _file_map_gaps(p, b, view=None):
+    """T-1179: a close that adds a plugin/<entry> MASTER.md's file map doesn't list is refused, not left for release-check.
+    view: see _self_docs_gaps."""
     from sampo import doctor
     base = c.lane_base(p.root, b) if c.git_root(p.root) else None  # T-7297: a lane that merged trunk: its own change only
     master = os.path.join(p.root, "MASTER.md")
     if not base or not os.path.exists(master):
         return []
     # T-4635: the task's own change, not base..tree; a path prefix, not a list
-    entries = {"/".join(f.split("/")[:2]) for f in _own_view(p, b, base).files if f.startswith("plugin/")}  # not a list: a path prefix
+    entries = {"/".join(f.split("/")[:2]) for f in (view or _own_view(p, b, base)).files if f.startswith("plugin/")}  # not a list: a path prefix
     if not entries:
         return []
     res = doctor.check_file_map(p.root, master)
@@ -3441,10 +3444,11 @@ def _file_map_gaps(p, b):
     return [f"file map: add a docs/map shard row (full entry) and a MASTER.md index line for {', '.join(new)}"] if new else []
 
 
-def _tests_only_gaps(p, b):
+def _tests_only_gaps(p, b, view=None):
     """T-4712: the plan gate let a one-way word through because the plan looked test-only (meta tests_only, written at
     focus); a close whose own change holds a file outside the tests asks for the cold rival read the gate would have
-    asked at plan time, once: sampo second rival sets rival_at and the close passes. A change of test files alone closes."""
+    asked at plan time, once: sampo second rival sets rival_at and the close passes. A change of test files alone closes.
+    view: see _self_docs_gaps."""
     verb = b.meta.get("tests_only")
     if not verb or b.meta.get("rival_at") or os.environ.get("FOREMAN_NO_RIVAL", "0") not in ("", "0"):
         return []
@@ -3452,7 +3456,7 @@ def _tests_only_gaps(p, b):
     if not base:  # fail closed: a claim the close can't check is not one it may wave through
         return [f"its plan was let through as test-only despite the one-way word {verb!r}, but the close could not read "
                 f"what it changed (no git root or start point): a cold rival read first (sampo second rival {b.id})"]
-    mine = [f for f in _own_view(p, b, base).files if not f.startswith(c.MIRROR_DIRS)]  # T-4635: its own change
+    mine = [f for f in (view or _own_view(p, b, base)).files if not f.startswith(c.MIRROR_DIRS)]  # T-4635: its own change
     theirs = set(_theirs(p, b, mine)) if mine else set()  # T-2791: other lanes' merges aren't this task's change; one read
     outside = sorted(f for f in mine if f not in theirs and not c.TESTISH.search(f))
     if not outside:

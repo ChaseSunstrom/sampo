@@ -44,10 +44,11 @@ class LandCase(TrainCase):
         self.git("add", "CHANGELOG.md")
         self.git("commit", "-qm", "changelog")
 
-    def lane(self, n, name, text=None, ac="true", when=None, tier="S", checked=True, reviewed=True):
+    def lane(self, n, name, text=None, ac="true", when=None, tier="S", checked=True, reviewed=True, bare=False):
         """T-4767: a lane the land trains: the land holds one with no passing affected run at its tip, so each lane
-        carries a clean one (the repo-shape classes held, run just now) unless `checked=False` (the hold's own tests)."""
-        tid = super().lane(n, name, text=text, ac=ac, when=when, tier=tier, reviewed=reviewed)
+        carries a clean one (the repo-shape classes held, run just now) unless `checked=False` (the hold's own tests).
+        T-9061: `bare` (see TrainCase.lane): a lane whose close line is not derived."""
+        tid = super().lane(n, name, text=text, ac=ac, when=when, tier=tier, reviewed=reviewed, bare=bare)
         if checked:
             self.record_clean_run(tid)
         return tid
@@ -217,7 +218,7 @@ class CloseFields(LandCase):
 
 class Land(LandCase):
     def test_land_trains_closes_each_from_its_brief_and_parks_the_rest(self):
-        a, b, d = self.lane(1, "a.txt", when=OLD), self.lane(2, "BREAK", when=OLD), self.lane(3, "d.txt", when=OLD)
+        a, b, d = self.lane(1, "a.txt", when=OLD), self.lane(2, "BREAK", when=OLD), self.lane(3, "d.txt", when=OLD, bare=True)
         self.audited(a, b, d)
         self.returned(a, "Lane one")
         self.returned(b, "Lane two")  # d's builder printed no close lines
@@ -2477,6 +2478,96 @@ class LaneFinishAllFiles(LandCase):  # T-4001: a lane's finish --commit commits 
         self.assertEqual(sorted(f for f in committed if f.endswith(".py")), sorted(before + after), r.stdout + r.stderr)
         status = subprocess.run(["git", "-C", path, "status", "--porcelain"], capture_output=True, text=True).stdout
         self.assertEqual(status.strip(), "", "no changed file of the task is left uncommitted")
+
+
+class CloseGatesAtAccept(LandCase):
+    """T-9061: a lane whose close would be refused is refused at accept, before anything is recorded, started or merged,
+    so a land merges only the lanes it can close. A gap the land drafts itself stays no refusal."""
+
+    AUDIT = ("--audit", "intent", "read the diff", "no findings")
+    NO_BACKGROUND = {"FOREMAN_NO_BACKGROUND": "1"}  # accept's land is not started in a background process here
+
+    def setUp(self):
+        super().setUp()
+        self.spawned = []
+        for name, ret in (("_spawn_check", (os.getpid(), os.path.join(self.tmp, "check.log"))),
+                          ("spawn_land", (4242, "land.log"))):
+            m = mock.patch.object(train, name, side_effect=lambda *a, _r=ret, **k: self.spawned.append(name) or _r)
+            m.start()
+            self.addCleanup(m.stop)
+        self.p = c.find_project(self.repo)
+
+    def accept(self, tid, *argv):
+        """The CLI's own parser and dispatch, in this process."""
+        out, err = io.StringIO(), io.StringIO()
+        here = os.getcwd()
+        os.chdir(self.repo)
+        try:
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                try:
+                    code = cli.main(["lane", "accept", tid, *argv])
+                except SystemExit as e:
+                    code = e.code
+        finally:
+            os.chdir(here)
+        return code or 0, out.getvalue() + err.getvalue()
+
+    def as_type(self, tid, kind):
+        b = c.find_brief(self.p, tid)
+        b.meta["type"] = kind
+        c.save_brief(self.p, b)
+
+    def audits(self, tid):
+        return [lens for lens, _, _ in c.find_brief(self.p, tid).audits()]
+
+    def test_close_gates_at_accept_refuses_a_performance_lane_with_no_numbers_and_records_nothing(self):
+        tid = self.lane(1, "f1.txt", when=OLD, reviewed=False)
+        b = c.find_brief(self.p, tid)  # its CHANGELOG line is there; its numbers are not (a PERFORMANCE close needs them)
+        b.set_section(lanes.CLOSE_FIELDS, "**CHANGELOG:** Lane 1 lands with its measurement pending (" + tid + ").")
+        c.save_brief(self.p, b)
+        self.as_type(tid, "PERFORMANCE")
+        code, text = self.accept(tid, *self.AUDIT)
+        self.assertNotEqual(code, 0, text)
+        self.assertIn("numbers missing", text)
+        self.assertEqual(self.audits(tid), [], "refused before the audit is recorded")
+        self.assertEqual(train.first_ids(self.p), [], "not queued for the land")
+        self.assertEqual(self.spawned, [])
+
+    def test_close_gates_at_accept_refuses_a_lane_with_no_close_line_and_queues_nothing(self):
+        tid = self.lane(1, "f1.txt", when=OLD, reviewed=False, bare=True)  # its subject names no task, no report: no CHANGELOG
+        code, text = self.accept(tid, *self.AUDIT)
+        self.assertNotEqual(code, 0, text)
+        self.assertIn("the close would refuse this lane: no CHANGELOG line in its Close fields", text)
+        self.assertEqual(self.audits(tid), [], "refused before the audit is recorded")
+        self.assertEqual(train.first_ids(self.p), [], "not queued for the land")
+
+    def test_close_gates_at_accept_refuses_a_fix_with_no_red_green_proof_and_queues_nothing(self):  # T-9061: finish refuses it
+        tid = self.lane(1, "f1.txt", when=OLD, reviewed=False)
+        self.returned(tid, "Lane 1")  # its close lines are there; only the proof is missing
+        self.as_type(tid, "FIX")
+        code, text = self.accept(tid, *self.AUDIT)
+        self.assertNotEqual(code, 0, text)
+        self.assertIn("no red→green proof", text)
+        self.assertEqual(self.audits(tid), [], "refused before the audit is recorded")
+        self.assertEqual(train.first_ids(self.p), [], "not queued for the land")
+
+    def test_close_gates_at_accept_reads_the_lanes_own_files_for_fmproved(self):  # T-9061: the lane's change, not the trunk's
+        with open(os.path.join(self.repo, ".fmproved"), "w", encoding="utf-8") as f:
+            f.write("guard.py\n")  # a path the repo lists: a change to it needs a red→green proof whatever the type
+        tid = self.lane(1, "guard.py", when=OLD, reviewed=False)  # the file is on the lane only, not on trunk
+        self.returned(tid, "Lane 1")
+        code, text = self.accept(tid, *self.AUDIT)
+        self.assertNotEqual(code, 0, text)
+        self.assertIn(".fmproved", text)
+        self.assertEqual(train.first_ids(self.p), [], "not queued for the land")
+
+    def test_close_gates_at_accept_still_accepts_a_clean_lane_and_queues_it(self):  # the control
+        tid = self.lane(1, "f1.txt", when=OLD, reviewed=False)
+        self.returned(tid, "Lane 1")  # its builder's report: the CHANGELOG line and the close fields the close reads
+        code, text = self.accept(tid, *self.AUDIT)
+        self.assertEqual(code, 0, text)
+        self.assertEqual(self.audits(tid), ["intent"])
+
 
 if __name__ == "__main__":
     unittest.main()
