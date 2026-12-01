@@ -10333,7 +10333,8 @@ def _pm_judge(main, wt, sha, gone, code, out, owns=()):
         acode, aout = c.run_command(wt, again, c.load_scaled(900), niced=True, low=True, origin="verify") if again else (1, "")
         if again:
             _pm_ended_check(acode, aout, sha)  # T-6032: ended by a ship: not "red alone", no verdict
-        if again and acode == 124:  # T-6039: a timed-out alone run says nothing per class: neither red alone nor green
+        if again and _timed_out(acode, aout):  # T-6039: a timed-out alone run says nothing per class: neither red alone nor green
+            # (T-8300 review: a test that exits 124 itself is a red alone, not a timeout: only run_command's own line counts)
             raise _PmTimedOut(f"the alone rerun of {sha[:9]} timed out; no verdict on its classes", reds)
         if again and not acode:
             flaky, reach = reds, []
@@ -10352,7 +10353,7 @@ def _pm_judge(main, wt, sha, gone, code, out, owns=()):
                 if not gone or not _git(wt, "revert", "-m", "1", "--no-commit", "--no-edit", *reversed(gone)).returncode:
                     pcode, pout = c.run_command(wt, again, c.load_scaled(900), niced=True, low=True, origin="verify")
                     _pm_ended_check(pcode, pout, sha)  # T-6032: ended by a ship: not "named by no one", no verdict
-                    if pcode == 124:  # T-8300: a timed-out parent rerun names no class: no verdict, not "blamed on the merge"
+                    if _timed_out(pcode, pout):  # T-8300: a timed-out parent rerun names no class: no verdict, not "blamed on the merge"
                         raise _PmTimedOut(f"the first parent's alone rerun of {sha[:9]} timed out; no verdict on its classes", reds)
                     # T-3224: a class is inherited only when the parent names it failing; a parent run that
                     # names none ("no test matches" for a class the merge added, a crash) leaves the red this merge's.
@@ -11122,7 +11123,7 @@ def _pm_green_at(p, main, sha, reds=None, short=None, part=None, since=None, hea
                                if again else (1, ""))
                 if again:
                     _pm_ended_check(acode, aout, sha)  # T-6032: an ended rerun alone is no red alone: no short answer
-                if again and acode == 124:  # T-6039: a timed-out rerun is no red alone and no green: the whole suite decides
+                if again and _timed_out(acode, aout):  # T-6039: a timed-out rerun is no red alone and no green: the whole suite decides
                     since = None  # no partial plan (it may select nothing and go green): the full suite runs
                 elif not (again and not acode):
                     if reds is not None:

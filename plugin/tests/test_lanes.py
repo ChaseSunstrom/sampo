@@ -13717,3 +13717,9 @@ class PmJudgeTimeout(unittest.TestCase):  # T-6039: a timed-out alone-rerun is n
         self.assertEqual(len(self.runs), 2, "red alone, parent timed out: no class is named, so none is inherited or blamed")
         self.assertEqual(cm.exception.classes, ["test_x.Foo"])
 
+    def test_a_test_that_exits_124_itself_is_a_red_alone_not_a_timeout(self):  # T-8300 review: os._exit(124) in a test
+        reds, reach, flaky, inherited, unrelated, files = self.judge((124, self.FAILED_OUT))
+        self.assertEqual(len(self.runs), 2, "no run_command timeout line: a red alone, so the first parent is run")
+        self.assertEqual(inherited, ["test_x.Foo"], "the parent names the class failing: trunk's, not a verdict-less timeout")
+        self.assertEqual(reach, [])
+
