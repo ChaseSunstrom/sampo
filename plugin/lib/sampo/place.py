@@ -53,7 +53,7 @@ def candidates(p, text, type_=None, scope=()):
         if hit:
             out[verb] = (hit[0], hit[1], why.format(id=hit[0], title=_line(hit[1])))
     if "join" not in out:
-        paths = triggers.named_paths(text)
+        paths = [x for x in triggers.named_paths(text) if triggers._project(x)]  # T-7672: no scratch or state file names a scope
         best = []
         for b in c.load_briefs(p) if paths else ():
             if b.status not in c.OPEN or b.status in triggers._ASLEEP:

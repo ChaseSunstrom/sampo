@@ -42,6 +42,53 @@ def _alive(pid):
         return False
 
 
+class OursAndKillpgOther(unittest.TestCase):  # T-6225: the direct tests ours, killpg_other and kill_tree's refusal lacked
+    def test_ours_is_true_for_a_child_this_process_started_and_false_for_everything_else(self):
+        child = _sleeper()
+        try:
+            self.assertIs(killsafe.ours(child.pid), True)
+        finally:
+            child.kill()
+            child.wait()
+        for pid in (os.getppid(), 4242, mock.Mock(pid=4242), "4242", True, None, 0, 1):
+            with self.subTest(pid=pid):
+                self.assertIs(killsafe.ours(pid), False)
+
+    def test_killpg_other_signals_a_plain_int_and_nothing_else(self):
+        with mock.patch("os.killpg") as g:
+            self.assertIs(killsafe.killpg_other(4243, signal.SIGTERM), True)
+            g.assert_called_once_with(4243, signal.SIGTERM)
+            for pid in (mock.Mock(pid=4242), "4243", True, 0, 1, -1, None):
+                with self.subTest(pid=pid):
+                    self.assertIs(killsafe.killpg_other(pid, signal.SIGKILL), False)
+            self.assertEqual(g.call_count, 1, "only the plain int reached os.killpg")
+        # review: a checked record can still name this process or its own group; neither is another process's to signal
+        with mock.patch("os.killpg") as g, mock.patch("os.kill") as k:
+            self.assertIs(killsafe.killpg_other(os.getpid(), signal.SIGKILL), False)
+            self.assertIs(killsafe.killpg_other(os.getpgrp(), signal.SIGKILL), False)
+            self.assertIs(killsafe.kill_other(os.getpid(), signal.SIGKILL), False)
+            g.assert_not_called()
+            k.assert_not_called()
+
+    @unittest.skipUnless(HAS_PROC, "kill_tree finds a tree by walking /proc")
+    def test_kill_tree_refuses_a_pid_this_process_did_not_start(self):
+        """T-6184: a tree is walked from a pid this process started. The grandchild of a leader we started is not ours."""
+        from sampo import core
+        leader = subprocess.Popen([sys.executable, "-c", LEADER], start_new_session=True, stdin=subprocess.DEVNULL,
+                                  stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+        grandchild = None
+        try:
+            grandchild = int(leader.stdout.readline())
+            leader.wait(timeout=30)
+            self.assertIs(killsafe.ours(grandchild), False)
+            self.assertEqual(core.kill_tree(grandchild), 0)
+            self.assertTrue(_alive(grandchild), "kill_tree signalled a pid this process did not start")
+        finally:
+            leader.stdout.close()
+            if grandchild is not None and _alive(grandchild):
+                os.kill(grandchild, signal.SIGKILL)
+
+
 class KillsafeChildOnly(unittest.TestCase):
     def setUp(self):
         self._grandchild = None  # the real pid of a grandchild a test started, killed in tearDown if it is still alive

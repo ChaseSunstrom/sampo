@@ -381,6 +381,17 @@ def named_paths(text):
     return out
 
 
+_NOT_PROJECT = c.MIRROR_DIRS + (".fm-scratch/",)  # T-7672: Sampo's own mirror and a builder's git-ignored drafts
+
+
+def _project(path):
+    """False for a path with a state or scratch folder as any segment: a scope glob over those (.fm-scratch/**, or
+    **/.fm-scratch/**) owns no project file, and a capture naming one is no file of a task's scope (T-7672)."""
+    s = str(path).strip()
+    s = s[2:] if s.startswith("./") else s
+    return not any("/" + d in "/" + s + "/" for d in _NOT_PROJECT)
+
+
 def _scope_rank(path, scope):
     """None when no entry of a task's scope covers the file an item names (a bare file name matches a scope path ending
     in it), else (has a wildcard, minus its literal path segments) of the narrowest entry that does: an exact file
@@ -388,7 +399,7 @@ def _scope_rank(path, scope):
     best = None
     for s in scope if isinstance(scope, list) else ():
         s = str(s).strip()
-        if not s.strip("*/."):  # '**' or '.' covers everything: it owns nothing in particular
+        if not s.strip("*/.") or not _project(s):  # '**' or '.' covers everything: it owns nothing in particular
             continue
         if c.glob_match(path, s) or ("/" not in path and (s == path or s.endswith("/" + path))):
             parts = [x for x in s.split("/") if x]
@@ -551,10 +562,13 @@ def _in_lane(b):
 
 def _place(p, text, type_, source, scope=(), under=None, note=None):
     """('folded', id): the item nearly repeats an open task, of its type first (recall's near-match), and goes on its log.
-    ('appended', id): it names a file inside an open task's scope and goes on that task's follow-ups: the task in hand,
+    ('appended', id): it names a file inside an open task's scope, and shares a word with that task's title (T-6991), and
+    goes on that task's follow-ups: the task in hand,
     else the narrowest scope, then the same type, the one being worked, the oldest. Neither goes onto a deferred or
     blocked task, and an append skips a task that has a lane (_in_lane). (None, None): it needs a task of its own. The whole text is kept: a line holds it up to _TEXT_WIDTH,
     a file in the project folder the rest, linked from the line."""
+    from sampo import cli
+    from sampo import recall
     key, whole, short, long_ = _finding(text)
     hit = _near_host(p, text, type_, scope)
     if hit is not None:
@@ -563,12 +577,14 @@ def _place(p, text, type_, source, scope=(), under=None, note=None):
             hit.append_log(f"{note or f'folded in from a {source} capture'}: {short} (f-{key}){link}")
             c.save_brief(p, hit)
         return "folded", hit.id
-    paths = named_paths(text)
+    paths = [x for x in named_paths(text) if _project(x)]  # T-7672: a scratch or state file names no task's scope
     if not paths:
         return None, None
+    # T-6991: a scope match alone is not enough: the task's title must share a word with the item (a topic match)
+    q, _ = recall._title_tokens(cli._title(text))
     cands = []
     for b in c.load_briefs(p):
-        if b.status in c.OPEN and b.status not in _ASLEEP and not _in_lane(b):
+        if b.status in c.OPEN and b.status not in _ASLEEP and not _in_lane(b) and q & recall._title_tokens(b.title)[0]:
             ranks = [r for r in (_scope_rank(x, b.meta.get("scope")) for x in paths) if r is not None]
             if ranks:
                 cands.append((b, min(ranks)))

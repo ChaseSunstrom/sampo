@@ -6,6 +6,7 @@ from helpers import ForemanTestCase
 
 from sampo import core as c
 from sampo import eco
+from sampo import triggers
 
 
 class Triggers(ForemanTestCase):
@@ -116,6 +117,37 @@ class Triggers(ForemanTestCase):
         for _ in range(20):  # the last 20 closed ones decide
             self.fire("flaky", "done")
         self.assertEqual(self.fire("flaky").priority, "normal")
+
+
+class ScratchGlobNoMatch(ForemanTestCase):  # T-7672: a scratch or state glob in a scope never takes a capture
+    """A guard finding that names a scratch file (or a task whose scope is .fm-scratch/**) is no project file of that
+    task's: it files as a task of its own. A capture naming only project files is no match for a scratch glob either."""
+
+    def setUp(self):
+        super().setUp()
+        self.fm("init")
+        self.p = c.find_project(self.repo)
+        self.host = self.fm_json("task", "new", "Make the lane reset survive a red union proof", "--type", "FIX",
+                                 "--tier", "S", "--scope", ".fm-scratch/**")["id"]
+
+    def fold(self, text):
+        return triggers.fold(self.p, text, "FIX", "discovered", limit=False)
+
+    def test_scratch_glob_scope_does_not_take_a_capture_naming_project_files(self):
+        self.assertEqual(self.fold("FIX: plugin/lib/sampo/guard.py imports a name it never uses"), (None, None))
+        self.assertNotIn("(f-", c.find_brief(self.p, self.host).section("Follow-ups captured"))
+
+    def test_a_capture_naming_only_a_scratch_file_is_no_match_for_the_scratch_glob(self):
+        for text in ("FIX: the guard finding in .fm-scratch/briefs/T-0001.md is stale",
+                     "FIX: .sampo/state/x.json is out of date"):
+            with self.subTest(text=text):
+                self.assertEqual(self.fold(text), (None, None))
+        self.assertEqual(c.find_brief(self.p, self.host).section("Follow-ups captured").strip(), "")
+
+    def test_a_nested_scratch_path_or_glob_is_no_project_file_either(self):  # review: the filter was prefix-only
+        self.fm("task", "set", self.host, "scope+=**/.fm-scratch/**")
+        self.assertEqual(self.fold("FIX: plugin/.fm-scratch/briefs/T-0001.md is stale"), (None, None))
+        self.assertEqual(c.find_brief(self.p, self.host).section("Follow-ups captured").strip(), "")
 
 
 class TriggerHeldFixes(ForemanTestCase):

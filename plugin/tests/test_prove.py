@@ -1891,6 +1891,38 @@ class StateOverridden(ForemanTestCase):
             self.assertFalse(sprove.c.state_overridden())  # ... by no variable of the state's own
 
 
+class StartTreeListsTests(ForemanTestCase):
+    """T-7839: the start-tree copy a red-on-start proof runs in lists the task's new test files, so a test file the
+    task adds fails there by name (it was 0 test files: the red run had nothing to run). A new test file with a
+    TestCase class, under tests/ or named test_*.py, is brought over; the app's own start version stays."""
+    TEST = ("import unittest\n\n\nclass T(unittest.TestCase):\n    def test_new(self):\n"
+            "        self.assertEqual(open('app.txt').read().strip(), 'new')\n\n\n"
+            "if __name__ == '__main__':\n    unittest.main()\n")
+
+    def start(self, test_rel):
+        self.fm("init")
+        write(self.repo, {"app.txt": "old\n"})
+        subprocess.run(["git", "-C", self.repo, "add", "-A"], check=True)
+        subprocess.run(["git", "-C", self.repo, "commit", "-qm", "base"], check=True)
+        self.fm("task", "new", "Add the new feature", "--type", "FIX", "--tier", "S", "--ac", "ok :: true",
+                "--step", "s", "--focus")
+        write(self.repo, {"app.txt": "new\n", test_rel: self.TEST})
+        subprocess.run(["git", "-C", self.repo, "add", "-A"], check=True)
+        subprocess.run(["git", "-C", self.repo, "commit", "-qm", "fix"], check=True)
+
+    def test_a_new_test_file_under_tests_fails_on_the_start_tree_and_proves(self):
+        self.start("plugin/tests/test_new_feature.py")
+        r = self.fm("task", "prove", "T-0001", "--run", "python3 plugin/tests/test_new_feature.py", check=False)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("proved: fails without the change", r.stdout)
+
+    def test_a_new_test_file_named_test_star_proves_from_the_root(self):
+        self.start("test_new_feature.py")
+        r = self.fm("task", "prove", "T-0001", "--run", "python3 test_new_feature.py", check=False)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("proved: fails without the change", r.stdout)
+
+
 if __name__ == "__main__":
     import unittest
     unittest.main()

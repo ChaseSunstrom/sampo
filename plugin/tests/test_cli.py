@@ -189,6 +189,85 @@ class ParserOnce(unittest.TestCase):
             self.assertEqual(len(subs(cli._parser_for(["nxet"])).choices), len(full), "a typo gets the whole parser")
 
 
+class NewFilesOwnTask(ForemanTestCase):  # T-6991: --new files a task on every fold path, a file in an open task's scope too
+    """A discovered capture naming a file in an active task's scope folds onto that task's follow-ups; --new files a task
+    of its own instead. The control (no --new) still folds, so the test is about --new and not about the fold itself."""
+
+    def setUp(self):
+        super().setUp()
+        self.fm("init")
+        self.p = c.find_project(self.repo)
+        self.host = self.fm_json("task", "new", "Keep the train report in step with the gate", "--type", "FIX", "--tier",
+                                 "S", "--ac", "ok :: true", "--step", "s", "--scope", "plugin/lib/sampo/train.py",
+                                 "--focus")["id"]
+
+    def capture(self, *flags):
+        return self.fm("capture", "FIX: the gate report in plugin/lib/sampo/train.py prints an empty line", *flags,
+                       "--source", "discovered").stdout
+
+    def test_every_fold_path_is_skipped_by_new(self):
+        before = len(c.load_briefs(self.p))
+        out = self.capture("--new")
+        self.assertIn("Captured as", out)
+        self.assertNotIn(f"appended to {self.host}", out)
+        self.assertEqual(len(c.load_briefs(self.p)), before + 1, "a task of its own")
+        self.assertEqual(c.find_brief(self.p, self.host).section("Follow-ups captured").strip(), "")
+
+    def test_the_fold_still_takes_the_same_words_without_new(self):
+        self.assertIn(f"appended to {self.host}", self.capture())
+
+
+class NewSkipsScopeFold(ForemanTestCase):  # T-7019: --new never appends to a planned task's follow-ups by its scope
+    def setUp(self):
+        super().setUp()
+        self.fm("init")
+        self.p = c.find_project(self.repo)
+        self.host = self.fm_json("task", "new", "Keep the train report in step with the gate", "--type", "FIX", "--tier",
+                                 "S", "--ac", "ok :: true", "--step", "s", "--scope", "plugin/lib/sampo/train.py")["id"]
+
+    def test_a_planned_host_keeps_its_follow_ups_when_new_names_its_file(self):
+        before = len(c.load_briefs(self.p))
+        out = self.fm("capture", "FIX: a pilot-cap fix in plugin/lib/sampo/train.py was lost", "--new",
+                      "--source", "discovered").stdout
+        self.assertIn("Captured as", out)
+        self.assertEqual(len(c.load_briefs(self.p)), before + 1)
+        self.assertEqual(c.find_brief(self.p, self.host).section("Follow-ups captured").strip(), "")
+
+    def test_without_new_the_same_capture_is_appended_to_the_planned_host(self):
+        out = self.fm("capture", "FIX: a pilot-cap fix in plugin/lib/sampo/train.py was lost",
+                      "--source", "discovered").stdout
+        self.assertIn(f"appended to {self.host}", out)
+
+
+class NewSkipsLaneFoldAndScope(ForemanTestCase):  # T-7564: --new skips the lane fold and the scope fold; the refusal names it
+    def setUp(self):
+        super().setUp()
+        self.fm("init")
+        self.p = c.find_project(self.repo)
+        self.fm("task", "new", "Lane work", "--type", "FEATURE", "--tier", "S", "--ac", "ok :: true", "--step", "s")
+        self.path = json.loads(self.fm("lane", "new", "T-0001", "--json").stdout)["path"]
+        with open(os.path.join(self.path, "shared.py"), "w") as f:
+            f.write("x = 1\n")
+        subprocess.run(["git", "-C", self.path, "add", "shared.py"], check=True)
+        subprocess.run(["git", "-C", self.path, "commit", "-qm", "lane change"], check=True)
+
+    def test_new_files_a_task_and_is_not_folded_into_the_open_lane_or_its_scope(self):
+        before = len(c.load_briefs(self.p))
+        out = self.fm("capture", "FIX: T-0001 reads the cap in shared.py before the config is loaded", "--new",
+                      "--source", "discovered").stdout
+        self.assertIn("Captured as", out)
+        self.assertNotIn("folded into", out)
+        self.assertNotIn("appended to", out)
+        self.assertEqual(len(c.load_briefs(self.p)), before + 1)
+        self.assertEqual(c.find_brief(self.p, "T-0001").section("Follow-ups captured").strip(), "")
+
+    def test_the_lane_fold_refusal_without_new_names_the_way_out(self):
+        out = self.fm("capture", "FIX: T-0001 reads the cap in shared.py before the config is loaded",
+                      "--source", "discovered").stdout
+        self.assertIn("folded into T-0001's next round", out)
+        self.assertIn("--new files a task instead", out)
+
+
 class CaptureAndIntake(ForemanTestCase):
     def test_a_missing_file_argument_is_a_usage_error(self):
         # T-1189: fm intake --file on a path that isn't there printed a Python traceback

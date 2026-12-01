@@ -1,9 +1,10 @@
 """T-5900: the one place Sampo signals a process. Imports os, signal and subprocess (the last to record every Popen).
 
 kill(-1, SIGKILL) is every process of the user, kill(0, ...) is our own group, killpg(1, ...) is kill(-1, ...), and a
-Mock's pid converts to 1: on 2026-11-22 a test's mocked Popen sent exactly that and killed everything three times. Both
-helpers return False without signalling unless `type(pid) is int and pid > 1` (a bool, a str, None and a Mock are not
-plain ints), and True once the signal was sent. T-6095: `kill` and `killpg` also refuse a plain int that this process did
+Mock's pid converts to 1: on 2026-11-22 a test's mocked Popen sent exactly that and killed everything three times. The four
+helpers (kill, killpg, kill_other, killpg_other) return False without signalling unless `type(pid) is int and pid > 1` (a
+bool, a str, None and a Mock are not plain ints), and True once the signal was sent. T-6095: `kill` and `killpg` also
+refuse a plain int that this process did
 not start: a pid is ours when it is this process, a pid this process's real subprocess.Popen started (recorded when the
 Popen is constructed, so a group kill after its leader was reaped still reaches the group), or a live child of this
 process (its /proc/<pid>/stat ppid is our pid). This process itself is refused too, except for a stop of itself (Ctrl-Z,
@@ -113,19 +114,22 @@ def kill(pid, sig):
     return True
 
 
+def _other(send, pid, sig):
+    """The shared body of kill_other and killpg_other: a plain int above 1 that is neither this process nor its own group
+    (a checked record can still name either; neither is another process's to signal)."""
+    if not safe(pid) or pid in (os.getpid(), os.getpgrp()):
+        return False
+    send(pid, sig)
+    return True
+
+
 def kill_other(pid, sig):
     """os.kill(pid, sig) for a plain int pid above 1 that another process started, when the caller has checked the record
     it came from; False, nothing sent, for any other value. Raises what os.kill raises."""
-    if not safe(pid):
-        return False
-    os.kill(pid, sig)
-    return True
+    return _other(os.kill, pid, sig)  # os.kill looked up at call time, so a test's mock.patch still takes it
 
 
 def killpg_other(pid, sig):
     """os.killpg(pid, sig): kill_other for a process group (T-6184: a session's runner leads its own group, and `fm pause
     --now` runs in another process, so the group is no child of this one). Same plain-int rule, same checked record."""
-    if not safe(pid):
-        return False
-    os.killpg(pid, sig)
-    return True
+    return _other(os.killpg, pid, sig)
