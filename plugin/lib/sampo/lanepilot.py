@@ -436,7 +436,48 @@ def _state(main, b):
     """(lane commit, lane content id) now (T-5706). core.worktree_id does not move on a commit that adds no content, so
     the commit is read too; an edit moves the content id and leaves the commit alone."""
     lane = b.meta.get("lane") or ""
-    return train._lane_tip(main, b), (c.worktree_id(lane) if lane and os.path.isdir(lane) else "")
+    tip = train._lane_tip(main, b)
+    if not (lane and os.path.isdir(lane)):
+        return tip, ""
+    wid = c.worktree_id(lane)
+    if wid is None:  # T-6846: one unreadable read (a failed or timed-out git call) is read once more, not taken as a move
+        wid = c.worktree_id(lane)
+    return tip, wid
+
+
+def _moved(before, now):
+    """T-6326: a tip compare that sees the same tip is no move when both content ids are unreadable (None: a stale read,
+    _state reads each once more first). A content id readable on one read only, or readable and changed, is a move: an
+    edit that cannot be ruled out must not be accepted unreviewed (the refusal costs one rerun). A lane whose worktree
+    vanished ("") is a changed id, not an unreadable one."""
+    if before[0] != now[0]:
+        return True
+    if before[1] is None and now[1] is None:
+        return False
+    return before[1] != now[1]
+
+
+def _moved_why(lane, before, now):
+    """T-6846: the reason a review whose lane moved under it gives. 11 of 25 refusals named the same commit twice: a move
+    on one commit (T-6186, T-6326) says the worktree changed and names the paths (or says its content id was unreadable),
+    so the reason never reads "X, now X" and the writer can be found; a commit move names both commits."""
+    if before[0] != now[0]:
+        why = (f"tip moved during review (lane was at {before[0][:12] or 'no commit'}, now "
+               f"{now[0][:12] or 'no commit'})")
+    elif before[1] is None or now[1] is None:
+        why = f"the lane's content id was unreadable during review (at {now[0][:12] or 'no commit'})"
+    elif not before[1] or not now[1]:
+        why = f"the lane's worktree was missing during review (at {now[0][:12] or 'no commit'})"
+    else:
+        why = f"its worktree changed during review (uncommitted edits at {now[0][:12] or 'no commit'})"
+        try:  # -z: core._git quotes no name, so -z only keeps a name with a quote, backslash or control character whole
+            r = _g(lane, "diff-tree", "-r", "-z", "--name-only", before[1], now[1], timeout=10, proc=True)
+            names = [repr(_plain(x)[:80]) for x in r.stdout.split("\0") if x.strip()] if r.returncode == 0 else []
+        except (OSError, subprocess.SubprocessError):
+            names = []  # a name is untrusted text: quoted (repr) and capped, so it reads as a file name, not as words
+        if names:
+            why += f"; changed: {', '.join(names[:5])}" + (f" (and {len(names) - 5} more)" if len(names) > 5 else "")
+    return why + "; nothing accepted, rerun the pilot"
 
 
 def review(p, tid, lenses, model, since="", note="", effort=""):
@@ -2649,9 +2690,8 @@ def pilot(p, tid, main):
             with c.lock(p.dir):
                 c.log_event(p, "pilot_unparsed", task=b.id, data={"lenses": unparsed, "parsed": len(verdicts)})
         now = _state(main, b)
-        if now != before:  # T-5706: a commit or an edit that landed while the reviewers read is not what they reviewed
-            moved = (f"tip moved during review (lane was at {before[0][:12] or 'no commit'}, now "
-                     f"{now[0][:12] or 'no commit'}); nothing accepted, rerun the pilot")
+        if _moved(before, now):  # T-5706: a commit or an edit that landed while the reviewers read is not what they reviewed
+            moved = _moved_why(b.meta.get("lane") or "", before, now)
             if fixes:  # T-7740: nobody read the new tip and no lens asked for changes: no stamp, no changes_asked (the
                 _unstamp(p, b, before[0], moved)  # ledger's rounds hold back a second fix; the next sweep reads the new tip)
             return done("exception", moved)

@@ -186,6 +186,7 @@ class Replay(PilotCase):
                 self.addCleanup(os.environ.pop, "STUB_NO_SCHEMA", None)
             if os.path.exists(auditrun._schema_cache()):
                 os.remove(auditrun._schema_cache())  # the probe's answer is per claude: asked again for each recording
+            auditrun._PROBE_FAILED[0] = 0.0  # an earlier test's failed probe would make schema_flag() skip this one's answer
             with self.subTest(reply=n):
                 verdicts, findings, why, _, _ = lanepilot.review(c.find_project(self.repo), self.tid, [expect["lens"]], "haiku")
                 self.assertEqual(verdicts, {expect["lens"]: expect["verdict"]})
@@ -211,7 +212,7 @@ class MidReview(PilotCase):
         self.addCleanup(os.environ.pop, "STUB_RUN", None)
         r = self.pilot()
         self.assertEqual(r["outcome"], "exception", r)
-        self.assertIn("tip moved during review", r["reason"])
+        self.assertIn("worktree changed during review", r["reason"])  # T-6186: the tip did not move, the worktree did
         self.assertFalse(self.accepted())
 
 
@@ -3806,3 +3807,69 @@ class IntentReadsSteers(PilotCase):
         x.set_section("Raw request", "> the same ask, with one more line of detail")
         c.save_brief(p, x)
         self.assertNotIn("abc123", self.spent())
+
+
+class TipMovedWords(PilotCase):  # T-6186 (in T-6846): a move on one commit says the worktree changed, and names paths
+    def test_an_edit_mid_review_says_the_worktree_changed_and_names_the_path(self):
+        lane = self.brief().meta["lane"]
+        tip = lanepilot._state(self.repo, self.brief())[0]
+        with open(os.path.join(self.tmp, "edit.txt"), "w") as f:
+            f.write("edited mid-review\n")
+        os.environ["STUB_RUN"] = json.dumps(["cp", os.path.join(self.tmp, "edit.txt"), os.path.join(lane, self.name)])
+        self.addCleanup(os.environ.pop, "STUB_RUN", None)
+        r = self.pilot()
+        self.assertEqual(r["outcome"], "exception", r)
+        self.assertIn(f"its worktree changed during review (uncommitted edits at {tip[:12]})", r["reason"])
+        self.assertIn("changed: 'f1.txt'", r["reason"])
+        self.assertNotIn("tip moved", r["reason"], "the tip did not move")
+
+    def test_a_commit_move_still_names_both_commits(self):
+        why = lanepilot._moved_why(self.brief().meta["lane"], ("a" * 40, "abc"), ("b" * 40, "def"))
+        self.assertIn(f"tip moved during review (lane was at {'a' * 12}, now {'b' * 12})", why)
+        self.assertNotIn("changed:", why)
+
+    def test_a_changed_name_comes_from_the_nul_split_list_and_is_quoted(self):  # -z: a quote or backslash stays whole
+        raw = 'we"ird\\name.txt\0plain.txt\0'
+        with mock.patch.object(lanepilot, "_g", return_value=mock.Mock(returncode=0, stdout=raw)):
+            why = lanepilot._moved_why(self.brief().meta["lane"], ("a" * 40, "abc"), ("a" * 40, "def"))
+        self.assertIn("changed: " + repr('we"ird\\name.txt') + ", 'plain.txt'", why)
+
+
+class SameSha(PilotCase):  # T-6326 (in T-6846): "tip moved X->X" never stops a review on a stale or unreadable read
+    def test_an_unreadable_content_id_says_so_and_never_names_one_sha_twice(self):
+        why = lanepilot._moved_why(self.brief().meta["lane"], ("a" * 40, "abc"), ("a" * 40, None))
+        self.assertIn("content id was unreadable", why)
+        self.assertNotIn("now " + "a" * 12, why)
+
+    def test_one_unreadable_read_is_read_once_more(self):
+        b = self.brief()
+        with mock.patch.object(c, "worktree_id", side_effect=[None, "abc"]) as w, \
+                mock.patch.object(train, "_lane_tip", return_value="t" * 40):
+            self.assertEqual(lanepilot._state(self.repo, b), ("t" * 40, "abc"))
+        self.assertEqual(w.call_count, 2)
+
+    def test_a_readable_id_is_read_once(self):
+        b = self.brief()
+        with mock.patch.object(c, "worktree_id", return_value="abc") as w, \
+                mock.patch.object(train, "_lane_tip", return_value="t" * 40):
+            self.assertEqual(lanepilot._state(self.repo, b), ("t" * 40, "abc"))
+        self.assertEqual(w.call_count, 1)
+
+
+class SameShaMoved(ForemanTestCase):  # T-6326 (in T-6846): a stale read stops nothing; a real edit or tip move still does
+    def test_the_same_tip_and_an_unreadable_id_on_both_reads_is_no_move(self):
+        self.assertFalse(lanepilot._moved(("a" * 40, None), ("a" * 40, None)))
+
+    def test_an_unreadable_id_on_one_read_only_is_a_move(self):  # an edit that cannot be ruled out is refused, not accepted
+        self.assertTrue(lanepilot._moved(("a" * 40, "w1"), ("a" * 40, None)))
+        self.assertTrue(lanepilot._moved(("a" * 40, None), ("a" * 40, "w1")))
+
+    def test_a_changed_content_id_or_tip_is_a_move(self):
+        self.assertTrue(lanepilot._moved(("a" * 40, "w1"), ("a" * 40, "w2")))
+        self.assertTrue(lanepilot._moved(("a" * 40, "w1"), ("b" * 40, "w1")))
+        self.assertTrue(lanepilot._moved(("a" * 40, None), ("b" * 40, None)))
+
+    def test_a_vanished_worktree_is_a_move_not_an_unreadable_id(self):  # None then "" (the lane dir gone) is no stale read
+        self.assertTrue(lanepilot._moved(("a" * 40, None), ("a" * 40, "")))
+        self.assertTrue(lanepilot._moved(("a" * 40, "w1"), ("a" * 40, "")))
+        self.assertFalse(lanepilot._moved(("a" * 40, ""), ("a" * 40, "")))
