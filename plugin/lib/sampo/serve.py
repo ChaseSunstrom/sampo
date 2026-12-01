@@ -491,7 +491,10 @@ PICK_SCAN_MAX, REPICK_S = 32, 300
 # T-8225: 4 held 293 of 421 planned tasks with 22-23 unlanded lanes (cli.py 8 holders, hooks.py 8, lanes.py 7, train.py 6,
 # core.py 5, 4 slots free and none filled); held counts at 4/8/16/32 were 293/220/156/156, and real merge-tree conflicts among
 # unlanded pairs on those files were 0 of 70 (hooks.py 1), so the limit is 16: past it the held count stops falling
+# T-9348: the same measure holds for mid-size files: lanepilot.py (176 KB, 61 planned tasks) and serve.py (178 KB, 27) held
+# one lane at a time, so SHARE_TIERS (largest size first) gives a file of 64 KB up to 256 KB up to 8 holders, 16 from 256 KB
 SHARE_BYTES, SHARE_LANES = 256 << 10, 16
+SHARE_TIERS = ((SHARE_BYTES, SHARE_LANES), (64 << 10, 8))
 FM_BIN = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(os.path.dirname(__file__)))), "bin", "fm")
 
 
@@ -760,20 +763,24 @@ class _Share:
 
 
 def _big_file(root, glob):
-    """T-8029: whether `glob` is a literal path (no glob character, no ..) to a regular file of at least SHARE_BYTES."""
+    """T-8029: the holder cap of `glob`, a literal path (no glob character, no ..) to a regular file: the SHARE_TIERS
+    holders its size allows (T-9348), or 0 when it is not shared (no such regular file, or under the smallest tier)."""
     lit = _literal(glob)
     if not lit or re.search(r"[*?\[{]", glob) or os.path.isabs(lit) or ".." in glob.split("/"):
-        return False
+        return 0
     try:
         st = os.stat(os.path.join(root, lit))
     except (OSError, ValueError):  # a NUL byte names no file
-        return False
-    return stat.S_ISREG(st.st_mode) and st.st_size >= SHARE_BYTES
+        return 0
+    if not stat.S_ISREG(st.st_mode):
+        return 0
+    return next((cap for least, cap in SHARE_TIERS if st.st_size >= least), 0)
 
 
 def _hold(w, files, pairs, hubs):
     """T-8029: one holder (a waiting lane's changed files, or a task's scope; None: unknown) joins the index `w`. A big
-    single file counts the holder in w's counts (up to SHARE_LANES holders share it); every other path joins the set."""
+    single file counts the holder in w's counts (up to its share cap of holders, T-9348, share it); every other path
+    joins the set."""
     lits, srt, counts, share = w
     if files is None:
         if "" not in lits:
@@ -810,11 +817,13 @@ def _in_lits(lits, srt, h):
 
 def _hits(waiting, glob):
     """T-7048: whether _overlap(glob, g) holds for some waiting path g. T-8029: a big single file is held only once
-    SHARE_LANES holders name it (its other holders are the paths that overlap it); a glob or folder conflicts with all."""
+    its share cap of holders (T-9348: SHARE_TIERS by size) name it (its other holders are the paths that overlap it);
+    a glob or folder conflicts with all."""
     lits, srt, counts, share = waiting
     h = _literal(glob)
-    if share is not None and share.big(glob):
-        return counts.get(h, 0) >= SHARE_LANES or _in_lits(lits, srt, h)
+    cap = share.big(glob) if share is not None else 0
+    if cap:
+        return counts.get(h, 0) >= cap or _in_lits(lits, srt, h)
     return _in_lits(lits, srt, h) or any(k.startswith(h) or h.startswith(k) for k in counts)
 
 
