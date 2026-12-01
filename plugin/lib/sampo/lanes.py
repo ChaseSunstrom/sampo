@@ -6123,6 +6123,7 @@ def cited_missing(p, root, base, b):
     text = "\n".join([b.title, *(b.section(n) for n in _BRIEF_SECTIONS)])
     names = [s.rstrip("/") for s in b.meta.get("scope") or [] if s.rstrip("/") and not re.search(r"[*?\[]", s)]
     names = list(dict.fromkeys(names + _CITED.findall(text)))
+    names = [n for n in names if n not in PER_LANE]  # T-9044: each lane's own note (at the lane root), never a repo file
     if not names:
         return [], []
     files = c._git(root, "ls-tree", "-r", "--name-only", base, timeout=10).splitlines()
@@ -9265,6 +9266,7 @@ def log_landed(p, tid, base, tip):
 
 
 ANDON = "ANDON.md"  # T-6950: a lane's stop-the-line note, at its root: never trunk's, so no merge carries one in
+PER_LANE = frozenset({ANDON})  # T-9044: files each lane writes for itself; a brief's mention of one is no missing repo file
 
 
 def andon_as(wt, ref):

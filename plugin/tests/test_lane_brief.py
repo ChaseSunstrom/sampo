@@ -1143,5 +1143,41 @@ class DirtyDepNotStacked(LandCase):
         self.assertNotIn(dep, sb.building, sb)
 
 
+class LaneFiles(ForemanTestCase):
+    """T-9044 (T-9585): ANDON.md is each lane's own note, so a brief naming it is no missing repo file."""
+
+    def test_T9044_per_lane_file_named_in_a_brief_is_no_missing_repo_file(self):
+        from types import SimpleNamespace
+        root = os.path.join(self.tmp, "main")
+        os.makedirs(os.path.join(root, "plugin"))
+        self.git(root, "init", "-q")
+        with open(os.path.join(root, "plugin", "a.py"), "w") as f:
+            f.write("x = 1\n")
+        self.git(root, "add", "-A")
+        self.git(root, "commit", "-qm", "base")
+        base = self.git(root, "rev-parse", "HEAD")
+        self.git(root, "checkout", "-q", "-b", "foreman/T-0002")  # an open task's unlanded commit adds ANDON.md (T-6626)
+        with open(os.path.join(root, "ANDON.md"), "w") as f:
+            f.write("note\n")
+        self.git(root, "add", "-A")
+        self.git(root, "commit", "-qm", "T-0002: add the andon note")
+        self.git(root, "checkout", "-q", "-")
+        owner = SimpleNamespace(id="T-0002", status="active")
+        own = SimpleNamespace(id="T-0001", title="Fix", meta={}, section=lambda n: "Read ANDON.md first, then a.py.")
+        with mock.patch.object(lanes.c, "load_briefs", return_value=[owner]), \
+                mock.patch.object(lanes, "_commit_owner", return_value=("T-0002", "foreman/T-0002")):
+            self.assertEqual(lanes.cited_missing(None, root, base, own), ([], []),
+                             "ANDON.md is each lane's own note, not a repo file an open task adds")
+        real = SimpleNamespace(title="Fix", meta={}, section=lambda n: "Edit plugin/missing_thing.py first.")
+        held, create = lanes.cited_missing(None, root, base, real)
+        self.assertTrue(held or create, "a real missing repo file is still named")
+        sub = SimpleNamespace(title="Fix", meta={}, section=lambda n: "Edit plugin/ANDON.md first.")  # T-9049 review
+        held, create = lanes.cited_missing(None, root, base, sub)
+        self.assertTrue(held or create, "a repo file under a folder named ANDON.md is a real file, not the lane's note")
+
+    def git(self, cwd, *a):
+        return subprocess.run(G + list(a), cwd=cwd, capture_output=True, text=True, check=True).stdout.strip()
+
+
 if __name__ == "__main__":
     unittest.main()
