@@ -24,6 +24,7 @@
 - a guessed (inferred) dependency holds a task only while that task is being worked or its lane is unmerged, so the queue runner fills its slots: 140 of 327 queued tasks held instead of 198 (T-8848).
 - Research: brainstorm note on Sampo's intelligence and quality, with its nine build tasks (T-8991..T-8999) (T-8878).
 - Build playbooks: the build index and its seven toolchain books are reached when a prompt is about a build or compile failure; the census stops flagging them as never used (T-8344).
+- The shot harness starts each session on its own settings: the installed mod stays off, /model and the other settings commands (/config, /plugin, ...) are refused when typed whole or split, and keys refuses control characters (delete and cursor keys) that could edit a typed command; --model is quoted (T-8269).
 - Sampo's own cache-tagged __pycache__ files count as regenerable caches (T-8971).
 - A background command whose PostToolUse payload is cut off keeps its typing stamp running, and a Stop no longer clears it; a broken payload is scanned, never parsed, so it reads no traceback (T-6753).
 - Research for T-2983: a world-model gate on exam tool calls (survives its held-out kill test as a pre-call warning) and a person-only ledger label (not yet testable: too few human reverts) (T-8462).

@@ -3,9 +3,11 @@ environment, where every later session would inherit it (T-0138: a leaked FOREMA
 Claude Code session at the demo state)."""
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import sys
+import tempfile
 import unittest
 
 from helpers import ForemanTestCase
@@ -70,9 +72,134 @@ class OneOff(unittest.TestCase):
         shot.answer_trust = lambda *a, **k: False
         js = '{"enabledPlugins": {"x@y": false}}'
         shot.start(argparse.Namespace(dir=".", cols=10, rows=5, model=None, settings=js))
-        self.assertTrue(seen[-1][-1].endswith(" --settings '" + js + "'"), seen[-1][-1])
+        self.assertIn(" --settings ", seen[-1][-1])
+        path = shlex.split(seen[-1][-1])[shlex.split(seen[-1][-1]).index("--settings") + 1]  # one argument, unquoted
+        with open(path) as f:
+            got = json.load(f)
+        self.assertEqual(got["enabledPlugins"], {"sampo-ui@sampo": False, "foreman-ui@foreman": False,
+                                                 "sampo-ui@foreman": False, "x@y": False})
+
+    def test_start_uses_its_own_settings_file_and_turns_the_installed_mod_off(self):
+        # T-3254: a /model typed in a shot rewrote ~/.claude/settings.json's model, and the installed foreman-ui stayed
+        # on, so --plugin-dir showed main's mod, not the worktree's: every start passes a settings file of its own
+        import argparse
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("shot_t3254", SHOT)
+        shot = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(shot)
+        seen = []
+        shot.tmux = lambda *args, check=True: seen.append(args)
+        shot.answer_trust = lambda *a, **k: False
         shot.start(argparse.Namespace(dir=".", cols=10, rows=5, model=None))
-        self.assertNotIn("--settings", seen[-1][-1])
+        cmd = seen[-1][-1]
+        self.assertIn(" --settings ", cmd, cmd)
+        # review (T-3254 intent): claude still merged the user's ~/.claude/settings.json beside --settings; a session
+        # loads only the project and local sources, so the user's file is never read
+        self.assertIn("--setting-sources project,local", cmd)
+        parts = shlex.split(cmd)
+        path = parts[parts.index("--settings") + 1]
+        self.assertNotEqual(os.path.realpath(path), os.path.realpath(os.path.expanduser("~/.claude/settings.json")))
+        with open(path) as f:  # the installs before T-2879 are foreman-ui@foreman and sampo-ui@foreman: off too
+            self.assertEqual(json.load(f), {"enabledPlugins": {"sampo-ui@sampo": False, "foreman-ui@foreman": False,
+                                                               "sampo-ui@foreman": False}})
+
+    def test_a_bad_settings_argument_fails_before_the_running_session_is_killed(self):  # review: kill came first
+        import argparse
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("shot_t3254b", SHOT)
+        shot = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(shot)
+        seen = []
+        shot.tmux = lambda *args, check=True: seen.append(args)
+        with self.assertRaises(ValueError):  # bad JSON, not a file
+            shot.start(argparse.Namespace(dir=".", cols=10, rows=5, model=None, settings="{"))
+        self.assertEqual(seen, [], "the session was killed before the error")
+
+    def test_a_settings_file_path_is_merged_like_its_json(self):  # review: claude --settings takes a path too
+        import argparse
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("shot_t3254f", SHOT)
+        shot = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(shot)
+        with tempfile.TemporaryDirectory() as d:
+            given = os.path.join(d, "extra.json")
+            with open(given, "w") as f:
+                json.dump({"enabledPlugins": {"x@y": False}}, f)
+            got = json.load(open(shot.settings_file(given)))
+        self.assertEqual(got["enabledPlugins"], {"sampo-ui@sampo": False, "foreman-ui@foreman": False,
+                                                 "sampo-ui@foreman": False, "x@y": False})
+
+    def test_a_model_name_with_shell_characters_stays_one_argument(self):  # review: --model was unquoted in the shell line
+        import argparse
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("shot_t3254m", SHOT)
+        shot = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(shot)
+        seen = []
+        shot.tmux = lambda *args, check=True: seen.append(args)
+        shot.answer_trust = lambda *a, **k: False
+        shot.start(argparse.Namespace(dir=".", cols=10, rows=5, model="haiku;touch x", settings=None))
+        parts = shlex.split(seen[-1][-1])
+        self.assertEqual(parts[parts.index("--model") + 1], "haiku;touch x")
+        self.assertNotIn("touch", parts)
+
+    def test_keys_refuses_model_because_it_rewrites_the_saved_default(self):
+        # T-3254: /model writes the default model into the user's settings; the shot harness never types it
+        import argparse
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("shot_t3254k", SHOT)
+        shot = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(shot)
+        seen = []
+        shot.tmux = lambda *args, check=True: seen.append(args)
+        with self.assertRaises(SystemExit) as cm:
+            shot.keys(argparse.Namespace(text="/model opus", enter=True))
+        self.assertIn("--model", str(cm.exception))
+        self.assertEqual(seen, [])
+        shot.keys(argparse.Namespace(text="/fm", enter=True))
+        self.assertTrue(seen)
+        for piece in ("/", "/m", "/mo", " /mo", "\x01/model opus"):  # review: a control character must not hide the command
+            with self.assertRaises(SystemExit, msg=piece):
+                shot.keys(argparse.Namespace(text=piece, enter=False))
+        for piece in ("/", "/m", "/mo", " /mo"):  # review: "/mo" then "del opus" types /model in two calls
+            with self.assertRaises(SystemExit, msg=piece):
+                shot.keys(argparse.Namespace(text=piece, enter=False))
+        shot.keys(argparse.Namespace(text="model of the plan", enter=False))  # plain words that are not the command
+        self.assertEqual(seen[-1][-1], "model of the plan")
+        for text in ("x\n/model opus", "x\x01/model opus", "/config", "/conf", "/theme dark", "/permissions", "/c\x01onfig"):
+            # review: a /model after a newline or control character passed; /config writes settings too
+            with self.assertRaises(SystemExit, msg=repr(text)):
+                shot.keys(argparse.Namespace(text=text, enter=True))
+        shot.keys(argparse.Namespace(text="/clear", enter=True))  # other commands still go through: the text, then Enter
+        self.assertEqual(seen[-2][-1], "/clear")
+        self.assertEqual(seen[-1][-1], "Enter")
+
+    def test_keys_refuses_a_settings_command_that_editing_keys_would_make(self):  # review: DEL and backspace edit the line
+        import argparse
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("shot_t8269k", SHOT)
+        shot = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(shot)
+        seen = []
+        shot.tmux = lambda *args, check=True: seen.append(args)
+        for text in ("/modelx\x7f", "/model \x08\x08", "/pluginx\x7f", "/plugin install a@b", "/plugin", "\x7f", "\x1b[A"):
+            with self.assertRaises(SystemExit, msg=repr(text)):  # an edit key, even alone, can change an earlier call's text
+                shot.keys(argparse.Namespace(text=text, enter=True))
+        self.assertEqual(seen, [])
+        shot.keys(argparse.Namespace(text="/modelx", enter=False))  # a typed prefix that is not the command: sent
+        shot.keys(argparse.Namespace(text="/plugins are a list", enter=False))  # not the command: still sent
+        self.assertEqual([c[-1] for c in seen], ["/modelx", "/plugins are a list"])
+
+    def test_a_caller_cannot_turn_the_installed_mod_back_on(self):  # review: enabledPlugins from --settings won
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("shot_t3254o", SHOT)
+        shot = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(shot)
+        path = shot.settings_file('{"enabledPlugins": {"sampo-ui@sampo": true}}')
+        with open(path) as f:
+            plugins = json.load(f)["enabledPlugins"]
+        self.assertFalse(plugins["sampo-ui@sampo"])
+        self.assertFalse(plugins["foreman-ui@foreman"])
 
     def test_only_foreman_turns_off_every_other_plugin(self):
         import importlib.util

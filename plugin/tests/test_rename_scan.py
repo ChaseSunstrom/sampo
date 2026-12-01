@@ -292,6 +292,8 @@ OLD_NS_ALLOWED = {
     "plugin/tests/test_hooks.py": "old-id reader cases (a foreman:fm-builder start, a typed /foreman:next)",
     "plugin/tests/test_setup.py": "old-id reader cases (an install record install.sh leaves to move itself)",
     "mods/sampo-ui/tests/foreman-ui.test.tsx": "the mod's old-id reader cases",
+    "mods/sampo-ui/tools/shot.py": "T-3254: the harness's own settings turn the installed mod off under the ids installs had (an install not yet migrated is still foreman-ui@foreman)",
+    "plugin/tests/test_shot.py": "the shot harness's settings cases (the old ids it switches off)",
 }
 
 

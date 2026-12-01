@@ -42,7 +42,6 @@ def tmux(*args, check=True):
 
 
 def start(a, cmd=None):
-    tmux("kill-session", "-t", SESSION, check=False)
     # T-0995: on the user's own state a one-off: the drive never pushes it into their queue (it once planned three tasks
     # and took the focus). T-1013: on a state of its own (the demo recorder) it is that state's working session
     own = os.environ.get("FOREMAN_STATE")
@@ -53,13 +52,41 @@ def start(a, cmd=None):
         env += ["-e", f"FOREMAN_FM={stub_fm(a.view)}"]
     elif getattr(a, "fm", None):  # T-4008: the demo recorder's view from its own checkout's Sampo, not the installed one
         env += ["-e", f"FOREMAN_FM={a.fm}"]
-    # T-2055: settings = a JSON string for --settings (the demo recorder turns off every non-Sampo plugin with it)
+    # T-3254: the session gets its own settings file, never the user's: the installed foreman-ui is off, so --plugin-dir
+    # shows this checkout's mod. T-2055: a settings JSON given by the caller (the demo recorder) is merged into it.
+    # the settings are built before the old session is killed, so a bad --settings leaves the running session alone
+    claude = f"claude --plugin-dir {shlex.quote(MOD)}" + (f" --model {shlex.quote(a.model)}" if getattr(a, "model", None) else "")
+    if cmd is None:
+        # review (T-3254 intent): --settings alone still merged the user's ~/.claude/settings.json; load only the
+        # project and local sources, so the user's file is never read by a shot session
+        claude += " --setting-sources project,local"
+        claude += f" --settings {shlex.quote(settings_file(getattr(a, 'settings', None)))}"
+    tmux("kill-session", "-t", SESSION, check=False)
     tmux("new-session", "-d", "-s", SESSION, "-x", str(a.cols), "-y", str(a.rows), "-c", os.path.abspath(a.dir), *env,
-         cmd or f"claude --plugin-dir {MOD}" + (f" --model {a.model}" if getattr(a, "model", None) else "")
-         + (f" --settings {shlex.quote(a.settings)}" if getattr(a, "settings", None) else ""))
+         cmd or claude)
     print(f"started {SESSION} ({a.cols}x{a.rows}) in {a.dir}")
     if cmd is None and answer_trust(a.dir):
         print("answered Claude Code's folder-trust prompt (a folder Sampo made)")
+
+
+def settings_file(given=None):
+    """T-3254: a settings file of the harness's own (a temp folder), for claude --settings: the installed mod is off
+    under both its names (sampo-ui@sampo, and foreman-ui@foreman for an install not yet migrated); --plugin-dir shows
+    this checkout's mod. The caller's settings (T-2055: JSON, or a path to a JSON file) are merged in, except that
+    the installed mod's entries stay off (review: a caller entry turned it back on)."""
+    import json
+    extra = {}
+    if given:
+        if os.path.isfile(given):
+            with open(given, encoding="utf-8") as f:
+                given = f.read()
+        extra = json.loads(given)
+    off = {"sampo-ui@sampo": False, "sampo-ui@foreman": False, "foreman-ui@foreman": False}  # the ids installs had
+    merged = dict(extra, enabledPlugins={**extra.get("enabledPlugins", {}), **off})
+    path = os.path.join(tempfile.mkdtemp(prefix="fm-shot-settings-"), "settings.json")
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(merged, f)
+    return path
 
 
 def stub_fm(fixture):
@@ -116,7 +143,22 @@ def answer_trust(path, wait=12):
     return False
 
 
+_SETTINGS_COMMANDS = ("model", "config", "theme", "permissions", "output-style", "statusline", "vim", "terminal-setup",
+                      "hooks", "plugin")  # T-3254: slash commands that save a setting into the user's settings
+
+
 def keys(a):
+    # T-3254: /model writes the saved default into the user's settings, and so do /config and the other commands below.
+    # A split "/mo" then "del opus" must not get one typed either. Control characters (DEL, backspace, cursor and Ctrl
+    # keys, a newline) are refused: they edit what an earlier call typed, which a check on this call alone can't see. With
+    # them refused, a command can only be typed by one call that starts with it, and that call is checked.
+    if any(not c.isprintable() for c in a.text):
+        sys.exit("refused: control characters (Enter, Backspace, Ctrl or cursor keys) can't be checked against the settings "
+                 "commands; send plain text, and Enter with --enter")
+    piece = a.text.strip()
+    if piece and any(("/" + n).startswith(piece) or re.match(re.escape("/" + n) + r"\b", piece) for n in _SETTINGS_COMMANDS):
+        sys.exit("refused: this command writes the user's settings (/model, /config, /plugin, ...); start with --model for "
+                 "one run instead")
     tmux("send-keys", "-t", SESSION, "-l", a.text)
     if a.enter:
         tmux("send-keys", "-t", SESSION, "Enter")
@@ -283,8 +325,8 @@ def main():
     s.add_argument("--cols", type=int, default=200)
     s.add_argument("--rows", type=int, default=60)
     s.add_argument("--model", help="e.g. haiku: a cheap turn, without changing the saved default model as /model does")
-    s.add_argument("--settings", help="JSON for claude --settings, e.g. '{\"enabledPlugins\": {\"sampo-ui@sampo\": "
-                   "false}}' so a worktree's mod draws, not the installed one (T-3163)")
+    s.add_argument("--settings", help="JSON (or a path to a JSON file) merged into the session's settings, e.g. "
+                   "'{\"enabledPlugins\": {\"x@y\": false}}'; the installed mod is always off (T-3163, T-3254)")
     s.add_argument("--view", help="a recorded `fm ui --json` view (.json, or a tests/fixtures .ts) the mod draws (T-3701)")
     s = sub.add_parser("keys")
     s.add_argument("text")
