@@ -1870,7 +1870,9 @@ def _kept_lanes(p, skip):
             continue
         if len(slanes._recoveries(b)) >= slanes.RESUME_CAP:
             _block_capped(p, b.id, why)  # the diagnosis is the task's block; the pool never starts it again
-            _ladder(p, c.find_brief(p, b.id), why)  # T-7420: and its work gets its one task
+            capped = c.find_brief(p, b.id)
+            if capped is not None:  # T-7420: and its work gets its one task
+                _ladder(p, capped, why)
             continue
         if hollow:  # T-7797: a dead end that names nothing open: its head is read again once, then resumed with an audit
             from sampo import lanepilot
@@ -1882,7 +1884,10 @@ def _kept_lanes(p, skip):
                 continue
             why += ("; the lane pilot has read this head again and named no open finding: audit the work at this head "
                     "against the brief before going on")
-        fresh = _resume_model(p, _set_resume(p, b.id, why))  # the run's _mark_resume counts the take-back, once
+        taken = _set_resume(p, b.id, why)  # the run's _mark_resume counts the take-back, once
+        if taken is None:  # the brief vanished between the take-back and this read: nothing to start on it
+            continue
+        fresh = _resume_model(p, taken)
         got.append((fresh, fresh.meta["lane"]))
     return got
 

@@ -7843,7 +7843,7 @@ class LocalBuilder(ForemanTestCase):
         with open(os.path.join(d, "made.txt"), "w", encoding="utf-8") as f:
             f.write("x\n")
         run = mock.Mock(root=d, tid="T-9999", plan={"title": "Make the thing"}, worker=None, usd=None, check_secs=None,
-                        first_red=None, turns=0, tokens=[0, 0], count={"first_edit": None})
+                        first_red=None, turns=0, tokens=[0, 0], count={"first_edit": None}, audits_figure=None)  # T-6525: a bare Mock's repr would be read as the figure
         env = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}
         with mock.patch.dict(os.environ, env):
             smith._finish_lane(run, {"name": "jarvis"})
@@ -7865,7 +7865,7 @@ class LocalBuilder(ForemanTestCase):
     def finish(self, d):
         from sampo import smith
         run = mock.Mock(root=d, tid="T-9999", plan={"title": "Make the thing"}, worker=None, usd=None, check_secs=None,
-                        first_red=None, turns=0, tokens=[0, 0], count={"first_edit": None})
+                        first_red=None, turns=0, tokens=[0, 0], count={"first_edit": None}, audits_figure=None)  # T-6525: a bare Mock's repr would be read as the figure
         env = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}
         with mock.patch.dict(os.environ, env):
             smith._finish_lane(run, {"name": "jarvis"})

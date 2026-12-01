@@ -1536,6 +1536,14 @@ class ParkedResume(LaneResume):
         self.assertEqual([b.id for b, _ in sserve._kept_lanes(p, set())], [tid])
         self.assertIn("test_rename_aliases", sserve._prompt(p, c.find_brief(p, tid)))
 
+    def test_ParkedResume_a_brief_gone_after_the_take_back_is_skipped_not_a_crash(self):  # review: _set_resume can read None
+        from unittest import mock
+        tid, path = self.lane("one")
+        self.park(tid, path, "conflict")
+        p = c.find_project(self.repo)
+        with mock.patch.object(sserve, "_set_resume", return_value=None):
+            self.assertEqual(sserve._kept_lanes(p, set()), [], "no pool pick on a brief that vanished")
+
     def test_ParkedResume_a_guard_refused_park_is_never_resumed_by_the_runner(self):  # T-7835: the grant is the user's
         from sampo import lanes as slanes
         tid, path = self.lane("one")

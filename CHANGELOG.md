@@ -10,6 +10,7 @@
 - **Moons at scale.** `sampo moons grow` fills a grid of 10,000 candidate moons, and a cheap-first funnel (dedupe, kill test, tier, novelty) and families cut them down to the few worth a moon page.
 
 ### Everything else
+- The queue runner takes back a lane the land parked or the lane pilot left at a dead end, with its findings in the resumed prompt, and blocks it after the resume cap (T-7110).
 - core._UT_RUN compiles lazily, so importing core compiles no module-level pattern (test_core.LazyPatterns green) (T-9588).
 - Runner shares mid-size files too: lanepilot.py (176 KB, 61 planned tasks) and serve.py (178 KB, 27) run one lane at a time, though T-8225 measured 0 of 70 real merge conflicts on shared files (T-9348).
 - sampo audit ready ID runs the done gates and the audit prep in one command, then names the reviewer to start (T-7943).

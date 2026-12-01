@@ -18,6 +18,7 @@ slots, prompt past LOCAL_PROMPT_CAP), or its lane class routes back. The adversa
 sensitive lane is read by Claude on every lens (security round). A lane picked by a secret salt and its diff (1 in
 LOCAL_SAMPLE), or any lane of a class with fewer than PARITY_WINDOW samples, is reviewed by Claude on every lens too, and
 each local verdict is checked against it (the local_parity events, `sampo cost --local-parity`)."""
+import concurrent.futures
 import contextlib
 import fnmatch
 import errno
@@ -3104,7 +3105,12 @@ def cmd(p, args, main):
             raise cli.UsageError("fm lane pilot --max takes a count of at least 1")
         if getattr(args, "dry", False):
             ids = [tid for tid, _ in _awaiting(p, main)]  # the plan of each lane the sweep would review, in this process (no reviewer runs)
-            rows = [_in_process(p, i, main, plan) for i in (ids[:top] if top is not None else ids)]
+            ids = ids[:top] if top is not None else ids
+            # T-7110 review: the plans ran one lane after another, and a sweep of many lanes took over 300 s; each plan is
+            # read-only and mostly waits on git and hold checks, so they run side by side. ponytail: 4 threads, capped for the
+            # shared 16-core host; a plan that proves not thread-safe goes back to a loop
+            with concurrent.futures.ThreadPoolExecutor(max_workers=min(4, len(ids) or 1)) as ex:
+                rows = list(ex.map(lambda i: _in_process(p, i, main, plan), ids))
         else:
             rows = _sweep(p, main, top)  # T-6331: each lane in a process of its own, sweep_max() at once, under the lock
     elif args.id:

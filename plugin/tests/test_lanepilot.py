@@ -15,6 +15,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from unittest import mock
@@ -1093,6 +1094,28 @@ class CheckRunning(PilotCase):
         with mock.patch.object(lanepilot, "_accept", return_value=(0, "not queued: no")):
             r = self.pilot()
         self.assertEqual(r["outcome"], "exception", r)
+
+
+class DryPlansOverlap(PilotCase):
+    def test_the_dry_plans_of_a_sweep_run_side_by_side(self):  # T-7110 review: a dry sweep ran its lanes one after another
+        from types import SimpleNamespace
+        other = self.lane(2, "f2.txt", when=OLD)
+        pr = c.find_project(self.repo)
+        x = c.find_brief(pr, other)
+        x.meta.update(builder_returned=c.now())
+        c.save_brief(pr, x)
+        barrier = threading.Barrier(2, timeout=10)  # both plans must be in flight at once, or the barrier times out
+        seen = []
+
+        def plan(p, b, main):
+            barrier.wait()
+            seen.append(b.id)
+            return {"tid": b.id, "outcome": "dry", "lenses": [], "findings": [], "model": "", "seconds": 0.0,
+                    "reason": "", "settle": None}
+        args = SimpleNamespace(all=True, id=None, max=None, dry=True, json=False, retry=False, held=False)
+        with mock.patch.object(lanepilot, "plan", plan):
+            lanepilot.cmd(pr, args, self.repo)
+        self.assertEqual(sorted(seen), sorted([self.tid, other]))
 
 
 class DrySweep(PilotCase):
