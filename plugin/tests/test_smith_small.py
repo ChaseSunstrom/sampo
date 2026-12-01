@@ -16,7 +16,7 @@ import test_code
 from helpers import read_text
 from test_code import CLOSE, M_PLAN, PLAN, CodeCase, call, journal_text, plan
 
-from sampo import louhi, models, smith, smithbench
+from sampo import core, louhi, models, smith, smithbench
 
 DONE = call("done", summary="fixed")
 
@@ -1044,6 +1044,22 @@ class CloseAudit(CodeCase):
         r = self.code("fix add", "--model", "fake", check=False)
         self.assertEqual(self.task()["status"], "done", r.stdout + r.stderr)
         self.assertEqual(len(f.seen), 3)
+
+
+class AuditsNeededCost(CodeCase):  # T-6525: _audits_needed runs on every close pass; its per-call cost is a timed figure
+    def test_a_timed_per_call_figure_is_a_numbers_line_and_each_call_is_timed(self):
+        tid = self.fm_json("task", "new", "Small fix", "--type", "FIX", "--tier", "S", "--ac", "works :: true",
+                           "--step", "s", "--scope", "calc.py")["id"]
+        self.fm("focus", tid)
+        run = types.SimpleNamespace(root=self.repo, tid=tid, plan={"tier": "S", "title": "Small fix"}, redact=lambda x: x)
+        with mock.patch.object(smith, "_audits_needed", wraps=smith._audits_needed) as spy:
+            line = smith.audits_needed_numbers(run, calls=5)
+        self.assertEqual(spy.call_count, 5, "the figure is the mean over the calls it times, no more, no fewer")
+        self.assertRegex(line, r"^NUMBERS: _audits_needed: [0-9.]+ (us|ms) per call over 5 calls\b")
+        self.assertIsNotNone(core.find_brief(core.find_project(self.repo), tid), "timed on a real brief, not a no-op")
+        self.assertEqual(run.audits_figure, line[len("NUMBERS: "):], "the measured figure is kept on the run for the close's NUMBERS line")
+        with self.assertRaises(ValueError):
+            smith.audits_needed_numbers(run, calls=0)
 
 
 class RefusalReason(unittest.TestCase):  # T-3706: _make_task quotes fm's refusal reason, not the task JSON fm prints first

@@ -1402,6 +1402,22 @@ def _audits_needed(run, again=False):
     return out
 
 
+def audits_needed_numbers(run, calls=20):
+    """T-6525: the per-call cost of _audits_needed (it runs cli._task_view and _merge_aware_tree on each close pass), the
+    mean of `calls` timed calls on this run's task, as a NUMBERS line. Run on demand, never on a close: timing the close
+    would add the cost it measures."""
+    if calls < 1:
+        raise ValueError(f"audits_needed_numbers: calls must be at least 1, not {calls}")
+    t0 = time.perf_counter()
+    for _ in range(calls):
+        _audits_needed(run)
+    per = (time.perf_counter() - t0) / calls
+    val, unit = (per * 1e3, "ms") if per >= 1e-3 else (per * 1e6, "us")
+    figure = f"_audits_needed: {val:.2f} {unit} per call over {calls} calls (perf_counter, this task's close fixture)"
+    run.audits_figure = figure  # the run's close writes it on its NUMBERS line (_finish_lane)
+    return f"NUMBERS: {figure}"
+
+
 def _adversary_look(run):
     """T-4381: the lens question's context: the files finish calls sensitive (and the code patterns it matched) and
     their diff since the task's base, redacted and cut to ADVERSARY_DIFF_CHARS."""
@@ -11747,7 +11763,8 @@ def _finish_lane(run, profile):
     edit = run.count.get("first_edit")
     numbers = (f"{run.turns} turns, " + (f"first edit on turn {edit}" if edit is not None else "no edit")
                + f", tokens {run.tokens[0]} in / {run.tokens[1]} out"
-               + (f", checks {run.check_secs:.0f} s" if run.check_secs is not None else ""))
+               + (f", checks {run.check_secs:.0f} s" if run.check_secs is not None else "")
+               + (f"; {run.audits_figure}" if getattr(run, "audits_figure", None) else ""))  # T-6525: a measured figure, if taken
     msg = (f"{title} ({run.tid})\n\nBuilt headless by fm code on {_who(run, None if run.worker else profile)}; the "
            f"harness ran every criterion's check green.\n\n"
            f"CHANGELOG: {title} ({run.tid}).\nTITLE: {title} ({run.tid})\n"

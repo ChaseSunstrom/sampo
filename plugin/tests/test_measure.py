@@ -708,6 +708,15 @@ class CpuPerLane(ForemanTestCase):
         self.assertIn("not measurable yet", c.find_brief(self.p, tid).section("Measured gain") or "")
         self.assertTrue(any(e.get("task") == tid for e in c.ledger_events(self.p, ["gain_failed"])))
 
+    def test_gain_on_close_a_landing_whose_lane_has_no_record_keeps_the_line(self):  # T-7074: no record, no gain, no failure
+        tid = self.pipeline_task()
+        r = self.fm("task", "finish", tid, "--audit", "self", "--run", "true", check=False, env={"FOREMAN_SENTINEL": "off"})
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        from sampo import lanes
+        lanes.log_landed(self.p, tid, "1" * 40, "2" * 40)  # no run record in either window: nothing to re-measure
+        self.assertIn("not measurable yet", c.find_brief(self.p, tid).section("Measured gain") or "")
+        self.assertFalse(any(e.get("task") == tid for e in c.ledger_events(self.p, ["gain_failed"])))
+
     def test_gain_on_close_a_busy_lock_is_tried_again_and_the_re_measure_lands(self):
         tid = self.pipeline_task()
         r = self.fm("task", "finish", tid, "--audit", "self", "--run", "true", check=False, env={"FOREMAN_SENTINEL": "off"})
