@@ -11,6 +11,7 @@
 
 ### Everything else
 - a brief naming a lane's own per-lane file (ANDON.md) is not refused as a missing file; a real missing file still is (T-9585).
+- A train whose scratch tree will not reset after a red union proof rebuilds it once and leaves out only that lane; the rest of the train lands (T-5937 item 3, verified by the unskipped wedge test) (T-5955).
 - Two trunk reds outside T-9301: test_cli.ParserOnce (task escalate registered outside _build_parser) and test_night.NightTick issue polling captures again with ISSUES_EVERY=0 (T-9571).
 - The queue runner takes back a lane the land parked or the lane pilot left at a dead end, with its findings in the resumed prompt, and blocks it after the resume cap (T-7110).
 - Hooks: unread writes the seen mark only for new mail; fix notes skip the full fixes-store parse for commands that never failed (T-6795).
