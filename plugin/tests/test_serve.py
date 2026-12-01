@@ -1008,15 +1008,66 @@ class UnlandedShare(LaneFiles):
                          ["T-0003"], "the head waits behind a.py; a big file it names is shared, so the sharer runs and "
                          "the task on the small file still waits behind the head")
 
-    def test_passed_holders_that_fill_share_lanes_still_hold_the_big_file(self):  # T-8057
+    def test_passed_holders_that_fill_share_lanes_do_not_hold_the_big_file_the_sharer_batches(self):  # T-9252
         self.big()
         self.task("running", "a.py")
-        for n in range(sserve.SHARE_LANES):
+        for n in range(2 * sserve.SHARE_LANES):  # however many passed tasks name it: each runs one at a time on a.py
             self.head_on(f"head {n}", "a.py", "big.dat")
-        self.task("sharer", "big.dat")
+        self.task("sharer", "big.dat")  # T-0002 + 2 * SHARE_LANES heads come first
+        p = c.find_project(self.repo)
+        sharer = f"T-{2 * sserve.SHARE_LANES + 2:04d}"
+        self.assertEqual([b.id for b in sserve._batch(p, c.find_brief(p, "T-0002"), {"T-0001"}, 3,
+                                                     [c.find_brief(p, "T-0001")])], [sharer],
+                         "passed tasks on one exclusive file never fill the big file's share: the sharer runs")
+
+    def test_a_passed_glob_scope_still_holds_a_big_file(self):  # T-9252
+        self.big()
+        self.task("running", "a.py")
+        self.head_on("head", "a.py", "*.dat")  # T-0002: passed for a.py, and its glob takes big.dat
+        self.task("sharer", "big.dat")  # T-0003
         p = c.find_project(self.repo)
         self.assertEqual(sserve._batch(p, c.find_brief(p, "T-0002"), {"T-0001"}, 3, [c.find_brief(p, "T-0001")]), [],
-                         "SHARE_LANES passed tasks name the big file: a later one on it waits behind them")
+                         "a passed glob names big.dat: a later task on it waits behind the glob")
+
+    def test_a_passed_folder_scope_still_holds_a_big_file_under_it(self):  # T-9252
+        os.makedirs(os.path.join(self.repo, "d"))
+        self.big("d/big.dat")
+        self.task("running", "a.py")
+        self.head_on("head", "a.py", "d")  # T-0002: passed for a.py, and its folder holds d/big.dat
+        self.task("sharer", "d/big.dat")  # T-0003
+        p = c.find_project(self.repo)
+        self.assertEqual(sserve._batch(p, c.find_brief(p, "T-0002"), {"T-0001"}, 3, [c.find_brief(p, "T-0001")]), [],
+                         "a passed folder holds the big file under it: a later task on it waits behind the folder")
+
+    def live_shape(self, first):  # T-9252: the live queue, `first` tasks on one small file the running lane holds
+        self.big("big1.dat")
+        self.big("big2.dat")
+        self.task("running", "s.py")
+        for n in range(first):  # T-0002..: the small file plus the two big files
+            self.head_on(f"small {n}", "s.py", "big1.dat", "big2.dat")
+        for n in range(10):  # the two big files each plus its own small file
+            self.head_on(f"second {n}", "big1.dat", "big2.dat", f"own{n}.py")
+        p = c.find_project(self.repo)
+        second = [f"T-{first + 2 + n:04d}" for n in range(10)]
+        got = [b.id for b in sserve._batch(p, c.find_brief(p, "T-0002"), {"T-0001"}, 10,
+                                           [c.find_brief(p, "T-0001")])]
+        self.assertEqual(got, second, "a pick of 10 starts the second ten: the passed small-file tasks hold no share")
+
+    def test_the_live_shape_a_pick_of_ten_starts_the_second_ten(self):  # T-9252
+        self.live_shape(10)
+
+    def test_the_live_shape_with_more_passed_names_than_share_lanes_still_starts_the_second_ten(self):  # T-9252
+        self.live_shape(sserve.SHARE_LANES + 2)
+
+    def test_a_held_back_tally_names_the_passed_task_and_file_the_waits_are_behind(self):  # T-9252
+        self.task("running", "a.py")
+        self.task("head", "a.py")
+        self.task("waits", "a.py")
+        self.task("waits too", "a.py")
+        p = c.find_project(self.repo)
+        held = sserve._held_back(p, {"T-0001"}, [c.find_brief(p, "T-0001")], c.find_brief(p, "T-0002"))
+        self.assertIn("2 waits behind the queue's head (most on T-0002 for a.py)", held,
+                      "the tally names the passed task and the file the waits are behind")
 
 
 class FootprintCache(LaneFiles):

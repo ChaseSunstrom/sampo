@@ -818,16 +818,25 @@ def _hits(waiting, glob):
     return _in_lits(lits, srt, h) or any(k.startswith(h) or h.startswith(k) for k in counts)
 
 
-def _passed_hit(passed, waiting, glob):
-    """T-8057: whether `glob` takes a file a task passed over in this pick waits for (`passed`, a _waiting index of their
-    scopes). A big single file is shared: it is taken only once the passed tasks naming it plus its live holders fill
-    SHARE_LANES, so a task that shares only that file with a passed head still runs; before, the raw overlap held it."""
+def _passed_hit(passed, glob):
+    """T-9252: whether `glob` takes a file a task passed over in this pick waits for (`passed`, a _waiting index of their
+    scopes). A big single file is held only by a passed folder or glob (_in_lits), never by the passed tasks naming it:
+    they run one at a time on the exclusive file they wait for, so they need no share, and counting them filled
+    SHARE_LANES and held the sharer (T-8057)."""
     lits, srt, counts, share = passed
     h = _literal(glob)
     if share is not None and share.big(glob):
-        held = counts.get(h, 0)
-        return (held > 0 and held + waiting[2].get(h, 0) >= SHARE_LANES) or _in_lits(lits, srt, h)
+        return _in_lits(lits, srt, h)
     return _hits(passed, glob)
+
+
+def _passed_on(passed, h, owners):
+    """T-9252: the passed task whose scope names file h, or a folder or glob over it, as "T-0002 for a.py": what the
+    tally names as the task a wait is behind. `owners` caches it per file for one pick (a scan of `passed` each time)."""
+    if h not in owners:
+        x = next((x for x in passed if any(_overlap(s, h) for s in x.meta.get("scope") or ())), None)
+        owners[h] = f"{x.id} for {c.plain(_literal(h))}" if x is not None else ""
+    return owners[h]
 
 
 def _pool_cap(p):
@@ -886,9 +895,9 @@ def _batch(p, head, skip, n, running=None, landing=True, past=False, trace=None)
                 # T-7053: a lane takes only a plan its lane start takes; the pool skips the rest, naming the gap
                 and not _lane_gaps(p, b, autonomy))
 
-    def note(b, why):
+    def note(b, why, detail=None):  # T-9252: detail names the passed task and file a wait is behind
         if trace is not None:
-            trace[b.id] = why
+            trace[b.id] = (why, detail)
     if head is not None and running is None and _open_dep(head, by_id):
         return []
     if head is None:
@@ -907,6 +916,7 @@ def _batch(p, head, skip, n, running=None, landing=True, past=False, trace=None)
     waiting = _waiting(unlanded, pairs, hubs, share, held=scopes)  # and the waiting lanes' files as well
     held = _waiting({}, {}, hubs, share, held=[x.meta.get("scope") or [] for x in passed])  # T-8108: own files only
     group = lambda b: b.meta.get("group")  # T-0445: fm relate's groups are related work: one at a time
+    owners = {}  # T-9252: _passed_on's cache, one pick's names for the tally
     wide = []  # T-6412: in the pool a wide task waits until no lane runs and nothing narrow fits, and blocks nothing
     hid, run_ids = head.id if head is not None else None, {x.id for x in running or ()}
     # T-8108: a running task holds its files already (run, waiting): passed over, its own scope would hold a head's files
@@ -930,8 +940,10 @@ def _batch(p, head, skip, n, running=None, landing=True, past=False, trace=None)
         # land (hours, maybe) and holds no place, or its other files sit idle as long
         fp = _footprint(b.meta["scope"], pairs, hubs)
         clash = any(group(b) and group(b) == group(x) for x in batch + list(running or ()) + passed)
-        if clash or any(_passed_hit(held, waiting, h) for h in fp):
-            note(b, "its group runs one at a time" if clash else "waits behind the queue's head")
+        hit = None if clash else next((h for h in fp if _passed_hit(held, h)), None)
+        if clash or hit is not None:
+            note(b, "its group runs one at a time" if clash else "waits behind the queue's head",
+                 _passed_on(passed, hit, owners) if trace is not None and hit is not None else None)
             if running is not None:
                 passed.append(b)
                 # T-8214: a task on a running lane's files (or a group clash) holds its own files; one passed only
@@ -1535,19 +1547,28 @@ def _held_back(p, skip, running, head=None, unlanded=()):
     run_ids, kept = {b.id for b in running}, set(unlanded)
     trace = {}
     _batch(p, head, skip, len(briefs) + 1, running, past=True, trace=trace)
-    tally = {}
+    tally, named = {}, {}
     for b in c.order_queue(c.lane_view(briefs, p.lane))[0]:
         if b.id in run_ids:
             continue
+        mark = trace.get(b.id, ("free", None))
         why = ("held this run" if b.id in skip else "big tier" if b.tier not in LANE_TIERS
                else "unplanned" if b.status != "planned" else "no scope" if not b.meta.get("scope")
                else "waits on you" if c.waits_on_user(b, pending, autonomy, p.root)
                else "waits on a kept lane" if kept & set(c._deps(b))  # T-8029: kept, not landed, is not done
                else "deps open" if c.open_deps(b, by_id)  # T-8848: the rule _batch's free() reads
                else "plan gap" if _lane_gaps(p, b, autonomy)  # T-7053: the lane start would refuse the plan
-               else trace.get(b.id, "free"))
+               else mark[0])
         tally[why] = tally.get(why, 0) + 1
-    return ", ".join(f"{n} {why}" for why, n in sorted(tally.items(), key=lambda kv: -kv[1]))
+        if mark[1]:  # T-9252: count the passed names each reason gives, to show the most common one
+            named.setdefault(why, {})[mark[1]] = named.get(why, {}).get(mark[1], 0) + 1
+
+    def label(why, n):
+        if why not in named:
+            return f"{n} {why}"
+        top = max(named[why].items(), key=lambda kv: kv[1])[0]
+        return f"{n} {why} (most on {top})"
+    return ", ".join(label(why, n) for why, n in sorted(tally.items(), key=lambda kv: -kv[1]))
 
 
 def _session_cmd(p, b, args, models):
