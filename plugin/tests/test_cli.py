@@ -227,14 +227,14 @@ class NewSkipsScopeFold(ForemanTestCase):  # T-7019: --new never appends to a pl
 
     def test_a_planned_host_keeps_its_follow_ups_when_new_names_its_file(self):
         before = len(c.load_briefs(self.p))
-        out = self.fm("capture", "FIX: a pilot-cap fix in plugin/lib/sampo/train.py was lost", "--new",
+        out = self.fm("capture", "FIX: the train report lost a pilot-cap fix in plugin/lib/sampo/train.py", "--new",
                       "--source", "discovered").stdout
         self.assertIn("Captured as", out)
         self.assertEqual(len(c.load_briefs(self.p)), before + 1)
         self.assertEqual(c.find_brief(self.p, self.host).section("Follow-ups captured").strip(), "")
 
     def test_without_new_the_same_capture_is_appended_to_the_planned_host(self):
-        out = self.fm("capture", "FIX: a pilot-cap fix in plugin/lib/sampo/train.py was lost",
+        out = self.fm("capture", "FIX: the train report lost a pilot-cap fix in plugin/lib/sampo/train.py",
                       "--source", "discovered").stdout
         self.assertIn(f"appended to {self.host}", out)
 
