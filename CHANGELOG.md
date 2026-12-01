@@ -11,6 +11,7 @@
 
 ### Everything else
 - test_draft_verify imports helpers so sampo is on the path; it was red alone on trunk and refused the ship (T-9173).
+- sampo batch splits an oversize batch by shared file, adds --drop to take one member back to the queue, and lane brief --ready no longer makes an oversize host (T-9058).
 - The lane precheck's repo-shape run keeps a red run's output and reruns red classes on trunk's tree before refusing, the shape cull keeps a park when the base is red only on other classes, and a batch member dropped while batched stays dropped when its host closes (T-8440).
 - Lead context per turn cut further: the nine skill bodies over 2600 bytes split into a stub and references/procedure.md, and the SessionStart profile, repo-config note and routines count fit inside the start cap (T-6342).
 - The throughput watchdog now also starts the overnight fixes while you are away: a finished lane waiting with no land running gets its land started, and queued tasks with no runner get the runner started (detached, 30 min gate per check, never while the disk is under 9 GB free; output in watchdog-starts.log) (T-8460).

@@ -6196,7 +6196,11 @@ def _batch_ready(p, cands, concrete, overlap, autonomy):
             continue
         def gate(stand):  # the plan gate on the host before it exists: a refused host burns no id
             gaps = c.plan_gaps(stand, autonomy, p.root)
-            return "the batch host isn't planned enough: " + ", ".join(gaps) if gaps else None
+            if gaps:
+                return "the batch host isn't planned enough: " + ", ".join(gaps)
+            if own_chars(stand) > OWN_CAP:  # T-9058: past the brief cap its members stay tasks of their own
+                return f"the batch host's own sections are {own_chars(stand)} chars, past the {OWN_CAP} cap"
+            return None
         try:
             host, ids = cli._make_batch(p, [m.id for m in members], None, tier="S", gate=gate)
         except Exception:  # a refusal, a lock timeout, a crash: this group stays tasks of their own, the rest go on

@@ -5136,22 +5136,155 @@ def cmd_batch(args):
     are closed done-in the host when it is done (handed back if it is dropped)."""
     p = resolve(args)
     c.hint_used(p, "batch")  # T-0250
+    if args.drop:  # T-9058: one member leaves an open host and is back in the queue
+        if len(args.ids) != 1:
+            raise UsageError("--drop takes one host: sampo batch HOST --drop T-N")
+        h, mid, keep = _drop_member(p, args.ids[0], args.drop)
+        return out(args, dict(c.brief_summary(h), members=keep, dropped=mid),
+                   f"{mid} is back in the queue; {h.id} keeps {', '.join(keep)}")
     if args.suggest:  # T-0670: every related group in the inbox and queue, made into batches with --apply
         groups = c.related_groups(c.load_briefs(p))
         if not args.apply:
             return out(args, {"groups": [[x.id for x in g] for g in groups]}, "\n".join(
                 f"sampo batch {' '.join(x.id for x in g)}  # {c.fit(g[0].title, 60)}" for g in groups)
                 or "nothing related enough to batch")
-        made = [_make_batch(p, [x.id for x in g], None) for g in groups]
+        with c.lock(p.dir):  # T-9058: each related group is split under the cap like a manual batch
+            subs = [s for g in groups for s in _split_batch(p, g) if len(s) > 1]
+            made = [_make_batch(p, s, None, held=True) for s in subs]
         return out(args, {"batches": [dict(c.brief_summary(h), members=m) for h, m in made]}, "\n".join(
             f"{h.id} [{h.type} {h.tier}] {c.fit(h.title, 70)} — batch of {', '.join(m)}" for h, m in made)
             or "nothing related enough to batch")
     if args.apply:
         raise UsageError("--apply goes with --suggest")
-    h, ids = _make_batch(p, args.ids, args.title)
-    out(args, dict(c.brief_summary(h), members=ids),
-        f"{h.id} [{h.type} {h.tier}] {h.title} — batch of {', '.join(ids)} (plan its verify commands, then sampo focus "
-        f"{h.id}; each member closes done in {h.id})")
+    ids = list(dict.fromkeys(x.upper() for x in args.ids))
+    if len(ids) < 2:
+        raise UsageError("a batch is two or more items")
+    with c.lock(p.dir):  # T-9058: the split is decided and its hosts written under one lock
+        groups = _split_batch(p, _members_or_refuse(p, ids))
+        if len(groups) == 1:
+            h, ids = _make_batch(p, ids, args.title, held=True)
+            return out(args, dict(c.brief_summary(h), members=ids),
+                       f"{h.id} [{h.type} {h.tier}] {h.title} — batch of {', '.join(ids)} (plan its verify commands, then "
+                       f"sampo focus {h.id}; each member closes done in {h.id})")
+        if args.title:
+            raise UsageError("--title names one batch, and these members split into several: drop --title")
+        made = [_make_batch(p, g, None, held=True) for g in groups if len(g) > 1]
+    alone = [g[0] for g in groups if len(g) == 1]  # T-9058: past the brief cap, a member that shares no file stays a task
+    out(args, {"batches": [dict(c.brief_summary(h), members=m) for h, m in made], "alone": alone}, "\n".join(
+        [f"{h.id} [{h.type} {h.tier}] {c.fit(h.title, 70)} — batch of {', '.join(m)} (split: past the brief cap)"
+         for h, m in made] + [f"{x} stays its own task: no group it shares a file with has room under the cap"
+                              for x in alone]))
+
+
+def _members_or_refuse(p, ids):
+    """The briefs of `ids`, when every one can be batched: not started, not batched, not held by a lane, not waiting on
+    the user (a UsageError names each one that can't)."""
+    members = [need_brief(p, i) for i in ids]
+    everything = c.load_briefs(p)
+    act, by_id = c.active_brief(everything, p.lane), {x.id: x for x in everything}
+    waits = lambda b: b.meta.get("explore") or b.meta.get("confirm") and c.needs_approval(b, "full")  # T-0289
+    bad = [f"{b.id} ({'waits for the user: confirm it first' if waits(b) else b.status})" for b in members
+           if b.status not in ("captured", "planned") or b.evidence() or (act and act.id == b.id)
+           or c.batched(b, by_id) or b.meta.get("batch") or waits(b)]
+    if bad:
+        raise UsageError("only items not started, not batched and not waiting on the user can be batched: "
+                         + ", ".join(bad))
+    return members
+
+
+def _batch_raw(members):
+    return "\n".join(f"{b.id}: " + re.sub(r"(?m)^> ?", "", b.section("Raw request")).strip() for b in members)
+
+
+def _fill_host(p, h, members, ids):
+    """A batch host's sections: the interpretation, every member's criteria and steps (its own or one for the task),
+    and the members' verify commands."""
+    h.set_section("Interpretation", f"Reading 1: do {', '.join(ids)} as one batch: one plan read, one gate run, one "
+                                    f"review and one commit; each keeps its own criteria and is closed done in {h.id}. "
+                                    "Write the failing tests for every member first, together. Per step, run only that "
+                                    "step's own new tests (fast, -k); the full gates, replays and the review run "
+                                    "once, at close (T-0670). Reading 2: each one alone; ruled out because one plan "
+                                    "read and one gate run serve them all cheaper.")  # T-2335: the plan gate wants 2 readings
+    for b in members:
+        crit = [(c._VERIFY_OF.sub("", a.text).strip(), c.verify_of(a.text)) for a in b.acceptance()] or \
+            [(t.strip(), v) for t, v in map(c.split_verify, _DONE_WHEN.findall(  # T-1976
+                b.section("Raw request")))] or [(f"{b.title} works", None)]
+        for text, verify in crit:  # T-6976: a member with no verify gets one drafted from its scope's tests
+            h.add_ac(f"{b.id}: {text}", verify or c.draft_verify(p, b))
+        for s in b.steps() or [None]:  # a planned member's own steps, else one step for it
+            h.add_step(f"{b.id}: {s.text if s else b.title}")
+    h.meta["batch"] = ids
+    verify = sorted({*(h.meta.get("plan_verify") or []), *(v for b in members for v in b.meta.get("plan_verify") or [])})
+    if verify:  # T-6426: the members' commands, and any the host already planned (a --drop keeps them)
+        h.meta["plan_verify"] = verify
+
+
+def _host_chars(p, members):
+    """T-9058: the own chars a host of these members would have, measured on an in-memory stand-in (nothing is saved)."""
+    from sampo import lanes
+    stand = c.Brief.new("T-0000", "Batch", members[0].type, "S", raw=_batch_raw(members), status="planned")
+    _fill_host(p, stand, members, [b.id for b in members])
+    return lanes.own_chars(stand)
+
+
+def _split_batch(p, members):
+    """T-9058: the groups a batch is worked in, as lists of ids: [all of them] when one host fits under lanes.OWN_CAP
+    chars; else members packed in id order into groups that share a file (or a file's folder) and still fit. A member
+    that shares a file with no group that fits is a group of its own (one task, not batched)."""
+    from sampo import lanes
+    if _host_chars(p, members) <= lanes.OWN_CAP:
+        return [[b.id for b in members]]
+
+    def paths(b):
+        return [s.rstrip("/") for s in b.meta.get("scope") or [] if s.rstrip("/")]
+
+    def shares(a, b):
+        return any(x == y or x.startswith(y + "/") or y.startswith(x + "/") for x in paths(a) for y in paths(b))
+    groups = []
+    for b in members:
+        for g in groups:
+            if any(shares(b, x) for x in g) and _host_chars(p, g + [b]) <= lanes.OWN_CAP:
+                g.append(b)
+                break
+        else:
+            groups.append([b])
+    return [[b.id for b in g] for g in groups]
+
+
+def _drop_member(p, host_id, member_id):
+    """T-9058: `sampo batch HOST --drop T-N`: one member leaves a host that has not started and is back in the queue or
+    the inbox. The host is rebuilt from the members it keeps (criteria, steps, raw request, scope); fewer than two left
+    is refused, since dropping the host is what hands them all back."""
+    with c.lock(p.dir):
+        h = need_brief(p, host_id)
+        ids, mid = list(h.meta.get("batch") or []), member_id.upper()
+        if not ids:
+            raise UsageError(f"{h.id} is not a batch host")
+        if mid not in ids:
+            raise UsageError(f"{mid} is not a member of {h.id} ({', '.join(ids)})")
+        if h.status not in ("captured", "planned") or h.evidence() or h.meta.get("lane"):
+            raise UsageError(f"{h.id} has started (or a lane holds it): its members stay in it until it is dropped")
+        keep = [x for x in ids if x != mid]
+        if len(keep) < 2:
+            raise UsageError(f"a batch is two or more items, and {h.id} would keep {len(keep)}: drop the host instead "
+                             f"(sampo task drop {h.id}), which hands its members back")
+        members, gone = [need_brief(p, x) for x in keep], need_brief(p, mid)
+        gone_verify = set(gone.meta.get("plan_verify") or [])
+        h.meta["plan_verify"] = [v for v in h.meta.get("plan_verify") or [] if v not in gone_verify]  # the dropped one's commands leave; _fill_host re-adds the kept ones
+        h.set_section("Raw request", "\n".join("> " + x for x in _batch_raw(members).splitlines()) + "\n")
+        h.set_section("Acceptance criteria", "")
+        h.set_section("Steps", "")
+        _fill_host(p, h, members, keep)
+        h.meta["scope"] = sorted({s for b in members for s in b.meta.get("scope") or []})
+        h.meta["depends_on"] = sorted({d for b in [*members, gone] for d in b.meta.get("depends_on") or []} - set(keep))  # the dropped one's deps too
+        h.append_log(f"dropped {mid}: back in the queue")
+        gone.meta.pop("batched_in", None)
+        gone.append_log(f"unbatched: dropped from {h.id}")
+        c.save_brief(p, h)
+        c.save_brief(p, gone)
+        c.log_event(p, "batch_drop", task=h.id, data={"member": mid}, session=session())
+        c.regen_views(p)
+    return h, mid, keep
 
 
 def _make_batch(p, ids, title, tier=None, gate=None, held=False):
@@ -5164,16 +5297,7 @@ def _make_batch(p, ids, title, tier=None, gate=None, held=False):
     if len(ids) < 2:
         raise UsageError("a batch is two or more items")
     with contextlib.nullcontext() if held else c.lock(p.dir):
-        members = [need_brief(p, i) for i in ids]
-        everything = c.load_briefs(p)
-        act, by_id = c.active_brief(everything, p.lane), {x.id: x for x in everything}
-        waits = lambda b: b.meta.get("explore") or b.meta.get("confirm") and c.needs_approval(b, "full")  # T-0289
-        bad = [f"{b.id} ({'waits for the user: confirm it first' if waits(b) else b.status})" for b in members
-               if b.status not in ("captured", "planned") or b.evidence() or (act and act.id == b.id)
-               or c.batched(b, by_id) or b.meta.get("batch") or waits(b)]
-        if bad:
-            raise UsageError("only items not started, not batched and not waiting on the user can be batched: "
-                             + ", ".join(bad))
+        members = _members_or_refuse(p, ids)
         types = [b.type for b in members]
         type_ = max(sorted(set(types)), key=types.count)
         tiers = {b.tier for b in members}
@@ -5186,24 +5310,7 @@ def _make_batch(p, ids, title, tier=None, gate=None, held=False):
                   depends=sorted({d for b in members for d in b.meta.get("depends_on") or []} - set(ids)))
 
         def fill(h):
-            h.set_section("Interpretation", f"Reading 1: do {', '.join(ids)} as one batch: one plan read, one gate run, one "
-                                            f"review and one commit; each keeps its own criteria and is closed done in {h.id}. "
-                                            "Write the failing tests for every member first, together. Per step, run only that "
-                                            "step's own new tests (fast, -k); the full gates, replays and the review run "
-                                            "once, at close (T-0670). Reading 2: each one alone; ruled out because one plan "
-                                            "read and one gate run serve them all cheaper.")  # T-2335: the plan gate wants 2 readings
-            for b in members:
-                crit = [(c._VERIFY_OF.sub("", a.text).strip(), c.verify_of(a.text)) for a in b.acceptance()] or \
-                    [(t.strip(), v) for t, v in map(c.split_verify, _DONE_WHEN.findall(  # T-1976
-                        b.section("Raw request")))] or [(f"{b.title} works", None)]
-                for text, verify in crit:  # T-6976: a member with no verify gets one drafted from its scope's tests
-                    h.add_ac(f"{b.id}: {text}", verify or c.draft_verify(p, b))
-                for s in b.steps() or [None]:  # a planned member's own steps, else one step for it
-                    h.add_step(f"{b.id}: {s.text if s else b.title}")
-            h.meta["batch"] = ids
-            verify = sorted({v for b in members for v in b.meta.get("plan_verify") or []})  # T-6426: the members' commands
-            if verify:
-                h.meta["plan_verify"] = verify
+            _fill_host(p, h, members, ids)
         if gate:  # T-5478: the host is judged as a stand-in before it takes an id, so a refused host leaves nothing behind
             stand = c.Brief.new("T-0000", c.fit(title, 120), type_, tier, raw=raw, scope=_scope_paths(kw["scope"]),
                                 depends=kw["depends"], source=source, priority=kw["priority"], status="planned")
@@ -13074,6 +13181,7 @@ def _build_parser(only=None):
     s.add_argument("--title")
     s.add_argument("--suggest", action="store_true", help="list related items worth one batch each (T-0670)")
     s.add_argument("--apply", action="store_true", help="with --suggest: make those batches")
+    s.add_argument("--drop", metavar="T-N", help="with a host: take that member back out, into the queue (T-9058)")
 
     s = add("contract", lazy("sampo.contract", "cmd_contract"), tier=("Project and settings", 771),
             help="bound an unattended run by time and spend: the drive, the loop and sampo run stop there, with a receipt (T-1158)")

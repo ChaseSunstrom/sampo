@@ -140,6 +140,19 @@ class BriefReadyBatches(ForemanTestCase):
     def ready(self):
         return json.loads(self.fm("lane", "brief", "--ready", "--json").stdout)
 
+    def test_brief_ready_does_not_batch_past_the_brief_cap(self):  # T-9058: the auto-batch never makes an oversize host
+        ids = []
+        for w in ("one", "two", "three"):
+            tid = self.mk(f"Gamma {w}", "plugin/lib/sampo/gamma.py")
+            self.fm("task", "set", tid, "--section", "Raw request", "--text", ("words " * 500).strip())  # 3000 chars each
+            ids.append(tid)
+        out = self.ready()
+        self.assertEqual(out["batched"], [], out)
+        from sampo import core as c, lanes
+        p = c.find_project(self.repo)
+        for tid in ids:
+            self.assertIsNone(c.find_brief(p, tid).meta.get("batched_in"), f"{tid} stays a task of its own")
+
     def test_brief_ready_batches_related_s(self):
         import os
         from sampo import core as c
@@ -326,3 +339,89 @@ class BatchMemberVerify(ForemanTestCase):  # T-6976: a member with no verify get
         out = json.loads(self.fm("batch", *ids, "--json").stdout)
         self.assertNotIn("test_theta", self.fm("task", "show", out["id"]).stdout,
                          "an absolute scope drafts no verify: the member is named as before")
+
+
+class BatchSplitAndDrop(ForemanTestCase):  # T-9058: an oversize batch splits by shared file; --drop takes one member back
+    def setUp(self):
+        super().setUp()
+        self.fm("init")
+
+    def member(self, title, scope, chars=3000):
+        tid = json.loads(self.fm("task", "new", title, "--type", "FEATURE", "--tier", "S", "--ac", f"{title} works :: true",
+                                 "--step", "s", "--json").stdout)["id"]
+        self.fm("task", "set", tid, f"scope={scope}")
+        self.fm("task", "set", tid, "--section", "Raw request", "--text", ("words " * (chars // 6)).strip())
+        return tid
+
+    def state(self):
+        return json.loads(self.fm("state", "--json").stdout)
+
+    def test_split_oversize_batch_splits_into_groups_by_shared_file(self):
+        a1, a2 = self.member("Alpha one", "plugin/lib/sampo/a.py"), self.member("Alpha two", "plugin/lib/sampo/a.py")
+        b1, b2 = self.member("Beta one", "plugin/lib/sampo/b.py"), self.member("Beta two", "plugin/lib/sampo/b.py")
+        res = json.loads(self.fm("batch", a1, a2, b1, b2, "--json").stdout)  # 4 x 3000 chars: past the 8000 cap
+        self.assertEqual(sorted(sorted(x["members"]) for x in res["batches"]), sorted([sorted([a1, a2]), sorted([b1, b2])]))
+        self.assertEqual(res["alone"], [])
+        from sampo import core as c, lanes
+        p = c.find_project(self.repo)
+        for x in res["batches"]:
+            self.assertLessEqual(lanes.own_chars(c.find_brief(p, x["id"])), lanes.OWN_CAP)
+
+    def test_split_oversize_batch_leaves_a_member_with_no_shared_file_as_its_own_task(self):
+        a1, a2 = self.member("Alpha one", "plugin/lib/sampo/a.py"), self.member("Alpha two", "plugin/lib/sampo/a.py")
+        g1 = self.member("Gamma", "plugin/lib/sampo/g.py")  # 3 x 3000 chars: past the cap, no file shared with the others
+        res = json.loads(self.fm("batch", a1, a2, g1, "--json").stdout)
+        self.assertEqual([sorted(x["members"]) for x in res["batches"]], [sorted([a1, a2])])
+        self.assertEqual(res["alone"], [g1])
+        self.assertNotIn("batched_in", json.loads(self.fm("task", "show", g1, "--json").stdout)["meta"])
+
+    def test_drop_member_takes_one_member_back_to_the_queue(self):
+        ids = [self.member(f"Delta {i}", "plugin/lib/sampo/d.py", chars=300) for i in range(3)]
+        host = json.loads(self.fm("batch", *ids, "--json").stdout)["id"]
+        out = self.fm("batch", host, "--drop", ids[1], "--json")
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        from sampo import core as c
+        h = c.find_brief(c.find_project(self.repo), host)
+        self.assertEqual(h.meta["batch"], [ids[0], ids[2]])
+        self.assertEqual([a.text.split(": ", 1)[0] for a in h.acceptance()], [ids[0], ids[2]])
+        self.assertNotIn(ids[1], h.section("Raw request") + h.section("Steps") + h.section("Acceptance criteria"))
+        self.assertNotIn("batched_in", json.loads(self.fm("task", "show", ids[1], "--json").stdout)["meta"])
+        self.assertIn(ids[1], [x["id"] for x in self.state()["inbox"]] + [x["id"] for x in self.state()["queue"]])
+
+    def test_drop_member_refuses_when_fewer_than_two_would_remain(self):
+        ids = [self.member(f"Epsilon {i}", "plugin/lib/sampo/e.py", chars=300) for i in range(2)]
+        host = json.loads(self.fm("batch", *ids, "--json").stdout)["id"]
+        out = self.fm("batch", host, "--drop", ids[0], check=False)
+        self.assertNotEqual(out.returncode, 0)
+        self.assertIn(f"sampo task drop {host}", out.stdout + out.stderr, "the host is dropped instead, which hands both back")
+
+    def test_drop_member_refuses_a_task_that_is_not_in_the_batch(self):
+        ids = [self.member(f"Zeta {i}", "plugin/lib/sampo/z.py", chars=300) for i in range(3)]
+        host = json.loads(self.fm("batch", *ids, "--json").stdout)["id"]
+        other = self.member("Outside", "plugin/lib/sampo/o.py", chars=300)
+        out = self.fm("batch", host, "--drop", other, check=False)
+        self.assertNotEqual(out.returncode, 0)
+        self.assertIn(f"{other} is not a member of {host}", out.stdout + out.stderr)
+
+    def test_drop_member_keeps_the_host_verify_and_the_dropped_members_dependency(self):  # T-9058 review round
+        from sampo import core as c
+        ids = [self.member(f"Delta {w}", "plugin/lib/sampo/d.py", chars=300) for w in ("one", "two", "three")]
+        self.fm("task", "set", ids[1], f"depends_on={ids[0]}")  # a kept member waits on the one dropped
+        host = json.loads(self.fm("batch", *ids, "--json").stdout)["id"]
+        p = c.find_project(self.repo)
+        h = c.find_brief(p, host)
+        h.meta["plan_verify"] = ["make verify-d"]
+        c.save_brief(p, h)
+        self.fm("batch", host, "--drop", ids[0])
+        h = c.find_brief(p, host)
+        self.assertEqual(h.meta.get("plan_verify"), ["make verify-d"], "the host's planned verify survives the drop")
+        self.assertIn(ids[0], h.meta.get("depends_on") or [], "the host waits on the dropped member a kept one waits on")
+
+    def test_split_suggest_apply_splits_past_the_cap(self):  # T-9058 review round: --suggest --apply obeys the cap too
+        from sampo import core as c, lanes
+        ids = [self.member(f"Eta {w}", "plugin/lib/sampo/eta.py") for w in ("one", "two", "three")]  # 3 x 3000 chars
+        res = json.loads(self.fm("batch", "--suggest", "--apply", "--json").stdout)
+        p = c.find_project(self.repo)
+        for b in res["batches"]:
+            self.assertLessEqual(lanes.own_chars(c.find_brief(p, b["id"])), lanes.OWN_CAP, b["id"])
+        self.assertTrue(all(len(b["members"]) < 3 for b in res["batches"]), res)  # three x 3000 chars never fit one host
