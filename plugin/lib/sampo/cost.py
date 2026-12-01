@@ -1727,7 +1727,7 @@ def _pct(now, was):
     return round((now - was) * 100 / was, 1) if was else None
 
 
-def _per_lane_text(r, base=None):
+def _per_lane_text(r, base=None, top=None):
     fmt = lambda s: " · ".join(f"{k.replace('_', ' ')} {_human(s[k])}" for k in PER_LANE_KINDS)  # noqa: E731
     g, led = r["git"], r["ledger"]
     out = [f"Tokens per landed lane, last {r['days']:g} day(s): {r['landed']} lane(s) landed "
@@ -1757,8 +1757,18 @@ def _per_lane_text(r, base=None):
     un = r["unattributed"]
     lead = un["lead"]
     if un["subagents"] or lead["turns"]:
-        out.append("Unattributed (fit no landed lane, shown and not dropped):")
-        out += [f"  {u['agent_type']} {u['agent_id'][:8]}: {fmt(u)} · {u['why']}" for u in un["subagents"]]
+        capped = top is not None and len(un["subagents"]) > max(0, top)  # T-5967: the header must match the cap
+        out.append("Unattributed (fit no landed lane; the largest shown, --top caps the rows):" if capped
+                   else "Unattributed (fit no landed lane, shown and not dropped):")
+        subs = un["subagents"]
+        if top is not None:  # T-5967: the largest rows first, then a count of the rest (the JSON keeps every run)
+            subs = sorted(subs, key=lambda u: -equiv(u))  # the costliest first, in input-equivalent tokens
+            k = max(0, top)
+            if len(subs) > k:
+                out += [f"  {u['agent_type']} {u['agent_id'][:8]}: {fmt(u)} · {u['why']}" for u in subs[:k]]
+                out.append(f"  … {len(subs) - k} more not shown (--top {top}; the JSON lists every run)")
+                subs = []
+        out += [f"  {u['agent_type']} {u['agent_id'][:8]}: {fmt(u)} · {u['why']}" for u in subs]
         if lead["turns"]:
             out.append(f"  lead, outside any landed lane's window ({lead['turns']:.0f} replies): {fmt(lead)}")
     if base is not None:
@@ -1812,7 +1822,7 @@ def _per_lane(p, args, cli):
         c.write_atomic(_baseline_path(p), json.dumps({"saved": c.now(), "days": r["days"], "landed": r["landed"],
                                                        "git": r["git"], "ledger": r["ledger"], "median": r["median"]}, indent=1))
         wrote = True
-    text = _per_lane_text(r, base) + (f"\nBaseline saved to {_baseline_path(p)}." if wrote else "")
+    text = _per_lane_text(r, base, top=getattr(args, "top", None)) + (f"\nBaseline saved to {_baseline_path(p)}." if wrote else "")
     data = dict(r, baseline=base, baseline_saved=wrote)
     return cli.out(args, data, text)
 

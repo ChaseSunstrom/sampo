@@ -630,6 +630,47 @@ class PerLane(LaneCostBase):
         self.assertIn("T-0001", text)
         self.assertIn("Median per role", text)
 
+    def test_per_lane_top_caps_the_unattributed_text_list(self):
+        """T-5967: --top N prints the N largest unattributed subagent rows, then a count of the rest; the JSON keeps all."""
+        self.rig()
+        for aid, n in (("u1", 100), ("u2", 400), ("u3", 200), ("u4", 500), ("u5", 300)):
+            self.stop(3.8, "sampo:fm-scout", aid, [self.reply("m1", n, 0, 0, 1)])  # no task: unattributed
+        text = self.fm("cost", "--per-lane", "--top", "2", env={"CLAUDE_CONFIG_DIR": self.cfg}).stdout
+        self.assertIn("u4:", text)
+        self.assertIn("u2:", text)
+        for gone in ("u1:", "u3:", "u5:", "zzz:"):
+            self.assertNotIn(gone, text, "only the two largest rows are printed")
+        self.assertIn("5 more", text, "the 7 unattributed runs less the 2 shown")
+        self.assertNotIn("not dropped", text, "a capped list must not claim nothing is dropped")
+        self.assertIn("largest shown", text, "the header says the list is capped")
+
+    def test_per_lane_top_ranks_by_cost_not_raw_tokens(self):
+        """T-5967: 'largest' is input-equivalent cost (cache reads ×0.1), not a raw token sum."""
+        self.rig()
+        self.stop(3.8, "sampo:fm-scout", "cr", [self.reply("m1", 0, 1_000_000, 0, 0)])  # ≈100k equiv, 1M raw
+        self.stop(3.8, "sampo:fm-scout", "inp", [self.reply("m2", 150_000, 0, 0, 0)])  # 150k equiv, 150k raw
+        text = self.fm("cost", "--per-lane", "--top", "1", env={"CLAUDE_CONFIG_DIR": self.cfg}).stdout
+        self.assertIn("inp", text, "the costlier run is the largest")
+        self.assertNotIn("cr:", text, "the cache-heavy run is cheaper, so it is not shown")
+
+    def test_per_lane_top_zero_prints_no_rows_and_keeps_the_count(self):
+        self.rig()
+        text = self.fm("cost", "--per-lane", "--top", "0", env={"CLAUDE_CONFIG_DIR": self.cfg}).stdout
+        self.assertNotIn("zzz:", text)
+        self.assertNotIn("rgone:", text)
+        self.assertIn("2 more not shown", text, "both unattributed runs are counted, none printed")
+
+    def test_per_lane_top_keeps_the_lead_line_and_the_full_json(self):
+        """T-5967: --top 1 still prints the lead line, and the JSON still lists every unattributed run."""
+        self.rig()
+        for aid, n in (("u1", 100), ("u2", 400)):
+            self.stop(3.8, "sampo:fm-scout", aid, [self.reply("m1", n, 0, 0, 1)])
+        text = self.fm("cost", "--per-lane", "--top", "1", env={"CLAUDE_CONFIG_DIR": self.cfg}).stdout
+        self.assertIn("lead, outside any landed lane's window", text)
+        got = self.per_lane("--top", "1")
+        self.assertEqual(sorted(u["agent_id"] for u in got["unattributed"]["subagents"]),
+                         ["rgone", "u1", "u2", "zzz"], "the JSON is not capped")
+
     def test_per_lane_reads_no_transcript_outside_the_projects_folder(self):
         self.rig()
         outside = os.path.join(self.tmp, "elsewhere.jsonl")
