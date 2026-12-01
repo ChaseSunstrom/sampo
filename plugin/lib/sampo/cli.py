@@ -4632,6 +4632,7 @@ def _bg_dir(p, tid):
 
 
 BG_KEEP_S = 86400  # T-3536: a background run's files nobody waited for go after a day
+RACY_NS = 2_000_000_000  # T-5554: a folder mtime this close to a listing may hide a second change in its tick
 
 
 def _bg_start(pid):
@@ -4683,15 +4684,24 @@ def task_wait(p, args):
     need_brief(p, args.id)
     d = _bg_dir(p, args.id)
     end = time.monotonic() + max(args.timeout, 0)
+    metas, stamp = {}, None  # T-5554: the runs as last listed, the folder's mtime then (None: list again)
     while True:
-        runs = sorted(os.path.join(d, f) for f in (os.listdir(d) if os.path.isdir(d) else ()) if f.endswith(".json"))
-        metas = {}
-        for r in runs:
-            try:
-                with open(r) as f:
-                    metas[r[:-5]] = json.load(f)
-            except (OSError, ValueError):  # claimed by another wait meanwhile
-                pass
+        try:
+            mt = os.stat(d).st_mtime_ns  # a stat per poll; the folder is listed only when it changed or is due
+        except OSError:
+            mt = None
+        if stamp is None or mt != stamp:  # a run's .exit and claim renames both move the folder's mtime: no time backstop
+            read_at = time.time_ns()
+            runs = sorted(os.path.join(d, f) for f in (os.listdir(d) if os.path.isdir(d) else ()) if f.endswith(".json"))
+            metas = {}
+            for r in runs:
+                try:
+                    with open(r) as f:
+                        metas[r[:-5]] = json.load(f)
+                except (OSError, ValueError):  # claimed by another wait meanwhile
+                    pass
+            # a folder changed within RACY_NS of this read may change again within the same mtime tick: list it again
+            stamp = mt if mt is not None and mt < read_at - RACY_NS else None
         pending = [b for b, m in metas.items() if not os.path.exists(b + ".exit")
                    and m.get("start") is not None and _bg_start(m.get("pid", 0)) == m["start"]]
         if not pending or time.monotonic() >= end:

@@ -10,6 +10,7 @@
 - **Moons at scale.** `sampo moons grow` fills a grid of 10,000 candidate moons, and a cheap-first funnel (dedupe, kill test, tier, novelty) and families cut them down to the few worth a moon page.
 
 ### Everything else
+- sampo task wait rescans its run folder only when it changed (5 s backstop): less disk work per waiting process (T-5554).
 - test_draft_verify imports helpers so sampo is on the path; it was red alone on trunk and refused the ship (T-9173).
 - sampo batch splits an oversize batch by shared file, adds --drop to take one member back to the queue, and lane brief --ready no longer makes an oversize host (T-9058).
 - Lanes that the close would refuse are refused at accept, before the merge, so a merged lane always closes (T-9061).

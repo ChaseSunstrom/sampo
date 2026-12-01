@@ -1,15 +1,20 @@
 """T-4525: a turn that ends on a background wait arms a timer (a second Stop hook, asyncRewake) that wakes the idle
 session once the waited job has run past LONG_JOB_S. JARVIS idled 2.4 h on a script waiting for a process listing that
 matched its own launcher: LONG_JOB_S is only read at a Stop, and an idle session has none."""
+import argparse
+import contextlib
+import io
 import json
 import os
 import signal
 import subprocess
 import sys
 import time
+from unittest import mock
 
 from helpers import PLUGIN, ForemanTestCase
 
+from sampo import cli
 from sampo import core as c
 from sampo import hooks
 
@@ -313,3 +318,53 @@ class DriveWrites(ForemanTestCase):
             w = json.load(f)["drive"][SID]["wait_jobs"]
         self.assertEqual(sorted(w["since"]), ["b7k2"], "a subagent is work that ends: never timed")
         self.assertLessEqual(abs(w["at"] - time.time()), 60)
+
+
+class TaskWaitScan(ForemanTestCase):  # T-5380/T-5554: sampo task wait polls a folder that only changes when a run ends
+    def setUp(self):
+        super().setUp()
+        self.fm("init")
+        self.tid = json.loads(self.fm("task", "new", "Wait scan", "--type", "PERFORMANCE", "--tier", "S",
+                                      "--ac", "it holds :: true", "--step", "do it", "--json").stdout)["id"]
+        self.fm("focus", self.tid)
+        self.p = c.find_project(self.repo)
+        self.d = cli._bg_dir(self.p, self.tid)
+        os.makedirs(self.d, exist_ok=True)
+        self.run = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"])
+        self.addCleanup(self.run.kill)
+        self.base = os.path.join(self.d, "1")
+        c.write_atomic(self.base + ".json", json.dumps({"pid": self.run.pid, "start": cli._bg_start(self.run.pid),
+                                                        "cmd": "slow", "step": 1, "started": time.time()}))
+        old = time.time() - 60  # a folder that has been quiet for a while: its mtime is settled, not racy
+        os.utime(self.d, (old, old))
+
+    def wait(self, timeout):
+        scans = []
+        real = os.listdir
+
+        def counting(path=".", *a, **k):  # every listing of the waited folder is a scan
+            if os.path.abspath(str(path)) == os.path.abspath(self.d):
+                scans.append(time.monotonic())
+            return real(path, *a, **k)
+
+        t0 = time.monotonic()
+        with mock.patch.object(os, "listdir", counting), contextlib.redirect_stdout(io.StringIO()):
+            code = cli.task_wait(self.p, argparse.Namespace(id=self.tid, timeout=timeout))
+        return code, time.monotonic() - t0, scans
+
+    def test_a_waiter_does_not_rescan_an_unchanged_folder(self):
+        code, took, scans = self.wait(timeout=6.5)  # the loop polls every 0.5 s: ~13 polls, past the 5 s relist backstop
+        self.assertEqual(code, 124, "the run still runs at the timeout")
+        self.assertLessEqual(len(scans), 1, f"{len(scans)} listings of an unchanged folder in {took:.1f} s")
+
+    def test_a_run_that_ends_is_seen_within_one_poll(self):
+        def finish():
+            time.sleep(0.3)
+            c.write_atomic(self.base + ".exit", "0\n")
+            c.write_atomic(self.base + ".log", "ok\n")
+            self.run.kill()
+        import threading
+        threading.Thread(target=finish, daemon=True).start()
+        code, took, _ = self.wait(timeout=10)
+        self.assertEqual(code, 0, "the ended run is reported as passed")
+        self.assertLess(took, 0.3 + 0.5 + 0.5, f"seen after {took:.2f} s: more than one poll past its end")
