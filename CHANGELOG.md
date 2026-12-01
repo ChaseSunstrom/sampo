@@ -10,6 +10,7 @@
 - **Moons at scale.** `sampo moons grow` fills a grid of 10,000 candidate moons, and a cheap-first funnel (dedupe, kill test, tier, novelty) and families cut them down to the few worth a moon page.
 
 ### Everything else
+- Runner slots idle: passed-over tasks fill big files' share budget, so 82 tasks wait behind the queue's head with 30 slots free (T-9252).
 - FIX: the T-6668 ward refuses Sampo's own code in temp folders, so trunk and every ship stay red (64 refusals in ship-test.log) (T-9185).
 - Confirmed live: Claude Code wakes an idle session when an asyncRewake Stop hook exits 2 (note asyncrewake-wake); no code change (T-4532).
 - FIX: the plain Claude Code reference never takes a measured run: sampo cost --native-record FILE... writes the project's native-reference.json from bench results (11-25: 3 tasks, 11-27 T-7521: 5 tasks), so --vs-native stops using the 11-22 one-task USD 0.93 figure (T-9071).
