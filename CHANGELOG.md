@@ -12,6 +12,7 @@
 ### Everything else
 - sampo audit ready ID runs the done gates and the audit prep in one command, then names the reviewer to start (T-7943).
 - fm lane resume no longer refuses a lane whose only ignored file is Sampo's ANDON.md note (kept beside the brief) or a .venv (a recreatable cache) (T-9570).
+- task show --diff: git diff --stat first, then the brief, in one call; a failing git stops it (T-7937).
 - FIX: a lane a lease refuses in every subset build is left out and the land goes on, never a cut that stops it (T-9437).
 - Lanes past their recovery cap or blocked with work get one follow-up task; a verify command that matches no test is caught and not counted green; a land's exception tries file a task at the limit (T-8419).
 - the dead-ask stamp goes on a fresh brief read under the project lock, never this pass's stale snapshot (T-9431).

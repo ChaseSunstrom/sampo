@@ -4408,7 +4408,18 @@ def _show_one(p, b, args):
 def task_show(p, args):
     """T-5599: `task show ID` prints as it always did. Several ids (T-1 T-3, T-1,T-3, T-3..T-7) each print under a
     `# ID title` header, in order; a missing one is named on stderr and the rest still print (exit 1); --json is one
-    array. Nothing prints when a word isn't an id."""
+    array. Nothing prints when a word isn't an id. T-7937: --diff prints `git diff --stat` first; when git fails, its
+    error is the output and the show stops (no brief)."""
+    if getattr(args, "diff", False):
+        # the project's repo (its lane's worktree when it has one) through sampo's git runner: GIT_* can't point it
+        # elsewhere, the lane drivers run, undecodable names are replaced; a hang is 124, a missing git or an
+        # unlistable lane driver set is 127 (the error is the output)
+        g = c._git(p.root, "diff", "--stat", timeout=30, proc=True)
+        if g.returncode:
+            print(f"sampo: task show --diff: {g.stderr.strip() or 'git diff --stat failed'}", file=sys.stderr)
+            return g.returncode
+        text = g.stdout.rstrip() or "git diff --stat: no working-tree changes (staged and untracked files are not listed)"
+        print(text, file=sys.stderr if getattr(args, "json", False) else sys.stdout)  # --json's stdout stays JSON
     if len(args.id) == 1 and not re.search(r"[.,]", args.id[0]):
         return _show_one(p, need_brief(p, args.id[0]), args)
     import contextlib
@@ -4424,6 +4435,8 @@ def task_show(p, args):
             said = e.args[0] if isinstance(e, KeyError) and e.args else e  # unreadable brief fails that id, not all
             print(f"sampo: task show {tid}: {said}", file=sys.stderr)
             failed.append(tid)
+            if getattr(args, "diff", False):  # T-7937: the --diff routine stops at a failed id, no brief after it
+                return 1
             continue
         shown.append((b, buf.getvalue()))
     if args.json:
@@ -11763,6 +11776,8 @@ def _build_parser(only=None):
                                                        "with --json, the brief's JSON plus a story key. In a lane, show "
                                                        "prints the short view (criteria, steps, open evidence) without it "
                                                        "(T-5687)")
+    t.add_argument("--diff", action="store_true", help="git diff --stat of the working tree first (T-7937): one call "
+                                                       "for the diff and the task; a failing git stops the show")
     t = tadd("ls")  # T-5599: one line per task; bare `task ls` is still the queue (ALIASES)
     t.add_argument("id", nargs="+", help="task ids: T-1 T-3, T-1,T-3, T-3..T-7")
     t = tadd("card")  # T-1541
