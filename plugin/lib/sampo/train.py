@@ -4147,7 +4147,7 @@ def _ship_request(p, main, final):
                                         start_new_session=True)
         except OSError as e:
             return "failed", f"{type(e).__name__}: {e}"
-        threading.Thread(target=proc.wait, daemon=True).start()  # no zombie while this land lives
+        c.reap_later(proc)  # no zombie while this land lives (T-8705)
         m = {"pid": proc.pid, "ticks": _ticks(proc.pid), "started": round(time.time(), 1), "want": head,
              "ship_head": "", "again": False, "final": final, "grant": grant.id, "log": log, **me}
         c.write_atomic(path, json.dumps(m))
@@ -4652,6 +4652,8 @@ def _park_kind(why):
     """The lane_stop (kind, arg) a train's reason maps to, as `lane merge` marks the same refusals (lanes.STOP_CAUSES)."""
     if why.startswith("conflicts with"):
         return "conflict", ""
+    if why.startswith("its change lands in"):  # T-8705: a lease wait, not a red: the leaseholder's land frees it
+        return "refused", "leased"
     if why.startswith("the self-change gate"):
         return "guard", "core"
     if why.startswith("the guard refuses"):
@@ -4936,8 +4938,8 @@ def _start_pilot_sweep(p):
         return False
     try:
         with open(os.path.join(p.dir, "pilot-sweep.log"), "ab") as log:
-            subprocess.Popen([os.path.join(c.PLUGIN_ROOT, "bin", "fm"), "lane", "pilot", "--all"], cwd=p.root,
-                             stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+            c.reap_later(subprocess.Popen([os.path.join(c.PLUGIN_ROOT, "bin", "fm"), "lane", "pilot", "--all"], cwd=p.root,
+                                          stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, start_new_session=True))  # T-8705
     except Exception:  # a sweep that cannot start is reported by its caller, never raised into a land
         return None
     return True
@@ -4951,8 +4953,8 @@ def _scan_failures(p):
         return
     with contextlib.suppress(Exception):
         with open(os.path.join(p.dir, "friction-failures.log"), "ab") as log:
-            subprocess.Popen([os.path.join(c.PLUGIN_ROOT, "bin", "fm"), "friction", "--failures"], cwd=p.root,
-                             stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+            c.reap_later(subprocess.Popen([os.path.join(c.PLUGIN_ROOT, "bin", "fm"), "friction", "--failures"], cwd=p.root,
+                                          stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, start_new_session=True))  # T-8705
 
 
 def _land_checked(p, main, batch=None):
@@ -7037,9 +7039,9 @@ def spawn_land(p, main):
     with open(log, "a", encoding="utf-8") as out:  # ponytail: the log only appends; rotate it when it grows
         if dropped:  # T-4289: the caller's test overrides never reach the land's gate; say which went
             out.write(f"{_hms()} sampo: dropped {', '.join(dropped)} from the land's environment: test overrides never reach a gate\n")  # stamped like the land's lines
-        proc = subprocess.Popen([os.path.join(c.PLUGIN_ROOT, "bin", "fm"), "lane", "land"], cwd=main,
-                                stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT, start_new_session=True,
-                                env={**env, "FOREMAN_LAND_STAMP": "1"})  # T-4239: every log line starts with its time
+        proc = c.reap_later(subprocess.Popen([os.path.join(c.PLUGIN_ROOT, "bin", "fm"), "lane", "land"], cwd=main,
+                                             stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT, start_new_session=True,
+                                             env={**env, "FOREMAN_LAND_STAMP": "1"}))  # T-4239: every log line starts with its time; T-8705: reaped
     return proc.pid, log
 
 
@@ -7133,9 +7135,9 @@ def _spawn_check(p, b, main, *, tip, since, tries, low=False):
     with open(log, "a" if tries > 1 else "w", encoding="utf-8") as out:  # T-4862: a retry keeps the try before it
         out.write(f"sampo: try {tries} on {tip[:9]} at {c.now()}\n")
         out.flush()  # the header precedes the child's own lines, which it writes to this file as it runs
-        proc = subprocess.Popen(c.nice_argv([sys.executable, "-m", "sampo.train", arg]), cwd=b.meta.get("lane") or main,
-                                stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT, start_new_session=True,
-                                env=env)
+        proc = c.reap_later(subprocess.Popen(c.nice_argv([sys.executable, "-m", "sampo.train", arg]), cwd=b.meta.get("lane") or main,
+                                             stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT, start_new_session=True,
+                                             env=env))  # T-8705: the check is detached; nothing here waits on it
     return proc.pid, log
 
 

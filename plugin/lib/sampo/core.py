@@ -12,6 +12,7 @@ import os
 import re
 import shlex
 import sys
+import threading
 import time
 from collections import Counter, defaultdict
 
@@ -2085,6 +2086,14 @@ def _drop_racy_pyc(root):
                     os.unlink(pyc)
             except OSError:  # no source (a module that moved), or the file went
                 continue
+
+
+def reap_later(proc):
+    """T-8705: a child started detached and never waited on (a classifier, verify, rival read, pilot sweep, land or check)
+    is reaped by a daemon thread that waits for it, so the long-running land holds no defunct child once it exits.
+    Returns proc, so a caller can wrap the Popen it has just made."""
+    threading.Thread(target=proc.wait, daemon=True, name="sampo-reap").start()
+    return proc
 
 
 def kill_group(proc, sig=9):

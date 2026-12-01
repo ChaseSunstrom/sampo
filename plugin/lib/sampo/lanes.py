@@ -2007,7 +2007,9 @@ def resume_cause(p, b, busy=UNREAD, hollow=None):
         return ""  # T-7835: a guard's refusal is a person's grant to give (recovery's grants list says so); a rebuild meets it again
     said = str(b.meta.get("pilot_reason") or "")
     asked = found = dead_end = False  # T-7797: found: a dead end or a hand-back that names the review's open findings
-    if kind in _STOP_KINDS and parked(b):
+    if kind == "refused" and arg == "leased" and parked(b):  # T-8705: a lease wait, not a red
+        why = "the land parked the lane: its change waits on another lane's lease (that lane lands or returns first)"
+    elif kind in _STOP_KINDS and parked(b):
         why = f"the land parked the lane: {_STOP_KINDS[kind]}" + (f" ({str(arg)[:200]})" if arg else "")
     elif _land_holds(b, lane):
         return ""  # T-8833: accepted at its head, the lane is the land's until it lands or parks it
@@ -2229,6 +2231,10 @@ def stop_causes(p, briefs=None, fresh=False):
             continue
         if kind == "guard":
             out[tid] = ("guard_refused", arg)
+            continue
+        # T-8705: a lease wait is no red and no cause: the train re-judges the lane on every run (_lease_clashed), so
+        # the lease's release retakes it; a leaseholder that never lands keeps the park visible on the brief, not here.
+        if kind == "refused" and arg == "leased":
             continue
         if kind in _STOP_KINDS and _moved_past(b, at, git):
             kind = None  # T-5765: resolved in place after the park: the old stop is no cause, the normal path judges it
@@ -5508,6 +5514,7 @@ def classify_spawn(p, files, main=None):
             with open(os.path.join(p.dir, "finding-classes.err"), "ab") as err:
                 proc = subprocess.Popen([sys.executable, bin_, "lane", "classify", "-p", p.slug], cwd=main or p.root,
                                         start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=err)
+            c.reap_later(proc)  # T-8705: the land never waits on the classifier
             c.write_atomic(claim, json.dumps({"pid": int(proc.pid), "expires": time.time() + CLASSIFY_CAP_S + 30,
                                               "files": [str(f) for f in files][:50]}), durable=False)
             return True
@@ -7158,6 +7165,7 @@ def _rival_spawn(p, b):
     except OSError:
         second.drop_mark(p, b.id)  # a read that never started must not hold the next one off
         return False
+    c.reap_later(proc)  # T-8705: the land never waits on a rival read
     second.set_mark_pid(p, b.id, proc.pid)  # from here the child's life is the claim
     return True
 
@@ -8213,6 +8221,7 @@ def _local_spawn(p, b):
     with open(os.path.join(p.dir, f"local-{b.id}.log"), "ab") as log:
         proc = subprocess.Popen(argv, cwd=main, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
                                 start_new_session=True)
+    c.reap_later(proc)  # T-8705: the local builder is detached; nothing here waits on it
     from sampo import bus, cli
     if info := bus._proc(proc.pid):  # stamped before this returns, so a second launch finds the run alive
         cli.mutate(p, b.id, lambda x: x.meta.__setitem__("builder_proc", f"{bus.host_id()}|{proc.pid}|{info[1]}"),
@@ -9769,8 +9778,8 @@ def pm_spawn(p, main):
     bin_ = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "bin", "sampo")
     try:
         with open(os.path.join(_pm_dir(p), "runner.err"), "ab") as err:
-            subprocess.Popen([sys.executable, bin_, "lane", "verify"], cwd=main, start_new_session=True,
-                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=err)
+            c.reap_later(subprocess.Popen([sys.executable, bin_, "lane", "verify"], cwd=main, start_new_session=True,
+                                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=err))  # T-8705
     except OSError as e:
         c.log_event(p, "postmerge_spawn_failed", data={"error": str(e)[:200]})
 

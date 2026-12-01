@@ -4027,6 +4027,24 @@ class LaneRecovery(ForemanTestCase):
             self.assertIn(moved, waiting, proc)
             self.assertNotIn(stuck, waiting, proc)
 
+    def test_a_lane_the_land_parked_on_another_lanes_lease_is_no_red_and_no_stop_cause(self):  # T-8705
+        """A park for a symbol another lane's builder leases waits for that lane to land: it is parked (the land holds it)
+        but no red, so the queue runner never takes the lane back for it. A real red stays a red_after_merge cause."""
+        from sampo import lanes as slanes
+        from sampo import train
+        p = c.find_project(self.repo)
+        self.stall_env()
+        why = ("its change lands in CHANGELOG.md::*, which another lane's builder leases: wait for that lane to land or "
+               "return, then the train takes it")
+        self.assertEqual(train._park_kind(why), ("refused", "leased"))
+        leased, lpath = self.stopped_builder(wip="l.py")
+        self.mark(leased, "refused", ago=60, arg="leased", lane_stop_tip=self.git("rev-parse", "HEAD", cwd=lpath).strip())
+        self.assertTrue(slanes.parked(c.find_brief(p, leased)), "held by the land until its leaseholder lands")
+        self.assertNotIn(leased, slanes.stop_causes(p, c.load_briefs(p), fresh=True), "a lease wait is no cause to recover")
+        red, _ = self.stopped_builder(wip="r.py")
+        self.mark(red, "refused")
+        self.assertEqual(slanes.stop_causes(p, c.load_briefs(p), fresh=True)[red][0], "red_after_merge")
+
     def test_ParkedFresh_a_parked_lane_with_a_commit_past_its_park_awaits_its_merge_at_quiet_zero(self):
         """T-7110: a lane the land parked (conflict) that got a new commit after the park is looked at on the pilot's next
         pass: it awaits a merge at quiet 0 (not after the 30-minute quiet window)."""
@@ -12999,6 +13017,43 @@ class TrunkForksMemo(unittest.TestCase):  # T-7834 review: the forks memo answer
         # the trunk's merge-base decides, as it does with no base
         c1 = self.git("rev-parse", "HEAD")
         self.assertEqual(slanes._trunk_forks(self.repo, "--all"), [c1])
+
+
+class LandChildrenReaped(unittest.TestCase):  # T-8705: a fire-and-forget child the long-running land starts is reaped
+    @staticmethod
+    def _zombies():
+        """Pids of this process's children in state Z (ended, never reaped)."""
+        found = []
+        for name in os.listdir("/proc"):
+            if not name.isdigit():
+                continue
+            try:
+                with open(f"/proc/{name}/stat") as f:
+                    fields = f.read().rsplit(")", 1)[1].split()
+            except (OSError, IndexError):
+                continue
+            if fields and fields[0] == "Z" and int(fields[1]) == os.getpid():
+                found.append(int(name))
+        return found
+
+    @staticmethod
+    def _wait_for(pred, secs=10):
+        end = time.monotonic() + secs
+        while time.monotonic() < end:
+            if pred():
+                return True
+            time.sleep(0.05)
+        return pred()
+
+    def test_a_detached_child_that_exits_leaves_no_zombie(self):
+        if not os.path.isdir("/proc"):
+            self.skipTest("the zombie check reads /proc")
+        plain = subprocess.Popen([sys.executable, "-c", "pass"], start_new_session=True)  # control: nobody waits on it
+        self.assertTrue(self._wait_for(lambda: plain.pid in self._zombies()), "an unwaited child is a zombie")
+        plain.wait()
+        proc = c.reap_later(subprocess.Popen([sys.executable, "-c", "pass"], start_new_session=True))
+        self.assertTrue(self._wait_for(lambda: proc.returncode is not None), "the reaper waits for the child to exit")
+        self.assertNotIn(proc.pid, self._zombies(), "the exited child leaves no defunct child of this process")
 
 
 if __name__ == "__main__":
