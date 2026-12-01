@@ -1860,7 +1860,7 @@ def _lane_start_memo(p, key, entry=None):
     first one's output. A dead one keeps the cap's window, the others the retry window. An unreadable file reads as
     empty (one more start, never an error). With entry, returns whether it was recorded: a start whose attempt can't be
     recorded doesn't run, or every call would pay for a child."""
-    path, memo = _memo_read(p)
+    path, memo = _memo_path(p), _memo_read(p)
     now = time.time()
 
     def fresh(k, v):
@@ -2004,15 +2004,20 @@ def _locks_left_by_kill(lane):
             pass
 
 
+def _memo_path(p):
+    """T-8120: the memo file in the project's state folder (a helper, so the inventory walk places its writers)."""
+    return os.path.join(p.dir, "lane-start-memo.json")
+
+
 def _memo_read(p):
-    """T-8120: the memo file's path and its entries as a dict. An unreadable file reads as empty: one more start, never an error."""
-    path = os.path.join(p.dir, "lane-start-memo.json")
+    """T-8120: the memo file's entries as a dict. An unreadable file reads as empty: one more start, never an error."""
+    path = _memo_path(p)
     try:
         with _reg_open(path) as f:  # T-8120: a planted link or FIFO in the state folder reads as empty, never followed
             memo = json.load(f)
     except (OSError, ValueError):
         memo = {}
-    return path, (memo if isinstance(memo, dict) else {})
+    return memo if isinstance(memo, dict) else {}
 
 
 def _flight_key(lane):
@@ -2074,7 +2079,7 @@ def _in_flight_refusal(tid):
 
 def _lane_start_drop(p, lane):
     """T-8120: forgets a lane's detached start (its pid) and removes its output files, once its answer is taken."""
-    path, memo = _memo_read(p)
+    path, memo = _memo_path(p), _memo_read(p)
     if memo.pop(_flight_key(lane), None) is not None:
         try:
             c.write_atomic(path, json.dumps(memo, sort_keys=True), durable=False)
@@ -2326,7 +2331,7 @@ def _plan_verb(w, ids, cwd=None):
 
 def _lane_start_forget(p, key):
     """T-6871: drops the key's entry from the refused-start memo, so the lane's next call runs the start again at once."""
-    path = os.path.join(p.dir, "lane-start-memo.json")
+    path = _memo_path(p)
     try:
         with _reg_open(path) as f:  # T-8120: the same read as _memo_read: a planted link is never followed
             memo = json.load(f)

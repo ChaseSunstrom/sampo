@@ -2588,6 +2588,10 @@ class ExcuseSitesKnownRed(unittest.TestCase):
         ("cli.py", "_baseline_red"): "reads the base run's reds and the filed classes for _baseline_forgiven; decides nothing",
         ("cli.py", "_baseline_scope"): "writes the close's lines naming what _baseline_forgiven forgave and why; decides nothing",
         ("cli.py", "_task_finish"): "calls _baseline_forgiven, which refuses a red in the baseline diff's own tests (c.is_own_test)",
+        # T-8434: T-7044's no-target smoke; it excuses only a plain `sampo smoke` that says it has no target, and only when
+        # every red run left is one: no test of any lane is excused by it
+        ("cli.py", "_no_target_smoke"): "excuses only red `sampo smoke` runs that say NO_TARGET, and only when every red run "
+                                        "is one; a red test is never excused by it",
     }
 
     @classmethod

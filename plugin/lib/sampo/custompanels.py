@@ -187,6 +187,18 @@ def load_defs(root):
     return out
 
 
+def _local_text(v):
+    """T-8434: the first string in a def (nested too) that c.redact_local would rewrite (a home path, a private address,
+    a private term), else ''. Keys are never looked at: only values can name this machine."""
+    if isinstance(v, str):
+        return v if c.redact_local(v) != v else ""
+    for x in (v.values() if isinstance(v, dict) else v if isinstance(v, list) else ()):
+        hit = _local_text(x)
+        if hit:
+            return hit
+    return ""
+
+
 def _edit(root, user, fn):
     """Read-modify-write one defs file under a lock: fn(list of raw defs) returns the new list."""
     path = _file(root, "user" if user else "project")
@@ -200,7 +212,7 @@ def _edit(root, user, fn):
         raw, bad = _read_defs(path)
         if bad:
             raise ValueError(bad + " (fix or move it first)")
-        c.write_atomic(path, json.dumps({"panels": fn(raw)}, indent=2, ensure_ascii=False) + "\n")
+        c.write_atomic(path, json.dumps({"panels": fn(raw)}, indent=2, ensure_ascii=False) + "\n")  # as typed: a value is never rewritten here
     finally:
         if held:
             held.close()
@@ -214,6 +226,10 @@ def add(root, d, user=False, replace=False):
     if why or errs:
         raise ValueError(why or "; ".join(errs))
     keep = {f: d[f] for f in FIELDS if f in d}
+    hit = "" if user else _local_text(keep)
+    if hit:  # T-8434: the repo's file keeps the def as typed, so a value naming this machine is refused, not rewritten
+        raise ValueError(f"panel {clean['name']!r} names this machine ({hit[:40]!r}) and would be committed to the repo's file: "
+                         "use --user for it, or give a path that is not local")
 
     def put(raw):
         names = [r.get("name") if isinstance(r, dict) else None for r in raw]
@@ -537,7 +553,7 @@ def cmd_board(args):
         files = []
         for s, text in res["svg"].items():
             p = os.path.abspath(os.path.join(args.out, f"{name}-{s}.svg"))
-            c.write_atomic(p, text)
+            c.write_atomic(p, c.redact_local(text))  # T-8434: the preview goes where the user says, possibly a repo
             files.append(p)
         cli.out(args, dict(res, files=files), f"sampo board panel preview: {name}{note}:\n" + "\n".join(f"  {f}" for f in files))
     else:

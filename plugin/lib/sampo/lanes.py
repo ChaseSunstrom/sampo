@@ -5243,6 +5243,8 @@ def _older_changelog(msgs, tid):
             continue
         if not fields:
             return {}
+        if fields.get("changelog") and not _CHANGELOG_ID.search(fields["changelog"]):
+            return None  # T-8434: a CHANGELOG naming no task is a lower lane's: the lane's subject is its line, as with no CHANGELOG
         if fields.get("changelog") or _CHANGELOG_LINE.search(msg):
             return {"changelog": fields["changelog"]} if fields.get("changelog") and _names_task(fields, tid) else {}
     return None
@@ -5253,7 +5255,8 @@ def lane_trailers(path, base, tid, from_subject=True, also=()):
     NUMBERS, DOCS and WHY-NOT-CAUGHT lines, read as a report's close block is), so a lane closes in the land with no
     Close fields on its brief. The newest commit that has close lines decides: it gives them when its CHANGELOG names this
     task (tid) and passes the brief path's checks, and gives {} otherwise, so a stacked lane never takes a lower
-    lane's trailers. Read on the first-parent chain without merges from the lane's base (its recorded start point, a
+    lane's trailers. T-8434: a CHANGELOG naming no task is a lower lane's, so the walk stops there and the lane's own
+    subject is its line (derived below). Read on the first-parent chain without merges from the lane's base (its recorded start point, a
     commit id; anything else is not passed to git) to its tip, at most TRAILER_WALK commits back: a fix commit without
     trailers keeps the earlier ones, and a trunk merge at the tip (T-5513) is skipped. With no base only the tip is
     read. {} when none says, or the lane is gone. The same redaction and checks apply.
@@ -5276,6 +5279,10 @@ def lane_trailers(path, base, tid, from_subject=True, also=()):
             continue
         if not fields:  # T-6524: a block with prose after it is refused, and the walk stops here: no subject past it
             return {}
+        if derive and fields.get("changelog") and not _CHANGELOG_ID.search(fields["changelog"]):
+            # T-8434: a lower lane's CHANGELOG names no task, so it is never this lane's: the walk stops there and the
+            # lane's own subject is its line (a stacked lane, test_a_stacked_lane_takes_no_lower_lane_trailers)
+            return _subject_changelog(msgs, tid, also)
         if fields.get("changelog") or not derive:
             return fields if _names_task(fields, tid) else {}
         # T-6524: close lines with no CHANGELOG (a LESSON, say) are the lane's own unless their subject names another task;

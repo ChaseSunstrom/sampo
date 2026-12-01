@@ -7,6 +7,7 @@ import unittest
 from unittest import mock
 
 from test_hooks import HookCase  # sets plugin/lib on sys.path before the sampo imports below
+import helpers  # noqa: F401  T-8434: puts the lib folder on sys.path before sampo imports, so the module runs alone
 from sampo import cli, release
 from sampo import core as c
 

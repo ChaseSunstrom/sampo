@@ -9,7 +9,7 @@ One sentence about a product in; six distinct style directions out, each a card 
 
 The full procedure is in `references/procedure.md`: read it before any step, and after a compaction, re-read only your step's `##` section (`grep -n '^## '` lists them). It widens `../playbooks/references/ui/design-direction.md` from one direction to six; the card format and the set's rules are in `references/cards.md`; sound for a look is in `references/sonic.md` (off by default).
 
-The looks: `sampo looks` ranks the twenty by the user's taste. Offer from its top, never one below 0 unless the user names it or none at 0 or above fits, then the least negative. Run `sampo looks keep` or `sampo looks revert` yourself when the user keeps or reverts one.
+The looks: `sampo looks` ranks the twenty by the user's taste. Offer from its top, never one below 0 unless the user names it or none at 0 or above fits, then the least negative; run `sampo looks keep` or `sampo looks revert` yourself when the user keeps or reverts one.
 
 ## Procedure
 

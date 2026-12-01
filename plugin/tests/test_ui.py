@@ -439,7 +439,7 @@ class UiView(ForemanTestCase):
     def test_the_pane_reads_the_board_layouts_order_hidden_panels_and_spans(self):  # T-3739
         v = self.fm_json("ui")["board_layout"]
         self.assertEqual(v["order"], ["lanes", "train", "cpu", "loop", "library", "models", "sampo", "state", "tests",
-                         "asks", "sessions", "ship", "usage", "guard"])
+                         "bigs", "asks", "sessions", "ship", "usage", "guard"])  # T-5029 added bigs after tests
         self.assertEqual((v["hidden"], v["from"]), ([], "builtin"))
         self.fm("board", "layout", "set", "order=tests,state", "cpu.hidden=true", "lanes.span=2")
         self.fm("board", "layout", "set", "--project", "models.hidden=true")

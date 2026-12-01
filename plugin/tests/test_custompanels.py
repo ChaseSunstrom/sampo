@@ -407,6 +407,21 @@ class Editing(Base):
             names = [p["name"] for p in json.load(f)["panels"]]
         self.assertEqual(names, ["a", "bad", "c"], "a def that doesn't load is the person's to fix, not ours to drop")
 
+    def test_a_user_command_is_stored_as_typed_and_other_edits_keep_it(self):  # T-8434 review: no rewrite of a value
+        cmd = ["ping", "-c1", "10.0.0.5"]
+        cp.add(self.repo, self.d("net", source={"cmd": cmd}), user=True)
+        cp.add(self.repo, self.d("queue"), user=True)
+        cp.remove(self.repo, "queue", user=True)
+        with open(os.path.join(self.cfg, "sampo", "panels.json")) as f:
+            self.assertEqual(json.load(f)["panels"][0]["source"], {"cmd": cmd})
+
+    def test_a_project_panel_naming_this_machine_is_refused_not_rewritten(self):  # T-8434 review
+        home = os.path.join(os.path.expanduser("~"), "proj", "data.json")
+        with self.assertRaises(ValueError) as e:
+            cp.add(self.repo, self.d("stat", source={"file": home}))
+        self.assertIn("--user", str(e.exception))
+        self.assertFalse(os.path.exists(os.path.join(self.repo, ".sampo", "panels.json")))
+
 
 class Cli(Base):
     def run_fm(self, *args, **kw):
