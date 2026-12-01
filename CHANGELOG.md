@@ -10,6 +10,7 @@
 - **Moons at scale.** `sampo moons grow` fills a grid of 10,000 candidate moons, and a cheap-first funnel (dedupe, kill test, tier, novelty) and families cut them down to the few worth a moon page.
 
 ### Everything else
+- a lane the lane list calls DORMANT is recovered without TaskStop; one dormant predicate drives the label, stop_causes and recover; a file edited in the lane counts as work (T-9619).
 - a brief naming a lane's own per-lane file (ANDON.md) is not refused as a missing file; a real missing file still is (T-9585).
 - A train whose scratch tree will not reset after a red union proof rebuilds it once and leaves out only that lane; the rest of the train lands (T-5937 item 3, verified by the unskipped wedge test) (T-5955).
 - Two trunk reds outside T-9301: test_cli.ParserOnce (task escalate registered outside _build_parser) and test_night.NightTick issue polling captures again with ISSUES_EVERY=0 (T-9571).
