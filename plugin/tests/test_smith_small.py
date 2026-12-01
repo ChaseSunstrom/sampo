@@ -5,6 +5,8 @@ models' exam failures: a change plan's check must fail before the work, a change
 answered, and a change plan's last step can't end with nothing changed."""
 import json
 import os
+import shutil
+import subprocess
 import tempfile
 import types
 import unittest
@@ -1042,6 +1044,80 @@ class CloseAudit(CodeCase):
         r = self.code("fix add", "--model", "fake", check=False)
         self.assertEqual(self.task()["status"], "done", r.stdout + r.stderr)
         self.assertEqual(len(f.seen), 3)
+
+
+class RefusalReason(unittest.TestCase):  # T-3706: _make_task quotes fm's refusal reason, not the task JSON fm prints first
+    def replan_why(self, tier, out, code=1):
+        seen = {}
+
+        def replan(run, profile, tid, why, repaired, code_):
+            seen["why"] = why
+            raise smith.CodeError(why)
+        run = types.SimpleNamespace(plan=dict(PLAN, tier=tier) if tier == "S" else dict(M_PLAN), request="fix add",
+                                    root=".", worker=None, fm=lambda *a, **k: (code, out))
+        with mock.patch.object(smith, "_replan", replan), self.assertRaises(smith.CodeError):
+            smith._make_task(run, {"name": "fake"})
+        return seen["why"]
+
+    def test_a_refusal_longer_than_500_characters_is_quoted_in_full(self):
+        reason = "the plan gate refused: " + "a long clause " * 60 + "END-OF-REFUSAL"
+        task_json = json.dumps({"id": "T-0001", "title": "Make calc.add add", "note": "x" * 700}, indent=2)
+        for tier in ("S", "M"):
+            with self.subTest(tier=tier):
+                why = self.replan_why(tier, task_json + "\n" + reason)
+                self.assertIn("END-OF-REFUSAL", why, "the reason after the task JSON is quoted, not cut at 500 characters")
+                self.assertNotIn('"note"', why, "the task JSON fm printed first is not the reason")
+
+
+class UntrackedWritePreCheck(unittest.TestCase):  # T-3706: a verify that writes a file git would leave untracked is refused
+    def repo(self, ignore=None):
+        root = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, root, True)
+        subprocess.run(["git", "init", "-q", root], check=True)
+        if ignore:
+            with open(os.path.join(root, ".gitignore"), "w", encoding="utf-8") as f:
+                f.write(ignore + "\n")
+        return root
+
+    def problem(self, root, verify):
+        run = types.SimpleNamespace(plan=dict(PLAN, criteria=[{"text": "calc.add adds", "verify": verify}]), root=root,
+                                    guard=lambda tool, args: None, env=lambda: dict(os.environ), confine=lambda: None,
+                                    small=False, own_plan=True)
+        return smith._plan_problem(run) or ""
+
+    def test_a_verify_that_writes_an_untracked_file_is_refused_before_the_task_is_made(self):
+        root = self.repo()
+        why = self.problem(root, "python3 -c 'print(1)' > out.txt")
+        self.assertIn("out.txt", why, "the file the check would leave behind is named")
+        self.assertIn("git doesn't track", why)
+        self.assertFalse(os.path.exists(os.path.join(root, "out.txt")), "the refused check is not run")
+
+    def test_a_removal_or_a_stream_merge_writes_no_file_so_it_is_not_refused(self):  # T-4371's `rm -f test_app && sh ./test.sh`
+        root = self.repo()
+        for verify in ("rm -f test_app && python3 -c 'print(1)'", "python3 -c 'print(1)' 2>&1 | tail -1",
+                       "python3 -c 'print(1)' >&2", "python3 -c 'print(1)' >/dev/null 2>&1"):
+            with self.subTest(verify=verify):
+                self.assertNotIn("git doesn't track", self.problem(root, verify))
+
+    def test_a_verify_that_only_reads_or_writes_outside_the_repo_is_not_refused(self):  # the lens: a verify that only reads
+        root = self.repo()
+        outside = os.path.join(tempfile.mkdtemp(), "out.txt")
+        self.addCleanup(shutil.rmtree, os.path.dirname(outside), True)
+        for verify in ("python3 -c 'print(1)'", f"python3 -c 'print(1)' > {outside}"):
+            with self.subTest(verify=verify):
+                self.assertNotIn("git doesn't track", self.problem(root, verify))
+
+    def test_small_plan_a_verify_needing_a_missing_tool_is_refused_before_the_task_is_made(self):  # T-3706: --verify's plan
+        run = types.SimpleNamespace(request="fix add", verify_cmd="sampo_no_such_tool_t3706 -q",
+                                    env=lambda: dict(os.environ), emit=lambda *a, **k: None)
+        with self.assertRaises(smith.CodeError) as cm:
+            smith._verify_plan(run, False)
+        self.assertIn("nothing of that name", str(cm.exception))
+
+    def test_a_verify_that_writes_only_an_ignored_file_is_not_refused(self):
+        root = self.repo(ignore="build/")
+        why = self.problem(root, "mkdir -p build && python3 -c 'print(1)' > build/out.txt")
+        self.assertNotIn("git doesn't track", why)
 
 
 if __name__ == "__main__":  # T-3688: run as a script, as the brief's verify does, it ran nothing before

@@ -10231,6 +10231,10 @@ def _verify_plan(run, dry):
                 "criteria": [{"text": "the request is done as asked", "verify": run.verify_cmd}],
                 "steps": ["do what the request asks"]}
     run.own_plan = True
+    if not dry and (gone := _unknown_program(run.verify_cmd, run.env().get("PATH") or os.defpath)):
+        # T-3706: a tool no PATH entry holds is refused before task new (own_plan skips it in _plan_problem)
+        raise CodeError(f"--verify: runs `{core.fit(core.plain(gone), 64)}`: {UNKNOWN_COMMAND} "
+                        "(nothing of that name is on this machine's PATH).")
     why = check_plan(run.plan) or (None if dry else _plan_problem(run))
     if why:
         raise CodeError(f"--verify: {why}")
@@ -10279,6 +10283,28 @@ def _own_failure(run, profile, failed):
     return sorted(own)
 
 
+def _untracked_writes(root, verify):
+    """T-3706: the files a verify's output redirects write inside the repo, which are not there now and which git would not
+    ignore: a run of it would leave each behind as an untracked file. Only redirects count: a command that removes a
+    missing file writes nothing (`rm -f test_app && sh ./test.sh`, T-4371, waits for its task). A file outside the repo
+    (a mktemp folder, /dev/null) is none of these."""
+    import fmguard
+    try:
+        targets = [t for x in fmguard._split(fmguard._tokens(verify)) for t in x.redirs]
+    except Exception:
+        return []  # text the guard's parser can't read names no redirect
+    out = []
+    for t in dict.fromkeys(targets):
+        if not isinstance(t, str) or not t or t.startswith("/dev/") or re.search(r"[*?\[$`~]", t):
+            continue
+        rel = os.path.relpath(os.path.join(root, t), root)
+        if rel.startswith("..") or os.path.lexists(os.path.join(root, rel)):
+            continue
+        if subprocess.run(["git", "-C", root, "check-ignore", "-q", "--", rel], capture_output=True, timeout=10).returncode:
+            out.append(rel)  # check-ignore exits 1 for a path it does not ignore
+    return out
+
+
 def _plan_problem(run, profile=None):
     """Why the plan's verify commands can't stand, or None: one the guard refuses; for FIX and FEATURE, one that
     passes before any work (it proves nothing). T-4371: a verify the guard refuses only because no task exists yet
@@ -10295,6 +10321,10 @@ def _plan_problem(run, profile=None):
             return _flaw(f"Criterion {n}'s verify `{body}` is not a complete shell command ({why}). Give the whole "
                          "command, every quote closed (a long program belongs in a test file the steps write).",
                          n, aside=False)
+        if left := _untracked_writes(run.root, body):  # T-3706: refused before task new: the run would leave the file untracked
+            return _flaw(f"Criterion {n}'s verify `{body}` writes {core.joinmore(left, 5)}, a file git doesn't track: "
+                         "give the same check printing to stdout, or writing only to a fresh place it makes itself (a "
+                         "folder from mktemp -d).", n, aside=False)
         why = run.guard("Bash", {"command": body}) or (run.guard("Bash", {"command": cr["verify"]}) if body != cr["verify"] else None)
         if why and _NO_TASK in why[:60]:  # the guard's last category (brief): any other refusal is named before it
             waits.add(n)
@@ -10876,6 +10906,12 @@ def _after_json(out):
     return out[i + 3:].strip() if i >= 0 else out.strip()
 
 
+def _refusal_text(out):
+    """T-3706: fm's refusal reason in full (up to 2000 characters): the text after the task JSON fm prints first, or all
+    of it when no document precedes it. Cut at 500 before the JSON, it quoted the JSON and lost the reason."""
+    return (_after_json(out) or (out or "").strip())[:2000]
+
+
 def _make_task(run, profile, repaired=False):
     pl = run.plan
     after = f" (a follow-up to {run.after_tid})" if getattr(run, "after_tid", None) else ""  # T-1340
@@ -10902,10 +10938,10 @@ def _make_task(run, profile, repaired=False):
         if p and _own_undo(run, p, made["id"], why):  # T-4586's answer, here too: the way back the gate asked for
             code, out = run.fm("focus", made["id"])
         if code:  # not an Undo: line, or still refused: the re-plan sees the gate's words, not the task's JSON
-            return _replan(run, profile, made["id"], f"fm task new --focus refused the plan: {why[:2000] or out[:500]}",
+            return _replan(run, profile, made["id"], f"fm task new --focus refused the plan: {_refusal_text(out)}",
                            repaired, code)
     if code or not made.get("id"):
-        return _replan(run, profile, made.get("id"), f"fm task new refused the plan: {out[:500]}", repaired, code)
+        return _replan(run, profile, made.get("id"), f"fm task new refused the plan: {_refusal_text(out)}", repaired, code)
     if pl["tier"] == "M":
         extra = getattr(run, "unproven_lines", None)  # T-4386: the clauses set aside, as honest lines of their own
         lines = [*getattr(pl, "none_lines", ()), *(extra if isinstance(extra, list) else [])]
@@ -10913,7 +10949,7 @@ def _make_task(run, profile, repaired=False):
             code, out = run.fm("task", "set", made["id"], "--section", "Non-goals", "--text",  # clause question or the
                                "\n".join(f"- {x}" for x in lines))  # set-aside made: never a planner's key
             if code:
-                return _replan(run, profile, made["id"], f"fm task set refused the plan's Non-goals: {out[:500]}",
+                return _replan(run, profile, made["id"], f"fm task set refused the plan's Non-goals: {_refusal_text(out)}",
                                repaired, code)
         p = core.find_project(run.root)
         if p:
