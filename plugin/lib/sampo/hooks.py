@@ -10524,15 +10524,18 @@ def _mark_builder(pl, returned, resumed=""):
         return b and b.status not in c.CLOSED and os.path.basename(str(b.meta.get("lane") or "").rstrip("/")) == f"agent-{aid}"
 
     tips = {}  # T-6305: each lane's tip at the return, read before the project lock (a git call never holds it)
+    gaps = {}  # T-7425: each lane's verify commands that name no test, read before the lock too
 
     def mark(b):  # under the lock, on the brief re-read there: one that moved meanwhile is left alone
         if mine(b):
             if returned:
                 b.meta["builder_returned"] = c.now()
                 b.meta["returned_tip"] = tips.get(b.id, "")  # T-6305: the tip the pilot's later commits are judged from
+                b.meta["verify_gaps"] = gaps.get(b.id, [])  # T-7425: evidence for these is inconclusive, never green
             else:
                 b.meta.pop("builder_returned", None)
                 b.meta.pop("returned_tip", None)
+                b.meta.pop("verify_gaps", None)  # T-7425: a new run's evidence is judged against its own return's gaps
     try:
         p = c.find_project(_project_cwd(pl))
         if not p:
@@ -10546,6 +10549,9 @@ def _mark_builder(pl, returned, resumed=""):
         if returned and todo:  # T-6305: git reads its tip here, outside cli.mutate's lock (a stalled git never blocks a session)
             from sampo import lanes as slanes
             tips.update({b.id: slanes.return_tip(b) for b in briefs if b.id in todo})
+            for b in briefs:  # T-7425: file reads of the lane's tests, outside the lock; a lane gone has nothing to read
+                if b.id in todo and os.path.isdir(str(b.meta.get("lane") or "")):
+                    gaps[b.id] = c.verify_gaps(b, str(b.meta["lane"]))
         from sampo import cli
         for tid in todo:
             busy = 0

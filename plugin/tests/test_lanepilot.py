@@ -1253,6 +1253,19 @@ class SweepExceptionBound(PilotCase):
             lanepilot._sweep(self.p, self.repo, None)
         self.assertEqual(self.brief().meta.get("pilot_exc_tries"), "1", "one exception counted twice")
 
+    def test_a_dead_end_sweep_files_its_findings_into_the_fix_task(self):
+        self.raised(train.EXCEPTION_TRIES - 1, train.EXCEPTION_COOLDOWN_S // 60 + 5)
+
+        def sweep_pass(p, more, main):  # the sweep's row carries the findings through to _note_exception's filed task
+            got = more(4, set())
+            return [{"tid": got[0], "outcome": "exception", "reason": "lens refused",
+                     "findings": ["the stamp is never cleared"]}], set()
+        with mock.patch.object(lanepilot, "_sweep_pass", sweep_pass):
+            lanepilot._sweep(self.p, self.repo, None)
+        fixes = [b for b in c.load_briefs(self.p) if f"lane exceptions: {self.tid}" in b.section("Raw request")]
+        self.assertEqual(len(fixes), 1, "the dead end files one FIX task")
+        self.assertIn("the stamp is never cleared", fixes[0].section("Raw request"), "the findings are missing from the FIX")
+
     def test_an_unstamp_met_by_a_busy_lock_leaves_both_stamps(self):
         aside = os.path.join(self.p.dir, lanepilot.ASIDE)
         os.makedirs(aside, exist_ok=True)

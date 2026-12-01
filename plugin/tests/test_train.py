@@ -30,6 +30,7 @@ from test_postmerge import PmCase
 
 from sampo import cli
 from sampo import core as c
+from sampo import lanepilot
 from sampo import lanes as slanes
 from sampo import map as smap
 from sampo import train
@@ -3434,3 +3435,76 @@ class StackLand(unittest.TestCase):  # T-5934 review: a stacked train's landing 
                 mock.patch.object(c, "log_event"):
             with self.assertRaises(c.PolicyError):
                 train._stacked(mock.Mock(), "/repo", ["T-2"], {"tip": "tip1", "base": "trunk0"}, False, None)
+
+
+def dead_end_tasks(p, tid):
+    """The open discovered tasks the dead end filed for lane `tid` (their raw request carries its key line)."""
+    key = f"lane exceptions: {tid}"
+    out = []
+    for x in c.load_briefs(p):
+        if x.status in c.CLOSED or x.id == tid:
+            continue
+        with open(x.path, encoding="utf-8") as f:
+            if key in f.read():
+                out.append(x.id)
+    return out
+
+
+class DeadEndTask(ForemanTestCase):  # T-7421: the try that reaches EXCEPTION_TRIES files one task, and resumes on findings
+    def lane(self, title):
+        tid = json.loads(self.fm("task", "new", title, "--type", "FIX", "--tier", "S", "--ac", "works :: true",
+                                 "--step", "fix it", "--scope", f"{title}.py", "--json").stdout)["id"]
+        path = json.loads(self.fm("lane", "new", tid, "--json").stdout)["path"]
+        with open(os.path.join(path, f"{tid}.py"), "w") as f:
+            f.write("x = 1\n")
+        subprocess.run(["git", "-C", path, "add", "-A"], check=True)
+        subprocess.run(["git", "-C", path, "commit", "-qm", "work"], check=True)
+        p = c.find_project(self.repo)
+        return tid, path, train._lane_tip(self.repo, c.find_brief(p, tid))
+
+    def exceptions(self, tid, tip, n, why="", findings=()):
+        p = c.find_project(self.repo)
+        for _ in range(n):
+            lanepilot._note_exception(p, tid, tip, why, findings)
+        return p
+
+    def test_T7421_the_try_at_the_limit_files_one_discovered_task_with_findings_and_tip(self):
+        tid, path, tip = self.lane("dead")
+        p = self.exceptions(tid, tip, train.EXCEPTION_TRIES - 1, "lens refused", ["the stamp is never cleared"])
+        self.assertEqual(dead_end_tasks(p, tid), [], "below the limit nothing is filed")
+        p = self.exceptions(tid, tip, 1, "lens refused", ["the stamp is never cleared"])
+        filed = dead_end_tasks(p, tid)
+        self.assertEqual(len(filed), 1, "the try at the limit files one task")
+        t = c.find_brief(p, filed[0])
+        self.assertEqual(t.meta.get("source"), "discovered")
+        with open(t.path, encoding="utf-8") as f:
+            text = f.read()
+        self.assertIn("the stamp is never cleared", text, "the lens findings ride on the task")
+        self.assertIn(tip[:12], text, "and the tip")
+
+    def test_T7421_more_tries_at_the_same_tip_reuse_the_open_task(self):
+        tid, path, tip = self.lane("again")
+        p = self.exceptions(tid, tip, train.EXCEPTION_TRIES, "lens refused", ["x"])
+        first = dead_end_tasks(p, tid)
+        p = self.exceptions(tid, tip, 2, "lens refused", ["x"])
+        self.assertEqual(dead_end_tasks(p, tid), first, "one open task for the lane, not one per exception")
+
+    def test_T7421_findings_a_builder_can_act_on_resume_the_builder_with_them(self):
+        tid, path, tip = self.lane("resume")
+        p = self.exceptions(tid, tip, train.EXCEPTION_TRIES, "changes needed: x", ["the stamp is never cleared"])
+        b = c.find_brief(p, tid)
+        self.assertEqual(b.meta.get("run_kept"), path, "the lane is taken back, in its own worktree")
+        self.assertIn("the stamp is never cleared", b.meta.get("resume_why", ""), "the builder gets the findings")
+        self.assertEqual(b.meta.get("pilot_exc_tip"), tip, "its tip is still the one that raised")
+
+    def test_T7421_a_dead_end_with_no_fix_to_make_leaves_the_lane_for_its_task(self):
+        tid, path, tip = self.lane("parked")
+        p = self.exceptions(tid, tip, train.EXCEPTION_TRIES, "boom: pilot crashed", [])
+        self.assertEqual(len(dead_end_tasks(p, tid)), 1)
+        b = c.find_brief(p, tid)
+        self.assertNotIn("run_kept", b.meta, "a crash is no builder fault: the lane is not resumed on it")
+        self.assertFalse(b.meta.get("resume_why"))
+
+
+if __name__ == "__main__":
+    unittest.main()

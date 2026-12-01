@@ -3561,7 +3561,7 @@ def resume(p, b, main, args, ended=False, recover=None, after="", unowned=False)
     def reset(x):
         # T-5850 review: the old builder's report marks go with it; a new builder's lane has none until it reports
         for k in ("lane", "lane_branch", "builder", "builder_proc", "lane_stop", "lane_started",
-                  "accepted_at", "builder_returned", "returned_tip", "reviewed_tip", "accepted_tip",
+                  "accepted_at", "builder_returned", "returned_tip", "verify_gaps", "reviewed_tip", "accepted_tip",
                   "changes_asked_at"):  # T-5968: a new builder's lane has no review; T-6305: nor an old review's clock
             x.meta.pop(k, None)
         if recover:
@@ -8416,6 +8416,7 @@ def local_run(p, b):
     def start(x):
         x.meta.pop("builder_returned", None)
         x.meta.pop("returned_tip", None)  # T-6305: a new run's return stamps its own tip
+        x.meta.pop("verify_gaps", None)  # T-7425: nor its own verify gaps
         if info:  # this wrapper is the builder: its end tells sampo lane list the builder stopped
             x.meta["builder_proc"] = f"{bus.host_id()}|{os.getpid()}|{info[1]}"
         x.append_log(f"local builder started: sampo code on {name} in {lane}")

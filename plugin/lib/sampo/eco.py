@@ -35,9 +35,11 @@ def join_rule(p, b, title, text):
     return b
 
 
-def capture_once(p, text, type_, source, key=None, trigger=None, bound=None, trial_key=None):
+def capture_once(p, text, type_, source, key=None, trigger=None, bound=None, trial_key=None, open_only=False):
     """(brief, new): text captured into p's inbox, unless an open brief has its title (or, with key, any brief's raw
-    request holds key) — a sweep, adopt or canary run twice asks once. trigger (default: source) names what fired it;
+    request holds key) — a sweep, adopt or canary run twice asks once. open_only: a closed brief holding key does not
+    count, so a key that comes back after its task closed files a new one. The key must end at a non-word character
+    ("lane stuck: T-742" is not "lane stuck: T-7420"). trigger (default: source) names what fired it;
     one whose recent closed captures were mostly dropped files at low priority (T-2276, fm triggers). bound: the task
     this one follows, kept on the capture event as from (T-2349)."""
     from sampo import cli
@@ -61,9 +63,10 @@ def capture_once(p, text, type_, source, key=None, trigger=None, bound=None, tri
     with c.lock(p.dir):
         if tk:
             c.log_event(p, "trigger_seen", data={"key": tk, "trigger": trigger})
-        line = re.compile(r"(?m)^(?:> ?)?" + re.escape(key)) if key else None  # review: a whole line of Foreman's,
+        line = re.compile(r"(?m)^(?:> ?)?" + re.escape(key) + r"(?![0-9A-Za-z_])") if key else None  # review: a whole line of Foreman's,
         for b in c.load_briefs(p, include_archive=bool(key)):                   # never text inside a quoted issue
-            if line.search(b.section("Raw request")) if key else (b.status not in c.CLOSED and b.title == title):
+            if (line.search(b.section("Raw request")) and (not open_only or b.status not in c.CLOSED)) if key else (
+                    b.status not in c.CLOSED and b.title == title):
                 return b, False
         if (j := open_rule(p, title, source)):  # T-3517: a repeat of an open auto-captured rule joins it
             return join_rule(p, j, title, text), False

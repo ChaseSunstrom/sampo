@@ -1849,6 +1849,9 @@ def _kept_lanes(p, skip):
                 and len(slanes._recoveries(b)) < slanes.RESUME_CAP and _lane_has_work(p, path)):
             got.append((_resume_model(p, b), path))  # T-7797: the resume at the cap runs on RESUME_MODEL
             continue
+        if b.status == "blocked" and b.meta.get("lane") and os.path.isdir(b.meta["lane"]):
+            _ladder(p, b, "")  # T-7420: a blocked lane is never resumed, but its work gets one task, parked on its tip
+            continue
         if (busy is False and b.status not in ("blocked", "dropped") and b.meta.get("lane")
                 and os.path.isdir(b.meta["lane"])):
             busy = slanes._cwds()  # T-7153/T-7386: every cwd once per pass, once any lane resume_cause judges is on disk
@@ -1858,6 +1861,7 @@ def _kept_lanes(p, skip):
             continue
         if len(slanes._recoveries(b)) >= slanes.RESUME_CAP:
             _block_capped(p, b.id, why)  # the diagnosis is the task's block; the pool never starts it again
+            _ladder(p, c.find_brief(p, b.id), why)  # T-7420: and its work gets its one task
             continue
         if hollow:  # T-7797: a dead end that names nothing open: its head is read again once, then resumed with an audit
             from sampo import lanepilot
@@ -1872,6 +1876,40 @@ def _kept_lanes(p, skip):
         fresh = _resume_model(p, _set_resume(p, b.id, why))  # the run's _mark_resume counts the take-back, once
         got.append((fresh, fresh.meta["lane"]))
     return got
+
+
+def _ladder(p, b, why):
+    """T-7420: a lane the runner won't resume (blocked, or past its recovery cap) files ONE discovered FIX task with its
+    last reasons and its tip. The key is the lane's task, so a repeat sweep, or a re-armed lane, reuses the task that is
+    still open. The lane parks on that tip (parked_tip, parked_for): nothing is done or filed again until its tip moves,
+    which re-arms it. A lane with no work in it has nothing to fix, so it files nothing."""
+    from sampo import cli, eco
+    from sampo import lanes as slanes
+    path = str(b.meta.get("lane") or "")
+    tip = slanes.return_tip(b, path)
+    if not tip or b.meta.get("parked_tip") == tip:
+        return None
+    try:  # a busy project lock (another session's long hold) leaves the lane unparked: the next pass files and parks it
+        if not _lane_has_work(p, path):  # nothing to fix: parked on its tip with no task, so later passes stop at the tip check
+            cli.mutate(p, b.id, lambda x: x.meta.__setitem__("parked_tip", tip), "lane_parked", {"tip": tip[:12]})
+            return None
+        log = [x for x in b.section("Log").splitlines() if "blocked:" in x]
+        reasons = " ".join(x for x in (str(why or ""), str(b.meta.get("resume_why") or ""), log[-1] if log else "") if x)
+        text = (f"FIX: {b.id}'s lane stopped for good, and the runner won't resume it\n"
+                f"lane stuck: {b.id}\n"
+                f"CONTEXT: lane {path} at {tip[:12]} holds its work. Its last reasons: {c.fit(c.plain(reasons), 400)}\n"
+                f"DONE-WHEN: its work lands or its task is re-scoped (a person unblocks {b.id}: fm task unblock resets its "
+                "recovery count, so this FIX's builder never runs it)")
+        # open_only: a FIX closed earlier for this lane does not park the lane again; a new stop files a new FIX
+        new, _ = eco.capture_once(p, text, "FIX", "discovered", key=f"lane stuck: {b.id}", trigger="lane-stuck", open_only=True)
+
+        def park(x):
+            x.meta["parked_tip"] = tip
+            x.meta["parked_for"] = new.id
+        cli.mutate(p, b.id, park, "lane_parked", {"for": new.id, "tip": tip[:12]})
+    except c.LockTimeout:
+        return None
+    return new.id
 
 
 def _set_resume(p, tid, why):
@@ -1928,7 +1966,7 @@ def _mark_resume(p, tid, path):
     return c.find_brief(p, tid)
 
 
-RETURN_STAMPS = ("start_refused", "builder_returned", "returned_tip")  # T-7377: what a run's start and return leave on a brief
+RETURN_STAMPS = ("start_refused", "builder_returned", "returned_tip", "verify_gaps")  # T-7377: what a run's start and return leave on a brief
 
 
 def _clear_return(p, b):
@@ -2809,6 +2847,10 @@ def _prompt(p, b):
     cmds = [x for x in cmds if x][:3]
     if cmds:
         again += f" The planning pass's verify commands for this task: {'; '.join(cmds)}."
+    gaps = [re.sub(r"[\x00-\x1f\"`]", " ", str(x)).strip()[:240] for x in (b.meta.get("verify_gaps") or [])]  # T-7425
+    gaps = [x for x in gaps if x][:3]
+    if gaps:
+        again += f" These verify commands name no test, so their steps are not green until they do: {'; '.join(gaps)}."
     return (f"Sampo worker (fm run): work task {b.id} (titled \"{title}\") until it is done, following the Sampo rules.{again} "
             f"Autonomy is full: never ask; decide with your default and record it (fm decide). If it can't be "
             f"finished, record why with fm task block {b.id} \"<why>\". Next: {nxt}")
@@ -3097,7 +3139,10 @@ def _cmd_run(args):
         fit = args.fit or bool(_ahead_of_pace(p))
         b = _next_runnable(p, skip, told, fit=fit)
         kept = args.parallel > 1 or serving  # T-6442: lanes an earlier run kept with work are resumed by the pool
-        kept = kept and _kept_lanes(p, skip)
+        try:
+            kept = kept and _kept_lanes(p, skip)
+        except c.LockTimeout:  # a busy project lock (another session's long hold): no lane is taken this pass, the next one takes them
+            kept = False
         handed = bool(any((getattr(args, "_handoff", None) or {}).get(k) for k in ("live", "to_merge")))  # T-7360, T-9285: sessions and carried merges a re-exec left go to the pool
         if not b and not kept and not handed:
             break

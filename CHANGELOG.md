@@ -11,6 +11,7 @@
 
 ### Everything else
 - FIX: a lane a lease refuses in every subset build is left out and the land goes on, never a cut that stops it (T-9437).
+- Lanes past their recovery cap or blocked with work get one follow-up task; a verify command that matches no test is caught and not counted green; a land's exception tries file a task at the limit (T-8419).
 - the dead-ask stamp goes on a fresh brief read under the project lock, never this pass's stale snapshot (T-9431).
 - Runner idles behind stuck lanes: a passed wide queue head holds its whole scope behind lanes looping in exception or changes_asked; close-gate refusals of the pilot's accept loop as exception; the land re-holds dead changes_asked lanes every pass (T-9372).
 - Doctor's disk line no longer counts a finished lane's target that a live process holds as freeable: tidy keeps it, and the line says why when the open files can't be read (T-6760).

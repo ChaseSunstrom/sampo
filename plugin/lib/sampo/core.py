@@ -5971,7 +5971,15 @@ class Brief:
                 return True
         return False
 
+    def _verify_gapped(self, cmd):
+        """T-7425: the command names no test (verify_gaps, kept at the builder's return)."""
+        want = " ".join(str(cmd).split())
+        # a gap is "CMD :: problem"; CMD may hold " :: " itself, so match the whole CMD prefix, not the first split
+        return any(" ".join(str(g).split()).startswith(want + " :: ") for g in (self.meta.get("verify_gaps") or []))
+
     def add_evidence(self, cmd, result, step=None, ac=None, ts=None, tree=None, ran=False, inconclusive=False, via=None):
+        if not inconclusive and self._verify_gapped(cmd):  # T-7425: a verify that matches no test is never green
+            inconclusive = True
         tag = f"(step {step}) " if step is not None else f"(ac {ac}) " if ac is not None else ""
         # One line, like the result: evidence() reads only lines that start "- ", so a heredoc's later lines (and
         # its "→ exit 0") were dropped and a multi-line run could never close a miss or a step.
@@ -12304,6 +12312,7 @@ def lint_verify(cmd, root):
     if re.search(r"plugin/tests/run\.py\b.*\s-k\s+(['\"])[^'\"]*\s[^'\"]*\1", cmd or ""):  # T-0357: a substring
         problems.append("run.py -k matches a substring, so a pattern with a space matches nothing: repeat -k")
     problems += _run_py_misses(cmd, root)
+    problems += unittest_misses(cmd, root)  # T-7425: a -k that matches no test is green on nothing
     problems += _node_dir_misses(cmd, root)
     if re.search(r"(?<!\|)\|(?!\|)", cmd or "") and "pipefail" not in cmd:
         problems.append("its exit status is the last piped program's (add set -o pipefail or drop the pipe)")
@@ -12365,6 +12374,92 @@ def _run_py_misses(cmd, root):
     return out
 
 
+def unittest_misses(cmd, root):
+    """T-7425: what a `python3 -m unittest MODULE... [-k PATTERN]` verify names that no test is: a module with no test
+    file, a module with no test (under the dotted class or method it names), or a -k pattern no test of the named
+    modules matches. unittest then runs zero tests and a grep on its output can still pass, so such a step is not
+    green. Reads the test files only (_test_ids): it also runs on a builder's return, which may not read git."""
+    out = []
+    for m in _UT_RUN.finditer(cmd or ""):  # every unittest run the command makes, not only the first
+        try:
+            words = shlex.split(m.group(1))
+        except ValueError:
+            continue
+        out += _ut_misses(words, root)
+    return out
+
+
+_UT_RUN = re.compile(r"(?<![\w$])(?:python[0-9.]*|\$\{?\w*PYTHON\w*\}?)\s?(?:[^;&|<>\n]*?\s)?-m\s*unittest\b([^;&|<>]*)")  # any interpreter word, -B/-W flags, -munittest
+
+
+def _ut_misses(words, root):
+    mods, pats, i = [], [], 0
+    while i < len(words):
+        w = words[i]
+        if w == "-k" and i + 1 < len(words):
+            pats.append(words[i + 1])
+            i += 2
+        elif w.startswith("-k") and len(w) > 2:  # attached: -kPAT or -k=PAT
+            pats.append(w[3:] if w.startswith("-k=") else w[2:])
+            i += 1
+        elif w in ("-p", "-s", "-t"):  # options that take a value
+            i += 2
+        elif w.startswith("-") or w.isdigit() or w == "discover":  # flags, a 2>&1 remnant, discovery: not a module
+            i += 1
+        else:
+            mods.append(w)
+            i += 1
+    out, ids, gone = [], [], 0
+    for mod in mods:
+        parts = mod.split(".")
+        for k in range(len(parts), 0, -1):  # the longest dotted prefix that is a file; the rest names a class or method
+            path = os.path.join(root, *parts[:k]) + ".py"
+            if os.path.isfile(path):
+                break
+        else:
+            out.append(f"{mod} names no test file")
+            gone += 1
+            continue
+        rest = ".".join(parts[k:])
+        here = [x for x in _test_ids(os.path.dirname(path), os.path.basename(path)[:-3]) if not rest or rest in x]
+        if not here:
+            out.append(f"{mod} holds no test" + (f" under {rest}" if rest else ""))
+        ids += here
+    if not mods:  # no module named: unittest discovers every test file under the root (ponytail: no walk limit)
+        ids = _discovered_ids(root)
+    if mods and gone == len(mods):  # no named module has a file: that is the one problem, not a -k miss besides it
+        return out
+    for pat in pats:
+        glob = pat if "*" in pat else f"*{pat}*"  # unittest's -k: a pattern without a wildcard matches anywhere
+        if not any(fnmatch.fnmatchcase(x, glob) for x in ids):
+            out.append(f"no test in {' '.join(mods) or 'discovery'} matches -k {pat}")
+    return out
+
+
+def _discovered_ids(root):
+    ids = []
+    for dp, dns, fns in os.walk(root):
+        dns[:] = [d for d in dns if not d.startswith(".") and d not in ("node_modules", "__pycache__", "venv")]
+        for fn in fns:
+            if fn.startswith("test") and fn.endswith(".py"):
+                ids += _test_ids(dp, fn[:-3])
+    return ids
+
+
+def verify_gaps(b, root):
+    """T-7425: "CMD :: problem" for each verify command the brief names (its criteria's, and the planning pass's
+    plan_verify) that unittest_misses flags under root. The builder's return keeps them on the brief (verify_gaps): its
+    next prompt says so, and evidence for such a command is inconclusive (Brief._verify_gapped), so its step is not
+    green."""
+    cmds = [v for _, v in b.verify_cmds() if v]
+    pv = b.meta.get("plan_verify")
+    cmds += [str(x) for x in pv] if isinstance(pv, list) else []
+    out = []
+    for cmd in dict.fromkeys(x.strip() for x in cmds if x and x.strip()):
+        out += [f"{cmd} :: {problem}" for problem in unittest_misses(cmd, root)]
+    return out
+
+
 _TEST_CLASS = lazy(r"class (\w+)")
 _TEST_DEF = lazy(r"    (?:async )?def (test\w*)")
 _TEST_IDS = {}  # T-6335: path -> ((mtime_ns, size, ctime_ns), ids): a verify command's test file is read once per edit
@@ -12375,6 +12470,8 @@ def _test_ids(tests, stem):
     changes is read again; a utime that puts the mtime back still moves the change time). ponytail: tests a class
     inherits from another module are missed, so a -k naming only those warns; import the module if that ever bites."""
     path = os.path.join(tests, stem + ".py")
+    if not os.path.isfile(path):  # follows a symlink: a FIFO or a device (a link to /dev/zero never ends) holds no tests
+        return ()  # ponytail: a swap between this check and the open is not guarded; a verify command is no lock
     try:
         st = os.stat(path)
     except OSError:
@@ -12390,7 +12487,7 @@ def _test_ids(tests, stem):
                     cls = c.group(1)
                 elif cls and (t := _TEST_DEF.match(line)):
                     ids.append(f"{stem}.{cls}.{t.group(1)}")
-    except OSError:
+    except (OSError, UnicodeDecodeError):  # a non-UTF-8 byte in a test file: read as no tests, never an exception
         return ()
     _TEST_IDS[path] = (key, tuple(ids))
     return tuple(ids)

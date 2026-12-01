@@ -2130,11 +2130,11 @@ def _record_outcome(p, tid, outcome, reason=""):
 EXC_KEYS = ("pilot_exc_tip", "pilot_exc_tries", "pilot_exc_code", "pilot_exc_at")  # T-7740: an exception count's fields
 
 
-def _note_exception(p, tid, tip):
+def _note_exception(p, tid, tip, why="", findings=()):
     """T-7740: a sweep's exception at `tip` counts as pilotsig's settle counts one (pilotsig.exception_tries, per tip and
     pilot code), so _awaiting leaves that tip for its cooldown and, at train.EXCEPTION_TRIES, until the tip or the pilot
     code moves or --retry clears it. Only the sweep's parent counts: a sweep child skips pilotsig's settle, and a hand
-    `sampo lane pilot ID` run is not bounded."""
+    `sampo lane pilot ID` run is not bounded. T-7421: the try that reaches the limit files the dead end (_dead_end)."""
     from sampo import cli
     code = _code_digest()
     said = {}
@@ -2144,7 +2144,53 @@ def _note_exception(p, tid, tip):
         x.meta.update(pilot_exc_tip=tip, pilot_exc_tries=str(said["tries"]), pilot_exc_code=code, pilot_exc_at=c.now())
     # through _busy's backoff: a count a busy lock dropped is a tip the next sweep pays to review again
     _busy(cli.mutate, p, tid, put, "pilot_exception", {"tip": tip[:12], "code": code})
-    return said.get("tries", 0)
+    tries = said.get("tries", 0)
+    if tries == train.EXCEPTION_TRIES:  # the land stops asking at this tip now: its findings become the lane's task
+        # the count is written already and the sweep does not come back to this tip at the limit: so the dead end's
+        # keyed capture and mark wait out a busy lock too (_busy), rather than being lost to a LockTimeout
+        _busy(_dead_end, p, tid, tip, tries, why, findings)
+    return tries
+
+
+def _findings_text(findings):
+    """The lens findings as one line for a task or a resume reason: each finding's text, cut; '' with none."""
+    out = []
+    for f in findings or ():
+        t = (f.get("title") or f.get("summary") or f.get("text")) if isinstance(f, dict) else f
+        if t:
+            out.append(c.fit(c.plain(str(t)), 200))
+    return "; ".join(out)
+
+
+def _dead_end(p, tid, tip, tries, why, findings):
+    """T-7421: past train.EXCEPTION_TRIES at one tip the land stops asking there, and used to leave the lane with no
+    follow-up. Now ONE discovered FIX task (keyed by the lane's task, so a second dead end reuses it) carries the lens
+    findings, or the exception's reason, and the tip. With findings a builder can act on, the lane is taken back and
+    resumed on them, as the queue runner's park take-back does (serve._set_resume): its next commit moves the tip, which
+    starts a new count. Without findings the lane waits for the task."""
+    from sampo import cli, eco
+    b = c.find_brief(p, tid)
+    lane = str(b.meta.get("lane") or "") if b else ""
+    text_findings = _findings_text(findings) or c.fit(c.plain(str(why or "no reason given")), 400)
+    text = (f"FIX: {tid}'s pilot raised {tries} times at {tip[:12]}: the land stopped asking there\n"
+            f"lane exceptions: {tid}\n"
+            f"CONTEXT: lane {lane or '(none)'} at {tip[:12]}. Lens findings and reason: {text_findings}\n"
+            f"DONE-WHEN: the lane is reviewed clean at a new tip, or its findings are fixed on it")
+    new, _ = eco.capture_once(p, text, "FIX", "discovered", key=f"lane exceptions: {tid}", trigger="lane-exception",
+                                     open_only=True)  # a closed FIX from an earlier dead end does not stand for this one
+    # a fix is possible when a lens named findings or asked for changes the builder can make; else the task waits alone
+    if not (findings or str(why or "").startswith("changes needed")):
+        return new.id
+    resume_why = f"the pilot's findings at {tip[:12]} ({tries} exceptions, task {new.id}): {text_findings}"
+
+    def take_back(x):
+        if x.status in c.CLOSED:
+            x.meta["status"] = "active"
+        if x.status in ("active", "planned"):
+            x.meta["run_kept"] = x.meta.get("lane")
+            x.meta["resume_why"] = resume_why[:600]
+    cli.mutate(p, tid, take_back, "pilot_dead_end", {"task": new.id, "tip": tip[:12]})
+    return new.id
 
 
 GATE_REFUSED = "the close would refuse this lane"  # T-9372: the refusal line _accept reads from `sampo lane accept`
@@ -2971,7 +3017,7 @@ def _sweep(p, main, top):
                 if _gate_refusal(row.get("reason")):  # T-9372: the close gate's refusal is one outcome, not a try
                     _note_gate(p, row["tid"], at[row["tid"]], row.get("reason"))
                 else:
-                    _note_exception(p, row["tid"], at[row["tid"]])
+                    _note_exception(p, row["tid"], at[row["tid"]], row.get("reason") or "", row.get("findings") or ())
     return batch
 
 
