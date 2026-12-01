@@ -10728,6 +10728,37 @@ class HoldOnChangesAsked(tll.LandCase):  # T-6322
         self.assertFalse(held)
 
 
+class DeadHold(tll.LandCase):  # T-9372
+    """T-9372: a lane whose changes_asked is dead (its fix rounds capped, or the lane blocked or done) was held on every
+    land pass with the pilot asked about it again: 25 such lanes re-read their reviews and asked the pilot on each pass.
+    The land holds it with no ask (its changes or its state must change first); a lane whose changes are live is asked."""
+
+    def asked_lane(self, n, capped):
+        tid = self.lane(n, f"dead{n}.txt", when=tll.OLD, reviewed=False)
+        self.returned(tid, f"Lane {n}")
+        b = self.brief(tid)
+        b.meta.update(changes_asked="lane-pilot", changes_asked_at="2026-11-25T00:00:00Z",
+                      changes_asked_tree=c.worktree_id(b.meta["lane"]))
+        if capped:
+            b.append_log("blocked: the cap is lost (resumed 3 times by the queue runner: no more resumes)")
+        c.save_brief(c.find_project(self.repo), b)
+        return tid
+
+    def test_a_capped_changes_asked_lane_is_held_with_no_pilot_ask_and_a_live_one_is_asked(self):
+        dead = self.asked_lane(1, capped=True)
+        live = self.asked_lane(2, capped=False)
+        held = dict(re.findall(r"(?m)^sampo lane land: (T-\d+): (.*)$", self.land(check=False).stderr))
+        self.assertIn(dead, held, "the capped lane is not held")
+        self.assertNotIn("lane pilot:", held[dead], "the land asked the pilot about a capped lane, pass after pass")
+        self.assertIn("lane pilot:", held.get(live, ""), "control: a live changes_asked lane is asked")
+
+    def test_a_dead_changes_ask_is_named_once_not_on_every_pass(self):  # T-9372: the second pass holds it silently
+        dead = self.asked_lane(1, capped=True)
+        self.land(check=False)
+        again = dict(re.findall(r"(?m)^sampo lane land: (T-\d+): (.*)$", self.land(check=False).stderr))
+        self.assertNotIn(dead, again, "the land named a dead changes ask again on its second pass")
+
+
 RF_MOD ="def alpha(x):\n    return x + 1\n\n\ndef beta(y):\n    return alpha(y) * 2\n"
 RF_TESTS = ("import unittest\n\n\nclass T(unittest.TestCase):\n    def test_beta(self):\n        self.assertEqual(2, 2)\n\n\n"
             "class RedFirstDone(unittest.TestCase):\n    def test_done(self):\n        self.assertEqual(2, 2)\n\n\n"

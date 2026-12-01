@@ -1173,6 +1173,62 @@ class ViaPilotReturn(LaneFiles):
             self.assertFalse(sserve._clear_return(p, b))
 
 
+class HeadStuckLane(LaneFiles):
+    """T-9372: a queue head passed for overlap with a running lane that is stuck (its pilot gave up at its tip, or its
+    changes_asked is capped) held its whole scope, so the queued tasks on its other files waited behind a lane that
+    loops and frees nothing: 63 waits behind one head on lanepilot.py while 14 slots sat empty. A stuck lane holds no
+    queued task's files; a live lane still holds them as before (T-7190, T-7702)."""
+
+    def queue(self):
+        self.task("running", "a.py")
+        self.task("head", "a.py")
+        self.fm("task", "set", "T-0002", "scope+=b.py")
+        self.task("its other file", "b.py")
+        self.task("other files", "c.py")
+        self.lane_with("T-0001", "a.py")
+
+    def pick(self):
+        p = c.find_project(self.repo)
+        return p, c.find_brief(p, "T-0002"), [c.find_brief(p, "T-0001")]
+
+    def stuck_in_exception(self):
+        from sampo import lanepilot, train
+        self.queue()
+        tip = subprocess.run(["git", "-C", c.find_brief(c.find_project(self.repo), "T-0001").meta["lane"], "rev-parse",
+                              "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
+        p = c.find_project(self.repo)
+        b = c.find_brief(p, "T-0001")
+        b.meta.update(pilot_exc_tip=tip, pilot_exc_tries=str(train.EXCEPTION_TRIES), pilot_exc_code=lanepilot._code_digest(),
+                      pilot_exc_at=c.now())
+        c.save_brief(p, b)
+
+    def test_a_head_behind_a_lane_stuck_in_exception_holds_nothing(self):
+        self.stuck_in_exception()
+        p, head, running = self.pick()
+        self.assertEqual(sserve._head_hold(p, head, running), [], "the head holds its files behind a stuck lane")
+        got = [b.id for b in sserve._batch(p, head, {"T-0001"}, 3, running, past=True)]
+        self.assertEqual(got, ["T-0003", "T-0004"], "b.py waited behind a head that waits on a stuck lane")
+
+    def test_a_head_behind_a_lane_stuck_in_changes_asked_holds_nothing(self):
+        from sampo import lanes as slanes
+        self.queue()
+        p = c.find_project(self.repo)
+        b = c.find_brief(p, "T-0001")
+        b.meta.update(changes_asked="lane-pilot", changes_asked_at=c.now())
+        c.save_brief(p, b)
+        head, running = c.find_brief(p, "T-0002"), [c.find_brief(p, "T-0001")]
+        with mock.patch.object(slanes, "_capped", return_value=True):  # a capped changes_asked: no fix round left
+            got = [x.id for x in sserve._batch(p, head, {"T-0001"}, 3, running, past=True)]
+        self.assertEqual(got, ["T-0003", "T-0004"], "b.py waited behind a head that waits on a capped lane")
+
+    def test_a_head_behind_a_live_lane_still_holds_its_files(self):
+        self.queue()
+        p, head, running = self.pick()
+        self.assertEqual(sserve._head_hold(p, head, running), [head])
+        got = [x.id for x in sserve._batch(p, head, {"T-0001"}, 3, running, past=True)]
+        self.assertEqual(got, ["T-0004"], "b.py waits behind the head while its running lane is live")
+
+
 class UnlandedBlocked(LaneFiles):
     """T-7377: a blocked task's lane holds no files: 25 blocked lanes held 123 queued tasks off the pool for days. It
     merges trunk first when it is recovered."""

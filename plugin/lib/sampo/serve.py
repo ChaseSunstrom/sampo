@@ -912,7 +912,8 @@ def _batch(p, head, skip, n, running=None, landing=True, past=False, trace=None)
     share = _Share(p.root)  # T-8029: each big file's size is read once for this pick
     unlanded = _unlanded(p, every) if running is not None and landing else {}
     scopes = [x.meta.get("scope") or [] for x in running or ()]
-    run = _waiting({}, pairs, hubs, share, held=scopes)  # the running lanes and this pick's own batch
+    live = [x.meta.get("scope") or [] for x in running or () if not _stuck(p, x)]  # T-9372: a stuck lane holds no place
+    run = _waiting({}, pairs, hubs, share, held=live)  # the live running lanes and this pick's own batch
     waiting = _waiting(unlanded, pairs, hubs, share, held=scopes)  # and the waiting lanes' files as well
     held = _waiting({}, {}, hubs, share, held=[x.meta.get("scope") or [] for x in passed])  # T-8108: own files only
     group = lambda b: b.meta.get("group")  # T-0445: fm relate's groups are related work: one at a time
@@ -970,13 +971,32 @@ def _batch(p, head, skip, n, running=None, landing=True, past=False, trace=None)
     return batch
 
 
+def _stuck(p, b):
+    """T-9372: a running lane whose pilot gave up on it for now, so it may sit for hours: its changes_asked is capped
+    (the queue runner stopped resuming it), or its pilot's exception at this tip and pilot code used every try
+    (train.EXCEPTION_TRIES). Its files still wait for nothing to start on them, but a task that shares them holds
+    no place: the head that shares them starts once the lane ends, and the tasks behind it on other files start now."""
+    from sampo import lanepilot
+    from sampo import lanes as slanes
+    from sampo import pilotsig
+    from sampo import train
+    m = b.meta
+    if m.get("changes_asked") and slanes._capped(b):
+        return True
+    if not m.get("pilot_exc_tries"):  # the cheap read first: git runs only for a lane the pilot counted
+        return False
+    tip = slanes.return_tip(b)
+    return bool(tip) and pilotsig.exception_tries(m, tip, lanepilot._code_digest()) >= train.EXCEPTION_TRIES
+
+
 def _head_hold(p, head, running):
     """T-7702: [head] when it shares a running lane's files (T-7190: it goes first on them once that lane ends, so a
     later task on its other files waits behind it); [] otherwise: one kept back only by an unlanded lane's files waits
-    on a land, hours maybe, and holds no place (T-7467)."""
+    on a land, hours maybe, and holds no place (T-7467). T-9372: a stuck lane's files (_stuck) are no running lane's."""
     pairs, hubs = _pairs(p), _hubs(p)
     fp = _footprint(head.meta.get("scope") or [], pairs, hubs)
-    run = _waiting({}, pairs, hubs, _Share(p.root), held=[b.meta.get("scope") or [] for b in running])
+    run = _waiting({}, pairs, hubs, _Share(p.root),
+                   held=[b.meta.get("scope") or [] for b in running if not _stuck(p, b)])
     return [head] if any(_hits(run, h) for h in fp) else []  # T-8029: a big file the running lanes share is no clash
 
 

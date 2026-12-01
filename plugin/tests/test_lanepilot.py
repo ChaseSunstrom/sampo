@@ -1269,6 +1269,71 @@ class SweepExceptionBound(PilotCase):
         self.assertEqual(self.brief().meta.get("pilot_tip"), self.tip)
 
 
+GATE_REFUSAL = "not accepted, nothing recorded: the close would refuse this lane: close:fields: scope is empty"
+
+
+class CloseRefused(PilotCase):
+    """T-9372: a pilot accept the close gate refuses (an unsettled follow-up, a scope gap, an ANDON) is one outcome with
+    its gate reason. The sweep records it once and does not count it as an exception: a counted one was retried after
+    its cooldown, paying reviewers again each time (train.EXCEPTION_TRIES) for a refusal nothing but the brief or the
+    tip can change. The tip and the brief's inputs key the refusal; a moved one is swept again."""
+
+    def setUp(self):
+        super().setUp()
+        self.p = c.find_project(self.repo)
+        self.tip = train._lane_tip(self.repo, self.brief())
+
+    def swept(self):
+        return [t for t, _ in lanepilot._awaiting(c.find_project(self.repo), self.repo)]
+
+    def sweep_with(self, answer):
+        verb = os.path.join(self.tmp, "gate_verb.py")
+        with open(verb, "w") as f:
+            f.write("import json, sys\n"
+                    "TID = sys.argv[sys.argv.index('pilot') + 1]\n" + answer)
+        args = cli.build_parser().parse_args(["lane", "pilot", "--all"])
+        with mock.patch.dict(os.environ, {pilotsig.VERB_ENV: verb}), contextlib.suppress(cli.UsageError):
+            lanepilot.cmd(c.find_project(self.repo), args, self.repo)
+        return self.brief().meta
+
+    def refuse(self):
+        return self.sweep_with("print(json.dumps({'tid': TID, 'outcome': 'exception', 'why': " + repr(GATE_REFUSAL) +
+                               ", 'lenses': [],\n'findings': [], 'model': 'haiku', 'lens_models': {}, 'seconds': 0.0}))\n")
+
+    def test_a_gate_refusal_is_recorded_with_its_reason_and_counts_no_exception(self):
+        m = self.refuse()
+        self.assertEqual((m.get("pilot_outcome"), m.get("pilot_reason")), ("exception", GATE_REFUSAL))
+        self.assertFalse(m.get("pilot_exc_tries"), "a gate refusal was counted as an exception: it is retried at cooldown")
+
+    def test_a_gate_refusal_is_not_retried_at_the_same_tip_and_brief(self):
+        self.refuse()
+        self.assertNotIn(self.tid, self.swept(), "the same tip and brief pay reviewers again for the same refusal")
+
+    def test_a_gate_refusal_is_swept_again_once_the_brief_changes(self):
+        self.refuse()
+        with mock.patch.object(lanepilot, "_inputs", return_value="changed brief"):
+            self.assertIn(self.tid, self.swept())
+
+    def test_a_gate_refusal_is_swept_again_once_the_tip_moves(self):
+        self.refuse()
+        with mock.patch.object(train, "_lane_tip", return_value="1" * 40):
+            self.assertIn(self.tid, self.swept())
+
+    def test_a_retry_clears_the_gate_refusal_so_the_sweep_takes_the_tip_again(self):
+        self.refuse()
+        self.assertNotIn(self.tid, self.swept())
+        lanepilot._retry(self.p, self.tid)
+        self.assertIn(self.tid, self.swept(), "--retry left the refusal's key: the sweep still holds the refused tip")
+
+    def test_the_land_does_not_ask_the_pilot_again_at_a_refused_tip(self):
+        self.refuse()
+        with mock.patch.object(pilotsig, "_off", return_value=False), mock.patch.object(train, "_ask_pilot") as ask:
+            note, reviewing = train._review_ask(self.p, self.brief(), self.tip, True, set())
+        self.assertFalse(ask.called, "the land asks the pilot again at a tip the close gate refused")
+        self.assertIn("close gate refused", note)
+        self.assertFalse(reviewing)
+
+
 class SharedSeverity(PilotCase):  # T-5706 item 6: one severity definition, MEDIUM blocking
     def test_the_lane_findings_block_on_the_same_set_as_the_pilot(self):
         self.assertIs(lanes._BLOCKING, c.BLOCKING_SEVERITIES)

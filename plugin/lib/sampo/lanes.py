@@ -8910,6 +8910,21 @@ REVIEW_HELD = "held: not reviewed at this tip"  # T-5968: the words of the revie
 REVIEW_MEMO_S = 30.0  # a land's memo of a lane held as unreviewed is read again after this long (the tree may have changed)
 
 
+DEAD_ASK_HELD = ("held: changes asked, and no fix round is left (capped, or the lane is blocked or done): the lane is "
+                 "unblocked or its changes made by hand; the pilot is not asked again before then")  # T-9372
+
+
+def dead_changes_ask(b, tip):
+    """T-9372: whether lane `b`'s changes ask is dead at `tip`: its fix rounds are capped (_capped), or the lane is blocked
+    or done, and the tip is neither accepted nor reviewed. Nothing the pilot says would move such a lane, so the land holds
+    it with DEAD_ASK_HELD and no pilot ask on every pass (25 such lanes were asked again each pass). A tip the accept or
+    the pilot reviewed is live: it lands as it would."""
+    m = b.meta
+    if not m.get("changes_asked") or tip in (str(m.get("accepted_tip") or ""), str(m.get("reviewed_tip") or "")):
+        return False
+    return _capped(b) or b.status in ("blocked", "done")
+
+
 def review_hold(b, tip, memo=None):
     """T-5968: _review_hold, remembered for one land: `memo` is the dict the land passes to every call of its own (sort,
     recheck, readmit and the waiting poll ask for each lane again). A review recorded for (lane, tip) stays recorded, so

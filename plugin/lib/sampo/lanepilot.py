@@ -2147,6 +2147,42 @@ def _note_exception(p, tid, tip):
     return said.get("tries", 0)
 
 
+GATE_REFUSED = "the close would refuse this lane"  # T-9372: the refusal line _accept reads from `sampo lane accept`
+
+
+def _gate_refusal(reason):
+    """T-9372: whether a sweep's exception is the close gate's refusal of the pilot's accept (an unsettled follow-up, a
+    scope gap, an ANDON). Nothing but the brief or the tip changes that refusal, so it is no try (_note_gate)."""
+    return GATE_REFUSED in str(reason or "")
+
+
+def _gate_key(p, b, tip):
+    """T-9372: what a gate refusal is keyed by: the tip and the brief's inputs (_inputs), so a moved one is swept again."""
+    return f"{tip}|{_inputs(p, b)}"
+
+
+def _note_gate(p, tid, tip, reason):
+    """T-9372: the sweep's outcome for a close-gate refusal at `tip`, with its gate reason (pilot_outcome, pilot_reason),
+    and no exception try counted. pilot_gate_key holds the tip and the brief's inputs; _awaiting leaves the lane until
+    either moves. The key is read before the locked write, so no file is read under the project lock."""
+    from sampo import cli
+    b = c.find_brief(p, tid)
+    if b is None:
+        return
+    key = _gate_key(p, b, tip)
+    said = re.sub(r"[\x00-\x1f]", " ", str(reason or ""))[:300]
+
+    def put(x):
+        x.meta.update(pilot_outcome="exception", pilot_reason=said, pilot_gate_key=key)
+    _busy(cli.mutate, p, tid, put, "pilot_gate", {"tip": tip[:12]})
+
+
+def _gate_wait(p, b, tip):
+    """T-9372: whether the sweep leaves `b` at `tip` because the close gate refused it there under this brief's inputs."""
+    key = b.meta.get("pilot_gate_key")
+    return bool(key) and key == _gate_key(p, b, tip)
+
+
 def _exception_wait(b, tip):
     """T-7740: why the sweep leaves `b` at `tip` after exceptions there under this pilot code, or None: train's bound."""
     tries = pilotsig.exception_tries(b.meta, tip, _code_digest())
@@ -2169,7 +2205,9 @@ def _retry(p, tid):
     cli.need_brief(p, tid)  # the task must exist before anything is removed
 
     def clear(x):
-        for k in ("pilot_tip", "pilot_code", *EXC_KEYS):  # T-7740: the exception count too, so the sweep takes it again
+        # T-7740: the exception count too, so the sweep takes it again; T-9372: and a close-gate refusal's key and outcome,
+        # so _gate_wait no longer holds the lane at the refused tip and brief
+        for k in ("pilot_tip", "pilot_code", "pilot_gate_key", "pilot_outcome", "pilot_reason", *EXC_KEYS):
             x.meta.pop(k, None)
     d = os.path.realpath(os.path.join(p.dir, ASIDE))
     path = os.path.join(d, tid)
@@ -2785,6 +2823,8 @@ def _awaiting(p, main):
             continue
         if _exception_wait(b, tip):  # T-7740: a tip that raised waits out its cooldown, and is left at the try limit
             continue
+        if _gate_wait(p, b, tip):  # T-9372: a close-gate refusal waits for its tip or its brief's inputs to move
+            continue
         settles = (tip in _stamped(p, b) and b.meta.get("reviewed_tip") != tip  # T-6588: a spent tip that settles (the gate's
                    and _settle_plan(p, b, main, tip) is not None)  # "reviewed and not accepted" check still comes first)
         if tip not in {b.meta.get("reviewed_tip"), *_stamped(p, b)} or settles:
@@ -2928,7 +2968,10 @@ def _sweep(p, main, top):
                 _busy(_record_outcome, p, row["tid"], row["outcome"], row.get("reason"))
         if row.get("outcome") == "exception" and row["tid"] in at:  # T-7740: counted at the tip it was swept at
             with contextlib.suppress(Exception):
-                _note_exception(p, row["tid"], at[row["tid"]])
+                if _gate_refusal(row.get("reason")):  # T-9372: the close gate's refusal is one outcome, not a try
+                    _note_gate(p, row["tid"], at[row["tid"]], row.get("reason"))
+                else:
+                    _note_exception(p, row["tid"], at[row["tid"]])
     return batch
 
 

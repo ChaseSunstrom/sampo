@@ -4819,6 +4819,9 @@ def _review_ask(p, b, sha, background, asked):
             return " [lane pilot: off; review it by hand]", False
         if pilotsig.held(b):
             return " [lane pilot: reviewing it now]", True
+        from sampo import lanepilot  # T-9372: the close gate refused this tip under this brief: not asked until one moves
+        if lanepilot._gate_wait(p, b, sha):
+            return " [lane pilot: the close gate refused this tip; not asked again]", False
         m = b.meta
         # T-6966: a lane with no return (its builder never returned, or was relaunched after it) is served by its tip
         returned = str(m.get("builder_returned") or "") or f"tip:{sha}"
@@ -5618,6 +5621,7 @@ def _land_trains(p, main, batch, owed, closer=None):
     pilot_asked, review_memo = set(), {}  # T-5968: lanes whose review the land asked the lane pilot for; one review look per lane and tip
     held = set()  # T-4767: lanes the check hold left out: read again when a train starts or one is named --first
     held_why = {}  # T-4013: lane -> the hold's line when it was left out (read with `held` only)
+    dead_said = set()  # T-9372: lanes whose dead changes ask the land has already named: held, not named again each pass
     checking, mine = set(), set()  # T-5561: lanes whose check this land started, and those still running (or waiting for a
     # slot): a land with nothing else to train waits for the second set
     failed, census = {}, []  # T-5561 review: lane -> when a check that would not start may be tried again; the running checks, counted once per poll
@@ -5635,8 +5639,11 @@ def _land_trains(p, main, batch, owed, closer=None):
         why = _lane_hold(p, b, sha, main, review_memo)
         reviewing = False
         if why and why.startswith(lanes.REVIEW_HELD):  # T-5968: the pilot is asked (once per land); the line says what became of it
-            note, reviewing = _review_ask(p, b, sha, background, pilot_asked)
-            why += note
+            if lanes.dead_changes_ask(b, sha):  # T-9372: a dead changes ask is held with no ask, pass after pass
+                why = lanes.DEAD_ASK_HELD
+            else:
+                note, reviewing = _review_ask(p, b, sha, background, pilot_asked)
+                why += note
         # live mode trains a stale lane at once with its note (sort): the land does not wait hours for a niced check there
         capped.discard(b.id)
         if (background and not live_mode(p) and failed.get(b.id, 0) <= time.monotonic()
@@ -5658,7 +5665,10 @@ def _land_trains(p, main, batch, owed, closer=None):
     def sort(bs):  # a conflict never costs a criteria or gate run (an old git without merge-tree: no check)
         for b in sorted(bs, key=lambda x: land_key(x, pipeline_lane(main, tip(x)))):  # T-5735: a pipeline fix leads
             if why := hold(b):  # T-4286: its check is running, red or cut off at this tip: left out; T-4767: no passing check at the tip at all; T-5561: a stale lane's check is started
-                print(f"sampo lane land: {b.id}: {why}", file=sys.stderr, flush=True)
+                if why != lanes.DEAD_ASK_HELD or b.id not in dead_said:  # T-9372: a dead changes ask is named once, then held silently
+                    print(f"sampo lane land: {b.id}: {why}", file=sys.stderr, flush=True)
+                if why == lanes.DEAD_ASK_HELD:
+                    dead_said.add(b.id)
                 held.add(b.id)
                 held_why[b.id] = why
                 continue
