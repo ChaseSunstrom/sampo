@@ -455,7 +455,7 @@ def cmd_capture(args):
                        f"resume brief list it, and sampo task follow {host.id} f-{key} --done settles it. "
                        f"--new files a task instead.") or 0
     via_fold = False  # T-4743: only a capture that went the fold's way counts against the trigger's allowance
-    if text and not (args.from_file or args.anyway or args.urgent):  # T-4743: a discovered or followup item an open task
+    if text and not (args.from_file or args.anyway or args.urgent or getattr(args, "new", False)):  # T-4743: a discovered or followup item an open task
         from sampo import triggers  # owns goes onto it, and a trigger past its daily allowance holds it; never a user's ask
         via_fold = True
         try:
@@ -522,7 +522,8 @@ def _near(p, args, text, type_):
     type, and for a FEATURE the done task close to it."""
     from sampo import recall
     same, other, done = recall.near_tasks(p, _title(text), _scope_paths(args.scope or ()), type_)
-    asleep = c.find_brief(p, same[0]) if same and not args.anyway else None
+    new = getattr(args, "new", False)  # T-9060: --new always files a task: no wake, no refusal, no fold
+    asleep = c.find_brief(p, same[0]) if same and not (args.anyway or new) else None
     if asleep and asleep.status == "deferred":  # T-2656: new words that match a deferred task bring it back
         import datetime
 
@@ -537,7 +538,7 @@ def _near(p, args, text, type_):
     if same:  # T-2488: the rule's dedupe call, for the model's shadow pass (refused: same; kept with --anyway: different)
         from sampo import models
         models.shadow(p, "dedupe", f"{_title(text)} || {same[1]}", "different" if args.anyway else "same")
-    if same and not args.anyway:
+    if same and not (args.anyway or new):
         print(f"sampo: near-duplicate of open {same[0]} ({c.fit(c.plain(same[1]), 80)}): add --anyway to keep both, or "
               f"sampo task log {same[0]} '<note>' to add to it", file=sys.stderr)
         if getattr(args, "json", False):

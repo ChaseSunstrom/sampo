@@ -799,7 +799,7 @@ def replay(p, days):
                 r["q"], r["names"], r["scope"], x["q"], x["names"], x["scope"]) is not None for x in live):
             return "folded"
         paths = named_paths(r["text"])
-        if paths and any(_in_scope(y, x["scope"]) for x in live for y in paths):
+        if paths and any(sum(_in_scope(y, x["scope"]) for y in paths) >= 2 for x in live):  # T-9060: beyond one shared file
             return "appended"
         return None
 
