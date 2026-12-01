@@ -5,6 +5,7 @@ import tempfile
 import types
 import unittest
 
+import helpers  # noqa: F401  (puts plugin/lib on the import path)
 from sampo import core as c
 
 
