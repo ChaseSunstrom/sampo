@@ -13510,6 +13510,20 @@ class T7716TrunkMergeTipCarriesReview(tll.LandCase):  # T-7716
         _g(path, "-c", "user.name=t", "-c", "user.email=t@t", "merge", "-q", "--no-ff", "--no-edit", "side")
         self.assertTrue(self.hold(tid, path).startswith(self.HELD), "a ref a lane wrote never vouches for a commit")
 
+    def test_a_moved_trunk_ref_the_main_checkout_did_not_follow_is_not_trunk(self):
+        # review: a builder moves the trunk branch ref itself (update-ref, shared by every worktree) to its own commit,
+        # so the main checkout's HEAD resolves to it. The main checkout's tree still holds the old trunk: it is dirty
+        tid, path = self.audited_lane()
+        _g(path, "-c", "user.name=t", "-c", "user.email=t@t", "checkout", "-q", "-b", "side")
+        with open(os.path.join(path, "side.txt"), "w") as f:
+            f.write("unreviewed\n")
+        _g(path, "add", "side.txt")
+        _g(path, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "side")
+        _g(path, "update-ref", f"refs/heads/{self.trunk}", "side")
+        _g(path, "checkout", "-q", "foreman/lane1")
+        _g(path, "-c", "user.name=t", "-c", "user.email=t@t", "merge", "-q", "--no-ff", "--no-edit", self.trunk)
+        self.assertTrue(self.hold(tid, path).startswith(self.HELD), "a trunk ref the main checkout did not follow: held")
+
     def test_a_failed_diff_carries_nothing(self):
         tid, path = self.audited_lane()
         self.trunk_commit()

@@ -9001,6 +9001,11 @@ def _trunk_merge_parent(path, tip):
     # revert the files the lane's audited commit changed, and the content check below would still pass
     if not trunk or second != trunk:
         return ""
+    # review: a builder can move the trunk branch ref itself (refs are shared), which moves HEAD with it while the main
+    # checkout's tree still holds the old trunk: a dirty main checkout is that move, so nothing is carried
+    status = _git(main, "status", "--porcelain")
+    if status.returncode or status.stdout.strip():
+        return ""
     diff = _git(path, "diff", "--name-only", "--no-renames", "-z", first, tip)
     if diff.returncode:  # review: a failed or timed-out diff listed nothing, which would read as nothing to check
         return ""
