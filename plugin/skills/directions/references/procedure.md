@@ -33,7 +33,7 @@ keeps or reverts one, run `sampo looks keep` or `sampo looks revert` yourself (s
    direction (a `DESIGN.md` with a `## Direction` section, a brand guide or a shipped design system), it wins (the
    playbook's step 1): name it and stop, unless the user asked for a new look. Then draft against it (its direction
    is not offered again) and replace the file; git keeps the old one, and the new Direction section says which
-   direction it replaced. A token file, or a `DESIGN.md` holding only the Tokens section `sampo design extract` writes,
+   direction it replaced. A token file, or a `DESIGN.md` holding only the Tokens section `sampo design extract` writes (the user can run `/sampo:design-extract` alone),
    is a palette, not a direction: draft as usual, each card saying whether it keeps that palette.
 2. **Read the sentence.** Take the product, the audience and any taste words (the playbook's table; its empty words
    set no knob). Answer interview questions 1 (who, and what they were doing a minute before) and 3 (what it must

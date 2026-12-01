@@ -7,7 +7,7 @@ description: Use whenever a new request arrives (FIX:/FEATURE: lines or plain wo
 
 Every request becomes a brief before any code changes. The full steps, with every command and rule, are in `references/procedure.md`. Read it before any step, and after a compaction, re-read only your step's `##` section (`grep -n '^## '` lists them): this stub keeps only the step headings.
 
-1. Capture: a tagged block goes to `sampo intake` on stdin; plain words go to `sampo capture`. Language details: `references/language.md`.
+1. Capture: a tagged block goes to `sampo intake` on stdin; plain words go to `sampo capture`. A new request during a focused task is captured, not worked now (`sampo capture`; the user can also type `/sampo:capture <text>`). Language details: `references/language.md`.
 2. Expand, ground, anticipate, compile (per item, in canonical order): `sampo map`, `sampo impact`, `sampo recall`, `sampo why`, `sampo lib`; for M and L, weigh at least three approaches. Planning tiers: `references/planning.md`.
 3. Self-critique (M/L, and before any approval gate): the lenses in `references/audit.md`.
 4. Autonomy gate: approval only when the autonomy setting asks for it.

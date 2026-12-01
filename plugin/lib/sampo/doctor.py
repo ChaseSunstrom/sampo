@@ -3884,10 +3884,17 @@ def cmd_doctor(args):
                 print(result_line(r))
         if getattr(args, "verbose", False):
             print("\nslowest: " + ", ".join(f"{s['name']} {s['ms']} ms" for s in slowest(results)))
+        if fail_hint(ok):  # T-8345: above the verdict, which stays the last line (the summary counts the passes)
+            print("\n" + fail_hint(ok))
         print(f"\nfm doctor: {'OK' if ok else 'FAILED'} ({sum(r.status == 'PASS' for r in results)} pass, "
               f"{sum(r.status == 'WARN' for r in results)} warn, {sum(r.status == 'FAIL' for r in results)} fail)")
     if not ok:
         sys.exit(1)
+
+
+def fail_hint(ok):
+    """T-8345: a failed check's verdict names the doctor skill, which walks through each fix (a passing run names none)."""
+    return "" if ok else "Fix each FAIL above: /sampo:doctor walks through it."
 
 
 def views_match(p):

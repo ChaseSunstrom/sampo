@@ -1652,12 +1652,36 @@ BOOK_REACHED = {  # T-8344: a playbook the census flags `never used` is reached 
     **{f"build/{b}": "build/INDEX links it, and the prompt router names the index on a build or compile failure"
        for b in ("cpp-build", "csharp-build", "embedded-build", "game-build", "go-build", "jvm-build", "mobile-build")},
 }
+SKILL_REACHED = {  # T-8345: a skill the census flags `never used` is named by a default path, as REACHED does for a verb.
+    # Each entry: who names it (the reach note), the file and needle its emitter prints or loads, and the wiring: a
+    # non-test source file and a needle it must contain (the call site). test_lanepilot_trigger checks all of them.
+    # A skill with no default path is captured. A reached skill gets no `never used` flag (census), and its `used` count
+    # stays the true 14-day count. The wiring check is static: a load in the window is not proven here, only the call site.
+    "capture": ("the intake procedure names /sampo:capture for a new request during a focused task",
+                "plugin/skills/intake/SKILL.md", "/sampo:capture", ("plugin/skills/intake/SKILL.md", "/sampo:capture")),
+    "coverage": ("an M or L plan is handed the coverage skill (core.skill_for at planning)", "plugin/lib/sampo/core.py",
+                 "sampo:coverage", ("plugin/lib/sampo/hooks.py", "c.skill_for(nb, nst)")),
+    "debug-test": ("a FIX step is handed the debug-test skill (core.skill_for at executing)", "plugin/lib/sampo/core.py",
+                   "sampo:debug-test", ("plugin/lib/sampo/hooks.py", "c.skill_for(nb, nst)")),
+    "design-extract": ("the directions procedure names /sampo:design-extract for the tokens step",
+                       "plugin/skills/directions/references/procedure.md", "/sampo:design-extract",
+                       ("plugin/skills/directions/SKILL.md", "references/procedure.md")),
+    "directions": ("ui-design sends a UI with no direction to the directions skill", "plugin/skills/ui-design/SKILL.md",
+                   "load Skill sampo:directions", ("plugin/lib/sampo/core.py", "load: Skill sampo:ui-design")),
+    "doctor": ("the doctor's verdict names /sampo:doctor when a check fails", "plugin/lib/sampo/doctor.py", "/sampo:doctor",
+               ("plugin/lib/sampo/doctor.py", "if fail_hint(ok):")),
+    "genesis": ("the scout names /sampo:genesis when the queue runs dry under full autonomy", "plugin/lib/sampo/scout.py",
+                "/sampo:genesis", ("plugin/lib/sampo/scout.py", "rune.kick(p)")),
+    "improve": ("the prompt router names the improve skill on a prompt to improve Sampo itself (core.THINK_FOR improve)",
+                "plugin/lib/sampo/core.py", "sampo:improve", ("plugin/lib/sampo/hooks.py", "c.think_request(text)")),
+}
 
 
 def _reached(i):
-    """A census item a default path reaches (REACHED's verb, BOOK_REACHED's book): its `never used` flag is the true
-    count, and its capture is excused (census_captures)."""
-    return (i["kind"] == "verb" and i["name"] in REACHED) or (i["kind"] == "playbook" and i["name"] in BOOK_REACHED)
+    """A census item a default path reaches (REACHED's verb, BOOK_REACHED's book, SKILL_REACHED's skill): its `never
+    used` flag is the true count, and its capture is excused (census_captures)."""
+    return ((i["kind"] == "verb" and i["name"] in REACHED) or (i["kind"] == "playbook" and i["name"] in BOOK_REACHED)
+            or (i["kind"] == "skill" and i["name"] in SKILL_REACHED))
 
 
 def census(p, days=14, save=False):
@@ -1671,6 +1695,10 @@ def census(p, days=14, save=False):
             i["reach"] = REACHED[i["name"]][0]
         if i["kind"] == "playbook" and i["name"] in BOOK_REACHED:  # T-8344: the reach note; the flag stays the true count
             i["reach"] = BOOK_REACHED[i["name"]]
+        if i["kind"] == "skill" and i["name"] in SKILL_REACHED:  # T-8345: the same note for a skill a default path names
+            i["reach"] = SKILL_REACHED[i["name"]][0]
+            if not i["used"]:  # a default path names it, so no `never used` flag: the reach note says how it is reached
+                i["flag"] = ""
     unwired = _unwired_items(p)
     if unwired is not None:
         items += unwired

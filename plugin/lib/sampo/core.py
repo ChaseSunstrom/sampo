@@ -7238,6 +7238,8 @@ THINK_FOR = {
     "coverage": "load: Skill sampo:coverage",
     # T-8344: a build or compile failure in the prompt names the build index, whose links reach each toolchain's book
     "build": "load: sampo playbooks show build/INDEX, then the book for the toolchain it names",
+    # T-8345: a prompt asking to improve Sampo itself names the improve skill (routing.json's think_words list its words)
+    "improve": "load: Skill sampo:improve",
 }
 _THINK_RX = []  # routing.json's think_words, one pattern per skill, built on first use
 

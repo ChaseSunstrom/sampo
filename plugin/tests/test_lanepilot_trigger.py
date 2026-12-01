@@ -1824,3 +1824,87 @@ class BuildPlaybooksReached(ForemanTestCase):  # T-8344: the build index is reac
 
     def test_T7952_mobile_build_is_reached_through_the_index(self):
         self.reached_through_index("mobile-build", BUILD_CHILDREN["mobile-build"][1])
+
+
+class OutcomeSkillsReached(ForemanTestCase):  # T-8345: the 14-day census's never-used skills that a default path names
+    """Each skill the census flags `never used` is named by a default path (outcomes.SKILL_REACHED), so it is excused
+    from capture; its emitter runs here and must print the skill's name, and the wiring source must still call it. A
+    skill with no default path is captured. A used-but-never-effective flag is still captured (no excuse for that)."""
+
+    def setUp(self):
+        super().setUp()
+        self.fm("init")
+        self.p = c.find_project(self.repo)
+
+    def read(self, rel):
+        with open(os.path.join(REPO, rel), encoding="utf-8") as f:
+            return f.read()
+
+    def emitted(self, skill):
+        """The text a default path prints or loads, produced by calling that path's code (a skill doc is read whole)."""
+        plan = types.SimpleNamespace(id="T-1", tier="M", type="FEATURE")
+        fix = types.SimpleNamespace(id="T-1", tier="S", type="FIX")
+        if skill == "capture":  # the intake procedure names the capture skill for a new request during a focused task
+            return self.read("plugin/skills/intake/SKILL.md")
+        if skill == "doctor":  # the doctor's verdict on a failed check names the doctor skill for the fix walk-through
+            from sampo import doctor
+            return doctor.fail_hint(False)
+        if skill == "design-extract":  # the directions procedure names the tokens skill
+            return self.read("plugin/skills/directions/references/procedure.md")
+        if skill == "coverage":  # an M or L plan is handed the coverage skill
+            return c.skill_for(plan, "planning")
+        if skill == "debug-test":  # a FIX step is handed the debug-test skill
+            with mock.patch.object(c, "step_fails", return_value=0):
+                return c.skill_for(fix, "executing")
+        if skill == "directions":  # ui-design sends a UI with no direction to the directions skill
+            return self.read("plugin/skills/ui-design/SKILL.md")
+        if skill == "genesis":  # the scout's genesis finding names the genesis skill when the queue runs dry
+            return self.read("plugin/lib/sampo/scout.py")
+        if skill == "improve":  # a prompt asking to improve Sampo itself is routed to the improve skill
+            return c.THINK_FOR[c.think_request("improve sampo itself")]
+        raise AssertionError(f"{skill}: no probe for its default path")
+
+    def reached(self, skill):
+        self.assertIn(skill, outcomes.SKILL_REACHED, f"{skill} names no default-path caller")
+        who, path, needle, (wiring_path, wiring_needle) = outcomes.SKILL_REACHED[skill]
+        self.assertTrue(os.path.exists(os.path.join(REPO, path)), f"{skill}: {path} is gone ({who})")
+        self.assertIn(needle, self.emitted(skill), f"{skill}: its default path no longer names it ({who})")
+        self.assertIn(wiring_needle, self.read(wiring_path), f"{skill}: {wiring_path} no longer reaches it ({who})")
+        item = {"kind": "skill", "name": skill, "exists": True, "used": 0, "effective": None}
+        with mock.patch.object(outcomes, "_census_items", return_value=[item]), \
+                mock.patch.object(outcomes, "_unwired_items", return_value=None):
+            items = outcomes.census(self.p)  # the real census path: its reach note, then its captures
+        self.assertEqual(items[0]["flag"], "", f"{skill}: a default path names it, so the census gives no never-used flag")
+        self.assertEqual(items[0]["used"], 0, f"{skill}: the used count stays the true count")
+        self.assertIn(who, items[0]["reach"])
+        self.assertEqual(outcomes.census_captures(self.p, items), [], f"{skill} is reached, so it is not captured")
+        worse = dict(items[0], used=3, effective=0, flag="used, never effective")
+        self.assertEqual(len(outcomes.census_captures(self.p, [worse])), 1, f"{skill}: used, never effective is captured")
+
+    def test_T6906_capture_is_named_by_the_intake_procedure_for_a_request_during_a_focused_task(self):
+        self.reached("capture")
+
+    def test_T7251_coverage_is_handed_to_every_m_and_l_plan(self):
+        self.reached("coverage")
+
+    def test_T7254_debug_test_is_handed_to_a_fix_step(self):
+        self.reached("debug-test")
+
+    def test_T7624_design_extract_is_named_by_the_directions_procedure(self):
+        self.reached("design-extract")
+
+    def test_T7628_directions_is_sent_to_by_ui_design_when_a_ui_has_no_direction(self):
+        self.reached("directions")
+
+    def test_T7945_doctor_is_named_by_the_verdict_when_a_check_fails(self):
+        self.reached("doctor")
+        from sampo import doctor
+        self.assertEqual(doctor.fail_hint(True), "", "a passing doctor names no skill")
+
+    def test_T7949_genesis_is_named_by_the_scout_when_the_queue_runs_dry(self):
+        self.reached("genesis")
+
+    def test_T7953_improve_is_routed_on_a_prompt_to_improve_sampo(self):
+        self.reached("improve")
+        self.assertEqual(c.think_request("improve sampo itself"), "improve")
+        self.assertEqual(c.think_request("improve the skill for writing tests"), "skill-writing")
