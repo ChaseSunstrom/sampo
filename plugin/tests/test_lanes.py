@@ -3513,6 +3513,9 @@ class BuilderContractOneSource(unittest.TestCase):
         for r in rules:
             self.assertIn(r.replace("<ID>", "T-9").replace("<BASE>", "abc123").replace("<MAIN>", "/main"), text)
         self.assertNotIn("<ID>", text)
+        # T-8773 review: the cut at "\n\nReport in" dropped the builder's Report paragraph and its Noticed line
+        self.assertIn("Report in at most 3000 characters", text, "the builder's report paragraph is in its contract")
+        self.assertIn("**Noticed:**", text, "the Noticed line is in its contract")
 
     def test_brief_driven_agents_omit_claude_md(self):
         # T-3856: builders, reviewers and reproducers take everything from their brief, so the main session's CLAUDE.md,

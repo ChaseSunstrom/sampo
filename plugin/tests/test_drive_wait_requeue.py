@@ -325,10 +325,20 @@ class EndToEndPush(Wait):
         out = self.stop(self.close_job(tid))
         self.assertNotIn("end to end", json.dumps(out), out)
 
-    def test_the_control_a_ci_watch_alone_still_gets_the_push_once(self):
+    def test_the_control_a_ci_watch_alone_holds_the_push_until_the_drain(self):
+        """T-6311: a wait's Stop never blocks for the product check; the drained queue says its line once, after the
+        wait ends and this turn's work is in (test_turn_began's clock), and nothing is repeated at the next Stop."""
+        from test_turn_began import NEXT, S, set_session, stamp_brief
         self.fm("init")
         self.fm("autonomy", "full")
-        self.task("Fix the pipeline")
+        p = self.project()
+        set_session(p)
+        done = self.task("Built the store", focus=False)
+        stamp_brief(p, done, S)
         out = self.stop(self.CI)
-        self.assertIn("end to end", out.get("reason", ""), out)
-        self.assertNotIn("end to end", self.stop(self.CI, active=True).get("reason", ""), "once per drain")
+        self.assertIsNone(out.get("decision"), out)
+        self.assertNotIn("end to end", json.dumps(out), out)
+        self.assertNotIn(NEXT, json.dumps(out), out)
+        drained = self.stop()  # the CI watch has ended: the drain's line comes now
+        self.assertIn(NEXT, drained.get("reason", ""), drained)
+        self.assertNotIn(NEXT, json.dumps(self.stop()), "once per drain")

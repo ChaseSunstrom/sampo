@@ -6968,6 +6968,51 @@ class Stop(HookCase):
                                      "session_id": "sess-1", "background_tasks": [ci]})) or {}
         self.assertNotIn("end to end", r.get("reason", ""))
 
+    def test_a_background_service_past_its_limit_does_not_hold_the_drain(self):
+        # T-0415 review: a dev server (a non-agent job past LONG_JOB_S) is a service, not a wait: it held the drained
+        # check forever, so an empty queue never looked at the product. A fresh one still holds it.
+        self.fm("init")
+        self.fm("autonomy", "full")
+        self.hook("UserPromptSubmit", {"prompt": "fix the login", "session_id": "sess-1"})
+        self.fm("task", "drop", self.task("Fix the login"), "done in the test", "--force")
+        dev = {"id": "dev1", "type": "shell", "status": "running", "description": "npm run dev"}
+        r = parse(self.hook("Stop", {"stop_hook_active": False, "last_assistant_message": "Serving.",
+                                     "session_id": "sess-1", "background_tasks": [dev]})) or {}
+        self.assertNotIn("queue is empty", r.get("reason", ""), "a fresh job is a wait: no drain yet")
+        gate = os.path.join(c.find_project(self.repo).dir, "gate.json")
+        with open(gate) as f:
+            g = json.load(f)
+        self.assertIn("dev1", g["drive"]["sess-1"].get("wait_jobs", {}).get("since", {}),
+                      "a fresh job holding the drain leaves its wait for the timer to wake an idle session")  # T-8773 review
+        g["drive"]["sess-1"]["since"]["dev1"] -= 45 * 60  # past LONG_JOB_S: a service
+        with open(gate, "w") as f:
+            json.dump(g, f)
+        r = parse(self.hook("Stop", {"stop_hook_active": False, "last_assistant_message": "Serving.",
+                                     "session_id": "sess-1", "background_tasks": [dev]})) or {}
+        self.assertEqual(r.get("decision"), "block")
+        self.assertIn("queue is empty", r["reason"])
+
+    def test_a_ci_watch_inside_its_kind_limit_holds_the_drained_check(self):
+        # T-8773 review: the drained check timed every job as a plain service past LONG_JOB_S, so a CI watch 25 min old
+        # (inside its own kind's limit) no longer held the drain and the Stop blocked with "the queue is empty" under it
+        self.fm("init")
+        self.fm("autonomy", "full")
+        self.hook("UserPromptSubmit", {"prompt": "fix the login", "session_id": "sess-1"})
+        self.fm("task", "drop", self.task("Fix the login"), "done in the test", "--force")
+        ci = {"id": "ci1", "type": "shell", "status": "running", "description": "ci watch",
+              "command": "sampo ci-watch main"}
+        self.hook("Stop", {"stop_hook_active": False, "last_assistant_message": "Watching.",
+                           "session_id": "sess-1", "background_tasks": [ci]})
+        gate = os.path.join(c.find_project(self.repo).dir, "gate.json")
+        with open(gate) as f:
+            g = json.load(f)
+        g["drive"]["sess-1"]["since"]["ci1"] -= 25 * 60  # past LONG_JOB_S, inside the CI watch's own time
+        with open(gate, "w") as f:
+            json.dump(g, f)
+        r = parse(self.hook("Stop", {"stop_hook_active": False, "last_assistant_message": "Still watching.",
+                                     "session_id": "sess-1", "background_tasks": [ci]})) or {}
+        self.assertNotIn("queue is empty", r.get("reason", ""), "a CI watch inside its limit is a wait, not a service")
+
     def test_drained_queue_checks_the_product(self):
         # T-0417 (the user: "foreman should be able to find these issues … itself"): JARVIS closed 34 tasks with the
         # tests green while its web UI didn't load; a drained queue ended the run instead of looking at the product

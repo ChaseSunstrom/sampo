@@ -213,9 +213,16 @@ def _python_follows(prog, argv, cwd, e):
     return os.path.abspath(os.path.join(cwd, prog)) == PY and e.get(VAR) == _out()
 
 
+_WHICH = {}  # T-8773 review: a UI build's 1,092 of 2,476 stat calls came from here under run.py: each program is looked up once
+
+
 def _which(name, path):
     import shutil  # here: its import costs ~10 ms, too much for every Python's start
-    return shutil.which(name, path=path)
+    if (name, path) not in _WHICH:
+        if len(_WHICH) >= MEMO_MAX:
+            _WHICH.clear()
+        _WHICH[(name, path)] = shutil.which(name, path=path)
+    return _WHICH[(name, path)]
 
 
 SEALED = ("bwrap", "docker", "podman", "firejail", "unshare", "chroot", "ssh", "sudo")  # another view of the files

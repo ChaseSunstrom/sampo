@@ -36,7 +36,7 @@ def _breakdown(rows):
     out = []
     for i, r in enumerate(rows, 1):
         aspect = c.plain(str(r.get("aspect") or r["name"]))
-        out.append(f"[{_key(i)}] Tower {r['name']} works {aspect}\ntier: XL\n"
+        out.append(f"[{_key(i)}] Tower {r['name']} works {aspect}\ntier: XL\ncovers: 1\n"  # T-4299: a child delivers the criterion
                    f"outcome: tower {r['name']} has run its next steps for this gen and its exam lines are graded\n")
     return "\n".join(out)
 

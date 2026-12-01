@@ -8900,6 +8900,17 @@ def job_kind(job, closing=False, ci=False):
     return None
 
 
+def _wait_kinds(running, agents, bg, closes, cis, builders, headless=False):
+    """T-4670, T-6311: {job: kind} for the waited jobs (not agents: they end): 'close', 'ci' (job_kind), 'builder' for a
+    builder start still running. A headless run keeps no job kinds (as before). Shared by the running wait and the
+    drained-queue check, so both time a job by the same table."""
+    kinds = {k: job_kind(next((t for t in bg if isinstance(t, dict) and str(t.get("id")) == k), None) if isinstance(bg, list)
+                         else None, closing=k in closes, ci=k in cis) for k in running if k not in agents}
+    kinds = {} if headless else {k: v for k, v in kinds.items() if v}
+    kinds.update({k: "builder" for k in running if k in builders})
+    return kinds
+
+
 def _stale_jobs(since, armed_at, turn_at, now, woken=(), limit=LONG_JOB_S, kinds=None):
     """[(age_s, job)] of the waited jobs past their limit (`limit`, or their kind's: T-4670), oldest first; none when
     the session took a turn since the wait."""
@@ -9566,7 +9577,7 @@ def _live_close(p, tid):
     return False
 
 
-def _running(sid, agents=None, closes=None, cis=None, since=None, every=None, builders=None, stopped=None):
+def _running(sid, agents=None, closes=None, cis=None, since=None, every=None, builders=None, stopped=None, starts=None):
     """Background agents and commands of this session still running: their completion notification wakes the
     session, so drive waits instead of pushing busywork. agents, a set, gets the ids that are subagents (a start or a
     SendMessage resume), which never turn into a service past LONG_JOB_S (T-2872). closes, a dict, gets each running
@@ -9576,8 +9587,10 @@ def _running(sid, agents=None, closes=None, cis=None, since=None, every=None, bu
     session, agent id -> its start's ts. builders, a dict (T-6311): this session's builder subagents still running, the
     same form. stopped, a set (T-6311): the agent ids whose last row in the tail is a stop, so a caller can tell a
     builder that ended from one whose start is older than the tail (neither running nor stopped: unknown).
-    All come from the one pass over the tail, so no second parser reads it."""
+    All come from the one pass over the tail, so no second parser reads it. starts, a dict (T-8773 review): each running
+    job's start time (epoch), so a job with no record of its own still ages from when it really started."""
     state = {}
+    began = {}
     shut = {}
     watch = set()
     editing = {}  # T-6311: the builder starts, by agent id (every, or builders)
@@ -9603,6 +9616,8 @@ def _running(sid, agents=None, closes=None, cis=None, since=None, every=None, bu
             if since is not None and (c.parse_ts(e.get("ts")) or since) < since:
                 continue
             state[key] = True
+            if (t := c.parse_ts(e.get("ts"))) is not None:
+                began[key] = t.timestamp()
             if builder_mode and (
                     kind == "subagent_start" and types.get(key) in c.EDITING_AGENT_NAMES
                     or kind == "bg_start" and e.get("agent") and types.get(key) in c.EDITING_AGENT_NAMES):
@@ -9625,6 +9640,8 @@ def _running(sid, agents=None, closes=None, cis=None, since=None, every=None, bu
         every.update({k: ts for k, ts in editing.items() if state.get(k)})
     if builders is not None:  # T-6311: this session's builders still running (the sid filter above applies)
         builders.update({k: ts for k, ts in editing.items() if state.get(k)})
+    if starts is not None:  # T-8773 review: the running jobs' start times
+        starts.update({k: ts for k, ts in began.items() if state.get(k)})
     if cis is not None:     # T-4670: the running jobs whose start recorded a CI watch
         cis.update(k for k in watch if state.get(k))
     return [k for k, on in state.items() if on]
@@ -9777,6 +9794,7 @@ def _drive_push(p, sd, briefs, pl, g, saved=True):
     d = g["drive"].setdefault(sid, {"count": 0})
     bg = pl.get("background_tasks")  # T-0115: the engine's own in-flight list, when this build sends it
     scans = []  # T-3540: the event scan (a 6000-row tail) runs once, and only when this Stop needs it
+    starts_of = {}  # T-8773 review: the scan's running jobs' start times (epoch), by job id
 
     def scan():
         if not scans:
@@ -9784,7 +9802,7 @@ def _drive_push(p, sd, briefs, pl, g, saved=True):
             closes = {}  # T-4644: job id -> the task ids its own text closes (the engine's record, else its start's)
             cis = set()  # T-4670: jobs whose start recorded a CI watch
             builders = {}  # T-3539, T-6311: this session's builder starts still running, agent id -> its start's ts (T-4522: a reviewer is pushed)
-            found = _running(sid, scanned, closes, cis, builders=builders)
+            found = _running(sid, scanned, closes, cis, builders=builders, starts=starts_of)
             # T-6311: a builder is never taken as crashed by its age or by the engine's list: the list can omit a live
             # subagent (T-2873), so a builder with no SubagentStop keeps its wait up to the BG_WAIT_S backstop
             for t in bg if isinstance(bg, list) else ():
@@ -9925,6 +9943,23 @@ def _drive_push(p, sd, briefs, pl, g, saved=True):
         if (not full or scope or waiting or d.get("drained") == len(briefs) or not worked or not saved or _headless()
                 or d.get("count", 0) >= DRIVE_MAX):
             return None
+        # T-6311: the drain is checked once nothing runs; a wait's Stop never blocks for it. T-0415 review: a service past its
+        # limit (a dev server, a watch) is no wait, so it doesn't hold the drain; a subagent always holds it (it ends)
+        alive, scanned, closes, cis, builders = scan()
+        # T-8773 review: a job with no dated record (no Stop dated it: a payload with no list) ages from its own start,
+        # never from 0 (which held the drain for it forever); the turn's start is the last resort
+        agents_now = _engine_agents(bg) | set(scanned)
+        held = {**{k: starts_of.get(k, since) for k in alive}, **(d.get("since") or {})}  # (since: the float above, so d's)
+        kinds = _wait_kinds(alive, agents_now, bg, closes, cis, builders)  # (no task in hand: no job is its close's `mine`)
+        if any(k in agents_now or drive_waits_on(now - held.get(k, now), kinds.get(k)) for k in alive):
+            # T-8773 review: a job holding the drain is a wait, so the timer wakes this idle session when it ends (a service
+            # past its limit is left out, as the running wait does)
+            waited = {k: held.get(k, now) for k in alive if k not in agents_now and drive_waits_on(now - held.get(k, now), kinds.get(k))}
+            if waited:
+                d["wait_jobs"] = {"since": waited, "at": now, "kinds": {k: kinds[k] for k in waited if k in kinds}}
+            else:
+                d.pop("wait_jobs", None)
+            return None
         # T-0417: in full autonomy a drained queue is when to look at the product as its user does, once per drain
         d.update(drained=len(briefs), count=d.get("count", 0) + 1, marks=_marks(p))
         _event({"kind": "drive_drained", "session_id": sid, "project": p.slug})  # project: fm explain (T-0464)
@@ -9965,12 +10000,9 @@ def _drive_push(p, sd, briefs, pl, g, saved=True):
     # not a service, for up to FINISH_JOB_S: past LONG_JOB_S it fell out of `running` and the finish push came each Stop
     mine = {k for k, ids in closes.items() if work["id"] in ids and k not in agents and not _headless()}  # (an agent ends)
     # T-4670: each waited job's kind (a queued close, a CI watch), for the timer: it is called stuck at its kind's time
-    kinds ={k: job_kind(next((t for t in bg if isinstance(t, dict) and str(t.get("id")) == k), None) if isinstance(bg, list)
-                         else None, closing=k in closes, ci=k in cis) for k in running if k not in agents}
-    kinds = {} if _headless() else {k: v for k, v in kinds.items() if v}  # (a headless run is as before)
+    kinds = _wait_kinds(running, agents, bg, closes, cis, builders, _headless())  # (a headless run is as before)
     if train:
         kinds["train"] = "train"
-    kinds.update({k: "builder" for k in running if k in builders})  # T-6311: a builder is timed as one (its typical time)
     # T-4679: a job past its kind's time (the timer's table, job_limit) is a service; no kind, the plain LONG_JOB_S
     running = [k for k in running if k in agents or drive_waits_on(now - since[k], kinds.get(k), k in mine)]
     closing = any(k in mine for k in running)
@@ -10015,9 +10047,10 @@ def _drive_push(p, sd, briefs, pl, g, saved=True):
         # T-4522: a lone subagent (a reviewer) is pushed once, as a job is; T-0401: once the queue's candidates were
         # offered, a subagent's wait stands (a job's is re-offered until blocked, T-4670)
         lone = len(running) == 1 and not offered  # a lone subagent, a builder's included (T-6705: it names the queued task)
-        if not offer and not train and (len(jobs) == len(running) or lone):  # T-4611 (T-4692: never a focus while a train runs): only non-agent jobs (a CI watcher) run, or one subagent, and no side work
+        # T-0449: usage ahead of pace drops side work here too (T-4611's start is side work); the wait's own lines name the queue
+        if not offer and not train and not pace and (len(jobs) == len(running) or lone):  # T-4611 (T-4692: never a focus while a train runs): only non-agent jobs (a CI watcher) run, or one subagent, and no side work
             # fits them (no free lane, a research or planned task): the turn still doesn't end on a wait with an
-            # independent task queued; the user's queue isn't optional, so no pace or OFFERS_MAX here. T-4670: and no
+            # independent task queued; the user's queue isn't optional, so no OFFERS_MAX here (usage ahead of pace still holds it: T-0449). T-4670: and no
             # once-per-task skip: a session that answered the offer with "after the log" is told again at each Stop of
             # the wait, until the task is focused, blocked or deferred (the drive's count limit bounds it)
             # (unfocused: a task offered as a builder lane stays offered once, T-3539: the session keeps the checkout for merges)

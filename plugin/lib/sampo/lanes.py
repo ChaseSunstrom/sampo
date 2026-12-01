@@ -1491,7 +1491,7 @@ def contract(id, base, main):
     """T-1290: the builder rules live once, in agents/fm-builder.md; the brief carries them with the real ids. T-5595: the
     full text, with repo_rules() where repo_here(main); an agent file with no CONTRACT_MARK gives its body as the rules."""
     text = agent_text()
-    rules = text.split(CONTRACT_MARK)[1].split("\n\nReport in")[0] if CONTRACT_MARK in text else text.split("\n---\n", 1)[-1]
+    rules = text.split(CONTRACT_MARK)[1] if CONTRACT_MARK in text else text.split("\n---\n", 1)[-1]  # T-8773: to the end: the report and Noticed lines are the builder's too
     rules = "\n".join(l for l in rules.splitlines() if not l.startswith("("))  # the note about this very copy
     if repo_here(main):
         rules += "\n" + repo_rules()
