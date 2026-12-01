@@ -149,22 +149,56 @@ def parse_log(out):
     return got
 
 
-def grade(box, inst, patch, runner=None, seconds=1800):
-    """(resolved, f2p [passed, total], p2p [passed, total], reason): the instance's test patch put in over the model's
-    work (its own copies of those files replaced), then the tests run."""
-    f2p, p2p = tests_of(inst["FAIL_TO_PASS"]), tests_of(inst["PASS_TO_PASS"])
-    zero = ([0, len(f2p)], [0, len(p2p)])
+def _run_tests(box, inst, runner=None, seconds=1800):
+    """(seen, out, why): the instance's test patch put in on the box's tree (its own copies of those files replaced),
+    then its tests run. seen is parse_log's {test id: status}; why is '' or says why no tests ran."""
     files = patch_files(inst["test_patch"])
-    reset = "; ".join(f"git ls-files --error-unmatch {shlex.quote(f)} >/dev/null 2>&1 && git checkout -q HEAD -- "
-                      f"{shlex.quote(f)} || rm -f {shlex.quote(f)}" for f in files)
-    box.exec(reset, seconds=120)
+    if files:  # an empty reset is no command at all: the shell's activation prefix would fail it for nothing
+        # the base commit, not HEAD: a test file the model committed itself is restored to the base, not kept as edited
+        base = shlex.quote(inst["base_commit"])
+        reset = "; ".join(f"git cat-file -e {base}:{shlex.quote(f)} >/dev/null 2>&1 && git checkout -q {base} -- "
+                          f"{shlex.quote(f)} || rm -f {shlex.quote(f)}" for f in files)
+        code, out = box.exec(reset, seconds=120)
+        if code != 0:  # T-8312: a reset that failed or timed out leaves the last run's files: no tests run on them
+            return {}, out, "the test files could not be reset" + (" (timed out)" if code is None else "")
     code, out = box.exec("git apply -", stdin=inst["test_patch"], seconds=120)
-    if code:
-        return False, *zero, f"the test patch doesn't apply: {out.strip()[:200]}"
+    if code != 0:
+        why = "the test patch apply timed out" if code is None else f"the test patch doesn't apply: {out.strip()[:200]}"
+        return {}, out, why
     code, out = box.exec((runner or test_command)(inst, files), seconds=seconds)
     if code is None:
-        return False, *zero, f"the tests timed out after {seconds} s"
-    seen = parse_log(out)
+        return {}, out, f"the tests timed out after {seconds} s"
+    return parse_log(out), out, ""
+
+
+def baseline_failures(box, inst, runner=None, seconds=1800):
+    """(excluded, note): T-7604: the P2P tests that FAIL on the base image before any edit, run on the box at the base
+    commit (before the model works). They are the image's own failures, not the model's, so grade leaves them out. Only
+    an explicit FAILED counts: a P2P test the output never names stays in the count, and the note says how many did.
+    When no result could be read, excluded is empty and the note says why: the result records it (T-8312), so nothing
+    is skipped silently."""
+    seen, _, why = _run_tests(box, inst, runner, seconds)
+    if why:
+        return set(), f"baseline not read: {why}"
+    if not seen:
+        return set(), "baseline not read: the run printed no test result"
+    p2p = tests_of(inst["PASS_TO_PASS"])
+    unnamed = sum(t not in seen for t in p2p)
+    note = f"{unnamed} of {len(p2p)} P2P tests not named by the baseline, kept in the count" if unnamed else ""
+    return {t for t in p2p if seen.get(t) == "FAILED"}, note
+
+
+def grade(box, inst, runner=None, seconds=1800, exclude=()):
+    """(resolved, f2p [passed, total], p2p [passed, total], reason): the instance's test patch put in over the model's
+    work on the box's tree (its own copies of those files replaced), then the tests run. The P2P tests in exclude (the
+    base image's own failures, baseline_failures) are not counted."""
+    f2p = tests_of(inst["FAIL_TO_PASS"])
+    drop = set(exclude)
+    p2p = [t for t in tests_of(inst["PASS_TO_PASS"]) if t not in drop]
+    zero = ([0, len(f2p)], [0, len(p2p)])
+    seen, out, why = _run_tests(box, inst, runner, seconds)
+    if why:
+        return False, *zero, why
     f_ok, p_ok = sum(seen.get(t) == "PASSED" for t in f2p), sum(seen.get(t) == "PASSED" for t in p2p)
     ok = bool(f2p) and f_ok == len(f2p) and p_ok == len(p2p)
     why = "" if ok else ("F2P test(s) fail" if f_ok < len(f2p) else "a P2P test broke") + (
@@ -322,6 +356,65 @@ def classify(res):
     return "other"
 
 
+# T-7605: a new file is graded unless it is a note, a binary, a cache or a scratch folder; tracked changes always are
+# (T-3861). A denylist, not an allowlist: an allowlist dropped .tsx, .jsx, Makefile and the like without a trace.
+NOT_SOURCE = (".txt", ".md", ".rst", ".log", ".bak", ".orig", ".rej", ".swp", ".tmp", ".png", ".jpg", ".jpeg", ".gif",
+              ".pdf", ".so", ".o", ".a", ".whl", ".zip", ".gz", ".tar", ".bin", ".db", ".sqlite")
+# T-8312: a text file a build reads is source, not a note: CMakeLists.txt, requirements*.txt, MANIFEST.in
+BUILD_TEXT = re.compile(r"(^|/)(CMakeLists\.txt|requirements[\w.-]*\.txt|constraints[\w.-]*\.txt|MANIFEST\.in)$")
+# the scratch and build folders a model makes at the repo root; a package's own build/ or dist/ is source
+SCRATCH = re.compile(r"^(scratch|tmp|build|dist|venv|\.venv|node_modules)/"
+                     r"|(^|/)(__pycache__|\.pytest_cache|\.hypothesis|\.mypy_cache|\.ruff_cache|\.tox)/"
+                     r"|\.pyc$|\.egg-info/")
+# T-8312: a loose probe at the repo root by its whole name segment (reproduce_issue.py, debug.py, tmp_probe.txt), not
+# a module that only starts the same way (debugger.py, tmpl.py, reproducer.py)
+ROOT_SCRATCH = re.compile(r"^(reproduce|repro|debug|scratch|tmp|playground|notes|todo)([_.-][\w.-]*)?$")
+# T-8312: the baseline test run is capped at this many seconds (or the instance's own limit, when shorter), so a hung
+# base-image run cannot hold the box for the whole limit; a run that hits the cap is recorded, not silently skipped
+BASELINE_SECONDS = 300
+
+
+def is_source(path):
+    note = path.endswith(NOT_SOURCE) and not BUILD_TEXT.search(path)
+    return not (note or SCRATCH.search(path) or ROOT_SCRATCH.match(path))
+
+
+def _chunks(paths, count=200, size=60000):
+    """Quoted paths in groups of at most `count` names and `size` characters: one shell command line each, well under
+    the argument limit whatever the names are (T-8312)."""
+    cur, n = [], 0
+    for p in paths:
+        q = shlex.quote(p)
+        if cur and (len(cur) >= count or n + len(q) + 1 > size):
+            yield cur
+            cur, n = [], 0
+        cur.append(q)
+        n += len(q) + 1
+    if cur:
+        yield cur
+
+
+def _must(result, what):
+    """A git step's (code, out): raises unless it exited 0. A timed-out step (code None) and a failed one both raise, so
+    a partial patch is never graded as the model's whole work (T-8312)."""
+    code, out = result
+    if code != 0:
+        raise RuntimeError(f"{what} failed ({code}): {out.strip()[-200:]}")
+    return out
+
+
+def _graded_diff(box, base):
+    """The model's patch against the base commit: its tracked changes (git add -u, T-3861) and its new source files
+    (T-7605). A model's new source file is part of its work; a note, a cache or a scratch folder is not. Diffed against
+    base, not HEAD: a change the model committed itself is still part of its patch."""
+    _must(box.exec("git add -u", seconds=120), "git add -u")
+    listing = _must(box.exec_quiet("git ls-files --others --exclude-standard -z", seconds=120), "git ls-files")
+    new = [f for f in listing.split("\0") if f and is_source(f)]
+    for chunk in _chunks(new):
+        _must(box.exec("git add -- " + " ".join(chunk), seconds=120), "git add of new source files")
+    return _must(box.exec_quiet(f"git diff --cached {shlex.quote(base)}", seconds=120), "git diff")
+
+
 def solve(inst, profile, out_dir, harnesses=HARNESSES, max_steps=30, seconds=1500, min_free=MIN_FREE_GB,
           keep_images=False, runner=None):
     """One instance, each harness in a fresh container of one image. A Stop propagates (disk budget); anything else
@@ -337,24 +430,32 @@ def solve(inst, profile, out_dir, harnesses=HARNESSES, max_steps=30, seconds=150
             if code:
                 reason = f"pull failed: {text.strip()[-200:]}"
                 return [_blank(inst, profile, image, h, reason) for h in harnesses]
+        base = f"git checkout -q -f {shlex.quote(inst['base_commit'])} && git clean -fdq"
+        # T-7604: the base image's own P2P failures; the harnesses share the image, so the baseline runs once
+        excluded, base_note = None, ""
         for h in harnesses:
             t0, res = time.monotonic(), _blank(inst, profile, image, h)
             out.append(res)
             try:
                 with dockershim.Container(f"{inst['instance_id'].lower()[:40]}", image) as box:
-                    box.exec(f"git checkout -q -f {shlex.quote(inst['base_commit'])} && git clean -fdq", seconds=300)
+                    _must(box.exec(base, seconds=300), "base checkout")
+                    if excluded is None:
+                        excluded, base_note = baseline_failures(box, inst, runner,
+                                                                seconds=min(seconds, BASELINE_SECONDS))
+                        # the baseline's test files are gone; ignored files (a pytest cache) stay
+                        _must(box.exec(base, seconds=300), "base checkout after the baseline")
+                    t0 = time.monotonic()  # T-8312: every harness's clock starts after the shared baseline, so none pays it
                     turns, tokens, edited, err, traj = (agent_bare if h == "bare" else agent)(
                         box, inst, profile, max_steps, seconds)
-                    res.update(turns=turns, tokens=tokens, error=err)
-                    # T-3861: tracked files only (git add -u): a model's untracked scratch files are not its patch
-                    _, diff = box.exec("git add -u && git diff --cached HEAD", seconds=120)
+                    res.update(turns=turns, tokens=tokens, error=err, excluded=sorted(excluded), baseline=base_note)
+                    diff = _graded_diff(box, inst["base_commit"])
                     res["patch"] = diff[:PATCH_CAP]
                     if not diff.strip():
                         res.update(f2p=[0, len(tests_of(inst["FAIL_TO_PASS"]))],
-                                   p2p=[0, len(tests_of(inst["PASS_TO_PASS"]))],
+                                   p2p=[0, len(tests_of(inst["PASS_TO_PASS"])) - len(excluded)],
                                    reason="no patch" + (f" ({err})" if err else ""))
                     else:
-                        ok, f2p, p2p, why = grade(box, inst, diff, runner)
+                        ok, f2p, p2p, why = grade(box, inst, runner, exclude=excluded)
                         res.update(resolved=ok, f2p=f2p, p2p=p2p, reason=why)
                     _keep_trajectory(out_dir, inst["instance_id"], h, traj)
             except dockershim.DockerError as e:
@@ -372,7 +473,7 @@ def solve(inst, profile, out_dir, harnesses=HARNESSES, max_steps=30, seconds=150
 def _blank(inst, profile, image, harness, reason=""):
     res = {"instance_id": inst["instance_id"], "repo": inst["repo"], "model": profile["name"], "image": image,
            "harness": harness, "resolved": False, "reason": reason, "f2p": [0, 0], "p2p": [0, 0], "turns": 0,
-           "tokens": [0, 0], "patch": "", "seconds": 0}
+           "tokens": [0, 0], "patch": "", "seconds": 0, "excluded": [], "baseline": ""}
     res["failure"] = classify(res)
     return res
 
@@ -486,7 +587,8 @@ def run(model=None, n=30, rows=None, ids=None, out_dir=None, runner=None, min_fr
 def line(r):
     return (f"  {'✓' if r['resolved'] else '✗'}  {r['harness']:<5} {r['instance_id']:<34} F2P {r['f2p'][0]}/{r['f2p'][1]}  "
             f"P2P {r['p2p'][0]}/{r['p2p'][1]}  {r['turns']} turns  {r.get('seconds', 0):>6.0f}s"
-            + (f"  {r['reason']}" if r["reason"] else ""))
+            + (f"  {r['reason']}" if r["reason"] else "")
+            + (f"\n        baseline: {r['baseline']}" if r.get("baseline") else ""))
 
 
 def cmd(args):

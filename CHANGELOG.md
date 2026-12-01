@@ -24,6 +24,10 @@
 - The watchdog's throughput alarm now reports landed-only numbers and names owner-less lanes by cause, with their task ids (T-8885).
 - The long-running land reaps the detached children it starts, so it no longer holds defunct processes (T-8705).
 - Genesis gen-1 mission-genesis.md: revised draft filed through the cold read (the tower's gen-1 file); remaining status-line contradictions captured as T-8981 (T-2182).
+- SWE bench: new source files are graded, with build text kept as source (see the T-7605 bullet; T-8312 closes the review rounds) (T-8312).
+- capture-place: the record keeps the model's answer on every placement, shadow or under the bar, so the bench can score it (T-6467).
+- SWE bench: each instance runs its tests once on the base image before the model works (capped at 300 s, shared by both harnesses); a P2P test that already fails there is not counted against the model, and a baseline that can't be read is recorded on the result (T-7604).
+- SWE bench: new source files the model creates are graded, with CMakeLists.txt and requirements*.txt kept as source; notes and scratch folders are not (T-7605, T-8312).
 - file-map index lines cut to 160 characters with their shard links (T-5361, T-4562 room) (T-7364).
 - Trunk red fixed: MASTER.md is back under its 10 KB-room bound and its index lines fit 160 characters (test_map_room.MapRoom); the sampo next skill-index paragraph moved to docs/map/ops-1.md (T-6838).
 - a pilot fix round whose fix session wrote the lane's ANDON.md (as fm-fixer.md asks) now commits instead of stopping as "left a git-ignored file"; the note stays on the board, and a linked, oversized or nested one is still refused (T-8849).

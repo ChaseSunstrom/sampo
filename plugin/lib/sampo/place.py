@@ -87,16 +87,21 @@ def _prompt(text, cands):
 
 
 def place_capture(p, text, type_=None, scope=(), backends=None, timeout=TIMEOUT):
-    """{where, target, reason, backend, probability}: where is new, join, merge or duplicate, target the task id it names
-    (None for new), reason one plain line saying why, backend 'rule' or the backend that decided, probability its
-    number in [0, 1]. The rule's answer is under BAR, so the models are asked (backends: the user's own, or the ones
-    given) whenever there is a task to land on; a model's answer counts only when it clears BAR and names a verb that has
-    a task. Any failure of a model leaves the rule's verdict."""
+    """{where, target, reason, backend, probability, rule, model}: where is new, join, merge or duplicate, target the
+    task id it names (None for new), reason one plain line saying why, backend 'rule' or the backend that decided,
+    probability its number in [0, 1]; rule {where, target} is the rule's own answer, model {choice, probability,
+    backend, cleared} the best model answer or None (on every path, T-6467). The rule's answer is under BAR, so the
+    models are asked (backends: the user's own, or the ones given) whenever there is a task to land on; a model's
+    answer counts only when it clears BAR and names a verb that has a task. Any failure of a model leaves the rule's
+    verdict."""
     text = str(text or "")  # a missing capture is empty text: the title helpers below take a str
     cands = candidates(p, text, type_, scope)
     verb, why = _rule(cands)
-    out = {"where": verb, "target": cands[verb][0] if verb in cands else None, "reason": why, "backend": "rule",
-           "probability": RULE_P[verb]}
+    rule = {"where": verb, "target": cands[verb][0] if verb in cands else None}
+    # T-6467: every return carries the rule's own answer and the best model answer (None when no model gave one), so the
+    # capture-place bench scores a model in shadow and on the uncleared path too, not only when it is live
+    out = {"where": verb, "target": rule["target"], "reason": why, "backend": "rule", "probability": RULE_P[verb],
+           "rule": rule, "model": None}
     if not cands or not text.strip():
         return out
     from sampo import models
@@ -104,21 +109,42 @@ def place_capture(p, text, type_=None, scope=(), backends=None, timeout=TIMEOUT)
     deadline, got = time.monotonic() + timeout, None
     try:
         bl = models.own_backends(BACKENDS) if backends is None else list(backends)
-        for b in bl or [None]:  # no backend: one call, so the rule's answer is still booked
-            left = deadline - time.monotonic()
-            if b is not None and left <= 0:
-                break
-            one = models.decide("capture-place", _prompt(text, cands), choices, rule=lambda _: (verb, RULE_P[verb]),
-                                bar=BAR, p=p, backends=[] if b is None else [b], timeout=max(left, 1) if b else timeout)
-            if one and (not got or one["probability"] > got["probability"] or one["cleared"]):
-                got = one
-            if got and got["cleared"]:
-                break
+        # decide keeps a sensitive project's text off non-local backends when it has the project; these calls pass none
+        # (p=None, so the rule is not seeded), so the same gate is applied here
+        if p is not None and c.read_meta(p).get("sensitive"):
+            bl = [b for b in bl if b.get("local")]
     except Exception:  # a model is advice: a refusal, a timeout or a broken backend never costs the capture its placement
         return out
-    if got["backend"] == "rule":  # decide returns the rule's booked answer when no model gave one
+    for b in bl or [None]:  # no backend: one call, so the rule's answer is still booked
+        left = deadline - time.monotonic()
+        if b is not None and left <= 0:
+            break
+        try:
+            # T-6467: a backend is asked without the rule, so decide cannot keep the rule's booked 0.7 over a model's
+            # uncleared answer; the rule rides only the no-backend call, which books the rule's answer as before
+            # the prediction book gets one row per capture: the no-backend call books the rule's answer; a backend's
+            # answer is booked once below, for the answer kept
+            one = models.decide("capture-place", _prompt(text, cands), choices,
+                                rule=None if b is not None else (lambda _: (verb, RULE_P[verb])), bar=BAR,
+                                p=p if b is None else None, backends=[] if b is None else [b],
+                                timeout=max(left, 1) if b else timeout)
+        except Exception:  # one backend's failure keeps the answers the others gave
+            continue
+        # the no-backend call books the rule's own answer as backend 'rule': that is not a model's, so it is not kept
+        if one and one["backend"] != "rule" and (not got or one["probability"] > got["probability"] or one["cleared"]):
+            got = one
+        if got and got["cleared"]:
+            break
+    if got is None:  # no model gave a usable answer: the rule's verdict stands
         return out
+    if p is not None:  # T-2485: the kept model answer is booked once, as the single decide call booked it
+        try:
+            models._booked(p, "capture-place", got, got.get("tried") or [], got["cleared"])
+        except Exception:  # a full or read-only book loses the row, never the placement
+            pass
     pr = round(float(got["probability"]), 3)
+    model = {"choice": got["choice"], "probability": pr, "backend": got["backend"], "cleared": bool(got["cleared"])}
+    out["model"] = model
     if not got["cleared"]:
         out["reason"] = f"{why} (a model said {got['choice']} at {pr:.0%}, under the {BAR:.0%} bar)"
         return out
@@ -130,4 +156,4 @@ def place_capture(p, text, type_=None, scope=(), backends=None, timeout=TIMEOUT)
     return {"where": pick, "target": cands[pick][0] if pick in cands else None,
             "reason": f"{note}: {cands[pick][2]}" if pick in cands else
             f"{note}: the tasks the rule found are not the same work ({why})",
-            "backend": got["backend"], "probability": pr}
+            "backend": got["backend"], "probability": pr, "rule": rule, "model": model}

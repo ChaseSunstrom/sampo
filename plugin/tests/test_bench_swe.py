@@ -289,6 +289,231 @@ class TrackedDiffOnly(FakeDocker):
         self.assertNotIn("scratch_notes.txt", patch)
 
 
+def patch_new(path, lines):
+    """A git diff that creates path with these lines (the shape of an instance's test patch)."""
+    return (f"diff --git a/{path} b/{path}\nnew file mode 100644\n--- /dev/null\n+++ b/{path}\n"
+            f"@@ -0,0 +1,{len(lines)} @@\n" + "".join(f"+{x}\n" for x in lines))
+
+
+BROKEN_P2P = ["import unittest", "import calc", "", "", "class T(unittest.TestCase):",
+              "    def test_add(self):", "        self.assertEqual(calc.add(2, 3), 5)",
+              "    def test_zero(self):", "        self.assertEqual(calc.add(0, 0), 0)",
+              "    def test_broken(self):", "        self.assertEqual(1, 2)"]  # fails on the base image, before any edit
+
+
+class BaselineExclusion(FakeDocker):
+    """T-7604: a P2P test that already fails on the base image before any edit (matplotlib P2P 736/764) is not the
+    model's to keep passing: it leaves the P2P count. A P2P test the model's edit breaks still counts."""
+
+    def row(self):
+        r = dict(ROWS[0])
+        r["test_patch"] = patch_new("test_calc.py", BROKEN_P2P)
+        r["PASS_TO_PASS"] = json.dumps(["test_zero (test_calc.T)", "test_broken (test_calc.T)"])
+        return r
+
+    def test_baseline_exclude_drops_a_p2p_test_that_fails_before_any_edit(self):
+        res = self.run_swe([self.FIX, self.DONE], rows=[self.row()], n=1)
+        r = res["results"][0]
+        self.assertTrue(r["resolved"], r)
+        self.assertEqual(r["p2p"], [1, 1])  # test_broken failed before the edit: left out of the count
+        self.assertEqual(r["excluded"], ["test_broken (test_calc.T)"])
+
+    def test_baseline_exclude_keeps_a_p2p_test_the_edit_breaks(self):
+        broke = tc("edit", file="calc.py", old="a - b", new="a + b + 1")  # add(0, 0) is now 1: test_zero breaks
+        res = self.run_swe([reply(broke), self.DONE], rows=[self.row()], n=1)
+        r = res["results"][0]
+        self.assertFalse(r["resolved"], r)
+        self.assertEqual(r["p2p"], [0, 1])
+        self.assertEqual(r["excluded"], ["test_broken (test_calc.T)"])
+
+
+class NewSourceFiles(FakeDocker):
+    """T-7605: git add -u dropped a model's new source file from the graded patch. A new source file is graded; scratch
+    (notes, caches, a scratch folder) stays out."""
+
+    def test_new_source_files_are_in_the_patch_and_scratch_is_not(self):
+        script = [reply(tc("edit", file="calc.py", old="a - b", new="a + b"),
+                        tc("write", file="helper.py", content="def helper():\n    return 1\n"),
+                        tc("write", file="web/app.tsx", content="export const x = 1;\n"),
+                        tc("write", file="pkg/build/gen.py", content="GEN = 1\n"),
+                        tc("write", file="scratch/probe.py", content="print(1)\n"),
+                        tc("write", file="scratch_notes.txt", content="my notes\n")), self.DONE]
+        res = self.run_swe(script, n=1)
+        patch = res["results"][0]["patch"]
+        self.assertIn("+++ b/helper.py", patch)
+        self.assertIn("+def helper():", patch)
+        self.assertIn("+++ b/calc.py", patch)
+        self.assertIn("+++ b/web/app.tsx", patch)  # T-7605 review: an extension outside a short list is still source
+        self.assertIn("+++ b/pkg/build/gen.py", patch)  # a package's own build/ folder is source, not scratch
+        self.assertNotIn("scratch_notes.txt", patch)
+        self.assertNotIn("scratch/probe.py", patch)
+
+    def test_a_new_file_alone_is_a_graded_patch_not_no_patch(self):
+        script = [reply(tc("write", file="helper.py", content="def helper():\n    return 1\n")), self.DONE]
+        r = self.run_swe(script, n=1)["results"][0]
+        self.assertIn("+++ b/helper.py", r["patch"])
+        self.assertNotEqual(r["reason"], "no patch", r)
+
+
+class _Box:
+    """A container stand-in: exec and exec_quiet answer a command by the first key its text contains. cmds records
+    exec's commands, quiet exec_quiet's."""
+
+    def __init__(self, answers):
+        self.answers, self.cmds, self.quiet = answers, [], []
+
+    def _answer(self, cmd):
+        return next((v for k, v in self.answers.items() if k in cmd), (0, ""))
+
+    def exec(self, cmd, seconds=None, stdin=None):
+        self.cmds.append(cmd)
+        return self._answer(cmd)
+
+    def exec_quiet(self, cmd, seconds=None):
+        self.quiet.append(cmd)
+        return self._answer(cmd)
+
+
+class GradedDiff(unittest.TestCase):
+    """T-8312 review: a new file that cannot be staged is an error, not a silent drop; the listing reads no stderr;
+    a model's root-level scratch file is not graded as source."""
+
+    def test_a_new_file_that_cannot_be_staged_fails_loudly(self):
+        box = _Box({"git add --": (None, ""), "ls-files": (0, "helper.py\0")})
+        with self.assertRaises(RuntimeError):
+            bench_swe._graded_diff(box, "basesha1")
+
+    def test_a_timed_out_git_add_is_not_graded_as_a_partial_patch(self):
+        box = _Box({"git add -u": (None, "")})
+        with self.assertRaises(RuntimeError):
+            bench_swe._graded_diff(box, "basesha1")
+        self.assertFalse(any("git diff" in c for c in box.quiet + box.cmds), box.cmds)
+
+    def test_the_listing_goes_through_exec_quiet_and_reads_no_stderr(self):
+        box = _Box({"ls-files": (0, "")})
+        bench_swe._graded_diff(box, "basesha1")
+        self.assertTrue(any("ls-files" in c for c in box.quiet), box.quiet)
+        self.assertFalse(any("ls-files" in c for c in box.cmds), box.cmds)
+        self.assertFalse(any("2>" in c for c in box.quiet + box.cmds), box.cmds)
+
+    def test_the_patch_is_read_through_exec_quiet_against_the_base_commit(self):
+        box = _Box({"git diff --cached": (0, "diff --git a/x b/x\n")})
+        self.assertEqual(bench_swe._graded_diff(box, "basesha1"), "diff --git a/x b/x\n")
+        self.assertTrue(any("git diff --cached basesha1" in c for c in box.quiet), box.quiet)
+        self.assertFalse(any("HEAD" in c for c in box.quiet), box.quiet)
+
+    def test_root_scratch_files_are_not_source_but_package_files_are(self):
+        for p in ("reproduce_issue.py", "debug_fix.py", "scratch.py", "tmp_probe.py", "notes.json", "todo.txt"):
+            self.assertFalse(bench_swe.is_source(p), p)
+        for p in ("pkg/reproduce.py", "helper.py", "tryton.py", "pkg/notes.json"):
+            self.assertTrue(bench_swe.is_source(p), p)
+
+    def test_module_names_that_only_start_like_a_probe_are_source(self):
+        for p in ("debugger.py", "tmpl.py", "reproducer.py", "pkg/debugger.py"):
+            self.assertTrue(bench_swe.is_source(p), p)
+
+    def test_build_text_is_source_and_a_note_is_not(self):
+        for p in ("CMakeLists.txt", "requirements-dev.txt", "pkg/requirements.txt", "MANIFEST.in", "constraints.txt"):
+            self.assertTrue(bench_swe.is_source(p), p)
+        for p in ("notes.txt", "README.md", "docs/guide.rst", "pkg/__pycache__/x.pyc", "module.pyc"):
+            self.assertFalse(bench_swe.is_source(p), p)
+
+    def test_chunks_split_by_count_and_by_size_and_keep_every_path(self):
+        paths = [f"f{i}.py" for i in range(5)]
+        self.assertEqual([len(c) for c in bench_swe._chunks(paths, count=2)], [2, 2, 1])
+        groups = list(bench_swe._chunks(["a" * 10 + ".py"] * 4, size=30))
+        self.assertTrue(all(sum(len(q) + 1 for q in g) <= 30 for g in groups), groups)
+        self.assertEqual(sum(len(g) for g in groups), 4)
+        self.assertEqual(list(bench_swe._chunks([])), [])
+
+    def test_must_raises_unless_the_step_exited_zero(self):
+        self.assertEqual(bench_swe._must((0, "out\n"), "step"), "out\n")
+        for bad in ((None, "timed out"), (1, "boom")):
+            with self.assertRaises(RuntimeError):
+                bench_swe._must(bad, "step")
+
+
+class BaselineNote(unittest.TestCase):
+    """T-8312 review: a baseline that cannot be read says why, and its note reaches the result; it is never silently
+    an empty exclusion."""
+
+    def inst(self):
+        return dict(ROWS[0], PASS_TO_PASS=json.dumps(["test_zero (test_calc.T)", "test_other (test_calc.T)"]))
+
+    def runner(self, inst, files):
+        return "TESTCMD"
+
+    def test_a_baseline_that_times_out_is_recorded_not_silent(self):
+        box = _Box({"TESTCMD": (None, "")})
+        excluded, note = bench_swe.baseline_failures(box, self.inst(), self.runner, seconds=5)
+        self.assertEqual(excluded, set())
+        self.assertEqual(note, "baseline not read: the tests timed out after 5 s")
+
+    def test_a_baseline_that_prints_no_result_is_recorded(self):
+        box = _Box({"TESTCMD": (0, "nothing useful\n")})
+        excluded, note = bench_swe.baseline_failures(box, self.inst(), self.runner)
+        self.assertEqual(excluded, set())
+        self.assertEqual(note, "baseline not read: the run printed no test result")
+
+    def test_a_p2p_test_the_baseline_never_names_is_kept_and_counted(self):
+        box = _Box({"TESTCMD": (0, "test_zero (test_calc.T) ... ok\ntest_other (test_calc.T) ... FAIL\n")})
+        inst = self.inst()
+        inst["PASS_TO_PASS"] = json.dumps(["test_zero (test_calc.T)", "test_other (test_calc.T)",
+                                           "test_never_run (test_calc.T)"])
+        excluded, note = bench_swe.baseline_failures(box, inst, self.runner)
+        self.assertEqual(excluded, {"test_other (test_calc.T)"})  # the explicit FAIL is excluded
+        self.assertEqual(note, "1 of 3 P2P tests not named by the baseline, kept in the count")
+
+    def test_an_explicit_baseline_failure_is_excluded_and_no_note_is_written(self):
+        box = _Box({"TESTCMD": (0, "test_zero (test_calc.T) ... ok\ntest_other (test_calc.T) ... FAIL\n")})
+        self.assertEqual(bench_swe.baseline_failures(box, self.inst(), self.runner),
+                         ({"test_other (test_calc.T)"}, ""))
+
+
+class ResetToBase(unittest.TestCase):
+    """T-8312 review: the test files are reset to the base commit, not HEAD, so a test file the model committed itself
+    is restored to the base's copy before the test patch goes in."""
+
+    def test_the_reset_checks_out_the_base_commit_not_head(self):
+        box = _Box({})
+        bench_swe._run_tests(box, dict(ROWS[0], base_commit="basesha1"), lambda inst, files: "TESTCMD")
+        reset = box.cmds[0]
+        self.assertIn("git checkout -q basesha1 -- test_calc.py", reset, reset)
+        self.assertNotIn("HEAD", reset, reset)
+
+
+class BaselineRun(FakeDocker):
+    """T-7604/T-8312: the baseline run is capped at BASELINE_SECONDS, runs once per instance, and its note reaches every
+    harness's result (the 'baseline:' line of the report)."""
+
+    def row(self):
+        r = dict(ROWS[0])
+        r["test_patch"] = patch_new("test_calc.py", BROKEN_P2P)
+        r["PASS_TO_PASS"] = json.dumps(["test_zero (test_calc.T)", "test_broken (test_calc.T)", "test_never (test_calc.T)"])
+        return r
+
+    def test_the_baseline_is_capped_runs_once_and_its_note_reaches_every_result(self):
+        real = bench_swe.baseline_failures
+        with mock.patch.object(bench_swe, "baseline_failures", wraps=real) as base:
+            res = self.run_swe([self.FIX, reply(), self.FIX, self.DONE], rows=[self.row()], n=1,
+                               harnesses=("bare", "sampo"))
+        self.assertEqual(base.call_count, 1, base.call_args_list)
+        self.assertEqual(base.call_args.kwargs["seconds"], bench_swe.BASELINE_SECONDS)
+        self.assertEqual(bench_swe.BASELINE_SECONDS, 300)
+        by = {r["harness"]: r for r in res["results"]}
+        self.assertEqual(set(by), {"bare", "sampo"}, res)
+        for h in ("bare", "sampo"):
+            self.assertEqual(by[h]["baseline"], "1 of 3 P2P tests not named by the baseline, kept in the count", by[h])
+            self.assertEqual(by[h]["excluded"], ["test_broken (test_calc.T)"], by[h])
+
+    def test_the_report_line_prints_the_baseline_note(self):
+        r = bench_swe._blank(ROWS[0], {"name": "fake"}, "img", "sampo")
+        r["baseline"] = "1 of 3 P2P tests not named by the baseline, kept in the count"
+        self.assertIn("\n        baseline: 1 of 3 P2P tests not named by the baseline", bench_swe.line(r))
+        r["baseline"] = ""
+        self.assertNotIn("baseline:", bench_swe.line(r))
+
+
 class VersionImport(FakeDocker):
     """T-3860: after the agent's edit a package file still imports its VERSION."""
 

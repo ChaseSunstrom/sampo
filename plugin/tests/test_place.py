@@ -12,11 +12,15 @@ from sampo import foresight
 from sampo import models
 from sampo import place
 
-KEYS = {"where", "target", "reason", "backend", "probability"}
+KEYS = {"where", "target", "reason", "backend", "probability", "rule", "model"}
 
 
 def booked_rule(rule, prompt):
-    """What models.decide returns when no model answers: the rule's own answer, booked as backend 'rule', not cleared."""
+    """What models.decide returns when no model answers: the rule's own answer, booked as backend 'rule', not cleared.
+    A backend's call passes no rule (T-6467), so it books nothing: None, as decide returns when nothing usable
+    came back."""
+    if rule is None:
+        return None
     verb, pr = rule(prompt)
     return {"choice": verb, "probability": pr, "backend": "rule", "cleared": False, "tried": []}
 
@@ -29,7 +33,8 @@ class Stub:
         self.calls = []
 
     def __call__(self, kind, prompt, choices, rule=None, bar=0.8, **kw):
-        self.calls.append({"kind": kind, "prompt": prompt, "choices": choices, "rule": rule(prompt), "kw": kw})
+        self.calls.append({"kind": kind, "prompt": prompt, "choices": choices,
+                           "rule": rule(prompt) if rule is not None else None, "kw": kw})
         if self.fail:
             raise RuntimeError("backend down")
         if self.choice is None:
@@ -59,7 +64,7 @@ class Place(ForemanTestCase):
         with mock.patch.object(models, "decide", stub or Stub()), mock.patch.object(models, "live", return_value=live):
             return place.place_capture(self.p, text, type_, scope, backends=[], **kw)
 
-    def test_a_verdict_has_the_five_fields_and_a_reason(self):
+    def test_a_verdict_has_its_fields_and_a_reason(self):
         for text, type_ in (("Add the parser cache layer", "FEATURE"), ("Something nobody asked yet", "FEATURE"),
                             ("Rename the export column headers", "FEATURE"), ("Fix the importer retry loop", "FEATURE")):
             got = self.place(text, type_)
@@ -136,6 +141,28 @@ class Place(ForemanTestCase):
         self.assertEqual((got["where"], got["target"], got["backend"]), ("merge", "T-0001", "rule"))
         self.assertIn("shadow", got["reason"])
 
+    def test_shadow_model_verdict_is_returned_on_every_path(self):
+        """T-6467: the model's answer is on every return path (the bench scores it), not only the live one. The rule's
+        verdict is still the one acted on in shadow, below the bar, and when no model answered model is None."""
+        model = {"choice": "new", "probability": 0.95, "backend": "local-a", "cleared": True}
+        got = self.place("Add the parser cache layer", stub=Stub("new", 0.95), live=False)  # shadow: not yet live
+        self.assertEqual((got["where"], got["backend"]), ("merge", "rule"))
+        self.assertEqual(got["model"], model)
+        self.assertEqual(got["rule"], {"where": "merge", "target": "T-0001"})
+        got = self.place("Add the parser cache layer", stub=Stub("new", 0.5))  # uncleared
+        self.assertEqual((got["where"], got["backend"]), ("merge", "rule"))
+        self.assertEqual(got["model"], {"choice": "new", "probability": 0.5, "backend": "local-a", "cleared": False})
+        got = self.place("Add the parser cache layer", stub=Stub("new", 0.95))  # live, cleared
+        self.assertEqual((got["where"], got["backend"]), ("new", "local-a"))
+        self.assertEqual((got["model"], got["rule"]), (model, {"where": "merge", "target": "T-0001"}))
+        for stub in (Stub(None), Stub(fail=True)):  # no model answer: the rule is booked, model is None
+            got = self.place("Add the parser cache layer", stub=stub)
+            self.assertIsNone(got["model"])
+            self.assertEqual(got["rule"], {"where": "merge", "target": "T-0001"})
+        with mock.patch.object(models, "decide", lambda *a, **k: None):  # decide returns nothing at all
+            got = place.place_capture(self.p, "Add the parser cache layer", "FEATURE", (), backends=[])
+        self.assertEqual((got["where"], got["backend"], got["model"]), ("merge", "rule", None))
+
     def real(self, reply, live=True):
         prof = {"name": "local-a", "profile": {"kind": "chat"}, "local": True}
         with mock.patch.object(models, "complete", return_value={"text": json.dumps(reply)}), \
@@ -148,7 +175,9 @@ class Place(ForemanTestCase):
         got = self.real({"choice": "new", "probability": 0.75})
         self.assertEqual((got["where"], got["backend"]), ("merge", "rule"))
         self.assertIn("under the 80% bar", got["reason"])
-        self.assertEqual(self.real({"choice": "new", "probability": 0.5})["where"], "merge")  # under the rule's own
+        got = self.real({"choice": "new", "probability": 0.5})  # under the rule's own 0.7: the rule stays, the model is kept
+        self.assertEqual(got["where"], "merge")
+        self.assertEqual(got["model"], {"choice": "new", "probability": 0.5, "backend": "local-a", "cleared": False})
         self.assertEqual(self.real({"choice": "duplicate", "probability": 0.99})["where"], "merge")  # not a listed verb
 
     def test_an_asleep_task_is_never_a_merge_target(self):
@@ -200,6 +229,32 @@ class Place(ForemanTestCase):
         with open(os.path.join(self.p.dir, foresight.PREDICTIONS), encoding="utf-8") as f:
             rows = [json.loads(x) for x in f if x.strip()]
         self.assertEqual([r["use"] for r in rows if r.get("kind") == "decide"], ["capture-place"])
+
+    def test_two_backends_book_one_prediction_row_for_the_kept_answer(self):
+        a = {"name": "local-a", "profile": {"kind": "chat"}, "local": True}
+        b = {"name": "local-b", "profile": {"kind": "chat"}, "local": True}
+        replies = iter([{"text": json.dumps({"choice": "new", "probability": 0.5})},
+                        {"text": json.dumps({"choice": "new", "probability": 0.6})}])
+        with mock.patch.object(models, "complete", side_effect=lambda *x, **k: next(replies)), \
+                mock.patch.object(models, "live", return_value=True):
+            got = place.place_capture(self.p, "Add the parser cache layer", "FEATURE", (), backends=[a, b])
+        self.assertEqual((got["model"]["probability"], got["model"]["backend"]), (0.6, "local-b"))
+        with open(os.path.join(self.p.dir, foresight.PREDICTIONS), encoding="utf-8") as f:
+            rows = [json.loads(x) for x in f if x.strip()]
+        booked = [r for r in rows if r.get("kind") == "decide" and r.get("use") == "capture-place"]
+        self.assertEqual([(r["probability"], r["backend"]) for r in booked], [(0.6, "local-b")])
+
+    def test_a_sensitive_project_asks_its_own_remote_backend_nothing_but_local_ones(self):
+        self.fm("sensitive", "on")
+        remote = {"name": "own-cloud", "profile": {"kind": "chat"}, "own": True}
+        local = {"name": "local-a", "profile": {"kind": "chat"}, "local": True}
+        reply = {"text": json.dumps({"choice": "new", "probability": 0.99})}
+        with mock.patch.object(models, "complete", return_value=reply) as comp, \
+                mock.patch.object(models, "live", return_value=True):
+            got = place.place_capture(self.p, "Add the parser cache layer", "FEATURE", (), backends=[remote])
+            self.assertEqual((comp.call_count, got["model"]), (0, None))
+            got = place.place_capture(self.p, "Add the parser cache layer", "FEATURE", (), backends=[remote, local])
+        self.assertEqual((comp.call_count, got["model"]["backend"]), (1, "local-a"))
 
     def test_empty_text_is_new_and_a_second_call_is_the_same(self):
         self.assertEqual(self.place("")["where"], "new")

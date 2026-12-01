@@ -128,6 +128,17 @@ class Container:
             return None, ""
         return (None, out) if code == 124 else (code, out)
 
+    def exec_quiet(self, cmd, seconds=None):
+        """(code, stdout) of `bash -c cmd` in the workdir: no activation prefix, stderr dropped, as exec otherwise
+        (T-8312). A shell or docker notice merged into a git listing or patch would read as file text. code None on
+        the time limit or a docker failure."""
+        seconds = seconds or self.run_seconds
+        try:
+            code, out = self._sh(f"timeout -k 5 {int(seconds)} bash -c {shlex.quote(cmd)}", seconds=seconds)
+        except DockerError:
+            return None, ""
+        return (None, out) if code == 124 else (code, out)
+
     # -- the tools, result text as Smith's own
     def rel(self, path):
         """The path inside the workdir, or None when it leaves it (an absolute path elsewhere, .., Git's own files)."""
