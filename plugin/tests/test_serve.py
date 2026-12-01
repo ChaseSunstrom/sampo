@@ -3285,3 +3285,176 @@ class ImportGuardWriteMeta(unittest.TestCase):  # T-5312: `from sampo.core impor
         self.assertTrue(any("set_panic" in str(x) for x in refs), refs)
         refs = wired.text_refs(g, "from sampo.core import \\\n    set_panic, \\\n    write_meta\n")
         self.assertTrue(any("write_meta" in str(x) for x in refs), refs)
+
+
+class ColdRead(RunCase):  # T-9262: a planned head whose only gap is a cold rival read gets its read from the fill pass
+    """T-9262: _fill_plans starts the cold rival read of each head its fill leaves alone (no fillable gap), at most
+    COLD_READS_PER_PASS a pass, and a head with fillable gaps still goes to the model call."""
+
+    def setUp(self):
+        super().setUp()
+        for name in ("src/a.py", "src/b.py", "src/c.py"):
+            path = os.path.join(self.repo, name)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w") as f:
+                f.write("x = 1\n")
+        subprocess.run(["git", "-C", self.repo, "add", "src"], check=True)
+        subprocess.run(["git", "-C", self.repo, "commit", "-qm", "sources"], check=True)
+        self.p = c.find_project(self.repo)
+
+    def mtask(self, title="the widget parser drops its last row"):
+        return self.fm_json("task", "new", title, "--type", "FIX", "--tier", "M", "--ac", "works :: true",
+                            "--step", "fix it")["id"]
+
+    def filler(self, plans, scope=("src/a.py",)):
+        """A stub model: the fill prompt (it shows the skeleton's marks) gets `plans`, the scope prompt a scope."""
+        prompts = []
+
+        def ask(prompt):
+            prompts.append(prompt)
+            if c.TODO_MARK in prompt:
+                return json.dumps({"plans": plans})
+            ids = re.findall(r"^Task (T-\d+):", prompt, re.M)
+            return json.dumps({"plans": [{"id": i, "scope": list(scope), "verify": ["true"]} for i in ids]})
+        return ask, prompts
+
+    def cold_heads(self, n):
+        """n approved L tasks whose plans the fill writes, leaving only the cold rival read (its start mocked away)."""
+        from unittest import mock
+        from sampo import lanes
+        from helpers import valid_m_plan
+        inter, appr = valid_m_plan()
+        risks = "a parser change drops the last row again: revert the commit, the parser is one function"
+        ids = [self.fm_json("task", "new", f"the widget parser drops row {i}", "--type", "FIX", "--tier", "L",
+                            "--ac", "works :: true", "--step", "fix it")["id"] for i in range(n)]
+        for tid in ids:
+            self.fm("task", "set", tid, "approved=true")
+        ask, _ = self.filler([{"id": t, "interpretation": inter, "approach": appr, "risks": risks} for t in ids])
+        with mock.patch.dict(os.environ, {"FOREMAN_NO_RIVAL": "0"}), \
+                mock.patch.object(lanes, "_rival_spawn", return_value=True):
+            written, refused = sserve._fill_plans(self.p, [c.find_brief(self.p, t) for t in ids], ask=ask)
+        self.assertEqual(written, set(ids), refused)
+        sserve._COLD_READS.clear()
+        return ids
+
+    def test_cold_read_a_planned_head_whose_only_gap_is_the_cold_read_gets_one_read_from_the_fill_pass(self):
+        from unittest import mock
+        from sampo import lanes
+        (tid,) = self.cold_heads(1)
+        calls = []
+        with mock.patch.dict(os.environ, {"FOREMAN_NO_RIVAL": "0"}), \
+                mock.patch.object(lanes, "_rival_spawn", return_value=True) as spawn:
+            written, _refused = sserve._fill_plans(self.p, [c.find_brief(self.p, tid)],
+                                                   ask=lambda pr: calls.append(pr) or "{}")
+        spawn.assert_called_once()
+        self.assertEqual(spawn.call_args[0][1].id, tid, "the fill pass starts the read of the head it left alone")
+        self.assertEqual(calls, [], "nothing to fill: no model call")
+        self.assertEqual(written, set())
+
+    def test_cold_read_a_second_pass_within_PLAN_RETRY_starts_no_read_for_the_same_head(self):
+        from unittest import mock
+        from sampo import lanes
+        (tid,) = self.cold_heads(1)
+        with mock.patch.dict(os.environ, {"FOREMAN_NO_RIVAL": "0"}), \
+                mock.patch.object(lanes, "_rival_spawn", return_value=True) as spawn:
+            for _ in range(2):
+                sserve._fill_plans(self.p, [c.find_brief(self.p, tid)], ask=lambda pr: "{}")
+        spawn.assert_called_once()
+
+    def test_cold_read_at_most_COLD_READS_PER_PASS_heads_start_a_read_in_one_pass(self):
+        from unittest import mock
+        from sampo import lanes
+        ids = self.cold_heads(6)
+        self.assertEqual(sserve.COLD_READS_PER_PASS, 4)
+        briefs = [c.find_brief(self.p, t) for t in ids]
+        with mock.patch.dict(os.environ, {"FOREMAN_NO_RIVAL": "0"}), \
+                mock.patch.object(lanes, "_rival_spawn", return_value=True) as spawn:
+            sserve._fill_plans(self.p, briefs, ask=lambda pr: "{}")
+            self.assertEqual(spawn.call_count, 4, "one pass starts COLD_READS_PER_PASS reads, the rest wait a pass")
+            sserve._fill_plans(self.p, briefs, ask=lambda pr: "{}")
+        self.assertEqual([a[0][1].id for a in spawn.call_args_list], ids,
+                         "the next pass starts the two left, and none of the four again")
+
+    def test_cold_read_plan_heads_adds_no_read_beyond_the_fill_pass_cap(self):
+        from unittest import mock
+        from sampo import lanes
+        ids = self.cold_heads(6)
+        briefs = [c.find_brief(self.p, t) for t in ids]
+        with mock.patch.dict(os.environ, {"FOREMAN_NO_RIVAL": "0"}), \
+                mock.patch.object(lanes, "_rival_spawn", return_value=True) as spawn:
+            sserve.plan_heads(self.p, briefs, ask=lambda pr: "{}")
+        self.assertEqual(spawn.call_count, sserve.COLD_READS_PER_PASS, "the pass starts no more reads than the cap")
+
+    def test_cold_read_a_head_with_fillable_gaps_still_goes_to_the_model_call(self):
+        from unittest import mock
+        from sampo import lanes
+        from helpers import valid_m_plan
+        inter, appr = valid_m_plan()
+        (cold,) = self.cold_heads(1)
+        fill = self.mtask()
+        ask, prompts = self.filler([{"id": fill, "interpretation": inter, "approach": appr}])
+        with mock.patch.dict(os.environ, {"FOREMAN_NO_RIVAL": "0"}), \
+                mock.patch.object(lanes, "_rival_spawn", return_value=True) as spawn:
+            written, _refused = sserve._fill_plans(self.p, [c.find_brief(self.p, cold), c.find_brief(self.p, fill)],
+                                                   ask=ask)
+        self.assertEqual(written, {fill})
+        self.assertIn(f"Task {fill}:", prompts[0], "the head with a fillable gap goes to the model call")
+        self.assertNotIn(f"Task {cold}:", prompts[0], "the cold-only head does not")
+        spawn.assert_called_once()
+        self.assertEqual(spawn.call_args[0][1].id, cold, "and the cold-only head's read starts")
+
+    def test_cold_read_a_head_whose_fill_is_refused_still_starts_its_read(self):  # T-9262 review: fill refused, not written
+        from unittest import mock
+        from sampo import lanes
+        tid = self.fm_json("task", "new", "the widget parser drops row refused", "--type", "FIX", "--tier", "L",
+                           "--ac", "works :: true", "--step", "fix it")["id"]
+        self.fm("task", "set", tid, "approved=true")
+        with mock.patch.dict(os.environ, {"FOREMAN_NO_RIVAL": "0"}), \
+                mock.patch.object(lanes, "_rival_spawn", return_value=True) as spawn:
+            written, refused = sserve._fill_plans(self.p, [c.find_brief(self.p, tid)],
+                                                  ask=lambda pr: json.dumps({"plans": []}))
+        self.assertEqual(written, set())
+        self.assertIn(tid, refused, "its fill entry is refused: nothing written for it")
+        spawn.assert_called_once()
+        self.assertEqual(spawn.call_args[0][1].id, tid, "the refused head's cold rival read still starts this pass")
+
+    def l_tasks(self, n, tag):
+        """n approved L tasks, none planned: the fill of a pass writes them."""
+        ids = [self.fm_json("task", "new", f"the widget parser drops row {tag} {i}", "--type", "FIX", "--tier", "L",
+                            "--ac", "works :: true", "--step", "fix it")["id"] for i in range(n)]
+        for tid in ids:
+            self.fm("task", "set", tid, "approved=true")
+        return ids
+
+    def test_cold_read_a_refused_start_does_not_use_up_the_pass_budget(self):  # T-9262 review: only a True start counts
+        from unittest import mock
+        from sampo import lanes
+        ids = self.cold_heads(6)
+        briefs = [c.find_brief(self.p, t) for t in ids]
+        refusals = [False] * sserve.COLD_READS_PER_PASS + [True] * (len(ids) - sserve.COLD_READS_PER_PASS)
+        with mock.patch.dict(os.environ, {"FOREMAN_NO_RIVAL": "0"}), \
+                mock.patch.object(lanes, "_rival_spawn", side_effect=refusals) as spawn:
+            sserve._fill_plans(self.p, briefs, ask=lambda pr: "{}")
+        self.assertEqual([a[0][1].id for a in spawn.call_args_list], ids,
+                         "the four refused starts leave the budget: heads 5 and 6 are tried in this pass too")
+        self.assertEqual({t for (_root, t) in sserve._COLD_READS}, set(ids[4:]), "and only their two reads are recorded")
+
+    def test_cold_read_written_heads_and_cold_only_heads_share_one_pass_budget(self):  # T-9262 review: one budget, written first
+        from unittest import mock
+        from sampo import lanes
+        from helpers import valid_m_plan
+        cold = self.cold_heads(4)  # planned by a planner, so held only by the cold read
+        new = self.l_tasks(4, "fresh")  # the fill of this pass writes these
+        inter, appr = valid_m_plan()
+        risks = "a parser change drops the last row again: revert the commit, the parser is one function"
+        ask, _ = self.filler([{"id": t, "interpretation": inter, "approach": appr, "risks": risks} for t in new])
+        briefs = [c.find_brief(self.p, t) for t in cold + new]  # the cold-only heads come first in the list
+        with mock.patch.dict(os.environ, {"FOREMAN_NO_RIVAL": "0"}), \
+                mock.patch.object(lanes, "_rival_spawn", return_value=True) as spawn:
+            written, _refused = sserve._fill_plans(self.p, briefs, ask=ask)
+            self.assertEqual(written, set(new))
+            self.assertEqual([a[0][1].id for a in spawn.call_args_list], new,
+                             "the written heads take the pass's four reads first; the cold-only heads wait")
+            sserve._fill_plans(self.p, briefs, ask=lambda pr: "{}")
+        self.assertEqual([a[0][1].id for a in spawn.call_args_list], new + cold,
+                         "the next pass starts the cold-only heads' reads, not the written heads' again")

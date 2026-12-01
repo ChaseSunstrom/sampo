@@ -1024,6 +1024,7 @@ PLAN_FILL_SYSTEM = (
 VERIFY_FORMS_TTL, VERIFY_FORMS_SCAN, VERIFY_FORMS_SHOWN = 600, 200, 3  # T-8057: seconds kept, done briefs read, forms shown
 _VERIFY_FORMS = {}  # T-8057: {project root: (when read, the line)}: one scan of the done briefs per TTL, not per pass
 _COLD_READS = {}  # T-8057 review: {(project root, task id): when its cold read started}: one paid start per PLAN_RETRY
+COLD_READS_PER_PASS = 4  # T-9262: cold rival reads one pass starts, written heads first, then the heads its fill leaves alone
 _VERIFY_SKIP = {"cd", "true", "false", ":", "echo", "test", "[", "grep", "cat", "ls"}
 
 
@@ -1343,8 +1344,18 @@ def _fill_plans(p, heads, ask=None):
     run, or meets a brief that changed since the call writes nothing for its task. The plan's text stays gated (never
     harness_plan). A call that fails writes nothing. Returns (the ids written, {id: reason} of each refused entry); a
     refused entry's reason is logged on its task (T-7372)."""
-    from sampo import cli, second
     autonomy = c.effective_autonomy(p)
+    reads = []  # T-9262: the cold reads this pass started, one budget (COLD_READS_PER_PASS) for written and cold-only heads
+    written, refused = _fill_write(p, heads, ask, autonomy, reads)
+    # T-9262: every head the fill did not write keeps its cold rival read: left alone, refused, or its one call failed
+    _cold_read_heads(p, [b for b in heads if b.id not in written], autonomy, reads)
+    return written, refused
+
+
+def _fill_write(p, heads, ask, autonomy, reads):
+    """_fill_plans' fill pass: (the ids written, {id: reason} of each refused entry). The cold reads of the cold-only
+    heads are its caller's; a written head's read is started here, from the same budget (reads), before them."""
+    from sampo import cli, second
     todo = {}
     for b in heads:
         got = _fill_entry(p, b, autonomy)
@@ -1399,7 +1410,7 @@ def _fill_plans(p, heads, ask=None):
             _log_refusal(p, tid, refused[tid])
             continue
         written.add(tid)
-        _start_cold_read(p, tid, autonomy)
+        _cold_read_within(p, tid, autonomy, reads)  # T-9262: a written head's read takes the pass's budget first
     return written, refused
 
 
@@ -1427,6 +1438,25 @@ def _start_cold_read(p, tid, autonomy):
     return False
 
 
+def _cold_read_within(p, tid, autonomy, reads):
+    """T-9262: _start_cold_read against the pass's budget: reads holds the ids this pass has started, at most
+    COLD_READS_PER_PASS. Only a True start takes a place: None (not due, or started PLAN_RETRY ago) and False (refused)
+    leave it for the next head. Returns whether this call started the read."""
+    if len(reads) >= COLD_READS_PER_PASS:
+        return False
+    if _start_cold_read(p, tid, autonomy) is True:
+        reads.append(tid)
+        return True
+    return False
+
+
+def _cold_read_heads(p, heads, autonomy, reads):
+    """T-9262: a planned head whose only gap is the cold rival read (a planner agent or sampo task plan planned it, so no
+    fill of this pass writes it) gets its read started here, from the pass's budget (_cold_read_within), in list order."""
+    for b in heads:
+        _cold_read_within(p, b.id, autonomy, reads)
+
+
 def plan_heads(p, heads, ask=None):
     """T-7054: plan_head for several queued tasks in one planning call and one tracked-file read. The reply's plans list
     has one entry per task id; each entry is written by its own rules, so a malformed one skips only its own task.
@@ -1435,11 +1465,7 @@ def plan_heads(p, heads, ask=None):
     them), then scoped in the same pass; before, 'plan gap: Approach' held such a task out of every run."""
     written, refused = _fill_plans(p, heads, ask)
     heads = [(c.find_brief(p, b.id) or b) if b.id in written else b for b in heads]
-    autonomy = c.effective_autonomy(p)
-    for b in heads:  # T-8057: a head whose only gap is the cold read has nothing to fill, so _fill_plans never retried it
-        if b.id not in written:
-            _start_cold_read(p, b.id, autonomy)  # None when no read is due; never raises; the marker runs one at a time
-    gaps, todo = {}, []
+    gaps, todo = {}, []  # T-8057's cold-read start for a head only the read holds is _fill_plans' (_cold_read_heads, T-9262)
     for b in heads:
         gap = _unplannable(b, p)
         if gap:
