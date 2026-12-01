@@ -10,6 +10,7 @@
 - **Moons at scale.** `sampo moons grow` fills a grid of 10,000 candidate moons, and a cheap-first funnel (dedupe, kill test, tier, novelty) and families cut them down to the few worth a moon page.
 
 ### Everything else
+- Runner never loads landed code while merges stream: the re-exec waits for an empty merge queue that a run of lane-pilot merges never empties (T-9252 on disk since 00:05, not loaded at 00:38) (T-9285).
 - Runner never starts the cold rival read for a planned head held only by one: _fill_plans… (T-9262).
 - Sentinel mail and state now redact JSON-quoted, backslash-escaped and unclosed credentials (token, password, api key), and keep non-secret counts such as tokens_used (T-9310).
 - Measure: _audits_needed's per-call cost is timed on demand (NUMBERS form), and a pipeline task whose lane has no record keeps its Measured gain line (T-6525, T-7074) (T-8318).
