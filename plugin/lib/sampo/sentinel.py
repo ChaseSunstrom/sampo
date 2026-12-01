@@ -56,7 +56,15 @@ _TS = re.compile(r"^\d{1,2}:\d{2}(:\d{2})? ")
 _NOISE = re.compile(r": model ")  # the runner's per-call model lines: routine, never a breakage
 _CTRL = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b.|[\x00-\x1f\x7f-\x9f]")  # ANSI escapes, C0 and C1 controls: never in a mail
 _CRED = re.compile(r"([A-Za-z][A-Za-z0-9+.-]*://)\S*@")  # up to the token's last @: a password may hold a /  # user:password@ in a URL: redacted before a mail or state
-_SECRET = re.compile(r"(?i)([A-Za-z0-9_-]*(?:token|password|passwd|secret|api[_-]?key|access[_-]?key|authorization))(\s*[=:]\s*(?:(?:bearer|basic)\s+)?)\S+")  # key=value credentials, prefixed names too (GITHUB_TOKEN=)
+# key=value credentials, prefixed names too (GITHUB_TOKEN=). T-9310: a JSON or quoted key ("token": "x", 'token': 'x',
+# and backslash-escaped \"token\": \"x\") takes its quote in the key part; a quoted value runs to its own closing quote
+# (a space inside it is part of the secret); an unclosed quote takes only its word, so a breakage after it stays visible.
+# A bare value is one word. The keywords mirror core's SECRET_WORDS (SECRET_KEY, PASSPHRASE, CREDENTIAL, PRIVATE_KEY ...).
+_SECRET = re.compile(
+    r"""(?i)([A-Za-z0-9_-]*(?:token|password|passwd|passphrase|credential|secret(?:[_-]?key)?|api[_-]?key"""
+    r"""|access[_-]?key|private[_-]?key|authorization))"""
+    r"""(\\?["']?\s*[=:]\s*(?:(?:bearer|basic)\s+)?)"""
+    r"""(?:\\"(?:(?!\\")[^\n])*\\"|\\"\S*|"(?:\\[\s\S]?|[^"\\\n])*+"|"\S*|'(?:\\[\s\S]?|[^'\\\n])*+'|'\S*|\S+)""")
 
 
 def classify(line):

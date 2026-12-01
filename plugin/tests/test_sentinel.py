@@ -594,6 +594,26 @@ class PassTwo(Base):
         with open(s.state_path) as f:
             self.assertNotIn("ghp_abc123", f.read())
 
+    def test_a_json_quoted_or_single_quoted_credential_is_redacted_and_a_token_count_is_kept(self):
+        s = self.sentinel()
+        self.fake.lines = ['FetchError: {"token": "abc123"} then \'token\': \'def456\' and {"tokens_used": 1200} '
+                           'escaped {\\"token\\": \\"esc789\\"} spaced password="hunter 3"']
+        s.poll()
+        text = self.fake.sent[0][1]
+        for secret in ("abc123", "def456", "esc789", "hunter"):
+            self.assertNotIn(secret, text)
+        self.assertIn("tokens_used", text)  # the mail quotes " as ': the count itself is what must survive
+        self.assertIn("1200", text)
+
+    def test_an_unclosed_quote_or_a_secret_key_name_is_redacted_and_the_breakage_after_it_survives(self):
+        s = self.sentinel()
+        self.fake.lines = ['token="abc123 FetchError: boom SECRET_KEY=xyz9 PASSPHRASE=pp42']
+        s.poll()
+        text = self.fake.sent[0][1]
+        for secret in ("abc123", "xyz9", "pp42"):
+            self.assertNotIn(secret, text)
+        self.assertIn("FetchError", text)  # an unclosed quote takes its word only, never the breakage after it
+
     def test_an_offset_that_is_not_an_int_is_repaired_and_its_log_read_from_the_start(self):
         s = self.sentinel()
         self.append(self.land, "Traceback (most recent call last):")  # written before the state was damaged
