@@ -25,6 +25,7 @@ import tarfile
 import tempfile
 import threading
 import time
+import tokenize
 import typing
 import zlib
 
@@ -4903,7 +4904,36 @@ def speed_blocks(files, diff, numbers, root=None):
     if names:
         pats.append(rf"\b(?:{name_alt})\s*\(")
     spawn = re.compile("|".join(pats))
-    frag = re.compile(r"(?:^|[=(\[{,;:]|\b(?:return|await|yield)\s)\s*(?:" + "|".join(pats) + ")")  # T-8156: a call's first line, cut off
+    pre_ok = re.compile(r"(?:^|[=(\[{,;]|\b(?:return|await|yield|and|or|not|if|elif|while|with|else|assert|in|is|lambda))\s*$")  # T-8181: what may lead a call's first line
+    stmt_head = re.compile(r"\s*(?:(?:async\s+)?(?:with|for\s+[\w, ]+?\s+in)|if|elif|while|else)\b[^#]*:\s*$")  # T-8181: 'if ready: ' or 'for a, b in ' before a call
+    opened_b, closed_b = {"(", "[", "{"}, {")", "]", "}"}
+
+    def open_call(s):  # T-8181: does the line leave a spawn's own call open? tokenize: a '#' in a string is no comment
+        toks = []
+        try:
+            for t in tokenize.generate_tokens(io.StringIO(s).readline):
+                toks.append(t)
+        except (tokenize.TokenError, SyntaxError):  # an open call ends in EOF: the tokens before it are its code
+            pass
+        cut = next((t.start[1] for t in toks if t.type == tokenize.COMMENT), len(s))
+        code = s[:cut].rstrip()
+        if not code.endswith(("(", "[", "{", ",")):  # an open call, not prose
+            return False
+        ops = [t for t in toks if t.type == tokenize.OP and t.start[1] < cut]
+        for m in spawn.finditer(code):
+            if not (pre_ok.search(code[:m.start()]) or stmt_head.match(code[:m.start()])):  # 'Example: subprocess.run(' is prose
+                continue
+            k = next((i for i, t in enumerate(ops) if t.string == "(" and m.start() <= t.start[1] < m.end()), None)
+            if k is None:
+                continue
+            depth = 0
+            for t in ops[k:]:  # the spawn's own call: closed on its line, or left open to the line's end
+                depth += (t.string in opened_b) - (t.string in closed_b)
+                if depth == 0:
+                    break
+            else:
+                return True
+        return False
 
     def removed_spawn(body):  # T-8156: a removed line that starts a child process; a comment or prose naming one is none
         s = body.strip()
@@ -4912,8 +4942,7 @@ def speed_blocks(files, diff, numbers, root=None):
         try:
             tree = ast.parse(s)
         except (SyntaxError, ValueError, RecursionError):  # a fragment of a call across lines: its text decides
-            code = re.split(r"\s#", s, 1)[0].rstrip()  # T-8156 fix: a trailing comment is no code
-            return bool(frag.search(code)) and code.endswith(("(", "[", "{", ","))  # an open call, not prose after a spawn
+            return open_call(s)
         ann = {id(sub) for n in ast.walk(tree) if isinstance(n, ast.AnnAssign) for sub in ast.walk(n.annotation)}  # T-8156 fix: 'See: subprocess.run(..)' is prose
         return any(isinstance(n, ast.Call) and id(n) not in ann and spawn.search(ast.unparse(n.func) + "(")
                    for n in ast.walk(tree))  # the callee only

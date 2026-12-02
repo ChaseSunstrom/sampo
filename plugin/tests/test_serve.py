@@ -1540,6 +1540,31 @@ class HoldCascade(LaneFiles):
         self.assertEqual([b.id for b in sserve._batch(p, head, {"T-0001"}, 3, running)], ["T-0004"],
                          "B waits behind the head's y.py but holds nothing, so C on w.py starts")
 
+    def test_HoldCascade_a_passed_task_linked_to_a_running_lane_only_by_a_pair_holds_nothing(self):
+        # T-8234: the head's s.py has the co-change pair r.py, a running lane's file: the head meets the lane only through
+        # the pair, so it is passed over but holds its own p.py and s.py nothing, and a later task on p.py starts
+        self.task("running", "r.py")
+        self.task("head", "p.py")
+        self.fm("task", "set", "T-0002", "scope+=s.py")
+        self.task("later", "p.py")
+        p = c.find_project(self.repo)
+        head, running = c.find_brief(p, "T-0002"), [c.find_brief(p, "T-0001")]
+        with mock.patch.object(sserve, "_pairs", return_value={"s.py": ["r.py"]}):
+            got = [b.id for b in sserve._batch(p, head, {"T-0001"}, 3, running)]
+        self.assertEqual(got, ["T-0003"], "the head holds nothing: a pair companion is no direct overlap")
+
+    def test_HoldCascade_a_passed_task_directly_on_a_running_lane_holds_its_own_files(self):
+        # T-8234: the head's own r.py is the running lane's file, so it is passed over and holds its own z.py too: a
+        # later task on z.py waits behind it (a mutant that drops the direct-overlap hold starts it)
+        self.task("running", "r.py")
+        self.task("head", "r.py")
+        self.fm("task", "set", "T-0002", "scope+=z.py")
+        self.task("later", "z.py")
+        p = c.find_project(self.repo)
+        head, running = c.find_brief(p, "T-0002"), [c.find_brief(p, "T-0001")]
+        got = [b.id for b in sserve._batch(p, head, {"T-0001"}, 3, running)]
+        self.assertEqual(got, [], "the passed head holds z.py: the later task on it waits")
+
     def test_HoldCascade_a_task_directly_blocked_by_a_running_lane_still_holds(self):
         self.task("running", "x.py")
         self.task("head", "x.py")

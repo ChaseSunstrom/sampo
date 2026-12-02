@@ -10602,6 +10602,71 @@ class SpeedMovedSpawn(ForemanTestCase):
         self.assertEqual(len(blocks), 1, blocks)
 
 
+class SpeedRemovedSpawn(ForemanTestCase):
+    """T-8181: a removed line that starts a child process (a call left open across lines) nets against a new one in the
+    same hook file. A removed docstring or prose line is no spawn, whatever its shape; a '#' inside a string is no comment."""
+
+    def diff_of(self, path, body):
+        old = sum(1 for p, _ in body if p in " -")
+        new = sum(1 for p, _ in body if p in " +")
+        return (f"diff --git a/{path} b/{path}\n--- a/{path}\n+++ b/{path}\n@@ -1,{old} +1,{new} @@\n"
+                + "".join(f"{p}{t}\n" for p, t in body)).encode()
+
+    def test_a_removed_multi_line_spawn_led_by_a_statement_keyword_nets_against_its_replacement(self):
+        for first in ("    with subprocess.Popen(['git', 'status'],", "    if subprocess.Popen(['git', 'status'],",
+                      "    elif subprocess.Popen(['git', 'status'],", "    while subprocess.Popen(['git', 'status'],",
+                      "    for p in subprocess.Popen(['git', 'status'],", "    else: subprocess.Popen(['git', 'status'],"):
+            with self.subTest(removed=first):
+                diff = self.diff_of("plugin/lib/sampo/hooks.py", [
+                    ("-", first), ("+", "    subprocess.check_output(['git', 'status'],")])
+                blocks, notes = slanes.speed_blocks(["plugin/lib/sampo/hooks.py"], diff, "")
+                self.assertEqual(blocks, [], blocks)
+                self.assertTrue(any("moved" in n for n in notes), notes)
+
+    def test_a_removed_docstring_line_naming_a_spawn_after_a_colon_is_prose(self):
+        for removed in ("    Example: subprocess.run(", "    Usage: subprocess.run(['git', 'status'], "):
+            with self.subTest(removed=removed):
+                diff = self.diff_of("plugin/lib/sampo/hooks.py", [
+                    ("-", removed), ("+", "    subprocess.run(['git', 'status'])")])
+                blocks, notes = slanes.speed_blocks(["plugin/lib/sampo/hooks.py"], diff, "")
+                self.assertEqual(len(blocks), 1, blocks)
+
+    def test_a_removed_prose_line_ending_in_a_comma_is_not_an_open_call(self):
+        diff = self.diff_of("plugin/lib/sampo/hooks.py", [
+            ("-", "    subprocess.run(args) is the git check, see,"), ("+", "    subprocess.run(['git', 'status'])")])
+        blocks, notes = slanes.speed_blocks(["plugin/lib/sampo/hooks.py"], diff, "")
+        self.assertEqual(len(blocks), 1, blocks)
+
+    def test_a_hash_inside_a_string_is_no_comment_so_the_open_call_still_nets(self):
+        diff = self.diff_of("plugin/lib/sampo/hooks.py", [
+            ("-", '    subprocess.run(["sh", "-c", "echo a #b",'), ("+", "    subprocess.run(['git', 'status'])")])
+        blocks, notes = slanes.speed_blocks(["plugin/lib/sampo/hooks.py"], diff, "")
+        self.assertEqual(blocks, [], blocks)
+
+    def test_a_real_trailing_comment_after_an_open_call_still_nets(self):
+        diff = self.diff_of("plugin/lib/sampo/hooks.py", [
+            ("-", "    subprocess.run(['git', 'status'],  # forks on every call"), ("+", "    subprocess.run(['git', 'log'])")])
+        blocks, notes = slanes.speed_blocks(["plugin/lib/sampo/hooks.py"], diff, "")
+        self.assertEqual(blocks, [], blocks)
+
+    def test_a_removed_multi_line_spawn_led_by_a_condition_or_a_colon_nets_against_its_replacement(self):
+        for first in ("    if not subprocess.Popen(['git', 'status'],", "    if x and subprocess.Popen(['git', 'status'],",
+                      "    async with subprocess.Popen(['git', 'status'],", "    for a, b in subprocess.Popen(['git', 'status'],",
+                      "    if ready: subprocess.Popen(['git', 'status'],"):
+            with self.subTest(removed=first):
+                diff = self.diff_of("plugin/lib/sampo/hooks.py", [
+                    ("-", first), ("+", "    subprocess.check_output(['git', 'status'],")])
+                blocks, notes = slanes.speed_blocks(["plugin/lib/sampo/hooks.py"], diff, "")
+                self.assertEqual(blocks, [], blocks)
+                self.assertTrue(any("moved" in n for n in notes), notes)
+
+    def test_a_removed_prose_line_with_a_closed_spawn_and_a_later_open_paren_is_no_call(self):
+        diff = self.diff_of("plugin/lib/sampo/hooks.py", [
+            ("-", "    subprocess.run(args) is the check; the (see,"), ("+", "    subprocess.run(['git', 'status'])")])
+        blocks, notes = slanes.speed_blocks(["plugin/lib/sampo/hooks.py"], diff, "")
+        self.assertEqual(len(blocks), 1, blocks)
+
+
 class SpeedNarrow(ForemanTestCase):
     """T-7377: the hook reach is ~190 of 240 modules, so a child process in any function of them refused 32 lanes. A
     spawn blocks where a hook surely pays it: in a hook or guard file, or at the top level of a module a hook imports

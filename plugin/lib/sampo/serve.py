@@ -1014,6 +1014,7 @@ def _batch(p, head, skip, n, running=None, landing=True, past=False, trace=None)
     scopes = [x.meta.get("scope") or [] for x in running or ()]
     live = [x.meta.get("scope") or [] for x in running or () if not _stuck(p, x)]  # T-9372: a stuck lane holds no place
     run = _waiting({}, pairs, hubs, share, held=live)  # the live running lanes and this pick's own batch
+    direct = _waiting({}, {}, hubs, share, held=live)  # T-8234: the same files with no co-change pairs, for a direct overlap
     waiting = _waiting(unlanded, pairs, hubs, share, held=scopes)  # and the waiting lanes' files as well
     held = _waiting({}, {}, hubs, share, held=[x.meta.get("scope") or [] for x in passed])  # T-8108: own files only
     group = lambda b: b.meta.get("group")  # T-0445: fm relate's groups are related work: one at a time
@@ -1040,6 +1041,7 @@ def _batch(p, head, skip, n, running=None, landing=True, past=False, trace=None)
         # or a stream of them would starve it. T-7467: one passed over only for an unlanded lane's files waits on a
         # land (hours, maybe) and holds no place, or its other files sit idle as long
         fp = _footprint(b.meta["scope"], pairs, hubs)
+        own = _footprint(b.meta["scope"], {}, hubs)  # T-8234: the task's own files: a direct overlap is on these only
         clash = any(group(b) and group(b) == group(x) for x in batch + list(running or ()) + passed)
         hit = None if clash else next((h for h in fp if _passed_hit(held, h)), None)
         if clash or hit is not None:
@@ -1049,7 +1051,7 @@ def _batch(p, head, skip, n, running=None, landing=True, past=False, trace=None)
                 passed.append(b)
                 # T-8214: a task on a running lane's files (or a group clash) holds its own files; one passed only
                 # behind another passed task's files holds nothing, so a chain of holds cannot idle the free slots
-                if clash or any(_hits(run, h) for h in fp):
+                if clash or any(_hits(direct, h) for h in own):
                     # T-8108: a passed task holds its own files, no pair companions
                     _hold(held, b.meta["scope"], {}, hubs)
             continue
@@ -1057,7 +1059,9 @@ def _batch(p, head, skip, n, running=None, landing=True, past=False, trace=None)
             if running is not None and any(_hits(run, h) for h in fp):
                 note(b, "files overlap a lane")
                 passed.append(b)
-                _hold(held, b.meta["scope"], {}, hubs)
+                # T-8234: passed only through a pair companion, it holds nothing; a direct overlap holds its own files
+                if any(_hits(direct, h) for h in own):
+                    _hold(held, b.meta["scope"], {}, hubs)
             else:
                 note(b, "waits on an unlanded lane's files")
             continue
@@ -1065,6 +1069,7 @@ def _batch(p, head, skip, n, running=None, landing=True, past=False, trace=None)
         batch.append(b)
         _hold(waiting, b.meta["scope"], pairs, hubs)
         _hold(run, b.meta["scope"], pairs, hubs)
+        _hold(direct, b.meta["scope"], {}, hubs)
     if running is not None and not batch and not running and wide:
         note(wide[0], "free")
         return wide[:1]
@@ -1100,12 +1105,13 @@ def _stuck(p, b):
 def _head_hold(p, head, running):
     """T-7702: [head] when it shares a running lane's files (T-7190: it goes first on them once that lane ends, so a
     later task on its other files waits behind it); [] otherwise: one kept back only by an unlanded lane's files waits
-    on a land, hours maybe, and holds no place (T-7467). T-9372: a stuck lane's files (_stuck) are no running lane's."""
-    pairs, hubs = _pairs(p), _hubs(p)
-    fp = _footprint(head.meta.get("scope") or [], pairs, hubs)
-    run = _waiting({}, pairs, hubs, _Share(p.root),
+    on a land, hours maybe, and holds no place (T-7467). T-9372: a stuck lane's files (_stuck) are no running lane's.
+    T-8234: the head holds on its own scope against the running lanes' own files, no co-change pair widening (T-8214)."""
+    hubs = _hubs(p)
+    own = _footprint(head.meta.get("scope") or [], {}, hubs)
+    run = _waiting({}, {}, hubs, _Share(p.root),
                    held=[b.meta.get("scope") or [] for b in running if not _stuck(p, b)])
-    return [head] if any(_hits(run, h) for h in fp) else []  # T-8029: a big file the running lanes share is no clash
+    return [head] if any(_hits(run, h) for h in own) else []  # T-8029: a big file the running lanes share is no clash
 
 
 def _file_blocked(p, head, running, every):

@@ -875,7 +875,7 @@ def _second_refusal(p, pl, path):
         return None
     return (f"Sampo: session {holder['id'][:8]} holds this checkout. Work in a lane of your own: sampo task new "
             f"\"<title>\" (no --focus), sampo lane new T-x (it lands in {p.root}.lanes/T-x), EnterWorktree that path, "
-            "sampo focus T-x there. Edits here are refused until that session ends; uncommitted files stay where "
+            f"sampo focus T-x there (e.g.: {_FOCUS_EG}). Edits here are refused until that session ends; uncommitted files stay where "
             "they are. This gate is advisory: Bash writes aren't checked. Off: FOREMAN_NO_SESSION_LANES=1 or meta "
             "lane_per_session=false.")
 
@@ -1809,17 +1809,21 @@ def _lane_tasks(p, lane):
     return branch, [b.id for b in c.load_briefs(p) if b.status in c.RUNNABLE and mine(b)]
 
 
+_FOCUS_EG = "sampo focus T-1"  # T-8216: cli.usage_example("focus"), the verb's one-line call; pinned by test_hooks (no cli import here)
+
+
 def _lane_hint(lane, branch, hits, why=""):
     """T-3534: what a brief refusal in a lane says to do: focus the lane's own task there, by the exact command (the
-    folder quoted: review, its name is anyone's, and the agent runs the command)."""
+    folder quoted: review, its name is anyone's, and the agent runs the command). T-8216: the verb's e.g. line too."""
     cd = f"cd {shlex.quote(lane)} && sampo focus"
     if len(hits) == 1:
         return f" The lane's task is {hits[0]}: {cd} {hits[0]}, then retry.{why}"
     if hits:
-        return f" The lane matches several open tasks ({', '.join(hits)}): {cd} ID with the one this edit is for."
+        return (f" The lane matches several open tasks ({', '.join(hits)}): {cd} ID with the one this edit is for."
+                f"\n  e.g.: {_FOCUS_EG}")
     return (f" No open task names the lane (branch {branch or 'none'}): {cd} ID with the task it is "
             f"for, or start one there (sampo task new \"Fix the failing test\" --type FIX --tier S --ac "
-            f"\"it passes :: python3 -m pytest -q\" --step \"fix it\" --focus).")  # T-4151: a filled-in call, not a template
+            f"\"it passes :: python3 -m pytest -q\" --step \"fix it\" --focus).\n  e.g.: {_FOCUS_EG}")  # T-4151: a filled-in call, not a template
 
 
 def _lane_looked(p, lane, tid, tried):

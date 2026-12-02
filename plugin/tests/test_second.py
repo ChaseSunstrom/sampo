@@ -268,6 +268,17 @@ class RivalSplit(_RivalBase):
         self.assertIn("rival", rules["M"]["panel"])
 
 
+class DissentResolveKeys(_Stubbed):  # T-8205: a resolve answers one objection; the JSON "open" key still lists the rest
+    def test_resolve_keeps_the_other_open_objections_under_open(self):
+        tid = json.loads(self.fm("task", "new", "Cache the session token", "--type", "FEATURE", "--tier", "S",
+                                 "--ac", "cache the session token so logins are fast :: true", "--step", "add the cache",
+                                 "--raw", "cache the session token so logins are fast", "--json").stdout)["id"]
+        for text in ("first objection", "second objection", "third objection"):
+            self.fm("task", "dissent", tid, "add", text)
+        out = json.loads(self.fm("task", "dissent", tid, "resolve", "2", "adopted: noted", "--json").stdout)
+        self.assertEqual(out["open"], [{"n": 1, "text": "first objection"}, {"n": 3, "text": "third objection"}])
+
+
 class Debate(_Stubbed):
     def test_a_rebuttal_brief_embeds_the_review(self):
         tid = json.loads(self.fm("capture", "x", "--json").stdout)["id"]

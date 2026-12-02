@@ -408,6 +408,38 @@ class PromptMac(ForemanTestCase):  # T-4844: the prompt event carries an HMAC un
         self.assertEqual(len(c.genuine_prompts(p)), 2)  # it verifies; standing_ship_quote trusts it only before PROMPT_FLAG_FROM
 
 
+class HookRefusalExample(unittest.TestCase):
+    """T-8216: a hook refusal and a hook hint name the verb's one-line e.g. call, as cli's refusals do. The hook keeps the
+    call as a constant (no cli import on the hook path), and this pins the constant to cli's own example."""
+
+    def test_the_hook_focus_example_is_cli_s_own_and_parses(self):
+        from sampo import cli, hooks
+        example = cli.usage_example("focus")
+        self.assertEqual(hooks._FOCUS_EG, example)
+        cli.build_parser().parse_args(example.split()[1:])  # a refused example raises SystemExit
+
+    def test_a_lane_hint_with_several_tasks_or_none_names_the_example(self):
+        from sampo import hooks
+        for hits in (["T-1", "T-2"], []):
+            with self.subTest(hits=hits):
+                hint = hooks._lane_hint("/w/lane", "feat", hits)
+                self.assertIn("e.g.: sampo focus T-1", hint, hint)
+
+    def test_a_second_session_refusal_names_the_example(self):
+        from sampo import hooks
+        meta = {"session": {"id": "abcdef123456"}, "seconds": {"sid-2": {}}}
+        p = mock.Mock(root="/w/main", lane=None)
+        with mock.patch.object(c, "read_meta", return_value=meta), \
+                mock.patch.object(hooks, "_claude_pid", return_value=4242), \
+                mock.patch.object(hooks, "_lanes_on", return_value=True), \
+                mock.patch.object(hooks, "_other_session", return_value=4343), \
+                mock.patch.dict(os.environ):
+            os.environ.pop("FOREMAN_NO_SESSION_LANES", None)
+            msg = hooks._second_refusal(p, {"session_id": "sid-2"}, "/w/main/plugin/lib/sampo/x.py")
+        self.assertIsNotNone(msg)
+        self.assertIn("e.g.: sampo focus T-1", msg)
+
+
 class HookCase(ForemanTestCase):
     def setUp(self):
         super().setUp()
