@@ -69,6 +69,9 @@ class AffectedHubs(ForemanTestCase):
         bid = next(b.id for b in c.load_briefs(p) if b.meta.get("baseline"))
         self.commit({"MASTER.md": "# fixed\n", "CHANGELOG.md": "- count\n"}, f"MASTER map table count ({bid})")
         self.commit({"src/count.py": "N = 3\n", "CHANGELOG.md": "- count fixed\n"}, f"count fix ({bid})")
+        p = c.find_project(self.repo, create=False)
+        for rel in ("MASTER.md", "src/count.py"):  # T-6345: a squash landing is its task's only where its ledger touched it
+            c.log_event(p, "touched", task=bid, data={"file": os.path.join(self.repo, rel)})
         self.fm("task", "new", "note it", "--type", "FIX", "--tier", "S", "--ac", "a :: true", "--step", "s", "--focus")
         with open(os.path.join(self.repo, "MASTER.md"), "a") as f:
             f.write("- a line\n")
@@ -83,6 +86,27 @@ class AffectedHubs(ForemanTestCase):
         broke = smap.load(p)["broke"]  # the code fix links; its changelog line, a record, doesn't
         self.assertEqual(broke.get("src/count.py"), ["tests/test_docs.py"], broke)
         self.assertNotIn("CHANGELOG.md", broke)
+
+    def test_a_squash_fix_whose_ledger_never_touched_its_file_brings_no_test(self):
+        # T-6345: "count fix (T-ID)" names its task, but that task's ledger never touched src/count.py: not attributed
+        from sampo import cli
+        self.fm("init")
+        self.fm("check", "affected", "python3 -m pytest -q {tests}")
+        for n in range(12):
+            self.commit({f"tests/test_part{n}.py": "N = 1\n", f"src/part{n}.py": "N = 1\n", "MASTER.md": f"# {n}\n"},
+                        f"part {n}")
+        self.commit({"tests/test_docs.py": "def test_count():\n    open('MASTER.md')\n"}, "docs test")
+        p = c.find_project(self.repo, create=False)
+        cli._baseline(p, [("python3 -m pytest -q", 1, "FAILED tests/test_docs.py::test_count - AssertionError\n"
+                             "==== 1 failed in 0.1s ====\n", None)])
+        bid = next(b.id for b in c.load_briefs(p) if b.meta.get("baseline"))
+        self.commit({"MASTER.md": "# fixed\n"}, f"MASTER map table count ({bid})")
+        self.commit({"src/count.py": "N = 3\n"}, f"count fix ({bid})")
+        c.log_event(p, "touched", task=bid, data={"file": os.path.join(self.repo, "MASTER.md")})  # not src/count.py
+        cli.mutate(p, bid, lambda x: x.meta.update(status="done"), "test_done")
+        self.commit({"src/other.py": "N = 2\n"}, "other")
+        from sampo import map as smap
+        self.assertNotIn("src/count.py", smap.load(p)["broke"])
 
     def test_a_names_runner_gets_only_the_tests_in_its_folder(self):
         # T-2836: "python3 plugin/tests/run.py {names}" was handed plugin/templates/mcp-server/test_server.py by bare

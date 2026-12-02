@@ -718,7 +718,7 @@ class PerLane(LaneCostBase):
         self.assertEqual(got["ledger"], {"tasks": 3, "events": 4})
         text = self.fm("cost", "--per-lane", env={"CLAUDE_CONFIG_DIR": self.cfg}).stdout
         self.assertIn("2 lane(s) landed", text)
-        self.assertIn("git: 3 Merge T-", text)
+        self.assertIn("git: 3 landing(s)", text)  # T-6345: squash landings count too, so the word is landing
         self.assertIn("ledger: 3 task(s)", text)
 
     def test_per_lane_from_a_worktree_reads_the_main_projects_lead_and_trunk(self):
@@ -2459,6 +2459,71 @@ class TurnWaste(LaneCostBase):
             cli.main(["cost", "--turnz"])
         self.assertEqual([(r["data"]["cause"], r["data"]["what"]) for r in self.turn_waste()],
                          [("refused_command", "cost")], "an argparse refusal costs the turn too")
+
+
+class ZeroCountShare(unittest.TestCase):  # T-6077: a models map that holds only zero counts divides by zero turns
+    def test_zero_count_models_with_no_turns_is_not_a_zero_division(self):
+        from sampo import cost
+        table = cost.prices()
+        got = cost.usd({"input": 0, "cache_read": 0, "cache_write": 0, "output": 0, "turns": 0,
+                        "models": {"claude-opus-4-7": 0.0}}, table)
+        self.assertEqual(got["usd"], 0, "no tokens, no turns: nothing to price")
+
+    def test_zero_count_models_with_tokens_and_no_turns_are_priced_not_free(self):
+        from sampo import cost
+        table = cost.prices()
+        got = cost.usd({"input": 1_000_000, "cache_read": 0, "cache_write": 0, "output": 0, "turns": 0,
+                        "models": {"claude-sonnet-4-5": 0}}, table)
+        self.assertAlmostEqual(got["usd"], cost.usd({"input": 1_000_000, "turns": 1, "models": {"": 1}}, table)["usd"])
+        self.assertGreater(got["usd"], 0, "tokens with no counted turn are never claimed free")
+
+    def test_zero_counts_beside_a_real_model_do_not_change_its_price(self):
+        from sampo import cost
+        table = cost.prices()
+        rec = {"input": 1_000_000, "cache_read": 0, "cache_write": 0, "output": 0, "turns": 1,
+               "models": {"claude-sonnet-4-5": 1, "claude-opus-4-7": 0}}
+        got = cost.usd(rec, table)
+        self.assertAlmostEqual(got["usd"], cost.usd({**rec, "models": {"claude-sonnet-4-5": 1}}, table)["usd"])
+        self.assertFalse(got["local"])
+
+
+class SquashLanding(LaneCostBase):  # T-6345: a squash landing ("subject (T-ID)") is a trunk merge; attributed by its ledger
+    def squash(self, subject, path, hours):
+        """A squash commit on the repo's HEAD changing one file, dated `hours` after t0: a landing on the trunk."""
+        from sampo import core as c
+        full = os.path.join(self.repo, path)
+        os.makedirs(os.path.dirname(full), exist_ok=True)
+        with open(full, "a") as f:
+            f.write(f"{subject}\n")
+        when = c.iso(self.at(hours))
+        env = dict(os.environ, GIT_COMMITTER_DATE=when, GIT_AUTHOR_DATE=when)
+        subprocess.run(["git", "-C", self.repo, "add", path], check=True, env=env)
+        subprocess.run(["git", "-C", self.repo, "commit", "-q", "-m", subject], check=True, env=env)
+        return when[:19]
+
+    def test_a_squash_landing_counts_and_is_attributed_when_its_ledger_touched_the_file(self):
+        from sampo import cost
+        from sampo import core as c
+        self.ev(0.5, "touched", "T-0001", {"file": os.path.join(self.repo, "plugin/a.py")})
+        when = self.squash("Squash lane A (T-0001)", "plugin/a.py", 1)
+        merges, _ = cost._trunk_merges(self.p, c.iso(self.at(0))[:19])
+        self.assertEqual(merges, [(["T-0001"], when)], "the squash subject's task, its landing time")
+
+    def test_a_squash_landing_whose_ledger_never_touched_its_file_counts_but_names_no_task(self):
+        from sampo import cost
+        from sampo import core as c
+        self.ev(0.5, "touched", "T-0002", {"file": os.path.join(self.repo, "plugin/other.py")})
+        when = self.squash("Squash lane B (T-0002)", "plugin/a.py", 1)
+        merges, _ = cost._trunk_merges(self.p, c.iso(self.at(0))[:19])
+        self.assertEqual(merges, [([], when)], "a trunk merge, but no ledger touched its file: not attributed")
+
+    def test_squash_task_names_a_task_only_when_its_ledger_touched_one_of_the_files(self):
+        from sampo import core as c
+        touched = {"T-0001": {"plugin/a.py": 1.0}}
+        self.assertEqual(c.squash_task("Squash lane A (T-0001)", ["plugin/a.py"], touched), "T-0001")
+        self.assertIsNone(c.squash_task("Squash lane A (T-0001)", ["plugin/b.py"], touched))
+        self.assertIsNone(c.squash_task("Squash lane A (T-0001) and more", ["plugin/a.py"], touched), "must end in (T-ID)")
+        self.assertIsNone(c.squash_task("Squash lane A (T-0001)", [], touched))
 
 
 class RetryWindowsListStep(LaneCostBase):  # T-9652: an evidence event whose step is a list (several steps at once)

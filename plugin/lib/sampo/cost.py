@@ -1493,22 +1493,30 @@ def _prompt_tasks(path, base, bound):
     return [m[0]] if m else []
 
 
-def _trunk_merges(root, floor):
-    """([([task], second)] one per `Merge T-X` commit on HEAD's first-parent line since `floor` (UTC ISO), the first-parent
-    commits there), or None when git can't read the log. A landing is its merge commit on the trunk: a lane landed twice
-    or reverted is one task there."""
-    r = c._git(root, "log", "--first-parent", "-n", "20000", "--format=%ct%x09%s", "HEAD", timeout=60, proc=True)  # no
-    # --since: git stops at the first commit it finds older, and a commit dated out of order would hide those below it
+def _trunk_merges(p, floor):
+    """([([task], second)] one per trunk landing since `floor` (UTC ISO), the first-parent commits there), or None when git
+    can't read the log. A landing is its merge commit on the trunk: a lane landed twice or reverted is one task there.
+    T-6345: a squash landing (its subject ends "(T-ID)") is a landing too, but names its task only when that task's ledger
+    touched one of its files (core.squash_task); otherwise it counts with no task."""
+    root = c.main_worktree(p.root) or p.root
+    r = c._git(root, "log", "--first-parent", "-n", "20000", "--format=%ct%x09%H%x09%s", "HEAD", timeout=60, proc=True)
+    # no --since: git stops at the first commit it finds older, and a commit dated out of order would hide those below it
     if r.returncode != 0:
         return None
-    merges, n = [], 0
+    merges, n, touched = [], 0, None
     for line in r.stdout.splitlines():
-        ts, _, subject = line.partition("\t")
+        ts, _, rest = line.partition("\t")
+        sha, _, subject = rest.partition("\t")
         if not ts.isdigit() or c.iso(int(ts))[:19] < floor[:19]:
             continue
         n += 1
         if m := TRUNK_MERGE.match(subject):
             merges.append((re.findall(r"T-\d+", m[1]), c.iso(int(ts))[:19]))
+        elif c.SQUASH_LANDING.search(subject):
+            touched = c.all_touches(p) if touched is None else touched  # one ledger pass, when a squash lands
+            files = c._git(root, "diff-tree", "--no-commit-id", "--name-only", "-r", "--root", sha, timeout=30,
+                           fail="").splitlines()
+            merges.append(([t] if (t := c.squash_task(subject, files, touched)) else [], c.iso(int(ts))[:19]))
     return merges, n
 
 
@@ -1643,7 +1651,7 @@ def per_lane(p, days, now=None, lead_replies=None):
             bound.setdefault(str(d["agent"]), tids)
         elif kind == "lane_builder" and tids and (m := re.search(r"agent-([\w-]+)/?$", str(d.get("path") or ""))):
             bound.setdefault(m[1], tids)
-    trunk = _trunk_merges(root, floor)
+    trunk = _trunk_merges(p, floor)
     if trunk is None:  # no readable trunk: the ledger's own landings, said so
         landed, git = dict(ledger), {"source": "ledger", "merges": 0, "tasks": 0}
     else:
@@ -1748,7 +1756,7 @@ def _per_lane_text(r, base=None, top=None):
     fmt = lambda s: " · ".join(f"{k.replace('_', ' ')} {_human(s[k])}" for k in PER_LANE_KINDS)  # noqa: E731
     g, led = r["git"], r["ledger"]
     out = [f"Tokens per landed lane, last {r['days']:g} day(s): {r['landed']} lane(s) landed "
-           + (f"(git: {g['merges']} Merge T-… commit(s) on the trunk's first-parent line, {g['tasks']} task(s); "
+           + (f"(git: {g['merges']} landing(s) on the trunk's first-parent line (Merge T-… or squash), {g['tasks']} task(s); "
               if g["source"] == "git" else "(no trunk log to read, counted from the ledger; ")
            + f"ledger: {led['tasks']} task(s) in {led['events']} lane_landed event(s)); "
            "input · cache read · cache write · output tokens by role; ≈ input-equivalent",
@@ -1899,9 +1907,11 @@ def usd(rec, table=None):
     took); a local model's turns are zero dollars, counted. `local` is True when every turn was local. A Claude family with no
     row in the table has no price: usd is None and the family is in `unpriced` (never $0)."""
     table = table or prices()
-    models = dict(rec.get("models") or {})
+    models = {m: n for m, n in dict(rec.get("models") or {}).items() if n > 0}  # T-6077: a zero count divides nothing
     if (rest := (rec.get("turns") or 0) - sum(models.values())) > 1e-9:  # replies that named no model: assumed, never free
         models[""] = rest
+    if not models and any(rec.get(k, 0) for k in PER_LANE_KINDS):  # tokens with no counted turn: one reply, no model, assumed
+        models[""] = 1.0
     turns = sum(models.values())
     total, local_turns, assumed, unpriced = 0.0, 0.0, [], set()
     for model, n in models.items():
@@ -2234,7 +2244,7 @@ def cpu_by_origin(p, days, now=None):
     except OSError:
         pass
     floor = _since(days)
-    trunk = _trunk_merges(root, floor)
+    trunk = _trunk_merges(p, floor)
     if trunk is None:
         events = [e for e in c.ledger_events(p, ("lane_landed",), since=floor) if isinstance(e, dict)]
         landed, source = len({t for e in events for t in _tids(e.get("task"))}), "ledger"

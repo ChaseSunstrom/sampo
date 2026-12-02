@@ -231,10 +231,12 @@ def _broke(p, files):
             named[b.id] = hit
     out = collections.defaultdict(set)
     if named:
+        touched = c.all_touches(p)  # T-6345: a squash landing is its task's only when that task's ledger touched its files
         for commit in _git(p.root, "log", "--since=365.days", "--name-only", "--format=%x00%s").split("\0")[1:]:
             subject, _, rest = commit.partition("\n")
             changed = [f for f in rest.split("\n") if f]
-            for tid in set(re.findall(r"\((T-\d+)\)", subject)) & set(named) if len(changed) <= 20 else ():
+            tid = c.squash_task(subject, changed, touched) if len(changed) <= 20 else None
+            for tid in [tid] if tid in named else ():
                 fixed = [f for f in changed if f in files and not _TEST.search(f)]
                 code = [f for f in fixed if not f.endswith(".md")]
                 for f in code:

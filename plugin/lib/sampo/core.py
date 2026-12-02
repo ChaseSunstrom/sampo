@@ -2209,6 +2209,21 @@ def landed_change(root, b):
     return (files, first, commits) if first else None
 
 
+SQUASH_LANDING = re.compile(r"\((T-\d+)\)\s*$")  # a squash landing's subject ends with its task (landed_change's shape)
+
+
+def squash_task(subject, files, touched):
+    """T-6345: the task a squash landing names ("... (T-ID)") when that task's ledger touched one of the commit's `files`,
+    else None. `touched` is all_touches(p): {task: {relative path: time}}. A subject alone never attributes a commit: the
+    cost view and the baseline map both read landings through this, so they agree on who landed what. The baseline map
+    also skips commits over 20 files (a bulk change fixes no hub); the cost view counts those landings, so that cap
+    stays at the map's call site and is not part of this rule."""
+    m = SQUASH_LANDING.search(subject or "")
+    if not m or not files:
+        return None
+    return m[1] if set(files) & set(touched.get(m[1]) or ()) else None
+
+
 def audit_tree_past_merges(p, b, tree):
     """T-2784: the trees an audit may have been made on and still cover this task's own changes: `tree` (the working
     files) and each audit tree that differs from them only by other tasks' merged-in files (and those this task
