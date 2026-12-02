@@ -1760,6 +1760,28 @@ DEP = ("# map-links: a.txt\nimport os, unittest\n\n\nclass Dep(unittest.TestCase
        "        self.assertTrue(os.path.exists('a.txt') or not os.path.exists('b.txt'))\n")
 
 
+class DirtyCheckout(TrainCase):  # T-4010 (T-6708): a dirty main checkout loses no lane; -k Dirty matches this class
+    def test_dirty_main_checkout_does_not_lose_any_lane_of_the_train(self):
+        # T-4007's train threw a train's work away when the main checkout was dirty, and no train test had one.
+        # Every lane lands, and the uncommitted work in the main checkout (tracked and untracked) is still there after.
+        with open(os.path.join(self.repo, "log.txt"), "w") as f:
+            f.write("base\n")
+        self.git("add", "log.txt")
+        self.git("commit", "-qm", "log")
+        a, b = self.lane(1, "a.txt"), self.lane(2, "b.txt")
+        with open(os.path.join(self.repo, "log.txt"), "w") as f:  # tracked, uncommitted, no lane touches it
+            f.write("local edit\n")
+        with open(os.path.join(self.repo, "notes.txt"), "w") as f:  # untracked
+            f.write("my notes\n")
+        r = self.train(a, b)
+        out = r.stdout + r.stderr
+        for tid, name in ((a, "a.txt"), (b, "b.txt")):
+            self.assertTrue(self.meta(tid)["lane_stop"].startswith("merged"), out)
+            self.assertTrue(os.path.exists(os.path.join(self.repo, name)), f"{name} landed: {out}")
+        self.assertEqual(open(os.path.join(self.repo, "log.txt")).read(), "local edit\n", "the tracked edit is back")
+        self.assertEqual(open(os.path.join(self.repo, "notes.txt")).read(), "my notes\n", "the untracked file is untouched")
+
+
 class OneId(TrainCase):
     """T-4756: `lane merge` with one id is a train of one: the same gate, named in its output. (T-4742 reached the trunk
     ungated through a helper that passed one id: the plain merge ran no gate.)"""

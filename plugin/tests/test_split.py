@@ -52,6 +52,38 @@ class Split(Base):
         self.assertIn(kids[0].id, r.stdout + r.stderr)
 
 
+class ParentAllPartsClosed(Base):  # T-3954 (T-6708): a parent whose parts all closed is named ready by next
+    def test_a_parent_whose_parts_all_closed_is_named_ready_by_next(self):
+        # T-3954: nothing owned the moment a parent's parts all closed: next must name it ready (the land closes it)
+        self.fm("task", "split", "T-0001", "--parts", "2")
+        kids = [b for b in c.load_briefs(c.find_project(self.repo)) if b.meta.get("parent") == "T-0001"]
+        self.assertEqual(len(kids), 2)
+        for kid in kids:
+            f = sorted(kid.meta["scope"])[0]
+            self.fm("focus", kid.id)
+            self.write(f, "X = 3\n")
+            self.fm("task", "finish", kid.id, "--audit", "self", "--run", "true", "--commit", f"Part {kid.id}")
+        kids = [b for b in c.load_briefs(c.find_project(self.repo)) if b.meta.get("parent") == "T-0001"]
+        self.assertTrue(all(k.status in c.CLOSED for k in kids), "every part is closed")
+        nxt = self.fm("next", check=False).stdout
+        self.assertIn("parent ready", nxt, "a parent whose parts all closed is named ready by next")
+        self.assertIn("sampo focus T-0001", nxt)
+
+    def test_a_parent_with_one_part_dropped_and_the_rest_done_is_named_ready(self):  # T-6708 review: dropped counts as closed
+        self.fm("task", "split", "T-0001", "--parts", "2")
+        kids = [b for b in c.load_briefs(c.find_project(self.repo)) if b.meta.get("parent") == "T-0001"]
+        self.assertEqual(len(kids), 2)
+        self.fm("task", "set", kids[0].id, "status=dropped")
+        kid = kids[1]
+        f = sorted(kid.meta["scope"])[0]
+        self.fm("focus", kid.id)
+        self.write(f, "X = 4\n")
+        self.fm("task", "finish", kid.id, "--audit", "self", "--run", "true", "--commit", f"Part {kid.id}")
+        nxt = self.fm("next", check=False).stdout
+        self.assertIn("parent ready", nxt, "a parent whose other part was dropped is still named ready by next")
+        self.assertIn("sampo focus T-0001", nxt)
+
+
 class Capsule(Base):
     def test_a_finished_child_returns_a_bounded_capsule(self):
         self.fm("task", "split", "T-0001", "--parts", "2")

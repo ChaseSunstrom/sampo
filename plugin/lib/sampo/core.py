@@ -6954,6 +6954,27 @@ def open_deps(b, by_id):
     return list(dict.fromkeys(held))
 
 
+def ready_parents(briefs):
+    """T-3954: [(parent, its split children's ids)] for each planned parent whose parts all closed (done or dropped, at
+    least one done). Only split
+    children count: a planned task whose depends_on are done has no work behind it yet, so it is not a parent.
+    A smaller task that merely follows a done one is a queued task, not a parent."""
+    by, kids = {b.id: b for b in briefs}, defaultdict(list)
+    for b in briefs:
+        if b.meta.get("parent"):
+            kids[b.meta["parent"]].append(b.id)
+    out = []
+    for b in briefs:
+        if b.status != "planned":
+            continue
+        parts = kids[b.id]
+        # T-6708 review: a part dropped beside the done ones still closes the parent (CLOSED holds dropped too)
+        if parts and all(x in by and by[x].status in CLOSED for x in parts) and any(
+                by[x].status == "done" for x in parts):
+            out.append((b, parts))
+    return out
+
+
 def _topo(ids, deps, key, group, lead, brk=False):
     """T-0383: ids in key order, each after the ids it waits on (deps: id -> ids among ids), and the ready members of
     the group the last one placed belongs to next — unless key[:lead] (active, urgent) says otherwise. With brk a
@@ -10532,6 +10553,9 @@ def next_for(p, briefs=None, checks=True, concerns=None):
         action = merge + " · " + action if idle_now else action + " · " + merge
     if recovery:  # T-5735: a parked pipeline lane leads whatever is under way: every fix behind it waits on it
         action = recovery + " · " + action if idle_now or recovery.startswith(slanes.PIPELINE_LEAD) else action + " · " + recovery
+    if rp := ready_parents(briefs):  # T-3954: nothing else ever offers a parent whose parts closed
+        action += (f" · parent ready: its parts are done ({joinmore(rp[0][1], 4)}): sampo focus {rp[0][0].id}, then sampo "
+                   f"task finish {rp[0][0].id}" + (f" ({len(rp) - 1} more)" if len(rp) > 1 else ""))
     raised = andons(briefs)  # T-0648: a lane stopped to ask
     stalls = andon_stalls(briefs)  # T-7222: one that sat unanswered past the bound leads, and says it is a stall
     if stalls:

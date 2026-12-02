@@ -95,6 +95,18 @@ class MapRoom(ForemanTestCase):
         self.lane_appends("notes.txt", 500)
         self.assertIsNone(selfcheck.map_room(self.p, [self.accepted(accepted_at=time.time())], time.time()))
 
+    def test_a_lane_that_grows_a_shard_near_its_cap_is_named_as_the_room_owner(self):
+        # T-5846: the trunk's shard went red with no lane named as the owner of its room; the room names only MASTER before
+        os.makedirs(os.path.join(self.repo, "docs", "map"))
+        with open(os.path.join(self.repo, "docs", "map", "ops-1.md"), "w") as f:
+            f.write("x" * (c.MAP_FILE_BYTES - 3000))
+        self.git("add", "-A")
+        self.git("commit", "-qm", "shard")
+        self.lane_appends("docs/map/ops-1.md", 500)
+        hit = selfcheck.map_room(self.p, [self.accepted(accepted_at=time.time())], time.time())
+        self.assertIn("docs/map/ops-1.md has 3000 bytes left", hit)
+        self.assertIn("T-0007 500", hit, "the lane that grows the shard owns its room")
+
     def test_a_lane_not_yet_accepted_is_not_named(self):
         self.trunk_master(left=3000)
         self.lane_appends("MASTER.md", 500)

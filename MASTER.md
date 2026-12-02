@@ -307,7 +307,7 @@ One line per module, so two changes to different modules never touch the same li
 - `fmarmpick` (T-5069: `armpick.pick_arm(rows, model)` picks a local model's thinking arm from the local-runs A/B rows… [→ files-lib-4](docs/map/files-lib-4.md)
 - `fmshadow` (T-3117, T-4168: `sampo.shadow`, the shadow local build beside a returned Claude lane and its… [→ files-lib-4](docs/map/files-lib-4.md)
 - `fmlevelcache` (T-5043, T-4339 slice: `sampo.levelcache`, a (setup, scenario) result cache, budget and ticks… [→ files-lib-4](docs/map/files-lib-4.md)
-- `fmexamhard` (T-5054, slice of T-4419: `sampo exam hard status|check [PACK]`, the hard tier's pack format and validator… [→ files-lib-4](docs/map/files-lib-4.md)
+- `fmexamhard` (T-5054, slice of T-4419: `sampo exam hard status|check`, the hard tier's pack format… [→ files-lib-4](docs/map/files-lib-4.md)
 - `fmbenchswe` (sampo/bench_swe, T-3746: `sampo bench swe`, SWE-bench Verified through Smith in each… [→ files-lib-4](docs/map/files-lib-4.md)
 - `fmsteward_dup` (T-5019: `sampo steward dup` finds duplicate and foldable open tasks by TF-IDF cosine… [→ files-lib-4](docs/map/files-lib-4.md)
 - `fmdockershim` (T-3746: the docker-exec tool shim, `sampo-bench-*` containers only… [→ files-lib-4](docs/map/files-lib-4.md)

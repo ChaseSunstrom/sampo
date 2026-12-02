@@ -23,6 +23,26 @@ def block(path, body):
 RULE = "@@ -1,3 +1,3 @@\n same\n-old rule\n+new rule\n"
 
 
+class ReviewVerifyChangelog(ForemanTestCase):  # T-4036 (T-6708): a review verify reads the lane's CHANGELOG, not main's
+    def setUp(self):
+        super().setUp()
+        with open(os.path.join(self.repo, "CHANGELOG.md"), "w") as f:
+            f.write("old\n")
+        subprocess.run(["git", "-C", self.repo, "add", "CHANGELOG.md"], check=True)
+        subprocess.run(["git", "-C", self.repo, "commit", "-qm", "log"], check=True)
+        self.lane = os.path.join(self.tmp, "app.lanes", "T-4036")
+        subprocess.run(["git", "-C", self.repo, "worktree", "add", "-q", "-b", "lane-4036", self.lane], check=True)
+        with open(os.path.join(self.lane, "CHANGELOG.md"), "w") as f:
+            f.write("old\nDoes a thing (T-4036).\n")
+
+    def test_a_review_verify_reads_the_lanes_changelog_while_main_lacks_the_line(self):
+        # The review's CHANGELOG check ran against main's file, so a lane's own line read red until it landed (T-4036)
+        cmd = f"grep -q 'T-4036' {self.repo}/CHANGELOG.md"
+        self.assertEqual(c.run_command(self.lane, cmd)[0], 0, "the lane's copy holds its line")
+        self.assertEqual(c.run_command(self.repo, cmd)[0], 1, "main, without the line, is red when run in main")
+        self.assertIn(self.lane, c.normalize_verify(self.lane, cmd)[1], "the stored verify now reads the lane's file")
+
+
 class CompactDiff(ForemanTestCase):
     def test_copies_long_context_and_fixtures_shrink_and_changes_stay_whole(self):
         long_ctx, long_add = " " + "c" * 500, "+" + "a" * 500

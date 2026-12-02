@@ -3258,6 +3258,22 @@ class BuilderChecklist(ForemanTestCase):  # T-5893, T-7258: the checklist a buil
             self.assertNotIn("sampo card admit", t, title)
 
 
+class VerifyLinkedWorktree(ForemanTestCase):  # T-4041, T-4044 (T-6708): a stored verify runs in a linked worktree, no main path
+    def setUp(self):
+        super().setUp()
+        self.lane = os.path.join(self.tmp, "app.lanes", "T-4041")
+        subprocess.run(["git", "-C", self.repo, "worktree", "add", "-q", "-b", "lane-4041", self.lane], check=True)
+
+    def test_a_stored_verify_naming_main_runs_in_the_lane_with_no_path_into_main(self):
+        # T-4041: criterion 1's verify read main by absolute path, so the lane stayed red until it landed (T-4033 rewrites it)
+        cmd = f"git -C {self.repo} rev-parse --abbrev-ref HEAD"
+        cwd, stored, _ = c.normalize_verify(self.lane, cmd)
+        self.assertNotIn(f"-C {self.repo} ", stored, "no path into the main checkout survives in the stored verify")
+        code, out = c.run_command(cwd or self.lane, stored)
+        self.assertEqual(code, 0, out)
+        self.assertEqual(out.strip(), "lane-4041", "the verify read the lane's branch, not main's")
+
+
 class ResumeAndon(ForemanTestCase):  # T-9570: resume keeps Sampo's own ANDON.md note and takes a .venv cache
     def setUp(self):
         super().setUp()

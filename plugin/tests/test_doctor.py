@@ -860,6 +860,20 @@ class HookLogWarn(ForemanTestCase):  # T-6562: a hook log that can't be read, or
         self.assertEqual(d.check_hook_errors().status, "PASS")
 
 
+class DirtyFreeSpace(_TmpDir):  # T-4003 (T-6708): low free space is flagged before a hook write fails; -k Dirty matches this
+    def test_low_free_space_is_flagged_before_a_hook_write_fails(self):
+        # T-4003: nothing watched the box's free space. A disk with 7 GB left WARNs in doctor's own line, and 3 GB FAILs,
+        # before a hook's write hits ENOSPC. No projects, so the check reads nothing but the disk it is given.
+        import collections
+        Usage = collections.namedtuple("Usage", "total used free")
+        low = d.check_disk(self.t, lambda _: Usage(900e9, 893e9, 7e9), [])
+        self.assertEqual(low.status, "WARN")
+        self.assertIn("7 GB free", low.detail)
+        self.assertIn("hooks and builders fail when it fills", low.detail)
+        self.assertEqual(d.check_disk(self.t, lambda _: Usage(900e9, 897e9, 3e9), []).status, "FAIL")
+        self.assertEqual(d.check_disk(self.t, lambda _: Usage(900e9, 600e9, 300e9), []).status, "PASS")
+
+
 class Briefs(ForemanTestCase):
     def test_briefs_and_state(self):
         self.fm("task", "new", "a", "--type", "FIX", "--tier", "S")

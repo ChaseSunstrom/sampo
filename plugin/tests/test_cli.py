@@ -189,6 +189,28 @@ class ParserOnce(unittest.TestCase):
             self.assertEqual(len(subs(cli._parser_for(["nxet"])).choices), len(full), "a typo gets the whole parser")
 
 
+class SummaryCount(ForemanTestCase):  # T-5883 (T-6708): the land summary's landed count matches its Train rows after a restart
+    def test_the_landed_count_matches_the_train_rows_when_a_restart_carried_merged_lanes_in(self):
+        # T-5883: '74 lane(s) landed in 1 train(s)' after a 7-lane train: the carried lanes (merged_earlier) were counted
+        import contextlib
+        import io
+        import types
+        from unittest import mock
+        from sampo import train
+        carried = [f"T-{i}" for i in range(1, 68)]  # merged before the restart: in `landed`, not this run's trains
+        now = [f"T-{i}" for i in range(68, 75)]  # this run's train: seven lanes
+        got = {"landed": carried + now, "merged_earlier": carried, "trains": 1, "closed": [], "settled": [],
+               "hand": [], "parked": [], "stopped": None, "restart": False, "ship_asked": False, "ship_grant": None,
+               "lines": [], "train_times": [{"train": 1, "lanes": now, "gate": 3, "waiting": 2}]}
+        buf = io.StringIO()
+        with mock.patch.object(train, "land", return_value=got), contextlib.redirect_stdout(buf):
+            train._land_report(c.find_project(self.repo), types.SimpleNamespace(json=False, batch=None), self.repo, 0.0)
+        out = buf.getvalue()
+        self.assertIn("Land: 7 lane(s) landed in 1 train(s) (and 67 merged earlier)", out)
+        rows = [int(x) for x in re.findall(r"Train \d+: (\d+) lane\(s\)", out)]
+        self.assertEqual(sum(rows), 7, "the Train rows add up to the count the summary names")
+
+
 class NewFilesOwnTask(ForemanTestCase):  # T-6991: --new files a task on every fold path, a file in an open task's scope too
     """A discovered capture naming a file in an active task's scope folds onto that task's follow-ups; --new files a task
     of its own instead. The control (no --new) still folds, so the test is about --new and not about the fold itself."""
