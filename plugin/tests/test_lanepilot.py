@@ -25,6 +25,7 @@ from helpers import ForemanTestCase
 from test_lane_land import LandCase, OLD
 
 from sampo import auditrun
+from sampo import bus
 from sampo import cli
 from sampo import contract
 from sampo import core as c
@@ -3824,6 +3825,54 @@ class StallRoot(ForemanTestCase):
     def test_B_the_sweep_lists_a_lane_whose_builder_never_returned_and_that_awaits_a_merge(self):
         with self.awaiting([self.TID]), mock.patch.object(train, "_lane_tip", return_value=self.TIP):
             self.assertEqual(lanepilot._awaiting(self.p, self.repo), [(self.TID, self.TIP)])
+
+
+class SweepOrphan(PilotCase):
+    """T-9629: `lane pilot --all` must list a built lane (commits, clean tree, quiet) whose builder is unrecorded (no
+    builder stamp, no builder_proc) or orphaned (a builder_proc that is not running, no return). finished_lanes reads such
+    a lane as finished once its quiet window passes, so the sweep lists it and the pilot reviews it."""
+
+    def setUp(self):
+        super().setUp()
+        p = c.find_project(self.repo)
+        x = c.find_brief(p, self.tid)
+        x.meta.pop("builder_returned", None)  # the lane never returned: its builder left no return mark
+        c.save_brief(p, x)
+
+    def swept(self):
+        return [t for t, _ in lanepilot._awaiting(c.find_project(self.repo), self.repo)]
+
+    def test_SweepOrphan_a_built_lane_with_no_recorded_builder_is_listed(self):
+        self.assertIn(self.tid, self.swept())
+
+    def test_SweepOrphan_a_built_lane_whose_builder_is_orphaned_is_listed(self):
+        p = c.find_project(self.repo)
+        x = c.find_brief(p, self.tid)
+        x.meta["builder"] = OLD  # the launch stamp; its process is gone
+        x.meta["builder_proc"] = f"{bus.host_id()}|999999999|999999999|1"  # a pid that is not running
+        c.save_brief(p, x)
+        self.assertIn(self.tid, self.swept())
+
+    def test_SweepOrphan_the_pilot_reviews_an_orphaned_lane(self):
+        p = c.find_project(self.repo)
+        x = c.find_brief(p, self.tid)
+        x.meta["builder"] = OLD
+        x.meta["builder_proc"] = f"{bus.host_id()}|999999999|999999999|1"
+        c.save_brief(p, x)
+        r = self.pilot()
+        self.assertEqual(r["outcome"], "accepted", r)
+        self.assertTrue(r["ran"], r)
+
+    def test_SweepOrphan_the_all_sweep_reviews_an_orphaned_lane(self):
+        p = c.find_project(self.repo)
+        x = c.find_brief(p, self.tid)
+        x.meta["builder"] = OLD
+        x.meta["builder_proc"] = f"{bus.host_id()}|999999999|999999999|1"
+        c.save_brief(p, x)
+        rows = lanepilot._sweep(p, self.repo, None)  # the real --all sweep: each lane in its own child, no mocked list
+        mine = [r for r in rows if r["tid"] == self.tid]
+        self.assertEqual(len(mine), 1, rows)
+        self.assertEqual(mine[0]["outcome"], "accepted", mine[0])  # the lane reached a pilot run, as the one-lane test does
 
 
 if __name__ == "__main__":
