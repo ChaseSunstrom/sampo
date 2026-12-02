@@ -941,7 +941,11 @@ def step(p):
     if not n:
         if not os.path.isfile(os.path.join(d, "spec.md")) and any(_kinds(nm, t) for _, nm, t in _caps(_doc(d, "gen-0.md"))):
             return act("spec", 1, "turn gen-0 §2 into a held-out exam (spec.md)", "fm genesis spec")  # T-2100
-        return act("seed", 1, "write gen-1/seed.md from gen-0 (≤ 8 Missions)", "fm genesis put gen-1/seed.md --file -")
+        if not _caps(_doc(d, "gen-0.md")):  # a seed job would refuse every run; gen-0 is sealed, so the fix is a new tower
+            return act("fatal", 1, "gen-0 §2 names no capability (a numbered '1. **Name.** what it does' line): "
+                       "gen-0 is sealed and never edited, so start a tower (a lowercase name for NEW) whose gen-0 names one",
+                       "fm genesis --tower NEW init --file -", "fatal")
+        return act("seed", 1, "write gen-1/seed.md from gen-0 alone (≤ 8 Missions; a job, T-3212)", "fm genesis seed 1")
     pre, briefs, seed = f"gen-{n}/", None, _doc(d, f"gen-{n}/seed.md") or ""
     rows = ROW.findall(seed)
     if not rows and not re.search(r"no Missions this generation", seed, re.I):  # T-2119: dry only when it says so
@@ -3042,20 +3046,62 @@ def _caps_lines(d):
     return [f"## {CAPS}", "", body, ""] if body else []
 
 
+def _slug(text, i):
+    """A Mission's file stem from an area or capability name: mission-<slug>.md, a stem ROW accepts."""
+    return re.sub(r"[^a-z0-9]+", "-", re.sub(r"^\d+\.\s*", "", text).lower()).strip("-") or f"area-{i}"
+
+
+_ASPECT_STOP = {"with", "that", "this", "from", "into", "when", "what", "your", "they", "have", "about", "will"}  # T-3212
+
+
+def _unique_slug(nm, i, seen):
+    """A Mission's file slug, unused in seen: 'A 3', 'A', 'A!' get a-3, a, a-2. seen starts with 'moonshot', the
+    file of the moonshot row every generation's table ends with, so no capability can take its file."""
+    base, k = _slug(nm, i), 1
+    slug = base
+    while slug in seen:
+        k += 1
+        slug = f"{base}-{k}"
+    seen.add(slug)
+    return slug
+
+
+def _gen0_missions(gen0):
+    """T-3212: a Seed built from gen-0 alone (gen 1, and the T-2169 challenger): gen-0 §2's capabilities, COVER of them
+    as Missions, a row each with its capability number, and the rest named as waiting. A tower's gen-0 carries its
+    aspect ('## Aspect'): capabilities whose words name it rank first, file order otherwise. Refuses a gen-0 with no
+    capability (there is no Mission to write)."""
+    caps = _caps(gen0)
+    if not caps:
+        raise ValueError("gen-0 §2 names no capability (a numbered '1. **Name.** what it does' line): no Missions to write")
+    aspect = next((b for h, b in _sections(gen0) if h == "Aspect"), "").partition(":")[0]
+    def words(text):
+        return set(re.findall(r"[a-z]{4,}", text.lower())) - _ASPECT_STOP
+    aspect_words = words(aspect)
+    ranked = sorted(caps, key=lambda c: -len(aspect_words & words(c[1])))  # stable: file order
+    table, seen = [], {"moonshot"}
+    for i, (num, nm, _) in enumerate(ranked[:COVER], 1):
+        slug = _unique_slug(nm, i, seen)
+        table.append(f"| {i} | mission-{slug}.md | #{num} {nm.replace('|', '/')} | gen-0 capability with no tower file yet | — |")
+    return table, [nm for _, nm, _ in ranked[COVER:]]
+
+
 def _seed(p, n, agent):
-    """From gen 2 on the feature writes the Seed: a Missions table of the areas with the most open coverage cells
-    (≤ 8, ties in file order), every empty cell, every not-yet item, the critiques' asks, exam scores and lineage, then
-    the kept ancestor's own sections (a reverted generation's rewrite doesn't carry on)."""
+    """From gen 1 on the feature writes the Seed (T-3212: gen 1 is a Kalevala job too, built from gen-0 alone): a
+    Missions table of the areas with the most open coverage cells (≤ 8, ties in file order), every empty cell, every
+    not-yet item, the critiques' asks, exam scores and lineage, then the kept ancestor's own sections (a reverted
+    generation's rewrite doesn't carry on). Gen 1 has no grid, critiques or ancestor yet: its Missions are gen-0 §2's
+    capabilities, in order."""
     d, name = home(p), f"gen-{n}/seed.md"
-    if n < 2:
-        raise ValueError("gen-1's seed is written from gen-0 by the session; fm genesis seed starts at 2")
+    if n < 1:
+        raise ValueError("gen-0 is the user's own text: fm genesis seed starts at 1")
     if os.path.exists(os.path.join(d, name)):
         raise ValueError(f"{name} already exists; fm genesis seed never overwrites a seed")
     lineage = _doc(d, "lineage.md") or ""
-    if _stopped(lineage, n - 1):  # T-2110: the breaker holds, not just advises; a hand-written seed (put) still goes
+    if n >= 2 and _stopped(lineage, n - 1):  # T-2110: the breaker holds, not just advises; a hand-written seed (put) still goes
         raise ValueError(f"the tower stopped: gens {n - 3}-{n - 1} were all reverted. Read lineage.md and the "
                          f"critiques, then write gen-{n}/seed.md by hand (fm genesis put) or file the report")
-    base = _base(lineage, n - 1)
+    base = "gen-0" if n == 1 else _base(lineage, n - 1)
     if not base:
         raise ValueError(f"lineage.md names no seed base for gen-{n - 1}: fm genesis select {n - 1} first")
     gen0 = _doc(d, "gen-0.md") or ""
@@ -3066,20 +3112,22 @@ def _seed(p, n, agent):
     caps = {nm.lower(): num for num, nm, _ in all_caps(p, gen0)}
     def open_(r):
         return r["ideas"] + len(r["empty"]) + r["bad"]
-    # T-2502 (user steer 2026-11-01, part 2): expected value from the gap map, the scorecard, survival and the
-    # review; empty cells only break ties (T-2482's capability-first and T-2474's empty-first orders are retired)
-    scored = _mission_rank(p, n, [r for r in cov["rows"] if open_(r)])
-    ev = {id(r): (v, parts) for r, v, parts in scored}
-    table, ranked = [], [r for r, _, _ in scored]
-    wait = [f"{r['area']} ({open_(r)})" for r in ranked[COVER:]]  # past the cap, named so no area drops out unseen
-    for i, r in enumerate(ranked[:COVER], 1):
-        bare = re.sub(r"^\d+\.\s*", "", r["area"]).replace("|", "/")
-        slug = re.sub(r"[^a-z0-9]+", "-", bare.lower()).strip("-") or f"area-{i}"
-        label = f"#{caps[bare.lower()]} {bare}" if bare.lower() in caps else bare
-        v, parts = ev[id(r)]
-        table.append(f"| {i} | mission-{slug}.md | {label} | value {v} ({', '.join(f'{k} {x}' for k, x in parts.items())}); "
-                     f"{open_(r)} open cells: {len(r['empty'])} empty, {r['ideas']} ideas, {r['bad']} ungrounded or "
-                     f"templated | — |")
+    if n == 1:  # T-3212: no grid, no critiques, no ancestor: gen-0 §2's capabilities, in order, COVER of them
+        table, wait = _gen0_missions(gen0)
+    else:
+        # T-2502 (user steer 2026-11-01, part 2): expected value from the gap map, the scorecard, survival and the
+        # review; empty cells only break ties (T-2482's capability-first and T-2474's empty-first orders are retired)
+        scored = _mission_rank(p, n, [r for r in cov["rows"] if open_(r)])
+        ev = {id(r): (v, parts) for r, v, parts in scored}
+        table, ranked, seen = [], [r for r, _, _ in scored], {"moonshot"}
+        wait = [f"{r['area']} ({open_(r)})" for r in ranked[COVER:]]  # past the cap, named so no area drops out unseen
+        for i, r in enumerate(ranked[:COVER], 1):
+            bare = re.sub(r"^\d+\.\s*", "", r["area"]).replace("|", "/")
+            label = f"#{caps[bare.lower()]} {bare}" if bare.lower() in caps else bare
+            v, parts = ev[id(r)]
+            table.append(f"| {i} | mission-{_unique_slug(bare, i, seen)}.md | {label} | value {v} ({', '.join(f'{k} {x}' for k, x in parts.items())}); "
+                         f"{open_(r)} open cells: {len(r['empty'])} empty, {r['ideas']} ideas, {r['bad']} ungrounded or "
+                         f"templated | — |")
     # T-2187: one row a generation fits no cell and no capability, judged only on novelty and value
     table.append(f"| {len(table) + 1} | mission-moonshot.md | moonshot: no cell, no capability | judged on novelty "
                  "and value only (see Moonshot below) | — |")
@@ -3157,6 +3205,37 @@ def _seed(p, n, agent):
         raise ValueError(f"{e}\nThe draft is kept at {draft}: revise the lines named and fm genesis put {name} "
                          f"--file {draft}") from e
     return {"gen": n, "path": path, "base": base, "missions": len(table)}
+
+
+def challenge(p, n):
+    """T-2169: the rebuild-from-gen-0 challenger. Gen N's seed is set against one rebuilt from gen-0 alone (gen 1's
+    builder: no ancestor, critiques, grid or lineage): gen-N/challenger.md, and gen-N/challenge.md lists the capabilities
+    both name, and those only the seed or only the challenger names. Advisory: drift notes it (never a verdict), select never reads it."""
+    d = home(p)
+    gen0, seed_text = _doc(d, "gen-0.md"), _doc(d, f"gen-{n}/seed.md")
+    if n < 1 or gen0 is None or seed_text is None:
+        raise ValueError(f"fm genesis challenge {n} needs gen-0.md and gen-{n}/seed.md")
+    table, wait = _gen0_missions(gen0)
+    body = [f"# Challenger — generation {n}, rebuilt from gen-0 alone", "",
+            "The builder of gen 1's seed run on gen-0 only (T-2169): no ancestor, critiques, grid or lineage. Advisory: "
+            "fm genesis challenge sets it against gen-" + str(n) + "/seed.md; drift notes the comparison, select never reads it.", "",
+            "| # | Mission file | Capabilities | Gaps closed (open cells) | Depends on |", "|---|---|---|---|---|", *table,
+            *(["", f"Past the {COVER} Missions, these capabilities wait: {', '.join(wait)}"] if wait else []), ""]
+    challenger = "\n".join(body)
+    path = _file(p, f"gen-{n}/challenger.md", challenger)
+    caps = lambda text: {x for _, _, c_, *_ in ROW.findall(text) for x in re.findall(r"#(\d+)", c_)}
+    seed_caps, chal_caps = caps(seed_text), caps(challenger)
+    key = lambda s: sorted(s, key=int)
+    both, only_seed, only_chal = key(seed_caps & chal_caps), key(seed_caps - chal_caps), key(chal_caps - seed_caps)
+    report = [f"# Challenge — generation {n}", "",
+              "Advisory (T-2169): gen-N's seed set against the challenger rebuilt from gen-0 alone "
+              f"(gen-{n}/challenger.md). Drift notes it as advisory; select never reads this file.", "",
+              f"- Both name: {', '.join('#' + x for x in both) or 'none'}",
+              f"- Only the seed names: {', '.join('#' + x for x in only_seed) or 'none'}",
+              f"- Only the challenger names: {', '.join('#' + x for x in only_chal) or 'none'}", ""]
+    report_path = _file(p, f"gen-{n}/challenge.md", "\n".join(report))
+    return {"gen": n, "path": report_path, "challenger": path, "both": both, "only_seed": only_seed,
+            "only_challenger": only_chal}
 
 
 CONSTRAINT = re.compile(r"^\s*(?:[-*]\s+)?((?:MUST|NEVER):.*?)\s*$")
@@ -3649,6 +3728,9 @@ def drift(p, n):
             for t in own_steers(p):  # T-3053: this tower's own steers.md, advisory like a same-day steer
                 if f"- tower: {c.plain(t)}" not in mine:
                     notes.append(f"seed.md lacks this tower's own steer: - tower: {c.fit(c.plain(t), 120)}")
+    ch = _doc(d, f"{pre}challenge.md")  # T-2169: the challenger rebuilt from gen-0 alone, compared as an advisory note only
+    if ch:
+        notes += [f"challenger check (gen-0 alone), {x[2:]}" for x in ch.splitlines() if x.startswith("- ")]
     read = "skipped: fix the lines above first"  # one paid read per clean candidate, not per failed attempt
     if not found:
         from sampo import ideas as sideas
@@ -4705,7 +4787,7 @@ def _cmd_genesis(args):
             return scli.out(args, r, louhi.summary(r) + (f"\n  {r['child']} of {r['scenarios']} written by a child "
                                                            f"({args.model or 'sonnet'})" if args.author == "child" else "")
                              + f"\n  {os.path.join(louhi.root(p), r['run'], r['arm'])}")
-        if action in ("select", "confirm", "seed", "drift", "sweep", "frontier", "novelty", "review") and not (args.path or "").isdigit():
+        if action in ("select", "confirm", "seed", "drift", "sweep", "frontier", "novelty", "review", "challenge") and not (args.path or "").isdigit():
             raise scli.UsageError(f"fm genesis {action} N (the generation number)")
         if action == "review":  # T-2501
             n = int(args.path)
@@ -4820,6 +4902,10 @@ def _cmd_genesis(args):
         if action == "frontier":
             r = frontier(p, int(args.path))
             return scli.out(args, r, f"Frontier: {r['path']}" + ("" if r["fresh"] else f" (points at {r['carried']})"))
+        if action == "challenge":  # T-2169: advisory, so a verb of its own, not a step stage
+            r = challenge(p, int(args.path))
+            return scli.out(args, r, f"Challenge: {r['path']} (both #{', #'.join(r['both']) or 'none'}; seed only "
+                                      f"#{', #'.join(r['only_seed']) or 'none'}; challenger only #{', #'.join(r['only_challenger']) or 'none'})")
         if action == "confirm":
             r = confirm(p, int(args.path), args.agent)
             return scli.out(args, r, f"gen {r['gen']}: {r['mark']}: {r['reason']}")

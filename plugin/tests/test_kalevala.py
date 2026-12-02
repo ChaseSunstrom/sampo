@@ -56,8 +56,10 @@ class Kalevala(ForemanTestCase):
 
     def test_a_tower_files_docs_and_steps_in_its_own_home(self):
         self.fm("genesis", "--tower", "ahti", "init", "--file", self.gen0("a.md", "water tower\n"))
-        step = self.fm_json("genesis", "--tower", "ahti", "step")
-        self.assertIn("seed", json.dumps(step))
+        out =self.fm("genesis", "--tower", "ahti", "step", "--json", check=False)
+        step = json.loads(out.stdout)  # T-3212: 'water tower' names no capability, so its gen 1 seed is refused, not a job
+        self.assertEqual(step["stage"], "fatal", step)
+        self.assertIn("names no capability", step["action"])
         res = self.fm_json("genesis", "--tower", "ahti", "put", "gap-map.md", "--file", self.gen0("g.md", "# Gap map\n"))
         self.assertIn(os.path.join("towers", "ahti", "gap-map.md"), res["path"])
         root = os.path.join(self.project().dir, "research", "genesis")
@@ -318,6 +320,9 @@ class KalevalaStep(ForemanTestCase):
         gate = mock.patch("sampo.models.open_here", lambda: True)  # T-6086: the host's claude_bench switch must not decide
         gate.start()
         self.addCleanup(gate.stop)
+        per_tower = mock.patch("sampo.models.claude_on", lambda p: True)  # T-3212: a seed's gate reads the tower's project
+        per_tower.start()
+        self.addCleanup(per_tower.stop)
 
     def write(self, name, text):
         path = os.path.join(self.tmp, name)
@@ -442,8 +447,9 @@ class KalevalaStep(ForemanTestCase):
         self.assertEqual(len(caps), 1, [b.title for b in c.load_briefs(self.project())])
         self.assertIn("fm: boom", caps[0].section("Raw request"))
 
-    SEED1 = {"stage": "seed", "gen": 1, "action": "write gen-1/seed.md from gen-0 (≤ 8 Missions)",
-             "command": "fm genesis put gen-1/seed.md --file -", "kind": "ok"}
+    SEED1 = {"stage": "seed", "gen": 1, "action": "write gen-1/seed.md from gen-0 alone (a job, T-3212)",
+             "command": "fm genesis seed 1", "kind": "ok"}  # T-3212: gen 1's seed is a job (test_kalevala_gen1_seed)
+    SEED_BY_HAND = dict(SEED1, action="write gen-1/seed.md by hand", command="fm genesis put gen-1/seed.md --file -")  # Opus
     MISSION = {"stage": "mission", "gen": 1, "action": "Mission 1: fm mission", "kind": "ok",
                "command": "fm genesis put gen-1/mission-1.md --file -"}
 
@@ -461,8 +467,8 @@ class KalevalaStep(ForemanTestCase):
         # T-3843: every tower waited on gen-1's seed, a step only a session takes, and nothing started one
         from sampo import budget, kalevala
         budget.set_caps(day=100.0, run=100.0)  # an Opus session is sized at its 8 USD cap: the default share is under it
-        stages = {"memory": self.SEED1, "efficiency": dict(self.SEED1, stage="build", command="fm focus T-0001"),
-                  "problem-solving": self.SEED1}
+        stages = {"memory": self.SEED_BY_HAND, "efficiency": dict(self.SEED_BY_HAND, stage="build", command="fm focus T-0001"),
+                  "problem-solving": self.SEED_BY_HAND}
         run, calls = self.advancing(stages)
         with mock.patch.object(kalevala, "_stage", lambda p, n: stages[n]), \
                 mock.patch.dict(os.environ, {"CLAUDECODE": "1", "FOREMAN_SESSION_ID": "caller"}):
@@ -481,7 +487,7 @@ class KalevalaStep(ForemanTestCase):
             self.assertNotIn("CLAUDECODE", env, "its own session, not nested in the caller's")
             self.assertNotIn("FOREMAN_SESSION_ID", env)
             self.assertIn(f"sampo genesis --tower {tower} put gen-1/seed.md", argv[2])
-        stages = {n: self.SEED1 for n in stages}
+        stages = {n: self.SEED_BY_HAND for n in stages}
         with mock.patch.object(kalevala, "_stage", lambda p, n: stages[n]), mock.patch.object(kalevala, "SESSION_K", 2):
             wave = kalevala.step(self.project(), k=8, runner=self.advancing(stages)[0])
         self.assertEqual(len([r for r in wave["results"] if r["status"] == "ran"]), 2,
@@ -491,7 +497,7 @@ class KalevalaStep(ForemanTestCase):
     def test_a_session_that_files_nothing_failed(self):
         from sampo import budget, kalevala
         budget.set_caps(day=100.0, run=100.0)
-        with mock.patch.object(kalevala, "_stage", lambda p, n: self.SEED1):
+        with mock.patch.object(kalevala, "_stage", lambda p, n: self.SEED_BY_HAND):
             res = kalevala.step(self.project(), k=2, runner=lambda argv, cwd, env: 0)  # exit 0, the step unmoved
         ran = [r for r in res["results"] if r["stage"] == "seed" and r["rc"] is not None]
         self.assertTrue(ran and all(r["status"] == "failed" for r in ran), res)
@@ -503,7 +509,7 @@ class KalevalaStep(ForemanTestCase):
         # T-3843 review: a round sized every step at the job estimate (0.25 USD), so 1 USD of the share left still started
         # 4 sessions, each able to spend its cap (8 USD on Opus): one round could pass the day cap by about 32 USD
         from sampo import budget, kalevala
-        stages = {n: self.SEED1 for n in ("memory", "efficiency", "problem-solving")}
+        stages = {n: self.SEED_BY_HAND for n in ("memory", "efficiency", "problem-solving")}
         run, calls = self.advancing(stages)
         budget.set_caps(day=2.0, run=50.0)  # Kalevala's share is half the day cap: 1 USD, no Opus session (8) fits
         with mock.patch.object(kalevala, "_stage", lambda p, n: stages[n]):
@@ -522,7 +528,7 @@ class KalevalaStep(ForemanTestCase):
 
     def test_a_session_that_does_not_fit_leaves_the_job_steps_their_slots(self):
         from sampo import budget, kalevala
-        stages = {"efficiency": self.SEED1, "memory": self.SPEC, "problem-solving": self.SPEC}
+        stages = {"efficiency": self.SEED_BY_HAND, "memory": self.SPEC, "problem-solving": self.SPEC}
         budget.set_caps(day=2.0, run=50.0)  # 1 USD: the Opus session (8) waits, both jobs (0.25 each) go
         with mock.patch.object(kalevala, "_stage", lambda p, n: stages[n]):
             res = kalevala.step(self.project(), k=3, dry_run=True)
@@ -541,7 +547,7 @@ class KalevalaStep(ForemanTestCase):
         self.assertEqual(kalevala.session_est("critique"), 1.5, "by model, not by stage")
         self.assertEqual(kalevala.session_est("mission"), 0.5, "Sonnet: its own")
         self.assertEqual(budget.estimate(kalevala.FEATURE, 1, kalevala.EST_JOB), kalevala.EST_JOB, "jobs keep theirs")
-        stages = {n: self.SEED1 for n in ("memory", "efficiency", "problem-solving")}
+        stages = {n: self.SEED_BY_HAND for n in ("memory", "efficiency", "problem-solving")}
         run, calls = self.advancing(stages)
         budget.set_caps(day=11.0, run=50.0)  # share 5.5, 3.5 spent: 2 left, at 1.5 a session fits one, not two
         with mock.patch.object(kalevala, "_stage", lambda p, n: stages[n]):
@@ -563,7 +569,7 @@ class KalevalaStep(ForemanTestCase):
         self.assertEqual(m["fails"]["memory"]["n"], 2)
         self.assertTrue(kalevala._held_why(m, "memory", "seed", gen=2))
         self.assertEqual(kalevala._held_why(m, "memory", "seed", gen=3), "", "a later generation is not held by it")
-        with mock.patch.object(kalevala, "_stage", lambda p, n: self.SEED1):
+        with mock.patch.object(kalevala, "_stage", lambda p, n: self.SEED_BY_HAND):
             res = kalevala.step(self.project(), k=1, runner=lambda argv, cwd, env: (1, "no"))
         self.assertTrue(all(r.get("gen") == 1 for r in res["results"] if r["status"] == "failed"), res)
 
@@ -582,10 +588,10 @@ class KalevalaStep(ForemanTestCase):
             self.assertIn(want, prompt)
         argv = kalevala.session_argv("memory", self.MISSION)
         self.assertEqual((argv[argv.index("--model") + 1], argv[argv.index("--max-budget-usd") + 1]), ("sonnet", "4"))
-        self.assertIsNone(kalevala.session_argv("memory", dict(self.SEED1, kind="fatal")))
-        self.assertIsNone(kalevala.session_argv("memory", dict(self.SEED1, stage="confirm")), "confirm is always blocked")
+        self.assertIsNone(kalevala.session_argv("memory", dict(self.SEED_BY_HAND, kind="fatal")))
+        self.assertIsNone(kalevala.session_argv("memory", dict(self.SEED_BY_HAND, stage="confirm")), "confirm is always blocked")
         self.assertTrue(kalevala.job_argv("memory", dict(self.SEED1, stage="drift", command="fm genesis drift 1")))
-        stages = {n: self.SEED1 for n in ("memory", "efficiency", "problem-solving")}
+        stages = {n: self.SEED_BY_HAND for n in ("memory", "efficiency", "problem-solving")}
         before = kalevala.spent_today()
         run = self.advancing(stages, result=(0, "", 1.25))[0]
         with mock.patch.object(kalevala, "_stage", lambda p, n: stages[n]):
@@ -614,7 +620,7 @@ class KalevalaStep(ForemanTestCase):
         from sampo import budget, kalevala
         budget.set_caps(day=100.0, run=100.0)
         boom = lambda argv, cwd, env: (1, "fm: seed refused")  # noqa: E731
-        with mock.patch.object(kalevala, "_stage", lambda p, n: self.SEED1), mock.patch.object(kalevala, "SESSION_K", 3):
+        with mock.patch.object(kalevala, "_stage", lambda p, n: self.SEED_BY_HAND), mock.patch.object(kalevala, "SESSION_K", 3):
             kalevala.step(self.project(), k=3, runner=boom)
             kalevala.step(self.project(), k=3, runner=boom)
             m = kalevala.load(self.project())

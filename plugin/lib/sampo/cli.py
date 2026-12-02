@@ -13566,11 +13566,11 @@ def _build_parser(only=None):
             "home under research/genesis: gen-0 kept verbatim, tower docs filed in shape, every generation's status (T-2078)")
     s.add_argument("action", nargs="?", choices=("status", "init", "put", "export", "live", "publish", "check", "step",
                                                  "draft", "spec", "select", "confirm", "seed", "drift", "sweep", "exam", "frontier",
-                                                 "novelty", "grow", "steer", "review", "moonshot", "underworld", "towers"))
+                                                 "novelty", "grow", "steer", "review", "moonshot", "underworld", "towers", "challenge"))
     s.add_argument("--tower", help="work on this tower's own home, research/genesis/towers/NAME (T-3053); none: the root tower")
     s.add_argument("path", nargs="?", help="put: the tower doc, e.g. gap-map.md or gen-1/seed.md; live: on|off; export: the folder "
                                           "for genesis.json and the docs (site/genesis here); draft: the goal line (none: "
-                                          "a whole gen-0 anyway); select/seed/drift/sweep: the generation N")
+                                          "a whole gen-0 anyway); select/seed/drift/sweep/challenge: the generation N")
     s.add_argument("--agent", default="foreman", help="select/sweep: whose graded exam lines count (default foreman)")
     s.add_argument("--name", help="grow: the new category's name (T-2188)")
     s.add_argument("--evidence", help="grow: the ideas, failures or misses no existing category fits")

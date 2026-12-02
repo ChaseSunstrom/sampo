@@ -253,6 +253,7 @@
 - sampo check --hold streams one progress line per finished class; the short-run default deadline is 100 s with a rerun hint; the deadline line names slow and running classes; the budget reserve reads 200k ledger lines; sampo code budgets against a llama.cpp server's /props context (T-6677).
 - sampo lane new stamps the lane's start commit on the brief, so sampo task prove no longer refuses with 'no start commit on record' (T-7390).
 - Land tests no longer leak the close-commit clock between tests, so the test_lane_land run is stable (T-6804).
+- Genesis gen 2: a 'genesis challenge N' step runs the rebuild-from-gen-0 challenger; Kalevala writes a fresh tower's gen-1 seed itself as a job (waits while claude_bench is off) (T-6589).
 - A linked .fm-scratch folder (or plans folder) no longer receives the plan draft or the ANDON answer; the write is refused with a message (T-6321).
 - Test workers killed at a timeout or run end get their stacks by SIGUSR2, then a SIGKILL: no SIGABRT, so no systemd-coredump helper starts for each one (T-7361).
 - The pilot's intent review now reads the lead's steer lines and the decisions logged on the task, and reviews a lane again when its ask changes (a criterion edit or a new steer) without a new commit (T-6188).

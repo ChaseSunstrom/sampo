@@ -335,11 +335,19 @@ def order(rows):
     return [r["name"] for r in sorted(rows, key=rank)]
 
 
-def job_argv(name, st):
-    """The genesis job for a tower's next step, or None when its command isn't one a job runs (gen-1's seed is a put
-    the main thread makes). The command names the generation: seed N writes gen-N/seed.md, select N judges gen N."""
+def _claude_on(p):
+    """T-5584: the user's claude_bench for the tower's project p (this process's project when none is given)."""
+    return models.open_here() if p is None else models.claude_on(p)
+
+
+def job_argv(name, st, p=None):
+    """The genesis job for a tower's next step, or None when its command isn't one a job runs (a put, a build). The
+    command names the generation: seed N writes gen-N/seed.md (gen 1 too, from gen-0 alone: T-3212), select N judges gen N."""
     tok = st["command"].split()
     if len(tok) < 3 or tok[1] != "genesis" or tok[2] not in JOB_VERBS:  # rune's commands: the CLI name, then genesis
+        return None
+    gen1 = tok[2] == "seed" and len(tok) > 3 and tok[3] == "1"  # T-3212: gen 1's seed is built from gen-0 alone, no Claude call
+    if tok[2] == "seed" and not gen1 and not _claude_on(p):  # T-5584: a seed's cold read is a Claude call; it waits like the session did
         return None
     argv = [sys.executable, os.path.join(c.PLUGIN_ROOT, "bin", "fm"), "genesis", tok[2]]
     if JOB_VERBS[tok[2]]:
@@ -376,14 +384,14 @@ def session_prompt(name, st):
             "what you filed.")
 
 
-def session_argv(name, st):
+def session_argv(name, st, p=None):
     """T-3843: a tower's next step that no job runs (gen-1's seed, a Mission, its intake, a critique, ...) as one
     headless session with no file-editing tools and a spend cap, or None (a job's step, a build, or a step that can't
     go on)."""
     model = SESSION_MODELS.get(st["stage"])
-    if not model or st.get("kind") != "ok" or job_argv(name, st):
+    if not model or st.get("kind") != "ok" or job_argv(name, st, p):
         return None
-    if not models.open_here():  # T-5584: no Claude session starts while claude_bench is off; the tower waits its step
+    if not _claude_on(p):  # T-5584: no Claude session starts while claude_bench is off; the tower waits its step
         return None
     return ["claude", "-p", session_prompt(name, st), "--model", model, "--output-format", "json",
             "--disallowedTools", NO_EDIT, "--max-budget-usd", f"{SESSION_USD[model]:g}"]
@@ -399,14 +407,14 @@ def session_est(stage):
     return round(sum(spent) / len(spent), 4) if spent else SESSION_USD[model]
 
 
-def _why_not(st):
+def _why_not(st, p=None):
     """T-3843 review: why a tower's step starts nothing this round, said on its row."""
     if st.get("kind") != "ok":
         return f"its step is {st.get('kind')}: {c.fit(st.get('action') or '', 120)}"
     if st["stage"] == "build":
         return f"a build: its task waits in the queue ({st.get('command')})"
-    if st["stage"] in SESSION_MODELS and not models.open_here():  # T-5584
-        return (f"a {st['stage']} step is a Claude session, and claude_bench is off: "
+    if st["stage"] in SESSION_MODELS and not _claude_on(p):  # T-5584; a seed's job waits on its cold read the same way
+        return (f"a {st['stage']} step calls a Claude model (a session, or a seed's cold read), and claude_bench is off: "
                 f"the user turns it on with {models.CLAUDE_GATE}")
     return f"no job or session runs a {st['stage']} step"
 
@@ -630,13 +638,13 @@ def step(p, k=None, runner=None, dry_run=False, deadline=None):
         with c.lock(p.dir):  # stages, plan and charges under one lock: no stale stage, no two steps on one headroom
             names = order(rows)
             stages = {n: _stage(p, n) for n in names}
-            argvs = {n: job_argv(n, stages[n]) or session_argv(n, stages[n]) for n in names}  # T-3843: or a session
+            argvs = {n: job_argv(n, stages[n], p) or session_argv(n, stages[n], p) for n in names}  # T-3843: or a session
             m0 = load(p)
             hold = {n: w for n in names if argvs[n] and (w := _held_why(m0, n, stages[n]["stage"], gen=stages[n]["gen"]))}
             runnable = [n for n in names if argvs[n] and stages[n]["kind"] == "ok" and n not in sat and n not in hold]
             at = c.now()
             skipped = [dict({"tower": n, "stage": stages[n]["stage"], "status": sat.get(n, "skipped"), "rc": None,
-                             "at": at}, **({} if n in sat or argvs[n] else {"why": _why_not(stages[n])}))
+                             "at": at}, **({} if n in sat or argvs[n] else {"why": _why_not(stages[n], p)}))
                        for n in names if n not in runnable and n not in hold]
             skipped += [{"tower": n, "stage": stages[n]["stage"], "status": "held", "rc": None, "at": at, "why": w}
                         for n, w in hold.items()]

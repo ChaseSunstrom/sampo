@@ -1708,7 +1708,7 @@ class GenesisStep(ForemanTestCase):
         self.fm("genesis", "spec")
         out = self.fm("genesis", "step").stdout
         self.assertIn("gen 1 · seed", out)
-        self.assertIn("→ fm genesis put gen-1/seed.md", out)
+        self.assertIn("→ fm genesis seed 1", out)  # T-3212: gen 1's seed is a job, from gen-0 alone
         self.assertEqual(self.fm_json("genesis", "step")["stage"], "seed")
         self.assertIn("next: write gen-1/seed.md", self.fm("genesis").stdout)
         self.assertIn("sampo genesis step", self.fm("next").stdout)
