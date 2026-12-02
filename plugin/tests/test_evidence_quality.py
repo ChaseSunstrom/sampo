@@ -436,7 +436,9 @@ class EvidenceRedacts(HookCase):
         # which redacts them when it shows them (its docstring); no ledger line, a 0600 file in the state folder
         # and report_oracle's case list: the command is run in the bwrap sandbox, never written; its report goes through
         # cmd_for_log (replay.py's found line)
-        raw_on_purpose = {("hooks.py", "_stamp_lastcmd"), ("replay.py", "report_oracle")}
+        # custompanels._def_from: a panel's {"cmd": ARGV} is the argv the panel runs (custompanels.py:349), so it is stored
+        # raw in the user's def file, never a ledger line; redacting it would break the panel
+        raw_on_purpose = {("hooks.py", "_stamp_lastcmd"), ("replay.py", "report_oracle"), ("custompanels.py", "_def_from")}
 
         def inside(node, parents):  # the name of the function a node sits in
             while node is not None:
@@ -659,10 +661,29 @@ class EvidenceRedacts(HookCase):
         self.assertEqual(c.redact_command("git push -u origin HEAD:main"), "git push -u origin HEAD:main")
 
     def test_basic_auth_with_a_quoted_user_or_a_numeric_password_is_redacted(self):  # T-6300 review: adversary, intent
-        self.assertEqual(c.redact_command('curl -u "john doe:hunter2" https://x'), 'curl -u "john doe:[REDACTED]')
+        self.assertEqual(c.redact_command('curl -u "john doe:hunter2" https://x'), 'curl -u "john doe:[REDACTED]" https://x')
         self.assertEqual(c.redact_command("docker run --user bob:1234 img"), "docker run --user bob:[REDACTED] img")
         self.assertEqual(c.redact_command("curl --user 1234:5678 https://x"), "curl --user 1234:[REDACTED] https://x")  # never a leak
         self.assertEqual(c.redact_command("docker run --user 1000:1000 img"), "docker run --user 1000:[REDACTED] img")  # over-redacts
+
+    def test_t7823_docker_login_password_is_redacted(self):  # T-8444: T-7823, already green: the -p rule holds its ticket
+        self.assertEqual(c.cmd_for_log("docker login -p <password> reg.io", 200), "docker login -p [REDACTED] reg.io")
+        self.assertEqual(c.cmd_for_log('docker login -p "pa ss" reg.io', 200), "docker login -p [REDACTED] reg.io")
+
+    def test_t7824_a_quoted_basic_auth_password_with_a_space_leaves_no_word_of_the_secret(self):  # T-8444: T-7824, red
+        self.assertEqual(c.redact_command('curl -u "john:pa ss word" https://x'), 'curl -u "john:[REDACTED]" https://x')
+        self.assertEqual(c.redact_command("curl -u 'john:pa ss word' https://x"), "curl -u 'john:[REDACTED]' https://x")
+        self.assertEqual(c.redact_command('curl -u "john doe:hunter2" https://x'), 'curl -u "john doe:[REDACTED]" https://x')
+        self.assertEqual(c.redact_command('curl -u "john doe":hunter2 https://x'), 'curl -u "john doe":[REDACTED] https://x')
+        self.assertEqual(c.redact_command("curl -u 'john:pa'\"ss word\" https://x"), "curl -u 'john:[REDACTED] https://x")  # joined words
+
+    def test_t7825_an_env_assignment_in_quotes_keeps_the_text_after_its_closing_quote(self):  # T-8444: T-7825, red
+        self.assertEqual(c.redact_command('env "PASS=hunter2" run'), 'env "PASS=[REDACTED]" run')
+        self.assertEqual(c.redact_command('env "MY_KEY=hunter2 x" run'), 'env "MY_KEY=[REDACTED]" run')
+        self.assertEqual(c.redact_command("env 'PASS=a b' run --flag x"), "env 'PASS=[REDACTED]' run --flag x")
+        self.assertEqual(c.redact_command('env "MY_KEY=" run'), 'env "MY_KEY=" run')  # an empty value holds no secret
+        self.assertEqual(c.redact_command('env "PASS=ab"cd run'), 'env "PASS=[REDACTED] run')  # cd is the same word: the secret
+        self.assertNotIn("hunter2", c.redact_command('env "MY_KEY="hunter2 run'))  # the quotes join: the value is the secret
 
     def test_a_quote_inside_a_quoted_value_that_is_not_followed_by_a_boundary_does_not_end_it(self):  # T-6300 review: adversary
         self.assertNotIn("def", c.redact_command(r'TOKEN=\"abc\"def\" run'))

@@ -4494,6 +4494,21 @@ _FLAG = lazy(r"(?<![\w.\-])--?(?P<name>[A-Za-z][\w.-]*+)(?P<sep>=|[ \t]+)")  # a
 _SHELL_WORD = lazy(r"(?:" + _SUBST + "|" + _BACKTICK + r"|\\\"(?:[^\"\\]|\\(?!\"))*\\\"|'(?:[^'\\]|\\[\s\S])*'|\"(?:[^\"\\]|\\[\s\S])*\""
                    r"|\\[\s\S]|[^ \t\r\n\f\v\"';&|\\])++(?:['\"][^\n]*)?|['\"][^\n]*")  # T-6300 review: ASCII blanks end a word
 _CONT = lazy(r"(?:\\\r?\n|[ \t])*")  # the gap before a flag's value: spaces and shell line continuations
+# T-8444 (T-7824, T-7825): the body of a quoted span, up to its closing quote (a backslash pair kept whole in "…", a line
+# continuation too), never past the line's end: the value inside an open quote runs to that quote, blanks and all
+_DQ_BODY = lazy(r"(?:[^\"\\\n]|\\[\s\S])*+")
+_SQ_BODY = lazy(r"[^'\n]*+")
+
+
+def _quoted_stop(text, at, q):
+    """T-8444: where a secret that starts at `at`, inside the open quote q, stops. Its body runs to the closing quote, and
+    a shell word the closing quote joins ("pa"ss) is the secret's too: the stop is past that word, the quote with it.
+    Returns (stop, closed); unclosed, the body runs to the line's end and closed is False."""
+    close = (_DQ_BODY if q == '"' else _SQ_BODY).match(text, at).end()
+    if close >= len(text) or text[close] != q:
+        return close, False
+    rest = _SHELL_WORD.match(text, close + 1)
+    return (rest.end() if rest else close), True
 
 
 _PATH_TAIL = lazy(r"(?i)\.(?:pem|key|p12|pfx|crt|cer|pub|ppk|jks|keystore|kdbx?|asc|gpg|json|ya?ml|ini|conf|cfg|env|txt)$")
@@ -4523,13 +4538,16 @@ def _redact_words(text, rx, flag):
                     value = None  # --key file.pem: a path; --key -v: a flag, not a secret
         out.append(text[pos:end])
         pos = end
+        name_at = m.start("name")  # the quote before the name (a "NAME"=v name is quoted, its value is not)
+        before = text[name_at - 1] if name_at and not flag and text[m.end("name")] not in "\"'" else ""
+        if before in ("'", '"') and text[end:end + 1] == before and text[end + 1:end + 2] in ("", " ", "\t", "\r", "\n", ";", "&", "|", ")"):
+            value = None  # T-8444: "PASS=" run: the name's quote closes an empty value (a word after it is the value: "MY_KEY="x)
         if value and value.end() > end:
             stop = value.end()
-            name_at = m.start("name")  # the quote before the name (a "NAME"=v name is quoted, its value is not)
-            before = text[name_at - 1] if name_at and not flag and text[m.end("name")] not in "\"'" else ""
             if before in ("'", '"') and text[end] not in "\\'\"":  # 'DB_PASSWORD=a word' img: the quote holds the value
-                close, nl = text.find(before, stop), text.find("\n", stop)
-                if close != -1 and (nl == -1 or close < nl):
+                # T-8444 (T-7825): the value runs to the quote that closes it, not to the shell word's end ("PASS=x" run)
+                close, closed = _quoted_stop(text, end, before)
+                if closed:
                     stop = close
             out.append("[REDACTED]")
             pos = stop
@@ -4587,7 +4605,7 @@ def redact(text):
 # T-6300 review: basic-auth credentials (curl -u user:password, --user=user:password): the password after the colon is
 # one shell word, so a quoted one ('p@ss!', "p w", pa"ss") is whole. -uadmin:x too (curl accepts it).
 _BASIC_PREFIX = lazy(r"(?<![\w.\-])(?:-u[ \t=]*|--user(?:[ \t]+|=))"  # T-6300 review: no uid:gid exception: a numeric password is a password
-                     r"(?:[\"'][^\"'\n]*?:|[^\s:\"'=]*:)")  # a quoted user may hold a space, a quote or an = ("john doe":pw)
+                     r"(?:[\"'][^\"'\n]*?:|[\"'][^\"'\n]*[\"']:|[^\s:\"'=]*:)")  # a quoted user may hold a space, a quote or an = ("john doe:pw", "john doe":pw)
 _CMD_VALUE_RX = _value_rule(_CMD_VALUE_KEYWORDS)  # T-6300 review: the command's key-value rule (PASS, PASSPHRASE, ...), after redact
 
 
@@ -4597,10 +4615,15 @@ def _redact_basic(text):
     out, pos = [], 0
     while (m := _BASIC_PREFIX.search(text, pos)):
         at = m.end()
-        value = _SHELL_WORD.match(text, at)
-        if value and value.end() > at:
+        opened = [ch for ch in text[m.start():at] if ch in "\"'"]
+        if len(opened) % 2:  # T-8444 (T-7824): a quoted user ("john:pa ss") leaves the quote open: the password runs to it
+            end = _quoted_stop(text, at, opened[-1])[0]
+        else:
+            value = _SHELL_WORD.match(text, at)
+            end = value.end() if value else at
+        if end > at:
             out.append(text[pos:at] + "[REDACTED]")
-            pos = value.end()
+            pos = end
         else:
             out.append(text[pos:at])
             pos = at
