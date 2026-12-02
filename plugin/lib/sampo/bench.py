@@ -1429,6 +1429,29 @@ def repro(p, args):
 CLAUDE_VERBS = ("duel", "versions", "court", "soak", "run", "models", "stranger", "repro", "seed-review")
 
 
+def hooks_bench(args):
+    """T-6181: `sampo bench hooks [--hook NAME] [--runs N] [--json]`: each hook fixture's p50 and p95 ms against its
+    budget, timed by bench_hooks.run_bench in its own scratch project (its FOREMAN_HOME and temp dir are made there,
+    never the caller's state). The one hook-latency form a builder lane may run: the guard refuses the script itself
+    (it sets FOREMAN_HOME). Exit 0 whatever the numbers; each row says whether it is within budget."""
+    from sampo import cli
+    tests = os.path.join(c.PLUGIN_ROOT, "tests")
+    if tests not in sys.path:
+        sys.path.insert(0, tests)
+    try:
+        import bench_hooks
+    except ImportError as e:
+        raise cli.UsageError(f"the hook bench is not installed here ({e})")
+    only = (lambda k: k == args.hook or k.split(":")[0] == args.hook) if args.hook else None
+    res = bench_hooks.run_bench(max(1, args.runs), only=only)
+    if not res:
+        raise cli.UsageError(f"no hook fixture for --hook {args.hook}: PreToolUse:Bash, SessionStart, UserPromptSubmit, ...")
+    lines = [f"{'hook':<26}{'p50 ms':>8}{'p95 ms':>8}{'budget':>8}  ok"]
+    for k, v in res.items():
+        lines.append(f"{k:<26}{v['p50']:>8}{v['p95']:>8}{v['budget']:>8}  {'yes' if v['ok'] else 'OVER BUDGET'}")
+    return cli.out(args, res, "\n".join(lines))
+
+
 def cmd_bench(args):
     from sampo import cli
     if args.bench_cmd in ("swe", "runs"):  # T-3746
@@ -1437,6 +1460,8 @@ def cmd_bench(args):
     if args.bench_cmd == "guard":
         from sampo import replay
         return replay.cmd_guard(args)
+    if args.bench_cmd == "hooks":  # T-6181: before cli.resolve, so a lane's scratch project is never the caller's repo
+        return hooks_bench(args)
     if args.bench_cmd not in ("build", "list", "show", "compare", "models", "hygiene", "scorecard"):
         c.refuse_if_paused()  # T-0591: the commands that run claude sessions
     if args.bench_cmd == "tbench":  # T-3747: no claude session, no project: a model in a container

@@ -4550,7 +4550,8 @@ def speed_brief(files):
         return []
     return ["## Speed (T-6168)",
             f"Your scope touches the hot path: {c.joinmore(hot, 4)}. Time it before and after your change and put both on "
-            "the NUMBERS line (`NUMBERS: <metric>: <before> → <after> (how measured)`, or `NUMBERS: none: <why>`).",
+            "the NUMBERS line (`NUMBERS: <metric>: <before> → <after> (how measured)`, or `NUMBERS: none: <why>`). A hook's "
+            "p50/p95 is `sampo bench hooks --json [--hook NAME] [--runs N]` (T-6181; the guard refuses the bench script itself).",
             "Work that can run off the critical path must: in the background, cached per tree, or bounded by a wall cap. "
             "A slowdown needs a measured cost win and a stated bound, or the review and accept refuse it.", ""]
 

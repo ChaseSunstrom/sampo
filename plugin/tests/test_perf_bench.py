@@ -10,6 +10,27 @@ from helpers import ForemanTestCase
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 
+class LaneHookBench(ForemanTestCase):
+    """T-6181: a builder lane gets hook latency from one sanctioned form. The guard refuses plugin/tests/bench_hooks.py
+    from a lane (the script sets FOREMAN_HOME), so `sampo bench hooks` is the admitted way to measure it."""
+
+    def test_the_bench_verb_names_p50_and_p95_for_each_hook(self):
+        got = self.fm("bench", "hooks", "--json", "--hook", "PreToolUse:Bash", "--runs", "3", timeout=300)
+        rows = json.loads(got.stdout)
+        self.assertTrue(rows, got.stdout)
+        for name, row in rows.items():
+            with self.subTest(hook=name):
+                self.assertIsInstance(row.get("p50"), (int, float))
+                self.assertIsInstance(row.get("p95"), (int, float))
+                self.assertGreaterEqual(row["p95"], row["p50"])
+
+    def test_the_guard_admits_the_sanctioned_form_and_still_refuses_a_real_foreman_home(self):
+        import fmguard as g
+        self.assertEqual(g.state_env_run("sampo bench hooks --json --runs 3", self.repo), [])
+        self.assertEqual(g.state_env_run("FOREMAN_HOME=$HOME/.claude/foreman python3 plugin/tests/bench_hooks.py --runs 3",
+                                         self.repo), ["FOREMAN_HOME"])
+
+
 class Bench(ForemanTestCase):
     def test_a_quick_bench_writes_one_row_with_every_number(self):
         out = os.path.join(self.tmp, "bench.jsonl")

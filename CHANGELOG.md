@@ -10,6 +10,7 @@
 - **Moons at scale.** `sampo moons grow` fills a grid of 10,000 candidate moons, and a cheap-first funnel (dedupe, kill test, tier, novelty) and families cut them down to the few worth a moon page.
 
 ### Everything else
+- sampo bench hooks measures each hook's p50/p95 from a lane; the lane pilot ignores plugin hook processes and waits up to 60 s for other processes to exit before refusing a scratch clear (T-6845).
 - Batch fixes for the Stop drive's wait on a lone subagent, the paused land's refusal, the refusal memory with no code id, the short --audit gate event, and the ancestor exit-code reads (T-6705).
 - Kill sites go through the guarded helper, secrets in ledger and board lines are redacted before they are cut, and the state-write, shadow and map tests pass again (T-7833).
 - FIX: lanes.speed_blocks rule 1 blocks a moved spawn: it counts added child-process lines… (T-8156).

@@ -13158,6 +13158,11 @@ def _build_parser(only=None):
     b.add_argument("--reviewer", metavar="CMD", help="a reviewer that reads the diff on stdin (default: fm-reviewer)")
     b.add_argument("--model", default="sonnet")
     b.add_argument("--seed", type=int, default=0)
+    b = bsp.add_parser("hooks", help="hook latency: p50/p95 ms per hook fixture, timed in a scratch project of its own; the "
+                                     "form a builder lane may run (T-6181)")
+    b.add_argument("--json", action="store_true")
+    b.add_argument("--hook", default=None, help="only the fixtures of this hook (e.g. PreToolUse:Bash or PreToolUse)")
+    b.add_argument("--runs", type=int, default=30, help="runs per fixture (default 30)")
     b = bsp.add_parser("guard", help="mutation-test the guard: which rules no command notices (T-1066)")
     b.add_argument("--json", action="store_true")
     b.add_argument("-p", "--project", default=argparse.SUPPRESS)

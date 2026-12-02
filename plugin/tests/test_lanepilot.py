@@ -2700,7 +2700,8 @@ class ClearTOCTOU(unittest.TestCase):
         clone = os.path.join(self.lane, ".fm-scratch", "clone", ".git")
         os.makedirs(clone)
         proc = self._terminal_holder()
-        why = lanepilot._clear_junk(self.lane)
+        with mock.patch.object(lanepilot, "BUSY_WAIT_S", 1.0):  # T-6324: a live process gets the wait, then refuses
+            why = lanepilot._clear_junk(self.lane)
         self.assertIn(f"pid {proc.pid}", why)
         self.assertIn("process is still running in the lane", why)
         self.assertTrue(os.path.isdir(clone), "the probe repo is kept")
@@ -2713,7 +2714,8 @@ class ClearTOCTOU(unittest.TestCase):
         with open(os.path.join(clone, "config"), "w") as f:
             f.write("[core]\n")
         proc = self._live_holder()
-        why = lanepilot._clear_junk(self.lane)
+        with mock.patch.object(lanepilot, "BUSY_WAIT_S", 1.0):  # T-6324: a live process gets the wait, then refuses
+            why = lanepilot._clear_junk(self.lane)
         self.assertIn(f"pid {proc.pid}", why)
         self.assertIn("process is still running in the lane", why)
         self.assertTrue(os.path.isdir(clone), "the probe repo is kept")
@@ -2968,6 +2970,88 @@ class ClearNested(_ClearLane):
         self.assertEqual(why, "")
         self.assertFalse(os.path.lexists(outer))
         self.assertFalse(os.path.lexists(inner))
+
+
+class LaneBusyHooks(unittest.TestCase):
+    """T-6324: the busy check before a scratch delete. A plugin's hook process (its argv names a script in a hooks/ folder)
+    is ignored; any other process in the lane gets BUSY_WAIT_S to exit, and one still live then stops the round."""
+
+    def setUp(self):
+        self.tmp = os.path.realpath(tempfile.mkdtemp(prefix="busyhooks-"))
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.lane = os.path.join(self.tmp, "lane")
+        os.makedirs(self.lane)
+        subprocess.run(["git", "init", "-q", self.lane], check=True, capture_output=True)
+        clone = os.path.join(self.lane, ".fm-scratch", "clone", ".git")  # a probe repo: the clear has a target, so the busy check runs
+        os.makedirs(clone)
+        with open(os.path.join(clone, "config"), "w") as f:
+            f.write("[core]\n")
+        self.clone = clone
+        hooks = os.path.join(self.tmp, "plugin", "hooks")
+        os.makedirs(hooks)
+        with open(os.path.join(hooks, "hooks.json"), "w") as f:  # a plugin's hook folder names its hooks.json
+            f.write("{}\n")
+        self.hook = os.path.join(hooks, "security_guard.py")
+        with open(self.hook, "w") as f:
+            f.write("import time\ntime.sleep(120)\n")
+
+    def spawn(self, argv):
+        p = subprocess.Popen(argv, cwd=self.lane, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL, start_new_session=True)
+        self.addCleanup(lambda: (p.kill(), p.wait()))
+        return p
+
+    def test_a_plugin_hook_process_alone_does_not_stop_the_clear(self):
+        self.spawn([sys.executable, self.hook])
+        t0 = time.monotonic()
+        self.assertEqual(lanepilot._clear_scratch_repos(self.lane), "")
+        self.assertLess(time.monotonic() - t0, lanepilot.BUSY_WAIT_S / 2, "a hook is ignored, not waited for")
+        self.assertFalse(os.path.exists(self.clone), "the probe repo is cleared")
+
+    def test_a_process_that_exits_within_the_wait_lets_the_clear_go_on(self):
+        self.spawn([sys.executable, "-c", "import time; time.sleep(1)"])
+        with mock.patch.object(lanepilot, "BUSY_WAIT_S", 30.0):
+            self.assertEqual(lanepilot._clear_scratch_repos(self.lane), "")
+        self.assertFalse(os.path.exists(self.clone))
+
+    def test_a_live_builder_process_stops_the_round_after_the_wait(self):
+        builder = self.spawn([sys.executable, "-c", "import time; time.sleep(120)"])
+        with mock.patch.object(lanepilot, "BUSY_WAIT_S", 1.0):
+            why = lanepilot._clear_scratch_repos(self.lane)
+        self.assertIn("a process is still running in the lane", why)
+        self.assertIn(f"pid {builder.pid}", why)
+        self.assertTrue(os.path.isdir(self.clone), "nothing is deleted while a builder runs")
+
+    def test_a_builder_beside_a_hook_still_stops_the_round(self):
+        self.spawn([sys.executable, self.hook])
+        builder = self.spawn([sys.executable, "-c", "import time; time.sleep(120)"])
+        with mock.patch.object(lanepilot, "BUSY_WAIT_S", 1.0):
+            why = lanepilot._clear_scratch_repos(self.lane)
+        self.assertIn(f"pid {builder.pid}", why)
+        self.assertTrue(os.path.isdir(self.clone))
+
+    def test_a_script_under_a_tests_hooks_folder_is_not_a_plugin_hook(self):
+        tool = os.path.join(self.tmp, "plugin", "tests", "hooks", "probe.py")
+        os.makedirs(os.path.dirname(tool))
+        with open(tool, "w") as f:
+            f.write("import time\ntime.sleep(120)\n")
+        builder = self.spawn([sys.executable, tool])
+        with mock.patch.object(lanepilot, "BUSY_WAIT_S", 1.0):
+            why = lanepilot._clear_scratch_repos(self.lane)
+        self.assertIn(f"pid {builder.pid}", why)
+        self.assertTrue(os.path.isdir(self.clone))
+
+    def test_a_git_hook_running_in_the_lane_is_not_a_plugin_hook(self):
+        githooks = os.path.join(self.lane, ".git", "hooks")
+        os.makedirs(githooks)
+        script = os.path.join(githooks, "pre-commit")
+        with open(script, "w") as f:
+            f.write("import time\ntime.sleep(120)\n")
+        builder = self.spawn([sys.executable, script])
+        with mock.patch.object(lanepilot, "BUSY_WAIT_S", 1.0):
+            why = lanepilot._clear_scratch_repos(self.lane)
+        self.assertIn(f"pid {builder.pid}", why)
+        self.assertTrue(os.path.isdir(self.clone))
 
 
 class ScratchRepoNotPlanted(FixSessionCase):

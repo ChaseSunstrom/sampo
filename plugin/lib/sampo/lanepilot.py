@@ -1493,15 +1493,38 @@ def _no_terminals(pids):
     return {pid: (False, same, comm) for pid, (_tty, same, comm) in got.items()}
 
 
+BUSY_WAIT_S = 60.0  # T-6324: how long a live process in the lane may run before the round stops (a short job ends in it)
+
+
+def _hook_process(pid):
+    """T-6324: a plugin's hook process, whatever plugin: its argv names a script in a hooks/ folder. Claude Code runs these
+    short-lived beside any lane's work, so they never hold a lane (_lane_busy)."""
+    try:
+        with open(f"/proc/{pid}/cmdline", "rb") as f:
+            argv = [a.decode("utf-8", "replace") for a in f.read().split(b"\0") if a]
+    except OSError:  # no /proc (macOS): the command line from ps, split on spaces
+        argv = (lanes._tool(["ps", "-o", "args=", "-p", str(pid)], ok=(0, 1)) or "").split()
+    # Only the program or its script argument counts, and the script's folder must be a plugin's hooks folder (it holds a
+    # hooks.json): a git hook under .git/hooks or a tool under some tests/hooks folder is not a plugin's hook.
+    return any(os.path.basename(os.path.dirname(a)) == "hooks"
+               and os.path.isfile(os.path.join(os.path.dirname(a), "hooks.json"))
+               for a in argv[:2])
+
+
 def _lane_busy(lane):
     """T-6227: a process whose working folder is the lane or under it, terminal or not, refuses the scratch-repo delete: it
     is only named (its pid), never ended, and nothing is deleted. The finder is lanes.holders, the one `lane rm` uses, with
     _no_terminals as its facts: this process and its ancestors are skipped, and a pid gone since is not counted. A machine
-    whose process table cannot be read names nothing (as lanes.holders does). Returns '' or why."""
-    held = lanes.holders(lanes.under(lane), facts=_no_terminals)
-    if held:
-        return f"a process is still running in the lane (pid {held[0][0]}): the lane is not cleared"
-    return ""
+    whose process table cannot be read names nothing (as lanes.holders does). T-6324: a plugin's hook process is ignored
+    outright; any other one gets BUSY_WAIT_S to exit (polled), and one still live then refuses. Returns '' or why."""
+    deadline = time.monotonic() + BUSY_WAIT_S
+    while True:
+        live = [pid for pid, _ in lanes.holders(lanes.under(lane), facts=_no_terminals) if not _hook_process(pid)]
+        if not live:
+            return ""
+        if time.monotonic() >= deadline:
+            return f"a process is still running in the lane (pid {live[0]}): the lane is not cleared"
+        _sleep(min(0.5, max(0.0, deadline - time.monotonic())))
 
 
 def _clear_cache(parent, name, rel, tracked, seen):
