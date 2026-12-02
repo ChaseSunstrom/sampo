@@ -21,7 +21,7 @@ import unittest.mock
 from unittest import mock
 
 import test_lane_train as tlt
-from helpers import CALM_HOST, ForemanTestCase, read_text, valid_m_plan
+from helpers import CALM_HOST, PLUGIN, ForemanTestCase, read_text, valid_m_plan
 from test_hooks import HookCase, parse
 
 from sampo import core as c
@@ -7077,7 +7077,13 @@ class MergeTrain(tlt.TrainCase):
         seen = os.path.join(self.tmp, "who")
         tid = self.lane(1, "a.txt", ac=f"ps -o args= -p $PPID > {seen}")
         self.fm("lane", "merge", tid, self.lane(2, "b.txt"))
-        self.assertIn("sampo.train", open(seen).read(), "the criterion's parent is the lane's own check process")
+        # T-5378: the harness rewrites a `-m sampo.train` start to fixtures/train_trusting.py (trusting_children.rewrite),
+        # which runs sampo.train itself, so either spelling is the train's own check process; fm's argv has neither.
+        train_fixture = os.path.join(PLUGIN, "tests", "fixtures", "train_trusting.py")
+        with open(seen) as f:
+            who = f.read()
+        self.assertTrue("sampo.train" in who or train_fixture in who,
+                        "the criterion's parent is the lane's own check process")
 
     def test_no_two_benches_run_at_once_though_checks_do(self):
         from sampo import selfgate
