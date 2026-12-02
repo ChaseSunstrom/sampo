@@ -197,16 +197,13 @@ class PilotCase(ForemanTestCase):
 
 
 class LanePilot(PilotCase):
-    def setUp(self):  # T-9943: the lane's branch is the tip a pilot reads before its verb (lane_tip, T-6966): with none, run fails closed
-        super().setUp()
-        sha = subprocess.run(["git", "-C", self.repo, "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", f"Build it ({TID})"],
-                             check=True, capture_output=True, text=True).stdout.strip()
-        subprocess.run(["git", "-C", self.repo, "branch", f"foreman/{TID}", sha], check=True, capture_output=True)  # one commit past trunk, not merged
-
     # --- the trigger: the hook starts one pilot per return, builders only
 
     def setUp(self):
         super().setUp()
+        # T-6966/T-9943: a run reads the returned lane's tip from its branch and fails closed ('unreadable') without one, so a
+        # returned lane in these tests has its branch at the trunk (the tip the verb's answer is settled at)
+        subprocess.run(["git", "-C", self.repo, "branch", f"foreman/{TID}"], check=True, capture_output=True)
         # T-6966: an unreadable lane tip fails closed (no verb run), and this lane is no branch of this project: the tip
         # is pinned, as RelayCase.pinned() does (these tests check the report, not git; the module run pins its own)
         tip = mock.patch.object(pilotsig, "lane_tip", return_value="c" * 40)
@@ -1943,3 +1940,15 @@ class OutcomeSkillsReached(ForemanTestCase):  # T-8345: the 14-day census's neve
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("sampo audit ready needs a task id", r.stdout + r.stderr)
         self.assertNotIn("invalid choice", r.stdout + r.stderr)
+
+
+class UnreadableTip(PilotCase):  # T-6966: a returned lane with no readable tip fails closed: no verb, no settle, claim released
+    def test_a_returned_lane_with_no_readable_tip_fails_closed_and_runs_no_verb(self):
+        # PilotCase makes no lane branch, so the returned lane's tip is unreadable here
+        self.stub(out='{"tid": "T-0001", "outcome": "queued", "rounds": 2, "why": ""}')
+        self.claim(os.getpid(), served=RETURNED)
+        self.background(on=False)
+        res = pilotsig.run(self.p, TID)
+        self.assertEqual(res["outcome"], "unreadable")
+        self.assertEqual(self.pilot_done(), [], "a run with no readable tip wrote a settle event")
+        self.assertIsNone(self.claimed(), "the claim was not released, so the next tick cannot retry")

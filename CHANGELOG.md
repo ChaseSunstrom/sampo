@@ -10,6 +10,7 @@
 - **Moons at scale.** `sampo moons grow` fills a grid of 10,000 candidate moons, and a cheap-first funnel (dedupe, kill test, tier, novelty) and families cut them down to the few worth a moon page.
 
 ### Everything else
+- A prompt from a lane session or a headless claude -p run (a pilot or a builder's probe) no longer writes a prompt event, steer expansion, or intake note to the main project (T-6828).
 - Lane pilot fix rounds: files a fix session plants under .fm-scratch/ are removed before review, a round held on a busy ledger lock keeps its line in a spool, a refused accept gets a fix round with the refusal as its finding; a reviewer HIGH after 'No issues;' counts; a finished lane held on a blocked base is named in sampo next; the grow lock names its holder and a generation row leaves… (T-8412).
 - The pilot no longer records 'Next: sampo next' as a lane's outcome reason: it names the verb's refusal line, or its exit code when the verb printed only footers (T-8560).
 - A lane parked on another lane's lease is offered to a train again once that lease ends, and no runner worker waits on the lease (T-10000).

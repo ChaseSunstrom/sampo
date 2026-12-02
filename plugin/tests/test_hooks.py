@@ -2918,6 +2918,86 @@ class HeadlessNoIntake(NoTaskGateKit, HookCase):
     def test_a_user_prompt_in_the_main_checkout_still_makes_its_task(self):
         self.assertEqual(len(self.prompted(self.repo)), 1)
 
+    def prompt_events(self, cwd, env=None):
+        """T-5905: the prompt events the main project's ledger keeps for one prompt Sampo sent."""
+        self.fm("init")
+        self.fm("autonomy", "full")
+        self.hook("UserPromptSubmit", {"prompt": "Please keep the parser and the lexer in one module for now.",
+                                       "cwd": cwd}, env=env)
+        return [e for e in self.project_ledger() if e.get("event") == "prompt"]
+
+    def project_ledger(self):
+        path = os.path.join(self.project().dir, "ledger.jsonl")
+        if not os.path.exists(path):
+            return []
+        with open(path) as f:
+            return [json.loads(l) for l in f if l.strip()]
+
+    def test_a_headless_pilot_prompt_writes_no_prompt_event(self):
+        self.assertEqual(self.prompt_events(self.repo, env={c.HEADLESS_ENV: "1"}), [])
+
+    def test_a_lane_worktree_prompt_writes_no_prompt_event(self):
+        lane = os.path.join(self.tmp, "lane-wt-prompt")
+        subprocess.run(["git", "worktree", "add", "-q", "-b", "lane-prompt", lane], cwd=self.repo, check=True)
+        self.assertEqual(self.prompt_events(lane), [])
+
+    def test_a_user_prompt_in_the_main_checkout_writes_a_prompt_event(self):
+        self.assertEqual(len(self.prompt_events(self.repo)), 1)
+
+    def test_a_lane_root_with_its_own_project_folder_is_no_intake(self):
+        """T-6828: find_project gives such a lane root lane None (its own meta.json wins); it is still a lane."""
+        from sampo import hooks
+        self.fm("init")
+        lane = os.path.realpath(os.path.join(self.tmp, "lane-own-meta"))
+        subprocess.run(["git", "worktree", "add", "-q", "-b", "lane-own", lane], cwd=self.repo, check=True)
+        lane_dir = c._project(c.slug_for(lane), lane).dir
+        os.makedirs(lane_dir, exist_ok=True)
+        with open(os.path.join(lane_dir, "meta.json"), "w") as f:
+            json.dump({"slug": c.slug_for(lane)}, f)
+        p = c.find_project(lane)
+        self.assertIsNone(p.lane)
+        self.assertTrue(hooks._not_intake(p))
+        self.assertFalse(hooks._not_intake(c.find_project(self.repo)))
+
+    def steer_spawns(self, cwd, env=None):
+        """T-5905: the `fm exam steer expand` processes one prompt starts. Popen is wrapped, not mocked: the hook runs for real."""
+        from sampo import hooks
+        self.fm("init")
+        self.fm("autonomy", "full")
+        real = subprocess.Popen
+        spawned = []
+
+        def popen(args, *a, **kw):
+            if "steer" in args:
+                spawned.append(list(args))
+            return real(args, *a, **kw)
+        with mock.patch.object(subprocess, "Popen", side_effect=popen), mock.patch.dict(os.environ, env or {}):
+            os.environ.pop("FOREMAN_NO_BACKGROUND", None)  # the harness sets it; the expansion is what is under test
+            hooks.user_prompt_submit({"prompt": "Always keep the parser and the lexer in one module for the rest of this work.",
+                                      "cwd": cwd, "session_id": "steer-probe"})
+        return spawned
+
+    def test_a_headless_pilot_prompt_starts_no_steer_expansion(self):
+        self.assertEqual(self.steer_spawns(self.repo, env={c.HEADLESS_ENV: "1"}), [])
+
+    def test_a_lane_worktree_prompt_starts_no_steer_expansion(self):
+        lane = os.path.join(self.tmp, "lane-wt-steer")
+        subprocess.run(["git", "worktree", "add", "-q", "-b", "lane-steer", lane], cwd=self.repo, check=True)
+        self.assertEqual(self.steer_spawns(lane), [])
+
+    def test_a_user_prompt_in_the_main_checkout_starts_its_steer_expansion(self):
+        self.assertEqual(len(self.steer_spawns(self.repo)), 1)
+
+    @unittest.skipUnless(hasattr(os, "mkfifo"), "needs a FIFO")
+    def test_a_fifo_named_dot_git_at_a_root_is_never_opened(self):
+        """T-6828 review: a FIFO `.git` is no linked worktree's file; its open() would block the prompt that asks."""
+        root = os.path.join(self.tmp, "fifo-root")
+        os.makedirs(root)
+        os.mkfifo(os.path.join(root, ".git"))
+        with mock.patch("builtins.open", side_effect=AssertionError("a FIFO was opened")):
+            self.assertIsNone(c._gitfile_main(root))
+
+
 
 class NoTaskGateKinds(NoTaskGateKit, HookCase):
     def test_a_security_request_gets_an_m_task_that_passes_the_plan_gate(self):
@@ -10220,3 +10300,29 @@ class CardsLine(HookCase):  # T-5611: a session's and a subagent's start name th
         self.assertNotIn("new in your deck", sub[0], "a subagent's start never spends the tail")
         sess = self.cards_lines(self.hook("SessionStart", {"source": "startup"}, env=env))
         self.assertIn("new in your deck: whisper-text", sess[0], "the session still gets the tail after it")
+
+
+class HeadlessProbeIntake(NoTaskGateKit, HookCase):
+    """T-6213: a headless `claude -p` run's prompt (a pilot's, or a builder's probe in a lane cwd) is not intake: its words
+    make no task, no intake note and no work-request nudge in the hook context (T-5889's probe prompt became T-5892)."""
+
+    PROBE = "FIX: Write scratch probe file a.txt"
+
+    def context(self, cwd, env=None):
+        self.fm("init")
+        self.fm("autonomy", "full")
+        return self.ctx_of(self.hook("UserPromptSubmit", {"prompt": self.PROBE, "cwd": cwd}, env=env))
+
+    def test_a_headless_probe_gets_no_intake_note(self):
+        self.assertNotIn("intake item", self.context(self.repo, env={c.HEADLESS_ENV: "1"}))
+
+    def test_a_headless_probe_gets_no_work_request_nudge(self):
+        self.assertNotIn("Work request", self.context(self.repo, env={c.HEADLESS_ENV: "1"}))
+
+    def test_a_lane_worktree_probe_gets_no_intake_note(self):
+        lane = os.path.join(self.tmp, "lane-wt-probe")
+        subprocess.run(["git", "worktree", "add", "-q", "-b", "lane-probe", lane], cwd=self.repo, check=True)
+        self.assertNotIn("intake item", self.context(lane))
+
+    def test_a_user_prompt_in_the_main_checkout_still_gets_its_intake_note(self):
+        self.assertIn("intake item", self.context(self.repo))

@@ -4130,7 +4130,10 @@ def _gitfile_main(lane):
     """The main checkout a linked worktree's `.git` file points at (gitdir: <main>/.git/worktrees/<name>), read with no git
     process, or None."""
     try:
-        with open(os.path.join(lane, ".git"), encoding="utf-8") as f:
+        path = os.path.join(lane, ".git")
+        if not os.path.isfile(path):  # T-6828 review: a FIFO here would block open() and so the prompt that asks
+            return None
+        with open(path, encoding="utf-8") as f:
             line = f.readline().strip()
         if not line.startswith("gitdir:"):
             return None

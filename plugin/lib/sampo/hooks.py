@@ -1683,7 +1683,10 @@ def _not_intake(p):
     """T-5898: a prompt Sampo sent, not one the user typed: the lane pilot's headless claude -p (HEADLESS_ENV) or a
     session whose cwd is a lane worktree (a builder's probe). Its words are the lane's work, never intake for the main
     project: no task is made from them (T-5889's probe prompt became T-5892, source user, active)."""
-    return c.headless_pilot() or bool(getattr(p, "lane", None))
+    # T-6828: find_project gives lane None to a lane root whose own project folder has a meta.json, so the root's
+    # `.git` file (a linked worktree's) is asked too; no git process, and a main checkout's `.git` folder says no.
+    root = getattr(p, "root", None)
+    return c.headless_pilot() or bool(getattr(p, "lane", None)) or bool(root and c._gitfile_main(root))
 
 
 def _first_brief(p, sid, transcript=None):
@@ -3616,7 +3619,9 @@ def user_prompt_submit(pl):
         program, claude = True, None
     logged, walked = False, {}  # walked: _not_the_users' answer, once per call
     try:  # T-0957: the user's words, for reflection and the court; redacted, capped, never in a sensitive project
-        if not c.read_meta(p).get("sensitive"):
+        # T-5905: a prompt Sampo sent (a lane session, a headless pilot run) is not the user's words: no prompt event, and
+        # so no steer expansion below (it keys on `logged`), the same as no intake (T-5898)
+        if not c.read_meta(p).get("sensitive") and not _not_intake(p):
             logged = True
             # T-4845 review: a prompt a program sent (claude -p, a stream, the SDK, fm run's drive, a worker) is words a
             # session chose, which a steer must never quote as the user's: left unsigned. A Claude Code the chain can't
@@ -3633,7 +3638,7 @@ def user_prompt_submit(pl):
             stored = said[:2000]
             # (the flag is written, True or False, on every prompt: the MAC covers it, and a quote is trusted only with False.
             # False on a prompt that reads as no ask means "not checked": no quote can be made of it)
-            sent = {"headless": bool(_headless() or p.lane or (
+            sent = {"headless": bool(_headless() or (
                 _could_be_quoted(text, stored) and _not_the_users(pl, hc, program, walked)))}
             data = {"text": stored, "mode": pl.get("permission_mode"), **sent}
             if len(said) > 2000:  # T-4845 review: the whole text's digest, signed, so a transcript read can be checked
@@ -3715,7 +3720,7 @@ def user_prompt_submit(pl):
             parts += [x for x in [saway.returned(p)] if x]
         except Exception:
             log_error("UserPromptSubmit", _tb())
-    if r.items:
+    if r.items and not _not_intake(p):  # T-6213: a headless run's or a lane's prompt is no intake: no note for it
         tags = ", ".join(i.type + ("!" if i.urgent else "") + ("?" if i.explore else "") for i in r.items)
         n = len(r.items)
         parts.append(f"{n} intake item{'s' if n > 1 else ''} ({tags})"  # T-2847: the cut that pays for sampo's +9 chars
@@ -3757,7 +3762,7 @@ def user_prompt_submit(pl):
     if c.is_sweep(text):
         parts.append("Repo-wide cleanup: tier L, playbook clean/repo-sweep.md (every area checked by a stated method; "
                      "a tool finding nothing isn't done)")
-    if not r.items and not r.overrides and c.is_work_request(text):  # T-0364: a one-liner brief skipped the thinking
+    if not r.items and not r.overrides and not _not_intake(p) and c.is_work_request(text):  # T-0364: a one-liner brief skipped the thinking (T-6213: not a headless run's)
         parts.append("Work request: classify it (type and tier) on your first line; S → sampo task new … --focus; "
                      "M/L → plan before any edit (/sampo:intake §2: every capability and approach, then choose)")
     try:  # T-0977: the stack cards the request names, once per session each; nothing loads until one is read
