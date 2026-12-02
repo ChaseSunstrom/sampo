@@ -5938,6 +5938,9 @@ def _list(v, allowed):
 
 def cmd_exam(args):
     from sampo import cli
+    if args.action == "hard":  # T-5054: the hard tier's packs are machine-local: no project is read or made
+        from sampo import examhard
+        return examhard.cmd(args)
     p = cli.resolve(args)
     action = args.action or "status"
     try:

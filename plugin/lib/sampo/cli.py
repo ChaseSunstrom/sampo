@@ -13686,8 +13686,11 @@ def _build_parser(only=None):
                    "(exit 1), green is fixed (exit 0), a missing saved test can't be re-checked (exit 1)")
     s = add("exam", lazy("sampo.louhi", "cmd_exam"), tier=("Finding your way", 456), help="a seeded exam of throwaway repos in six "
             "languages with planted defects and hidden keys; agents answer, scores go to the Genesis exam.jsonl (T-2079)")
-    s.add_argument("action", nargs="?", choices=("status", "gen", "run", "grade", "check", "scorecard", "long", "runs", "steer", "models", "taxonomy", "loop", "gap"),
-                   help="gap [RUN] [--ref [--sonnet]] [--trend]: each local profile's held-out pass rate beside a Claude reference "
+    s.add_argument("action", nargs="?", choices=("status", "gen", "run", "grade", "check", "scorecard", "long", "runs", "steer", "models", "taxonomy", "loop", "gap", "hard"),
+                   help="hard status | check [PACK]: the hard tier's packs in machine-local state; check admits a pack only when its "
+                        "start tree fails every fix check, its reference passes each check 3 times, doing nothing scores zero and "
+                        "the start tree holds no hidden file; each refusal names its check, exit 1 unless admitted (T-5054); "
+                        "gap [RUN] [--ref [--sonnet]] [--trend]: each local profile's held-out pass rate beside a Claude reference "
                         "arm's on the same run (--ref runs or reuses it, Haiku, Sonnet with --sonnet; reused within 7 days), rows "
                         "saved with the git revision; --trend: the last 14 runs per profile with the commits between and the "
                         "paired credit (T-3930); loop --run RUN [--model PROFILE] [--rounds N]: each round answers the next unseen holdout scenarios on the "
