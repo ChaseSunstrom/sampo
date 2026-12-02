@@ -1291,11 +1291,28 @@ def _turns(files):
     return [f for _, _, f in sorted(out)]
 
 
-def _replan_due(gapped, every, now):
+def _replan_due(gapped, every, now, scoped_at_gap=()):
     """T-7148: the tasks whose planning gap is over, {id}: planned again once the brief has a scope (set by hand or by
-    another pass) or PLAN_RETRY seconds after the gap, so one bad pass no longer holds a task out of a day-long run."""
-    scoped = {b.id for b in every if b.meta.get("scope")}
+    another pass) or PLAN_RETRY seconds after the gap, so one bad pass no longer holds a task out of a day-long run.
+    T-9691: a head already scoped when a lane gap held it (scoped_at_gap) has no new scope to wait for: PLAN_RETRY only."""
+    scoped = {b.id for b in every if b.meta.get("scope")} - set(scoped_at_gap)
     return {tid for tid, t in gapped.items() if tid in scoped or now - t >= PLAN_RETRY}
+
+
+def _lane_gap_admitted(p, b, autonomy):
+    """T-9691: a scoped planned task a planning call may take again: its lane gaps are all cold rival reads, or a fill
+    holds every one of them (_fill_entry). An approval or Undo gap is never admitted: a model does not settle it."""
+    gaps = _lane_gaps(p, b, autonomy)
+    return bool(gaps) and (all(c.gap_field(g) == "rival" for g in gaps) or _fill_entry(p, b, autonomy) is not None)
+
+
+def _skip_reason(gap, held):
+    """T-9691: the text a skipped head's line names: the planning pass's gap, else the lane gap a lane start refuses
+    (held: _lane_gaps), else the default. The default alone said nothing a person could act on."""
+    if gap or not held:
+        return gap or "needs S/M, planned, a scope, nothing pending"
+    more = f" (and {len(held) - 1} more)" if len(held) > 1 else ""
+    return c.gap_line(held[0]) + more
 
 
 def _plan_prompt(heads, tracked, forms=""):
@@ -1654,17 +1671,19 @@ def _plan_group(p, head, every, skip, k):
         if len(group) >= cap:
             break
         if (b.id != hid and b.id not in skip and b.tier in LANE_TIERS and b.status == "planned"
-                and not b.meta.get("scope") and not c.waits_on_user(b, pending, autonomy, p.root)
+                and (not b.meta.get("scope") or _lane_gap_admitted(p, b, autonomy))  # T-9691: a scoped one a fill holds
+                and not c.waits_on_user(b, pending, autonomy, p.root)
                 and not c.open_deps(b, by_id)):  # T-8848
             group.append(b)
     return group
 
 
-def _plan_backlog(p, every, avoid, planned, skip, gapped, note, ask=None):
+def _plan_backlog(p, every, avoid, planned, skip, gapped, note, ask=None, scoped_at_gap=None):
     """T-7119: a free slot no head fills (the head is scoped but file-blocked, or there is none) gets one planning call for
-    the next queued unscoped S/M/L tasks: up to PLAN_MANY_MAX, with _plan_group's filters, never one planned this run or
+    the next queued S/M/L tasks: up to PLAN_MANY_MAX, with _plan_group's filters, never one planned this run or
     held in `avoid`. T-8108: the call takes a full group whatever the free slots, so the next free slots start on
     planned tasks rather than wait a tick for each plan. A member the pass could not scope waits PLAN_RETRY, as a head would.
+    T-9691: a scoped member a lane gap holds joins scoped_at_gap (the run's set), so PLAN_RETRY applies to it too.
     Returns the briefs this pass scoped, as they are on disk now, in queue order."""
     group = _plan_group(p, None, every, avoid | planned, PLAN_MANY_MAX)
     if not group:
@@ -1679,6 +1698,8 @@ def _plan_backlog(p, every, avoid, planned, skip, gapped, note, ask=None):
         if gap:
             skip.add(b.id)
             gapped[b.id] = time.monotonic()
+            if scoped_at_gap is not None and b.meta.get("scope"):  # T-9691: scoped before the gap: PLAN_RETRY, no shortcut
+                scoped_at_gap.add(b.id)
             print(f"{gap}; {note}", flush=True)
     scoped = [c.find_brief(p, b.id) or b for b in group if b.id in gaps and not gaps[b.id]]
     print(f"fm run: planning pass scoped {len(scoped)} of {len(group)} queued task(s)", flush=True)
@@ -2545,6 +2566,7 @@ def _run_pool(p, args, models, log, skip, told, fit, n, left, fails=0):
     busy_starts = {}  # T-7244: task -> its lane starts this run that timed out or met a busy lock
     phases, first_seen, planned = {}, {}, set()  # T-6434: each lane's phase seconds; T-6426: heads planned this run
     gapped = {}  # T-7148: {task id: when the planning pass left it unscoped}; _replan_due frees it again
+    scoped_at_gap = set()  # T-9691: gapped heads that already had a scope when a lane gap held them (PLAN_RETRY, no shortcut)
     retry_note = f"planned again in {PLAN_RETRY // 60} min, or once it has a scope"
     slot_s = idle_s = 0.0  # T-6434: the pool's slot seconds, and those no lane held
     yielded = set()  # T-7190: heads this pick passed over (no lane takes them yet), so the next head gets the slot
@@ -2565,6 +2587,7 @@ def _run_pool(p, args, models, log, skip, told, fit, n, left, fails=0):
         cur.update(hand.get(key) or ())
     busy_starts.update(hand.get("busy_starts") or {})
     gapped.update(hand.get("gapped") or {})
+    scoped_at_gap.update(hand.get("scoped_at_gap") or ())
     for h in hand.get("live") or []:
         try:  # the lane output the last image wrote to; the sessions this image starts must not inherit it
             os.set_inheritable(h["out"], False)
@@ -2647,8 +2670,9 @@ def _run_pool(p, args, models, log, skip, told, fit, n, left, fails=0):
                 every = c.load_briefs(p)
                 unlanded &= _still_unlanded(p, every, unlanded)  # T-8029: a lane the land took releases its dependents
                 unmerged = {b.id for b in running} | unlanded  # "done" is not landed: its dependents start on a stale base
-                for tid in _replan_due(gapped, every, time.monotonic()):  # T-7148: a planning gap is not the whole run
+                for tid in _replan_due(gapped, every, time.monotonic(), scoped_at_gap):  # T-7148: a planning gap is not the whole run
                     gapped.pop(tid, None)
+                    scoped_at_gap.discard(tid)
                     skip.discard(tid)
                     planned.discard(tid)
                 waiting = {b.id for b in every if unmerged & set(c._deps(b))}  # kept, not merged: held while it waits
@@ -2672,6 +2696,8 @@ def _run_pool(p, args, models, log, skip, told, fit, n, left, fails=0):
                         if gaps.get(b.id):
                             skip.add(b.id)
                             gapped[b.id] = time.monotonic()
+                            if b.meta.get("scope"):  # T-9691: scoped before the gap: PLAN_RETRY, no shortcut
+                                scoped_at_gap.add(b.id)
                             print(f"{gaps[b.id]}; {retry_note}", flush=True)
                     if len(group) > 1:
                         scoped = sum(1 for b in group if not gaps.get(b.id))
@@ -2690,10 +2716,16 @@ def _run_pool(p, args, models, log, skip, told, fit, n, left, fails=0):
                     # T-6409: a head no lane will ever take (no scope, L, held): beside serve there is no main-checkout
                     # session for it, so skip it and pick again, or the pool returns and is called for it forever
                     skip.add(head.id)
+                    held = _lane_gaps(p, head, c.effective_autonomy(p))  # T-9691: the gap a lane start refuses, named
+                    note = retry_note
                     if not head.meta.get("scope"):  # T-7148: one a scope would let in is tried again once it has one
                         gapped.setdefault(head.id, time.monotonic())
-                    print(f"{head.id}: no lane can take it ({gap or 'needs S/M, planned, a scope, nothing pending'}); "
-                          + (retry_note if head.id in gapped else "skipped this run"), flush=True)
+                    elif held:  # T-9691: a scoped head a lane gap holds is planned again after PLAN_RETRY, not skipped for the run
+                        gapped.setdefault(head.id, time.monotonic())
+                        scoped_at_gap.add(head.id)
+                        note = f"planned again in {PLAN_RETRY // 60} min"
+                    print(f"{head.id}: no lane can take it ({_skip_reason(gap, held)}); "
+                          + (note if head.id in gapped else "skipped this run"), flush=True)
                     continue
                 if (room > 0 and head and not batch and len(yielded) < PICK_SCAN_MAX
                         and not _file_blocked(p, head, running, every)):
@@ -2709,7 +2741,7 @@ def _run_pool(p, args, models, log, skip, told, fit, n, left, fails=0):
                         print(f"fm run: {head.id} can't start yet; starting {len(batch)} free task(s) past it: "
                               f"{', '.join(b.id for b in batch)}", flush=True)
                 if room > 0 and not batch and not deferred:  # T-7119: a free slot no head fills: the backlog is planned, then started; T-6442: never ahead of a busy resume
-                    for b in _plan_backlog(p, every, avoid, planned, skip, gapped, retry_note):
+                    for b in _plan_backlog(p, every, avoid, planned, skip, gapped, retry_note, scoped_at_gap=scoped_at_gap):
                         batch = _batch(p, b, avoid, room, running)
                         if batch:
                             break
@@ -2736,7 +2768,8 @@ def _run_pool(p, args, models, log, skip, told, fit, n, left, fails=0):
             if draining and not merging and not any(f.done() for f in live):
                 carried = {"limited": limited, "unlanded": sorted(unlanded), "resumed": sorted(resumed),
                            "planned": sorted(planned), "yielded": sorted(yielded), "busy_starts": busy_starts,
-                           "gapped": gapped, "to_merge": [{"tid": b.id, "path": path} for b, path in to_merge]}
+                           "gapped": gapped, "scoped_at_gap": sorted(scoped_at_gap),
+                           "to_merge": [{"tid": b.id, "path": path} for b, path in to_merge]}
                 if not _hand_over(p, args, live, skip, told, fails, base + finished, extra=carried):
                     retry_at, draining = time.monotonic() + CODE_CHECK_S, False  # refused: the next pass lands the carried merges here
                     continue  # the next round starts the work this one held back (draining is off for CODE_CHECK_S)

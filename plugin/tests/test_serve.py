@@ -3865,6 +3865,88 @@ class ColdRead(RunCase):  # T-9262: a planned head whose only gap is a cold riva
                          "the next pass starts the cold-only heads' reads, not the written heads' again")
 
 
+class ScopedGapRetry(RunCase):  # T-9691: a scoped planned head held by a lane gap waits PLAN_RETRY, never the whole run
+    def task(self, title, approach=True, tier="M", scope="x.py"):
+        from helpers import valid_m_plan
+        interpretation, plan = valid_m_plan()
+        args = ["task", "new", title, "--type", "FEATURE", "--tier", tier, "--interpretation", interpretation,
+                "--ac", "works :: true", "--step", "fix it", "--scope", scope, "--json"]
+        if approach:
+            args += ["--approach", plan]
+        return json.loads(self.fm(*args).stdout)["id"]
+
+    def test_a_scoped_head_held_by_a_lane_gap_names_its_gap_and_is_planned_again_after_PLAN_RETRY(self):
+        gappy = self.task("Scoped gap", approach=False)  # scoped, with an Approach gap the fill pass may write
+        self.fm("serve", env=self.env())
+        self.stub("claude", self.finisher)
+        out = self.run_fm(check=False).stdout
+        lines = [l for l in out.splitlines() if l.startswith(f"{gappy}: no lane can take it")]
+        self.assertEqual(len(lines), 1, out)
+        self.assertIn("Approach", lines[0], "the pool line names the gap the lane start refuses, not a default")
+        self.assertNotIn("needs S/M", lines[0])
+        self.assertIn("planned again in", lines[0], "held as a gap that is tried again, not skipped for the whole run")
+
+    def test_replan_due_a_scoped_head_held_by_a_lane_gap_waits_PLAN_RETRY_and_is_due_after_it(self):
+        from types import SimpleNamespace as NS
+        every = [NS(id="T-1", meta={"scope": ["x.py"]}), NS(id="T-2", meta={"scope": ["y.py"]})]
+        gapped = {"T-1": 100.0, "T-2": 100.0}
+        self.assertEqual(sserve._replan_due(gapped, every, 101.0, {"T-1"}), {"T-2"},
+                         "T-2 was scoped after its gap (T-7148): due at once; T-1 was scoped at its gap: it waits")
+        self.assertEqual(sserve._replan_due(gapped, every, 100.0 + sserve.PLAN_RETRY - 1, {"T-1"}), {"T-2"})
+        self.assertEqual(sserve._replan_due(gapped, every, 100.0 + sserve.PLAN_RETRY, {"T-1"}), {"T-1", "T-2"})
+
+    def test_replan_due_a_task_scoped_after_its_gap_is_still_due_at_once(self):  # T-7148's shortcut, kept
+        from types import SimpleNamespace as NS
+        every = [NS(id="T-3", meta={"scope": ["z.py"]})]
+        self.assertEqual(sserve._replan_due({"T-3": 100.0}, every, 101.0), {"T-3"})
+        self.assertEqual(sserve._replan_due({"T-3": 100.0}, every, 101.0, set()), {"T-3"})
+
+    def test_skip_reason_names_the_lane_gap_when_the_planning_pass_left_no_gap(self):
+        # T-9691: a cold rival read the planning pass left is the gap, not the default 'needs S/M' line
+        held = ["a cold rival read: the lane start reads the task's lines in the background"]
+        self.assertIn("cold rival read", sserve._skip_reason("", held))
+        self.assertEqual(sserve._skip_reason("T-1: plan gap: Approach", held), "T-1: plan gap: Approach",
+                         "a gap the pass names stands as it is")
+        self.assertIn("needs S/M", sserve._skip_reason("", []), "no lane gap: the default line")
+        self.assertIn("(and 1 more)", sserve._skip_reason("", held + ["an approval: the user's yes"]),
+                      "every held gap is counted, not only the first")
+
+    def test_the_backlog_pass_holds_a_scoped_member_a_lane_gap_holds_for_PLAN_RETRY_not_the_next_wake(self):
+        # T-9691 review (HIGH): a scoped member the backlog's fill cannot write was due at once through _replan_due
+        fillable = self.task("Scoped backlog", approach=False)
+        p = c.find_project(self.repo)
+        every = c.load_briefs(p)
+        gapped, scoped, planned, skip = {}, set(), set(), set()
+        sserve._plan_backlog(p, every, set(), planned, skip, gapped, "planned again", ask=lambda pr: "{}",
+                             scoped_at_gap=scoped)
+        self.assertEqual(set(gapped), {fillable}, "the member the pass could not write is gapped")
+        self.assertEqual(scoped, {fillable}, "and it had a scope before its gap: no shortcut")
+        t0 = gapped[fillable]
+        self.assertEqual(sserve._replan_due(gapped, every, t0 + 1, scoped), set(), "not replanned on the next wake")
+        self.assertEqual(sserve._replan_due(gapped, every, t0 + sserve.PLAN_RETRY, scoped), {fillable})
+
+    def test_plan_group_admits_a_scoped_task_a_fill_holds_or_only_a_cold_read_holds_and_refuses_an_approval(self):
+        from unittest import mock
+        fillable = self.task("Scoped fillable", approach=False)  # its Approach gap is one the fill pass writes
+        cold = self.task("Scoped cold read")  # its only gap is the cold rival read (mocked below)
+        approval = self.task("Scoped approval", tier="L")  # an L plan's approval: the user's, never a fill's
+        free = self.task("Scoped free")  # scoped, nothing held
+        real = sserve._lane_gaps
+
+        def gaps(p, b, autonomy):
+            if b.id == cold:
+                return ["a cold rival read: the lane start reads the task's lines in the background"]
+            return real(p, b, autonomy)
+        p = c.find_project(self.repo)
+        every = c.load_briefs(p)
+        with mock.patch.object(sserve, "_lane_gaps", side_effect=gaps):
+            group = {b.id for b in sserve._plan_group(p, None, every, set(), 16)}
+        self.assertIn(fillable, group, "a scoped task whose gap a fill holds joins the planning call")
+        self.assertIn(cold, group, "a scoped task whose only gap is the cold rival read joins it too")
+        self.assertNotIn(approval, group, "an approval gap is refused: a model never settles it")
+        self.assertNotIn(free, group, "a scoped task with no gap is not planned again")
+
+
 class OneWorkerPerLane(LaneResume):  # T-9797: two open tasks kept in one lane path never get a worker there at once
     """T-5379, T-7852 and T-7914 were kept in one worktree (run_kept on each) and resumed there together on 2026-12-01: the
     pool deduped the resumes by task id, so three sessions raced on one index, its commits and the pilot's fix rounds."""
