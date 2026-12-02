@@ -350,7 +350,7 @@ def sweep(p, days=3):
     since = (c.clock() - timedelta(days=days)).strftime("%Y-%m-%dT00:00:00Z")
     seen = {(e.get("data") or {}).get("text") for e in c.ledger_events(p, ["miss", "miss_checked"], since=since)}
     n = 0
-    for e in c.ledger_events(p, ["prompt"], since=since):
+    for e in c.ledger_events(p, ["prompt"], since=since):  # T-4979: miss counts are statistics, never a grant
         text = c.fit(c.redact(c.plain((e.get("data") or {}).get("text") or "")), MAX_TEXT)
         if text in seen or classify(text) or not _SWEEPABLE.search(text) or _THANKS.match(text):
             continue

@@ -17,7 +17,6 @@ _WORD = c.lazy(r"[a-z][a-z0-9_]{2,}")
 _STOP = set("""the and for with that this from into when then than are was were not but all any can its has have had
 will would should could also only just more most each other such via per new use using used make made add adds added
 fix fixes fixed task tasks brief step steps done test tests run runs work does doing foreman none""".split())
-_ROW = c.lazy(r"^\|\s*(\d{4}-\d{2}-\d{2})\s*\|\s*(.+?)\s*\|\s*(.*?)\s*\|")
 MAX_READ = 20_000  # chars of a research note that count
 INDEX_MAX, HITS_MAX = 20_000_000, 50  # fm recall --ask: characters indexed per question, answers shown (T-0728)
 LINE, TOTAL, HITS = 170, 800, 4
@@ -152,15 +151,8 @@ def _brief_doc(e, skip, retired):
 def _documents(p, skip=None):
     """(kind, label, text, tier or None, extra) for everything else recall can point to (briefs: _brief_docs); extra has
     the age in days."""
-    try:
-        with open(os.path.join(p.dir, "decisions.md"), encoding="utf-8", errors="replace") as f:
-            for line in f:
-                m = _ROW.match(line)
-                if m and m.group(1) != "Date":
-                    yield ("decision", f"decision {m.group(1)}: {m.group(2)}", f"{m.group(2)} {m.group(3)}", None,
-                           {"age": _age(m.group(1))})
-    except OSError:
-        pass
+    for date, decision, why in c.passage_decisions(p):  # T-4845: a steer verified_steers refuses is no passage
+        yield ("decision", f"decision {date}: {decision}", f"{decision} {why}", None, {"age": _age(date)})
     for r in c.tail_jsonl(os.path.join(p.dir, "surprises.jsonl"), 500):  # T-0253: where the model was wrong
         text = c.plain(str(r.get("text") or ""))
         yield "surprise", f"surprise {str(r.get('at') or '')[:10]} ({r.get('task') or '-'}): {c.fit(text, 200)}", text, \
@@ -1576,15 +1568,8 @@ def _passages(p):
             if text:
                 yield (f"ledger {e.get('event')} {str(e.get('ts') or '')[:10]}", [e["task"]] if e.get("task") else [],
                        text)
-    try:
-        with open(os.path.join(p.dir, "decisions.md"), encoding="utf-8", errors="replace") as f:
-            for line in f:
-                m = _ROW.match(line)
-                if m and m.group(1) != "Date":
-                    yield (f"decision {m.group(1)}", [decided[m.group(2)]] if m.group(2) in decided else [],
-                           f"{m.group(2)} {m.group(3)}")
-    except OSError:
-        pass
+    for date, decision, why in c.passage_decisions(p):  # T-4845: a steer verified_steers refuses is no passage
+        yield (f"decision {date}", [decided[decision]] if decision in decided else [], f"{decision} {why}")
     folder = os.path.join(p.dir, "research")
     try:
         names = sorted(n for n in os.listdir(folder) if n.endswith(".md"))

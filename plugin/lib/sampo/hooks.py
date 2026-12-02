@@ -3517,11 +3517,12 @@ def _not_the_users(pl, hc, program, memo=None):
 
 def _could_be_quoted(*texts):
     """T-5938 review: whether any of these words (the prompt as typed, and as the ledger keeps it) read as an ask of a
-    guarded verb: the only prompts whose `headless` flag matters (a quote is found through userwords.find of the stored
-    text), so every other prompt skips the process walk. Fails closed: an error reads as an ask."""
+    guarded verb (userwords.find) or as a steer the expansion takes (steer.steer_shaped, T-4845 f-867a8f5d: a nested
+    claude's standing rule is no quote of the user's): the only prompts whose `headless` flag matters, so every other
+    prompt skips the process walk. Fails closed: an error reads as an ask."""
     try:
-        from sampo import userwords
-        return any(userwords.find(t) for t in texts)
+        from sampo import steer, userwords
+        return any(userwords.find(t) or steer.steer_shaped(t) for t in texts)
     except Exception:
         log_error("UserPromptSubmit", _tb())
         return True
@@ -3617,18 +3618,27 @@ def user_prompt_submit(pl):
     try:  # T-0957: the user's words, for reflection and the court; redacted, capped, never in a sensitive project
         if not c.read_meta(p).get("sensitive"):
             logged = True
-            seal, why = c.prompt_sealer()  # T-4844: the key is read before the ledger lock; signed here and nowhere else
+            # T-4845 review: a prompt a program sent (claude -p, a stream, the SDK, fm run's drive, a worker) is words a
+            # session chose, which a steer must never quote as the user's: left unsigned. A Claude Code the chain can't
+            # find (hc None) stays signed as before: a misread chain must not silently void every steer
+            person = not (_headless() or os.environ.get("FOREMAN_WORKER_OF") or (hc and _sent_by_program(hc)))
+            seal, why = c.prompt_sealer() if person else (None, "")  # T-4844: the key is read before the ledger lock
             if why:  # an unusable key leaves the event unmarked: say why, once a minute, for what refuses an unmarked one
                 log_error("UserPromptSubmit", why)
             # T-5938: a prompt _user_grants would refuse is no quote of the user's: flagged, under the MAC. Only a prompt
-            # that reads as an ask needs it, as typed or as the ledger keeps it (redact(plain_lines(text)) can read as an
-            # ask the raw text never matched): the rest skip the process walk; _not_the_users fails closed
-            stored = c.redact(c.plain_lines(text))[:2000]
+            # that reads as an ask, or as a steer (T-4845 f-867a8f5d), needs it, as typed or as the ledger keeps it
+            # (redact(plain_lines(text)) can read as an ask the raw text never matched): the rest skip the process walk;
+            # _not_the_users fails closed
+            said = c.redact(c.plain_lines(text))
+            stored = said[:2000]
             # (the flag is written, True or False, on every prompt: the MAC covers it, and a quote is trusted only with False.
             # False on a prompt that reads as no ask means "not checked": no quote can be made of it)
             sent = {"headless": bool(_headless() or p.lane or (
                 _could_be_quoted(text, stored) and _not_the_users(pl, hc, program, walked)))}
-            c.log_event(p, "prompt", data={"text": stored, "mode": pl.get("permission_mode"), **sent}, session=sid, seal=seal)
+            data = {"text": stored, "mode": pl.get("permission_mode"), **sent}
+            if len(said) > 2000:  # T-4845 review: the whole text's digest, signed, so a transcript read can be checked
+                data["whole"] = c.hashlib.sha256(said.encode()).hexdigest()
+            c.log_event(p, "prompt", data=data, session=sid, seal=seal)
     except Exception:
         log_error("UserPromptSubmit", _tb())
     if logged and not r.overrides:  # T-3126: a message that points something out is a miss, filed with its class

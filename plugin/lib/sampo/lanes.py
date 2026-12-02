@@ -5447,10 +5447,9 @@ STANDING = ("- models advise, proof decides: no model gates a close or a merge",
 
 
 def standing_decisions(p, top=8):
-    """T-2992: [(date, text)] for the newest decisions whose text says "standing" and no later row settled."""
-    rows = c._decision_rows(p)
-    return [(d, c.fit(" ".join(c.plain(t).split()), 240)) for i, (d, _, t) in enumerate(rows)
-            if re.search(r"\bstanding\b", t, re.I) and not c._settled(rows, i)][-top:]
+    """T-2992: [(date, text)] for the newest decisions whose text says "standing" and no later row settled (core's:
+    T-4845, a steer verified_steers refuses is none, and a verified one reads as its quoted words)."""
+    return c.standing_decisions(p, top)
 
 
 # T-5723: the classes a reviewer's finding falls in, asked of the local model once per finding (never a keyword table:

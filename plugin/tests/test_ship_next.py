@@ -26,7 +26,8 @@ class ShipNext(ForemanTestCase):
         sh(self.repo, "commit", "-qm", "add " + name)
 
     def grant(self):
-        self.fm("decide", "push to main whenever work waits", "--cites", "user steer: you may push to main")
+        self.fm("decide", "push to main whenever work waits", "--cites",
+                self.user_steer("push to main whenever work waits"))  # T-4845: the user's own words, from a prompt
 
     def nxt(self):
         return self.fm("next").stdout
@@ -60,7 +61,8 @@ class ShipNext(ForemanTestCase):
     def test_a_steer_that_forbids_pushing_to_main_is_no_grant(self):
         self.commit("a.txt")
         self.grant()
-        self.fm("decide", "never push to main again: the user holds pushes", "--cites", "user steer: hold pushes")
+        self.fm("decide", "never push to main again: the user holds pushes", "--cites",
+                self.user_steer("never push to main again: I hold pushes"))
         self.assertIn("1 commit(s) main lacks: sampo ship (needs a publish grant)", self.nxt())
 
     def test_since_the_last_ship_only_new_commits_wait_though_main_took_other_pushes(self):

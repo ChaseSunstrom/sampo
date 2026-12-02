@@ -57,6 +57,36 @@ if LIB not in sys.path:
 
 import killguard  # noqa: E402  T-5900: no test signals pid 1, 0 or a stub's pid (kill(-1) killed every process of the user)
 killguard.install()
+# T-4845: setUp patches selfgate._keyfile in this process and forkcli in its forks; a fresh interpreter any of them
+# starts (night runs fm genesis steer) loads this sitecustomize from PYTHONPATH and uses FORKCLI_KEYFILE (setUp's
+# test key) too, so no nested process opens the account's key. Set on this process's own PYTHONPATH, once: forkcli
+# runs a call whose interpreter settings differ from the caller's as a slow fresh process
+_KEY_SHIM_CODE = '''import os, sys
+class _KeyShim:
+    def find_spec(self, name, path=None, target=None):
+        key = os.environ.get("FORKCLI_KEYFILE")
+        if name != "sampo.selfgate" or not key:
+            return None
+        import importlib.util
+        sys.meta_path.remove(self)
+        try:
+            spec = importlib.util.find_spec(name)
+        finally:
+            sys.meta_path.insert(0, self)
+        if spec is not None and spec.loader is not None:
+            run = spec.loader.exec_module
+            def exec_module(module):
+                run(module)
+                module._keyfile = lambda: key
+            spec.loader.exec_module = exec_module
+        return spec
+sys.meta_path.insert(0, _KeyShim())
+'''
+KEY_SHIM = tempfile.mkdtemp(prefix="sampo-keyshim-")
+with open(os.path.join(KEY_SHIM, "sitecustomize.py"), "w", encoding="utf-8") as _f:
+    _f.write(_KEY_SHIM_CODE)
+atexit.register(shutil.rmtree, KEY_SHIM, True)
+os.environ["PYTHONPATH"] = os.pathsep.join(x for x in (KEY_SHIM, os.environ.get("PYTHONPATH")) if x)
 
 # T-0283: tests never reach the real claude. A stub dir a test puts first on PATH still wins; a stub that can't run (no
 # shebang: ENOEXEC) makes the PATH lookup move on — to this lockout, not to the paid binary further along.
@@ -438,7 +468,8 @@ class SampoTestCase(unittest.TestCase):
                                                      "FOREMAN_NO_LEFTOVER_SCAN", "FOREMAN_NO_COVERED",
                                                      "FOREMAN_PROCESS_TIER", "FOREMAN_BRIEF_VERIFY",
                                                      "FOREMAN_BRIEF_VERIFY_S", "FOREMAN_BRIEF_SWEEP_S",
-                                                     "FOREMAN_WORKSET", "FOREMAN_PILOT_HEADLESS")}
+                                                     "FOREMAN_WORKSET", "FOREMAN_PILOT_HEADLESS", "FORKCLI_KEYFILE")}
+        os.environ["FORKCLI_KEYFILE"] = os.path.join(self.tmp, "selfgate.key")  # T-4845: KEY_SHIM's key, for any Python
         if not again:
             self._env = env
         # T-4198: registered first, so it runs last: unittest runs tearDown, then the addCleanup functions last added
@@ -558,6 +589,8 @@ class SampoTestCase(unittest.TestCase):
         if args[:2] in (("lane", "merge"), ("lane", "pick")) and getattr(self, "merge_reviewed", True):
             self._review_merging(args[2:], cwd)
         e = dict(os.environ, FOREMAN_HOME=self.home, FOREMAN_INHIBITED="1", FOREMAN_DOCTOR_BENCH="0", FOREMAN_DOCTOR_BUILD="0")
+        if hasattr(self, "tmp"):  # T-4845: the key setUp's patch gives; a bare case (no setUp) keeps the env's
+            e["FORKCLI_KEYFILE"] = os.path.join(self.tmp, "selfgate.key")
         for k in ("FOREMAN_SHIP_AT", "SAMPO_SHIP_AT"):  # a ship's own test run: its pin names a commit a scratch repo lacks
             e.pop(k, None)
         e.pop("CLAUDE_CODE_SESSION_ID", None)  # tests may run inside a live Claude Code session
@@ -612,9 +645,28 @@ class SampoTestCase(unittest.TestCase):
     def fm_json(self, *args, **kw):
         return json.loads(self.fm(*args, "--json", **kw).stdout)
 
+    def user_steer(self, words, date="2026-10-30"):
+        """T-4845: a --cites that counts as the user's steer: `words` (20+ characters) recorded as the user's genuine
+        prompt, signed with this test's key as the UserPromptSubmit hook signs one, and quoted by the cite."""
+        from sampo import core as _c
+        p = _c.find_project(self.repo) or _c.init_project(self.repo)
+        _c.log_event(p, "prompt", data={"text": words, "mode": "default"}, seal=_c.prompt_sealer()[0])
+        return f"user steer {date}: {words}"
+
+    def typed(self, text, sid="sess-1", env=None):
+        """T-4979: the UserPromptSubmit hook as a person at claude runs it, so the prompt is signed with this test's
+        key and reads as genuine (core.genuine_prompts); hook() alone records it unsigned, as a program's."""
+        # T-5938: a person's prompt inherits no unattended driver's markers (a worker's FOREMAN_DRIVE_TASK or the SDK's
+        # entrypoint reads as headless, and a headless prompt is never a quote of the user's); test_hooks' prompt() drops them too
+        return self.hook("UserPromptSubmit", {"prompt": text, "session_id": sid},
+                         env=dict(env or {}, FOREMAN_NO_PROMPT_MAC="", FOREMAN_DRIVE_TASK="", FOREMAN_WORKER_OF="",
+                                  CLAUDE_CODE_ENTRYPOINT=""), flags=[])
+
     def hook(self, event, payload, env=None, timeout=10, flags=None, nested=False):
         e = dict(os.environ, FOREMAN_HOME=self.home, FOREMAN_HOOK_SLACK=str(busy_factor()),  # T-3366
                  FOREMAN_NO_PROMPT_MAC="1")  # T-4844: a hook process in a test never opens the account's real MAC key
+        if hasattr(self, "tmp"):  # T-4845: it checks steers with the test's key; a bare case (no setUp) keeps the env's
+            e["FORKCLI_KEYFILE"] = os.path.join(self.tmp, "selfgate.key")
         e.pop("SAMPO_HOOK_SLACK", None)  # core.mirror_env would let it win over the value above
         self._isolate_state(e)  # T-3914: a hook's state fallback never lands in the real home either
         e.pop("CLAUDECODE", None)  # T-4747: Claude Code's marker in a child's environment: a suite run under it is no nest
@@ -672,7 +724,10 @@ class SampoTestCase(unittest.TestCase):
                     "            mod._chain = chain\n"
                     "        spec.loader.exec_module = run\n"
                     "        return spec\n"
-                    "sys.meta_path.insert(0, Cut())\n")
+                    "sys.meta_path.insert(0, Cut())\n"
+                    # T-4845: python loads ONE sitecustomize, the first on PYTHONPATH (this cut, ahead of KEY_SHIM):
+                    # the key shim rides along, or a hook process signs prompts with the account's key
+                    + _KEY_SHIM_CODE)
         return cut
 
     def slow_start(self, delay=0.4):

@@ -137,7 +137,7 @@ class Filing(ForemanTestCase):
 
     def said(self, text, kind, expand, sid):
         """The hook starts the reading; it runs here in the foreground. Returns its output and the children it ran."""
-        self.hook("UserPromptSubmit", {"prompt": text, "session_id": sid}, env=self.env)
+        self.typed(text, sid, env=self.env)  # T-4979: only a signed prompt is expanded
         before = self.children()
         out = self.fm("exam", "steer", "expand", sid, env=dict(self.env, STUB_KIND=kind, STUB_EXPAND=expand)).stdout
         return out, self.children()[len(before):]

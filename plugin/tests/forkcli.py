@@ -42,6 +42,10 @@ _LOCKS = []  # T-4728: the open lock files on the servers' folders, held until t
 _SERVER = {}  # pid -> (socket path, process), or (None, None) when it couldn't start: one try per test process
 SHARED = "FOREMAN_FORK_SERVER"  # T-3572: run.py's server, which its classes call through: JSON [its LIB, its socket]
 SPENT = [0.0]  # T-3757: the CPU s this process's forked calls took, as the server measured each one ending
+# T-4845: a test's own selfgate key file, which a forked worker uses in place of the account's (helpers' fm and hook set
+# it; Sampo itself never reads this name). A fresh process, a fallback's or one a call starts, gets it from helpers'
+# KEY_SHIM sitecustomize.
+KEYFILE = "FORKCLI_KEYFILE"
 _BASE_PATH = []  # the server's sys.path after its script folder: what a fresh `python3 SCRIPT` has after its own
 
 
@@ -90,6 +94,9 @@ def _worker(req):
         core = sys.modules.get("sampo.core")
         for name in REAPPLY if core else ():
             getattr(core, name)(os.environ)
+        if req["env"].get(KEYFILE):  # T-4845: the test's own MAC key, as its in-process patch gives (never the account's)
+            from sampo import selfgate
+            selfgate._keyfile = lambda path=req["env"][KEYFILE]: path
         for fd, path, mode in ((0, req["stdin"], os.O_RDONLY), (1, req["stdout"], os.O_WRONLY),
                                (2, req["stderr"], os.O_WRONLY)):
             f = os.open(path, mode)

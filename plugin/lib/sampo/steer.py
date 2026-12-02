@@ -294,8 +294,8 @@ def said_hash(text):
 
 
 def _said(p, sid, h=None):
-    xs = [(e.get("data") or {}).get("text") or "" for e in c.ledger_events(p, kinds=["prompt"], since=c.now()[:10])
-          if e.get("event") == "prompt" and e.get("session_id") == sid]
+    xs = [(e.get("data") or {}).get("text") or "" for e in c.genuine_prompts(p, since=c.now()[:10])
+          if e.get("session_id") == sid]  # T-4979: a steer is trust: only a prompt the hook signed is expanded
     xs = [x for x in xs if h is None or said_hash(x) == h]
     return xs[-1] if xs else ""
 

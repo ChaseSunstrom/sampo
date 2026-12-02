@@ -7116,9 +7116,12 @@ def cmd_decide(args):
     conf = getattr(args, "confidence", None)
     if conf is not None and not (str(conf).isdecimal() and 0 <= int(conf) <= 100):  # T-2337
         raise UsageError("--confidence is a whole percent, 0-100: how likely this decision is not reversed")
-    _write_decision(p, args.decision, args.why, args.rejected, args.kind, args.reverses, args.task,
-                    getattr(args, "revisited", None), revisit, cites=getattr(args, "cites", None),
-                    check=getattr(args, "check", None), confidence=conf)
+    unquoted = _write_decision(p, args.decision, args.why, args.rejected, args.kind, args.reverses, args.task,
+                               getattr(args, "revisited", None), revisit, cites=getattr(args, "cites", None),
+                               check=getattr(args, "check", None), confidence=conf)
+    if unquoted:  # T-4845: recorded, but no reader counts it until its cite quotes the user's own words
+        print(f"sampo: warning: this steer won't count: {unquoted}. Record it again quoting the prompt: --cites "
+              "\"user steer DATE: <whole sentences of the user's prompt>\"", file=sys.stderr)
     note = ""
     if cites and c.STEER.search("cites: " + cites):  # T-2505: each recorded steer is scored against the sealed prediction
         try:
@@ -7158,7 +7161,13 @@ def _write_decision(p, decision, why="", rejected="", kind="reversible", reverse
         f"[confidence: {int(confidence)}%] " if confidence is not None else "") + revisit  # T-0654: what it rests on;
     # T-2167: what proves it; T-2338: the percent the decision isn't reversed (fm-built: a typed one can't open the text)
     text = re.sub(r"^\[", "(", cell(decision))  # review: free text can't open with a tag fm would read
-    row = f"| {c.now()[:10]} | {tags}{text} | {cell(why)} | {cell(rejected)} |\n"
+    date, unquoted = c.now()[:10], ""
+    if cites and c.STEER.search("cites: " + cites):  # T-4845: stamped when its quote is in a genuine prompt, else said why
+        # review: the real date, never FOREMAN_NOW's: a back-dated steer row would pass as one sealed before the cutoff
+        date = time.strftime("%Y-%m-%d", time.gmtime())
+        seal, unquoted = c.steer_stamp(p, words(cites), date, tags, text)
+        tags += f"[stamp: {seal}] " if seal else ""
+    row = f"| {date} | {tags}{text} | {cell(why)} | {cell(rejected)} |\n"
     path = os.path.join(p.dir, "decisions.md")
     import contextlib
     with contextlib.nullcontext() if locked else c.lock(p.dir):
@@ -7169,6 +7178,7 @@ def _write_decision(p, decision, why="", rejected="", kind="reversible", reverse
         c.write_atomic(path, cur + row)
         c.log_event(p, "decision", task=task, data={"decision": decision, "why": why, "rejected": rejected,
                                                      "kind": kind, "reverses": reverses}, session=session())
+    return unquoted  # T-4845: why a steer row won't count ("" when it does, or isn't a steer)
 
 
 def _guard_named(text):

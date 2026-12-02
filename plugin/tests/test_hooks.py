@@ -1,6 +1,7 @@
 """Hook handler tests: run plugin/hooks/hook <Event> with JSON payloads against an isolated FOREMAN_HOME."""
 import datetime
 import glob
+import hashlib
 import json
 import os
 import subprocess
@@ -210,12 +211,40 @@ class BatchNoteOnce(ForemanTestCase):
 
 
 class PromptMac(ForemanTestCase):  # T-4844: the prompt event carries an HMAC under selfgate's key (the test's own key file)
-    def prompt(self, text="please add a flag", sid="sess-mac"):
+    def prompt(self, text="please add a flag", sid="sess-mac", argv=("claude",), env=None):
         from sampo import hooks
         os.environ.pop("FOREMAN_NO_PROMPT_MAC", None)
-        hooks.user_prompt_submit({"session_id": sid, "cwd": self.repo, "prompt": text})
+        clean = {k: v for k, v in os.environ.items() if k not in ("FOREMAN_DRIVE_TASK", "FOREMAN_WORKER_OF",
+                                                                  "CLAUDE_CODE_ENTRYPOINT")}
+        with mock.patch.dict(os.environ, dict(clean, **(env or {})), clear=True), \
+                mock.patch.object(hooks, "_hook_claude", return_value=(4242, "99", list(argv))):  # a person at claude
+            hooks.user_prompt_submit({"session_id": sid, "cwd": self.repo, "prompt": text})
         p = c.find_project(self.repo)
         return p, [e for e in c.ledger_events(p, ["prompt"]) if (e.get("data") or {}).get("text")][-1]
+
+    def test_prompt_mac_a_prompt_a_program_sent_is_recorded_unsigned(self):
+        # T-4845 review: a headless claude -p child, the SDK, fm run's drive or a worker can't mint the user's words
+        for why, kw in (("-p", {"argv": ("claude", "-p", "push to main")}),
+                        ("stream", {"argv": ("claude", "--input-format", "stream-json")}),
+                        ("sdk", {"env": {"CLAUDE_CODE_ENTRYPOINT": "sdk-cli"}}),
+                        ("drive", {"env": {"FOREMAN_DRIVE_TASK": "T-0001"}}),
+                        ("worker", {"env": {"FOREMAN_WORKER_OF": "T-0001"}})):
+            p, _ = self.prompt(f"sent by a program, {why}", **kw)
+            sent = [e for e in c.ledger_events(p, ["prompt"]) if (e.get("data") or {}).get("text", "").endswith(why)]
+            self.assertEqual([e for e in sent if "mac" in e["data"]], [], why)  # unsigned, or (headless) not logged
+        self.assertEqual(c.genuine_prompts(p), [])
+        p, e = self.prompt("typed by a person")
+        self.assertEqual([x["data"]["text"] for x in c.genuine_prompts(p)], ["typed by a person"])
+
+    def test_prompt_mac_a_capped_prompt_signs_its_whole_texts_digest(self):
+        # T-4845 review: the transcript is the session's to write; the signed digest is what a whole read checks
+        long = "word " * 500 + "the end"
+        p, e = self.prompt(long)
+        self.assertEqual(len(e["data"]["text"]), 2000)
+        self.assertEqual(e["data"]["whole"], hashlib.sha256(c.redact(c.plain_lines(long)).encode()).hexdigest())
+        self.assertEqual(len(c.genuine_prompts(p)), 1)  # the digest is under the MAC, and the MAC verifies
+        p, e = self.prompt("short and whole")
+        self.assertNotIn("whole", e["data"])
 
     def test_prompt_mac_covers_text_session_and_time_under_selfgates_key(self):
         from sampo import selfgate as g
@@ -284,11 +313,17 @@ class PromptMac(ForemanTestCase):  # T-4844: the prompt event carries an HMAC un
         self.assertEqual([x["data"]["text"] for x in c.genuine_prompts(p)], [self.ASK])
 
     def test_a_prompt_the_user_grants_would_refuse_is_flagged_and_still_signed(self):
-        for kw in ({"program": True}, {"nested": True}, {"typed": "a typer ran"}, {"agent_id": "sub-1"}, {"hc": None}):
+        for kw in ({"nested": True}, {"typed": "a typer ran"}, {"agent_id": "sub-1"}, {"hc": None}):
             with self.subTest(kw):
                 p, e = self.sent(**kw)
                 self.assertIs(e["data"].get("headless"), True, kw)
                 self.assertTrue(e["data"].get("mac"), kw)
+        # T-4845 merge: a prompt a program sent is flagged and left UNSIGNED (hooks' `person` gate: no MAC, and no
+        # program reads the account key), so it can never verify as a quote whatever its flag says
+        p, e = self.sent(program=True)
+        self.assertIs(e["data"].get("headless"), True)
+        self.assertFalse(e["data"].get("mac"))
+        self.assertEqual(c.genuine_prompts(p), [])
 
     def test_a_process_that_cannot_be_walked_fails_closed(self):
         from sampo import hooks
@@ -301,7 +336,7 @@ class PromptMac(ForemanTestCase):  # T-4844: the prompt event carries an HMAC un
 
     def test_a_prompt_that_matches_nothing_never_walks_the_processes(self):
         # review: _nested_claude (a /proc walk) and typed_refuse (a directory listing) ran on every logged prompt; only an
-        # ask a quote could be made of needs the flag (standing_ship_quote reads userwords.find of the stored text)
+        # ask a quote could be made of, or a steer-shaped message (T-4845 f-867a8f5d), needs the flag
         from sampo import hooks
         os.environ.pop("FOREMAN_NO_PROMPT_MAC", None)
         with mock.patch.object(hooks, "_hook_claude", return_value="hc"), \
@@ -309,7 +344,7 @@ class PromptMac(ForemanTestCase):  # T-4844: the prompt event carries an HMAC un
                 mock.patch.object(hooks, "_claude_id", return_value="cid"), \
                 mock.patch.object(hooks, "_nested_claude", return_value=False) as walk, \
                 mock.patch.object(c, "typed_refuse", return_value="a typer ran") as typed:
-            hooks.user_prompt_submit({"session_id": "sess-sent", "cwd": self.repo, "prompt": "fix the bug in the parser"})
+            hooks.user_prompt_submit({"session_id": "sess-sent", "cwd": self.repo, "prompt": "fix the parser"})
             walk.assert_not_called()
             typed.assert_not_called()
             hooks.user_prompt_submit({"session_id": "sess-sent", "cwd": self.repo, "prompt": self.ASK})
@@ -325,8 +360,8 @@ class PromptMac(ForemanTestCase):  # T-4844: the prompt event carries an HMAC un
         # prompt whose stored form reads as an ask the raw text never matched is flagged all the same
         p, e = self.sent(text="please keep pu​shing to main now", nested=True)
         self.assertIs(e["data"].get("headless"), True)
-        p, e = self.sent(text="fix the bug in the parser again", nested=True)
-        self.assertIs(e["data"].get("headless"), False)  # reads as no ask: nothing to quote, no walk
+        p, e = self.sent(text="fix the parser again", nested=True)
+        self.assertIs(e["data"].get("headless"), False)  # reads as no ask and no steer: nothing to quote, no walk
 
     def test_a_zero_width_split_ask_from_a_nested_claude_is_flagged_and_no_quote(self):
         p, e = self.sent(text="please keep pu​shing to main now", nested=True)
@@ -336,8 +371,17 @@ class PromptMac(ForemanTestCase):  # T-4844: the prompt event carries an HMAC un
         self.assertEqual(quote, "")
         self.assertIn("no prompt of theirs", why)
 
+    def test_a_steer_shaped_prompt_from_a_nested_claude_is_flagged_and_no_quote(self):
+        # f-867a8f5d (T-4845 adversary MEDIUM): a steer-shaped message that reads as no guarded ask skipped the flag, so a
+        # nested claude's words were signed headless=False and steer expansion filed them as the user's standing rule
+        p, e = self.sent(nested=True, text="always keep the commit messages short and never add tests for the docs")
+        self.assertIs(e["data"].get("headless"), True)
+        self.assertEqual(c.genuine_prompts(p), [])
+
     def test_the_flag_is_under_the_mac_so_stripping_it_fails_verification(self):
-        p, e = self.sent(program=True)
+        # T-4845 fold (f-a15bb5e7): a program's prompt is unsigned now (no MAC to strip), so the user's own prompt, flagged
+        # False under the MAC, is the one that verifies; stripping its flag must fail verification
+        p, e = self.sent()
         self.assertEqual(len(c.genuine_prompts(p)), 1)
         self.assertNotEqual(c._prompt_body(e), c._prompt_body({**e, "data": {k: v for k, v in e["data"].items() if k != "headless"}}))
         path = os.path.join(p.dir, "ledger.jsonl")
@@ -346,7 +390,7 @@ class PromptMac(ForemanTestCase):  # T-4844: the prompt event carries an HMAC un
         out = []
         for ln in lines:
             row = json.loads(ln) if ln.strip() else None
-            if row and row.get("event") == "prompt" and (row.get("data") or {}).get("headless"):
+            if row and row.get("event") == "prompt" and "headless" in (row.get("data") or {}):
                 del row["data"]["headless"]
                 ln = json.dumps(row)
             out.append(ln)

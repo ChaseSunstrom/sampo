@@ -54,9 +54,12 @@ class Mission(ForemanTestCase):
         # T-2160: a mission brainstorm sees the user's standing rules, not only the cold read
         self.files({"README.md": "# P\nA tool.\n"})
         self.fm("init")
-        self.fm("decide", "Testing cadence: Haiku is smoke only", "--cites", "the user's steer 2026-10-30")
-        self.fm("decide", "Provisional selection until the exam", "--cites", "user steer 2026-10-30")
-        self.fm("decide", "Selection is final", "--cites", "user steer 2026-11-01", "--reverses", "Provisional selection")
+        haiku = self.user_steer("Testing cadence: Haiku is smoke only")  # T-4845: a steer counts when it quotes a prompt
+        self.fm("decide", "Testing cadence: Haiku is smoke only", "--cites", haiku.replace("user steer", "the user's steer"))
+        self.fm("decide", "Provisional selection until the exam", "--cites",
+                self.user_steer("Provisional selection until the exam"))
+        self.fm("decide", "Selection is final", "--cites", self.user_steer("Selection is final after the exam", "2026-11-01"),
+                "--reverses", "Provisional selection")
         self.fm("decide", "session undo", "--reverses", "Haiku is smoke")
         self.fm("decide", "a plain decision")
         res = json.loads(self.fm("mission", "--json").stdout)

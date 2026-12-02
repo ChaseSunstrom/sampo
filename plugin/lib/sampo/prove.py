@@ -773,10 +773,11 @@ def cmd_steer(args):
         print(words("fm prove --steer runs this tree's tests at older commits, so it needs the user's yes, once per tree: "
                     "fm prove --steer --yes-run"), file=sys.stderr)  # T-2732: the user's to run, as the guard holds it
         return 2
-    rows, briefs, ran, res = c._decision_rows(p), {}, {}, []
-    for i, (date, tags, text) in enumerate(rows):
-        if not c.STEER.search(tags) or c._settled([rows[i]] + [r for r in rows[i + 1:] if c.STEER.search(r[1])], 0):
+    briefs, ran, res = {}, {}, []
+    for s in c.verified_steers(p)[0]:  # T-4845: only the rows that count
+        if s.settled:
             continue
+        tags, text = s.tags, s.decision
         m = c.CHECK_TAG.search(tags)
         if not m or c.CHECK_PENDING.fullmatch(m.group(1)):
             continue

@@ -122,7 +122,8 @@ class Night(ForemanTestCase):
         os.makedirs(os.path.join(self.repo, "plugin", "tests"))
         with open(os.path.join(self.repo, "plugin", "tests", "run.py"), "w") as f:
             f.write("import sys\nsys.stderr.write('boom')\nsys.exit(1)\n")
-        self.fm("decide", "rule one: the tower is whole", "--cites", "the user's steer 2026-10-30",
+        self.fm("decide", "rule one: the tower is whole", "--cites",  # T-4845: quoting the user's prompt
+                self.user_steer("the tower is whole, every night").replace("user steer", "the user's steer"),
                 "--check", "python3 plugin/tests/run.py test_genesis")
         out = json.loads(self.fm("night", "--dry-run", "--only", "steer checks", "--json").stdout)
         self.assertEqual([(j["name"], j["usd"]) for j in out["jobs"]], [("steer checks", 0.0)])  # free

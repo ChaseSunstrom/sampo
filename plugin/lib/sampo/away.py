@@ -14,7 +14,7 @@ def since(p, now=None, tail=4000):
     T-2025: the live ledger's tail first, then one 4x wider, parsing prompt lines only (a silence sat 4,133 lines back
     on a busy day); consecutive prompts inside a tail bound a true silence, so only a tail without one scans every
     ledger file, and the cap keeps that case near the old cost."""
-    now = now or time.time()
+    now = now or time.time()  # T-4979: raw prompt events are fine here: a timing, never a trust decision
     path = os.path.join(p.dir, "ledger.jsonl")
     for n in (tail, tail * 4):
         rows = c._tail_rows(path, n, keep=('"prompt"',))

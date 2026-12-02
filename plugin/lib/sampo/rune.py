@@ -3262,7 +3262,7 @@ def _successor(old, lines):
 
 
 def _steer_lines(p):
-    return "\n".join([f"- {_fence(c.plain(d))}" for _, t, d in c._decision_rows(p) if c.STEER.search(t)]
+    return "\n".join([f"- {_fence(c.plain(s.rule))}" for s in c.verified_steers(p)[0]]  # T-4845: the counted ones
                      + [f"- {_fence(c.plain(t))}" for t in own_steers(p)])  # T-3053: a tower's own steers.md adds
 
 

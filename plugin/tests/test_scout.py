@@ -511,7 +511,7 @@ class GenesisSelfStart(ForemanTestCase):  # T-2178: gen-0 #13, Genesis starts by
         self.full(user=False)
         c.update_meta(self.p, scout_keys={})
         self.fm("decide", "user steer 2026-10-30: make the docs and tests complete, keep fm check green",
-                "--cites", "user steer 2026-10-30")
+                "--cites", self.user_steer("make the docs and tests complete, keep fm check green"))  # T-4845
         self.assertEqual([f.key for f in self.probe()], ["genesis:started"])
         self.assertTrue(os.path.exists(self.gen0()))
 

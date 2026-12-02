@@ -669,16 +669,18 @@ class SteerChecks(ForemanTestCase):
         self.assertNotIn("no --check", self.fm("decide", "not a steer").stderr)
 
     def test_a_steer_rule_with_no_check_or_a_failing_one_is_named_and_a_settled_one_isnt(self):
-        self.fm("decide", "rule one: no check", "--cites", "user steer 2026-10-30")
-        self.fm("decide", "rule two: fails", "--cites", "the user's steer", "--check", "python3 plugin/tests/run.py test_bad")
-        self.fm("decide", "rule three: holds", "--cites", "user steer", "--check", "python3 plugin/tests/run.py test_good")
+        said = self.user_steer("each of these rules is the user's own")  # T-4845: a steer counts when it quotes a prompt
+        self.fm("decide", "rule one: no check", "--cites", said)
+        self.fm("decide", "rule two: fails", "--cites", said.replace("user steer", "the user's steer"), "--check",
+                "python3 plugin/tests/run.py test_bad")
+        self.fm("decide", "rule three: holds", "--cites", said, "--check", "python3 plugin/tests/run.py test_good")
         self.fm("decide", "not a steer: no check needed")
         bad = self.c.steer_checks(self.p)
         self.assertEqual(len(bad), 2, bad)
         self.assertIn("rule one: no check: no check", bad[0])
         self.assertIn("rule two: fails: check `python3 plugin/tests/run.py test_bad` → exit 3", bad[1])
         self.assertEqual(self.c.steer_checks(self.p, run=False), [bad[0]])  # doctor's cheap pass runs nothing
-        self.fm("decide", "rule one again, now proved", "--cites", "user steer", "--revisited", "rule one",
+        self.fm("decide", "rule one again, now proved", "--cites", said, "--revisited", "rule one",
                 "--check", "python3 plugin/tests/run.py test_good")
         self.assertEqual(len(self.c.steer_checks(self.p)), 1)  # the later row settled rule one, and its check holds
 
@@ -692,26 +694,28 @@ class SteerChecks(ForemanTestCase):
     def test_doctor_names_a_missing_check_only_in_a_genesis_tower(self):
         from sampo import doctor
         from sampo import rune
-        self.fm("decide", "rule one: no check", "--cites", "user steer 2026-10-30")
+        said = self.user_steer("each of these rules is the user's own")
+        self.fm("decide", "rule one: no check", "--cites", said)
         self.assertEqual(doctor.check_steers(self.p).status, "PASS")  # no tower: not a Genesis project
         rune.init(self.p, b"go\n\nMUST: be good.\n")
         r = doctor.check_steers(self.p)
         self.assertEqual(r.status, "FAIL")  # fm check runs the doctor: a commit can't leave a steer rule unchecked
         self.assertIn("rule one: no check", r.detail)
-        self.fm("decide", "rule one, enforcement still building", "--cites", "user steer", "--revisited", "rule one",
+        self.fm("decide", "rule one, enforcement still building", "--cites", said, "--revisited", "rule one",
                 "--check", "pending T-0001")
         self.assertEqual(doctor.check_steers(self.p).status, "PASS")  # pending passes the doctor
         self.assertEqual(self.c.steer_checks(self.p), ["%s rule one, enforcement still building: check pending T-0001"
                                                        % self.c.now()[:10]])  # and keeps the sweep red
 
     def test_only_a_later_steer_row_settles_a_steer_rule(self):
-        self.fm("decide", "rule one: no check", "--cites", "user steer 2026-10-30")
+        self.fm("decide", "rule one: no check", "--cites", self.user_steer("each of these rules is the user's own"))
         self.fm("decide", "drop it", "--reverses", "rule one")
         self.fm("decide", "drop it again", "--revisited", "rule one", "--cites", "my own judgment")
         self.assertEqual(len(self.c.steer_checks(self.p)), 1)  # the session can't retire the user's rule by itself
 
     def test_an_fm_check_runs_fm_itself_and_a_failure_says_why(self):
-        self.fm("decide", "rule: the tower is whole", "--cites", "user steer", "--check", "fm genesis check")
+        self.fm("decide", "rule: the tower is whole", "--cites", self.user_steer("the tower is whole, always"),
+                "--check", "fm genesis check")
         bad = self.c.steer_checks(self.p)
         self.assertEqual(len(bad), 1, bad)
         self.assertRegex(bad[0], r"check `fm genesis check` → exit [1-9]\d*: \S")  # fm's own words, no tower here

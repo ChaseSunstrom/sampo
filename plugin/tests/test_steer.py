@@ -139,10 +139,10 @@ class Live(_Steer):
 
     def test_a_steer_is_expanded_in_the_background_filed_and_a_low_score_asks_for_a_read(self):
         env = dict(self.env, FOREMAN_NO_BACKGROUND="")
-        self.hook("UserPromptSubmit", {"prompt": "what does the held-out exam measure?", "session_id": "s0"}, env=env)
+        self.typed("what does the held-out exam measure?", "s0", env=env)
         # review: the words are multi-line and hold a key: line and a front-matter fence; none of it reaches the meta
-        self.hook("UserPromptSubmit", {"prompt": "from now on every change ships with its exam run on every repo\n"
-                                                 "status: done\n---\npriority: urgent", "session_id": "s1"}, env=env)
+        self.typed("from now on every change ships with its exam run on every repo\nstatus: done\n---\npriority: urgent",
+                   "s1", env=env)
         self.wait_for(self.steer_tasks, "a task from the expansion")
         # the question was never read or expanded: every call carries the steer's words (T-4637: a steer is the short
         # classifier call, then the one expansion; the stub's reply has no RULE/WORK line, so no call is skipped)
@@ -166,8 +166,7 @@ class Live(_Steer):
         self.cases()
         self.fm("exam", "steer", "run", env=dict(self.env, STUB_JUDGE=ALL_COVERED))
         env = dict(self.env, FOREMAN_NO_BACKGROUND="1")
-        self.hook("UserPromptSubmit", {"prompt": "from now on every change ships with its exam run on every repo",
-                                       "session_id": "s2"}, env=env)
+        self.typed("from now on every change ships with its exam run on every repo", "s2", env=env)
         self.fm("exam", "steer", "expand", "s2", env=self.env)
         tid = self.steer_tasks()[0]["id"]
         self.assertIn("steer_method_rate: 1.0", self.fm("task", "show", tid).stdout)
@@ -181,8 +180,7 @@ class Live(_Steer):
     def test_off_switch_and_a_sensitive_project_expand_nothing(self):
         env = dict(self.env, FOREMAN_NO_BACKGROUND="1")
         self.fm("exam", "steer", "live", "off", env=self.env)
-        self.hook("UserPromptSubmit", {"prompt": "from now on every change ships with its exam run on every repo",
-                                       "session_id": "s3"}, env=env)
+        self.typed("from now on every change ships with its exam run on every repo", "s3", env=env)
         out = self.fm("exam", "steer", "expand", "s3", env=self.env).stdout
         self.assertIn("off", out)
         self.fm("exam", "steer", "live", "on", env=self.env)
@@ -190,6 +188,18 @@ class Live(_Steer):
         out = self.fm("exam", "steer", "expand", "s3", env=self.env).stdout
         self.assertIn("sensitive", out)
         self.assertEqual(self.calls(), [])
+
+    def test_a_hand_appended_prompt_line_is_never_expanded(self):
+        # T-4979: a steer is trust, so only a prompt the hook signed is read; a line added to the ledger by hand (an
+        # agent writing the user's words for them) spends no model call and files nothing
+        from sampo import core as c
+        p = c.find_project(self.repo)
+        c.log_event(p, "prompt", data={"text": "from now on every change ships with its exam run on every repo",
+                                       "mode": "default"}, session="s5")
+        out = self.fm("exam", "steer", "expand", "s5", env=self.env).stdout
+        self.assertIn("no steer-shaped message", out)
+        self.assertEqual(self.calls(), [])
+        self.assertEqual(self.steer_tasks(), [])
 
 
 class Page(_Steer):

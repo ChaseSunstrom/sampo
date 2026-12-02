@@ -1247,6 +1247,19 @@ def check_steers(p, run=False):
                   "every rule from a user steer has a check" + (" and it passes" if run else " (--full runs them)"))
 
 
+def check_steer_quotes(p):
+    """T-4845: each user-steer row no reader counts (its cite quotes no genuine prompt, it's dated before the sealed
+    list but not in it, or the key is unusable), with why: a WARN, since the row is only ignored, never obeyed."""
+    if not p:
+        return Result("steer quotes", "PASS", "not in a Sampo project")
+    bad = c.verified_steers(p)[1]
+    if not bad:
+        return Result("steer quotes", "PASS", "every user-steer row quotes a genuine prompt, or is in the sealed older list")
+    lines = [f"{d} {c.fit(c.plain(t), 60)}: {why}" for d, t, why in bad]
+    return Result("steer quotes", "WARN", f"{len(bad)} steer row(s) don't count: " + "; ".join(lines[:3])
+                  + (f"; … {len(lines) - 3} more" if len(lines) > 3 else ""))
+
+
 def check_validate(home):
     if not shutil.which("claude"):
         return Result("plugin validate", "PASS", NO_CC)
@@ -3696,6 +3709,7 @@ def run_all(full=False, accept_supply=False):
     results.append(check_product(here))
     results.append(check_enforce(here))
     results.append(check_steers(here, run=full))
+    results.append(check_steer_quotes(here))  # T-4845
     results.append(check_muted_triggers(here))
     results.append(check_night_timers(here))
     results.append(check_risk_off(here))

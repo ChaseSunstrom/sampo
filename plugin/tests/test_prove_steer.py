@@ -20,7 +20,7 @@ class ProveSteer(ForemanTestCase):
             f.write(text)
 
     def rule(self, text, check):
-        self.fm("decide", text, "--cites", "user steer: a rule", "--check",
+        self.fm("decide", text, "--cites", self.user_steer("each rule here is one the user gave"), "--check",
                 f"python3 plugin/tests/run.py {check}" if check else "fm genesis check")
 
     def test_a_check_that_passes_on_the_start_tree_is_vacuous_and_one_that_fails_there_tests_its_rule(self):

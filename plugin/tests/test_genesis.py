@@ -2743,9 +2743,10 @@ class GenesisDrift(ForemanTestCase):
 
     def test_the_cold_read_sees_the_users_later_steers_as_tightening_only(self):
         # T-2114: a seed quoting a standing rule the user gave after gen-0 isn't drift; the reader gets those steers
-        self.fm("decide", "Genesis standing rule: every capability gets 9 exam scenarios",
-                "--cites", "user steer 2026-10-29: AT LEAST 9 SCENARIOS")
-        self.fm("decide", "Testing cadence: Haiku scores are smoke only", "--cites", "the user's steer 2026-10-30: rules")
+        self.fm("decide", "Genesis standing rule: every capability gets 9 exam scenarios",  # T-4845: quoting a prompt
+                "--cites", self.user_steer("Genesis standing rule: every capability gets 9 exam scenarios", "2026-10-29"))
+        self.fm("decide", "Testing cadence: Haiku scores are smoke only", "--cites",
+                self.user_steer("Testing cadence: Haiku scores are smoke only").replace("user steer", "the user's steer"))
         self.fm("decide", "a plain decision, no steer")
         code, r, text = self.drift("# Seed\nParent: gen-0.md\n\n## Standing rules\n- 9 scenarios each\n")
         self.assertEqual((code, r["verdict"]), (0, "clean"), r)
@@ -2784,13 +2785,15 @@ class GenesisDrift(ForemanTestCase):
         from sampo import rune
         rune.put(self.p, "lineage.md", "# Lineage\n\n## gen-1\n- baseline\n- seed base: gen-1\n")
         rune.put(self.p, "gen-1/seed.md", "# Seed\nSee gen-0.\n\n## Rules\n- one\n")
-        self.fm("decide", "Testing cadence: Haiku scores are smoke only", "--cites", "the user's steer 2026-10-30")
-        self.fm("decide", "Provisional selection until the exam", "--cites", "user steer 2026-10-30")
-        self.fm("decide", "Real coverage: every cell names a file", "--cites", "user steer 2026-10-30")
+        said = lambda text, date="2026-10-30": self.user_steer(text, date)  # T-4845: each quotes the user's prompt
+        self.fm("decide", "Testing cadence: Haiku scores are smoke only", "--cites",
+                said("Testing cadence: Haiku scores are smoke only").replace("user steer", "the user's steer"))
+        self.fm("decide", "Provisional selection until the exam", "--cites", said("Provisional selection until the exam"))
+        self.fm("decide", "Real coverage: every cell names a file", "--cites", said("Real coverage: every cell names a file"))
         self.fm("decide", "a plain decision, no steer")
         self.fm("decide", "a session's own undo", "--reverses", "Haiku scores")  # a plain --reverses retires no steer
         self.fm("decide", "tagged only", "--reverses", "cites: user steer 2026-10-30")  # nor makes a row a steer
-        self.fm("decide", "Provisional selection is final", "--cites", "user steer 2026-11-01",
+        self.fm("decide", "Provisional selection is final", "--cites", said("Provisional selection is final", "2026-11-01"),
                 "--reverses", "Provisional selection")  # the user's own reversal undoes the 2nd
 
     def drift2(self, seed, days=0, mtime=None):
@@ -2861,10 +2864,10 @@ class GenesisDrift(ForemanTestCase):
         # T-2160 review: a steer restated with --revisited is carried once; drift prints the whole missed row; the
         # 'as of' date seed() wrote wins over the file's mtime, which a put or a checkout moves
         self.steers()
-        self.fm("decide", "Real coverage: every cell names a file and its test", "--cites", "user steer 2026-10-31",
-                "--revisited", "Real coverage")
+        self.fm("decide", "Real coverage: every cell names a file and its test", "--cites",
+                self.user_steer("Real coverage: every cell names a file and its test", "2026-10-31"), "--revisited", "Real coverage")
         long = "Long horizon decides: " + "each word counts here " * 9
-        self.fm("decide", long, "--cites", "user steer 2026-10-31")
+        self.fm("decide", long, "--cites", self.user_steer(long.strip(), "2026-10-31"))
         self.fm("genesis", "seed", "2")
         text = read_text(os.path.join(self.tower, "gen-2", "seed.md"))
         rules = text.split(HEAD, 1)[1].split("\n## ", 1)[0]
@@ -3139,7 +3142,7 @@ class GenesisRead(ForemanTestCase):
         r, _ = self.put(self.COV, "FAIL: a line this file never had\nWHY: x\nBREAKS: NEVER: lower the guard.", grounded=False)
         self.assertEqual(r.returncode, 0, r.stderr)  # T-2471 rule 2: a stray quote is a note, the file is filed
         steer = "Genesis standing rule: coverage cells name a test"
-        self.fm("decide", steer, "--cites", "user steer 2026-10-31")
+        self.fm("decide", steer, "--cites", self.user_steer(steer, "2026-10-31"))  # T-4845: the rule is the user's words
         r, _ = self.put(self.COV, fail + f"BREAKS: {steer}", grounded=False)
         self.assertEqual(r.returncode, 1, r.stderr)  # a steer counts too
         r, _ = self.put(self.COV, fail + "BREAKS: " + steer.upper(), grounded=False)
@@ -3374,7 +3377,8 @@ class GenesisRead(ForemanTestCase):
         moved = cov.replace("## Learning\n", "").replace("## Initiative\n", "## Initiative\n## Done\n")
         self.assertEqual(self.code(moved, learn), 1)  # under another heading it's a new line
         warm(cov)
-        self.fm("decide", "Genesis standing rule: coverage cells name a test", "--cites", "user steer 2026-10-31")
+        self.fm("decide", "Genesis standing rule: coverage cells name a test", "--cites",
+                self.user_steer("Genesis standing rule: coverage cells name a test", "2026-10-31"))
         self.assertEqual(self.code(cov, learn), 1)  # a new steer voids what earlier reads accepted
         warm(cov)
         tower_file(self.tower, "exam.jsonl", json.dumps({"run": "r7", "agent": "foreman", "keyed": 4, "found": 3,
@@ -3383,7 +3387,8 @@ class GenesisRead(ForemanTestCase):
 
     def test_a_clean_read_files_it_and_the_reader_saw_the_charter_steers_exam_and_redacted_text(self):
         from sampo import core as c
-        self.fm("decide", "Genesis standing rule: coverage cells name a file", "--cites", "user steer 2026-10-30")
+        self.fm("decide", "Genesis standing rule: coverage cells name a file", "--cites",
+                self.user_steer("Genesis standing rule: coverage cells name a file"))
         lines = [{"run": "r7", "agent": "foreman", "keyed": 4, "found": 0}, {"run": "r8", "agent": "plain", "keyed": 5},
                  {"run": "r7", "agent": "foreman", "keyed": 4, "found": 3, "scenarios": 2,
                   "closed": {"train": ["a", "b"], "holdout": []}}] + [{"run": "r9", "agent": "oracle"}] * 3 + [
@@ -3588,7 +3593,7 @@ class GenesisSweep(ForemanTestCase):
         # T-2167: every user steer becomes a standing rule plus an automatic check, and the sweep holds it to that
         from sampo import rune
         tower_file(rune.home(self.p), "exam.jsonl", line("r1", 1, ["a"]))
-        self.fm("decide", "rule: coverage cells name a file", "--cites", "user steer 2026-10-30")
+        self.fm("decide", "rule: coverage cells name a file", "--cites", self.user_steer("rule: coverage cells name a file"))
         r = self.sweep()
         row = next(x for x in r["rows"] if x["check"] == "steer checks")
         self.assertEqual((r["verdict"], row["ok"]), ("red", False))
@@ -3596,7 +3601,8 @@ class GenesisSweep(ForemanTestCase):
         os.makedirs(os.path.join(self.repo, "plugin", "tests"))
         with open(os.path.join(self.repo, "plugin", "tests", "run.py"), "w") as f:
             f.write("import sys\nsys.exit(0)\n")
-        self.fm("decide", "rule: coverage cells name a file, now proved", "--cites", "user steer 2026-10-30",
+        self.fm("decide", "rule: coverage cells name a file, now proved", "--cites",
+                self.user_steer("rule: coverage cells name a file, now proved"),
                 "--revisited", "coverage cells name", "--check", "python3 plugin/tests/run.py test_genesis")
         r = self.sweep()
         self.assertEqual(r["verdict"], "clean", r["rows"])
@@ -3616,9 +3622,10 @@ class GenesisSweep(ForemanTestCase):
         from sampo import rune
         tower_file(rune.home(self.p), "exam.jsonl", line("r1", 1, ["a"]))
         self._runner(1, "FAIL: test_rule_one broke")
-        self.fm("decide", "rule one: coverage cells name a file", "--cites", "user steer 2026-10-30",
-                "--check", "python3 plugin/tests/run.py test_genesis")
-        self.fm("decide", "rule two: no check yet", "--cites", "user steer 2026-10-30")  # a missing check stays a doctor line
+        self.fm("decide", "rule one: coverage cells name a file", "--cites",
+                self.user_steer("rule one: coverage cells name a file"), "--check", "python3 plugin/tests/run.py test_genesis")
+        self.fm("decide", "rule two: no check yet", "--cites",
+                self.user_steer("rule two: no check yet"))  # a missing check stays a doctor line
         self.sweep()
         fixes = self._steer_fixes()
         self.assertEqual(len(fixes), 1, [b.title for b in fixes])
@@ -3642,7 +3649,7 @@ class GenesisSweep(ForemanTestCase):
 
     def test_the_doctors_cheap_pass_captures_nothing(self):
         from sampo import doctor as sdoctor
-        self.fm("decide", "rule one: no check", "--cites", "user steer 2026-10-30")
+        self.fm("decide", "rule one: no check", "--cites", self.user_steer("rule one: no check, said once"))
         sdoctor.check_steers(self.p)
         self.assertEqual(self._steer_fixes(), [])
 
@@ -5039,7 +5046,7 @@ class SealedPrediction(ForemanTestCase):
     def test_restating_a_steer_files_no_gap_and_the_hint_names_cites(self):  # T-2756
         from sampo import core as c
         self.put("gen-1/prediction.md", self.PRED)
-        cite = "user steer 2026-11-01: dark mode charts"
+        cite = self.user_steer("dark mode for every chart", "2026-11-01")  # T-4845: a quote of the user's prompt
         self.fm("decide", "Standing rule: every chart gets a dark mode", "--why", "steer", "--cites", cite)
         self.assertIn("--cites", " ".join(c.steer_checks(self.p, run=False)), "the hint names what settles a steer")
         self.fm("decide", "Standing rule: every chart gets a dark mode, checked", "--why", "steer", "--cites", cite,

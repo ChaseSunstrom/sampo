@@ -15,7 +15,7 @@ import stat
 import sys
 import threading
 import time
-from collections import Counter, defaultdict
+from collections import Counter, defaultdict, namedtuple
 
 LOADED_NS = time.time_ns()  # T-4045: when this process loaded Sampo's code; a source newer than it may not be what runs.
 # Kept for one purpose only: recall.py's bytecode-cache check (a .pyc older than its source is not reused). The question
@@ -5027,6 +5027,8 @@ def _prompt_body(rec):
     d = rec.get("data")
     body = {"text": d.get("text") if isinstance(d, dict) else None, "session": rec.get("session_id"),
             "project": rec.get("project"), "ts": rec.get("ts")}
+    if isinstance(d, dict) and d.get("whole"):  # T-4845: a capped prompt's whole-text digest is signed too (older
+        body["whole"] = d["whole"]              # events have none, so their MACs still verify)
     if isinstance(d, dict) and isinstance(d.get("headless"), bool):  # T-5938: a program's or a lane's prompt says so inside the MAC, and the user's own says it is not; an event with no flag verifies as before (standing_ship_quote trusts that old shape only before PROMPT_FLAG_FROM)
         body["headless"] = d["headless"]
     return body
@@ -5035,7 +5037,9 @@ def _prompt_body(rec):
 def genuine_prompts(p, since=""):
     """T-4844: the prompt events whose MAC verifies under selfgate's key, oldest first: a line appended by hand, an
     edited text, session, project or time, an unmarked event or one signed under another key is left out, and an exact
-    copy of a genuine line counts once (the first wins). [] with no usable key."""
+    copy of a genuine line counts once (the first wins). T-4845: a prompt flagged headless (not the user's own words)
+    is left out too, and so is a prompt dated before PROMPT_FLAG_FROM with no flag at all: a program's prompt signed
+    before the flag was written verifies just the same. [] with no usable key. Memoized per ledger size and mtime."""
     try:
         from sampo import selfgate
         key = selfgate._secret()
@@ -5043,6 +5047,14 @@ def genuine_prompts(p, since=""):
         key = None
     if not key:
         return []
+    try:
+        st = os.stat(os.path.join(p.dir, "ledger.jsonl"))
+        sig = (st.st_size, st.st_mtime_ns)
+    except OSError:
+        sig = None
+    memo = (p.dir, p.slug, since, sig, key)
+    if memo in _PROMPTS:
+        return list(_PROMPTS[memo])
     import hmac
     out, seen = [], set()
     for e in ledger_events(p, ["prompt"], since=since):
@@ -5053,10 +5065,21 @@ def genuine_prompts(p, since=""):
             ok = hmac.compare_digest(mac, selfgate._mac(key, _prompt_body(e)))
         except (TypeError, ValueError):  # a text or time json can't carry, or a non-ASCII mac
             ok = False
+        flag = (e.get("data") or {}).get("headless") if isinstance(e.get("data"), dict) else None
+        if ok and (flag is True or (not isinstance(flag, bool) and str(e.get("ts") or "") < PROMPT_FLAG_FROM)):
+            continue  # T-4845 review: the hook signs a prompt it judged not the user's with headless=True; its MAC verifies,
+            # but no reader may take it as the user's words. An unflagged prompt from before the flag (a program's, then)
+            # is none either: it verifies too
         if ok and mac not in seen:
             seen.add(mac)
             out.append(e)
+    if len(_PROMPTS) >= 8:  # ponytail: a few ledgers' lists kept; past that, all dropped and rebuilt
+        _PROMPTS.clear()
+    _PROMPTS[memo] = list(out)
     return out
+
+
+_PROMPTS = {}  # genuine_prompts' memo: (dir, slug, since, ledger size and mtime, key) -> its list
 
 
 def log_event(p, event, task=None, data=None, session=None, seal=None, wait=True, ts=None):
@@ -9645,13 +9668,256 @@ def _settled(parsed, i):
 
 
 STEER = lazy(r"(?:^|\] )\[?cites: (?:the )?user(?:'s)? steer", re.I)  # T-2114, T-2167: a rule the user's steer asked for
+# T-4845 (T-2247 part 2): a steer row counts when its cite quotes the user's own words from a genuine prompt (T-4844).
+STEER_LEGACY_BEFORE = "2026-11-17"  # rows recorded before quotes were checked count from a list sealed on first read
+STEER_MIN_QUOTE = 20  # characters, whitespace-normalized: shorter words prove nothing about which prompt said them
+STEER_CITE = lazy(r"\[cites: ([^\]]*)\]")
+STEER_STAMP = lazy(r"\[stamp: ([0-9a-f]{32}):([0-9a-f]{24})\]")  # the seal, then the digest of the prompt event it was checked against
+STEER_QUOTE = lazy(r"steer(?:\s+\d{4}-\d\d-\d\d)?\s*:\s*(.+)$", re.I | re.S)
+PASTED = lazy(r"<pasted_content[^>]*>.*?(?:</pasted_content[^>]*>|\Z)", re.S)  # an unclosed block runs to the end
+Steer = namedtuple("Steer", "date tags decision rule how settled")
+STEER_UNQUOTED = "no genuine prompt of the user's holds its quote as whole sentences (copy one or more whole sentences)"
+# f-ee4ebfd0: a stamp is sealed under this machine's selfgate key, so a decisions.md synced from another machine doesn't verify
+STEER_UNSTAMPED = ("its stamp doesn't verify under this machine's MAC key (stamped on another machine, or edited), and no genuine "
+                   "prompt here holds its quote as whole sentences")
+
+
+def steer_quote(cite):
+    """T-4845: the user's words a steer cite quotes (after 'user steer [DATE]:'), quote marks stripped; '' when none."""
+    m = STEER_QUOTE.search(cite or "")
+    return m.group(1).strip().strip("\"'“”‘’").strip() if m else ""
+
+
+def _quote_norm(s):
+    """What a quote is matched on: _write_decision's cell escapes undone, whitespace collapsed, case folded."""
+    return " ".join((s or "").replace("\\|", "|").replace("]", ")").split()).casefold()
+
+
+def _clauses(s):
+    """T-4845: text as whole sentences, each _quote_norm'ed, joined and ended by \\x00: split at . ! ? ; before a space
+    or the end and at blank lines, never at a colon or a single line end, so a list stays one with its lead-in ('Don't
+    do these:\\n- delete X' never yields 'delete X'); list markers are dropped. A quote must be whole sentences of the
+    prompt, so it can't drop a leading 'never' or a trailing 'unless …' and keep the user's other words. T-4845 review
+    (edge): a list marker counts at a line start or after any space, since a cite (_write_decision's cell) turns line
+    ends into spaces; the marker is dropped on both sides, so the quote and the prompt meet."""
+    s = re.sub(r"(?:^|(?<=\s))(?:[-*•]|\d+[.)])(?=\s)", "", s or "")
+    return "\x00" + "".join(x + "\x00" for x in map(_quote_norm, re.split(r"[.!?;]+(?=\s|$)|\n[ \t]*\n", s)) if x)
+
+
+def _whole_prompt(e):
+    """The whole user message a prompt event cut at 2,000 characters, from its session's transcript (as hooks'
+    _first_prompt reads one): the user message whose ledger form is the event's text and whose digest is the one the
+    event signed (the transcript is the session's to write, so its text alone proves nothing), or None."""
+    text, whole = (e.get("data") or {}).get("text") or "", (e.get("data") or {}).get("whole")
+    if not whole:
+        return None
+    try:
+        from sampo import claude
+        with open(claude._transcript(e.get("session_id")), encoding="utf-8", errors="replace") as f:
+            for line in f:
+                try:
+                    m = json.loads(line).get("message")
+                except (ValueError, AttributeError):
+                    continue
+                body = m.get("content") if isinstance(m, dict) and m.get("role") == "user" else None
+                if isinstance(body, list):
+                    body = "".join(x.get("text", "") for x in body if isinstance(x, dict) and x.get("type") == "text")
+                said = redact(plain_lines(body)) if isinstance(body, str) and len(body) > 2000 else ""
+                if said[:2000] == text and hashlib.sha256(said.encode()).hexdigest() == whole:
+                    return said
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+def quote_prompt(p, quote, prompts=None, whole=False):
+    """T-4845: the genuine prompt event (genuine_prompts) whose own words hold `quote` as whole clauses (_clauses;
+    normalized, at least STEER_MIN_QUOTE characters), or None. Pasted blocks and machine text are not the user's
+    words. whole: a prompt the ledger cut at 2,000 characters is also read whole from its transcript (record time
+    only: it reads files)."""
+    if len(_quote_norm(quote)) < STEER_MIN_QUOTE:
+        return None
+    want = _clauses(quote)
+    for e in genuine_prompts(p) if prompts is None else prompts:
+        text = (e.get("data") or {}).get("text") or ""
+        if machine_text(text):
+            continue
+        if want in _clauses(PASTED.sub("\n", text)):
+            return e
+        if whole and len(text) >= 2000 and want in _clauses(PASTED.sub("\n", _whole_prompt(e) or "")):
+            return e
+    return None
+
+
+def _steer_body(tags, text):
+    """T-4845 review (adversary): what a steer's stamp seals besides its quote: the row's tags without the stamp, then its
+    decision text, so a copy with an added [reverses:] or [revisited:] tag doesn't keep the stamp."""
+    return re.sub(r"\[stamp: [^\]]*\] ", "", tags or "") + "\x1f" + (text or "")
+
+
+def _steer_seal(key, slug, date, nq, pid, body):
+    """T-4845: the seal of a steer row; pid (the first 24 hex of its prompt event's MAC) binds the row to that event, body
+    (_steer_body) to the row's tags and text."""
+    from sampo import selfgate
+    return selfgate._mac(key, {"kind": "steer-stamp", "project": slug, "date": date, "quote": nq, "prompt": pid,
+                               "row": hashlib.sha256(body.encode()).hexdigest()})[:32]
+
+
+def _steer_key():
+    try:
+        from sampo import selfgate
+        return selfgate._secret()
+    except Exception:
+        return None
+
+
+def steer_stamp(p, cite, date, tags="", text=""):
+    """T-4845: the value for a steer row's [stamp: …] when its cite quotes a genuine prompt of the user's:
+    ("SEAL:PROMPT", ""), or ("", why it gets none). Made only here, when the row is recorded, so the row stays counted
+    after its prompt event rotates out of the ledger; the seal binds the project, the row's date, the quoted words, the
+    prompt event's digest (PROMPT) and the row's tags (before the stamp) and text, so the row names the prompt event that
+    verified it and no copy with other tags keeps the stamp."""
+    quote = steer_quote(cite)
+    if len(_quote_norm(quote)) < STEER_MIN_QUOTE:
+        return "", f"its cite quotes none of the user's words (user steer DATE: <at least {STEER_MIN_QUOTE} characters of the prompt>)"
+    key = _steer_key()
+    if not key:
+        return "", "no usable MAC key, so its quote can't be checked"
+    e = quote_prompt(p, quote, whole=True)
+    if e is None:
+        return "", STEER_UNQUOTED
+    pid = str((e.get("data") or {}).get("mac") or "")[:24]
+    return f"{_steer_seal(key, p.slug, date, _quote_norm(quote), pid, _steer_body(tags, text))}:{pid}", ""
+
+
+def _row_quoted(p, tags, prompts):
+    """T-4845: whether a steer row's cite quotes at least STEER_MIN_QUOTE characters of a genuine prompt."""
+    m = STEER_CITE.search(tags)
+    quote = steer_quote(m.group(1) if m else "")
+    return len(_quote_norm(quote)) >= STEER_MIN_QUOTE and quote_prompt(p, quote, prompts) is not None
+
+
+def _legacy_steers(p, key, steers):
+    """T-4845: the digests of the steer rows recorded before STEER_LEGACY_BEFORE whose cite quotes a genuine prompt,
+    sealed under selfgate's key in steer-legacy.json when it is first read or missing: (digests, digest fn, why none
+    count). A row added later with an older date isn't in it; a seal that doesn't verify counts no old row. Ceiling: a
+    deleted seal re-seals from the prompts still in the ledger, so an old prompt's quote is the bar for a back-dated row."""
+    from sampo import selfgate
+    import hmac
+    dig = lambda r: sha256("\x1f".join(r).encode()).hexdigest()[:24]
+    path = os.path.join(p.dir, "steer-legacy.json")
+    try:
+        with open(path, encoding="utf-8") as f:
+            got = json.load(f)
+        rows = got["rows"]
+        if isinstance(rows, list) and all(isinstance(x, str) for x in rows) and hmac.compare_digest(
+                str(got.get("mac")), selfgate._mac(key, {"kind": "steer-legacy", "project": p.slug, "rows": rows})):
+            return set(rows), dig, ""
+        return set(), dig, "steer-legacy.json doesn't verify (edited, or sealed under another key), so no older row counts"
+    except FileNotFoundError:
+        pass
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
+        return set(), dig, f"steer-legacy.json can't be read ({type(e).__name__}), so no older row counts"
+    prompts = genuine_prompts(p)  # T-4845 review: only a row whose quote a genuine prompt backs is sealed, so a deleted seal
+    # re-seals no forged back-dated row, and a row with no quote never is
+    rows = sorted({dig(r) for r in steers if r[0] < STEER_LEGACY_BEFORE and _row_quoted(p, r[1], prompts)})
+    try:
+        write_atomic(path, json.dumps({"rows": rows, "sealed": now(), "mac": selfgate._mac(
+            key, {"kind": "steer-legacy", "project": p.slug, "rows": rows})}) + "\n")
+    except OSError:
+        pass  # this read still counts them; the next one seals again
+    return set(rows), dig, ""
+
+
+def verified_steers(p, rows=None):
+    """T-4845 (T-2247 part 2): the one reader of user-steer decision rows -> ([Steer], [(date, decision, why)]).
+    A row counts by its stamp (steer_stamp, made when it was recorded), by a quote of at least STEER_MIN_QUOTE
+    characters found in a genuine prompt now, or, recorded before STEER_LEGACY_BEFORE, by the sealed legacy list.
+    Its rule is the quoted words (a legacy row's: its decision text). settled: a later counted steer's --reverses or
+    --revisited names it. With no usable MAC key nothing can be checked, so nothing counts."""
+    import hmac
+    steers = [r for r in (_decision_rows(p) if rows is None else rows)
+              if STEER.search(r[1]) and re.fullmatch(r"\d{4}-\d\d-\d\d", r[0])]
+    if not steers:
+        return [], []
+    key = _steer_key()
+    if not key:
+        return [], [(d, t, "no usable MAC key, so no steer can be checked") for d, _, t in steers]
+    legacy = dig = lwhy = prompts = None
+    good, bad = [], []
+    for d, tags, text in steers:
+        m = STEER_CITE.search(tags)
+        quote = steer_quote(m.group(1) if m else "")
+        nq, stamp, how, why = _quote_norm(quote), STEER_STAMP.search(tags), None, None
+        if d < STEER_LEGACY_BEFORE and len(nq) < STEER_MIN_QUOTE:  # T-4845 review (intent): an old row quotes the user too
+            why = f"dated before {STEER_LEGACY_BEFORE} and its cite quotes none of the user's words (user steer DATE: <at least {STEER_MIN_QUOTE} characters>)"
+        elif d < STEER_LEGACY_BEFORE:
+            if legacy is None:
+                legacy, dig, lwhy = _legacy_steers(p, key, steers)
+            if dig((d, tags, text)) in legacy:
+                how = "legacy"
+            else:
+                why = lwhy or f"dated before {STEER_LEGACY_BEFORE} but not in the sealed list (steer-legacy.json)"
+        elif len(nq) < STEER_MIN_QUOTE:
+            why = f"its cite quotes none of the user's words (user steer DATE: <at least {STEER_MIN_QUOTE} characters>)"
+        elif stamp and hmac.compare_digest(stamp.group(1), _steer_seal(key, p.slug, d, nq, stamp.group(2), _steer_body(tags, text))):
+            how = "stamp"
+        else:
+            if prompts is None:
+                prompts = genuine_prompts(p)
+            if quote_prompt(p, quote, prompts) is not None:
+                how = "prompt"
+            else:  # f-ee4ebfd0 (decided: the stamp stays under this machine's key, so a synced decisions.md names it)
+                why = STEER_UNSTAMPED if stamp else STEER_UNQUOTED
+        if how:
+            good.append((d, tags, text, quote, how))  # its rule: the quoted words (criterion 1), grandfathered or not
+        else:
+            bad.append((d, text, why))
+    parsed = [(d, t, x) for d, t, x, _, _ in good]
+    return [Steer(d, t, x, r, h, _settled(parsed, i)) for i, (d, t, x, r, h) in enumerate(good)], bad
+
+
+def passage_decisions(p):
+    """T-4845 (criterion 3): [(date, decision with its tags, why)] for each decisions.md row a passage may quote. A steer
+    verified_steers refuses is none, so recall never answers from a user steer no genuine prompt backs."""
+    refused = {(d, x) for d, x, _ in verified_steers(p)[1]}
+    try:
+        with open(os.path.join(p.dir, "decisions.md"), encoding="utf-8", errors="replace") as f:
+            rows = [x for x in f if x.startswith("| 2")]
+    except OSError:
+        return []
+    out = []
+    for row in rows:
+        cells = re.split(r"(?<!\\)\|", row)
+        if len(cells) >= 3:
+            date = cells[1].strip()
+            tags, decision = re.match(r"^((?:\[[^\]]*\] )*)(.*)$", cells[2].strip()).groups()
+            if (date, decision) not in refused:
+                out.append((date, tags + decision, cells[3].strip() if len(cells) > 3 else ""))
+    return out
+
+
+def standing_decisions(p, top=8):
+    """T-2992 (T-4845): [(date, text)] for the newest decisions whose text says "standing" and no later row settled. A
+    user steer verified_steers refuses is none; a verified one reads as its quoted words (its rule), never a paraphrase."""
+    rows = _decision_rows(p)
+    steers, refused = verified_steers(p, rows)
+    gone = {(d, x) for d, x, _ in refused}
+    rule = {(s.date, s.decision): s.rule for s in steers}
+    out = []
+    for i, (d, _, t) in enumerate(rows):
+        if (d, t) in gone or not re.search(r"\bstanding\b", t, re.I) or _settled(rows, i):
+            continue
+        out.append((d, fit(" ".join(plain(rule.get((d, t), t)).split()), 240)))
+    return out[-top:]
+
+
 def steer_rules(p):
     """T-2160: [(date, one plain line)] for each user steer still in force, in decision order: one a later steer
     --reverses or --revisited names is left out, as steer_checks settles it (only the user's own steer settles one);
-    a seed and a mission carry these so a fresh run can't miss them. A row whose date isn't a date is skipped."""
-    steers = [r for r in _decision_rows(p) if STEER.search(r[1])]
-    return [(d, fit(" ".join(plain(t).split()), 300)) for i, (d, _, t) in enumerate(steers)
-            if re.fullmatch(r"\d{4}-\d\d-\d\d", d) and not _settled(steers, i)]
+    a seed and a mission carry these so a fresh run can't miss them. T-4845: only counted rows (verified_steers), each
+    as the user's quoted words."""
+    return [(s.date, fit(" ".join(plain(s.rule).split()), 300)) for s in verified_steers(p)[0] if not s.settled]
 
 
 def standing_rules(p):
@@ -9691,12 +9957,14 @@ def steer_checks(p, run=True, pending=True, timeout=900, fails=None):
     fails, or (pending) whose check waits on a task; a check several rules share runs once. run=False only looks for
     missing checks (cheap, for fm doctor). Only a later row that itself cites a user steer settles a steer rule, so a
     session can't retire the user's rule with its own --reverses. `fails` (a list) collects each failed check.
-    ponytail: a check is any allowlisted test set, not one tied to its rule; a cold read of the pair is the upgrade."""
+    ponytail: a check is any allowlisted test set, not one tied to its rule; a cold read of the pair is the upgrade.
+    T-4845: only counted rows (verified_steers); doctor's steer quotes line names the rest."""
     import subprocess  # lazy: the hooks import fmcore and never run a check (T-2023)
-    parsed, out, ran = _decision_rows(p), [], {}
-    for i, (date, tags, decision) in enumerate(parsed):
-        if not STEER.search(tags) or _settled([parsed[i]] + [r for r in parsed[i + 1:] if STEER.search(r[1])], 0):
+    out, ran = [], {}
+    for s in verified_steers(p)[0]:
+        if s.settled:
             continue
+        date, tags, decision = s.date, s.tags, s.decision
         name, m = fit(plain(decision), 80), CHECK_TAG.search(tags)
         if not m:
             out.append(f"{date} {name}: no check (sampo decide … --cites \"user steer …\" --check CMD --revisited WORDS)")
@@ -9725,11 +9993,19 @@ def steer_checks(p, run=True, pending=True, timeout=900, fails=None):
     return out
 
 
+def _counted_rows(p):
+    """T-4845 (criterion 3): decisions.md's rows without the user steers verified_steers refuses, for each reader that acts
+    on a row's tags (a revisit, a sunset): an unquoted steer neither fires, expires nor settles anything."""
+    rows = _decision_rows(p)
+    refused = {(d, x) for d, x, _ in verified_steers(p, rows)[1]}
+    return [r for r in rows if (r[0], r[2]) not in refused]
+
+
 def fired_decisions(p):
     """T-0247: [(date, decision, why)] for decisions whose revisit trigger fired and no later row settled
     (fm decide … --revisited WORDS, or --reverses WORDS)."""
     out, today, top = [], now()[:10], os.path.realpath(p.root)
-    parsed = _decision_rows(p)
+    parsed = _counted_rows(p)
     for i, (date, tags, decision) in enumerate(parsed):
         m = _REVISIT_TAG.search(tags)
         if not m or _settled(parsed, i):
@@ -9751,7 +10027,7 @@ def fired_decisions(p):
 
 def expired_decisions(p):
     """T-1084: [(date, decision, sunset)] for decisions whose [sunset: DATE] has passed."""
-    out, today, parsed = [], now()[:10], _decision_rows(p)
+    out, today, parsed = [], now()[:10], _counted_rows(p)
     for i, (date, tags, decision) in enumerate(parsed):
         s = re.search(r"\[sunset: (\d{4}-\d\d-\d\d)\]", tags)
         if s and s.group(1) <= today and not _settled(parsed, i):
