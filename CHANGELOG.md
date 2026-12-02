@@ -17,6 +17,8 @@
 - Deferred tasks keep their file leases after their own drop, like blocked ones (the T-2870 keep-open rule); decision recorded and pinned by a test (T-8262).
 - Re-measured kith's small-task wall time after T-5411 (research note kith-small-wall); no code change (T-5441).
 - Scratch-folder writes go through directory fds, so a link swapped in after the check is refused; the andon note and plan drafts use the same path; the sensitive-lane deferral, lane_landed tip binding and the signing-fake stdin drain are pinned by tests (T-8325).
+- The racy-.pyc sweep skips a Rust project's target/ (cargo's CACHEDIR.TAG marker) and the root build/ and dist/: 27 ms → 0.3 ms median per sweep on a 40k-file target/. A build/ or dist/ inside a package is still swept (T-5751).
+- The racy-.pyc sweep skips a Rust project's target/ (cargo's CACHEDIR.TAG marker) and the root build/ and dist/: 27 ms → 0.3 ms median per sweep on a 40k-file target/ (T-5751). A build/ or dist/ inside a package is still swept.
 - A finished lane whose builder never returned now gets its lane pilot started, and a pilot exception at an unchanged tip is asked again after a cooldown, up to three tries (T-6966).
 - CLEAN: close the package.json read in map.py with a with block (T-9632).
 - Tests: the two AfterSession andon-note tests expect the T-9061 close refusal (outcome exception, reason names ANDON.md) instead of accepted; the gate is unchanged (T-9313).

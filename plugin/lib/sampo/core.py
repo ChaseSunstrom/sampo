@@ -11,6 +11,7 @@ import json
 import os
 import re
 import shlex
+import stat
 import sys
 import threading
 import time
@@ -2108,13 +2109,36 @@ def task_diff(root, base, *opts):
     return _git(root, "diff", *opts, base, tree, timeout=300, fail=None) if tree else None
 
 
+def _cargo_target(top):
+    """T-5751: True when top/target is cargo's build output: its CACHEDIR.TAG is a real file that starts with the
+    cachedir signature cargo writes (not a link, not any file that happens to be named CACHEDIR.TAG)."""
+    path = os.path.join(top, "target", "CACHEDIR.TAG")
+    try:  # O_NOFOLLOW refuses a link; O_NONBLOCK lets a FIFO open return at once, then the S_ISREG check drops it
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
+    except OSError:
+        return False
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return False
+        return os.read(fd, 43).startswith(b"Signature: 8a477f597d28d172789f06886806bc55")
+    except OSError:
+        return False
+    finally:
+        os.close(fd)
+
+
 def _drop_racy_pyc(root):
     """T-0876: Python trusts a .pyc whose recorded source mtime (whole seconds) and size match, so a same-size edit in
     the second it was compiled runs the old code. Bytecode not newer than its source goes; Python rebuilds it. A walk,
     not git: git here would run the fsmonitor or filter a bench session configured (test_bench_family)."""
     # ponytail: walks the whole root each run (~0.1 s per 10k files); narrow it if a huge repo makes evidence slow
     for top, dirs, files in os.walk(root):
-        dirs[:] = [d for d in dirs if not d.startswith(".") and d not in ("node_modules", "site-packages")]
+        skip = {"node_modules", "site-packages"}
+        if top == root:  # T-5751: a root build/ or dist/ is build output; one inside a source package is source
+            skip |= {"build", "dist"}
+        if "target" in dirs and _cargo_target(top):
+            skip.add("target")  # T-5751: cargo's build output (cargo marks its target/ with CACHEDIR.TAG)
+        dirs[:] = [d for d in dirs if not d.startswith(".") and d not in skip]
         if os.path.basename(top) != "__pycache__":
             continue
         for name in files:

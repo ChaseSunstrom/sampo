@@ -5,6 +5,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 import time
 import types
 import unittest
@@ -2753,3 +2754,97 @@ class SpooledRowKeepsTime(ForemanTestCase):  # T-8320 (T-6891): a row a busy led
         rows = [json.loads(line) for line in read_text(ledger).splitlines() if '"turn_waste"' in line]
         self.assertEqual([(r["ts"], r["data"]["gap"]) for r in rows], [(busy_at, "busy")],
                          "the row counts on the day it happened, not the day it landed")
+
+
+class RacyPycWalk(unittest.TestCase):  # T-5751: the racy-.pyc sweep skips a Rust project's target/, not the source tree
+    T0 = 1_700_000_000 * 10**9
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = self.tmp.name
+
+    def module(self, folder, name):
+        """folder/name.py with its bytecode in folder/__pycache__, the source newer than the bytecode (a racy pair)."""
+        d = os.path.join(self.root, folder)
+        os.makedirs(os.path.join(d, "__pycache__"), exist_ok=True)
+        src, pyc = os.path.join(d, name + ".py"), os.path.join(d, "__pycache__", name + ".cpython-314.pyc")
+        for p in (src, pyc):
+            open(p, "w").close()
+        os.utime(pyc, ns=(self.T0, self.T0))
+        os.utime(src, ns=(self.T0 + 10**9, self.T0 + 10**9))
+        return pyc
+
+    def sweep(self):
+        """Runs the sweep and returns every directory os.walk visited under the root."""
+        walked, real_walk = [], os.walk
+
+        def spy(top, *a, **k):
+            for item in real_walk(top, *a, **k):
+                walked.append(item[0])
+                yield item  # the same dirs list, so the sweep's pruning still takes effect
+        with mock.patch.object(c.os, "walk", spy):
+            c._drop_racy_pyc(self.root)
+        return walked
+
+    def cargo_target(self):
+        """A Rust project's target/: cargo writes CACHEDIR.TAG into it."""
+        os.makedirs(os.path.join(self.root, "target"), exist_ok=True)
+        with open(os.path.join(self.root, "target", "CACHEDIR.TAG"), "w") as f:
+            f.write("Signature: 8a477f597d28d172789f06886806bc55\n# This file is a cache directory tag created by cargo.\n")
+
+    def test_a_rust_projects_target_dir_is_not_walked(self):
+        self.cargo_target()
+        target_pyc = self.module(os.path.join("target", "debug", "deps"), "gen")
+        walked = self.sweep()
+        target = os.path.join(self.root, "target")
+        self.assertEqual([d for d in walked if d == target or d.startswith(target + os.sep)], [], walked)
+        self.assertTrue(os.path.exists(target_pyc), "a racy .pyc under target/ is never looked at")
+
+    def test_build_and_dist_output_dirs_are_not_walked(self):
+        # T-5751: build/ and dist/ are build output like node_modules, never source to sweep
+        build_pyc = self.module(os.path.join("build", "lib", "pkg"), "gen")
+        dist_pyc = self.module(os.path.join("dist", "pkg"), "gen")
+        walked = self.sweep()
+        for out in ("build", "dist"):
+            out_dir = os.path.join(self.root, out)
+            self.assertEqual([d for d in walked if d == out_dir or d.startswith(out_dir + os.sep)], [], walked)
+        self.assertTrue(os.path.exists(build_pyc) and os.path.exists(dist_pyc))
+
+    def test_a_source_package_named_build_or_dist_is_still_swept(self):
+        # T-5751: build/ and dist/ are skipped only at the root (where build tools write them), not in a source package
+        pkg_build_pyc = self.module(os.path.join("pkg", "build"), "mod")
+        pkg_dist_pyc = self.module(os.path.join("pkg", "dist"), "mod")
+        self.sweep()
+        self.assertFalse(os.path.exists(pkg_build_pyc), "a racy .pyc in pkg/build/ is stale source bytecode")
+        self.assertFalse(os.path.exists(pkg_dist_pyc), "a racy .pyc in pkg/dist/ is stale source bytecode")
+
+    def test_a_pyc_outside_the_skipped_dirs_is_still_dropped(self):
+        self.cargo_target()
+        src_pyc = self.module("pkg", "mod")
+        target_pyc = self.module("target", "gen")
+        self.sweep()
+        self.assertFalse(os.path.exists(src_pyc), "a racy .pyc in the source tree is dropped")
+        self.assertTrue(os.path.exists(target_pyc))
+
+    def test_a_python_package_named_target_still_gets_its_pyc_dropped(self):
+        # no CACHEDIR.TAG: target/ is an ordinary package here, its racy .pyc is stale bytecode to drop (T-0876)
+        pkg_pyc = self.module(os.path.join("pkg", "target"), "mod")
+        self.sweep()
+        self.assertFalse(os.path.exists(pkg_pyc))
+
+    def test_a_file_named_cachedir_tag_without_cargos_signature_does_not_skip_target(self):
+        os.makedirs(os.path.join(self.root, "pkg", "target"))
+        with open(os.path.join(self.root, "pkg", "target", "CACHEDIR.TAG"), "w") as f:
+            f.write("x")
+        pkg_pyc = self.module(os.path.join("pkg", "target"), "mod")
+        self.sweep()
+        self.assertFalse(os.path.exists(pkg_pyc), "a tag without cargo's signature is not a cargo target/")
+
+    @unittest.skipUnless(hasattr(os, "mkfifo"), "needs a FIFO")
+    def test_a_fifo_named_cachedir_tag_does_not_hang_the_sweep(self):
+        # a cloned repo's target/CACHEDIR.TAG as a FIFO: a blocking open would wait forever for a writer
+        os.makedirs(os.path.join(self.root, "target"))
+        os.mkfifo(os.path.join(self.root, "target", "CACHEDIR.TAG"))
+        self.assertFalse(c._cargo_target(self.root), "a FIFO is never cargo's tag")
+        self.sweep()
