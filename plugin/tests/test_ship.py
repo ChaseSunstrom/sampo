@@ -1277,3 +1277,30 @@ class ShipDirectCommits(ForemanTestCase):
         self.assertIn(sha[:8], why)
         self.assertIn("couldn't run", why)
         self.assertNotIn("loosen the guard", self.main_log())
+
+
+class SigTermNotRepeated(ForemanTestCase):
+    """T-6847: a ship a signal stopped (its record says `ship ended by SIGTERM`, exit 143) is a stop, not a failure: three in
+    a row raise no urgent andon and no discovered task."""
+
+    def setUp(self):
+        super().setUp()
+        self.fm("init")
+
+    def test_three_ships_ended_by_sigterm_in_a_row_raise_no_andon(self):
+        p = c.find_project(self.repo)
+        for _ in range(3):
+            c.log_event(p, "ship_done", data={"outcome": "exception", "exit": 143, "red": [], "seconds": 23.3,
+                                              "why": "ship ended by SIGTERM"})
+            c.repeat_check(p, "ship")
+        self.assertEqual(c.repeat_andons(p), [])
+        self.assertEqual([b for b in c.load_briefs(p) if b.title.startswith("Repeated exception")], [])
+
+    def test_the_same_text_with_a_failing_exit_still_raises_an_andon(self):
+        """T-6847: the exemption needs a signal exit, so a suite line that says `ship ended by SIGTERM` is no stop."""
+        p = c.find_project(self.repo)
+        for _ in range(3):
+            c.log_event(p, "ship_done", data={"outcome": "exception", "exit": 1, "red": ["test_x"], "seconds": 5.0,
+                                              "why": "ship ended by SIGTERM"})
+            c.repeat_check(p, "ship")
+        self.assertEqual(len(c.repeat_andons(p)), 1)

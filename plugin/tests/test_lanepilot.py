@@ -2179,6 +2179,94 @@ class RepeatedException(PilotCase):
         self.assertEqual(self.andon_lines(), [])
 
 
+class WaitStateCase(PilotCase):
+    """T-6847: a pilot run that ends in a wait (its lane is still at work, or its builder is out) or in a changes verdict
+    escalated to the lead is an expected state, not a failure: the same reason three times in a row raises no andon.
+    The subclasses name the reason; this base has no test of its own."""
+    WHY = ""
+
+    def three_in_a_row(self):
+        p = c.find_project(self.repo)
+        for _ in range(3):
+            c.log_event(p, "pilot_done", task=self.tid,
+                        data={"outcome": "exception", "rounds": 0, "why": self.WHY, "seconds": 1.0})
+            c.repeat_check(p, "pilot")
+        self.assertEqual(c.repeat_andons(p), [])
+        self.assertEqual([b for b in c.load_briefs(p) if b.title.startswith("Repeated exception")], [])
+
+
+class ChangesNeededNotRepeated(WaitStateCase):
+    WHY = ("changes needed: intent, edge after 2 fix rounds; escalated after one builder relaunch, "
+           "not marked changes_asked: sampo next names it, and a new fix needs its own findings (1 fix round spent)")
+
+    def test_three_escalated_changes_needed_in_a_row_raise_no_andon(self):
+        self.three_in_a_row()
+
+    def test_a_long_reason_cut_at_the_log_limit_keeps_the_escalation_clause(self):
+        """T-6847: _why cuts a reason at 300 characters before it is logged; the escalation clause comes before the reason,
+        so the cut never removes it and the streak still counts the escalation as expected."""
+        from sampo import pilotsig
+        long_reason = "a reviewer's long reason " * 20
+        self.WHY = pilotsig._why(f"changes needed: intent, edge after 2 fix rounds; escalated after one builder relaunch, "
+                                 f"not marked changes_asked: sampo next names it, and a new fix needs its own findings "
+                                 f"({long_reason})")
+        self.assertGreater(len(self.WHY), 0)
+        self.assertIn("; escalated after one builder relaunch", self.WHY)
+        self.three_in_a_row()
+
+    def test_three_lane_waits_for_the_builders_next_commit_raise_no_andon(self):
+        p = c.find_project(self.repo)
+        for tip in ("acdba7bbeb6a", "8daf71013000", "eb3cee121742"):  # the tip differs each time: never one reason
+            c.log_event(p, "pilot_done", task=self.tid, data={"outcome": "exception", "rounds": 0, "seconds": 1.0,
+                        "why": f"reviewed at {tip}, changes needed: waiting for the builder's next commit"})
+            c.repeat_check(p, "pilot")
+        self.assertEqual(c.repeat_andons(c.find_project(self.repo)), [])
+
+
+class ChangesRelayStillRepeats(WaitStateCase):
+    """T-6847: a changes verdict the pilot only relays to the builder (not escalated) is no expected state: three in a row
+    with one reason still raise the andon, so the exemption names the escalated texts, not the whole changes prefix."""
+    WHY = ("changes needed: intent after 2 fix rounds (1 fix round spent); marked changes_asked, not accepted: "
+           "sampo next names the relay")
+
+    def test_three_relayed_changes_in_a_row_raise_an_andon(self):
+        p = c.find_project(self.repo)
+        for _ in range(3):
+            c.log_event(p, "pilot_done", task=self.tid,
+                        data={"outcome": "exception", "rounds": 0, "why": self.WHY, "seconds": 1.0})
+            c.repeat_check(p, "pilot")
+        self.assertEqual(len(c.repeat_andons(p)), 1)
+
+    def test_a_pilot_crash_that_echoes_a_wait_phrase_raises_an_andon(self):
+        """T-6847: a crash's stderr is free text: an echo of a wait phrase after 'pilot could not run' is no expected state."""
+        self.WHY = "pilot could not run: exit 1: waiting for the builder's next commit"
+        self.test_three_relayed_changes_in_a_row_raise_an_andon()
+
+    def test_a_reviewers_quote_of_the_escalation_clause_raises_an_andon(self):
+        """T-6847: only the producer's clause (before its parenthesised reason) can exempt a streak."""
+        self.WHY = ("changes needed: intent after 2 fix rounds; marked changes_asked, not accepted: sampo next names the "
+                    "relay (the reviewer quoted '; escalated, not marked changes_asked')")
+        self.test_three_relayed_changes_in_a_row_raise_an_andon()
+
+
+class AwaitingMergeNotRepeated(WaitStateCase):
+    WHY = "not awaiting a merge (still running, parked, or its last merge failed)"
+
+    def test_three_lanes_not_awaiting_a_merge_in_a_row_raise_no_andon(self):
+        self.three_in_a_row()
+
+
+class BuilderReturnedNotRepeated(WaitStateCase):
+    WHY = "no builder return and a commit in the last 30 min: its builder may still be at work"
+
+    def test_three_lanes_with_a_builder_still_out_in_a_row_raise_no_andon(self):
+        self.three_in_a_row()
+
+    def test_the_older_builder_has_not_returned_wait_raises_no_andon(self):
+        self.WHY = "its builder has not returned"
+        self.three_in_a_row()
+
+
 class ReviewEffortGate(unittest.TestCase):
     """T-6165: a review class at lowered effort whose reviews later escape (a follow-up on the lane, or a trunk red blamed on
     it) more often than that class's earlier reviews goes back up one level: the same gate as the builders' (lanes.effort_gate)."""

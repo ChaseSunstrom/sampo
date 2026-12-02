@@ -2723,12 +2723,13 @@ def _hand_back(p, b, tip, asked_at, stuck, fixes, why, done, exc=False, tainted=
             raise
         why += "; the stamp on the brief waited on a busy project lock, so the tip is held out of band"
     if escalate and not marked:  # the stamp waited on a busy lock: no mark, so sampo next does not name the lane yet
-        return done("exception", f"changes needed: {', '.join(stuck)} after {fixes} fix round{'s' * (fixes != 1)} ({why}); "
-                                 "escalated, but its mark waited on a busy project lock, so sampo next does not name it yet")
+        # T-6847: the escalation clause comes before the reason, which _why cuts at 300 characters (the clause must survive)
+        return done("exception", f"changes needed: {', '.join(stuck)} after {fixes} fix round{'s' * (fixes != 1)}; "
+                                 f"escalated, but its mark waited on a busy project lock, so sampo next does not name it yet ({why})")
     if escalate:
         how = "escalated after one builder relaunch" if relayed else "escalated"
-        return done("exception", f"changes needed: {', '.join(stuck)} after {rounds} ({why}); "
-                                 f"{how}, not marked changes_asked: sampo next names it, and a new fix needs its own findings")
+        return done("exception", f"changes needed: {', '.join(stuck)} after {rounds}; "
+                                 f"{how}, not marked changes_asked: sampo next names it, and a new fix needs its own findings ({why})")
     if not asked:
         return done("changes", f"changes needed: {', '.join(stuck)} (not accepted; its clean lenses are recorded)")
     try:

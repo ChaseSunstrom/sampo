@@ -10227,6 +10227,28 @@ def repeat_andons(p):
 
 REPEAT = 3  # T-6180: this many outcomes in a row from one source, with one exception reason, raise an urgent andon
 REPEAT_KINDS = {"pilot": "pilot_done", "resolve": "resolve_done", "verify": "pm_done", "ship": "ship_done"}
+# T-6847: an exception that is an expected state, not a failure, so it is no repeat: a pilot run waiting on its lane (not
+# awaiting a merge, its builder still out, reviewed and waiting for the builder's next commit) and a changes verdict the
+# pilot escalated to the lead; a ship a signal stopped (a stop, exit 128 + signal). {source: (prefixes, substrings)}
+REPEAT_EXPECTED = {
+    "pilot": (("not awaiting a merge", "no builder return and a commit in the last 30 min", "its builder has not returned"),
+              ("waiting for the builder's next commit", "; escalated after one builder relaunch",
+               "; escalated, not marked changes_asked", "; escalated, but its mark waited")),
+    "ship": (("ship ended by ",), ()),
+}
+
+
+def _expected_exception(source, why, exit_code=None):
+    """T-6847: whether an exception's reason is an expected state (REPEAT_EXPECTED), so it is no failure in a row. A ship
+    counts as stopped only with a signal exit (128 + signal): free text in its output cannot hide a real failure."""
+    if source == "ship" and not (isinstance(exit_code, int) and exit_code >= 128):
+        return False
+    head = why.split(" (", 1)[0]  # the producer's own clause: the parenthesised reason after it is free text (a reviewer's)
+    prefixes, parts = REPEAT_EXPECTED.get(source, ((), ()))
+    if head.startswith(prefixes):
+        return True
+    # a phrase counts only inside the pilot's own verdict clause: a "pilot could not run" line echoes the verb's stderr
+    return head.startswith(("reviewed at ", "changes needed: ")) and any(x in head for x in parts)
 
 
 def repeat_check(p, source):
@@ -10239,8 +10261,8 @@ def repeat_check(p, source):
         run = []
         for e in reversed(ledger_tail(p, 200, kinds=(REPEAT_KINDS[source],))):
             d = e.get("data") or {}
-            if d.get("outcome") != "exception":
-                break
+            if d.get("outcome") != "exception" or _expected_exception(source, str(d.get("why") or ""), d.get("exit")):
+                break  # T-6847: an expected state ends the run, as a success does: it is no failure in a row
             run.append(str(d.get("why") or "").split(":", 1)[0].strip())
         if len(run) < REPEAT or not run[0] or any(x != run[0] for x in run[:REPEAT]):
             return False
