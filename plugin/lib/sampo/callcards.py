@@ -445,9 +445,12 @@ def _rel_ok(rel):
     if not isinstance(rel, str) or not rel or "\x00" in rel or os.path.isabs(rel) or rel.startswith("~"):
         return "isn't a relative path inside the worktree"
     norm = os.path.normpath(rel)
-    parts = norm.split(os.sep)
+    parts = [p.casefold() for p in norm.split(os.sep)]  # case-insensitive filesystems: .CLAUDE is .claude there
     if parts[0] in ("..", ".") or ".git" in parts:
         return "is outside the worktree or inside .git"
+    # T-7517: Claude's own config and the memory files that steer it are never a card's file, at any depth
+    if any(p in (".claude", "claude.md", "claude.local.md", ".mcp.json") for p in parts):
+        return "is Claude's own config (.claude, CLAUDE.md, CLAUDE.local.md, .mcp.json): cards never write it"
     import fmguard  # plugin/lib, beside sampo/
     if SECRET.search(norm) or fmguard._is_credential(os.sep + norm, _CRED_CTX):
         return "looks like a credential file; cards never touch one"

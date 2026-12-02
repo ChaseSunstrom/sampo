@@ -27,6 +27,7 @@
 - Batch fixes for the Stop drive's wait on a lone subagent, the paused land's refusal, the refusal memory with no code id, the short --audit gate event, and the ancestor exit-code reads (T-6705).
 - Kill sites go through the guarded helper, secrets in ledger and board lines are redacted before they are cut, and the state-write, shadow and map tests pass again (T-7833).
 - Share-tier tests now cover the 63/64/255/256 KB boundaries and check the next task is batched at zero holders; stale SHARE_BYTES comments updated to SHARE_TIERS (T-9625).
+- SessionStart keeps the standing goal or mandate line whole, and the healed-file, reboot and resume notes inside their cap; a card's json-set-key refuses NaN and out-of-range numbers, git-ignore-add refuses a leading '!' pattern, and cards never write Claude's own config (.claude, CLAUDE.md, CLAUDE.local.md, .mcp.json); a close writes its close_cpu event when it is refused or reuses every run (T-8369).
 - FIX: lanes.speed_blocks rule 1 blocks a moved spawn: it counts added child-process lines… (T-8156).
 - Lane work is safer: a merge refuses a symbol another lane still leases, a trunk commit waits for a running land train, a lane's edits are credited to its own task, and an uncommitted dependency is no longer a met dependency (T-6620).
 - sampo task auto: one call records a step's evidence, then finishes the task (twice with --commit), stopping on the first refused call (T-7934).
@@ -351,7 +352,7 @@
 - A pilot fix session is no longer refused by its own task's leases, and a builder's return drops every lease of its task (T-6238).
 - The accept speed gate no longer refuses a getattr that reads an ALL-CAPS constant such as os.O_NOFOLLOW on a hook path; any other getattr on a spawn module still refuses (T-7015).
 - Headless builders (sampo run, night, draft) run on the spawn table's builder model when the tier route names none, and sampo usage --agents shows each agent type's spawns per model and how many the table filled (T-5838).
-- A close of a landed task takes its verify evidence from a green post-merge suite record whose commit holds the task's merge, reruns only uncovered commands, and the land reports its close sweep's CPU-seconds per hour (T-5732).
+- A close of a landed task takes its verify evidence from a green post-merge suite record whose commit holds the task's merge, reruns only uncovered commands, and each close writes its CPU-seconds to the ledger as a close_cpu event (T-5732).
 - `fm lane resume` now stops before its WIP commit, naming the files, when the lane tree has an unfinished merge or conflict-marker lines, so a parked lane never carries unparsable code (T-5865).
 - The guard's state stage reads the active briefs from a small stamp while the tasks folder is unchanged and settled, so a tool call stats no brief file (25 → 1.5 ms at 3,547 briefs) (T-5881).
 - The land again waits on and reports the check it started for a stale lane ("held: check red", "its FIX landed"): T-5793's new set of merged lanes reused the name of the check-start set inside the land and emptied it (T-5866).

@@ -2857,5 +2857,50 @@ class Value(Base):
         self.assertEqual(out["cards"], [], "no recorded session holds a card call in this fresh home")
 
 
+REAL_CARDS = os.path.join(os.path.dirname(__file__), "..", "cards")
+
+
+class CardNaNAndClaudeDirRefused(Base):
+    """T-7517: a card call refuses a NaN value (JSON has no NaN), a '!' pattern (a re-include, not an ignore) and any
+    path under .claude (Claude's own config), each before the file changes; the git-ignore-add purpose names its refusal."""
+
+    def real(self, *names):
+        for name in names:
+            shutil.copytree(os.path.join(REAL_CARDS, name), os.path.join(self.cards_dir, name))
+
+    @confined
+    def test_a_card_call_refuses_nan_a_bang_pattern_and_a_claude_path_before_anything_changes(self):
+        self.real("json-set-key", "git-ignore-add")
+        self.write("package.json", '{\n  "a": 1\n}\n')
+        self.write(".claude/settings.json", "{}\n")
+        before = self.read("package.json")
+        for value in ("NaN", "Infinity", "-Infinity", "1e400", "-1e400", "1e-400"):  # 1e400 parses to inf, 1e-400 to 0.0
+            r = callcards.call("json-set-key", {"path": "package.json", "key": "a", "value": value}, self.repo)
+            self.assertFalse(r["ok"], (value, r))
+            self.assertEqual(self.read("package.json"), before, value)
+        r = callcards.call("git-ignore-add", {"pattern": "!keep.log"}, self.repo)
+        self.assertFalse(r["ok"], r)
+        self.assertIn("'!'", r["error"])
+        self.assertFalse(os.path.exists(os.path.join(self.repo, ".gitignore")), "nothing was written")
+        r = callcards.call("json-set-key", {"path": ".claude/settings.json", "key": "a", "value": "1"}, self.repo)
+        self.assertEqual(r["status"], "bad_input", r)
+        self.assertIn(".claude", r["error"])
+        self.assertEqual(self.read(".claude/settings.json"), "{}\n")
+
+    def test_the_claude_and_git_names_are_refused_in_any_case_and_never_through_a_link(self):  # T-7517: case-insensitive FS
+        for rel in (".CLAUDE/settings.json", ".Claude/settings.json", "x/.CLAUDE/y", ".GIT/config", ".Git/config",
+                    "CLAUDE.md", "claude.md", "CLAUDE.local.md", "sub/CLAUDE.local.md", ".mcp.json", "x/.MCP.json"):
+            self.assertIsNotNone(callcards._rel_ok(rel), rel)
+        self.assertIsNone(callcards._rel_ok("docs/CLAUDE-notes.md"), "a name that only starts with CLAUDE is not Claude's")
+        os.symlink(".claude", os.path.join(self.repo, "link"))
+        self.assertIsNotNone(callcards._new_ok(self.repo, "link/new.json"), "a folder that is a link is never written through")
+        self.assertFalse(callcards._regular(self.repo, "link/settings.json"), "a file reached through a link is not a card's file")
+
+    def test_the_git_ignore_add_purpose_names_the_bang_refusal(self):
+        with open(os.path.join(REAL_CARDS, "git-ignore-add", "card.json")) as f:
+            purpose = json.load(f)["purpose"]
+        self.assertIn("'!'", purpose, "the purpose must say what the card refuses")
+
+
 if __name__ == "__main__":
     unittest.main()

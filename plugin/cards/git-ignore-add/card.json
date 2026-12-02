@@ -3,7 +3,7 @@
   "kind": "py",
   "kinds": ["cases:config"],
   "deterministic": true,
-  "purpose": "Add one pattern as the last line of the worktree's .gitignore (creating the file when it is missing), unless the file already lists it, keeping the file's own line endings and changing nothing else.",
+  "purpose": "Add one ignore pattern as the last line of the worktree's .gitignore (creating the file when it is missing), unless the file already lists it, keeping the file's own line endings and changing nothing else. Refuses a pattern that starts with '!' (that re-includes files; it isn't an ignore).",
   "examples": ["ignore the build folder in git", "add dist/ to .gitignore", "make git skip the coverage output", "stop tracking the local env file pattern", "add *.log to the gitignore"],
   "inputs": {"type": "object", "required": ["pattern"], "properties": {
     "pattern": {"type": "string", "pattern": "[^\\r\\n]{1,200}", "description": "one .gitignore pattern, e.g. build/ or *.log; no line breaks"}

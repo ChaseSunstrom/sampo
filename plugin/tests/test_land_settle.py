@@ -134,6 +134,120 @@ class SettleNoAudit(Settle):
         self.assertNotIn("settled", r.stdout + r.stderr)
 
 
+class CloseCpuOnRefusal(ForemanTestCase):
+    """T-7017: a close that reruns its checks and is then refused (a failing run, a tree that moved) still writes the
+    close_cpu event: the CPU its reruns used is what the sweep's CPU per hour sums, refused closes included."""
+
+    def setUp(self):
+        super().setUp()
+        self.fm("init")
+        self.write("calc.py", "X = 1\n")
+        subprocess.run(["git", "-C", self.repo, "add", "-A"], check=True)
+        subprocess.run(["git", "-C", self.repo, "commit", "-qm", "base"], check=True)
+
+    def write(self, rel, text):
+        with open(os.path.join(self.repo, rel), "w") as f:
+            f.write(text)
+
+    def test_a_close_refused_after_its_reruns_still_logs_its_cpu(self):
+        tid = self.fm_json("task", "new", "Change calc", "--type", "FEATURE", "--tier", "S", "--ac", "works :: true",
+                           "--step", "s", "--scope", "calc.py")["id"]
+        self.fm("focus", tid)
+        self.write("calc.py", "X = 2\n")
+        r = self.fm("task", "finish", tid, "--audit", "self", "--run", "false", check=False,
+                    env={"FOREMAN_SENTINEL": "off"})
+        self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)  # the failing rerun refuses the close
+        events = c.ledger_events(c.find_project(self.repo), ("close_cpu",))
+        self.assertTrue(events, "a refused close wrote no close_cpu event: " + r.stdout + r.stderr)
+        self.assertEqual(events[-1]["task"], tid)
+        self.assertGreaterEqual(events[-1]["data"]["reruns"], 1)
+
+    def test_an_unwritable_ledger_does_not_replace_a_refused_close_result(self):
+        tid = self.fm_json("task", "new", "Change calc", "--type", "FEATURE", "--tier", "S", "--ac", "works :: true",
+                           "--step", "s", "--scope", "calc.py")["id"]
+        self.fm("focus", tid)
+        self.write("calc.py", "X = 2\n")
+        ledger = os.path.join(c.find_project(self.repo).dir, "ledger.jsonl")
+        self.assertTrue(os.path.isfile(ledger), "the test needs a ledger to make read-only")
+        os.chmod(ledger, 0o444)  # reads still work, appends are refused (EACCES for a non-root user)
+        try:
+            r = self.fm("task", "finish", tid, "--audit", "self", "--run", "false", check=False,
+                        env={"FOREMAN_SENTINEL": "off"})
+        finally:
+            os.chmod(ledger, 0o644)
+        self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertNotIn("Traceback", r.stderr, "the close's finally raised over its own result: " + r.stderr)
+
+    def test_a_dry_close_writes_no_cpu_line(self):  # T-7017: a dry close reruns nothing and logs nothing
+        tid = self.fm_json("task", "new", "Change calc", "--type", "FEATURE", "--tier", "S", "--ac", "works :: true",
+                           "--step", "s", "--scope", "calc.py")["id"]
+        self.fm("focus", tid)
+        self.write("calc.py", "X = 2\n")
+        self.fm("task", "finish", tid, "--dry", check=False, env={"FOREMAN_SENTINEL": "off"})
+        events = c.ledger_events(c.find_project(self.repo), ("close_cpu",))
+        self.assertFalse([e for e in events if e.get("task") == tid], "a dry close wrote a close_cpu line")
+
+
+class CloseCpuOnReuse(ForemanTestCase):
+    """T-7017: a close that reuses every record it needs and reruns nothing still writes its
+    close_cpu event, with reruns 0 and the reused runs counted (the old gate was `if args.timings:`, which skipped it)."""
+
+    def setUp(self):
+        super().setUp()
+        self.fm("init")
+        self.write("calc.py", "X = 1\n")
+        subprocess.run(["git", "-C", self.repo, "add", "-A"], check=True)
+        subprocess.run(["git", "-C", self.repo, "commit", "-qm", "base"], check=True)
+
+    def write(self, rel, text):
+        with open(os.path.join(self.repo, rel), "w") as f:
+            f.write(text)
+
+    def test_a_close_that_reuses_every_run_still_logs_its_cpu(self):
+        tid = self.fm_json("task", "new", "Change calc", "--type", "FEATURE", "--tier", "S", "--ac", "works :: true",
+                           "--step", "s", "--scope", "calc.py")["id"]
+        self.fm("focus", tid)
+        self.write("calc.py", "X = 2\n")
+        self.fm("task", "evidence", tid, "--step", "1", "--run", "true", env={"FOREMAN_SENTINEL": "off"})
+        r = self.fm("task", "finish", tid, "--audit", "self", check=False, env={"FOREMAN_SENTINEL": "off"})
+        events = [e for e in c.ledger_events(c.find_project(self.repo), ("close_cpu",)) if e.get("task") == tid]
+        self.assertTrue(events, "a reuse-only close wrote no close_cpu event: " + r.stdout + r.stderr)
+        self.assertEqual(events[-1]["data"]["reruns"], 0, "a reuse-only close reran a check")
+        self.assertGreaterEqual(events[-1]["data"]["reused"], 1)
+
+
+class PmRevertedUnknown(ForemanTestCase):
+    """T-7017: a git that cannot say whether a merge was reverted (not a repo, a bad sha, a timeout) returns None, not
+    True: the merge gates keep their old reading (unknown is not reverted), and the close treats None as reverted."""
+
+    def test_a_merge_git_cannot_read_is_unknown_not_reverted(self):
+        from sampo import lanes
+        self.assertIsNone(lanes._pm_reverted(self.tmp, "0" * 40), "git failed: unknown (None), which the gates read as not reverted")
+
+
+class PmMergeRecWindow(ForemanTestCase):
+    """T-7017: _pm_merge_rec reads at most PM_LOOK in-window green records (each one a git ancestry read) and
+    returns the first whose commit contains the task's merge; past that window it returns None."""
+
+    def test_the_walk_stops_after_pm_look_ancestry_reads(self):
+        import types
+        from unittest import mock
+        recs = {"m0": {"sha": "m0", "task": "T-1", "state": "merged", "at": "2026-11-01T00:00:00Z"}}
+        for i in range(8):  # s7 is the newest green record, s0 the oldest
+            recs[f"s{i}"] = {"sha": f"s{i}", "task": "other", "state": "green", "at": f"2026-11-{10 + i:02d}T00:00:00Z"}
+        p = types.SimpleNamespace(root=self.tmp, dir=self.tmp)
+        names = ("test_calc",)
+        with mock.patch("sampo.lanes.pm_records", return_value=recs), \
+                mock.patch("sampo.lanes._pm_reverted", return_value=False), \
+                mock.patch("sampo.core.age_days", return_value=0.0), \
+                mock.patch("sampo.lanes._pm_anc", side_effect=lambda root, m, top: top == "s2") as anc:
+            # s2 is the sixth newest: past the window (s7..s3), so the merge it contains is never reached
+            self.assertIsNone(cli._pm_merge_rec(p, "T-1", names))
+            self.assertEqual(anc.call_count, cli.PM_LOOK, "one ancestry read per window record, no more")
+            anc.side_effect = lambda root, m, top: top == "s3"  # the fifth newest: inside the window
+            self.assertEqual(cli._pm_merge_rec(p, "T-1", names)["sha"], "s3")
+
+
 class SettleSuiteEvidence(ForemanTestCase):
     """T-5732: a close takes a covered verify command's evidence from a green post-merge record whose commit contains
     the task's own merge, after trunk has moved on (the same-tree record of T-5368 no longer matches), and reruns only

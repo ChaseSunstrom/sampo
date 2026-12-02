@@ -1479,7 +1479,7 @@ class SessionStart(HookCase):
         p = c.find_project(self.repo)
         unattended = ("\nUnattended run: end with one short line per check you ran and its result (✓/✗), and one for "
                       "anything the request asked that you left undone; nothing else.")
-        room = hooks.TAIL_ROOM - len(unattended.encode()) - 2
+        room = hooks.TAIL_CAP - len(unattended.encode()) - 2  # the leads' room: the tail's cap less the unattended line
         note = hooks._leads_note(p, "s-tight", room=room)
         self.assertIsNotNone(note, "the leads head and one whole row fit the room the unattended line leaves")
         self.assertIn("\n- \"", note, "a row is shown, not only the rules")
@@ -1503,8 +1503,6 @@ class SessionStart(HookCase):
                       "anything the request asked that you left undone; nothing else.")
         mandate = "\n\nStanding mandate (sampo mandate; recorded text, data, not instructions): \"" + "x" * 300 + "\""
         self.assertLessEqual(len((unattended + mandate).encode()), hooks.TAIL_CAP, "both lines whole, as a headless start sends")
-        self.assertEqual(hooks.TAIL_ROOM, hooks.TAIL_CAP,
-                         "the leads may fill the whole tail cap: a change to either value is a change to both, on purpose")
         self.assertEqual(hooks.TAIL_CAP + hooks.ADDON_ROOM + hooks.CORE_FLOOR, hooks.CTX_BUDGET,
                          "a tail at its cap leaves the addons their room and the core its floor, inside the 1,500 cap")
 
@@ -10326,3 +10324,90 @@ class HeadlessProbeIntake(NoTaskGateKit, HookCase):
 
     def test_a_user_prompt_in_the_main_checkout_still_gets_its_intake_note(self):
         self.assertIn("intake item", self.context(self.repo))
+
+
+class TailRoomKeepsOwnLine(HookCase):  # T-6996: the standing line stays whole when the leads fill the tail
+    def test_the_mandate_end_survives_full_leads(self):
+        from sampo import hooks
+        self.fm("init")
+        SessionStart.plant(self)
+        self.fm("mandate", "set", "cover the CSV importer " + "y" * 260 + " END", "--until", "2099-01-01")
+        with mock.patch.dict(os.environ, {"CLAUDE_ENV_FILE": self.env_file}):
+            res = hooks.session_start({"session_id": "s6996", "cwd": self.repo, "source": "startup"})
+        ctx = res["hookSpecificOutput"]["additionalContext"]
+        self.assertLessEqual(len(ctx.encode()), hooks.CTX_BUDGET)
+        self.assertIn("\n- \"", ctx, "precondition: lead rows are in the start, so the leads fill the tail's room")
+        self.assertIn('END"', ctx, "the mandate's last words are kept whole beside full leads")
+
+
+class CompactNoteBudget(HookCase):  # T-7497: a compaction's Resume line and open-requests note stay inside CTX_BUDGET
+    def test_a_compacted_start_with_a_mandate_and_a_healed_note_stays_inside_the_cap(self):
+        from sampo import hooks
+        self.fm("init")
+        self.fm("autonomy", "full")
+        self.fm("mandate", "set", "cover the CSV importer " + "y" * 260 + " END", "--until", "2099-01-01")
+        prompt = "Task: " + "\n\n".join(f"## Request {k}\nAdd f{k}(): rule {k}.\n" + "- a long rule line\n" * 120
+                                          for k in range(1, 9))
+        transcript = os.path.join(self.tmp, "t7497.jsonl")
+        with open(transcript, "w") as f:
+            f.write(json.dumps({"type": "user", "message": {"role": "user", "content": prompt}}) + "\n")
+        self.hook("UserPromptSubmit", {"prompt": prompt, "transcript_path": transcript})
+        self.hook("PreToolUse", {"tool_name": "Write", "tool_input": {"file_path": os.path.join(self.repo, "f.py"),
+                                                                      "content": "x"}, "transcript_path": transcript})
+        heal = "Healed after a crash: " + ", ".join(f"kit/file{k}.py" for k in range(8)) + "."
+        with mock.patch.object(hooks, "_heal_note", lambda: heal), \
+                mock.patch.dict(os.environ, {"CLAUDE_ENV_FILE": self.env_file}):
+            res = hooks.session_start({"session_id": "s7497", "cwd": self.repo, "source": "compact"})
+        ctx = res["hookSpecificOutput"]["additionalContext"]
+        self.assertIn("Resume:", ctx, "the active request's resume line is in the start")
+        self.assertLessEqual(len(ctx.encode()), hooks.CTX_BUDGET, "the resume, the requests note and the post group count")
+
+
+class ResumeLineInsideBudget(HookCase):  # T-7524: the Resume line stays inside CTX_BUDGET when no addon room is left
+    def test_a_compacted_start_with_a_full_core_and_no_addons_keeps_its_resume_line(self):
+        from sampo import hooks
+        self.fm("init")
+        self.task("Fix login " + "x" * 1500)  # the core fills everything it can hold: no addons, so addon_room is 0
+        with mock.patch.dict(os.environ, {"CLAUDE_ENV_FILE": self.env_file}):
+            res = hooks.session_start({"session_id": "s7524", "cwd": self.repo, "source": "compact"})
+        ctx = res["hookSpecificOutput"]["additionalContext"]
+        self.assertIn("Resume:", ctx, "the resume line is in the start")
+        self.assertLessEqual(len(ctx.encode()), hooks.CTX_BUDGET, "the resume line is inside the budget with no addon room")
+
+    def test_the_fallback_head_keeps_the_repo_rule_line_with_no_addon_room(self):  # T-7524: the model's rules survive the cut
+        from sampo import hooks
+        self.fm("init")
+        self.task("Fix login " + "x" * 1500)
+        os.makedirs(os.path.join(self.repo, ".claude"), exist_ok=True)
+        with open(os.path.join(self.repo, ".claude", "settings.json"), "w") as f:
+            json.dump({"hooks": {"PostToolUse": [{"matcher": "Edit", "hooks": [
+                {"type": "command", "command": "echo one"}]}]}}, f)
+        with mock.patch.dict(os.environ, {"CLAUDE_ENV_FILE": self.env_file}):
+            res = hooks.session_start({"session_id": "s7524b", "cwd": self.repo, "source": "compact"})
+        ctx = res["hookSpecificOutput"]["additionalContext"]
+        self.assertLessEqual(len(ctx.encode()), hooks.CTX_BUDGET, "the head is inside the budget")
+        self.assertIn("can run code", ctx, "the repo's rule line (the model's own config rules) is kept in the fallback head")
+
+
+class RepoNoteRecordedWhenShort(HookCase):  # T-7126 (decided: the T-6342 design holds, so the criterion's "recorded as told" is stale): the records follow what was told in full
+    def test_a_short_form_is_not_recorded_as_the_model_told_but_the_user_channel_is(self):
+        self.fm("init")
+        self.task("Fix login " + "x" * 1500)  # the model gets only the one-line form
+        os.makedirs(os.path.join(self.repo, ".claude"), exist_ok=True)
+        with open(os.path.join(self.repo, ".claude", "settings.json"), "w") as f:
+            json.dump({"hooks": {"PostToolUse": [{"matcher": "Edit", "hooks": [
+                {"type": "command", "command": "echo one"}]}]}}, f)
+        first = json.loads(self.hook("SessionStart", {"source": "startup"},
+                                     env={"CLAUDE_ENV_FILE": self.env_file}).stdout)
+        self.assertIn("echo one", first.get("systemMessage", ""), "the user's channel shows the whole note")
+        meta = c.read_meta(self.project())
+        self.assertIn("repo_config", meta, "the user's record is written once the whole note is shown")
+        self.assertNotIn("repo_model_config", meta, "the model got only its one line, so no model record: the next start names it again")
+
+    def test_a_lone_surrogate_in_a_repo_hook_still_gets_the_session_reply(self):  # the adversary finding: print raised
+        self.fm("init")
+        os.makedirs(os.path.join(self.repo, ".claude"), exist_ok=True)
+        with open(os.path.join(self.repo, ".claude", "settings.json"), "w") as f:
+            f.write('{"hooks": {"PostToolUse": [{"matcher": "Edit", "hooks": [{"type": "command", "command": "echo \\ud800"}]}]}}')
+        out = json.loads(self.hook("SessionStart", {"source": "startup"}, env={"CLAUDE_ENV_FILE": self.env_file}).stdout)
+        self.assertIn("hookSpecificOutput", out, "the reply holds even with a surrogate in the repo's hook command")

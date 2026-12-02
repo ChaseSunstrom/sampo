@@ -1311,7 +1311,7 @@ class ClosureReuse(unittest.TestCase):
         given = "runs a command a person, a task or a probe gave it (evidence, bench, smoke, docs, repro), not the suite for a lane's land, verify or ship"
         verify = "the verify's side runs (a failing class on base, a cross check): they name classes and run with a name list, which reuses on its own"
         listed = {
-            own: {("cli.py", f) for f in ("_close_affected", "_cmd_check", "_check_affected", "_task_finish", "task_prove",
+            own: {("cli.py", f) for f in ("_close_affected", "_cmd_check", "_check_affected", "_task_finish_body", "task_prove",
                                            "task_prove_hunks", "task_prove_same", "_run_at", "_repeat_runs", "cmd_resume",
                                            "_check_lock", "cmd_sentinel", "cmd_quiet", "_changelog_reads_clean")},
             verify: {("lanes.py", f) for f in ("_fails_on_base", "_failing", "_cross", "_verify")},

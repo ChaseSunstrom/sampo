@@ -1958,11 +1958,32 @@ def task_finish(p, args):
 
 
 def _task_finish(p, args):
+    """T-7017: a close that reruns its checks writes its close_cpu event however it ends. A refused close's reruns used
+    CPU the sweep's CPU per hour must count too, so the event is logged in a finally, not on the success path only."""
+    args.close_cpu = None  # (task id, start, cpu list): set by the body once its reruns start
+    try:
+        return _task_finish_body(p, args)
+    finally:
+        if args.close_cpu and not getattr(args, "dry", False):  # a dry close reruns nothing: no ledger line (T-4147)
+            # every close with a brief: a refused one and one that reuses every record alike
+            tid, t0, cpu = args.close_cpu
+            try:
+                c.log_event(p, "close_cpu", task=tid, data={"cpu_s": round(cpu[0], 2), "reruns": len(getattr(args, "timings", ())),
+                                                            "reused": len(getattr(args, "reused", [])),
+                                                            "wall_s": round(time.monotonic() - t0, 2)})
+            except OSError as e:  # an unwritable ledger must not replace the close's own result (or its traceback)
+                print(f"sampo: couldn't write the close's close_cpu event ({e})", file=sys.stderr)
+
+
+def _task_finish_body(p, args):
     """One-call close-out (R1; any tier since T-0097): runs each open criterion's own verify command (else --run) and
     --run for each open step, records them as fm runs, checks what passed, records the audits (S: self; M/L: each
     --lens "<lens>: <result>", all done the --audit way), sets Docs impact, then fm task done. Anything that fails
     stops it before the audits; the failing runs stay recorded."""
     b = need_brief(p, args.id)
+    args.timings, t_close = [], time.monotonic()  # T-1462: (cmd, seconds) of every run, to name the slowest
+    cpu = [0.0]  # T-5732: CPU seconds this close's own reruns used (its log line: the sweep's CPU per hour)
+    args.close_cpu = (b.id, t_close, cpu)  # T-7017: set before any refusal, so _task_finish logs it however the close ends
     args.timeout_sized = getattr(args, "timeout", None) is None  # T-4832: no --timeout: the linked tests' limit is sized
     if args.timeout_sized:
         args.timeout = 600  # the fixed limit the close has always had (scaled by load)
@@ -2024,9 +2045,6 @@ def _task_finish(p, args):
             continue
         lenses.append((lens.strip(), result.strip()))
     runs = {}
-    args.timings, t_close = [], time.monotonic()  # T-1462: (cmd, seconds) of every run, to name the slowest
-    cpu = [0.0]  # T-5732: CPU seconds this close's own reruns used (its log line: the sweep's CPU per hour)
-
     here = (c.worktree_id(p.root), c.world_here())  # T-2644: the files and the world a reused pass must match
     args.reused = []
     # T-5368: a land's close holds no lock while its criteria run: a train may move trunk meanwhile, and evidence stamped
@@ -2263,9 +2281,6 @@ def _task_finish(p, args):
         except OSError as e:  # the close has landed; an unreadable archive must not make it look failed
             print(f"Ledger: unreadable ({e.strerror or e})")
     total = time.monotonic() - t_close
-    if args.timings:  # T-5732: the close's reruns' CPU seconds, a Log event the sweep's CPU per hour is summed from
-        c.log_event(p, "close_cpu", task=b.id, data={"cpu_s": round(cpu[0], 2), "reruns": len(args.timings),
-                                                     "reused": len(args.reused), "wall_s": round(total, 2)})
     if not rc and not getattr(args, "json", False) and args.timings and total > float(
             os.environ.get("FOREMAN_SLOW_CLOSE_S") or 60):  # T-1462: which run made the close slow
         cmd, secs = max(args.timings, key=lambda t: t[1])
@@ -2978,17 +2993,21 @@ def _pm_merge_rec(p, tid, names):
     merges = [s for s, r in recs.items() if r.get("task") == tid]
     if not merges:
         return None
-    reverted = {m for m in merges if lanes._pm_reverted(p.root, m)}
-    if len(reverted) == len(merges):
+    not_standing = {m for m in merges if lanes._pm_reverted(p.root, m) is not False}  # reverted, or unknown (None): covers nothing
+    if len(not_standing) == len(merges):
         return None
     good = sorted((r for r in recs.values() if _pm_proves(r, True, names)),
                   key=lambda r: str(r.get("at") or ""), reverse=True)
-    for r in good[:PM_LOOK]:
+    checked = 0  # T-5732: each ancestry check is a git read, so only the newest PM_LOOK in-window records are checked
+    for r in good:  # the newest record in the window whose commit contains the merge: the first one that does is the newest
         a = c.age_days(r.get("at"))
         top = r.get("covered_by") or r.get("sha")
         if a is None or a >= CACHE_DAYS or not top:
             continue
-        if any(m not in reverted and lanes._pm_anc(p.root, m, top) for m in merges):
+        if checked >= PM_LOOK:
+            break
+        checked += 1
+        if any(m not in not_standing and lanes._pm_anc(p.root, m, top) for m in merges):
             return r
     return None
 

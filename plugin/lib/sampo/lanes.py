@@ -10045,7 +10045,10 @@ def pm_spawn(p, main):
 
 def _pm_reverted(main, sha):
     # T-6012: a revert is newer than its merge: only sha..HEAD is read, not the whole history (300 records, 15 s at a ship's cover)
-    return bool(_git(main, "log", "-1", "--format=%H", f"--grep=This reverts commit {sha}", f"{sha}..HEAD").stdout.strip())
+    g = _git(main, "log", "-1", "--format=%H", f"--grep=This reverts commit {sha}", f"{sha}..HEAD")
+    if g.returncode != 0:  # T-7017: git could not say (not a repo, a bad sha, a timeout): None, not True. The gates read
+        return None        # None as not reverted (as before); a close that reads it as unknown reruns its checks instead
+    return bool(g.stdout.strip())
 
 
 def _pm_anc(main, a, b):

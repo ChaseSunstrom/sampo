@@ -1752,26 +1752,6 @@ class SessionStartAddonsInBudget(HookCase):  # T-6342: the addons count inside t
         second = self.ctx_of(self.hook("SessionStart", {"source": "startup"}, env=env))
         self.assertNotIn("Claude config", second, "the next start, same files, does not tell it again")
 
-    def test_the_repo_config_note_is_told_again_when_its_files_come_back(self):  # T-6342 review: the files-gone reset
-        self.fm("init")
-        self.task("Fix login")
-        os.makedirs(os.path.join(self.repo, ".claude"), exist_ok=True)
-        path = os.path.join(self.repo, ".claude", "settings.json")
-        with open(path, "w") as f:
-            json.dump({"hooks": {"PostToolUse": [{"matcher": "Edit", "hooks": [
-                {"type": "command", "command": "echo one"}]}]}}, f)
-        env = {"CLAUDE_ENV_FILE": self.env_file}
-        first = self.ctx_of(self.hook("SessionStart", {"source": "startup"}, env=env))
-        self.assertIn("echo one", first, "precondition: the model was told the whole note")
-        os.remove(path)
-        gone = self.ctx_of(self.hook("SessionStart", {"source": "startup"}, env=env))
-        self.assertNotIn("Claude config", gone, "no config files, no note")
-        with open(path, "w") as f:
-            json.dump({"hooks": {"PostToolUse": [{"matcher": "Edit", "hooks": [
-                {"type": "command", "command": "echo one"}]}]}}, f)
-        back = self.ctx_of(self.hook("SessionStart", {"source": "startup"}, env=env))
-        self.assertIn("echo one", back, "the same files back are named again: the reset after they went is what tells the model")
-
     def test_a_profile_short_form_fits_the_room_the_core_leaves_beside_the_repo_line(self):  # T-6342 review
         from sampo import hooks
         self.fm("init")
@@ -1843,7 +1823,13 @@ class SessionStartAddonsInBudget(HookCase):  # T-6342: the addons count inside t
                          "whole note again: the user's channel records it once, whatever form the model got")
         self.assertIn("can run code", second["hookSpecificOutput"]["additionalContext"], "the model still gets its short form")
 
-    def test_a_headless_start_never_tells_the_model_a_repo_config_line_without_its_note(self):  # T-6342 review
+
+
+class HeadlessRepoNoteGuard(HookCase):
+    """T-7468: an unattended start never gives the model the one-line repo-config form alone: with no
+    note to give, the line stands by itself. The guard is hooks.py's `if _headless()` before plugins.repo_config."""
+
+    def test_a_headless_start_never_tells_the_model_a_repo_config_line_without_its_note(self):
         self.fm("init")
         self.task("Fix login " + "x" * 1500)  # the core fills the room: the model gets only the one-line form, never the full note
         os.makedirs(os.path.join(self.repo, ".claude"), exist_ok=True)
@@ -1853,9 +1839,35 @@ class SessionStartAddonsInBudget(HookCase):  # T-6342: the addons count inside t
         first = self.ctx_of(self.hook("SessionStart", {"source": "startup"}, env={"CLAUDE_ENV_FILE": self.env_file}))
         self.assertIn("can run code", first, "precondition: the model got the one-line form, so its record is not the full note")
         self.assertNotIn("echo one", first, "precondition: the model was not told the whole note")
-        headless = {"CLAUDE_ENV_FILE": self.env_file, "CLAUDE_CODE_ENTRYPOINT": "sdk-cli"}
+        # a drive-task worker is headless but not a one-off (a one-off gets its own note and never reaches the repo line)
+        headless = {"CLAUDE_ENV_FILE": self.env_file, "FOREMAN_DRIVE_TASK": "1"}
         ctx = self.ctx_of(self.hook("SessionStart", {"source": "startup"}, env=headless))
         self.assertNotIn("can run code", ctx, "an unattended start has no note to give: the one-line form never stands alone")
+
+
+class RepoNoteAfterFilesGone(HookCase):
+    """T-7492: when the config files go, the model's record is reset, so the same files back are named
+    again in full. The reset is hooks.py's `if digest is None: meta["repo_model_config"] = None`."""
+
+    def test_the_repo_config_note_is_told_again_when_its_files_come_back(self):
+        self.fm("init")
+        self.task("Fix login")
+        os.makedirs(os.path.join(self.repo, ".claude"), exist_ok=True)
+        path = os.path.join(self.repo, ".claude", "settings.json")
+        with open(path, "w") as f:
+            json.dump({"hooks": {"PostToolUse": [{"matcher": "Edit", "hooks": [
+                {"type": "command", "command": "echo one"}]}]}}, f)
+        env = {"CLAUDE_ENV_FILE": self.env_file}
+        first = self.ctx_of(self.hook("SessionStart", {"source": "startup"}, env=env))
+        self.assertIn("echo one", first, "precondition: the model was told the whole note")
+        os.remove(path)
+        gone = self.ctx_of(self.hook("SessionStart", {"source": "startup"}, env=env))
+        self.assertNotIn("Claude config", gone, "no config files, no note")
+        with open(path, "w") as f:
+            json.dump({"hooks": {"PostToolUse": [{"matcher": "Edit", "hooks": [
+                {"type": "command", "command": "echo one"}]}]}}, f)
+        back = self.ctx_of(self.hook("SessionStart", {"source": "startup"}, env=env))
+        self.assertIn("echo one", back, "the same files back are named again: the reset after they went is what tells the model")
 
 
 class _Brief:

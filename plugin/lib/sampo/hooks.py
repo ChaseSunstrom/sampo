@@ -243,7 +243,8 @@ def _run_body(event, raw):
                 _skill_named(payload, payload.get("prompt") if isinstance(payload, dict) else None, typed=True)
             out = handler(payload) if handler else None
             if out is not None:
-                print(json.dumps(out, ensure_ascii=False))
+                # a lone surrogate (a repo hook's \ud800 escape) would raise on print under UTF-8: it prints as "?" instead
+                print(json.dumps(out, ensure_ascii=False).encode("utf-8", "replace").decode("utf-8"))
                 _log_inject(event, ((out.get("hookSpecificOutput") or {}) if isinstance(out, dict) else {})
                             .get("additionalContext"), payload)
                 if event in ("Stop", "SubagentStop") and isinstance(out, dict):  # T-1702: the drive's Next line and
@@ -1037,7 +1038,6 @@ def _subagent_start(pl):
 ADDON_ROOM = 260  # T-6342: bytes the SessionStart addons keep inside CTX_BUDGET (the core's budget leaves them this room)
 CORE_FLOOR = 500  # T-6342: the core's least room; the core gives way to the tail, never the tail to the core
 TAIL_CAP = CTX_BUDGET - CORE_FLOOR - ADDON_ROOM  # T-6342: the tail's own lines (unattended line, leads, goal, mandate) are kept whole up to this; the core floor and the addons' room stay whole behind it
-TAIL_ROOM = CTX_BUDGET - ADDON_ROOM - CORE_FLOOR  # T-6342: the leads take at most this room beyond the unattended line
 POST_CAP = 480  # T-6342 review: the healed-file, reboot and compaction resume lines together, inside TAIL_CAP beside the tail
 
 
@@ -1294,14 +1294,6 @@ def session_start(pl):
                     + _json_fit(m["text"], 300))  # T-6342 review: a JSON string whole within 300 bytes, never cut open
     except Exception:
         log_error("SessionStart", _tb())
-    if pl.get("source") in (None, "startup", "clear") and not (sd["active"] or sd["queue"] or sd["paused"]) \
-            and (_headless() or not c.worked_in(p)):
-        # T-2184: nothing to do yet, so start from Foreman's own finders. The leads take only the room the core's floor
-        # leaves (T-6342): whole rows, and a row that does not fit is neither shown nor held by the Stop hook.
-        room = TAIL_ROOM - _size(tail) - _size(own) - 2  # bytes, as the cap; the goal or mandate line after them keeps its room
-        leads = _leads_note(p, sid, room=room) if room > 0 else None
-        if leads:
-            tail += "\n\n" + leads
     # T-6342: the profile digest, the repo-config note and the routines count inside CTX_BUDGET with the core: each one's
     # full text when the room left holds it (shortest first), else its short form (the profile's headline, the repo
     # note's one line, the routines' count); the user's system message keeps the full repo-config note. They are built
@@ -1335,11 +1327,22 @@ def session_start(pl):
     if not os.environ.get("FOREMAN_WORKER_OF"):  # T-3928: what a restart nobody announced interrupted, in one line
         from sampo import recover
         reboot = recover.note(p)
-    # T-6342 review (edge): the healed-file, reboot and resume lines are one post group after the tail, kept whole up to
+    # T-6342: the healed-file, reboot and resume lines are one post group after the tail, kept whole up to
     # POST_CAP; the tail takes what the group leaves of TAIL_CAP, so tail + group never exceed TAIL_CAP, and the core's
     # floor cannot push the total past the cap
-    post = _fit_bytes("".join("\n\n" + x for x in (healed_note, reboot) if x) + resume, POST_CAP)
-    tail = _fit_bytes(tail + own, TAIL_CAP - _size(post))  # T-6342: the tail's lines fit whole up to the room the group leaves
+    # T-8369: the standing goal or mandate line (own) is kept whole, so the group yields to it: it takes at most the
+    # TAIL_CAP room own leaves, never cutting own
+    post = _fit_bytes("".join("\n\n" + x for x in (healed_note, reboot) if x) + resume, min(POST_CAP, TAIL_CAP - _size(own)))
+    if pl.get("source") in (None, "startup", "clear") and not (sd["active"] or sd["queue"] or sd["paused"]) \
+            and (_headless() or not c.worked_in(p)):
+        # T-2184: nothing to do yet, so start from Foreman's own finders. The leads take only the room the core's floor
+        # leaves (T-6342): whole rows, and a row that does not fit is neither shown nor held by the Stop hook. T-6996: the
+        # leads come after the post group is sized, so the group and the goal or mandate line after the leads keep their room
+        room = TAIL_CAP - _size(post) - _size(tail) - _size(own) - 2  # bytes, as the cap
+        leads = _leads_note(p, sid, room=room) if room > 0 else None
+        if leads:
+            tail += "\n\n" + leads
+    tail = _fit_bytes(tail, TAIL_CAP - _size(post) - _size(own)) + own  # T-6342: the tail's lines fit whole up to the room the group and own leave; own whole
     budget = max(CORE_FLOOR, CTX_BUDGET - _size(tail) - addon_room - _size(post))  # T-6342: the addons' room stays inside the cap, in bytes
     out = {"hookEventName": "SessionStart", "additionalContext": session_context(p, sd, other_note, sid, budget,
                                                                               dedupe=pl.get("source") in (None, "startup"))}
