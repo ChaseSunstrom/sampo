@@ -8001,7 +8001,7 @@ def _close_refusals(p, b, path, ptier=None):
     names = c.task_diff(path, lb, "--name-only", "--no-renames") if lb else None
     view = cli._own_view(p, b, lb, changed=set(names.splitlines()), landing=False) if names is not None else None
     touches, _risky, _gone, _diff = cli._task_view(p, b)
-    gaps += cli._scope_gaps(p, b, touches) + cli._child_gaps(p, b) + cli._self_docs_gaps(p, b, view) \
+    gaps += cli._scope_gaps(p, b, touches) + cli._child_gaps(p, b) + cli._self_docs_gaps(p, b, view, tree=path) \
         + cli._file_map_gaps(p, b, view) + cli._tests_only_gaps(p, b, view) + cli._proved_gaps(p, b, view=view)
     gaps += cli._kind_gaps(b, c.first_touch(p, b.id))  # the CLEAN lock and the RESEARCH decision: the brief and the hooks
     if lb and c.owes_close_fields(ptier or c.ptier_now(b)[0], b.tier):  # docs drift, read from the lane (T-6026's base)

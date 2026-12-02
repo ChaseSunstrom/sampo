@@ -3519,16 +3519,18 @@ def _done_only_gaps(p, b, args, ptier=None):
     return gaps + _child_gaps(p, b) + _kind_gaps(b, c.first_touch(p, b.id))
 
 
-def _self_docs_gaps(p, b, view=None):
+def _self_docs_gaps(p, b, view=None, tree=None):
     """CLEAN T-0764: a close that touches fmcli.py or plugin/skills must leave Sampo's own docs naming real commands
     and skills (fm doctor's self docs check), so the close is refused, not caught later. view: the task's own change
-    as the caller read it (T-9061: accept reads the lane's files, not the main checkout's)."""
+    as the caller read it (T-9061: accept reads the lane's files, not the main checkout's). tree: the tree whose docs
+    are judged (T-10070: accept passes the lane's path; a close judges p.root), never the running checkout's MASTER.md."""
     from sampo import doctor
     base = c.lane_base(p.root, b) if c.git_root(p.root) else None  # T-7297: a lane that merged trunk: its own change only
     if not base or not any(f == "plugin/lib/sampo/cli.py" or f.startswith("plugin/skills/")
                            for f in (view or _own_view(p, b, base)).files):
         return []
-    res = doctor.check_self_docs()
+    root = tree or p.root
+    res = doctor.check_self_docs(root, os.path.join(root, "plugin"))
     return [f"self docs: {res.detail}"] if res.status == "FAIL" else []
 
 

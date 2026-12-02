@@ -17,6 +17,7 @@ from test_lane_train import TrainCase
 from sampo import cli
 from sampo import core as c
 from sampo import doctor
+from sampo import train
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SRC = "def add(a, b):\n    return a + b\n"
@@ -964,6 +965,38 @@ class MergedTrunkLaneGates(TrainCase):
         lp, b = self.merged_lane(tid, "trunk.txt", "x\n")
         with mock.patch.object(doctor, "check_self_docs", return_value=mock.Mock(status="FAIL", detail="stale")):
             self.assertEqual(len(cli._self_docs_gaps(lp, b)), 1)
+
+    def test_the_self_docs_gate_reads_the_lane_tree_it_is_given_not_the_running_checkout(self):
+        tid = self.lane(1, "plugin/lib/sampo/cli.py")
+        lp, b = self.merged_lane(tid, "trunk.txt", "x\n")
+        with mock.patch.object(doctor, "check_self_docs", return_value=mock.Mock(status="PASS", detail="")) as check:
+            cli._self_docs_gaps(lp, b, tree=lp.root)
+        check.assert_called_once_with(lp.root, os.path.join(lp.root, "plugin"))
+
+    def test_a_dirty_main_master_naming_a_fake_command_does_not_refuse_a_clean_lane_close(self):
+        self.write_master()  # committed, clean on the lane's base
+        tid = self.lane(1, "plugin/lib/sampo/cli.py")
+        with open(os.path.join(self.repo, "MASTER.md"), "w") as f:  # the main checkout's uncommitted doc line
+            f.write("# Master\n`fm fakecmd` does a thing\n")
+        lp, b = self.merged_lane(tid, "trunk.txt", "x\n")
+
+        def fake_check(home=None, plugin=None):  # reads the MASTER.md of whichever tree it is asked about
+            with open(os.path.join(home or self.repo, "MASTER.md")) as f:
+                text = f.read()
+            stale = "fm fakecmd" in text
+            return mock.Mock(status="FAIL" if stale else "PASS", detail="fakecmd is not an fm command")
+
+        with mock.patch.object(doctor, "check_self_docs", side_effect=fake_check):
+            self.assertEqual(cli._self_docs_gaps(lp, b, tree=lp.root), [],
+                             "the lane's own MASTER.md is clean; main's dirty copy must not refuse its close")
+
+    def test_the_accept_close_refusals_pass_the_lane_path_as_the_self_docs_tree(self):
+        tid = self.lane(1, "plugin/lib/sampo/cli.py")
+        lp, b = self.merged_lane(tid, "trunk.txt", "x\n")
+        p = c.find_project(self.repo)
+        with mock.patch.object(cli, "_self_docs_gaps", return_value=[]) as gate:
+            train._close_refusals(p, c.find_brief(p, tid), lp.root)
+        self.assertEqual(gate.call_args.kwargs.get("tree"), lp.root, "accept reads the lane's docs, not the main checkout's")
 
     def test_the_file_map_gate_ignores_a_plugin_entry_only_trunk_added(self):
         self.write_master()
