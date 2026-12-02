@@ -1007,22 +1007,39 @@ def _task_for(lines, sid, ts):
     return _task_at(by.get(sid) or every, ts)
 
 
+def _step_keys(step):
+    """T-9652: an evidence step is one step or a list of them (several at once); each names its own retry window. A
+    step that can't be a dict key (a list, dict or other unhashable value) keys as its str."""
+    def key(s):
+        try:
+            hash(s)
+            return s
+        except TypeError:
+            return str(s)
+    return [key(s) for s in step] if isinstance(step, list) else [key(step)]
+
+
 def retry_windows(p, days):
     """T-1824: {task: [(from, to)]}, each span from a step's failing evidence to its next passing one; a step still
     failing runs on ("~" sorts after every timestamp). Evidence on a later step drops an earlier step's open failure:
-    the red run of red→green (a failing test, then the work) or a failure the task moved past isn't a retry."""
+    the red run of red→green (a failing test, then the work) or a failure the task moved past isn't a retry. T-9652:
+    the steps the event names are never dropped by it, so a list step keeps its own failures."""
     failing, spans = {}, collections.defaultdict(list)
     for e in c.ledger_events(p, since=_since(days + 2)):
         if e.get("event") == "evidence" and e.get("task"):
             d, ts = e.get("data") or {}, str(e.get("ts", ""))[:19]
-            key, step = (e["task"], d.get("step")), d.get("step")
-            if isinstance(step, int):
-                for k in [k for k in failing if k[0] == e["task"] and isinstance(k[1], int) and k[1] < step]:
+            steps = _step_keys(d.get("step"))
+            named = [s for s in steps if isinstance(s, int)]
+            if named:
+                for k in [k for k in failing if k[0] == e["task"] and isinstance(k[1], int) and k[1] < max(named)
+                          and k[1] not in steps]:
                     del failing[k]
-            if str(d.get("result", "")).startswith("✗"):
-                failing.setdefault(key, ts)
-            elif key in failing:
-                spans[e["task"]].append((failing.pop(key), ts))
+            for step in steps:
+                key = (e["task"], step)
+                if str(d.get("result", "")).startswith("✗"):
+                    failing.setdefault(key, ts)
+                elif key in failing:
+                    spans[e["task"]].append((failing.pop(key), ts))
     for (task, _), ts in failing.items():
         spans[task].append((ts, "~"))
     return spans

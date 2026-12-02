@@ -2449,6 +2449,20 @@ class TurnWaste(LaneCostBase):
                          [("refused_command", "cost")], "an argparse refusal costs the turn too")
 
 
+class RetryWindowsListStep(LaneCostBase):  # T-9652: an evidence event whose step is a list (several steps at once)
+    def test_retry_windows_takes_a_list_step_and_spans_each_of_its_steps(self):
+        from sampo import cost
+        from sampo import core as c
+        self.ev(1, "evidence", task="T-1", data={"step": [1, 2], "result": "✗ failing"})
+        self.ev(2, "evidence", task="T-1", data={"step": 1, "result": "✓ passing"})
+        self.ev(3, "evidence", task="T-1", data={"step": 2, "result": "✓ passing"})
+        spans = cost.retry_windows(self.p, 30)
+        self.assertEqual(spans["T-1"], [(c.iso(self.at(1))[:19], c.iso(self.at(2))[:19]),
+                                        (c.iso(self.at(1))[:19], c.iso(self.at(3))[:19])],
+                         "each step in the list opens its own failure at hour 1 and closes at its own passing run: "
+                         "step 1 at hour 2, step 2 at hour 3")
+
+
 class SemicolonTail(unittest.TestCase):  # T-6459: a ';' tail can't hide a test run, nor make an fm call look like none
     def test_a_test_run_after_a_semicolon_is_the_kind_of_the_command(self):
         from sampo import cost
