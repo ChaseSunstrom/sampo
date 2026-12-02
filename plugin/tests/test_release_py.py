@@ -10,6 +10,9 @@ from sampo import core as c
 from test_release import stub_env
 
 RELEASE = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "release.py")
+# T-5378: the publish grant is a consent read that fails closed under a state override, so the release runs as the
+# trusting fixture (the test's own scratch home, marked by the harness) runs it
+RELEASE_TRUSTING = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures", "release_trusting.py")
 
 
 def git(root, *args):
@@ -38,7 +41,8 @@ class Base(ForemanTestCase):
 
     def release(self, *args, check=True, gates=True):
         env = dict(os.environ, FOREMAN_HOME=self.home, **(self.stub if gates else {}))
-        p = subprocess.run([sys.executable, RELEASE, *args, "--root", self.fx], capture_output=True, text=True, env=env)
+        self.mark_harness(self.home)  # T-5378: the fixture runs only against a home the harness marked
+        p = subprocess.run([sys.executable, RELEASE_TRUSTING, *args, "--root", self.fx], capture_output=True, text=True, env=env)
         if check:
             self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
         return p

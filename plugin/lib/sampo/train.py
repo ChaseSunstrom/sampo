@@ -3981,8 +3981,8 @@ COVERED = re.compile(r"^nothing to ship here: .* already carries every commit", 
 def _grant_of(p):
     """The task holding a publish grant, or None. T-5938: with none, and `sampo ship auto on` holding, the project's standing
     grant (id c.STANDING_SHIP, no "allow" in its meta: nothing for a spend to clear): the land ships after every train that
-    merged, and the grant stays. A task's own grant wins and is spent as before."""
-    own = next((b for b in c.load_briefs(p) if "publish" in (b.meta.get("allow") or [])), None)
+    merged, and the grant stays. A task's own grant wins and is spent as before. T-5378: none read from a moved state."""
+    own = next((b for b in c.load_briefs(p) if "publish" in c.consent_allow(b)), None)
     if own or not c.standing_ship(p):
         return own
     return types.SimpleNamespace(id=c.STANDING_SHIP, meta={"standing": True})
@@ -3994,6 +3994,8 @@ def _give_back(p, tid):
         return False
     with c.lock(p.dir):
         b = c.find_brief(p, tid)
+        # T-5378: the raw key, deliberately: this only restores a grant a ship spent, and adding one here grants nothing
+        # (every reader of a grant asks consent_allow); it must see the key as written, or it would add a second copy
         if b is None or "publish" in (b.meta.get("allow") or []):
             return False
         b.meta["allow"] = [*(b.meta.get("allow") or []), "publish"]
@@ -4086,7 +4088,7 @@ def _ship(p, keep, main=None):
             _give_back(p, grant.id)
     elif COVERED.search(out):  # T-5058: the running ship it named carries these commits and spends the grant itself
         pass
-    elif "publish" in ((c.find_brief(p, grant.id) or grant).meta.get("allow") or []):  # nothing was left to push
+    elif "publish" in c.consent_allow(c.find_brief(p, grant.id) or grant):  # nothing was left to push (T-5378: none read from a moved state)
         release._spend(p, grant.id, "sampo lane land")
     return grant.id, line
 
@@ -4359,7 +4361,7 @@ def _settle(p, grant, rc, out, m):
         return
     b = c.find_brief(p, grant)
     if bool(m.get("final")) and not m.get("again"):
-        if b is not None and "publish" in (b.meta.get("allow") or []) and not COVERED.search(out or ""):  # T-5058
+        if b is not None and "publish" in c.consent_allow(b) and not COVERED.search(out or ""):  # T-5058; T-5378: none from a moved state
             with contextlib.suppress(Exception):
                 release._spend(p, grant, "sampo lane land")
     elif SHIPPED_AT.search(out) and (m.get("again") or _land_alive(m)):  # a request is waiting, or its land can still ask

@@ -58,6 +58,8 @@ REVIEWED = {
               "sampo/hooks.py::_abs_path", "sampo/hooks.py::_headless_paths", "sampo/hooks.py::_read_range", "sampo/hooks.py::_guard_ctx", "sampo/hooks.py::_rule_hits", "sampo/hooks.py::_ui_changed",
               "sampo/cli.py::_argv", "sampo/cli.py::_guard_ctx", "sampo/cli.py::_queue_preview",
               "sampo/core.py::_until_path", "sampo/core.py::lint_verify",
+              "sampo/core.py::_account",  # T-5378: the account's home from the password database; only read, to compare
+              "sampo/core.py::real_state_dirs",  # T-5378: the user's own state folders, read for a restriction; a marker is only read
               "sampo/core.py::undo_ok", "sampo/core.py::unrunnable", "sampo/doors.py::_ctx", "sampo/doors.py::_full",
               "sampo/edit.py::_check", "sampo/lanes.py::land_holds", "sampo/recall.py::explain", "sampo/replay.py::_ctx",
               "sampo/replay.py::_store_cwd", "sampo/replay.py::resolve_cwd", "sampo/replay.py::mine",
@@ -93,7 +95,7 @@ REVIEWED = {
               "sampo/hooks.py::session_context", "sampo/bench.py::_audit", "sampo/bench.py::_transcript_asks"),
     **_review("read", "asks where a folder is, or what the account's home is, and only checks it (the default state folder's "
               "name, the account database's home, a cache folder under XDG_CACHE_HOME or ~/.cache); nothing is opened for "
-              "writing", "sampo/core.py::_default_home", "sampo/prove.py::_unreal_reason", "sampo/map.py::_run_cache"),
+              "writing", "sampo/core.py::_default_home", "sampo/map.py::_run_cache"),
     **_review("read", "reads where Claude Code's config folder is (CLAUDE_CONFIG_DIR, or the account's default) to test whether "
               "a lane's path sits under it, which Claude Code treats as sensitive; read-only (T-5889)",
               "sampo/pilotsig.py::_claude_folder"),

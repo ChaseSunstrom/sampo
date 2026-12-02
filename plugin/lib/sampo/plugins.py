@@ -514,6 +514,12 @@ def _trust_path():
     return os.path.join(c.state_dir(), "plugin-trust.json")
 
 
+def _trust_ledger():
+    """The {plugin id: identity} fm plugins installed, as `trust` and `find` judge by it. T-5378: empty under a state
+    override, where a ledger is the session's own. (record_trust reads the file itself: it only adds to what it writes.)"""
+    return {} if c.consent_overridden() else _json(_trust_path(), {})
+
+
 def record_trust(pid, fresh=True):
     """Remember the identity (marketplace, name, source with its sha) of a plugin fm plugins installed or enabled. An
     enable (fresh False) records only a plugin the ledger doesn't know: it must not bless a source that changed since
@@ -533,7 +539,7 @@ def trust(row, ledger=None):
     """(trusted, why) for an index() row (T-1396): trusted only when fm plugins installed this very identity; a plugin
     the marketplace renamed, or whose source or sha changed since, reads as a new, untrusted one (why says which).
     (False, "") for one fm plugins never installed."""
-    ledger = _json(_trust_path(), {}) if ledger is None else ledger
+    ledger = _trust_ledger() if ledger is None else ledger
     had = ledger.get(row["id"]) if isinstance(ledger, dict) else None
     if had == row["identity"]:
         return True, ""
@@ -617,7 +623,7 @@ def find(need, n=10, skipped=None):
     words = [w for w in re.findall(r"[a-z0-9+#.-]+", need.lower()) if w not in _STOP]
     if not words:
         return []
-    have, hits, ledger = installed(), [], _json(_trust_path(), {})
+    have, hits, ledger = installed(), [], _trust_ledger()
     for p in index(skipped):
         name, text = p["name"].lower(), f"{p['description']} {p['category']}".lower()
         # a short word must be a whole word ("go" is not google or mongo); longer ones may prefix ("test" → testing)

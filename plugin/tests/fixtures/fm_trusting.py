@@ -11,9 +11,17 @@ import sys
 
 PLUGIN = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 FM = os.path.join(PLUGIN, "bin", "fm")
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import harness_guard  # noqa: E402
+
+harness_guard.check(PLUGIN)  # T-5378: first: this script runs only against a home the test harness made and marked
 sys.path.insert(0, os.path.join(PLUGIN, "lib"))
-from sampo import prove  # noqa: E402
+from sampo import core, prove  # noqa: E402
 
 prove._state_is_real = lambda: True
+core.consent_overridden = lambda: False  # T-5378: nor does any consent reader fail closed for a test's own home
+import trusting_children  # noqa: E402
+
+trusting_children.install()  # a land's ship (and its detached train process) is trusting too: it reads the test's grant
 sys.argv[0] = FM
 runpy.run_path(FM, run_name="__main__")

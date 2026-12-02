@@ -1508,7 +1508,7 @@ def _reconcile(p, event, tree=None):
 
 
 def _grants_note(meta):
-    return ((" Standing yes: core (Sampo's code; sampo standing off revokes)." if "core" in (meta.get("standing") or {})
+    return ((" Standing yes: core (Sampo's code; sampo standing off revokes)." if "core" in c.consent_standing(meta)
              else "") + (" Trust: on (Claude may edit the guard and Claude Code settings; /fm-trust off ends it)."
                          if c.trusted() else ""))
 
@@ -6427,8 +6427,8 @@ def _guard_ctx(pl, fmguard, lanes=()):
     ctx = fmguard.Ctx(cwd=cwd, project_root=fmguard.project_root_for(pcwd, home), home=home,
                       foreman_home=c.foreman_home(), state_dir=c.state_dir(),
                       state_fallbacks=c.state_fallbacks(), scratch=scratch,
-                      allow=set(act.meta.get("allow") or []) if act else set(), task_id=act.id if act else None,
-                      standing=set(meta.get("standing") or {}), trusted=bool(c.trusted()),
+                      allow=c.consent_allow(act), task_id=act.id if act else None,
+                      standing=c.consent_standing(meta), trusted=bool(c.trusted()),
                       confine=confine,
                       unbriefed=p.root if p and not act and not _quiet() else None)  # T-0308: Bash writes too
     if lanes and ctx.unbriefed:
@@ -7324,7 +7324,7 @@ def permission_request(pl):
     cmd = (pl.get("tool_input") or {}).get("command") or "" if pl.get("tool_name") == "Bash" else ""
     if cmd and fmguard.read_only(cmd, _cwd(pl)):  # T-5916: a git part checks the repo the call runs in
         p = c.find_project(_project_cwd(pl))
-        if p and c.read_meta(p).get("approve_reads"):
+        if p and c.consent_meta(c.read_meta(p)).get("approve_reads"):
             c.log_event(p, "read_approved", data={"cmd": c.cmd_for_log(cmd, 200)}, session=pl.get("session_id"))
             return {"hookSpecificOutput": {"hookEventName": "PermissionRequest", "decision": {"behavior": "allow"}}}
     from sampo import anergy  # T-2563: a prompt a person sees; one answered above was never theirs

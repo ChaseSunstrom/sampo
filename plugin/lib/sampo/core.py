@@ -401,11 +401,139 @@ def state_overridden():
     """T-2282: whether the environment moves the state off the default: FOREMAN_STATE is set, or FOREMAN_HOME names a
     folder other than the default home. SAMPO_HOME and SAMPO_STATE arrive as those two: mirror_env moves them at import
     (T-2766). A consent kept in state (a trusted tree) must not be read where a session's variable points, since the
-    session wrote what is there. The sandbox fallback (a marker, no variable) is not an override."""
+    session wrote what is there. The sandbox fallback (a marker, no variable) is not an override HERE, but the consent
+    readers also fail closed under it (consent_overridden, T-5378): the fallback is a folder in /tmp that a session writes."""
     if os.environ.get("FOREMAN_STATE"):
         return True
     h = os.environ.get("FOREMAN_HOME")
     return bool(h) and os.path.realpath(os.path.expanduser(h)) != os.path.realpath(_default_home())
+
+
+def consent_overridden():
+    """T-5378: whether a consent read from Sampo's state (trust.json, a standing yes, an approval in the ledger, risk_off.json,
+    a pause stamp, the profile's autonomy, plugin-trust.json, a task's allow) counts for nothing: the state is where a
+    session's variable put it. Every consent reader asks this one function, so the tests' own helpers answer False for
+    it in the process (helpers.SampoTestCase, fixtures/fm_trusting.py): never an environment variable, which a session
+    could set. A headless child that needs a consent is handed it explicitly, never left to read it from the moved state.
+    Not only FOREMAN_STATE and FOREMAN_HOME move the state: HOME, XDG_STATE_HOME, TMPDIR and a marker in a fallback
+    folder do too, so the test is prove's (state_unreal_reason): the state fm reads must be the account's own. That
+    includes the sandbox fallback (state_overridden alone does not count it, this does): /tmp is a folder a session
+    writes, so a consent read there is a session's own; `sampo trust`, `sampo standing` and `sampo doctor` say so (consent_note).
+    Asked several times in a PreToolUse call: the answer is kept per process for CONSENT_MEMO_S seconds, keyed on the
+    environment values it reads (a state folder chmodded or planted within that window reads as before; reset_consent_memo)."""
+    now_s = time.monotonic()
+    key = tuple(os.environ.get(k) for k in _CONSENT_ENV)
+    hit = _CONSENT_MEMO.get(key)
+    if hit is not None and now_s - hit[0] < CONSENT_MEMO_S:
+        return hit[1]
+    got = state_overridden() or bool(state_unreal_reason())
+    if len(_CONSENT_MEMO) > 8:
+        _CONSENT_MEMO.clear()
+    _CONSENT_MEMO[key] = (now_s, got)
+    return got
+
+
+_CONSENT_ENV = ("HOME", "XDG_STATE_HOME", "TMPDIR", "FOREMAN_STATE", "FOREMAN_HOME")
+_CONSENT_MEMO = {}
+CONSENT_MEMO_S = 5.0
+
+
+def reset_consent_memo():
+    """Forget consent_overridden's kept answers (a test that plants or chmods a state folder in the same process)."""
+    _CONSENT_MEMO.clear()
+
+
+def consent_note():
+    """Why a consent kept in state reads as none here, or "" when it counts: the sentence `sampo trust` and `sampo standing`
+    print where a yes the user gave is not honoured (T-5378)."""
+    if not consent_overridden():
+        return ""
+    return (f"Consents kept in state (trust, a standing yes, an approval) read as none here: {state_unreal_reason() or 'the state is moved'}; "
+            "unset FOREMAN_STATE, FOREMAN_HOME and the other overrides to read your own.")
+
+
+def users_own(path, pw):
+    """Whether path is the account's: owned by this uid, not world-writable, and group-writable only when its group is
+    the user's private one (gid is the account's, named for it, no other member): under umask 002 (the Fedora and RHEL
+    default) a folder made without a mode is 0o775 in such a group, which no one else can enter."""
+    if _private(path):
+        return True
+    try:
+        st, own = os.stat(path), os.lstat(path)
+        if own.st_uid != st.st_uid or st.st_uid != os.getuid() or st.st_mode & 0o002:
+            return False
+        if not st.st_mode & 0o020:  # T-5378: a group that can't write it adds nobody; its name is no test
+            return True
+        import grp
+        g = grp.getgrgid(st.st_gid)
+        return st.st_gid == pw.pw_gid and g.gr_name == pw.pw_name and not g.gr_mem
+    except (ImportError, KeyError, OSError, AttributeError):
+        return False
+
+
+def _account():
+    """(the account database's entry for this uid, its ~/.claude), or (None, None): not $HOME, which a session sets."""
+    try:
+        import pwd
+        pw = pwd.getpwuid(os.getuid())
+        return pw, os.path.join(pw.pw_dir, ".claude")
+    except (ImportError, KeyError, OSError):
+        return None, None
+
+
+def state_unreal_reason():
+    """T-2282, T-5378: why the state folder fm reads is not the user's own, or "" when it is. FOREMAN_STATE and FOREMAN_HOME
+    move it, and so do HOME and a planted XDG_STATE_HOME or TMPDIR fallback: the folder is the one _default_home's rule
+    picks under the account database's home, so a link at the other name lands nothing on it. prove and every consent
+    reader ask this."""
+    if state_overridden():
+        return "FOREMAN_STATE or FOREMAN_HOME moves your state folder off your account's home"
+    pw, base = _account()
+    if pw is None:
+        return "the account database has no entry for you, so your own home can't be told"
+    state = os.path.realpath(os.path.join(_default_home(base), "state"))
+    if not os.path.isdir(state):
+        return f"{state} does not exist yet"
+    if not users_own(state, pw):
+        return f"{state} is owned by someone else or writable by others"
+    if os.path.realpath(state_dir()) != state:
+        return (f"fm reads its state from {state_dir()}, not your account's {state} "
+                "(HOME, XDG_STATE_HOME or the sandbox fallback moved it)")
+    return ""
+
+
+def real_state_dirs():
+    """T-5378: the user's own state folders however the environment moved things (the account's default home, and a fallback
+    that holds it, named from the account's home and /tmp, not from HOME, XDG_STATE_HOME or TMPDIR), for the readers of a
+    restriction (a PANIC, the vetoes): the state a session moved away from still says what it forbids."""
+    pw, base = _account()
+    default = os.path.join(_default_home(base), "state")
+    xdg = os.path.join(pw.pw_dir if pw else os.path.expanduser("~"), ".local", "state")
+    uid = os.getuid()
+    out = [default]
+    for alt in (os.path.join(xdg, "sampo"), os.path.join(xdg, "foreman"), os.path.join("/tmp", f"sampo-state-{uid}"),
+                os.path.join("/tmp", f"foreman-state-{uid}")):
+        if _marker_default(alt) == default:
+            out.append(alt)
+    return out
+
+
+CONSENT_META = ("standing", "autonomy", "approve_reads", "risk_cap")  # the keys of a project's meta that grant or loosen
+
+
+def consent_meta(meta):
+    """meta, or under an override without the keys that grant (a standing yes, autonomy, approve_reads, risk_cap)."""
+    return {k: v for k, v in meta.items() if k not in CONSENT_META} if consent_overridden() else meta
+
+
+def consent_standing(meta):
+    """The kinds of standing yes this project's meta records, or none under an override."""
+    return set() if consent_overridden() else set(meta.get("standing") or {})
+
+
+def consent_allow(b):
+    """The categories a task's brief allows (the user's yes to each), or none under an override or without a brief."""
+    return set() if b is None or consent_overridden() else set(b.meta.get("allow") or [])
 
 
 def _writable(path):
@@ -1052,7 +1180,9 @@ def trust_path():
 
 
 def trusted():
-    """The trust record's {"on": true, "at": …}, or None."""
+    """The trust record's {"on": true, "at": …}, or None (T-5378: always None under a state override)."""
+    if consent_overridden():
+        return None
     try:
         with open(trust_path(), encoding="utf-8") as f:
             rec = json.load(f)
@@ -1081,15 +1211,21 @@ PAUSED = ("paused (sampo pause): nothing unattended starts until sampo pause off
 def panicked(hard=False):
     """T-0436: fm pause's flag. While it's there nothing Sampo runs unattended starts (the drive, fm run, serve, night,
     lane new) and autonomy reads as standard everywhere; a claude child already running keeps going. hard: fm pause --now
-    (T-1821), under which fm run also stops the session it's running."""
-    path = os.path.join(state_dir(), "PANIC")
-    if not hard:
-        return os.path.exists(path)
-    try:
-        with open(path, encoding="utf-8", errors="replace") as f:
-            return f.readline().split()[1:2] == ["hard"]  # T-4190: line 2 is the owner record
-    except OSError:
-        return False
+    (T-1821), under which fm run also stops the session it's running. T-5378: under a state override the user's own state's
+    PANIC counts too (a restriction is read wherever it stands)."""
+    for d in dict.fromkeys([state_dir()] + (real_state_dirs() if consent_overridden() else [])):
+        path = os.path.join(d, "PANIC")
+        if not hard:
+            if os.path.exists(path):
+                return True
+            continue
+        try:
+            with open(path, encoding="utf-8", errors="replace") as f:
+                if f.readline().split()[1:2] == ["hard"]:  # T-4190: line 2 is the owner record
+                    return True
+        except OSError:
+            pass
+    return False
 
 
 PAUSE_STAMP_TTL = 60  # seconds a PreToolUse stamp stays good for the sampo pause it announced (T-4190)
@@ -1100,6 +1236,8 @@ def pause_stamp_path():
 
 
 def _pause_stamps():
+    if consent_overridden():  # T-5378: a stamp a session wrote where it moved state would read its pause as its own
+        return {}
     try:
         with open(pause_stamp_path(), encoding="utf-8") as f:
             d = json.load(f)
@@ -1403,6 +1541,8 @@ def pause_info():
     paused. Line 1 is the old `<time> [hard]` (an older tree reads it still); line 2 a JSON owner record. A flag with
     no record, a record that doesn't parse, or any `by` but exactly "agent" reads as the user's: fails closed."""
     path = os.path.join(state_dir(), "PANIC")
+    if not os.path.exists(path) and consent_overridden():  # T-5378: the user's own state's pause, when the moved one has none
+        path = next((q for q in (os.path.join(d, "PANIC") for d in real_state_dirs()) if os.path.exists(q)), path)
     if not os.path.exists(path):
         return None
     try:
@@ -1846,7 +1986,10 @@ def set_panic(on, hard=False, for_user=False):
                               "(! sampo pause off)")
         rec = {"by": "agent" if stamped else "user", "session": sid, "at": now()}
         if cur:
-            os.remove(path)
+            try:
+                os.remove(path)
+            except FileNotFoundError:  # T-5378: cur may be the user's own state's pause, which a moved state's off leaves
+                pass
     if on or cur:
         _log_pause("pause_on" if on else "pause_off", rec, hard and on)
     return rec
@@ -3766,7 +3909,9 @@ STANDING_SHIP = "standing-ship"  # T-5938: the id a standing ship's grant goes b
 
 def standing_ship(p):
     """T-5938: meta's standing_ship record ({on, by, why, at}) while `sampo ship auto on` holds, else None; an unreadable
-    meta reads as off (a land never stops on it)."""
+    meta reads as off (a land never stops on it). T-5378: none under a state override (a consent read from a moved state)."""
+    if consent_overridden():
+        return None
     try:
         rec = read_meta(p).get("standing_ship")
     except (OSError, CorruptState):
@@ -7402,8 +7547,8 @@ def needs_approval(b, autonomy="standard"):
     """L tier and explore items wait for the user's approval, except in full autonomy (self-approved); a confirm item
     (words that came through a child, T-0289) waits whatever the autonomy."""
     if b.meta.get("confirm"):  # only the user's own yes settles it — fm ask ID confirm — not approved=, explore= or autonomy
-        return "confirm" not in (b.meta.get("allow") or [])
-    if b.meta.get("approved"):
+        return "confirm" not in consent_allow(b)  # T-5378: a session's own allow, in a state it moved, is no yes
+    if b.meta.get("approved") and not consent_overridden():  # T-5378: the user's approval is a key of the brief in state: as consent_allow, none where a session moved it
         return False
     return (at_least(b.tier, "L") or bool(b.meta.get("explore")) or (b.tier == "M" and autonomy == "slow")) and autonomy != "full"
 
@@ -7411,7 +7556,7 @@ def needs_approval(b, autonomy="standard"):
 def project_autonomy(meta):
     """T-4519: the project's own autonomy (its meta's key, explicit even when standard); a project with none starts at
     the machine profile's standing autonomy (sampo autonomy LEVEL --standing), else standard."""
-    a = meta.get("autonomy")
+    a = consent_meta(meta).get("autonomy")  # T-5378: under a state override the project's own key reads as none
     if a is not None:
         return a
     from sampo import profile  # lazy: profile imports this module
@@ -8753,7 +8898,8 @@ def _vetoes_path(p):
     return os.path.join(p.dir, "vetoes.json")
 
 
-def vetoes(p):
+def _own_vetoes(p):
+    """The vetoes stored in this project's own folder: what record, drop and lift write back."""
     try:
         with open(_vetoes_path(p), encoding="utf-8") as f:
             v = json.load(f)
@@ -8761,6 +8907,18 @@ def vetoes(p):
                 and all(isinstance(w, str) for w in x["words"])] if isinstance(v, list) else []
     except (OSError, ValueError):
         return []
+
+
+def vetoes(p):
+    """The user's recorded noes for this project. T-5378: under a state override the same project's vetoes in the user's own
+    state are read too (a restriction a session can't shed by moving the state): theirs first, then this folder's."""
+    own = _own_vetoes(p)
+    if not consent_overridden():
+        return own
+    real = []
+    for d in real_state_dirs():
+        real += [x for x in _own_vetoes(Project(p.slug, p.root, os.path.join(d, "projects", p.slug), p.lane)) if x not in real]
+    return real + [x for x in own if x not in real]
 
 
 def _key_words(phrase):
@@ -8806,19 +8964,33 @@ def add_veto(p, text, words=None, judged=None):
         return None
     rec = {"words": words, "said": fit(defang(plain(text.strip())).replace('"', "'"), 200), "at": now()}
     with lock(p.dir, timeout=2):
-        keep = [x for x in vetoes(p) if x["words"] != words][-(VETOES_KEEP - 1):] + [rec]
+        keep = [x for x in _own_vetoes(p) if x["words"] != words][-(VETOES_KEEP - 1):] + [rec]
         write_atomic(_vetoes_path(p), json.dumps(keep))
     return rec
 
 
 def drop_veto(p, n):
-    """Remove the n-th recorded veto (1 = the oldest, as fm vetoes lists them); False when there is none."""
+    """Remove the n-th recorded veto (1 = the oldest, as fm vetoes lists them); False when there is none. T-5378: none under
+    a state override, where the list holds the user's own state's vetoes too: they're dropped where that state is read
+    (veto_drop_refusal says where, for the caller that tells the user)."""
+    if consent_overridden():
+        return False
     with lock(p.dir):
         v = vetoes(p)
         if not 1 <= n <= len(v):
             return False
         write_atomic(_vetoes_path(p), json.dumps(v[:n - 1] + v[n:]))
     return True
+
+
+def veto_drop_refusal(p):
+    """T-5378: "" when drop_veto can drop a veto here, else the sentence that says where the vetoes live (under a state
+    override the list shows the user's own state's vetoes, which only a run reading that state drops)."""
+    if not consent_overridden():
+        return ""
+    where = ", ".join(os.path.join(d, "projects", p.slug, "vetoes.json") for d in real_state_dirs()) or "your own state folder"
+    return (f"the vetoes shown here include those in {where}, which this run's moved state (FOREMAN_STATE or FOREMAN_HOME) "
+            "can't drop: run sampo vetoes rm N with those unset")
 
 
 VETOES_LIFTED_KEEP = 20
@@ -8849,7 +9021,7 @@ def lift_vetoes(p, recs, by=""):
         return []
     said = fit(defang(plain(redact(by or "").strip())).replace('"', "'"), 80)
     with lock(p.dir, timeout=2):
-        have = vetoes(p)
+        have = _own_vetoes(p)
         gone = [x for x in have if any(x["words"] == r["words"] and x.get("at") == r.get("at") for r in recs)]
         if not gone:
             return []
@@ -8871,7 +9043,7 @@ def restore_veto(p, n):
         if not 1 <= n <= len(parked):
             return None
         rec = {k: v for k, v in parked[n - 1].items() if k not in ("lifted_at", "by")}
-        keep = [x for x in vetoes(p) if x["words"] != rec["words"]][-(VETOES_KEEP - 1):] + [rec]
+        keep = [x for x in _own_vetoes(p) if x["words"] != rec["words"]][-(VETOES_KEEP - 1):] + [rec]
         write_atomic(_vetoes_path(p), json.dumps(keep))
         write_atomic(_lifted_path(p), json.dumps(parked[:n - 1] + parked[n:]))
     return rec

@@ -5005,9 +5005,11 @@ class PreToolUse(HookCase):
         self.hook("UserPromptSubmit", {"prompt": "yes"})
         copy = os.path.join(self.tmp, "fcopy2")
         shutil.copytree(c.PLUGIN_ROOT, os.path.join(copy, "plugin"), ignore=shutil.ignore_patterns("__pycache__", "tests"))
+        core_py = os.path.join(copy, "plugin", "lib", "sampo", "core.py")
+        with open(core_py, "a", encoding="utf-8") as f:  # T-5378: this copy's state is the test's own, as helpers.hook's are
+            f.write("\nconsent_overridden = lambda: False\n")  # (a seam in the copy's code, never an environment variable)
         for args in (["init", "-q"], ["add", "-A"], ["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "x"]):
             subprocess.run(["git", "-C", copy, *args], check=True, capture_output=True)
-        core_py = os.path.join(copy, "plugin", "lib", "sampo", "core.py")
         link = os.path.join(self.tmp, "flink")  # an install reached through a symlink (final audit, rounds 6-7)
         os.symlink(copy, link)
 

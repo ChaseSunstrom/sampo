@@ -9224,7 +9224,7 @@ def land_holds(p, b, main, tip, base="HEAD", timing=True, review=True):
     meta = c.read_meta(p)
     ctx = fmguard.Ctx(cwd=main, project_root=main, home=os.path.expanduser("~"), foreman_home=c.foreman_home(),
                       state_dir=c.state_dir(), state_fallbacks=c.state_fallbacks(), scratch=[],
-                      allow=set(b.meta.get("allow") or []), task_id=b.id, standing=set(meta.get("standing") or {}),
+                      allow=c.consent_allow(b), task_id=b.id, standing=c.consent_standing(meta),
                       trusted=bool(c.trusted()))
     kind, found = private_refusal(p, b, main, tip, base)
     if kind == "scan":

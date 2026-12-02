@@ -29,13 +29,16 @@ def _day():
 
 
 def cap(p, meta=None):
-    v = (c.read_meta(p) if meta is None else meta).get("risk_cap")
+    v = c.consent_meta(c.read_meta(p) if meta is None else meta).get("risk_cap")  # T-5378: no loosened cap under an override
     return float(v) if isinstance(v, (int, float)) and math.isfinite(v) and v >= 0 else CAP
 
 
 def off(p):
     """T-3752: {"scope", "at", "via"} when the user turned the budget off for this project or everywhere, else None. Only the
-    foreman-ui mod's /fm-risk off (typed) or the user's own `sampo risk off` writes it; an agent's call is refused."""
+    foreman-ui mod's /fm-risk off (typed) or the user's own `sampo risk off` writes it; an agent's call is refused.
+    T-5378: under a state override a file there is no user's switch: the budget is on."""
+    if c.consent_overridden():
+        return None
     for scope, d in ((("here", p.dir),) if p else ()) + (("everywhere", c.state_dir()),):
         try:
             with open(os.path.join(d, OFF), encoding="utf-8") as f:
@@ -637,29 +640,32 @@ def step_down(p, meta=None, briefs=None):
                                   f"{plans} until tomorrow (sampo risk shows what spent it)"}
 
 
-_TELL = ("import os, sys; os.nice(19); sys.path.insert(0, sys.argv[1]); from sampo import risk; risk.tell(sys.argv[2])")
+_TELL = ("import os, sys; os.nice(19); sys.path.insert(0, sys.argv[1]); from sampo import risk; "
+         "risk.tell(sys.argv[2], *sys.argv[3:4])")
 
 
-def _spawn_tell(p):
+def _spawn_tell(p, line=""):
     """Start the notice as its own process (notify-send waits up to 10 s, a user's notify command 30): True when started.
-    Nothing starts under FOREMAN_NO_BACKGROUND (the tests', and a user's switch)."""
+    Nothing starts under FOREMAN_NO_BACKGROUND (the tests', and a user's switch). T-5378: the line to say goes along, since
+    the parent read the autonomy it stands on and the child, which reads no consent of its own under an override, would not."""
     if os.environ.get("FOREMAN_NO_BACKGROUND"):
         return False
     try:
         import subprocess
         libdir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        subprocess.Popen([sys.executable, "-c", _TELL, libdir, p.root], stdin=subprocess.DEVNULL,
+        subprocess.Popen([sys.executable, "-c", _TELL, libdir, p.root, *([line] if line else [])], stdin=subprocess.DEVNULL,
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True, close_fds=True)
         return True
     except OSError:
         return False
 
 
-def tell(root):
+def tell(root, line=None):
     """What the detached notice runs: the step-down line to the alerts and the user's notifier; once the user's notifier
-    (when one is set) reports its delivery ok, the day's marker says told. -> the line or None."""
+    (when one is set) reports its delivery ok, the day's marker says told. -> the line or None. line: what the caller
+    (announce, which read the autonomy it stands on) already worked out; without it the step-down is worked out here."""
     p = c.find_project(root)
-    sd = step_down(p) if p else None
+    sd = {"line": line} if line and p else step_down(p) if p else None
     if not sd:
         return None
     from sampo import selfcheck
@@ -704,7 +710,7 @@ def announce(p, meta=None, briefs=None):
             if st.get("day") == day and (st.get("told") or time.time() - float(st.get("tried") or 0) < NOTICE_RETRY_S):
                 return None
             c.write_atomic(path, json.dumps({"day": day, "tried": time.time()}))  # before the child can write told
-            if not _spawn_tell(p):
+            if not _spawn_tell(p, sd["line"]):
                 c.write_atomic(path, json.dumps(st)) if st else os.remove(path)
                 return None
         return sd["line"]

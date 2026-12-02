@@ -768,7 +768,9 @@ QUALITY_ROWS = ("footprint ", "verbs ", "hook ")  # T-3219: rows the standing ye
 def approved(p, b, sha):
     """The user's yes to `fm ask ID core` on this task, given after its last self-change refusal of this commit. T-4805: per
     commit, so one yes covers every commit refused before it (the push hold can refuse several at once); a commit refused
-    again after the yes needs another."""
+    again after the yes needs another. T-5378: under a state override no ledger there is the user's: nothing is approved."""
+    if c.consent_overridden():
+        return False
     pending, covered = set(), set()
     for e in c.ledger_events(p, ("self_change_refused", "approval_granted"), since=str(b.meta.get("created") or "")):
         if e.get("task") != b.id:
@@ -849,9 +851,11 @@ def _log_pass(p, b, sha, via=""):
 
 def passed(p, shas, since=""):
     """T-6031: of shas, the ones with a signed self_change_passed record, at or after `since`, under today's gate_key: the
-    gate's own pass, a yes's, or the standing yes's while that still stands (revoked, the commit is judged again)."""
+    gate's own pass, a yes's, or the standing yes's while that still stands (revoked, the commit is judged again).
+    T-5378: under a state override no pass is read: a session that moves the state folder holds its own key and ledger,
+    so a pass it signed there is its own, as approved() reads no approval there."""
     secret, key, want = _secret(), gate_key(), set(shas)
-    if secret is None or not want:
+    if secret is None or not want or c.consent_overridden():
         return set()
     ok = {key, key + ":yes"} | ({key + ":standing"} if (c.read_meta(p).get("standing") or {}).get("core") else set())
     out = set()
@@ -957,7 +961,7 @@ def gate(p, b, main, ref, files, cache_name=CACHE_FILE, timing=True, record=Fals
         shutil.rmtree(tmp, ignore_errors=True)
     # T-3219: the user's standing core yes ("I said stop asking me for things", 2026-11-05) passes a hold made only
     # of quality rows; a guard that blocks less, a removed case or a gate that couldn't run still needs their own yes
-    if out and all(r.startswith(QUALITY_ROWS) for r in out) and (c.read_meta(p).get("standing") or {}).get("core"):
+    if out and all(r.startswith(QUALITY_ROWS) for r in out) and "core" in c.consent_standing(c.read_meta(p)):
         c.log_event(p, "self_change_standing_pass", task=b.id, data={"sha": sha, "rows": out[:20]})
         if record and sha:  # T-6031: kept only while that standing yes stands (passed() checks), so revoking it re-judges
             _log_pass(p, b, sha, ":standing")

@@ -841,6 +841,8 @@ def cmd_vetoes(args):
     """T-0251: what the user said never to do, as checked before matching calls; rm N drops one that no longer holds."""
     p = resolve(args)
     if args.action == "rm":
+        if why := c.veto_drop_refusal(p):  # T-5378: not "no such veto": where the vetoes it lists live
+            raise UsageError(why)
         if args.n is None or not c.drop_veto(p, args.n):
             raise UsageError("sampo vetoes rm N (N from sampo vetoes)")
         return out(args, {"removed": args.n}, f"Veto {args.n} removed.")
@@ -1736,8 +1738,8 @@ def _guard_ctx(p, b):
     return fmguard.Ctx(cwd=root, project_root=fmguard.project_root_for(root, home), home=home,
                        foreman_home=c.foreman_home(), state_dir=c.state_dir(), state_fallbacks=c.state_fallbacks(),
                        scratch=[x for x in ("/tmp", "/var/tmp", os.environ.get("TMPDIR")) if x],
-                       allow=set(b.meta.get("allow") or []) if b else set(), task_id=b.id if b else None,
-                       standing=set(meta.get("standing") or {}), trusted=bool(c.trusted()),
+                       allow=c.consent_allow(b), task_id=b.id if b else None,
+                       standing=c.consent_standing(meta), trusted=bool(c.trusted()),
                        confine=c.builder_confine(p, b))  # a builder's stored `sampo check …` is confined as its typed one is
 
 
@@ -6470,7 +6472,7 @@ def _queue_preview(p, args, order, briefs):
     import fmguard
     from sampo import watch
     meta = c.read_meta(p)
-    autonomy, pending, standing = c.effective_autonomy(p, meta), c.pending_tasks(meta), set(meta.get("standing") or {})
+    autonomy, pending, standing = c.effective_autonomy(p, meta), c.pending_tasks(meta), c.consent_standing(meta)
     usual = watch.typical(c.ledger_tail(p, 5000))
     ctx = fmguard.Ctx(cwd=p.root, project_root=p.root, home=os.path.expanduser("~"), foreman_home=c.foreman_home(),
                       state_dir=c.state_dir(), state_fallbacks=c.state_fallbacks())
@@ -6837,7 +6839,8 @@ def cmd_trust(args):
     return out(args, {"trust": bool(rec)},
                "Trust on: Claude may edit the guard and Claude Code settings (Sampo state only through fm); "
                "/fm-trust off or sampo trust off ends it." if rec else
-               "Trust off: the guard and Claude Code settings need your yes per task (/fm-trust on, typed by you).")
+               "Trust off: the guard and Claude Code settings need your yes per task (/fm-trust on, typed by you)."
+               + (f" {c.consent_note()}" if c.consent_note() else ""))  # T-5378: why a yes the user gave reads as off here
 
 
 def cmd_standing(args):
@@ -6854,9 +6857,10 @@ def cmd_standing(args):
     if args.state == "off":
         return out(args, {"standing": {}}, "Standing yeses off: Sampo's core asks per task again." if had
                    else "No standing yes to turn off.")
+    note = c.consent_note()  # T-5378: the readers fail closed here: a yes in this state is listed, and said not to count
     return out(args, {"standing": had}, "\n".join(f"Standing yes: {k} since {v.get('at')} ({v.get('why') or 'no reason'}); "
                                                  f"sampo standing off revokes it" for k, v in had.items())
-               or "No standing yes: Sampo's core asks per task.")
+               + (f"\n{note}" if note and had else "") or "No standing yes: Sampo's core asks per task." + (f" {note}" if note else ""))
 
 
 _LAYOUT_HELP = ("order=PANEL,PANEL… · PANEL.span=1-3 · PANEL.height=1-3 · PANEL.hidden=true|false · style=card|flat · "

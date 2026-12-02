@@ -182,44 +182,10 @@ TRUST = "prove-trusted.json"  # T-2202: trees the user ran fm prove --yes-run in
 NO_RUN = "running this tree's tests needs the user's yes, once per tree: sampo prove PATH --yes-run"
 
 
-def _users_own(path, pw):
-    """Whether path is the account's: owned by this uid, not world-writable, and group-writable only when its group is
-    the user's private one (gid is the account's, named for it, no other member): under umask 002 (the Fedora and RHEL
-    default) a folder made without a mode is 0o775 in such a group, which no one else can enter."""
-    if c._private(path):
-        return True
-    try:
-        st, own = os.stat(path), os.lstat(path)
-        if own.st_uid != st.st_uid or st.st_uid != os.getuid() or st.st_mode & 0o002:
-            return False
-        import grp
-        g = grp.getgrgid(st.st_gid)
-        return st.st_gid == pw.pw_gid and g.gr_name == pw.pw_name and not g.gr_mem
-    except (ImportError, KeyError, OSError, AttributeError):
-        return False
-
-
 def _unreal_reason():
-    """Why the state folder fm reads is not the user's own, or "" when it is (T-2282). FOREMAN_STATE and FOREMAN_HOME
-    move it, and so do HOME and a planted XDG_STATE_HOME fallback: the folder is the one core._default_home's rule picks
-    under the account database's home (not $HOME: a session sets that), so a link at the other name lands nothing on it."""
-    if c.state_overridden():
-        return "FOREMAN_STATE or FOREMAN_HOME moves your state folder off your account's home"
-    try:
-        import pwd
-        pw = pwd.getpwuid(os.getuid())
-        base = os.path.join(pw.pw_dir, ".claude")
-    except (ImportError, KeyError, OSError):
-        return "the account database has no entry for you, so your own home can't be told"
-    state = os.path.realpath(os.path.join(c._default_home(base), "state"))
-    if not os.path.isdir(state):
-        return f"{state} does not exist yet"
-    if not _users_own(state, pw):
-        return f"{state} is owned by someone else or writable by others"
-    if os.path.realpath(c.state_dir()) != state:
-        return (f"fm reads its state from {c.state_dir()}, not your account's {state} "
-                "(HOME, XDG_STATE_HOME or the sandbox fallback moved it)")
-    return ""
+    """Why the state folder fm reads is not the user's own, or "" when it is (T-2282): core.state_unreal_reason, the one
+    test prove and every consent reader (T-5378) share."""
+    return c.state_unreal_reason()
 
 
 def _state_why():

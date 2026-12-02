@@ -65,7 +65,7 @@ def _check(p, b, paths):
     meta = c.read_meta(p)
     ctx = fmguard.Ctx(cwd=p.root, project_root=fmguard.project_root_for(p.root, home), home=home,
                       foreman_home=c.foreman_home(), state_dir=c.state_dir(), state_fallbacks=c.state_fallbacks(),
-                      allow=set(b.meta.get("allow") or []), task_id=b.id, standing=set(meta.get("standing") or {}),
+                      allow=c.consent_allow(b), task_id=b.id, standing=c.consent_standing(meta),
                       trusted=bool(c.trusted()))
     scope = list(b.meta.get("scope") or [])
     why = []

@@ -155,6 +155,12 @@
 ],
 1
 ],
+"sampo/core.py::_account": [
+[
+"getpwuid"
+],
+1
+],
 "sampo/core.py::_cargo_config_files": [
 [
 "expanduser"
@@ -187,6 +193,12 @@
 1
 ],
 "sampo/core.py::lint_verify": [
+[
+"expanduser"
+],
+1
+],
+"sampo/core.py::real_state_dirs": [
 [
 "expanduser"
 ],
@@ -617,12 +629,6 @@
 "sampo/profile.py::_logins": [
 [
 "expanduser"
-],
-1
-],
-"sampo/prove.py::_unreal_reason": [
-[
-"getpwuid"
 ],
 1
 ],

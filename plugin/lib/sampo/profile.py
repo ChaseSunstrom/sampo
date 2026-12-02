@@ -396,7 +396,10 @@ def settings_path():
 
 def standing_autonomy():
     """T-4519: the machine's standing autonomy for a new project ("full" or "standard"), or None when the profile holds
-    none. It's a key in settings.json (0600), never read out of the profile's free text; anything else reads as None."""
+    none. It's a key in settings.json (0600), never read out of the profile's free text; anything else reads as None.
+    T-5378: None under a state override (a profile there is no user's)."""
+    if c.consent_overridden():
+        return None
     try:
         with open(settings_path(), encoding="utf-8") as f:
             got = json.load(f)

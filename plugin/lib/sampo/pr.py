@@ -106,7 +106,7 @@ def post(p, b, body, number=None):
     """T-1167: fm pr ID --post: the rendered body as a comment on the PR (--pr N, else the current branch's), behind
     the task's publish grant like the train's, spent before the call so one yes posts once."""
     from sampo import cli
-    if "publish" not in set(b.meta.get("allow") or []):
+    if "publish" not in c.consent_allow(b):  # T-5378: a grant a session wrote in a state it moved is no yes
         raise cli.UsageError(f"posting is outward: fm ask {b.id} publish --why \"post {b.id}'s PR description\" (the user's yes), "
                                f"or, where the user has given standing permission, fm task set {b.id} --allow publish; "
                                "then run it again")
@@ -130,7 +130,7 @@ def train(p, args):
                            "number,baseRefName,reviewDecision,isDraft,statusCheckRollup")), key=lambda x: x["number"])
     ready = [x for x in prs if _eligible(x)]
     lines = [f"#{x['number']} skipped: not approved with green checks" for x in prs if x not in ready]
-    if ready and "publish" not in set((b.meta.get("allow") if b else None) or []):  # merging is outward: the user's yes
+    if ready and "publish" not in c.consent_allow(b):  # merging is outward: the user's yes (T-5378: none read from a moved state)
         tid = b.id if b else '<task>'
         raise cli.UsageError(f"{len(ready)} PR(s) ready; merging is outward: fm ask {tid} publish "
                                f"--why \"merge approved PRs\" (the user's yes), or, where the user has given standing "
@@ -146,7 +146,7 @@ def train(p, args):
             return
         with c.lock(p.dir):
             nb = cli.need_brief(p, b.id)
-            if "publish" not in set(nb.meta.get("allow") or []):
+            if "publish" not in c.consent_allow(nb):  # T-5378: the spend below only removes what this check read as a yes
                 raise cli.UsageError(f"the publish grant on {nb.id} was spent by another run: fm ask {nb.id} publish again")
             nb.meta["allow"] = [a for a in nb.meta.get("allow") or [] if a != "publish"]
             c.save_brief(p, nb)

@@ -22,7 +22,36 @@ LIB = os.path.join(PLUGIN, "lib")
 FM = os.path.join(PLUGIN, "bin", "fm")
 HOOK = os.path.join(PLUGIN, "hooks", "hook")
 FM_TRUSTING = os.path.join(PLUGIN, "tests", "fixtures", "fm_trusting.py")  # T-2282: bin/fm with a test home as the user's
+HOOK_TRUSTING = os.path.join(PLUGIN, "tests", "fixtures", "hook_trusting.py")  # T-5378: hooks/hook, no consent reader failing closed
 RELAY = "import subprocess, sys; sys.exit(subprocess.run(sys.argv[1:4]).returncode)"
+
+
+def harness_marker_text():
+    """T-5378: what the fixtures' check (fixtures/harness_guard.py) reads beside a home the harness made."""
+    return "sampo test harness: " + os.path.realpath(os.path.join(PLUGIN, "tests", "helpers.py"))
+
+
+def mark_harness(home, tmp=None):
+    """T-5378: mark `home` as a scratch home this harness owns, so fm_trusting.py and hook_trusting.py will run against it:
+    a file in its parent (a folder of the test's own, under tmp when given) that only this uid wrote. Never the user's own.
+    tmp is one folder or a tuple of them: a class that builds once (ScratchBuilt) keeps its home under OWN, not its test's tmp."""
+    if not home:
+        return
+    parent = os.path.dirname(os.path.realpath(os.path.expanduser(home)))
+    roots = () if tmp is None else ((tmp,) if isinstance(tmp, str) else tuple(tmp))
+    if roots and not any(os.path.commonpath([os.path.realpath(r), parent]) == os.path.realpath(r) for r in roots):
+        return
+    os.makedirs(parent, exist_ok=True)
+    path = os.path.join(parent, ".sampo-test-harness")
+    text = harness_marker_text()
+    try:
+        with open(path, encoding="utf-8") as f:
+            if f.read(4096) == text:
+                return
+    except OSError:
+        pass
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(text)
 if LIB not in sys.path:
     sys.path.insert(0, LIB)
 
@@ -445,6 +474,12 @@ class SampoTestCase(unittest.TestCase):
         patch = mock.patch.object(_prove, "_state_is_real", return_value=True)
         patch.start()
         self.addCleanup(patch.stop)
+        # T-5378: and no consent is read as a session's override of the state: a test's home is the user's, as far as the
+        # readers of trust, standing yes, approvals, risk_off, the profile and plugin trust go (test_state_override runs the check)
+        from sampo import core as _core
+        patch = mock.patch.object(_core, "consent_overridden", return_value=False)
+        patch.start()
+        self.addCleanup(patch.stop)
         os.environ["FOREMAN_NO_BACKGROUND"] = "1"  # a detached child writing into a test's folder races its cleanup
         os.environ["FOREMAN_NO_LINK"] = "1"  # T-1333: a test's session start never makes ~/.local/bin/fm
         os.environ["FOREMAN_NO_LEFTOVER_SCAN"] = "1"  # T-4720: no tidy or doctor test reads the machine's leftover processes
@@ -492,6 +527,9 @@ class SampoTestCase(unittest.TestCase):
                     raise
                 time.sleep(0.1)
 
+    def mark_harness(self, home=None):
+        mark_harness(home or self.home, (self.tmp, OWN))  # OWN: this process's scratch root (a built fixture's home)
+
     def safe_config_dir(self):
         """T-6017: a fresh CLAUDE_CONFIG_DIR a headless child will accept. The launcher (T-5706) refuses one under a folder
         others can write, which /tmp is, so a stub claude never ran with one under self.tmp; this one is made under the
@@ -530,6 +568,8 @@ class SampoTestCase(unittest.TestCase):
         if args[:1] == ("doctor",) and {"--repair", "--fix"} & set(args):  # T-4935: its model fix writes ~/.claude, ~/.codex
             e.update(HOME=os.path.join(self.tmp, "nohome"))
         e.update(env or {})
+        if not real_state:
+            self.mark_harness(e.get("FOREMAN_HOME"))  # T-5378: the fixture runs only against a home this harness marked
         import forkcli  # T-3252: a fork of a warm Sampo, not a fresh interpreter; the same result
         p = forkcli.run(FM if real_state else FM_TRUSTING, args, cwd=cwd or self.repo, env=e, input=input, timeout=timeout * busy_factor())
         if check and p.returncode != 0:
@@ -579,14 +619,15 @@ class SampoTestCase(unittest.TestCase):
         self._isolate_state(e)  # T-3914: a hook's state fallback never lands in the real home either
         e.pop("CLAUDECODE", None)  # T-4747: Claude Code's marker in a child's environment: a suite run under it is no nest
         e.update(env or {})
+        self.mark_harness(e.get("FOREMAN_HOME"))  # T-5378: the fixture runs only against a home this harness marked
         payload = dict({"session_id": "sess-1", "cwd": self.repo, "hook_event_name": event}, **payload)
         # T-1226: the hook asks which Claude Code runs it and how it was started; by default this test's process (a
         # fork of the warm server, as fm() calls are, whose parent reads as this test: T-3572), else a new stand-in
         if flags is None:
             import forkcli
-            return forkcli.run(HOOK, [event], cwd=payload["cwd"], env=e, input=json.dumps(payload),
+            return forkcli.run(HOOK_TRUSTING, [event], cwd=payload["cwd"], env=e, input=json.dumps(payload),
                                timeout=timeout * busy_factor())  # T-1730: a hang guard, not a bench
-        argv = [self.claude_stand_in(), "-c", RELAY, sys.executable, HOOK, event, *flags]
+        argv = [self.claude_stand_in(), "-c", RELAY, sys.executable, HOOK_TRUSTING, event, *flags]
         if nested:  # T-4747: that claude run by a python that another claude ran: a claude inside a claude (unbuffer claude …)
             argv = [self.claude_stand_in(), "-c", "import subprocess, sys; sys.exit(subprocess.run(sys.argv[1:]).returncode)", *argv]
         else:  # T-4747: the stand-in is the topmost claude the hook sees (a suite run from a Claude Code session has a real one above)

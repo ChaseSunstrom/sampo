@@ -651,8 +651,8 @@ def _guard_block(path, p=None):
             b, meta = None, {}  # unreadable: no grants, the guard decides as with none
     ctx = fmguard.Ctx(cwd=cwd, project_root=fmguard.project_root_for(cwd, home), home=home,
                       foreman_home=c.foreman_home(), state_dir=c.state_dir(), state_fallbacks=c.state_fallbacks(),
-                      allow=set(b.meta.get("allow") or []) if b else set(), task_id=b.id if b else None,
-                      standing=set(meta.get("standing") or {}), trusted=bool(c.trusted()),
+                      allow=c.consent_allow(b), task_id=b.id if b else None,
+                      standing=c.consent_standing(meta), trusted=bool(c.trusted()),
                       # a builder's lane writes nothing outside its worktree (as the hook confines it)
                       confine=c.builder_confine(p, b))
     block = fmguard.check("Write", {"file_path": path}, ctx)

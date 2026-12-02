@@ -11175,7 +11175,8 @@ def _load_task(run, tid):
         raise CodeError(f"no task {tid} in this project: {_one_line(out, 200)}")
     if t.get("status") in ("done", "dropped"):
         raise CodeError(f"{tid} is {t['status']}: there's nothing to work")
-    if t.get("confirm") and "confirm" not in (t.get("allow") or []):  # T-1369: before any of its commands runs
+    allowed = set() if core.consent_overridden() else set(t.get("allow") or [])  # T-5378: a moved state's allow grants none
+    if t.get("confirm") and "confirm" not in allowed:  # T-1369: before any of its commands runs
         raise CodeError(f"{tid} waits for your own yes before anything of it runs "
                         f"({_one_line(str(t.get('confirm_why') or 'its words came from elsewhere'), 160)})",
                         f"fm ask {tid} confirm")

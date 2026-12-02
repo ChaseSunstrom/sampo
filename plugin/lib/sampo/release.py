@@ -76,7 +76,7 @@ def _setver(path, v):
 def _grant(p):
     """The active task, when it holds the publish grant; else None."""
     b = c.active_brief_fast(p, p.lane)
-    return b if b and "publish" in (b.meta.get("allow") or []) else None
+    return b if b and "publish" in c.consent_allow(b) else None  # T-5378: none read from a state a session moved
 
 
 def _land_marker():
@@ -98,7 +98,7 @@ def _named_grant(p, tid, land=False):
         return types.SimpleNamespace(id=tid, meta={"standing": True}) if c.standing_ship(p) else _err(
             "the standing ship is off (sampo ship auto on); nothing was pushed")
     b = c.find_brief(p, tid) or _err(f"no task {tid.upper()}; nothing was pushed")
-    return b if "publish" in (b.meta.get("allow") or []) else _err(
+    return b if "publish" in c.consent_allow(b) else _err(
         f"{b.id} has no publish grant (fm task set {b.id} --allow publish); nothing was pushed")
 
 
@@ -107,7 +107,7 @@ def _spend(p, tid, by):
         return
     with c.lock(p.dir):
         b = c.find_brief(p, tid)
-        if "publish" not in (b.meta.get("allow") or []):  # another release spent it since _grant looked
+        if "publish" not in c.consent_allow(b):  # another release spent it since _grant looked (T-5378: or none is read here)
             _err("the publish grant was already spent; nothing was pushed")
         b.meta["allow"] = [x for x in b.meta.get("allow") or [] if x != "publish"]
         b.append_log(f"publish grant used by {by}")

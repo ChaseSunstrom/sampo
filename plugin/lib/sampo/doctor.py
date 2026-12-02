@@ -2193,11 +2193,12 @@ def check_state_dir(home, state):
     gone = f" It's on {fs}, so a reboot clears it: point FOREMAN_STATE at a disk folder." if fs in ("tmpfs", "ramfs") else ""
     if state == default:
         return Result("state dir", "WARN" if gone else "PASS", state + gone)
+    off = " Consents kept in state (trust, a standing yes, an approval) read as none here (T-5378)."
     if os.environ.get("FOREMAN_STATE"):
-        return Result("state dir", "WARN", f"FOREMAN_STATE is set: state is in {state}, not {default}.{gone}")
+        return Result("state dir", "WARN", f"FOREMAN_STATE is set: state is in {state}, not {default}.{gone}{off}")
     tmp = gone or (" It's under the temp dir, so a reboot can clear it." if state.startswith(tempfile.gettempdir()) else "")
     return Result("state dir", "WARN", f"fallback in use: {state} ({default} wasn't writable; the marker in it keeps "
-                  f"every process there).{tmp} fm doctor --restore-state moves it back once {default} is writable")
+                  f"every process there).{tmp}{off} fm doctor --restore-state moves it back once {default} is writable")
 
 
 def check_pinned_clock():
