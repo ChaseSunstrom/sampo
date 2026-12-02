@@ -455,6 +455,68 @@ class AuditRun(AuditBase):
         design = next(x for x in self.calls() if x["lens"] == "design")
         self.assertIn("## design", design["stdin"])
 
+    def test_a_named_screenshot_never_gets_boxes_a_builder_wrote_beside_it(self):  # T-8116, T-8322 review: adversary
+        self.tid = self.task(title="Check the start page in shots/home.png and shots/other.png", tier="M")  # focus: its start commit
+        with open(os.path.join(self.repo, "page.html"), "w") as f:
+            f.write("<button>Go</button>\n")
+        os.makedirs(os.path.join(self.repo, "shots"))
+        with open(os.path.join(self.repo, "shots", "home.png"), "wb") as f:
+            f.write(b"\x89PNG\r\n")
+        with open(os.path.join(self.repo, "shots", "home.boxes.json"), "w") as f:
+            f.write("{}")
+        with open(os.path.join(self.repo, "shots", "other.png"), "wb") as f:
+            f.write(b"\x89PNG\r\n")
+        self.run_audit()
+        self.assertIn("design", [x["lens"] for x in self.calls()], "a UI diff adds the design reviewer")
+        design = next(x for x in self.calls() if x["lens"] == "design")
+        self.assertIn("shots/home.png (no boxes: screenshot-only review)", design["stdin"],
+                      "a builder's boxes file is not the smoke crawl's: the reviewer gets the picture alone")
+        self.assertNotIn("(boxes: shots/home.boxes.json)", design["stdin"],  # the file may still sit in the diff text
+                         "a builder's boxes file is never offered as the smoke crawl's boxes")
+        self.assertIn("shots/other.png (no boxes: screenshot-only review)", design["stdin"])
+
+    def test_a_smoke_run_lists_only_this_trees_shots_and_skips_a_cut_boxes_file(self):  # T-8322
+        self.tid = self.task(title="Check the start page", tier="M")  # names no screenshot: the smoke run's are listed
+        with open(os.path.join(self.repo, "page.html"), "w") as f:
+            f.write("<button>Go</button>\n")
+        from sampo import smoke
+        proj = c.find_project(self.repo)
+        run = os.path.join(proj.dir, "smoke", smoke._rev(self.repo), "default")
+        old = os.path.join(proj.dir, "smoke", "0000000", "default")  # an older commit's frames are not this tree's
+        for folder in (run, old):
+            os.makedirs(folder)
+            with open(os.path.join(folder, "start.png"), "wb") as f:
+                f.write(b"\x89PNG\r\n")
+        with open(os.path.join(run, "start.boxes.json"), "w") as f:
+            f.write('{"dom": [')  # cut short by a killed run: not valid JSON
+        with open(os.path.join(run, "end.png"), "wb") as f:
+            f.write(b"\x89PNG\r\n")
+        with open(os.path.join(run, "end.boxes.json"), "w") as f:
+            f.write("[]")  # valid JSON but no boxes file: a list, not an object with dom and svg
+        self.run_audit()
+        design = next(x for x in self.calls() if x["lens"] == "design")
+        self.assertIn(os.path.join(run, "start.png") + " (no boxes: screenshot-only review)", design["stdin"])
+        self.assertIn(os.path.join(run, "end.png") + " (no boxes: screenshot-only review)", design["stdin"])
+        self.assertNotIn("end.boxes.json", design["stdin"], "a file that is no boxes file is never offered")
+        self.assertNotIn(os.path.join(old, "start.png"), design["stdin"], "an older commit's smoke run is not listed")
+        self.assertNotIn("start.boxes.json", design["stdin"], "a cut boxes file is never offered")
+
+    def test_a_smoke_runs_screenshot_and_its_valid_boxes_reach_the_design_reviewer(self):  # T-8322
+        self.tid = self.task(title="Check the start page", tier="M")  # names no screenshot: the smoke run's are listed
+        with open(os.path.join(self.repo, "page.html"), "w") as f:
+            f.write("<button>Go</button>\n")
+        from sampo import smoke
+        run = os.path.join(c.find_project(self.repo).dir, "smoke", smoke._rev(self.repo), "default")
+        os.makedirs(run)
+        with open(os.path.join(run, "start.png"), "wb") as f:
+            f.write(b"\x89PNG\r\n")
+        with open(os.path.join(run, "start.boxes.json"), "w") as f:
+            f.write('{"dom": [], "svg": []}')  # a boxes file: the page's DOM and SVG lists
+        self.run_audit()
+        design = next(x for x in self.calls() if x["lens"] == "design")
+        self.assertIn(os.path.join(run, "start.png") + " (boxes: " + os.path.join(run, "start.boxes.json") + ")",
+                      design["stdin"], "a smoke screenshot is listed with its boxes file beside it")
+
     def test_one_lens_only_and_a_failed_reviewer_records_nothing_for_it(self):
         p = self.run_audit("--lens", "edge", "--lens", "intent", env={"STUB_FAIL_LENS": "intent"}, check=False)
         self.assertEqual(sorted(x["lens"] for x in self.calls()), ["edge", "intent"])

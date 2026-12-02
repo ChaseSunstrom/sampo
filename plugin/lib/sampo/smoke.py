@@ -292,6 +292,28 @@ def _rev(root):
     return sha + (f"-dirty-{hashlib.sha256(diff.encode('utf-8', 'replace')).hexdigest()[:8]}" if diff else "")
 
 
+def run_shots(p, limit=8):
+    """T-8322: [(screenshot, boxes file or "")] of this tree's smoke runs, newest first: only the folder _rev names
+    (the frames of the code under review, not an older commit's), and a boxes file only when it parses (a file cut
+    short by a killed run is none). Our own output only: a builder's files in its lane are never listed here."""
+    if limit <= 0:  # pngs[-0:] is the whole list, not none
+        return []
+    base = os.path.join(p.dir, "smoke", _rev(p.root))
+    pngs = sorted((_mtime(f), f) for f in glob.glob(os.path.join(base, "*", "*.png")) if os.path.isfile(f))
+    out = []
+    for _, png in reversed(pngs[-limit:]):
+        boxes = os.path.splitext(png)[0] + ".boxes.json"
+        try:
+            with open(boxes, encoding="utf-8") as fh:
+                data = json.load(fh)
+            if not (isinstance(data, dict) and isinstance(data.get("dom"), list) and isinstance(data.get("svg"), list)):
+                boxes = ""  # a file that parses but is no boxes file ("[]", "null") is none
+        except (OSError, ValueError):
+            boxes = ""
+        out.append((png, boxes))
+    return out
+
+
 def _mtime(path):
     try:
         return os.path.getmtime(path)

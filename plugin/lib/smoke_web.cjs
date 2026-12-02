@@ -48,6 +48,62 @@ const snap = (page, opts = {}) => page.screenshot(opts).catch(async e => {  // h
   await page.waitForTimeout(500);
   return page.screenshot(opts);
 });
+const BOX_CAP = 200;  // per list: a feed of ten thousand rows is not a ten-thousand-box JSON
+// T-8116: the visible boxes beside a screenshot, in CSS px and document space (scroll added back, so a page scrolled
+// down still reads from its top; a fixed box stays viewport-relative and says fixed), transform-aware through
+// getBoundingClientRect; SVG shapes also keep getBBox's local box. dpr says what a device pixel is. Null when the page
+// can't be read: the view is then screenshot-only.
+async function extractBoxes(page) {
+  try {
+    return await page.evaluate((cap) => {
+      // the selector is the structural path (tag[n] per level), never an id or class: page text is no name the
+      // design reviewer reads from this file (T-8322 review: a hyphenated sentence passed any identifier rule)
+      // a tag name is page text too (a custom or unknown element names itself): only a standard tag, else "el"
+      const TAGS = new Set(("html body div span p a img ul ol li dl dt dd table thead tbody tfoot tr td th caption " +
+        "h1 h2 h3 h4 h5 h6 header footer nav main section article aside figure figcaption blockquote pre code em strong " +
+        "b i u small label input select option textarea button form fieldset legend img picture video canvas iframe " +
+        "svg g path rect circle ellipse line polyline polygon text tspan use defs symbol image").split(" "));
+      const tagOf = n => (TAGS.has(n.tagName.toLowerCase()) ? n.tagName.toLowerCase() : "el");
+      const sel = e => {  // tag[n]: the n-th sibling of that tag, counted without building lists (a 5000-child body stays fast)
+        const parts = [];
+        for (let n = e; n && n !== document.documentElement; n = n.parentElement) {
+          let k = 1;
+          for (let s = n.previousElementSibling; s; s = s.previousElementSibling) if (s.tagName === n.tagName) k++;
+          parts.unshift(`${tagOf(n)}[${k}]`);
+        }
+        return parts.join(">");
+      };
+      const visible = (r, s) => !(r.width <= 2 || r.height <= 2 || s.visibility === "hidden" || s.display === "none");
+      const sx = window.scrollX, sy = window.scrollY;
+      const fixedIn = e => {  // a box inside a fixed ancestor (or one) is placed by the viewport, not the document
+        for (let n = e; n && n !== document.documentElement; n = n.parentElement)
+          if (getComputedStyle(n).position === "fixed") return true;
+        return false;
+      };
+      const dom = [], svg = [];
+      let capped = false;  // capped: a visible element past BOX_CAP was left off, so the list is short of the page
+      for (const e of document.querySelectorAll("body *")) {
+        const r = e.getBoundingClientRect(), s = getComputedStyle(e);
+        if (!visible(r, s)) continue;
+        if (dom.length >= cap) { capped = true; break; }
+        const fx = fixedIn(e);
+        dom.push({ selector: sel(e), x: r.left + (fx ? 0 : sx), y: r.top + (fx ? 0 : sy), w: r.width, h: r.height, fixed: fx });
+      }
+      for (const e of document.querySelectorAll("svg :is(rect, circle, ellipse, line, path, polygon, polyline, text, image)")) {
+        const r = e.getBoundingClientRect(), s = getComputedStyle(e);
+        if (!visible(r, s)) continue;
+        if (svg.length >= cap) { capped = true; break; }
+        const b = e.getBBox(), fx = fixedIn(e);
+        svg.push({ selector: sel(e), x: r.left + (fx ? 0 : sx), y: r.top + (fx ? 0 : sy), w: r.width, h: r.height,
+                   bbox: [b.x, b.y, b.width, b.height], fixed: fx });
+      }
+      return { dpr: window.devicePixelRatio, scroll: [sx, sy], viewport: [window.innerWidth, window.innerHeight], dom, svg,
+               capped };
+    }, BOX_CAP);
+  } catch (e) {
+    return null;
+  }
+}
 const outOfTime = (p, where) => p.patient  // offline and slow 3G spend their budget by design: say so, it's no hang
   ? notes.push(`${where}: ran out of time on ${p.name}; the views after it weren't checked`)
   : add(where, `the page stopped responding (no answer for ${VIEW_MS / 1000} s)`);
@@ -391,6 +447,13 @@ async function main() {
       });
       for (const f of found) p.quiet && f.startsWith("alert shown:") ? notes.push(`${where}: ${f}`) : add(where, f);
       await snap(page, { path: stem + ".png" });
+      // T-8116: the boxes beside the screenshot; without them the view is reviewed from its PNG alone, and says so
+      fs.rmSync(stem + ".boxes.json", { force: true });  // a boxes file left by an earlier run never sits beside this PNG
+      const boxes = await extractBoxes(page);
+      if (boxes) {
+        fs.writeFileSync(stem + ".boxes.json", JSON.stringify(boxes));
+        if (boxes.capped) notes.push(`${where}: boxes capped at ${BOX_CAP} per list: the rest of the page's elements are not in them`);
+      } else notes.push(`${where}: boxes unavailable: screenshot-only review`);
     };
     await withTimeout(check(), VIEW_MS);
     const tabs = [];
@@ -436,7 +499,7 @@ async function main() {
   finish();
 }
 
-module.exports = { PROFILES, SIZES, THEMES, FRAME_MAX_H, frames, outOfTime, slug, run, sampleMotion,
+module.exports = { PROFILES, SIZES, THEMES, FRAME_MAX_H, frames, outOfTime, slug, run, sampleMotion, extractBoxes,
                    state: { views, defects, notes, frame_findings: framed } };
 if (require.main === module) {
   main().catch(e => {

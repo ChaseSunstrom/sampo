@@ -10759,9 +10759,24 @@ def cmd_audit(args):
                     continue
                 if f not in shots and len(shots) < 8 and os.path.isfile(f):
                     shots.append(f)
+            # T-8322: the screenshots of the latest smoke runs (in the project state's smoke folder, our own output, so no
+            # dot-folder filter), newest first, so the design reviewer sees what the smoke crawl drew and its boxes beside it
+            from sampo import smoke  # T-8322: this tree's smoke runs only, each with its boxes file when it parses
+            boxes_for = {}
+            for png, boxes in smoke.run_shots(p, limit=max(0, 8 - len(shots))):
+                if png not in shots:
+                    shots.append(png)
+                    boxes_for[png] = boxes
+            boxes_of = boxes_for.get
             shown, left = c.more(ui, 20)
             extra = (f"\nUI files in the diff: {', '.join(shown + [left] if left else shown) or 'none (named with --lens)'}\n"
-                     + ("Screenshots the task names (Read each image):\n" + "\n".join(f"- {s}" for s in shots)
+                     + ("Screenshots (Read each image): the task's own and this tree's smoke runs. A smoke run's boxes "
+                        "file, where it has one, holds the page's DOM and SVG rects in CSS px: x and y in document space, "
+                        "except a box marked fixed, which sits in the viewport. A file marked capped stopped at its limit, "
+                        "so an element missing from it is unknown, not absent. Boxes files run to about 30 KB: read only "
+                        "the ones the picture needs, to check layout against it:\n"
+                        + "\n".join(f"- {s} (boxes: {boxes_of(s)})" if boxes_of(s)
+                                    else f"- {s} (no boxes: screenshot-only review)" for s in shots)
                         if shots else "No screenshots named in the task: judge from the source, and put what only a "
                                       "screenshot would show under Not checked."))
         infos[lens] = (context, extra, prompt)

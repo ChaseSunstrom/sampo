@@ -1952,3 +1952,35 @@ class UnreadableTip(PilotCase):  # T-6966: a returned lane with no readable tip 
         self.assertEqual(res["outcome"], "unreadable")
         self.assertEqual(self.pilot_done(), [], "a run with no readable tip wrote a settle event")
         self.assertIsNone(self.claimed(), "the claim was not released, so the next tick cannot retry")
+
+
+class JudgeReadOnlyEnv(ForemanTestCase):  # T-6861: the judge of declined findings runs with the reviewer's read-only env, not the builder's
+    def test_the_judge_child_drops_the_builder_marker_and_keeps_the_read_only_switches(self):
+        from sampo import lanepilot
+        lane = os.path.join(self.tmp, "lane")
+        os.makedirs(lane)
+        p = types.SimpleNamespace(slug="proj")
+        b = types.SimpleNamespace(id="T-1", meta={"lane": lane})
+        seen = {}
+
+        def run(argv, cwd, env, timeout=0):
+            seen["env"] = dict(env)
+            return 0, '{"result": "F1: UPHELD"}', ""
+
+        from sampo import session
+        builder = {c.HEADLESS_ENV: "1", c.PILOT_LANE_ENV: lane, c.PILOT_MAIN_ENV: self.tmp, "FOREMAN_DRIVE_TASK": "T-1",
+                   **{k: "parent" for k in session._NESTED}}
+        with mock.patch.dict(os.environ, builder), mock.patch.object(lanepilot, "_run_claude", run):
+            ok, why = lanepilot.judge_declines(p, b, ["an edge finding"], "I declined it")
+        self.assertTrue(ok, why)
+        env = seen["env"]
+        for k in (c.HEADLESS_ENV, c.PILOT_LANE_ENV, c.PILOT_MAIN_ENV, "FOREMAN_DRIVE_TASK", *session._NESTED):
+            self.assertNotIn(k, env, f"the builder's or the parent session's {k} never reaches the judge")
+        self.assertEqual(env.get("CLAUDE_CODE_SAFE_MODE"), "1", "the reviewer's read-only switch")
+        self.assertEqual(env.get("CLAUDE_CODE_DISABLE_CLAUDE_MDS"), "1", "the reviewer's CLAUDE.md switch")
+
+
+class JudgeVerdictWord(ForemanTestCase):  # T-6862: the ledger's word for a judge's answer; a timeout (None) is unjudged
+    def test_upheld_rejected_and_timed_out_are_three_distinct_words(self):
+        from sampo import lanepilot
+        self.assertEqual([lanepilot.JUDGE_VERDICT[x] for x in (True, False, None)], ["upheld", "rejected", "unjudged"])
