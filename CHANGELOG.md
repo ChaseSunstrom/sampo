@@ -10,6 +10,7 @@
 - **Moons at scale.** `sampo moons grow` fills a grid of 10,000 candidate moons, and a cheap-first funnel (dedupe, kill test, tier, novelty) and families cut them down to the few worth a moon page.
 
 ### Everything else
+- Lane pilot fix rounds: files a fix session plants under .fm-scratch/ are removed before review, a round held on a busy ledger lock keeps its line in a spool, a refused accept gets a fix round with the refusal as its finding; a reviewer HIGH after 'No issues;' counts; a finished lane held on a blocked base is named in sampo next; the grow lock names its holder and a generation row leaves… (T-8412).
 - A lane parked on another lane's lease is offered to a train again once that lease ends, and no runner worker waits on the lease (T-10000).
 - The lane pilot's judge-upheld ok audits wait for any unlogged lens verdict of the same round, and the judged set is written in one project-lock take (T-6322, T-6860, T-6863) (T-8321).
 - The lane pilot writes a judge-upheld lens set in one project-lock take: a busy lock keeps all of its ok audits out, not some (T-6863). A judge's ok audits also wait while a lens verdict of the same round is unlogged, as the review's audits do (T-6322, T-6860).
