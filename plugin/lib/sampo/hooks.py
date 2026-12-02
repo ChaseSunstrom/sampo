@@ -599,7 +599,16 @@ def log_error(event, text):
             f.write("".join(f"{t} {d}\n" for t, d in seen))
         try:
             if os.stat(path).st_size > HOOKS_LOG_MAX:
+                try:  # T-6562: the rename overwrites a rotated half still inside 24 h; doctor names the lines lost
+                    lost = now - os.path.getmtime(path + ".1") < 86400
+                except OSError:
+                    lost = False
                 os.replace(path, path + ".1")
+                if lost:  # recorded only once the rename has gone through, so a failed rotation drops nothing
+                    try:
+                        c.append_line(path + ".dropped", f"{now:.0f}")
+                    except OSError:
+                        pass
         except OSError:
             pass
         c.append_line(path, f"{c.now()} {line}")

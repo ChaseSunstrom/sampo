@@ -435,13 +435,13 @@ def _frontmatter(path):
 
 
 def _description_problems(skills):
-    """T-1698: the model sees only each model-invocable skill's name and description; flag Sampo jargon in place of
-    task words, and two descriptions sharing over 60% of the shorter one's words."""
+    """T-1698: flag Sampo jargon in place of task words, and two descriptions sharing over 60% of the shorter one's
+    words. T-3876: user-only skills get the same lint (the person reads their description in the listing too)."""
     words, bad = {}, []
     for name in sorted(os.listdir(skills)) if os.path.isdir(skills) else []:
         meta = _frontmatter(os.path.join(skills, name, "SKILL.md")) or {}
         desc = meta.get("description", "")
-        if not desc or meta.get("disable-model-invocation") == "true":
+        if not desc:
             continue
         if jargon := sorted(set(re.findall(r"\b(?:STATE|STATUS|RESUME|briefs?)\b", desc))):
             bad.append(f"skill {name}: Sampo jargon in the description ({', '.join(jargon)}); say what the person is doing")
@@ -1803,6 +1803,42 @@ def recent_hook_timings(days=1):
     return [e[0] for e in _hook_log(days) if _HOOK_TIMING.match(e[0])]
 
 
+def _may_exist(p):
+    """T-6693: False only when stat says the path is absent. A denied stat (a locked folder above it, no x bit) says
+    nothing, so the path may be there."""
+    try:
+        os.lstat(p)
+        return True
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+
+
+def _unreadable(f):
+    """T-6693: a file that can't be read and may hold lines: it is there, or its folder exists but is locked (no r or x
+    bit), so stat can't see it. A missing file in a folder we can enter is just absent."""
+    if _read(f) is not None:
+        return False
+    d = os.path.dirname(f)
+    return _may_exist(f) or (_may_exist(d) and not os.access(d, os.R_OK | os.X_OK))
+
+
+def _hook_log_gap(days=1):
+    """T-6562: what the hook log can't show, for the hook errors check: a hooks.log or rotated half that is there but
+    can't be read, and each rotation of the last `days` whose overwrite dropped a rotated half still inside the window
+    (hooks.log_error notes those in hooks.log.dropped). "" when there is none."""
+    p = os.path.join(c.state_dir(), "logs", "hooks.log")
+    notes = [f"state/logs/{os.path.basename(f)} can't be read" for f in (p + ".1", p) if _unreadable(f)]
+    if _unreadable(p + ".dropped"):  # T-6693: an unreadable drop record hides the count, so the lost lines are unknown
+        notes.append("state/logs/hooks.log.dropped can't be read, so lines dropped by rotation are unknown")
+    now = time.time()
+    drops = sum(1 for t in (_read(p + ".dropped") or "").split() if t.isdigit() and now - int(t) < days * 86400)
+    if drops:
+        notes.append(f"{drops} rotation(s) in 24h dropped hooks.log lines (state/logs/hooks.log.1 was overwritten)")
+    return "; ".join(notes)
+
+
 def _hook_log(days):
     p = os.path.join(c.state_dir(), "logs", "hooks.log")
     log = (_read(p + ".1") or "") + (_read(p) or "")  # T-3423: the rotated half is still history
@@ -1962,21 +1998,21 @@ def check_hook_errors():
     errors, paused = recent_hook_errors(), paused_hooks()
     recent = [e for e in errors if not _stale(e)]
     stale = len(errors) - len(recent)
-    busy = _lock_busy_note()
+    note = "; ".join(x for x in (_lock_busy_note(), _hook_log_gap()) if x)  # T-6562: a log that can't be read warns
     if paused:
         return Result("hook errors", "FAIL", f"paused: {', '.join(paused)} ({len(recent)} hook error(s) in the last "
                                              f"24h; a paused hook runs again 10 min after its last failure; "
-                                             f"state/logs/hooks.log)" + (f"; {busy}" if busy else ""))
+                                             f"state/logs/hooks.log)" + (f"; {note}" if note else ""))
     if not recent:
-        if busy:
-            return Result("hook errors", "WARN", busy)
+        if note:
+            return Result("hook errors", "WARN", note)
         return Result("hook errors", "PASS", "no hook errors in the last 24h" + (
             f" ({stale} from code changed since)" if stale else ""))
     last = recent[-1]
     event = c.plain((last[0].split(" ") + ["", ""])[1])  # log text can carry anything an error message quoted
     cause = c.plain(next((l.strip() for l in reversed(last) if l.strip()), ""))
     return Result("hook errors", "WARN", f"{len(recent)} hook error(s) in the last 24h; latest: {event} "
-                                         f"{c.fit(cause, 120)} (state/logs/hooks.log)" + (f"; {busy}" if busy else ""))
+                                         f"{c.fit(cause, 120)} (state/logs/hooks.log)" + (f"; {note}" if note else ""))
 
 
 # T-5089: the first line hooks/hook and hooks.py write when a call is answered from another tree than the live one

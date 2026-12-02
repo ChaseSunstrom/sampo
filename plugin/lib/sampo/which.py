@@ -49,7 +49,7 @@ def _head(path):
 
 def skills(root=None):
     """[{name, load, summary, text}] for each skill folder's SKILL.md; a user-only one (disable-model-invocation) is
-    one the user types, so that is its load line."""
+    one the model can't invoke by name, so its load line names the file to read (T-3876)."""
     from sampo import plugins as splugins
     out = []
     for path in sorted(glob.glob(os.path.join(root or SKILLS, "*", "SKILL.md"))):
@@ -60,7 +60,7 @@ def skills(root=None):
             desc = desc[1:-1]
         front = re.match(r"---\n(.*?)\n---", _head(path), re.S)
         typed = bool(front and _USER_ONLY.search(front.group(1)))
-        out.append({"name": name, "load": f"(you type /sampo:{name})" if typed else f"Skill sampo:{name}",
+        out.append({"name": name, "load": f"Read {c.plain(path)}" if typed else f"Skill sampo:{name}",  # T-3876: a user-only skill's file
                     "summary": desc, "text": f"{name.replace('-', ' ')} {desc}"})
     return out
 

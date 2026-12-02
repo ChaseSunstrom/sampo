@@ -377,8 +377,12 @@ class Checks(_TmpDir):
         self.assertIn("jargon", r.detail)
         self.write("plug/skills/b/SKILL.md", pre % ("b", "Use whenever you are about to report where all work stands", ""))
         self.assertIn("overlap", d.check_frontmatter(root).detail)
-        # a user-only skill is never in the model's listing
+        # T-3876: a user-only skill is not in the model's listing, but its description gets the same lint
         self.write("plug/skills/b/SKILL.md", pre % ("b", "Use when STATUS is asked", "disable-model-invocation: true\n"))
+        r = d.check_frontmatter(root)
+        self.assertEqual(r.status, "FAIL")
+        self.assertIn("skill b: Sampo jargon", r.detail)
+        self.write("plug/skills/b/SKILL.md", pre % ("b", "Use when you ask for the tidy report", "disable-model-invocation: true\n"))
         self.assertEqual(d.check_frontmatter(root).status, "PASS")
 
     def test_named_but_never_loaded_skill_warns(self):
@@ -725,6 +729,135 @@ class Checks(_TmpDir):
         self.assertEqual(d.check_statusline({}, None, wrapper).status, "WARN")
         self.assertEqual(d.check_deny_rules(settings, manifest).status, "PASS")
         self.assertEqual(d.check_deny_rules({"permissions": {"deny": []}}, manifest).status, "FAIL")
+
+
+class HookLogWarn(ForemanTestCase):  # T-6562: a hook log that can't be read, or lost lines to a rotation, is a WARN
+    def log_path(self):
+        path = os.path.join(self.home, "state", "logs", "hooks.log")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        return path
+
+    def unreadable(self, *names):
+        # chmod 000 is no barrier to root, so the read failure is simulated where doctor reads the file
+        real = d._read
+        def fake(p):
+            return None if os.path.basename(p) in names else real(p)
+        patch = unittest.mock.patch.object(d, "_read", fake)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def test_an_unreadable_hook_log_warns_naming_it_not_pass(self):
+        path = self.log_path()
+        with open(path, "w") as f:
+            f.write(f"{c.now()} Stop Traceback (most recent call last):\n  File \"x\", line 1\nKeyError: 'drive'\n")
+        self.unreadable("hooks.log")
+        r = d.check_hook_errors()
+        self.assertEqual(r.status, "WARN", r.detail)
+        self.assertIn("state/logs/hooks.log can't be read", r.detail)
+
+    def test_an_unreadable_rotated_half_warns_naming_it(self):
+        path = self.log_path()
+        with open(path + ".1", "w") as f:
+            f.write(f"{c.now()} Stop Traceback (most recent call last):\nKeyError: 'drive'\n")
+        self.unreadable("hooks.log.1")
+        r = d.check_hook_errors()
+        self.assertEqual(r.status, "WARN", r.detail)
+        self.assertIn("hooks.log.1 can't be read", r.detail)
+
+    def test_a_locked_logs_folder_warns_even_though_the_log_is_not_seen(self):
+        # T-6693: without the folder's x bit the log looks absent (exists() is False), but it may hold errors
+        logs = os.path.dirname(self.log_path())
+        self.unreadable("hooks.log")
+        real = os.access
+
+        def access(p, mode, *a, **k):
+            return False if os.path.realpath(p) == os.path.realpath(logs) else real(p, mode, *a, **k)
+        patch = unittest.mock.patch("os.access", side_effect=access)
+        patch.start()
+        self.addCleanup(patch.stop)
+        r = d.check_hook_errors()
+        self.assertEqual(r.status, "WARN", r.detail)
+        self.assertIn("state/logs/hooks.log can't be read", r.detail)
+
+    def test_an_unreadable_drop_record_warns_that_lines_may_be_lost(self):
+        import time
+        path = self.log_path()
+        with open(path + ".dropped", "w") as f:
+            f.write(f"{int(time.time())}\n")
+        self.unreadable("hooks.log.dropped")
+        r = d.check_hook_errors()
+        self.assertEqual(r.status, "WARN", r.detail)
+        self.assertIn("hooks.log.dropped can't be read", r.detail)
+
+    def test_two_rotations_in_a_day_warn_that_lines_were_dropped(self):
+        from sampo import hooks
+        path = self.log_path()
+        with unittest.mock.patch.object(hooks, "HOOKS_LOG_MAX", 200):
+            for n in (1, 2):  # the second rotation overwrites hooks.log.1 while it is still inside 24 h
+                with open(path, "a") as f:
+                    f.write(f"{c.now()} Stop {'x' * 300}\n")
+                hooks.log_error("Stop", f"rotation {n}")
+        self.assertIn("dropped", d._hook_log_gap())
+        r = d.check_hook_errors()
+        self.assertEqual(r.status, "WARN", r.detail)
+        self.assertIn("rotation(s) in 24h dropped hooks.log lines", r.detail)
+
+    def test_one_rotation_drops_nothing_and_a_readable_log_passes(self):
+        from sampo import hooks
+        path = self.log_path()
+        with unittest.mock.patch.object(hooks, "HOOKS_LOG_MAX", 200):
+            with open(path, "a") as f:
+                f.write(f"{c.now()} Stop {'x' * 300}\n")
+            hooks.log_error("Stop", "rotation 1")
+        self.assertEqual(d._hook_log_gap(), "")
+        os.remove(path)
+        os.remove(path + ".1")
+        self.assertEqual(d.check_hook_errors().status, "PASS")
+
+    def test_a_locked_state_folder_warns_though_stat_is_denied(self):
+        # T-6693: a state folder with no x bit denies stat() of its logs, so the log is not seen at all: still a WARN
+        logs = os.path.dirname(self.log_path())
+        self.unreadable("hooks.log")
+        real_stat, real_lstat, real_access = os.stat, os.lstat, os.access
+
+        def inside(p):
+            p = os.path.abspath(p)
+            return p == logs or p.startswith(logs + os.sep)
+
+        def stat(p, *a, **k):
+            if inside(p):
+                raise PermissionError(13, "Permission denied", p)
+            return real_stat(p, *a, **k)
+
+        def lstat(p, *a, **k):
+            if inside(p):
+                raise PermissionError(13, "Permission denied", p)
+            return real_lstat(p, *a, **k)
+
+        def access(p, mode, *a, **k):
+            return False if os.path.abspath(p) == logs else real_access(p, mode, *a, **k)
+        for name, fake in (("os.stat", stat), ("os.lstat", lstat), ("os.access", access)):
+            patch = unittest.mock.patch(name, side_effect=fake)
+            patch.start()
+            self.addCleanup(patch.stop)
+        r = d.check_hook_errors()
+        self.assertEqual(r.status, "WARN", r.detail)
+        self.assertIn("state/logs/hooks.log can't be read", r.detail)
+
+    def test_a_drop_record_older_than_a_day_is_not_counted(self):
+        import time
+        path = self.log_path()
+        with open(path + ".dropped", "w") as f:
+            f.write(f"{int(time.time()) - 2 * 86400}\n")
+        self.assertEqual(d._hook_log_gap(), "")
+        self.assertEqual(d.check_hook_errors().status, "PASS")
+
+    def test_a_rotated_half_older_than_a_day_is_history_not_an_error(self):
+        import time
+        path = self.log_path()
+        with open(path + ".1", "w") as f:
+            f.write(f"{c.iso(time.time() - 2 * 86400)} Stop Traceback (most recent call last):\nKeyError: 'drive'\n")
+        self.assertEqual(d.check_hook_errors().status, "PASS")
 
 
 class Briefs(ForemanTestCase):

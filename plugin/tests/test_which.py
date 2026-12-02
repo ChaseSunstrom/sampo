@@ -43,12 +43,6 @@ class Which(ForemanTestCase):
         self.assertIn("fm playbooks show ui/motion", loads)
         self.assertFalse(got["skills"][0]["summary"].startswith('"'), "a YAML-quoted description, unquoted")
 
-    def test_a_user_only_skill_is_marked_as_typed(self):
-        env = self.skills(tidy=("Use whenever the user asks to clean up Foreman memory and archives.", True))
-        out = self.fm("which", "clean up the archives", env=env).stdout
-        self.assertIn("(you type /sampo:tidy)", out)
-        self.assertNotIn("Skill sampo:tidy", out)
-
     def test_a_verb_is_listed_with_its_command(self):
         out = self.fm("which", "notify me when a run finishes").stdout
         self.assertIn("fm notify", out)
@@ -337,6 +331,26 @@ class Shelves(ForemanTestCase):
             self.assertEqual(which.local_hit(p, "sheetsplit"), "", "a repo's own tool is never put in the hook's note")
             self.assertIn("apt install jq", which.local_hit(p, "jq"))
             self.assertEqual(which.local_hit(p, "nothing-here"), "")
+
+
+class UserOnlySkill(ForemanTestCase):  # T-3876: a user-only skill is named by the file to read, never a /sampo: command
+    skills = Which.skills
+
+    def test_a_user_only_skill_names_the_file_to_read(self):
+        env = self.skills(tidy=("Use whenever the user asks to clean up Foreman memory and archives.", True))
+        out = self.fm("which", "clean up the archives", env=env).stdout
+        path = os.path.join(self.tmp, "skills", "tidy", "SKILL.md")
+        self.assertIn(f"Read {path}", out)
+        self.assertNotIn("(you type", out)
+        self.assertNotIn("Skill sampo:tidy", out)
+        got = json.loads(self.fm("which", "clean up the archives", "--json", env=env).stdout)
+        self.assertIn(f"Read {path}", [x["load"] for x in got["skills"]])
+
+    def test_a_model_invocable_skill_still_loads_by_name(self):
+        env = self.skills(tidy=("Use whenever the user asks to clean up Foreman memory and archives.", False))
+        out = self.fm("which", "clean up the archives", env=env).stdout
+        self.assertIn("Skill sampo:tidy", out)
+        self.assertNotIn("Read ", out)
 
 
 if __name__ == "__main__":
