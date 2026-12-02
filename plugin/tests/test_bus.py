@@ -1056,6 +1056,17 @@ class Lease(Base):
                 "task", verb, "T-0001", "x")
             self.assertEqual(self.lease_files(), left, verb)
 
+    def test_a_deferred_task_keeps_its_leases_like_a_blocked_one(self):  # T-8262: the T-2870 keep-open rule covers defer
+        p = self.project()
+        data = {}
+        bus._claim(data, p, "s1", "T-0001", "own.py", "*", 600)
+        bus._claim(data, p, "lane-T-0001", "T-0001", "pre.py", "*", 600)
+        bus._write_leases(data)
+        self.fm("task", "defer", "T-0001", "x", "--until", "2099-01-01")
+        self.assertEqual(self.lease_files(), ["own.py", "pre.py"], "an open (deferred) task keeps all its leases")
+        self.fm("lease", "drop")  # a bare drop from the deferred task's session frees nothing it still holds open
+        self.assertEqual(self.lease_files(), ["own.py", "pre.py"], "a bare drop keeps a deferred task's leases")
+
     def test_a_failing_release_never_fails_the_close(self):  # T-3398 review
         data = {}
         bus._claim(data, self.project(), "s1", "T-0001", "own.py", "*", 600)
