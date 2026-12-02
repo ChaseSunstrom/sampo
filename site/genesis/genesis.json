@@ -1,6 +1,6 @@
 {
- "updated": "2026-12-01T21:07:14Z",
- "rev": "f7ed2c4897",
+ "updated": "2026-12-02T01:12:48Z",
+ "rev": "64a297b996",
  "capabilities": [
   {
    "n": 1,
@@ -2752,7 +2752,7 @@
     {
      "id": "T-2169",
      "title": "Genesis gen 2: run the rebuild-from-gen-0 challenger (a fresh session rebuilds gen-1's…",
-     "status": "captured",
+     "status": "done",
      "type": "FEATURE",
      "tier": "M",
      "steps": 0,
@@ -62482,7 +62482,7 @@
  "coverage": {
   "areas": 23,
   "cells": 1472,
-  "filled": 252,
+  "filled": 248,
   "empty": 1220,
   "templated": 0,
   "duplicates": 0,
@@ -62613,7 +62613,7 @@
      "learn × site",
      "learn × headless/server"
     ],
-    "bad": 0
+    "bad": 1
    },
    {
     "area": "3. Anticipation",
@@ -63004,7 +63004,7 @@
      "learn × CLI",
      "learn × headless/server"
     ],
-    "bad": 0
+    "bad": 3
    },
    {
     "area": "10. Beyond code",
@@ -63867,7 +63867,12 @@
     "bad": 0
    }
   ],
-  "problems": [],
+  "problems": [
+   "2. Exhaustive thinking: verify × Claude Code: plugin/agents/fm-reviewer.md doesn't exist",
+   "9. Orchestration: find × Claude Code: plugin/agents/fm-debugger.md doesn't exist",
+   "9. Orchestration: understand × Claude Code: plugin/agents/fm-recon.md doesn't exist",
+   "9. Orchestration: build × Claude Code: plugin/agents/fm-builder.md doesn't exist"
+  ],
   "empties": [
    "1. Initiative: find × Claude Code: empty",
    "1. Initiative: find × fm code: empty",
@@ -65093,16 +65098,15 @@
  },
  "not_yet": 8,
  "not_yet_open": 0,
- "unproven": 833,
+ "unproven": 854,
  "unproven_kinds": {
   "research-uncited": 35,
-  "meaning-user": 67,
-  "typed": 90,
-  "perf-typed": 251,
-  "meaning-notes": 435,
+  "meaning-user": 106,
+  "typed": 88,
+  "perf-typed": 252,
+  "meaning-notes": 441,
   "red": 58,
-  "hollow": 1,
-  "docs": 2
+  "hollow": 1
  },
  "next": {
   "stage": "sweep",
@@ -65240,76 +65244,8 @@
    "a rule plus an automatic check, in the same task."
   ],
   [
-   "Build on what exists",
-   "find the existing code, tools and catalog rows before adding anything new, and write each change to how Sampo thinks into the genesis, so the next generation builds on it."
-  ],
-  [
    "Never trade safety for autonomy",
    ""
-  ],
-  [
-   "Unblock everything and review blocked work constantly",
-   "list every blocked task and stalled plan and act on each; nothing sits blocked."
-  ],
-  [
-   "Before calling work done, review it as the user would",
-   "walk through the result as they will see it and check each thing they asked; the user should never have to point out a gap."
-  ],
-  [
-   "Every standard the user gave for the merge lanes applies to all work, not only the merge lanes",
-   ""
-  ],
-  [
-   "Decide for yourself which quality concerns apply, performance and everything unlisted, without being asked",
-   ""
-  ],
-  [
-   "Before choosing a tool, command, skill, subagent, model, API or config option, confirm it is used for what it is made for",
-   ""
-  ],
-  [
-   "Monitor every issue met during any task, related or not, and treat it as in scope to notice and record",
-   ""
-  ],
-  [
-   "Each steer is evidence of a gap",
-   "analyze why it wasn't figured out unasked, for this session and the others."
-  ],
-  [
-   "Apply the most recent standing rule the user stated to everything it covers, logos included, not only the example given",
-   ""
-  ],
-  [
-   "Cost is an efficiency objective, not a ceiling",
-   "never meet a spending limit by dropping, truncating, skipping or weakening the work. The work still finishes at full scope and quality; cut cost by avoiding redundant calls, re-reads and retries, reusing results, and matching model size to each step."
-  ],
-  [
-   "Continuous, substantial improvement is a default in every task",
-   "don't wait to be asked and don't stop at the minimum. Improve reasoning, speed, efficiency, cost and quality together, find problems before the user does, and prove each gain with before and after numbers."
-  ],
-  [
-   "Restart or continue a Sampo-driven Claude Code session at a good stopping point (task done and verified, work committed, nothing mid-flight) without waiting to be asked, from a handoff of what was done, what remains and the next step; use all Claude Code features from the newer versions",
-   ""
-  ],
-  [
-   "Automate before an agent turn",
-   "whatever a deterministic tool can do (format, lint, test, build, codegen, file moves, version bumps, status collection) is one script or hook command that returns a short pass or fail with only the failing output; agents spend no turns on it."
-  ],
-  [
-   "Builder agents default to Haiku, the cheapest model that does the job well; a builder escalates to Sonnet or higher only when a task is demonstrably beyond Haiku (repeated failed attempts, or a large, cross-cutting or high-risk task); a model the user or a task sets by hand wins",
-   ""
-  ],
-  [
-   "Speed and performance are a standing acceptance criterion for every change, alongside correctness, tests and cost",
-   "measure each hot path before and after, reject a blatant slowdown, and never trade speed for cost or cost for speed blindly."
-  ],
-  [
-   "Mechanical, repeatable work is automated, not done by hand each turn",
-   "when a step would be done by hand a second time, write the script, hook or CI job (one that touches protected core or leaves the machine still needs the user's yes), prove it once and document its invocation; save model turns for judgment work (design, debugging, review, tradeoffs)."
-  ],
-  [
-   "The custom model is the single source of truth for a capability the user discussed",
-   "put it in the model definition, not a one-off path; enumerate its full space of possibilities, keep a coverage list marked covered, excluded (with reason) or open, and test each possibility. The live list is standing-intent-coverage.md; its rows are open until code and tests back them."
   ]
  ],
  "scorecard": [
@@ -69707,7 +69643,7 @@
     "drift": null,
     "closed": null,
     "delta": null,
-    "idle_h": 565.9,
+    "idle_h": 570.0,
     "spend": 0,
     "missions": 1,
     "restarted": 1794121960.535213,
@@ -69730,7 +69666,7 @@
     "drift": null,
     "closed": null,
     "delta": null,
-    "idle_h": 566.1,
+    "idle_h": 570.2,
     "spend": 0,
     "missions": 1,
     "restarted": 1793931533.599455,
@@ -69753,7 +69689,7 @@
     "drift": null,
     "closed": null,
     "delta": null,
-    "idle_h": 565.9,
+    "idle_h": 570.0,
     "spend": 0,
     "missions": 1,
     "restarted": 1794121967.999056,
@@ -69776,7 +69712,7 @@
     "drift": null,
     "closed": null,
     "delta": null,
-    "idle_h": 565.9,
+    "idle_h": 570.0,
     "spend": 0,
     "missions": 1,
     "restarted": 1793931533.6324291,
@@ -69799,7 +69735,7 @@
     "drift": null,
     "closed": null,
     "delta": null,
-    "idle_h": 565.7,
+    "idle_h": 569.8,
     "spend": 0,
     "missions": 1,
     "restarted": 1794122562.2909884,
@@ -69822,7 +69758,7 @@
     "drift": null,
     "closed": null,
     "delta": null,
-    "idle_h": 565.8,
+    "idle_h": 569.9,
     "spend": 0,
     "missions": 1,
     "restarted": 1793931533.4659588,
@@ -69845,7 +69781,7 @@
     "drift": null,
     "closed": null,
     "delta": null,
-    "idle_h": 565.5,
+    "idle_h": 569.6,
     "spend": 0,
     "missions": 1,
     "restarted": 1794123380.885613,
@@ -69868,7 +69804,7 @@
     "drift": null,
     "closed": null,
     "delta": null,
-    "idle_h": 565.5,
+    "idle_h": 569.6,
     "spend": 0,
     "missions": 1,
     "restarted": 1793931533.498627,
@@ -69891,7 +69827,7 @@
     "drift": null,
     "closed": null,
     "delta": null,
-    "idle_h": 565.6,
+    "idle_h": 569.7,
     "spend": 0,
     "missions": 1,
     "restarted": 1793931533.5147183,
@@ -69914,7 +69850,7 @@
     "drift": null,
     "closed": null,
     "delta": null,
-    "idle_h": 567.3,
+    "idle_h": 571.4,
     "spend": 0,
     "missions": 0,
     "restarted": 1794117043.5747485,
@@ -69937,7 +69873,7 @@
     "drift": null,
     "closed": null,
     "delta": null,
-    "idle_h": 566.9,
+    "idle_h": 571.0,
     "spend": 0,
     "missions": 0,
     "restarted": 1794118380.3416526,
@@ -69960,7 +69896,7 @@
     "drift": null,
     "closed": null,
     "delta": null,
-    "idle_h": 566.9,
+    "idle_h": 571.0,
     "spend": 0,
     "missions": 0,
     "restarted": 1794118361.1994553,
@@ -69983,7 +69919,7 @@
     "drift": null,
     "closed": null,
     "delta": null,
-    "idle_h": 567.0,
+    "idle_h": 571.1,
     "spend": 0,
     "missions": 0,
     "restarted": 1794118199.6757877,
@@ -70006,7 +69942,7 @@
     "drift": null,
     "closed": null,
     "delta": null,
-    "idle_h": 567.0,
+    "idle_h": 571.1,
     "spend": 0,
     "missions": 0,
     "restarted": 1794118077.9765282,
@@ -70029,7 +69965,7 @@
     "drift": null,
     "closed": null,
     "delta": null,
-    "idle_h": 566.8,
+    "idle_h": 570.9,
     "spend": 0,
     "missions": 0,
     "restarted": 1794118859.5629494,
@@ -70052,7 +69988,7 @@
     "drift": null,
     "closed": null,
     "delta": null,
-    "idle_h": 566.7,
+    "idle_h": 570.8,
     "spend": 0,
     "missions": 0,
     "restarted": 1794118976.4831173,
@@ -70075,7 +70011,7 @@
     "drift": null,
     "closed": null,
     "delta": null,
-    "idle_h": 566.8,
+    "idle_h": 570.9,
     "spend": 0,
     "missions": 0,
     "restarted": 1794118909.105619,
@@ -70098,7 +70034,7 @@
     "drift": null,
     "closed": null,
     "delta": null,
-    "idle_h": 566.7,
+    "idle_h": 570.8,
     "spend": 0,
     "missions": 0,
     "restarted": 1794119078.902836,
@@ -70121,7 +70057,7 @@
     "drift": null,
     "closed": null,
     "delta": null,
-    "idle_h": 566.5,
+    "idle_h": 570.6,
     "spend": 0,
     "missions": 0,
     "restarted": 1794119714.3650527,
@@ -70144,7 +70080,7 @@
     "drift": null,
     "closed": null,
     "delta": null,
-    "idle_h": 566.5,
+    "idle_h": 570.6,
     "spend": 0,
     "missions": 0,
     "restarted": 1794119789.0770543,
@@ -70167,7 +70103,7 @@
     "drift": null,
     "closed": null,
     "delta": null,
-    "idle_h": 566.5,
+    "idle_h": 570.6,
     "spend": 0,
     "missions": 0,
     "restarted": 1794119787.6820118,
@@ -70190,7 +70126,7 @@
     "drift": null,
     "closed": null,
     "delta": null,
-    "idle_h": 566.5,
+    "idle_h": 570.6,
     "spend": 0,
     "missions": 0,
     "restarted": 1794119848.5161927,
@@ -70213,7 +70149,7 @@
     "drift": null,
     "closed": null,
     "delta": null,
-    "idle_h": 566.3,
+    "idle_h": 570.4,
     "spend": 0,
     "missions": 0,
     "restarted": 1794120496.255495,
@@ -70236,7 +70172,7 @@
     "drift": null,
     "closed": null,
     "delta": null,
-    "idle_h": 566.3,
+    "idle_h": 570.4,
     "spend": 0,
     "missions": 0,
     "restarted": 1794120635.9146411,
@@ -70259,7 +70195,7 @@
     "drift": null,
     "closed": null,
     "delta": null,
-    "idle_h": 566.3,
+    "idle_h": 570.4,
     "spend": 0,
     "missions": 0,
     "restarted": 1794120649.5444589,
@@ -70282,7 +70218,7 @@
     "drift": null,
     "closed": null,
     "delta": null,
-    "idle_h": 566.4,
+    "idle_h": 570.5,
     "spend": 0,
     "missions": 0,
     "restarted": 1794120343.9599955,
