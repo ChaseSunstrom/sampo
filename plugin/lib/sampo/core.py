@@ -4141,10 +4141,13 @@ def mkstemp(d, prefix, suffix):
     raise FileExistsError(17, "No usable temporary file name found")  # errno.EEXIST
 
 
-def write_atomic(path, text, durable=True, mode=0o644):
+def write_atomic(path, text, durable=True, mode=0o644, dirfd=None):
     """Write `text` to `path` through a temp file and a rename, so no reader sees a torn file. durable=False (T-5000)
     skips the fsync: for a cache the hooks rebuild (breaker, seen-marks, leads), where a power cut costs one
-    recomputation; state that must survive one (tasks, gates, asks) keeps the default."""
+    recomputation; state that must survive one (tasks, gates, asks) keeps the default. T-7662: with `dirfd`, `path` is a
+    bare name in that open directory, and every step runs relative to it (see _write_under_dir)."""
+    if dirfd is not None:
+        return _write_under_dir(dirfd, path, text, durable, mode)
     d =os.path.dirname(path) or "."  # T-1784 review: a bare name has no dirname, and makedirs("") raises
     os.makedirs(d, exist_ok=True)
     try:
@@ -4167,6 +4170,33 @@ def write_atomic(path, text, durable=True, mode=0o644):
     except BaseException:
         with contextlib.suppress(OSError):
             os.unlink(tmp)
+        raise
+
+
+def _write_under_dir(dirfd, name, text, durable, mode):
+    """T-7662: write_atomic for a bare `name` in the open directory `dirfd`. The temp file is made (O_EXCL, O_NOFOLLOW,
+    relative to dirfd), synced and renamed over `name`, all relative to that fd: a link swapped in for the folder's path
+    since it was opened is never followed, so nothing lands outside the folder the fd holds."""
+    import stat
+    try:
+        st = os.stat(name, dir_fd=dirfd, follow_symlinks=False)
+        if stat.S_ISREG(st.st_mode):
+            mode = st.st_mode & 0o777  # an existing file keeps its mode (T-6064)
+    except OSError:
+        pass  # a new file gets `mode`
+    tmp = f".{name[:40]}.{os.urandom(6).hex()}.tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600, dir_fd=dirfd)
+    try:
+        os.fchmod(fd, mode)
+        with os.fdopen(fd, "wb") as f:
+            f.write(text if isinstance(text, bytes) else text.encode("utf-8"))
+            f.flush()
+            if durable:
+                os.fsync(f.fileno())
+        os.rename(tmp, name, src_dir_fd=dirfd, dst_dir_fd=dirfd)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp, dir_fd=dirfd)
         raise
 
 
@@ -8238,15 +8268,82 @@ def _scratch_folder(root, *subs):
     return path
 
 
+_HAS_DIR_FD = all(f in os.supports_dir_fd for f in (os.open, os.mkdir, os.stat, os.rename, os.unlink))  # T-7662: os.replace is not in the set, os.rename is (the same call on POSIX)
+
+
+def _scratch_dir_fd(root, *subs):
+    """T-7662: the directory fd of the repo's .fm-scratch folder, then each sub folder under it (made if missing). Each
+    level is opened O_NOFOLLOW relative to the fd before it, so a link swapped in after its check is refused (ELOOP, or
+    ENOTDIR for a file) and never followed: the path is never re-resolved from the root. Raises ScratchLinked."""
+    import errno
+    import stat
+    names = (".fm-scratch", *subs)
+    flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    cur = os.open(root, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+    for i, name in enumerate(names):
+        try:
+            with contextlib.suppress(FileExistsError):  # a link or folder already there is judged by the open below
+                os.mkdir(name, dir_fd=cur)
+            nxt = os.open(name, flags, dir_fd=cur)
+        except OSError as e:
+            if e.errno in (errno.ELOOP, errno.ENOTDIR):
+                # Linux gives ENOTDIR (not ELOOP) for a symlink opened O_DIRECTORY|O_NOFOLLOW, so the entry is judged by
+                # an lstat (while the parent fd is still open): a link says so, anything else is a file in the folder's place.
+                try:
+                    is_link = stat.S_ISLNK(os.stat(name, dir_fd=cur, follow_symlinks=False).st_mode)
+                except OSError:
+                    is_link = e.errno == errno.ELOOP
+                os.close(cur)
+                what = "is a link" if is_link else "is not a folder"
+                raise ScratchLinked(f"{os.path.join(root, *names[:i + 1])} {what}: nothing is written through it "
+                                    "(replace it with a folder, then rerun)") from e
+            os.close(cur)
+            raise
+        os.close(cur)
+        cur = nxt
+    return cur
+
+
+def write_scratch(root, subs, name, text, durable=True):
+    """T-7662: write `name` into the repo's .fm-scratch folder (then each sub folder), through the folders' own fds, and
+    return its path. Without dir_fd support the path is judged level by level first (_scratch_folder refuses a link)."""
+    if not _HAS_DIR_FD:
+        path = os.path.join(_scratch_folder(root, *subs), name)
+        write_atomic(path, text, durable=durable)
+        return path
+    fd = _scratch_dir_fd(root, *subs)
+    try:
+        write_atomic(name, text, durable=durable, dirfd=fd)
+    finally:
+        os.close(fd)
+    return os.path.join(root, ".fm-scratch", *subs, name)
+
+
+def move_into_scratch(root, src, name):
+    """T-7662: move the file `src` to `name` in the repo's .fm-scratch folder, through the folder's own fd; returns the
+    new path. A link at .fm-scratch raises ScratchLinked, and the file is not moved."""
+    if not _HAS_DIR_FD:
+        dst = os.path.join(_scratch_folder(root), name)
+        os.replace(src, dst)
+        return dst
+    fd = _scratch_dir_fd(root)
+    try:
+        os.rename(src, name, dst_dir_fd=fd)
+    finally:
+        os.close(fd)
+    return os.path.join(root, ".fm-scratch", name)
+
+
 def write_plan_skeleton(p, entries):
     """The skeleton files for the entries (one per task that still has a gap): {id: path}. T-6297: each is a draft in
     the project's .fm-scratch/plans folder, never under state/ (the Ward refuses every write there, so the lead could
     not fill it in). Each task has its own <ID>.PLANS.json, replaced whole on each refusal, so two sessions refused on
-    different tasks never overwrite one shared file. T-6321: raises ScratchLinked when .fm-scratch or plans is a link."""
+    different tasks never overwrite one shared file. T-6321: raises ScratchLinked when .fm-scratch or plans is a link.
+    T-7662: written through the folder's fd (write_scratch), so a link swapped in after the check is never followed."""
     out = {}
     for e in entries:
-        path = os.path.join(_scratch_folder(p.root, "plans"), f"{e['id']}.PLANS.json")
-        write_atomic(path, json.dumps([e], indent=2, ensure_ascii=False) + "\n", durable=False)
+        path = write_scratch(p.root, ("plans",), f"{e['id']}.PLANS.json",
+                             json.dumps([e], indent=2, ensure_ascii=False) + "\n", durable=False)
         out[e["id"]] = path
     if out:
         _keep_scratch_out_of_git(p.root)

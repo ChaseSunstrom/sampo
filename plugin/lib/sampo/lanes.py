@@ -1173,11 +1173,10 @@ def cmd_lane(args):
             raise c.PolicyError(f"{src} is a link: nothing is moved (replace it with a file, then rerun)")
         if not os.path.isfile(src):
             return cli.out(args, {"cleared": False}, "No ANDON.md here: nothing to answer.")
-        try:  # T-6321: a linked .fm-scratch is refused, never followed: the andon stays where it is
-            dst = os.path.join(c._scratch_folder(p.root), "ANDON.answered.md")
+        try:  # T-6321: a linked .fm-scratch is refused, never followed: the andon stays where it is (T-7662: moved through its fd)
+            dst = c.move_into_scratch(p.root, src, "ANDON.answered.md")
         except c.ScratchLinked as e:
             raise c.PolicyError(str(e))
-        os.replace(src, dst)
         return cli.out(args, {"cleared": True}, f"Andon answered: ANDON.md moved to {dst}.")
     if args.action in ("train", "land"):  # T-3380: N reviewed lanes through one gate run; T-3500: all of them, closed
         if p.lane:

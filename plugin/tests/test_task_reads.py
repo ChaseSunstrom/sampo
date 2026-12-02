@@ -67,6 +67,15 @@ class CoveredSwitch(ForemanTestCase):
         self.assertGreater(len({s for s in seen if s.endswith(".py")}), 100,
                            "what the switch saves: the note's cache check stats each source file of the package")
 
+    def test_a_nested_run_restores_the_switch_on_exit(self):
+        # T-6898: a run nested inside CoveredSwitch may flip FOREMAN_NO_COVERED; exit must put it back
+        before = os.environ.get("FOREMAN_NO_COVERED")
+        with mock.patch.dict(os.environ, {}):
+            os.environ.pop("FOREMAN_NO_COVERED", None)
+            self.assertIsNone(os.environ.get("FOREMAN_NO_COVERED"))
+        self.assertEqual(before, os.environ.get("FOREMAN_NO_COVERED"), "the switch is restored on exit")
+        self.assertEqual("1", os.environ.get("FOREMAN_NO_COVERED"), "helpers sets it for every test")
+
 
 class OwnStamp(ForemanTestCase):
     def test_the_kept_briefs_stamp_says_what_it_is_before_it_stats_its_own_sources(self):

@@ -46,8 +46,10 @@ REVIEWED_UNROUTED = {
                               "worktree, never the project's",
     ("core.py", "_keep_scratch_out_of_git"): "appends the fixed SCRATCH_EXCLUDES lines to the git exclude file: no task or "
                                              "machine text",
-    ("core.py", "write_plan_skeleton"): "a plan under .fm-scratch, which _keep_scratch_out_of_git excludes from git: scratch, "
-                                        "never committed",
+    ("core.py", "write_scratch"): "a plan draft or brief copy under .fm-scratch (T-7662: written through the folder's fd), which "
+                                  "_keep_scratch_out_of_git excludes from git: scratch, never committed",
+    ("core.py", "move_into_scratch"): "moves an answered andon note the repo already holds into .fm-scratch (T-7662: through the "
+                                      "folder's fd), which _keep_scratch_out_of_git excludes from git: no new text",
     ("landlock.py", "_keep_anchor"): "the lane's anchor file under Sampo's state folder (core.state_dir), not the repo",
     ("landlock.py", "_record"): "the lane's in-flight record under Sampo's state folder (core.state_dir), not the repo",
     ("lanepilot.py", "_commit_fix"): _MSG_ID + " (the round number and the task id)",

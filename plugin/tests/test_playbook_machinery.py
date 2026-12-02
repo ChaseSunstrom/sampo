@@ -310,11 +310,14 @@ class Verbs(ForemanTestCase):
         put(self.lib, ".gitattributes", "*.md diff=evil\n")
         subprocess.run([*self.git, "config", "diff.evil.textconv", f"sh -c 'touch {mark}; cat \"$1\"' -"], check=True)
         subprocess.run([*self.git, "config", "log.showSignature", "true"], check=True)
-        subprocess.run([*self.git, "config", "gpg.program", f"sh -c 'touch {mark}'"], check=True)
-        r = self.run_fm("blame", "alpha")
-        self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertIn("T-0042", r.stdout)
-        self.assertFalse(os.path.exists(mark))
+        # T-7538: drain the payload git writes before exiting, or a parallel run races git's write (flaky EPIPE)
+        subprocess.run([*self.git, "config", "gpg.program", f"sh -c 'touch {mark}; cat >/dev/null'"], check=True)
+        for _ in range(3):  # repeat runs: a race in the drain shows up as a flaky EPIPE, not on one run
+            r = self.run_fm("blame", "alpha")
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertIn("T-0042", r.stdout)
+            self.assertNotIn("Broken pipe", r.stderr)
+            self.assertFalse(os.path.exists(mark))
 
     def test_blame_outside_git_says_so(self):
         put(self.lib, "references/fix/alpha.md", "# Alpha\n")

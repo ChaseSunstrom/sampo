@@ -1746,6 +1746,16 @@ class OwnFilesOnly(PrepBase):
         self.assertNotIn("other.py", diff, "the same landing's other file is still another task's: left out")
         self.assertNotIn("NOT left out", text)
 
+    def test_a_record_naming_an_older_landing_leaves_out_only_that_landing(self):  # T-6895: a record binds to the tip it names
+        self.prep()
+        self.land("older.py", "o = 1\n", "Merge T-9999: the older landing", ["T-9999"])
+        self.land("newer.py", "n = 1\n", "Merge T-8888: a newer landing no record names")
+        self.write("a.py", "x = 1\n")
+        diff, text = self.audit()
+        self.assertNotIn("older.py", diff, "the record names the older landing: its file is T-9999's")
+        self.assertIn("newer.py", diff, "a newer merge no record names stays in, whatever an older record says")
+        self.assertIn("1 merge(s) since the focus have no lane_landed record", text)
+
     def test_a_landing_recorded_for_this_task_is_its_own_change(self):
         self.prep()
         self.land("other.py", "y = 2\n", "Merge T-9999: work this task landed", [self.tid])

@@ -533,8 +533,7 @@ def _lane_brief(p, tid, lane, kind="builder"):
     try:
         with open(src, encoding="utf-8") as f:
             text = f.read()
-        dst = os.path.join(c._scratch_folder(lane, "briefs"), f"{tid}.{kind}.md")
-        c.write_atomic(dst, text, durable=False)
+        dst = c.write_scratch(lane, ("briefs",), f"{tid}.{kind}.md", text, durable=False)  # T-7662: through the folder's fd
         c._keep_scratch_out_of_git(lane)
         return dst
     except OSError:  # ScratchLinked is an OSError

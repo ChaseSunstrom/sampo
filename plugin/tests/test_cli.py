@@ -2476,3 +2476,39 @@ class PlanLeftLinkedScratch(ForemanTestCase):
         self.assertNotIn("is a link", text)
         self.assertTrue(os.path.isfile(os.path.join(self.repo, ".fm-scratch", "plans", f"{tid}.PLANS.json")))
 
+
+class ScratchSwap(ForemanTestCase):
+    """T-7662: a .fm-scratch folder swapped for a link after its check (the check and the write are two steps) must not
+    take the write outside the repo: the folder is walked and written through its own fd, never re-resolved by path."""
+
+    def test_a_scratch_folder_swapped_for_a_link_between_check_and_write_writes_nothing_outside(self):
+        import types
+        from unittest import mock
+        outside = os.path.join(self.tmp, "outside")
+        os.makedirs(os.path.join(outside, "plans"))  # the attacker's folder: the same name the plan would go under
+        scratch = os.path.join(self.repo, ".fm-scratch")
+        real_makedirs, real_fchmod = os.makedirs, os.fchmod
+
+        def swap():
+            # the attacker's move lands after the folder check and before the write: the real folder is moved aside and a
+            # link to outside the repo takes its name. Once only, at the first write step that comes after the check.
+            if not os.path.islink(scratch):
+                os.rename(scratch, scratch + ".moved")
+                os.symlink(outside, scratch)
+
+        def makedirs_then_swap(*a, **kw):
+            swap()
+            return real_makedirs(*a, **kw)
+
+        def fchmod_then_swap(fd, mode):
+            swap()
+            return real_fchmod(fd, mode)
+
+        p = types.SimpleNamespace(root=self.repo)
+        with mock.patch.object(os, "makedirs", makedirs_then_swap), mock.patch.object(os, "fchmod", fchmod_then_swap):
+            try:
+                c.write_plan_skeleton(p, [{"id": "T-0001", "title": "t"}])
+            except c.ScratchLinked:
+                pass  # refusing is fine; following the link is not
+        self.assertEqual([], os.listdir(os.path.join(outside, "plans")), "a plan written after the swap landed in the link's target")
+

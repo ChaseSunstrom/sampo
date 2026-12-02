@@ -1345,6 +1345,39 @@ class SensitiveFix(FixCase):
         self.assertEqual(r["lenses"], list(want))
         self.assertEqual(r["outcome"], "accepted", r)
 
+    def sensitive_lane(self, bad):
+        """T-6868: a lane whose diff touches a protected path (auth.py: exec), with bad.txt naming the stuck finding."""
+        with open(os.path.join(self.lane_path, "auth.py"), "w") as f:
+            f.write("import os\nos.system(cmd)\n")
+        with open(os.path.join(self.lane_path, "bad.txt"), "w") as f:
+            f.write(bad + "\n")
+        self.lgit("add", "-A")
+        self.lgit("commit", "-q", "-m", "a sensitive change with a finding left open")
+
+    def test_a_sensitive_lane_defers_its_low_finding_to_a_follow_up_and_is_accepted(self):
+        """T-6868 / T-6576: the stuck lens's only finding is LOW, so no fix session runs, the finding is filed as one
+        follow-up and the lane is accepted; the follow-up's id is recorded on the lane's brief."""
+        self.sensitive_lane("lowstuck:edge")
+        with mock.patch.dict(os.environ, {"STUB_FIX": "noop"}):
+            r = self.pilot()
+        self.assertEqual(r["outcome"], "accepted", r)
+        self.assertTrue(self.accepted())
+        self.assertEqual(self.kinds("fix"), [], "a LOW finding blocks nothing: no fix session")
+        self.assertIn("edge", self.audits(), "the stuck lens's audit is recorded on the deferred tree")
+        self.assertTrue(self.brief().meta.get("deferred_to"), "the follow-up is named on the brief")
+        self.assertNotIn("changes_asked", self.brief().meta)
+
+    def test_a_sensitive_lane_with_a_high_finding_stays_parked_and_files_nothing(self):
+        """T-6868 / T-7138: a HIGH finding is never deferred, even on a sensitive lane: the lane is held for the
+        lead (changes_asked) and no follow-up is filed."""
+        self.sensitive_lane("edge")
+        with mock.patch.dict(os.environ, {"STUB_FIX": "noop"}):
+            r = self.pilot()
+        self.assertNotEqual(r["outcome"], "accepted", r)
+        self.assertFalse(self.accepted())
+        self.assertEqual(self.brief().meta.get("changes_asked"), "lane-pilot", r)
+        self.assertFalse(self.brief().meta.get("deferred_to"), "a HIGH finding files no follow-up")
+
 
 class Busy(FixCase):
     """Item 5: a lock held by another verb (fm lane land) for the 5 s a lock call waits is retried with a bounded backoff,

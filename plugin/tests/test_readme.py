@@ -487,5 +487,21 @@ class Routing(SampoTestCase):
         self.assertNotIn("readme-visuals", edit("docs/README.md"), "it has images already")
 
 
+class ShotsHome(SampoTestCase):  # T-8002: the record a public copy ships names this machine's home folder as ~
+    def test_a_record_names_the_home_folder_as_tilde_and_keeps_the_shot_names(self):
+        home = os.path.expanduser("~").rstrip("/")
+        out = os.path.join(self.tmp, "screens")
+        records = {"home-desktop.png": {"route": "/", "path": f"{home}/proj/shot.png", "full": False,
+                                        "cmd": f"sampo readme shots {home}/proj --routes / --size 1280x800"}}
+        readme._write_records(out, records)
+        with open(os.path.join(out, readme.RECORD), encoding="utf-8") as f:
+            text = f.read()
+            rec = json.loads(text)
+        self.assertEqual(set(records), set(rec), "the keys are the shot names: they stay as they are")
+        self.assertEqual("~/proj/shot.png", rec["home-desktop.png"]["path"])
+        self.assertIn("sampo readme shots ~/proj ", rec["home-desktop.png"]["cmd"])
+        self.assertNotIn(home, text, "no home folder in the public record")
+
+
 if __name__ == "__main__":
     unittest.main()
