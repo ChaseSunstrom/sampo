@@ -24,6 +24,7 @@
 - Lane pilot: a diff past its size cap counts as sensitive, the sensitive check reads one diff per lane, and the lane's digest line is one inert line; a repo's cargo target-dir note cannot inject brief lines (T-6809).
 - Batch fixes for the Stop drive's wait on a lone subagent, the paused land's refusal, the refusal memory with no code id, the short --audit gate event, and the ancestor exit-code reads (T-6705).
 - Kill sites go through the guarded helper, secrets in ledger and board lines are redacted before they are cut, and the state-write, shadow and map tests pass again (T-7833).
+- Share-tier tests now cover the 63/64/255/256 KB boundaries and check the next task is batched at zero holders; stale SHARE_BYTES comments updated to SHARE_TIERS (T-9625).
 - FIX: lanes.speed_blocks rule 1 blocks a moved spawn: it counts added child-process lines… (T-8156).
 - Lane work is safer: a merge refuses a symbol another lane still leases, a trunk commit waits for a running land train, a lane's edits are credited to its own task, and an uncommitted dependency is no longer a met dependency (T-6620).
 - sampo task auto: one call records a step's evidence, then finishes the task (twice with --commit), stopping on the first refused call (T-7934).

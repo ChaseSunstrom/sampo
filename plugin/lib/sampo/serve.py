@@ -486,8 +486,9 @@ LOAD_RETRY_S, LOAD_TRIES = 30, 20  # T-3294: a loaded host holds a lane back: as
 # are not held: what it waits on is not a lane's files); free slots are picked again this often while lanes run, since a
 # land, a closed dependency or an expired planning gap outside the pool frees work that no lane exit announces
 PICK_SCAN_MAX, REPICK_S = 32, 300
-# T-8029: a literal scope naming one regular file of at least SHARE_BYTES may be held by up to SHARE_LANES lanes or picks at
-# once (a giant file that many lanes touch in small edits would otherwise hold every task on it); any other scope conflicts.
+# T-8029: a literal scope naming one regular file of at least the smallest SHARE_TIERS size (64 KB) may be held by up to its
+# tier's cap of lanes or picks at once (a big file that many lanes touch in small edits would otherwise hold every task on
+# it); any other scope conflicts.
 # T-8225: 4 held 293 of 421 planned tasks with 22-23 unlanded lanes (cli.py 8 holders, hooks.py 8, lanes.py 7, train.py 6,
 # core.py 5, 4 slots free and none filled); held counts at 4/8/16/32 were 293/220/156/156, and real merge-tree conflicts among
 # unlanded pairs on those files were 0 of 70 (hooks.py 1), so the limit is 16: past it the held count stops falling

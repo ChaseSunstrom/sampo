@@ -903,6 +903,10 @@ class LaneFiles(ForemanTestCase):
         subprocess.run(["git", "-C", path, "commit", "-qm", f"work {tid}"], check=True)
         return path
 
+    def big(self, name="big.dat", size=None):
+        with open(os.path.join(self.repo, name), "wb") as f:
+            f.write(b"x" * (size or sserve.SHARE_BYTES))
+
 
 class UnlandedOverlap(LaneFiles):
     """T-7048: a queued task whose files a returned lane still waiting to land changes is not picked by the pool; a
@@ -932,10 +936,6 @@ class UnlandedShare(LaneFiles):
     """T-8029: a kept lane that lands leaves the pool's unlanded set, so its dependents are no longer held; a big single
     file is shared by up to its SHARE_TIERS cap of lanes at once (T-9348: 8 from 64 KB, 16 from SHARE_BYTES), while a
     small file, a folder or a glob scope, and an unknown footprint, still conflict."""
-
-    def big(self, name="big.dat", size=None):
-        with open(os.path.join(self.repo, name), "wb") as f:
-            f.write(b"x" * (size or sserve.SHARE_BYTES))
 
     def test_an_unlanded_lane_leaves_the_set_once_it_lands_or_its_brief_is_gone(self):
         self.task("lane", "z.txt")
@@ -970,34 +970,6 @@ class UnlandedShare(LaneFiles):
                 self.assertNotIn("T-0017", got,
                                  "16 holders fill SHARE_LANES: the seventeenth task on the file waits for one to land")
 
-    def holders_to_wait(self, name, size):  # T-9348: how many lanes on `name` share it before the next task on it waits
-        self.big(name, size)
-        for n in range(1, 17):  # T-0001..T-0016 are the holders, each a lane on the file
-            self.task(f"lane {n}", "z.txt")
-        self.task("first", name)  # T-0017
-        self.task("second", name)  # T-0018
-        p = c.find_project(self.repo)
-        skip = set()
-        for holders in range(1, 17):
-            tid = f"T-{holders:04d}"
-            self.lane_with(tid, name)
-            skip.add(tid)
-            if "T-0017" not in [b.id for b in sserve._batch(p, c.find_brief(p, "T-0017"), skip, 3, [])]:
-                return holders
-        return 0
-
-    def test_a_100_kb_file_is_shared_by_8_lanes_and_the_ninth_task_on_it_waits(self):  # T-9348
-        self.assertEqual(self.holders_to_wait("mid.dat", 100 << 10), 8,
-                         "a 100 KB file is shared by up to 8 lanes: the ninth task on it waits for one to land")
-
-    def test_a_300_kb_file_is_still_shared_by_16_lanes(self):  # T-9348
-        self.assertEqual(self.holders_to_wait("large.dat", 300 << 10), 16,
-                         "a 300 KB file is shared by up to 16 lanes: the seventeenth task on it waits")
-
-    def test_a_1_kb_file_still_holds_the_task_at_once(self):  # T-9348
-        self.assertEqual(self.holders_to_wait("tiny.txt", 1 << 10), 1,
-                         "a 1 KB file is under the smallest share tier: its first lane holds the next task on it")
-
     def test_a_small_file_is_not_shared_a_second_task_on_it_waits(self):
         self.big("small.txt", 1024)
         self.task("lane", "z.txt")
@@ -1005,7 +977,8 @@ class UnlandedShare(LaneFiles):
         self.lane_with("T-0001", "small.txt")
         p = c.find_project(self.repo)
         self.assertEqual(sserve._batch(p, c.find_brief(p, "T-0002"), {"T-0001"}, 3, []), [],
-                         "only a file of SHARE_BYTES or more is shared; a small one still holds the task")
+                         "only a file of the smallest SHARE_TIERS size (64 KB) or more is shared; a small one still holds "
+                         "the task")
 
     def test_an_unknown_footprint_and_a_glob_scope_still_hold_a_big_file_unshared(self):
         self.big()
@@ -1117,6 +1090,59 @@ class UnlandedShare(LaneFiles):
         held = sserve._held_back(p, {"T-0001"}, [c.find_brief(p, "T-0001")], c.find_brief(p, "T-0002"))
         self.assertIn("2 waits behind the queue's head (most on T-0002 for a.py)", held,
                       "the tally names the passed task and the file the waits are behind")
+
+
+class ShareTiers(LaneFiles):  # T-9348: a big file is shared by its SHARE_TIERS cap of lanes, by size, at each boundary
+    """SHARE_TIERS: a literal scope naming one regular file is shared by 8 lanes from 64 KB and by 16 from 256 KB; under
+    64 KB it holds the next task at once. Each boundary size is tested on both sides, and every case first checks that the
+    next task is batched with no lane holding the file (a zero-holder case): without it, a task that is never batched
+    would read as a holder count of 1 and pass."""
+
+    def holders_to_wait(self, name, size):  # how many lanes on `name` share it before the next task on it waits
+        self.big(name, size)
+        for n in range(1, 17):  # T-0001..T-0016 are the holders, each a lane on the file
+            self.task(f"lane {n}", "z.txt")
+        self.task("first", name)  # T-0017
+        self.task("second", name)  # T-0018
+        p = c.find_project(self.repo)
+        batched = lambda skip: [b.id for b in sserve._batch(p, c.find_brief(p, "T-0017"), skip, 3, [])]
+        self.assertIn("T-0017", batched(set()), f"no lane holds {name}: the next task on it is batched at zero holders")
+        skip = set()
+        for holders in range(1, 17):
+            tid = f"T-{holders:04d}"
+            self.lane_with(tid, name)
+            skip.add(tid)
+            if "T-0017" not in batched(skip):
+                return holders
+        return 0
+
+    def test_a_63_kb_file_is_under_the_smallest_tier_and_its_first_lane_holds_the_task(self):
+        self.assertEqual(self.holders_to_wait("below.dat", 63 << 10), 1,
+                         "a 63 KB file is under the 64 KB tier: its first lane holds the next task on it")
+
+    def test_a_64_kb_file_is_shared_by_8_lanes_and_the_ninth_task_on_it_waits(self):
+        self.assertEqual(self.holders_to_wait("tier1.dat", 64 << 10), 8,
+                         "a 64 KB file is shared by up to 8 lanes: the ninth task on it waits for one to land")
+
+    def test_a_255_kb_file_is_still_shared_by_8_lanes(self):
+        self.assertEqual(self.holders_to_wait("below256.dat", 255 << 10), 8,
+                         "a 255 KB file is under the 256 KB tier: it is shared by 8 lanes, not 16")
+
+    def test_a_256_kb_file_is_shared_by_16_lanes_and_the_seventeenth_task_on_it_waits(self):
+        self.assertEqual(self.holders_to_wait("tier2.dat", 256 << 10), 16,
+                         "a 256 KB file is shared by up to 16 lanes: the seventeenth task on it waits")
+
+    def test_a_100_kb_file_is_shared_by_8_lanes(self):
+        self.assertEqual(self.holders_to_wait("mid.dat", 100 << 10), 8,
+                         "a 100 KB file is shared by up to 8 lanes between the tiers")
+
+    def test_a_300_kb_file_is_still_shared_by_16_lanes(self):
+        self.assertEqual(self.holders_to_wait("large.dat", 300 << 10), 16,
+                         "a 300 KB file is shared by up to 16 lanes: the seventeenth task on it waits")
+
+    def test_a_1_kb_file_still_holds_the_task_at_once(self):
+        self.assertEqual(self.holders_to_wait("tiny.txt", 1 << 10), 1,
+                         "a 1 KB file is under the smallest share tier: its first lane holds the next task on it")
 
 
 class FootprintCache(LaneFiles):
