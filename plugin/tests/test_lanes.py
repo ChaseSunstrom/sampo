@@ -4089,6 +4089,21 @@ class LaneRecovery(ForemanTestCase):
         self.mark(red, "refused")
         self.assertEqual(slanes.stop_causes(p, c.load_briefs(p), fresh=True)[red][0], "red_after_merge")
 
+    def test_a_lease_parked_lane_is_offered_to_a_train_once_its_lease_ends_and_waits_while_it_is_held(self):  # T-10000
+        """A lane the land parked on another lane's lease, its HEAD still the park tip, is offered to the train again once
+        that lease has ended, and stays out while another task's builder still leases its change. The runner sends no
+        worker to wait on the lease (resume_cause is empty, as for a guard park)."""
+        from sampo import bus
+        from sampo import lanes as slanes
+        p = c.find_project(self.repo)
+        self.stall_env()
+        tid, path = self.finished_builder(wip="leased.py")
+        self.mark(tid, "refused", ago=60, arg="leased", lane_stop_tip=self.git("rev-parse", "HEAD", cwd=path).strip())
+        self.assertEqual(slanes.resume_cause(p, c.find_brief(p, tid)), "", "a lease wait sends no runner worker")
+        self.assertIn(tid, slanes.awaiting_merge(p, c.load_briefs(p), 0, fresh=True), "the lease has ended: offered again")
+        bus.take_scope(p, "T-0099", [("leased.py", "*")], me="sess-b")  # another task's builder leases the change
+        self.assertNotIn(tid, slanes.awaiting_merge(p, c.load_briefs(p), 0, fresh=True), "still leased: not offered")
+
     def test_ParkedFresh_a_parked_lane_with_a_commit_past_its_park_awaits_its_merge_at_quiet_zero(self):
         """T-7110: a lane the land parked (conflict) that got a new commit after the park is looked at on the pilot's next
         pass: it awaits a merge at quiet 0 (not after the 30-minute quiet window)."""

@@ -2010,11 +2010,11 @@ def resume_cause(p, b, busy=UNREAD, hollow=None):
     kind, _, arg = _stop(b)
     if kind == "guard" and parked(b):
         return ""  # T-7835: a guard's refusal is a person's grant to give (recovery's grants list says so); a rebuild meets it again
+    if kind == "refused" and arg == "leased" and parked(b):
+        return ""  # T-8705, T-10000: a lease wait is no red and no worker's to wait on; awaiting_merge offers it once the lease ends
     said = str(b.meta.get("pilot_reason") or "")
     asked = found = dead_end = False  # T-7797: found: a dead end or a hand-back that names the review's open findings
-    if kind == "refused" and arg == "leased" and parked(b):  # T-8705: a lease wait, not a red
-        why = "the land parked the lane: its change waits on another lane's lease (that lane lands or returns first)"
-    elif kind in _STOP_KINDS and parked(b):
+    if kind in _STOP_KINDS and parked(b):
         why = f"the land parked the lane: {_STOP_KINDS[kind]}" + (f" ({str(arg)[:200]})" if arg else "")
     elif _land_holds(b, lane):
         return ""  # T-8833: accepted at its head, the lane is the land's until it lands or parks it
@@ -2433,8 +2433,33 @@ def awaiting_merge(p, briefs, quiet_min=30, fresh=False):
         return []
     cause = stop_causes(p, briefs)  # every lane, so finished_lanes' cache keeps one key
     by_id = {b.id: b for b in briefs}
+
+    def held_back(i):  # T-3500: a park holds its lane out (a builder with no process record too)
+        b = by_id.get(i)  # T-10000: a lease park is offered again once no other builder leases its change
+        return b is not None and parked(b) and not (_stop(b)[0] == "refused" and _stop(b)[2] == "leased"
+                                                    and not _lease_held(p, b))
     return [i for i in done if cause.get(i, ("",))[0] not in ("merge_conflict", "red_after_merge", "guard_refused")
-            and not (i in by_id and parked(by_id[i]))]  # T-3500: a builder with no process record too
+            and not held_back(i)]
+
+
+def _lease_held(p, b):
+    """T-10000: True while another task's builder leases a symbol this lane's change lands in: the test the train makes
+    before a merge (train._lease_clashed), read here. Fails closed: a git that fails or no trunk head reads as held."""
+    lane = b.meta.get("lane") or ""
+    trunk = _git(p.root, "rev-parse", "--verify", "-q", "HEAD", timeout=10)
+    if not lane or trunk.returncode or not trunk.stdout.strip():
+        return True
+    rng = f"{trunk.stdout.strip()}...HEAD"  # the lane's own change: its commits past the merge base with the trunk
+    names = _git(lane, "diff", "--name-only", "--no-renames", rng, timeout=10)
+    if names.returncode:
+        return True
+    files = [f for f in names.stdout.split("\n") if f]
+    if not files:
+        return False
+    hunks = _git(lane, "diff", "-U0", "--no-renames", "--no-ext-diff", "--no-textconv", rng, timeout=10)
+    if hunks.returncode:
+        return True
+    return bool(_lease_clashes(p, b, files, functions_changed(hunks.stdout)))
 
 
 _STALL_MEMO = {}  # T-6971: review_hold's memo for held_stalls, kept across calls (a hold is re-read after REVIEW_MEMO_S)
