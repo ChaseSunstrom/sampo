@@ -6107,6 +6107,7 @@ def _focus_edit(p, target, once, blast=""):
         target.meta.pop("lane", None)
     resumed = target.status not in ("active", "verifying")  # set active by hand: its pause point is stale (review)
     target.meta["status"] = "active"
+    target.meta.pop("hand_close", None)  # T-9304: focused again, it is no longer left for a hand close (active_brief skips those)
     if (verb := c.tests_only_waiver(target)) and not target.meta.get("tests_only"):  # T-4712: the gate let a one-way word
         target.meta["tests_only"] = verb  # through on the plan's test-only look; the close holds that claim to the files the
         # task changed (_tests_only_gaps). Only ever added to here: a plan edited after its focus (a step or a scope added)
@@ -6229,7 +6230,8 @@ def cmd_focus(args):
             was_active = target.status in ("active", "verifying")  # T-4626
             resumed, first_focus, hits, related, snapped, shifted = _focus_edit(p, target, once, blast)
             for b in c.load_briefs(p):
-                if b.status in ("active", "verifying") and b.id != target.id and b.meta.get("lane") == p.lane:
+                if (b.status in ("active", "verifying") and b.id != target.id and b.meta.get("lane") == p.lane
+                        and not (p.lane is None and b.meta.get("hand_close"))):  # T-9304: a hand close is not paused here
                     if b.meta.get("base_tree") and (tree := once("snap", lambda: c.worktree_tree(p.root))):
                         b.meta["paused_tree"] = tree  # T-0136 (c.pause_snapshot): the files as it leaves them
                     b.meta["status"] = "planned"

@@ -51,6 +51,7 @@
 - Hooks: unread writes the seen mark only for new mail; fix notes skip the full fixes-store parse for commands that never failed (T-6795).
 - Runner planning pass: a planned task keeps the scope its plan names, and a scope written after the pass read the brief stands (T-9305).
 - budget set --stop-percent N: a project stops at its own weekly usage percent (foreman: 95; default 80) (T-8478).
+- A task merged on trunk but never closed stays out of the queue: the runner passes over it and a lane removal leaves it for a hand close (T-9304).
 - core._UT_RUN compiles lazily, so importing core compiles no module-level pattern (test_core.LazyPatterns green) (T-9588).
 - Runner shares mid-size files too: lanepilot.py (176 KB, 61 planned tasks) and serve.py (178 KB, 27) run one lane at a time, though T-8225 measured 0 of 70 real merge conflicts on shared files (T-9348).
 - sampo audit ready ID runs the done gates and the audit prep in one command, then names the reviewer to start (T-7943).

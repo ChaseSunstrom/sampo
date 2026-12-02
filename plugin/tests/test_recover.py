@@ -1,4 +1,5 @@
 """T-3928: a restart nobody announced. Long jobs journal themselves; sampo recover brings back what a reboot interrupted."""
+import argparse
 import functools
 import json
 import os
@@ -947,6 +948,137 @@ class StuckRevert(RecoverFixture):
         lanes._pm_pass(self.p, self.repo)
         self.assertFalse(os.path.exists(mark), "the runner frees main before its next merge, unasked")
         self.assertEqual((git("rev-parse", "HEAD"), git("status", "--porcelain")), (head, status))
+
+
+class MergedHandClose(ForemanTestCase):
+    """T-9304: a task whose own merge is on trunk, but never closed, keeps its status when its lane is removed: it is
+    not put back to planned (where the runner would take it as the queue head), and its log says a hand close is left."""
+
+    def setUp(self):
+        super().setUp()
+        self.fm("init")
+        self.p = c.find_project(self.repo)
+        self.lane = os.path.join(self.tmp, "lane-gone")  # no folder: remove() goes straight to the branch and the brief
+
+    def active_lane_task(self):
+        tid = self.fm_json("task", "new", "tidy the app", "--type", "FIX", "--tier", "S", "--ac", "works :: true",
+                           "--step", "fix it")["id"]
+
+        def set_active(x):
+            x.meta["status"] = "active"
+            x.meta["lane"] = self.lane
+        cli.mutate(self.p, tid, set_active, None)
+        return tid
+
+    def commit_on_trunk(self, subject):
+        subprocess.run(["git", "-C", self.repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "--allow-empty",
+                        "-m", subject], check=True, capture_output=True)
+
+    def test_a_merged_unclosed_task_whose_lane_is_removed_stays_out_of_planned_and_is_left_for_a_hand_close(self):
+        tid = self.active_lane_task()
+        self.commit_on_trunk(f"Merge {tid}: tidy the app")  # its own merge is on trunk; nobody closed the task
+        lanes.remove(self.p, c.find_brief(self.p, tid), self.repo)
+        b = c.find_brief(self.p, tid)
+        self.assertNotEqual(b.status, "planned", "a merged task is not queued again: the runner would take it as the head")
+        self.assertEqual(b.status, "active", "its status is kept for the hand close")
+        self.assertIn(f"left for a hand close {tid}", b.section("Log"), "the hand close is named on the brief's log")
+
+    def test_an_unmerged_task_whose_lane_is_removed_goes_back_to_planned_as_before(self):
+        tid = self.active_lane_task()
+        lanes.remove(self.p, c.find_brief(self.p, tid), self.repo)
+        self.assertEqual(c.find_brief(self.p, tid).status, "planned", "no merge on trunk: the old write stands")
+
+    def test_a_hand_close_task_is_not_the_main_checkouts_active_task(self):
+        tid = self.active_lane_task()
+        self.commit_on_trunk(f"Merge {tid}: tidy the app")
+        lanes.remove(self.p, c.find_brief(self.p, tid), self.repo)
+        self.assertIsNone(c.active_brief(c.load_briefs(self.p), None), "a lane-less active task of a merged brief is not "
+                          "the main checkout's: the hand close is not an edit's focus")
+
+    def test_resume_refuses_a_merged_task_before_it_touches_its_lane(self):
+        tid = self.active_lane_task()
+        self.commit_on_trunk(f"Merge {tid}: tidy the app")
+        b = c.find_brief(self.p, tid)
+        with self.assertRaisesRegex(c.PolicyError, "hand close"):  # never built again, named as a hand close
+            lanes._refuse_merged_resume(b, self.repo)  # the guard each way into resume() runs before any lane is touched
+        b = c.find_brief(self.p, tid)
+        self.assertEqual(b.status, "active", "the refusal changes nothing: the task keeps its status")
+        self.assertEqual(b.meta.get("lane"), self.lane, "and its lane")
+        self.assertNotIn("builder stopped", b.section("Log"), "no reset was written")
+
+    def test_a_failed_trunk_read_refuses_rather_than_reading_nothing_merged(self):
+        tid = self.active_lane_task()
+        self.commit_on_trunk(f"Merge {tid}: tidy the app")
+        lanes._TRUNK_MERGES.clear()
+        real = c._git
+
+        def history_times_out(root, *args, **kw):  # git times out on the history read: "not merged" would re-queue the task
+            if args[:1] == ("log",):
+                return subprocess.CompletedProcess(args, 124, "", "timeout") if kw.get("proc") else ""
+            return real(root, *args, **kw)
+        with mock.patch.object(c, "_git", side_effect=history_times_out):
+            with self.assertRaisesRegex(c.PolicyError, "merge history"):
+                lanes._merged_among(self.repo, [tid], strict=True)
+
+    def test_the_trunk_history_is_read_once_per_trunk_sha(self):
+        tid = self.active_lane_task()
+        lanes._TRUNK_MERGES.clear()
+        real = c._git
+        reads = []
+
+        def counted(root, *args, **kw):
+            if args[:1] == ("log",):
+                reads.append(args)
+            return real(root, *args, **kw)
+        with mock.patch.object(c, "_git", side_effect=counted):
+            self.assertEqual(lanes._merged_among(self.repo, [tid], strict=True), set())
+            self.assertEqual(lanes._merged_among(self.repo, [tid], strict=True), set())
+            self.assertEqual(len(reads), 1, "a second call at the same trunk sha reads nothing from the history again")
+            self.commit_on_trunk(f"Merge {tid}: tidy the app")
+            self.assertEqual(lanes._merged_among(self.repo, [tid], strict=True), {tid}, "a moved trunk is read again")
+        self.assertEqual(len(reads), 2)
+
+    def test_a_revert_cancels_only_the_merge_it_names(self):
+        tid = self.active_lane_task()
+        lanes._TRUNK_MERGES.clear()
+        self.commit_on_trunk(f"Merge {tid}: tidy the app")
+        self.commit_on_trunk(f'Revert "Merge T-7777: builds on {tid}"')  # a newer revert that only cites the merge
+        self.assertEqual(lanes._merged_among(self.repo, [tid], strict=True), {tid}, "a revert of another merge is no cancel")
+        self.commit_on_trunk(f'Revert "Merge {tid}: tidy the app"')  # a revert of its own merge cancels it
+        self.assertEqual(lanes._merged_among(self.repo, [tid], strict=True), set())
+
+    def test_a_trunk_read_that_fails_before_the_remove_leaves_the_lane_whole(self):
+        tid = self.active_lane_task()
+        with mock.patch.object(lanes, "_merged_among", side_effect=c.PolicyError("trunk unreadable; retry")):
+            with self.assertRaisesRegex(c.PolicyError, "retry"):
+                lanes.remove(self.p, c.find_brief(self.p, tid), self.repo)
+        b = c.find_brief(self.p, tid)
+        self.assertEqual(b.status, "active", "refused before anything changed")
+        self.assertEqual(b.meta.get("lane"), self.lane, "the lane is still recorded")
+        self.assertNotIn("lane removed", b.section("Log"))
+
+    def test_a_hand_close_task_is_named_by_the_next_action_line(self):
+        tid = self.active_lane_task()
+        self.commit_on_trunk(f"Merge {tid}: tidy the app")
+        lanes.remove(self.p, c.find_brief(self.p, tid), self.repo)
+        self.assertIn(tid, lanes.hand_close_line(c.load_briefs(self.p)),
+                      "a lane-less hand close is named in sampo next, with its reason")
+
+    def test_a_fix_round_suffix_is_no_merge_for_remove(self):
+        tid = self.active_lane_task()
+        self.commit_on_trunk(f"Fix the parser ({tid})")  # a commit naming the task, not its merge
+        lanes.remove(self.p, c.find_brief(self.p, tid), self.repo)
+        self.assertEqual(c.find_brief(self.p, tid).status, "planned", "only a Merge T-N: subject is the merge")
+
+    def test_focus_on_another_task_does_not_pause_a_hand_close(self):
+        tid = self.active_lane_task()
+        self.commit_on_trunk(f"Merge {tid}: tidy the app")
+        lanes.remove(self.p, c.find_brief(self.p, tid), self.repo)
+        other = self.fm_json("task", "new", "another thing", "--type", "FIX", "--tier", "S", "--ac", "works :: true",
+                             "--step", "fix it")["id"]
+        self.fm("focus", other)
+        self.assertEqual(c.find_brief(self.p, tid).status, "active", "focus pauses only the lane's own task, never a "
+                         "hand close waiting in the main checkout")
 
 
 if __name__ == "__main__":

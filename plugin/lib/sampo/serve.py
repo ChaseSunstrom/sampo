@@ -417,6 +417,25 @@ def _repeat_key(p, b):
     return (tree, re.sub(r" \([^()]*\)$", "", ev[-1]), _fingerprint(b)[1:3]) if tree else None
 
 
+def _merged_queued(p, queue):
+    """T-9304: the ids of the queued tasks whose own merge is already on trunk but which were never closed (one git read
+    per pass; strict, so only a `Merge T-N:` subject counts, never a `(T-N)` fix-round suffix). Such a task waits for
+    its hand close: it is never taken as a head."""
+    return _merged_read(p, queue)[0]
+
+
+def _merged_read(p, queue):
+    """T-9304: (the ids _merged_queued names, whether git could read trunk). When it cannot, every queued id is named so
+    this pass heads nothing (the next pass reads again), and the caller says trunk is unreadable, not merged."""
+    if not queue:
+        return set(), True
+    from sampo import lanes as slanes  # local, as the rest of this module's lane reads
+    try:
+        return slanes._merged_among(c.main_worktree(p.root) or p.root, [b.id for b in queue], strict=True), True
+    except c.PolicyError:
+        return {b.id for b in queue}, False
+
+
 def _next_runnable(p, skip, told, fit=False):
     every = c.load_briefs(p)
     briefs = c.lane_view(every, p.lane)  # T-0134: never another lane's task
@@ -424,6 +443,7 @@ def _next_runnable(p, skip, told, fit=False):
     pending, autonomy = c.pending_tasks(meta), c.effective_autonomy(p, meta)  # T-1061
     act = c.active_brief(briefs, p.lane)
     queue = c.order_queue(briefs)[0]
+    on_trunk = _merged_queued(p, queue)  # T-9304
     if fit:  # T-0732: small first, so more finish before a limit; a task waiting on an open one keeps waiting (T-8848)
         by_id = {x.id: x for x in every}
         queue = sorted((x for x in queue if not c.open_deps(x, by_id)), key=lambda x: c.tier_rank(x.tier))
@@ -435,7 +455,7 @@ def _next_runnable(p, skip, told, fit=False):
     except Exception:
         pass  # a goal that can't be read never stops a run
     for b in ([act] if act else []) + queue:
-        if b.id in skip:
+        if b.id in skip or b.id in on_trunk:  # T-9304: a merged task waits for its hand close, never heads the queue
             continue
         if b.meta.get("cost_cap"):  # T-1127: a hit is recorded on the brief, then waits_on_user holds it
             try:
@@ -963,9 +983,13 @@ def _batch(p, head, skip, n, running=None, landing=True, past=False, trace=None)
     briefs = c.lane_view(every, p.lane)
     by_id, meta = {b.id: b for b in every}, c.read_meta(p)
     pending, autonomy = c.pending_tasks(meta), c.effective_autonomy(p, meta)
+    on_trunk = _merged_queued(p, c.order_queue(briefs)[0])  # T-9304: merged, never closed: a hand close, not a lane
+    if head is not None and head.id in on_trunk:
+        head = None
 
     def free(b):
         return (b.tier in LANE_TIERS and b.status == "planned" and b.meta.get("scope") and b.id not in skip
+                and b.id not in on_trunk
                 and not c.waits_on_user(b, pending, autonomy, p.root)
                 and not c.open_deps(b, by_id)  # T-0383: inferred too, while their task is worked (T-8848)
                 # T-7053: a lane takes only a plan its lane start takes; the pool skips the rest, naming the gap
@@ -1690,11 +1714,15 @@ def _held_back(p, skip, running, head=None, unlanded=()):
     trace = {}
     _batch(p, head, skip, len(briefs) + 1, running, past=True, trace=trace)
     tally, named = {}, {}
-    for b in c.order_queue(c.lane_view(briefs, p.lane))[0]:
+    queue = c.order_queue(c.lane_view(briefs, p.lane))[0]
+    on_trunk, trunk_ok = _merged_read(p, queue)  # T-9304: counted ahead of the deps: its only wait is the hand close
+    for b in queue:
         if b.id in run_ids:
             continue
         mark = trace.get(b.id, ("free", None))
         why = ("held this run" if b.id in skip else "big tier" if b.tier not in LANE_TIERS
+               else ("merged on trunk: hand close" if trunk_ok else "trunk unreadable: retry") if b.id in on_trunk
+               # T-9304: before 'unplanned', which it also is
                else "unplanned" if b.status != "planned" else "no scope" if not b.meta.get("scope")
                else "waits on you" if c.waits_on_user(b, pending, autonomy, p.root)
                else "waits on a kept lane" if kept & set(c._deps(b))  # T-8029: kept, not landed, is not done

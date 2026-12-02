@@ -1368,6 +1368,7 @@ def cmd_lane(args):
             raise cli.UsageError(f"{b.id} has no builder to resume (fm lane brief {b.id}); a lane the queue runner or "
                                  f"recover blocked at its cap, that nobody holds, is taken back once no process stands "
                                  f"in it (a person's block or a guard park is theirs to lift: fm task unblock {b.id})")
+        _refuse_merged_resume(b, main)  # T-9304
         return resume(p, b, main, args, unowned=free)
     if args.action == "recover":  # T-2354: the one recovery for why the lane stopped; never over a live builder
         if not b.meta.get("builder"):
@@ -2345,11 +2346,13 @@ def hand_close_line(briefs):
     Log line train._note_left wrote on each brief; a task that closes drops out by itself). At most 3 and the count."""
     waiting = []
     for b in sorted(briefs, key=lambda x: c.id_num(x.id)):
-        if b.status in c.CLOSED or not b.meta.get("lane"):
+        if b.status in c.CLOSED or not (b.meta.get("lane") or b.meta.get("hand_close")):  # T-9304: a lane-less hand close too
             continue
-        left = [x for x in b.section("Log").splitlines() if LEFT_MARK in x]
+        mark = f"left for a hand close {b.id}: "  # T-9304: lanes.remove's line for a merged task
+        left = [x for x in b.section("Log").splitlines() if LEFT_MARK in x or mark in x]
         if left:  # the newest such line: a later steer or note in the Log does not hide it
-            waiting.append(f"{b.id} ({c.fit(left[-1].split(LEFT_MARK, 1)[1], 90)})")
+            line = left[-1]
+            waiting.append(f"{b.id} ({c.fit((line.split(LEFT_MARK, 1)[1] if LEFT_MARK in line else line.split(mark, 1)[1]), 90)})")
     if not waiting:
         return ""
     named = ", ".join(waiting[:3]) + (f" and {len(waiting) - 3} more" if len(waiting) > 3 else "")
@@ -2680,6 +2683,7 @@ def recover(p, b, main, args):
     else:
         after = "The previous builder's process ended before it reported."
     rec = {"cause": cause, "attempt": len(tried) + 1, "agent_stopped": agent_stopped}
+    _refuse_merged_resume(b, main)  # T-9304
     return resume(p, b, main, args, ended=True, recover=rec, after=after)
 
 
@@ -6078,23 +6082,76 @@ def revert_route(p, date):
     return back
 
 
-def _merged_among(root, tids, rev="HEAD"):
+_TASK_TOKEN = re.compile(r"\bT-\d+\b")
+
+
+def _hand_close_left(x, why):
+    """T-9304: a task whose merge is on trunk stays active for a hand close: its log says so, and its meta marks it so
+    active_brief never takes it for the main checkout's active task (it has no lane any more)."""
+    x.meta["hand_close"] = c.now()
+    x.append_log(f"left for a hand close {x.id}: {why}")
+
+
+_TRUNK_MERGES = {}  # T-9304: root -> (trunk sha, its `Merge X:` and `Revert "Merge X:` subjects, newest first)
+
+
+def _trunk_merges(root, rev):
+    """T-9304: the merge subjects of rev's whole history, read by git once per trunk sha: a pass asks several times, and
+    the grep costs ~100 ms on 11k commits where rev-parse costs ~1.5 ms. PolicyError when git cannot read it: a read that
+    says "nothing merged" would queue a merged task again (the bug this guards)."""
+    sha = c._git(root, "rev-parse", "--verify", "-q", rev, timeout=5).strip()
+    if not sha:
+        raise c.PolicyError(f"cannot read {rev} in {root}: the merged-task check needs the trunk; retry")
+    hit = _TRUNK_MERGES.get(root)
+    if hit and hit[0] == sha:
+        return hit[1]
+    r = c._git(root, "log", "-E", "--grep=^(Revert \")?Merge [^:]+:", "--format=%s", sha, "--", timeout=10, proc=True)
+    if r.returncode != 0:
+        raise c.PolicyError(f"cannot read the merge history of {rev} in {root} (git exit {r.returncode}); retry")
+    subjects = r.stdout.splitlines()
+    _TRUNK_MERGES[root] = (sha, subjects)
+    return subjects
+
+
+def _merged_among(root, tids, rev="HEAD", strict=False):
     """T-4222: the ids of `tids` whose own work is on `rev`, from one read of its last 2000 subjects (a big task's
-    integration branch is asked about every child at once). The rule is _merged_in_head's."""
+    integration branch is asked about every child at once). The rule is _merged_in_head's.
+    T-9304: a subject is matched only against the ids it names (one token scan), not every id asked about: a 300-task
+    queue took a second a pass. An id that is not a T-N token is still searched in every subject. strict: only a
+    `Merge T-N:` subject counts; a `(T-N)` suffix (a fix round, a squash) does not, since a hand close of an unmerged
+    task would close work that never landed."""
     words = {t: re.compile(rf"\b{re.escape(t)}\b") for t in tids}
     got, undecided = set(), set(words)
     if not undecided:
         return got
-    for s in c._git(root, "log", "-2000", "--format=%s", rev, "--", timeout=5).splitlines():
-        for tid in [t for t in undecided if words[t].search(s)]:
-            if s.startswith("Revert"):
-                undecided.discard(tid)
-            elif s.startswith(f"Merge {tid}:") or s.endswith(f"({tid})"):
+    plain = {t for t in undecided if not _TASK_TOKEN.fullmatch(t)}
+    if strict:  # T-9304: the whole history: a `Merge T-N:` older than any window still counts (a window read it as
+        # unmerged, and the runner took its task as the head again). Cached per trunk sha (_trunk_merges)
+        subjects = _trunk_merges(root, rev)
+    else:
+        subjects = c._git(root, "log", "-2000", "--format=%s", rev, "--", timeout=5).splitlines()
+    for s in subjects:
+        named = (set(_TASK_TOKEN.findall(s)) & undecided) | (plain & undecided)
+        for tid in [t for t in named if words[t].search(s)]:
+            if s.startswith("Revert"):  # T-9304: a revert cancels the merge it names (its quoted subject, by the same rule)
+                orig = s[len("Revert "):].strip('"')
+                if orig.startswith(f"Merge {tid}:") or (not strict and orig.endswith(f"({tid})")):
+                    undecided.discard(tid)
+            elif s.startswith(f"Merge {tid}:") or (not strict and s.endswith(f"({tid})")):
                 undecided.discard(tid)
                 got.add(tid)
         if not undecided:
             break
     return got
+
+
+def _refuse_merged_resume(b, main):
+    """T-9304: a task whose own merge is on trunk is left for a hand close, never built again: refused before its lane is
+    touched. Called by each way into resume() (cmd_lane, recover, _local_escalate), not from resume itself: another lane's
+    builder leased resume, and the lane's change could not land until it returned."""
+    if b.status in ("active", "verifying") and b.id in _merged_among(main, [b.id], strict=True):
+        raise c.PolicyError(f"{b.id}'s merge is on trunk: it is left for a hand close, not built again. Its lane "
+                            f"{b.meta.get('lane') or ''} is untouched; close it by hand (sampo:hand-close)")
 
 
 _CITED = re.compile(r"(?<![\w/.~:-])((?:[\w-][\w.-]*/)*[\w-][\w.-]*\.(?:py|pyi|md|ts|tsx|js|mjs|cjs|json|jsonl|sh|rs|"
@@ -8449,6 +8506,7 @@ def _local_escalate(p, b, main, outcome, why, stop_text, lane="", base=""):
                          f"local diff and notes")
         cli.mutate(p, b.id, mark, "local_escalate", {"outcome": outcome})
         shown = io.StringIO()
+        _refuse_merged_resume(b, main)  # T-9304
         with contextlib.redirect_stdout(shown):  # the launch line: said below to the log, the task and the lead
             resume(p, c.find_brief(p, b.id), main, argparse.Namespace(model=None, json=True, force=None), ended=True,
                    after=f"The local model built it first and stopped ({outcome}: {c.fit(why, 200)}): see The local attempt below.")
@@ -11538,6 +11596,10 @@ def remove(p, b, main, drop=None, keep=False, ended=None):
             raise c.PolicyError(f"{b.id}'s last merge conflicted and its branch isn't merged ({conflict}): resolve it "
                                 f"on the branch and run fm lane merge {b.id}; to abandon the lane, fm task drop "
                                 f"{b.id} --force first (the branch is kept either way)")
+    # T-9304: a task whose own merge is on trunk but never closed is not put back to planned: the runner would take it as
+    # the queue head and hold every task behind it. Its status stays for a hand close. Read before anything is removed, so
+    # a trunk read that fails refuses with the lane still whole (the one git read is _merged_among's).
+    merged_here = b.id in _merged_among(main, [b.id], strict=True)
     with c.lock(p.dir):  # T-6387 review: the project lock is free before the worktree goes; a busy one (LockTimeout) refuses here
         pass  # ponytail: a probe, not a hold: the brief write below re-takes it, so a lock grabbed in between still leaves the folder gone
     wreck = ""
@@ -11614,10 +11676,13 @@ def remove(p, b, main, drop=None, keep=False, ended=None):
                 x.meta.pop(k, None)
         for k in _train._CHECK_KEYS:  # T-4286: a check of a lane that is gone claims nothing
             x.meta.pop(k, None)
-        if x.status in ("active", "verifying"):
-            x.meta["status"] = "planned"  # not the main checkout's active task by accident
+        hand = merged_here and x.status in ("active", "verifying")
+        if x.status in ("active", "verifying") and not hand:
+            x.meta["status"] = "planned"
         x.append_log(f"lane removed: {path}" + (f" (cut off; kept in {wreck})" if wreck else "") + (f" (branch {', '.join(kept)} kept: not merged)" if kept else "")
                      + (f"; dropped: {drop['why']}" if drop else "") + (f"; {lane_procs_text(procs)}" if lane_procs_text(procs) else ""))
+        if hand:
+            _hand_close_left(x, "its merge is on trunk; its lane is removed")
     cli.mutate(p, b.id, take_back, "lane_rm", {"path": path, "branch_kept": kept,
                                                  **({"dropped": drop["why"]} if drop else {})})
     if drop is not None:

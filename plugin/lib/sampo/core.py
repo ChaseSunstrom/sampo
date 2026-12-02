@@ -10766,8 +10766,10 @@ def _next_for(p, briefs=None, concerns=None):
 
 
 def active_brief(briefs, lane=None):
-    """The active task of the main checkout (lane None) or of one lane (T-0134)."""
-    return next((b for b in briefs if b.status in ("active", "verifying") and b.meta.get("lane") == lane), None)
+    """The active task of the main checkout (lane None) or of one lane (T-0134). T-9304: a task left active for a hand
+    close has no lane (lanes.remove popped it); its hand_close mark keeps it from being the main checkout's task."""
+    return next((b for b in briefs if b.status in ("active", "verifying") and b.meta.get("lane") == lane
+                 and not (lane is None and b.meta.get("hand_close"))), None)
 
 
 _ACTIVE_LINE = lazy(rb"^status:[ \t]*(?:active|verifying)(?:[ \t\f\v]+#[^\r\n]*)?[ \t]*\r?$", re.M)  # T-5875: a trailing comment, as _parse_value strips it
