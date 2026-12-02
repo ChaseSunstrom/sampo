@@ -3202,6 +3202,61 @@ class Lanes(ForemanTestCase):
         self.assertEqual(lanes._shown("a\x9bb.py"), "a\\x9bb.py")
 
 
+class BuilderChecklist(ForemanTestCase):  # T-5893, T-7258: the checklist a builder reads before it closes
+    def setUp(self):
+        super().setUp()
+        self.fm("lane", "max", "20")
+        self.p = c.find_project(self.repo)
+
+    def _brief(self, title, step, pending=()):
+        from sampo import cardauthor
+        tid = json.loads(self.fm("task", "new", title, "--type", "FEATURE", "--tier", "S", "--ac", "ok :: true",
+                                 "--step", step, "--json").stdout)["id"]
+        rows = [{"id": f"r{i}", "text": t} for i, t in enumerate(pending)]
+        with mock.patch.object(cardauthor, "pending", return_value=rows):
+            slanes.builder_brief(self.p, c.find_brief(self.p, tid), argparse.Namespace(model=None, json=False))
+        with open(os.path.join(self.p.dir, "audits", f"{tid}.builder.md")) as f:
+            return f.read()
+
+    def test_a_card_task_admits_each_card_and_is_sent_the_planning_batch(self):  # T-5893
+        t = self._brief("Write the calling cards", "write the calling cards for the pending requests",
+                        pending=["list the classes of a python file", "count the lines of a diff"])
+        self.assertIn("## Checklist", t)
+        self.assertIn("sampo card admit DIR --writer haiku", t, "each card is admitted as its tests pass")
+        self.assertIn("before your final message", t)
+        self.assertIn("- list the classes of a python file", t, "the planning batch is in the brief")
+        self.assertIn("- count the lines of a diff", t)
+        self.assertNotIn("sampo exam grade", t)
+
+    def test_a_card_task_with_nothing_pending_says_so(self):  # T-5893
+        t = self._brief("Write the calling cards", "write the calling cards")
+        self.assertIn("- none pending: nothing to write", t)
+
+    def test_a_task_citing_exam_grade_checks_its_flags_before_it_closes(self):  # T-7258
+        t = self._brief("Explain the grades", "say what sampo exam grade --agent foreman reports")
+        self.assertIn("## Checklist", t)
+        self.assertIn("`sampo exam grade --help`", t, "each cited flag is checked against the command's help")
+        self.assertIn("Before you close", t)
+        self.assertNotIn("sampo card admit", t)
+
+    def test_the_close_check_names_the_exam_grade_flags_for_the_main_thread(self):  # T-8295: the closing check too
+        from sampo import lanes
+        tid = json.loads(self.fm("task", "new", "Explain the grades", "--type", "FEATURE", "--tier", "S", "--ac", "ok :: true",
+                                 "--step", "say what sampo exam grade --agent foreman reports", "--json").stdout)["id"]
+        t = lanes.exam_grade_close_check(c.find_brief(self.p, tid))
+        self.assertIn("sampo exam grade --help", t, "the main thread's close is told to check each cited flag")
+        plain = json.loads(self.fm("task", "new", "Fix the parser", "--type", "FEATURE", "--tier", "S", "--ac", "ok :: true",
+                                   "--step", "stop the parser crashing on an empty file", "--json").stdout)["id"]
+        self.assertEqual(lanes.exam_grade_close_check(c.find_brief(self.p, plain)), "")
+
+    def test_an_ordinary_task_and_a_ui_card_get_no_checklist(self):
+        for title, step in (("Fix the parser", "stop the parser crashing on an empty file"),
+                            ("Dashboard card colour", "make the status card colour match the theme")):
+            t = self._brief(title, step)
+            self.assertNotIn("## Checklist", t, title)
+            self.assertNotIn("sampo card admit", t, title)
+
+
 class ResumeAndon(ForemanTestCase):  # T-9570: resume keeps Sampo's own ANDON.md note and takes a .venv cache
     def setUp(self):
         super().setUp()

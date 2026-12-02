@@ -4592,6 +4592,46 @@ def brief_size_check(tid, text):
                         "does not lift this cap)")
 
 
+CARD_TASK = re.compile(r"\bcalling cards?\b|\bstack cards?\b|\bhaiku cards?\b|\bsampo card\b", re.I)  # T-5893
+EXAM_GRADE_CITED = re.compile(r"\bexam grade\b", re.I)  # T-7258: a brief that cites the grading command's flags
+CARD_BATCH = 10  # T-5893: the planning batch a card-writing builder is sent, at most this many requests
+
+
+def builder_checklist(p, b):
+    """T-5893, T-7258: the checklist a builder reads before it closes; [] for a task that needs none, so most briefs gain
+    no lines. A task that writes calling cards admits each card as it passes its own tests (`sampo card admit`) and
+    is sent the planning batch: the pending card requests no card covers yet. A task that cites `sampo exam grade`
+    checks each flag it names against the command's own help before it closes."""
+    text = "\n".join([b.title or "", b.section("Interpretation"), b.section("Acceptance criteria"),
+                      b.section("Approach (options → choice → why)"), b.section("Steps")])
+    lines = []
+    if CARD_TASK.search(text):
+        from sampo import cardauthor
+        try:
+            batch = cardauthor.pending(c.main_worktree(p.root) or p.root)[:CARD_BATCH]
+        except (OSError, ValueError) as e:  # a store read fault costs the batch list, never the brief
+            batch, lines = [], [f"(the planning batch could not be read: {c.fit(str(e), 120)})"]
+        lines += ["Cards you write: admit each folder as its own tests pass, with `sampo card admit DIR --writer haiku`, "
+                  "before your final message (an unadmitted card is lost with the worktree).",
+                  "Planning batch (card requests no card covers yet; write these, most repeated first):"]
+        lines += [f"- {q['text']}" for q in batch] or ["- none pending: nothing to write"]
+    if EXAM_GRADE_CITED.search(text):
+        lines += [EXAM_GRADE_CHECK]
+    return lines
+
+
+EXAM_GRADE_CHECK = ("Before you close, check every `sampo exam grade` flag your brief or change cites: run "
+                    "`sampo exam grade --help` and confirm each one exists with that meaning.")
+
+
+def exam_grade_close_check(b):
+    """T-8295: the same flag check for the main thread that closes the task (its audit prep carries it, so the close
+    is not left to the builder alone); "" when the task cites no `sampo exam grade`."""
+    text = "\n".join([b.title or "", b.section("Interpretation"), b.section("Acceptance criteria"),
+                      b.section("Approach (options → choice → why)"), b.section("Steps")])
+    return EXAM_GRADE_CHECK if EXAM_GRADE_CITED.search(text) else ""
+
+
 def speed_brief(files):
     """T-6168: the speed lines a builder brief carries when its scope touches a hot path ([] when it does not): the
     hot path named, its time before and after asked for on the NUMBERS line, and off-path work told to run in the
@@ -8062,6 +8102,9 @@ def builder_brief(p, b, args, resume_branch=None, after="", stacked=None, check=
                   "isolation refuses paths outside it). Then file it before the final message, and confirm it saved: "
                   f"`sampo research add {b.id}-note --file .fm-scratch/note.md`. Do not end your turn before that call: "
                   "a note left only under .fm-scratch is lost when an unchanged worktree is cleaned up (T-3953).", ""]
+    checklist = builder_checklist(p, b)  # T-5893, T-7258: the card admits and the planning batch; the exam grade flags
+    if checklist:
+        parts += ["## Checklist", *checklist, ""]
     from sampo import recipe  # T-3292: how the nearest closed task of this type was made (none when nothing is close)
     parts += recipe.section(p, b, briefs)
     warns = hot_files(p, b) + lane_fn_overlap(p, b, main, base, briefs)  # T-5725: a function an unlanded lane changes

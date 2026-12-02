@@ -174,6 +174,19 @@ def _agent(name):
         return " ".join(f.read().split())
 
 
+class ExamGradeCloseCheck(PrepBase):  # T-8295: the main thread that closes a task citing sampo exam grade gets the flag check
+    def test_the_prep_carries_the_flag_check_only_for_a_task_citing_exam_grade(self):
+        self.fm("init")
+        self.tid = self.task(title="Explain the grades", steps=("say what sampo exam grade --agent foreman reports",))
+        self.write("notes.md", "x\n")  # a docs-only diff: no mechanical finding, so the check must ride the head itself
+        _, text = self.brief()
+        self.assertIn("sampo exam grade --help", text, "the close is told to check each cited flag")
+        self.tid = self.task(title="Fix the parser", steps=("stop the parser crashing on an empty file",))
+        self.write("b.py", "y = 2\n")
+        _, plain = self.brief()
+        self.assertNotIn("sampo exam grade --help", plain)
+
+
 class SelfReviewRules(ForemanTestCase):
     """T-5972: a builder runs the reviewer's lenses on its own diff and fixes the class of each finding before it returns,
     so the first review finds little: six rounds on one lane each fixed the instance and left its siblings."""

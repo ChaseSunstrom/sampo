@@ -10686,6 +10686,9 @@ def cmd_audit(args):
     if speed_note:  # T-6168: the performance lens on a hot-path diff, read by every reviewer of any prep
         pre_text += "\n" + speed_note
     head_b = ""
+    close_check = lanes.exam_grade_close_check(b)  # T-8295: the main thread's close gets the flag check; in the head, since the pre-audit part exists only with a finding
+    if close_check:
+        head_b += "\n" + close_check
     stale = lanes.stale_stack(p, b)  # T-5725 review: the dependency moved on after this lane was built on it
     if stale:
         head_b += "\n" + stale
