@@ -1350,7 +1350,7 @@ class SweepExceptionBound(PilotCase):
         self.assertEqual(self.brief().meta.get("pilot_exc_tries"), "1", "a busy lock dropped the count: the tip is paid again")
 
     def test_a_lane_run_twice_in_one_sweep_counts_its_exception_once(self):
-        def sweep_pass(p, more, main):  # a lane retried mid-sweep runs twice; the batch holds its last row once per run
+        def sweep_pass(p, more, main, state=None):  # a lane retried mid-sweep runs twice; the batch holds its last row once per run
             got = more(4, set())
             row = {"tid": got[0], "outcome": "exception", "reason": "boom"}
             return [row, row], set()
@@ -1358,10 +1358,20 @@ class SweepExceptionBound(PilotCase):
             lanepilot._sweep(self.p, self.repo, None)
         self.assertEqual(self.brief().meta.get("pilot_exc_tries"), "1", "one exception counted twice")
 
+    def test_an_interrupt_after_a_child_ended_still_counts_its_exception(self):  # T-7740 review: a raise past the rows lost them
+        def sweep_pass(p, more, main, state=None):  # the child ended with its row, then Ctrl-C: the pass raises
+            got = more(4, set())
+            state["order"].append(got[0])
+            state["rows"][got[0]] = {"tid": got[0], "outcome": "exception", "reason": "boom"}
+            raise KeyboardInterrupt
+        with mock.patch.object(lanepilot, "_sweep_pass", sweep_pass), self.assertRaises(KeyboardInterrupt):
+            lanepilot._sweep(self.p, self.repo, None)
+        self.assertEqual(self.brief().meta.get("pilot_exc_tries"), "1", "an interrupt discarded an exception that had ended")
+
     def test_a_dead_end_sweep_files_its_findings_into_the_fix_task(self):
         self.raised(train.EXCEPTION_TRIES - 1, train.EXCEPTION_COOLDOWN_S // 60 + 5)
 
-        def sweep_pass(p, more, main):  # the sweep's row carries the findings through to _note_exception's filed task
+        def sweep_pass(p, more, main, state=None):  # the sweep's row carries the findings through to _note_exception's filed task
             got = more(4, set())
             return [{"tid": got[0], "outcome": "exception", "reason": "lens refused",
                      "findings": ["the stamp is never cleared"]}], set()
@@ -3124,7 +3134,7 @@ class LaneBusyHooks(unittest.TestCase):
 
     def test_a_git_hook_running_in_the_lane_is_not_a_plugin_hook(self):
         githooks = os.path.join(self.lane, ".git", "hooks")
-        os.makedirs(githooks)
+        os.makedirs(githooks, exist_ok=True)  # git init already made .git/hooks
         script = os.path.join(githooks, "pre-commit")
         with open(script, "w") as f:
             f.write("import time\ntime.sleep(120)\n")

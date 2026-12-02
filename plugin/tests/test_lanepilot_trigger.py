@@ -199,6 +199,14 @@ class PilotCase(ForemanTestCase):
 class LanePilot(PilotCase):
     # --- the trigger: the hook starts one pilot per return, builders only
 
+    def setUp(self):
+        super().setUp()
+        # T-6966: an unreadable lane tip fails closed (no verb run), and this lane is no branch of this project: the tip
+        # is pinned, as RelayCase.pinned() does (these tests check the report, not git; the module run pins its own)
+        tip = mock.patch.object(pilotsig, "lane_tip", return_value="c" * 40)
+        tip.start()
+        self.addCleanup(tip.stop)
+
     def test_the_return_of_a_builder_starts_its_pilot_and_a_reviewers_stop_starts_none(self):
         starts = []
         with mock.patch.object(pilotsig, "spawn", side_effect=lambda p, tid, **kw: starts.append(tid)):
@@ -408,6 +416,8 @@ class LanePilot(PilotCase):
     def test_report_the_pilot_runs_as_a_module_and_reports_once(self):
         self.stub(out='{"tid": "T-0001", "outcome": "queued", "rounds": 0, "why": ""}')
         self.background(on=False)  # the child's own notify spawns nothing either
+        # the child is a real process, so it reads the lane's tip from git: the branch of this project is the lane's HEAD
+        subprocess.run(["git", "-C", self.repo, "branch", "-f", f"foreman/{TID}", "HEAD"], check=True, capture_output=True)
         lib = os.path.dirname(os.path.dirname(os.path.abspath(pilotsig.__file__)))
         env = dict(os.environ, PYTHONPATH=lib)
         proc = subprocess.Popen([sys.executable, "-m", "sampo.pilotsig", TID], cwd=self.repo, env=env,

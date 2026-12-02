@@ -3058,7 +3058,7 @@ def _term_to_exit(signum, frame):
     raise SystemExit(128 + signum)
 
 
-def _sweep_pass(p, more, main):
+def _sweep_pass(p, more, main, state=None):
     """T-6331: one pass, each lane in its own child, at most sweep_max() running at once; the next lane starts the moment
     a child ends, so a slow lane holds none of the others. `more(n, busy)` gives up to n lanes to start, `busy` being the
     tids queued or running (never two runs of one lane at once). It is asked when no lane is queued and a slot is free:
@@ -3066,8 +3066,11 @@ def _sweep_pass(p, more, main):
     mid-pass starts without waiting for the pass to drain. A child past pilotsig.VERB_WALL_S is killed whole and its row
     is an exception. Any exit, a raise or a SIGTERM (the handler is the sweep's while it runs) ends the children still
     running, killed and reaped, so none outlives the sweep. Returns (rows in start order, the tids whose row the sweep
-    made itself)."""
-    width, queue, live, rows, made, order, read, freed = sweep_max(), [], [], {}, set(), [], None, False
+    made itself). T-7740 review: `state` ({rows, made, order}) is filled as the pass goes, so a raise leaves the rows of
+    the children that already ended for the caller to count."""
+    state = {"rows": {}, "made": set(), "order": []} if state is None else state
+    width, queue, live, read, freed = sweep_max(), [], [], None, False
+    rows, made, order = state["rows"], state["made"], state["order"]
     main_thread = threading.current_thread() is threading.main_thread()  # signal handlers are set from the main thread only
     old = signal.signal(signal.SIGTERM, _term_to_exit) if main_thread else None
     try:
@@ -3144,9 +3147,20 @@ def _sweep(p, main, top):
             at[tid] = tip
             got.append(tid)
         return got
-    batch, made = _sweep_pass(p, more, main)
-    # A lane run twice in one sweep (retried at a new tip) has one row, its last run's, listed once per run: each tid is
-    # recorded once, and its exception counted once, at its last run's tip (at[tid]). Writes go through _busy's backoff.
+    state = {"rows": {}, "made": set(), "order": []}
+    try:
+        batch, made = _sweep_pass(p, more, main, state)
+    except BaseException:  # T-7740 review: an interrupt or SIGTERM keeps the rows that already ended, and their exceptions count
+        _record_rows(p, [state["rows"][t] for t in state["order"] if t in state["rows"]], state["made"], at)
+        raise
+    _record_rows(p, batch, made, at)
+    return batch
+
+
+def _record_rows(p, batch, made, at):
+    """T-7740: the sweep's record of its rows. A lane run twice in one sweep (retried at a new tip) has one row, its last
+    run's, listed once per run: each tid is recorded once, and its exception counted once, at its last run's tip
+    (at[tid]). Writes go through _busy's backoff."""
     seen = set()
     for row in batch:  # a child records its own outcome; the sweep records only the rows it made for a child that gave none
         if row["tid"] in seen:
@@ -3161,7 +3175,6 @@ def _sweep(p, main, top):
                     _note_gate(p, row["tid"], at[row["tid"]], row.get("reason"))
                 else:
                     _note_exception(p, row["tid"], at[row["tid"]], row.get("reason") or "", row.get("findings") or ())
-    return batch
 
 
 def _in_process(p, tid, main, run):
