@@ -2743,14 +2743,16 @@ def _accept(tid, main):
     except subprocess.TimeoutExpired:
         return 124, f"sampo lane accept ran past {ACCEPT_TIMEOUT} s"
     lines = [x.strip() for x in ((r.stdout or "") + "\n" + (r.stderr or "")).splitlines() if x.strip()]  # T-7377 review: a last stdout line with no newline stays its own line
-    said = [x for x in lines if not ACCEPT_FOOTER.match(x)] or lines
-    pick = said[-1] if said else ""
-    if r.returncode != 0:
-        pick = next((x for x in said if ACCEPT_REFUSAL.search(x)), pick)
-    return r.returncode, pick[:300]
+    said = [x for x in lines if not ACCEPT_FOOTER.match(x)]  # T-8560: a footer is never the reason, even when it is all there is
+    if r.returncode == 0:
+        return 0, (said[-1] if said else "accept printed no line")[:300]
+    pick = (next((x for x in said if NOT_ACCEPTED.search(x)), "") or next((x for x in said if ACCEPT_REFUSAL.search(x)), "")
+            or (said[-1] if said else ""))  # its own 'not accepted' line, else another refusal line, else its last words
+    return r.returncode, (pick or f"sampo lane accept exited {r.returncode} with no reason line")[:300]
 
 
-ACCEPT_FOOTER = re.compile(r"^(?:Next:|\[Sampo:|⚠ Needs you:)")  # T-7377: the reply footer every verb prints
+ACCEPT_FOOTER = re.compile(r"^(?:Next:|\[Sampo:|⚠ Needs you:)")  # T-7377: the footer lines the verbs print (Next, Needs you, the output-cut notice)
+NOT_ACCEPTED = re.compile(r"(?i)\bnot accepted\b")  # T-8560: the accept's own refusal words, ahead of any other error-like line
 ACCEPT_REFUSAL = re.compile(r"(?i)\bnot accepted\b|\brefus|\berror\b|\bblocked\b|lock busy")  # T-7377: why an accept failed
 
 

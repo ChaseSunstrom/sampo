@@ -3986,8 +3986,11 @@ class AcceptLine(unittest.TestCase):
         rc, last = self.accept(0, "T-0001 accepted: check started\nNext: sampo next\n")
         self.assertEqual((rc, last), (0, "T-0001 accepted: check started"))
 
-    def test_a_run_that_printed_only_a_footer_returns_it(self):
-        self.assertEqual(self.accept(2, "Next: sampo next\n"), (2, "Next: sampo next"))
+    def test_a_run_that_printed_only_a_footer_names_its_exit_not_the_footer(self):  # T-8560: the footer is never the reason
+        rc, why = self.accept(2, "Next: sampo next\n")
+        self.assertEqual(rc, 2)
+        self.assertNotIn("Next:", why)
+        self.assertIn("exited 2", why)
 
     def test_a_last_stdout_line_with_no_newline_stays_apart_from_stderr(self):
         # T-7377 review: stdout + stderr glued "…refused: xNext: sampo next" into one line when stdout had no newline

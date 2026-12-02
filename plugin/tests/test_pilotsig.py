@@ -9,6 +9,7 @@ import os
 import re
 import subprocess
 import time
+import unittest
 from unittest import mock
 
 from helpers import ForemanTestCase
@@ -880,3 +881,31 @@ class PilotFolderPruned(ForemanTestCase):
         self.assertFalse(os.path.exists(stale), "a pilot folder older than a day is pruned")
         self.assertTrue(os.path.exists(fresh), "a recent pilot folder is kept: its run may still be going")
         self.assertTrue(os.path.exists(other), "a folder that is not a pilot run's is never touched")
+
+
+class ReasonNotFooter(unittest.TestCase):  # T-8560: the pilot's outcome reason is never the verb's Next footer (26 in two days)
+    """_accept's reason: the verb's refusal line, read past the footer lines ('Next: …', '[Sampo: …]', '⚠ Needs you: …');
+    with only footer lines it is a plain exit note, never the footer."""
+
+    def accept(self, rc, out, err=""):
+        with mock.patch.object(lanepilot.subprocess, "run", return_value=subprocess.CompletedProcess([], rc, out, err)):
+            return lanepilot._accept("T-0001", "/nonexistent")
+
+    def test_output_ending_with_a_next_footer_gives_the_refusal_line(self):
+        rc, why = self.accept(1, "T-0001 not accepted, nothing recorded: the close would refuse this lane: speed: x\n"
+                                 "Next: sampo next\n")
+        self.assertEqual(rc, 1)
+        self.assertEqual(why, "T-0001 not accepted, nothing recorded: the close would refuse this lane: speed: x")
+
+    def test_a_run_with_only_footer_lines_never_returns_a_footer(self):
+        rc, why = self.accept(2, "Next: sampo next\n[Sampo: 1 task waits]\n")
+        self.assertEqual(rc, 2)
+        self.assertFalse(lanepilot.ACCEPT_FOOTER.match(why), why)
+        self.assertIn("exited 2", why)
+
+    def test_a_clean_accept_with_only_a_footer_names_no_exit_failure(self):
+        self.assertEqual(self.accept(0, "Next: sampo next\n"), (0, "accept printed no line"))
+
+    def test_the_not_accepted_line_wins_over_an_earlier_error_like_line(self):
+        rc, why = self.accept(1, "lint error count: 0\nT-0001 not accepted, nothing recorded: speed: x\nNext: sampo next\n")
+        self.assertEqual(why, "T-0001 not accepted, nothing recorded: speed: x")
