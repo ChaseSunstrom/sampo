@@ -82,12 +82,6 @@ class _KeyShim:
         return spec
 sys.meta_path.insert(0, _KeyShim())
 '''
-KEY_SHIM = tempfile.mkdtemp(prefix="sampo-keyshim-")
-with open(os.path.join(KEY_SHIM, "sitecustomize.py"), "w", encoding="utf-8") as _f:
-    _f.write(_KEY_SHIM_CODE)
-atexit.register(shutil.rmtree, KEY_SHIM, True)
-os.environ["PYTHONPATH"] = os.pathsep.join(x for x in (KEY_SHIM, os.environ.get("PYTHONPATH")) if x)
-
 # T-0283: tests never reach the real claude. A stub dir a test puts first on PATH still wins; a stub that can't run (no
 # shebang: ENOEXEC) makes the PATH lookup move on — to this lockout, not to the paid binary further along.
 # T-4728: every folder this process makes in the temp root lives in ONE folder named for it (run.py's fmtest-<pid>- shape)
@@ -112,6 +106,12 @@ def _drop_own():
 
 
 atexit.register(_drop_own)
+# T-6762: the key shim sits in OWN like every other name helpers makes: a bare sampo-keyshim-* in the shared temp root
+# broke T-4728's rule (a killed run leaves it for ever, and the sweep cannot tell whose it is)
+KEY_SHIM = tempfile.mkdtemp(prefix="keyshim-", dir=OWN)
+with open(os.path.join(KEY_SHIM, "sitecustomize.py"), "w", encoding="utf-8") as _f:
+    _f.write(_KEY_SHIM_CODE)
+os.environ["PYTHONPATH"] = os.pathsep.join(x for x in (KEY_SHIM, os.environ.get("PYTHONPATH")) if x)
 _LOCKOUT = tempfile.mkdtemp(prefix="lockout-", dir=OWN)
 with open(os.path.join(_LOCKOUT, "claude"), "w") as _f:
     _f.write("#!/bin/sh\necho 'fm tests: the real claude is locked out (a stub on PATH is missing or could not run)' >&2"
