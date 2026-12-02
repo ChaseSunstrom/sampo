@@ -1910,9 +1910,10 @@ def _shape_cull(ids, shape, suspects=(), budget=None, base_rerun=None, notes=Non
 def _live_shape(wt, p=None, main=None, base=None, classes=None, files=None, own=()):
     """T-7666: the live gate's verdict on the merged tree: the repo-shape run (_repo_shape_verdict) and, on a whole run
     (`files` given, no narrowing `classes`), the extra modules: LIVE_SCANS (the whole-tree scans) and the modules the map
-    links to the batch's changed files (its affected behavioural ones), run by _extra_run under LIVE_EXTRA_WALL_S. A red
-    extra is the batch's unless the base is red on it too (forgiven, as a repo-shape class is); what the wall leaves
-    unrun is named in the land log and left to the post-merge verify, never blamed on a lane."""
+    links to the batch's changed files (its affected behavioural ones), run by _extra_run as one parallel run.py call
+    under LIVE_EXTRA_WALL_S. A red extra is the batch's unless the base is red on it too (forgiven, as a repo-shape class
+    is). The base's judgment gets its own wall, LIVE_BASE_EXTRA_WALL_S, so the extras cannot spend it (T-10104). What
+    the wall leaves unrun is named in the land log and left to the post-merge verify, never blamed on a lane."""
     rep = _repo_shape_verdict(wt, p, main, base, classes, files, own)
     if files is None or classes:
         return rep
@@ -1933,16 +1934,17 @@ def _live_shape(wt, p=None, main=None, base=None, classes=None, files=None, own=
     old, unknown = [], set()
     if red and p is not None and main and base:
         try:  # the base's verdict on the modules the merged tree turned red (a base with none forgives nothing), on what
-            # the merged tree's runs left of the one wall: T-7666, the live gate's extra work stays within LIVE_EXTRA_WALL_S
+            # its own wall (T-10104: not what the merged tree's extras left, which is often none): the live gate's extra
+            # work is LIVE_EXTRA_WALL_S plus this bounded judgment, which runs only for the modules the merged tree turned red
             old, unrun_base = _base_extra_red(main, base, sorted({n.partition(".")[0] for n in red}),
-                                              max(0.0, LIVE_EXTRA_WALL_S - secs)) or ([], [])
+                                              LIVE_BASE_EXTRA_WALL_S) or ([], [])
             unknown = {n.partition(".")[0] for n in unrun_base}
         except Exception:  # noqa: BLE001: no base verdict forgives nothing
             old, unknown = [], set()
-    if unknown:  # the base could not judge these modules: their reds are named and left to the verify, blamed on no lane
-        _live_unrun(p, sorted(unknown), 0, "the base's run had no time left, so its red is not judged")
+    if unknown:  # the base could not judge these modules: not forgiven (fails closed), so the batch's red reads red; logged too
+        _live_unrun(p, sorted(unknown), 0, "the base's run had no time left, so its red is not forgiven (fails closed)")
     own_now = (own() if callable(own) else own) if red else ()
-    judged = [n for n in red if n.partition(".")[0] not in unknown]
+    judged = list(red)  # T-10104 fix: an unjudged base red is not dropped (that read a red extra as green)
     new = [n for n in judged if n not in old or c.is_own_test(n, own_now)]
     if old and p is not None:
         _trunk_red_capture(p, base, [n for n in judged if n not in new])
@@ -8038,28 +8040,29 @@ def shape_batch_wall():
 LIVE_SCANS = ("test_state_write_inventory", "test_guard_option_inventory", "test_outward_sink_inventory",  # T-7666: the
               "test_private_sink_inventory", "test_code_write_hygiene", "test_crash_hygiene", "test_suite_hygiene",  # whole-tree
               "test_budget", "test_cpu_budget", "test_smith_budget", "test_map_room", "test_private_terms")  # scans
-LIVE_EXTRA_CHUNK = 4  # T-7666: the extra modules or classes one run names
-LIVE_EXTRA_WALL_S = SHAPE_WALL_S  # T-7666: the live gate's extra runs in all: past it, the rest are named, not run
+LIVE_EXTRA_WALL_S = SHAPE_WALL_S  # T-7666: the live gate's extra run (one run.py call, its -j workers in parallel): past it, the rest are named, not run
+LIVE_BASE_EXTRA_WALL_S = SHAPE_WALL_S // 3  # T-10104: the base's own judgment of a red extra, its wall of its own (never what the extras left)
 
 
 def _extra_run(path, names, wall):
-    """T-7666: (red, unrun, secs) for the extra modules or classes `names` run in `path`, LIVE_EXTRA_CHUNK a run, `wall`
-    seconds in all. A cut chunk's names are unrun (no verdict: neither red nor forgiven); a spent wall leaves the rest
-    unrun. Red is the failing classes a run named (its chunk's names when it named none)."""
+    """T-7666, T-10104: (red, unrun, secs) for the extra modules or classes `names` run in `path` as ONE run.py call (its
+    -j workers run them in parallel), `wall` seconds. A cut run names its names unrun (no verdict: neither red nor
+    forgiven) except the classes its record shows red, which stay red. A spent wall runs none. Red is the failing classes
+    the run named (the names it ran, when it named none)."""
     bad = [n for n in names if not _SHAPE_CLASS_ID.fullmatch(n)]  # no run takes it: unrun, never the default set
     names = [n for n in names if n not in bad]
     red, unrun, t0 = [], list(bad), time.monotonic()
-    for k in range(0, len(names), LIVE_EXTRA_CHUNK):
-        chunk = names[k:k + LIVE_EXTRA_CHUNK]
-        left = wall - (time.monotonic() - t0)
-        if left <= 0:
-            unrun += names[k:]
-            break
-        verdict, got = _shape_run(path, left, ", ".join(n.replace(".", "::", 1) for n in chunk), priority=True)
-        if verdict == "red":
-            red += [n.strip() for n in (got or "").split(",") if n.strip()] or chunk
-        elif verdict == "cut":
-            unrun += chunk
+    if not names:
+        return red, unrun, 0.0
+    if wall <= 0:  # _shape_run reads a 0 wall as its default: a spent wall runs nothing
+        return red, unrun + names, 0.0
+    failed = []
+    verdict, got = _shape_run(path, wall, ", ".join(n.replace(".", "::", 1) for n in names), priority=True, failed=failed)
+    if verdict == "red":
+        red += [n.strip() for n in (got or "").split(",") if n.strip()] or names
+    elif verdict == "cut":
+        red += failed
+        unrun += [n for n in names if n not in failed]
     return red, unrun, time.monotonic() - t0
 
 
@@ -8091,7 +8094,7 @@ def _keep_output(path, out):
         pass
 
 
-def _shape_run(path, wall=None, classes=None, priority=False, keep=None):
+def _shape_run(path, wall=None, classes=None, priority=False, keep=None, failed=None):
     """T-4542: ('green' | 'red' | 'cut', the failing classes named) for the repo-shape modules run once in the lane's tree,
     niced. Red names the classes its run record carries (else the classes its output names). Cut is no verdict (the
     deadline, a run that left no record and named no class): the lane's own check runs the same classes with --hold.
@@ -8102,7 +8105,9 @@ def _shape_run(path, wall=None, classes=None, priority=False, keep=None):
     a class whose module file is in the tree runs as the bare module (it may fail to import).
     T-8484: `priority` (the land's runs: batch, base, extra) takes the next freed test slot ahead of ordinary runs, as
     the land's gate runs do; a builder-busy machine otherwise spends the whole wall waiting for one and cuts the run.
-    T-7901: `keep` (a file path) gets a run's output when it isn't green (_keep_output), so a refusal can name it."""
+    T-7901: `keep` (a file path) gets a run's output when it isn't green (_keep_output), so a refusal can name it.
+    T-10104: `failed` (a list) gets the classes the run's record (or output) shows failed, cut or not: a cut run's reds
+    it did find stay red for the caller, its unfinished names stay unrun."""
     names = _shape_selectors(classes)
     while True:
         cmd = "python3 plugin/tests/run.py " + " ".join(names or c.repo_shape_modules())
@@ -8129,9 +8134,11 @@ def _shape_run(path, wall=None, classes=None, priority=False, keep=None):
     rec = c.run_record(path, cmd, rid) if code else None
     if keep:
         _keep_output(keep, out)
+    got = sorted({f["class"] for f in (rec or {}).get("failed") or [] if f.get("class")}) or c.failed_classes(out)
+    if failed is not None:
+        failed += got
     if code == 124 or (rec or {}).get("not_run"):
         return "cut", ""
-    got = sorted({f["class"] for f in (rec or {}).get("failed") or [] if f.get("class")}) or c.failed_classes(out)
     return ("red", ", ".join(got)) if got else ("cut", "")
 
 

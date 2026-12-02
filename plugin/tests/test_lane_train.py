@@ -321,18 +321,27 @@ class Train(TrainCase):
         self.assertRegex(out, rf"left out {bad}: .*test_bx")
         self.assertNotRegex(out, rf"left out ({a}|{c3})")
 
-    def test_live_shape_extra_run_names_what_its_cap_leaves_unrun_and_runs_in_chunks(self):
-        # T-7666: the extra classes run LIVE_EXTRA_CHUNK at a time; a chunk cut names its classes, a spent wall names the rest
+    def test_live_shape_extra_run_is_one_parallel_call_and_names_what_its_cap_leaves_unrun(self):
+        # T-10104: the extra names run as ONE run.py call (its -j workers run them in parallel), not serial LIVE_EXTRA_CHUNK
+        # chunks; a cut run keeps the classes its record shows red and names the rest unrun; a spent wall runs none
         from sampo import train
         names = ["test_a.A", "test_b", "test_c", "test_d", "test_e", "test_f"]
         with mock.patch.object(train, "_shape_run", return_value=("green", "")) as run:
             self.assertEqual(train._extra_run("wt", names, 0)[:2], ([], names), "a spent wall runs none, names all")
             run.assert_not_called()
-        with mock.patch.object(train, "_shape_run", side_effect=[("green", ""), ("cut", "")]) as run:
+        with mock.patch.object(train, "_shape_run", return_value=("green", "")) as run:
+            self.assertEqual(train._extra_run("wt", names, 1000)[:2], ([], []), "all green: no red, no unrun")
+        self.assertEqual(run.call_count, 1, "N names make one run, not a serial run per chunk")
+        self.assertEqual(run.call_args.args[1:3], (1000, "test_a::A, test_b, test_c, test_d, test_e, test_f"),
+                         "the one run gets the whole wall and every name")
+
+        def cut(path, wall, classes, priority=False, failed=None):
+            failed += ["test_a.A"]  # the record shows this class red before the wall ran out
+            return "cut", ""
+        with mock.patch.object(train, "_shape_run", side_effect=cut):
             red, unrun, _secs = train._extra_run("wt", names, 1000)
-        self.assertEqual((red, unrun), ([], ["test_e", "test_f"]), "a cut chunk is named, not forgiven, not blamed")
-        self.assertEqual([call.args[2] for call in run.call_args_list], ["test_a::A, test_b, test_c, test_d", "test_e, test_f"],
-                         "the classes run in chunks of LIVE_EXTRA_CHUNK, in the order given")
+        self.assertEqual(red, ["test_a.A"], "a cut run keeps the class its record shows red")
+        self.assertEqual(unrun, names[1:], "the names it did not show red are named unrun, never forgiven or blamed")
         with mock.patch.object(train, "_shape_run", return_value=("red", "test_b")):
             self.assertEqual(train._extra_run("wt", names[:2], 1000)[0], ["test_b"])
 
@@ -361,9 +370,27 @@ class Train(TrainCase):
                 mock.patch.object(train, "_extra_run", return_value=(["test_state_write_inventory.X"], [], 40)), \
                 mock.patch.object(train, "_base_extra_red", return_value=([], ["test_state_write_inventory"])) as base:
             got = train._live_shape(self.repo, object(), "main", "base", files=files)
-        self.assertEqual(base.call_args.args[3], train.LIVE_EXTRA_WALL_S - 40, "the base re-run gets what the merged extras left")
-        self.assertEqual(got.verdict, "green", "a red the base could not judge is left to the verify, blamed on no lane")
+        self.assertEqual(base.call_args.args[3], train.LIVE_BASE_EXTRA_WALL_S, "the base re-run gets its own wall (T-10104)")
+        self.assertEqual(got.verdict, "red", "a red the base could not judge is not forgiven: it reads red, never green")
+        self.assertIn("test_state_write_inventory", got.names)
         self.assertIn("test_state_write_inventory", unrun.call_args.args[1])
+
+    def test_live_shape_extra_base_judgment_gets_its_own_wall_after_the_extras_spend_theirs(self):
+        # T-10104: the extras' one run may spend the whole LIVE_EXTRA_WALL_S (a 900 s wall ran out with no verdict and the
+        # base's red was never judged): the base's judgment of a red extra still gets its own bounded wall, never 0 s
+        from sampo import train
+        files = ["plugin/lib/sampo/x.py"]
+        self.scan_trunk()
+        with mock.patch.object(train, "_repo_shape_verdict", return_value=train.ShapeVerdict("green", "", 0)), \
+                mock.patch.object(train, "_live_extra_names", return_value=["test_state_write_inventory"]), \
+                mock.patch.object(train, "_live_unrun"), \
+                mock.patch.object(train, "_extra_run", return_value=(["test_state_write_inventory.X"], [],
+                                                                    train.LIVE_EXTRA_WALL_S)) as run, \
+                mock.patch.object(train, "_base_extra_red", return_value=([], [])) as base:
+            train._live_shape(self.repo, object(), "main", "base", files=files)
+        self.assertEqual(run.call_args.args[2], train.LIVE_EXTRA_WALL_S, "the extras run under their own wall, in one call")
+        self.assertEqual(base.call_args.args[3], train.LIVE_BASE_EXTRA_WALL_S, "the base judgment's own wall")
+        self.assertGreater(train.LIVE_BASE_EXTRA_WALL_S, 0, "and it is never what the extras left (0 s)")
 
     def shape_trunk(self, red_when, lease=None):
         """T-5806: a live project whose trunk has a stand-in shape runner: red (class test_docs) when `red_when(files)` holds
@@ -660,7 +687,7 @@ class Train(TrainCase):
         self.assertEqual(prio, [False, True])
         asked = []
 
-        def shape(path, wall=None, classes=None, priority=False):
+        def shape(path, wall=None, classes=None, priority=False, failed=None):
             asked.append(priority)
             return "green", ""
         with mock.patch.object(train, "_shape_run", side_effect=shape), \
