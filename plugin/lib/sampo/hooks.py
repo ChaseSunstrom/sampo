@@ -10095,7 +10095,9 @@ def _drive_push(p, sd, briefs, pl, g, saved=True):
         started = False
         # T-4522: a lone subagent (a reviewer) is pushed once, as a job is; T-0401: once the queue's candidates were
         # offered, a subagent's wait stands (a job's is re-offered until blocked, T-4670)
-        lone = len(running) == 1 and not offered  # a lone subagent, a builder's included (T-6705: it names the queued task)
+        # a lone subagent, a builder's included (T-6705: it names the queued task) unless a task is focused and the builder
+        # is its own work still running: checkpointing to start another would break the focus lock, so the wait stands
+        lone = len(running) == 1 and not offered and not (act and set(running) & set(builders))
         # T-0449: usage ahead of pace drops side work here too (T-4611's start is side work); the wait's own lines name the queue
         if not offer and not train and not pace and (len(jobs) == len(running) or lone):  # T-4611 (T-4692: never a focus while a train runs): only non-agent jobs (a CI watcher) run, or one subagent, and no side work
             # fits them (no free lane, a research or planned task): the turn still doesn't end on a wait with an

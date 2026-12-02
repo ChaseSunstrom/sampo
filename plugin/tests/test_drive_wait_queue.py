@@ -142,3 +142,18 @@ class SubagentInFlight(HookCase):
         self.assertEqual(out.get("decision"), "block", out)
         self.assertIn(f"Start {queued}", out["reason"])
         self.assertIn(f"sampo focus {queued}", out["reason"])
+
+    def test_a_lone_builder_of_the_focused_task_keeps_the_wait(self):
+        # T-6705 review (intent, focus lock): with a task focused, its own builder still running is the wait; a push to
+        # checkpoint and focus the queued task would switch away from the work the builder is doing.
+        self.fm("init")
+        self.task("Survey the field", type_="RESEARCH", focus=False)
+        self.task("Fix the login", focus=True)
+        with open(os.path.join(self.home, "state", "events.jsonl"), "a") as f:
+            f.write(json.dumps({"kind": "subagent_start", "session_id": "sess-1", "agent_id": "abuild3",
+                                "agent_type": c.EDITING_AGENT_NAMES[0]}) + "\n")
+        builder = {"id": "abuild3", "type": "agent", "status": "running", "description": "Build"}
+        out = self.stop([builder])
+        reason = out.get("reason", "")
+        self.assertNotIn("checkpoint", reason, out)  # no switch away from the focused task: the lone path's push is off
+        self.assertNotIn("sampo focus", reason, out)
