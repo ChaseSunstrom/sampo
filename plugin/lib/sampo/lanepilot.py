@@ -1622,6 +1622,13 @@ def _clear_pycache(lane):
     return ""
 
 
+def _bytecode_path(x):
+    """T-9737: a git-ignored `.pyc` under a `__pycache__` folder is the lane's own bytecode cache (a Python run writes it), not
+    the fix session's work: _commit_fix does not count it as a change, because _clear_pycache has just deleted it or runs
+    again before the review reads the lane. Every other ignored path, a `.pyc` outside __pycache__ included, still refuses."""
+    return x.endswith(".pyc") and PYCACHE in x.split("/")[:-1]
+
+
 def _unlink_tree(parent, name):
     """T-6194: a real folder `name` under the directory fd `parent` removed with everything in it, bottom-up. Files and links
     are unlinked as themselves; a folder is entered only by an O_NOFOLLOW open from its parent's fd (T-6227), so a link
@@ -1784,6 +1791,9 @@ def _commit_fix(main, b, tip, ign0, links0, n, answer="", made=None):
         or _config_problem(main, b, tip)
     if bad:
         return bad
+    bad = _clear_pycache(lane)  # T-9737: a Python run started after the clear above writes bytecode: cleared again, at once
+    if bad:
+        return bad
     now = _ignored(lane)
     if now is None or ign0 is None:
         return "the lane's git-ignored files could not be listed to check the fix session added none"
@@ -1793,13 +1803,16 @@ def _commit_fix(main, b, tip, ign0, links0, n, answer="", made=None):
     # T-8849: the root ANDON.md is Sampo's own note (fm-fixer.md asks for it; SCRATCH_EXCLUDES ignores it): it stays
     # where sampo lane list, sampo next and the andon alarm read it. A linked, oversized or nested one is still refused.
     changed = sorted(x for x in now if (x not in ign0 or now[x] != ign0[x])
-                     and not (x == "ANDON.md" and lanes._andon_note(lane)))
+                     and not (x == "ANDON.md" and lanes._andon_note(lane)) and not _bytecode_path(x))
     if changed:
         what = "left" if changed[0] not in ign0 else "edited"
         return c.plain(f"the fix session {what} a git-ignored file ({changed[0]}): never committed, but read by "
                        f"the review and the checks")
     if _tip(main, b) != tip:
         return "the fix session moved the lane branch (it has no git)"
+    bad = _clear_pycache(lane)  # T-9737: the review reads the lane after this commit, so no bytecode is left in it by then
+    if bad:
+        return bad
     st = _g(lane, "status", "--porcelain", "-z", "--untracked-files=all", timeout=SENSITIVE_TIMEOUT, proc=True)
     if st.returncode != 0:
         return "the lane's worktree could not be read after the fix session"

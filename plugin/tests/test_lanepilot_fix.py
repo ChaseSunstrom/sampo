@@ -10,6 +10,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest import mock
@@ -18,6 +19,7 @@ from test_lanepilot import PilotCase
 
 from sampo import cli
 from sampo import core as c
+from sampo import ideas
 from sampo import lanepilot
 from sampo import lanes
 from sampo import pilotsig
@@ -2542,6 +2544,74 @@ class FixLaneDirty(FixCase):
         self.assertEqual(self.lgit("rev-parse", "HEAD").strip(), head, "the pilot commits nothing")
         self.assertNotIn("stray.txt", self.lgit("ls-files"))
         self.assertTrue(os.path.isfile(os.path.join(self.lane_path, "stray.txt")), "the file is left as it was")
+
+
+class PycRace(FixCase):
+    """T-9737: bytecode a Python run writes into the lane after the pilot's clear, and before its git-ignored snapshot, is the
+    lane's own cache, not the fix session's work: it does not refuse the fix commit, and no lane __pycache__ exists when the
+    review starts. A plain file named like bytecode outside __pycache__, a .git planted in __pycache__, or any other new
+    git-ignored file still refuses the round (T-6194)."""
+
+    def setUp(self):
+        super().setUp()
+        with open(os.path.join(self.lane_path, ".gitignore"), "w") as f:
+            f.write("__pycache__/\n*.pyc\n")
+        self.lgit("add", ".gitignore")
+        self.lgit("commit", "-q", "-m", "ignore bytecode")
+
+    def write_in_the_window(self, *names):
+        """Patches the git-ignored snapshot: just before _commit_fix takes it, the named files appear, as a Python run started
+        after the clear would write them. Only that call (from _commit_fix) writes; the snapshot before the session does not."""
+        real = lanepilot._ignored
+
+        def ignored(lane):
+            if sys._getframe(1).f_code.co_name == "_commit_fix":
+                for name in names:
+                    path = os.path.join(lane, name)
+                    os.makedirs(os.path.dirname(path), exist_ok=True)
+                    with open(path, "wb") as f:
+                        f.write(b"\0" * 16)
+            return real(lane)
+        return mock.patch.object(lanepilot, "_ignored", ignored)
+
+    def test_bytecode_written_after_the_clear_does_not_refuse_the_fix_commit(self):
+        seen, real_commit = [], lanepilot._commit_fix
+
+        def commit(*a, **kw):
+            out = real_commit(*a, **kw)
+            seen.append((out, os.path.lexists(os.path.join(self.lane_path, "__pycache__"))))
+            return out
+        with self.write_in_the_window("__pycache__/mod.cpython-312.pyc"), mock.patch.object(lanepilot, "_commit_fix", commit):
+            r = self.pilot()
+        self.assertTrue(self.accepted(), r)
+        self.assertEqual(seen, [("", False)], "the commit passed, and no lane __pycache__ exists when the review starts")
+
+    def test_a_bytecode_name_outside_pycache_written_in_the_window_still_refuses(self):
+        with self.write_in_the_window("planted.pyc"):
+            r = self.pilot()
+        self.assertEqual(r["outcome"], "exception", r)
+        self.assertIn("git-ignored", r["reason"])
+        self.assertIn("planted.pyc", r["reason"])
+        self.assertFalse(self.accepted())
+
+    def test_any_other_new_git_ignored_file_in_the_window_still_refuses(self):
+        with self.write_in_the_window("__pycache__/notes.txt"):
+            r = self.pilot()
+        self.assertIn("notes.txt", r["reason"])
+        self.assertFalse(self.accepted())
+
+    def test_a_git_entry_planted_in_bytecode_in_the_window_refuses_and_stays(self):
+        with self.write_in_the_window("__pycache__/.git"):
+            r = self.pilot()
+        self.assertIn("not cleared", r["reason"])  # git lists no .git entry, so the clear before the review refuses it
+        self.assertFalse(self.accepted())
+        self.assertTrue(os.path.isfile(os.path.join(self.lane_path, "__pycache__", ".git")), "the planted .git stays")
+
+    def test_every_python_run_the_pilot_starts_in_a_lane_writes_no_bytecode(self):
+        """The fix session and the lens reviewers and judge (ideas.child_env) carry PYTHONDONTWRITEBYTECODE=1."""
+        for env in (lanepilot._fix_env(self.tid, self.lane_path), ideas.child_env(read_only=True),
+                    ideas.child_env(read_only=False)):
+            self.assertEqual(env.get("PYTHONDONTWRITEBYTECODE"), "1", env)
 
 
 if __name__ == "__main__":
