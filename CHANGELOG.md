@@ -11,6 +11,7 @@
 
 ### Everything else
 - sampo run --service on|off|status: the queue runner comes back after reboot or crash, with the pipewatch unit beside it; a clean exit restarts only when work is runnable; per-run spend caps are refused on the unit (T-8313).
+- Research: T-6751 batch of eight measured sections (research/T-6751.md) and the T-5602 replay script (research/T-6751-ctxab.py) (T-6751).
 - A prompt from a lane session or a headless claude -p run (a pilot or a builder's probe) no longer writes a prompt event, steer expansion, or intake note to the main project (T-6828).
 - Cost view no longer crashes on a share whose model counts are all zero; squash landings count in trunk-merge cost and are credited to a task only when its ledger touched the changed files (T-6840).
 - Test fix: test_hooks bare-stdin case no longer reads the machine's real /tmp/x; it writes its draft under the test's temp dir (T-10048).
