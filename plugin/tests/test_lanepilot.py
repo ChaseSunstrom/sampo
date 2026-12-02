@@ -3134,7 +3134,7 @@ class LaneBusyHooks(unittest.TestCase):
 
     def test_a_git_hook_running_in_the_lane_is_not_a_plugin_hook(self):
         githooks = os.path.join(self.lane, ".git", "hooks")
-        os.makedirs(githooks, exist_ok=True)  # git init already made .git/hooks
+        os.makedirs(githooks, exist_ok=True)  # git init already made .git/hooks (with its sample hooks)
         script = os.path.join(githooks, "pre-commit")
         with open(script, "w") as f:
             f.write("import time\ntime.sleep(120)\n")
