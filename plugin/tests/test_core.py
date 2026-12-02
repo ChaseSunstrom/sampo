@@ -2097,6 +2097,27 @@ class BriefIndex(ForemanTestCase):
         stub2.sections = [["Only", "x\n"]]
         self.assertTrue(stub2.render().endswith("## Only\nx\n"))
 
+    def test_brief_index_a_write_during_the_prune_does_not_raise(self):
+        # T-10111: a pool thread may add a _BRIEF_MEMO key while load_briefs prunes gone keys
+        tdir = os.path.join(self.p.dir, "tasks") + os.sep
+        gone = tdir + "gone-brief.md"
+        seen = []
+
+        class Racy(str):
+            def startswith(self, *a):
+                c._BRIEF_MEMO["other-%d" % len(c._BRIEF_MEMO)] = (("k",), None)
+                seen.append(1)
+                return super().startswith(*a)
+        c._BRIEF_MEMO.clear()
+        c._BRIEF_MEMO[Racy(gone)] = (("k",), None)
+        try:
+            out = c.load_briefs(self.p)
+            self.assertTrue(seen, "the racing key was visited by the prune")
+            self.assertNotIn(gone, c._BRIEF_MEMO)
+            self.assertEqual(sorted(x.id for x in out), ["T-0001", "T-0002", "T-0003"])
+        finally:
+            c._BRIEF_MEMO.clear()
+
     # T-3573: open briefs load from briefs-open.json as stubs that answer a summary without reading their files
 
     def full(self):

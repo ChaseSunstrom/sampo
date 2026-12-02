@@ -6753,7 +6753,8 @@ def load_briefs(p, include_archive=False, errors=None):
     tdir = os.path.join(p.dir, "tasks") + os.sep  # a brief moved or deleted since: forgotten
     if _BRIEF_MEMO:
         listed = set(paths)
-        for gone in [k for k in _BRIEF_MEMO if k.startswith(tdir) and k not in listed]:
+        # T-10111: a snapshot (list() is taken in C): a pool thread may add a key while this prunes
+        for gone in [k for k in list(_BRIEF_MEMO) if k.startswith(tdir) and k not in listed]:
             _BRIEF_MEMO.pop(gone, None)
     idx, opn, fresh = _brief_index(p), _brief_index(p, BRIEF_OPEN), {}
     both = {**idx, **opn}
