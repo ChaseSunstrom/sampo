@@ -10,6 +10,7 @@
 - **Moons at scale.** `sampo moons grow` fills a grid of 10,000 candidate moons, and a cheap-first funnel (dedupe, kill test, tier, novelty) and families cut them down to the few worth a moon page.
 
 ### Everything else
+- Pilot review fixes: relay stamped on the brief, only paid-round relays count, --retry clears the escalation, lane_born fallback memo (T-9940).
 - sampo bench hooks measures each hook's p50/p95 from a lane; the lane pilot ignores plugin hook processes and waits up to 60 s for other processes to exit before refusing a scratch clear (T-6845).
 - Lane pilot: a diff past its size cap counts as sensitive, the sensitive check reads one diff per lane, and the lane's digest line is one inert line; a repo's cargo target-dir note cannot inject brief lines (T-6809).
 - Batch fixes for the Stop drive's wait on a lone subagent, the paused land's refusal, the refusal memory with no code id, the short --audit gate event, and the ancestor exit-code reads (T-6705).
