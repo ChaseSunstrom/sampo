@@ -1413,7 +1413,7 @@ class KeepGrow(_Moons):  # T-3046: the goal counts kept moons, so grow and the f
                 mock.patch.object(self.ms, "_embedder", return_value=None), mock.patch.object(models, "embed", side_effect=AssertionError), \
                 mock.patch.object(self.ms, "sampo_areas", return_value=[]):
             os.environ.pop("MOONS_LOCAL", None)  # the default path: no named profile, so _down applies
-            r = self.ms._keep(self.p, 1, local_only=True)
+            r = self.ms.grow(self.p, keep=1, local_only=True)  # T-7357: _keep runs only inside grow's grow lock
         self.ms._down.clear()
         self.assertEqual((r["stopped"], sleeps, len(calls) > 1), ("keep", [30], True))
         self.assertGreater(r["added"], 0)
@@ -2424,6 +2424,22 @@ class GrowHeld(_Funnel):
         with mock.patch.object(self.ms, "_ask", side_effect=lambda *a, **k: (calls.append(1), (reply(2), "gpu"))[1]):
             self.assertEqual(self.ms.grow(self.p, 10, batch=2, max_calls=1)["added"], 2, "the lock is released at the end")
         self.assertEqual(calls, [1])
+
+    def test_a_grow_refused_by_a_night_bench_names_the_bench_not_another_grow(self):  # T-7357: the holder's name is on the lock
+        with self.ms.grow_lock(self.p, holder="night bench"):
+            r = self.ms.grow(self.p, 10, batch=2, max_calls=1)
+        self.assertEqual((r["stopped"], r["calls"]), ("busy", 0))
+        self.assertIn("another night bench is running", r["error"])
+
+    def test_a_round_grow_run_without_the_grow_lock_refuses_and_calls_nothing(self):  # T-7357: _held skips grow_lock
+        calls = []
+        with mock.patch.object(self.ms, "_ask", side_effect=lambda *a, **k: (calls.append(1), (reply(2), "gpu"))[1]):
+            with self.assertRaises(RuntimeError):
+                self.ms.grow(self.p, 10, batch=2, max_calls=1, _held=True)
+        self.assertEqual(calls, [])
+        with self.ms.grow_lock(self.p), mock.patch.object(self.ms, "_ask", side_effect=lambda *a, **k: (reply(2), "gpu")):
+            self.assertEqual(self.ms.grow(self.p, 10, batch=2, max_calls=1, _held=True)["added"], 2,
+                             "a round grow inside the lock its caller holds runs")
 
     def test_a_model_with_few_judged_rows_is_unknown_and_gets_the_mean_not_the_floor(self):
         y = YieldRouting

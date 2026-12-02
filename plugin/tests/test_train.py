@@ -3506,5 +3506,43 @@ class DeadEndTask(ForemanTestCase):  # T-7421: the try that reaches EXCEPTION_TR
         self.assertFalse(b.meta.get("resume_why"))
 
 
+class BuiltOnBlockedBaseIsNamed(unittest.TestCase):  # T-7324: a finished lane held 'built on X' while X is blocked is named in sampo next
+    def test_built_on_a_blocked_base_names_the_held_lane_and_the_block_reason(self):
+        from test_train_stacked_hold import BLOCK_LINE, FakeBrief
+        lane = FakeBrief("T-6309", "verifying", {"stacked_on": "T-5731"})
+        base = FakeBrief("T-5731", "blocked", {"lane_stop": "red_after_merge 2026-11-30T20:00:00Z"}, log=BLOCK_LINE)
+        lines = slanes.blocked_base_holds([lane, base], ["T-6309"])
+        self.assertEqual(len(lines), 1)
+        self.assertIn("T-6309 is held: built on T-5731, which is blocked", lines[0])
+        self.assertIn("stopped a third time (red after merge) after 2 recoveries", lines[0])
+
+    def test_a_base_that_is_not_blocked_names_no_hold(self):
+        from test_train_stacked_hold import FakeBrief
+        lane = FakeBrief("T-6309", "verifying", {"stacked_on": "T-5731"})
+        base = FakeBrief("T-5731", "active", {})
+        self.assertEqual(slanes.blocked_base_holds([lane, base], ["T-6309"]), [])
+
+    def test_built_on_a_blocked_base_is_in_the_action_sampo_next_prints(self):
+        from test_train_stacked_hold import BLOCK_LINE, FakeBrief
+
+        class Brief(FakeBrief):  # the fields core's ranking reads on a real brief
+            priority = "normal"
+        lane = Brief("T-6309", "verifying", {"stacked_on": "T-5731"})
+        base = Brief("T-5731", "blocked", {"lane_stop": "red_after_merge 2026-11-30T20:00:00Z"}, log=BLOCK_LINE)
+        p = mock.Mock(root="/nowhere", dir="/nowhere/.sampo")
+        with mock.patch.object(slanes, "awaiting_merge", return_value=["T-6309"]), \
+                mock.patch.object(slanes, "recovery_line", return_value=""), \
+                mock.patch.object(c, "effective_autonomy", return_value="standard"), mock.patch.object(c, "panicked", return_value=False), \
+                mock.patch.object(c, "read_meta", return_value={}):
+            _, _, action = c.next_for(p, [lane, base], checks=False)
+        self.assertIn("T-6309 is held: built on T-5731, which is blocked (T-5731 stopped a third time", action)
+
+    def test_a_held_lane_that_is_not_finished_is_not_named_here(self):
+        from test_train_stacked_hold import BLOCK_LINE, FakeBrief
+        lane = FakeBrief("T-6309", "active", {"stacked_on": "T-5731"})
+        base = FakeBrief("T-5731", "blocked", {}, log=BLOCK_LINE)
+        self.assertEqual(slanes.blocked_base_holds([lane, base], []), [])
+
+
 if __name__ == "__main__":
     unittest.main()

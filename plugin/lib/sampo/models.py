@@ -1135,8 +1135,15 @@ def gpu_waited():
     return getattr(_turns, "waited", 0.0)
 
 
+def add_gpu_waited(seconds):
+    """T-7357 review: this thread's count takes `seconds` a pool worker waited for a GPU turn (its count is thread-local, so
+    the caller that reads gpu_waited() never sees a worker's wait unless the caller hands it over here)."""
+    _turns.waited = gpu_waited() + seconds
+
+
 def _turn_url(url):
-    """T-3597: whether url is a chat call to the local Ollama (LOCAL's port on loopback), so it takes GPU turns."""
+    """T-3597: whether url is a chat call to the local Ollama (LOCAL's port on loopback), so it takes GPU turns. T-2886:
+    inside bench_turns() its /embeddings and /systemone calls take them too; outside the bench those two paths don't."""
     try:
         u, port = urllib.parse.urlsplit(url), urllib.parse.urlsplit(dict(LOCAL).get("ollama") or "").port
         paths = ("/chat/completions", "/api/chat") + (("/embeddings", "/systemone") if getattr(_turns, "bench", False) else ())

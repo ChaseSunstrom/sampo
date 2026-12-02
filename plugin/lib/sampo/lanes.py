@@ -2483,6 +2483,23 @@ def held_stalls(p, briefs, done):
     return out
 
 
+def blocked_base_holds(briefs, done):
+    """T-7324: one line per finished lane in `done` stacked on a base that is now blocked (meta stacked_on). The land holds
+    such a lane for its base (train._dep_hold names the same block), so sampo next names the wait and the block's reason
+    instead of a merge that never comes. A base that is not blocked holds nothing here: the land's own hold decides that."""
+    from sampo import blocked as sblocked
+    by_id, out = {b.id: b for b in briefs}, []
+    for tid in done:
+        lane = by_id.get(tid)
+        dep = by_id.get(str((lane.meta or {}).get("stacked_on") or "")) if lane else None
+        if dep is None or dep.status != "blocked":
+            continue
+        _, reason = sblocked.last_block(dep)
+        out.append(f"{tid} is held: built on {dep.id}, which is blocked ({reason or 'no reason recorded'}); "
+                   f"file a FIX for {dep.id} or unblock it")
+    return out
+
+
 def _held_stalls(briefs, done, landed):
     by_id, now, out = {b.id: b for b in briefs}, time.time(), {}
     for tid in done:

@@ -148,21 +148,23 @@ def store_lock(p, wait=0.0):
 
 
 @contextlib.contextmanager
-def grow_lock(p):
+def grow_lock(p, holder="moons grow"):
     """T-3310 review: one `moons grow` at a time on a store (the night's and a hand-run one would both spend the Haiku cap on
-    the same seed): a non-blocking flock on .grow.lock, the holder's pid inside; a second grow gets Busy at once. The kernel
-    drops it with the process. Separate from store_lock, which a grow now holds only around each write."""
+    the same seed): a non-blocking flock on .grow.lock, the holder's pid and its name (`holder`: what a refused caller is told
+    holds the store, T-7357) inside; a second grow gets Busy at once. The kernel drops it with the process. Separate from
+    store_lock, which a grow now holds only around each write."""
     os.makedirs(_dir(p), exist_ok=True)
     fd = os.open(os.path.join(_dir(p), ".grow.lock"), os.O_CREAT | os.O_RDWR, 0o600)
     try:
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
-            pid = os.pread(fd, 20, 0).decode("ascii", "replace").strip()
-            raise Busy(f"another moons grow is running on this store (pid {pid if pid.isdigit() else '?'}); "
+            held = os.pread(fd, 200, 0).decode("ascii", "replace").split("\n")
+            pid, who = held[0].strip(), (held[1].strip() if len(held) > 1 and held[1].strip() else "moons grow")
+            raise Busy(f"another {who} is running on this store (pid {pid if pid.isdigit() else '?'}); "
                        "a second one would spend the same budget twice") from None
         os.ftruncate(fd, 0)
-        os.pwrite(fd, f"{os.getpid()}\n".encode(), 0)
+        os.pwrite(fd, f"{os.getpid()}\n{holder}\n".encode(), 0)
         yield
     finally:
         os.close(fd)
@@ -746,10 +748,11 @@ WRITE_DEADLINE, DRAIN_WAIT, YIELD_MIN = 300.0, 5.0, 10  # T-3310 review: how lon
 
 
 def _timed(*a, **kw):
-    """_ask plus how long it took: (text, model, seconds). Reads the global _ask at call time."""
-    t = time.monotonic()
+    """_ask plus how long it took: (text, model, seconds, gpu_wait). Reads the global _ask at call time. gpu_wait is the
+    GPU-turn wait this worker thread took (T-7357 review: grow hands it to its own thread, which reads it there)."""
+    t, w = time.monotonic(), models.gpu_waited()
     text, model = _ask(*a, **kw)
-    return text, model, time.monotonic() - t
+    return text, model, time.monotonic() - t, models.gpu_waited() - w
 
 
 def _slots(x):
@@ -897,6 +900,23 @@ def _anchor_text(xs):
                    f"{c.fit(_safe(x.get('with_this')), 160)}" for x in xs) + ("\n" if xs else "")
 
 
+def _grow_lock_held(p):
+    """T-7357: a round grow (`_held`) runs inside the grow lock its caller took. A second non-blocking flock on the same file
+    from this process must fail while that lock is held; if it succeeds, nothing holds the lock and the round refuses (fails
+    closed) rather than grow beside another grow."""
+    os.makedirs(_dir(p), exist_ok=True)
+    fd = os.open(os.path.join(_dir(p), ".grow.lock"), os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return
+        fcntl.flock(fd, fcntl.LOCK_UN)
+    finally:
+        os.close(fd)
+    raise RuntimeError("a round grow runs only inside the grow lock, and no grow lock is held on this store")
+
+
 def grow(p, target=None, batch=8, seed=0, max_calls=None, workers=None, think=None, local_only=False, keep=None, _held=False):
     """Ask for `batch` moons per call, one thin cell at a time, until the store holds `target` rows (default: one batch
     more), max_calls calls are made, the budget says no, or FAILS calls in a row fail or bring nothing back.
@@ -906,6 +926,8 @@ def grow(p, target=None, batch=8, seed=0, max_calls=None, workers=None, think=No
     held through all of it, rounds and funnels included (`_held`: a round's own grow, run inside that lock)."""
     if keep is not None and target is not None:
         raise ValueError("--keep counts kept moons and --target counts stored rows: give one")
+    if _held:
+        _grow_lock_held(p)  # T-7357: a round grow skips taking the lock only because its caller holds it: checked, not trusted
     try:
         with (contextlib.nullcontext() if _held else grow_lock(p)):  # one grow at a time; the store lock is held only around each write (see add)
             if keep is not None:
@@ -965,7 +987,8 @@ def _grow(p, target, batch, seed, max_calls, workers, think, local_only):
         ep, cell, _ = live.pop(fut)
         ep["busy"] -= 1
         try:
-            text, model, secs = fut.result()
+            text, model, secs, waited = fut.result()
+            models.add_gpu_waited(waited)  # T-7357 review: the caller's own GPU-wait count (louhi_scratch reads it), as its worker's
         except budget.BudgetError as e:  # an endpoint that is out of money or local models retires; the rest go on
             _bump(cnt, cell, -batch)
             retire(ep, "budget", e)

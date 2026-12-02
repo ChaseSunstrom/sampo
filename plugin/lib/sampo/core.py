@@ -5705,7 +5705,7 @@ _NO_FINDING = lazy(r"(?i)\b(?:no|zero)\s+(?:\w+\s+)?(?:findings?|issues?|problem
 
 # T-6836 review: the clause breaks (commas, parentheses, pipes, sentence-ending periods, dash separators) bound what a
 # 'no issues' phrase can silence: only the severity words after it in the same clause, so a HIGH written before it counts
-_CLAUSE_BREAK = lazy(r"[,()|]|\.\s|[—–]|\s-+\s")
+_CLAUSE_BREAK = lazy(r"[,;()|]|\.\s|[—–]|\s-+\s")  # T-7574: a ';' ends the clause too ('No issues; route /x has no token check HIGH')
 # T-6836 review: a severity word followed by a label colon and text ('HIGH: /x has no token check') is a finding even after
 # a 'no issues' phrase in its clause; a bare 'the bar is HIGH' is not
 _FINDING_LABEL = lazy(r"\s*:\s*\S")
@@ -10226,6 +10226,13 @@ def next_for(p, briefs=None, checks=True, concerns=None):
             if stalls:
                 merge = ("ANDON: " + "; ".join(f"{n} finished lane(s) held '{cause}' past one land (oldest {h:.1f} h)"
                                                for cause, (n, h) in sorted(stalls.items())) + " · " + merge)
+        except Exception:  # a lane that can't be read never costs the next action
+            pass
+        try:  # T-7324: a finished lane held 'built on X' while X is blocked is named, with X's block reason, not left to wait
+            from sampo import lanes as slanes
+            holds = slanes.blocked_base_holds(briefs, done)
+            if holds:
+                merge = "; ".join(holds) + " · " + merge
         except Exception:  # a lane that can't be read never costs the next action
             pass
         action = merge + " · " + action if idle_now else action + " · " + merge

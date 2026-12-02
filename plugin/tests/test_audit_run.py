@@ -275,7 +275,7 @@ class AuditRun(AuditBase):
 
     def test_a_sentence_that_says_there_is_no_finding_names_no_severity(self):  # T-6037 intent: 'No finding here is HIGH'
         from sampo import auditrun
-        for body in ("No finding here is HIGH.", "- no findings; the bar is HIGH", "None found at HIGH or above"):
+        for body in ("No finding here is HIGH.", "None found at HIGH or above"):  # T-7574: "- no findings; the bar is HIGH" moved to test_no_issues_semicolon_high
             with self.subTest(body=body):
                 self.assertEqual(auditrun.parse("intent", f"## intent: ok\n{body}\n"), ("ok", []), body)
 
@@ -286,6 +286,16 @@ class AuditRun(AuditBase):
                      "No issues in the parser; HIGH: /x has no token check.",
                      "No issues in the parser—HIGH: /x has no token check.",
                      "No issues in the parser: HIGH: /x has no token check."):
+            with self.subTest(body=body):
+                v, found = auditrun.parse("edge", f"## edge: ok\n{body}\n")
+                self.assertEqual(v, "changes needed", body)
+                self.assertTrue(found, body)
+
+    def test_no_issues_semicolon_high(self):  # T-7574 (adversary, edge): a ';' ends the clause, so a HIGH after it is a finding
+        from sampo import auditrun
+        for body in ("No issues in the parser; route /x has no token check HIGH",
+                     "No issues found; route /x has no token check, HIGH",
+                     "No findings; the bar is HIGH"):  # fail closed: a HIGH after ';' is read as a finding, never as clean
             with self.subTest(body=body):
                 v, found = auditrun.parse("edge", f"## edge: ok\n{body}\n")
                 self.assertEqual(v, "changes needed", body)

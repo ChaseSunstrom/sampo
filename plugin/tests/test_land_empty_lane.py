@@ -109,10 +109,11 @@ class EmptyLane(LandCase):
         ids = self.lanes_ready(1, bare=(1,))
         self.git("merge", "--no-ff", "-q", "-m", "Merge T-9999 (the batch that carried it)", "foreman/lane1")
         r = self.sweep("--drop-empty")
-        self.assertRegex(r.stdout, rf"(?m)^  left {ids[0]}: .*close fields", r.stdout)
+        # T-9061 (a merged lane always closes) and T-7329 (its subject is a CHANGELOG line): landed work closes, never drops
+        self.assertRegex(r.stdout, rf"(?m)^  closed {ids[0]}\b", r.stdout)
         self.assertNotIn("empty", r.stdout.replace("--drop-empty", ""))
-        self.assertTrue(self.folder(1))
-        self.assertFalse(self.done(ids[0]))
+        self.assertNotRegex(r.stdout, rf"(?m)^  (empty|dropped) {ids[0]}")
+        self.assertTrue(self.done(ids[0]), "its work is on the trunk: closed, never dropped")
 
     def test_a_lane_fast_forwarded_in_is_landed_not_empty_by_its_commit_naming_the_task(self):
         tid = self.lanes_ready(1, bare=(1,))[0]

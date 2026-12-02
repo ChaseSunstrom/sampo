@@ -19,14 +19,15 @@ def _scratch(p):
 def _gen_grow(p, prof, k):
     """K moons grown by one profile with reasoning off into a scratch store, then the write-time admit's verdicts;
     {added, kept, seconds, fallback} (fallback: calls another model than the profile answered)."""
-    from sampo import moonscale
+    from sampo import models, moonscale
     sp, was = _scratch(p), os.environ.get("MOONS_LOCAL")
     os.environ["MOONS_LOCAL"] = prof["name"]
-    t0 = time.monotonic()
+    t0, w0 = time.monotonic(), models.gpu_waited()  # T-7357: a GPU-turn wait is not generation time (as the bench latency)
     try:
         r = moonscale.grow(sp, target=k, think=False)
     finally:
         os.environ.pop("MOONS_LOCAL", None) if was is None else os.environ.update(MOONS_LOCAL=was)
     mine = {prof["name"], prof["name"] + "+nothink"}
-    return {"added": r["added"], "kept": r["kept"], "seconds": time.monotonic() - t0, "scratch": sp,
+    secs = time.monotonic() - t0 - (models.gpu_waited() - w0)
+    return {"added": r["added"], "kept": r["kept"], "seconds": secs, "scratch": sp,
             "fallback": sum(n for m, n in r["models"].items() if m not in mine)}

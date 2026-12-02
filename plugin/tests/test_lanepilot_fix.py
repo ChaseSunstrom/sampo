@@ -124,6 +124,27 @@ if os.environ.get("FOREMAN_DRIVE_TASK"):  # the fix session
     elif mode == "andonlink":  # T-8849: a real fix, and an ANDON.md that is a symlink: never a note
         drop_bad()
         os.symlink(os.path.join(os.path.dirname(lane), "elsewhere.md"), os.path.join(lane, "ANDON.md"))
+    elif mode == "scratch":  # T-7562: a real fix, and lane scratch the session makes: .fm-scratch/ (git-ignored) and bytecode
+        drop_bad()
+        os.makedirs(os.path.join(lane, ".fm-scratch"), exist_ok=True)
+        with open(os.path.join(lane, ".fm-scratch", "notes.md"), "w") as f:
+            f.write("scratch\n")
+        os.makedirs(os.path.join(lane, "__pycache__"), exist_ok=True)
+        with open(os.path.join(lane, "__pycache__", "fix.cpython-314.pyc"), "wb") as f:
+            f.write(b"\0")
+    elif mode == "scratchplant":  # T-7562 (adversary): a real fix, and a new file the session plants under .fm-scratch/
+        drop_bad()
+        os.makedirs(os.path.join(lane, ".fm-scratch"), exist_ok=True)
+        with open(os.path.join(lane, ".fm-scratch", "x.py"), "w") as f:
+            f.write("print('planted')\n")
+    elif mode == "scratchbriefedit":  # T-7562 (adversary): a real fix, and an edit to Sampo's brief copy under .fm-scratch/briefs
+        drop_bad()
+        with open(os.path.join(lane, ".fm-scratch", "briefs", os.environ["STUB_BRIEF"]), "a") as f:
+            f.write("planted instructions\n")
+    elif mode == "scratchlink":  # T-7562 (adversary): a real fix, and a symlink under .fm-scratch/ (never followed)
+        drop_bad()
+        os.makedirs(os.path.join(lane, ".fm-scratch"), exist_ok=True)
+        os.symlink(os.path.join(os.path.dirname(lane), "elsewhere.md"), os.path.join(lane, ".fm-scratch", "link.md"))
     elif mode == "symlink":  # a real fix, and an untracked symlink out of the lane (Edit and Write would follow it)
         drop_bad()
         os.symlink(os.path.dirname(lane), os.path.join(lane, "escape"))
@@ -1279,6 +1300,71 @@ class AfterSession(FixCase):
         self.assertTrue(os.path.isfile(note), "the note stays where the board reads it")
         self.assertNotIn("ANDON.md", self.lgit("ls-files"), "never committed")
         self.assertTrue(c.andon_first(self.lane_path), "the board still shows the fixer's question")
+
+    def test_scratch_and_bytecode_not_dirty(self):
+        """T-7562: lane scratch (.fm-scratch/, git-ignored by Sampo's exclude) and bytecode a fix session leaves are not a
+        git-ignored edit: the real fix commits (a paid round is not discarded for them). A file outside them still refuses."""
+        c._keep_scratch_out_of_git(self.lane_path)
+        os.environ["STUB_FIX"] = "scratch"
+        r = self.pilot()
+        self.assertNotIn("git-ignored", r.get("reason", ""), r)
+        self.assertIn("Fix review findings, round 1", self.lgit("log", "-1", "--format=%s"), r)
+        self.assertNotIn(".fm-scratch", self.lgit("ls-files"), "scratch is never committed")
+
+    def audit_brief(self):
+        """Sampo's audit brief for the builder, and the copy pilotsig._lane_brief made of it in the lane's .fm-scratch/briefs
+        (a builder's launch writes that copy before the pilot runs, so the copy is in the lane's git-ignored set)."""
+        d = os.path.join(c.find_project(self.repo).dir, "audits")
+        os.makedirs(d, exist_ok=True)
+        path = os.path.join(d, f"{self.tid}.builder.md")
+        with open(path, "w", encoding="utf-8") as f:
+            f.write("# the brief\n\nDo the task.\n")
+        os.makedirs(os.path.join(self.lane_path, ".fm-scratch", "briefs"), exist_ok=True)
+        with open(os.path.join(self.lane_path, ".fm-scratch", "briefs", f"{self.tid}.builder.md"), "w", encoding="utf-8") as f:
+            f.write("# the brief\n\nDo the task.\n")
+        return path
+
+    def test_a_file_a_fix_session_plants_under_scratch_is_removed_before_the_review(self):
+        """T-7562 (adversary): .fm-scratch/ is lane scratch, but a file a session plants there is not Sampo's: it is removed
+        before the round commits, so the review and the checks never read it. The round still commits."""
+        c._keep_scratch_out_of_git(self.lane_path)
+        os.environ["STUB_FIX"] = "scratchplant"
+        r = self.pilot()
+        self.assertNotIn("git-ignored", r.get("reason", ""), r)
+        self.assertIn("Fix review findings, round 1", self.lgit("log", "-1", "--format=%s"), r)
+        self.assertFalse(os.path.exists(os.path.join(self.lane_path, ".fm-scratch", "x.py")), "the planted file survived")
+
+    def test_sampo_brief_copy_under_scratch_is_kept_while_its_bytes_are_the_audit_brief(self):
+        """T-7562: Sampo's own brief copy (.fm-scratch/briefs/<tid>.builder.md) is kept: the round rewrote it from the audit
+        brief, and the review reads it as Sampo wrote it."""
+        c._keep_scratch_out_of_git(self.lane_path)
+        audit = self.audit_brief()
+        r = self.pilot()
+        self.assertIn("Fix review findings, round 1", self.lgit("log", "-1", "--format=%s"), r)
+        copy = os.path.join(self.lane_path, ".fm-scratch", "briefs", f"{self.tid}.builder.md")
+        self.assertTrue(os.path.exists(copy), "Sampo's own brief copy was removed")
+        with open(copy, encoding="utf-8") as f, open(audit, encoding="utf-8") as g:
+            self.assertEqual(f.read(), g.read())
+
+    def test_a_brief_copy_the_fix_session_edits_is_removed(self):
+        """T-7562 (adversary): an edit to the brief copy is planted text, not Sampo's brief: it is removed, and the round
+        commits."""
+        c._keep_scratch_out_of_git(self.lane_path)
+        self.audit_brief()
+        os.environ["STUB_FIX"] = "scratchbriefedit"
+        os.environ["STUB_BRIEF"] = f"{self.tid}.builder.md"
+        r = self.pilot()
+        self.assertIn("Fix review findings, round 1", self.lgit("log", "-1", "--format=%s"), r)
+        self.assertFalse(os.path.exists(os.path.join(self.lane_path, ".fm-scratch", "briefs", os.environ["STUB_BRIEF"])),
+                         "the edited brief copy survived the round")
+
+    def test_a_symlink_under_scratch_is_still_refused(self):
+        """T-7562 (adversary): a symlink under .fm-scratch/ is never followed and never committed: the round is refused."""
+        c._keep_scratch_out_of_git(self.lane_path)
+        os.environ["STUB_FIX"] = "scratchlink"
+        r = self.pilot()
+        self.assertEqual(r["outcome"], "exception", r)
+        self.assertNotIn("Fix review findings", self.lgit("log", "-1", "--format=%s"), r)
 
     def test_an_andon_note_already_there_that_the_fix_session_edits_is_kept_too(self):
         c._keep_scratch_out_of_git(self.lane_path)
@@ -2530,6 +2616,69 @@ class StampRetry(FixCase):
         with self.assertRaises(cli.UsageError):  # the gate refuses: waiting for the builder's next commit
             lanepilot.cmd(p, SimpleNamespace(all=False, id=self.tid, max=None, dry=False, json=False, retry=False), self.repo)
         self.assertEqual(self.brief().meta.get("pilot_outcome"), "changes", "a gate refusal does not flip a changes lane")
+
+
+class BusyFixLine(FixCase):
+    """T-7534 (T-7144 findings): a pilot_fix line a busy project lock keeps is written once the lock frees, never dropped
+    when both of the round's flushes meet the lock; a fix round whose commit raises still records its round; a round cost
+    that is not a finite number still counts against the fix cap (it never reads as 'nothing spent')."""
+
+    def busy_round_lines(self, times):
+        """The project lock is busy for the first `times` writes that carry a round's own lines (pilot_fix, pilot_commit)."""
+        real, seen = lanepilot._write_lines, []
+
+        def write(p, lines, timeout=0):
+            if any(e in ("pilot_fix", "pilot_commit") for e, _t, _d in lines) and len(seen) < times:
+                seen.append(1)
+                raise c.LockTimeout("lock busy: the project lock (holder: fm lane land)")
+            return real(p, lines, timeout)
+        return mock.patch.object(lanepilot, "_write_lines", write), seen
+
+    def test_pilot_fix_line_kept_on_busy_lock(self):
+        patch, seen = self.busy_round_lines(8)  # both of the round's flushes, every try, meet the busy lock
+        with patch:
+            self.pilot()
+        self.assertEqual(len(seen), 8, "both flushes ran out of tries")
+        r = self.pilot()  # the lock is free: the next pilot writes the held line before it counts its rounds
+        ev = self.events("pilot_fix")
+        self.assertEqual([e["data"].get("round") for e in ev], [1], r)
+        self.assertIn("usd", ev[0]["data"], "the round's cost is on its line")
+
+    def test_a_round_whose_commit_raises_after_a_busy_flush_still_records_its_line(self):
+        patch, seen = self.busy_round_lines(4)  # the round's first flush: every try busy, the line is held
+        with patch, mock.patch.object(lanepilot, "_commit_fix", side_effect=RuntimeError("commit raised")):
+            with self.assertRaises(RuntimeError):
+                self.pilot()
+        self.assertEqual(len(seen), 4, "the first flush ran out of tries")
+        ev = self.events("pilot_fix")
+        self.assertEqual(len(ev), 1, "the held round is written though the commit raised")
+        self.assertIn("usd", ev[0]["data"])
+
+    def test_a_fix_round_that_raises_after_its_paid_run_still_records_the_round_cost(self):  # T-7534 review
+        def paid_then_raise(p, b, found, n, spent, kept):
+            spent.append(0.25)  # the paid run is counted, then the round is interrupted (a SIGTERM's SystemExit, say)
+            raise SystemExit("terminated")
+        with mock.patch.object(lanepilot, "fix_round", side_effect=paid_then_raise):
+            with self.assertRaises(SystemExit):
+                self.pilot()
+        ev = self.events("pilot_fix")
+        self.assertEqual(len(ev), 1, "the raised round still writes its line")
+        self.assertEqual(ev[0]["data"]["usd"], 0.25, "its paid run is on the line")
+        self.assertFalse(ev[0]["data"]["ok"])
+
+    def test_a_spool_line_another_pilot_kept_is_not_overwritten(self):  # T-7534 review: the spool's read-modify-write
+        p = c.find_project(self.repo)
+        lanepilot._spool_put(p, [("pilot_fix", "T-1", {"round": 1})])
+        with mock.patch.object(lanepilot, "_flush", return_value=[("pilot_fix", self.tid, {"round": 2})]):
+            lanepilot._round_lines_out(p, [("pilot_fix", self.tid, {"round": 2})], [], self.tid, 2)
+        self.assertEqual([x[2]["round"] for x in lanepilot._spool_read(p)], [1, 2])
+
+    def test_a_round_cost_that_is_not_a_number_still_uses_up_the_fix_cap(self):
+        p = c.find_project(self.repo)
+        with c.lock(p.dir):
+            c.log_event(p, "pilot_fix", task=self.tid, data={"round": 1, "usd": float("nan"), "ok": True})
+        spent = lanepilot._prior_rounds(p, self.brief())
+        self.assertTrue(lanepilot._fix_refusal(p, spent), f"a NaN round cost reads as nothing spent: {spent}")
 
 
 class Pure(unittest.TestCase):

@@ -2309,6 +2309,9 @@ elif mode == "pycache_git_link":
 elif mode == "pycache_file":
     with open(os.path.join(lane, "__pycache__"), "w") as f:
         f.write("not a folder\n")
+elif mode == "touch":  # T-8412: a tracked edit each session, so a round commits (no finding file to remove)
+    with open(os.path.join(lane, "touched.txt"), "a") as f:
+        f.write("x\n")
 elif mode == "other":
     with open(os.path.join(lane, "cache.out"), "w") as f:
         f.write("x\n")
@@ -2581,6 +2584,55 @@ class PycacheNotPlanted(FixSessionCase):
         self.assertFalse(self.accepted(), r)
         self.assertIn("not cleared", r["reason"])
         self.assertTrue(os.path.isfile(os.path.join(self.lane_path, "__pycache__")), "a file is not bytecode: it stays")
+
+
+class RefusedAccept(FixSessionCase):
+    """T-7384: a lane accept the sampo verb refuses (not a busy lock) is a fix-round finding. The lenses are clean here, so
+    the refusal line is the round's only finding: the fix session runs with it, the lenses are read again and the accept
+    runs again. The rounds stay capped: past them the refusal is the exception's reason, as before."""
+    mode = "touch"
+    refusals = 1  # the accept refusals the stub gives before it takes the lane
+    refusal = "sampo: the affected check failed on the lane's tip: test_widget.Widget failed"
+
+    def setUp(self):
+        super().setUp()
+        with open(os.path.join(self.lane_path, "bad.txt"), "w") as f:
+            f.write("\n")  # no lens finds anything: the accept is the only thing that can refuse
+        self.lgit("add", "bad.txt")
+        self.lgit("commit", "-q", "-m", "the reviewers find nothing")
+
+    def pilot(self):
+        seen = []
+
+        def accept(tid, main):
+            seen.append(tid)
+            if len(seen) <= self.refusals:
+                return 1, self.refusal
+            p = c.find_project(self.repo)
+            x = c.find_brief(p, tid)
+            x.meta["accepted_at"] = c.now()
+            c.save_brief(p, x)
+            return 0, "accepted"
+        self.accepts = seen
+        with mock.patch.object(lanepilot, "_accept", accept):
+            return PilotCase.pilot(self)
+
+    def test_a_refused_accept_gets_a_fix_round_with_the_refusal_as_its_finding_then_is_accepted(self):
+        r = self.pilot()
+        self.assertEqual(r["outcome"], "accepted", r)
+        self.assertEqual(len(self.accepts), 2, "the accept ran again after the round")
+        self.assertEqual(len(self.kinds("fix")), 1, "one fix session, given the refusal")
+        ev = self.events("pilot_fix")
+        self.assertEqual([e["data"].get("findings") for e in ev], [1], "the refusal is the one finding of the round")
+        self.assertTrue(ev[0]["data"].get("ok"), ev)
+
+    def test_a_refused_accept_past_the_fix_rounds_is_the_exception_with_the_refusal_as_its_reason(self):
+        self.refusals = 99
+        r = self.pilot()
+        self.assertEqual(r["outcome"], "exception", r)
+        self.assertIn("affected check failed", r["reason"])
+        self.assertEqual(len(self.accepts), 2, "one accept, one fix round, one accept again: no more rounds")
+        self.assertEqual(len(self.kinds("fix")), 1, "the default cap of one fix round")
 
 
 class JunkGuards(unittest.TestCase):

@@ -1940,9 +1940,9 @@ def _exam_lock(p, wait=0.0):
 
 
 def bench_night(p, limit=None, **kw):
-    """The $0 nightly rerun: bench_models under the exam lock (T-3487: one bench at a time, never the moons store's, so a
-    T-2886: and never beside a moons grow, which holds its grow lock, so a busy grow is a 'skipped' row, as a busy exam lock
-    is), then the promotion rule. A busy exam lock is a 'skipped' row (the last good rows stay); a
+    """The $0 nightly rerun: bench_models under the exam lock (T-3487: one bench at a time, never the moons store's;
+    T-2886: and never beside a moons grow, which holds its grow lock, so a busy grow is a 'skipped' row, as a busy exam
+    lock is), then the promotion rule. A busy exam lock is a 'skipped' row (the last good rows stay); a
     down or hung backend is already an error row, which never replaces them. T-5377: a wall-clock deadline (`limit`
     seconds, BENCH_DEADLINE by default, under the night job's own timeout) cuts the run: what finished stays, and a
     skipped row names the backends not begun; the exit is clean, so the night's breaker never counts a cut as a failure.
@@ -1953,7 +1953,7 @@ def bench_night(p, limit=None, **kw):
     try:
         # T-2886 criterion 5: never beside a moons grow, so the grow's own lock is held too (a grow asked meanwhile gets
         # Busy at once, as a second grow does); a busy grow is a skipped row like a busy exam lock
-        with moonscale.grow_lock(p), _exam_lock(p):
+        with moonscale.grow_lock(p, holder="night bench"), _exam_lock(p):  # T-7357: a hand-run grow is told the bench holds it
             freeze_set(p)
             res = bench_models(p, deadline=time.monotonic() + (BENCH_DEADLINE if limit is None else limit),
                                **{**kw, "local_only": True})  # T-5376: nobody watches: no task text leaves the box or the user's own servers
@@ -1963,7 +1963,7 @@ def bench_night(p, limit=None, **kw):
         path = c.bench_path(p)
         os.makedirs(os.path.dirname(path), exist_ok=True)
         c.append_line(path, json.dumps(row) + "\n")
-        return {"skipped": str(e), "rows": [row]}
+        return {"skipped": str(e), "rows": [row], "busy": isinstance(e, moonscale.Busy)}  # T-7357: a grow holds the store
     if res.get("cut"):
         row = {"run": res["run"], "at": c.now(), "arm": "skipped", "use": "*", "backend": "*", "gen": gen, "cut": res["cut"],
                "why": c.fit(f"deadline: cut {', '.join(res['cut'])}", 160)}
@@ -6040,7 +6040,8 @@ def cmd_exam(args):
                 res = (bench_night if getattr(args, "night", False) else bench_models)(
                     p, cap=args.limit or BENCH_CAP, generators=gens, k=args.n or GEN_K)
                 if res.get("skipped"):
-                    return cli.out(args, res, f"skipped: {res['skipped']}; the last good rows stay")
+                    cli.out(args, res, f"skipped: {res['skipped']}; the last good rows stay")
+                    return moonscale.BUSY_EXIT if res.get("busy") else 0  # T-7357: the night counts a busy store as busy
                 cut = f"deadline: cut {', '.join(res['cut'])} (named in a skipped row; the rows that finished stay)\n" \
                     if res.get("cut") else ""
                 return cli.out(args, res, f"{cut}{len(res['rows'])} rows written to {BENCH}\n{bench_show(p)}")

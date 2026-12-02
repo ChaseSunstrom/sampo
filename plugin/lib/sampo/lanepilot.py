@@ -25,6 +25,7 @@ import errno
 import hashlib
 import io
 import json
+import math
 import os
 import re
 import signal
@@ -1161,6 +1162,7 @@ def _config_problem(main, b, tip):
 
 
 SCAN_LIMIT = 200000  # entries a worktree walk or an ignored list may hold: past it the lane gets no session (fails closed)
+BRIEF_LIMIT = 1 << 20  # T-7562 review: the largest audit brief whose lane copy is compared byte for byte (bigger: not a copy)
 ATTR_LIMIT = 1 << 20  # bytes of one attributes file read: a bigger one fails closed
 DRIVERS = {"filter": ("clean", "smudge", "process"), "diff": ("textconv", "command"), "merge": ("driver",)}
 DRIVER_WHY = "a git attributes file names a driver"  # what a refusal by _driver_problem starts with
@@ -1773,6 +1775,63 @@ def _dirty_before(lane):
         if rows else ""
 
 
+def _brief_src(main, b):
+    """The audit brief Sampo wrote for builder `b` (the file pilotsig._lane_brief copies into the lane), or '' when the
+    project cannot be found. The copy's bytes are compared with it, never trusted by name alone (T-7562 review)."""
+    p = c.find_project(main)
+    return os.path.join(p.dir, "audits", f"{b.id}.builder.md") if p else ""
+
+
+def _sampo_brief(x, full, src):
+    """True when the lane file `x` (at `full`) is Sampo's own brief copy: the name pilotsig._lane_brief writes for the
+    audit brief `src`, and bytes equal to it. Any other name, a missing or oversized source, or a read failure is not."""
+    if not src or x != ".fm-scratch/briefs/" + os.path.basename(src):
+        return False
+    try:
+        if os.path.getsize(src) > BRIEF_LIMIT or os.path.getsize(full) != os.path.getsize(src):
+            return False
+        with open(src, "rb") as f, open(full, "rb") as g:
+            return f.read() == g.read()
+    except OSError:
+        return False
+
+
+def _drop_scratch(lane, paths, src):
+    """T-7562 review: a new or edited file under .fm-scratch/ (`paths`, the ones not in the pre-session snapshot or whose
+    signature changed) is not lane scratch Sampo wrote, it is the session's, and it must not reach the review. Each is
+    removed, except Sampo's own brief copy (_sampo_brief). A symlink, a non-regular file, a hard link or a folder that is
+    not a plain folder refuses the round, as the snapshot does; a path already gone is skipped. Returns '' or why."""
+    if not paths:
+        return ""
+    root = os.path.join(lane, ".fm-scratch")
+    try:
+        if not stat.S_ISDIR(os.lstat(root).st_mode):
+            return c.plain("the fix session left .fm-scratch as something other than a folder")
+    except OSError:
+        return c.plain("the fix session's .fm-scratch could not be read")
+    for x in paths:
+        full = os.path.join(lane, x)
+        try:
+            if os.path.dirname(full) != root and not stat.S_ISDIR(os.lstat(os.path.dirname(full)).st_mode):
+                return c.plain(f"the fix session left a linked folder under .fm-scratch ({x})")
+            st = os.lstat(full)
+        except FileNotFoundError:
+            continue
+        except OSError:
+            return c.plain(f"the fix session's scratch file could not be read ({x})")
+        if not stat.S_ISREG(st.st_mode) or st.st_nlink > 1:
+            return c.plain(f"the fix session left a linked or non-regular scratch file ({x}): refused")
+        if _sampo_brief(x, full, src):
+            continue
+        try:
+            os.unlink(full)
+        except FileNotFoundError:
+            continue
+        except OSError:
+            return c.plain(f"the fix session's scratch file could not be removed ({x})")
+    return ""
+
+
 def _commit_fix(main, b, tip, ign0, links0, n, answer="", made=None):
     """After a fix session whose git guard still reads as before (round 2): the session has no shell, so the PILOT commits
     what it edited. Returns '' when the lane now holds one new commit on `tip`, else why not (the lead's to read, never an
@@ -1802,8 +1861,17 @@ def _commit_fix(main, b, tip, ign0, links0, n, answer="", made=None):
                        f"another path)")
     # T-8849: the root ANDON.md is Sampo's own note (fm-fixer.md asks for it; SCRATCH_EXCLUDES ignores it): it stays
     # where sampo lane list, sampo next and the andon alarm read it. A linked, oversized or nested one is still refused.
+    # T-7562: .fm-scratch/ is lane scratch (core.SCRATCH_EXCLUDES ignores it, as it ignores ANDON.md): a session's scratch there
+    # is not a git-ignored edit that refuses the round. Hard links and symlinks are refused above, whatever the folder.
+    # T-7562 review: but a file the session added or edited there is the session's, and the review reads it: it is removed
+    # before the review (Sampo's own brief copy, unchanged, stays).
+    scratch = sorted(x for x in now if x.startswith(".fm-scratch/") and (x not in ign0 or now[x] != ign0[x]))
+    bad = _drop_scratch(lane, scratch, _brief_src(main, b))
+    if bad:
+        return bad
     changed = sorted(x for x in now if (x not in ign0 or now[x] != ign0[x])
-                     and not (x == "ANDON.md" and lanes._andon_note(lane)) and not _bytecode_path(x))
+                     and not (x == "ANDON.md" and lanes._andon_note(lane)) and not _bytecode_path(x)
+                     and not x.startswith(".fm-scratch/"))
     if changed:
         what = "left" if changed[0] not in ign0 else "edited"
         return c.plain(f"the fix session {what} a git-ignored file ({changed[0]}): never committed, but read by "
@@ -2094,6 +2162,74 @@ def _flush(p, lines):
         return todo
 
 
+def _spool_read(p):
+    """T-7534: the ledger lines a busy lock kept (_spool_put), or [] when there are none or the file is unreadable (a
+    record: an unreadable one is replaced by the next write, and no verdict reads it)."""
+    try:
+        with open(os.path.join(p.dir, SPOOL), encoding="utf-8") as f:
+            rows = json.load(f)
+    except (OSError, ValueError):
+        return []
+    if not isinstance(rows, list):
+        return []
+    return [(str(r[0]), str(r[1]), r[2]) for r in rows
+            if isinstance(r, list) and len(r) == 3 and isinstance(r[2], dict)]
+
+
+def _spool_put(p, rows):
+    """T-7534: keep `rows` (the lines a busy lock left unwritten) for the next pilot's first flush, the newest SPOOL_LIMIT.
+    An empty list removes the file. A round's record is kept with the process that ran it, never lost when it ends."""
+    path = os.path.join(p.dir, SPOOL)
+    if not rows:
+        try:
+            os.remove(path)
+        except FileNotFoundError:
+            pass
+        return
+    c.write_atomic(path, json.dumps([list(x) for x in rows[-SPOOL_LIMIT:]]))
+
+
+def _spool_add(p, rows):
+    """T-7534 review: the spool's read-modify-write under the project lock (a busy lock is retried): two pilots that both
+    keep lines never overwrite each other's."""
+    def write():
+        with c.lock(p.dir):
+            _spool_put(p, _spool_read(p) + list(rows))
+    _busy(write)
+
+
+def _flush_spool(p):
+    """T-7534: the lines an earlier pilot kept are written first, before its rounds are counted (_prior_rounds): the spool
+    is taken under the lock, written, and what a busy lock still holds is kept again: a line is in the ledger or in the
+    spool, never both. A busy lock that stays busy leaves the spool as it is."""
+    def take():
+        with c.lock(p.dir):
+            rows = _spool_read(p)
+            _spool_put(p, [])  # emptied under the same lock, so a line another pilot keeps meanwhile is not lost
+            return rows
+    try:
+        rows = _busy(take)
+        left = _flush(p, rows) if rows else []
+        if left:
+            _spool_add(p, left)
+    except c.LockTimeout:
+        pass
+
+
+def _round_lines_out(p, lines, made, tid, n):
+    """T-7534: a fix round's ledger lines (`lines`, and the pilot_commit of `made`'s sha) are written now, or kept for the
+    next pilot when the busy lock holds them. Never raises: the round's own outcome stands whatever the ledger does."""
+    lines = list(lines)
+    if made:  # the sha _commit_fix read off its own commit, logged even when _fix_problem then refused the lane (T-6305)
+        lines.append(("pilot_commit", tid, {"sha": made[0], "round": n}))
+    try:
+        left = _flush(p, lines)
+        if left:  # added to what is spooled already (an earlier pilot's), never in place of it: under the lock (_spool_add)
+            _spool_add(p, left)
+    except Exception:  # a missing record only leaves the lane unresumed by the pilot's word: never a wrong answer
+        pass
+
+
 def _accept_busy(tid, main):
     """_accept, run again while `sampo lane accept` reports a busy lock as its last line (its exit code 3)."""
     for i in range(len(LOCK_BACKOFF) + 1):
@@ -2119,6 +2255,8 @@ def _fix_refusal(p, spent=()):
 
 
 ASIDE = "pilot_tips"  # <project dir>/pilot_tips/<task id>: the tip a paid fix left, written without the project lock
+SPOOL = "pilot_lines.json"  # T-7534: <project dir>/pilot_lines.json, the ledger lines a busy lock kept past their round
+SPOOL_LIMIT = 500  # the newest lines kept there: a record past it is dropped, the oldest first
 SWEEP_DIR = "lane-pilot-sweep"  # T-6226: <project dir>/lane-pilot-sweep/.lock: held by one `lane pilot --all` run at a time
 PILOT_SWEEP_MAX = 3  # T-6331: lanes one sweep reviews at once, each in a process of its own
 SWEEP_MAX_ENV = "FOREMAN_PILOT_SWEEP_MAX"  # the env's count overrides PILOT_SWEEP_MAX (kept within 1 to 8)
@@ -2210,16 +2348,27 @@ def _prior_rounds(p, b):
     ledger). A pilot that re-execs (os.execv) or a sweep that starts it again is a new process: its counts start here,
     so neither the round limit nor the USD fix cap resets with the process. An event with no usd (logged before it
     existed) counts as a round that cost nothing. T-9940: counted since the lane was made, not since its builder's last
-    return: a relaunched builder's return reset the rounds, so one lane ran 4-5 rounds over 10 h (T-7934, T-8407)."""
+    return: a relaunched builder's return reset the rounds, so one lane ran 4-5 rounds over 10 h (T-7934, T-8407).
+    T-7534: a usd that is not finite (NaN, inf) counts as an unbounded round cost, so it uses up the fix cap; it never
+    reads as nothing spent."""
     since = _lane_born(p, b) or str(b.meta.get("builder_returned") or "")
     out = []
     for e in c.ledger_events(p, ["pilot_fix"], since=since):
         if e.get("task") != b.id or str(e.get("ts") or "") < since:
             continue
-        data = e.get("data") if isinstance(e.get("data"), dict) else {}
-        usd = data.get("usd")
-        out.append(float(usd) if isinstance(usd, (int, float)) and not isinstance(usd, bool) else 0.0)
+        out.append(_round_usd(e.get("data")))
+    # T-7534: a round a busy lock kept is not in the ledger yet, but it ran: it counts here too (_flush_spool writes it)
+    out += [_round_usd(data) for ev, tid, data in _spool_read(p) if ev == "pilot_fix" and tid == b.id]
     return out
+
+
+def _round_usd(data):
+    """T-7534: one fix round's USD from its pilot_fix data: a number that is not finite is unbounded (inf), anything
+    that is not a number (or is a bool, or is missing) is 0.0 (logged before usd existed)."""
+    usd = data.get("usd") if isinstance(data, dict) else None
+    if isinstance(usd, bool) or not isinstance(usd, (int, float)):
+        return 0.0
+    return float(usd) if math.isfinite(usd) else math.inf
 
 
 def _stamp_pairs(p, b):
@@ -2733,6 +2882,7 @@ def pilot(p, tid, main):
                       if scan is None else _driver_problem(lane0, scan))
         if why:
             return done("exception", why)
+    _flush_spool(p)  # T-7534: a round an earlier pilot's busy lock kept is written before the gate and the rounds are read
     why = _busy(gate, p, b, main)
     if why:
         return done("exception", why)
@@ -2822,8 +2972,12 @@ def pilot(p, tid, main):
             return done("exception", why)
         stuck = [x for x in lenses if verdicts.get(x) != "ok"]  # a settled local lens counts too: its verdict stands or fails
         clean = [f"{x}:{before[0]}" for x in lenses if verdicts.get(x) == "ok"]  # T-6044: the lenses clean at this tip
-        if not stuck:
-            break
+        if not stuck:  # the lenses are clean: the accept runs here (T-7384: its refusal is the next fix round's finding)
+            out, refusal = _accept_once(p, b, main, before, asked_at, lenses, fixes, rounds, clean, done)
+            if out is not None:
+                return out
+            findings = findings + [f"accept: HIGH {refusal}"]  # blocking() reads it as MEDIUM-or-worse: the round is sent it
+            stuck = list(lenses)
         # T-5707: a MEDIUM-or-worse finding gets a headless fix session in the lane, then EVERY lens the accept needs is
         # read again at the new tip, at most `rounds` times; anything still red is the lead's (changes_asked), never accepted
         lane = b.meta.get("lane") or ""
@@ -2856,27 +3010,26 @@ def pilot(p, tid, main):
         if not stop:
             fixes += 1
             kept, cost0 = [], sum(spent)
-            stop = fix_round(p, b, found, fixes, spent, kept)
-            answer = kept[0] if kept else ""
-            if _git_guard(lane) != guard0:  # on EVERY exit, before any other git call: a failed session may have planted it
-                stop = GUARD_WHY
-            fix_lines = [("pilot_fix", b.id, {"round": fixes, "findings": len(found), "ok": not stop, "why": stop[:200],
-                                              "answer": answer, "usd": round(sum(spent) - cost0, 4)})]
-            try:  # T-7144: usd is this round's cost, which the next process reads back as the lane's spent cap
-                fix_lines = _flush(p, fix_lines)  # a busy lock keeps the line here, not lost: it goes with the next write below
-            except Exception:  # the ledger line is a record; its failure never ends the pilot after the paid session
-                fix_lines = []
-            exc = stop == GUARD_WHY
-            made = []
-            if not stop:  # the session only edited files: the pilot checks the lane is untouched, then commits
-                stop = _commit_fix(main, b, before[0], ign0, links0, fixes, answer, made) or _fix_problem(main, b, before[0])
-                exc = bool(stop)
-            try:  # T-6305: the commit is the pilot's own, so the lane's resume and its quiet clock can tell it from a builder's
-                if made:  # the sha _commit_fix read off its own commit, logged even when _fix_problem then refused the lane
-                    fix_lines.append(("pilot_commit", b.id, {"sha": made[0], "round": fixes}))
-                fix_lines = _flush(p, fix_lines)  # T-7144: the round's pilot_fix line a busy lock kept, and this commit record
-            except Exception:  # a missing record only leaves the lane unresumed by the pilot's word: never a wrong answer
-                pass
+            fix_lines, made = [], []
+            stop = "the fix round raised before it ended"  # T-7534 review: the line a raised round leaves (its paid run counts)
+            try:  # T-7534: a step that raises still writes this round's lines (a busy lock keeps them for the next pilot)
+                stop = fix_round(p, b, found, fixes, spent, kept)
+                if _git_guard(lane) != guard0:  # on EVERY exit, before any other git call: a failed session may have planted it
+                    stop = GUARD_WHY
+                exc = stop == GUARD_WHY
+                if not stop:  # the session only edited files: the pilot checks the lane is untouched, then commits
+                    stop = _commit_fix(main, b, before[0], ign0, links0, fixes, kept[0] if kept else "", made) \
+                        or _fix_problem(main, b, before[0])
+                    exc = bool(stop)
+            finally:  # T-6305: the commit is the pilot's own (its pilot_commit line); T-7534: both lines are written or kept
+                answer = kept[0] if kept else ""
+                fix_lines = [("pilot_fix", b.id, {"round": fixes, "findings": len(found), "ok": not stop, "why": stop[:200],
+                                                  "answer": answer, "usd": round(sum(spent) - cost0, 4)})]
+                try:  # T-7144: usd is this round's cost, which the next process reads back as the lane's spent cap
+                    fix_lines = _flush(p, fix_lines)  # a busy lock keeps the line here: it is written with the commit's below
+                except Exception:  # the ledger line is a record; its failure never ends the pilot after the paid session
+                    pass
+                _round_lines_out(p, fix_lines, made, b.id, fixes)  # T-7534 review: written whatever step raised after the paid run
             if not stop:
                 note = rereview_note(main, before[0], _tip(main, b), found)  # the next round reads every lens at the new tip
                 continue
@@ -2904,18 +3057,28 @@ def pilot(p, tid, main):
         return _hand_back(p, b, (_tip(main, b) or before[0]) if fixes else before[0], asked_at, stuck, fixes,
                           stop, done, exc, tainted=stop == GUARD_WHY or isinstance(stop, Tainted) or stop.startswith(DRIVER_WHY),
                           clean=clean)
+    out, _ = _accept_once(p, b, main, before, asked_at, lenses, fixes, rounds, clean, done, retry=False)
+    return out
+
+
+def _accept_once(p, b, main, before, asked_at, lenses, fixes, rounds, clean, done, retry=True):
+    """The accept step of the pilot (T-5707): (result, None) when the lane is decided here, else (None, refusal) when the
+    accept refused it (not a busy lock) with fix rounds left: the refusal is the next round's finding (T-7384). Past the
+    rounds the refusal is the exception's reason, as before; a paid fix the accept did not take is stamped (_hand_back)."""
     rc, last = _accept_busy(b.id, main)
     fresh = c.find_brief(p, b.id)
     if rc == 0 and fresh and fresh.meta.get("accepted_at"):
         _shadow(p, b, main)
-        return done("accepted")
+        return done("accepted"), None
     if rc == 0 and fresh and fresh.meta.get("check_state") == "running" \
             and fresh.meta.get("check_tip") == before[0]:  # item 3: the accept started its check, on this tip (round 3)
-        return done("accepted", "check running")
+        return done("accepted", "check running"), None
     why = last or f"sampo lane accept exited {rc}"
+    if retry and rc != 0 and "lock busy" not in why and fixes < rounds:
+        return None, why
     if fixes:  # the lane holds a paid fix the accept did not take: stamp its tip, so no sweep pays for a second round
-        return _hand_back(p, b, before[0], asked_at, lenses, fixes, why, done, True, clean=clean)
-    return done("exception", why)
+        return _hand_back(p, b, before[0], asked_at, lenses, fixes, why, done, True, clean=clean), None
+    return done("exception", why), None
 
 
 def plan(p, b, main):

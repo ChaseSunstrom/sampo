@@ -6,6 +6,7 @@ import json
 import os
 import tempfile
 import threading
+import time
 
 from helpers import PRIVATE_TERMS, ForemanTestCase, read_text
 
@@ -161,15 +162,31 @@ class LouhiModels(ForemanTestCase):
         from unittest import mock
         real = models.systemone
 
-        def waits(pr, *a, **k):  # a call that waited 2 s for a GPU turn, which the bench's timer must subtract
-            models._turns.waited = models.gpu_waited() + 2.0
+        def waits(pr, *a, **k):  # a call that waited 0.05 s for a GPU turn, which the bench's timer must subtract
+            time.sleep(0.05)  # the wait is inside the call's own clock, as _post measures it: it cannot exceed the elapsed time
+            models._turns.waited = models.gpu_waited() + 0.05
             return real(pr, *a, **k)
 
         self.enterContext(mock.patch.object(models, "systemone", side_effect=waits))
         self.run_bench()
         typ = {(r["backend"], r["use"]): r for r in self.rows()}[("kev", "intake-type")]
-        self.assertLess(typ["p50_ms"], -1000)
-        self.assertGreater(typ["p50_ms"], -2001)
+        self.assertGreaterEqual(typ["p50_ms"], 0, "a latency is never negative: the wait is not counted twice")
+        self.assertLess(typ["p50_ms"], 1000, "the 0.05 s wait is left out, the rest of a call is a few ms")
+
+    def test_a_gpu_turn_wait_on_a_grow_worker_is_handed_back_to_the_caller(self):  # T-7357 review: the count is thread-local
+        import concurrent.futures
+        from unittest import mock
+        from sampo import moonscale
+
+        def ask(*a, **k):
+            models._turns.waited = models.gpu_waited() + 0.05  # the worker thread's own GPU-turn wait, as _post records it
+            return "text", "model"
+        with mock.patch.object(moonscale, "_ask", side_effect=ask), concurrent.futures.ThreadPoolExecutor(1) as ex:
+            *_, waited = ex.submit(moonscale._timed).result()
+        self.assertAlmostEqual(waited, 0.05, places=3, msg="the worker reports its wait")
+        before = models.gpu_waited()
+        models.add_gpu_waited(waited)  # what grow's settle does on the calling thread
+        self.assertAlmostEqual(models.gpu_waited() - before, 0.05, places=3)
 
     def test_a_busy_529_is_retried_then_counted(self):
         self.srv.busy = 4  # models._post retries 3 times; the bench retries after it
@@ -293,6 +310,13 @@ class LouhiModels(ForemanTestCase):
         louhi.bench_night(self.p, decision=[near], embedders=[])  # the lock is released with the grow: the bench runs again
         self.assertIn("near", asked)
 
+    def test_a_night_bench_skipped_under_a_grow_lock_exits_busy_as_the_night_reads_it(self):  # T-7357: exit 0 was a clean run
+        from sampo import moonscale
+        with moonscale.grow_lock(self.p):  # a grow holds the store: the night's `exam models run --night` is busy, not done
+            r = self.fm("exam", "models", "run", "--night", check=False)
+        self.assertEqual(r.returncode, moonscale.BUSY_EXIT, r.stdout + r.stderr)  # night.py counts only this exit as busy
+        self.assertIn("skipped", r.stdout + r.stderr)
+
     def test_a_manual_bench_still_asks_a_remote_profile_and_a_skipped_row_leaves_the_others_fresh(self):  # T-5376
         far = self._remote_cast()[1]
         asked = self._spy()
@@ -336,6 +360,48 @@ def _model(truth, lose_on=None, conf=0.9):
     def make(train, use):
         return lambda text: ((truth[text] if f" {lose_on} " not in text else "RESEARCH") if use == "intake-type" else "S", conf)
     return make
+
+
+class PostRecordsTheGpuWait(ForemanTestCase):  # T-2886: _post is where a chat call's GPU-turn wait is recorded, once
+    def test_a_chat_call_that_waited_for_its_gpu_turn_records_the_wait_before_it_sends(self):
+        from unittest import mock
+        url = "http://127.0.0.1:11434/api/chat"
+
+        def take(*a, **k):  # the turn came after 0.05 s of waiting
+            time.sleep(0.05)
+            return None, False
+
+        sent = []
+
+        def send(*a, **k):
+            sent.append(models.gpu_waited())  # the wait is on the thread before the call goes out
+            return {"message": {"content": "ok"}}
+
+        with mock.patch.object(models, "LOCAL", {"ollama": "http://127.0.0.1:11434"}), \
+                mock.patch.object(models, "_gpu_take", side_effect=take), \
+                mock.patch.object(models, "_send", side_effect=send):
+            models._turns.waited = 0.0
+            models._post(url, {"model": "qwen"}, {}, 30, "key")
+        self.assertEqual(len(sent), 1)
+        self.assertGreaterEqual(sent[0], 0.05, "the wait the call spent is counted before it is sent")
+        self.assertLess(sent[0], 5.0)
+
+
+class GenGrowLeavesOutTheGpuWait(ForemanTestCase):  # T-7357: a generation row's moons_per_min takes the seconds without the GPU-turn wait
+    def test_gen_grow_seconds_leave_out_the_gpu_turn_wait(self):
+        from unittest import mock
+        from sampo import louhi_scratch, moonscale
+        waits = iter([0.0, 0.25])  # the GPU-turn seconds this thread waited: before the grow, after it
+
+        def slow_grow(*a, **k):
+            time.sleep(0.3)
+            return {"added": 2, "kept": 1, "models": {}}
+        with mock.patch.object(models, "gpu_waited", side_effect=lambda: next(waits)), \
+                mock.patch.object(louhi_scratch, "_scratch", return_value="/nonexistent/scratch"), \
+                mock.patch.object(moonscale, "grow", side_effect=slow_grow):
+            r = louhi_scratch._gen_grow(None, {"name": "gpu"}, 2)
+        self.assertEqual(r["added"], 2)
+        self.assertLess(r["seconds"], 0.2, f"the 0.25 s GPU-turn wait counted as grow time: {r['seconds']}")
 
 
 class LouhiLoo(ForemanTestCase):
