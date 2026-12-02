@@ -695,7 +695,7 @@ UNIT_NAME = "foreman-run-proj.service"  # the T-7051 runner unit the sentinel wa
 
 
 class RunnerRemedy(Base):  # T-7061: a stopped runner unit is restarted by the sentinel itself, once per 10 min
-    def runner(self, restart_ok=True, detail="active after the restart", lead="lead-sid-0001"):
+    def runner(self, restart_ok=True, detail="active after the restart", lead="lead-sid-0001", runnable=None):
         self.restarts = []
         self.exit = 1  # the runner's last exit status: 1 is a crash, which the remedy restarts
         f = self.fake
@@ -709,7 +709,26 @@ class RunnerRemedy(Base):  # T-7061: a stopped runner unit is restarted by the s
                           journal=f.journal, unit_state=lambda u: f.unit, disk_free=lambda: f.disk,
                           paused=lambda: f.paused, land_alive=lambda: f.land_alive, lead=lambda: lead,
                           send=f.send, wake=f.wake, clock=lambda: f.now, open_queue=f.open_queue, restart=restart,
-                          exit_status=lambda u: self.exit)
+                          exit_status=lambda u: self.exit, runnable=runnable)
+
+    def test_a_clean_finish_is_restarted_when_the_queue_has_runnable_work(self):  # T-6475: a run that finished restarts for new work
+        s = self.runner(runnable=lambda: True)
+        self.exit = 0
+        s.poll()
+        self.assertEqual(self.restarts, [UNIT_NAME])
+
+    def test_a_clean_finish_stays_down_when_no_work_is_runnable(self):  # T-6475: open briefs that all wait on the user are not work
+        s = self.runner(runnable=lambda: False)
+        self.exit = 0
+        s.poll()
+        self.assertEqual(self.restarts, [])
+
+    def test_a_pause_keeps_a_runner_down_even_when_it_reads_as_a_clean_finish(self):  # T-6475: systemctl stop under pause --now
+        s = self.runner(runnable=lambda: True)
+        self.exit = 0
+        self.fake.paused = True
+        s.poll()
+        self.assertEqual(self.restarts, [], "a stop on purpose wins over runnable work")
 
     def ledger(self):
         import json
@@ -787,6 +806,15 @@ class RunnerRemedy(Base):  # T-7061: a stopped runner unit is restarted by the s
     def test_a_runner_stopped_on_purpose_by_fm_pause_stays_down(self):
         from sampo import serve as sv
         self.assert_stays_down(sv.STOPPED_EXIT)
+
+    def test_a_runner_stopped_by_hand_with_systemctl_stays_down_even_with_an_empty_queue(self):  # SIGTERM reads 15
+        self.assert_stays_down(S.SIGTERM_STATUS)
+
+    def test_a_runner_stopped_by_hand_with_systemctl_stays_down_even_with_runnable_work(self):
+        s = self.runner(runnable=lambda: True)
+        self.exit = S.SIGTERM_STATUS
+        s.poll()
+        self.assertEqual(self.restarts, [], "a stop by hand is a stop on purpose, whatever work waits")
 
     def test_a_runner_whose_exit_status_cannot_be_read_is_not_restarted(self):
         s = self.runner()

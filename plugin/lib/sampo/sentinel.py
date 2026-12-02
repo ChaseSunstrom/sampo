@@ -35,6 +35,7 @@ MAIL_WINDOW_S = 300
 READ_MAX = 1024 * 1024      # bytes read from a source per pass: a longer unbroken line is cut here, never read whole
 SEEN_MAX = 200              # folded kinds remembered: the oldest-seen forgotten first, so a flood cannot grow the state
 HELD_MAX = 200              # held (unannounced) kinds kept, the newest
+SIGTERM_STATUS = 15         # ExecMainStatus of a unit whose process died by SIGTERM (a systemctl --user stop): a stop by hand
 RESTART_GAP_S = 600         # the remedy restarts a stopped runner unit at most once per this (T-7061; every attempt counts)
 STATE_KINDS = {"runner unit inactive", "runner silent", "land process gone", "land silent", "disk low"}  # read from state
 
@@ -182,7 +183,8 @@ class Sentinel:
 
     def __init__(self, state_path, *, land_log=None, hooks_log=None, unit=UNIT, journal=None, unit_state=None,
                  disk_free=None, paused=None, land_alive=None, lead=None, send=None, wake=None, remedies=None,
-                 open_queue=None, clock=None, quiet_s=DEFAULT_QUIET_S, restart=None, ledger=None, exit_status=None):
+                 open_queue=None, clock=None, quiet_s=DEFAULT_QUIET_S, restart=None, ledger=None, exit_status=None,
+                 runnable=None):
         self.state_path = state_path
         self.land_log, self.hooks_log, self.unit = land_log, hooks_log, unit
         self.journal = journal or (lambda u: _journal(state_path, u))
@@ -197,6 +199,7 @@ class Sentinel:
         self.remedies = remedies if remedies is not None else {"runner unit inactive": self._restart_runner}
         self.restart = restart or _restart_unit   # (unit) -> (ok, detail): the restart the remedy makes
         self.exit_status = exit_status or _unit_exit_status  # unit -> int | None: why it last stopped
+        self.runnable = runnable or (lambda: False)  # T-6475: runnable work waiting in the queue (a clean finish restarts)
         self.ledger = ledger or (state_path + ".restarts.jsonl")  # one row per restart attempt
         self.open_queue = open_queue or (lambda: True)
         self.clock = clock or time.time
@@ -516,8 +519,13 @@ class Sentinel:
         RESTART_GAP_S (then the breakage is left to the lead). Every attempt gets a ledger row. Returns "done" or why not."""
         from sampo import serve as sv
         now = self.clock()
-        code = self.exit_status(self.unit)  # a clean finish or a deliberate stop (fm pause, a spend cap) stays down
-        if code is None or code in (0, sv.STOPPED_EXIT):  # and an exit status that can't be read is not guessed at
+        if self.paused():  # a deliberate stop (fm pause --now) is never undone, whatever the exit status says
+            return "failed: not restarted (paused: a stop on purpose)"
+        code = self.exit_status(self.unit)
+        # 0 is a clean finish (the queue ran dry, or a spend cap): it restarts only when runnable work is waiting (T-6475).
+        # STOPPED_EXIT is a deliberate stop, and so is SIGTERM (systemctl --user stop: serve has no handler, so the
+        # process dies by the signal and ExecMainStatus reads 15). An exit status that can't be read is not guessed at.
+        if code is None or code in (sv.STOPPED_EXIT, SIGTERM_STATUS) or (code == 0 and not self.runnable()):
             return f"failed: not restarted (exit {code}: a stop on purpose, or no exit status to judge by)"
         last = self._last_restart()
         if last is not None and now - last < RESTART_GAP_S:
@@ -604,7 +612,14 @@ def default_sentinel(p, unit=UNIT, lead=None, land_pid=None):
         else (lambda: _marker_land_alive(p)),
         lead=lead or (lambda: lead_sid(p.slug)),
         send=lambda to, text: bus.send(to, text, kind="note", sender="sentinel"),
+        runnable=lambda: _has_runnable(p),
         wake=bus.wake)  # the runner-unit remedy is the Sentinel default: _restart_runner (T-7061)
+
+
+def _has_runnable(p):
+    """T-6475: whether the queue holds a task a run would take now, by the same picker the run uses (not a guess)."""
+    from sampo import serve as sv
+    return sv._next_runnable(p, set(), set()) is not None
 
 
 def cmd_pipewatch(args):

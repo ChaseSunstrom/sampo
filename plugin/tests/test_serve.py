@@ -586,15 +586,6 @@ class BoardRun(RunCase):
         self.assertNotIn("--what", self.called(), "the guard stops a second re-exec")
 
 
-class RunServiceRetired(ServeCase):  # T-7051 retired: fm run --service is refused and writes no unit
-    def test_the_verb_is_refused_and_no_unit_is_written(self):
-        for args in (("--service", "on", "--max", "3"), ("--service", "status"), ("--service", "off")):
-            p = self.fm("run", *args, check=False, env=self.env())
-            self.assertNotEqual(p.returncode, 0, args)
-        self.assertFalse(os.path.exists(os.path.join(self.uhome, ".config", "systemd", "user",
-                                                     f"foreman-run-{self.slug}.service")))
-
-
 class RunPauseExit(ServeCase):  # a deliberate stop (fm pause --now) exits STOPPED_EXIT, which the unit does not retry
     def test_a_paused_queue_run_exits_with_the_code_systemd_does_not_retry(self):
         self.fm("pause", "--now", env=self.env())

@@ -335,9 +335,10 @@ def cmd_serve(args):
           + "Status: fm serve status · Stop: fm serve stop")
 
 
-# ------------------------------------------------- retired fm run --service (T-7051)
-# Nothing writes these units any more: the verb is gone. The mark and the lookups stay so uninstall, pause --now and
-# a by-hand cleanup still find and remove the units an old install left behind.
+# ------------------------------------------------- fm run --service: the queue runner as a user unit (T-7051, T-8313)
+# The unit is written, enabled and removed by `sampo run --service on|off|status`; `on` also enables the pipewatch unit
+# beside it (sentinel.service_on), so the watch runs without a manual start (T-7456). The mark stays as it was written,
+# so the units an earlier install left behind are still recognised by uninstall, pause --now and off.
 RUN_MARK = "# Managed by Sampo (fm run --service); `fm run --service off` removes it"
 RUN_ACTIVE = ("active", "activating", "reloading")
 # The exit code of a deliberate stop (fm pause --now). Spend caps and --stall-usd end with 0; any other failure restarts.
@@ -402,6 +403,145 @@ def _remove_run_units(found):
 
 
 # ---------------------------------------------------------------- fm run
+
+def _run_unit_text(p, flags):
+    if re.search(r"[\x00-\x1f]", p.root):  # the same guard as sampo serve's unit
+        raise c.PolicyError(f"sampo run --service can't run in a path with control characters: {p.root!r}")
+    if any(re.search(r"[\x00-\x1f]", f) for f in flags):  # a newline in a flag would add a unit directive
+        raise c.PolicyError(f"sampo run --service: the options can't contain control characters: {flags!r}")
+    if "--no-sandbox" in flags:  # an unattended unit that runs with the sandbox off is never written
+        raise c.PolicyError("sampo run --service can't take --no-sandbox: an unattended queue runs under the sandbox setting")
+    if not shutil.which("sampo", path=os.environ.get("PATH", "")):  # env finds it there at every start, so refuse now
+        raise c.PolicyError("sampo run --service needs sampo on this shell's PATH: the unit finds it there at every start")
+    exe = [shutil.which("env") or "/usr/bin/env", "sampo", "run", *flags, "-p", p.slug]  # no checkout pinned
+    env = [f'Environment="PATH={_path_env()}"']
+    for var in ("FOREMAN_HOME", "FOREMAN_STATE"):  # the state folder this shell resolves, or the unit reads another one
+        if os.environ.get(var):
+            env.append(_env_word(var, os.environ[var]))
+    return "\n".join([
+        RUN_MARK, f"{HOME_TAG}{c.foreman_home()}", "[Unit]", f"Description=Sampo run: the queue of {p.root.replace('%', '%%')}",
+        f"StartLimitIntervalSec={RESTART['window_s']}", f"StartLimitBurst={RESTART['burst']}", "",
+        "[Service]", "Type=simple", f"WorkingDirectory={p.root.replace('%', '%%')}", *env,
+        "ExecStart=" + " ".join(map(_arg, exe)),
+        "StandardOutput=journal", "StandardError=journal",
+        "Restart=on-failure", f"RestartSec={RESTART['delay_s']}", f"RestartPreventExitStatus={STOPPED_EXIT}", "",
+        "[Install]", "WantedBy=default.target", ""])
+
+
+def _run_unit_state(slug):
+    return _systemctl("is-active", run_unit_name(slug), check=False).stdout.strip() or "inactive"
+
+
+def _run_unit_loaded(name):
+    """Whether systemd still holds the unit loaded: its file may be gone (deleted by hand) while it runs (T-7822 edge review)."""
+    return _systemctl("show", "-p", "LoadState", "--value", name, check=False).stdout.strip() == "loaded"
+
+
+def _run_flags(argv=None):
+    """The sampo run options as typed after `run`, minus --service and its value: the unit runs the queue, not the switch.
+    Global options (-p SLUG) come before the verb, so the verb is the first word that isn't one of them. The words are
+    the ones cli.main parsed (an in-process call's too), not this process's sys.argv (T-7822 edge review)."""
+    from sampo import cli
+    argv, i = list(argv if argv is not None else cli._ARGV), 0
+    while i < len(argv) and argv[i].startswith("-"):
+        i += 2 if argv[i] in ("-p", "--project") else 1
+    toks = argv[i + 1:] if i < len(argv) and argv[i] == "run" else []
+    out, i = [], 0
+    while i < len(toks):
+        if toks[i] == "--service":
+            i += 2 if i + 1 < len(toks) and toks[i + 1] in ("on", "off", "status") else 1
+        elif toks[i].startswith("--service="):
+            i += 1
+        else:
+            out.append(toks[i])
+            i += 1
+    return out
+
+
+def run_service_on(p, flags):
+    """Write, enable and start the project's run unit with these flags, then the pipewatch unit beside it (T-7456).
+    Refused while one is active. Either both units run or neither is left behind."""
+    from sampo import cli, sentinel
+    for f in flags:  # a capped run exits 0, and the watch restarts it: each restart would get a fresh cap and spend again
+        key = f.split("=", 1)[0]
+        if key in ("--max-usd", "--stall-usd"):
+            raise cli.UsageError(f"{key} is not kept on the run unit: a capped run restarts with a fresh cap and spends "
+                                 f"again; run the cap by hand with `sampo run {key} N`")
+    name, path = run_unit_name(p.slug), os.path.join(unit_dir(), run_unit_name(p.slug))
+    if os.path.exists(path):  # an active unit holds run.lock too: name the unit, not the lock
+        if not _run_unit_ours(_read(path)):
+            raise cli.UsageError(f"{path} is another Sampo install's unit: it is left alone")
+        if _run_unit_state(p.slug) in RUN_ACTIVE:
+            raise c.PolicyError(f"{name} is already running {p.slug}'s queue: sampo run --service off stops it first")
+    if _run_active(p):
+        raise c.PolicyError(f"sampo run is working {p.slug}'s queue; a second writer would collide. Let it finish first")
+    if not trusted(p.root):
+        raise c.PolicyError(f"Claude Code hasn't trusted {p.root} yet: open claude there once and accept the trust dialog, "
+                            f"then run sampo run --service on again")
+    text = _run_unit_text(p, flags)  # built first: a refused flag writes nothing
+    os.makedirs(unit_dir(), exist_ok=True)
+    c.write_atomic(path, text)
+    try:
+        _systemctl("daemon-reload")
+        _systemctl("enable", "--now", name)
+    except c.PolicyError:  # a unit systemd can't load must not be left beside the working ones
+        if os.path.exists(path):
+            os.remove(path)
+        _systemctl("daemon-reload", check=False)
+        raise
+    try:  # the watch is part of the same set: a run unit with no watch is a half-set state, so both or neither
+        if sentinel._service_state(sentinel.service_name(p.slug)) not in RUN_ACTIVE:
+            sentinel.service_on(p)
+    except Exception:
+        _remove_run_units({p.slug: path})
+        raise
+    lingering = _linger() or (_loginctl("enable-linger") is not None and _linger())
+    with c.lock(p.dir):
+        c.log_event(p, "run_service_on", data={"unit": name, "flags": flags, "linger": lingering})
+    return lingering
+
+
+def run_service_off(p):
+    """Stop, disable and remove the project's run unit and the pipewatch unit beside it. Returns what it did."""
+    from sampo import cli, sentinel
+    name, path = run_unit_name(p.slug), _run_unit_path(p.slug)
+    out = sentinel.service_off(p)  # first: a foreign watch unit is refused before the run unit is touched
+    if os.path.exists(path) or _run_unit_loaded(name):
+        if os.path.exists(path) and not _run_unit_ours(_read(path)):
+            raise cli.UsageError(f"{path} is another Sampo install's unit: it is left alone")
+        _remove_run_units({p.slug: path})  # its file deleted by hand while systemd still runs it is stopped too
+        out.append(f"stopped and removed {name}")
+    if out:
+        with c.lock(p.dir):
+            c.log_event(p, "run_service_off", data={"unit": name})
+    return out
+
+
+def cmd_run_service(args, p):
+    """sampo run --service [on|off|status] (T-7051, T-8313)."""
+    name, action = run_unit_name(p.slug), args.service
+    if action == "status":
+        path = _run_unit_path(p.slug)
+        there = os.path.exists(path) or _run_unit_loaded(name)
+        state = _run_unit_state(p.slug) if there else "absent"
+        enabled = (_systemctl("is-enabled", name, check=False).stdout.strip() or "disabled") if there else "absent"
+        if getattr(args, "json", False):
+            return print(json.dumps({"unit": name, "path": path if there else None, "state": state, "enabled": enabled}))
+        if not there:
+            return print(f"No run unit for {p.slug}: sampo run --service on makes one")
+        return print(f"{name}: {state}, {enabled}")
+    if action == "off":
+        return print("\n".join(run_service_off(p)) or f"No run unit for {p.slug}.")
+    if c.panicked():
+        raise c.PolicyError(c.PAUSED)
+    lingering = run_service_on(p, _run_flags())
+    print(f"Queue runner for {p.root}: {name} runs sampo run with these options, restarts on failure and comes back after a "
+          f"reboot; the pipewatch unit beside it watches the pipeline.\n" + (
+              "It survives logout and reboot (linger is on).\n" if lingering else
+              "Warning: linger is off and couldn't be turned on, so the units stop when you log out; an admin "
+              f"can run `loginctl enable-linger {os.environ.get('USER') or os.getuid()}`.\n")
+          + "Status: sampo run --service status · Stop: sampo run --service off")
+
 
 def _fingerprint(b):
     return (b.status, sum(s.done for s in b.steps()), sum(a.checked for a in b.acceptance()), len(b.audits()),
@@ -3264,8 +3404,10 @@ def cmd_run(args):
 def _cmd_run(args):
     from sampo import cli
     _check_run_args(args)
-    if getattr(args, "service", None):  # T-7051 retired: no unit is written; refused, never a silent foreground run
-        raise cli.UsageError("fm run --service is retired: run the queue in the foreground (fm run) or under your own supervisor")
+    if getattr(args, "service", None):  # T-7051, T-8313: the queue runner and the watch as user units, one project
+        if getattr(args, "all_projects", False):
+            raise cli.UsageError("--service works one project: drop --all-projects")
+        return cmd_run_service(args, cli.resolve(args))
     if getattr(args, "all_projects", False):  # T-1782
         return _run_all(args)
     _inhibit()
