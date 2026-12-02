@@ -102,3 +102,36 @@ class FinishRefusal(CodeCase):
         f, r = self.go(plan(M_PLAN), FIX_EDIT, WRITE_BAD, DONE, CLOSE_DOCS, WRITE_GOOD, DONE)
         self.assertEqual(self.task("T-0001")["status"], "done", r.stdout + r.stderr)
         self.assertEqual(len(f.seen), 7, "the close notes were asked once: seven calls in all")
+
+
+class FinishExit(ForemanTestCase):
+    """T-7717: a hand `sampo task finish` that refuses exits non-zero and prints why, so a script never reads a refused close
+    as done; an accepted finish still exits 0."""
+
+    def setUp(self):
+        super().setUp()
+        self.fm("init")
+        self.fm("task", "new", "Fix it", "--type", "FIX", "--tier", "S", "--ac", "ok :: true", "--step", "s")
+        self.fm("focus", "T-0001")
+
+    def finish(self, run):
+        return self.fm("task", "finish", "T-0001", "--audit", "self", "--run", run, "--docs", "none: internal", check=False)
+
+    def ready(self):  # the close fields a finish checks before any run: a regression-test line and the why-not-caught line
+        self.fm("task", "set", "T-0001", "--section", "Regression test", "--text", "none: docs only")
+        self.fm("task", "set", "T-0001", "--section", "Close fields", "--text", "WHY-NOT-CAUGHT: none: docs\nLESSON: none: x\n")
+
+    def test_a_refused_finish_exits_non_zero_and_prints_the_refusal(self):
+        r = self.finish("true")  # nothing set yet: refused before any run, a usage error (exit 1, cli.py header)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("not finished", r.stderr, r.stdout + r.stderr)
+        self.ready()
+        r = self.finish("false")  # its check fails: refused after the run, recorded, a policy refusal (exit 2)
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("not finished", r.stderr, r.stdout + r.stderr)
+
+    def test_an_accepted_finish_still_exits_0(self):
+        self.ready()
+        r = self.finish("true")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.fm_json("task", "show", "T-0001")["status"], "done", r.stdout + r.stderr)
