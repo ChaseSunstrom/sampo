@@ -12,6 +12,10 @@ from helpers import ForemanTestCase
 from sampo import core as c
 from sampo import triggers
 
+# T-9873: a file's items must share a topic word with the task (T-6991), so the retry fixtures' title names the topics
+# their items are about (backoff, attempt, request, timeout, socket), not only the file's name
+RETRY = "Rework the retry backoff, attempt, request, timeout and socket loop"
+
 
 class Fold(ForemanTestCase):
     def setUp(self):
@@ -56,7 +60,7 @@ class Fold(ForemanTestCase):
 
     # ---- criterion 1: appended, folded, per area, readable afterwards
     def test_an_item_naming_a_file_in_an_open_tasks_scope_is_appended_to_its_follow_ups(self):
-        tid = self.new("Rework the retry loop", scope="plugin/net/retry.py")
+        tid = self.new(RETRY, scope="plugin/net/retry.py")
         before = len(self.tasks())
         out = self.fm("capture", "FIX: the backoff in plugin/net/retry.py never grows", "--source", "discovered").stdout
         self.assertIn(f"appended to {tid}", out)
@@ -67,7 +71,7 @@ class Fold(ForemanTestCase):
         self.assertEqual(triggers.fold_counts(self.p)["appended"], 1)
 
     def lane_host(self, **meta):
-        tid = self.new("Rework the retry loop", scope="plugin/net/retry.py")
+        tid = self.new(RETRY, scope="plugin/net/retry.py")
         b = c.find_brief(self.p, tid)
         b.meta.update(meta)
         c.save_brief(self.p, b, touch=False)
@@ -155,7 +159,7 @@ class Fold(ForemanTestCase):
     def test_a_user_capture_and_a_red_build_are_never_held_or_folded(self):
         self.history("discovered", done=0, dropped=20)
         self.history("ci-red", done=0, dropped=20)
-        tid = self.new("Rework the retry loop", scope="plugin/net/retry.py")
+        tid = self.new(RETRY, scope="plugin/net/retry.py")
         n = len(self.tasks())
         self.fm("capture", "FIX: plugin/net/retry.py loses the first request", "--source", "user")
         self.assertEqual(len(self.tasks()), n + 1, "a user's request files, even inside a scope")
@@ -201,7 +205,7 @@ class Fold(ForemanTestCase):
 
     # ---- criterion 3: a followup goes through the same fold, append and allowance
     def test_a_followup_item_is_appended_folded_and_held_like_a_discovered_one(self):
-        tid = self.new("Rework the retry loop", scope="plugin/net/retry.py")
+        tid = self.new(RETRY, scope="plugin/net/retry.py")
         out = self.fm("capture", "FEATURE: retry.py should log each attempt in plugin/net/retry.py",
                       "--source", "followup").stdout
         self.assertIn(f"appended to {tid}", out)
@@ -234,7 +238,7 @@ class Fold(ForemanTestCase):
         self.assertEqual(triggers.named_paths(""), [])
 
     def test_a_second_run_of_the_same_report_adds_nothing(self):
-        tid = self.new("Rework the retry loop", scope="plugin/net/retry.py")
+        tid = self.new(RETRY, scope="plugin/net/retry.py")
         line = "plugin/net/retry.py never grows its backoff"
         self.noticed([line])
         n = len(self.tasks())
@@ -310,7 +314,7 @@ class Fold(ForemanTestCase):
         self.assertEqual(next(b for b in self.tasks() if "breaks on a clean" in b.title).meta.get("priority"), "urgent")
 
     def test_the_whole_finding_is_kept_on_the_host_however_long_and_two_long_ones_with_one_start_both_stay(self):
-        tid = self.new("Rework the retry loop", scope="plugin/net/retry.py")
+        tid = self.new(RETRY, scope="plugin/net/retry.py")
         head = "FIX: the backoff in plugin/net/retry.py never grows because " + "the multiplier is reset on every call, " * 8
         one, two = head + "\nrepro: call it twice, step ONE", head + "\nrepro: call it thrice, step TWO"
         self.assertGreater(len(head), 240)
@@ -338,7 +342,7 @@ class Fold(ForemanTestCase):
         self.assertEqual(len(c.find_brief(self.p, tid).section("Raw request")) > 8000, True)
 
     def test_a_hosts_follow_ups_must_each_be_settled_before_it_closes(self):
-        tid = self.new("Rework the retry loop", scope="plugin/net/retry.py")
+        tid = self.new(RETRY, scope="plugin/net/retry.py")
         self.fm("capture", "FIX: the backoff in plugin/net/retry.py never grows", "--source", "discovered")
         self.fm("capture", "FIX: plugin/net/retry.py swallows the timeout error", "--source", "followup")
         b = c.find_brief(self.p, tid)
@@ -458,7 +462,7 @@ class Fold(ForemanTestCase):
     def test_an_append_goes_to_the_narrowest_scope_then_the_active_task_never_a_catch_all(self):
         wide = self.new("Sweep the plugin", scope="plugin/**")
         directory = self.new("Rework the net package", scope="plugin/net/*")
-        a = self.new("Rework the retry loop", scope="plugin/net/retry.py")
+        a = self.new(RETRY, scope="plugin/net/retry.py")
         b = self.new("Rework the retry timeouts", scope="plugin/net/retry.py")
         self.assertEqual(triggers.fold(self.p, "plugin/net/retry.py never grows its backoff", "FIX", "discovered"),
                          ("appended", a), f"the exact file over {wide} and {directory}; the oldest of equals")
@@ -569,7 +573,7 @@ class Fold(ForemanTestCase):
 
     # ---- the state line, and the replay that answers "why so many tasks"
     def test_the_state_line_counts_what_was_folded_appended_and_held_today(self):
-        self.new("Rework the retry loop", scope="plugin/net/retry.py")
+        self.new(RETRY, scope="plugin/net/retry.py")
         self.fm("capture", "FIX: the backoff in plugin/net/retry.py never grows", "--source", "discovered")
         self.history("followup", done=1, dropped=19)
         self.fm("capture", "FEATURE: a follow-up nobody asked for", "--source", "followup")
@@ -578,7 +582,7 @@ class Fold(ForemanTestCase):
         self.assertIn("1 appended", self.fm("state").stdout)
 
     def test_the_replay_prints_tasks_filed_before_against_after(self):
-        self.new("Rework the retry loop", scope="plugin/net/retry.py")
+        self.new(RETRY, scope="plugin/net/retry.py")
         self.history("discovered", done=2, dropped=18)
         for i in range(5):  # five items in the same file, one open task owning it: the replay appends them
             triggers.file_item(self.p, {"text": f"FIX: plugin/net/retry.py problem number {i} in its own words",

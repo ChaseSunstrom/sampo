@@ -198,7 +198,7 @@ class LandSaysWhy(LandCase):
         return m.group(1)
 
     def test_a_brief_with_no_close_fields_and_no_report_says_none_came(self):
-        tid = self.lane(1, "a.txt", when=OLD)
+        tid = self.lane(1, "a.txt", when=OLD, bare=True)  # T-6524: a qualifying commit subject derives the close line unless bare
         msg = self.message(tid)
         self.assertIn("no close fields on its brief", msg)
         self.assertNotIn("had no CHANGELOG line", msg)
@@ -206,7 +206,7 @@ class LandSaysWhy(LandCase):
 
     def test_a_land_that_leaves_a_close_for_its_fields_logs_the_gate_it_refused_at(self):
         # T-6049: the close's refusal carries an explicit gate id the evidence report joins, whatever its text says
-        tid = self.lane(1, "a.txt", when=OLD)
+        tid = self.lane(1, "a.txt", when=OLD, bare=True)  # T-6524: a derived close line would close it, no refusal to log
         self.message(tid)
         ev = [e for e in c.ledger_events(c.find_project(self.repo), ("gate_refused",)) if e.get("task") == tid]
         self.assertEqual([(e["data"]["gate"], e["data"]["where"]) for e in ev], [("close:fields", "land")], ev)

@@ -355,6 +355,13 @@ class Extras(ForemanTestCase):
         for t in ("Speed up the search index", "Polish the onboarding screens", "Cache the search results",
                   "Animate the onboarding banner"):
             self.fm("capture", t, "--tier", "M")
+        # the captures' stamps are whole seconds: four made in one second tie on when they were said, so pin one stamp
+        # (the value tilt then decides, not the clock)
+        stamp = c.find_brief(self.p, "T-0001").meta.get("created")
+        for tid in ("T-0001", "T-0002", "T-0003", "T-0004"):
+            b = c.find_brief(self.p, tid)
+            b.meta["created"] = stamp
+            c.save_brief(self.p, b, touch=False)
         rank = lambda: [b.id for b in c.rank_inbox(c.load_briefs(self.p))]
         self.assertEqual(rank(), ["T-0001", "T-0002", "T-0003", "T-0004"])
         d = json.loads(self.fm("inbox", "pick", "--epsilon", "0", "--json").stdout)  # T-1860: no exploring here
