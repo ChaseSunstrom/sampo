@@ -400,6 +400,21 @@ class Editing(Base):
         self.assertEqual(cp.load_defs(self.repo)["panels"][0]["scope"], "user")
         self.assertTrue(os.path.exists(os.path.join(self.cfg, "sampo", "panels.json")))
 
+    def test_add_refuses_a_project_def_while_the_private_list_is_unreadable(self):  # T-9287: the repo's file is checked strictly
+        from sampo import core as c
+        path = os.path.join(c.state_dir(), c.PRIVATE_TERMS)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as f:
+            f.write('["wombat')  # a list that exists and can't be read: not "no terms"
+        try:
+            with self.assertRaises(ValueError):
+                cp.add(self.repo, self.d("queue"))
+            self.assertFalse(os.path.exists(os.path.join(self.repo, ".sampo", "panels.json")), "no write when unreadable")
+            cp.add(self.repo, self.d("queue"), user=True)  # the user's own def is not checked against the list here
+            self.assertEqual(cp.load_defs(self.repo)["panels"][0]["name"], "queue")
+        finally:
+            os.remove(path)
+
     def test_add_keeps_the_defs_it_did_not_touch(self):
         self.project(self.d("a"), self.d("bad", kind="nope"))
         cp.add(self.repo, self.d("c"))

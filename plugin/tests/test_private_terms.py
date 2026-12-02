@@ -142,6 +142,8 @@ DAMAGE = ("dir", "json", "object", "bytes", "mode", "empty", "blank", "mixed", "
 STRICT = {"sync.py", "readme.py", "rune.py", "release.py", "train.py", "profile.py", "draft.py",  # leave the machine, land
           "eco.py", "pr.py",  # T-5288: a ticket comment and a PR comment are outward text, redacted strictly before the send
           "friction.py",  # strict already (its failure lines stay local); classified here so the inventory is complete
+          "custompanels.py",  # a project panel def is written into the repo's file: add() refuses one that names this machine
+                              # through redact_local, so an unreadable list must refuse too (a user's def is never checked)
           "cli.py", "cost.py", "recall.py", "lanes.py", "evolve.py",  # T-5033: cli.py: the CHANGELOG line of a close, cost.py:
           # fm export's AGENTS.md, recall.py: the lessons' rule files, lanes.py and evolve.py: their commit messages
           # in the repo or another agent's context, or write the list (draft.py: the plan committed to a branch, T-4817)

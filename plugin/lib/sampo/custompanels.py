@@ -189,7 +189,9 @@ def load_defs(root):
 
 def _local_text(v):
     """T-8434: the first string in a def (nested too) that c.redact_local would rewrite (a home path, a private address,
-    a private term), else ''. Keys are never looked at: only values can name this machine."""
+    a private term), else ''. Keys are never looked at: only values can name this machine.
+    Strict reader of the private-term list (test_private_terms STRICT): add() of a project def calls it, so an unreadable
+    list refuses the write instead of letting a private term into the repo's panels file."""
     if isinstance(v, str):
         return v if c.redact_local(v) != v else ""
     for x in (v.values() if isinstance(v, dict) else v if isinstance(v, list) else ()):

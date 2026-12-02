@@ -60,7 +60,6 @@ REVIEWED_UNROUTED = {
     ("draft.py", "cmd_draft"): _MSG_ID + " (the draft's commit)",
     ("lanes.py", "resume"): _MSG_ID + " (the WIP commit of a stopped builder)",
     ("custompanels.py", "_edit"): _EDIT + " (one panels defs file of the project, read and rewritten under a lock)",
-    ("custompanels.py", "cmd_board"): _EDIT + " (a panel def the user typed, written into the project's defs file)",
     ("louhi.py", "_lanes_drill"): _SCRATCH + " (a drill's fake repo commits)",
     ("louhi.py", "do"): _SCRATCH + " (a drill's fake repo commits)",
     ("louhi.py", "gate_mutations"): _SCRATCH + " (a mutation run's scratch repo commits)",
@@ -79,6 +78,13 @@ REVIEWED_UNROUTED = {
     ("cli.py", "task_prove"): _SCRATCH + " (fm task prove copies the files into a worktree it checks)",
     ("cli.py", "task_prove_hunks"): _SCRATCH + " (the worktree of a hunk check)",
     ("core.py", "check_claim"): _STAMP + " (a flock file's descriptor)",
+    ("panelmotion.py", "frame"): "returns the played svg as text to its caller and writes no file: its `_write` is the svg "
+                                 "serializer appending to a list",
+    ("panels.py", "sheet"): "writes the grid svg of a spec that readme.private_hits checked before the draw (refused on a "
+                            "private term, home path or private address), so the labels hold none; the svg markup is not "
+                            "passed through redact_local, which could rewrite its numbers",
+    ("smith.py", "put_back"): "puts the file's own saved copy back where it was (the bytes watch kept): a restore with no new "
+                              "text, and redact_local would change the bytes it must keep",
     ("core.py", "lane_cargo_config"): "a fixed cargo config (the lane's target folder) that is written only when git ignores it",
     ("doctor.py", "repair"): "moves a damaged file into the quarantine folder: a rename, no text is rewritten",
     ("drill.py", "__init__"): _SCRATCH,
@@ -92,7 +98,6 @@ REVIEWED_UNROUTED = {
                                "the repo-name hit is the gate's root argument, followed flow-insensitively",
     ("smith.py", "search_apply"): "applies a candidate's edits to its own throwaway copy of the tree, never the project's files",
     ("lanes.py", "auto_prune"): _STAMP + " (the prune stamp)",
-    ("lanes.py", "cmd_lane"): "renames a lane's folder aside: a rename, no text is rewritten",
     ("long.py", "gen"): _SCRATCH + " (a long-run bench's key file)",
     ("louhi.py", "_lean_grew"): _STATE,
     ("louhi.py", "_write"): _SCRATCH + " (the exam repos louhi renders)",
@@ -299,6 +304,23 @@ def _provably_local(nodes, local_fns=()):
     return False
 
 
+def _local_return(expr, func, hops=3):
+    """A returned expression is local when it is built from a state path (as before), or when it is a name none of whose
+    assignments in the function is a non-local expression (flow-insensitive, `hops` deep: `d = os.path.join(p.dir, …);
+    return d`). A name with no assignment in the function (a parameter) is not local."""
+    if _provably_local(list(ast.walk(expr))):
+        return True
+    if isinstance(expr, ast.Name) and hops:
+        # A parameter is never local, even when the function reassigns it (`p = os.path.join(p.dir, x)`): its value is the caller's.
+        params = {a.arg for a in [*func.args.posonlyargs, *func.args.args, *func.args.kwonlyargs]}
+        params |= {a.arg for a in (func.args.vararg, func.args.kwarg) if a is not None}
+        if expr.id in params:
+            return False
+        vals = _assigned(func, expr.id)
+        return bool(vals) and all(_local_return(v, func, hops - 1) for v in vals)
+    return False
+
+
 def _local_helpers(tree):
     """T-5033: the functions of one file whose every return is provably local, so a call to one (_path(p) returning
     os.path.join(p.dir, …)) is a state path. A helper with any return the walk cannot place is not one: it stays unplaced.
@@ -307,7 +329,7 @@ def _local_helpers(tree):
     for fn in ast.walk(tree):
         if isinstance(fn, ast.FunctionDef):
             rets = [r.value for r in ast.walk(fn) if isinstance(r, ast.Return) and r.value is not None]
-            if rets and all(_provably_local(list(ast.walk(r))) for r in rets):
+            if rets and all(_local_return(r, fn) for r in rets):
                 out.add(fn.name)
     return out
 
@@ -423,7 +445,9 @@ KNOWN_ROUTED = {("sync.py", "export"), ("repeats.py", "file"), ("repeats.py", "d
 KNOWN_ROUTERS = {("sync.py", "_outgoing"), ("profile.py", "scrub"), ("release.py", "shown")}
 
 
-UNCLASSIFIED_MAX = 240  # T-8795: 240 once cpu's state writes (_state, _state_path, _save_app: the state folder) are placed
+UNCLASSIFIED_MAX = 236  # T-9287: 236 once custompanels' _edit and cmd_board are routed and panelmotion.frame, panels.sheet and
+# smith.put_back are reviewed (REVIEWED_UNROUTED); a helper returns a local path only when every return is one (_local_return).
+# T-8795: 240 once cpu's state writes (_state, _state_path, _save_app: the state folder) are placed
 # and custompanels' _edit and cmd_board are reviewed. Was 242 (T-7903: still 242 after wardhead's exports and readme's shots.json were routed through redact_local by
 # value and fleet's three writers placed; the unplaced ones now include lanes' _pm_revert, _restore_andon, levelcache.put.
 # The cap is kept, not raised. Was 242 (T-5033):
@@ -509,6 +533,10 @@ class PrivateSinkInventory(unittest.TestCase):
                  "    return os.path.join(p.root, 'a')\n\n"
                  "def bad(p, body, branch):\n    c.write_atomic(_path(p, branch), body)\n")
         self.assertEqual(sink_findings({"x.py": ast.parse(mixed)}, strict=True)[1], {("x.py", "bad")})
+        # A parameter the helper reassigns from a local path is still the caller's value: the helper is not local.
+        reassigned = ("def _path(p, name):\n    p = os.path.join(p.dir, name)\n    return p\n\n"
+                      "def bad(p, body):\n    c.write_atomic(_path(p, 'x'), body)\n")
+        self.assertEqual(sink_findings({"x.py": ast.parse(reassigned)}, strict=True)[1], {("x.py", "bad")})
 
     def test_the_target_the_walk_cannot_place_does_not_grow(self):
         """The inversion the heuristic lacks: every write whose target is not provably under the state folder, a temp
