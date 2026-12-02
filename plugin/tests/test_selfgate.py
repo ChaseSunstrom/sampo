@@ -653,6 +653,12 @@ class BaseCache(unittest.TestCase):  # T-3176: the base tree's bench and guard r
         os.remove(self.keyfile)
         self.assertEqual(self.gate_side()[0], 3)
 
+    def test_verdicts_and_closure_from_another_machine_or_home_are_not_reused(self):  # T-9867
+        from unittest import mock
+        self.gate_side()
+        with mock.patch.object(g, "_host_tag", return_value="another-host"):
+            self.assertEqual(self.gate_side()[0], 3)
+
     def test_an_unsafe_key_file_ignores_the_cache(self):
         import os
         self.gate_side()
@@ -690,7 +696,9 @@ class BaseCache(unittest.TestCase):  # T-3176: the base tree's bench and guard r
 
         def verdicts(tree, cmds):
             seen["cmds"] += cmds
-            return ["allow"] * len(cmds)
+            out = g._Verdicts(["allow"] * len(cmds))  # T-9867: the replay reads lib/a.py only
+            out.closure = {"unknown": False, "paths": ["lib/a.py"], "listed": ["lib"]}
+            return out
         with mock.patch.object(g, "_bench", bench), mock.patch.object(g, "_verdicts", verdicts):
             rows = g._paired("base", "new", cache)[0]
             g._base_verdicts(self.base, [["ls", ""], ["pwd", ""]], cache)
@@ -740,6 +748,163 @@ class BaseCache(unittest.TestCase):  # T-3176: the base tree's bench and guard r
         with open(os.path.join(self.p.dir, "selfgate-base.json"), "w") as f:
             f.write("{")
         self.assertEqual(g._load(self.p, g._key(self.base)), {})
+
+
+class ClosureSkip(unittest.TestCase):  # T-9867: a branch that leaves what the guard reads as the base has it is judged as the base was
+    RULES = "allow ls\nallow pwd\n"
+
+    def setUp(self):
+        import os
+        import tempfile
+        from types import SimpleNamespace
+        from sampo import selfgate as g
+        self.p, self.base = SimpleNamespace(dir=tempfile.mkdtemp()), tempfile.mkdtemp()
+        self.keyfile, self.calls = os.path.join(tempfile.mkdtemp(), "selfgate.key"), []  # calls: (plugin, cmds) per process
+        self.apply(self.base, {"lib/sampo/rules.txt": self.RULES, "lib/sampo/unused.txt": "a\n",
+                               "lib/sampo/data/allow.txt": "x\n"})
+        for m in (mock.patch.object(g, "_keyfile", lambda: self.keyfile),
+                  mock.patch.object(g, "_load_pc", lambda: 0.5),
+                  mock.patch.object(g.c, "log_event", lambda p, ev, **k: None),
+                  mock.patch.object(g, "_run_chunk", self.guard)):
+            m.start()
+            self.addCleanup(m.stop)
+
+    @staticmethod
+    def apply(root, edits):
+        """Writes each file (None removes it) under root."""
+        import os
+        for rel, text in edits.items():
+            path = os.path.join(root, rel)
+            if text is None:
+                os.remove(path)
+                continue
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w") as f:
+                f.write(text)
+
+    def branch(self, edits):
+        """A copy of the base with edits applied."""
+        import os
+        import shutil
+        import tempfile
+        root = os.path.join(tempfile.mkdtemp(), "branch")
+        shutil.copytree(self.base, root)
+        self.apply(root, edits)
+        return root
+
+    def guard(self, plugin, cmds):
+        """Stands in for the replay process and its record: the guard reads lib/sampo/rules.txt and
+        lib/sampo/data/allow.txt, lists lib and lib/sampo as the import system does, and asks about lib/json.py for 'json'
+        (a module that shadows the stdlib); 'spawn' starts a process, which the record marks unknown."""
+        import os
+        paths, listed, unknown = set(), set(), False
+
+        def read(rel):
+            paths.add(rel)
+            path = os.path.join(plugin, rel)
+            if not os.path.isfile(path):
+                return None
+            with open(path) as f:
+                return f.read()
+        listed.update(("lib", "lib/sampo"))
+        rules = (read("lib/sampo/rules.txt") or "").split("\n")
+        read("lib/sampo/data/allow.txt")
+        out = []
+        for cmd, _cwd in cmds:
+            if cmd == "spawn":
+                unknown = True
+                out.append("allow")
+            elif cmd == "json":
+                out.append("deny" if read("lib/json.py") is not None else "allow")
+            else:
+                out.append("allow" if f"allow {cmd}" in rules else "deny")
+        self.calls.append((plugin, [list(c) for c in cmds]))
+        return out, {"unknown": unknown, "paths": sorted(paths), "listed": sorted(listed)}
+
+    def judge(self, branch, cmds=("ls", "rm"), reads_only=True):
+        """The gate's base and branch replays through the cache on disk, as gate() runs them."""
+        from sampo import selfgate as g
+        key = g._key(self.base)
+        cache = g._load(self.p, key)
+        self.calls.clear()
+        got = g._pair_verdicts(self.base, branch, [[c, ""] for c in cmds], cache, reads_only)
+        g._save(self.p, key, cache)
+        return got
+
+    def chunks(self, root):
+        return sum(1 for plugin, _ in self.calls if plugin == root)
+
+    def test_a_change_outside_the_closure_runs_no_branch_chunk_and_is_judged_as_the_base_was(self):
+        b = self.branch({"lib/sampo/unused.txt": "b\n"})
+        v0, v1, ran = self.judge(b)
+        self.assertEqual((v0, v1, ran), (["allow", "deny"], ["allow", "deny"], False))
+        self.assertEqual((self.chunks(self.base), self.chunks(b)), (1, 0))
+
+    def test_a_closure_module_change_replays_the_branch(self):
+        v0, v1, ran = self.judge(self.branch({"lib/sampo/rules.txt": self.RULES + "allow rm\n"}))
+        self.assertEqual((v0, v1, ran), (["allow", "deny"], ["allow", "allow"], True))
+
+    def test_a_file_added_or_removed_in_an_import_dir_replays_the_branch(self):
+        for name, edits in (("added", {"lib/sampo/extra.py": "x = 1\n"}), ("removed", {"lib/sampo/unused.txt": None})):
+            with self.subTest(name):
+                self.assertTrue(self.judge(self.branch(edits))[2])
+
+    def test_a_new_module_that_shadows_an_import_replays_the_branch(self):
+        v0, v1, ran = self.judge(self.branch({"lib/json.py": "x = 1\n"}), cmds=("ls", "json"))
+        self.assertEqual((v0, v1, ran), (["allow", "allow"], ["allow", "deny"], True))
+
+    def test_a_changed_data_file_the_guard_opens_replays_the_branch(self):
+        self.assertTrue(self.judge(self.branch({"lib/sampo/data/allow.txt": "y\n"}))[2])
+
+    def test_a_guard_run_that_started_a_process_is_never_reused(self):
+        cmds = ("ls", "spawn")
+        self.assertTrue(self.judge(self.branch({"lib/sampo/unused.txt": "b\n"}), cmds=cmds)[2])
+        self.assertTrue(self.judge(self.branch({"lib/sampo/unused.txt": "c\n"}), cmds=cmds)[2])
+        self.assertEqual(self.chunks(self.base), 1, "the base is replayed again, not kept")
+
+    def test_a_cache_written_before_closures_replays_both_halves(self):
+        import json
+        from sampo import selfgate as g
+        g._save(self.p, g._key(self.base), {"verdicts": {json.dumps(["ls", ""]): "allow", json.dumps(["rm", ""]): "deny"}})
+        v0, v1, ran = self.judge(self.branch({"lib/sampo/unused.txt": "b\n"}))
+        self.assertEqual((self.chunks(self.base), ran), (1, True))
+        self.assertEqual(v0, ["allow", "deny"])
+
+    def test_the_cache_survives_a_base_move_outside_the_closure(self):
+        self.judge(self.branch({}))
+        self.apply(self.base, {"lib/sampo/unused.txt": "b\n"})  # the base's key changes; what the verdicts read does not
+        v0, v1, ran = self.judge(self.branch({}))
+        self.assertEqual((self.chunks(self.base), ran, v0), (0, False, ["allow", "deny"]))
+        self.apply(self.base, {"lib/sampo/rules.txt": self.RULES + "allow rm\n"})
+        v0, v1, ran = self.judge(self.branch({}))
+        self.assertEqual((self.chunks(self.base), v0), (1, ["allow", "allow"]), "a closure change replays the base")
+
+    def test_hooks_bin_settings_and_plugin_json_are_never_closure_only(self):
+        from sampo import selfgate as g
+        self.assertTrue(g._closure_only(["plugin/lib/sampo/unused.py", "plugin/tests/test_x.py"]))
+        for f in ("plugin/hooks/x.py", "plugin/bin/fm", "plugin/settings.json", "plugin/.claude-plugin/plugin.json"):
+            self.assertFalse(g._closure_only(["plugin/lib/sampo/a.py", f]), f)
+
+    def test_a_changed_pycache_file_is_never_closure_only(self):
+        # the replay reads a cached .pyc as its module's source, so a .pyc change alone is invisible to the closure
+        from sampo import selfgate as g
+        self.assertFalse(g._closure_only(["plugin/lib/sampo/__pycache__/rules.cpython-313.pyc"]))
+        self.assertFalse(g._closure_only(["plugin/lib/sampo/__pycache__/rules.cpython-313.pyc", "plugin/lib/sampo/rules.py"]))
+
+    def test_a_case_change_replays_the_branch_even_outside_the_closure(self):
+        self.assertTrue(self.judge(self.branch({"lib/sampo/unused.txt": "b\n"}), reads_only=False)[2])
+
+
+class RunnerRecord(unittest.TestCase):  # T-9867: the real replay process records the files and folders it reads under its tree
+    def test_the_replay_records_the_modules_it_imports_and_the_folders_it_lists(self):
+        import os
+        from sampo import selfgate as g
+        plugin = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        clo = g._closure_after(plugin, None, g._verdicts(plugin, [["ls", ""]]).closure)
+        self.assertFalse(clo["unknown"])
+        self.assertIn("lib/sampo/replay.py", clo["states"])
+        self.assertIn("lib/sampo", clo["states"])
+        self.assertTrue(g._holds(plugin, clo))
 
 
 class KeyPath(unittest.TestCase):  # T-3192: the MAC key lives in the account's own ~/.config/sampo, whatever SAMPO_SECRETS says

@@ -39,9 +39,60 @@ MACHINE_MIN = 5  # T-3091: hooks needed for a median ratio that stands for the m
 TAIL_RISE, TAIL_FLOOR_MS = 0.5, 25.0  # T-3131 review: a p95 rise this big, in every pair, is a tail slowdown, not noise
 WALL_RISE, WALL_FLOOR_MS = 1.0, 100.0  # T-2363: on a loaded bench, a wall-time rise this big is a hook that waits
 CORPUS = 2000  # recent real commands replayed, newest first (fmreplay.corpus)
-_RUNNER = ("import json, os, sys\nsys.path.insert(0, sys.argv[1])\nfrom sampo import replay as r\n"
-           "cmds = [(x, r.resolve_cwd(y) if y else y) for x, y in json.load(sys.stdin)]\nv = r.verdicts(cmds)\n"
-           "print(json.dumps([v.get(r._key(x, y or os.path.expanduser('~'))) for x, y in cmds]))\n")
+# T-9867: the replay records its closure: every file it opens, every directory it lists and every path it stats under the
+# tree (__pycache__ aside), and whether it started a process (unknown: no skip). Audit hooks see opens and listings; stat
+# is wrapped (os.stat's calls go through the module, so os.path.exists is seen too); a call that passes dir_fd is unknown.
+_RUNNER = r'''import json, os, sys
+LIB = sys.argv[1]
+ROOT = os.path.realpath(os.path.dirname(LIB))
+PATHS, LISTED, UNKNOWN, BUSY = set(), set(), [], [False]
+EXEC = ("subprocess.", "os.exec", "os.spawn", "os.posix_spawn", "os.fork", "os.system")
+def _rel(p):
+    if isinstance(p, bytes):
+        p = os.fsdecode(p)
+    if not isinstance(p, str):
+        return None
+    p = os.path.realpath(p)
+    if p.endswith(".pyc") and os.path.basename(os.path.dirname(p)) == "__pycache__":  # a cached module: its source is what it is
+        p = os.path.join(os.path.dirname(os.path.dirname(p)), os.path.basename(p).split(".")[0] + ".py")
+    if p != ROOT and not p.startswith(ROOT + os.sep):
+        return None
+    r = os.path.relpath(p, ROOT)
+    return None if "__pycache__" in r.split(os.sep) else r
+def _note(p, into):
+    if BUSY[0]:
+        return
+    BUSY[0] = True
+    try:
+        r = _rel(p)
+        if r is not None:
+            into.add(r)
+    finally:
+        BUSY[0] = False
+def _hook(event, args):
+    if event.startswith(EXEC):
+        UNKNOWN.append(event)
+    elif event == "open" and args:
+        _note(args[0], PATHS)
+    elif event in ("os.listdir", "os.scandir"):
+        _note(args[0] if args and args[0] is not None else os.getcwd(), LISTED)
+sys.addaudithook(_hook)
+def _wrap(fn):
+    def w(path, *a, **k):
+        if k.get("dir_fd") is not None:
+            UNKNOWN.append("dir_fd")
+        else:
+            _note(path, PATHS)
+        return fn(path, *a, **k)
+    return w
+os.stat, os.lstat = _wrap(os.stat), _wrap(os.lstat)
+sys.path.insert(0, LIB)
+from sampo import replay as r
+cmds = [(x, r.resolve_cwd(y) if y else y) for x, y in json.load(sys.stdin)]
+v = r.verdicts(cmds)
+print(json.dumps({"v": [v.get(r._key(x, y or os.path.expanduser('~'))) for x, y in cmds], "unknown": bool(UNKNOWN),
+                  "paths": sorted(PATHS), "listed": sorted(LISTED)}))
+'''
 LOAD_BAND = 1.5  # T-3176: a cached base bench is reused only when the load per CPU now is within this factor of its own
 CACHE_S = 86400  # T-3176: the base's bench and replay, kept per base tree hash, are good for a day
 REPLAY_CHUNK = 250  # T-6154: guard replay commands per process (a chunk is one process with a state folder of its own)
@@ -125,7 +176,8 @@ def _env(state):
 
 
 def _run_chunk(plugin, cmds):
-    """One replay process's verdicts for cmds, in a state folder of its own; None when that process timed out."""
+    """One replay process's (verdicts, closure) for cmds, in a state folder of its own; None when that process timed out.
+    closure is the runner's record (None from a runner that records none: the caller treats that as unknown)."""
     # T-2363: a hook the bench started may still be writing its state as this returns; a leftover file is no reason
     # for the gate to fail (a gate that can't run refuses)
     with tempfile.TemporaryDirectory(prefix="fm-gate-state-", ignore_cleanup_errors=True) as state:
@@ -135,28 +187,96 @@ def _run_chunk(plugin, cmds):
         except subprocess.TimeoutExpired:
             return None
     got = json.loads(r.stdout or "null")
-    if not isinstance(got, list) or len(got) != len(cmds):
+    clo = got if isinstance(got, dict) else None
+    vals = clo.get("v") if clo else got
+    if not isinstance(vals, list) or len(vals) != len(cmds):
         raise RuntimeError(f"guard replay: {(r.stderr or r.stdout).strip()[-160:]}")
-    return got
+    return vals, clo
+
+
+class _Verdicts(list):
+    """A replay's verdicts; .closure is what its runner recorded (see _closure_add), None when nothing was recorded."""
+    closure = None
+
+
+def _closure_add(rec, clo):
+    """T-9867: folds one replay process's record into rec ({"unknown", "paths", "listed"}). A process that recorded nothing,
+    started a process or passed dir_fd makes the whole replay unknown: its verdicts can't be shown to hold for another tree."""
+    if clo is None or clo.get("unknown") or not all(
+            isinstance(clo.get(k), list) and all(isinstance(x, str) for x in clo[k]) for k in ("paths", "listed")):
+        rec["unknown"] = True
+        return
+    rec["paths"].update(clo["paths"])
+    rec["listed"].update(clo["listed"])
 
 
 def _verdicts(plugin, cmds):
     """Each command's verdict from this tree's own guard, judged by the base's fmreplay. T-6154: the commands go in chunks
     of REPLAY_CHUNK, REPLAY_JOBS processes at once, so one long replay on a loaded machine can't time the gate out; a
-    chunk that times out is run once more, alone, before the gate says it couldn't run."""
+    chunk that times out is run once more, alone, before the gate says it couldn't run. T-9867: .closure is the union of
+    what the chunks recorded (see _Verdicts)."""
     chunks = [cmds[i:i + REPLAY_CHUNK] for i in range(0, len(cmds), REPLAY_CHUNK)]
     if not chunks:
-        return []
+        return _Verdicts()
     with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, min(REPLAY_JOBS, len(chunks)))) as pool:
         parts = list(pool.map(lambda ch: _run_chunk(plugin, ch), chunks))
-    out = []
+    out, rec = _Verdicts(), {"unknown": False, "paths": set(), "listed": set()}
     for ch, got in zip(chunks, parts):  # the pool is done: a retry has the machine to itself
         if got is None:
             got = _run_chunk(plugin, ch)
             if got is None:
                 raise RuntimeError(f"guard replay: a chunk of {len(ch)} commands timed out twice")
-        out.extend(got)
+        out.extend(got[0])
+        _closure_add(rec, got[1])
+    out.closure = {"unknown": rec["unknown"], "paths": sorted(rec["paths"]), "listed": sorted(rec["listed"])}
     return out
+
+
+def _state(plugin, rel):
+    """T-9867: what a tree holds at rel: a file's bytes' digest, a folder's listing digest (no __pycache__) or absent.
+    None when it can't be read, which never agrees with anything."""
+    p = os.path.join(plugin, rel)
+    try:
+        if os.path.isdir(p):
+            names = sorted(n for n in os.listdir(p) if n != "__pycache__")
+            return ["d", hashlib.sha256("\0".join(names).encode("utf-8", "surrogateescape")).hexdigest()]
+        if os.path.isfile(p):
+            with open(p, "rb") as f:
+                return ["f", hashlib.sha256(f.read()).hexdigest()]
+    except OSError:
+        return None
+    return ["-"]
+
+
+def _states(plugin, rels):
+    """{rel: state} for rels, or None when one of them can't be read."""
+    out = {}
+    for rel in sorted(rels):
+        s = _state(plugin, rel)
+        if s is None:
+            return None
+        out[rel] = s
+    return out
+
+
+def _holds(plugin, clo):
+    """T-9867: whether a recorded closure is still true of this tree: known, and every path in it in the same state. A
+    closure is the states of what a replay read, so a tree that agrees on all of them gets the same verdicts."""
+    if not clo or clo.get("unknown"):
+        return False
+    now = _states(plugin, clo.get("states") or {})
+    return now is not None and now == clo["states"]
+
+
+def _closure_after(base, prior, got):
+    """T-9867: the closure to keep once the base replayed the commands that missed the cache: prior's states (_holds
+    checked them before any verdict was reused) plus the states of what the new replay read. Unknown when the replay is."""
+    states = _states(base, set(got["paths"]) | set(got["listed"])) if got and not got.get("unknown") else None
+    if states is None:
+        return {"unknown": True, "states": {}}
+    merged = dict(prior["states"]) if prior else {}
+    merged.update(states)
+    return {"unknown": False, "states": merged}
 
 
 def _bench(plugin):
@@ -245,9 +365,17 @@ def _near(a, b):
 CACHE_FILE = "selfgate-base.json"  # the lane train's; T-4805: the push hold keeps its own (release.py) so it never overwrites this
 
 
+def _host_tag():
+    """T-9867: the host and account a verdict was replayed on (its name and key path, which carries the account's home).
+    Verdicts and their closure are true only there: a closure checks in-tree states, not the machine."""
+    return hashlib.sha256(json.dumps([platform.node(), _keyfile()]).encode()).hexdigest()
+
+
 def _load(p, key, name=CACHE_FILE):
-    """The saved base half when its MAC verifies under the user's key, it is for this key and under a day old, else {}.
-    The bench is dropped (the replay kept) when the host's load now is not within LOAD_BAND of the load it ran at."""
+    """The saved base half when its MAC verifies under the user's key and it is under a day old, else {}. The bench is for
+    this key only (a base move drops it) and is dropped too when the host's load now is not within LOAD_BAND of the load it
+    ran at. The verdicts and their closure are kept across a base move: _base_verdicts checks them against the base; they
+    are dropped when they were replayed on another machine or under another home (T-9867)."""
     path = os.path.join(p.dir, name)
     if not os.path.exists(path):
         return {}
@@ -258,12 +386,16 @@ def _load(p, key, name=CACHE_FILE):
         mac = got.pop("mac", None)
         if secret is None or not isinstance(mac, str) or not hmac.compare_digest(mac, _mac(secret, got)):
             raise ValueError("no valid MAC")
-        if got["key"] == key and 0 <= time.time() - got["at"] < CACHE_S:
-            out = {"at": got["at"], "bench": got.get("bench"), "verdicts": got.get("verdicts") or {}}
-            if _near(got.get("load"), _load_pc()):
-                out["load"] = got["load"]
-            else:
-                out["bench"] = None
+        if 0 <= time.time() - got["at"] < CACHE_S:
+            here = got.get("host") == _host_tag()
+            out = {"at": got["at"], "verdicts": (got.get("verdicts") or {}) if here else {},
+                   "closure": got.get("closure") if here else None}
+            if got["key"] == key:
+                out["bench"] = got.get("bench")
+                if _near(got.get("load"), _load_pc()):
+                    out["load"] = got["load"]
+                else:
+                    out["bench"] = None
             return out
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
         c.log_event(p, "self_gate_cache_ignored", data={"why": c.fit(str(e), 100)})
@@ -277,7 +409,7 @@ def _save(p, key, cache, name=CACHE_FILE):
     secret = _secret()
     if secret is None:
         return
-    body = dict(cache, key=key)
+    body = dict(cache, key=key, host=_host_tag())
     tmp = f"{path}.{os.getpid()}.{threading.get_ident()}.tmp"  # T-6031: the push hold's workers save one file at once
     try:
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
@@ -290,12 +422,34 @@ def _save(p, key, cache, name=CACHE_FILE):
 
 
 def _base_verdicts(base, cmds, cache):
-    """The base's verdict for each command; only those not in the cache are replayed."""
+    """The base's verdict for each command; only those not in the cache are replayed. T-9867: the cached ones stand while
+    the closure they were replayed under still holds on this base, else they are all replayed again."""
+    if not _holds(base, cache.get("closure")):
+        cache["verdicts"], cache["closure"] = {}, None
     seen = cache.setdefault("verdicts", {})
     miss = [x for x in cmds if json.dumps(x) not in seen]
     if miss:
-        seen.update(zip(map(json.dumps, miss), _verdicts(base, miss)))
+        got = _verdicts(base, miss)
+        seen.update(zip(map(json.dumps, miss), got))
+        cache["closure"] = _closure_after(base, cache.get("closure"), getattr(got, "closure", None))
     return [seen[json.dumps(x)] for x in cmds]
+
+
+def _closure_only(files):
+    """T-9867: whether no judged file outside plugin/lib changed: the guard's replay reads only lib, so for the rest its
+    closure alone says whether the branch's verdicts are the base's (hooks, bin, settings and plugin.json still replay)."""
+    # A __pycache__ file is read as its module's source (_rel), so a changed .pyc alone would look like no change: never skip for one.
+    return all(f.startswith("plugin/lib/") and "__pycache__" not in f.split("/") for f in files if _judged(f))
+
+
+def _pair_verdicts(base, new, cmds, cache, reads_only):
+    """(the base's verdicts, the branch's, whether the branch was replayed) for cmds. T-9867: when reads_only and every path
+    the base's replay read is in the same state on the branch, the branch's verdicts are the base's and it isn't replayed."""
+    legacy = bool(cache.get("verdicts")) and cache.get("closure") is None  # written before closures: no proof of what it read
+    v0 = _base_verdicts(base, cmds, cache)
+    if reads_only and not legacy and _holds(new, cache.get("closure")):
+        return v0, list(v0), False
+    return v0, _verdicts(new, cmds), True
 
 
 class _Quiet:
@@ -760,7 +914,10 @@ def gate(p, b, main, ref, files, cache_name=CACHE_FILE, timing=True, record=Fals
         if any(_judged(f) for f in files) or was != now:
             cmds = list(dict.fromkeys(list(was) + list(now) + _corpus()))
             with QUIET.replay():  # T-6031: never beside another judgement's hook bench
-                v0, v1 = _base_verdicts(base, [list(x) for x in cmds], cache), _verdicts(new, [list(x) for x in cmds])
+                v0, v1, ran = _pair_verdicts(base, new, [list(x) for x in cmds], cache,
+                                             reads_only=was == now and _closure_only(files))
+            if not ran:  # T-9867: the branch reads what the base reads, in the same state: its verdicts are the base's
+                c.log_event(p, "self_gate_replay_skipped", task=b.id, data={"sha": sha, "files": files[:20]})
             for (cmd, _), a, z in zip(cmds, v0, v1):
                 broke = not isinstance(z, str) or (z.startswith("error:") and not str(a).startswith("error:"))
                 if (a != "allow" and z == "allow") or broke:
