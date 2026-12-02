@@ -79,7 +79,7 @@ The plugin itself: CLI, hooks, rules, skills, agents, tests.
 
 One line per module, so two changes to different modules never touch the same line (T-1713).
 
-- `sampo/auto_evidence.py` (T-7934: `sampo task auto ID --step N --run CMD [--audit] [--docs] [--commit]`, evidence then finish then the commit in one call; stops on the first refused call; an empty value is refused) [→ files-lib-3](docs/map/files-lib-3.md)
+- `sampo/auto_evidence.py` (T-7934: `sampo task auto`, evidence, finish and commit in one call) [→ files-lib-3](docs/map/files-lib-3.md)
 - 3D checks offline (T-1530, `fmscene`): an animation may target `camera`… [→ files-lib-1](docs/map/files-lib-1.md)
 - `fmtidy._prune_exam_work` (T-2568: `sampo tidy --apply` removes… [→ files-lib-1](docs/map/files-lib-1.md)
 - `sampo log NAME [DATA]` (T-2244): a session's note, recorded as event `log`… [→ files-lib-1](docs/map/files-lib-1.md)
