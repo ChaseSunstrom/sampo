@@ -197,6 +197,12 @@ class PilotCase(ForemanTestCase):
 
 
 class LanePilot(PilotCase):
+    def setUp(self):  # T-9943: the lane's branch is the tip a pilot reads before its verb (lane_tip, T-6966): with none, run fails closed
+        super().setUp()
+        sha = subprocess.run(["git", "-C", self.repo, "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", f"Build it ({TID})"],
+                             check=True, capture_output=True, text=True).stdout.strip()
+        subprocess.run(["git", "-C", self.repo, "branch", f"foreman/{TID}", sha], check=True, capture_output=True)  # one commit past trunk, not merged
+
     # --- the trigger: the hook starts one pilot per return, builders only
 
     def setUp(self):
@@ -302,6 +308,18 @@ class LanePilot(PilotCase):
         self.assertEqual(self.meta("pilot_done_tip"), "c" * 40)
         self.assertEqual(self.meta("pilot_outcome"), "queued")
         self.assertEqual(self.meta("pilot_done_for"), RETURNED)
+
+    def test_a_return_whose_lane_tip_is_unreadable_fails_closed_with_no_verb_and_no_stamp(self):  # T-6966 fail-closed path
+        self.stub(out='{"tid": "T-0001", "outcome": "queued", "rounds": 1, "why": ""}')
+        self.background(on=False)
+        self.claim(os.getpid(), served=RETURNED)
+        with mock.patch.object(pilotsig, "lane_tip", return_value=""), \
+                mock.patch.object(pilotsig, "_verb", side_effect=AssertionError("the verb ran with no readable tip")):
+            res = pilotsig.run(self.p, TID)
+        self.assertEqual(res["outcome"], "unreadable")
+        self.assertIsNone(self.meta("pilot_done_for"), "an unreadable tip stamped the return")
+        self.assertIsNone(self.meta("pilot_done_tip"))
+        self.assertIsNone(self.claimed(), "the claim was not released for the next tick to retry")
 
     def test_the_pilot_log_is_rotated_past_its_cap(self):  # review 6
         log = os.path.join(self.p.dir, "pilot.log")
