@@ -684,3 +684,21 @@ class Link(Ledger):
         with open(path, "a", encoding="utf-8") as f:
             f.write(self.capture_line(at(cn.LINK_S + 600), "sess-1", "T-9002") + "\n")
         self.assertEqual(cn.fold(self.p)[0]["tasks"], [])
+
+
+class Tick(Ledger):
+    def test_TickSeesSayingWithoutRowChange(self):
+        """T-6298: a saying booked while a pass is acting is not hidden by that pass's own stamp of the ledgers: the
+        next tick sees the book changed since the pass began, and acts on the saying."""
+        concern = "the work reaches GitHub"
+        self.book("u1", "why isn't it pushed", stamp(100), concern=concern)
+        self.book("u2", "it still isn't pushed", stamp(50), concern=concern, repeat_of="why isn't it pushed")
+
+        def act_and_book(p, briefs=None):
+            self.book("u3", "still not pushed", stamp(2), concern=concern, repeat_of="it still isn't pushed")
+            return []
+
+        with mock.patch.object(cn, "act", side_effect=act_and_book):
+            cn.tick(self.p)
+        got = cn.tick(self.p)
+        self.assertEqual([x["trigger"] for x in got["repeats"]], ["said"])

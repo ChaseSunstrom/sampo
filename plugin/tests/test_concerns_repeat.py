@@ -507,3 +507,137 @@ class Roll(Repeat):
         with mock.patch.object(cn, "roll") as roll:
             cn.tick(self.p)
         roll.assert_called_once()
+
+
+class Criteria(Repeat):
+    """T-6833: the repeat pass acts on every kind of repeat, once per saying, and files its own task."""
+
+    def say_three(self, cid_text="why isn't it pushed", hours=(100, 50, 2)):
+        self.book("u1", cid_text, stamp(hours[0]))
+        self.book("u2", "it still isn't pushed", stamp(hours[1]), repeat_of=cid_text)
+        self.book("u3", "still not pushed", stamp(hours[2]), repeat_of="it still isn't pushed")
+        return cn.concern_id("sess-1", "u1")
+
+    def test_UnlinkedConcernActed(self):
+        """T-5975: a concern said three times in a week with no linked task gets one linked FIX from the repeat pass,
+        not a fold into another task."""
+        cid = self.say_three()
+        self.assertEqual([(x["id"], x["trigger"]) for x in cn.repeated(self.p)], [(cid, "said")])
+        done = cn.act(self.p)
+        self.assertEqual([x["action"] for x in done], ["captured"])
+        b = self.brief(done[0]["task"])
+        self.assertEqual(b.type, "FIX")
+        self.assertIn(cid, b.section("Raw request"), "named by its id, so the ledger links it")
+        self.assertIn(done[0]["task"], next(x for x in cn.fold(self.p) if x["id"] == cid)["tasks"])
+        self.assertEqual(cn.act(self.p), [], "once per saying")
+        self.assertEqual(cn.repeated(self.p), [])
+
+    def test_UnlinkedConcernTwiceIsNotActed(self):
+        """Said twice in a week with no linked task is not yet a repeat the pass acts on."""
+        self.book("u1", "why isn't it pushed", stamp(3))
+        self.book("u2", "it still isn't pushed", stamp(1), repeat_of="why isn't it pushed")
+        self.assertEqual(cn.repeated(self.p), [])
+        self.assertEqual(cn.act(self.p), [])
+
+    def test_OpenTaskRepeatRaised(self):
+        """T-5976: a concern said again while its linked task is open is raised on that task, recorded as a repeat
+        event, once per saying."""
+        self.book("u1", "why isn't it pushed", stamp(3))
+        cid = cn.concern_id("sess-1", "u1")
+        tid = self.linked_task(cid)
+        b = self.brief(tid)
+        b.meta["created"] = stamp(2)
+        c.save_brief(self.p, b)
+        self.book("u2", "it still isn't pushed", stamp(1), repeat_of="why isn't it pushed")
+        self.assertEqual([(x["id"], x["trigger"], x["task"]) for x in cn.repeated(self.p)], [(cid, "open", tid)])
+        done = cn.act(self.p)
+        self.assertEqual([(x["action"], x["task"]) for x in done], [("raised", tid)])
+        b = self.brief(tid)
+        self.assertNotIn(b.status, c.CLOSED, "the open task stays open")
+        self.assertIn("reported again on", b.section("Log"))
+        self.assertIsNotNone(self.surface_step(b))
+        reps = [e for e in cn._events(self.p) if e["event"] == "repeat"]
+        self.assertEqual([(e["concern"], e["task"], e["action"]) for e in reps], [(cid, tid, "raised")])
+        self.assertEqual(cn.act(self.p), [], "once per saying")
+        self.book("u3", "still not pushed", stamp(0.5), repeat_of="it still isn't pushed")
+        self.assertEqual([x["action"] for x in cn.act(self.p)], ["raised"], "the next saying is raised again")
+
+    def test_OpenTaskRepeatKeepsItsCurrentStep(self):
+        """T-6833 review: a repeat raised on an open task leaves its in-progress current step as it is."""
+        self.book("u1", "why isn't it pushed", stamp(3))
+        cid = cn.concern_id("sess-1", "u1")
+        tid = self.linked_task(cid)
+        b = self.brief(tid)
+        b.meta["created"] = stamp(2)
+        b.set_current(b.add_step("write the push fix"))
+        c.save_brief(self.p, b)
+        self.book("u2", "it still isn't pushed", stamp(1), repeat_of="why isn't it pushed")
+        self.assertEqual([x["action"] for x in cn.act(self.p)], ["raised"])
+        self.assertEqual(self.brief(tid).current_step().text, "write the push fix")
+
+    def test_OpenTaskSayingBeforeItWasOpenIsNoRepeat(self):
+        """A saying that came before the open task existed is not said again while it is open."""
+        self.book("u1", "why isn't it pushed", stamp(3))
+        self.book("u2", "it still isn't pushed", stamp(2), repeat_of="why isn't it pushed")
+        cid = cn.concern_id("sess-1", "u1")
+        tid = self.linked_task(cid)  # created now, after both sayings
+        self.assertEqual(cn.repeated(self.p), [])
+        self.assertEqual(cn.act(self.p), [])
+        self.assertNotIn(self.brief(tid).status, c.CLOSED)
+
+    def test_OlderCloseCapturesFix(self):
+        """T-6170: a repeat whose linked task closed more than REPEAT_DAYS ago captures a linked FIX, as act() does,
+        and the old task is not reopened."""
+        cid = cn.concern_id("sess-1", "u1")
+        old = self.linked_task(cid, closed_hours_ago=24 * 10)
+        self.chain(first_h=24 * 12, again_h=1)
+        done = cn.act(self.p)
+        self.assertEqual([x["action"] for x in done], ["captured"])
+        self.assertEqual(self.brief(old).status, "done", "the old close is not reopened")
+        self.assertNotEqual(done[0]["task"], old)
+        self.assertEqual(cn.act(self.p), [])
+
+    def test_FailedActRetried(self):
+        """T-6402: a repeat whose act() capture fails is not written as handled, so the next pass acts on it again."""
+        cid = self.say_three()
+        with mock.patch.object(cn, "_capture", side_effect=OSError("capture refused")):
+            cn.safe_tick(self.p)
+        self.assertEqual([e for e in cn._events(self.p) if e["event"] == "repeat"], [], "not written as handled")
+        got = cn.safe_tick(self.p)
+        self.assertEqual([(x["id"], x["action"]) for x in got["repeats"]], [(cid, "captured")])
+
+    def test_SaidOftenIgnoresUnparseableStamp(self):
+        """T-6833 review: a saying with an unparseable `at` is not a repeat and does not raise inside act()."""
+        self.assertFalse(cn._said_often({"said_at": ["2026-02-30T00:00:00Z", stamp(50), stamp(2)]}))
+
+    def test_RepeatFilesOwnTaskPastOpenRule(self):
+        """T-6833 review: new=True files its own brief even when an open auto rule with the same title is open."""
+        from sampo import eco
+        first, _ = eco.capture_once(self.p, "the push (T-1234)", "FIX", "discovered", new=True)
+        second, new = eco.capture_once(self.p, "the push (T-1235)", "FIX", "discovered", new=True)
+        self.assertTrue(new)
+        self.assertNotEqual(first.id, second.id)
+
+    def test_RepeatMutedTriggerFilesWhenNew(self):
+        """T-6833 review: a muted trigger does not fold a new=True repeat into another concern's capture; it files its own."""
+        from sampo import eco, triggers
+        held, _ = eco.capture_once(self.p, "an open discovered thing", "FIX", "discovered", trigger="said")
+        with mock.patch.object(triggers, "row", return_value={"route": "muted", "budget": 1, "burst": 0}):
+            b, new = eco.capture_once(self.p, "the push", "FIX", "discovered", trigger="said", new=True)
+        self.assertNotEqual(b.id, held.id)
+        self.assertTrue(new)
+        self.assertNotIn("fired again", self.brief(held.id).section("Log"))
+
+    def test_RepeatFilesOwnTask(self):
+        """T-6586: a repeat captured by act() files its own task (the --new path), and does not fold into another
+        open task's follow-ups when the trigger is past its allowance."""
+        from sampo import eco, triggers
+        other = eco.capture_once(self.p, "an open discovered thing", "FIX", "discovered", trigger="discovered")[0]
+        r = {"id": "K-ABC123", "text": "the push", "surface": "the push", "said": 3, "trigger": "said",
+             "when": stamp(2), "closed_at": None, "refuted": None}
+        with mock.patch.object(triggers, "row", return_value={"route": "inbox", "budget": 1, "burst": 0}), \
+                mock.patch.object(triggers, "over_budget", return_value="daily allowance spent"):
+            b, action = cn._capture(self.p, r)
+        self.assertEqual(action, "captured")
+        self.assertNotEqual(b.id, other.id)
+        self.assertNotIn("fired again", self.brief(other.id).section("Log"))

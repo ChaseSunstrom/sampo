@@ -51,6 +51,7 @@ PLAN_MAX = 200 * 1024  # a plan document is read this far, at most, on the hook 
 PLAN_TAIL = 256 * 1024  # the steer book's tail that note_plans reads for the plan documents its messages name
 TEXT_N = 400       # an answer or a proof is kept to this many characters
 REPEAT_DAYS = 7    # a close this recent is reopened; an older one is left closed and a linked FIX is captured
+UNLINKED_N = 3     # T-5975: a concern said this many times within REPEAT_DAYS with no task linked gets a linked FIX
 REMEASURE_S = 86400  # a shown number is read again once, this long after it was shown
 WORSE_PCT = 10     # a re-read number is worse when it moved this far (of the shown value) the wrong way
 SURFACE_STEP = "Look at the real surface first"
@@ -1235,12 +1236,13 @@ def remeasure(p):
 def repeated(p, briefs=None):
     """The concerns reported again that nobody has acted on yet: [{id, text, surface, said, trigger, when, task,
     closed_at, refuted}]. trigger: "remeasure" (its shown number got worse), "closed" (said again after its linked task
-    closed; task is that task) or "proof" (said again after a proof was shown; refuted is that proof). Nothing for a
-    concern whose linked task is still open (the work is under way) or that was acted on at or after the report (a repeat
-    event's since). Meaning is fold's: a message is the same concern when the meter said so."""
+    closed; task is that task), "open" (said again after its linked task was opened, while it is still open; task is
+    that task, T-5976), "said" (said UNLINKED_N times within REPEAT_DAYS with no task linked; T-5975) or "proof" (said
+    again after a proof was shown; refuted is that proof). Nothing for a concern that was acted on at or after the
+    report (a repeat event's since). Meaning is fold's: a message is the same concern when the meter said so."""
     bs = list(c.load_briefs(p) if briefs is None else briefs)
     by_id = {b.id: b for b in bs}
-    xs = [x for x in fold(p, bs) if x["tasks"] or x["refuted"]]
+    xs = [x for x in fold(p, bs) if x["tasks"] or x["refuted"] or len(x["said_at"]) >= UNLINKED_N]
     if not xs:
         return []
     done_at = {}
@@ -1254,23 +1256,41 @@ def repeated(p, briefs=None):
     out = []
     for x in xs:
         linked = [by_id[t] for t in x["tasks"] if t in by_id]
-        if any(b.status not in c.CLOSED for b in linked):
-            continue
-        closed = [(done_at[b.id], b) for b in linked if b.status == "done" and done_at.get(b.id)]
-        closed_at, task = max(closed, key=lambda z: z[0]) if closed else (None, None)
-        if x["refuted_by"] == "remeasure":
-            kind, when = "remeasure", x["refuted_at"]
-        elif task is not None and any(a > closed_at for a in x["said_at"]) and any(a <= closed_at for a in x["said_at"]):
-            kind, when = "closed", x["last_said"]
-        elif x["refuted_by"] == "said":
-            kind, when = "proof", x["refuted_at"]
+        opened = [b for b in linked if b.status not in c.CLOSED]
+        if opened:  # T-5976: said again after its open task was opened: raised on that task, the work is under way
+            task = max(opened, key=lambda b: str(b.meta.get("created") or ""))
+            created = str(task.meta.get("created") or "")
+            if len(x["said_at"]) < 2 or not any(a > created for a in x["said_at"]):
+                continue
+            kind, when, closed_at = "open", x["last_said"], None
         else:
-            continue
+            closed = [(done_at[b.id], b) for b in linked if b.status == "done" and done_at.get(b.id)]
+            closed_at, task = max(closed, key=lambda z: z[0]) if closed else (None, None)
+            if x["refuted_by"] == "remeasure":
+                kind, when = "remeasure", x["refuted_at"]
+            elif task is not None and any(a > closed_at for a in x["said_at"]) and any(
+                    a <= closed_at for a in x["said_at"]):
+                kind, when = "closed", x["last_said"]
+            elif x["refuted_by"] == "said":
+                kind, when = "proof", x["refuted_at"]
+            elif not linked and x["state"] == "open" and _said_often(x):  # T-5975: said again and again, no task
+                kind, when = "said", x["last_said"]
+            else:
+                continue
         if when > handled.get(x["id"], ""):
             out.append({"id": x["id"], "text": x["text"], "surface": x["surface"], "said": x["said"], "trigger": kind,
                         "when": when, "task": task.id if task else None, "closed_at": closed_at,
                         "refuted": x["refuted"]})
     return out
+
+
+def _said_often(x):
+    """T-5975: the last UNLINKED_N sayings of a concern all fall within REPEAT_DAYS of each other."""
+    said = sorted(x["said_at"])
+    if len(said) < UNLINKED_N:
+        return False
+    last, first = _epoch(said[-1]), _epoch(said[-UNLINKED_N])
+    return last is not None and first is not None and last - first <= REPEAT_DAYS * 86400
 
 
 def _step_text(p, r):
@@ -1317,18 +1337,31 @@ def _reopen(p, b, r):
     c.save_brief(p, b)
 
 
+def _raise(p, b, r):
+    """T-5976: said again while its task is open: the log says so and the surface step is current (kept, or added once);
+    the task's status is not touched, the work is under way."""
+    said = c.fit(c.plain(" ".join(str(r["text"]).split())), 100)
+    b.append_log(f"reported again on {r['when']} ({r['id']}, said {r['said']}x: {said}) while open; the work goes on")
+    if _norm(r["surface"]) not in EXEMPT and not any(s.text.startswith(SURFACE_STEP) and r["id"] in s.text and not s.done
+                                                     for s in b.steps()):
+        b.add_step(_step_text(p, r))  # T-6833: add_step makes it current only when no open step is; never steals the current one
+    c.save_brief(p, b)
+
+
 def _capture(p, r):
     """(brief, action): a FIX linked to the concern by its id, with the surface step; a FIX this concern already has
     (found by that id, even closed or archived) is reopened or left, not filed again."""
     from sampo import eco
     said = c.fit(c.plain(" ".join(str(r["text"]).split())), 100)
     why = {"remeasure": "its shown number got worse when read again", "proof": "said again after its proof was shown",
-           "closed": "said again after its linked task closed"}[r["trigger"]]
+           "closed": "said again after its linked task closed",
+           "said": f"said again and again within {REPEAT_DAYS} days with no task linked"}[r["trigger"]]
     refuted = c.plain(" ".join(str(r["refuted"] or "").split()))  # T-4663: a proof is the CLI's text: no newline, no control
     text = (f"{said} ({r['id']}, said {r['said']}x)\nCONTEXT: {r['id']} reported again on {r['when']}: {why}; the earlier "
             f"cause was wrong or incomplete" + (f"; the proof {refuted} is refuted" if refuted else "")
             + (f"; the close was {r['closed_at']}" if r["closed_at"] else ""))
-    b, new = eco.capture_once(p, text, "FIX", "discovered", key=f"CONTEXT: {r['id']} reported again")
+    # T-6586: the pass's own filing: --new, so a trigger past its allowance or an open rule never folds it elsewhere
+    b, new = eco.capture_once(p, text, "FIX", "discovered", key=f"CONTEXT: {r['id']} reported again", new=True)
     if new:
         if _norm(r["surface"]) not in EXEMPT:
             b.set_current(b.add_step(_step_text(p, r)))
@@ -1350,7 +1383,10 @@ def act(p, briefs=None):
     for r in repeated(p, bs):
         b = by_id.get(r["task"]) if r["task"] else None
         age = c.clock().timestamp() - (_epoch(r["closed_at"]) or 0) if r["closed_at"] else None
-        if b is not None and age is not None and age <= REPEAT_DAYS * 86400:
+        if r["trigger"] == "open" and b is not None:
+            _raise(p, b, r)
+            action = "raised"
+        elif b is not None and age is not None and age <= REPEAT_DAYS * 86400:
             _reopen(p, b, r)
             action = "reopened"
         else:
@@ -1400,8 +1436,13 @@ def tick(p):
             last = None
         if _sig(p) == last:
             return out
+        before = _sig(p)
         out["repeats"] = act(p)
-        c.write_atomic(path, json.dumps(_sig(p)))
+        after = _sig(p)
+        # T-6298: a saying booked while the pass acted is not its own write: the stamp keeps the steer book as it was
+        # before the pass, so the next tick reads that saying (only the concerns ledger the pass wrote is absorbed)
+        stamp = [before[0], after[1]] if after[0] != before[0] else after
+        c.write_atomic(path, json.dumps(stamp))
         return out
     finally:
         os.close(fd)

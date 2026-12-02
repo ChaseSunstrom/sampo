@@ -35,13 +35,15 @@ def join_rule(p, b, title, text):
     return b
 
 
-def capture_once(p, text, type_, source, key=None, trigger=None, bound=None, trial_key=None, open_only=False):
+def capture_once(p, text, type_, source, key=None, trigger=None, bound=None, trial_key=None, open_only=False, new=False):
     """(brief, new): text captured into p's inbox, unless an open brief has its title (or, with key, any brief's raw
     request holds key) — a sweep, adopt or canary run twice asks once. open_only: a closed brief holding key does not
     count, so a key that comes back after its task closed files a new one. The key must end at a non-word character
     ("lane stuck: T-742" is not "lane stuck: T-7420"). trigger (default: source) names what fired it;
     one whose recent closed captures were mostly dropped files at low priority (T-2276, fm triggers). bound: the task
-    this one follows, kept on the capture event as from (T-2349)."""
+    this one follows, kept on the capture event as from (T-2349).
+    new: T-6833: the caller's own filing (a repeat the concerns pass acts on): no join to an open rule, nor to the
+    trigger's open capture past its allowance (a muted trigger still joins); a key still finds that concern's own FIX."""
     from sampo import cli
     trigger = trigger or source
     title = cli._title(text)
@@ -70,11 +72,12 @@ def capture_once(p, text, type_, source, key=None, trigger=None, bound=None, tri
             if (line.search(b.section("Raw request")) and (not open_only or b.status not in c.CLOSED)) if key else (
                     b.status not in c.CLOSED and b.title == title):
                 return b, False
-        if (j := open_rule(p, title, source)):  # T-3517: a repeat of an open auto-captured rule joins it
+        if not new and (j := open_rule(p, title, source)):  # T-3517: a repeat of an open auto-captured rule joins it
             return join_rule(p, j, title, text), False
-        if held:  # T-2355: the firing joins the trigger's newest open capture instead of filing another; a muted
-            # trigger joins its newest capture even when closed, so a mute files nothing after its first
-            muted = row["route"] == "muted"
+        muted = bool(row) and row["route"] == "muted"
+        if held and not new:  # T-2355: the firing joins the trigger's newest open capture instead of filing
+            # another; a muted trigger joins its newest capture even when closed, so a mute files nothing after its first
+            # (T-6833: new skips every such join, mute included: a concern's own repeat never folds into another task's brief)
             same = sorted((x for x in c.load_briefs(p) if x.meta.get("trigger") == trigger
                            and (muted or x.status not in c.CLOSED)),
                           key=lambda x: (x.status not in c.CLOSED, str(x.meta.get("created") or "")))
