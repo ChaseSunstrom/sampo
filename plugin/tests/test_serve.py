@@ -3910,3 +3910,85 @@ class HeldStartWaits(ReexecCase):  # T-9797 AC2: a fresh start whose lane a pilo
             time.sleep(1)
         self.assertEqual(len([ln for ln in self.events() if ln.startswith("start ")]), 1,
                          "once the hold is gone the task starts exactly once")
+
+
+class MaxCapRaise(ReexecCase):  # T-9715: a pool held to zero by --max says so once; a live run's --max is raised, never shrunk
+    def live_runner(self, finished, live, cap):
+        """A stand-in live runner: a process that holds the project's run lock and writes its run state the way a pool
+        does (its own pid, its cap and its counts). Returns the process."""
+        from sampo import core as c
+        from sampo import serve
+        p = c.find_project(self.repo)
+        code = ("import fcntl, sys, time\n"
+                "f = open(sys.argv[1], 'w')\nfcntl.flock(f, fcntl.LOCK_EX)\nprint('ready', flush=True)\ntime.sleep(120)\n")
+        proc = subprocess.Popen([sys.executable, "-c", code, os.path.join(p.dir, "run.lock")], stdout=subprocess.PIPE,
+                                text=True)
+        self.addCleanup(proc.kill)
+        self.assertEqual(proc.stdout.readline().strip(), "ready")
+        with open(os.path.join(p.dir, serve.RUN_STATE), "w") as f:
+            json.dump({"pid": proc.pid, "cap": cap, "finished": finished, "live": live}, f)
+        return proc
+
+    def test_a_pool_held_to_zero_by_max_names_it_once(self):
+        for i in (1, 2, 3):
+            self.task(f"task {i}", f"work-T-000{i}.txt")
+        finished, out = self.pool(self.merging(secs=0), n=2, left=1)  # --max 1: one task, two more runnable wait
+        self.assertEqual(finished, 1)
+        line = [x for x in out.splitlines() if "--max 1 reached" in x]
+        self.assertEqual(len(line), 1, out)
+        self.assertIn("2 runnable wait", line[0])
+        self.assertIn("fm run --max", line[0], "the line says how to raise it")
+
+    def test_a_raise_made_while_the_pool_runs_is_read_at_its_next_tick(self):
+        from sampo import core as c
+        for i in (1, 2, 3):
+            self.task(f"task {i}", f"work-T-000{i}.txt")
+        p = c.find_project(self.repo)
+        merge = self.merging(secs=0)
+
+        def raise_then_merge(p_, tid, path, timing=None):  # the first merge lands the raise: --max 1 becomes --max 3
+            c.update_meta(p_, run_cap={"pid": os.getpid(), "start": c.proc_ticks(os.getpid()), "max": 3})
+            return merge(p_, tid, path, timing)
+
+        finished, out = self.pool(raise_then_merge, n=2, left=1)
+        self.assertEqual(finished, 3, "the live pool took the raised cap at its next tick and started the rest")
+
+    def test_the_cap_a_run_holds_is_its_own_or_a_raise_for_its_own_pid(self):
+        import contextlib
+        from sampo import core as c
+        from sampo import serve
+        p = c.find_project(self.repo)
+        self.assertEqual(serve._run_cap(p, 2), 2)
+        c.update_meta(p, run_cap={"pid": os.getpid(), "start": c.proc_ticks(os.getpid()), "max": 4})
+        self.assertEqual(serve._run_cap(p, 2), 4, "a raise for this pid is the cap; a re-exec keeps the same pid")
+        self.assertEqual(serve._run_cap(p, 6), 6, "a raise never lowers a run's own --max")
+        c.update_meta(p, run_cap={"pid": os.getpid() + 1, "start": c.proc_ticks(os.getpid()), "max": 9})
+        self.assertEqual(serve._run_cap(p, 2), 2, "a raise for another run's pid is not this run's cap")
+        c.update_meta(p, run_cap={"pid": os.getpid(), "start": c.proc_ticks(os.getpid()) + 1, "max": 9})
+        self.assertEqual(serve._run_cap(p, 2), 2, "a stale raise whose pid was reused (another start time) is not this run's cap")
+
+    def test_fm_run_max_raises_a_live_runs_cap_and_exits_zero(self):
+        from sampo import core as c
+        from sampo import serve
+        proc = self.live_runner(finished=1, live=1, cap=2)
+        r = self.fm("run", "--max", "4", check=False, env=self.env())
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("from 2 to 4", r.stdout + r.stderr)
+        p = c.find_project(self.repo)
+        self.assertEqual(c.read_meta(p).get("run_cap"), {"pid": proc.pid, "start": c.proc_ticks(proc.pid), "max": 4})
+        self.assertEqual(serve._run_cap(p, 2), 2, "this test process is not the live run: its cap is its own")
+
+    def test_a_cap_below_the_live_finished_plus_live_is_refused_with_the_numbers(self):
+        from sampo import core as c
+        self.live_runner(finished=3, live=2, cap=5)
+        r = self.fm("run", "--max", "4", check=False, env=self.env())
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("finished 3", r.stdout + r.stderr)
+        self.assertIn("running 2", r.stdout + r.stderr)
+        self.assertNotIn("run_cap", c.read_meta(c.find_project(self.repo)), "a refused raise writes nothing")
+
+    def test_a_run_without_an_explicit_max_keeps_the_refusal_it_had(self):
+        self.live_runner(finished=1, live=1, cap=2)
+        r = self.fm("run", check=False, env=self.env())
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("another fm run is already working", r.stdout + r.stderr)

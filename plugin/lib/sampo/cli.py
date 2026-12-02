@@ -14328,7 +14328,7 @@ def _build_parser(only=None):
     s.add_argument("--service", choices=["on", "off", "status"], metavar="on|off|status",  # a value, as watch's: no bare on
                    help="the queue as an enabled systemd user unit with these options: it comes back after a reboot "
                         "and restarts on a failure; one per project (T-7051)")
-    s.add_argument("--max", type=int, default=10, help="tasks to finish before stopping")
+    s.add_argument("--max", type=int, default=None, help="tasks to finish before stopping (default 10); on a live run it raises that run's cap")
     s.add_argument("--parallel", type=int, default=1, help="independent S/M tasks with disjoint scopes at once, each in "
                                                            "its own lane, a rolling pool merged back when gated and clean (max 3, or "
                                                            "sampo lane max N up to 100)")

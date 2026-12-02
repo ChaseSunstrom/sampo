@@ -38,6 +38,7 @@
 - The queue runner no longer crashes its pool pick when a parked or kept task's brief vanishes at the lane escalation; the other kept lanes still resume (T-9311).
 - Batch T-6705: a paused machine stops sampo lane land before its base gate, with a line saying the pause stops the gates; a refused close is remembered outside a git checkout; the Stop drive names the next queued task while only a subagent or background job is in flight; a short lane accept --audit logs its gate event; the ancestor exit codes are checked (T-3962, T-4195, T-4352, T-4522, T-6416, T-6439, T-6482, T-6486, T-6705).
 - A finished lane whose builder never returned now gets its lane pilot started, and a pilot exception at an unchanged tip is asked again after a cooldown, up to three tries (T-6966).
+- sampo run --max N raises a live run's cap; a runner near its cap fills its free slots and says when runnable work waits (T-9715).
 - CLEAN: close the package.json read in map.py with a with block (T-9632).
 - Tests: the two AfterSession andon-note tests expect the T-9061 close refusal (outcome exception, reason names ANDON.md) instead of accepted; the gate is unchanged (T-9313).
 - a lane the lane list calls DORMANT is recovered without TaskStop; one dormant predicate drives the label, stop_causes and recover; a file edited in the lane counts as work (T-9619).

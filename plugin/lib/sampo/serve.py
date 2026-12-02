@@ -854,6 +854,72 @@ def _pool_cap(p):
     return slanes.builders_cap(p) if c.read_meta(p).get("builders") else PARALLEL_MAX
 
 
+RUN_STATE = "run.state.json"  # T-9715: the live run's pid, cap and counts, written at each tick: `fm run --max N` reads them
+RUN_MAX_DEFAULT = 10  # T-9715: --max when none is typed (tasks to finish before stopping)
+
+
+def _run_cap(p, own):
+    """T-9715: the run's --max as its process holds it: its own, or a raise `fm run --max N` wrote to meta for this pid.
+    A re-exec keeps the pid and the start time, so a raise holds across it; a reused pid has a new start time, so a stale
+    raise (its run gone) never applies to another run. A raise never lowers the run's own --max."""
+    raised = c.read_meta(p).get("run_cap") or {}
+    if raised.get("pid") == os.getpid() and raised.get("start") == c.proc_ticks(os.getpid()) \
+            and isinstance(raised.get("max"), int):
+        return max(own, raised["max"])
+    return own
+
+
+def _publish_run(p, cap, finished, live):
+    """T-9715: the live run's state for a raise: its pid, its cap, the tasks it finished and the lanes and merges it holds.
+    Atomic, not fsynced: a crash leaves the last one, and a raise counts it only while its pid is alive."""
+    c.write_atomic(os.path.join(p.dir, RUN_STATE), json.dumps({"pid": os.getpid(), "cap": cap, "finished": finished,
+                                                               "live": live}), durable=False)
+
+
+def _run_state(p):
+    """T-9715: the live run's state (publish_run's record), or None when there is none or it is not readable."""
+    try:
+        with open(os.path.join(p.dir, RUN_STATE), encoding="utf-8") as f:
+            st = json.load(f)
+    except (OSError, ValueError):
+        return None
+    keys = ("pid", "cap", "finished", "live")
+    if not isinstance(st, dict) or not all(isinstance(st.get(k), int) for k in keys):
+        return None
+    try:
+        os.kill(st["pid"], 0)  # a live run's pid; a dead one's state is no run
+    except PermissionError:
+        pass
+    except OSError:
+        return None
+    return st
+
+
+def _raise_live_cap(p, new):
+    """T-9715: `fm run --max N` while a live run holds the project's run lock raises that run's cap; its pool takes it at
+    the next tick. Refused with the numbers when N is below the run's finished plus running count: a live run is never
+    shrunk. Returns the line to print, or None when no live run reports its state (the lock refusal stands)."""
+    from sampo import cli
+    st = _run_state(p)
+    if st is None:
+        return None
+    committed = st["finished"] + st["live"]
+    if new < committed:
+        raise cli.UsageError(f"--max {new} is below the live run's count: finished {st['finished']} + running {st['live']} "
+                             f"= {committed}; a live run is never shrunk (--max {committed} or more raises it)")
+    if new <= st["cap"]:
+        return f"fm run: the live run keeps --max {st['cap']} (pid {st['pid']}); --max {new} does not raise it"
+    c.update_meta(p, run_cap={"pid": st["pid"], "start": c.proc_ticks(st["pid"]), "max": new})  # ponytail: identity = pid + start time, stale records go inert, not cleared
+    return (f"fm run: raised the live run's --max from {st['cap']} to {new} (pid {st['pid']}); "
+            "its pool takes it at the next tick")
+
+
+def _runnable_waiting(p, skip, running):
+    """T-9715: the queued tasks a --max cap keeps from the free slots: open, not skipped, not running."""
+    busy = {b.id for b in running} | set(skip)
+    return sum(1 for b in c.order_queue(c.load_briefs(p))[0] if b.id not in busy)
+
+
 def _wide(p, b):
     """T-6412: a task whose scope names a big folder: its footprint overlaps nearly every other task's."""
     def big(lit):
@@ -2490,7 +2556,10 @@ def _run_pool(p, args, models, log, skip, told, fit, n, left, fails=0):
             land_later(b, m["path"])
     pin0 = _pin_sha()  # T-7360: a control pin that moves while this run goes on is a reason to re-exec too
     retry_at = 0.0  # T-7360: a refused re-exec is asked again after CODE_CHECK_S, not every wake
-    base = getattr(args, "max", left) - left  # the tasks this run's earlier images finished: a handoff carries the total
+    own = getattr(args, "max", left)
+    base = own - left  # the tasks this run's earlier images finished: a handoff carries the total
+    published = None  # T-9715: the run state last written for `fm run --max` (cap, finished, running)
+    said = None  # T-9715: the capped-room line last printed: (cap, runnable waiting)
     # lanes earlier runs kept with work go first; after a re-exec, never one already live or resumed (T-7360)
     for b, path in _kept_lanes(p, set(skip) | resumed | {lb.id for lb, *_ in live.values()}):
         resumes.append((_mark_resume(p, b.id, path), path))
@@ -2509,7 +2578,19 @@ def _run_pool(p, args, models, log, skip, told, fit, n, left, fails=0):
                 to_merge.clear()
             running = [b for b, *_ in live.values()] + list(merging.values())  # a lane waiting to merge still holds its files
             # the carried merges count toward --max: they land in this image or the next, so no new lane takes their place
-            room = min(n - len(live), left - finished - len(live) - len(merging) - len(to_merge))
+            cap = _run_cap(p, own)  # T-9715: a raise of --max made since the last tick is read here, not at the pool's start
+            cap_room = cap - base - finished - len(live) - len(merging) - len(to_merge)  # --max's room, all of it
+            room = min(n - len(live), cap_room)
+            state = (cap, base + finished, len(live) + len(merging) + len(to_merge))
+            if state != published:
+                _publish_run(p, *state)
+                published = state
+            if cap_room <= 0 and n > len(live) and not draining:  # T-9715: --max holds the free slots empty: say so, once
+                waiting = _runnable_waiting(p, skip, running)
+                if waiting and (cap, waiting) != said:
+                    said = (cap, waiting)
+                    print(f"fm run: --max {cap} reached, {waiting} runnable wait, {n - len(live)} slot(s) free: raise it "
+                          f"with `fm run --max N` while this run is live", flush=True)
             deferred = False
             if (room > 0 and len(merging) < slanes.UNMERGED_MAX  # back-pressure: the merges are the narrow part
                     and not limited and fails < FAILS_MAX and not c.panicked() and not draining):  # no new lane while draining
@@ -2644,7 +2725,7 @@ def _run_pool(p, args, models, log, skip, told, fit, n, left, fails=0):
             t_w, live_n = time.monotonic(), len(live)
             # T-7190: with a slot free, pick again every REPICK_S: a land, a closed dependency or an expired planning
             # gap frees work that no lane exit announces (before, a free slot slept until a lane ended)
-            free_now = not draining and min(n - len(live), left - finished - len(live) - len(merging) - len(to_merge)) > 0
+            free_now = not draining and min(n - len(live), cap_room) > 0
             wait_s = _wait_timeout(deferred, free_now)
             if live or merging:  # T-7360, T-9285: with sessions or a merge live the wait ends at least every CODE_CHECK_S
                 wait_s = CODE_CHECK_S if wait_s is None else min(wait_s, CODE_CHECK_S)
@@ -3140,8 +3221,14 @@ def _cmd_run(args):
         try:
             fcntl.flock(lockf, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
+            line = _raise_live_cap(p, args.max) if getattr(args, "max", None) is not None else None  # T-9715
+            if line:
+                print(line, flush=True)
+                return 0
             raise cli.UsageError(f"another fm run is already working on {p.slug}")
     args._lock_fd = lockf.fileno()  # the lock travels across a re-exec on this fd (T-7360)
+    if getattr(args, "max", None) is None:  # T-9715: --max is read as typed (an explicit one may raise a live run)
+        args.max = RUN_MAX_DEFAULT
     log = os.path.join(c.state_dir(), "logs", f"run-{p.slug}.log")
     os.makedirs(os.path.dirname(log), exist_ok=True)
     if os.path.exists(log) and os.path.getsize(log) > RUN_LOG_MAX:
@@ -3188,7 +3275,8 @@ def _cmd_run(args):
                             f"and a measured run (--max-usd, --stall-usd or a USD contract) works the main checkout: "
                             f"drop the cap, or fm serve stop first")
     pin0, retry_at = _pin_sha(), 0.0  # T-7360: the control pin the run started on; a refused re-exec is asked again later
-    while finished < args.max:
+    while finished < _run_cap(p, args.max):
+        _publish_run(p, _run_cap(p, args.max), finished, 0)  # T-9715: the state a raise of --max reads
         if c.panicked():  # T-0436: before the first session and between every two
             fail(c.PAUSED, code=STOPPED_EXIT)
         from sampo import contract  # T-1158
@@ -3218,7 +3306,9 @@ def _cmd_run(args):
         handed = bool(any((getattr(args, "_handoff", None) or {}).get(k) for k in ("live", "to_merge")))  # T-7360, T-9285: sessions and carried merges a re-exec left go to the pool
         if not b and not kept and not handed:
             break
-        width = min(args.parallel, _pool_cap(p), args.max - finished)
+        slots = min(args.parallel, _pool_cap(p))  # the free slots; --max (a raise of it included) bounds the room in the pool
+        cap_left = _run_cap(p, args.max) - finished
+        width = min(slots, cap_left)
         batch = _batch(p, b, skip, width) if b else []
         # T-7259: under --parallel a head no lane takes (a plan gap) goes to the pool, which skips it naming the gap and
         # runs the rest; alone it would run in the main checkout, past the gate every lane start applies
@@ -3226,10 +3316,10 @@ def _cmd_run(args):
         # T-7319: kept is False (not a list) when no lane is kept, and batch is empty for a head that waits on a dependency
         beat(p, "run", args.timeout * 60, " ".join(x.id for x in batch) or " ".join(x.id for x, _ in kept or ()))
         if kept or len(batch) > 1 or serving or gapped or handed:  # T-0167: independent tasks at once, each in its lane, merged back one by one
-            if args.parallel > width < args.max - finished:
+            if args.parallel > width < cap_left:
                 print(f"lanes at once: {width} (fm lane max N raises it, up to 100)", flush=True)
             try:  # T-3294: a rolling pool: the next task starts when any lane ends
-                done, fails, limited = _run_pool(p, args, models, log, skip, told, fit, width, args.max - finished, fails)
+                done, fails, limited = _run_pool(p, args, models, log, skip, told, fit, slots, args.max - finished, fails)
             except FileNotFoundError:
                 raise cli.UsageError("claude isn't on PATH")
             finished += done
@@ -3335,8 +3425,8 @@ def _cmd_run(args):
                 fail(f"{b.id} still not done after {SESSIONS_PER_TASK} sessions; stopping", quarantine=b.id)
     _notify(p, f"fm run finished: {finished} task(s) done")
     print(f"fm run: {finished} task{'s' if finished != 1 else ''} done"
-          + ("; spend cap reached" if capped else "; --stall-usd reached: spent without a close" if stalled_usd else "; the queue has nothing else runnable" if finished < args.max
-             else f"; stopped at --max {args.max}"))
+          + ("; spend cap reached" if capped else "; --stall-usd reached: spent without a close" if stalled_usd else "; the queue has nothing else runnable" if finished < _run_cap(p, args.max)
+             else f"; stopped at --max {_run_cap(p, args.max)}"))
     if run_usd > 0:  # T-2655: the run's spend (measured only under --max-usd or a USD contract) and what it bought
         from sampo import contract
         print(f"fm run: spend ${run_usd:.2f}" + contract.yield_text(finished, run_usd), flush=True)
