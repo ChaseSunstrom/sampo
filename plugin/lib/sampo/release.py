@@ -81,9 +81,10 @@ def _grant(p):
 
 def _land_marker():
     """T-5938: whether the land's marker (core.LAND_SHIP_ENV) is set; it is taken out of this process's environment either
-    way, so the ship's own test run inherits no claim to the land's standing grant. core.mirror_env moved any SAMPO_
-    spelling to the FOREMAN_ name at import, so that one name is enough."""
-    return bool(os.environ.pop(c.LAND_SHIP_ENV, ""))
+    way, so the ship's own test run inherits no claim to the land's standing grant. T-9318: both spellings are taken, the
+    SAMPO_ one too (core.mirror_env only moves it at import), and either one counts as the marker."""
+    got = [os.environ.pop(k, "") for k in c.LAND_SHIP_ENV_NAMES]
+    return any(got)
 
 
 def _named_grant(p, tid, land=False):

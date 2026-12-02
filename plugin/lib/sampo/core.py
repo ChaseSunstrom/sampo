@@ -3747,6 +3747,9 @@ def standing_ship(p):
 # T-5938 round 2: the env name the land sets on its own ship (in line or detached) when it ships on the standing grant:
 # only a ship run that way may name STANDING_SHIP. The guard keeps the name out of an agent's own commands (_SAMPO_NAMES).
 LAND_SHIP_ENV = "FOREMAN_LAND_STANDING_SHIP"
+# T-9318: both spellings of the marker. mirror_env moves a SAMPO_ one at import, but a name set after import keeps it, so a
+# reader that drops the marker drops both.
+LAND_SHIP_ENV_NAMES = (LAND_SHIP_ENV, "SAMPO_" + LAND_SHIP_ENV[len("FOREMAN_"):])
 _PUSH_WORDS = lazy(r"\b(?:push\w*|ship\w*|main|remote|origin|land\w*)\b", re.I)
 
 
