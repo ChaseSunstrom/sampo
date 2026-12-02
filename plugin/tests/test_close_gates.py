@@ -206,7 +206,11 @@ class CloseGates(ForemanTestCase):
             with mock.patch.dict(os.environ, env, clear=True), mock.patch.object(c, "host_strain", lambda: False), \
                     mock.patch.object(cli, "_full_pass", lambda p: False), mock.patch.object(cli, "_pm_covers", lambda p: False), \
                     mock.patch.object(cli.subprocess, "Popen", fake):
-                return cli._sentinel(self.p)
+                result = cli._sentinel(self.p)
+            for name in ("sentinel.pid", "sentinel.start"):  # the fake run never ends: the real shell would have removed these
+                if os.path.exists(os.path.join(self.p.dir, name)):
+                    os.unlink(os.path.join(self.p.dir, name))
+            return result
         self.assertEqual(run(mock.Mock(return_value=0)), "green")  # no full run on record: a short wait is the probe
         self.assertEqual(run(mock.Mock(return_value=1)), "red")
         late = mock.Mock(side_effect=cli.subprocess.TimeoutExpired("check", cli.SENTINEL_WAIT_S))
@@ -222,6 +226,8 @@ class CloseGates(ForemanTestCase):
         from sampo import cli
         with open(os.path.join(self.p.dir, "sentinel.pid"), "w") as f:
             f.write(str(os.getpid()))  # a live run
+        with open(os.path.join(self.p.dir, "sentinel.start"), "w") as f:  # T-9933: its start stamp proves it is that run
+            f.write(str(c.proc_ticks(os.getpid())))
         os.environ["FOREMAN_SENTINEL"] = "sync"
         try:
             self.assertIsNone(cli._sentinel(self.p))

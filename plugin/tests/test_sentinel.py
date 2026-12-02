@@ -875,3 +875,128 @@ class SentinelService(Base):  # T-7061: sampo pipewatch --service on|off|status:
         self.assertEqual(S.service_off(self.p), [])
         self.assertNotIn("disable --now foreman-sentinel-proj.service", self.calls)
 
+
+class LaneSentinel(unittest.TestCase):  # T-9933: cli._sentinel after a close: lanes start none, a stale pid is rechecked, runs are bounded
+    def setUp(self):
+        from sampo import cli, core as c
+        self.cli, self.c = cli, c
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.state = os.path.join(self.tmp, "state")  # the project's own state folder (sentinel.pid lives here)
+        os.makedirs(self.state)
+        self.started = []
+        real = subprocess.Popen  # ps (core.ps_start) runs through the same module: only the sentinel's start is faked
+
+        def fake(argv, **kw):
+            if "sentinel" not in argv:
+                return real(argv, **kw)
+            self.started.append(argv)
+            return mock.Mock(pid=1, wait=mock.Mock(return_value=0))
+        env = dict(os.environ)
+        env.pop("FOREMAN_SENTINEL", None)
+        env.pop("FOREMAN_NO_BACKGROUND", None)
+        for patch in (mock.patch.dict(os.environ, env, clear=True),
+                      mock.patch.object(c, "host_strain", lambda: False),
+                      mock.patch.object(cli, "_full_pass", lambda p: False),
+                      mock.patch.object(cli, "_pm_covers", lambda p: False),
+                      mock.patch.object(cli.subprocess, "Popen", fake)):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def project(self, root, lane=None):
+        os.makedirs(root, exist_ok=True)
+        return self.c.Project("proj", root, self.state, lane=lane)
+
+    def sentinel_pid(self, pid, start=None):
+        with open(os.path.join(self.state, "sentinel.pid"), "w") as f:
+            f.write(str(pid))
+        if start is not None:
+            with open(os.path.join(self.state, "sentinel.start"), "w") as f:
+                f.write(str(start))
+
+
+class LaneClose(LaneSentinel):
+    def test_a_close_in_a_lane_worktree_starts_no_sentinel(self):
+        lane = os.path.join(self.tmp, "repo.lanes", "T-1")
+        self.assertIsNone(self.cli._sentinel(self.project(lane, lane=lane)))
+        self.assertEqual(self.started, [], "the lane's own gates and the post-merge verify cover it")
+
+    def linked(self, folder):  # a linked worktree: its .git is a file, as git makes it
+        os.makedirs(folder)
+        with open(os.path.join(folder, ".git"), "w") as f:
+            f.write("gitdir: /elsewhere\n")
+        return folder
+
+    def test_a_lane_folder_under_foreman_lanes_starts_no_sentinel(self):
+        lane = self.linked(os.path.join(self.tmp, "repo.lanes", "T-2"))
+        self.assertIsNone(self.cli._sentinel(self.project(lane)))
+        self.assertEqual(self.started, [])
+
+    def test_a_claude_worktree_root_starts_no_sentinel(self):
+        lane = self.linked(os.path.join(self.tmp, "repo", ".claude", "worktrees", "agent-1"))
+        self.assertIsNone(self.cli._sentinel(self.project(lane)))
+        self.assertEqual(self.started, [])
+
+    def test_the_trunk_checkout_still_starts_its_sentinel(self):
+        self.assertEqual(self.cli._sentinel(self.project(os.path.join(self.tmp, "repo"))), "green")
+        self.assertEqual(len(self.started), 1)
+
+    def test_a_trunk_under_a_folder_named_lanes_still_starts_its_sentinel(self):  # a .git folder: a checkout, not a lane
+        trunk = os.path.join(self.tmp, "work.lanes", "app")
+        os.makedirs(os.path.join(trunk, ".git"))
+        self.assertEqual(self.cli._sentinel(self.project(trunk)), "green")
+        self.assertEqual(len(self.started), 1)
+
+
+class StalePid(LaneSentinel):
+    def test_a_pid_file_of_a_dead_process_starts_a_new_sentinel(self):
+        dead = subprocess.Popen(["true"])
+        dead.wait()
+        self.sentinel_pid(dead.pid, start=1)
+        self.cli._sentinel(self.project(os.path.join(self.tmp, "repo")))
+        self.assertEqual(len(self.started), 1)
+
+    def test_a_live_pid_with_another_start_time_is_not_a_running_sentinel(self):
+        self.sentinel_pid(os.getpid(), start=1)  # this test process is alive, but it is not the sentinel that wrote this
+        self.cli._sentinel(self.project(os.path.join(self.tmp, "repo")))
+        self.assertEqual(len(self.started), 1, "pid reuse: the stamp says another process, so a new sentinel starts")
+
+    def test_a_live_pid_with_its_own_start_time_is_still_one_running(self):
+        self.sentinel_pid(os.getpid(), start=self.c.proc_ticks(os.getpid()))
+        self.assertIsNone(self.cli._sentinel(self.project(os.path.join(self.tmp, "repo"))))
+        self.assertEqual(self.started, [])
+
+    def test_no_start_time_can_be_read_a_live_young_pid_still_counts(self):  # no /proc and no ps: the bound stands in
+        self.sentinel_pid(os.getpid(), start=1)
+        with mock.patch.object(self.c, "proc_ticks", lambda pid: 0):
+            self.assertIsNone(self.cli._sentinel(self.project(os.path.join(self.tmp, "repo"))))
+        self.assertEqual(self.started, [])
+
+    def test_no_start_time_and_a_dead_pid_starts_a_new_sentinel(self):
+        dead = subprocess.Popen(["true"])
+        dead.wait()
+        self.sentinel_pid(dead.pid)  # no stamp: the pid's liveness is all there is to go on
+        self.cli._sentinel(self.project(os.path.join(self.tmp, "repo")))
+        self.assertEqual(len(self.started), 1)
+
+
+class BoundedRun(LaneSentinel):
+    def test_the_background_sentinel_runs_niced_and_under_a_timeout(self):
+        self.assertEqual(self.cli._sentinel(self.project(os.path.join(self.tmp, "repo"))), "green")
+        import re
+        argv = self.started[0]
+        self.assertEqual(argv[:3], ["nice", "-n", "10"])
+        script = argv[argv.index("sh") + 2]  # the shell's script: its fm check runs under a timeout bound
+        m = re.search(r"\btimeout -k \d+ (\d+) ", script)
+        self.assertTrue(m and int(m.group(1)) > 0, "a wedged run must not hold the next task's slot for good: " + script)
+
+    def test_without_timeout_a_watchdog_signals_the_shells_group_at_the_same_bound(self):  # stock macOS has no timeout
+        import re
+        real_which = shutil.which
+        with mock.patch("shutil.which", lambda name, *a, **k: None if name == "timeout" else real_which(name, *a, **k)):
+            self.assertEqual(self.cli._sentinel(self.project(os.path.join(self.tmp, "repo"))), "green")
+        script = self.started[0][self.started[0].index("sh") + 2]
+        m = re.search(r"\(sleep (\d+); kill -TERM -\$\$\)", script)
+        self.assertTrue(m and int(m.group(1)) == self.cli.SENTINEL_TIMEOUT_S, "no timeout binary: the bound is a watchdog: " + script)
+        self.assertIn('kill $w', script)  # the watchdog ends with the run, not 3 h later
+

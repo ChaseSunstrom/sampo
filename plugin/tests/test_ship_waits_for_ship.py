@@ -457,7 +457,7 @@ PID_ONLY = {
     ("board.py", "_train_runs"): "a display of runs, never a wait",
     ("bus.py", "record_pid"): "a record of who listens, not a wait on one",
     ("bus.py", "watch"): "the watcher's own parent: it ends with it",
-    ("cli.py", "_sentinel"): "sentinel.pid: a second sentinel is refused, nothing waits on it",
+    ("cli.py", "_alive"): "sentinel.pid: a second sentinel is refused, nothing waits on it (its start stamp is checked first)",
     ("cli.py", "_stack_dumps"): "a diagnostic's listing of processes",
     ("cpu.py", "_release_main"): "a cpu slot's holder: the slot's own file records who",
     ("doctor.py", "_stale_pid"): "a *.pid file's age and pid: a verdict for fsck, it waits on nothing",

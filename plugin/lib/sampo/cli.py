@@ -2816,19 +2816,33 @@ def _sentinel(p):
     """T-1117: after a close, the full gates run in the background when the last full run is older than SENTINEL_CLOSES
     closes or SENTINEL_MIN minutes, so a break the linked tests miss is found without anyone remembering to look. One
     at a time (sentinel.pid); it carries the tree it was started on, so a run that ends after the next task's edits
-    began captures no baseline. FOREMAN_SENTINEL=off skips it, =sync runs it inline (tests)."""
+    began captures no baseline. FOREMAN_SENTINEL=off skips it, =sync runs it inline (tests).
+    T-9933: a close inside a lane starts none (the lane's gates and the post-merge verify cover it); a pid file names a
+    running sentinel only while that process is alive and still started as its start stamp says (pid reuse)."""
     mode = os.environ.get("FOREMAN_SENTINEL", "")
     if mode == "off" or (os.environ.get("FOREMAN_NO_BACKGROUND") and mode != "sync"):
         return None
-    pidf = os.path.join(p.dir, "sentinel.pid")
+    if _lane_root(p):
+        return None
+    pidf, stampf = os.path.join(p.dir, "sentinel.pid"), os.path.join(p.dir, "sentinel.start")
     try:
         with open(pidf) as f:
             pid = int(f.read().strip() or 0)
-        if pid and time.time() - os.path.getmtime(pidf) < 3600:
-            os.kill(pid, 0)
-            return None  # one is running
+        age = time.time() - os.path.getmtime(pidf)
     except (OSError, ValueError):
-        pass
+        pid = 0
+    if pid:
+        try:
+            with open(stampf) as f:
+                stamp = int(f.read().strip() or 0)
+        except (OSError, ValueError):
+            stamp = 0
+        now = c.proc_ticks(pid) if stamp else 0
+        if stamp and now == stamp:
+            return None  # one is running: the process that wrote the stamp is alive
+        # no start time can be read (no /proc, no ps): a live pid still counts, bounded by the run's own time limit
+        if (not stamp or not now) and _alive(pid) and age < SENTINEL_TIMEOUT_S:
+            return None
     events, last, closes = c.ledger_tail(p, 5000), None, 0
     for e in reversed(events):
         # T-3576: a post-merge verify is a full run too; T-5936: not a partial one (a head's affected classes only)
@@ -2843,20 +2857,30 @@ def _sentinel(p):
     env = dict(os.environ, FOREMAN_SENTINEL_RUN="1", FOREMAN_SENTINEL_TREE=c.worktree_id(p.root) or "")
     argv = [os.path.join(c.PLUGIN_ROOT, "bin", "fm"), "check"]
     if mode == "sync":
-        c.write_atomic(pidf, str(os.getpid()))
+        _write_pid(p.dir, os.getpid())
         try:
             subprocess.run(argv, cwd=p.root, env=env, stdin=subprocess.DEVNULL, capture_output=True)
         finally:
             _unlink(pidf)
+            _unlink(stampf)
         return "ran"
     import shutil
     low = ["nice", "-n", "10"] if shutil.which("nice") else []  # T-1463: never ahead of the next task's own runs
-    pr = subprocess.Popen(low + ["sh", "-c", 'echo $$ > "$1"; "$2" check; rc=$?; rm -f "$1"; exit $rc', "sentinel",
-                                 pidf, argv[0]],
+    # T-9933: a wedged run ends at SENTINEL_TIMEOUT_S, so it never holds the slot for good. timeout sits inside the shell,
+    # not in front of it: the pid the shell writes is then the Popen child's own, the pid its start stamp names. Without
+    # timeout (stock macOS) a watchdog signals the shell's own process group, which the run shares, at the same bound
+    if shutil.which("timeout"):
+        wd, bound = "", f"timeout -k 60 {SENTINEL_TIMEOUT_S} "
+    else:
+        wd, bound = f"(sleep {SENTINEL_TIMEOUT_S}; kill -TERM -$$) & w=$!; ", ""
+    script = (f'echo $$ > "$1"; {wd}{bound}"$2" check; rc=$?; [ -n "$w" ] && kill $w 2>/dev/null; '
+              f'rm -f "$1" "$3"; exit $rc')
+    pr = subprocess.Popen(low + ["sh", "-c", script, "sentinel", pidf, argv[0], stampf],
                           cwd=p.root, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                           stderr=subprocess.DEVNULL, start_new_session=True)
     if not pr.pid:
         return None
+    _write_pid(p.dir, pr.pid)  # T-9933: a close that sees the pid before its stamp still reads a live run (the age bound in _sentinel)
     took = _full_run_s(events)
     if took is None or took <= SENTINEL_WAIT_S:  # T-4015: quick gates (or none timed yet) are waited for, a bounded time
         try:
@@ -3003,6 +3027,38 @@ def _pm_proof(p, cmd, tree_of, tid=None):
     return _pm_green_rec(p, tree_of(), own=True, names=names) or _pm_merge_rec(p, tid, names)  # the tree is read only for a command that can qualify
 
 
+def _lane_root(p):
+    """T-9933: whether p's tree is a lane: the close path's lane (p.lane), or a worktree under <repo>.lanes/ or
+    <repo>/.claude/worktrees/ (the two homes lanes.py _lane_homes names)."""
+    if p.lane:
+        return True
+    root = os.path.realpath(p.root)
+    if not os.path.isfile(os.path.join(root, ".git")):  # a linked worktree has a .git file; a trunk checkout a .git folder
+        return False
+    return os.path.basename(os.path.dirname(root)).endswith(".lanes") or "/.claude/worktrees/" in root + "/"
+
+
+def _write_pid(folder, pid):
+    """T-9933: the running sentinel's pid and its start stamp (core.proc_ticks) beside it; a pid file alone is no proof."""
+    c.write_atomic(os.path.join(folder, "sentinel.pid"), str(pid))
+    start = c.proc_ticks(pid)
+    if start:
+        c.write_atomic(os.path.join(folder, "sentinel.start"), str(start))
+
+
+def _alive(pid):
+    """T-9933: whether a process with this pid exists (signal 0 sends nothing)."""
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except OverflowError:
+        return False  # a pid past the C int range (a garbled file) is no process
+    except OSError:
+        pass  # EPERM: it exists, under another user
+    return True
+
+
 def _unlink(path):
     try:
         os.unlink(path)
@@ -3012,6 +3068,7 @@ def _unlink(path):
 
 SENTINEL_CLOSES, SENTINEL_MIN = 3, 60
 SENTINEL_WAIT_S = 20  # T-4015: gates whose last full run took this long or less are waited for, so the close reports them
+SENTINEL_TIMEOUT_S = 3 * 3600  # T-9933: the background full run ends here (a 2 h 04 m run under load is the slowest seen)
 
 
 def _ledger_head(p):

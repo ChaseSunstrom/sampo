@@ -3217,7 +3217,7 @@ FSCK_SKIP = {"lib-sources", "lib-drafts", "quarantine", "snapshots", "outputs", 
 # repos' files and copies, not Foreman's live state: never scanned, so --fix can't reach them
 FSCK_TAIL = 65536  # bytes of a journal read: its last line is judged, never the whole file
 FSCK_LOCK_AGE = 3600  # s: a pid file is judged only once this old. A holder in another PID namespace (Claude Code's
-# sandbox) looks dead to os.kill, and fmcli._sentinel already counts an hour-old sentinel.pid as no run (review)
+# sandbox) looks dead to os.kill, and fmcli._sentinel checks a sentinel.pid by its start stamp, then by age (T-9933)
 FSCK_KINDS = ("broken lane", "stale lock", "torn journal", "corrupt state", "unreadable")
 FSCK_JSON_MAX = 1 << 20  # bytes: a state *.json bigger than this isn't parsed (T-1669)
 PID_NS = "/proc/self/ns/pid"
