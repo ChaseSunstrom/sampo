@@ -3475,15 +3475,21 @@ class StallRoot(ForemanTestCase):
     def test_B_a_lane_whose_builder_never_returned_passes_the_gate_when_it_awaits_a_merge(self):
         with self.awaiting([self.TID]) as aw:
             self.assertEqual(self.gate(), "")
-        self.assertTrue(aw.call_args.kwargs.get("fresh"), "the gate reads the awaiting set fresh (T-6496)")
+        self.assertTrue(all(c_.kwargs.get("fresh") for c_ in aw.call_args_list), "the gate reads the awaiting set fresh (T-6496)")
 
     def test_B_GateQuiet_the_gate_asks_at_quiet_0_as_the_accept_and_the_lands_first_do(self):
         # T-7510: at quiet 30 the gate refused a lane the land's --first picked at quiet 0, the pilot stamped an exception
         # and its 45 min cooldown held the lane (T-7678, T-7702)
         with self.awaiting([self.TID]) as aw:
             self.gate()
-        a = aw.call_args
-        self.assertEqual(a.args[2] if len(a.args) > 2 else a.kwargs.get("quiet_min", 30), 0)
+        quiets = [a.args[2] if len(a.args) > 2 else a.kwargs.get("quiet_min", 30) for a in aw.call_args_list]
+        self.assertEqual(quiets[0], 0, "the gate's awaiting read is at quiet 0 (the 30 minute check is for a lane with no return only)")
+
+    def test_B_a_lane_with_no_return_and_a_commit_in_the_last_30_minutes_waits(self):
+        # T-6966 (review): a lane with no return may still have a builder at work: quiet 30, as the land holds it
+        with self.awaiting([self.TID]) as aw:
+            aw.side_effect = lambda p, b, q, fresh=False: [self.TID] if q == 0 else []
+            self.assertTrue(self.gate().startswith("no builder return and a commit in the last 30 min"), self.gate())
 
     def test_B_a_lane_whose_builder_never_returned_and_not_awaiting_a_merge_says_so(self):
         with self.awaiting([]):

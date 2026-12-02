@@ -466,6 +466,12 @@ def run(p, tid):
     if served and b.meta.get("pilot_done_for") == served:
         return {"outcome": "already", "rounds": 0, "why": "", "seconds": 0.0}
     tip = lane_tip(p, b) if b else ""  # T-6966: the tip before the verb: a commit meanwhile makes the settle's tip stale
+    if b and not tip:
+        # T-6966 (review): with no readable tip the settle cannot be pinned to a tip, so the exception cooldown
+        # and cap would never match: fail closed, run no verb, stamp nothing; the next tick retries
+        _release(p, tid)
+        return {"outcome": "unreadable", "rounds": 0, "why": "its lane tip could not be read before the review",
+                "seconds": 0.0}
     t0 = time.monotonic()
     res = _verb(p, tid)
     res["seconds"] = round(time.monotonic() - t0, 1)

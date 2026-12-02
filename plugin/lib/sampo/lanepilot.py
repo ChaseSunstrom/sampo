@@ -406,8 +406,8 @@ def gate(p, b, main):
     lane = b.meta.get("lane") or ""
     if not lane or not os.path.isdir(lane):
         return "its lane worktree is gone"
-    # T-6966: no return check here: the land holds a lane whose builder never returned (or was relaunched after it) as
-    # awaiting a merge, and the gate agrees with the land (the awaiting check below) rather than refusing it early
+    # T-6966: no return check here: the awaiting checks below decide it, as the land does (quiet 0 for every lane, and
+    # quiet 30 for a lane with no builder return: see the check after the quiet-0 one)
     tip = train._lane_tip(main, b)
     if not tip:
         return "its lane branch has no commit"
@@ -424,6 +424,10 @@ def gate(p, b, main):
     # the exception's cooldown held it 45 min more
     if b.id not in lanes.awaiting_merge(p, c.load_briefs(p), 0, fresh=True):
         return "not awaiting a merge (still running, parked, or its last merge failed)"
+    # T-6966 (review): a lane with no builder return may still have a builder at work (no launcher record to tell it
+    # apart): it is reviewed only once quiet 30 min, as the land holds it, not at the first commit
+    if not lanes._builder_returned(b) and b.id not in lanes.awaiting_merge(p, c.load_briefs(p), 30, fresh=True):
+        return "no builder return and a commit in the last 30 min: its builder may still be at work"
     why = contract.over(p)
     if why:
         return f"the contract is over ({why})"
