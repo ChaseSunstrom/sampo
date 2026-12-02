@@ -3745,3 +3745,76 @@ class ColdRead(RunCase):  # T-9262: a planned head whose only gap is a cold riva
             sserve._fill_plans(self.p, briefs, ask=lambda pr: "{}")
         self.assertEqual([a[0][1].id for a in spawn.call_args_list], new + cold,
                          "the next pass starts the cold-only heads' reads, not the written heads' again")
+
+
+class OneWorkerPerLane(LaneResume):  # T-9797: two open tasks kept in one lane path never get a worker there at once
+    """T-5379, T-7852 and T-7914 were kept in one worktree (run_kept on each) and resumed there together on 2026-12-01: the
+    pool deduped the resumes by task id, so three sessions raced on one index, its commits and the pilot's fix rounds."""
+
+    def shared(self, n=3):
+        """n open tasks that a run kept in one lane with work: the first owns the lane, the others name it as theirs."""
+        first, path = self.lane("one")
+        tids = [first] + [self.task(f"joined {i}") for i in range(n - 1)]
+        p = c.find_project(self.repo)
+        for tid in tids:
+            b = c.find_brief(p, tid)
+            b.meta.update(run_kept=path, lane=path)
+            c.save_brief(p, b)
+        return tids, path
+
+    def test_OneWorkerPerLane_three_tasks_kept_in_one_lane_run_one_at_a_time_and_each_once(self):
+        tids, path = self.shared()
+        p = c.find_project(self.repo)
+        self.assertEqual([lane for _, lane in sserve._kept_lanes(p, set())], [path] * 3, "the premise: three resumes, one lane")
+        log = os.path.join(self.tmp, "sessions.log")
+        self.stub("claude", f't=$FOREMAN_DRIVE_TASK\necho "start $t $PWD" >> {log}\nsleep 1\n'
+                            f'{self.finisher}echo "end $t" >> {log}\n')
+        self.fm("serve", env=self.env())
+        out = self.run_fm("--parallel", "3", check=False).stdout
+        running, overlaps, starts = {}, [], {}
+        for line in (read_text(log).splitlines() if os.path.exists(log) else []):
+            kind, tid, rest = (line.split(None, 2) + [""])[:3]
+            if kind == "start":
+                if any(p_ == rest for p_ in running.values()):
+                    overlaps.append((tid, rest))
+                running[tid] = rest
+                starts[tid] = starts.get(tid, 0) + 1
+            elif kind == "end":
+                running.pop(tid, None)
+        self.assertEqual(overlaps, [], f"two workers in one lane at once\n{out}\n{read_text(log) if os.path.exists(log) else ''}")
+        self.assertEqual({t: starts.get(t, 0) for t in tids}, {t: 1 for t in tids}, out)
+
+    def test_OneWorkerPerLane_a_path_a_live_worker_holds_is_held_and_a_free_one_is_not(self):
+        from sampo import pilotsig
+        tids, path = self.shared(2)
+        p = c.find_project(self.repo)
+        free = os.path.join(self.tmp, "elsewhere")
+        self.assertIn(path, sserve._held_paths(p, {path}), "the live worker's own lane is held")
+        self.assertNotIn(free, sserve._held_paths(p, {path}), "a path no live worker holds is free")
+        with mock.patch.object(pilotsig, "held", return_value=True):
+            self.assertIn(path, sserve._held_paths(p, set()), "a pilot round on a brief that keeps the lane holds it too")
+        with mock.patch.object(pilotsig, "held", return_value=False):
+            self.assertNotIn(path, sserve._held_paths(p, set()), "no pilot round, no hold")
+
+
+class HeldStartWaits(ReexecCase):  # T-9797 AC2: a fresh start whose lane a pilot round holds waits, and never spawns a second session
+    def test_a_fresh_start_waits_while_a_pilot_round_holds_its_lane_then_starts(self):
+        import threading
+        from unittest import mock
+        from sampo import pilotsig
+        self.task("one", "work-T-0001.txt")
+        held = [True]
+        patch = mock.patch.object(pilotsig, "held", side_effect=lambda b: held[0])
+        patch.start()
+        self.addCleanup(patch.stop)
+        worker = threading.Thread(target=self.pool, args=(self.merging(secs=0),), kwargs={"n": 1, "left": 1}, daemon=True)
+        worker.start()
+        time.sleep(5)  # the pool asks for a lane and is refused while the hold stands
+        self.assertEqual([ln for ln in self.events() if ln.startswith("start ")], [],
+                         "a lane a pilot round holds gets no session")
+        held[0] = False  # the round ends: the task's start goes ahead
+        deadline = time.monotonic() + 120
+        while time.monotonic() < deadline and not any(ln.startswith("start ") for ln in self.events()):
+            time.sleep(1)
+        self.assertEqual(len([ln for ln in self.events() if ln.startswith("start ")]), 1,
+                         "once the hold is gone the task starts exactly once")

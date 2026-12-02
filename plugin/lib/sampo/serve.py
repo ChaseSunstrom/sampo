@@ -1848,6 +1848,18 @@ def _start_in_lane(p, tid, path):
     return "busy", c.fit(last, 300) if last else f"exit {proc.returncode}"
 
 
+def _held_paths(p, live_paths):
+    """T-9797: the lane paths a worker or a pilot round holds: the live workers' own paths, and the lane (or run_kept) of
+    each brief whose pilot round is held (pilotsig.held). One worker per path: a second one there would share the index,
+    the commits and the pilot's fix rounds with the first (T-5379, T-7852 and T-7914 were resumed in one lane at once)."""
+    from sampo import pilotsig
+    held = set(live_paths)
+    for b in c.load_briefs(p):
+        if pilotsig.held(b):
+            held.update(b.meta[k] for k in ("lane", "run_kept") if b.meta.get(k))
+    return held
+
+
 def _kept_lanes(p, skip):
     """T-6442: (brief, lane path) for each open task an earlier fm run left in its lane with work (run_kept on the brief),
     still under the recovery cap: the pool resumes these in the same worktree before it starts new tasks. T-6444: a lane
@@ -2265,6 +2277,10 @@ def _run_pool(p, args, models, log, skip, told, fit, n, left, fails=0):
             _stop(proc, signal)  # the whole process group: tools the session started go too
         return code, why
 
+    def busy_paths():
+        """T-9797: the lanes a live worker or a queued merge works in, and those a pilot round holds (_held_paths)."""
+        return _held_paths(p, {x[1] for x in live.values()} | {lanes[b.id] for b in merging.values() if b.id in lanes})
+
     def start(b, kept=None):
         """True when b was dealt with (started, or skipped for good); False when the host is too loaded for a lane now.
         kept: the lane b already has with work (T-6442), resumed in place instead of a new one."""
@@ -2281,6 +2297,8 @@ def _run_pool(p, args, models, log, skip, told, fit, n, left, fails=0):
                 print(f"{b.id}: no lane ({made.stderr.strip()[:200]}); skipped this run", flush=True)
                 return True
             path = lanes[b.id] = json.loads(made.stdout)["path"]
+        if path in busy_paths():  # T-9797: a worker, a queued merge or a pilot round is in this lane now
+            return False  # the task keeps its place and starts when the path frees, never a second worker in one lane
         if not (kept and b.meta.get("lane_started")):  # T-7244: the runner starts the lane, not the session's 10 s hook
             kind, why = _start_in_lane(p, b.id, path)
             if kind:
@@ -2481,8 +2499,21 @@ def _run_pool(p, args, models, log, skip, told, fit, n, left, fails=0):
             if (room > 0 and len(merging) < slanes.UNMERGED_MAX  # back-pressure: the merges are the narrow part
                     and not limited and fails < FAILS_MAX and not c.panicked() and not draining):  # no new lane while draining
                 while resumes and room > 0:  # T-6442: before any new task, in the lane that holds its work
-                    rb, rpath = resumes.pop(0)
-                    print(f"{rb.id}: resuming in its lane {rpath}", flush=True)
+                    # T-9797: one worker per lane path. A resume whose path a live worker, a queued merge or a pilot round
+                    # holds waits in line while the next one goes on; a lane that is gone (its sibling landed it) starts
+                    # its task in a new lane, as its work is landed
+                    held = busy_paths()
+                    nxt = next((i for i, (_, rp) in enumerate(resumes) if not rp or rp not in held), None)
+                    if nxt is None:  # every queued resume waits on a held lane: deferred, so the pool waits instead of spinning
+                        deferred = True
+                        break
+                    rb, rpath = resumes.pop(nxt)
+                    if rpath and not os.path.isdir(rpath):
+                        rpath = None
+                        _mutate_waiting(p, rb.id, lambda x: x.meta.pop("run_kept", None))
+                        print(f"{rb.id}: its lane landed with another task's; starting it in a new lane", flush=True)
+                    elif rpath:
+                        print(f"{rb.id}: resuming in its lane {rpath}", flush=True)
                     if not start(rb, rpath):  # T-7244: its lane start was busy: resumed after the next wakeup
                         resumes.insert(0, (rb, rpath))
                         deferred = True
