@@ -20,11 +20,13 @@ import uuid
 from sampo import core as c
 
 DEFAULTS = {"day": 15.0, "run": 6.0}  # USD per day, USD per command
+STOP_PERCENT = 80  # T-8478: the default weekly usage % a project stops at (stop_percent; sampo budget set --stop-percent)
 PACE_FLOOR = 75  # weekly usage % below which subagents never wait for the pace (T-0364), when no horizon is set
 SAMPLE_EVERY = 600  # T-3902: one weekly-usage sample per 10 min, from the statusline's snapshots
 SAMPLE_KEEP = 1008  # the samples ring: a week of them (state/usage-samples.jsonl)
 RATE_SPAN = 3 * 3600  # the recent burn rate: the last 3 h of this week's samples
 PACE_HOLD = 1.5  # with a horizon, optional work waits while the recent rate is over this many times the allowance
+HORIZON_FLOOR = 60  # T-8478: the horizon's pace hold starts at this weekly % at the default stop, moved up by the project's offset
 _SAMPLE_LOCK = threading.Lock()
 
 
@@ -414,14 +416,35 @@ def weekly_lean(p=None):
         return True
 
 
+def stop_percent(p=None):
+    """T-8478: the weekly usage percent past which the project leans (usage_high, subagent_pause) and no headless run
+    starts (pilotsig.budget_high): the project's own setting (sampo budget set --stop-percent N), STOP_PERCENT when it
+    has none. No project, or an unreadable one, gets the default."""
+    try:
+        p = p or c.find_project(os.getcwd())
+        v = c.read_meta(p).get("usage_stop") if p else None
+        if isinstance(v, (int, float)) and not isinstance(v, bool) and 1 <= v <= 100:
+            return v
+    except Exception:
+        pass
+    return STOP_PERCENT
+
+
+def set_stop_percent(pct, p):
+    """T-8478: the project's usage stop percent, 1 to 100 (sampo budget set --stop-percent N)."""
+    if not (isinstance(pct, (int, float)) and math.isfinite(pct) and 1 <= pct <= 100):
+        raise BudgetError(f"budget: --stop-percent is a percent from 1 to 100, not {pct!r}")
+    c.update_meta(p, usage_stop=pct)
+
+
 def usage_high(p=None):
-    """'weekly usage 85% (read 3 h ago)' when the newest statusline snapshot is past 80% weekly or 90% of the 5-hour
-    window, else None: the same thresholds as foreman-ui's economy mode (T-0198). The weekly rule skips a project that
-    turned it off. T-4669: a reading past its reset or older than READ_STALE_S is unknown (None), and the line says when
-    the figure was read."""
+    """'weekly usage 85% (read 3 h ago)' when the newest statusline snapshot is past the project's stop percent (80 by
+    default) weekly or 90% of the 5-hour window, else None: the same thresholds as foreman-ui's economy mode (T-0198).
+    The weekly rule skips a project that turned it off. T-4669: a reading past its reset or older than READ_STALE_S is
+    unknown (None), and the line says when the figure was read."""
     u, read = _limits()
     note = f" (read {_ago(time.time() - read)})" if read is not None else ""
-    if u.get("seven_day", 0) >= 80 and weekly_lean(p):
+    if u.get("seven_day", 0) >= stop_percent(p) and weekly_lean(p):
         return f"weekly usage {u['seven_day']:g}%{note}"
     if u.get("five_hour", 0) >= 90:
         return f"5-hour usage {u['five_hour']:g}%{note}"
@@ -431,7 +454,9 @@ def usage_high(p=None):
 def subagent_pause(p=None):
     """Why subagents should wait, or None (T-0320): the 5-hour window at 90%+, or weekly usage ahead of the week's
     pace — more than 10 points past the share of the week gone by, never before 75% (the user, T-0364: "the budget
-    stuff shouldn't matter until 75% usage") and never past 90%. Unknown usage never pauses. T-3902: with a horizon
+    stuff shouldn't matter until 75% usage") and never past 90%. T-8478: both bounds move with the project's stop
+    percent (80 by default: 75 and 90 stay), so a project that stops at 95 waits no earlier than 90.
+    Unknown usage never pauses. T-3902: with a horizon
     (budget set --until) the weekly part is the recent rate against the allowance to it instead: it holds while the
     rate is over PACE_HOLD times the allowance, and releases when it falls under, with no 75% floor."""
     u, read = _limits()
@@ -441,11 +466,14 @@ def subagent_pause(p=None):
     week, gone = u.get("seven_day"), u.get("week_gone")
     if horizon() is not None:
         pc = pace(week)
-        if pc and pc["hold"] and weekly_lean(p):
+        if pc and pc["hold"] and weekly_lean(p) and (week or 0) >= HORIZON_FLOOR + stop_percent(p) - STOP_PERCENT:  # T-8478: the project's stop moves the floor
             return (f"weekly usage {week:g}%{note}, {pc['rate'] or 0:g}%/h recent rate over the "
                     f"{pc['allowance']:g}%/h allowance")
         return None
-    if week is not None and week >= max(PACE_FLOOR, min(90, 100 * gone + 10 if gone is not None else 80)) \
+    stop = stop_percent(p)  # T-8478: the default 80 keeps the bounds 75 and 90 (both shift by the project's offset)
+    shift = stop - STOP_PERCENT
+    if week is not None and week >= max(PACE_FLOOR + shift,
+                                         min(90 + shift, 100 * gone + 10 if gone is not None else stop)) \
             and weekly_lean(p):  # the project lookup only once past the bar
         return f"weekly usage {week:g}%{note}" + (f" with {100 * gone:.0f}% of the week gone"
                                                   if gone is not None else "")
@@ -993,6 +1021,20 @@ def cmd_budget(args):
     from sampo import cli
     p = cli.resolve(args)
     if args.action == "set":
+        if getattr(args, "stop_percent", None) is not None:  # T-8478: this project's weekly stop
+            prev = stop_percent(p)
+            up_stop = args.stop_percent > prev  # raising it lets headless runs spend further: as costly as a cap
+            if up_stop and not args.because:
+                raise cli.UsageError("raising the usage stop needs --because \"<why>\" (it is recorded as a costly decision)")
+            set_stop_percent(args.stop_percent, p)
+            if up_stop:
+                import argparse
+                cli.cmd_decide(argparse.Namespace(
+                    project=getattr(args, "project", None), json=False, list=False, review=False, n=30, task=None,
+                    decision=f"budget raised: usage stop {prev:g}% → {args.stop_percent:g}%", why=args.because,
+                    rejected="", kind="costly", reverses=None))
+            if args.day is None and args.run is None and getattr(args, "until", None) is None:
+                return cli.out(args, {"stop_percent": stop_percent(p)}, f"usage stop: {stop_percent(p):g}% weekly")
         if getattr(args, "until", None) is not None:  # T-3902: the horizon (not a cap: no decision to record)
             set_horizon(parse_until(args.until))
             if args.day is None and args.run is None:
@@ -1029,7 +1071,8 @@ def cmd_budget(args):
     lines = [f"today: ${usd:.2f} of ${cur['day']:.2f} · per command ≤ ${cur['run']:.2f}" + (f" (halved: {high})" if high else ""),
              f"subagents: {tokens:,} tokens today · " + (f"waiting: {pause}" if pause else "running (usage on pace)"),
              f"weekly: {_pace_text(week, pc)}",
-             f"horizon: {_horizon_text()}"]
+             f"horizon: {_horizon_text()}",
+             f"usage stop: {stop_percent(p):g}% weekly"]
     lines += [f"  {k}: ${v['usd']:.2f} over {v['runs']} run(s)" + (f", {v['tokens']:,} tokens" if v["tokens"] else "")
               for k, v in sorted(by.items(), key=lambda kv: -kv[1]["usd"] - kv[1]["tokens"] / 1e6)]
     cli.out(args, {"today_usd": usd, "today_subagent_tokens": tokens, "caps": cur, "halved": high,

@@ -88,7 +88,7 @@ const MIRRORS: [(&str, &str); 32] = [
     ("hooks._rev", "7ee872410ee6"),
     ("hooks._cwd", "5dfb7c01da10"),
     ("budget.check_subagent", "4575be89ca9a"),
-    ("budget.subagent_pause", "8ea366b833a0"),
+    ("budget.subagent_pause", "db886e7c4033"),
     ("budget.rate_limits", "37cdc34daf37"),
     ("budget._recent_snaps", "fa6247e38a3c"),
     ("core.mirror_env", "e3ea72852a4e"),
@@ -458,6 +458,11 @@ fn agent_ok(pl: &Obj, state: &Path) -> Option<()> {
     if fs::read(state.join("budget.json")).is_ok_and(|b| b.windows(7).any(|w| w == b"\"until\"")) {
         return None;
     }
+    // T-8478: a project's usage stop below the default 80 (budget set --stop-percent) moves the pace bounds down, which this
+    // file doesn't mirror: a state where any project sets one below 80 goes to Python
+    if usage_stop_set(state) {
+        return None;
+    }
     let (five, week, gone) = rate_limits(state)?;
     if five.unwrap_or(0.0) >= 90.0 {
         return None;
@@ -469,6 +474,33 @@ fn agent_ok(pl: &Obj, state: &Path) -> Option<()> {
         }
     }
     Some(())
+}
+
+/// T-8478: true when a project's usage_stop is below the default 80 (Python decides: its pace bounds move down), or a meta
+/// can't be read. At 80 or above the bounds only move up, so this file's answer holds and the native path stays.
+fn usage_stop_set(state: &Path) -> bool {
+    let dir = match fs::read_dir(state.join("projects")) {
+        Ok(d) => d,
+        Err(e) => return e.kind() != ErrorKind::NotFound,
+    };
+    for e in dir {
+        let Ok(e) = e else { return true };
+        match fs::read(e.path().join("meta.json")) {
+            Ok(data) => match serde_json::from_slice::<Value>(&data) {
+                Ok(Value::Object(meta)) => {
+                    if let Some(v) = meta.get("usage_stop") {
+                        if !v.as_f64().is_some_and(|s| s >= 80.0) {
+                            return true;
+                        }
+                    }
+                }
+                _ => return true,
+            },
+            Err(err) if matches!(err.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {}
+            Err(_) => return true,
+        }
+    }
+    false
 }
 
 /// budget._limits()[0]: (five_hour, seven_day, week_gone) of the newest snapshot that has any; None defers.

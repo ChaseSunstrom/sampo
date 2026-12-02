@@ -143,6 +143,36 @@ class Budget(ForemanTestCase):
         self.fm("drive", "on", "--pace", "on")
         self.assertIn("5-hour usage 95%", bud.degrade(c.find_project(self.repo)) or "")
 
+    def test_StopPercent_a_project_sets_its_own_usage_stop(self):  # T-8478: foreman stops at 95, the default at 80
+        from sampo import pilotsig
+        p = c.find_project(self.repo)
+        self.assertEqual(bud.stop_percent(p), 80, "the default project stops at 80")
+        self.usage(seven_day=(85, 2 * 86400))
+        self.assertIn("weekly usage 85%", bud.usage_high(p) or "")
+        self.assertIs(pilotsig.budget_high(p), True, "no headless run starts at 85% on the default project")
+        self.assertNotEqual(self.fm("budget", "set", "--stop-percent", "95", check=False).returncode, 0,
+                            "raising the usage stop says why")
+        self.assertEqual(bud.stop_percent(p), 80, "a refused raise changes nothing")
+        self.fm("budget", "set", "--stop-percent", "95", "--because", "foreman runs to 95")
+        p = c.find_project(self.repo)
+        self.assertEqual(bud.stop_percent(p), 95)
+        decisions = read_text(os.path.join(c.find_project(self.repo).dir, "decisions.md"))
+        self.assertIn("foreman runs to 95", decisions, "raising the usage stop is a costly decision")
+        self.assertIsNone(bud.usage_high(p), "at 85% the project does not lean")
+        self.assertIsNone(bud.subagent_pause(p), "subagents do not wait at 85% either")
+        self.assertIs(pilotsig.budget_high(p), False, "no headless run is refused at 85% usage")
+        self.usage(seven_day=(96, 2 * 86400))
+        self.assertIn("weekly usage 96%", bud.usage_high(p) or "")
+        self.assertIs(pilotsig.budget_high(p), True, "past the project's own 95% stop, headless runs stop")
+        self.usage(five_hour=(85, 3600))
+        self.assertIs(pilotsig.budget_high(p), False, "the project's own stop (95) governs the 5-hour window too: 85% refuses nothing")
+        self.usage(five_hour=(96, 3600))
+        self.assertIs(pilotsig.budget_high(c.find_project(self.repo)), True, "past 95% on the 5-hour window headless runs stop")
+        self.assertIn("usage stop: 95%", self.fm("budget").stdout)
+        self.assertNotEqual(self.fm("budget", "set", "--stop-percent", "0", check=False).returncode, 0,
+                            "a stop percent is 1 to 100")
+        self.assertEqual(bud.stop_percent(c.find_project(self.repo)), 95, "a refused value changes nothing")
+
     def test_a_project_can_turn_the_weekly_lean_off(self):
         # T-3049: "remove the weekly usage 80% lean on this project specifically" - the 5-hour window keeps its rule
         p = c.find_project(self.repo)
@@ -320,6 +350,17 @@ class Budget(ForemanTestCase):
         self.assertIsNone(bud.subagent_pause())
         bud.set_horizon(now - 60)  # a horizon already past: the floor again
         self.assertIn("weekly usage 78%", bud.subagent_pause() or "")
+
+    def test_a_project_stop_moves_the_horizon_pace_hold(self):  # T-8478: the pace hold reads the project's stop percent
+        now = time.time()
+        bud.set_horizon(float(int(now + 4 * 86400)))
+        self.usage(seven_day=(70, 4 * 86400))
+        # both readings in the same week (one reset): weekly_rate compares only rows that share a reset
+        bud.note_snapshot({"seven_day": {"used_percentage": 60, "resets_at": int(now + 4 * 86400)}}, now=now - 2 * 3600)
+        bud.note_snapshot(self.week(70, now, 4), now=now)  # 10 points in 2 h: over 1.5x the allowance at 80
+        self.assertIn("weekly usage 70%", bud.subagent_pause(c.find_project(self.repo)) or "", "holds at the default stop")
+        self.fm("budget", "set", "--stop-percent", "95", "--because", "foreman runs to 95")
+        self.assertIsNone(bud.subagent_pause(c.find_project(self.repo)), "a stop of 95 holds no earlier than 75%")
 
     def test_an_unknown_rate_never_holds(self):
         now = time.time()

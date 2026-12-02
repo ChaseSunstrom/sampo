@@ -13382,6 +13382,8 @@ def _build_parser(only=None):
     s.add_argument("action", nargs="?", default="show", choices=["show", "set"])
     s.add_argument("--day", type=float, help="set: USD per day for everything sampo spawns")
     s.add_argument("--run", type=float, help="set: USD per command")
+    s.add_argument("--stop-percent", type=float, dest="stop_percent", metavar="PCT",
+                   help="set: this project's weekly usage percent to stop at (1 to 100, default 80; T-8478)")
     s.add_argument("--because", help="set: why a cap goes up (recorded as a costly decision)")
     s.add_argument("--until", help="set: the weekly usage horizon (T-3902): a time like 2026-11-11 07:00 UTC, an epoch, "
                                    "'reset' (the week's reset) or 'off'; with it the pace paces optional work, not the 75%% floor")

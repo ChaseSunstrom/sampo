@@ -12,7 +12,7 @@ the lane's worktree, at most RESOLVE_TRIES times per lane; a commit on a clean t
 builder_returned itself, then spawns the review), otherwise the lane is reported once and left. Review round 1: the
 headless claude is confined as a builder (its environment carries core.HEADLESS_ENV; it reads only the user's own settings
 and MCP servers, never the lane's committed ones), bounded in turns and dollars, at most MAX_LIVE at once across lanes,
-and not started over BUDGET_STOP percent of a usage window; its pid is recorded on the brief (claude_pid), so a pilot
+and not started over the project's usage stop (the weekly window; BUDGET_STOP percent by default, the 5-hour window always); its pid is recorded on the brief (claude_pid), so a pilot
 killed mid-run leaves a claim that still reads held. Resolvers start only from the land's park hook and `tick` (never
 from a read path); FOREMAN_PILOT_CLAUDE is honoured only as one executable file under the state dir."""
 import fcntl
@@ -56,7 +56,7 @@ MAX_USD = "5"  # one headless run's dollars (claude -p --max-budget-usd)
 MAX_LIVE = 6  # headless resolver runs alive at once across all lanes (T-8463: 2 left conflicted lanes queued behind 30 accepted)
 RESTART_S = 120  # T-7014: a lane is started again no sooner than this after its last resolver start (pilot_started)
 TICK_LOCK = "pilot_tick.lock"  # T-7014: one pilot tick at a time in the project's folder (a second one returns at once); apart from night.py's tick.lock, which holds its own pass
-BUDGET_STOP = 80  # percent of a usage window past which no headless run starts
+BUDGET_STOP = 80  # the default percent of a usage window past which no headless run starts (T-8478: budget.stop_percent(p) is the project's own)
 NAME_MAX = 120  # a conflicted file's name in the prompt is cut to this many characters
 SIDES_FILES = 3  # T-6102: the conflicted files whose hunks a hand row names (the first this many, in name order)
 SIDES_HUNKS = 3  # T-6102: the hunks a side's words name per file, then "+N more"
@@ -688,12 +688,14 @@ def _stuck(p, tid, why, what, tries):
     return fresh
 
 
-def budget_high():
-    """True when a usage window is spent past BUDGET_STOP percent: a headless run is paid work, and it starts only while the
-    user's own sessions have room (lanes._usage_wall stops at 100). A snapshot that can't be read is no reason to stop."""
+def budget_high(p=None):
+    """True when a usage window is spent past the project's stop percent (budget.stop_percent, T-8478: BUDGET_STOP unless
+    set), both the weekly and the 5-hour window. A headless run is paid work, and it starts only while the user's own
+    sessions have room (lanes._usage_wall stops at 100). A snapshot that can't be read is no reason to stop."""
     from sampo import budget
     try:
-        return any(w["used"] >= BUDGET_STOP for w in budget.forecast().values())
+        stop = budget.stop_percent(p)
+        return any(w["used"] >= stop for w in budget.forecast().values())
     except Exception:
         return False
 
@@ -769,7 +771,7 @@ def resolve(p, tid):
                 return "cap"
             if not claude_found():
                 return "claude"
-            if budget_high() or sum(1 for x in c.load_briefs(p) if x.id != tid and x.meta.get("pilot_kind") == KIND
+            if budget_high(p) or sum(1 for x in c.load_briefs(p) if x.id != tid and x.meta.get("pilot_kind") == KIND
                                     and held(x)) >= MAX_LIVE:
                 return None  # a quiet wait: the lane is the lead's recovery line until a window or a run frees
             argv = c.nice_argv([sys.executable, "-m", "sampo.pilotsig", tid, RESOLVE_ARG], NICE)
@@ -1239,7 +1241,7 @@ def _resolve_run(p, tid):
         if not claude_found():
             _stuck(p, tid, "claude", what, tries)
             return {"outcome": "failed", "why": "no claude"}
-        if budget_high():  # a window filled while this pilot waited its turn: the lane is the lead's again, no try is used
+        if budget_high(p):  # a window filled while this pilot waited its turn: the lane is the lead's again, no try is used
             _release(p, tid)
             return {"outcome": "none", "why": "over the budget stop"}
 
