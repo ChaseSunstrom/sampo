@@ -102,3 +102,20 @@ class BuilderTaskInLane(VerbsInLane):
         self.assertIn("cd ", r.stderr.strip().splitlines()[-1])
         self.assertNotIn(self.path, r.stderr.strip().splitlines()[-1], "the main checkout, not the lane")
         self.assertTrue(self.brief().meta.get("builder"))
+
+    def test_auto_from_the_lane_is_refused_before_any_step_runs(self):  # T-7934: the routine closes too, so it refuses too
+        r = self.run_in_lane("auto", self.tid, "--step", "1", "--run", "true", "--audit", "self: checked")
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("Nothing was written", r.stderr)
+        self.assertEqual(self.brief().audits(), [])
+        self.assertNotEqual(self.brief().status, "done")
+        self.assertIn(f"sampo task auto {self.tid}", r.stderr.strip().splitlines()[-1])
+
+    def test_auto_with_project_flag_from_the_lane_is_still_refused(self):  # T-7934 review: -p SLUG's project has no lane
+        slug = c.find_project(self.repo).slug
+        r = self.fm("-p", slug, "task", "auto", self.tid, "--step", "1", "--run", "true", "--audit", "self: checked",
+                    cwd=self.path, check=False)
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("Nothing was written", r.stderr)
+        self.assertEqual(self.brief().audits(), [])
+        self.assertNotEqual(self.brief().status, "done")

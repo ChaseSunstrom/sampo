@@ -6286,7 +6286,7 @@ def _evidence_commands(rest, cwd=None, why=None):
     why = [] if why is None else why
     for i, a in enumerate(rest):
         flag, eq, val = a.partition("=") if a.startswith("--") else (a, "", "")
-        if flag in ("--run", "--bench"):
+        if flag in ("--run", "--bench", "--same"):  # T-7934 round 2: prove --same runs its CMD too
             if eq:
                 out.append(val)
             elif i + 1 < len(rest):
@@ -6294,6 +6294,22 @@ def _evidence_commands(rest, cwd=None, why=None):
         elif flag == "--run-file":
             out.append(_run_file_command(val if eq else (rest[i + 1] if i + 1 < len(rest) else ""), cwd, why))
     return out
+
+
+def _task_verb_tail(rest):
+    """T-7934 (review round 2): the words after `sampo task`'s own options. The task parser takes --json, -p SLUG,
+    -pSLUG, --project SLUG and --project=SLUG, in any number and order, before its verb: each is skipped here, so the
+    verb is read whatever spelling the caller used."""
+    i = 0
+    while i < len(rest):
+        word = rest[i]
+        if word in ("-p", "--project"):
+            i += 2
+        elif word == "--" or word == "--json" or word.startswith(("-p", "--project=")):
+            i += 1
+        else:
+            break
+    return rest[i:]
 
 
 def _runs_wide_check(command, fmguard, depth=0, cwd=None, why=None):
@@ -6307,8 +6323,9 @@ def _runs_wide_check(command, fmguard, depth=0, cwd=None, why=None):
             rest = [a for a in args[1:] if a != "--"]
             args = rest[1:] if rest[:1] and os.path.basename(rest[0]) in fmguard.FM_PROGRAMS else []
         verb, rest = fmguard._fm_subcommand(args)
-        if verb == "task" and rest[:1] == ["evidence"]:
-            if any(_runs_wide_check(inner, fmguard, depth + 1, cwd, why) for inner in _evidence_commands(rest[1:], cwd, why)):
+        tail = _task_verb_tail(rest)  # T-7934: the task parser's own options before its verb
+        if verb == "task" and tail[:1] in (["evidence"], ["auto"], ["prove"]):  # T-7934: auto's and prove's --run are the same command
+            if any(_runs_wide_check(inner, fmguard, depth + 1, cwd, why) for inner in _evidence_commands(tail[1:], cwd, why)):
                 return True
             continue
         if verb != "check" or "-h" in rest or "--help" in rest:

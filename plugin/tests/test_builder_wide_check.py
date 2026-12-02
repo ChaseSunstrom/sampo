@@ -167,6 +167,29 @@ class BuilderHook(Calm):
                                                cwd=self.path, why=why))
         self.assertIn("not a regular file", " ".join(why))
 
+    def test_task_auto_runs_its_run_string_under_the_same_wide_check_rule(self):  # T-7934: auto is evidence's routine
+        self.assertTrue(hooks._runs_wide_check('sampo task auto T-1 --step 1 --run "sampo check --affected"', fmguard))
+        self.assertFalse(hooks._runs_wide_check('sampo task auto T-1 --step 1 --run "python3 -m unittest x"', fmguard))
+
+    def test_the_task_parsers_own_project_flag_does_not_hide_the_wide_check(self):  # T-7934 review (adversary)
+        self.assertTrue(hooks._runs_wide_check('sampo task -p SLUG auto T-1 --step 1 --run "sampo check --affected"',
+                                               fmguard))
+        self.assertTrue(hooks._runs_wide_check('sampo task --project SLUG evidence T-1 --run "sampo check --affected"',
+                                               fmguard))
+        self.assertFalse(hooks._runs_wide_check('sampo task -p SLUG auto T-1 --step 1 --run "python3 -m unittest x"',
+                                                fmguard))
+
+    def test_every_spelling_of_the_task_parsers_leading_options_still_reads_the_verb(self):  # T-7934 round 2 (adversary)
+        for prefix in ("--json", "-pSLUG", "--project=SLUG", "-p A -p B", "--json -p SLUG", "--"):
+            for verb in ("evidence", "auto"):
+                cmd = f'sampo task {prefix} {verb} T-1 --step 1 --run "sampo check --affected"'
+                self.assertTrue(hooks._runs_wide_check(cmd, fmguard), cmd)
+
+    def test_task_prove_runs_its_run_and_same_strings_under_the_wide_check_rule(self):  # T-7934 round 2 (adversary)
+        self.assertTrue(hooks._runs_wide_check('sampo task prove T-1 --run "sampo check --affected"', fmguard))
+        self.assertTrue(hooks._runs_wide_check('sampo task prove T-1 --same "sampo check --affected"', fmguard))
+        self.assertFalse(hooks._runs_wide_check('sampo task prove T-1 --run "python3 -m unittest x"', fmguard))
+
     def test_a_run_file_script_is_not_refused_to_the_main_thread(self):
         wide = self.script("wide2.sh", "sampo check --affected\n")
         r = self.pre(f"sampo task evidence T-1 --step 1 --run-file {wide}")

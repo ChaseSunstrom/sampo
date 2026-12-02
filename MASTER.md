@@ -79,6 +79,7 @@ The plugin itself: CLI, hooks, rules, skills, agents, tests.
 
 One line per module, so two changes to different modules never touch the same line (T-1713).
 
+- `sampo/auto_evidence.py` (T-7934: `sampo task auto ID --step N --run CMD [--audit] [--docs] [--commit]`, evidence then finish then the commit in one call; stops on the first refused call; an empty value is refused) [→ files-lib-3](docs/map/files-lib-3.md)
 - 3D checks offline (T-1530, `fmscene`): an animation may target `camera`… [→ files-lib-1](docs/map/files-lib-1.md)
 - `fmtidy._prune_exam_work` (T-2568: `sampo tidy --apply` removes… [→ files-lib-1](docs/map/files-lib-1.md)
 - `sampo log NAME [DATA]` (T-2244): a session's note, recorded as event `log`… [→ files-lib-1](docs/map/files-lib-1.md)
@@ -152,6 +153,7 @@ One line per module, so two changes to different modules never touch the same li
 - `fmdrill` (T-1669: `sampo drill [--seed N] [--faults 3-7]`), a scripted day… [→ files-lib-5](docs/map/files-lib-5.md)
 - `fmspar` (T-3281: `sampo spar`), the nightly hook fuzz: mutated payloads through every hook… [→ files-lib-5](docs/map/files-lib-5.md)
 - `fmeco` (`sampo projects --sweep`, `sampo adopt`, `sampo inbox gh`… [→ files-lib-5](docs/map/files-lib-5.md)
+- `fmauto_evidence` (T-7934: the old-path shim for `sampo.auto_evidence`, the `sampo task auto` routine) [→ files-lib-3](docs/map/files-lib-3.md)
 - `fmedit` (T-1089: `sampo edit` and `sampo sub`, many exact replacements in one… [→ files-lib-5](docs/map/files-lib-5.md)
 - `fmeditverdict` (T-3277, Moon C-001115: `sampo/editverdict.py`; `sampo check ambient edits [--json]` lists the last… [→ files-lib-5](docs/map/files-lib-5.md)
 - `fmevolve` (`sampo evolve`: one bench-gated generation revising or ablating one… [→ files-lib-5](docs/map/files-lib-5.md)

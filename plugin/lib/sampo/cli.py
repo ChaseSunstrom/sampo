@@ -970,13 +970,19 @@ def _audit_from_review(p, args):
 def cmd_task(args):
     p = resolve(args)
     sub = args.task_cmd
-    if sub in ("done", "finish", "audit", "drop") and getattr(p, "lane", None) and getattr(args, "id", None):
+    # T-7934 review: the refusal keys on the task's own live lane too, so a builder's task closed from the main checkout or
+    # with -p SLUG from outside its lane is refused as well; the main thread closes it only after `sampo lane rm`
+    if sub in ("done", "finish", "audit", "drop", "auto") and getattr(args, "id", None):
         own = c.find_brief(p, args.id)  # T-0234 review: a builder hands back a commit; the main thread closes the task
-        if own and own.meta.get("builder"):
+        lane_dir = str(own.meta.get("lane") or "") if own else ""
+        live = bool(lane_dir) and os.path.isdir(lane_dir)
+        in_lane = bool(getattr(p, "lane", None) or getattr(c.find_project(os.getcwd()), "lane", None))  # T-7934: auto closes too
+        if own and own.meta.get("builder") and (in_lane or live):
             # T-4606: the refusal's last line is the one a '| tail' or a skimmer keeps: it names the command
             main = c.main_worktree(c.git_root(p.root) or p.root)
             form = (f"{args.id} --from-review FILE" if getattr(args, "from_review", None) else
-                    f"{args.id} {args.lens or '<lens>'} <how> <result>") if sub == "audit" else args.id
+                    f"{args.id} {args.lens or '<lens>'} <how> <result>") if sub == "audit" else (
+                    f"{args.id} --step N --run CMD" if sub == "auto" else args.id)  # T-7934: auto needs its step and run
             err = c.PolicyError(f"{own.id} is a builder's task: the main thread reviews, merges and closes it (sampo lane "
                                 f"rm {own.id}, then sampo task {sub} from the main checkout); report back instead. "
                                 f"Nothing was written: `sampo task {sub}` from inside a lane never records on a builder's task")
@@ -1090,6 +1096,16 @@ def cmd_task(args):
         b, _ = mutate(p, args.id, lambda b: b._append_line("Notes", f"- [{args.kind}] {c.redact(text)}"), "case_note",
                       {"kind": args.kind, "text": c.redact(text)[:200]})
         return out(args, c.brief_summary(b), f"{b.id}: {args.kind} noted.")
+    if sub == "auto":  # T-7934: the routine in one call; stops on the first refused call, whose output the caller reads
+        from sampo import auto_evidence
+        code, ran = auto_evidence.run_routine(args.id, args.step, args.run, audit=args.audit, commit=args.commit,
+                                              docs=args.docs, command=auto_evidence.self_command(),
+                                              project=getattr(args, "project", None),  # T-7934 review: the caller's own -p only
+                                              quiet=bool(getattr(args, "json", False)))
+        if code:
+            return code
+        return out(args, {"id": args.id, "calls": [" ".join(a) for a, _ in ran]},
+                   f"{args.id}: routine done ({len(ran)} calls).")
     if sub == "evidence":
         # T-3536: a --background child's start tree, popped so the command it runs (a test calling sampo) never sees it
         start_tree = os.environ.pop("FOREMAN_EVIDENCE_TREE", None)
@@ -11696,6 +11712,7 @@ def _build_parser(only=None):
         "drop": "drop a task, with why or --done-in the one that did it", "unblock": "put a blocked task back in the queue",
         "defer": "put a task off until later",
         "wait": "wait for the task's background evidence runs (--background) and print their results",
+        "auto": "the routine in one call: a step's evidence, then one finish (with --commit when given), stopping on the first refusal",
         "escalate": "an outcome target regressed again while this capture is open: log the reading, urgent, refire count"}
 
     def tadd(name):
@@ -11843,6 +11860,13 @@ def _build_parser(only=None):
     g = t.add_mutually_exclusive_group()
     g.add_argument("--step", type=int)
     g.add_argument("--ac", type=int)
+    t = tadd("auto")  # T-7934: evidence, then one finish (with --commit when given), stopping on the first refusal
+    t.add_argument("id")
+    t.add_argument("--step", type=int, required=True, help="the step whose check is run")
+    t.add_argument("--run", required=True, help="the check's command (one argument, run by sampo)")
+    t.add_argument("--audit", help="how the audits were done (passed to finish)")
+    t.add_argument("--docs", help="docs impact: the docs updated, or none: why (passed to finish)")
+    t.add_argument("--commit", help="commit message: the finish commits the task's files after it closes")
     t = tadd("wait")  # T-3536
     t.add_argument("id")
     t.add_argument("--timeout", type=float, default=100,
