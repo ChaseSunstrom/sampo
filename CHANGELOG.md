@@ -11,6 +11,8 @@
 
 ### Everything else
 - A lane parked on another lane's lease is offered to a train again once that lease ends, and no runner worker waits on the lease (T-10000).
+- The lane pilot's judge-upheld ok audits wait for any unlogged lens verdict of the same round, and the judged set is written in one project-lock take (T-6322, T-6860, T-6863) (T-8321).
+- The lane pilot writes a judge-upheld lens set in one project-lock take: a busy lock keeps all of its ok audits out, not some (T-6863). A judge's ok audits also wait while a lens verdict of the same round is unlogged, as the review's audits do (T-6322, T-6860).
 - Pilot review fixes: relay stamped on the brief, only paid-round relays count, --retry clears the escalation, lane_born fallback memo (T-9940).
 - A pilot re-review after a fix round that heard no changes-needed verdict no longer strands the lane as changes_asked, and the sweep counts a pilot exception per tip and pilot code, leaving that tip for its cooldown and at the try limit (T-7740).
 - A close inside a lane no longer starts the background full sentinel: the lane's own gates and the post-merge verify cover it. The background sentinel's pid guard checks the running process's start time (a `sentinel.start` stamp beside `sentinel.pid`) instead of the file's age, so a reused pid no longer blocks a new run. A live sentinel still blocks a new one for up to 3 hours, when its run is ended (under `timeout`, or a watchdog where there is none) (T-9933).

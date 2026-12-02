@@ -2020,12 +2020,22 @@ def judge_declines(p, b, found, answer):
     return True, ""
 
 
-def _record_judged(p, tid, lens, tree):
+def _record_judged(p, tid, lenses, tree):
     """T-6570: a lens whose every finding the judge upheld is clean on the tree it read, as _record_local records a local
-    verdict: the audit names the judge, so the accept can take the lane."""
+    verdict: the audit names the judge, so the accept can take the lane. T-6863: every lens of the judged set goes in one
+    project-lock take, so a busy lock leaves none of them written rather than some. The brief is saved before the ledger
+    lines go in, so a failed save never leaves a ledger audit the brief does not hold."""
     from sampo import cli
     how = "fm audit run (lane pilot judge of declined findings)"
-    cli.mutate(p, tid, lambda x: x.add_audit(lens, how, "ok", tree=tree), "audit", {"lens": lens, "how": how, "result": "ok"})
+    with c.lock(p.dir):  # the project lock, as cli.mutate takes it; the views regenerate after it
+        b = cli.need_brief(p, tid)
+        for lens in lenses:
+            b.add_audit(lens, how, "ok", tree=tree)
+        c.save_brief(p, b)
+        for lens in lenses:
+            c.log_event(p, "audit", task=tid, data={"lens": lens, "how": how, "result": "ok"}, session=cli.session())
+        c.export_mirror(p)
+    c.regen_views(p, mirror=False)  # every brief re-read: never while hooks queue on the project lock
 
 
 _sleep = time.sleep  # a test swaps it: a busy lock's backoff never waits there
@@ -2879,10 +2889,12 @@ def pilot(p, tid, main):
                                                   "lenses": stuck, "why": verdict_why[:200]})
                 except Exception:  # the ledger line is a record; its failure never undoes the judge's verdict
                     pass
+                if upheld and any(x[0] == "pilot_lens" for x in unlogged):  # T-6322/T-6860: the judge's ok audits wait too
+                    upheld, verdict_why = False, "a lens verdict of this round is unlogged: the judge's ok audits are withheld"
                 if upheld:
                     try:
-                        for x in stuck:
-                            _busy(_record_judged, p, b.id, x, before[1])
+                        if stuck:  # T-6863: one lock take for every judged lens, retried as one
+                            _busy(_record_judged, p, b.id, stuck, before[1])
                         break  # every finding upheld: the accept below takes the lane, its lenses clean on the tree read
                     except c.LockTimeout:
                         verdict_why = "the project lock stayed busy while the judge's verdict was recorded"

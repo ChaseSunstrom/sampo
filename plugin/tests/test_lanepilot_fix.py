@@ -426,6 +426,29 @@ class DeclinedPastTheFindingCap(FixCase):
         self.assertEqual([e["data"]["verdict"] for e in self.events("pilot_judge")], ["upheld"])
 
 
+class JudgedWithAnUnloggedVerdict(FixCase):
+    """T-6322 on the judge path: the round's clean audits wait for its pilot_lens lines. A judged decline writes its ok
+    audits itself (_record_judged), so an unlogged lens verdict of the same round must stop them too (T-6860)."""
+    fix = "decline"
+
+    def test_an_upheld_decline_writes_no_judge_audit_while_a_round_verdict_is_unlogged(self):
+        real, calls = lanepilot._flush, []
+
+        def flush(p, lines):
+            calls.append(len(lines))
+            if len(calls) == 1:  # the round's ledger lines: a busy lock keeps its verdict, so it comes back unlogged
+                lines.clear()
+                return [("pilot_lens", self.tid, {"lens": "edge"})]
+            return real(p, lines)
+
+        with mock.patch.dict(os.environ, {"STUB_JUDGE": "UPHELD"}), mock.patch.object(lanepilot, "_flush", side_effect=flush):
+            r = self.pilot()
+        self.assertNotEqual(r["outcome"], "accepted", r)
+        self.assertFalse(self.accepted())
+        judge_audits = [e for e in self.events("audit") if e["data"].get("how", "").startswith("fm audit run (lane pilot judge")]
+        self.assertEqual(judge_audits, [], "no judge ok audit lands while a verdict of its round is unlogged")
+
+
 class LowOnly(FixCase):
     bad = "low:edge"
 
@@ -2612,6 +2635,48 @@ class PycRace(FixCase):
         for env in (lanepilot._fix_env(self.tid, self.lane_path), ideas.child_env(read_only=True),
                     ideas.child_env(read_only=False)):
             self.assertEqual(env.get("PYTHONDONTWRITEBYTECODE"), "1", env)
+
+
+class OneLockAcrossLenses(FixCase):  # T-6863: the judged lenses' ok audits are one project-lock take, never a part of them
+    fix = "noop"
+
+    def judged_audits(self):
+        p = c.find_project(self.repo)
+        return [(lens, tree) for lens, _, tree in c.find_brief(p, self.tid).audits()]
+
+    def test_every_judged_lens_is_written_in_one_lock_take(self):
+        p = c.find_project(self.repo)
+        real, takes = c.lock, []
+
+        def lock(d, timeout=5.0):  # the project lock only: regen_views takes its own views lock after the write
+            if d == p.dir:
+                takes.append(timeout)
+            return real(d, timeout=timeout)
+
+        with mock.patch.object(c, "lock", side_effect=lock):
+            lanepilot._busy(lanepilot._record_judged, p, self.tid, ["intent", "edge"], "t1")
+        self.assertEqual(len(takes), 1, f"one lock take for the judged set, not one per lens: {takes}")
+        self.assertEqual(sorted(lens for lens, _ in self.judged_audits()), ["edge", "intent"])
+        self.assertEqual(sorted(e["data"]["lens"] for e in self.events("audit") if e["data"].get("how", "").startswith(
+            "fm audit run (lane pilot judge")), ["edge", "intent"], "each lens still logs its own audit event")
+
+    def test_a_busy_lock_writes_none_of_the_set_and_the_retry_writes_all_of_it_once(self):
+        p = c.find_project(self.repo)
+        real, calls = c.lock, []
+
+        def lock(d, timeout=5.0):
+            if d != p.dir:  # the project lock only: regen_views takes its own views lock after the write
+                return real(d, timeout=timeout)
+            calls.append(timeout)
+            if len(calls) == 1:
+                raise c.LockTimeout("lock busy: the project lock (holder: fm lane land)")
+            return real(d, timeout=timeout)
+
+        with mock.patch.object(c, "lock", side_effect=lock):
+            lanepilot._busy(lanepilot._record_judged, p, self.tid, ["intent", "edge"], "t1")
+        self.assertEqual(len(calls), 2, "the busy take, then one retry that writes the whole set")
+        self.assertEqual(sorted(lens for lens, _ in self.judged_audits()), ["edge", "intent"],
+                         "each lens once: the busy take wrote nothing, so the retry does not repeat a lens")
 
 
 if __name__ == "__main__":
