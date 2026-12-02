@@ -11,6 +11,7 @@ from unittest import mock
 
 from helpers import ForemanTestCase
 
+from sampo import core as c
 from sampo import lane_overlap as ov
 
 G = ["git", "-c", "user.name=t", "-c", "user.email=t@localhost", "-c", "commit.gpgsign=false"]
@@ -137,6 +138,11 @@ class Facts(Repo):
         with mock.patch.object(ov, "MAX_LINES", 3):
             self.assertFalse(ov.facts(path, self.base)["scanned"])
 
+    def test_a_lane_over_the_line_cap_still_holds_the_files_it_changed(self):  # review: the hold must not fail open on size
+        path = self.branch("foreman/T-5b", {"plugin/lib/big.py": "x = 1\n" * 10})
+        with mock.patch.object(ov, "MAX_LINES", 3):
+            self.assertEqual(ov.holds(path, self.base), ["plugin/lib/big.py"])
+
     def test_a_git_call_past_the_timeout_is_unscanned(self):
         path = self.branch("foreman/T-6", {"plugin/lib/t.py": "def t():\n    pass\n"})
         with mock.patch.object(ov, "TIMEOUT", 0.000001):
@@ -227,3 +233,129 @@ class LaneList(ForemanTestCase):
         self.lane("Hub A", {"CHANGELOG.md": "a\n", "MASTER.md": "a\n"})
         self.lane("Hub B", {"CHANGELOG.md": "b\n", "MASTER.md": "b\n"})
         self.assertNotIn("OVERLAP", self.fm("lane", "list").stdout)
+
+
+class EmptyScopeHold(Repo):  # T-5703: a working lane with no scope still holds the files its branch already changed
+    def setUp(self):
+        super().setUp()
+        self.fm("init")
+        self.fm("lane", "max", "3")
+
+    def task(self, title, typ="FEATURE", scope=None):
+        args = ["task", "new", title, "--type", typ, "--tier", "S", "--ac", "ok :: true", "--step", "s", "--json"]
+        tid = json.JSONDecoder().raw_decode(self.fm(*args).stdout)[0]["id"]
+        if scope:
+            self.fm("task", "set", tid, f"scope={scope}")
+        return tid
+
+    def test_a_working_lane_with_an_empty_scope_holds_a_ready_brief_that_touches_a_file_its_branch_changed(self):
+        lane_task = self.task("Lane work")  # no scope: the lane's branch is the only record of what it touches
+        data = json.loads(self.fm("lane", "new", lane_task, "--json").stdout)
+        self.write(data["path"], "plugin/lib/a.py", "def old():\n    return 3\n\ndef gone():\n    return 2\n")
+        self.git("add", "-A", cwd=data["path"])
+        self.git("commit", "-qm", "lane work", cwd=data["path"])
+        p = c.find_project(self.repo)
+        b = c.find_brief(p, lane_task)
+        b.meta["builder"] = c.now()  # a builder out on it: working, with its lane folder
+        c.save_brief(p, b)
+        planned = self.task("Planned touches a", typ="FIX", scope="plugin/lib/a.py")  # FIX: not batched into the lane's task
+        out = json.loads(self.fm("lane", "brief", "--ready", "--json").stdout)
+        self.assertNotIn(planned, {x["id"] for x in out["briefed"]}, out)
+        self.assertEqual({x["id"]: x["reason"] for x in out["skipped"]}[planned], f"scope overlaps {lane_task}")
+
+    def working(self, tid, lane):  # a builder out on tid, its folder at lane: working, as brief --ready reads it
+        p = c.find_project(self.repo)
+        b = c.find_brief(p, tid)
+        b.meta["builder"] = c.now()
+        b.meta["lane"] = lane
+        c.save_brief(p, b)
+
+    def test_a_working_lane_with_no_commits_holds_nothing_as_before(self):  # T-5703 edge: nothing to hold yet
+        lane_task = self.task("Fresh lane")
+        lane = json.loads(self.fm("lane", "new", lane_task, "--json").stdout)["path"]
+        self.working(lane_task, lane)
+        planned = self.task("Planned touches a", typ="FIX", scope="plugin/lib/a.py")
+        out = json.loads(self.fm("lane", "brief", "--ready", "--json").stdout)
+        self.assertIn(planned, {x["id"] for x in out["briefed"]}, out)
+
+    def test_a_working_lane_git_cannot_read_holds_nothing_as_before(self):  # T-5703 edge: unscanned, so never paired
+        lane_task = self.task("Gone lane")
+        self.working(lane_task, os.path.join(self.tmp, "nowhere"))
+        planned = self.task("Planned touches a", typ="FIX", scope="plugin/lib/a.py")
+        out = json.loads(self.fm("lane", "brief", "--ready", "--json").stdout)
+        self.assertIn(planned, {x["id"] for x in out["briefed"]}, out)
+
+    def lane_with_a_change(self, title, scope=None):  # a lane whose branch edits plugin/lib/a.py; returns its task id
+        tid = self.task(title, scope=scope)
+        data = json.loads(self.fm("lane", "new", tid, "--json").stdout)
+        self.write(data["path"], "plugin/lib/a.py", "def old():\n    return 3\n\ndef gone():\n    return 2\n")
+        self.git("add", "-A", cwd=data["path"])
+        self.git("commit", "-qm", title, cwd=data["path"])
+        return tid
+
+    def test_a_lane_that_waits_on_its_merge_with_an_empty_scope_still_holds_the_files_it_changed(self):  # T-5703
+        lane_task = self.lane_with_a_change("Waiting lane")
+        p = c.find_project(self.repo)
+        b = c.find_brief(p, lane_task)
+        b.meta["builder"] = c.now()  # launched, then returned: open, waiting on the merge
+        b.meta["builder_returned"] = c.now()
+        c.save_brief(p, b)
+        planned = self.task("Planned touches a", typ="FIX", scope="plugin/lib/a.py")
+        out = json.loads(self.fm("lane", "brief", "--ready", "--json").stdout)
+        self.assertNotIn(planned, {x["id"] for x in out["briefed"]}, out)
+        self.assertEqual({x["id"]: x["reason"] for x in out["skipped"]}[planned], f"scope overlaps {lane_task}")
+
+    def test_a_lane_with_a_glob_only_scope_holds_nothing_as_before(self):  # T-5703: a named scope, even a glob, is not empty
+        lane_task = self.lane_with_a_change("Glob lane", scope="plugin/lib/*.py")
+        p = c.find_project(self.repo)
+        b = c.find_brief(p, lane_task)
+        b.meta["builder"] = c.now()
+        c.save_brief(p, b)
+        planned = self.task("Planned touches a", typ="FIX", scope="plugin/lib/a.py")
+        out = json.loads(self.fm("lane", "brief", "--ready", "--json").stdout)
+        self.assertIn(planned, {x["id"] for x in out["briefed"]}, out)
+
+    def test_a_lane_that_renamed_a_file_still_holds_the_old_name(self):  # T-5703: rename detection must not hide a.py
+        self.write(self.repo, "plugin/lib/a.py", "def old():\n    return 3\n")
+        self.git("add", "-A", cwd=self.repo)
+        self.git("commit", "-qm", "base a", cwd=self.repo)
+        lane_task = self.task("Rename lane")
+        data = json.loads(self.fm("lane", "new", lane_task, "--json").stdout)
+        self.git("mv", "plugin/lib/a.py", "plugin/lib/b.py", cwd=data["path"])
+        self.git("commit", "-qm", "rename", cwd=data["path"])
+        p = c.find_project(self.repo)
+        b = c.find_brief(p, lane_task)
+        b.meta["builder"] = c.now()
+        c.save_brief(p, b)
+        planned = self.task("Planned touches a", typ="FIX", scope="plugin/lib/a.py")
+        out = json.loads(self.fm("lane", "brief", "--ready", "--json").stdout)
+        self.assertNotIn(planned, {x["id"] for x in out["briefed"]}, out)
+        self.assertEqual({x["id"]: x["reason"] for x in out["skipped"]}[planned], f"scope overlaps {lane_task}")
+
+    def test_an_inherited_git_dir_does_not_hide_what_a_lane_changed(self):  # T-5703: git reads the lane, not the caller's env
+        lane_task = self.lane_with_a_change("Env lane")
+        p = c.find_project(self.repo)
+        b = c.find_brief(p, lane_task)
+        b.meta["builder"] = c.now()
+        c.save_brief(p, b)
+        planned = self.task("Planned touches a", typ="FIX", scope="plugin/lib/a.py")
+        with mock.patch.dict(os.environ, {"GIT_DIR": os.path.join(self.tmp, "nowhere"), "GIT_INDEX_FILE": "/nonexistent"}):
+            out = json.loads(self.fm("lane", "brief", "--ready", "--json").stdout)
+        self.assertNotIn(planned, {x["id"] for x in out["briefed"]}, out)
+
+    def test_a_lane_that_only_changed_hub_files_holds_nothing(self):  # T-5703: hub files are every lane's, as in overlap
+        self.write(self.repo, "CHANGELOG.md", "base\n")  # on the base, so the planned brief's file exists there
+        self.git("add", "-A", cwd=self.repo)
+        self.git("commit", "-qm", "changelog", cwd=self.repo)
+        lane_task = self.task("Hub lane")
+        data = json.loads(self.fm("lane", "new", lane_task, "--json").stdout)
+        self.write(data["path"], "CHANGELOG.md", "a\n")
+        self.git("add", "-A", cwd=data["path"])
+        self.git("commit", "-qm", "hub", cwd=data["path"])
+        p = c.find_project(self.repo)
+        b = c.find_brief(p, lane_task)
+        b.meta["builder"] = c.now()
+        c.save_brief(p, b)
+        planned = self.task("Planned touches the changelog", typ="FIX", scope="CHANGELOG.md")
+        out = json.loads(self.fm("lane", "brief", "--ready", "--json").stdout)
+        self.assertIn(planned, {x["id"] for x in out["briefed"]}, out)

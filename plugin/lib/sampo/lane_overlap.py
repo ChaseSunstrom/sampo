@@ -20,7 +20,7 @@ HUB = frozenset({"CHANGELOG.md", "MASTER.md", "README.md"})  # files every lane 
 # ponytail: a name every file defines (main, setUp, run …) isn't a shared function; test_* aren't either
 GENERIC = frozenset({"main", "run", "setUp", "tearDown", "setup", "teardown", "init", "execute", "handle", "get",
                      "set", "update", "load", "save", "helper", "cmd"})
-DIFF = ["diff", "--no-ext-diff", "--no-textconv", "--no-color", "--src-prefix=a/", "--dst-prefix=b/"]
+DIFF = ["diff", "--no-ext-diff", "--no-textconv", "--no-color", "--no-renames", "--src-prefix=a/", "--dst-prefix=b/"]  # T-5703: a rename lists both names
 LINE = 240  # the widest OVERLAP line
 
 
@@ -30,8 +30,9 @@ def _hub(f):
 
 def _git(cwd, *args):
     """stdout of one git call in cwd; raises on a non-zero exit, a timeout, or a missing git."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}  # T-5703: the lane's git, not an inherited GIT_DIR
     return subprocess.run(["git", "-c", "core.fsmonitor=false", "-c", "core.quotePath=false", *args], cwd=cwd,
-                          capture_output=True, text=True, errors="replace", timeout=TIMEOUT, check=True).stdout
+                          capture_output=True, text=True, errors="replace", timeout=TIMEOUT, check=True, env=env).stdout
 
 
 def _added(diff):
@@ -61,27 +62,31 @@ def _unscanned():
 
 def facts(lane, base):
     """{files, defs, scanned}: what a lane folder adds since it forked from base (a commit): its committed work, its
-    uncommitted tracked edits and its untracked files. A folder git can't read, or more than MAX_LINES changed lines,
-    is not scanned: it is named, never paired."""
+    uncommitted tracked edits and its untracked files. A folder git can't read is unscanned and names nothing. A lane
+    over MAX_LINES changed lines is not scanned: it is never paired, but its files are still named (holds() claims
+    them, so the hold never fails open on size)."""
     if not lane:
         return _unscanned()
     try:
         mb = _git(lane, "merge-base", base, "HEAD").strip()
+        untracked = [f for f in _git(lane, "ls-files", "--others", "--exclude-standard", "-z").split("\0") if f]
+        named = {f for f in _git(lane, "diff", "--no-renames", "--name-only", "-z", mb).split("\0") if f}
+        named |= set(untracked)
         changed = sum(int(n) for n in re.findall(r"(\d+) (?:insertion|deletion)", _git(lane, *DIFF, "--shortstat", mb)))
         if changed > MAX_LINES:
-            return _unscanned()
+            return {"files": sorted(named), "defs": [], "scanned": False}
         added = _added(_git(lane, *DIFF, "-U0", mb))
         files = set(added)
         defs = {d for ds in added.values() for d in ds}
         budget = MAX_LINES - changed
-        for f in _git(lane, "ls-files", "--others", "--exclude-standard", "-z").split("\0"):
+        for f in untracked:
             path = os.path.join(lane, f)
-            if not f or os.path.islink(path) or not os.path.isfile(path):
+            if os.path.islink(path) or not os.path.isfile(path):
                 continue
             with open(path, encoding="utf-8", errors="replace") as fh:
                 body = list(itertools.islice(fh, budget + 1))  # reads at most the budget left, never the whole file
             if len(body) > budget:
-                return _unscanned()
+                return {"files": sorted(named), "defs": [], "scanned": False}
             budget -= len(body)
             files.add(f)
             defs |= {d for ds in _added(f"diff --git a/{f} b/{f}\n" + "".join("+" + x for x in body)).values()
@@ -130,14 +135,25 @@ def lines(ov, keep=None):
     return out
 
 
+def head(root):
+    """T-5703: the commit the main checkout at root is on, the base every lane's facts are taken from; "" when git
+    can't say (every lane is then unscanned)."""
+    try:
+        return _git(root, "rev-parse", "HEAD").strip()
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
+def holds(lane, base):
+    """T-5703: the files an open lane that names no scope holds for brief --ready: what its branch changed since base,
+    hub files aside (every lane edits them, as in overlap). Nothing when git can't read the lane (unscanned)."""
+    return [f for f in facts(lane, base)["files"] if not _hub(f)]
+
+
 def scan(root, rows):
     """overlap() over fm lane list's rows: the open builder lanes (a branch, a folder, a task not closed) by that task.
     {overlaps, unscanned}: an open lane git can't read is named in unscanned and paired with nothing."""
-    base = ""
-    try:
-        base = _git(root, "rev-parse", "HEAD").strip()
-    except (OSError, subprocess.SubprocessError):
-        pass  # no base: every lane is unscanned
+    base = head(root)
     open_, unscanned = {}, []
     for r in rows:
         tid = next((t["id"] for t in r["tasks"] if t["status"] not in c.CLOSED), None)

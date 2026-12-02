@@ -6490,9 +6490,16 @@ def brief_ready(p, args):
     sweep_end = time.monotonic() + sweep_s
     # T-5513: every open unmerged lane holds its scope, one that waits on a merge too
     open_ids = set(working) | set(_waiting) | set(_stalled)
+    base_head = None
     for x in briefs:  # T-5479: a builder already out holds its scope: a planned task that overlaps it waits for its lane
         if x.id in open_ids:
-            for path in concrete(x):
+            paths = concrete(x)
+            if not x.meta.get("scope") and x.meta.get("lane"):  # T-5703: no scope named at all: it holds what its branch changed
+                from sampo import lane_overlap
+                if base_head is None:  # the main checkout's HEAD, not a lane's: run from inside a lane, p.root is that lane
+                    base_head = lane_overlap.head(c.main_worktree(p.root) or p.root)
+                paths = lane_overlap.holds(x.meta["lane"], base_head)  # unreadable or no commits: holds nothing; over the scan cap: its files
+            for path in paths:
                 claimed.setdefault(path, x.id)
     memo = {}  # a task's not_ready answer, asked once (the batch pass and the loop below share it)
 
