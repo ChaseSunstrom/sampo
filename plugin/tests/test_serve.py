@@ -1916,6 +1916,63 @@ class DeadEndFindings(LaneResume):
         self.assertNotIn("TAILMARK", prompt, "the text past 160 characters is not in the prompt")
 
 
+class ResumeBriefGone(LaneResume):
+    """T-9311: a brief that vanishes after a real take-back write (the park take-back, or the escalation) is left out of
+    the kept lanes; the other kept lanes still resume. Nothing is stubbed: the real mutate runs, then the brief file is
+    removed, so find_brief sees nothing."""
+
+    def vanish_after(self, tid, event):
+        """Patch cli.mutate: the real mutate runs, then tid's brief file is removed once `event` has written it."""
+        real = scli.mutate
+
+        def mutate(p, t, fn, ev, data=None, wait=None):
+            out = real(p, t, fn, ev, data, wait)
+            if t == tid and ev == event:
+                for path in c.brief_paths(p):
+                    m = c._BRIEF_FILE.match(os.path.basename(path))
+                    if m and m.group(1) == tid:
+                        os.remove(path)
+            return out
+        return mock.patch.object(scli, "mutate", mutate)
+
+    def test_ResumeBriefGone_a_brief_gone_after_the_park_take_back_is_left_out_and_the_others_resume(self):
+        gone, gpath = self.lane("gone")
+        kept, kpath = self.lane("kept")
+        self.park(gone, gpath, "conflict")
+        self.park(kept, kpath, "conflict")
+        p = c.find_project(self.repo)
+        with self.vanish_after(gone, "resume_park"):
+            got = sserve._kept_lanes(p, set())
+        self.assertIsNone(c.find_brief(p, gone), "the brief is gone after the take-back")
+        self.assertEqual([b.id for b, _ in got], [kept], "the vanished brief is left out, the other lane resumes")
+
+    def test_ResumeBriefGone_a_brief_gone_at_the_escalation_is_left_out_and_the_others_resume(self):
+        from sampo import lanes as slanes
+        gone, gpath = self.lane("gone")
+        kept, kpath = self.lane("kept")
+        for tid, path in ((gone, gpath), (kept, kpath)):
+            self.park(tid, path, "conflict", recoveries=[f"run_unfinished@{c.now()}"] * slanes.RECOVERIES_MAX)
+        p = c.find_project(self.repo)
+        with self.vanish_after(gone, "resume_escalate"):
+            got = sserve._kept_lanes(p, set())
+        self.assertIsNone(c.find_brief(p, gone), "the brief is gone after the escalation")
+        self.assertEqual([b.id for b, _ in got], [kept], "no None brief in the pool pick; the other lane resumes")
+        self.assertTrue(all(b is not None for b, _ in got))
+
+    def test_ResumeBriefGone_an_active_kept_brief_gone_at_the_escalation_is_left_out(self):
+        from sampo import lanes as slanes
+        gone, gpath = self.lane("gone")
+        kept, kpath = self.lane("kept")
+        for tid, path in ((gone, gpath), (kept, kpath)):
+            self.mark(tid, path, status="active", run_kept=path,
+                      recoveries=[f"run_unfinished@{c.now()}"] * slanes.RECOVERIES_MAX)
+        p = c.find_project(self.repo)
+        with self.vanish_after(gone, "resume_escalate"):
+            got = sserve._kept_lanes(p, set())
+        self.assertIsNone(c.find_brief(p, gone))
+        self.assertEqual([b.id for b, _ in got], [kept], "the kept lane whose brief vanished is skipped, not a crash")
+
+
 class HollowDeadEnd(LaneResume):
     """T-7797: a dead end with no open finding, no dirty work, no andon and no postmerge red is not resumed at once: the
     lane pilot reviews its head again (lanepilot.rereview, once per head), and only at that same head is it resumed, with

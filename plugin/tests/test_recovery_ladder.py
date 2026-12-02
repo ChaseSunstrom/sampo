@@ -126,6 +126,16 @@ class RecoveryLadder(ForemanTestCase):
         self.assertTrue(b.meta.get("parked_tip"), "parked on its tip, so later passes stop at the tip check")
         self.assertIsNone(b.meta.get("parked_for"), "with no task to wait for")
 
+    def test_T9311_a_brief_that_vanishes_at_the_escalation_returns_none_not_a_usage_error(self):
+        tid, path = self.lane("vanish")
+        p = c.find_project(self.repo)
+        b = c.find_brief(p, tid)
+        b.meta.update(status="active", lane=path, recoveries=[f"run_unfinished@{c.now()}"] * slanes.RECOVERIES_MAX)
+        c.save_brief(p, b)
+        b = c.find_brief(p, tid)
+        os.remove(b.path)  # the brief goes between the read and the escalation write
+        self.assertIsNone(sserve._resume_model(p, b), "nothing to start on: None, not a UsageError")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -21,6 +21,7 @@
 - The racy-.pyc sweep skips a Rust project's target/ (cargo's CACHEDIR.TAG marker) and the root build/ and dist/: 27 ms → 0.3 ms median per sweep on a 40k-file target/ (T-5751). A build/ or dist/ inside a package is still swept.
 - The runner keeps one worker per lane: tasks kept in one lane wait for it instead of running side by side (T-9797).
 - Redaction: docker login -p and quoted curl -u / env PASS= values are redacted with no secret left and trailing words kept (T-8444).
+- The queue runner no longer crashes its pool pick when a parked or kept task's brief vanishes at the lane escalation; the other kept lanes still resume (T-9311).
 - A finished lane whose builder never returned now gets its lane pilot started, and a pilot exception at an unchanged tip is asked again after a cooldown, up to three tries (T-6966).
 - CLEAN: close the package.json read in map.py with a with block (T-9632).
 - Tests: the two AfterSession andon-note tests expect the T-9061 close refusal (outcome exception, reason names ANDON.md) instead of accepted; the gate is unchanged (T-9313).

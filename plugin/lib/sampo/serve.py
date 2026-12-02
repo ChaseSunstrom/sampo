@@ -1880,7 +1880,9 @@ def _kept_lanes(p, skip):
         path = b.meta.get("run_kept") or (logged.get(b.id) if logged.get(b.id) == b.meta.get("lane") else None)
         if (path and b.status in ("active", "planned") and os.path.isdir(path)
                 and len(slanes._recoveries(b)) < slanes.RESUME_CAP and _lane_has_work(p, path)):
-            got.append((_resume_model(p, b), path))  # T-7797: the resume at the cap runs on RESUME_MODEL
+            fresh = _resume_model(p, b)  # T-7797: the resume at the cap runs on RESUME_MODEL
+            if fresh is not None:  # T-9311: None when the brief vanished at the escalation
+                got.append((fresh, path))
             continue
         if b.status == "blocked" and b.meta.get("lane") and os.path.isdir(b.meta["lane"]):
             _ladder(p, b, "")  # T-7420: a blocked lane is never resumed, but its work gets one task, parked on its tip
@@ -1912,6 +1914,8 @@ def _kept_lanes(p, skip):
         if taken is None:  # the brief vanished between the take-back and this read: nothing to start on it
             continue
         fresh = _resume_model(p, taken)
+        if fresh is None:  # T-9311: the brief vanished at the escalation: nothing to start on it
+            continue
         got.append((fresh, fresh.meta["lane"]))
     return got
 
@@ -1976,7 +1980,10 @@ def _resume_model(p, b):
 
     def put(x):
         x.meta["resume_model"] = slanes.RESUME_MODEL
-    cli.mutate(p, b.id, put, "resume_escalate", {"model": slanes.RESUME_MODEL})
+    try:
+        cli.mutate(p, b.id, put, "resume_escalate", {"model": slanes.RESUME_MODEL})
+    except cli.UsageError:  # T-9311: the brief vanished since the read: need_brief raises; callers take None as "nothing to start"
+        return None
     return c.find_brief(p, b.id)
 
 
