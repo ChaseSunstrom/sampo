@@ -557,6 +557,107 @@ class SpentRounds(FixCase):
         r = self.pilot()
         self.assertEqual(len(self.kinds("fix")), 1, r)
 
+    def born(self, ts):
+        p = c.find_project(self.repo)
+        x = c.find_brief(p, self.tid)
+        x.meta["lane_born"] = ts
+        c.save_brief(p, x)
+
+    def test_a_round_an_earlier_builder_of_this_lane_ran_still_counts(self):
+        """T-9940: the rounds are the lane's, not one builder's: a relaunched builder's return reset them, so a lane
+        went review, fix, re-review, relaunch, review, fix again (T-7934: 4 rounds over 10 h, T-8407: 5)."""
+        self.born("2026-01-01T00:00:00Z")
+        self.log_round(0.01, ts="2026-06-01T00:00:00Z")
+        r = self.pilot()
+        self.assertEqual(self.kinds("fix"), [], r)
+        self.assertNotEqual(r["outcome"], "accepted", r)
+        self.assertFalse(self.accepted())
+
+    def test_a_round_from_before_this_lane_was_made_does_not_count(self):
+        self.born(c.now())
+        self.log_round(0.4, ts="2000-01-01T00:00:00Z")
+        r = self.pilot()
+        self.assertEqual(len(self.kinds("fix")), 1, r)
+
+    def test_a_lane_made_before_lane_born_was_stamped_reads_its_lane_new_event(self):
+        p = c.find_project(self.repo)
+        x = c.find_brief(p, self.tid)
+        x.meta.pop("lane_born", None)
+        c.save_brief(p, x)
+        for ts in ("2026-01-01T00:00:00Z", "2026-03-01T00:00:00Z"):
+            c.log_event(p, "lane_new", task=self.tid, ts=ts)
+        c.log_event(p, "lane_new", task="T-0999", ts="2026-04-01T00:00:00Z")  # another task's lane says nothing here
+        self.assertEqual(lanepilot._lane_born(p, c.find_brief(p, self.tid)), "2026-03-01T00:00:00Z")
+
+
+class RelayCap(FixCase):
+    """T-9940: a lane the pilot already sent back to its builder once (changes_asked by the lane pilot since the lane was
+    made) and still red after its one fix round is escalated, not sent back again: one builder relaunch per lane, then a
+    person or a new finding (the user's T-8420 steer)."""
+    fix = "noop"  # the round commits an edit and the finding stays: T-7667's no-commit escalation does not apply
+
+    def born(self, ts):
+        p = c.find_project(self.repo)
+        x = c.find_brief(p, self.tid)
+        x.meta["lane_born"] = ts
+        c.save_brief(p, x)
+
+    def relayed(self, ts):
+        c.log_event(c.find_project(self.repo), "changes_asked", task=self.tid, data={"who": "lane-pilot", "tree": "x"}, ts=ts)
+
+    def test_a_lane_already_relayed_once_is_escalated_not_sent_back(self):
+        self.born("2026-01-01T00:00:00Z")
+        self.relayed("2026-06-01T00:00:00Z")
+        r = self.pilot()
+        self.assertEqual(r["outcome"], "exception", r)
+        b = self.brief()
+        self.assertNotIn("changes_asked", b.meta, r)
+        self.assertIn("edge", b.meta.get("pilot_escalated", ""), r)
+        self.assertIn("relaunch", b.meta.get("pilot_escalated", ""), r)
+        self.assertEqual(len(self.events("changes_asked")), 1, "no second relay")
+        self.assertFalse(self.accepted())
+
+    def test_a_relay_from_before_this_lane_was_made_does_not_count(self):
+        self.born(c.now())
+        self.relayed("2000-01-01T00:00:00Z")
+        r = self.pilot()
+        self.assertEqual(self.brief().meta.get("changes_asked"), "lane-pilot", r)
+
+    def test_the_relay_is_stamped_on_the_brief_so_a_lost_ledger_event_still_counts(self):
+        """Review (adversary): the changes_asked event waited on a busy lock after a paid round; the brief's stamp counts."""
+        self.born("2026-01-01T00:00:00Z")
+        real = lanepilot._log
+
+        def busy(p, kind, *a, **kw):
+            if kind == "changes_asked":
+                raise c.LockTimeout("busy")
+            return real(p, kind, *a, **kw)
+        with mock.patch.object(lanepilot, "_log", busy):
+            r = self.pilot()
+        b = self.brief()
+        self.assertEqual(b.meta.get("changes_asked"), "lane-pilot", r)
+        self.assertEqual(self.events("changes_asked"), [], "the event was lost")
+        self.assertTrue(lanepilot._relayed(c.find_project(self.repo), b), "the stamp says the lane was relayed")
+
+    def test_a_relay_with_no_fix_round_does_not_use_up_the_one_relaunch(self):
+        """Review (intent): a refusal the lead reads (fix_rounds 0) is not the HIGH's one builder relaunch."""
+        self.born("2026-01-01T00:00:00Z")
+        c.log_event(c.find_project(self.repo), "changes_asked", task=self.tid, ts="2026-06-01T00:00:00Z",
+                    data={"who": "lane-pilot", "tree": "x", "fix_rounds": 0})
+        r = self.pilot()
+        self.assertEqual(self.brief().meta.get("changes_asked"), "lane-pilot", r)
+        self.assertNotIn("pilot_escalated", self.brief().meta, r)
+
+    def test_retry_clears_the_escalation(self):
+        """Review (edge): --retry pops pilot_escalated with the stamp it sits on."""
+        from types import SimpleNamespace
+        p = c.find_project(self.repo)
+        x = c.find_brief(p, self.tid)
+        x.meta.update(pilot_tip="abc", pilot_escalated="after one builder relaunch, still red: edge")
+        c.save_brief(p, x)
+        lanepilot.cmd(p, SimpleNamespace(all=False, id=self.tid, max=None, dry=False, json=False, retry=True), self.repo)
+        self.assertNotIn("pilot_escalated", self.brief().meta)
+
 
 class Argv(FixCase):
     def test_argv_runs_in_the_lane_with_the_drive_task_a_cap_and_no_push_merge_or_close(self):

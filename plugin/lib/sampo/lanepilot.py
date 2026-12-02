@@ -2138,12 +2138,51 @@ def _stamped(p, b):
     return {tip for tip, code in _stamp_pairs(p, b) if tip and not (failed and code != cur)}
 
 
+_BORN = {}  # T-9940 review: (project dir, task) -> (monotonic time, the lane_new fallback), so a sweep scans the ledger once
+BORN_TTL = 600.0
+
+
+def _lane_born(p, b):
+    """T-9940: when this task's lane was made: its lane_born stamp, else its last lane_new event (a lane made before the
+    stamp existed), else "" (unknown). A recovered or rebuilt lane is a new lane: its rounds start again. The fallback
+    reads the whole ledger, so it is kept BORN_TTL seconds per lane (a lane made since carries its own stamp)."""
+    born = str(b.meta.get("lane_born") or "")
+    if born:
+        return born
+    key, now = (p.dir, b.id), time.monotonic()
+    hit = _BORN.get(key)
+    if hit and now - hit[0] < BORN_TTL:
+        return hit[1]
+    born = max((str(e.get("ts") or "") for e in c.ledger_events(p, ["lane_new"]) if e.get("task") == b.id), default="")
+    _BORN[key] = (now, born)
+    return born
+
+
+def _relayed(p, b):
+    """T-9940: this lane's pilot already sent it back to its builder once after a paid fix round (its pilot_relayed
+    stamp, or a lane-pilot changes_asked event, since the lane was made): a lane still red after that is escalated,
+    never relayed again. A relay with no fix round (a refusal the lead reads) does not count, nor does an unknown birth.
+    The stamp counts when the ledger write waited on a busy lock (review: a lost event relaunched again)."""
+    born = _lane_born(p, b)
+    if not born:
+        return False
+    if str(b.meta.get("pilot_relayed") or "") >= born:
+        return True
+    for e in c.ledger_events(p, ["changes_asked"], since=born):
+        data = e.get("data") if isinstance(e.get("data"), dict) else {}
+        if (e.get("task") == b.id and str(e.get("ts") or "") >= born and data.get("who") == "lane-pilot"
+                and data.get("fix_rounds", 1)):  # an event from before fix_rounds was logged counts
+            return True
+    return False
+
+
 def _prior_rounds(p, b):
-    """T-7144: the fix rounds this lane's pilot already ran since its builder's last return, as the USD each one cost
-    (its pilot_fix events, in the ledger). A pilot that re-execs (os.execv) or a sweep that starts it again is a new
-    process: its counts start here, so neither the round limit nor the USD fix cap resets with the process. An event
-    with no usd (logged before it existed) counts as a round that cost nothing."""
-    since = str(b.meta.get("builder_returned") or "")
+    """T-7144: the fix rounds this lane's pilot already ran, as the USD each one cost (its pilot_fix events, in the
+    ledger). A pilot that re-execs (os.execv) or a sweep that starts it again is a new process: its counts start here,
+    so neither the round limit nor the USD fix cap resets with the process. An event with no usd (logged before it
+    existed) counts as a round that cost nothing. T-9940: counted since the lane was made, not since its builder's last
+    return: a relaunched builder's return reset the rounds, so one lane ran 4-5 rounds over 10 h (T-7934, T-8407)."""
+    since = _lane_born(p, b) or str(b.meta.get("builder_returned") or "")
     out = []
     for e in c.ledger_events(p, ["pilot_fix"], since=since):
         if e.get("task") != b.id or str(e.get("ts") or "") < since:
@@ -2322,7 +2361,7 @@ def _retry(p, tid):
     def clear(x):
         # T-7740: the exception count too, so the sweep takes it again; T-9372: and a close-gate refusal's key and outcome,
         # so _gate_wait no longer holds the lane at the refused tip and brief
-        for k in ("pilot_tip", "pilot_code", "pilot_gate_key", "pilot_outcome", "pilot_reason", *EXC_KEYS):
+        for k in ("pilot_tip", "pilot_code", "pilot_gate_key", "pilot_outcome", "pilot_reason", "pilot_escalated", *EXC_KEYS):
             x.meta.pop(k, None)
     d = os.path.realpath(os.path.join(p.dir, ASIDE))
     path = os.path.join(d, tid)
@@ -2455,12 +2494,16 @@ def _hand_back(p, b, tip, asked_at, stuck, fixes, why, done, exc=False, tainted=
     """The lane stays red. Its tip is stamped (the sweep waits for a new commit). With no fix round run it is the legacy
     changes line; after one, or with `exc` (a refusal the lead must read: the lane's config, an unreadable ref), it is an
     exception, and the task is marked changes_asked so `sampo next` names the relay. T-7667: a fix round that made no commit
-    is escalated instead (an exception, no changes_asked mark: the relay has no session to relay to)."""
+    is escalated instead (an exception, no changes_asked mark: the relay has no session to relay to). T-9940: so is a lane
+    already relayed once since it was made: one builder relaunch per lane, then a person or a new finding."""
     from sampo import cli
     # `tainted`: the session changed the git config or a hook, so no unhardened git runs in the lane (review_tree would)
     tree = "" if tainted else lanes.review_tree(p, b)
     escalate = bool(fixes) and why.startswith(NO_COMMIT_WHY)  # T-7667: a round that changed nothing is not relayed again
+    relayed = bool(fixes) and not escalate and _relayed(p, b)  # T-9940: one relay per lane
+    escalate = escalate or relayed
     asked = bool(fixes or exc) and not escalate
+    rounds = f"{fixes} fix round{'s' * (fixes != 1)}"
     inputs = _inputs(p, b)  # T-6188: the ask this stamp reviewed; a changed ask reopens the tip (_stamped)
 
     marked = []  # T-7667 review: the escalation says sampo next names the lane only once its mark is written
@@ -2475,11 +2518,14 @@ def _hand_back(p, b, tip, asked_at, stuck, fixes, why, done, exc=False, tainted=
             x.meta["changes_asked"] = "lane-pilot"
             x.meta["changes_asked_at"] = asked_at
             x.meta["changes_asked_tree"] = tree
+            if fixes:  # T-9940 review: the one relay is counted from the brief too, not only the ledger event below
+                x.meta["pilot_relayed"] = c.now()
         if escalate:  # T-7667: sampo next names the escalated lane from this mark (no relay: nothing to relay to)
             if x.meta.get("changes_asked") == "lane-pilot":  # an earlier relay's mark goes: an escalation is not changes_asked
                 for k in ("changes_asked", "changes_asked_at", "changes_asked_tree"):
                     x.meta.pop(k, None)
-            x.meta["pilot_escalated"] = f"{fixes} fix round{'s' * (fixes != 1)} made no commit: {', '.join(stuck)}"
+            x.meta["pilot_escalated"] = (f"after one builder relaunch, still red: {', '.join(stuck)} ({rounds}): {why[:200]}"
+                                         if relayed else f"{rounds} made no commit: {', '.join(stuck)}")
         else:
             x.meta.pop("pilot_escalated", None)
     if fixes:  # round 5: a paid fix ran, so the tip is held out of band first (no lock): a busy lock below leaves a row, never
@@ -2494,12 +2540,13 @@ def _hand_back(p, b, tip, asked_at, stuck, fixes, why, done, exc=False, tainted=
         return done("exception", f"changes needed: {', '.join(stuck)} after {fixes} fix round{'s' * (fixes != 1)} ({why}); "
                                  "escalated, but its mark waited on a busy project lock, so sampo next does not name it yet")
     if escalate:
-        return done("exception", f"changes needed: {', '.join(stuck)} after {fixes} fix round{'s' * (fixes != 1)} ({why}); "
-                                 "escalated, not marked changes_asked: sampo next names it, and a new fix needs its own findings")
+        how = "escalated after one builder relaunch" if relayed else "escalated"
+        return done("exception", f"changes needed: {', '.join(stuck)} after {rounds} ({why}); "
+                                 f"{how}, not marked changes_asked: sampo next names it, and a new fix needs its own findings")
     if not asked:
         return done("changes", f"changes needed: {', '.join(stuck)} (not accepted; its clean lenses are recorded)")
     try:
-        _log(p, "changes_asked", b.id, {"who": "lane-pilot", "tree": tree[:12]})
+        _log(p, "changes_asked", b.id, {"who": "lane-pilot", "tree": tree[:12], "fix_rounds": fixes})
     except c.LockTimeout:
         if not fixes:
             raise

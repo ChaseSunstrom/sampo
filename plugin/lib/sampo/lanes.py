@@ -1135,6 +1135,8 @@ def _new_lane(p, b, main, branch, spike=False):
             x.meta.pop(k, None)
         if start_ok:
             x.meta.update(base=start, base_tree=start_tree)  # T-7390: focus keeps these (a repeat focus takes none)
+        x.meta["lane_born"] = c.now()  # T-9940: the pilot's fix rounds and its one relay count from here, not per return
+        x.meta.pop("pilot_escalated", None)  # an earlier lane's escalation is not this lane's
         x.append_log(f"lane: {path} on {branch}")
     cli.mutate(p, b.id, give, "lane_new", {"path": path, "branch": branch})
     return path, pruned
@@ -1942,7 +1944,10 @@ def _asked_changes(b, lane, said):
     """T-7386: the lane pilot handed the lane back with 'changes needed' (the exception that names the relay, or the plain
     changes outcome) and the lane still stands at the tip it reviewed: nothing took the changes up. Positive evidence
     only: no reviewed tip on record, or a git that fails, is no cause. HEAD is read from the git files (no child per lane
-    per pass); git runs only when they can't be read."""
+    per pass); git runs only when they can't be read. T-9940: an escalated hand-back (pilot_escalated) is no cause: its
+    reason still reads 'changes needed:', and taking it back relaunched the builder up to RESUME_CAP times."""
+    if b.meta.get("pilot_escalated"):
+        return False
     if b.meta.get("pilot_outcome") not in ("exception", "changes") or "changes needed:" not in said:
         return False
     tip = str(b.meta.get("pilot_tip") or "")

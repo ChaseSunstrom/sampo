@@ -1270,6 +1270,29 @@ class HeadStuckLane(LaneFiles):
             got = [x.id for x in sserve._batch(p, head, {"T-0001"}, 3, running, past=True)]
         self.assertEqual(got, ["T-0003", "T-0004"], "b.py waited behind a head that waits on a capped lane")
 
+    def test_a_head_behind_an_escalated_lane_holds_nothing(self):
+        """T-9940: a lane the pilot escalated (its fix made no commit, or it was still red after one builder relaunch)
+        waits for a person or a new finding: no runner resume, so it is as stuck as a capped one."""
+        self.escalated_at(None)
+        p, head, running = self.pick()
+        got = [x.id for x in sserve._batch(p, head, {"T-0001"}, 3, running, past=True)]
+        self.assertEqual(got, ["T-0003", "T-0004"], "b.py waited behind a head that waits on an escalated lane")
+
+    def test_an_escalated_lane_with_a_commit_past_the_stamped_tip_still_holds_its_files(self):
+        """T-9940: a commit after the escalation is someone at work on the lane: it holds its files as a live lane does."""
+        self.escalated_at("0" * 40)
+        p, head, running = self.pick()
+        self.assertEqual(sserve._head_hold(p, head, running), [head])
+
+    def escalated_at(self, tip):
+        self.queue()
+        p = c.find_project(self.repo)
+        b = c.find_brief(p, "T-0001")
+        tip = tip or subprocess.run(["git", "-C", b.meta["lane"], "rev-parse", "HEAD"], capture_output=True,
+                                    text=True).stdout.strip()
+        b.meta.update(pilot_escalated="1 fix round made no commit: edge", pilot_tip=tip)
+        c.save_brief(p, b)
+
     def test_a_head_behind_a_live_lane_still_holds_its_files(self):
         self.queue()
         p, head, running = self.pick()
@@ -1672,6 +1695,18 @@ class ResumeCauseChanges(LaneResume):
         self.assertIn("asked for changes", prompt)
         self.assertIn("the cap is never read after load", prompt, "the open finding, so the session needs no relay")
         self.assertIn("a.py:3", prompt)
+
+    def test_ResumeCauseChanges_an_escalated_hand_back_is_not_taken_back(self):
+        """T-9940: the escalation's own reason says 'changes needed:' too, so the runner relaunched a builder on a lane
+        the pilot had given up on, and each relaunch bought another full review and fix round (T-7934: 4 rounds over
+        10 h). An escalated lane waits for a person or a new finding: no relaunch."""
+        from sampo import lanes as slanes
+        tid, path = self.lane("one")
+        p = self.asked(tid, path, reason="changes needed: edge after 1 fix round (x); escalated, not marked "
+                                         "changes_asked", pilot_escalated="after one builder relaunch, still red: edge")
+        self.finding(p, tid, "the cap is never read after load")
+        self.assertEqual(slanes.resume_cause(p, c.find_brief(p, tid)), "")
+        self.assertEqual(sserve._kept_lanes(p, set()), [])
 
     def test_ResumeCauseChanges_the_plain_changes_outcome_is_taken_back_too(self):
         tid, path = self.lane("one")

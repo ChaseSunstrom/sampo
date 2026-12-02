@@ -984,7 +984,9 @@ def _stuck(p, b):
     """T-9372: a running lane whose pilot gave up on it for now, so it may sit for hours: its changes_asked is capped
     (the queue runner stopped resuming it), or its pilot's exception at this tip and pilot code used every try
     (train.EXCEPTION_TRIES). Its files still wait for nothing to start on them, but a task that shares them holds
-    no place: the head that shares them starts once the lane ends, and the tasks behind it on other files start now."""
+    no place: the head that shares them starts once the lane ends, and the tasks behind it on other files start now.
+    T-9940: so is a lane its pilot escalated (pilot_escalated) while it still stands at the tip that pilot stamped: no
+    builder is relaunched for it, so it waits on a person or a new finding."""
     from sampo import lanepilot
     from sampo import lanes as slanes
     from sampo import pilotsig
@@ -992,6 +994,12 @@ def _stuck(p, b):
     m = b.meta
     if m.get("changes_asked") and slanes._capped(b):
         return True
+    if m.get("pilot_escalated") and m.get("pilot_tip"):
+        from sampo import hooks
+        lane = str(m.get("lane") or "")
+        head = (hooks._lane_head(lane) if lane else "") or slanes.return_tip(b)  # the git files first: no child per lane
+        if head and head == m["pilot_tip"]:
+            return True
     if not m.get("pilot_exc_tries"):  # the cheap read first: git runs only for a lane the pilot counted
         return False
     tip = slanes.return_tip(b)
