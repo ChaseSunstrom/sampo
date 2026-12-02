@@ -326,8 +326,10 @@ def cache_size(p):
 
 
 def _store(p, new):
-    """Add entries {key: entry}, the newest CACHE_MAX kept (the project lock, one atomic write)."""
-    with c.lock(p.dir):
+    """Add entries {key: entry}, the newest CACHE_MAX kept (the project lock, one atomic write). One non-blocking try: the
+    write sits between two paid runs, so a busy lock is never waited for; it raises LockTimeout and review_cached drops
+    the entries (a cache write is best-effort, the next review pays again)."""
+    with c.lock(p.dir, timeout=0):
         ents = _load(p)
         for k, v in new.items():
             ents.pop(k, None)
@@ -613,7 +615,7 @@ def review_cached(p, b, main, before, lenses, model, scopes, note="", effort="",
         if new:
             try:
                 _store(p, new)
-            except (OSError, c.PolicyError):  # a cache that can't be written costs the next review, not this one
+            except (OSError, c.PolicyError, c.LockTimeout):  # a cache that can't be written (or a lock held past its wait) costs the next review, not this one
                 pass
     for x in lenses:  # a ledger line the busy lock keeps out is dropped by _flush: the reviews it describes already ran
         since = scopes.get(x, ("", b""))[0]

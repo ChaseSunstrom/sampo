@@ -620,7 +620,10 @@ class PilotHaiku(PilotHaikuCase):
         self.assertNotEqual(r["outcome"], "accepted", r)
         self.assertIn(("edge", "sonnet"), self.attempts)
         self.assertIn("edge", [x["lens"] for x in r["unlogged"]], "an escalation the busy ledger kept out is not lost")
-        self.assertLessEqual(len(sleeps), len(lanepilot.LOCK_BACKOFF), f"one backoff for the round, not one per lens: {sleeps}")
+        # the escalation line itself is what the busy lock kept out (not only the lens line): it names the sonnet run
+        self.assertIn(lanepilot.SONNET, [x.get("to") for x in r["unlogged"]], f"the sonnet escalation is on the result: {r}")
+        # the round's one flush takes the backoff once (_busy's LOCK_BACKOFF), so the busy path is what waited here
+        self.assertEqual(len(sleeps), len(lanepilot.LOCK_BACKOFF), f"one backoff for the round, not one per lens: {sleeps}")
 
     def test_a_busy_lock_costs_no_wait_between_two_paid_runs(self):  # T-6164 review round 2: ~60 s per lens before
         self.plan_reviews({("edge", "haiku"): ["timed out"]})
@@ -633,13 +636,60 @@ class PilotHaiku(PilotHaikuCase):
                 raise c.LockTimeout("lock busy")
             return real_lock(d, timeout=timeout)
 
-        with mock.patch.object(c, "lock", side_effect=lock), mock.patch.object(lanepilot, "_sleep", sleeps.append):
+        # the verdict cache's own one-try write is pinned by test_a_cache_write_that_finds_the_lock_busy_takes_one_try
+        with mock.patch.object(c, "lock", side_effect=lock), mock.patch.object(lanepilot, "_sleep", sleeps.append), \
+                mock.patch.object(lanepilot, "_store"):
             r = self.pilot()
         self.assertEqual(r["outcome"], "accepted", r)
         self.assertEqual(locks.count(0), 1, f"every pilot_lens line of the round goes in one non-blocking try: {locks}")
         self.assertEqual([(e["lens"], e["from"], e["to"]) for e in self.escalations()], [("edge", "haiku", "sonnet")],
                          "the escalation line is retried and lands")
         self.assertLessEqual(len(sleeps), 1)
+
+    def test_a_ledger_busy_at_the_round_try_gets_its_lens_lines_on_the_backoff_retry_and_accepts(self):  # T-6577: pins the retry
+        self.plan_reviews({("edge", "haiku"): ["timed out"]})
+        real_write, sleeps, takes = lanepilot._write_lines, [], []
+
+        def write(p, lines, timeout=0):  # the round's one try and the first backoff try both find the ledger busy
+            takes.append(timeout)
+            if len(takes) <= 2:
+                raise c.LockTimeout("lock busy")
+            return real_write(p, lines, timeout=timeout)
+
+        with mock.patch.object(lanepilot, "_write_lines", side_effect=write), \
+                mock.patch.object(lanepilot, "_sleep", sleeps.append), mock.patch.object(lanepilot, "_store"):
+            r = self.pilot()
+        self.assertEqual(r["outcome"], "accepted", r)
+        self.assertEqual(takes[:3], [0, 5.0, 5.0], f"one try, then one 5 s wait-take after one backoff: {takes}")
+        self.assertEqual(sleeps, [lanepilot.LOCK_BACKOFF[0]], sleeps)
+        lens = [e["data"]["lens"] for e in c.ledger_events(c.find_project(self.repo), ("pilot_lens",))]
+        self.assertTrue({"intent", "adversary", "edge"} <= set(lens), lens)
+
+    def test_a_cache_write_that_finds_the_lock_busy_takes_one_try_and_does_not_fail_the_pilot(self):  # T-6164 round 2
+        self.plan_reviews({("edge", "haiku"): ["timed out"]})
+        real_lock, real_store = c.lock, lanepilot._store
+        takes, stored = [], []
+
+        def lock(d, timeout=5.0):
+            takes.append(timeout)
+            if timeout == 0:  # the project lock is held by someone else for every non-blocking try
+                raise c.LockTimeout("lock busy")
+            return real_lock(d, timeout=timeout)
+
+        def store(p, new, *a, **kw):  # a spy: the cache write must take the lock once, without waiting for it
+            before = len(takes)
+            stored.append(len(new))
+            try:
+                return real_store(p, new, *a, **kw)
+            finally:
+                self.assertEqual(takes[before:], [0], "the verdict cache's write is one non-blocking try, no wait")
+
+        with mock.patch.object(c, "lock", side_effect=lock), mock.patch.object(lanepilot, "_store", side_effect=store), \
+                mock.patch.object(lanepilot, "_sleep", lambda s: None):
+            r = self.pilot()
+        self.assertEqual(r["outcome"], "accepted", r)
+        self.assertTrue(any(stored), f"the clean verdicts were offered to the cache: {stored}")
+        self.assertIn(("edge", "sonnet"), self.attempts, "the paid Haiku run's escalation still runs")
 
     def test_a_clean_ledger_writes_the_lens_lines_of_the_round_in_one_lock_take(self):
         self.plan_reviews({("edge", "haiku"): ["timed out"]})
@@ -650,7 +700,7 @@ class PilotHaiku(PilotHaikuCase):
             locks.append(timeout)
             return real_lock(d, timeout=timeout)
 
-        with mock.patch.object(c, "lock", side_effect=lock):
+        with mock.patch.object(c, "lock", side_effect=lock), mock.patch.object(lanepilot, "_store"):  # cache: its own test
             r = self.pilot()
         self.assertEqual(r["outcome"], "accepted", r)
         self.assertEqual(locks.count(0), 1, locks)

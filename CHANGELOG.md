@@ -10,6 +10,7 @@
 - **Moons at scale.** `sampo moons grow` fills a grid of 10,000 candidate moons, and a cheap-first funnel (dedupe, kill test, tier, novelty) and families cut them down to the few worth a moon page.
 
 ### Everything else
+- The verdict cache write takes one non-blocking lock try and drops on a busy lock; the lens-line retry test now pins the backoff retry (T-6856).
 - sampo run --service on|off|status: the queue runner comes back after reboot or crash, with the pipewatch unit beside it; a clean exit restarts only when work is runnable; per-run spend caps are refused on the unit (T-8313).
 - Research: T-6751 batch of eight measured sections (research/T-6751.md) and the T-5602 replay script (research/T-6751-ctxab.py) (T-6751).
 - Concerns repeat pass acts on a concern said again and again: an unlinked concern said 3 times in a week gets one linked FIX, a concern said again while its task is open is raised on that task, a tick no longer loses sayings booked during its pass, and a failed capture is retried (T-6833).
