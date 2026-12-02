@@ -4830,7 +4830,8 @@ class PreToolUse(HookCase):
         # T-1129: two builders' 'cat > /tmp/x' and 'cat > /dev/null' read the tool's stdin, which never closes
         self.fm("init")
         self.task()
-        for bad in ("cat > /tmp/x 2>/dev/null; python3 - <<'EOF'\nprint(1)\nEOF", "cat > /dev/null; grep -n x f.py",
+        draft = os.path.join(self.tmp, "x")  # never the machine's real /tmp/x: a stray draft there names Sampo modules
+        for bad in (f"cat > {draft} 2>/dev/null; python3 - <<'EOF'\nprint(1)\nEOF", "cat > /dev/null; grep -n x f.py",
                     "python3 -", "python3 -I", "bash", "sh -s", "tee out.txt", "cd plugin && cat -"):
             with self.subTest(cmd=bad):
                 p = self.pre("Bash", {"command": bad})
