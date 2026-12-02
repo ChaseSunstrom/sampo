@@ -42,6 +42,7 @@ from sampo import contract
 from sampo import core as c
 from sampo import killsafe
 from sampo import lanes
+from sampo import localruns
 from sampo import mapmerge
 from sampo import pilotsig
 from sampo import spawn
@@ -52,6 +53,7 @@ SAMPO = os.path.join(c.PLUGIN_ROOT, "bin", "sampo")
 
 
 SENSITIVE_TIMEOUT = 60  # s: one lane's diff read (train's 2 s default is too short for a big lane)
+SENSITIVE_MAX_FILES = 300  # T-5734: a lane past this many changed files is sensitive, and its diff is not read at all
 DIFF_CAP = 64 << 20  # bytes: a lane diff past this is not read whole, so it is never cached (a miss, never a wrong hit)
 CACHE_MAX = 200  # verdicts kept (T-6044): the oldest go first
 CACHE_TTL = 14 * 86400  # s: an older verdict is a miss
@@ -216,7 +218,7 @@ def lane_diff(main, tip, since=""):
     rng = f"{since}..{tip}" if since else f"HEAD...{tip}"
     try:
         names = _git_bytes(main, "diff", "-z", "--name-only", "--no-renames", rng)
-        raw = _git_bytes(main, "diff", "--no-ext-diff", "--no-textconv", "--binary", "--full-index", rng)
+        raw = _git_bytes(main, "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--binary", "--full-index", rng)
     except (OSError, ValueError, subprocess.SubprocessError):
         return None, b""
     return [x.decode("utf-8", "replace") for x in names.split(b"\0") if x], raw
@@ -383,20 +385,24 @@ def cache_key(b, lens, model, raw, effort="", steers=()):
 def _sensitive(main, tip):
     """True when the lane's diff touches auth, crypto, secrets, exec or deserialization (c.sensitive). Fails closed
     (T-5706): a git error, a timeout or an exception counts as sensitive, so a diff the pilot could not read is never
-    waved through. Names are read NUL-separated, so a name with a space or a newline is whole; each file's diff is read
-    and scanned whole (no prefix), with a literal pathspec so a name's glob characters match only that file."""
+    waved through. Names are read NUL-separated, so a name with a space or a newline is whole. T-5734: two git calls in
+    all, the name list and one whole diff of the lane (a call per changed file was uncapped); a lane past
+    SENSITIVE_MAX_FILES is sensitive and its diff is not read. c.sensitive scans every file's added lines and names."""
     try:
         r = _g(main, "diff", "--no-ext-diff", "--no-textconv", "-z", "--name-only", "--no-renames", f"HEAD...{tip}",
                timeout=SENSITIVE_TIMEOUT, proc=True)
         if r.returncode != 0:
             return True
         names = [x for x in r.stdout.split("\0") if x]
-        for name in names:
-            d = _g(main, "diff", "--no-ext-diff", "--no-textconv", f"HEAD...{tip}", "--", f":(literal){name}",
-                   timeout=SENSITIVE_TIMEOUT, proc=True)
-            if d.returncode != 0 or c.sensitive([name], d.stdout):
-                return True
-        return False
+        if len(names) > SENSITIVE_MAX_FILES:
+            return True
+        if not names:
+            return False
+        d = _g(main, "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", f"HEAD...{tip}",
+               timeout=SENSITIVE_TIMEOUT, proc=True)
+        if d.returncode != 0 or len(d.stdout) > DIFF_CAP:
+            return True
+        return bool(c.sensitive(names, d.stdout))
     except Exception:
         return True
 
@@ -2911,14 +2917,20 @@ def line(r):
         running = ", check running" if r["reason"] == "check running" else ""
         return f"{r['tid']}: accepted{running} ({', '.join(r['lenses'])} on {r['model']}, {r['seconds']:g} s)"
     if r["outcome"] == "changes":
-        return f"{r['tid']}: {r['reason']}"
+        return f"{r['tid']}: {_digest_reason(r['reason'])}"
     if r["outcome"] == "dry":
         if r["reason"]:
-            return f"{r['tid']}: would stop: {r['reason']}"
+            return f"{r['tid']}: would stop: {_digest_reason(r['reason'])}"
         if r.get("settle") is not None:  # T-6588: a spent tip whose findings settle: deferred, accepted, no review
             return f"{r['tid']}: would settle (defer {r['settle']} findings, accept)"
         return f"{r['tid']}: would review {', '.join(r['lenses'])} on {r['model']}, then accept"
-    return f"{r['tid']}: exception: {r['reason']}"
+    return f"{r['tid']}: exception: {_digest_reason(r['reason'])}"
+
+
+def _digest_reason(reason):
+    """T-6195: a review's or a run's reason as one inert line of at most 200 characters (localruns.inert): the reviewer's
+    text is data, so a newline or a 'Next: run X' line in it never starts a second line for the lead."""
+    return localruns.inert(reason, 200)
 
 
 ANSWER_FINDINGS, ANSWER_TEXT = 20, 300  # T-6011: the one-line answer's bounds (the trigger reads at most pilotsig.ANSWER_MAX)
@@ -2929,7 +2941,7 @@ def answer(r):
     rounds (reviews run: 1 when the reviewers read the lane), why, lenses, findings. ASCII-escaped, so no newline or U+2028
     ends it early; findings and text are cut, so it stays under the reader's cap."""
     def cut(x):
-        return " ".join(str(x).split())[:ANSWER_TEXT]
+        return " ".join(c.redact(str(x)).split())[:ANSWER_TEXT]  # T-5734: a secret never reaches the lead's answer line
     row = {"tid": r["tid"], "outcome": r["outcome"],
            "rounds": r.get("reviews") or (1 if r["outcome"] in ("accepted", "changes") else 0),  # T-5707: reviews run
            "why": cut(r["reason"]), "lenses": [cut(x) for x in r["lenses"]],
@@ -2941,8 +2953,11 @@ def answer(r):
 
 def _plain(text):
     """T-6331 round 2: text one row can print on one line. A child's stderr or answer is untrusted, so its control and
-    format characters (an escape, a bell, a carriage return) become spaces, and runs of space collapse."""
-    return " ".join("".join(" " if unicodedata.category(ch)[0] == "C" else ch for ch in str(text)).split())
+    format characters (an escape, a bell, a carriage return) become spaces, and runs of space collapse. T-5734: a secret in
+    the text is redacted first, so an exception's message never reaches the lead's output unredacted. Format characters
+    (a zero-width space) are dropped before the redaction, so one inside a secret's prefix cannot hide it from the pattern."""
+    text = c.redact("".join(ch for ch in str(text) if unicodedata.category(ch) != "Cf"))
+    return " ".join("".join(" " if unicodedata.category(ch)[0] == "C" else ch for ch in text).split())
 
 
 def _child_error(tid, why):

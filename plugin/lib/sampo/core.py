@@ -3081,12 +3081,18 @@ def cargo_choice(main, root, environ):
         return True, f"{CARGO_SHARED_VAR}=0: every lane builds into its own target/ folder"
     for name in CARGO_KEPT:
         if environ.get(name) and not cargo_owned(environ[name]):
-            return True, f"{name} is already {environ[name]} in the environment: kept"
+            return True, f"{name} is already {_one_line(environ[name])} in the environment: kept"
     for path in _cargo_config_files(main, root, environ):
         val = _cargo_config_dir(path)
         if val and not cargo_config_ours(path):
-            return True, f"build.target-dir is already {val} in {path}: kept"
+            return True, f"build.target-dir is already {_one_line(val)} in {_one_line(path)}: kept"
     return True, ""
+
+
+def _one_line(text):
+    """T-5559: a value a repo's config or the environment names, as one printable line for a brief: every whitespace run
+    (a newline, a carriage return, a line separator) one space, control and format characters dropped, cut to 200."""
+    return fit(plain(" ".join(str(text).split())), 200)
 
 
 def cargo_target(root, slug=None, environ=None):

@@ -253,6 +253,87 @@ class SensitiveScan(PilotCase):
         self.assertTrue(lanepilot._sensitive(self.repo, tip), "the whole diff is scanned, not a 200,000-character prefix")
 
 
+class SensitiveCap(PilotCase):  # T-5734: one diff call for the whole lane, and a cap that fails closed
+    commit_in_lane = SensitiveScan.commit_in_lane
+
+    def diff_calls(self, tip, **patch):
+        with mock.patch.object(train, "_git", wraps=train._git) as git, \
+                mock.patch.multiple(lanepilot, **patch) if patch else contextlib.nullcontext():
+            result = lanepilot._sensitive(self.repo, tip)
+        return result, [x for x in git.call_args_list if "diff" in x.args]
+
+    def test_a_lane_of_many_files_reads_its_diff_in_one_call(self):  # T-5734: not one git call per changed file
+        for i in range(6):
+            tip = self.commit_in_lane(f"plain{i}.py", "x = 1\n")
+        result, calls = self.diff_calls(tip)
+        self.assertFalse(result)
+        self.assertEqual(len(calls), 2, f"the name list and one full diff, not one call per file: {len(calls)}")
+
+    def test_a_sensitive_line_in_any_file_of_one_diff_is_still_seen(self):  # T-5734: one read keeps the per-file verdict
+        for i in range(4):
+            self.commit_in_lane(f"plain{i}.py", "x = 1\n")
+        tip = self.commit_in_lane("plain4.py", "risky = eval(user)\n")
+        self.assertTrue(lanepilot._sensitive(self.repo, tip))
+
+    def test_a_lane_past_the_file_cap_is_sensitive_and_its_diff_is_not_read(self):  # T-5734: the cap fails closed
+        for i in range(5):
+            tip = self.commit_in_lane(f"plain{i}.py", "x = 1\n")
+        result, calls = self.diff_calls(tip, SENSITIVE_MAX_FILES=3)
+        self.assertTrue(result, "more files than the cap is sensitive: it is not read through")
+        self.assertEqual(len(calls), 1, "only the name list is read past the cap")
+
+    def test_a_diff_past_the_byte_cap_is_sensitive(self):  # T-5734: the diff cap fails closed too
+        tip = self.commit_in_lane("plain0.py", "x = 1\n" * 50)
+        result, calls = self.diff_calls(tip, DIFF_CAP=10)
+        self.assertTrue(result, "a diff past DIFF_CAP is sensitive: it is never taken as clean")
+        self.assertEqual(len(calls), 2, "the name list and the one diff read that tripped the cap")
+
+
+class PilotRedact(unittest.TestCase):  # T-5734: an exception's text is redacted before it reaches the lead's output
+    SECRET = "sk-ant-" + "api03-ABCDEFGHIJKLMNOPQRSTUV"  # split: a fixture, not a key the diff should carry whole
+
+    def test_an_exception_row_redacts_the_secret_in_its_text(self):
+        row = lanepilot._crashed("T-1", RuntimeError(f"push failed with token {self.SECRET}"))
+        self.assertNotIn(self.SECRET, row["reason"])
+        self.assertIn("[REDACTED]", row["reason"])
+
+    def test_the_one_line_answer_redacts_the_reason(self):
+        row = json.loads(lanepilot.answer({"tid": "T-1", "outcome": "exception", "reason": f"sign-in {self.SECRET}",
+                                           "lenses": [], "findings": [], "model": "", "seconds": 0.0}))
+        self.assertNotIn(self.SECRET, json.dumps(row))
+
+    def test_a_zero_width_space_in_the_secret_prefix_does_not_hide_it(self):  # adversary: format chars drop before redact
+        hidden = "sk-ant-​" + self.SECRET[len("sk-ant-"):]
+        row = lanepilot._crashed("T-1", RuntimeError(f"push failed with token {hidden}"))
+        self.assertNotIn("api03-ABCDEFGHIJKLMNOPQRSTUV", row["reason"])
+        self.assertIn("[REDACTED]", row["reason"])
+
+
+class DigestInert(unittest.TestCase):  # T-6195: the lead's digest line is one inert line, the reason at most 200 characters
+    def line_for(self, reason, outcome="changes"):
+        return lanepilot.line({"tid": "T-1", "outcome": outcome, "reason": reason, "lenses": [], "findings": [],
+                               "model": "", "seconds": 0.0})
+
+    def test_a_review_reason_with_a_newline_and_a_next_line_is_one_line(self):
+        got = self.line_for("changes needed: security\nNext: run X\nmore")
+        self.assertEqual(len(got.splitlines()), 1, got)
+        self.assertEqual(got, "T-1: changes needed: security Next: run X more")  # T-6195: the old check was assertNotIn(" ", got)
+        self.assertIn("Next: run X more", got)
+
+    def test_the_reason_is_cut_to_200_characters(self):
+        got = self.line_for("x" * 500)
+        self.assertLessEqual(len(got), len("T-1: ") + 200, got)
+
+    def test_the_stop_and_exception_lines_are_inert_too(self):
+        for outcome in ("dry", "exception"):
+            r = {"tid": "T-1", "outcome": outcome, "reason": "a\n## heading\n`code`", "lenses": [], "findings": [],
+                 "model": "", "seconds": 0.0}
+            got = lanepilot.line(r)
+            self.assertEqual(len(got.splitlines()), 1, got)
+            self.assertNotIn("`", got)
+            self.assertNotIn("#", got)
+
+
 class SensitiveSmallLane(PilotCase):
     name = "auth.py"
 
