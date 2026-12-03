@@ -107,6 +107,93 @@ def capture_once(p, text, type_, source, key=None, trigger=None, bound=None, tri
     return b, True
 
 
+TRUNK_RED = "trunk-red"  # the trigger (and source) of a FIX filed for classes red on trunk
+
+
+def _trunk_red_links(p):
+    """T-10254: {test file: the source files the map links to it}, read once from the cached map (a capture never rebuilds
+    it). Only well-formed entries, and existing sources; {} when there is no map or it is malformed."""
+    try:
+        with open(os.path.join(p.dir, "map.json")) as fh:
+            tests = json.load(fh).get("tests") or {}
+        return {t: [s for s in srcs if isinstance(s, str) and s.endswith(".py") and "*" not in s
+                    and not os.path.isabs(s) and ".." not in s.split("/")  # a link stays inside the repo
+                    and os.path.isfile(os.path.join(p.root, s))]
+                for t, srcs in tests.items() if isinstance(srcs, list)}
+    except (OSError, ValueError, AttributeError, TypeError):
+        return {}
+
+
+def trunk_red_plan(p, b, classes, text):
+    """T-10254: the plan a new trunk-red capture is filed with, in brief b (in memory; the caller saves). Scope: each class's
+    test file and the sources the map links to it. One criterion per class, its verify the class's own run (run.py MODULE
+    -k CLASS), or the whole suite for a class with no test module (`suite exit N`). harness_plan says the harness wrote
+    it: its checks are the scope and the verifies, not a reading of its text."""
+    from sampo import cli
+    links, scope, crit = _trunk_red_links(p), [], []
+    for k in classes:
+        mod = k.rpartition(".")[0]
+        path = f"plugin/tests/{mod}.py"
+        if mod.startswith("test_") and os.path.isfile(os.path.join(p.root, path)):
+            scope += [path, *links.get(path, [])]
+            verify = f"python3 plugin/tests/run.py {mod} -k {k}"
+        else:
+            verify = "python3 plugin/tests/run.py"
+        crit.append(f"{k} passes :: {verify}")
+    # the scope is written straight onto the brief, not through a plan's named scope (cli._plan_into logs one and never takes
+    # it, T-9305): this capture's scope is its own, set by the filing; edit's gate reads it as the task's files
+    b.meta["scope"] = list(dict.fromkeys(scope))
+    b.meta["trunk_red_classes"] = list(classes)  # what trunk_red_blocker matches a refused ship's classes against
+    cli._plan_into(b, {"interpretation": text,
+                       "approach": "Run each criterion's verify alone and fix what it names, test first. The class is "
+                                   "red on trunk, so no merge is reverted for it.",
+                       "risks": "A fix that only silences the test is refused at review: the class must pass on its code."},
+                   crit, ["Run each criterion's verify on trunk and fix the red class",
+                          "Run the full suite on trunk once every class passes"])
+    b.meta["harness_plan"] = TRUNK_RED
+
+
+def trunk_red_file(p, text, key, classes):
+    """T-10254: capture_once's trunk-red FIX, filed planned when it is new: its scope and one verify per class, so the
+    runner takes it at once (a capture left unplanned sat for days, unscoped, and blocked the push it was for). A plan that
+    fails leaves the capture as filed, and logs why. (brief, new)."""
+    b, new = capture_once(p, text, "FIX", TRUNK_RED, key=key)
+    # T-10254: a repeat that joins an open capture still unplanned (filed before the plan existed) plans it now
+    if not new and not (b.status == "captured" and b.meta.get("trigger") == TRUNK_RED):
+        return b, new
+    from sampo import cli
+    try:
+        cli.mutate(p, b.id, lambda x: trunk_red_plan(p, x, classes, text), "trunk_red_planned", {"classes": classes[:20]})
+    except Exception as e:  # noqa: BLE001: the capture stands unplanned, as before, and says why
+        c.log_event(p, "trunk_red_plan_failed", task=b.id, data={"error": c.fit(str(e), 200)})
+    return c.find_brief(p, b.id) or b, new
+
+
+def trunk_red_blocker(p, briefs):
+    """T-10254: (the oldest open trunk-red FIX on the classes the newest ship refused, its age) when a push waits on trunk's
+    reds; None otherwise. The newest ship that ran is red on those classes, so its push is waiting by that record alone
+    (no git read); a ledger read happens only while a trunk-red FIX is open."""
+    open_ = [b for b in briefs if b.meta.get("trigger") == TRUNK_RED and b.status not in c.CLOSED]
+    if not open_:
+        return None
+    from sampo import release
+    refused = set(release._prior_red(p))
+    if not refused:
+        return None
+
+    def on_refused(b):  # a capture filed before trunk_red_classes kept its classes names them in its title
+        words = set(re.split(r"[\s,]+", b.title))
+        return bool(refused & (set(b.meta.get("trunk_red_classes") or []) | words))
+    mine = sorted((b for b in open_ if on_refused(b)), key=lambda b: str(b.meta.get("created") or ""))
+    if not mine:
+        return None
+    t = c.parse_ts(mine[0].meta.get("created")) if mine[0].meta.get("created") else None
+    if t is None:
+        return mine[0], "?"
+    hours = max(0.0, (time.time() - t.timestamp()) / 3600)  # a created time ahead of this clock reads as 0 h
+    return mine[0], f"{hours:.0f} h" if hours < 48 else f"{hours / 24:.0f} d"
+
+
 # ---------------------------------------------------------------- fm projects --sweep (T-0443)
 
 def _grep(root, pattern, cap=10):

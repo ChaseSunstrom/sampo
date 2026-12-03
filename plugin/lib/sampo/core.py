@@ -10648,6 +10648,15 @@ def next_for(p, briefs=None, checks=True, concerns=None):
                       '--step "sampo ship" --focus, sampo task set ID --allow publish, sampo ship · ' + action)
         elif ship:
             action += f" · {ship[0]} commit(s) main lacks: sampo ship (needs a publish grant)"
+    if not p.lane:  # T-10254: a push that trunk's reds refuse names the open trunk-red FIX it waits on, with its age
+        try:
+            from sampo import eco
+            blocker = eco.trunk_red_blocker(p, briefs)
+        except Exception:  # noqa: BLE001 — a blocker line never costs the next action
+            blocker = None
+        if blocker:
+            cap, age = blocker
+            action += f" · the push waits on {cap.id}, a trunk-red FIX open {age}: sampo focus {cap.id}"
     if checks and not p.lane:  # T-3127: what the user would otherwise point out, in every state (cached: hooks call
         # this often); not in the prompt note, whose 400 characters it would crowd out (review)
         try:

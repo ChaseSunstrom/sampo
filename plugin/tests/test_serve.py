@@ -4045,6 +4045,9 @@ class HeldStartWaits(ReexecCase):  # T-9797 AC2: a fresh start whose lane a pilo
         self.assertTrue(asked.wait(120), "the pool never asked whether the lane is held")  # an event, not a sleep
         self.assertEqual([ln for ln in self.events() if ln.startswith("start ")], [],
                          "a lane a pilot round holds gets no session")
+        from sampo import core as c  # T-10254: a refused start leaves no lane on the task: core.held_elsewhere would hide it
+        held_b = [b for b in c.load_briefs(c.find_project(self.repo)) if b.id == "T-0001"][0]
+        self.assertFalse(held_b.meta.get("lane"), "the refused start's lane is removed, so the pool still sees the task")
         held[0] = False  # the round ends: the task's start goes ahead
         worker.join(120)  # the pool returns once its one task is finished and merged (left=1)
         self.assertEqual(len([ln for ln in self.events() if ln.startswith("start ")]), 1,

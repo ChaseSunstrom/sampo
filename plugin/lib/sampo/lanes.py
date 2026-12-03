@@ -10844,9 +10844,9 @@ def _pm_trunk_red(p, tid, sha, classes, partial=False):
             return
         from sampo import eco
         key = "Trunk red: " + ", ".join(c.fit(c.plain(k), 100) for k in sorted(classes))  # the full set, in one order
-        eco.capture_once(p, f"Trunk red: {names}" + f"\n\nThe full suite fails these classes on trunk before {sha[:9]} (the verify of {tid} "
+        eco.trunk_red_file(p, f"Trunk red: {names}" + f"\n\nThe full suite fails these classes on trunk before {sha[:9]} (the verify of {tid} "
                                   "found them red on its first parent as well). Fix them or find what turned them red; "
-                                  "no merge is reverted for them.", "FIX", "trunk-red", key=key)
+                                  "no merge is reverted for them.", key, list(classes))
     except Exception as e:  # noqa: BLE001: the verdict stands without the capture
         c.log_event(p, "postmerge_capture_failed", task=tid, data={"error": c.fit(str(e), 200)})
 
@@ -10977,12 +10977,12 @@ def _pm_semantic(p, main, r, sha, classes, files):
     title = f"Trunk red between two lanes: {names} ({sha[:9]})"
     lanes = ", ".join([r["task"], *partners[:5]])
     try:
-        fix, new = eco.capture_once(
+        fix, new = eco.trunk_red_file(
             p, title + f"\n\nThe repo-shape classes {', '.join(classes)} fail on {sha[:9]} (the merge of {r['task']}) "
             f"and pass on its first parent. {r['task']} passed them alone, and so did {c.joinmore(partners, 5)}, which "
             f"landed after {r['task']}'s base: the lanes clash, no one lane is to revert, so none was. Make them agree "
             f"on trunk in one forward commit. Closes that fail only on these classes wait for this and close again "
-            f"when it lands (lanes: {lanes}).", "FIX", "trunk-red", key=title)
+            f"when it lands (lanes: {lanes}).", title, sorted(classes))  # T-10254: filed planned, with its scope
         cli.mutate(p, fix.id, lambda x: x.meta.update(priority="urgent", trunk_red=sorted(classes)), "postmerge_semantic",
                    {"sha": sha, "lanes": [r["task"], *partners[:5]]})
     except Exception as e:  # noqa: BLE001: a FIX that cannot be filed leaves the verdict to the revert, as before

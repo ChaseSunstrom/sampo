@@ -47,6 +47,46 @@ class Ship(ForemanTestCase):
     def ship(self, *a):
         return self.fm("ship", "--remote", "origin", *a, check=False)
 
+    def test_a_ship_refused_by_known_trunk_reds_names_blocking_capture_in_next(self):
+        """T-10254: a push refused by trunk's red classes waited six days with nothing in `sampo next` saying the open
+        trunk-red capture was the one thing blocking it. Next names it with its age."""
+        from sampo import eco
+        p = c.find_project(self.repo)
+        cap, new = eco.trunk_red_file(p, "Trunk red: test_docs.Agents\n\nthe class fails on trunk.",
+                                      "Trunk red: test_docs.Agents", ["test_docs.Agents"])
+        self.assertTrue(new)
+        c.log_event(p, "ship_done", data={"outcome": "ok", "exit": 1, "red": ["test_docs.Agents"],
+                                          "classes": ["test_docs.Agents"], "seconds": 3.0,
+                                          "why": "refused: still red on unchanged inputs"})
+        _, _, action = c.next_for(p)
+        self.assertIn(cap.id, action, "the push's blocker is named")
+        self.assertIn("waits on", action)
+        self.assertRegex(action, r"open \d+ (h|d)\b", "with its age")
+
+    def test_names_blocking_capture_is_the_one_for_the_refused_class(self):
+        """T-10254: with two open trunk-red captures, Next names the one on the class the newest ship refused, not the
+        oldest capture."""
+        from sampo import eco
+        p = c.find_project(self.repo)
+        eco.trunk_red_file(p, "Trunk red: test_docs.Agents\n\nold.", "Trunk red: test_docs.Agents", ["test_docs.Agents"])
+        mine, _ = eco.trunk_red_file(p, "Trunk red: test_map.Tree\n\nnew.", "Trunk red: test_map.Tree", ["test_map.Tree"])
+        c.log_event(p, "ship_done", data={"outcome": "ok", "exit": 1, "red": ["test_map.Tree"],
+                                          "classes": ["test_map.Tree"], "seconds": 3.0, "why": "refused"})
+        _, _, action = c.next_for(p)
+        self.assertIn(mine.id, action)
+
+    def test_a_legacy_capture_filed_before_the_classes_were_kept_is_named_by_its_title(self):
+        """T-10254 review: the captures that blocked the push (T-10204, T-10217, T-10249) were filed before
+        trunk_red_classes existed, so only their title names the class; Next must still name them."""
+        from sampo import eco
+        p = c.find_project(self.repo)
+        cap, _ = eco.capture_once(p, "Trunk red: test_docs.Agents\n\nold capture.", "FIX", "trunk-red",
+                                  key="Trunk red: test_docs.Agents")
+        c.log_event(p, "ship_done", data={"outcome": "ok", "exit": 1, "red": ["test_docs.Agents"],
+                                          "classes": ["test_docs.Agents"], "seconds": 3.0, "why": "refused"})
+        _, _, action = c.next_for(p)
+        self.assertIn(cap.id, action, "a legacy capture is named by its title")
+
     def test_the_test_run_is_marked_while_it_runs_and_waits_for_a_live_check(self):
         # T-1978: the ship's suite had no marker (a full fm check ran beside it) and ran beside a live check here
         import threading

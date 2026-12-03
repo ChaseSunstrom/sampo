@@ -2003,9 +2003,9 @@ def _trunk_red_capture(p, base, classes):
         from sampo import cli, eco
         names = c.joinmore([c.fit(c.plain(k), 100) for k in classes], 8)
         key = "Trunk red: " + ", ".join(c.fit(c.plain(k), 100) for k in sorted(classes))
-        b, new = eco.capture_once(p, f"Trunk red: {names}\n\nThe repo-shape classes fail on trunk at {base[:9]}; a live "
-                                     "train lands past them and refuses only a class it turns red itself. Fix them or find "
-                                     "what turned them red.", "FIX", "trunk-red", key=key)
+        b, new = eco.trunk_red_file(p, f"Trunk red: {names}\n\nThe repo-shape classes fail on trunk at {base[:9]}; a live "
+                                       "train lands past them and refuses only a class it turns red itself. Fix them or find "
+                                       "what turned them red.", key, list(classes))
         if new:
             cli.mutate(p, b.id, lambda x: x.meta.update(priority="urgent"), "trunk_red_shape",
                        {"classes": classes[:20], "left_out": max(0, len(classes) - 20)})

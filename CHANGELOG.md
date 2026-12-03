@@ -10,6 +10,7 @@
 - **Moons at scale.** `sampo moons grow` fills a grid of 10,000 candidate moons, and a cheap-first funnel (dedupe, kill test, tier, novelty) and families cut them down to the few worth a moon page.
 
 ### Everything else
+- Trunk-red captures are filed planned with their scope and a verify per class, so the runner takes them; sampo next names the open capture a refused push waits on, with its age (T-10254).
 - Lanes post the functions they plan and change to the bus: a builder about to edit a function a live peer changed is told to merge that peer's branch first, and the runner skips a queued task whose planned function a live peer claims (T-9351).
 - The verdict cache write takes one non-blocking lock try and drops on a busy lock; the lens-line retry test now pins the backoff retry (T-6856).
 - Test harness: the key shim lives in the test run's own temp folder, not a bare name in the shared temp root (CI-red batch T-6762) (T-6762).
