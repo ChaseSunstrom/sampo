@@ -10586,6 +10586,7 @@ def _mark_builder(pl, returned, resumed=""):
                 b.meta.pop("builder_returned", None)
                 b.meta.pop("returned_tip", None)
                 b.meta.pop("verify_gaps", None)  # T-7425: a new run's evidence is judged against its own return's gaps
+                b.meta["builder_resumed"] = c.now()  # T-7563: a start or resume is at work from now, past any agent row before it
     try:
         p = c.find_project(_project_cwd(pl))
         if not p:
@@ -10595,7 +10596,7 @@ def _mark_builder(pl, returned, resumed=""):
         briefs = c.load_briefs(p)
         if returned and not any(mine(b) for b in briefs) and _adopt_lane(pl, p, briefs, aid):
             briefs = c.load_briefs(p)  # T-5864: the worktree is now the task's lane: marked and released as any other
-        todo = [b.id for b in briefs if mine(b) and bool(b.meta.get("builder_returned")) != returned]
+        todo = [b.id for b in briefs if mine(b) and (not returned or not b.meta.get("builder_returned"))]  # T-7563: a start too
         if returned and todo:  # T-6305: git reads its tip here, outside cli.mutate's lock (a stalled git never blocks a session)
             from sampo import lanes as slanes
             tips.update({b.id: slanes.return_tip(b) for b in briefs if b.id in todo})

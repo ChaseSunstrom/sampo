@@ -12980,6 +12980,117 @@ class ReturnedBuilderStopped(ForemanTestCase):  # T-6982: an in-process builder 
             self.assertNotIn(tid, slanes.stop_causes(p))
 
 
+class UnstampedAgentReturn(ForemanTestCase):  # T-7563: an Agent-tool builder whose return the SubagentStop stamp missed
+    """An in-process (Agent-tool) builder has no builder_returned stamp, but its newest fm-builder subagent ledger row is
+    later than its launch and its lane is quiet since that row. Its builder_proc is the lead's own live process, so the row
+    alone must stop it: stopped() lists it and recover() takes it without --force. A lane touched after the row is still
+    working. Temporary repos only."""
+    git, stopped_builder = Lanes.git, Lanes.stopped_builder
+    live_proc = LaneRecovery.live_proc
+    RECOVER_ENV = {"FM_STALL_CACHE_S": "0"}
+
+    def setUp(self):
+        super().setUp()
+        self.fm("init")
+
+    def unstamped_agent(self, quiet_for=1200, row_after=60, touched_after=None):
+        """A builder launched quiet_for seconds ago (its lane's files that old), its fm-builder subagent row row_after
+        seconds after the launch, and no builder_returned stamp. touched_after: the lane's wip.py rewritten at that time.
+        The defaults put the row 19 min ago: past the 15 min quiet floor (T-7563 review)."""
+        import time
+        tid, path = self.stopped_builder(proc=self.live_proc())
+        p = c.find_project(self.repo)
+        b = c.find_brief(p, tid)
+        start = time.time() - quiet_for
+        b.meta["builder"] = c.iso(start)
+        c.save_brief(p, b)
+        c.log_event(p, "subagent", task=tid, data={"agent_type": "sampo:fm-builder", "agent_id": "abc12345"},
+                    ts=c.iso(start + row_after))
+        for root, _, names in os.walk(path):  # every file the lane holds, dated at the launch: quiet since the row
+            if ".git" not in root.split(os.sep):
+                for n in names:
+                    os.utime(os.path.join(root, n), (start, start))
+        if touched_after is not None:
+            os.utime(os.path.join(path, "wip.py"), (touched_after, touched_after))
+        return tid, path
+
+    def test_a_quiet_lane_with_a_later_agent_row_is_stopped_while_its_process_lives(self):
+        tid, path = self.unstamped_agent()
+        p = c.find_project(self.repo)
+        self.assertNotIn("builder_returned", c.find_brief(p, tid).meta)
+        self.assertIn(tid, slanes.stopped(p))
+
+    def test_recover_takes_a_quiet_unstamped_agent_lane_without_force(self):
+        tid, path = self.unstamped_agent()
+        r = self.fm("lane", "recover", tid, check=False, env=self.RECOVER_ENV)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertNotIn("--force", r.stdout + r.stderr)
+
+    def test_a_lane_touched_after_its_agent_row_is_still_working(self):
+        import time
+        tid, path = self.unstamped_agent(touched_after=time.time() - 30)
+        p = c.find_project(self.repo)
+        self.assertNotIn(tid, slanes.stopped(p))
+        r = self.fm("lane", "recover", tid, check=False, env=self.RECOVER_ENV)
+        self.assertNotEqual(r.returncode, 0, "a lane written after the agent's row is left alone")
+        self.assertTrue(os.path.isdir(path), "nothing was removed")
+
+    def test_a_row_under_fifteen_minutes_old_is_not_yet_stopped(self):
+        import time
+        tid, path = self.unstamped_agent(quiet_for=1200, row_after=1140)  # the row is 60 s old: the floor holds it
+        p = c.find_project(self.repo)
+        self.assertNotIn(tid, slanes.stopped(p))
+
+    def test_a_row_rolled_out_of_the_live_tail_still_counts(self):
+        from unittest import mock
+        tid, path = self.unstamped_agent()
+        p = c.find_project(self.repo)
+        with mock.patch.object(c, "ledger_tail", return_value=[]):  # the row is in archive/, not the live tail
+            self.assertIn(tid, slanes.stopped(p))
+
+    def test_a_stamped_return_still_reads_stopped_with_its_agent_row_present(self):
+        import time
+        tid, path = self.unstamped_agent(quiet_for=1200, row_after=60)
+        p = c.find_project(self.repo)
+        b = c.find_brief(p, tid)
+        b.meta["builder_returned"] = c.iso(time.time() - 600)  # the SubagentStop stamp landed too: after the launch, quiet since
+        c.save_brief(p, b)
+        self.assertIn(tid, slanes.stopped(p))
+
+    def test_an_unstamped_agent_lane_quiet_under_the_stall_limit_is_working(self):
+        tid, path = self.unstamped_agent(quiet_for=300, row_after=60)  # quiet 5 min: not the 15 min the stall limit names
+        p = c.find_project(self.repo)
+        self.assertNotIn(tid, slanes.stopped(p))
+
+    def test_a_process_standing_in_the_lane_is_work(self):
+        tid, path = self.unstamped_agent()  # quiet and past its row, but a build or a test run stands in the lane
+        p = c.find_project(self.repo)
+        with mock.patch.object(slanes, "_cwds", return_value=[os.path.realpath(path)]):
+            self.assertNotIn(tid, slanes.stopped(p))
+            self.assertNotIn(tid, slanes.stop_causes(p, [c.find_brief(p, tid)], fresh=True))
+
+    def test_an_unreadable_process_table_leaves_the_lane_alone(self):
+        tid, path = self.unstamped_agent()
+        p = c.find_project(self.repo)
+        with mock.patch.object(slanes, "_cwds", return_value=None):  # no cwd list: nothing shows the lane idle
+            self.assertNotIn(tid, slanes.stopped(p))
+
+    def test_the_stall_limit_follows_fm_stall_min(self):
+        tid, path = self.unstamped_agent(quiet_for=400, row_after=60)  # the row is 5 min 40 s old, quiet since
+        p = c.find_project(self.repo)
+        with mock.patch.dict(os.environ, {"FM_STALL_MIN": "5"}):  # a user's 5 min stall limit, not the 15 min floor
+            self.assertIn(tid, slanes.stopped(p))
+
+    def test_a_builder_resumed_after_its_agent_row_is_working(self):
+        import time
+        tid, path = self.unstamped_agent(quiet_for=900, row_after=60)
+        p = c.find_project(self.repo)
+        b = c.find_brief(p, tid)
+        b.meta["builder_resumed"] = c.iso(time.time() - 120)  # a SendMessage resume after the row: at work since then
+        c.save_brief(p, b)
+        self.assertNotIn(tid, slanes.stopped(p))
+
+
 class DerivedChangelogLand(tll.LandCase):  # T-6524: the land gate for a subject-only lane (the helper is DerivedChangelog's)
     def subject_lane(self, message, n=1, tier="S"):
         """A finished lane whose only commit is `message` (formatted with its task id), with no close lines, audited and

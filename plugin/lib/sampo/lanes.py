@@ -1560,6 +1560,8 @@ def stopped(p, briefs=None):
             out.append(b.id)
         elif b.meta.get("builder_proc") and bus.proc_state(b.meta["builder_proc"]) == "stopped":
             out.append(b.id)
+        elif _subagent_ended(p, b):  # T-7563: an Agent-tool builder with no return stamp, whose agent row is the proof
+            out.append(b.id)
     return out
 
 
@@ -2114,6 +2116,67 @@ def _returned_quiet(b, git):
     return _newest(b.meta["lane"], git) <= c.parse_ts(b.meta["builder_returned"]).timestamp() + 2 or _at_returned_tip(b, git)
 
 
+_SUBAGENT_MEMO = {}  # T-7563 review: {brief id: (its stamps, monotonic time, ended)}; watch asks stopped() every tick
+
+
+def _subagent_rows(p, b, launched):
+    """T-7563: the fm-builder subagent rows of this task. The live ledger tail first; a tail with none that does not reach
+    back to the launch reads the whole ledger since it (archive/ too: fm tidy rolls the older months there)."""
+    def agent_rows(events):
+        return [e for e in events if e.get("task") == b.id and e.get("event") == "subagent"
+                and re.search(r"(?:^|:)fm-builder$", str((e.get("data") or {}).get("agent_type") or ""))]
+    tail = c.ledger_tail(p, 4000, kinds=FIXES_KINDS)
+    rows = agent_rows(tail)
+    first = c.parse_ts(str(tail[0].get("ts") or "")) if tail else None
+    if not rows and (first is None or first.timestamp() > launched.timestamp()):
+        rows = agent_rows(c.ledger_events(p, FIXES_KINDS, since=c.iso(launched.timestamp())))
+    return rows
+
+
+def _subagent_ended(p, b, git=None, fresh=False):
+    """T-7563: an in-process (Agent-tool) builder whose return the SubagentStop stamp missed, so no builder_returned. Its
+    builder_proc is the lead's own live process, so the proof is the lane: its newest fm-builder subagent ledger row is
+    later than its launch (`builder`, or a SendMessage resume: `builder_resumed`) and at least the stall limit old, no
+    review pilot holds the lane, the lane has no file or commit newer than that row (as _returned_quiet: _newest <= the
+    row + 2 s), and no process stands in it (a build or a test run there is work the row does not show). A git or a
+    process table that failed reads as work (inf, None): not ended. The verdict is kept FM_STALL_CACHE_S per brief (its
+    stamps decide the key); fresh reads again."""
+    key = tuple(str(b.meta.get(k) or "") for k in ("lane", "builder", "builder_resumed", "pilot_done_for"))
+    try:
+        ttl = float(os.environ.get("FM_STALL_CACHE_S") or 60)
+    except ValueError:
+        ttl = 60
+    hit = _SUBAGENT_MEMO.get(b.id)
+    if not fresh and hit and hit[0] == key and 0 <= time.monotonic() - hit[1] < ttl:
+        return hit[2]
+    got = _subagent_ended_now(p, b, git)
+    _SUBAGENT_MEMO[b.id] = (key, time.monotonic(), got)
+    return got
+
+
+def _subagent_ended_now(p, b, git):
+    """_subagent_ended's verdict, read now."""
+    launched = c.parse_ts(str(b.meta.get("builder") or ""))
+    if launched is None or not b.meta.get("lane"):
+        return False
+    limit = _stall_limit() * 60  # the stall limit (FM_STALL_MIN) in seconds: a younger row is no proof, and the ledger is not read
+    if time.time() - launched.timestamp() < limit:
+        return False
+    resumed = c.parse_ts(str(b.meta.get("builder_resumed") or ""))  # a SendMessage resume (hooks._mark_builder): at work since
+    floor = max(launched, resumed) if resumed else launched
+    rows = _subagent_rows(p, b, launched)
+    row = c.parse_ts(str(rows[-1].get("ts") or "")) if rows else None  # the newest row: ledger rows are in landing order
+    if row is None or row.timestamp() <= floor.timestamp() or time.time() - row.timestamp() < limit:
+        return False
+    if _pilot_has_b(b):
+        return False
+    lane = b.meta["lane"]
+    if _newest(lane, git or functools.partial(_git, timeout=10), c.lane_bases(b) or None) > row.timestamp() + 2:
+        return False
+    busy = _cwds()  # a process standing in the lane is work too; a process table that can't be read is no proof either
+    return busy is not None and not _occupied(lane, busy)
+
+
 def _pilot_has_b(b):
     """T-6548: pilotsig.held for a brief already read; a read that fails counts as held (the lane is left alone)."""
     from sampo import pilotsig
@@ -2255,7 +2318,8 @@ def stop_causes(p, briefs=None, fresh=False):
         # T-6104, T-6982 review: a returned live one is ended by the predicate stopped() uses (strictly after its launch,
         # quiet since the return, no review pilot holding the lane), so recover and resume agree on it
         ended = state == "stopped" or (state == "alive" and kind not in _STOP_KINDS and _returned_since_launch(b)
-                                       and _quiet_since_return(b) and not _pilot_has_b(b))
+                                       and _quiet_since_return(b) and not _pilot_has_b(b)) or (
+            state == "alive" and kind not in _STOP_KINDS and _subagent_ended(p, b, git, fresh))  # T-7563: no return stamp
         if kind in _STOP_KINDS and (state == "stopped" or _reported_stop(p, b, kind, git, fresh) or (
                 (time.time() - at) / 60 >= _stall_limit() and _newest(b.meta["lane"], git) <= at + 2)):
             out[tid] = (_STOP_KINDS[kind], "")
