@@ -4017,21 +4017,27 @@ class HeldStartWaits(ReexecCase):  # T-9797 AC2: a fresh start whose lane a pilo
     def test_a_fresh_start_waits_while_a_pilot_round_holds_its_lane_then_starts(self):
         import threading
         from unittest import mock
-        from sampo import pilotsig
+        from sampo import pilotsig, serve
         self.task("one", "work-T-0001.txt")
-        held = [True]
-        patch = mock.patch.object(pilotsig, "held", side_effect=lambda b: held[0])
-        patch.start()
-        self.addCleanup(patch.stop)
-        worker = threading.Thread(target=self.pool, args=(self.merging(secs=0),), kwargs={"n": 1, "left": 1}, daemon=True)
+        held, asked = [True], threading.Event()
+
+        def hold(b):  # the pool's question about the lane; `asked` says the pool has put it
+            asked.set()
+            return held[0]
+        # no wall-clock wait: a refused pass retries at once (LOAD_RETRY_S), and a hold may last any number of
+        # passes (LOAD_TRIES), because this test lets go of the hold itself
+        for patch in (mock.patch.object(pilotsig, "held", side_effect=hold),
+                      mock.patch.object(serve, "LOAD_RETRY_S", 0), mock.patch.object(serve, "LOAD_TRIES", 10 ** 6)):
+            patch.start()
+            self.addCleanup(patch.stop)
+        result = []
+        worker = threading.Thread(target=lambda: result.append(self.pool(self.merging(secs=0), n=1, left=1)), daemon=True)
         worker.start()
-        time.sleep(5)  # the pool asks for a lane and is refused while the hold stands
+        self.assertTrue(asked.wait(120), "the pool never asked whether the lane is held")  # an event, not a sleep
         self.assertEqual([ln for ln in self.events() if ln.startswith("start ")], [],
                          "a lane a pilot round holds gets no session")
         held[0] = False  # the round ends: the task's start goes ahead
-        deadline = time.monotonic() + 120
-        while time.monotonic() < deadline and not any(ln.startswith("start ") for ln in self.events()):
-            time.sleep(1)
+        worker.join(120)  # the pool returns once its one task is finished and merged (left=1)
         self.assertEqual(len([ln for ln in self.events() if ln.startswith("start ")]), 1,
                          "once the hold is gone the task starts exactly once")
 

@@ -2575,6 +2575,10 @@ def _run_pool(p, args, models, log, skip, told, fit, n, left, fails=0):
                 return True
             path = lanes[b.id] = json.loads(made.stdout)["path"]
         if path in busy_paths():  # T-9797: a worker, a queued merge or a pilot round is in this lane now
+            if not kept:  # T-9797: the lane just made goes back: its lane on the brief hides the task from every pick
+                if not _lane_has_work(p, path):
+                    _fm(p.root, "lane", "rm", b.id)
+                lanes.pop(b.id, None)
             return False  # the task keeps its place and starts when the path frees, never a second worker in one lane
         if not (kept and b.meta.get("lane_started")):  # T-7244: the runner starts the lane, not the session's 10 s hook
             kind, why = _start_in_lane(p, b.id, path)
