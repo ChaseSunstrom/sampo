@@ -1625,6 +1625,21 @@ def _env_secs(name, default):
     return v if v > 0 else float(default)
 
 
+def _unshipped(root, base, at, last):
+    """T-6948: every commit origin's main (base) lacks, oldest first: a non-merge commit whose patch base doesn't have (git cherry,
+    by patch: a rebased copy is not lacking), and a merge whose second-parent side holds such a commit (a merge has no patch;
+    the lane's content decides it, so a lane already on base by copy, shipped by the marker, is not lacking). The ship's picks
+    are first-parent steps, so they name only the merges: a lane's commits sit on the merge's second parent and were never
+    counted."""
+    lim = [f"^{last}"] if last else []
+    lacking = {ln[2:].strip() for ln in _git(root, "cherry", base, at, *([last] if last else [])).splitlines() if ln.startswith("+ ")}
+    for ln in _git(root, "rev-list", "--merges", "--parents", f"{base}..{at}", *lim).splitlines():
+        merge, *parents = ln.split()
+        if set(_git(root, "rev-list", *parents[1:], f"^{base}", *lim).split()) & lacking:
+            lacking.add(merge)
+    return [x for x in _git(root, "rev-list", "--reverse", f"{base}..{at}", *lim).split() if x in lacking]
+
+
 def ship_caps(limit=None):
     """T-5985: seconds each phase of a ship may take, each on its own clock that starts when the phase does: `prepare`
     (fetch, picks, the scratch tree), `rerun` (a red run's classes alone) and `finish` (the baseline, the footprint's hook
@@ -1945,6 +1960,12 @@ def ship(p, args):
             return 0
         if held and target != at:
             print(f"the post-merge verify is red on {held[1][:9]}: it and the commits after it stay off this ship", flush=True)
+    if args.check and not args.commits:  # T-6948: every commit main lacks, not only the first-parent steps the ship replays
+        missing = _unshipped(root, base, at, last)
+        for x in missing:
+            print(f"{remote} main lacks {x[:8]} {c.fit(c.plain(_git(root, 'log', '-1', '--format=%s', x).strip()), 72)}")
+        print(f"{remote} main lacks {len(missing)} commit(s)" if missing else f"{remote} main has every commit up to {at[:8]}")
+        return 1 if missing else 0
     picks = picks or _picks(at)
     if not picks:
         print(f"nothing to ship: {remote} main already has HEAD's changes" + (f" after the last shipped commit {last[:8]}" if last else ""))

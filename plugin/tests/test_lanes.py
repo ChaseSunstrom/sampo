@@ -14369,6 +14369,108 @@ class CapacityRefusal(ForemanTestCase):  # T-8454 (T-8168): the capacity refusal
         self.assertIn("status=planned", best["do"])
 
 
+from sampo import targets as stg  # noqa: E402  (T-6964: push_lag's own reading, not a copy of it)
+
+
+class UnshippedCount(ForemanTestCase):  # T-6948: ship --check counts every commit main lacks; T-6964..T-8260: push_lag's oldest
+    def setUp(self):
+        super().setUp()
+        self.fm("init")
+        self.now = int(time.time())
+        self.origin = os.path.join(self.tmp, "origin.git")
+        subprocess.run(["git", "init", "-q", "--bare", "-b", "main", self.origin], check=True, capture_output=True)
+        self.g("remote", "add", "origin", self.origin)
+        self.g("push", "-q", "origin", "HEAD:main")
+        self.trunk = self.g("rev-parse", "--abbrev-ref", "HEAD").strip()
+        self.g("update-ref", "refs/foreman/shipped", "HEAD")  # the last commit ship landed: everything after it is unshipped
+
+    def g(self, *a, when=None):
+        env = dict(os.environ, GIT_AUTHOR_DATE=c.iso(when), GIT_COMMITTER_DATE=c.iso(when)) if when else None
+        return subprocess.run(["git", "-C", self.repo, *a], check=True, capture_output=True, text=True, env=env).stdout
+
+    def commit(self, name, hours_ago, text=None):
+        with open(os.path.join(self.repo, name), "w") as f:
+            f.write(text or name)
+        self.g("add", name)
+        self.g("commit", "-qm", name, when=self.now - int(hours_ago * 3600))
+
+    def direct(self, n, hours_ago):  # n commits straight on trunk, the first oldest
+        for i in range(n):
+            self.commit(f"d{i}.txt", hours_ago - i * 0.01)
+
+    def lane(self, n, commit_hours_ago, merge_hours_ago):  # n lane commits merged no-ff: the lane is the merge's second parent
+        self.g("checkout", "-q", "-b", "lane")
+        for i in range(n):
+            self.commit(f"l{i}.txt", commit_hours_ago)
+        self.g("checkout", "-q", self.trunk)
+        self.g("merge", "-q", "--no-ff", "-m", "Merge lane", "lane", when=self.now - int(merge_hours_ago * 3600))
+
+    def origin_commit(self, name, text=None):  # a commit origin's main gets from elsewhere
+        other = os.path.join(self.tmp, "other")
+        if not os.path.isdir(other):
+            subprocess.run(["git", "clone", "-q", self.origin, other], check=True, capture_output=True)
+        with open(os.path.join(other, name), "w") as f:
+            f.write(text or name)
+        subprocess.run(["git", "-C", other, "add", name], check=True, capture_output=True)
+        subprocess.run(["git", "-C", other, "commit", "-qm", name], check=True, capture_output=True)
+        subprocess.run(["git", "-C", other, "push", "-q", "origin", "HEAD:main"], check=True, capture_output=True)
+
+    def lag(self):
+        self.g("fetch", "-q", "origin")  # the meter reads origin's ref as last fetched
+        return stg.push_lag(c.find_project(self.repo), self.now, None, None)[0]
+
+    def check(self):
+        return self.fm("ship", "--remote", "origin", "--check", check=False)
+
+    def test_T6948_ship_check_counts_every_commit_main_lacks_not_only_the_first_parent_steps(self):
+        # 110 trunk commits, a 50-commit lane merged in: the ship's first-parent steps name 111 of the 161 commits main lacks
+        self.direct(110, 200)
+        self.lane(50, 150, 100)
+        self.origin_commit("o.txt")  # origin moved in files the trunk never touched: the first-parent replay path
+        r = self.check()
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        listed = re.findall(r"main lacks [0-9a-f]{8} ", r.stdout)
+        self.assertEqual(len(listed), 161, "every commit main lacks, the lane's 50 included:\n" + r.stdout[-600:])
+        self.assertIn("main lacks 161 commit(s)", r.stdout)
+        self.assertIn("l49.txt", r.stdout, "a lane commit on the merge's second parent is listed")
+
+    def test_T6948_ship_check_counts_a_rebased_copy_of_a_commit_as_shipped(self):  # cherry by patch
+        self.direct(3, 50)
+        self.origin_commit("d0.txt", text="d0.txt")  # the same patch d0 carries, under another hash
+        r = self.check()
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertEqual(len(re.findall(r"main lacks [0-9a-f]{8} ", r.stdout)), 2, r.stdout)
+
+    def test_T6948_a_merge_whose_lane_main_already_has_is_shipped_so_check_agrees_with_ship(self):
+        # the lane's patch reached origin by cherry-pick and the SHIPPED marker sits at the lane tip: ship says nothing to ship
+        self.lane(1, 150, 100)
+        self.origin_commit("l0.txt", text="l0.txt")  # the same patch as the lane's commit, from elsewhere
+        self.g("update-ref", "refs/foreman/shipped", "lane")
+        r = self.check()
+        self.assertEqual(r.returncode, 0, "the merge's content is on main: nothing lacking\n" + r.stdout + r.stderr)
+
+    def test_T6964_push_lag_is_the_age_of_the_oldest_trunk_commit_main_lacks_past_100_commits(self):
+        self.direct(110, 200)
+        self.assertAlmostEqual(self.lag(), 200.0, delta=0.05)
+
+    def test_T7501_push_lag_skips_a_trunk_commit_whose_patch_origin_already_has(self):
+        self.direct(3, 200)
+        self.origin_commit("d0.txt", text="d0.txt")  # d0's patch, under origin's own hash
+        self.assertAlmostEqual(self.lag(), 199.99, delta=0.05, msg="the oldest lacking commit is d1, not the patch-shipped d0")
+
+    def test_T7776_push_lag_counts_a_lane_from_the_merge_that_put_it_on_trunk(self):
+        self.lane(20, 150, 100)  # the lane's commits are 150 h old, the merge that landed them 100 h
+        self.assertAlmostEqual(self.lag(), 100.0, delta=0.05, msg="a lane's commit counts from the merge, not its own age")
+
+    def test_T8260_push_lag_and_ship_check_clear_once_origin_has_the_trunk(self):
+        self.direct(110, 200)
+        self.lane(5, 90, 80)
+        self.g("push", "-q", "origin", "HEAD:main")
+        self.assertEqual(self.lag(), 0.0, "pushed: no lag")
+        r = self.check()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+
 class PmJudgeTimeout(unittest.TestCase):  # T-6039: a timed-out alone-rerun is no red alone, so no parent run judges it
     FAILED_OUT = "FAIL: test_x (test_x.Foo.test_one)\n"
 

@@ -12662,7 +12662,8 @@ def _build_parser(only=None):
     s.add_argument("--task", metavar="ID", help="ship on this task's publish grant (closed or active) instead of the "
                                                 "active task's, and spend it (T-2007)")
     s.add_argument("--check", action="store_true", help="push nothing: exit 0 when the remote's main has these commits' "
-                                                        "changes (by patch), 1 naming the ones it lacks; no grant needed (T-1960)")
+                                                        "changes (by patch), 1 naming the ones it lacks; bare, every commit "
+                                                        "HEAD has that main lacks (T-6948); no grant needed (T-1960)")
     s.add_argument("--head", action="store_true", help="ship up to HEAD, tested here unless a recorded pass covers its "
                    "tree, instead of up to the newest commit the post-merge verify passed in full (T-3666)")
     add("release-check", lazy("sampo.demo", "cmd_release_check"), tier=("Project and settings", 910),

@@ -553,6 +553,19 @@ class Steered(ForemanTestCase):
         self.assertEqual(len(spawned), 1, "once a day per target: a second pass files nothing")
         self.assertEqual([what for _, what, _ in again], [])
 
+    def test_T8260_a_push_lag_breach_files_nothing_once_origin_has_the_trunk(self):  # the condition stops, not only the meter
+        self.origin()
+        self.commit("a.txt", 26)
+        self.heavy("push_lag")
+        self.git("push", "-q", "origin", "main")
+        self.heavy("push_lag")
+        self.assertEqual(self.row("push_lag")["actual"], 0.0)
+        spawned = []
+        out = selfcheck.act(self.p, [], self.now, checks=(selfcheck.targets_regressed,),
+                            spawn=lambda p, argv: spawned.append(argv) or 4242, tell=lambda p, text: None)
+        self.assertEqual(spawned, [], out)
+        self.assertEqual([what for _, what, _ in out], [], out)
+
     def test_push_lag_names_no_hash_and_no_path(self):
         self.origin()
         self.commit("a.txt", 5)
