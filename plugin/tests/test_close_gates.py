@@ -223,6 +223,26 @@ class CloseGates(ForemanTestCase):
         self.assertEqual(run(slow), "started")  # a 10-minute suite is never waited on
         slow.assert_not_called()
 
+    def test_a_run_that_ended_before_its_pid_is_written_leaves_no_pid_file(self):  # T-10249: the pid is written after Popen
+        """The wrapper shell removes sentinel.pid on its own exit, but Python writes the pid only after Popen returns: a
+        run that has already ended must not leave its dead pid behind, where it would read as a live run until the age bound."""
+        from sampo import cli
+        real = cli.subprocess.Popen
+
+        def ended(argv, **kw):  # a real child, exited and reaped before _sentinel sees its pid
+            if "sentinel" not in argv:
+                return real(argv, **kw)
+            pr = real(["sh", "-c", "exit 0"], **kw)
+            pr.wait()
+            return pr
+        env = {k: v for k, v in os.environ.items() if k not in ("FOREMAN_SENTINEL", "FOREMAN_NO_BACKGROUND")}
+        with mock.patch.dict(os.environ, env, clear=True), mock.patch.object(c, "host_strain", lambda: False), \
+                mock.patch.object(cli, "_full_pass", lambda p: False), mock.patch.object(cli, "_pm_covers", lambda p: False), \
+                mock.patch.object(cli.subprocess, "Popen", ended):
+            self.assertIsNotNone(cli._sentinel(self.p))
+        for name in ("sentinel.pid", "sentinel.start"):
+            self.assertFalse(os.path.exists(os.path.join(self.p.dir, name)), f"{name} names a run that has already ended")
+
     def test_only_one_sentinel_runs_at_a_time(self):
         from sampo import cli
         with open(os.path.join(self.p.dir, "sentinel.pid"), "w") as f:

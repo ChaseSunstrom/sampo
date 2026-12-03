@@ -2872,7 +2872,7 @@ def _sentinel(p):
     env = dict(os.environ, FOREMAN_SENTINEL_RUN="1", FOREMAN_SENTINEL_TREE=c.worktree_id(p.root) or "")
     argv = [os.path.join(c.PLUGIN_ROOT, "bin", "fm"), "check"]
     if mode == "sync":
-        _write_pid(p.dir, os.getpid())
+        _write_pid(p, os.getpid())
         try:
             subprocess.run(argv, cwd=p.root, env=env, stdin=subprocess.DEVNULL, capture_output=True)
         finally:
@@ -2895,7 +2895,10 @@ def _sentinel(p):
                           stderr=subprocess.DEVNULL, start_new_session=True)
     if not pr.pid:
         return None
-    _write_pid(p.dir, pr.pid)  # T-9933: a close that sees the pid before its stamp still reads a live run (the age bound in _sentinel)
+    _write_pid(p, pr.pid)  # T-9933: a close that sees the pid before its stamp still reads a live run (the age bound in _sentinel)
+    if pr.poll() is not None:  # T-10249: the run ended before its pid was written, and its own rm ran first: ours is the stale one
+        _unlink(pidf)
+        _unlink(stampf)
     took = _full_run_s(events)
     if took is None or took <= SENTINEL_WAIT_S:  # T-4015: quick gates (or none timed yet) are waited for, a bounded time
         try:
@@ -3057,12 +3060,12 @@ def _lane_root(p):
     return os.path.basename(os.path.dirname(root)).endswith(".lanes") or "/.claude/worktrees/" in root + "/"
 
 
-def _write_pid(folder, pid):
+def _write_pid(p, pid):
     """T-9933: the running sentinel's pid and its start stamp (core.proc_ticks) beside it; a pid file alone is no proof."""
-    c.write_atomic(os.path.join(folder, "sentinel.pid"), str(pid))
+    c.write_atomic(os.path.join(p.dir, "sentinel.pid"), str(pid))
     start = c.proc_ticks(pid)
     if start:
-        c.write_atomic(os.path.join(folder, "sentinel.start"), str(start))
+        c.write_atomic(os.path.join(p.dir, "sentinel.start"), str(start))
 
 
 def _alive(pid):

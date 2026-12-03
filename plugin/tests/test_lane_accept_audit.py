@@ -123,12 +123,12 @@ class CloseStillRefuses(AuditCase):
 
     AUDIT = ("--audit", "intent", "read the diff", "no findings")
 
-    def test_a_fix_with_no_red_green_proof_is_told_so(self):
+    def test_a_fix_with_no_red_green_proof_is_told_so(self):  # T-9061: the close gate refuses it before anything is recorded
         self.as_type("FIX")
         code, text = self.accept(*self.AUDIT)
-        self.assertEqual(code, 0, text)
-        self.assertRegex(text, rf"the close will be refused: no red→green proof: sampo task prove {self.tid} --run")
-        self.assertEqual(self.audits(), ["intent"], "advisory: the audit is recorded all the same")
+        self.assertNotEqual(code, 0, text)
+        self.assertRegex(text, rf"no red→green proof: sampo task prove {self.tid} --run")
+        self.assertEqual(self.audits(), [], "nothing recorded: the close would refuse this lane")
 
     def test_a_fix_with_its_proof_waived_in_the_brief_is_not_told(self):
         self.as_type("FIX", **{"Regression test": "none: a doc line"})

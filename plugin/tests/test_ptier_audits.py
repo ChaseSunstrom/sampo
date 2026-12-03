@@ -578,11 +578,11 @@ class LinkedTestsMustHaveRun(TierOn, AcceptCase):
         run = "python3 plugin/tests/run.py test_mod"
         # The green-credit reader (ran_green fails closed) is not test_wrapper_sets' _is_test_run, the cost classifier,
         # which still counts a PATH-set line as a test run: the two predicates differ on purpose
-        for cmd in ("PATH=/tmp/e " + run, "env -i PATH=/usr/bin " + run, "export PATH=/tmp/e; " + run, "env PATH=/tmp/e " + run,
+        for cmd in ("PATH=/tmp/e " + run, "export PATH=/tmp/e; " + run, "env PATH=/tmp/e " + run,
                     "PATH=/tmp/e:$PATH; " + run, "source ./env.sh; " + run, ". ./env.sh; " + run,
                     "echo foo\\\n" + run, "env -S 'python3 plugin/tests/run.py test_mod'", "env -Spython3 plugin/tests/run.py test_mod"):
             self.assertFalse(c.ran_green([cmd], "test_mod.py"), cmd)
-        for cmd in ("echo foo\\\\\n" + run, "echo a; " + run):
+        for cmd in ("echo foo\\\\\n" + run, "echo a; " + run, "env -i PATH=/usr/bin " + run):  # T-8761: a system folder is no stub
             self.assertTrue(c.ran_green([cmd], "test_mod.py"), cmd)
 
     def test_the_red_first_reader_keeps_its_names_and_is_not_ran_green(self):

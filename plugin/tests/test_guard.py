@@ -337,6 +337,8 @@ class KnownVars(GuardCase):
         "task ac --evidence": "CMD RESULT typed by the builder, recorded beside the criterion and never run",
         "task step --evidence": "CMD RESULT typed by the builder, recorded beside the step and never run",
         "exam <run>":"the id of a run sampo exam gen printed, not a command",
+        "bench hooks --hook": "a hook fixture's name (PreToolUse:Bash, SessionStart, ...) that bench keeps by its prefix: a filter, "
+                              "never run or stored (T-10249)",
         "smoke --expect": "a regex its output must match",
         "task evidence <cmd>": "what the builder says was run, recorded beside RESULT and never run (--run, --run-file are read)",
     }

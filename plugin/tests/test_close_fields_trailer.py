@@ -44,13 +44,13 @@ def git_env():
 
 
 class CloseFieldsTrailer(LandCase):
-    def trailered_lane(self, message, n=1, merge_side=False, then=(), tier="S", name="a.txt"):
+    def trailered_lane(self, message, n=1, merge_side=False, then=(), tier="S", name="a.txt", bare=False):
         """A finished lane (quiet since OLD) whose last commit has `message` (formatted with its task id), audited and
         checked at its tip, with no Close fields on its brief. `then` adds one commit per message after it (a review
         fix, say). `merge_side` merges another branch into the lane on top of that commit (a builder's merge of the
         build branch, T-5513), so the tip is the merge. `tier` and `name` (the lane's first file) set what its close
         owes (T-7329: an M lane with a code file owes docs and a lesson)."""
-        tid = self.lane(n, name, when=OLD, checked=False, tier=tier)
+        tid = self.lane(n, name, when=OLD, checked=False, tier=tier, bare=bare)  # bare: no derived close line (T-9061)
         path = os.path.join(self.tmp, f"lane{n}")
         dated = dict(os.environ, GIT_AUTHOR_DATE=OLD, GIT_COMMITTER_DATE=OLD)
         for i, text in enumerate([message, *then]):
@@ -138,7 +138,7 @@ class CloseFieldsTrailer(LandCase):
         self.assertEqual(self.git("log", "-1", "--format=%s"), f"Brief lines ({tid})")
 
     def test_a_lane_whose_tip_carries_no_trailers_is_still_a_hand_close(self):
-        tid = self.trailered_lane("Lane work\n\nNo close lines in this message.\n")  # no task id: no subject line either (T-6524)
+        tid = self.trailered_lane("Lane work\n\nNo close lines in this message.\n", bare=True)  # no task id: no subject line either (T-6524)
         r = self.land()
         self.assertNotEqual(self.brief(tid).status, "done", r.stdout + r.stderr)
         self.assertRegex(r.stdout, rf"(?m)^  hand close {tid}: .*close fields")

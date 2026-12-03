@@ -33,8 +33,10 @@ class LaneCase(ForemanTestCase):
     def git(self, *args, cwd=None):
         return subprocess.run(["git", "-C", cwd or self.repo, *args], capture_output=True, text=True).stdout.strip()
 
-    def lane(self, n, name):
-        """A lane worktree with a task focused in it and one commit writing `name`; the task's id."""
+    def lane(self, n, name, derived=False):
+        """A lane worktree with a task focused in it and one commit writing `name`; the task's id. `derived` names the
+        task in the commit subject, so the close derives its CHANGELOG line from it (T-6524); without it the close
+        has no CHANGELOG line and accept refuses the lane (T-9061)."""
         path = os.path.join(self.tmp, f"lane{n}")
         subprocess.run(["git", "-C", self.repo, "worktree", "add", "-q", "-b", f"foreman/lane{n}", path], check=True)
         tid = first(self.fm("task", "new", f"Lane {n}", "--type", "FEATURE", "--tier", "S", "--ac", "ok :: true",
@@ -42,7 +44,8 @@ class LaneCase(ForemanTestCase):
         with open(os.path.join(path, name), "w") as f:
             f.write(f"{n}\n")
         self.git("add", name, cwd=path)
-        subprocess.run(["git", "-C", path, "commit", "-qm", f"lane {n}"], check=True, capture_output=True)
+        subject = f"lane {n} ({tid})" if derived else f"lane {n}"
+        subprocess.run(["git", "-C", path, "commit", "-qm", subject], check=True, capture_output=True)
         return tid
 
     def ran(self, tid):
@@ -60,19 +63,30 @@ class LaneCase(ForemanTestCase):
 
 
 class Accept(LaneCase):
-    def test_accept_records_both_audits_names_the_close_gap_and_trains_the_lane(self):
+    def test_accept_names_the_close_gap_and_records_nothing(self):  # T-9061: refused before anything is recorded
         tid = self.ran(self.lane(1, "a.txt"))
+        r = self.fm("lane", "accept", tid, "--audit", "intent", "read the diff", "matches the brief", "--audit", "edge",
+                    "empty input", "no crash", check=False)
+        self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("nothing recorded", r.stderr)
+        self.assertIn("CHANGELOG", r.stderr, "the close's missing CHANGELOG line is named, not hidden")
+        with open(json.loads(self.fm("task", "show", tid, "--json").stdout)["path"]) as f:
+            brief = f.read()
+        self.assertNotIn("(audit intent)", brief)
+        self.assertNotIn("(audit edge)", brief)
+
+    def test_accept_records_both_audits_and_trains_the_lane(self):
+        tid = self.ran(self.lane(1, "a.txt", derived=True))
         r = self.fm("lane", "accept", tid, "--audit", "intent", "read the diff", "matches the brief", "--audit", "edge",
                     "empty input", "no crash")
         with open(json.loads(self.fm("task", "show", tid, "--json").stdout)["path"]) as f:
             brief = f.read()
         self.assertIn("(audit intent)", brief)
         self.assertIn("(audit edge)", brief)
-        self.assertIn("CHANGELOG", r.stdout, "the close's missing CHANGELOG line is named, not hidden")
         self.assertIn("land not started in the background", r.stdout, "the harness runs no detached land: named, not run")
 
     def test_accept_with_no_land_running_starts_one_detached_and_does_not_wait(self):
-        tid = self.ran(self.lane(1, "a.txt"))
+        tid = self.ran(self.lane(1, "a.txt", derived=True))
         p = c.find_project(self.repo)
         b = cli.need_brief(p, tid)
         buf = io.StringIO()
@@ -84,7 +98,7 @@ class Accept(LaneCase):
         self.assertFalse(os.path.exists(os.path.join(self.repo, "a.txt")), "returns at once: the land is not run here")
 
     def test_accept_queues_the_lane_first_in_a_running_land(self):
-        tid = self.ran(self.lane(1, "a.txt"))
+        tid = self.ran(self.lane(1, "a.txt", derived=True))
         p = c.find_project(self.repo)
         with c.lock(os.path.join(p.dir, "land"), timeout=0):  # a land is running: its lock is held
             r = self.fm("lane", "accept", tid, "--audit", "intent", "read the diff", "fine")

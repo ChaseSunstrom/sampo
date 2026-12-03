@@ -733,7 +733,7 @@ class VerifiedSteers(ForemanTestCase):
                     seal=c.prompt_sealer()[0])
         cite = "user steer 2026-11-20: keep every README under forty lines"
         self.decide("Short READMEs", cite)  # no transcript: the capped text lacks the words
-        cfg = os.path.join(self.tmp, "cc")
+        cfg = self.safe_config_dir()  # T-6020: a config folder a launcher trusts, never one under /tmp
         os.makedirs(os.path.join(cfg, "projects", "x"))
         transcript = os.path.join(cfg, "projects", "x", f"{sid}.jsonl")
 

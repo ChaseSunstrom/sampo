@@ -284,31 +284,39 @@ STATE_CALLS = {"state_dir", "mkdtemp", "gettempdir", "mkstemp", "TemporaryDirect
                # T-8475: cpu's one state file, <state_dir>/cpu.json (_state_path; cpu's writes all go through it).
                # Only the qualified cpu name: a bare `_state` also matches lanepilot's unrelated _state(main, b)
                "_state_path"}
+# T-10249: the systemd user unit folder and the watcher's unit path, both under home (the writes of run_service_on,
+# service_on and start). Keyed by the file that defines them (file: names), never by a bare name: a unit_dir() or
+# _service_path() call anywhere else is not exempt. sentinel reaches the folder as sv.unit_dir (dotted).
+STATE_HELPERS = {"serve.py": {"unit_dir"}, "sentinel.py": {"_service_path", "sv.unit_dir"}}
 STATE_NAMES = {"tmp", "tmpdir", "tmp_dir", "scratch", "state", "state_dir", "folder_state", "TMP", "STATE", "wt", "lane",
                "state_path"}  # headroom._write: its callers pass only the state folder's cache and asked files
 
 
-def _provably_local(nodes, local_fns=()):
+def _provably_local(nodes, local_fns=(), state=()):
     """A target the walk can show is under the state folder, a temp folder or home (never the repo's tree): a path built
     from p.dir, state_dir(), tempfile, or a name that says so. Anything else is treated as maybe-the-repo (review: the
     REPO_NAMES list alone misses an unlisted variable or a helper-built path). local_fns: the helpers of the same file
-    whose every return is provably local (see _local_helpers)."""
+    whose every return is provably local (see _local_helpers). state: STATE_HELPERS of that file, matched as written (a
+    bare name, or a dotted module.name), never by the attribute name alone."""
     for n in nodes:
         if isinstance(n, ast.Attribute) and n.attr in STATE_ATTRS:
             return True
-        if isinstance(n, ast.Call) and (n.func.attr if isinstance(n.func, ast.Attribute) else getattr(n.func, "id", "")) \
-                in STATE_CALLS | set(local_fns):
-            return True
+        if isinstance(n, ast.Call):
+            f = n.func
+            name = f.attr if isinstance(f, ast.Attribute) else getattr(f, "id", "")
+            dotted = f"{f.value.id}.{name}" if isinstance(f, ast.Attribute) and isinstance(f.value, ast.Name) else name
+            if name in STATE_CALLS | set(local_fns) or dotted in local_fns or dotted in state:
+                return True
         if isinstance(n, ast.Name) and n.id in STATE_NAMES:
             return True
     return False
 
 
-def _local_return(expr, func, hops=3):
+def _local_return(expr, func, hops=3, state=()):
     """A returned expression is local when it is built from a state path (as before), or when it is a name none of whose
     assignments in the function is a non-local expression (flow-insensitive, `hops` deep: `d = os.path.join(p.dir, …);
-    return d`). A name with no assignment in the function (a parameter) is not local."""
-    if _provably_local(list(ast.walk(expr))):
+    return d`). A name with no assignment in the function (a parameter) is not local. state: the file's STATE_HELPERS."""
+    if _provably_local(list(ast.walk(expr)), state=state):
         return True
     if isinstance(expr, ast.Name) and hops:
         # A parameter is never local, even when the function reassigns it (`p = os.path.join(p.dir, x)`): its value is the caller's.
@@ -317,11 +325,11 @@ def _local_return(expr, func, hops=3):
         if expr.id in params:
             return False
         vals = _assigned(func, expr.id)
-        return bool(vals) and all(_local_return(v, func, hops - 1) for v in vals)
+        return bool(vals) and all(_local_return(v, func, hops - 1, state) for v in vals)
     return False
 
 
-def _local_helpers(tree):
+def _local_helpers(tree, state=()):
     """T-5033: the functions of one file whose every return is provably local, so a call to one (_path(p) returning
     os.path.join(p.dir, …)) is a state path. A helper with any return the walk cannot place is not one: it stays unplaced.
     One level: a helper that returns another helper's path is not followed."""
@@ -329,7 +337,7 @@ def _local_helpers(tree):
     for fn in ast.walk(tree):
         if isinstance(fn, ast.FunctionDef):
             rets = [r.value for r in ast.walk(fn) if isinstance(r, ast.Return) and r.value is not None]
-            if rets and all(_local_return(r, fn) for r in rets):
+            if rets and all(_local_return(r, fn, state=state) for r in rets):
                 out.add(fn.name)
     return out
 
@@ -384,7 +392,8 @@ def sink_findings(trees, strict=False):
     for f, tree in sorted(trees.items()):
         alias = _alias_map(tree)
         nodes, parents, _ = _walked(tree)
-        local_fns = _local_helpers(tree)
+        state = STATE_HELPERS.get(f, set())  # T-10249: this file's own unit-folder helpers, by file
+        local_fns = _local_helpers(tree, state)
 
         def enclosing(node):
             while node in parents and not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
@@ -420,7 +429,7 @@ def sink_findings(trees, strict=False):
             # a commit message (no target) is always the repo's; strict: a target not provably local counts as bound too
             bound = routed or not target or any(
                 _repo_bound(_nodes(t, fn, through_attr=False))
-                or strict and not _provably_local(_nodes(t, fn, through_attr=False), local_fns) for t in target)
+                or strict and not _provably_local(_nodes(t, fn, through_attr=False), local_fns, state) for t in target)
             sinks.append((f, fn.name if fn is not None else "", n.lineno, bound, routed))
     return sinks, {(f, fn) for f, fn, _, bound, routed in sinks if bound and not routed}
 
@@ -545,6 +554,16 @@ class PrivateSinkInventory(unittest.TestCase):
         strict = sink_findings(parse_lib(), strict=True)[1] - set(REVIEWED_UNROUTED)
         self.assertLessEqual(len(strict), UNCLASSIFIED_MAX, "a new write whose target the walk cannot place: build its "
                              "path from p.dir / c.state_dir(), or route its text through c.redact_local")
+
+    def test_a_unit_folder_helper_is_state_only_in_the_file_that_defines_it(self):  # T-10249: keyed by file, not bare name
+        unit = "def bad(p, body):\n    c.write_atomic(os.path.join({call}, 'x'), body)\n"
+        for f, call in (("serve.py", "unit_dir()"), ("sentinel.py", "sv.unit_dir()"), ("sentinel.py", "_service_path(p)")):
+            with self.subTest(file=f, call=call):
+                self.assertEqual(sink_findings({f: ast.parse(unit.format(call=call))}, strict=True)[1], set())
+        for f, call in (("cpu.py", "unit_dir()"), ("night.py", "serve.unit_dir()"), ("cpu.py", "_service_path(p)"),
+                        ("serve.py", "sv.unit_dir()")):
+            with self.subTest(file=f, call=call):
+                self.assertEqual(sink_findings({f: ast.parse(unit.format(call=call))}, strict=True)[1], {(f, "bad")})
 
     def test_the_walk_follows_a_wrap_through_an_alias_a_name_and_a_helper(self):
         for why, src in {
