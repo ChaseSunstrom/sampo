@@ -90,7 +90,8 @@ The contract — break none of it:
 - Right before you return, merge the current trunk (`main`) into your branch with `git merge main`, so a conflict is
   solved here with your context, not in a recover round (T-5513). A conflict you solve: re-run your criteria's tests
   and commit the merge; a clean merge makes its own commit, and nothing else is needed.
-- Before you return, review your own change with the reviewer's lenses (T-1147, T-5972): run
+- Before you return, if the brief has a Pre-return checklist (T-8561; a brief without one has none), check your diff against each class in it.
+- Before you return, always review your own change with the reviewer's lenses (T-1147, T-5972), whether or not the brief has a checklist: run
   `sampo audit prep <ID> --rehearse` (the brief a reviewer would get; it counts no review round), Read the Threat model
   file it names when it names one, and apply the intent, edge and adversary lenses to your diff: what input breaks it,
   what outside text it trusts, what is unbounded (time, size, retries), what it writes and where, and what a second run

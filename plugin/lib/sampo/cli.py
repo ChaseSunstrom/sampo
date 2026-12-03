@@ -10988,6 +10988,11 @@ def _changes_relay(p, b):
 
 def cmd_next(args):
     p = resolve(args)
+    try:  # T-8561: the day's builder checklist is mined daily even with no builder launched: a detached start, never a wait
+        from sampo import lanes as slanes
+        slanes.checklist_spawn(p)
+    except Exception:  # noqa: BLE001 — a fault costs the checklist's pass, never the next line
+        pass
     briefs = c.load_briefs(p)  # T-2016: shared by every check below; each load is ~18 ms at 1,200 briefs
     links = _concern_links(p, briefs, regen=True)  # T-4201: what the user is waiting on (fm next only: never a hook's path)
     b, st, action = c.next_for(p, briefs, concerns=links)  # T-4217: the lead, ahead of a merge or the friction pass, is said there
@@ -14249,7 +14254,7 @@ def _build_parser(only=None):
                                                        "recover --all: every lane stopped before its merge, one launch line each (T-3922)")
     s.add_argument("action", choices=["new", "list", "rm", "brief", "merge", "max", "resume", "recover", "race", "pick",
                                       "stats", "verify", "train", "precheck", "land", "andon", "accept", "mode", "start",
-                                      "classify", "fixes", "local", "say",  # say: sampo lane say ID delta|fix|merge-trunk [steer], the round message built from state, no model (T-5953); local: the headless run of a --model local brief (T-5884); fixes: the review's findings for the lane's builder (T-5477); classify: the detached pass a builder brief starts (T-5723), not typed
+                                      "classify", "checklist", "fixes", "local", "say",  # checklist: sampo lane checklist, the day's builder checklist (T-8561); say: sampo lane say ID delta|fix|merge-trunk [steer], the round message built from state, no model (T-5953); local: the headless run of a --model local brief (T-5884); fixes: the review's findings for the lane's builder (T-5477); classify: the detached pass a builder brief starts (T-5723), not typed
                                       "pilot"])  # pilot: a returned lane's headless review and accept (T-5706)
     s.add_argument("--all", action="store_true", help="list: every lane's row, or in a builder's lane its own row and a "
                                                       "count of the others (T-5687); recover: every lane stopped before its "
