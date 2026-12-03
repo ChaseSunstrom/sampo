@@ -1275,7 +1275,24 @@ PLAN_SKIP_DIRS = frozenset({"archive", "vendor", "node_modules", "third_party", 
 PLAN_CODE = frozenset("py pyi rs go ts tsx js jsx mjs java kt c h cc cpp hpp cs rb php swift sh toml".split())
 PLAN_STOP = frozenset("that this with from into when after before than then them they each every only none what "
                       "which does make makes fix fixes task tasks file files test tests".split())
-PLAN_RETRY = 1800  # T-7148: seconds before a task the pass could not scope is planned again (a scope ends it sooner)
+
+
+PLAN_RETRY_MAX = 86400  # T-10009: a day, the longest a pool wait for a held head may sleep whatever the env says
+
+
+def _plan_retry_s(raw):
+    """T-9691: FOREMAN_PLAN_RETRY, the seconds before a planned head is planned again (the tests set it low). A value
+    that is not a positive whole number is ignored: the 1800 s default stands. T-10009: a value above PLAN_RETRY_MAX is
+    clamped to it, so the pool's one sleep is bounded (the import never fails on any text)."""
+    try:
+        n = int(raw)
+    except (TypeError, ValueError):
+        return 1800
+    return min(n, PLAN_RETRY_MAX) if n > 0 else 1800
+
+
+PLAN_RETRY = _plan_retry_s(os.environ.get("FOREMAN_PLAN_RETRY"))  # T-7148: seconds before a task the pass could not
+# scope is planned again (a scope ends it sooner); T-9691: FOREMAN_PLAN_RETRY, set low by the tests
 PHASES = ("wait", "plan", "build", "review", "land")  # T-6434: a lane's phases, in order
 PLAN_SYSTEM = ("You plan one small change in a repository. Reply with one JSON object and nothing else: "
                '{"scope": ["path", ...], "verify": ["command", ...]}. scope: at most 6 of the files listed that the '
@@ -1448,6 +1465,21 @@ def _replan_due(gapped, every, now, scoped_at_gap=()):
     T-9691: a head already scoped when a lane gap held it (scoped_at_gap) has no new scope to wait for: PLAN_RETRY only."""
     scoped = {b.id for b in every if b.meta.get("scope")} - set(scoped_at_gap)
     return {tid for tid, t in gapped.items() if tid in scoped or now - t >= PLAN_RETRY}
+
+
+def _retry_span(s):
+    """T-9691: a retry wait as the pool line says it: minutes, or seconds under a minute (a test sets PLAN_RETRY low)."""
+    return f"{s // 60} min" if s >= 60 else f"{s} s"
+
+
+def _replan_wait(gapped, scoped_at_gap, waited, now):
+    """T-9691: with no lane live, the pool waits for the scoped heads a lane gap held to be planned again (PLAN_RETRY
+    after their gap) instead of ending the run with the pool line promising 'planned again in N min'. Once per head per
+    run (waited), so a gap that persists ends the run. Returns (seconds to wait, the heads it waits for), or None."""
+    held = (set(scoped_at_gap) & set(gapped)) - set(waited)
+    if not held:
+        return None
+    return max(0.0, min(gapped[t] + PLAN_RETRY for t in held) - now), held
 
 
 def _lane_gap_admitted(p, b, autonomy):
@@ -2722,7 +2754,8 @@ def _run_pool(p, args, models, log, skip, told, fit, n, left, fails=0):
     phases, first_seen, planned = {}, {}, set()  # T-6434: each lane's phase seconds; T-6426: heads planned this run
     gapped = {}  # T-7148: {task id: when the planning pass left it unscoped}; _replan_due frees it again
     scoped_at_gap = set()  # T-9691: gapped heads that already had a scope when a lane gap held them (PLAN_RETRY, no shortcut)
-    retry_note = f"planned again in {PLAN_RETRY // 60} min, or once it has a scope"
+    waited = set()  # T-9691: heads the pool waited PLAN_RETRY for with nothing live (_replan_wait): once each, this run
+    retry_note = f"planned again in {_retry_span(PLAN_RETRY)}, or once it has a scope"
     slot_s = idle_s = 0.0  # T-6434: the pool's slot seconds, and those no lane held
     yielded = set()  # T-7190: heads this pick passed over (no lane takes them yet), so the next head gets the slot
     to_merge, draining = [], False  # T-9285: finished lanes whose merge a due re-exec held back: (brief, lane path), carried
@@ -2878,7 +2911,7 @@ def _run_pool(p, args, models, log, skip, told, fit, n, left, fails=0):
                     elif held:  # T-9691: a scoped head a lane gap holds is planned again after PLAN_RETRY, not skipped for the run
                         gapped.setdefault(head.id, time.monotonic())
                         scoped_at_gap.add(head.id)
-                        note = f"planned again in {PLAN_RETRY // 60} min"
+                        note = f"planned again in {_retry_span(PLAN_RETRY)}"
                     print(f"{head.id}: no lane can take it ({_skip_reason(gap, held)}); "
                           + (note if head.id in gapped else "skipped this run"), flush=True)
                     continue
@@ -2930,7 +2963,15 @@ def _run_pool(p, args, models, log, skip, told, fit, n, left, fails=0):
                     continue  # the next round starts the work this one held back (draining is off for CODE_CHECK_S)
             if not live and not merging:
                 if not deferred:
-                    break
+                    wait = _replan_wait(gapped, scoped_at_gap, waited, time.monotonic())  # T-9691: the held heads' retry
+                    if wait is None:
+                        break
+                    seconds, held = wait
+                    waited |= held  # once per head per run: a gap that holds them again ends the run
+                    print(f"fm run: {', '.join(sorted(held))} planned again in {int(seconds)} s (a lane gap holds them)",
+                          flush=True)
+                    time.sleep(seconds)  # nothing is live, so nothing is held back by the sleep; a pause kills the group
+                    continue
                 idle += 1
                 if idle >= LOAD_TRIES:  # bounded: cmd_run loops after a pool returns, so this must end the run
                     sys.exit(f"fm run: the host stayed loaded for {LOAD_TRIES * LOAD_RETRY_S // 60} min with nothing "

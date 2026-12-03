@@ -683,13 +683,12 @@ class PlanGate(RunCase):  # T-7053: the pool takes only what core.plan_gaps lets
         gappy = self.task("Gappy", approach=False)  # no Approach: the lane start's plan gate refuses it
         self.fm("serve", env=self.env())
         self.stub("claude", self.finisher)
-        p = self.run_fm(check=False)
+        p = self.fm("run", check=False, env=self.env(FOREMAN_PLAN_RETRY="1"))  # T-9691: scoped, so planned again after PLAN_RETRY
         self.assertIn(f"{gappy}: no lane can take it", p.stdout)
         self.assertIn("Approach", p.stdout)
         self.assertEqual(self.sessions(), 0, "no lane session ran")
-        self.assertEqual(self.fills(), 1, "T-7339: a planning call tried to fill it; a reply with no plan writes none. "
-                                          "T-8108 review: one fill call, no retry (the model path stays as it was); "
-                                          "T-8108 review round 1 (5845db9c37): no retry, one fill call")
+        self.assertEqual(self.fills(), 2, "T-7339: a planning call tried to fill it; a reply with no plan writes none. "
+                                          "T-9691: the scoped head is planned again after PLAN_RETRY (1 s here): one more call")
         self.assertEqual(c.find_brief(c.find_project(self.repo), gappy).status, "planned")
 
     def test_a_held_back_tally_names_the_plan_gap(self):
@@ -743,7 +742,7 @@ class PlanGate(RunCase):  # T-7053: the pool takes only what core.plan_gaps lets
         free = json.loads(self.fm("task", "new", "Free", "--type", "FEATURE", "--tier", "S", "--ac", "works :: true",
                                   "--step", "fix it", "--scope", "y.py", "--json").stdout)["id"]
         self.stub("claude", self.finisher)
-        out = self.run_fm("--parallel", "2", check=False).stdout
+        out = self.fm("run", "--parallel", "2", check=False, env=self.env(FOREMAN_PLAN_RETRY="1")).stdout  # T-9691: PLAN_RETRY 1 s
         self.assertIn(f"{gappy}: no lane can take it", out)
         self.assertEqual(c.find_brief(c.find_project(self.repo), gappy).status, "planned")
         self.assertEqual(self.sessions(), 1, out)  # only free ran
@@ -3895,12 +3894,22 @@ class ScopedGapRetry(RunCase):  # T-9691: a scoped planned head held by a lane g
         gappy = self.task("Scoped gap", approach=False)  # scoped, with an Approach gap the fill pass may write
         self.fm("serve", env=self.env())
         self.stub("claude", self.finisher)
-        out = self.run_fm(check=False).stdout
+        out = self.fm("run", check=False, env=self.env(FOREMAN_PLAN_RETRY="1")).stdout  # PLAN_RETRY 1 s: the wait is short
         lines = [l for l in out.splitlines() if l.startswith(f"{gappy}: no lane can take it")]
-        self.assertEqual(len(lines), 1, out)
+        self.assertEqual(len(lines), 2, out)  # held, then planned again after PLAN_RETRY (the run ends after that)
         self.assertIn("Approach", lines[0], "the pool line names the gap the lane start refuses, not a default")
         self.assertNotIn("needs S/M", lines[0])
         self.assertIn("planned again in", lines[0], "held as a gap that is tried again, not skipped for the whole run")
+        self.assertIn(f"fm run: {gappy} planned again in", out, "with nothing else live, the run waits for the retry")
+
+    def test_replan_wait_is_the_scoped_held_heads_retry_once_per_run(self):
+        self.assertIsNone(sserve._replan_wait({"T-1": 100.0}, set(), set(), 101.0), "no scoped head held: the run ends")
+        self.assertIsNone(sserve._replan_wait({"T-1": 100.0}, {"T-1"}, {"T-1"}, 101.0), "already waited for once")
+        secs, held = sserve._replan_wait({"T-1": 100.0, "T-2": 100.0}, {"T-1"}, set(), 101.0)
+        self.assertEqual(held, {"T-1"}, "T-2 was not held by a lane gap: no wait for it")
+        self.assertEqual(secs, 100.0 + sserve.PLAN_RETRY - 101.0)
+        self.assertEqual(sserve._replan_wait({"T-1": 100.0}, {"T-1"}, set(), 100.0 + sserve.PLAN_RETRY + 5)[0], 0.0,
+                         "a due head is not waited for")
 
     def test_replan_due_a_scoped_head_held_by_a_lane_gap_waits_PLAN_RETRY_and_is_due_after_it(self):
         from types import SimpleNamespace as NS
@@ -4122,3 +4131,26 @@ class MaxCapRaise(ReexecCase):  # T-9715: a pool held to zero by --max says so o
         r = self.fm("run", check=False, env=self.env())
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("another fm run is already working", r.stdout + r.stderr)
+
+
+class PlanRetrySpan(unittest.TestCase):  # T-10009: FOREMAN_PLAN_RETRY parses or defaults; the pool line reads in s under a minute
+    def test_a_positive_whole_number_is_the_retry_in_seconds(self):
+        self.assertEqual(sserve._plan_retry_s("1"), 1)
+        self.assertEqual(sserve._plan_retry_s(" 90 "), 90)
+
+    def test_a_value_that_is_not_a_positive_whole_number_keeps_the_default(self):
+        for raw in (None, "", "abc", "1.5", "30m", "0", "-5"):
+            self.assertEqual(sserve._plan_retry_s(raw), 1800, raw)
+
+    def test_a_huge_value_is_clamped_to_a_day_so_no_wait_outlasts_it(self):
+        # T-10009 review (adversary): an operator value of 10**9 made the pool's sleep block for decades
+        self.assertEqual(sserve._plan_retry_s("999999999999"), sserve.PLAN_RETRY_MAX)
+        self.assertEqual(sserve._plan_retry_s("86400"), 86400)
+        self.assertEqual(sserve._plan_retry_s("86401"), sserve.PLAN_RETRY_MAX)
+        self.assertEqual(sserve.PLAN_RETRY_MAX, 86400)
+
+    def test_the_span_reads_in_seconds_under_a_minute_and_minutes_above(self):
+        self.assertEqual(sserve._retry_span(1), "1 s")
+        self.assertEqual(sserve._retry_span(59), "59 s")
+        self.assertEqual(sserve._retry_span(60), "1 min")
+        self.assertEqual(sserve._retry_span(1800), "30 min")

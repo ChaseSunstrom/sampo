@@ -138,6 +138,7 @@ OPERATOR_SWITCHES.add("KNOWN_RED_MIN")  # T-4269: how long a red class's record 
 OPERATOR_SWITCHES.add("EVIDENCE_TREE")  # T-3536: the tree an evidence run started on, for the command it runs; a test never inherits it
 OPERATOR_SWITCHES.add("SESSION_SLOTS_DIR")  # T-5386: where an exam's endpoint session slots are locked; a slot test sets its own
 OPERATOR_SWITCHES.add("TEST_MEM_MB")  # T-6926: the per-process data cap of a run's classes; a nested run in a class sets its own
+OPERATOR_SWITCHES.add("PLAN_RETRY")  # T-9691: FOREMAN_PLAN_RETRY sets the seconds before a planned head is planned again (serve.PLAN_RETRY); the tests set it low themselves, never inherit it
 MEM_MB = 6144  # T-6926: the data cap of each process a class runs, in MB (a busy loop reached 38.7 GB and took the session)
 CGROUP_ROOT = "/sys/fs/cgroup"
 LIVE_CLASSES = set()  # T-4538: the class processes running now (each leads its own session, so its pid is its group)
