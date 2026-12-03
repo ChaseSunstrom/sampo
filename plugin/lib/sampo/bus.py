@@ -815,6 +815,8 @@ def release(p, task_id, preclaim=True, by=None, wait=5.0):
         if gone:
             _write_leases(keep)
     _resolved(p, [v for v in gone if v["project"] == p.slug and not v["session"].startswith("lane-")])  # T-3950
+    if not by:  # T-9351: a lane released whole (merged, removed, recovered) posts no more; a return keeps its post for the land
+        drop_intents(p, task_id, wait)
 
 
 def release_return(p, task_id):
@@ -832,6 +834,213 @@ def release_return(p, task_id):
     except OSError:
         return False
     return False
+
+
+# ---------------------------------------------------------------- intents (T-9351)
+# A lane posts what its task plans to edit at start (its files and functions) and what its commits changed (functions),
+# to bus/intents.json. A peer's post is a claim: a queued task whose planned function a live peer claims waits, and a
+# builder about to edit a function a live peer changed is told to merge that peer's branch first (intent_conflict).
+
+INTENT_S = 2 * LEASE_S  # a post lives this long past the lane's last post; a release or the task's close drops it at once
+GIT_COMMIT = re.compile(r"\bgit\b(?:\s+(?:-C\s+\S+|-c\s+\S+|--no-pager|--\S+))*\s+commit\b")  # a Bash command that commits
+
+
+def _intent_key(p, task_id):
+    return f"{p.slug}:{task_id}"
+
+
+def _intents(strict=False):
+    """The posts still live (renewed by each post within INTENT_S), keyed by project and task. A file that is not a JSON
+    object reads as no posts; strict (a writer's read) raises instead, so a writer never overwrites peers' posts it can't read."""
+    try:
+        with open(os.path.join(_dir(), "intents.json")) as f:
+            data = json.load(f)
+        if not isinstance(data, dict):
+            raise ValueError("intents.json is not an object")
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError):
+        if strict:
+            raise
+        return {}
+    now = time.time()
+    return {k: v for k, v in data.items() if isinstance(v, dict) and v.get("until", 0) > now}
+
+
+def _write_intents(data):
+    c.write_atomic(os.path.join(_dir(), "intents.json"), json.dumps(data, indent=1))
+
+
+def live_intents(p):
+    """T-9351: the live posts of p's project whose task is still open: a closed task's lane is no peer."""
+    status = {b.id: b.status for b in _briefs_now(p)}
+    return [v for v in _intents().values() if v.get("project") == p.slug and status.get(v.get("task")) not in c.CLOSED]
+
+
+def _put_intent(p, task_id, fill):
+    """One post's record under the bus lock: fill(rec) gets the record as it stands (planned and changed empty when new)
+    and returns the record's new fields; the lane, task, project and branch are kept or set; the post is renewed."""
+    key = _intent_key(p, task_id)
+    with c.lock(_dir()):
+        data = _intents(strict=True)  # a file it can't read is raised, never overwritten: peers' posts stay
+        rec = dict(data.get(key) or {"planned": [], "changed": [], "files": []})
+        rec.update(fill(rec))
+        rec.update({"project": p.slug, "task": task_id, "lane": p.root,
+                    "branch": rec.get("branch") or f"foreman/{task_id}", "until": time.time() + INTENT_S})
+        data[key] = rec
+        _write_intents(data)
+    return rec
+
+
+def post_intent(p, task_id, targets, branch=None):
+    """T-9351: a lane's start posts the files its task plans to edit and the functions among them (scope_targets' pairs,
+    file::symbol; a whole-file target names no function)."""
+    planned = sorted({f"{f}::{s}" for f, s in targets if s != "*"})
+    files = sorted({f for f, _ in targets})
+    return _put_intent(p, task_id, lambda rec: {"branch": branch or rec.get("branch"), "files": files, "planned": planned})
+
+
+def _changed_functions(root):
+    """The functions the lane's last commit changed, as file::symbol: the new side of each hunk, the function around it.
+    ponytail: indentation, not a parser (enclosing); top-level code names no function and is left out."""
+    try:
+        out = subprocess.run(["git", "-C", root, "-c", "core.quotePath=false", "show", "-U0", "--format=", "--no-color",
+                              "--no-ext-diff", "HEAD"],  # quotePath off: a non-ASCII path reads as itself, not quoted
+                             capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.SubprocessError):
+        return []
+    if out.returncode != 0:
+        return []
+    names, path, spans = [], None, {}
+    for ln in out.stdout.splitlines():
+        if ln.startswith("+++ "):
+            path = ln[6:] if ln.startswith("+++ b/") else None  # a deleted file (/dev/null) changes no function
+            if path and path.endswith("\t"):  # git ends a header with a TAB when the path has a space
+                path = path[:-1]
+            continue
+        m = re.match(r"@@ -\S+ \+(\d+)(?:,(\d+))? @@", ln)
+        if m and path:
+            start, count = int(m.group(1)), int(m.group(2) if m.group(2) is not None else 1)
+            spans.setdefault(path, []).append((start - 1, start + max(count, 1) - 2))  # 0-based, the new side's lines
+    for path, regions in spans.items():
+        text = _lines(os.path.join(root, path))
+        if text is None:
+            continue
+        for region in regions:
+            fn = enclosing(text, region, outer=True)
+            if fn and f"{path}::{fn}" not in names:
+                names.append(f"{path}::{fn}")
+    return sorted(names)
+
+
+def post_commit(p):
+    """T-9351: a builder's commit posts the functions it changed, under its lane's task (renews the post). A commit outside
+    a lane, or in a lane whose task is no longer open, posts nothing."""
+    if not p.lane:
+        return None
+    task = _task_of_lane(_briefs_now(p), p.lane)
+    if not task:
+        return None
+    changed = _changed_functions(p.root)
+    if not changed:
+        return None
+
+    def fill(rec):
+        files = set(rec.get("files") or []) | {n.split("::", 1)[0] for n in changed}
+        return {"changed": sorted(set(rec.get("changed") or []) | set(changed)), "files": sorted(files)}
+    return _put_intent(p, task, fill)
+
+
+def intent_claims(p, task_id, functions, posts=None):
+    """T-9351: the live peers' posts that claim one of these functions (file::symbol), planned or changed: (function, peer
+    task) pairs. The task's own post never claims against it; posts is live_intents(p), read once by a caller's pass."""
+    want = set(functions)
+    if not want:
+        return []
+    return [(fn, v["task"]) for v in (live_intents(p) if posts is None else posts) if v.get("task") != task_id
+            for fn in sorted((set(v.get("planned") or []) | set(v.get("changed") or [])) & want)]
+
+
+def _landed(root, branch):
+    """Whether the lane's branch is already in the worktree's HEAD (or the branch is gone): then its changes are here."""
+    try:
+        has = subprocess.run(["git", "-C", root, "rev-parse", "--verify", "-q", f"{branch}^{{commit}}"],
+                             capture_output=True, text=True, timeout=30).returncode == 0
+        if not has:
+            return True
+        return subprocess.run(["git", "-C", root, "merge-base", "--is-ancestor", branch, "HEAD"],
+                              capture_output=True, text=True, timeout=30).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return True
+
+
+def intent_conflict(pl, p, path, tool, ti):
+    """T-9351: why a live peer's changed function asks this builder to merge that peer's branch before its edit, or None.
+    Only a builder's lane is asked; a Write asks about every changed function of the file; a file the index holds
+    unmerged is a merge resolution (no block); a peer already merged into HEAD asks nothing."""
+    if not p.lane or not path.startswith(p.root.rstrip("/") + "/"):
+        return None
+    rel = _lease_rel(p, path)
+    mine = _own_task_of(p)
+    if mine:
+        _renew_intent(p, mine)  # T-9351: every edit renews the lane's post, so a long edit run without a commit keeps its claim
+    peers = [v for v in live_intents(p) if v.get("task") != mine
+             and any(fn.split("::", 1)[0] == rel for fn in v.get("changed") or [])]  # this file only, before any git call
+    if not peers or _unmerged(p, rel):
+        return None
+    text = _lines(path)
+    edits = list(_edits(tool, ti))
+    if tool == "Write" or text is None or len(text) >= LINES_MAX or _unseen(text, edits):
+        names = None  # a whole-file write, or a text we can't read whole: any changed function of the file is hit
+    else:
+        names = {n for old, _, every in edits for r in _regions(text, old, every)
+                 if (n := enclosing(text, r, outer=True))}
+        if not names:
+            names = None  # no enclosing function (a decorator or comment above a def): fail closed, any changed function of the file
+    for v in peers:
+        hits = sorted(fn for fn in v["changed"] if fn.split("::", 1)[0] == rel
+                      and (names is None or fn.split("::", 1)[1] in names))
+        if hits and not _landed(p.root, v.get("branch") or f"foreman/{v['task']}"):
+            branch = v.get("branch") or f"foreman/{v['task']}"
+            return (f"Sampo intent: {v['task']} changed {hits[0]} on its branch {branch}, which is not in your HEAD yet: "
+                    f"merge it first (git merge {branch}), then edit.")
+    return None
+
+
+def _own_task_of(p):
+    return _task_of_lane(_briefs_now(p), p.lane) if p.lane else None
+
+
+def _renew_intent(p, task_id):
+    """T-9351: an edit renews the lane's live post once half its life has passed. A post that is gone or lapsed is not
+    revived here (its lane was released); an unreadable file or a busy lock is skipped, the post lapses on its own."""
+    key = _intent_key(p, task_id)
+    try:
+        with c.lock(_dir(), timeout=5.0):
+            data = _intents(strict=True)
+            rec = data.get(key)
+            if not rec or rec.get("until", 0) - time.time() > INTENT_S / 2:
+                return
+            rec["until"] = time.time() + INTENT_S
+            _write_intents(data)
+    except (OSError, ValueError, c.LockTimeout):
+        return
+
+
+def drop_intents(p, task_id, wait=5.0):
+    """T-9351: a task's post is dropped when its lane is released (merged, removed or recovered). A file it can't read or
+    a busy lock leaves the post to lapse: a release never fails on it."""
+    key = _intent_key(p, task_id)
+    try:
+        with c.lock(_dir(), timeout=wait):
+            try:
+                data = _intents(strict=True)
+            except ValueError:
+                return  # a file that is not a post list is left as it is
+            if data.pop(key, None) is not None:
+                _write_intents(data)
+    except (OSError, c.LockTimeout):
+        return
 
 
 NOTE_EVERY_S = 600  # T-3950: one lease-block note per sender and holder in this long

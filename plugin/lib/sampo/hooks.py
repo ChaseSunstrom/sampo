@@ -5687,6 +5687,21 @@ def _pre_tool_use(raw):
                                                      "permissionDecisionReason": leased}}))
             print(leased, file=sys.stderr)
             return 2
+    if p and p.lane and tool in FILE_TOOLS and os.path.exists(os.path.join(c.state_dir(), "bus", "intents.json")):
+        # T-9351: a function a live peer changed: the builder is told to merge that peer's branch before it edits
+        try:
+            from sampo import bus
+            ti = pl.get("tool_input") or {}
+            told = bus.intent_conflict(pl, p, os.path.normpath(os.path.join(_cwd(pl), ti.get("file_path") or
+                                                                              ti.get("notebook_path") or "")), tool, ti)
+        except Exception:
+            log_error("PreToolUse", _tb())
+            told = None
+        if told:
+            print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+                                                     "permissionDecisionReason": told}}))
+            print(told, file=sys.stderr)
+            return 2
     try:
         _record_asks(pl, p, guard)
         decision = _ask_prompt(pl, p, guard) or (_taint_check(pl, p) if tool == "Bash" else None) or _gate_pipe_deny(pl) or _builder_check_deny(pl, guard) or _wait_loop(pl) or _rm_var(pl) or _self_match(pl) or _stdin_hang(pl) or _state_env_ask(pl, guard, p)
@@ -8003,6 +8018,13 @@ def _post_tool_use(pl, ok=True):
     nav = _nav_note(pl, ti) if ok and p else None  # T-5592: before the Bash branch, so every call counts in its window
     routed = _output_note(pl, ti) if ok and tool in ("Bash", "Read") else ""  # T-3857: a land's left-out or hand-close line
     if ok and p and tool == "Bash":  # loads its skill at the moment it prints
+        if p.lane and "commit" in str(ti.get("command") or ""):  # T-9351: a builder's commit posts the functions it changed
+            try:
+                from sampo import bus
+                if bus.GIT_COMMIT.search(str(ti.get("command") or "")):
+                    bus.post_commit(p)
+            except Exception:
+                log_error("PostToolUse", _tb())
         _grant_prompted(pl, p)
         routine = _by_hand_note(pl)  # T-3923: read first, so the session's last call is kept whatever _bash_touches says
         note = "\n\n".join(filter(None, [routed, _bash_touches(pl, p), routine, nav]))

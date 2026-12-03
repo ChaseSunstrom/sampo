@@ -1085,6 +1085,10 @@ def _start(p, args):
         taken, leases_held = bus.take_scope(p, b.id, bus.scope_targets(p, b))
     except (c.LockTimeout, OSError) as e:  # the focus stands: a busy lock or an unwritable folder is a note, not a failure
         taken, leases_held, lease_err = [], [], str(e) or type(e).__name__
+    try:  # T-9351: the start posts the files and functions the task plans to edit, for the peers and the runner's pick
+        bus.post_intent(p, b.id, bus.scope_targets(p, b), branch=b.meta.get("lane_branch"))
+    except (c.LockTimeout, OSError, ValueError) as e:  # a missing post is a note: the lane still starts
+        notes.append(f"intent not posted: {str(e) or type(e).__name__}")
     if lease_err:
         leases = f"Leases: leases not taken: {lease_err}\n"
     else:

@@ -1159,12 +1159,17 @@ def _batch(p, head, skip, n, running=None, landing=True, past=False, trace=None)
     held = _waiting({}, {}, hubs, share, held=[x.meta.get("scope") or [] for x in passed])  # T-8108: own files only
     group = lambda b: b.meta.get("group")  # T-0445: fm relate's groups are related work: one at a time
     owners = {}  # T-9252: _passed_on's cache, one pick's names for the tally
+    from sampo import bus  # T-9351: the live peers' posts, read once for the whole pick
+    posts = bus.live_intents(p)
     wide = []  # T-6412: in the pool a wide task waits until no lane runs and nothing narrow fits, and blocks nothing
     hid, run_ids = head.id if head is not None else None, {x.id for x in running or ()}
     # T-8108: a running task holds its files already (run, waiting): passed over, its own scope would hold a head's files
     order = ([head] if head is not None else []) + c.order_queue(briefs)[0]
     for i, b in enumerate(order):
         if len(batch) >= n or (i and b.id == hid) or b.id in run_ids or not free(b):
+            continue
+        if bus.intent_claims(p, b.id, [f"{f}::{s}" for f, s in bus.scope_targets(p, b) if s != "*"], posts):
+            note(b, "a live peer's post claims its planned function")  # T-9351: that peer's lane has it; b starts after it
             continue
         # T-8848: a queued guess frees b, but never beside what it guessed: a guessed dep already in this pick, or a free
         # one still ahead of b in the queue (b first would otherwise be added before it)

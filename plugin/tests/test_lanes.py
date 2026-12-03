@@ -7397,6 +7397,205 @@ class LaneStart(_LaneRepo):
         self.assertNotIn("sampo lane start T-9", flat)
 
 
+class _IntentRig(_LaneRepo):  # T-9351: a builder lane for one task, shared.py with f and g
+    SRC = "def f(x):\n    return x + 1\n\n\ndef g(y):\n    return y * 2\n"
+
+    def lane_for(self, scope, title="Edit f"):
+        """A builder lane for one task whose scope is `scope`. shared.py (f and g) is committed on main first, so every
+        lane branches from it and a peer's change is a change to that file, not a second copy of it."""
+        if not getattr(self, "_rig_init", False):
+            self.fm("init")
+            with open(os.path.join(self.repo, "shared.py"), "w") as f:
+                f.write(self.SRC)
+            self.git(self.repo, "add", "shared.py")
+            self.git(self.repo, "commit", "-qm", "shared")
+            self._rig_init = True
+        tid = json.loads(self.fm("task", "new", title, "--type", "FEATURE", "--tier", "S", "--ac", "ok :: true",
+                                 "--step", "s", "--scope", scope, "--json").stdout)["id"]
+        path = json.loads(self.fm("lane", "new", tid, "--json").stdout)["path"]
+        return tid, path
+
+
+class IntentPost(_IntentRig):  # T-9351: a lane posts its planned files and functions at start and its changed functions at each commit
+    def test_lane_start_posts_its_planned_files_and_functions_to_the_bus(self):
+        from sampo import bus
+        tid, path = self.lane_for("shared.py::f")
+        self.fm("lane", "start", tid, cwd=path)
+        p = c.find_project(self.repo)
+        posts = [r for r in bus.live_intents(p) if r["task"] == tid]
+        self.assertEqual(len(posts), 1, "a lane start posts one intent for its task")
+        self.assertEqual(posts[0]["files"], ["shared.py"])
+        self.assertEqual(posts[0]["planned"], ["shared.py::f"])
+        self.assertEqual(posts[0]["changed"], [], "nothing is changed before the first commit")
+
+    def test_each_commit_posts_the_functions_it_changed_and_the_post_grows(self):
+        from sampo import bus
+        tid, path = self.lane_for("shared.py::f")
+        self.fm("lane", "start", tid, cwd=path)
+        p = c.find_project(path)
+        with open(os.path.join(path, "shared.py"), "w") as f:
+            f.write(self.SRC.replace("x + 1", "x + 2"))  # f's body only
+        self.git(path, "commit", "-qam", "f")
+        bus.post_commit(p)
+        rec = [r for r in bus.live_intents(p) if r["task"] == tid][0]
+        self.assertEqual(rec["changed"], ["shared.py::f"], "the commit names the function it changed, not the others")
+        with open(os.path.join(path, "shared.py"), "w") as f:
+            f.write(self.SRC.replace("y * 2", "y * 3"))  # g now, in a second commit
+        self.git(path, "commit", "-qam", "g")
+        bus.post_commit(p)
+        rec = [r for r in bus.live_intents(p) if r["task"] == tid][0]
+        self.assertEqual(rec["changed"], ["shared.py::f", "shared.py::g"], "each commit adds to the post")
+        self.assertEqual(rec["planned"], ["shared.py::f"], "the planned functions stay as the start posted them")
+
+    def test_a_commit_through_the_post_tool_hook_posts_what_it_changed(self):  # the path a builder's commit takes
+        from sampo import bus
+        tid, path = self.lane_for("shared.py::f")
+        self.fm("lane", "start", tid, cwd=path)
+        with open(os.path.join(path, "shared.py"), "w") as f:
+            f.write(self.SRC.replace("x + 1", "x + 5"))
+        self.git(path, "commit", "-qam", "f via hook")
+        r = self.hook("PostToolUse", {"tool_name": "Bash", "cwd": path, "tool_response": {"stdout": "", "stderr": ""},
+                                      "tool_input": {"command": "git -c user.name=t commit -qm 'f via hook'"}})
+        self.assertEqual(r.returncode, 0, r.stderr)
+        rec = [v for v in bus.live_intents(c.find_project(path)) if v["task"] == tid][0]
+        self.assertEqual(rec["changed"], ["shared.py::f"], "the hook's commit posted the function it changed")
+
+    def test_a_non_ascii_path_posts_its_functions_unquoted(self):
+        from sampo import bus
+        tid, path = self.lane_for("é.py::f", title="Unicode file")
+        self.fm("lane", "start", tid, cwd=path)
+        with open(os.path.join(path, "é.py"), "w", encoding="utf-8") as f:
+            f.write("def f(x):\n    return x\n")
+        self.git(path, "add", "é.py")
+        self.git(path, "commit", "-qm", "unicode")
+        bus.post_commit(c.find_project(path))
+        rec = [v for v in bus.live_intents(c.find_project(path)) if v["task"] == tid][0]
+        self.assertEqual(rec["changed"], ["é.py::f"], "git's quoted path is read as the file it names")
+
+    def test_a_path_with_a_space_posts_its_functions_without_git_s_trailing_tab(self):  # T-9351 review: edge
+        from sampo import bus
+        tid, path = self.lane_for("my mod.py::f", title="Spaced file")
+        self.fm("lane", "start", tid, cwd=path)
+        with open(os.path.join(path, "my mod.py"), "w", encoding="utf-8") as f:
+            f.write("def f(x):\n    return x\n")
+        self.git(path, "add", "my mod.py")
+        self.git(path, "commit", "-qm", "spaced")
+        bus.post_commit(c.find_project(path))
+        rec = [v for v in bus.live_intents(c.find_project(path)) if v["task"] == tid][0]
+        self.assertEqual(rec["changed"], ["my mod.py::f"], "the header's TAB is not part of the path")
+
+    def test_a_post_file_that_cannot_be_read_does_not_fail_a_lane_release(self):  # T-9351 review: operator
+        from sampo import bus
+        tid, path = self.lane_for("shared.py::f")
+        self.fm("lane", "start", tid, cwd=path)
+        p = c.find_project(path)
+        bad = os.path.join(bus._dir(), "intents.json")
+        os.remove(bad)
+        os.makedirs(bad)  # a directory where the post file should be: unreadable, not a post list
+        bus.drop_intents(p, tid)  # must not raise: the post lapses on its own
+        self.assertTrue(os.path.isdir(bad), "a release never replaces a file it can't read")
+
+    def test_a_post_file_that_is_not_a_post_list_reads_as_none_and_a_writer_leaves_it(self):
+        from sampo import bus
+        tid, path = self.lane_for("shared.py::f")
+        p = c.find_project(path)
+        bad = os.path.join(bus._dir(), "intents.json")
+        with open(bad, "w") as f:
+            f.write("[]")
+        self.assertEqual(bus.live_intents(p), [], "a list is no post list: nothing is claimed, nothing crashes")
+        with self.assertRaises(ValueError):
+            bus.post_intent(p, tid, bus.scope_targets(p, c.find_brief(p, tid)))
+        with open(bad) as f:
+            self.assertEqual(f.read(), "[]", "a writer never overwrites a file it can't read")
+
+    def test_only_a_git_commit_command_is_a_commit(self):
+        from sampo import bus
+        for cmd in ("git commit -qm x", "git -C /tmp/lane commit -m y", "git -c user.name=t commit -m z",
+                    "git --no-pager commit -m w"):
+            self.assertIsNotNone(bus.GIT_COMMIT.search(cmd), cmd)
+        for cmd in ("git log --oneline", "git merge foreman/T-1", "git -C /tmp/lane status"):
+            self.assertIsNone(bus.GIT_COMMIT.search(cmd), cmd)
+
+
+class IntentMergeHint(_IntentRig):  # T-9351: a builder about to edit a function a live peer changed is told to merge that peer's branch
+    def peer_and_mine(self):
+        """Peer T-A (lane A) commits a change to f and posts it; T-B (lane B, same file) planned f and is about to edit it."""
+        from sampo import bus
+        ta, pa = self.lane_for("shared.py::f", title="Peer edits f")
+        self.fm("lane", "start", ta, cwd=pa)
+        with open(os.path.join(pa, "shared.py"), "w") as f:
+            f.write(self.SRC.replace("x + 1", "x + 2"))
+        self.git(pa, "commit", "-qam", "peer f")
+        bus.post_commit(c.find_project(pa))
+        tb, pb = self.lane_for("shared.py::f", title="Mine edits f")
+        self.fm("lane", "start", tb, cwd=pb)
+        return ta, pa, tb, pb
+
+    def edit(self, pb, tool, ti):
+        from sampo import bus
+        return bus.intent_conflict({"tool_name": tool, "tool_input": ti}, c.find_project(pb),
+                                   os.path.join(pb, "shared.py"), tool, ti)
+
+    def test_an_edit_of_a_function_a_live_peer_changed_is_told_to_merge_its_branch_first(self):
+        ta, pa, tb, pb = self.peer_and_mine()
+        hint = self.edit(pb, "Edit", {"file_path": os.path.join(pb, "shared.py"),
+                                      "old_string": "return x + 1", "new_string": "return x + 3"})
+        self.assertIsNotNone(hint, "f was changed by the live peer T-A: the edit is held")
+        self.assertIn(f"git merge foreman/{ta}", hint)
+        self.assertIn(ta, hint)
+        self.git(pb, "merge", "-q", "--no-edit", f"foreman/{ta}")  # what it was told to do
+        self.assertIsNone(self.edit(pb, "Edit", {"file_path": os.path.join(pb, "shared.py"),
+                                                 "old_string": "return x + 2", "new_string": "return x + 3"}),
+                          "once the peer's branch is in HEAD, the same edit goes through")
+
+    def test_an_edit_of_a_function_no_peer_changed_is_not_told_anything(self):
+        ta, pa, tb, pb = self.peer_and_mine()
+        self.assertIsNone(self.edit(pb, "Edit", {"file_path": os.path.join(pb, "shared.py"),
+                                                 "old_string": "return y * 2", "new_string": "return y * 4"}),
+                          "g is not what the peer changed")
+
+    def test_the_pre_edit_hook_denies_the_builder_with_the_merge_first_message(self):
+        from sampo import bus
+        ta, pa, tb, pb = self.peer_and_mine()
+        bus.release_return(c.find_project(pa), ta)  # the peer builder returned: its leases drop, its unmerged commit stays
+        r = self.hook("PreToolUse", {"tool_name": "Edit", "cwd": pb,
+                                     "tool_input": {"file_path": os.path.join(pb, "shared.py"),
+                                                    "old_string": "return x + 1", "new_string": "return x + 3"}})
+        out = json.loads(r.stdout.strip().splitlines()[0]) if r.stdout.strip() else {}
+        reason = (out.get("hookSpecificOutput") or {}).get("permissionDecisionReason") or ""
+        self.assertEqual((out.get("hookSpecificOutput") or {}).get("permissionDecision"), "deny", r.stdout)
+        self.assertIn(f"git merge foreman/{ta}", reason)
+
+    def test_a_write_of_a_file_a_live_peer_changed_is_told_too(self):
+        ta, pa, tb, pb = self.peer_and_mine()
+        hint = self.edit(pb, "Write", {"file_path": os.path.join(pb, "shared.py"), "content": self.SRC})
+        self.assertIn(f"git merge foreman/{ta}", hint or "", "a whole-file write may touch the changed function")
+
+
+class IntentPick(_IntentRig):  # T-9351: the runner's pick skips a queued lane whose planned function a live peer's post claims
+    def queued(self, title, scope):
+        return json.loads(self.fm("task", "new", title, "--type", "FEATURE", "--tier", "S", "--ac", "ok :: true",
+                                  "--step", "s", "--scope", scope, "--json").stdout)["id"]
+
+    def test_the_pick_skips_a_queued_task_whose_planned_function_a_live_peer_claims(self):
+        from sampo import bus, serve as sserve
+        ta, pa = self.lane_for("shared.py::f", title="Peer on f")
+        self.fm("lane", "start", ta, cwd=pa)  # the peer's post: f planned, its lane live
+        tb = self.queued("Mine on f", "shared.py::f")
+        tc = self.queued("Other on g", "shared.py::g")
+        p = c.find_project(self.repo)
+        ids = lambda bs: [b.id for b in bs]
+        self.assertEqual(ids(sserve._batch(p, c.find_brief(p, tc), set(), 3, [])), [tc],
+                         "g is no peer's function: it starts")
+        self.assertNotIn(tb, ids(sserve._batch(p, c.find_brief(p, tb), set(), 3, [])),
+                         "f is the live peer's planned function: it waits for the peer")
+        self.assertIn("a live peer's post claims its planned function",
+                      sserve._held_back(p, set(), []), "the tally says why it waits")
+        bus.release(p, ta)  # the peer's lane is removed or merged: its post goes with it
+        self.assertIn(tb, ids(sserve._batch(p, c.find_brief(p, tb), set(), 3, [])),
+                      "once the post is gone, f starts")
+
+
 class DefectClassesCached(ForemanTestCase):
     """T-5723: the builder brief's "Defects this project keeps shipping" section: confirmed review findings classed by a
     cached local-model pass (never keywords), cut to the brief's scope files, with the audit-ahead objections inlined."""
