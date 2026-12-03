@@ -4,10 +4,15 @@ once: 361 identical "Sampo drive: T-1331 …" blocks in one session, each a forc
 T-6705 supersedes the first rule for one case: a lone running builder with a queued task names that task (sampo focus)
 instead of waiting, so test_no_active_task_and_a_running_builder_names_the_queued_task replaces the T-3539 'never
 blocks' expectation. The other tests here keep the T-3539 rules."""
+import test_hooks
 from test_hooks import HookCase, parse
 
 
 class DriveWait(HookCase):
+    # the backdate helper lives on StopOnlyWaits (T-6311); a module reference, not a class import, so discovery
+    # does not run StopOnlyWaits' tests a second time here
+    backdate = test_hooks.StopOnlyWaits.backdate
+
     def stop(self, msg="Waiting on the builders."):
         return parse(self.hook("Stop", {"stop_hook_active": False, "last_assistant_message": msg,
                                         "session_id": "sess-1"})) or {}
