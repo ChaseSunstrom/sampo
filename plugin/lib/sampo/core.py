@@ -11799,16 +11799,37 @@ def task_touches(p, tid, window=None):
     return all_touches(p, window, tid).get(tid, {})
 
 
+_TOUCHES_MEMO = {}  # T-7013: ledger path -> (its key, {task id: {file: time}}): one read of the touched events per ledger state
+
+
 def all_touches(p, window=None, only=None):
-    """{task id: task_touches' files} in one ledger pass (T-2273: a rollup over many tasks reads the ledger once)."""
-    out = {}
-    for e in ledger_tail(p, window or TASK_WINDOW, kinds=("touched",)):
-        t = e.get("task")
-        f = (e.get("data") or {}).get("file") if e.get("event") == "touched" and t and only in (None, t) else None
-        if f and f.startswith(p.root.rstrip("/") + "/"):
-            rel = _WORKTREE_PREFIX.sub("", os.path.relpath(f, p.root))  # T-0807: a lane's edit is the repo file
-            out.setdefault(t, {})[rel] = touch_time(e)  # a Bash edit is timed by its mtime
-    return out
+    """{task id: task_touches' files} in one ledger pass (T-2273: a rollup over many tasks reads the ledger once).
+    T-7013: the pass is kept per process while the ledger's inode, size, mtime, window and root stand still, so a
+    build that asks task after task (ptier_hint, task_touches) reads the tail once, not once per task."""
+    window = window or TASK_WINDOW
+    path = os.path.join(p.dir, "ledger.jsonl")
+    try:
+        st = os.stat(path)
+        key = (st.st_ino, st.st_size, st.st_mtime_ns, window, p.root)
+    except OSError:
+        key = None
+    hit = _TOUCHES_MEMO.get(path) if key else None
+    if hit and hit[0] == key:
+        full = hit[1]
+    else:
+        full = {}
+        for e in ledger_tail(p, window, kinds=("touched",)):
+            t = e.get("task")
+            f = (e.get("data") or {}).get("file") if e.get("event") == "touched" and t else None
+            if f and f.startswith(p.root.rstrip("/") + "/"):
+                rel = _WORKTREE_PREFIX.sub("", os.path.relpath(f, p.root))  # T-0807: a lane's edit is the repo file
+                full.setdefault(t, {})[rel] = touch_time(e)  # a Bash edit is timed by its mtime
+        if key:
+            _TOUCHES_MEMO.clear()  # one ledger at a time: a process that moves on drops the last one's pass
+            _TOUCHES_MEMO[path] = (key, full)
+    if only is None:
+        return {t: dict(v) for t, v in full.items()}
+    return {only: dict(full[only])} if only in full else {}
 
 
 _UI_FILE = lazy(r"(?i)\.(css|scss|html|tsx|jsx|svelte|vue)$")

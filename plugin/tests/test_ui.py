@@ -583,3 +583,43 @@ class UiView(ForemanTestCase):
         self.hook("PostModelSwitch", {"session_id": "s-down", "from_model": "claude-opus-5",
                                       "to_model": "claude-fable-5-1", "source": "command"})
         self.assertEqual(self.fm_json("ui")["models"]["downgraded"], [], "back up: the notice goes")
+
+
+class LedgerCache(ForemanTestCase):
+    """T-7013: ptier_hint and task_touches ask the ledger per task; one build reads its touched events once per
+    ledger state, and a moved ledger (a new touch) is read again."""
+
+    def setUp(self):
+        super().setUp()
+        self.fm("init")
+        from sampo import core as c
+        self.c = c
+        self.p = c.find_project(self.repo)
+
+    def touch(self, task, name):
+        self.c.log_event(self.p, "touched", task=task, data={"file": os.path.join(self.p.root, name)})
+
+    def test_ledger_cache_reads_the_touched_events_once_until_the_ledger_moves(self):
+        from unittest import mock
+        self.touch("T-0001", "a.py")
+        reads = []
+        real = self.c._tail_rows
+
+        def counting(path, n, keep=(), rx=None):
+            reads.append(path)
+            return real(path, n, keep, rx)
+
+        with mock.patch.object(self.c, "_tail_rows", counting):
+            first = self.c.task_touches(self.p, "T-0001")
+            other = self.c.task_touches(self.p, "T-0002")
+            again = self.c.task_touches(self.p, "T-0001")
+            self.assertEqual(len(reads), 1, "three task lookups, one ledger read")
+            self.assertEqual(set(first), {"a.py"})
+            self.assertEqual(again, first)
+            self.assertEqual(other, {})
+            self.touch("T-0001", "b.py")
+            moved = self.c.task_touches(self.p, "T-0001")
+            self.assertEqual(len(reads), 2, "a moved ledger is read again")
+            self.assertEqual(set(moved), {"a.py", "b.py"})
+            moved["a.py"] = 0  # a caller's copy never reaches the kept pass
+            self.assertNotEqual(self.c.task_touches(self.p, "T-0001")["a.py"], 0)

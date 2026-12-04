@@ -29,6 +29,7 @@ import os
 import re
 import shlex
 import subprocess
+import time
 
 from sampo import core as c
 from sampo import killsafe
@@ -345,6 +346,16 @@ def _captures_since(p, floor, chunk=CHUNK, limit=None):
     return out
 
 
+def _captures_indexed(p, floor):
+    """T-7036: the capture events at or after floor (epoch), oldest first, through the ledger's kind index (ledger_events
+    with kinds): only the capture lines are decoded. _captures_since read the ledger back line by line to the oldest
+    message's window, which is the whole ledger for a project whose first concern is old (sampo next paid for it on
+    every call: 500k lines parsed, ~2 s of its CPU)."""
+    since = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(floor))  # ledger ts are UTC ISO, so the string compare orders them
+    return [e for e in c.ledger_events(p, kinds=("capture",), since=since)
+            if isinstance(e, dict) and e.get("event") == "capture"]
+
+
 def _captured_from(p, rows, root, hold=False):
     """{root row index: [task ids]}: a capture (ledger event) links to the newest message of its session before it,
     within LINK_S. The ledger is read back to LINK_S before the oldest message, once. hold (T-4202): rows are one
@@ -356,15 +367,16 @@ def _captured_from(p, rows, root, hold=False):
     for i, r in enumerate(rows):
         by_sess.setdefault(r["session"], []).append(i)
     out = {}
-    floor = min(t for t in (_epoch(r["at"]) for r in rows) if t is not None) - (0 if hold else LINK_S)
-    for e in (_captures_since(p, floor, HOLD_CHUNK, HOLD_LEDGER_MAX) if hold else _captures_since(p, floor)):
+    at = [_epoch(r["at"]) for r in rows]  # T-7036: each message's time parsed once, not once per capture of its session
+    floor = min(t for t in at if t is not None) - (0 if hold else LINK_S)
+    for e in (_captures_since(p, floor, HOLD_CHUNK, HOLD_LEDGER_MAX) if hold else _captures_indexed(p, floor)):
         sess, ts, tid = e.get("session_id"), _epoch(e.get("ts")), e.get("task")
         data = e.get("data")
         if not sess or ts is None or not tid or (data.get("source") if isinstance(data, dict) else None) not in USER_SOURCES:
             continue  # T-4663: a task the agent filed itself (discovered, followup, self) is not the user's ask answered
         best = None
         for i in by_sess.get(sess, ()):
-            t = _epoch(rows[i]["at"])
+            t = at[i]
             if t is not None and t <= ts and ts - t <= LINK_S:
                 best = i  # rows are oldest first: the last one that fits is the nearest
         if best is not None:
