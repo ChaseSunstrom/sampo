@@ -1318,11 +1318,19 @@ def session_start(pl):
     routine_pair = ("" if compact or not routines else macros.start_line(routines),
                     macros.count_line(routines) if routines else "")
     cards_line = "" if os.environ.get("FOREMAN_WORKER_OF") or _oneoff() else _cards_line(p, new=not compact, hold=True, short=compact)  # T-5611
-    addon_room = min(ADDON_ROOM, _addon_reserve([(prof, prof_short), (repo_full, repo_short), routine_pair, (cards_line, "")]))  # bytes
+    auto_line = ""  # T-6438: the repo's automation profile, one line (files only, no subprocess); never stops the start
+    if not (os.environ.get("FOREMAN_WORKER_OF") or _oneoff()):
+        try:
+            from sampo import automations
+            auto_line = automations.session_line(p.root) or ""
+        except Exception:
+            log_error("SessionStart", _tb())
+    addon_room = min(ADDON_ROOM, _addon_reserve([(prof, prof_short), (repo_full, repo_short), routine_pair, (cards_line, ""),
+                                                 (auto_line, "")]))  # bytes
     # T-6342 review: the core leaves only addon_room bytes, so the profile's short form takes what the other addons' short
     # forms leave of it (its own separator counted): cut to fit beside them, never dropped whole for being over the room
     prof_short = _fit_bytes(prof_short, addon_room - _addon_reserve([(repo_full, repo_short), routine_pair]) - 2)
-    pieces = [(prof, prof_short), (repo_full, repo_short), routine_pair, (cards_line, "")]  # the addons, as _within_cap places them
+    pieces = [(prof, prof_short), (repo_full, repo_short), routine_pair, (cards_line, ""), (auto_line, "")]  # the addons, as _within_cap places them
     resume = ""  # T-6342 review: the compaction's resume and applied-cards lines take their room from the core's budget too
     if pl.get("source") == "compact" and sd["active"]:  # T-6125: a compaction at a task boundary resumes from sampo next
         resume = "\n\nResume: at the Active line; sampo next gives the next step."

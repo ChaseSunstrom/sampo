@@ -133,6 +133,7 @@ OPERATOR_SWITCHES.add("SLOT_TRACE")  # T-4685: the slot trace is an operator's, 
 OPERATOR_SWITCHES.add("SLOT_FAIR")  # T-4688: the fair share's off switch is the operator's, never a test's
 OPERATOR_SWITCHES.add("NO_CPU_IDLE")  # T-4988: helpers set it so no test idles the session's real CPU scope
 OPERATOR_SWITCHES.add("SLOT_LOW")  # T-4570: the post-merge verify's runs yield slots to waiting builders; never a test's
+OPERATOR_SWITCHES.add("AUTOMATIONS")  # T-6438: "draft" turns on the repo-profile nudge at SessionStart; a test sets its own
 OPERATOR_SWITCHES.add("NO_LEFTOVER_SCAN")  # T-4720: the test base sets it itself; a caller's never reaches a test of the scan
 OPERATOR_SWITCHES.add("CARGO_CAP_BYTES")  # T-4717: the operator's cap on the shared cargo cache; a test sets its own
 OPERATOR_SWITCHES.add("CARGO_FREE_FLOOR_BYTES")  # T-5874: the free-space floor that shrinks that cap; a test sets its own

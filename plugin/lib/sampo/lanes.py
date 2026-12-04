@@ -1110,6 +1110,17 @@ def _start(p, args):
                           "focus": seen.getvalue()}, text)
 
 
+def _automation_step(main, point, path):
+    """T-6438: run the lane_setup or lane_teardown entries of .sampo/automations.toml in the lane's folder (the profile is
+    untracked, so it is read from the main checkout). A step that fails is recorded for a re-draft and never stops the lane:
+    nothing here raises."""
+    try:
+        from sampo import automations
+        automations.run_point(main, point, path)
+    except Exception:  # a profile that cannot be read or a step that cannot start is the profile's problem, not the lane's
+        pass
+
+
 def _new_lane(p, b, main, branch, spike=False):
     """The lane for task b: a worktree on `branch` beside the repo (<repo>.lanes/<ID>), bound on the brief. (path, a
     cargo hint). T-5884: shared by `sampo lane new` and the local builder's run."""
@@ -1125,6 +1136,7 @@ def _new_lane(p, b, main, branch, spike=False):
     from sampo import landlock
     landlock.refresh_anchor(path)  # T-5974: Sampo's own record of the new worktree's git layout, before any worker runs in it
     pruned = lane_new_cargo(p, path)  # T-4717, T-4764: a Rust lane's own cargo commands reach its own target folder (a hint)
+    _automation_step(main, "lane_setup", path)  # T-6438: the repo's own lane setup, from the main checkout's profile
     # T-7390: the lane's start point is the commit it was made on (its HEAD, as focus would read it: a fresh lane is clean,
     # so its tree is that commit's tree); sampo task prove refuses a brief with no base
     start = (c._git(path, "rev-parse", "HEAD", fail=None, timeout=10) or "").strip()
@@ -3620,7 +3632,28 @@ def _cache_name(path, rel, build=True):
     return bool(_REGEN_CACHE.search(rel) or (build and _VENV_CACHE.search(rel))
                 or (build and _BUILD_OUT.search(rel) and (_NODE_TREE.search(rel) or not _SOURCE_NAME.search(rel)))
                 or _LANE_CACHE.search(rel)
-                or _FAST_BUILD.search(rel) or _own_cargo_config(path, rel))
+                or _FAST_BUILD.search(rel) or _own_cargo_config(path, rel)
+                or _declared_cache(path, rel, build))
+
+
+def _declared_cache(path, rel, build):
+    """T-6438: a folder the repo's .sampo/automations.toml declares (cache_dirs always, build_dirs when build is set),
+    never a source file or a secret by name. The profile is the lane's own, else the main checkout's."""
+    if _SOURCE_NAME.search(rel) or _SECRET_NAME.search(rel):
+        return False
+    try:
+        from sampo import automations
+        dirs = automations.declared_dirs(path, build)
+    except Exception:  # a profile that cannot be read declares nothing
+        return False
+    parts = rel.split("/")
+    for d in dirs:
+        if d.startswith("**/"):
+            if d[3:] in parts[:-1]:
+                return True
+        elif rel.startswith(d + "/"):
+            return True
+    return False
 
 
 def _cache_line(path, ln, base=""):
@@ -13149,6 +13182,7 @@ def remove(p, b, main, drop=None, keep=False, ended=None):
                                 f"empty): fm lane rm {b.id} --why \"<reason>\" moves it aside into the project's state")
         wreck = _wreck_aside(p, b, main, path, branches)
     if os.path.isdir(path):
+        _automation_step(main, "lane_teardown", path)  # T-6438: the repo's own teardown, after every refusal above
         base = str(b.meta.get("base") or "")  # T-7834: the brief's fork commit, which a builder cannot move
         # T-7411/T-7900: Sampo's own ANDON.md note, caches and copies of merged content are no work; the rest is
         left, copies, note, lines = removal_left(path, main, base)

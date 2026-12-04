@@ -1,0 +1,29 @@
+{
+  "name": "automations-draft",
+  "kind": "model",
+  "read": true,
+  "purpose": "A model drafts one entry of a repo's .sampo/automations.toml (a gate or test command, a lane setup step, the build and cache folders) from a sketch of the repo; the checker holds the answer to the template's shape, and Sampo writes it untrusted: its dry_run runs only after a person trusts the file, and each command passes the policy guard first.",
+  "examples": ["draft the gate entry for this repo", "write the lane_setup automation", "fill the repo's test command entry",
+               "redraft the failing automations entry", "which folders are this repo's build output"],
+  "inputs": {"type": "object", "required": ["point", "name", "sketch"], "properties": {
+    "point": {"type": "string", "maxLength": 40, "description": "the extension point to fill"},
+    "name": {"type": "string", "maxLength": 40, "description": "the entry's name"},
+    "about": {"type": "string", "maxLength": 600, "description": "what the point is for"},
+    "sketch": {"type": "string", "maxLength": 12000, "description": "the repo's file listing and the heads of its top-level files"},
+    "failure": {"type": "string", "maxLength": 3000, "description": "why the last entry or default for this point failed, empty when none did"}
+  }},
+  "prompt": "prompt.txt",
+  "max_tokens": 700,
+  "output": {"type": "object", "additionalProperties": false, "required": ["name", "point", "dry_run", "inputs"], "properties": {
+    "name": {"type": "string", "maxLength": 40, "description": "the entry's name, as given"},
+    "point": {"type": "string", "maxLength": 40, "description": "the extension point, as given"},
+    "run": {"type": "string", "maxLength": 4000, "description": "the shell command, run from the repo root (a command point only)"},
+    "paths": {"type": "array", "maxItems": 40, "items": {"type": "string", "maxLength": 200},
+              "description": "folders relative to the repo root, or **/NAME for a folder name at any depth (a folders point only)"},
+    "dry_run": {"type": "string", "maxLength": 4000, "description": "a quick shell command that exits 0 when the entry will work in this repo, run from the repo root"},
+    "inputs": {"type": "array", "minItems": 1, "maxItems": 40, "items": {"type": "string", "maxLength": 200},
+               "description": "file globs, relative to the repo root, that the entry and its dry_run depend on (a manifest or lock file)"},
+    "timeout": {"type": "integer", "minimum": 1, "maximum": 600, "description": "seconds the command may take"},
+    "why": {"type": "string", "maxLength": 300, "description": "one sentence on why this fits the repo"}
+  }}
+}

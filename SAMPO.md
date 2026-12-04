@@ -117,6 +117,20 @@ become fix tasks.
 - Nothing a user already has may break. Every old command, path, plugin id, env var and trailer keeps working through
   aliases or the migration.
 
+## The repo automation profile (T-6438, part of T-6197)
+
+A repo says what Sampo cannot know in `.sampo/automations.toml`: the test command, the affected-test map, build and
+cache folders, lane setup and teardown, extra gate commands. Each `[[entry]]` has a `point`, a `run` (or `paths`), a
+`dry_run` and the `inputs` it depends on. Any model fills an entry once (`sampo automations draft`, the card
+`automations-draft`), written untrusted: the dry-run must pass before Sampo runs the entry, and its verdict is cached by
+a hash of its input files and its command. Nothing runs from the file, a drafted dry-run included, until a person runs
+`sampo automations trust` typed in their own terminal outside any claude session (no agent can: it refuses on an agent marker, a claude above it, no terminal, or a missing typed word; a `set` by an agent keeps no trust), and every command first passes the policy guard. `trust` shows
+the file's exact text (control and invisible characters shown by code point) and every `run` and `dry_run`, stamps that text and no other (an edit
+after the prompt is refused), and an entry with a control or invisible character (C0, DEL, C1, bidi override, zero-width, LRM/RLM, U+2028/2029) in a command, path or note is refused. An entry that fails falls back to the
+built-in default, is recorded, and only that entry is re-drafted (three tries, then it is reported once). Agents see at
+most one SessionStart line and nothing per turn. `sampo automations show --coverage` is the table of what each point
+does and the named gaps (merge drivers, health probes, runner pre and post steps, hooks have no consumer yet).
+
 ## Done when
 
 - `sampo` and every renamed verb work, and every old name still works with a deprecation line.

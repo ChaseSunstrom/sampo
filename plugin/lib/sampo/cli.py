@@ -8135,6 +8135,8 @@ def _cmd_check(args):
         return out(args, {"checks": checks, "paths": check_paths},
                    "\n".join(f"{i}. {x}" + (f"  [paths: {', '.join(check_paths[x])}]" if x in check_paths else "")
                              for i, x in enumerate(checks, 1)) or "No checks yet: sampo check add '<cmd>'.")
+    profile = [x for pt in ("gate", "test") for x in _profile_resolve(p.root, pt)]  # T-6438: the repo's profile
+    checks += [x for x in dict.fromkeys(profile) if x not in checks]
     if not checks:
         hint = ""
         try:  # R3 bootstrap: what the project itself says it runs
@@ -8231,6 +8233,7 @@ def _cmd_check(args):
                                                                  f"later gate(s) not run"]))
             break
     results.sort(key=lambda r: checks.index(r[0]))  # T-0467: listed (and cached, _cached_pass) in configured order
+    _note_profile_runs(p.root, profile, results)
     after = c.worktree_id(p.root) if tree else None
     wrote = bool(tree) and after != tree  # R2: a check should only read; one of these wrote (formatter, codegen…)
     wrote_paths = c._git(p.root, "diff", "--name-only", tree, after, timeout=10).split() if wrote and after else []  # T-1149
@@ -9954,7 +9957,7 @@ def affected(p, b=None, skipped=None, since=None, detail=None, only=None, hold=F
     paired = {t for f in narrow for t in pairs.get(f, []) if istest(t)} | {
         a for a, bs in pairs.items() if istest(a) and any(b in narrow for b in bs)}
     meta = c.read_meta(p)
-    template = meta.get("affected") or ("python3 -m pytest -q {tests}" if any("pytest" in g for g in m["gates"]) else "")
+    template = affected_template(p.root, meta, m["gates"])
     by = meta.get("affected_by") or {}  # T-1135: extension -> its own runner's template
     if not template and not by:
         raise UsageError("no affected-tests command: sampo check affected '<cmd with {tests} or {names}>'")
@@ -10142,6 +10145,52 @@ def _check_lock(p, args):
 
 
 GATE_LINES = 6  # a project with many gates names this many, then counts the rest
+
+
+def affected_template(root, meta, gates):
+    """T-6438: the command that runs the affected tests: the one set with `sampo check affected`, else the repo's
+    automation profile's `affected` entry (.sampo/automations.toml), else pytest when a gate names it, else none."""
+    if meta.get("affected"):
+        return meta["affected"]
+    found = _profile_resolve(root, "affected")
+    if found:
+        return found[0]
+    return "python3 -m pytest -q {tests}" if any("pytest" in g for g in gates) else ""
+
+
+def _profile_root(root):
+    """T-6438: where the profile is read: the folder itself, else the main checkout (the file is untracked, so a lane
+    has none of its own)."""
+    from sampo import automations
+    if os.path.isfile(os.path.join(root, automations.PATH_REL)):
+        return root
+    return automations.main_root(root) or root
+
+
+def _note_profile_runs(root, profile, results):
+    """T-6438: tell the profile's failure ledger how each gate ran: a profile entry that could not run is queued for a
+    re-draft, a configured gate that could not run queues one for the point. A result the run reused (secs 0, exit 0)
+    says nothing. Never stops the check."""
+    try:
+        from sampo import automations
+        pr = _profile_root(root)
+        names = {e["run"]: (e["name"], e["point"]) for pt in ("gate", "test") for e in automations.usable(pr, pt)}
+        for cmd, code, output, secs in results:
+            if not code and not secs:
+                continue
+            name, point = names.get(cmd, (None, "gate")) if cmd in profile else (None, "gate")
+            automations.note_run(pr, point, cmd, code, output, name=name)
+    except Exception:
+        pass
+
+
+def _profile_resolve(root, point):
+    """The usable profile commands for a point; a profile that cannot be read adds nothing (never stops a check)."""
+    try:
+        from sampo import automations
+        return automations.resolve(_profile_root(root), point) or []
+    except Exception:
+        return []
 
 
 def _gate_lines(p):
@@ -13347,6 +13396,19 @@ def _build_parser(only=None):
 
     s = add("fleet", lazy("sampo.claims", "cmd_fleet"), tier=("Project and settings", 792),
             help="who holds which claim on the shared remote, until when, and whether its drift fingerprint matches (T-3334)")
+
+    s = add("automations", lazy("sampo.automations", "cmd_automations"), tier=("Project and settings", 793),
+            help="this repo's .sampo/automations.toml: the commands Sampo cannot know (tests, affected map, build and cache "
+                 "folders, lane setup, gates), each drafted once by a model and dry-run checked (T-6438)")
+    s.add_argument("action", nargs="?", default="show", choices=["show", "check", "run", "draft", "set", "trust", "nudge"],
+                   help="show [--coverage]; check: dry-run every entry; run POINT; draft; set [NAME] (an entry on stdin or "
+                        "--file); trust: allow the file's entries to run; nudge on|off: the session line")
+    s.add_argument("target", nargs="?", help="run: the point; set: the entry's name; nudge: on or off")
+    s.add_argument("--coverage", action="store_true", help="show: what each point does, which are wired, the named gaps")
+    s.add_argument("--entry", help="draft: only this entry")
+    s.add_argument("--point", help="draft: only this point")
+    s.add_argument("--failed", action="store_true", help="draft: only the entries whose last run failed")
+    s.add_argument("--file", help="set: read the entry from this file instead of stdin")
 
     s = add("steward", lazy("sampo.steward_dup", "cmd_steward"), tier=("Finding your way", 425), help="steward dup: open tasks "
             "that say the same thing twice (duplicates and fold candidates), a suggestion only (T-5019)")
