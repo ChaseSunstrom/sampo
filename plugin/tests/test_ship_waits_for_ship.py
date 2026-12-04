@@ -10,7 +10,7 @@ import subprocess
 import sys
 import time
 
-from helpers import FM, ForemanTestCase, busy_factor
+from helpers import FM_TRUSTING, ForemanTestCase, busy_factor
 
 from sampo import core as c
 from sampo import train
@@ -89,13 +89,15 @@ class ShipFixture(ForemanTestCase):
             return 0
 
     def start(self, *a, env=None):
-        """`sampo ship` in the background: (process, its output file)."""
+        """`sampo ship` in the background: (process, its output file). T-10299: the trusting fixture (as self.fm runs it):
+        since T-5378 a publish grant read under a test's home counts for nothing in the bare binary."""
         out = os.path.join(self.tmp, f"out{len(self.procs)}.txt")
         e = dict(os.environ, FOREMAN_HOME=self.home, FOREMAN_INHIBITED="1", FOREMAN_DOCTOR_BENCH="0", **(env or {}))
         for k in ("FOREMAN_SHIP_AT", "SAMPO_SHIP_AT", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_BRIDGE_SESSION_ID"):
             e.pop(k, None)
         with open(out, "w") as f:
-            proc = subprocess.Popen([FM, "ship", "--remote", "origin", *a], cwd=self.repo, env=e, stdin=subprocess.DEVNULL,
+            proc = subprocess.Popen([sys.executable, FM_TRUSTING, "ship", "--remote", "origin", *a],
+                                    cwd=self.repo, env=e, stdin=subprocess.DEVNULL,
                                     stdout=f, stderr=subprocess.STDOUT)
         self.procs.append(proc)
         return proc, out
@@ -473,6 +475,7 @@ PID_ONLY = {
     ("pilotsig.py", "alive"): "a pilot signal's sender, a display",
     ("recover.py", "_alive"): "prunes this boot's dead job records (a job killed this boot never ran its finally): not a ship, verify or check wait; "
                               "a journal record written before journal() kept the start ticks gets the pid answering, and a reboot already ended every pid of an older boot",
+    ("serve.py", "_run_state"): "the live run's state for `fm run --max`: a reused pid only offers a raise that run_cap records with the pid's start ticks, so a stale record goes inert; nothing waits on it",
     ("second.py", "_alive"): "a second opinion's worker: a wrong guess repeats its work",
     ("session.py", "_alive"): "a session marker, a display",
     ("smithtui.py", "_alive"): "a terminal display",
@@ -536,6 +539,15 @@ class Liveness(ForemanTestCase):
         self.assertFalse(c.same_process(gone.pid))
         for bad in (0, 1, -5, None, True, "7"):
             self.assertFalse(c.same_process(bad, ticks), bad)
+
+    def test_same_process_with_its_start_time_hidden_by_proc_is_the_pid_answering(self):  # T-10299: hidepid=2 hides another user's /proc/PID
+        from unittest import mock
+        me = os.getpid()
+        gone = subprocess.Popen(["true"])
+        gone.wait()
+        with mock.patch.object(c, "proc_ticks", lambda pid: 0):
+            self.assertTrue(c.same_process(me, 12345), "a live pid whose start time /proc hides is still the process")
+            self.assertFalse(c.same_process(gone.pid, 12345), "a gone pid is no process, hidden or not")
 
     def test_a_verify_record_whose_pid_was_reused_is_dead_and_a_live_one_is_not(self):
         from sampo import lanes

@@ -3042,7 +3042,13 @@ def same_process(pid, ticks=0):
     if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 1:
         return False
     if isinstance(ticks, int) and not isinstance(ticks, bool) and ticks > 0:
-        return proc_ticks(pid) == ticks
+        now = proc_ticks(pid)
+        if now:
+            return now == ticks
+        # T-10299: 0 with the pid answering is a /proc that hides it (hidepid=2, another user's process) or a zombie: the
+        # start time can't be read, so the pid answering stands in. ponytail: a reused pid under hidepid reads as alive; a
+        # ps start-time fallback there would tell them apart.
+        return _alive(pid)
     return _alive(pid)  # the one pid-only answer, for a marker that recorded no start time
 
 
