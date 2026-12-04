@@ -17,6 +17,7 @@ import sys
 import tempfile
 import threading
 import time
+import types
 import unittest
 from unittest import mock
 
@@ -3617,9 +3618,9 @@ print(json.dumps({"tid": TID, "outcome": "changes", "why": "stub", "lenses": ["i
 '''
 
 
-class SweepParallel(PilotCase):
-    """T-6331: the sweep reviews up to PILOT_SWEEP_MAX lanes at once, each in its own process, a crash is its own row,
-    and a lane returned or retried during a pass is reviewed before the sweep ends."""
+class SweepHarness(PilotCase):
+    """T-6331, T-9677: the stub-verb sweep helpers the parallel-sweep classes share. The host's load is pinned low (the
+    load gate, T-9677, would otherwise hold a sweep to one child on a loaded machine)."""
 
     def setUp(self):
         super().setUp()
@@ -3628,8 +3629,10 @@ class SweepParallel(PilotCase):
         self.p = c.find_project(self.repo)
         self.verb = os.path.join(self.tmp, "verb_stub.py")
         self.write_stub()
-        for patch in (mock.patch.dict(os.environ, {pilotsig.VERB_ENV: self.verb}),
-                      mock.patch.object(lanepilot, "PILOT_SWEEP_MAX", 3)):
+        for patch in (mock.patch.dict(os.environ, {pilotsig.VERB_ENV: self.verb, "FOREMAN_HOST": "load=1,cpus=16"}),
+                      mock.patch.object(lanepilot, "PILOT_SWEEP_MAX", 3),
+                      # T-9677: the listed tips are stand-ins, not commits: each lane has no shared file by default
+                      mock.patch.object(lanepilot, "lane_diff", lambda main, tip, since="": ([], b""))):
             patch.start()
             self.addCleanup(patch.stop)
 
@@ -3667,6 +3670,10 @@ class SweepParallel(PilotCase):
             alive += 1 if what == "start" else -1
             most = max(most, alive)
         return most
+
+class SweepParallel(SweepHarness):
+    """T-6331: the sweep reviews up to PILOT_SWEEP_MAX lanes at once, each in its own process, a crash is its own row,
+    and a lane returned or retried during a pass is reviewed before the sweep ends."""
 
     def test_up_to_pilot_sweep_max_lanes_run_at_once_and_never_more(self):
         ids = [f"T-{n}" for n in range(1, 7)]
@@ -3795,6 +3802,57 @@ class SweepParallel(PilotCase):
         self.assertFalse(answered)
         self.assertIn("boom", row["reason"])
         self.assertFalse(any(ord(ch) < 32 or ord(ch) == 127 for ch in row["reason"]), repr(row["reason"]))
+
+
+class PilotAllParallel(SweepHarness):
+    """T-9677: `lane pilot --all` runs independent lanes side by side, bounded by the host's load gate; a lane whose diff
+    shares a file with a running lane waits its turn; a lane many tasks wait on starts first."""
+
+    def files_at(self, names_by_tip):
+        """Stand in for lane_diff: each tip's file names (the diff's bytes are not read)."""
+        return mock.patch.object(lanepilot, "lane_diff", lambda main, tip, since="": (
+            None if names_by_tip[tip] is None else list(names_by_tip[tip]), b""))
+
+    def starts_and_ends(self):
+        """tid -> (start, end) monotonic seconds, from the stub's log."""
+        times = {}
+        for what, tid, t in self.events():
+            times.setdefault(tid, {})[what] = t
+        return {tid: (v["start"], v["end"]) for tid, v in times.items()}
+
+    def test_lanes_with_disjoint_files_pilot_at_once_and_a_lane_sharing_a_file_waits_its_turn(self):
+        names = {"t1": ["a.py"], "t2": ["b.py"], "t3": ["a.py", "c.py"]}
+        listing, _ = self.listing([("T-1", "t1"), ("T-2", "t2"), ("T-3", "t3")])
+        with listing, self.files_at(names), mock.patch.object(lanepilot, "PILOT_SWEEP_MAX", 4):
+            self.sweep()
+        span = self.starts_and_ends()
+        self.assertLess(span["T-2"][0], span["T-1"][1], "disjoint lanes T-1 and T-2 pilot at once")
+        self.assertGreaterEqual(span["T-3"][0], span["T-1"][1], "T-3 shares a.py with T-1: it starts after T-1 ends")
+
+    def test_a_lane_whose_diff_cannot_be_read_waits_for_the_others_to_end(self):
+        names = {"t1": ["a.py"], "t2": None}
+        listing, _ = self.listing([("T-1", "t1"), ("T-2", "t2")])
+        with listing, self.files_at(names), mock.patch.object(lanepilot, "PILOT_SWEEP_MAX", 4):
+            self.sweep()
+        span = self.starts_and_ends()
+        self.assertGreaterEqual(span["T-2"][0], span["T-1"][1], "an unread diff is held until the running lane ends")
+
+    def test_the_load_gate_holds_a_second_child_while_the_host_is_loaded(self):
+        listing, _ = self.listing(["T-1", "T-2", "T-3"])
+        with listing, mock.patch.dict(os.environ, {"FOREMAN_HOST": "load=40,cpus=16"}), \
+                mock.patch.object(lanepilot, "PILOT_SWEEP_MAX", 4):
+            self.sweep()
+        self.assertEqual(self.most_alive(), 1, "one child at a time while the load is over the bar")
+        self.assertEqual(sum(1 for what, _, _ in self.events() if what == "end"), 3, "every lane still ran")
+
+    def test_the_most_waited_on_lane_is_listed_first(self):
+        briefs = [types.SimpleNamespace(id="T-9", meta={"depends_on": ["T-2"]}),
+                  types.SimpleNamespace(id="T-8", meta={"depends_on": ["T-2", "T-3"]}),
+                  types.SimpleNamespace(id="T-6", meta={"depends_on": ["T-2"]}),
+                  types.SimpleNamespace(id="T-7", meta={"depends_on": ["T-3"]})]
+        out = [("T-1", "t"), ("T-3", "t"), ("T-2", "t")]
+        self.assertEqual([tid for tid, _ in lanepilot._most_waited(out, briefs)], ["T-2", "T-3", "T-1"],
+                         "T-2 has three waiters, T-3 two, T-1 none")
 
 
 class StallRoot(ForemanTestCase):

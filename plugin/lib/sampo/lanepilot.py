@@ -2353,7 +2353,7 @@ ASIDE = "pilot_tips"  # <project dir>/pilot_tips/<task id>: the tip a paid fix l
 SPOOL = "pilot_lines.json"  # T-7534: <project dir>/pilot_lines.json, the ledger lines a busy lock kept past their round
 SPOOL_LIMIT = 500  # the newest lines kept there: a record past it is dropped, the oldest first
 SWEEP_DIR = "lane-pilot-sweep"  # T-6226: <project dir>/lane-pilot-sweep/.lock: held by one `lane pilot --all` run at a time
-PILOT_SWEEP_MAX = 3  # T-6331: lanes one sweep reviews at once, each in a process of its own
+PILOT_SWEEP_MAX = 8  # T-6331: lanes one sweep reviews at once, each in a process of its own; T-9677: the host's load gate (_host_has_room) bounds it in practice
 SWEEP_MAX_ENV = "FOREMAN_PILOT_SWEEP_MAX"  # the env's count overrides PILOT_SWEEP_MAX (kept within 1 to 8)
 SWEEP_POLL_S = 0.05  # s: how often a sweep looks at its children
 SWEEP_MORE_S = 0.5  # s: the least gap between two reads of the returned-lane list while a sweep has no queued lane
@@ -3271,6 +3271,22 @@ def sweep_max():
     return min(max(n, 1), 8)
 
 
+def _most_waited(out, briefs):
+    """T-9677: the sweep's (task, tip) list, the lanes most tasks wait on first (their direct depends_on waiters). A tie
+    keeps the listing's order, so a lane nothing waits on keeps its place."""
+    waiters = {}
+    for x in briefs:
+        for d in x.meta.get("depends_on") or []:
+            waiters[d] = waiters.get(d, 0) + 1
+    return sorted(out, key=lambda item: -waiters.get(item[0], 0))
+
+
+def _host_has_room():
+    """T-9677: the load gate for a sweep's next child: the host takes another review while core.host_strain (the lane
+    gates' own bar) says it is not strained. The sweep never holds its only child (_sweep_pass starts one at once)."""
+    return c.host_strain(nice_free=True, sample=False) is None
+
+
 def _awaiting(p, main):
     """The sweep's list: (task, tip) for each returned lane whose reviewed tip is not its current tip (T-5706 item 3):
     reviewed at its current tip is done; at an older tip, review again. The tip keys a run (T-6331 round 2).
@@ -3295,7 +3311,7 @@ def _awaiting(p, main):
                    and _settle_plan(p, b, main, tip) is not None)  # "reviewed and not accepted" check still comes first)
         if tip not in {b.meta.get("reviewed_tip"), *_stamped(p, b)} or settles:
             out.append((b.id, tip))
-    return out
+    return _most_waited(out, briefs)
 
 
 def _spawn_child(p, tid):
@@ -3358,7 +3374,7 @@ def _sweep_pass(p, more, main, state=None):
                 queue.extend(more(width - len(live), {item[0] for item in live} | set(queue)))
             if not queue and not live:
                 break
-            while queue and len(live) < width:
+            while queue and len(live) < width and (not live or _host_has_room()):
                 tid = queue.pop(0)
                 order.append(tid)
                 try:
@@ -3407,22 +3423,43 @@ def _sweep(p, main, top):
     while it runs, so a lane returned or retried during the sweep is reviewed before the sweep ends. A run is keyed by its
     task and tip (round 2): a lane retried at a new tip mid-sweep is reviewed again once its running review ends, and a
     tip is reviewed once per sweep, which is what ends it; --max N caps the sweep's runs."""
-    ran, at = set(), {}
+    ran, at, files = set(), {}, {}
+
+    def names(tid, tip):
+        """T-9677: the file names of a lane's diff at its tip, read once (None when the diff cannot be read)."""
+        if (tid, tip) not in files:
+            got, _ = lane_diff(main, tip)
+            files[(tid, tip)] = None if got is None else set(got)
+        return files[(tid, tip)]
 
     def more(n, busy):
         if top is not None:
             n = min(n, top - len(ran))
         if n <= 0:
             return []
+        # T-9677: a lane whose diff shares a file with a queued, running or just-listed lane waits its turn; a lane whose
+        # diff cannot be read waits while any other lane is held
+        held, unread, active = set(), False, 0
+        for tid in busy:
+            mine = names(tid, at[tid])
+            active += 1
+            unread = unread or mine is None
+            held |= mine or set()
         got = []
         for tid, tip in _awaiting(p, main):
             if len(got) >= n:
                 break
             if tid in busy or (tid, tip) in ran:  # a lane already queued or running waits for its end, then its new tip
                 continue
+            mine = names(tid, tip)
+            if active and (mine is None or unread or mine & held):
+                continue
             ran.add((tid, tip))
             at[tid] = tip
             got.append(tid)
+            active += 1
+            unread = unread or mine is None
+            held |= mine or set()
         return got
     state = {"rows": {}, "made": set(), "order": []}
     try:
