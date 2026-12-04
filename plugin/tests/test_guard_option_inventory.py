@@ -664,7 +664,12 @@ NOT_RUN_DEST = {
                  "card": {"cmd_card"}, "cost": {"cmd_cost"}, "code": {"cmd_code"}, "draft": {"cmd_draft"},
                  "evolve": {"cmd_evolve"}, "exam": {"cmd_exam"}, "genesis": {"cmd_genesis"}, "ideas": {"cmd_ideas"},
                  "night": {"cmd_night"},
-                 "run": {"cmd_run"}}),
+                 "run": {"cmd_run"},
+                 # T-6438: the slug's folder is the cwd automations._exec runs a trusted, guard-checked entry of
+                 # .sampo/automations.toml in (lanes._declared_cache, cli._profile_resolve), never the command itself
+                 "codemod": {"cmd_codemod"}, "concerns": {"cmd_concerns"}, "next": {"cmd_next"},
+                 "queue": {"cmd_queue"}, "recover": {"cmd_recover"}, "state": {"cmd_state"}, "steers": {"cmd_steers"},
+                 "ui": {"cmd_ui"}}),
     "model": ("a model profile's name, looked up (and given to the model CLI as one argument value), never a command",
               {**{v: {"cmd_bench"} for v in ("bench court", "bench duel", "bench run", "bench seed-review", "bench soak",
                                              "bench stranger", "bench swe", "bench tbench", "bench versions")},

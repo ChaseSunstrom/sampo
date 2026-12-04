@@ -1,6 +1,6 @@
 ---
 name: hand-close
-description: Use whenever a land says a lane is left for a hand close: fill its close fields, record fresh audits, finish the task.
+description: Use whenever a land leaves a lane for a hand close: fill its close fields, fresh audits, finish it.
 ---
 
 # Sampo: hand close

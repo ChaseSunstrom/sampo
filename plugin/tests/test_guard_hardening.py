@@ -572,7 +572,9 @@ class BatchGuard(unittest.TestCase):
 
     def test_an_unquoted_value_after_a_plain_verb_keeps_its_category(self):  # T-7328 steer, second review
         ctx = self.ctx(REPO)
-        literal = fmguard.check("Bash", {"command": "sampo task x v 'rm -rf ~'"}, ctx)
+        # T-6670: $VAR may be --run (or a store flag), so the line is read with it as each option and the rm after it is
+        # judged as the literal `--run` line judges it; never the self-authorize of a shell-filled verb
+        literal = fmguard.check("Bash", {"command": "sampo task x --run 'rm -rf ~'"}, ctx)
         value = fmguard.check("Bash", {"command": "sampo task x $VAR 'rm -rf ~'"}, ctx)
         self.assertEqual(getattr(value, "category", None), getattr(literal, "category", None))
         self.assertNotEqual(getattr(value, "category", None), "self-authorize")

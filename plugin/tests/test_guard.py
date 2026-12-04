@@ -7559,6 +7559,23 @@ class ShipAutoParser(GuardCase):
         "sampo ship --nosuchflag", "sampo ship -z", "sampo ship --task", "sampo ship --why", "sampo ship --json=x",
     )
 
+    def test_a_confined_ship_in_a_script_with_a_filled_word_is_blocked(self):
+        # adversary review of the merge fix (2026-12-04): a script's scan kept only check's confine finding, and the
+        # self-authorize that stood in for a ship's is no longer added beside a confine one, so ship's is kept too
+        ctx = self.confined()
+        path = os.path.join(ctx.cwd, "go.sh")
+        for body in ('sampo ship --test "$X"\n', "sampo ship $V on\n", "sampo ship --task `echo T-1`\n"):
+            with self.subTest(body=body):
+                with open(path, "w", encoding="utf-8") as fh:
+                    fh.write(body)
+                r = g.check("Bash", {"command": "bash go.sh"}, ctx)  # refused by a block no grant lifts: the script keeps
+                self.assertIn(getattr(r, "category", None), g.NOT_AUTHORIZABLE, body)  # ship's confine, or self-authorize
+
+    def test_a_shell_filled_verb_keeps_a_word_glued_after_its_backticks(self):
+        # adversary review: the reader splits `echo serve` at its space; what follows the closing backtick is its own part
+        self.assertTrue(g._open_verb(["sampo", "`echo", "serve`$X"]))
+        self.assertFalse(g._open_verb(["sampo", "`echo", "serve`"]))
+
     def test_a_confined_ship_the_parser_reads_as_auto_on_or_cannot_read_is_blocked(self):
         for cmd in self.BLOCKED:
             with self.subTest(cmd=cmd):

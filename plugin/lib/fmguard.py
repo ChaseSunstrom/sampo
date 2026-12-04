@@ -106,7 +106,8 @@ FM_GATED = {"plugins", "night", "agents", "serve", "cpu", "run"}  # T-3600 (serv
 FM_TRAILING = ("quiet", "at")  # T-4785 round 12: verbs whose trailing words are a command sampo runs (_fm_runs)
 FM_CMD_FLAGS = {"task": ("--bench", "--probe"), "capture": ("--signal",), "readme": ("--cmd",), "ship": ("--test",),
                 "goal": ("--done-when",), "exam": ("--test-cmd",), "bench": ("--tests", "--reviewer"), "mcp": ("--wrap",),
-                "decide": ("--check",), "code": ("--worker",), "board": ("--cmd",)}  # T-5345: verb -> its options whose value sampo stores or runs as
+                "decide": ("--check",), "code": ("--worker",), "board": ("--cmd",),
+                "codemod": ("--check",)}  # T-5345: verb -> its options whose value sampo stores or runs as
 # a command (_fm_stored reads each, in both spellings). A new such option adds its verb and flag here; a test walks sampo's
 # parser for every option that takes a command and fails on one neither read here nor exempted with a reason
 FM_STORING = tuple(dict.fromkeys(("task", "intake", "check", "smoke", "notify", "record", "whyred", "sandbox", "conductor")
@@ -124,13 +125,21 @@ _FILL_RE = re.compile(r"[*?\[\]{}$`(]|[+@!]\(")  # a word the shell may fill in 
 def _open_verb(words):
     """T-7328 (second review): a verb word the shell fills in (a glob, $, a brace) and a later word the shell may fill
     into an option (a $, a backtick, a glob, a brace): the option is known only at run time, so the line is no grant.
-    `words` are the shell's words of the whole line; the verb is the first word after the fm name, past any flag."""
+    `words` are one command's words (a later command's word is never this one's option); the verb is the first word
+    after the fm name, past any flag."""
     k = next((i for i, w in enumerate(words) if os.path.basename(w) in ("fm", "sampo")), None)
     if k is None:  # the name is in a path or a string only (sampo/train.py): no fm command word, no verb
         return False
     tail = words[k + 1:]
     v = next((i for i, w in enumerate(tail) if not w.startswith("-")), None)
-    return v is not None and bool(_FILL_RE.search(tail[v])) and any(re.search(r"[$`*?\[\]{}(]", w) for w in tail[v + 1:])
+    if v is None or not _FILL_RE.search(tail[v]):
+        return False
+    later = tail[v + 1:]
+    if tail[v].count("`") % 2:  # the reader split a `…` verb at its spaces (sampo `echo serve`): the words up to the one
+        end = next((i for i, w in enumerate(later) if w.count("`") % 2), None)  # that closes it are that one verb word
+        # (what is glued after the closing ` is a word part of its own: serve`$X keeps its $X)
+        later = [] if end is None else [later[end][later[end].rfind("`") + 1:]] + later[end + 1:]
+    return any(re.search(r"[$`*?\[\]{}(]", w) for w in later)
 
 
 def _pause_is_agents(ctx):
@@ -10690,6 +10699,51 @@ def _masked(text):
     return None if q else "".join(out)
 
 
+def _single_blanked(text):
+    """T-7328 over-block fix: the text with only its '…' pieces blanked (the quotes kept), in _masked's reading (escapes,
+    a # comment blanked, a $( … ) inside "…" read as code): bash fills in nothing there, while "…" keeps its $ and `.
+    The text itself where that reading fails closed ($'…', an unclosed quote, a backtick or ${…} operator inside "…")
+    or the line has a << (a heredoc body is no shell words: a ' there quotes nothing, so blanking would hide a $(…))."""
+    if "<<" in text:
+        return text
+
+    def walk(s):
+        out, q, i = [], None, 0
+        while i < len(s):
+            ch = s[i]
+            if ch == "\\" and q != "'":
+                out.append(s[i:i + 2])
+                i += 2
+                continue
+            if q is None and s.startswith("$'", i):
+                return None
+            if q == '"' and s.startswith("$(", i):
+                j = _subst_end(s, i + 2)
+                inner = walk(s[i + 2:j - 1]) if j else None
+                if inner is None:
+                    return None
+                out.append("$(" + inner + ")")
+                i = j
+                continue
+            if q == '"' and (ch == "`" or (s.startswith("${", i) and not re.match(r"\$\{\w+\}", s[i:]))):
+                return None
+            if q is None and ch == "#" and (i == 0 or s[i - 1] in " \t\n;&|(<>"):
+                j = s.find("\n", i)
+                j = len(s) if j < 0 else j
+                out.append("_" * (j - i))
+                i = j
+                continue
+            if q == "'" and ch != q:
+                out.append("_")
+            else:
+                q = (None if ch == q else q) if q else (ch if ch in "'\"" else None)
+                out.append(ch)
+            i += 1
+        return None if q else "".join(out)
+    got = _pure(text, walk, "single")
+    return text if got is None else got
+
+
 # `done` ends the loop only where a command starts (`echo done` is an argument)
 _LOOP = lazy(r"(?<![\w$-])for\s+([A-Za-z_]\w*)\s+in\s+([^;\n]*?)\s*[;\n]\s*do\b(.*?[;\n&])\s*done(?![^\s;&|()<>])",
                    re.S)
@@ -10923,8 +10977,9 @@ def _target_cats(target, known, bare, cwds, lost, shell, ctx, classify, note="",
             found += _judge(classify, path, real, ctx, note)  # T-0180: its real path, as Edit's; T-4667: and a '..'s
             try:
                 alts = _expansions(path)
-            except _Unreadable as e:  # T-8485 review: refused as unreadable, never judged half-expanded
-                found.append(("system", f"the guard can't read the paths this write makes: {e}"))
+            except _Unreadable as why:  # T-8485 review: refused as unreadable, never judged half-expanded (not `as e`:
+                # Python unbinds the except name after the block, and e is the expanded target read below)
+                found.append(("system", f"the guard can't read the paths this write makes: {why}"))
                 alts = []
             found += [(cat, f"{p}{note}") for p in alts if p != path for cat in classify(p, ctx)]
         if os.path.isabs(e) or not lost or not guess:
@@ -11698,6 +11753,9 @@ def check_bash(cmd, ctx, depth=0, tails=True, at=False):
             # ponytail: each computed word re-reads the line (no memo), and a re-read keeps the others, so the reads grow as
             # the product of the readings: more than 2 of them is refused, not read (T-8485: 4 was 36,700 checks in one call)
             computed_words = [j for j, a in enumerate(args[1:], 1) if re.search(r"[$`]", a)]
+            if getattr(ctx, "confine", None) and args[:1] == ["ship"] and any(_ship_filled(a) for a in args[1:]):
+                computed_words = []  # T-5980: a confined ship with a filled word is refused whole (confine, below), by its
+                # own reason; reading the word as each option only buries that reason under the readings' parse errors
             if len(computed_words) > 2:
                 found.append(("system", f"{name} with {len(computed_words)} computed words: run it with fewer"))
             for j in computed_words if len(computed_words) <= 2 else []:  # R=--run): read the line with it as each option
@@ -12112,11 +12170,20 @@ def check_bash(cmd, ctx, depth=0, tails=True, at=False):
     shell_words = [w for x in cmds for w in x.argv]  # the words as the shell passes them: a quoted option is still one
     fm_named = re.search(r"\b(?:fm|sampo)\b", masked) or any(os.path.basename(w) in ("fm", "sampo") for w in shell_words)
     # T-7328 steer: $ and ` expand inside double quotes too, so they are read raw (masked, they would hide one)
-    filled = (re.search(r"[*?\[\]{}(]|[+@!]\(", masked) or re.search(r"[$`]", cmd)) and fm_named
+    # (but not in '…': bash fills in nothing there, so a quoted check template's $(…) is data, never a filled word)
+    lit = _single_blanked(cmd)
+    filled = (re.search(r"[*?\[\]{}(]|[+@!]\(", masked) or re.search(r"[$`]", lit)) and fm_named
     # T-7328 second review: the raw text too (a $(…), a backtick or a ${…} in double quotes hides an option from masked),
     # and a shell-filled verb with a later word the shell may fill (it may become an option word at run time) is no grant
-    raw_opt = _FM_FLAG_RE.search(masked) or (re.search(r"\$\(|`|\$\{", cmd) and _FM_FLAG_RE.search(cmd))
-    if (fm_named and _open_verb(shell_words)) or (filled and (
+    raw_opt = _FM_FLAG_RE.search(masked) or (re.search(r"\$\(|`|\$\{", lit) and _FM_FLAG_RE.search(cmd))
+    sys_unread = [("system", unreadable)] if unreadable else []
+    if not depth and not _IN_SCRIPT and any(g == "confine" for g, _ in found):  # T-5980: a confined session's refusal
+        # (no grant lifts it either) names the real cause; this one would hide it behind self-authorize's earlier place in
+        # CATEGORIES. Only on the typed line, read whole by check(): a nested reading or a script's scan filters what it
+        # passes up (most confine details are dropped there), so it keeps self-authorize (security review, 2026-12-04)
+        return found + sys_unread
+    # the verb and its later words within one command (a word of a later command on the line is never its option)
+    if (fm_named and any(_open_verb(x.argv) for x in cmds)) or (filled and (
             re.search(r"\b(?:panel|board)\b|--user|--cmd", masked) or raw_opt
             or any(w.split("=", 1)[0] in _FM_OPT_WORDS or w in ("panel", "board") for w in shell_words))):
         # T-5001 review: an unquoted word the shell fills in (a glob, brace, $, extglob) in a command that names fm and a
@@ -12126,7 +12193,7 @@ def check_bash(cmd, ctx, depth=0, tails=True, at=False):
         return found + [("self-authorize", "an fm command with a word the shell fills in at run time and a board panel "
                                            "(or --user/--cmd) can store a command the Board runs unattended: the user "
                                            "types it")]
-    return found + [("system", unreadable)] if unreadable else found
+    return found + sys_unread
 
 
 def _board_store_hit(sub, rest):
@@ -12744,7 +12811,8 @@ def _check_script(text, ctx, depth, acc, path=None):
             # name a variable holds ("| $SH") carries a $, so the rule below drops it
             elif not ((f[0] in ("rm-outside", "self-authorize", "state-direct", "pipe-shell")
                        or f[0] == "core" and "/state" in f[1]
-                       or f[0] == "confine" and f[1].startswith("sampo check")  # T-4785: a builder's script changes no gate
+                       or f[0] == "confine" and f[1].startswith(("sampo check", "sampo ship"))  # T-4785: a builder's
+                       # script changes no gate; T-5980: nor ships (its self-authorize stand-in is gone: adversary review)
                        or f[0] == "system" and ("is written earlier in this command" in f[1] or "too deep" in f[1]))
                       and "$" not in f[1] and not re.search(r"not known|unresolvable|from stdin", f[1])):
                 continue

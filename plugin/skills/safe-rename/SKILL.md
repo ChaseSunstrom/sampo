@@ -1,6 +1,6 @@
 ---
 name: safe-rename
-description: Use whenever you rename a command, module, folder, env var or product name: keep the old name working, migrate with backups.
+description: Use whenever you rename a command, module, folder, env var or product: the old name keeps working, backups.
 ---
 
 # Sampo: safe rename

@@ -3094,6 +3094,7 @@ class ExcuseSitesKnownRed(unittest.TestCase):
         ("train.py", "_base_shape_rerun"): "reruns the base's shape classes only; the forgiveness stays in _live_shape",
         ("train.py", "_base_shape_tests"): "reads the base's failing test ids only; _fresh_shape decides with the lane's own set",
         ("train.py", "_trunk_red_capture"): "files a FIX for a red already decided trunk's; it excuses nothing",
+        ("cli.py", "_baseline_text"): "the text of the urgent baseline FIX a red full gate files; it excuses nothing",
         ("train.py", "_union_proof"): "'based' here is a git base, not an excuse",
         ("train.py", "base_check"): "delegates to base_split, which takes the lane's own set",
         ("train.py", "shape_split"): "calls _live_shape/_shape_cull with own=own_tests",

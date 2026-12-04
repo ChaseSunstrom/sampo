@@ -7234,7 +7234,10 @@ class DoneUnmerged(ForemanTestCase):  # T-6970 / T-7472: a done task whose lane 
         p = c.find_project(self.repo)
         with mock.patch.object(sl, "remove", side_effect=c.PolicyError("T-0001 has uncommitted work")):
             why, _ = train._close(p, c.main_worktree(p.root) or p.root, self.tid)
-        self.assertEqual(why, "its lane stays: T-0001 has uncommitted work", why)
+        # T-3969's wording (train._lane_only keys on it): merged and closed, the lane alone stays, never "not merged"
+        self.assertEqual(why, "merged and closed; its lane stays: T-0001 has uncommitted work; clear it, then sampo lane rm "
+                              "T-0001", why)
+        self.assertNotIn("not merged", why)
 
     def test_a_done_lane_whose_change_landed_as_a_squash_is_removed(self):  # T-6970 review: a squash is landed, not unmerged
         self.commit_in_lane()

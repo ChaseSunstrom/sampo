@@ -1,6 +1,6 @@
 ---
 name: train-triage
-description: Use whenever a land or merge train leaves a lane out or its gates go red: read the red classes, merge main, fix, requeue.
+description: Use whenever a train leaves a lane out or its gates go red: read the reds, merge main, fix, requeue.
 ---
 
 # Sampo: train triage

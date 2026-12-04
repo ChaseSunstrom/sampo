@@ -116,7 +116,9 @@ class IfsInValue(GuardCase):
             ("D=/tmp/x${IFS}{home}; rm -rf $D", "system"),
             ("export P=a$IFS{home}; rm -rf $P", "system"),
             ("a[0]=x${IFS}y; echo ok", "system"),
-            ('X="a$IFS"; echo "$X"', None),
+            # T-8488 review rounds: a name set with a quoted value and expanded beside a quote (_names_read_oddly) may spell
+            # a command word (command "$X" runs it), so its IFS is unreadable: the stricter of the two merged readings
+            ('X="a$IFS"; echo "$X"', "system"),
             ("rm${IFS}-rf {home}", "rm-outside"),
         ], lambda cmd: self.bash(cmd.replace("{", "{{").replace("}", "}}").replace("{{home}}", "{home}")))
 
