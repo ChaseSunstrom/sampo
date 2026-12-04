@@ -321,6 +321,17 @@ class Contract(_Tasks):
                      ["task", "audit", tid, "intent", "x", "ok"], ["task", "drop", tid, "meh"], ["lane", "rm", tid]):
             p = self.fm(*args, cwd=wt, check=False)
             self.assertNotEqual(p.returncode, 0, args)
+        p = self.fm("task", "audit", tid, "self", "x", "ok", cwd=self.tmp, check=False)  # T-10300: outside the lane, not main
+        self.assertNotEqual(p.returncode, 0, "audit from outside the lane")
+        from sampo import core as c  # T-10300 review: `-p SLUG` from outside any checkout is outside the lane too
+        slug = c.slug_for(os.path.realpath(self.repo))
+        p = self.fm("-p", slug, "task", "audit", tid, "self", "x", "ok", cwd=self.tmp, check=False)
+        self.assertNotEqual(p.returncode, 0, "audit by -p SLUG from outside the lane")
+
+    def test_a_live_lane_audit_is_recorded_from_the_main_checkout(self):  # T-10300: the drill's stand-in review
+        tid, wt = self.lane("Audit from main")
+        p = self.fm("task", "audit", tid, "self", "x", "ok", cwd=self.repo, check=False)
+        self.assertEqual(p.returncode, 0, p.stderr)
 
     def test_a_builder_writes_only_in_its_worktree(self):
         tid, wt = self.lane("Stay in")

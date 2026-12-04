@@ -994,12 +994,19 @@ def cmd_task(args):
     p = resolve(args)
     sub = args.task_cmd
     # T-7934 review: the refusal keys on the task's own live lane too, so a builder's task closed from the main checkout or
-    # with -p SLUG from outside its lane is refused as well; the main thread closes it only after `sampo lane rm`
+    # with -p SLUG from outside its lane is refused as well; the main thread closes it only after `sampo lane rm`.
+    # T-10300: an audit is not a close: the main checkout records it on a live lane (lane accept does the same, and the
+    # lanes drill's stand-in review needs it), so the live lane counts for the close verbs only
     if sub in ("done", "finish", "audit", "drop", "auto") and getattr(args, "id", None):
         own = c.find_brief(p, args.id)  # T-0234 review: a builder hands back a commit; the main thread closes the task
         lane_dir = str(own.meta.get("lane") or "") if own else ""
-        live = bool(lane_dir) and os.path.isdir(lane_dir)
-        in_lane = bool(getattr(p, "lane", None) or getattr(c.find_project(os.getcwd()), "lane", None))  # T-7934: auto closes too
+        cwd_proj = c.find_project(os.getcwd())
+        in_lane = bool(getattr(p, "lane", None) or getattr(cwd_proj, "lane", None))  # T-7934: auto closes too
+        # T-10300 review: `-p SLUG` (or a cd) from outside every checkout reaches the main project, so only a call made
+        # from the main checkout itself may record an audit on a live lane; anywhere else the builder guard holds
+        cwd_gr = c.git_root(os.getcwd())
+        from_main = bool(cwd_gr) and c.main_worktree(cwd_gr) is None and cwd_proj is not None and not in_lane
+        live = bool(lane_dir) and os.path.isdir(lane_dir) and not (sub == "audit" and from_main)
         if own and own.meta.get("builder") and (in_lane or live):
             # T-4606: the refusal's last line is the one a '| tail' or a skimmer keeps: it names the command
             main = c.main_worktree(c.git_root(p.root) or p.root)

@@ -73,7 +73,7 @@ class ParentAllPartsClosed(Base):  # T-3954 (T-6708): a parent whose parts all c
         self.fm("task", "split", "T-0001", "--parts", "2")
         kids = [b for b in c.load_briefs(c.find_project(self.repo)) if b.meta.get("parent") == "T-0001"]
         self.assertEqual(len(kids), 2)
-        self.fm("task", "set", kids[0].id, "status=dropped")
+        self.fm("task", "drop", kids[0].id, "superseded by the other part")  # T-10300: drop is the verb that drops (set refuses it)
         kid = kids[1]
         f = sorted(kid.meta["scope"])[0]
         self.fm("focus", kid.id)

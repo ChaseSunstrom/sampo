@@ -61,6 +61,14 @@ class LaneCase(ForemanTestCase):
         return first(self.fm("task", "new", title, "--type", "FEATURE", "--tier", "S", "--ac", "ok :: true",
                              "--step", "s", "--json").stdout)["id"]
 
+    def close_fields(self, tid):
+        """T-9061: accept refuses a lane whose close would refuse it for a missing CHANGELOG line, so a success-path
+        lane's brief carries its close lines (the Close fields section a builder's report lands in)."""
+        self.fm("task", "set", tid, "--section", "Close fields", "--text",
+                f"CHANGELOG: Lane work lands with one gate run ({tid}).\nTITLE: Lane work ({tid})\n"
+                "LESSON: a lane's close lines are its own.\nNUMBERS: none: no metric moves\nDOCS: none: an internal lane\n")
+        return tid
+
 
 class Accept(LaneCase):
     def test_accept_names_the_close_gap_and_records_nothing(self):  # T-9061: refused before anything is recorded
@@ -76,17 +84,26 @@ class Accept(LaneCase):
         self.assertNotIn("(audit edge)", brief)
 
     def test_accept_records_both_audits_and_trains_the_lane(self):
-        tid = self.ran(self.lane(1, "a.txt", derived=True))
+        tid = self.close_fields(self.ran(self.lane(1, "a.txt", derived=True)))
         r = self.fm("lane", "accept", tid, "--audit", "intent", "read the diff", "matches the brief", "--audit", "edge",
                     "empty input", "no crash")
         with open(json.loads(self.fm("task", "show", tid, "--json").stdout)["path"]) as f:
             brief = f.read()
         self.assertIn("(audit intent)", brief)
         self.assertIn("(audit edge)", brief)
+        self.assertNotIn("the close will be refused", r.stdout, "the close lines are all there: no gap is named")
         self.assertIn("land not started in the background", r.stdout, "the harness runs no detached land: named, not run")
 
+    def test_accept_refuses_a_lane_with_no_changelog_line_and_records_no_audit(self):  # T-9061: the close gate, before audits
+        tid = self.ran(self.lane(1, "a.txt"))
+        r = self.fm("lane", "accept", tid, "--audit", "intent", "read the diff", "matches the brief", check=False)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("no CHANGELOG line in its Close fields", r.stdout + r.stderr, "the close's missing line is named")
+        with open(json.loads(self.fm("task", "show", tid, "--json").stdout)["path"]) as f:
+            self.assertNotIn("(audit intent)", f.read(), "nothing recorded: the refusal comes before any audit")
+
     def test_accept_with_no_land_running_starts_one_detached_and_does_not_wait(self):
-        tid = self.ran(self.lane(1, "a.txt", derived=True))
+        tid = self.close_fields(self.ran(self.lane(1, "a.txt", derived=True)))
         p = c.find_project(self.repo)
         b = cli.need_brief(p, tid)
         buf = io.StringIO()
@@ -98,7 +115,7 @@ class Accept(LaneCase):
         self.assertFalse(os.path.exists(os.path.join(self.repo, "a.txt")), "returns at once: the land is not run here")
 
     def test_accept_queues_the_lane_first_in_a_running_land(self):
-        tid = self.ran(self.lane(1, "a.txt", derived=True))
+        tid = self.close_fields(self.ran(self.lane(1, "a.txt", derived=True)))
         p = c.find_project(self.repo)
         with c.lock(os.path.join(p.dir, "land"), timeout=0):  # a land is running: its lock is held
             r = self.fm("lane", "accept", tid, "--audit", "intent", "read the diff", "fine")
