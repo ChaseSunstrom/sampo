@@ -8,7 +8,8 @@ scope: []
 depends_on: []
 source: followup
 created: 2026-11-05T18:59:13Z
-updated: 2026-11-05T18:59:13Z
+updated: 2026-11-26T01:49:48Z
+batched_in: T-6630
 ---
 # Local-model tool runs (smith's act loop, calling cards' callers) through the job sandbox…
 ## Raw request
@@ -26,4 +27,5 @@ updated: 2026-11-05T18:59:13Z
 ## Verification evidence
 ## Log
 - 2026-11-05T18:59:13Z created
+- 2026-11-26T01:49:48Z batched into T-6630
 ## Follow-ups captured

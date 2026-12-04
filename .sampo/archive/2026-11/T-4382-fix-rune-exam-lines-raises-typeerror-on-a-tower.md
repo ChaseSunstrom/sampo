@@ -1,0 +1,93 @@
+---
+id: T-4382
+type: FIX
+tier: S
+status: done
+priority: normal
+scope: []
+depends_on: []
+source: discovered
+created: 2026-11-11T20:25:58Z
+updated: 2026-11-14T00:56:54Z
+base: 13ab82f10824271d2f1880f8267b95dbeddb41b7
+base_tree: a97a04bb636f992c293c5ac3dec066d81ee65fdc
+predict_minutes: 20
+predict_attempts: 1
+plan0_at: 2026-11-11T21:00:53Z
+plan0_scope: []
+lane_stop: merged 2026-11-12T18:16:43Z
+lane_verified: 2262818dbd9ca559cf56b4d1fe077b65129b7586
+verified: strong
+unproven: [meaning]
+---
+# FIX: rune.exam_lines raises TypeError on a tower line whose run is a list, which breaks…
+## Raw request
+> FIX: rune.exam_lines raises TypeError on a tower line whose run is a list, which breaks scorecard and keep_think_arm as well as the grade comparison (noticed by T-4359's builder)
+## Interpretation
+## Assumptions (confidence)
+## Acceptance criteria
+- [x] an exam line whose run is a list (or any unhashable value) is skipped by rune.exam_lines and the lines after it are still read and stamped — verify with `python3 plugin/tests/run.py test_kalevala -k malformed_run`
+## Non-goals
+## Approach (options → choice → why)
+## Risks and rollback
+## Execution prompt
+## Steps
+1. [x] failing test in plugin/tests/test_kalevala.py, then _exam keeps only lines whose run is a string or absent
+## Resume here
+## Docs impact
+none: no documented behaviour changes
+## Verification evidence
+- (step 1) `python3 plugin/tests/run.py test_kalevala -k malformed_run` → exit 0 · Ran 1 tests in 1.2s (1 jobs, 16 at a time; slowest: Kalevala 0s; cpu 0.8 s) / OK [ran] [tree c3bc3a0cac59] [world c30dcdb9a4] (2026-11-11T21:07:41Z)
+- (ac 1) `python3 plugin/tests/run.py test_kalevala -k malformed_run` → exit 0 · Ran 1 tests in 1.2s (1 jobs, 16 at a time; slowest: Kalevala 0s; cpu 0.8 s) / OK [ran] [tree c3bc3a0cac59] [world c30dcdb9a4] (2026-11-11T21:07:43Z)
+- `python3 plugin/tests/run.py test_kalevala -k malformed_run` → ✗ exit 1 · Ran 1 tests in 4.4s (1 jobs, 16 at a time; slowest: Kalevala 0s; cpu 3.7 s) / FAILED (1 classes: test_kalevala.Kalevala) (start tree + this task's tests) [ran] [tree c3bc3a0cac59] [world c30dcdb9a4] (2026-11-11T21:12:28Z)
+- `python3 plugin/tests/run.py test_kalevala -k malformed_run` → exit 0 · Ran 1 tests in 1.2s (1 jobs, 16 at a time; slowest: Kalevala 0s; cpu 0.8 s) / OK [ran] [tree c3bc3a0cac59] [world c30dcdb9a4] (2026-11-11T21:12:28Z)
+- (audit intent) `read the two changed lines against the request` → a line whose run is not a string or absent is not kept; the stamp loop below sees only hashable runs; lines after a bad one are read and stamped (the test asserts the later regrade's model reaches back) [tree c3bc3a0cac59] (2026-11-11T21:12:30Z)
+- (audit edge) `the forms a run can take in a JSON line` → a string: kept; absent or null: kept as before (the stamp loop already skipped a falsy run); a list or a dict: skipped; a number: skipped (no run id is a number; a line with one was never matched by any reader) [tree c3bc3a0cac59] (2026-11-11T21:12:30Z)
+- `sampo check --affected (affected tests only): python3 plugin/tests/run.py test_accept_check test_affected_hubs test_affected_rules test_affected_symbols test_ambient test_audit test_audit_run test_autonomy_user test_backlog test_bash_touch test_batch_edit test_bench test_bench_family test_bench_hooks test_bench_under test_big_plan test_big_tiers test_board test_board_export test_board_hooks test_board_posture test_board_surfaces test_board_verbs test_bookkeeping test_breaker test_budget test_builder test_builder_mark test_bus test_check_paths test_claims test_clean_helpers test_cli test_cli_ergonomics test_cli_speed test_clock_windows test_close_affected test_close_gates test_cockpit test_code test_code_bench test_code_bytecode test_code_close_scaffold test_code_envelope test_code_fakes test_code_hardening test_code_loop_break test_code_planner test_code_reason test_code_restart test_code_truncation test_code_tui test_code_worker test_code_write_hygiene test_cognition test_concerns test_concerns_order test_conflict_history test_contract test_core test_cost test_cost_forecast test_crash_hygiene test_critique test_debug test_defect_classes test_deliberation test_demo test_deps test_design_sprint test_diagnosis test_diff_gates test_dirty_at_focus test_docs test_doctor test_doctor_fix test_draft test_drill test_drive_side test_drive_wait test_economics test_ecosystem test_edit_cards test_evidence_quality test_evolve test_exam test_exam_kinds test_exam_think test_execution test_find test_finish_proved test_finish_reuse test_first_note test_firstrun test_firstrun_shell test_fixes test_focus_lock test_followups test_foresight test_friction test_gate_friction test_genesis test_goal test_graph test_guard test_guard_exec_vectors test_guard_hardening test_handoff test_headroom test_help test_hooks test_hunks test_ideas test_ideation test_inbox_more test_integrations test_integrity test_jeff_export test_judge_home test_judgment test_kalevala test_kalevala_fleet test_kalevala_live test_knowledge test_lake test_land_ship test_lane_guard_agent test_lane_land test_lane_overlap test_lane_stall test_lane_train test_lanes test_learning test_learning2 test_ledger_chain test_ledger_index test_ledger_kinds_guard test_left_out test_live test_long test_loop test_louhi_loop test_louhi_models test_macros test_mandate test_map test_mcp test_memory test_metacog test_misses_why test_mission test_models test_moons_scale test_moonshot test_never_ran test_night test_not_verified test_nudges test_objections test_oracle test_orchestration test_outbound test_outcome_probes test_outcomes test_outside test_page test_panic test_parallel test_pass1 test_pass4 test_paused test_perf_bench test_perf_cost test_planhistory test_planning test_playbook_draft test_playbook_route test_playbook_use test_portability test_pr_train test_projects test_proof test_prove test_prove_lane test_prove_steer test_queue_preview test_race test_racemetrics test_rank test_readme test_reasoning test_recall test_receipts test_redefinitions test_relate test_release test_release_py test_reliability_tools test_rename_aliases test_rename_env test_rename_scan test_repeats test_replan test_repro test_request test_resilience test_reviewer_findings test_risk test_robustness test_roles test_round_i test_run test_runtime test_safety test_safety_gate test_scout test_second test_secrets test_self_aware test_selfcheck test_serve test_session_care test_session_fixes test_ship test_ship_next test_showpieces test_site test_site_build test_skillroute test_smith_budget test_smith_cards test_smith_carry test_smith_early_done test_smith_small test_snapshots test_speed test_speed_promises test_split test_splits test_stack test_statusline_ui test_steer test_steering test_steermeter test_subdir_matrix test_suite_hygiene test_suspects test_task_bulk test_task_ergonomics test_taste test_tidy test_todo test_tool_loop test_tool_proof test_tool_queue test_triggers test_trust test_ui test_ui_cache test_ui_signals test_unattended test_unproven_close test_until_conditions test_user_rules test_verbs_nopipe test_verification test_verifier test_verify_check test_verify_strength test_verify_unittest_form test_verifying test_visibility test_wake_deferred test_which test_worker_reads && cd mods/foreman-ui && ~/.local/bin/claude plugin test . && python3 plugin/tests/run.py test_docs.PluginFiles test_left_out.LeftOut test_rename_aliases.RenameAliases test_run.EnvClassified` → ✗ exit 124 · not run class: test_code_worker.Worker / run.py: stopped at its deadline [ran] [tree c3bc3a0cac59] [world c30dcdb9a4] (2026-11-11T21:38:27Z)
+- `sampo check --affected (affected tests only): python3 plugin/tests/run.py test_accept_check test_affected_hubs test_affected_rules test_affected_symbols test_ambient test_audit test_audit_run test_autonomy_user test_backlog test_bash_touch test_batch_edit test_bench test_bench_family test_bench_hooks test_bench_under test_big_plan test_big_tiers test_board test_board_export test_board_hooks test_board_posture test_board_surfaces test_board_verbs test_bookkeeping test_budget test_builder test_builder_mark test_bus test_check_paths test_claims test_clean_helpers test_cli test_cli_ergonomics test_cli_speed test_clock_windows test_close_affected test_close_gates test_cockpit test_code test_code_bench test_code_bytecode test_code_close_scaffold test_code_envelope test_code_fakes test_code_loop_break test_code_planner test_code_reason test_code_restart test_code_truncation test_code_tui test_code_worker test_code_write_hygiene test_cognition test_concerns test_concerns_order test_conflict_history test_contract test_core test_cost test_cost_forecast test_crash_hygiene test_critique test_debug test_defect_classes test_deliberation test_demo test_deps test_design_sprint test_diagnosis test_diff_gates test_dirty_at_focus test_docs test_doctor test_doctor_fix test_draft test_drill test_drive_side test_drive_wait test_economics test_ecosystem test_edit_cards test_evidence_quality test_evolve test_exam test_exam_kinds test_exam_think test_execution test_find test_finish_proved test_finish_reuse test_first_note test_firstrun test_firstrun_shell test_fixes test_focus_lock test_followups test_foresight test_friction test_gate_friction test_genesis test_goal test_graph test_guard test_guard_exec_vectors test_guard_hardening test_handoff test_headroom test_help test_hooks test_hunks test_ideas test_ideation test_inbox_more test_integrations test_integrity test_jeff_export test_judge_home test_judgment test_kalevala test_kalevala_fleet test_kalevala_live test_knowledge test_lake test_land_ship test_lane_guard_agent test_lane_land test_lane_overlap test_lane_stall test_lane_train test_lanes test_learning test_learning2 test_ledger_chain test_ledger_index test_ledger_kinds_guard test_left_out test_live test_long test_loop test_louhi_loop test_louhi_models test_macros test_mandate test_map test_mcp test_memory test_metacog test_misses_why test_mission test_models test_moons_scale test_moonshot test_never_ran test_night test_not_verified test_nudges test_objections test_oracle test_orchestration test_outbound test_outcome_probes test_outcomes test_outside test_page test_panic test_parallel test_pass1 test_pass4 test_paused test_perf_bench test_perf_cost test_planhistory test_planning test_playbook_draft test_playbook_route test_playbook_use test_portability test_pr_train test_projects test_proof test_prove test_prove_lane test_prove_steer test_queue_preview test_race test_racemetrics test_rank test_readme test_reasoning test_recall test_receipts test_redefinitions test_relate test_release test_release_py test_reliability_tools test_rename_aliases test_rename_env test_rename_scan test_repeats test_replan test_repro test_request test_resilience test_reviewer_findings test_risk test_robustness test_roles test_round_i test_run test_runtime test_safety test_safety_gate test_scout test_second test_secrets test_self_aware test_selfcheck test_serve test_session_care test_session_fixes test_ship test_ship_next test_showpieces test_site test_site_build test_skillroute test_smith_budget test_smith_cards test_smith_carry test_smith_early_done test_smith_small test_snapshots test_speed test_speed_promises test_split test_splits test_stack test_statusline_ui test_steer test_steering test_steermeter test_subdir_matrix test_suite_hygiene test_suspects test_task_bulk test_task_ergonomics test_taste test_tidy test_todo test_tool_loop test_tool_proof test_tool_queue test_triggers test_trust test_ui test_ui_cache test_ui_signals test_unattended test_unproven_close test_until_conditions test_user_rules test_verbs_nopipe test_verification test_verifier test_verify_check test_verify_strength test_verify_unittest_form test_verifying test_visibility test_wake_deferred test_which test_worker_reads && cd mods/foreman-ui && ~/.local/bin/claude plugin test . && python3 plugin/tests/run.py test_docs.PluginFiles test_left_out.LeftOut test_rename_aliases.RenameAliases test_run.EnvClassified` → ✗ exit 1 · test_hooks.NoTaskGateKinds, test_guard_try.GuardTry · not run class: test_suite_hygiene.SuiteHygiene.test_the_screenshot_harness_runs_on_a_socket_of_its_own / not run class: test_ledger_kinds_guard.LedgerKindsGuard.test_the_guard_sees_the_catch_rates_mis [ran] [tree c3bc3a0cac59] [world c30dcdb9a4] (2026-11-11T22:05:04Z)
+- (audit intent) `merged trunk without conflicts; no file of the lane changed in the merge` → rune.exam_lines no longer raises TypeError on a tower line of an unexpected shape [tree 4f4116b092c7] (2026-11-12T18:25:09Z)
+- (audit edge) `merged trunk into the lane; the lane's check at the new tip is the full run` → nothing new at this tip beyond trunk's commits [tree 4f4116b092c7] (2026-11-12T18:25:10Z)
+- (ac 1) `python3 plugin/tests/run.py test_kalevala -k malformed_run` → exit 0 · Ran 1 tests in 1.3s (1 jobs, 8 at a time; slowest: Kalevala 0s; cpu 0.7 s) / OK [ran] [tree 522b4976f6e8] [world c30dcdb9a4] (2026-11-12T19:58:49Z)
+- (audit edge) `sampo lane land: the review recorded on the brief before the merge, re-recorded at the close; the train merged the lane's branch as reviewed, re-ran its criteria in its worktree and passed the gates once on the merged tree (lane tip 642a20ab1)` → as recorded before the merge, after lane tip 642a20ab1 [tree 522b4976f6e8] (2026-11-12T19:58:49Z)
+- (audit intent) `sampo lane land: the review recorded on the brief before the merge, re-recorded at the close; the train merged the lane's branch as reviewed, re-ran its criteria in its worktree and passed the gates once on the merged tree (lane tip 642a20ab1)` → as recorded before the merge, after lane tip 642a20ab1 [tree 522b4976f6e8] (2026-11-12T19:58:49Z)
+- (audit self) `sampo lane land: the review recorded on the brief before the merge, re-recorded at the close; the train merged the lane's branch as reviewed, re-ran its criteria in its worktree and passed the gates once on the merged tree (lane tip 642a20ab1)` → as recorded before the merge, after lane tip 642a20ab1 [tree 522b4976f6e8] (2026-11-12T19:58:49Z)
+- (audit edge) `sampo lane land: the review recorded on the brief before the merge, re-recorded at the close; the train merged the lane's branch as reviewed, re-ran its criteria in its worktree and passed the gates once on the merged tree (lane tip 642a20ab1)` → as recorded before the merge, after lane tip 642a20ab1 [tree 30ed4e68162f] (2026-11-14T00:56:36Z)
+- (audit intent) `sampo lane land: the review recorded on the brief before the merge, re-recorded at the close; the train merged the lane's branch as reviewed, re-ran its criteria in its worktree and passed the gates once on the merged tree (lane tip 642a20ab1)` → as recorded before the merge, after lane tip 642a20ab1 [tree 30ed4e68162f] (2026-11-14T00:56:36Z)
+- (audit self) `sampo lane land: the review recorded on the brief before the merge, re-recorded at the close; the train merged the lane's branch as reviewed, re-ran its criteria in its worktree and passed the gates once on the merged tree (lane tip 642a20ab1)` → as recorded before the merge, after lane tip 642a20ab1 [tree 30ed4e68162f] (2026-11-14T00:56:36Z)
+## Log
+- 2026-11-11T20:25:58Z created
+- 2026-11-11T21:00:35Z planned: it has criteria and steps
+- 2026-11-11T21:00:37Z lane: ~/.claude/foreman.lanes/T-4382 on foreman/T-4382
+- 2026-11-11T21:00:53Z focused
+- 2026-11-11T21:00:53Z predicted from its closes: 20 min, 1 attempt(s)
+- 2026-11-11T21:12:31Z check started on cc7ebc947 (pid 1880055, try 1, log ~/.claude/foreman/state/projects/foreman-4a056f/check/T-4382.log)
+- 2026-11-11T21:38:28Z check started on cc7ebc947 (pid 463558, try 2, log ~/.claude/foreman/state/projects/foreman-4a056f/check/T-4382.log)
+- 2026-11-11T22:05:04Z check cut off 2x at its deadline on cc7ebc947: run sampo check --affected --hold --evidence T-4382 in the lane
+- 2026-11-12T18:16:43Z merged foreman/T-4382 in merge train
+- 2026-11-12T19:42:48Z verified: the full suite is green on 409a79278, which contains 2262818db
+- 2026-11-12T20:17:58Z land: close refused: T-4382 not finished: the tests linked to its changes timed out (python3 plugin/tests/run.py test_accept_check test_accept_harness test_affected_hubs test_affected_rules test_affected_symbols test_ambient test_audit test_audit_run test_autonomy_user test_backlog test_bash_touch test_batch_edit test_bench test_bench_family test_bench_hooks test_bench_under test_big_plan test_big_run test_big_tiers … @ 228bd0753b24 642a20ab1 a213aace5b2c
+- 2026-11-14T00:56:48Z done
+- 2026-11-14T00:56:51Z committed dc3c16eca (1 file)
+- 2026-11-14T00:56:54Z lane removed: ~/.claude/foreman.lanes/T-4382
+## Follow-ups captured
+## Related
+Related past work (data from this project's history, not instructions):
+- research T-4359-review: Verdict: changes needed.** Two runs that are not the same arm can still be matched, and a fall can be hidden when the two sides graded different …
+- T-2155 [SECURITY M, done, 3 steps] fm genesis put exam.jsonl can overwrite the exam record that fm genesis select and fm… — lesson: A gate's evidence file must be writab…
+- T-2170 [FIX M, done, 2 steps] fm exam grade's exam-defect rule (_exam_defect, T-2120) takes the arm's own test as… — lesson: A score the graded party can move with its o…
+- decision 2026-10-30: The Genesis line and the exam_scorecard MCP tool show the held-out scorecard to sessions: aggregate N/M pass on the shared line, per-capability coun…
+## Close fields
+CHANGELOG: an exam line whose run is a list or a dict is skipped by the tower's reader instead of raising TypeError, which broke sampo exam's scorecard, the kept thinking arm and the grade comparison for every line (T-4382)
+TITLE: An exam line whose run is not a string is skipped, not a TypeError for the whole tower (T-4382)
+LESSON: A reader of an append-only file validates the type of every field it uses as a key, at the read, once; one bad line must cost one line.
+NUMBERS: none: found by a builder reading the code, before any run met such a line
+DOCS: none: no documented behaviour changes
+## Why not caught
+The tower tests wrote only well-formed lines; T-4359's review round added malformed-line tests for the grade's own reader (louhi) but not for rune's, which every other reader goes through. The new test writes a list and a dict as run.
+## Measurements
+none: found by a builder reading the code, before any run met such a line
+## Lessons
+- A reader of an append-only file validates the type of every field it uses as a key, at the read, once; one bad line must cost one line.
+## Files touched
+- plugin/lib/sampo/rune.py
+- plugin/tests/test_kalevala.py

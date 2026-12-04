@@ -8,7 +8,8 @@ scope: []
 depends_on: []
 source: discovered
 created: 2026-11-06T19:11:51Z
-updated: 2026-11-06T19:11:51Z
+updated: 2026-11-26T01:50:03Z
+batched_in: T-6648
 ---
 # Sampo kalevala in the README and on the site: what it does, the rounds and Väinämöinen's…
 ## Raw request
@@ -26,4 +27,5 @@ updated: 2026-11-06T19:11:51Z
 ## Verification evidence
 ## Log
 - 2026-11-06T19:11:51Z created
+- 2026-11-26T01:50:03Z batched into T-6648
 ## Follow-ups captured

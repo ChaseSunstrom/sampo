@@ -1,0 +1,146 @@
+# Ideas by round (deduplicated titles; details in the lens files; "near T-…" names a finished task that shares most of an idea's words)
+Ideas: 54 distinct (the bullets under Round, Deepened and Cross-bred; the tallies below are counts, not ideas)
+
+## Round 1
+- Price every token by role, prefix, and tool receipt
+- Freeze a byte-identical trunk prefix for every lane
+- Run the lead as a stateless 25k-token orchestrator — near T-5973 (done): Targets for what the user had to steer on: push lag, lead c…
+- Deny duplicate tool calls with zero-cost receipts
+- Cache review verdicts by diff, tests, and lens hash — near T-6084 (done): SECURITY: typed reviewer reply parse (T-6043) takes the fir…
+- Require schema-only final reports from builders and reviewers — near T-2347 (done): Price a parked door: the final report (fm decide --review) …
+- Route by token price, not by agent role
+- Land trivial green changes without a model turn
+- Make every landed change carry a cost proof certificate
+- Use a shadow token market to price expensive actions
+- Distill briefs with a local model into cheaper task contracts — near T-2917 (done): Small-model playbooks, kept on measured lift: sampo playboo…
+- Speculatively prepare deterministic verify records for trivial patches
+- Turn cost regressions into self-improvement lessons — near T-0125 (done): Recursive self-improvement loop: fm friction digests Forema…
+- Replace the long-lived lead with a stateless broker
+- Split the lead into planner, scheduler, and lander
+- Split builders into scout, implement, prove micro-sessions
+- Start a new session when the cache prefix changes — near T-3856 (done): Lean context where the tokens go: cache reads are about 70%…
+- Make lane state the resumption contract, not transcripts
+- Enforce per-role context and turn budgets at hook time — near T-3737 (done): panels round 2b: eight more mechanism kinds for time, scale…
+- Make the lander the only privileged test runner
+- Replace low-entropy lead and builder turns with deterministic or local jobs — near T-2869 (done): Moonscale part 2: the funnel over candidates, cheapest firs…
+- Run reviews as stateless delta-batch sessions — near T-0676 (done): Milestone: Features — Performance and cost
+- Create a session of record separate from work sessions — near T-5344 (done): A lane a workflow agent built (builder_proc is the launchin…
+- Auction each turn to the cheapest capable session — near T-3856 (done): Lean context where the tokens go: cache reads are about 70%…
+- Let sessions inherit compact genomes, not histories
+- Run a local-model hive for low-risk lanes — near T-6089 (done): The lane pilot reviews on the JARVIS local model first: eac…
+- Make every landed change pay a price tag
+- Route by predicted cheapest proof, not model size — near T-2353 (done): The router picks the cheapest model that holds: probing dow…
+- Land trivial changes with zero model tokens — near T-5953 (done): sampo lane say T-X delta|fix|merge-trunk: the round message…
+- Keep a shared prompt-cache ledger — near T-0703 (done): Frontier 03 — Model routing, effort and cache economics
+- Turn volatile content into side-channel tokens — near T-5973 (done): Targets for what the user had to steer on: push lag, lead c…
+- Compress thinking, not just output — near T-6107 (done): A local builder run whose model spends its whole output bud…
+- Use persistent tool-state deltas as the default
+- Review only where risk or cross-file evidence says so
+- Turn every failure into an automatic guard — near T-6109 (done): Every failure becomes an automation without a steer: at eac…
+- Run a shadow trunk for optimistic low-risk lands
+- Keep a token bank to buy risk
+- Let a cost critic veto expensive plans
+- Learn task topology from landed changes — near T-5984 (done): Trunk red: test_lane_land -k stale fails twice after the 15…
+- Build a token ledger, not a shrinker — near T-0680 (done): Milestone: Features — Self-improvement and learning
+- Shrink the brief, not the code
+- Delta-reads for files, not just Bash
+- Learned verbosity per verb, not per model — near T-3129 (done): Batch: The drive offers tasks to plan and clos…; Fm-builder…
+- Pre-receive: run the reviewer lens *before* the builder finishes — near T-1907 (done): Fm task finish asks for the adversary lens before its check…
+- Collapse the 2–5 reviewer lenses into a single structured output
+- Retrieval: store compressed tool output, serve by semantic chunk
+- Wild: The builder *writes its own brief revision* mid-task
+- Wild: A "cost budget" in the brief, enforced by the hook — near T-0676 (done): Milestone: Features — Performance and cost
+- Wild: "Ghost" builders: run 2 local builders in parallel, keep the cheaper — near T-2869 (done): Moonscale part 2: the funnel over candidates, cheapest firs…
+- The lead's context is a *summary tree*, not a file dump
+- Delta-verify: the verify step re-runs only the *changed* tests — near T-5936 (done): The behind verify runs only the test classes the merged cha…
+- Wild: "Token auction" between roles: the lead *bids* context to the builder
+- The cache aligner: flag *Sampo's own* volatile content in generated prompts
+- Wild: "Memory transfer": a builder's working memory becomes the next builder's brief
+
+## New ideas per lens
+- token economics: where each token is spent and how to never spend it: 13
+- structural re-architecture of roles and sessions: 13
+- bold bets: ideas no agent framework has: 13
+- remake Headroom natively and go further: 15
+
+## Coverage (ideas per category)
+- context-shaping 3
+- review-cost 2
+- self-correction 2
+- cost-governance 2
+- session architecture 1
+- role split 1
+- builder lifecycle 1
+- cache topology 1
+- durable state 1
+- role budgets 1
+- trust boundary 1
+- role replacement 1
+- review sessions 1
+- control plane 1
+- wild routing 1
+- wild memory 1
+- wild swarm 1
+- cost-instrumentation 1
+- output-steering 1
+- retrieval 1
+- cost-quality 1
+- cost-performance 1
+- cache-safety 1
+Thin (0-1 ideas): user value, reliability, performance, security, privacy, ui, devices, agents, simplicity, developer experience, observability, docs, delight
+
+## Kill it fast (the quickest test that would show it isn't worth building)
+- Price every token by role, prefix, and tool receipt — Your billing provider doesn't support sub-token granularity, so "precise" pricing is just rounding error noise.
+- Freeze a byte-identical trunk prefix for every lane — Prompt caching requires exact string matches; any dynamic timestamp, ID, or context change breaks the freeze, making the "freeze" useless.
+- Run the lead as a stateless 25k-token orchestrator — A 25k-token stateless orchestrator will hallucinate context it needs from prior turns, leading to catastrophic loop failures or redundant re-reading of files.
+- Deny duplicate tool calls with zero-cost receipts — You cannot distinguish between a "duplicate" error and a "retry needed" transient failure without parsing semantics, which requires a model turn.
+- Cache review verdicts by diff, tests, and lens hash — Diff hashing is brittle; a single whitespace change invalidates the cache, resulting in a hit rate so low it's negligible compared to the storage overhead.
+- Require schema-only final reports from builders and reviewers — "Schema-only" reports strip away nuance; if the output doesn't match the schema exactly, the pipeline crashes, and debugging why is harder than reading text.
+- Route by token price, not by agent role — Token price is a lagging indicator; routing by price alone ignores latency, reliability, and capability, causing the cheapest model to fail simple tasks repeatedly.
+- Land trivial green changes without a model turn — "Trivial" is defined by the model's confidence; if the model is wrong about it being trivial, you land bad code with zero review, breaking the build.
+- Make every landed change carry a cost proof certificate — Generating a cryptographic "cost proof" requires a trusted third party or complex zk-SNARKs, which are overkill and expensive compared to the cost of the task itself.
+- Use a shadow token market to price expensive actions — A "shadow market" for tokens introduces latency and complexity; you are trying to solve a cost problem by adding a financial system layer.
+- Distill briefs with a local model into cheaper task contracts — Local models (7B/13B) lack the reasoning depth to distill briefs accurately; they will drop critical constraints, leading to downstream errors that cost more to fix.
+- Speculatively prepare deterministic verify records for trivial patches — "Speculative" work wastes compute if the patch is rejected; the cost of running deterministic verification on a doomed change exceeds the savings of skipping it.
+- Turn cost regressions into self-improvement lessons — "Self-improvement" from cost regressions is vague; without a clear feedback loop, the system will just accumulate generic "save tokens" heuristics that hurt quality.
+- Replace the long-lived lead with a stateless broker — A stateless broker has no memory of why a decision was made; it will repeat the same mistakes and fail to handle complex multi-step dependencies.
+- Split the lead into planner, scheduler, and lander — Splitting the lead into three agents adds three network hops and context serialization steps, increasing latency and token overhead for coordination.
+- Split builders into scout, implement, prove micro-sessions — "Micro-sessions" for builders fragment context; the implementer loses the "why" context from the scout, leading to code that compiles but doesn't solve the problem.
+- Start a new session when the cache prefix changes — Starting a new session on every cache prefix change defeats the purpose of caching; you will have near-zero reuse and maximum cold-start latency.
+- Make lane state the resumption contract, not transcripts — If lane state is the only contract, you lose the ability to audit *why* a decision was made, making debugging and post-mortem analysis impossible.
+- Enforce per-role context and turn budgets at hook time — Enforcing hard token budgets at hook time cuts off mid-thought; the model will output truncated, incoherent JSON or code, forcing a retry that costs more tokens.
+- Make the lander the only privileged test runner — A single privileged test runner becomes a bottleneck; if it crashes or is slow, all lanes stop, creating a single point of failure.
+- Replace low-entropy lead and builder turns with deterministic or local jobs — Replacing lead turns with deterministic jobs assumes all planning is deterministic; complex architectural decisions require probabilistic reasoning that determinism can't handle.
+- Run reviews as stateless delta-batch sessions — Stateless delta-batch reviews lose context of the overall system; reviewers will miss cross-file interactions and architectural drift because they only see the diff.
+- Create a session of record separate from work sessions — A separate "session of record" doubles the storage and synchronization effort; keeping it in sync with work sessions is a distributed systems nightmare.
+- Auction each turn to the cheapest capable session — Auctioning every turn adds significant latency; the time spent bidding and settling exceeds the token savings from picking the slightly cheaper model.
+- Let sessions inherit compact genomes, not histories — "Compact genomes" for session inheritance are just compressed summaries; they lose the specific details needed for continuity, leading to repetition of solved problems.
+- Run a local-model hive for low-risk lanes — A local-model hive for low-risk lanes still requires infrastructure to manage many small models; the overhead of managing the hive exceeds the cost of using one cloud model.
+- Make every landed change pay a price tag — "Pay a price tag" for landed changes is an accounting fiction; you already have logs, and adding a manual "payment" step adds friction without changing the actual cost.
+- Route by predicted cheapest proof, not model size — Predicting the "cheapest proof" requires running the proof first; you can't know the cost without incurring it, making the prediction circular.
+- Land trivial changes with zero model tokens — Lending trivial changes with zero tokens assumes zero risk; one "trivial" typo in a critical path can cause a production outage that costs millions.
+- Keep a shared prompt-cache ledger — A shared prompt-cache ledger requires global state management; the complexity of maintaining a consistent ledger across distributed agents is high and prone to race conditions.
+- Turn volatile content into side-channel tokens — Treating volatile content as "side-channel" tokens doesn't remove it; it just moves it to a different part of the prompt, costing the same tokens.
+- Compress thinking, not just output — Compressing "thinking" (CoT) degrades reasoning quality; if the model compresses its internal logic, it becomes less reliable and more prone to hallucination.
+- Use persistent tool-state deltas as the default — Persistent tool-state deltas assume tools are idempotent; many tools (like `git commit`) are not, and storing deltas leads to state divergence and corruption.
+- Review only where risk or cross-file evidence says so — Reviewing only where "risk" is detected relies on a risk model that is as hard to build as the code itself; you will miss the "low-risk" changes that are actually dangerous.
+- Turn every failure into an automatic guard — Turning every failure into a "guard" leads to a brittle system with thousands of specific edge-case rules that block legitimate new approaches.
+- Run a shadow trunk for optimistic low-risk lands — A "shadow trunk" for optimistic lands requires maintaining two codebases in sync; if the optimistic land fails, the rollback and state reconciliation are complex.
+- Keep a token bank to buy risk — A "token bank" to "buy risk" is an arbitrary abstraction; you are not actually buying anything, just allocating budget, which can be done with simple variables.
+- Let a cost critic veto expensive plans — A "cost critic" that vetoes expensive plans will block complex, high-value tasks; you are optimizing for cost at the expense of capability and completion.
+- Learn task topology from landed changes — Learning task topology from landed changes is noisy data; it reflects past choices, not optimal structure, and will lead to local minima in task decomposition.
+- Build a token ledger, not a shrinker — Building a "token ledger" instead of a "shrinker" shifts focus from efficiency to accounting; you need to reduce tokens, not just count them.
+- Shrink the brief, not the code — Shrinking the brief without shrinking the code leads to ambiguity; builders will have less context but the same amount of work, causing confusion and errors.
+- Delta-reads for files, not just Bash — Delta-reads for files are already standard in most IDEs/agents; implementing this from scratch is reinventing the wheel with likely lower efficiency.
+- Learned verbosity per verb, not per model — Learning "verbosity per verb" is overfitting to specific commands; models generalize better with consistent instructions than with verb-specific tuning.
+- Pre-receive: run the reviewer lens *before* the builder finishes — Pre-receiving the reviewer before the builder finishes is impossible if the review depends on the final code; you are reviewing a draft, which will change.
+- Collapse the 2–5 reviewer lenses into a single structured output — Collapsing multiple reviewers into one structured output loses diverse perspectives; a single model will have blind spots that multiple independent reviews would catch.
+- Retrieval: store compressed tool output, serve by semantic chunk — Storing compressed tool output by semantic chunk requires embedding vectors and a vector DB; the storage and retrieval cost often exceeds the token savings.
+- Wild: The builder *writes its own brief revision* mid-task — Letting the builder revise its brief mid-task creates a feedback loop where the model justifies its bad decisions; it will rewrite the brief to match its current (possibly wrong) path.
+- Wild: A "cost budget" in the brief, enforced by the hook — A "cost budget" in the brief enforced by a hook is just a token counter; it doesn't improve the model's ability to work within the limit, just cuts it off.
+- Wild: "Ghost" builders: run 2 local builders in parallel, keep the cheaper — "Ghost" builders running in parallel waste compute; if both fail or are slow, you've spent twice the cost for no gain; if one succeeds, you wasted the other half.
+- The lead's context is a *summary tree*, not a file dump — A "summary tree" for context is just a multi-level summary; it loses the raw details needed for precise debugging, leading to "lost in the middle" issues.
+- Delta-verify: the verify step re-runs only the *changed* tests — Delta-verify (re-running only changed tests) misses integration issues; you need to run the full suite occasionally to catch side effects, which breaks the "delta-only" assumption.
+- Wild: "Token auction" between roles: the lead *bids* context to the builder — A "token auction" for context bidding is a complex mechanism for what is essentially a priority queue; the overhead of the auction logic is high.
+- The cache aligner: flag *Sampo's own* volatile content in generated prompts — A "cache aligner" for volatile content is just a pre-processing step; if you know which parts are volatile, you can just separate them from the static prefix manually.
+- Wild: "Memory transfer": a builder's working memory becomes the next builder's brief — "Memory transfer" via working memory is just copying state; it doesn't solve the problem of context window limits and may propagate errors from the first builder to the second.

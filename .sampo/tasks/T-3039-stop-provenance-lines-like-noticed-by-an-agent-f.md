@@ -2,13 +2,14 @@
 id: T-3039
 type: FEATURE
 tier: S
-status: captured
+status: done
 priority: normal
 scope: []
 depends_on: []
 source: followup
 created: 2026-11-04T23:52:33Z
-updated: 2026-11-04T23:52:33Z
+updated: 2026-12-02T19:40:00Z
+done_in: T-6605
 ---
 # Stop provenance lines like 'noticed by an agent' from entering Raw request, which makes…
 ## Raw request
@@ -26,4 +27,6 @@ updated: 2026-11-04T23:52:33Z
 ## Verification evidence
 ## Log
 - 2026-11-04T23:52:33Z created
+- 2026-11-26T01:49:29Z batched into T-6605
+- 2026-12-02T19:40:00Z done in T-6605 (batch)
 ## Follow-ups captured

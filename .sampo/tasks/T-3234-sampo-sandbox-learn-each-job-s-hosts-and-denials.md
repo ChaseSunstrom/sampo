@@ -8,7 +8,8 @@ scope: []
 depends_on: []
 source: followup
 created: 2026-11-05T18:59:14Z
-updated: 2026-11-05T18:59:14Z
+updated: 2026-11-26T01:49:48Z
+batched_in: T-6630
 ---
 # Sampo sandbox learn: each job's hosts and denials (run(...).net) logged to the ledger;…
 ## Raw request
@@ -26,4 +27,5 @@ updated: 2026-11-05T18:59:14Z
 ## Verification evidence
 ## Log
 - 2026-11-05T18:59:14Z created
+- 2026-11-26T01:49:48Z batched into T-6630
 ## Follow-ups captured

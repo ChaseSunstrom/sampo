@@ -8,7 +8,8 @@ scope: []
 depends_on: []
 source: followup
 created: 2026-11-05T18:59:12Z
-updated: 2026-11-05T18:59:12Z
+updated: 2026-11-26T01:49:48Z
+batched_in: T-6630
 ---
 # Sampo ship's scratch-tree tests run sandboxed (run.py --sandbox) once the full sandboxed…
 ## Raw request
@@ -26,4 +27,5 @@ updated: 2026-11-05T18:59:12Z
 ## Verification evidence
 ## Log
 - 2026-11-05T18:59:12Z created
+- 2026-11-26T01:49:48Z batched into T-6630
 ## Follow-ups captured

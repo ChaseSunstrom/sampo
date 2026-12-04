@@ -1,0 +1,3 @@
+# Brainstorm — lens: exam-leakage
+
+FAILED: no ideas in the required format: 1. **Seal the generator seed out of every readable path** — SECURITY — value 5 — effort S — risk low — category: seed secrecy   Why: the generator is…

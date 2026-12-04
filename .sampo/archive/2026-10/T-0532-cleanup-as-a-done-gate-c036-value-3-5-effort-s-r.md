@@ -9,6 +9,7 @@ depends_on: []
 source: user
 created: 2026-10-09T14:30:18Z
 updated: 2026-10-09T14:30:37Z
+dropped_as: mistake
 ---
 # Cleanup as a done gate (C036, value 3/5, effort S, risk low)
 ## Raw request

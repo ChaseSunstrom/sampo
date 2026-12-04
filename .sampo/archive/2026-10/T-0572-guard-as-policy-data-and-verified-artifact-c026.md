@@ -9,6 +9,7 @@ depends_on: []
 source: user
 created: 2026-10-09T14:30:18Z
 updated: 2026-10-09T14:30:45Z
+dropped_as: mistake
 ---
 # Guard as policy data and verified artifact (C026, value 3/5, effort L, risk high)
 ## Raw request

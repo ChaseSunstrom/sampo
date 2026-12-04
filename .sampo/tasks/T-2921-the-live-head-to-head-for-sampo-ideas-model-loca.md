@@ -8,7 +8,8 @@ scope: []
 depends_on: []
 source: discovered
 created: 2026-11-04T07:32:24Z
-updated: 2026-11-04T07:32:24Z
+updated: 2026-11-26T01:49:24Z
+batched_in: T-6597
 ---
 # The live head-to-head for sampo ideas --model local (T-2910 criterion 3): the same gen-4…
 ## Raw request
@@ -26,4 +27,5 @@ updated: 2026-11-04T07:32:24Z
 ## Verification evidence
 ## Log
 - 2026-11-04T07:32:24Z created
+- 2026-11-26T01:49:24Z batched into T-6597
 ## Follow-ups captured

@@ -8,7 +8,8 @@ scope: []
 depends_on: []
 source: discovered
 created: 2026-11-06T19:11:41Z
-updated: 2026-11-06T19:11:41Z
+updated: 2026-11-26T01:50:09Z
+batched_in: T-6657
 ---
 # CI on main is red about 40% of runs (12 of the last 28 tests runs): ubuntu shard 2 fails…
 ## Raw request
@@ -26,4 +27,5 @@ updated: 2026-11-06T19:11:41Z
 ## Verification evidence
 ## Log
 - 2026-11-06T19:11:41Z created
+- 2026-11-26T01:50:09Z batched into T-6657
 ## Follow-ups captured

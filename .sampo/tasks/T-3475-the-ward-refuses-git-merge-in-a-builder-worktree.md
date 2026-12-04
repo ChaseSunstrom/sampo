@@ -2,14 +2,14 @@
 id: T-3475
 type: FIX
 tier: M
-status: captured
+status: done
 priority: normal
 scope: []
 depends_on: []
 source: discovered
 created: 2026-11-06T17:41:39Z
-updated: 2026-11-06T17:41:39Z
-group: guard refuses legitimate lane and task work
+updated: 2026-12-02T23:02:01Z
+done_in: T-6653
 ---
 # The Ward refuses git merge in a builder worktree under the main checkout…
 ## Raw request
@@ -27,4 +27,6 @@ group: guard refuses legitimate lane and task work
 ## Verification evidence
 ## Log
 - 2026-11-06T17:41:39Z created
+- 2026-11-26T01:50:07Z batched into T-6653
+- 2026-12-02T23:02:01Z done in T-6653 (batch)
 ## Follow-ups captured

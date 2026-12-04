@@ -9,6 +9,7 @@ depends_on: []
 source: user
 created: 2026-10-09T14:30:18Z
 updated: 2026-10-09T14:30:41Z
+dropped_as: mistake
 ---
 # Hardening Foreman's own surfaces (C034, value 3/5, effort M, risk med)
 ## Raw request

@@ -9,6 +9,7 @@ depends_on: []
 source: user
 created: 2026-10-09T14:30:18Z
 updated: 2026-10-09T14:30:42Z
+dropped_as: mistake
 ---
 # Speculative and idle-time work (C022, value 3/5, effort M, risk med)
 ## Raw request

@@ -2,13 +2,14 @@
 id: T-3015
 type: FEATURE
 tier: M
-status: captured
+status: done
 priority: normal
 scope: []
 depends_on: []
 source: discovered
 created: 2026-11-04T20:20:11Z
-updated: 2026-11-04T20:20:11Z
+updated: 2026-12-02T19:22:34Z
+done_in: T-6600
 ---
 # plugin/lib/sampo/live.py:306` reads at most 4 MB of a static file and sends the…
 ## Raw request
@@ -27,4 +28,6 @@ updated: 2026-11-04T20:20:11Z
 ## Verification evidence
 ## Log
 - 2026-11-04T20:20:11Z created
+- 2026-11-26T01:49:25Z batched into T-6600
+- 2026-12-02T19:22:34Z done in T-6600 (batch)
 ## Follow-ups captured

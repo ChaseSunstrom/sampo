@@ -8,7 +8,8 @@ scope: []
 depends_on: []
 source: discovered
 created: 2026-11-07T05:39:17Z
-updated: 2026-11-07T05:39:17Z
+updated: 2026-11-26T01:49:43Z
+batched_in: T-6623
 ---
 # Playbooks small grow on the local writer: the repair round keeps 4 of 20, 5 of 25, 1 of…
 ## Raw request
@@ -26,4 +27,5 @@ updated: 2026-11-07T05:39:17Z
 ## Verification evidence
 ## Log
 - 2026-11-07T05:39:17Z created
+- 2026-11-26T01:49:43Z batched into T-6623
 ## Follow-ups captured

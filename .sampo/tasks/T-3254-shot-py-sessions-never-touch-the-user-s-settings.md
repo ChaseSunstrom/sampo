@@ -2,15 +2,14 @@
 id: T-3254
 type: FIX
 tier: S
-status: captured
+status: done
 priority: normal
 scope: []
 depends_on: []
 source: discovered
 created: 2026-11-06T00:17:41Z
-updated: 2026-11-06T00:17:41Z
-inferred_deps: [T-3163]
-inferred_why: T-3163: named in its request
+updated: 2026-11-30T19:40:49Z
+done_in: T-8269
 ---
 # shot.py sessions never touch the user's settings: start uses its own settings file (a…
 ## Raw request
@@ -28,4 +27,6 @@ inferred_why: T-3163: named in its request
 ## Verification evidence
 ## Log
 - 2026-11-06T00:17:41Z created
+- 2026-11-29T23:24:56Z batched into T-8269
+- 2026-11-30T19:40:49Z done in T-8269 (batch)
 ## Follow-ups captured

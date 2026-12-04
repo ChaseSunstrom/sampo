@@ -1,0 +1,3 @@
+# Brainstorm — lens: simplicity
+
+FAILED: no ideas in the required format: 1. **One-Verb Sampo** — Standard   - Idea: `sampo` alone chooses the next safe action from repo, CI, and session state.   - Simplicity payoff: no fla…

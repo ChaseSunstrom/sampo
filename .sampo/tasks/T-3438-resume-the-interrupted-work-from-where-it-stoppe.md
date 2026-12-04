@@ -8,8 +8,9 @@ scope: []
 depends_on: []
 source: steer
 created: 2026-11-06T14:35:12Z
-updated: 2026-11-06T14:35:12Z
+updated: 2026-12-02T22:30:15Z
 steer_method_rate: 0.218
+batched_in: T-6615
 ---
 # Resume the interrupted work from where it stopped, without restarting it or asking the…
 ## Raw request
@@ -34,9 +35,12 @@ steer_method_rate: 0.218
 ## Risks and rollback
 ## Execution prompt
 ## Steps
+1. [ ] Look at the real surface first (K-B3EDA8): open the real thing the user looks at (main branch) and record what you see (sampo shot URL, curl); the earlier cause was wrong or incomplete, so find the cause there before changing anything  <- CURRENT
 ## Resume here
 ## Docs impact
 ## Verification evidence
 ## Log
 - 2026-11-06T14:35:12Z created
+- 2026-11-26T01:49:36Z batched into T-6615
+- 2026-12-02T22:30:15Z reported again on 2026-11-06T15:59:04Z (K-B3EDA8, said 3x: push completion and speed) while open; the work goes on
 ## Follow-ups captured

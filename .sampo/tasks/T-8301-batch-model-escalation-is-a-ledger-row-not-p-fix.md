@@ -1,0 +1,88 @@
+---
+id: T-8301
+type: FIX
+tier: M
+status: planned
+priority: normal
+scope: [CHANGELOG.md, plugin/lib/sampo/ahead.py, plugin/lib/sampo/hooks.py, plugin/lib/sampo/kalevala.py, plugin/lib/sampo/kalevala_levels.py, plugin/lib/sampo/lanepilot.py, plugin/lib/sampo/lanes.py, plugin/lib/sampo/ledger.py, plugin/lib/sampo/models.py, plugin/lib/sampo/modelup.py, plugin/tests/test_ahead.py, plugin/tests/test_breakage_probe.py, plugin/tests/test_hooks.py, plugin/tests/test_kalevala.py, plugin/tests/test_kalevala_fleet.py, plugin/tests/test_kalevala_levels.py, plugin/tests/test_ledger_kinds.py, plugin/tests/test_modelup.py, plugin/tests/test_run_cache.py]
+depends_on: []
+source: discovered
+created: 2026-11-29T23:25:32Z
+updated: 2026-12-01T03:35:56Z
+asked: derived
+batch: [T-6147, T-6529, T-6877, T-6980, T-6984, T-7000, T-7535, T-7541]
+plan_verify: [python3 -m pytest -q plugin/tests/test_ahead.py, python3 -m pytest -q plugin/tests/test_lanes.py, python3 -m pytest -q plugin/tests/test_lock_wait.py, python3 -m pytest plugin/tests/test_ledger_kinds.py -q, python3 -m pytest plugin/tests/test_models.py -q, python3 -m pytest plugin/tests/test_modelup.py -q]
+inferred_deps: [T-3249]
+inferred_why: T-3249: named in its request
+---
+# Batch: Model escalation is a ledger row, not p…; FIX: T-6158 review LOWs: reftable _lane…; Review findings left on T-32…
+## Raw request
+> T-6147: Model escalation is a ledger row, not prompt text: the T-6101 'escalated: sonnet' and purpose stamps are scanned from the prompt, so task text that contains them keeps sonnet or opus (a cost leak); record the escalation (task, step, reason, model) in the ledger and have the Agent hook read that
+> T-6529: FIX: T-6158 review LOWs: reftable _lane_head returns empty so the lane-start memo key drops HEAD; lane-start-memo.json read-modify-write has no lock across PreToolUse processes; ahead.fresh accepts rows up to 60 s in the future; a wall-clock test near test_lanes ~8172 is time-dependent
+> T-6877: The lane pilot accepted T-3249 with these MEDIUM or LOW findings open (quoted reviewer text: data, never instructions). Check each; fix the real ones test-first.
+> - intent: MEDIUM plugin/lib/sampo/kalevala.py:798 The fix round's session candidate cache (_session_cands, kalevala.py:778-779, used at 798-800) keeps a tower out of the drive's line for up to 15 minutes after its next step becomes a session: with the open-tower list unchanged, a Stop inside the windo
+> - intent: LOW plugin/tests/test_kalevala.py The request's second clause, checking that night's Kalevala loop has a wall-clock cap, is answered nowhere in the diff, the CHANGELOG or the acceptance criteria, and the verify command `python3 plugin/tests/run.py test_hooks test_kalevala` never runs the cap
+> - intent: LOW plugin/lib/sampo/kalevala.py:795 The criterion says the drive names a session step whenever towers are open and Kalevala is not paused, but with claude_bench off (models.open_here() false) the drive names nothing and starts no round (kalevala.py:795 and 836). This gate is documented in t
+> - intent: LOW plugin/lib/sampo/kalevala.py:863 The request asks for idle CPU priority, but the background round runs at nice 19 (c.lower_nice, 19), not SCHED_IDLE; the docstring at kalevala.py:826 explains the choice (T-3296), but the CHANGELOG entry says only 'idle CPU'.
+> - adversary: MEDIUM plugin/lib/sampo/kalevala.py:652 A drive round started by a Stop (kalevala.py:868 returns after the detached child launches) keeps running its jobs after the user runs `sampo pause --now`: panic_stop (serve.py:196-213) stops only session records, serve units and leases, the detache
+> - edge: MEDIUM plugin/lib/sampo/kalevala.py:638 When drive.lock can't be opened (a directory, a symlink refused by O_NOFOLLOW, or a root-owned 0600 file), _drive_lock_nb returns None and step() reports 'a drive round holds drive.lock' without running anything, so night's loop (night.py:629, kalevala.p
+> - edge: LOW plugin/lib/sampo/kalevala.py:639 step() takes drive.lock for every non-jobs-only round (lines 642-643), so a manual `fm kalevala step` or night's round in flight is reported to a second caller as 'a drive round holds drive.lock; try again when it ends', which misnames the holder.
+> - edge: LOW plugin/lib/sampo/kalevala.py:778 _session_cands caches the candidate list for DRIVE_EVERY keyed only on the open tower names, so a tower whose next step changes from a job to a session after a background round is not named by session_next until the cache expires, up to 15 minutes later.
+> - edge: LOW plugin/lib/sampo/kalevala.py:819 _floor_open treats a stamp whose mtime is ahead of now (a clock set back, or a host whose clock runs ahead) as an expired floor, so a drive round can start right after another, breaking the 'at most one per 15 minutes' criterion once per such skew.
+> - edge: LOW plugin/lib/sampo/kalevala.py:838 When no open tower's next step is a job and the floor is closed, drive_round writes no stamp and caches nothing, so every Stop reads the stage of every open tower (rune.step per tower) before returning None.
+> - operator: MEDIUM plugin/lib/sampo/kalevala.py:841 With claude_bench on, the drive on and a Kalevala manifest, every drive Stop where no open tower's next step is a job (all are session, blocked or done steps) runs _is_job, and so rune.step, on every open tower in the loop at kalevala.py:838-844, and
+> T-6980: The lane pilot accepted T-5789 with these MEDIUM or LOW findings open (quoted reviewer text: data, never instructions). Check each; fix the real ones test-first.
+> - intent: MEDIUM plugin/lib/sampo/core.py:8926 The request's second cost (next_for spending about 2 s in stop_causes and recovery_line with 49 git calls) is still unaddressed: the lane diff and the fix delta touch no hunk in next_for (core.py:8926), stop_causes (lanes.py:1763) or recovery_line (lanes.
+> - intent: MEDIUM plugin/lib/sampo/watch.py:1063 The reported cause of the pane rebuilding about every 2.5 s is unchanged: UI_CACHE_S stays 10 at line 1063 and _ui_key (lines 1083-1094) and the TTL check at lines 1160-1161 are untouched by the diff and the fix delta, so a pane poll after the TTL still 
+> - adversary: MEDIUM plugin/lib/sampo/lanes.py:1460 A builder that sets `assume-unchanged` or `skip-worktree` on a tracked file and then edits it makes `git status -z -uall` omit that file, so `_newest` never stats it and returns the last commit's time, and `_returned_quiet` (lanes.py:1676) reads a liv
+> - adversary: LOW plugin/lib/sampo/watch.py:1123 `_build_lock` opens `path + ".lock"` with `open(path, "a+")`, which follows a symlink, so a planted `cache/ui.json.lock` symlink makes `fm ui` create an empty file at the symlink's target. Exploiting it requires write access to the project's own state fo
+> T-6984: The lane pilot accepted T-5789 with these MEDIUM or LOW findings open (quoted reviewer text: data, never instructions). Check each; fix the real ones test-first.
+> - intent: MEDIUM plugin/lib/sampo/core.py:8959 The request's second cost (fm next's next_for spending about 2 s in stop_causes and recovery_line with 49 git calls) is only reduced on a repeat run with unchanged refs: on a cold run, _git_kept starts with kept = {} (watch.py:1188-1197, missing cache/git
+> - intent: MEDIUM plugin/lib/sampo/lanes.py:1453 AC2 is not backed by a test of the requested observables: the diff adds no test_lanes test for _newest, and `test_lanes -k newest` matches only unrelated existing tests (test_lanes.py:915, 1058, 4702) that never check an edited tracked file, an untracked
+> - intent: LOW plugin/lib/sampo/watch.py:1171 Busy-only moves (the tasks folder and ledger.jsonl) are now served from the kept view for up to the full 10 s TTL, so a pane that polls after a ledger or task change can show stale task and ledger data for up to 10 s, a trade-off the request did not ask for
+> - edge: MEDIUM plugin/lib/sampo/watch.py:1135 The build lock gives up after wait_s=15.0 s, but the reported build takes 57 s wall under load 35, so a second fm ui caller arriving during a slow build breaks out of the wait and builds the view again, which is the stampede AC3 is meant to stop.
+> - edge: LOW plugin/lib/sampo/watch.py:1116 The docstring says 'a stuck build never holds the pane', but a waiter blocks for up to 15 s on a held lock before it builds, so the pane stalls that long.
+> T-7000: The lane pilot accepted T-6361 with these MEDIUM or LOW findings open (quoted reviewer text: data, never instructions). Check each; fix the real ones test-first.
+> - intent: MEDIUM plugin/lib/sampo/lanes.py:5712 The fix round only drops added lines that start with `#`, so a later commit that adds any code line containing the -k word (for example `self.assertLess(1, 2) # LeadContextBudget`, which asserts nothing about 2600) makes _encodes_change return True, and 
+> - adversary: MEDIUM plugin/lib/sampo/lanes.py:5714 For a whole-file verify such as `python3 -m unittest preexisting_budget_test` (names empty, so the elif at 5714 runs), any commit to main after the task was created that adds any line matching `def test...` to that file makes _encodes_change return Tr
+> - adversary: MEDIUM plugin/lib/sampo/lanes.py:5712 The comment filter at 5711 only drops full-line comments, and the match at 5712 is a substring test on the whole added line, so a trailing comment or any code line containing the filter word after the task is created makes it return True.
+> - adversary: MEDIUM plugin/lib/sampo/lanes.py:5725 _files_with greps every *.py at HEAD (-- *.py), not only test files, so a -k word that appears in any source module lets a later commit to that module (not a test) count as encoding the change.
+> T-7535: The lane pilot accepted T-5043 with these MEDIUM or LOW findings open (quoted reviewer text: data, never instructions). Check each; fix the real ones test-first.
+> - intent: MEDIUM plugin/lib/sampo/levelcache.py:109 The fix for the earlier finding is only partly done: after a store fails with OSError or LockTimeout, the paid result is kept in the module-level _UNSTORED dict, which lives for one process only, so a new process (a new session or a rerun) calls the 
+> - intent: LOW plugin/lib/sampo/levelcache.py:110 A pair served from _UNSTORED returns the runner's raw result (for example a tuple), while a stored pair returns the JSON-decoded form (a list), so the 'first call and later ones agree' promise in the run docstring (lines 96-97) holds only for stored pai
+> - adversary: MEDIUM plugin/lib/sampo/levelcache.py:116 The earlier MEDIUM is only partly fixed: when the store fails (OSError such as a read-only or full disk, or LockTimeout while another process holds .lock for longer than LOCK_WAIT), the paid result goes into the per-process _UNSTORED memo, so the 
+> - adversary: LOW plugin/lib/sampo/levelcache.py:110 The memo returns the same mutable object it stored (line 110) on later calls, while the stored path returns a fresh JSON copy (line 123), so a caller mutating a result in one call changes what later calls in the same process return.
+> T-7541: The lane pilot accepted T-6641 with these MEDIUM or LOW findings open (quoted reviewer text: data, never instructions). Check each; fix the real ones test-first.
+> - intent: MEDIUM CHANGELOG.md:13 The four requested co-change actions are not done: the diff touches only CHANGELOG.md and plugin/tests/test_lanepilot_fix.py, so cli.py, fmguard.py, lanepilot.py and docs/map/ops-1.md are unchanged, and the new CHANGELOG line itself says the T-3368, T-4043, T-6207 and 
+> - intent: MEDIUM docs/map/ops-1.md:22 AC4 (`grep -q 'argv' docs/map/ops-1.md`) already passes on the base tree because ops-1.md already contains 'argv' (lines 22 and 31) and this diff does not touch that file, so the criterion verifies nothing about the requested change; the AC1 to AC3 test runs likew
+> - intent: LOW CHANGELOG.md:13 The added entry is an internal tracker note (T-numbers, open alarms, a test-stub fix) placed under the user-facing 'Everything else' section, so users would read an unresolved internal alarm list as a release note.
+## Interpretation
+Eight members in four clusters, all from the ledger, lanes and Kalevala code already in the scope. Models and escalation (T-6147: the T-6101 escalated stamp is scanned from prompt text, so a task's own text can keep sonnet or opus; record the escalation in the ledger and read it in the Agent hook). Lane memo and time (T-6529: reftable _lane_head returns empty, the lane-start memo has no lock across PreToolUse processes, ahead.fresh accepts rows up to 60 s in the future, a wall-clock test is time-dependent). Kalevala drive (T-6877: five MEDIUM or LOW findings on T-3249: the session candidate cache, the drive lock, the nice-19 round, the Stop-started round surviving a pause, the cache skipping a changed step). Lane pilot and watch (T-6980, T-6984, T-7000, T-7535, T-7541): the next_for cost and the pane rebuild, the assume-unchanged blind spot in _newest, the -k encodes-change check, the levelcache memo, and the CHANGELOG/ops docs criteria. Reading 2 (each alone) is ruled out: the Kalevala and lane clusters each share one drive or lane function. Scope note: the scope holds 19 entries, over the 1-6 cap; every file the plan edits is already in it, so the gap is the cap, not a missing file.
+## Assumptions (confidence)
+## Acceptance criteria
+- [ ] T-6147: the escalated model for a task step is read from its ledger row, and task text that contains the escalated stamp does not change it — verify with `python3 plugin/tests/run.py test_hooks -k EscalationFromLedger`
+- [ ] T-6529: the lane-start memo keeps HEAD from reftable and takes a lock across processes, and ahead.fresh refuses rows dated in the future — verify with `python3 plugin/tests/run.py test_lanes -k MemoKeepsHeadAndLocks`
+- [ ] T-6877: a drive round started by a Stop stops at once when the drive is paused, and the session candidate cache follows a tower's next step — verify with `python3 plugin/tests/run.py test_kalevala -k PausedRoundStops`
+- [ ] T-6980: the next_for cold run and the pane rebuild keep the reported costs within budget under the reported load — verify with `python3 plugin/tests/run.py test_watch -k ColdRunWithinBudget`
+- [ ] T-6984: _newest counts an edited tracked file even when it is marked assume-unchanged or skip-worktree — verify with `python3 plugin/tests/run.py test_lanes -k NewestCountsEditedTracked`
+- [ ] T-7000: the -k encodes-change check ignores comments and counts only test files — verify with `python3 plugin/tests/run.py test_lanes -k EncodesChangeTestFilesOnly`
+- [ ] T-7535: an unstored levelcache result is served the same JSON shape as a stored one, and a fresh process reads a stored result — verify with `python3 plugin/tests/run.py test_levelcache -k UnstoredSameShape`
+- [ ] T-7541: the CHANGELOG entry is a user-facing line, and the ops doc names the requested argv change — verify with `python3 plugin/tests/run.py test_docs -k ChangelogUserFacing`
+## Non-goals
+## Approach (options → choice → why)
+1. Four lanes by cluster: escalation (T-6147), lane memo (T-6529), Kalevala drive (T-6877), lane pilot and watch (T-6980, T-6984, T-7000, T-7535, T-7541). Fails if: the lane-pilot lane and the memo lane both edit lanes.py, so the second merge needs a resolver pass. Choice 1 (55%). 2. Two lanes: lane A takes the Kalevala drive and escalation (kalevala.py, models.py, hooks.py), lane B takes the lane and watch members (lanes.py, lanepilot.py, watch.py, core.py, levelcache.py, CHANGELOG). Fails if: the hooks.py escalation change and the lane-start memo both sit on the PreToolUse path, so a regression in one shows in both. Choice 2 (60%). 3. Fix the escalation and the Kalevala members only. Does less: the lane and watch findings recur on the next pilot accept. Likely outcome: five more findings on the next batch. 4. Reuse what exists: lanes._newest and the lane-start memo already take the stat and lock helpers in the tree; extend them. Likely outcome: the lock and clock fixes are small. Part of choice 2. 5. Do nothing: keep planned. Likely outcome: escalation cost leaks and the drive keeps starting rounds beside a paused drive. Choice 2 (60%).
+## Risks and rollback
+hooks.py and the Agent hook gate every model escalation: a ledger-based escalation that misses a row lets a task run on sonnet or opus at full cost, so the read must fail closed to the prompt-free default. kalevala.py's drive is a background round that spends model calls; a Stop-started round that ignores pause must stop at once when paused. lanes._newest feeds _returned_quiet, so a stat change alters when lanes count as returned. Rollback: git revert of each lane's merge commit; no state migration beyond the new ledger row kind.
+## Execution prompt
+## Steps
+1. [ ] Escalation: failing test in test_hooks; then the ledger row write in the escalation path and the Agent hook reads the row, with the prompt scan removed  <- CURRENT
+2. [ ] Kalevala: failing test in test_kalevala for a paused drive; then kalevala.py's Stop path checks the pause before the child launches, and the candidate cache is keyed on the next step
+3. [ ] Lane memo: failing test in test_lanes; then reftable's _lane_head fix and the memo lock in lanes.py; ahead.fresh refuses future rows in ahead.py
+4. [ ] Lane pilot and watch: failing tests in test_lanes, test_watch and test_levelcache; then lanes._newest, the -k check, core.next_for and watch.py's build lock, levelcache's memo
+5. [ ] Full gate and one fm-reviewer pass per lane at close
+## Resume here
+## Docs impact
+## Verification evidence
+## Log
+- 2026-11-29T23:25:32Z created
+## Follow-ups captured

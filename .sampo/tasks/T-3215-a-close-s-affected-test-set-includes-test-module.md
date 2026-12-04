@@ -8,7 +8,8 @@ scope: []
 depends_on: []
 source: discovered
 created: 2026-11-05T15:04:37Z
-updated: 2026-11-05T15:04:37Z
+updated: 2026-11-26T01:49:47Z
+batched_in: T-6628
 ---
 # A close's affected-test set includes test modules from lanes merged and reverted inside…
 ## Raw request
@@ -26,4 +27,5 @@ updated: 2026-11-05T15:04:37Z
 ## Verification evidence
 ## Log
 - 2026-11-05T15:04:37Z created
+- 2026-11-26T01:49:47Z batched into T-6628
 ## Follow-ups captured

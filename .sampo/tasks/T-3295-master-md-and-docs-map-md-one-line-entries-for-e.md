@@ -2,15 +2,14 @@
 id: T-3295
 type: FEATURE
 tier: M
-status: captured
+status: done
 priority: normal
 scope: []
 depends_on: []
 source: discovered
 created: 2026-11-06T02:54:38Z
-updated: 2026-11-06T02:54:38Z
-inferred_deps: [T-3288]
-inferred_why: T-3288: named in its request
+updated: 2026-11-28T05:53:50Z
+done_in: T-6632
 ---
 # MASTER.md and docs/map/*.md one-line entries for each new module block parallel lanes on…
 ## Raw request
@@ -28,4 +27,6 @@ inferred_why: T-3288: named in its request
 ## Verification evidence
 ## Log
 - 2026-11-06T02:54:38Z created
+- 2026-11-26T01:49:50Z batched into T-6632
+- 2026-11-28T05:53:50Z done in T-6632 (batch)
 ## Follow-ups captured

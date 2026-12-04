@@ -2,14 +2,15 @@
 id: T-3489
 type: FEATURE
 tier: S
-status: captured
+status: done
 priority: normal
 scope: []
 depends_on: []
 source: steer
 created: 2026-11-06T18:40:53Z
-updated: 2026-11-06T18:40:53Z
+updated: 2026-11-30T08:29:42Z
 steer_method_rate: 0.218
+done_in: T-6634
 ---
 # On every piece of work, decide for yourself which quality concerns apply, without…
 ## Raw request
@@ -39,4 +40,6 @@ steer_method_rate: 0.218
 ## Verification evidence
 ## Log
 - 2026-11-06T18:40:53Z created
+- 2026-11-26T01:49:52Z batched into T-6634
+- 2026-11-30T08:29:42Z done in T-6634 (batch)
 ## Follow-ups captured

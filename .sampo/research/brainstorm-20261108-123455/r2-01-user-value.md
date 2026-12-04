@@ -1,0 +1,3 @@
+# Brainstorm — lens: user value
+
+FAILED: no ideas in the required format: **Screenshot or recording as a bug report** — FEATURE — value 4 — effort M — risk low — category: intake  Why: Every intake idea so far takes text (s…

@@ -9,6 +9,7 @@ depends_on: []
 source: user
 created: 2026-10-09T14:30:18Z
 updated: 2026-10-09T14:30:40Z
+dropped_as: mistake
 ---
 # Proof and close-out cards (C071, value 3/5, effort S, risk low)
 ## Raw request

@@ -8,8 +8,9 @@ scope: []
 depends_on: []
 source: steer
 created: 2026-11-05T06:12:49Z
-updated: 2026-11-05T06:12:49Z
+updated: 2026-11-26T01:49:24Z
 steer_method_rate: 0.218
+batched_in: T-6598
 ---
 # Remove every cap on card counts in Sampo (per-run, per-deck, per-store, per-generation,…
 ## Raw request
@@ -36,4 +37,5 @@ steer_method_rate: 0.218
 ## Verification evidence
 ## Log
 - 2026-11-05T06:12:49Z created
+- 2026-11-26T01:49:24Z batched into T-6598
 ## Follow-ups captured

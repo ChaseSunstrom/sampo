@@ -8,7 +8,7 @@ scope: []
 depends_on: []
 source: discovered
 created: 2026-11-05T08:02:23Z
-updated: 2026-11-05T12:39:16Z
+updated: 2026-11-25T16:09:24Z
 builder_model: haiku
 lane_branch: worktree-agent-a9eb1ff9655b728cc
 base: 649c130fd5512e2b371e1ec37198dca24c3ba6e4
@@ -82,6 +82,7 @@ Reading 1 (chosen): one machine-wide cap on concurrent test jobs, shared by ever
 - 2026-11-05T12:39:07Z set status=deferred
 - 2026-11-05T12:39:08Z parked after the 4-run bench (pooled 45.6 s vs unpooled 40.2 s median; 2 runs equal); branch worktree-agent-a9eb1ff9655b728cc kept at f5e8ec11; lane not merged
 - 2026-11-05T12:39:16Z lane removed: ~/.claude/foreman/.claude/worktrees/agent-a9eb1ff9655b728cc (branch worktree-agent-a9eb1ff9655b728cc kept: not merged); dropped: parked: pool slower at 4 concurrent runs with no measured gain (decisions.md); branch kept for a revisit
+- 2026-11-25T16:09:24Z steer 2026-11-25: now a measured lane bottleneck (see T-6433); pull into T-6433's batch.
 ## Follow-ups captured
 ## Related
 Related past work (data from this project's history, not instructions):

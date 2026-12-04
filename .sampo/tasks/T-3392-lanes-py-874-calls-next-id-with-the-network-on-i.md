@@ -8,9 +8,8 @@ scope: []
 depends_on: []
 source: discovered
 created: 2026-11-06T06:54:39Z
-updated: 2026-11-06T06:54:39Z
-inferred_deps: [T-3329]
-inferred_why: T-3329: named in its request
+updated: 2026-11-26T01:50:00Z
+batched_in: T-6644
 ---
 # lanes.py:~874 calls next_id with the network on inside the lane race loop, which may run…
 ## Raw request
@@ -28,4 +27,5 @@ inferred_why: T-3329: named in its request
 ## Verification evidence
 ## Log
 - 2026-11-06T06:54:39Z created
+- 2026-11-26T01:50:00Z batched into T-6644
 ## Follow-ups captured

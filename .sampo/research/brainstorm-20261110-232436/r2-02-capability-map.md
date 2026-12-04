@@ -1,0 +1,3 @@
+# Brainstorm — lens: capability map
+
+FAILED: no ideas in the required format: **Name every capability a “foreman” must do, then list what Sampo lacks** (capability map) — value 4 — effort M — risk med — category: completenessWh…

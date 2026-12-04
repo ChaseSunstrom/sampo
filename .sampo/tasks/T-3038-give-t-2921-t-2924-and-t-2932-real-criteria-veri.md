@@ -9,8 +9,6 @@ depends_on: []
 source: followup
 created: 2026-11-04T23:52:32Z
 updated: 2026-11-04T23:52:32Z
-inferred_deps: [T-2921, T-2924, T-2932]
-inferred_why: T-2921: named in its request; T-2924: named in its request; T-2932: named in its request
 ---
 # Give T-2921, T-2924 and T-2932 real criteria, verify commands, dates and a booked…
 ## Raw request

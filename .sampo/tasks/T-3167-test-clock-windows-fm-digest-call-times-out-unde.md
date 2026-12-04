@@ -8,7 +8,8 @@ scope: []
 depends_on: []
 source: discovered
 created: 2026-11-05T06:42:17Z
-updated: 2026-11-05T06:42:17Z
+updated: 2026-11-26T01:49:39Z
+batched_in: T-6618
 ---
 # test_clock_windows' fm digest call times out under heavy parallel load (load 24-28 on 16…
 ## Raw request
@@ -26,4 +27,5 @@ updated: 2026-11-05T06:42:17Z
 ## Verification evidence
 ## Log
 - 2026-11-05T06:42:17Z created
+- 2026-11-26T01:49:39Z batched into T-6618
 ## Follow-ups captured

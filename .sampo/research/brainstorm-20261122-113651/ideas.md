@@ -1,0 +1,875 @@
+# Ideas by round (deduplicated titles; details in the lens files; "near T-…" names a finished task that shares most of an idea's words)
+Ideas: 536 distinct (the bullets under Round, Deepened and Cross-bred; the tallies below are counts, not ideas)
+
+## Round 1
+- Dry-merge every train before commit — near T-5077 (done): The guard holds a commit to trunk while a merge train's gat…
+- Gate affected dry-tree tests first — near T-3533 (done): sampo ship reuses the gates' pass when the pushed tree also…
+- Classify flake classes before blaming lanes — near T-4442 (done): FIX: the test runner blames a lane for classes a loaded hos…
+- Serve guard state from a brief index — near T-5875 (done): PreToolUse guard context (state stage) averages 1.4 s in 44…
+- Give lanes hermetic build targets — near T-4764 (done): The shared cargo target (T-4717) lets two lanes whose sourc…
+- Make plan-gate one-shot with schema validation
+- Generate accept audits from typed events
+- Make land restart-safe with a durable close queue — near T-5932 (done): Live land: express lanes lead the train but no longer train…
+- Resume killed builders from compact checkpoints — near T-4083 (done): Smith: fm code --deadline S: each turn says the time left, …
+- Lease hot files and generate conflict-safe shims
+- Pre-warm the next train before the current one ends
+- Meter wall-clock SLOs by stage and shed at risk
+- Apply each train as one atomic verified patch
+- Pre-flight the plan-gate so the first submission passes
+- Order the lead's context for a cache-hit prefix — near T-5613 (done): Every row in calls.jsonl carries where the call came from (…
+- Let a free local model draft the whole lane; Claude reviews only the diff
+- Route the five accept audits to local and collapse them to one verdict
+- Diet every tool result before it reaches a model — near T-4490 (done): sampo code keeps what the model read: a step's tool results…
+- Build the 10x proof rig: dual-run CC and Sampo on one task
+- Always retry one tier cheaper — near T-3855 (done): Category skills loaded at the moment they fit, not always: …
+- Enforce a per-turn cache-hit SLO — near T-0676 (done): Milestone: Features — Performance and cost
+- Pre-slice the builder's working set into the brief — near T-5020 (done): Fold ledger: sampo fold set/page/--json gives every inbox a…
+- Validate close fields deterministically before submission
+- Track rework-tokens, not just total tokens — near T-3699 (done): Sampo Code's terminal UI (sampo code tui) in the Board look…
+- Time-travel a finished run to show the dollars over-spent
+- Patch plan-gate refusals before they reach the lead — near T-4507 (done): sampo code answers the plan gate's Undo: line itself: casca…
+- Let the lead sign accept, not write audit prose
+- Emit an executable safe rewrite for every guard denial — near T-0185 (done): Guard block messages name one safe rewrite when the guard c…
+- Auto-resume parked lanes when their blocker clears
+- Generate flake verdicts by isolated replay
+- Refuse conflict-marker commits and merge hot files by AST rule
+- Run disk care as a policy daemon with receipts
+- Recover rebooted lanes from durable launch receipts — near T-3922 (done): T-3867 part 2: one call for the routines the session repeat…
+- Tag every lead chore turn with the missing command — near T-5605 (done): Every builder brief and non-builder subagent start names th…
+- Compile three repeated lead chores into tested commands
+- Make the lead a judge-only terminal for chores
+- Leave a handwork tombstone for every manual lead turn
+- Require a machine-checkable readiness receipt before any review
+- Scope reviewer context to the changed dependency closure — near T-0672 (done): Milestone: Features — Guard and safety
+- Turn the second review into a delta review over a fix ledger — near T-5605 (done): Every builder brief and non-builder subagent start names th…
+- Run deterministic pre-review reds before any model review — near T-0068 (done): Deterministic pre-audit script before any reviewer (tests a…
+- Publish a per-lane token receipt for builder, review, and land — near T-5839 (done): Lane stage times: built, reviewed, accepted, landed and clo…
+- Let reviewers emit minimal patch proposals, not only findings
+- Race review rounds against a frozen trunk snapshot
+- Inject top known fix-round failures into every builder brief — near T-4741 (done): CI failed on this branch: run 43748767742
+- Build a one-shot landing oracle before builder submit
+- Duel local-model reviewers and let Claude arbitrate only disagreement
+- Compile recurring review findings into executable builder constraints
+- Require builders to ship a counterexample test for risky changes — near T-2682 (done): with commits main lacks, the queue closed and the user's st…
+- Validate plan-gate fields with a schema before any model gate
+- Return a machine-applied fix patch with every refusal — near T-4758 (done): CI failed on this branch: run 43761008515
+- Generate close fields from lane evidence, not prose — near T-3922 (done): T-3867 part 2: one call for the routines the session repeat…
+- Give every lane an isolated test sandbox by default — near T-0465 (done): Lane isolation and host health (C017, value 3/5, effort S, …
+- Rehearse the merge train on a shadow clone before applying
+- Preflight the full lane contract before the first model edit
+- Give builders a no-ask pack mined from recent steers — near T-2912 (done): A local-model arm for the next-request prediction: the 27B …
+- Run a reviewer-shadow self-audit before sending to review — near T-3276 (done): Moon C-000717: 'sampo audit ahead ID' lists the objections …
+- Split hot-file tasks by co-change ownership at plan time
+- Compile user one-liners into complete lane specs
+- Gate releases on first-try replay with no history — near T-0697 (done): Milestone: Intelligence — Verification reasoning
+- Cache guard verdicts by command AST and tree hash
+- Refuse merges containing conflict markers or syntax-breaking debris
+- Classify class-wide reds as environment before blaming lanes — near T-4442 (done): FIX: the test runner blames a lane for classes a loaded hos…
+- Isolate every lane’s build and test cache — near T-5588 (done): Run the selected test classes, not whole modules, and keep …
+- Cap every test and tool process with resource ceilings
+- Run module-scoped shape canaries before every train — near T-5511 (done): PERF!: builders stop re-running the six repo-shape modules …
+- Bound advisory hook latency and allow safe skipping
+- Tie cache reaping to live free disk
+- Journal land closes and worktree leases for reboot replay
+- Parse command intent as an AST before guard decisions
+- Quarantine all test and tool output as untrusted data — near T-1394 (done): fm code fences untrusted text: repo listings and tool resul…
+- Track recovery time per breakage class
+- Run first-run and high-risk tools in a sacrificial canary clone
+- Put unattended Sampo work in its own resource domain
+- Treat user-session health as a live tripwire
+- Resume relaunched builders from a compact receipt — near T-0148 (done): Agent tool rows as Foreman rows; the resume prompt's compac…
+- Make lane isolation pluggable and keep it outside harness-sensitive paths — near T-4139 (done): FIX: worktree agents lose turns to the harness's isolation …
+- Adopt a harness-neutral task and apply contract
+- Detect repo verification and scope from zero config
+- Handle monorepo and nested-repo scoping automatically
+- Validate verify commands portably before task creation — near T-2340 (done): L plans race their design (Mission 5, #2): an L task under …
+- Abstract guard policy over a normalized event schema
+- Publish environment capability probes for every machine
+- Generate stack-specific checker cards from installed toolchains — near T-2371 (done): One find across every shelf (Mission 6, #5): fm which NEED …
+- Make non-git and read-only projects first-class — near T-3890 (done): Ward: a lane worktree's .git is a file, so a project under …
+- Build a portable repo-map cache keyed by commit and toolchain
+- Run a zero-config portability canary farm
+- Generate a harness shim for any agent CLI
+- Mine public repos for repo-agnostic failure patterns
+- Ship a model-tier router with a per-gate acceptance table
+- Add a hermetic-execution substrate for lanes
+- Provide a deterministic, replayable test runner contract — near T-1409 (done): fm code runners --check flags a configured model id the pro…
+- Add a cross-lane file-leasing / ownership protocol
+- Ship an event-sourced, durable ledger (append-only log) as the spine — near T-2244 (done): fm log EVENT appends any event name, so every gate that rea…
+- Add a first-class flake quarantine + retry-with-evidence policy
+- Provide a `sampo doctor` health surface with SLOs per subsystem — near T-2489 (done): Model layer surfaces: MCP decide tool, fm doctor backend he…
+- Add a per-call cost meter with a hard budget and load-shedder
+- Ship an idempotent two-phase apply with a content-hash precondition
+- Provide a reproducible, pinned toolchain per repo (lockfile + image)
+- Add a “no-lead” conformance + replay harness as a first-class test target
+- Provide a machine-profile / hardware capability registry
+- wild — A self-pricing card market where cards bid for chores
+- wild — A black-box “flight recorder” that replays any run byte-for-byte
+- wild — A “dogfood dogfood” loop: Sampo runs its own improvement backlog overnight
+- Run Sampo as a “compiled chore compiler” that emits a tiny DSL, then executes it deterministically
+- Reuse the user’s existing “sampo code” headless runner as the entire orchestration backend, and treat Claude Code as an optional front-end
+- Replace “reviewer rounds” with a single adversarial verifier model that emits a typed verdict and a patch
+- Do less: stop trying to make every lane parallel and instead serialize “hot” lanes on shared modules, parallelize only disjoint ones
+- Unconventional: use a “state token” as the only context, and make every agent (lead, builder, reviewer) read/write only that token plus a diff
+- Reuse the free JARVIS local models as a “cache layer” for all deterministic checks, so Claude is only called for judgment
+- Do less: stop re-queuing parked lanes and instead “age out” lanes that have been parked >2h, then re-baseline them fresh
+- Unconventional: make the “land” step a two-phase commit where the first phase is a shadow run on a clone, and the second phase is the real merge, with a 24h veto window
+- wild — Use a “chore market” where agents bid for chores using a token budget, and the cheapest bidder wins
+- wild — Make the pipeline itself a “self-hosting” system where the lead is replaced by a tiny state machine that reads the event bus and calls cards
+- wild — Use a “cost duelist” that runs two versions of the pipeline (current vs. proposed) on the same task and measures the difference
+- Cross-harness/model surface — near T-4344 (done): FIX: sampo doctor, sampo ship's record and the hook benchma…
+- User-words as command — near T-4577 (done): FIX: a one-time command became a standing veto keyed on one…
+- Blast radius / trust keys — near T-2336 (done): Blast radius reaches real plans (Mission 5, #2): T-2277's l…
+- Provenance / scratch
+- Guard every blast site against sentinel values
+- Register every trust key and prove it's Sampo-set — near T-5613 (done): Every row in calls.jsonl carries where the call came from (…
+- Run the full lifecycle under every harness, require identical verdicts
+- Run every stage on the local model and Claude, file the gaps — near T-2994 (done): UI cards at scale: a UI grid (component x platform x concer…
+- Intercept and grade the user's imperatives at UserPromptSubmit
+- Make the user's words the brake, not just the throttle
+- Tag every task by creator, quarantine probes — near T-1438 (done): fm code hardening nits from T-1432's review: no re-kill aft…
+- Guard the authoritative surfaces against probe-writes
+- Wild: draw the trust-boundary map as a live artifact
+- Wild: sentinel-injection chaos at every boundary
+- Wild: the stranger's-harness exam — near T-4344 (done): FIX: sampo doctor, sampo ship's record and the hook benchma…
+- Define "red" once and forbid re-deriving it
+- Ship a model-agnostic brief dialect — near T-4344 (done): FIX: sampo doctor, sampo ship's record and the hook benchma…
+- Split any module over 2000 lines as a standing background lane
+- Compile the test suite into millisecond invariants for the gate
+- Merge all pending lanes in a virtual tree before starting any — near T-3844 (done): sampo task prove in a lane made by sampo lane new reports '…
+- Treat the brief as source code and the pipeline as a compiler
+- Delete the command layer: the user's words are the task — near T-4577 (done): FIX: a one-time command became a standing veto keyed on one…
+- Replace the CLI with a notification
+- Key the evidence cache by structural equivalence, not tree hash
+- Build the immune system: every failure class gets a permanent antibody
+- Make the pipeline a DAG: back-edges are bugs, not features
+- Simulate the next 24 hours before any lane starts — near T-5876 (done): Lane pilot starts only at land end: 5 lanes parked at 09:23…
+- Score every module by fitness and let Sampo evolve the codebase
+- Show the metabolism: tokens in, code out, waste — near T-4704 (done): sampo cost shows where a session's context comes from: cach…
+- Digest the repo overnight into a 20k-token semantic model
+- Run the shadow: Sampo vs plain Claude Code on the same task — near T-3930 (done): Frontier-gap scoreboard: every local profile's distance fro…
+- Run a 10-minute birth protocol for every new repo — near T-0870 (done): fm demo: see Foreman work in a minute without model calls (…
+
+## Round 2
+- Run gates on a structural hash, not a full test suite — near T-3544 (done): Merge trains test only what changed: the gate runs the test…
+- Speculative warm-pool: keep 4 builder slots always hot, never cold-start
+- Pipeline overlap: start the next train's gate while the current train merges
+- Pre-compile the plan pack in one batched headless job before the builder starts
+- Hermetic per-lane build cache with mtime-free invalidation
+- Batch all ready accepts into one headless pass, not per-lane — near T-3294 (done): Batch spawn, headless: sampo run --parallel N is a rolling …
+- Type every spawn at the chokepoint with a model + maxTurns + token cap — near T-5837 (done): Agent PreToolUse spawn chokepoint: fill the model by update…
+- wild — Speculative whole-lane: launch the builder before the plan gate confirms
+- wild — "Gate on green shadow": run the gate on a shadow clone, land in <1 min if green
+- Cut the state-folder stat walk from 3,500 files to an indexed manifest
+- Pre-warm the next train's test dependencies while the current gate runs
+- wild — "Zero-poll" exception bus: the lead never polls, it is interrupted
+- wild — "One-key" launch: one command starts the entire pipeline with zero lead turns
+- Make "10x" a hard number with a worst-case bound, metered per task
+- Compile the five accept audits into one deterministic verdict script
+- Route builder launches through one card that writes the brief — near T-5765 (done): `sampo lane recover ID` refuses a lane the land parked for …
+- Turn the five recurring lead chores into tested commands
+- Make the lead a judge-only terminal; pipelines write the prose
+- wild — The lead only ever sees three exception classes, otherwise silence
+- wild — Charge every lead turn a live price on the Board
+- wild — A “lead-kill” drill: forbid the Opus lead’s tool calls and land a task
+- Run a "shadow reviewer" that pre-writes the fix patch from a frozen trunk snapshot
+- Gate review on a "delta diff" against the last accepted state, not the full lane
+- Pre-warm the next reviewer with a "cold-start pack" mined from the last 5 accepted lanes
+- Make the reviewer’s verdict a typed event, not prose, with a mandatory "confidence" field
+- Run a "reviewer shadow" on a frozen trunk snapshot to pre-compute the merge conflict
+- Run a "reviewer duel" where two local models compete to find the most critical flaw
+- Title: Pre-validate Plan Gates with a Local LLM Linter
+- Title: Guard AST Pre-compiler
+- Title: Speculative Review Patch
+- Title: Idempotent Lane Resumption — near T-5684 (done): Resume brief for recovered lanes: a recovered lane's brief …
+- Title: One-Shot Acceptance Criteria Generator
+- Title: Wild — The "First Try" Oracle — near T-0697 (done): Milestone: Intelligence — Verification reasoning
+- Title: Wild — Guard "Sandbox Preview"
+- Title: Wild — The "Zero-Turn" Reviewer
+- Title: Plan-Gate Schema Validation — near T-4282 (done): Sampo code gives up a whole local run on a plan FORM rule: …
+- Title: Cache-First Flakiness Detection
+- Title: Wild — The "Self-Healing" Brief
+- Title: Guard Policy Hot-Reload
+- Title: Wild — The "Parallel Verify" — near T-3310 (done): Moons: more and better ideas per hour: parallel generators …
+- Title: One-Shot Context Injection — near T-2667 (done): fm burden counts SessionStart context delivered as hook_suc…
+- Title: Wild — The "Chore Compiler"
+- Isolate every model tool run in a disposable clone with a hard resource and time ceiling
+- Refuse all merges and commits that contain conflict markers, unresolved TODOs, or known-bad syntax
+- Tie cache reaping and disk care to live free disk, not a fixed cap
+- Parse command intent as an AST before guard decisions, and return a machine-applied fix patch with every refusal
+- Wild — Give every user-session health metric a live tripwire that pauses heavy work before it breaks the session
+- Wild — A "blackstart" protocol that recovers the entire pipeline from zero, with no human intervention
+- Ship a zero-config "bootstrap probe" that auto-discovers stack, verify, and guard policy for any repo
+- Make the guard policy a pluggable "confined runner" contract, not a hard-coded Claude Code hook
+- Abstract the "lane" from git worktrees to a generic "isolated context" substrate — near T-4139 (done): FIX: worktree agents lose turns to the harness's isolation …
+- Compile the "brief" into a portable, harness-agnostic task contract
+- Expose Sampo as a "task engine" API, not just a CLI — near T-3347 (done): Agent adapters follow the field: Gemini CLI marked for Code…
+- Auto-detect and respect monorepo/nested-repo boundaries
+- Make "verify" commands portable and sandboxed by default
+- wild — "Repo DNA" fingerprint: auto-generate a project identity for guard and cache keys
+- wild — "Harness shim" generator: auto-create the minimal glue for any agent CLI
+- wild — "Portable test contract": a minimal test runner protocol that any language can implement
+- Handle non-git, read-only, and remote-only projects — near T-4663 (done): FIX: T-4188 review findings in concerns.py (reviewer pass 2…
+- Make the "guard" a first-class, inspectable, and overridable policy
+- wild — "Sampo as a CI service": a headless daemon that runs Sampo lanes as CI jobs
+- Prove 10x with a shadow benchmark — near T-2894 (done): Model bench part 2: every held-out closed task's raw reques…
+- Per-stage cost ledger with live burn dashboard
+- Token-budget-aware scheduler with per-lane caps
+- First-try rate as a first-class metric — near T-3484 (done): T-3483 part 1: sampo exam loop: each round runs the smith a…
+- Recovery SLO and drill — near T-2362 (done): #9 exam kind lanes: a stop-and-recover drill with a stub bu…
+- Per-lane resource domain isolation — near T-0465 (done): Lane isolation and host health (C017, value 3/5, effort S, …
+- Idle-time work orchestrator — near T-0730 (done): Idle-time pre-plans: fm night reads the plan of a queued L …
+- Per-repo verification scope detection — near T-4377 (done): FIX: sampo focus refuses a plan whose verify deletes a smal…
+- wild — Cost duelist: run two pipeline versions on the same task
+- wild — Ambient "cost lamp" in the statusline
+- Replace the 5 prose accept-audits with one typed verdict + machine patch
+- Pre-flight the plan-gate locally before any model gate — near T-4388 (done): FEATURE: sampo code's pre-close look (T-4295) finds no gap …
+- AST-parsed guard verdict, not regex over raw command
+- Do less: age-out and re-baseline parked lanes instead of re-queuing
+- Reuse the free JARVIS local models as the whole deterministic-check cache layer
+- Unconventional: the "state token" as the only shared context — near T-3659 (done): Live view Board: the reference board look (numbered neon pa…
+- Two-phase land: shadow clone run, then real merge, with 24h veto
+- Serialize hot lanes on shared modules, parallelize only disjoint ones
+- Prove every “safety” invariant with a standing negative test the user can run in one command — near T-2387 (done): Data proof (Mission 7, #10): fm prove --data runs a data co…
+- Treat “no one had to file it” as the acceptance bar for a fix, not “it works”
+- Build a silent-failure canary: a probe lane that is *supposed* to be refused, parked, and red — and fails CI if it succeeds
+- Audit the trust-boundary map as a live artifact, regenerated on every harness or model change
+- Make the state folder and ledgers growth-bounded *and* secret-scanned *and* taint-tracked, with a single doctor line
+- Give every applying action a pre-apply dry-run that is *cheap and always on*, not a “two-phase commit” the user opts into
+- Wire the user’s own words to a *self-filing* trigger, not just a budget setter
+- Make the lead’s most expensive chore *measured* before any optimization targets it
+- Define “red” and “done” in one file, and lint every re-derivation as a build error
+- wild — A “stranger’s harness” exam: run the full lifecycle on a harness and model Sampo has never touched
+- wild — A “silent-bomb” detector: instrument every kill, apply, and write to log its *intended* blast radius, and alarm on drift
+- wild — A “no-silent-failure” SLO: the system must emit a `why` for every wait, refusal, and red *before* the user can ask for it
+- wild — A “dogfood-dogfood” loop: Sampo runs its own *negative* backlog overnight — the tasks it would have filed for its own bugs
+- Kill the Lead: Sampo as a Deterministic State Machine — near T-2869 (done): Moonscale part 2: the funnel over candidates, cheapest firs…
+- Compile Every Chore into a Card Chain — near T-4837 (done): T-3157 part 3: calling cards with a model step and cards ch…
+- Tree-Hash Evidence Cache as the Single Source of Truth
+- Cost as a Spendable Budget with Card Dividend
+- Crash-Resumable Blackstart: Durable Ledger as the Spine
+
+## Round 3
+- Index the state folder; kill the 3,500-file stat walk
+- Overlap gate and next-train pre-warm
+- One deterministic accept verdict, not five audit texts
+- Reboot-safe close: journal closes + worktree leases, replay on start
+- Bound advisory hooks; let safe ones skip under load
+- Idle-time lane filling: schedule parked/resumable lanes into gate and review waits
+- wild — Speculative whole-lane with two-phase shadow-merge
+- wild — "Gate on green shadow": skip the full gate when the shadow clone is green
+- wild — "Birth protocol": warm a new repo/first lane in ~10 min, no cold-start tax
+- Instrument the token ledger before you optimize — near T-1323 (done): A 'stop asking me / don't ask before X' instruction is perm…
+- Cache the plan pack by tree-hash; build once, reuse across lanes — near T-4764 (done): The shared cargo target (T-4717) lets two lanes whose sourc…
+- Route the 92 cards through the local model by default — near T-4838 (done): T-3157 part 4: the calling-card authoring loop: card reques…
+- Track rework-tokens as a first-class cost, not total
+- Diet the hook state walk: index 3,500 brief files, not stat them
+- wild — The "first-try" oracle: predict the fix-round before the builder submits
+- wild — The cost duelist runs on the user’s own last run — near T-1079 (done): Unexplained spend alarm: spend with no Foreman task or turn…
+- wild — The "boring" worst-case bound: a per-run cost ceiling that halts, not stalls
+- Make user imperatives no-command by default — near T-1276 (done): fm output: measure it right (fm-only commands), then trim t…
+- Prefill plan-gate evidence before the model gate — near T-4507 (done): sampo code answers the plan gate's Undo: line itself: casca…
+- Reduce accept to an exception sheet
+- Autopromote repeated lead hand turns — near T-5612 (done): `sampo backtest --card NAME` accepts a calling card and cou…
+- Batch parked lanes by causal class — near T-5806 (done): A live train whose merged batch adds a new repo-shape red s…
+- Sign flake verdicts to suppress lane blame
+- Reserve disk before lane launch
+- Promote guard workarounds into scoped exceptions
+- Blackstart builders from checkpoint deltas
+- Adjudicate only reviewer disagreements
+- Give every hand turn a replayable autopsy
+- Run a Lead Hand Court nightly — near T-4209 (done): FIX: every builder lane this night landed 'left for a hand …
+- Charge a visible handwork tax
+- Mine the last 100 lead turns into a conformance suite
+- Distill Claude findings into local reviewer rules — near T-2994 (done): UI cards at scale: a UI grid (component x platform x concer…
+- Give builders a self-review contract reviewers must dispute — near T-1147 (done): Builders self-review before they report: the builder contra…
+- Gate Claude review on calibrated local confidence — near T-2344 (done): #2 and #8 on every surface (Mission 5): fm code's planner w…
+- Run security review as a parallel verdict lane
+- Run post-land review rounds as paid-down debt
+- Shrink reviewer context with module trust decay
+- Feed reviewers AST-diff summaries instead of raw files
+- Generate a local-model question set before model review — near T-4185 (done): STEER 2026-11-10 (verbatim): 'and its not just those things…
+- Predict builder fix diffs and cache the next review — near T-0683 (done): Milestone: Intelligence — Agent types and roles
+- Require builders to emit minimal patch output
+- Retire low-yield review lenses automatically — near T-0689 (done): Milestone: Intelligence — Learning from outcomes
+- Cap each review finding with a token envelope — near T-2501 (done): Generation cross-cutting review: after the Mission critique…
+- Immune every gate: turn each rejection into a standing pre-check
+- Make every gate a linter the actor loops on before submit
+- Verify the trunk is a green starting line before any lane launches
+- Fix the headless first-edit: golden-path conformance for the apply path
+- Hand the plan author a filled template from the last accepted plan
+- Ship the diff plus a machine-checkable witness per criterion
+- Meter rework-tokens, not just total-tokens, per lane
+- Generate close fields from typed lane events so a typo is impossible
+- Guard returns the exact corrected command on every denial — near T-4921 (done): Guard: _mask_fm_read returns a command unmasked when its te…
+- Skip the second review when the fix re-verifies green — near T-0705 (done): Frontier 05 — Ambient verification and test intelligence
+- Hide the submit action until the pre-check is green
+- Return the user's ask with its own proof inline — near T-1609 (done): Site hero poster: build.py draws the proof chain from site/…
+- Auto-resume parked lanes from a compact checkpoint, no re-read — near T-3994 (done): FIX: a lane fixed while its train ran stays parked forever:…
+- Pay out a rework dividend: immortalized rejections fund local runs
+- Detect the "and again" re-ask and return the existing receipt
+- Protect the user session as an OS-level cgroup target
+- Run a user-session canary as a first-class protected target
+- Journal every lane edit as a durable patch before it can die
+- Cap red blast radius before it parks the fleet
+- Detect shared build caches and auto-inject lane isolation
+- Test guard command grammar against shell edge cases
+- Fail guard state to the last verified snapshot — near T-2988 (done): A criterion's verify that names a state/ path relative to t…
+- Auto-shed disk pressure without dropping close state
+- Tombstone every dead lane with a recoverable diff and next step
+- Shield the session while the user is working — near T-5562 (done): Every session's Claude subagents follow the weekly usage ho…
+- Run a standing chaos fuse that breaks Sampo, not the session
+- Jail every test, tool, and card in the OS-native sandbox
+- Auto-detect a per-harness sensitivity and capability map at cold-start
+- Model build-artifact isolation as an auto-detected per-repo map
+- Model the verify graph as a DAG, not a single command string
+- Make cross-harness state compatibility a hard tested requirement
+- Define the zero-config degradation path for repos Sampo cannot detect
+- Auto-detect file ownership and conflict potential from arbitrary repo structure
+- Normalise the harness event model through per-harness adapters — near T-3747 (done): sampo bench tbench: run Terminal-Bench 2 tasks through Samp…
+- Wild: let the repo generate its own conformance test suite
+- Wild: run one task in multiple harnesses simultaneously and merge the best result
+- Wild: ship `sampo foreign --repo URL --harness NAME` as a first-class command
+- Combine sensitivity, artifact, verify, and structure into one cold-start compatibility matrix
+- Make the guard parse the harness's shell semantics before deciding
+- Make the foreign-repo conformance report the gate for the "10× cheaper" claim
+- Give the pipeline a typed natural-language action grammar
+- Make the pipeline a durable, replayable workflow engine
+- Ship a cross-machine content-addressed build/test cache
+- Build a standing per-task-kind eval that gates every pipeline change — near T-3219 (done): The standing core yes passes self-change gate holds made on…
+- Maintain a cross-lane impact/dependency graph as a service
+- Instrument every turn as a queryable cost/token trace — near T-4816 (done): PERF: builders run tests in the foreground and never end a …
+- Run a persistent, cross-machine prompt-prefix cache with a warm daemon
+- Add an adaptive cost guardian that detects burn-rate anomalies
+- Federate the whole fleet: machine registry, shared cards+evidence, one global budget pool
+- Give cards and rubrics canary rollout, A/B, and auto-rollback
+- wild — Turn every chore into a live self-pricing auction
+- wild — Make Sampo a self-hosting organism that engineers its own defaults
+- wild — Make the phone/voice the primary control surface
+- Adopt a patch-only builder contract for all model edits
+- Move enforcement from per-tool hooks to project-native pre-commit and gate runners
+- Make git trailers, refs, and notes the durable close ledger
+- Run lanes in harness-neutral roots outside the repo
+- Use tool-native cache lockfiles instead of Sampo-owned disk caps
+- Use `git merge-tree` and temporary candidate refs as the pre-land oracle
+- Treat the user’s next sentence as the mission compiler
+- Run a local “policy compiler” that rewrites risky commands into safe equivalents
+- Use content-addressed receipts to skip rework across lanes
+- Make every stage a bounded job with a typed failure word
+- Use local models as syntax and schema compilers, not as reviewers — near T-4837 (done): T-3157 part 3: calling cards with a model step and cards ch…
+- Run one “owner lane” for each hot module with serialized patch application
+- Turn every guard denial into a self-healing fix task
+- Use a “no-lead” shadow run as the release gate — near T-2488 (done): The first uses in shadow mode: intake type and tier, fm fin…
+- Contain every Sampo process in a disposable cgroup before mutation
+- Make natural-language grants signed, scoped, and revocable
+- Prove durable artifacts carry origin receipts
+- Classify every prompt at intake as user, probe, or model — near T-2894 (done): Model bench part 2: every held-out closed task's raw reques…
+- Preflight every mutating verb with sentinel targets
+- Make the project profile an executable allowlist for all harnesses
+- Compute every Board and land count from the ledger
+- Give tests a global-state tripwire for flags and caches
+- Journal close before land can restart or apply — near T-5873 (done): Land restarts drop their queued closes: since 07:00 one clo…
+- Predict lane disk pressure before launch
+- Conform every harness to a capability manifest before exposing tools
+- Mine repeated user-shell work, not only Sampo transcripts — near T-3921 (done): T-3867 part 1: sampo repeats --sequences mines multi-call r…
+- wild — File a synthetic canary ask every session
+- wild — Mint temporary policy coins from the user's words
+- wild — Let a local model shadow every Claude chore with a typed failure receipt
+
+## Round 4
+- Make ask-to-builder a 60-second first byte — near T-5368 (done): PERF: a land's closes take seconds, not up to 50 minutes ea…
+- Compute plan-time conflict risk before any builder starts — near T-0675 (done): Milestone: Features — Orchestration, lanes and fleets
+- Serve merge status from a continuously rebased virtual trunk
+- Ship proof-carrying lanes that let land re-run only invalidated evidence
+- Stream review findings to builders before they return — near T-3949 (done): Reply tripwire reader: a Haiku pass over builder and review…
+- Land on green shadow when proof and virtual trunk agree
+- Decouple close and worktree reclamation from the land transaction — near T-5873 (done): Land restarts drop their queued closes: since 07:00 one clo…
+- Auto-isolate class-wide reds as environment faults
+- Precompute guard verdicts for known command ASTs — near T-0189 (done): fm replay: the guard replayed on the real commands of recen…
+- Make reboot a no-op with a persistent supervisor
+- Start speculative builders on draft plans with two-phase apply
+- Run a zero-command day from one keystroke — near T-0704 (done): Frontier 04 — Zero-call bookkeeping and session lifecycle
+- Strip normal-ops tooling from the Opus lead profile
+- Turn plan-gate retries into a pre-filled evidence contract — near T-0680 (done): Milestone: Features — Self-improvement and learning
+- Make clean accepts audit-free with standing exception checks
+- Issue scoped guard exception tokens instead of lead workaround scripts
+- Give parked lanes machine-evaluable wake conditions
+- Run a process supervisor that owns builder relaunch after reboot
+- Add a local lead interpreter that returns typed decisions before Opus sees raw state
+- Gate review rounds on a typed fix ledger, not lead hand relaunch
+- Charge a visible hand-turn tax and auto-file an antibody for every manual chore
+- Run the lead in court mode: it can only approve, veto, or escalate
+- Prosecute manual labor after every run
+- Start each lead run with a hands-off budget that revokes tools when spent
+- Batch review by finding class across lanes — near T-5806 (done): A live train whose merged batch adds a new repo-shape red s…
+- Make each review round a discount contract — near T-3265 (done): T-3082 review fixes: night's Kalevala rounds get a wall-clo…
+- Put a finding-cost map in builder briefs
+- Review criterion contracts instead of whole diffs
+- Issue per-lane review discount certificates
+- Weight reviewer lenses by measured calibration — near T-5843 (done): sampo measure review-cost sums review tokens per day and th…
+- Deduplicate review findings by signature — near T-4663 (done): FIX: T-4188 review findings in concerns.py (reviewer pass 2…
+- Checkpoint timed-out review rounds — near T-3265 (done): T-3082 review fixes: night's Kalevala rounds get a wall-clo…
+- Run a review auction for the next round — near T-3688 (done): Local models, next round (T-2878): Smith routes 'Check…' fi…
+- Collapse multi-round reviews into one receipt — near T-1547 (done): Round 3 (T-1520): Receipts and review: a replayable process…
+- Run a shadow review lottery — near T-0233 (done): Shadow plan review — an L task's plan gets an independent c…
+- Forbid reviewer follow-up questions — near T-5842 (done): audit run follows the depth map and records each lens's rev…
+- Convert every second model round into a precheck — near T-1546 (done): Round 3 (T-1520): fm code app visual extras: a photo booth …
+- Lock edit intent at AST nodes before builders start
+- Give class-wide reds zero blame until proven
+- Require security evidence before review, not after — near T-4686 (done): SECURITY: guard interpreter scan leftovers after T-4673 (fo…
+- Turn guard false-denials into grammar vaccines
+- Execute user asks with safe defaults, not commands — near T-4118 (done): FEATURE!: detectors act and escalate instead of printing: e…
+- Budget round trips, not just tokens — near T-4210 (done): FIX: sampo code dies when a local model spends its whole ou…
+- Publish self-documenting first-try runbooks
+- Warm first-try prechecks during idle, not after submit
+- Wild: make builders defend against the user’s past corrections — near T-4181 (done): A standing steer meter read by a local model (part 1 of T-4…
+- Wild: add a first-try-only mode that parks, not retries
+- Wild: make asking a bug in ask-free autopilot
+- Isolate every tool in a PID namespace — near T-4826 (done): fm-builder and fm-reproducer: pass the Bash tool's timeout …
+- Protect the user session with an activity-aware QoS slice
+- Require a blast-radius manifest for every test and tool
+- Seal every failure into a one-command recovery packet
+- Reap Sampo orphans before they hold user resources
+- Keep a cache ownership ledger — near T-5588 (done): Run the selected test classes, not whole modules, and keep …
+- Diff and revert env/config changes outside the job
+- Issue session-immunity certificates for unattended tools
+- Reserve GPU and interactive I/O for the user
+- Run high-risk tools in a sacrificial session ghost
+- Treat the user session as a paid tenant with a visible SLA
+- Add a time-machine panic key for safe resource state
+- Probe any repo into a signed contract with a visible capability manifest
+- Make lanes VCS-agnostic; git worktrees are just one backend — near T-4707 (done): A stale index.lock in a lane's own git folder (.git/worktre…
+- Gate only the affected scope in monorepos and polyglots
+- Treat every harness as a capability table, not special cases
+- Make verify commands typed data, validated at creation — near T-2786 (done): fm task ac ID edit N --text reads a verify command typed in…
+- Ship the OS matrix: dialect-neutral commands and a sandbox abstraction
+- Run a standing generality exam as a release gate — near T-4388 (done): FEATURE: sampo code's pre-close look (T-4295) finds no gap …
+- Wrap ecosystem-native tools as data, not code
+- Support remote-only and read-only repos via ephemeral container lanes
+- Treat "green" as relative to the project's own baseline
+- Make Sampo protocol-first: contract, receipt, verify, ledger are the core; the plugin is optional scaffolding
+- Graduate cards across repos with a hard genericity lint
+- wild — Run a monthly stranger-machine drill
+- wild — Self-enrolling conformance: the repo's own history writes its exam
+- Add provider-agnostic repository integrations
+- Publish OpenTelemetry spans for every run
+- Compile one policy manifest into hooks, budgets, models, and sandboxes
+- Add cross-repo campaign planning with merge-order receipts
+- Add signed approvals, SLA timers, and delegation
+- Generate docs and runbooks from cards, steers, profiles, and receipts
+- Add a `sampo dev` debug harness
+- Ship release-quality gates for coverage, dependencies, licenses, and performance
+- Add secret and PII lifecycle controls — near T-0680 (done): Milestone: Features — Self-improvement and learning
+- Add a dead-letter queue and event replay API
+- Build a live mission console with panes, search, and forkable replays
+- Add voice, phone, and watch command surfaces
+- Ship a self-generated demo repo and golden task suite
+- Run command-shaped asks directly — near T-1700 (done): foreman:ui-design skill: one job-shaped entry to distinctiv…
+- Use a path-remapped scratch workspace for every lane
+- Replace command-string guards with capability sandboxes — near T-0589 (done): Guard: a heredoc or here-string a shell reads as its script…
+- Make structural edits codemod-first
+- Run documentation as executable policy
+- Run a falsification-first gate for changed lines — near T-5935 (done): Slim the live front gate: the hook timing bench runs only w…
+- Use build-system-native caches and locks — near T-4906 (done): SECURITY: the Ward's interpreter check names Sampo writers …
+- Escalate by calibration, not fixed model tier — near T-2739 (done): fm code starts a run on the --escalate model when its own c…
+- Treat any agent CLI as a backend — near T-3347 (done): Agent adapters follow the field: Gemini CLI marked for Code…
+- Simulate the next run as a no-op market (wild)
+- Reduce repeated closed tasks to replay commands (wild)
+- Make done a machine certificate (wild)
+- Record activation receipts for every shipped surface
+- Enforce a per-run actor graph
+- Bind task IDs to origin-actor-grant hashes
+- Maintain a trust inventory of action-generating inputs
+- Make local-model roles earn capability tokens — near T-4210 (done): FIX: sampo code dies when a local model spends its whole ou…
+- Gate new surfaces on missed-ask class coverage — near T-3488 (done): T-3483 part 5: misses become card requests: each failed loc…
+- Run cold-start blind-spot probes on every new repo
+- Store a policy question for every new user ask — near T-3036 (done): Store the user's LLM_API_KEY where every session finds it: …
+- Issue a trust passport for every run
+- Run ghost-actor audits nightly — near T-5376 (done): Model bench night rerun calls only local or own model endpo…
+- Hold a blind-spot canary day — near T-2241 (done): fm find blind spots: a closed FIX whose lines no finder fla…
+- Batch all hook state notes into one local inference pass
+- Route every paid model call through a local data-minimization vault
+- Review as isolated jurors, not transcript readers
+- Compile acceptance from the repo’s past accepted lanes — near T-4947 (done): PERF: sampo lane accept's repo-shape stage (train._shape_st…
+- Distill every landed lane into a parametric capability, not just a card
+- Let a local proof-search planner run before any Claude call
+- Keep a value ledger from user ask to landed outcome — near T-0616 (done): Outcome ledger (I076, value 4/5, effort M, risk low)
+- Pay local adversaries to break every acceptance claim
+- Plan across the whole estate as one mission graph — near T-2336 (done): Blast radius reaches real plans (Mission 5, #2): T-2277's l…
+- Make docs a live conformance suite — near T-5791 (done): Live landing's behind verify stops silently: 133 merge reco…
+- Anchor every model claim to a local witness chain — near T-4837 (done): T-3157 part 3: calling cards with a model step and cards ch…
+- Run the next 24h as a local shadow estate before paid calls
+- Give Sampo a scoped self-improvement mandate under invariants
+
+## Deepened: one-shot
+- Make every lane start from a machine-checked contract — near T-5876 (done): Lane pilot starts only at land end: 5 lanes parked at 09:23…
+- Run review, fix, accept and close off one typed event log
+- Score plans against the gate's refusal classes before any model sees them
+- Give every lane a hard rework budget the scheduler enforces
+- Make the second stage a local model that returns a patch, not a complaint list — near T-4206 (done): FIX: sampo code's explore budget is dodged through run: on …
+- Route each gate to the cheapest model that passes its bar — near T-2353 (done): The router picks the cheapest model that holds: probing dow…
+- Land any new ask as a replay before spending a model token — near T-4210 (done): FIX: sampo code dies when a local model spends its whole ou…
+- Have the guard hand back the corrected command and pre-rewrite future ones
+- Make reboot restore lanes and the land with no lead relaunch — near T-5932 (done): Live land: express lanes lead the train but no longer train…
+- Blame a lane only for reds in a single generated red ledger
+- Ship one number: the per-lane one-shot score — near T-3500 (done): Sampo lands its own lanes: the builder's return records the…
+- Execute any user ask with safe defaults instead of asking for a command
+- Generate the builder brief as one function of the whole state — near T-3711 (done): Forward fix T-3603: ran_tests treats a class's old-format r…
+- Turn the lead's five recurring chores into cards it calls with one token — near T-5608 (done): `sampo card help NAME` prints the card's call line from its…
+
+## Deepened: cost
+- Bind every brief to a token contract before launch — near T-0708 (done): Frontier 08 — Orchestrator control plane
+- Replace prose reports with a typed cost event bus
+- Cap model-bound results at addressable hunks
+- Make one-shot the default with typed confidence — near T-4837 (done): T-3157 part 3: calling cards with a model step and cards ch…
+- Certify which gates local models can pass per stack
+- Auto-factory cards from repeated high-cost chores
+- Charge rework tokens to causes
+- Make guard verdicts a hot cache — near T-3195 (done): Tests never reuse or sign the self-change gate's base cache…
+- Share one train-context fingerprint across lanes — near T-3593 (done): PERFORMANCE tests at the 10% target: run only the tests a c…
+- Preflight predicted cost with a local model — near T-2912 (done): A local-model arm for the next-request prediction: the 27B …
+- Self-compress canonical context with proof
+- Zero-lead chore loop — near T-5769 (done): Context keeper for the lead. When the lead session sits idl…
+- Token fossil replay for expensive runs — near T-2753 (done): The site takes Sampo's design system (T-2742 step 7a): styl…
+
+## Deepened: reliability
+- Blackstart every process from the durable ledger — near T-0051 (done): Measure how often each injected Next procedure is ignored (…
+- Define one Red record for every gate and close — near T-5557 (done): A fully joined test run's record reads red: run.py:3560 ok …
+- Make lanes hermetic by default — near T-3730 (done): The live Board shows every Sampo project and session at onc…
+- Quarantine flakes with evidence before blaming lanes
+- Age out parked lanes into re-baselined patches
+- Gate all applies through content-hash leases — near T-4344 (done): FIX: sampo doctor, sampo ship's record and the hook benchma…
+- Cut hook state scans to incremental indexes
+- Route every failed chore into a replayable dead letter
+- Add a no-lead conformance harness
+- Guard every kill site with ownership checks — near T-3342 (done): Mirror folder .foreman/ becomes .sampo/: one constant (core…
+- Bisect trunk reds by changed-file graph
+- Run a weekly Chaos Day with auto-recovery SLOs
+- Adopt numeric reliability SLOs with auto-shed
+
+## Cross-bred
+- Dry-merge, gate, and atomically land every train — near T-3119 (done): Merge trains: land several green lanes with one self-change…
+- Collapse accept audits into one local typed verdict
+- Draft lanes locally and review only the diff — near T-4662 (done): Foresight part A (T-4185): sampo ahead writes checked predi…
+- Time-travel rework spend with cheaper retries
+
+## New ideas per lens
+- performance: wall clock from request to landed: 47
+- cost and token economy: 10x cheaper than plain Claude Code: 21
+- lead session turns: what the Opus lead still does by hand: 45
+- builders and reviewers: tokens per landed lane, more review rounds without more time: 41
+- one-shot: first try right, fewer round trips: 55
+- breakage prevention and fast recovery: a test or tool can never take down the user session: 45
+- generality: any repo, any project, any harness: 53
+- capability map: 51
+- approaches: 45
+- blind spots: 56
+- bold bets: 33
+
+## Coverage (ideas per category)
+- one-shot 39
+- cost 18
+- reliability 15
+- generality 13
+- wild 12
+- safety 12
+- lead-chore 8
+- review/one-shot 7
+- recovery 6
+- harness 5
+- planning 5
+- guard 5
+- review 5
+- hook latency 4
+- plan gate 4
+- fast recovery 4
+- portability 4
+- performance 4
+- capability 4
+- control 4
+- autonomy 4
+- token-economy 3
+- breakage prevention 3
+- review/cost 3
+- observability 3
+- context 3
+- review/speed 3
+- resilience 3
+- testing 3
+- integration 3
+- session safety 3
+- trust 3
+- docs 3
+- one-shot cost 3
+- gate speed 2
+- flake triage 2
+- land reliability 2
+- crash recovery 2
+- hot files 2
+- reboot recovery 2
+- cost observability 2
+- self-improvement 2
+- preflight 2
+- merge safety 2
+- architecture 2
+- disk 2
+- isolation 2
+- scoping 2
+- validation 2
+- breakage 2
+- speed 2
+- cards 2
+- routing 2
+- ux 2
+- flake prevention 2
+- intake 2
+- local 2
+- speculation 2
+- release 2
+- privacy 2
+- provenance 2
+- merge gate 1
+- build cache 1
+- accept chore 1
+- idle prefetch 1
+- slo control 1
+- atomic land 1
+- accept ceremony 1
+- guard denial 1
+- lane recovery 1
+- conflict merge 1
+- disk care 1
+- lead telemetry 1
+- lead automation 1
+- lead ui 1
+- builder hygiene 1
+- review tokens 1
+- review convergence 1
+- parallel review 1
+- speculative review 1
+- refusal patch 1
+- close fields 1
+- review/reliability 1
+- merge rehearsal 1
+- no-ask pack 1
+- reviewer shadow 1
+- prompt compiler 1
+- first-try replay 1
+- flake attribution 1
+- hermetic builds 1
+- resource safety 1
+- shape safety 1
+- hook resilience 1
+- disk pressure 1
+- parser safety 1
+- injection fence 1
+- recovery slo 1
+- canary containment 1
+- session shield 1
+- session guard 1
+- repo detection 1
+- correctness 1
+- environment 1
+- concurrency 1
+- reuse 1
+- token economy 1
+- hygiene 1
+- self-maintenance 1
+- gate-architecture 1
+- conflict-prediction 1
+- task-architecture 1
+- interface 1
+- interaction-model 1
+- evidence 1
+- simulation 1
+- evolution 1
+- proof 1
+- onboarding 1
+- wild-budget 1
+- review/tokens 1
+- prediction 1
+- verification 1
+- chore 1
+- containment 1
+- apply-safety 1
+- merge-gate 1
+- cache 1
+- session-safety 1
+- lead-efficiency 1
+- contract 1
+- cost control 1
+- one-shot measurement 1
+- stability 1
+- developer experience 1
+- throughput 1
+- cost optimization 1
+- optimization 1
+- delight 1
+- cost/one-shot 1
+- security 1
+- one-shot/simplicity 1
+- speed/conflict 1
+- cost/proof 1
+- one-shot/no-lead 1
+- delight/simplicity 1
+- meta 1
+- simplicity 1
+- measurement 1
+- accept-path 1
+- feedback 1
+- hooks 1
+- wild-one-shot 1
+- wild-proof 1
+- wild-resilience 1
+- wild-bound 1
+- user-words 1
+- plan-gate 1
+- accept 1
+- lead-turns 1
+- parking 1
+- flake 1
+- regression 1
+- review learning 1
+- builder self-review 1
+- confidence gating 1
+- security review 1
+- review debt 1
+- module trust 1
+- ast diff 1
+- question review 1
+- predicted review 1
+- patch tokens 1
+- lens ledger 1
+- finding budget 1
+- red recovery 1
+- guard safety 1
+- disk recovery 1
+- chaos recovery 1
+- portable isolation 1
+- guard latency 1
+- zero command 1
+- guard false refusals 1
+- token savings 1
+- conflict parking 1
+- denial loop 1
+- zero touch 1
+- reporting 1
+- test health 1
+- durability 1
+- resources 1
+- discovery 1
+- demand 1
+- conflict prevention 1
+- conflict speed 1
+- gate skipping 1
+- flake speed 1
+- zero-touch 1
+- lead controls 1
+- acceptance 1
+- guard friction 1
+- parked lanes 1
+- lead context 1
+- lead control 1
+- accountability 1
+- lead discipline 1
+- review batching 1
+- review economics 1
+- builder cost 1
+- review scope 1
+- review evidence 1
+- lens calibration 1
+- finding dedupe 1
+- round continuity 1
+- review auction 1
+- review collapse 1
+- review lottery 1
+- process isolation 1
+- session qos 1
+- test contract 1
+- process hygiene 1
+- cache isolation 1
+- environment safety 1
+- safety proof 1
+- device qos 1
+- wild sandbox 1
+- wild autonomy 1
+- wild recovery 1
+- integrations 1
+- telemetry 1
+- config 1
+- multi-repo 1
+- collaboration 1
+- devx 1
+- ui 1
+- devices 1
+- conformance 1
+- activation 1
+- inventory 1
+- process 1
+- actors 1
+- chaos 1
+- accounting 1
+- estate 1
+Thin (0-1 ideas): user value, devices, agents, developer experience
+
+## Kill it fast (the quickest test that would show it isn't worth building)
+- Dry-merge every train before commit — Kill if dry-merge adds >10 min per train and catches no conflict missed by local checks in the first week.
+- Gate affected dry-tree tests first — Kill if dry-tree gating adds latency and blocks more healthy submissions than it catches regressions missed by the full suite.
+- Classify flake classes before blaming lanes — Kill if flake classes require manual labeling and don't change lane blame on a replay of 20 known flakes.
+- Serve guard state from a brief index — Kill if the brief index serves stale guard state often enough to cause land failures or false clears.
+- Give lanes hermetic build targets — Kill if hermetic builds take >2x wall time and still leak environment-specific failures.
+- Make plan-gate one-shot with schema validation — Kill if one-shot plan-gate rejects >10% of valid plans or still needs human rework after schema validation.
+- Generate accept audits from typed events — Kill if typed-event audits miss accept-relevant events in a replay of 20 landed lanes.
+- Make land restart-safe with a durable close queue — Kill if the durable close queue doesn't survive a node-restart drill or causes duplicate lands.
+- Resume killed builders from compact checkpoints — Kill if resuming from compact checkpoints costs >30% of original builder time or state drifts from trunk.
+- Lease hot files and generate conflict-safe shims — Kill if hot-file shims create false green merges or leases block >10% of needed edits.
+- Pre-warm the next train before the current one ends — Kill if pre-warmed trains are >50% stale when the current train ends.
+- Meter wall-clock SLOs by stage and shed at risk — Kill if stage SLO shedding improves latency but increases rework tokens by >20%.
+- Apply each train as one atomic verified patch — Kill if atomic train patches fail often enough that manual splitting is faster than retry.
+- Pre-flight the plan-gate so the first submission passes — Kill if plan-gate preflight passes but first submission still fails >10% due to unmodeled state.
+- Order the lead's context for a cache-hit prefix — Kill if prefix ordering produces no measurable cache-hit gain over stable context ordering.
+- Let a free local model draft the whole lane; Claude reviews only the diff — Kill if local-draft lanes need >2 Claude review rounds or land at a lower rate than the baseline.
+- Route the five accept audits to local and collapse them to one verdict — Kill if collapsed local audits disagree with expert audits on >10% of risky lands.
+- Diet every tool result before it reaches a model — Kill if dieted tool results cause builders to miss required context in >5% of turns.
+- Build the 10x proof rig: dual-run CC and Sampo on one task — Kill if the 10x rig can't run both systems on identical sandboxes or one task exposes uncontrolled drift.
+- Always retry one tier cheaper — Kill if one-tier-cheaper retries increase total rework time or lower accept rate versus same-tier retry.
+- Enforce a per-turn cache-hit SLO — Kill if per-turn cache SLO enforcement adds latency or quality loss without reducing spend.
+- Pre-slice the builder's working set into the brief — Kill if pre-sliced briefs make builders miss adjacent files that later fail tests.
+- Validate close fields deterministically before submission — Kill if deterministic close-field validation rejects valid closes or misses invalid closes in replay.
+- Track rework-tokens, not just total tokens — Kill if rework-token tracking correlates poorly with actual rework hours or failed lands.
+- Time-travel a finished run to show the dollars over-spent — Kill if time-travel cost attribution can't reproduce actual run cost within 10% in one replay.
+- Patch plan-gate refusals before they reach the lead — Kill if pre-patched plan-gate refusals still fail the gate or the lead overturns >20% of patches.
+- Let the lead sign accept, not write audit prose — Kill if sign-only accept increases bad lands or removes needed audit evidence.
+- Emit an executable safe rewrite for every guard denial — Kill if guard-denial rewrites are unsafe or are rejected >20% of the time.
+- Auto-resume parked lanes when their blocker clears — Kill if auto-resumed parked lanes are stale, fail merge, or require >50% rework.
+- Generate flake verdicts by isolated replay — Kill if isolated replay flake verdicts disagree with observed flaky-test labels in a known sample.
+- Refuse conflict-marker commits and merge hot files by AST rule — Kill if AST hot-file merges produce more build/test failures than manual conflict resolution.
+- Run disk care as a policy daemon with receipts — Kill if disk-care receipts don't prevent disk-full incidents and cost more than space saved.
+- Recover rebooted lanes from durable launch receipts — Kill if reboot recovery fails in a drill or duplicates lane work.
+- Tag every lead chore turn with the missing command — Kill if missing-command tags are wrong or missing in a sample of lead turns and don't reduce duplicate chores.
+- Compile three repeated lead chores into tested commands — Kill if compiled lead chores fail on new instances or need manual fixes after three repeats.
+- Make the lead a judge-only terminal for chores — Kill if judge-only lead increases chore turnaround time versus the lead doing the chore directly.
+- Leave a handwork tombstone for every manual lead turn — Kill if handwork tombstones are unreliable or fail to reveal recurring manual chores.
+- Require a machine-checkable readiness receipt before any review — Kill if readiness receipts block reviews more often than review findings or miss readiness gaps.
+- Scope reviewer context to the changed dependency closure — Kill if dependency-closure review context misses cross-cutting defects compared with full-context review.
+- Turn the second review into a delta review over a fix ledger — Kill if delta review over the fix ledger misses defects that full second review catches.
+- Run deterministic pre-review reds before any model review — Kill if deterministic pre-review reds add latency without reducing review rounds or defects found.
+- Publish a per-lane token receipt for builder, review, and land — Kill if per-lane token receipts can't be traced to provider usage or are ignored by the team.
+- Let reviewers emit minimal patch proposals, not only findings — Kill if reviewer patch proposals are unsafe, rejected >30%, or slow review down.
+- Race review rounds against a frozen trunk snapshot — Kill if frozen-snapshot review races create more merge conflicts or stale approvals than baseline.
+- Inject top known fix-round failures into every builder brief — Kill if injecting known fix-round failures does not reduce their recurrence across subsequent lanes.
+- Build a one-shot landing oracle before builder submit — Kill if the one-shot landing oracle predicts actual land outcomes with poor accuracy on recent lanes.
+- Duel local-model reviewers and let Claude arbitrate only disagreement — Kill if dueling local reviewers plus arbitration costs more or catches fewer defects than a single strong review.
+- Compile recurring review findings into executable builder constraints — Kill if compiled review constraints are often violated or suppress valid changes after the first month.
+- Require builders to ship a counterexample test for risky changes — Kill if required counterexample tests are vacuous, fake, or too expensive to write for risky changes.
+- Validate plan-gate fields with a schema before any model gate — Kill if schema validation catches no invalid plans previously caught by the model gate or adds measurable latency.
+- Return a machine-applied fix patch with every refusal — Kill if machine-applied refusal patches are unsafe, rejected >20%, or introduce regressions.
+- Generate close fields from lane evidence, not prose — Kill if generated close fields are wrong or missing in a sample of closed lanes.
+- Give every lane an isolated test sandbox by default — Kill if default isolated sandboxes consume too much infra or still leak cross-lane state.
+- Rehearse the merge train on a shadow clone before applying — Kill if shadow-clone merge rehearsal catches no new failures in the first 20 trains or takes >10 min.
+- Preflight the full lane contract before the first model edit — Kill if preflight of the full lane contract still misses violations that surface at submit.
+- Give builders a no-ask pack mined from recent steers — Kill if the no-ask pack causes wrong builder answers or needs more edits than baseline.
+- Run a reviewer-shadow self-audit before sending to review — Kill if reviewer-shadow self-audit misses defects that independent review catches in a sample.
+- Split hot-file tasks by co-change ownership at plan time — Kill if splitting hot-file tasks creates more conflicts or duplicated work than keeping them together.
+- Compile user one-liners into complete lane specs — Kill if compiling one-liners into lane specs still needs manual clarification in >20% of cases.
+- Gate releases on first-try replay with no history — Kill if first-try replay with no history gates releases slower or flakier than the current gate.

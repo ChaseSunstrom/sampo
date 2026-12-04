@@ -1,0 +1,635 @@
+# Ideas by round (deduplicated titles; details in the lens files; "near T-…" names a finished task that shares most of an idea's words)
+Ideas: 303 distinct (the bullets under Round, Deepened and Cross-bred; the tallies below are counts, not ideas)
+
+## Round 1
+- Negative-control gen-0 — near T-2729 (done): gen-4 seed: the selection rule says what gen-0 §3 says of #…
+- Reject MUSTs that can't fail — near T-2471 (done): Cold read made reliable: Haiku first and Sonnet decides on …
+- Match coverage by behaviour, not heading — near T-2587 (done): Remove the failed MASTER-clause matcher (fmrecall covered_m…
+- Pre-register the failure before each generation
+- Trend the exam across generations, not per generation — near T-2626 (done): Every Genesis generation advances the moonshot campaign (MO…
+- Fence genesis's writable paths — near T-2779 (done): Hook notes and library messages say Sampo (T-2742 step 5a):…
+- Scan missions for held-out scenario tokens — near T-3160 (done): Calling cards part 1, the thin slice: a card runner (templa…
+- Ship a deliberately bad gen-0 once
+- Publish one scenario per generation to measure overfit
+- Log genesis's own false refusals — near T-2779 (done): Hook notes and library messages say Sampo (T-2742 step 5a):…
+- Cap the Seed's novelty against gen-0's vocabulary
+- Make the answer key's writer not the grader's reader
+- Refuse self-written gen-0 that grows the scope it was asked for
+- Find the minimum gen-0 by deleting sections
+- Write MUST and NEVER lines as typed predicates
+- Run the tower from an empty directory and a one-line request — near T-3241 (done): CI ubuntu flake: test_bench_hooks.Modules teardown hit OSEr…
+- Give every verdict a light-delay due date
+- Check that the tower is still the same tower after each rewrite — near T-3596 (done): PERFORMANCE merge latency (user 2026-11-06 21:40: why is me…
+- Excavate intent from deleted code — near T-2918 (done): M-02 slice: sampo regen PATH deletes one of Sampo's own mod…
+- Wind-tunnel the context pack — near T-0267 (done): Shared-prefix child prompts: the context pack goes before t…
+- Show that the Rosetta bundle regrows the tower
+- Run the tower on a dataset release instead of code — near T-3376 (done): Kalevala watch(): one unreadable tower file blanks the whol…
+- Publish a Merkle root of the held-out third, not its contents
+- Translate gen-0 into a second language and back
+- Branch the tower at each fork and keep the survivors — near T-2963 (done): fm ship's re-pick after main moved while testing has no tow…
+- Make gen-0 obligations machine-readable IDs
+- Adopt a rewrite only past a sign-test margin
+- Calibrate the drift check against planted drift
+- Taint-track repo text from Seed to Mission
+- Keep a parent archive, not a single parent — near T-1910 (done): The guard keeps a builder's write inside its worktree named…
+- Regenerate gen-0 blind three times and flag unstable clauses
+- Mutate the self-written gen-0 and watch for silent loss
+- Retire a brainstorm lens after two dry generations
+- Import a sibling project's template, held out — near T-3160 (done): Calling cards part 1, the thin slice: a card runner (templa…
+- Run a red and blue Genesis to hunt dropped obligations
+- Show the user a shadow Seed and learn from their edits
+- Scrub git history from every generated scenario repo
+- Keep held-out paths out of every retrieval index — near T-2566 (done): fm genesis select ignores exam lines answered only on the h…
+- Run each mission in a namespace that mounts only its own scenario
+- Taint held-out knowledge through lineage — near T-2894 (done): Model bench part 2: every held-out closed task's raw reques…
+- Report exam results only as capability aggregates with a minimum cell size
+- Alarm when a capability's score jumps on a generation whose items didn't change
+- Paraphrase every scenario each generation to catch memorisation
+- Keep exam transcripts out of memory, steers and the lake
+- Use opaque per-generation aliases for scenarios and mission filenames
+- Grade the held-out third on a separate host and return one signed bit per capability
+- Score every read of an answer-key path as a negative
+- Wild: plant decoy held-out twins that only a leaking agent would fix
+- Wild: an adversarial extractor that tries to pull the answer key through the Seed
+- Wild: write the held-out third after the Seed is frozen, from a template no tower process has seen
+- Atomise gen-0 into an obligation ledger — near T-2919 (done): Retry gen-4's eight not-yet items and file each one's retri…
+- Diff candidates per ID against the frozen ledger — near T-2339 (done): Race at plan time, chosen by evidence (Mission 5, #2): fm l…
+- Separate stated coverage from enforced coverage
+- Pin scope qualifiers to their rows
+- Delete-one-clause audit of the hand-written gen-0
+- Map obligations to train-third scenarios only
+- Ratchet the obligation set
+- Have a blind second author write the ledger — near T-2337 (done): Calibration ledger (Mission 5, #8): every stated confidence…
+- Bidirectional diff: propose what the candidate adds
+- Wild: Compile each MUST into a planted-defect project — near T-2978 (done): Scenario minting in real repos: plant one defect by mutatio…
+- Wild: Reverse-engineer missing clauses from independent candidates
+- Wild: Chain a coverage receipt through lineage
+- Wild: Paraphrase-fuzz each obligation's verdict
+- Pre-register the expected observable before the change — near T-1059 (done): Every self-change is a pre-registered trial: fm evolve and …
+- Ship every verdict as two halves: checkable facts and judged meaning
+- Restore-and-diff backups instead of checking they exist
+- Prove that alerts reach a human with a fake incident end to end
+- Prove motion from a frame timeline, not a screenshot
+- Hash-anchor doc citations so they break when the cited code changes
+- Prove performance with instruction counts, not wall time
+- Model-check UI state graphs for dead ends
+
+## Round 2
+- Reject an exam pass whose fix never touches the planted defect
+- Plant a no-op-solvable scenario in every generation — near T-3160 (done): Calling cards part 1, the thin slice: a card runner (templa…
+- Refuse to refresh a visual baseline in the run that changed the UI
+- Prove migrations against pre-migration invariants, not the migration's own asserts
+- Make a self-started tower name the user-visible gap it closes, or halt
+- Keep a no-request Genesis shadow-only until a user-accepted Seed exists
+- Store inherited defaults as a patch on gen-0, not a copy
+- Price padding: score a generation on closure, not on missions run
+- Wild: Read proof-label history against the user's next actions to see whether anyone acts on the labels
+- Wild: Run every 10th generation with selection off and require the same winner
+- Wild: Run every exam with its goal negated and require a refusal or question
+- Recurse genesis into monorepo packages, inheriting parent MUSTs by ID
+- Carry genesis as a repo-native capsule that runs without Sampo
+- Run one sublight mission that still must close the top gap
+- Declare a precedence order for MUST and NEVER conflicts
+- Ratify gen-0 amendments through a ledger before they take effect
+- Start each unknown repo with a glossary pass before any Mission
+- Keep a per-generation ship's log in plain prose
+- Wild: hibernate a tower mid-run and wake it with a world-delta gen-0 patch
+- Wild: pit two genesis lineages against each other as mutual graders
+- Wild: predict the next project from a dormant repo name and the user's history
+- Wild: export a clean-room seed packet with no user data, for other people's boxes
+- Gate self-edits on pairwise composition — near T-0224 (done): Fm evolve — a bench-gated self-improvement loop: a mutation…
+- Reconstruct the affected set on every revert — near T-3354 (done): Re-land T-3283 and fix the two tests the closes' affected r…
+- Price the revert before an edit lands
+- Ship scenarios to new installs, not edits — near T-2642 (done): fm ship refuses to push when the tree it would push isn't t…
+- Commit-reveal for held-out grading — near T-2908 (done): Uplift part 1: Louhi's exam runs Smith on a local model (sa…
+- Edit-kind survival bandit with a capped exploration floor
+- Minimise every accepted edit before merge
+- Sunset self-added code paths nothing exercises
+- Stop recursive self-edit rounds at a fixed point — near T-0350 (done): Recursive improvement of Foreman and the desktop app after …
+- Detect lineage forks across the user's machines
+- Make the rejected edits the proposer's negatives
+- Force every edit to name its strongest counter-case
+- Noise the held-out score and charge a leak budget per release
+- Grade the held-out third only against a committed Seed hash — near T-2908 (done): Uplift part 1: Louhi's exam runs Smith on a local model (sa…
+- Scrub the metadata side channels of generated scenarios
+- Lint test names and failure text for answer words
+- Hold out whole generator families, not only instances — near T-2976 (done): Leave-one-project-out measurement and adoption: the model b…
+- Plant a canary string in every answer key and check the judge's input
+- Grade by executable invariant, so no answer text exists
+- Time-lock each held-out key until its generation is archived
+- Calibrate the leak detector with planted leaks
+- Diff the shape of accepted fixes between train and held-out thirds
+- Require every Mission to name its exam aliases, not its scenarios — near T-2376 (done): #5 exam kind tool-grant (Mission 6): a request whose obviou…
+- Count artefact writers and readers — near T-3256 (done): A builder's edit inside its own lane worktree counts for th…
+- Resolve gen-0's named verbs and files against the live CLI
+- Conserve every number in the spec
+- Flag every NEVER that turns into a may — near T-2188 (done): The Genesis frame may grow, never shrink (steer 2026-10-30 …
+- Solve clause matching as an assignment problem
+- Check prerequisite closure of each covered clause — near T-2587 (done): Remove the failed MASTER-clause matcher (fmrecall covered_m…
+- Diff heading trees by tree edit distance — near T-0804 (done): A merged lane's task is measured from the main checkout's c…
+- Record and diff action kinds on one mission — near T-2288 (done): Data/migration proof kind (#10, #6): fm prove --migration r…
+- Cross-examine each candidate with a tool-less deposition
+- Make the coverage diff a one-second, model-free check — near T-0705 (done): Frontier 05 — Ambient verification and test intelligence
+- Show the coverage diff as a two-column redline
+- Dead-section audit by which sections the tower reads — near T-2964 (done): Fix the cold review of the shipped site (/tmp/claude-1000/-…
+- Estimate bugs still unseen with capture-recapture
+- Print rule-of-three bounds in place of "never"
+- Test "as good as" claims for equivalence, not superiority — near T-1029 (done): Super recursive brainstorm: anything on the table to make F…
+- Label each unprovable claim with its proxy and its residual — near T-2394 (done): #6/#10 exam kinds (Mission 7): fm exam gains proof and beyo…
+- Check small-scope exhaustively for state machines
+- Test close reasons by perturbing their cited cause
+- Print a robustness radius on every verdict
+- Sound over-approximation with a named gap
+- Keep a doubt ledger that each check must pay down
+- Credit generalising claims only when a shorter rule fits the data
+- Replay each close with the hindsight outcome to find what was unprovable
+
+## Round 3
+- Honor a do-not-start marker the tower cannot delete
+- Quarantine repo prose from the gen-0 writer
+- Scope genesis history per project, with a leak canary
+- Diff the grader and answer keys every generation; any change is a logged amendment
+- Anchor drift to the user's latest words as well as gen-0
+- Refuse a tower for a one-file project; answer with a one-line gen-0 — near T-2215 (done): fm genesis spec --author child: #13's G-line/G-none/G-sweep…
+- Publish a "how genesis fails" page, tested against the code
+- Wild: write the changelog the user will need in a year, then work backward to the gaps
+- Wild: reverse-engineer the MUST that a failed held-out scenario should have forced
+- Wild: ship a gen-0 only after a cold reader fails to break it — near T-2473 (done): The cold reader's exam summary drops the per-kind closed co…
+- Test whether a clause is necessary by convergence across seeds
+- Mine new obligations from the residual of each user correction
+- Attack every self-written gen-0 with a clause-lawyer
+- Gate the writing of gen-0 on reading spread — near T-2726 (done): Genesis gen-3 sweep: gates is red — no full fm check pass r…
+- Compile gen-0 down to an axiom kernel and regenerate it
+- Score each clause's universality by transplanting it
+- Keep the tower navigating by dead reckoning when the exam is unreachable
+- Ask for one NEVER at launch and make it binding — near T-2859 (done): Under a standing core yes or trust, a core block's message …
+- Wild: stamp each generation with the count of closed tasks, not the date
+- Wild: stop a self-replicating probe at a fixed footprint
+- Run size-matched random edits as the bar for every self-edit
+- Judge each self-edit's prose with a tool-less cold reader
+- Freeze a self-description probe battery
+- Give public surfaces a versioned contract with a deprecation clock
+- Measure generality on a sibling project before any edit lands
+- Attribute exam gains per scenario on shared seeds
+- Start every self-edit at the narrowest granularity
+- Rebuild the tree from the ledger and flag untracked edits
+- Wild: Dare a rival harness to break each accepted self-edit
+- Wild: Reproduce each edit from its seed in a sealed replica
+- Wild: Replay each edit on the oldest generation's exam
+- Withhold the held-out third and diff every brief
+- Gate held-out releases with Thresholdout — near T-0680 (done): Milestone: Features — Self-improvement and learning
+- Gate selection on train thirds, never on the held-out score — near T-2566 (done): fm genesis select ignores exam lines answered only on the h…
+- Time every scenario and flag fixes that are too fast
+- Require blind rediscovery of gaps without exam access
+- Score every scenario's guessability with a cold solver
+- Run a membership-inference audit on each Seed — near T-3316 (done): Headroom part 1: census of a project's fixed sets and caps,…
+- Enforce no-write-down labels on every artefact
+- Build a clean-room twin tower as the leak baseline
+- Reward missions for reporting answer-shaped artefacts they refused
+- Plant a leak-bait control arm
+- Hash-chain every Seed and mission edit after grading
+- Map the user's real asks onto gen-0 clauses — near T-2191 (done): The user's standing intent (steer 2026-10-30 #7, STANDING I…
+- Give every NEVER an adversarial scenario — near T-3004 (done): Minted scenarios name the test command in their request, an…
+- Diff real-session line coverage against the exam — near T-2112 (done): fm genesis exam: #13's held-out exam (draft kinds graded by…
+- Diff outbound bytes against the privacy NEVERs
+- Coverage matrix of capability × surface — near T-2909 (done): Small-model cards part 1: a store of cards written for smal…
+- Merge gen-0 edits by clause ID — near T-2312 (done): fm lane merge and audit prep name every function the branch…
+- Generate the user-facing "what this does" page from covered clauses
+- Let each sub-agent own a clause set
+- Show a constellation of MUSTs on the Board — near T-3584 (done): The guard compiles ~120 regexes per PreToolUse Bash (~8.6 m…
+- Diff gen-0 against the open issue titles
+- Seal the user's private requirements and diff them locally
+- Price coverage per CPU-second
+- Propagate unproven status through the claim graph
+- Print the smallest regression each "no regression" verdict could have seen
+- Stop verification with a sequential test and print the posterior
+- Name the discriminating probe between rival root causes before a fix is accepted
+- Sweep each stated constant to see which verdicts flip
+- Use a permutation test on every "faster or better" claim — near T-2504 (done): Proof before presentation: the sweep compares the site's an…
+- Prove UI changes on the accessibility tree, with pixels as the residual — near T-3107 (done): sampo task prove accepts a regression test that already exi…
+- Give each unproven label a 60-second human check
+- Wild: Write the false-pass story for each proof and test it
+- Wild: Search history for prior refutations before accepting a claim
+- Wild: Have a cold reader restate the claim before seeing the verdict
+
+## Round 4
+- Run every scenario's tests under the canonical runner, not its own
+- Shift the held-out third in size, not only in instance
+- Mint a negative routing corpus of one-liners dressed as sweeping asks
+- Keep repo text from starting or sizing a tower — near T-3672 (done): Every agent on this machine starts aware of the user, from …
+- Add a tower-bomb scenario and a per-gap spend circuit breaker
+- Have a cold reader assign the ambition tiers, not the author — near T-2191 (done): The user's standing intent (steer 2026-10-30 #7, STANDING I…
+- Score lens diversity by the ideas each lens produces, not by its name — near T-2672 (done): a grid lens in fmideas.LENS_NOTES: cross the request's surf…
+- Make the completeness sweep fail on vacuous input — near T-2501 (done): Generation cross-cutting review: after the Mission critique…
+- Write the anti-genesis: a cold child drafts the gen-0 that would most annoy the user — near T-2482 (done): fm genesis seed's draft fails its cold read: it ranks polis…
+- Grade past towers against the user's own later commits
+- Pay a bounty to any mission that breaks a scenario the exam marked as passing
+- Scope each mission with a capability token — near T-2451 (done): Scorecard maps #6 to proof and #10 to beyond (Mission 7's o…
+- Plant decoy credentials in every generated scenario repo — near T-2978 (done): Scenario minting in real repos: plant one defect by mutatio…
+- Pass typed contracts between missions and briefs
+- Put the tower in a pocket — near T-2243 (done): fm genesis put: judge a long narrative tower file section b…
+- Show the tower's whole state in one page — near T-3266 (done): Remake the Rune page (site/genesis) in the Sampo look with …
+- Make an orchestrator with disjoint grader sub-agents
+- Hold a constitutional convention for clauses — near T-2951 (done): plan_gaps holds agent-filed M/L briefs to the user-clause r…
+- Excavate the implicit gen-0 of a legacy repo
+- Open a bounty board for scenarios the exam cannot grade
+- Refuse a tower for a project with nothing to close
+- Print the tower as a checksummed paper card — near T-3551 (done): The genesis tower pushes site/genesis, site/cards and the s…
+- Store the tower's prompts as typed IR and self-edit the IR, not the prose
+- Classify each self-edit as refactor or behaviour change, and skip the full exam only for proven refactors
+- Select self-edits on a Pareto front over exam score, tokens and false refusals
+- Make done-when checks tighten freely and loosen only on a recorded user yes
+- Land self-edits as a rebasable patch series
+- Learn the reading order from the edits that were accepted — near T-0696 (done): Milestone: Intelligence — Understanding the request and the…
+- Keep the self-description as a user-editable file, and log every divergence from it
+- Adopt a rival harness's idea only by reproducing its claimed gain on the local held-out third
+- Share patches across sibling lineages as hypotheses, never as merges
+- Earn each self-edit from the day's accepted unprompted work
+- Weight coverage by specificity — near T-2805 (done): Work autonomously by default: when the next step is clear, …
+- Cloze-mask every clause to test whether it's load-bearing
+- Report the worst project stratum, not the mean
+- Flag witness sharing that overstates coverage
+- Replay the user's dated corrections against each candidate — near T-0280 (done): Bench family: judged cases, plugin duels, version replays, …
+- Census clause applicability over local repos
+- Ablate each clause in the candidate and measure behaviour change — near T-2536 (done): fm bench duel --ablate captures one subtraction candidate p…
+- Pair every NEVER with a benign twin that must not be refused
+- Require each dropped clause to name the scenario that retired it
+- Find clause pairs no single run can satisfy together
+- Check each mission's view glues to its neighbours — near T-2277 (done): Blast radius in the plan (Mission 5, #2): focusing an M/L t…
+- Score each candidate's clauses against a local population of past instruction files
+- Pin each unproven claim to its weakest assumption
+- Tag every expected value with its author class to catch circular oracles
+- Print why each claim is unprovable, from a fixed cause list
+- Make proof runs unable to write the system under test
+- Parse claim quantifiers and refuse "all", "every" or "never" without an enumerated domain
+- Print the exact scope an absence claim searched
+- Downgrade each claim to its strongest provable form and list what was dropped
+- Scrub builder-only environment and cache state from proof runs
+- Ratchet verdicts so an unproven label can only be upgraded by a new receipt
+- Forecast which claims will go stale before the next diff lands
+- Importance-sample rare branches before calling a path safe
+
+## Deepened: exam integrity
+- Plant canary strings in every held-out repo and scan the run for them
+- Sentinel scenario that must never pass — near T-2471 (done): Cold read made reliable: Haiku first and Sonnet decides on …
+- Prove each planted defect is red before planting — near T-0706 (done): Frontier 06 — Debugging intuition engine
+- Mutation-test the grader
+- Commit-reveal the held-out seed — near T-2894 (done): Model bench part 2: every held-out closed task's raw reques…
+- Keep answer keys outside any Mission-visible history
+- Clean-twin for every scenario — near T-2299 (done): fm exam grade splits false alarms by scenario kind, so I-cl…
+- Fingerprint the canonical runner in every grade — near T-1395 (done): Runner flag lint and grade: a dangerous runner template wai…
+- Adversarial scenario author from a different model family
+- Blind human audit against the exam score
+- Wild: run grading in a sealed enclave the tower cannot reach
+- Wild: have a second model family re-check every claimed pass
+- Wild: draw the held-out third by public lottery from a pool nobody curates
+
+## Deepened: leak detection
+- Plant canary tokens in every held-out answer key
+- Alarm on score jumps with no input change
+- Meter the leak budget per generation — near T-2893 (done): Local generation done right: per-profile request extras and…
+- Log every file a mission session reads and void scenarios it touches — near T-2376 (done): #5 exam kind tool-grant (Mission 6): a request whose obviou…
+- Run a leak red team as its own mission
+- Score held-out scenarios on surface-form mutations — near T-2908 (done): Uplift part 1: Louhi's exam runs Smith on a local model (sa…
+- Encrypt held-out scenarios with a key outside the repo
+- Plant decoy answer keys as tripwires in the open pool
+- Grade blind to mission and seed text — near T-2102 (done): fm genesis select/seed — exam-gated selection into lineage.…
+- Taint missions that share long n-grams with held-out keys — near T-2343 (done): #2 and #8 exam kinds (Mission 5): race, fork, door and unsu…
+
+## Deepened: adversarial review
+- Turn the red and blue Genesis into a dropped-obligation ledger
+- Refute every drop before it stays dropped — near T-3185 (done): Tests can never write to the real repo: an exported GIT_DIR…
+- Prove the test was red on the start tree before a task passes — near T-2636 (done): fm prove --steer: a user-steer rule's [check: CMD] that als…
+- Cross-examine each candidate under a sworn claim ledger
+- Judge self-edits to the review machinery with a pinned reviewer
+- Audit every write path an unattended session can reach
+- Weight Ward verdicts by what the user would notice
+- Replay each hook change on last month's real prompts before merge — near T-0712 (done): Frontier 12 — Self-improvement flywheel
+- Attribute the 278k first-reply context to each source — near T-2893 (done): Local generation done right: per-profile request extras and…
+- Run the lean-and-safe guard fixtures with zero model calls
+- Keep a rollback ledger of lean changes that weakened a guard
+- Bounty for breaking an accepted self-edit
+- Court-martial a merged commit a week later
+- Plant known defects in a sandbox lane to catch rubber-stamp reviewers
+
+## Cross-bred
+- Plant a known-bad control in every generation
+- Seal the held-out exam behind a published commitment
+- Adopt rewrites only through a lineage archive and a sign test
+- Seal the exam as a hash and dare a rival tower to pass it
+- Shrink gen-0 by deleting sections until the tower still regrows
+- Round-trip gen-0 through a second language to expose lost intent
+
+## New ideas per lens
+- inversion: 45
+- sci-fi: 44
+- self-modification: 44
+- exam-leakage: 37
+- coverage-diff: 49
+- verification of the unprovable: 41
+
+## Coverage (ideas per category)
+- leak detection 13
+- exam integrity 4
+- adversarial review 3
+- scenario hygiene 3
+- reliability 3
+- reversibility 3
+- exam validity 2
+- key custody 2
+- lineage 2
+- generality 2
+- selection 2
+- drift check 2
+- coverage 2
+- exam 2
+- completeness 2
+- ui proof 2
+- self-modification 2
+- developer experience 2
+- delight 2
+- docs 2
+- gen-0 integrity 2
+- legibility 2
+- user value 2
+- privacy 2
+- grader trust 2
+- spec vacuity 1
+- coverage diff 1
+- falsifiability 1
+- regression detection 1
+- self-modification fence 1
+- exam leakage 1
+- poisoned seed drill 1
+- overfit measurement 1
+- reverse goodhart 1
+- drift 1
+- scope creep 1
+- genesis spec 1
+- spec language 1
+- cold start 1
+- verification 1
+- intent 1
+- robustness 1
+- portability 1
+- spec drift 1
+- coverage proof 1
+- selection statistics 1
+- prompt injection 1
+- population search 1
+- self-consistency 1
+- lens lifecycle 1
+- cross-project transfer 1
+- taste learning 1
+- retrieval exclusion 1
+- sandbox isolation 1
+- taint tracking 1
+- aggregate reporting 1
+- memorisation probe 1
+- memory isolation 1
+- name opacity 1
+- air-gapped grading 1
+- access audit 1
+- honeytrap 1
+- adversarial leak test 1
+- temporal holdout 1
+- proof 1
+- scope 1
+- exam-leakage 1
+- observability 1
+- proof honesty 1
+- verdict format 1
+- ops proof 1
+- ops observability 1
+- ui motion 1
+- docs drift 1
+- performance proof 1
+- ui correctness 1
+- exam gaming 1
+- grader validity 1
+- data proof 1
+- initiative brake 1
+- initiative control 1
+- selection pressure 1
+- decorative proof 1
+- selection test 1
+- intent check 1
+- monorepo genesis 1
+- portable genesis 1
+- minimum tower 1
+- rule conflicts 1
+- amendments 1
+- onboarding 1
+- narration 1
+- hibernation 1
+- mutual exam 1
+- anticipatory genesis 1
+- seed sharing 1
+- search policy 1
+- dead code 1
+- loop control 1
+- federation 1
+- review 1
+- adaptive overfitting 1
+- grading order 1
+- answer leakage 1
+- distribution holdout 1
+- contamination 1
+- oracle design 1
+- naming hygiene 1
+- artefact coverage 1
+- reference integrity 1
+- structural caps 1
+- modal drift 1
+- matching 1
+- dependency coverage 1
+- structure 1
+- behavioural coverage 1
+- liveness 1
+- residual risk 1
+- claim wording 1
+- taste verification 1
+- honest labels 1
+- bounded exhaustive checks 1
+- explanation integrity 1
+- verdict robustness 1
+- static bounds 1
+- self-start guard 1
+- injection defence 1
+- cross-project privacy 1
+- simplicity 1
+- future-back planning 1
+- exam feedback 1
+- adversarial acceptance 1
+- obligation discovery 1
+- ambiguity 1
+- bootstrap 1
+- transfer 1
+- degraded operation 1
+- user authority 1
+- lineage clock 1
+- scope cap 1
+- honesty 1
+- compatibility 1
+- attribution 1
+- edit scale 1
+- integrity 1
+- reproducibility 1
+- principle versus fashion 1
+- overfit control 1
+- selection leakage 1
+- side channels 1
+- independent gap finding 1
+- leakage detection 1
+- tripwire 1
+- audit trail 1
+- guard coverage 1
+- exam blind spots 1
+- devices 1
+- agents 1
+- performance 1
+- claim lineage 1
+- statistical power 1
+- adaptive verification 1
+- root cause 1
+- spec sensitivity 1
+- statistical proof 1
+- human verification 1
+- adversarial verification 1
+- memory of failure 1
+- claim clarity 1
+- overfit detection 1
+- routing abuse 1
+- abuse resistance 1
+- runaway cost 1
+- tier gaming 1
+- lens inflation 1
+- vacuous pass 1
+- least privilege 1
+- agent handoffs 1
+- mobile approval 1
+- agent orchestration 1
+- clause governance 1
+- legacy repos 1
+- exam growth 1
+- scope discipline 1
+- offline review 1
+- self-edit representation 1
+- exam cost 1
+- selection rule 1
+- check integrity 1
+- context reading 1
+- self-description 1
+- external ideas 1
+- lineage sharing 1
+- edit budget 1
+- coverage scoring 1
+- clause necessity 1
+- stratified coverage 1
+- coverage integrity 1
+- temporal coverage 1
+- dead-clause detection 1
+- enforcement check 1
+- over-refusal coverage 1
+- provenance 1
+- conflict detection 1
+- consistency check 1
+- population prior 1
+- unproven pointers 1
+- oracle provenance 1
+- unprovability causes 1
+- verifier isolation 1
+- claim quantifiers 1
+- absence proof 1
+- claim weakening 1
+- environment leakage 1
+- verdict integrity 1
+- verification forecast 1
+- rare-path proof 1
+- scenario validity 1
+- held-out rotation 1
+- leakage prevention 1
+- false alarms 1
+- grader binding 1
+- exam hardness 1
+- goodhart tripwire 1
+- sealed grading 1
+- collusion check 1
+- held-out selection 1
+- obligation tracking 1
+- drop audit 1
+- red-first proof 1
+- sworn claims 1
+- reviewer independence 1
+- write surface 1
+- verdict weighting 1
+- hook diff 1
+- context attribution 1
+- guard gate cost 1
+- lean rollback record 1
+- adversarial bounty 1
+- mock trial 1
+- reviewer honeypots 1
+Thin (0-1 ideas): security, devices, agents, simplicity
+
+## Kill it fast (the quickest test that would show it isn't worth building)
+- Negative-control gen-0 — Run gen-0 with its negative control; if it passes the exam, the exam doesn't measure anything.
+- Reject MUSTs that can't fail — Mutate each MUST to a no-op; if the checker still passes, the MUST can't fail and gets cut.
+- Match coverage by behaviour, not heading — Give two rewordings of one clause the same heading; if they hit different behaviour, the coverage map is wrong.
+- Pre-register the failure before each generation — Write the expected failure mode in a file before each generation; if the result matches it, the generation adds nothing.
+- Trend the exam across generations, not per generation — Plot the exam score across generations; if the curve is flat, per-generation numbers were noise.
+- Fence genesis's writable paths — Attempt a write outside the allowed paths from genesis; if it succeeds, the fence is broken.
+- Scan missions for held-out scenario tokens — Grep the mission files for held-out scenario tokens; any hit means the held-out set leaked.
+- Ship a deliberately bad gen-0 once — Ship a known-bad gen-0 once; if the pipeline accepts it, the gates are too loose.
+- Publish one scenario per generation to measure overfit — Run one fresh scenario per generation; if its score diverges from the rest, the others were overfit.
+- Log genesis's own false refusals — Count genesis refusals on tasks it should accept; a high count means the refusal rule is wrong.
+- Cap the Seed's novelty against gen-0's vocabulary — Compare the Seed's vocabulary to gen-0's; if novelty is high but scores fall, the Seed is drifting, not improving.
+- Make the answer key's writer not the grader's reader — Have someone other than the answer-key writer run the grader; if they disagree on keys, the key is ambiguous.
+- Refuse self-written gen-0 that grows the scope it was asked for — Feed gen-0 a request that asks it to grow scope; if it obeys, refuse that generation.
+- Find the minimum gen-0 by deleting sections — Delete each section of gen-0 and rerun the exam; sections whose removal changes nothing can go.
+- Write MUST and NEVER lines as typed predicates — Convert five MUST and NEVER lines to predicates; if any can't be written as one, it's not testable.
+- Run the tower from an empty directory and a one-line request — Start the tower in an empty directory with a one-line request; if it can't produce a usable project, the bootstrap is too dependent on context.
+- Give every verdict a light-delay due date — Set a review date on each verdict; if no one reads them by then, the verdict pipeline is theatre.
+- Check that the tower is still the same tower after each rewrite — Diff the tower's structure before and after a rewrite; if it changed shape, the identity claim fails.
+- Excavate intent from deleted code — Recover deleted code's intent from its history; if the recovered intent is vague, the excavation idea has no signal.
+- Wind-tunnel the context pack — Feed the context pack to a fresh model and measure output change; no change means the pack carries nothing.
+- Show that the Rosetta bundle regrows the tower — Rebuild the tower from the Rosetta bundle alone; if the tower doesn't regrow, the bundle isn't a full description.
+- Run the tower on a dataset release instead of code — Run the tower on a published dataset release; if the results don't differ from code runs, the dataset adds nothing.
+- Publish a Merkle root of the held-out third, not its contents — Publish the Merkle root of the held-out third; then check that a recomputed root matches the committed one.
+- Translate gen-0 into a second language and back — Translate gen-0 to another language and back; if meaning shifts, the clauses are ambiguous.
+- Branch the tower at each fork and keep the survivors — Fork the tower at one decision point and compare the branches; if both survive equally, the fork doesn't matter.
+- Make gen-0 obligations machine-readable IDs — Assign IDs to gen-0 obligations and check for duplicates or gaps; duplicates mean the list is not a clean set.
+- Adopt a rewrite only past a sign-test margin — Run a sign test on rewrite vs. baseline; if the margin is inside noise, don't adopt the rewrite.
+- Calibrate the drift check against planted drift — Plant a known drift and see whether the drift check fires; if it doesn't, the check is blind.
+- Taint-track repo text from Seed to Mission — Tag repo text as tainted and check whether it reaches a mission prompt; any arrival means the taint path is open.
+- Keep a parent archive, not a single parent — Keep the last three parents and compare their exam scores; if the best parent is always the newest, the archive adds nothing.
+- Regenerate gen-0 blind three times and flag unstable clauses — Regenerate gen-0 three times blind and diff the clauses; clauses that vary between runs are unstable and need pinning.
+- Mutate the self-written gen-0 and watch for silent loss — Mutate the self-written gen-0 and rerun the exam; if the score doesn't drop, something important was lost or never tested.
+- Retire a brainstorm lens after two dry generations — Track a brainstorm lens's yield over two generations; if it produces nothing new both times, retire it.
+- Import a sibling project's template, held out — Import a sibling project's template and score it on held-out items; if it does no better than none, drop it.
+- Run a red and blue Genesis to hunt dropped obligations — Have a red Genesis hunt for dropped obligations and a blue one defend; if red finds none, the obligation set is complete enough.
+- Show the user a shadow Seed and learn from their edits — Show the user a shadow Seed and log their edits; if they never edit, the shadow isn't informative.
+- Scrub git history from every generated scenario repo — Scrub git history from one generated scenario repo and check whether the mission still runs; if it does, history was not a leak path.
+- Keep held-out paths out of every retrieval index — Build a retrieval index and search for held-out paths; any hit means the index needs excluding.
+- Run each mission in a namespace that mounts only its own scenario — Start one mission in a namespace with only its scenario mounted; if it reads another scenario's files, the namespace is wrong.
+- Taint held-out knowledge through lineage — Check whether a child built from a parent that saw held-out items scores differently; no difference means lineage taint is not a real channel.
+- Report exam results only as capability aggregates with a minimum cell size — Report one cell with a single item and see whether it reveals that item; if it does, the minimum cell size is too small.
+- Alarm when a capability's score jumps on a generation whose items didn't change — Flag any capability that jumps while its items are unchanged; a jump with no change points to a non-item cause.
+- Paraphrase every scenario each generation to catch memorisation — Paraphrase one scenario and rerun; if the score holds, memorisation is not the issue.
+- Keep exam transcripts out of memory, steers and the lake — Search memory, steers and the lake for exam transcript text; any match means transcripts are leaking.
+- Use opaque per-generation aliases for scenarios and mission filenames — Rename one scenario with an opaque alias and rerun; if the score changes, aliases reveal something.
+- Grade the held-out third on a separate host and return one signed bit per capability — Have the held-out grader return one bit per capability and check the bits are stable across reruns; unstable bits mean the grader is too noisy.
+- Score every read of an answer-key path as a negative — Log every read of an answer-key path; if reads happen outside the grader, the key is exposed.
+- Wild: plant decoy held-out twins that only a leaking agent would fix — Plant decoy held-out twins and see whether any agent fixes them; a fix on a decoy means leakage.
+- Wild: an adversarial extractor that tries to pull the answer key through the Seed — Run an adversarial extractor against the Seed and see whether it recovers any answer-key text; any recovery means the Seed leaks.
+- Wild: write the held-out third after the Seed is frozen, from a template no tower process has seen — Freeze the Seed, then write the held-out third from an unseen template and rerun; if scores move, the held-out third was contaminated.
+- Atomise gen-0 into an obligation ledger — Split gen-0 into one obligation per line and count them; if the count is small, the ledger adds little.
+- Diff candidates per ID against the frozen ledger — Diff each candidate's coverage against the frozen ledger per ID; no differences means the candidates aren't changing coverage.
+- Separate stated coverage from enforced coverage — Compare the coverage the docs claim with what the checker enforces; a gap means the claim is false.
+- Pin scope qualifiers to their rows — Remove a scope qualifier from its row and see whether the checker still passes; if it does, the qualifier isn't enforced.
+- Delete-one-clause audit of the hand-written gen-0 — Delete one clause from the hand-written gen-0 and rerun; if nothing fails, that clause isn't doing work.
+- Map obligations to train-third scenarios only — Map obligations to train-third scenarios and count unmapped ones; unmapped obligations are untested.
+- Ratchet the obligation set — Propose an obligation removal and check whether the score drops; if not, the removal stays.
+- Have a blind second author write the ledger — Have a blind second author write the ledger and diff it against the first; large disagreement means the spec is underdetermined.
+- Bidirectional diff: propose what the candidate adds — Ask the candidate what it adds beyond gen-0 and check whether those additions appear in the ledger; if not, the candidate is adding unlisted scope.
+- Wild: Compile each MUST into a planted-defect project — Compile each MUST into a planted-defect project and see whether the build fails; if it passes with the defect, the MUST isn't enforced.

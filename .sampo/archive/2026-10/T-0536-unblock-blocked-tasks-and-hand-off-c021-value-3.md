@@ -9,6 +9,7 @@ depends_on: []
 source: user
 created: 2026-10-09T14:30:18Z
 updated: 2026-10-09T14:30:38Z
+dropped_as: mistake
 ---
 # Unblock blocked tasks and hand off (C021, value 3/5, effort S, risk low)
 ## Raw request

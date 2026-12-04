@@ -8,9 +8,8 @@ scope: []
 depends_on: []
 source: discovered
 created: 2026-11-06T14:48:50Z
-updated: 2026-11-06T14:48:50Z
-inferred_deps: [T-3082, T-3163]
-inferred_why: T-3082: named in its request; T-3163: named in its request
+updated: 2026-11-26T01:50:03Z
+batched_in: T-6648
 ---
 # The drive's Stop-hook continuation (hooks._drive) runs Kalevala rounds when towers are…
 ## Raw request
@@ -28,4 +27,5 @@ inferred_why: T-3082: named in its request; T-3163: named in its request
 ## Verification evidence
 ## Log
 - 2026-11-06T14:48:50Z created
+- 2026-11-26T01:50:03Z batched into T-6648
 ## Follow-ups captured

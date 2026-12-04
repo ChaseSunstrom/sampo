@@ -2,14 +2,15 @@
 id: T-3480
 type: FEATURE
 tier: S
-status: captured
+status: done
 priority: normal
 scope: []
 depends_on: []
 source: steer
 created: 2026-11-06T18:33:00Z
-updated: 2026-11-06T18:33:00Z
+updated: 2026-11-30T08:29:42Z
 steer_method_rate: 0.218
+done_in: T-6634
 ---
 # Any rule, discipline or standard the user has given for the merge lanes (verification,…
 ## Raw request
@@ -40,4 +41,6 @@ steer_method_rate: 0.218
 ## Verification evidence
 ## Log
 - 2026-11-06T18:33:00Z created
+- 2026-11-26T01:49:52Z batched into T-6634
+- 2026-11-30T08:29:42Z done in T-6634 (batch)
 ## Follow-ups captured

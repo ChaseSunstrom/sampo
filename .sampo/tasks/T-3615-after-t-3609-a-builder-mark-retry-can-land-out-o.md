@@ -8,7 +8,8 @@ scope: []
 depends_on: []
 source: discovered
 created: 2026-11-07T04:44:35Z
-updated: 2026-11-07T04:44:35Z
+updated: 2026-11-26T01:50:16Z
+batched_in: T-6669
 ---
 # After T-3609, a builder mark retry can land out of order: a Stop mark waiting up to 3x5…
 ## Raw request
@@ -26,4 +27,5 @@ updated: 2026-11-07T04:44:35Z
 ## Verification evidence
 ## Log
 - 2026-11-07T04:44:35Z created
+- 2026-11-26T01:50:16Z batched into T-6669
 ## Follow-ups captured

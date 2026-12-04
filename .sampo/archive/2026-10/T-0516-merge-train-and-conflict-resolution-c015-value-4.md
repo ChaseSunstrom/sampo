@@ -9,6 +9,7 @@ depends_on: []
 source: user
 created: 2026-10-09T14:30:18Z
 updated: 2026-10-09T14:30:34Z
+dropped_as: mistake
 ---
 # Merge train and conflict resolution (C015, value 4/5, effort M, risk med)
 ## Raw request

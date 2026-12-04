@@ -9,6 +9,7 @@ depends_on: []
 source: user
 created: 2026-10-09T14:30:17Z
 updated: 2026-10-09T14:30:32Z
+dropped_as: mistake
 ---
 # Heartbeat for unattended work (C099, value 5/5, effort M, risk low)
 ## Raw request

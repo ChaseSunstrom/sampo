@@ -8,8 +8,9 @@ scope: []
 depends_on: []
 source: steer
 created: 2026-11-05T03:13:56Z
-updated: 2026-11-05T03:13:56Z
+updated: 2026-11-26T01:49:21Z
 steer_method_rate: 0.218
+batched_in: T-6592
 ---
 # When the user points out a miss, a correction, or a preference, generalize it into the…
 ## Raw request
@@ -37,4 +38,5 @@ steer_method_rate: 0.218
 ## Verification evidence
 ## Log
 - 2026-11-05T03:13:56Z created
+- 2026-11-26T01:49:21Z batched into T-6592
 ## Follow-ups captured

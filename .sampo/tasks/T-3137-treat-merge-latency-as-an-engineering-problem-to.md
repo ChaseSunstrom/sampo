@@ -8,8 +8,9 @@ scope: []
 depends_on: []
 source: steer
 created: 2026-11-05T04:52:25Z
-updated: 2026-11-05T04:52:25Z
+updated: 2026-11-30T06:55:26Z
 steer_method_rate: 0.218
+batched_in: T-6612
 ---
 # Treat merge latency as an engineering problem to solve: when Sampo's merge path takes…
 ## Raw request
@@ -36,4 +37,6 @@ steer_method_rate: 0.218
 ## Verification evidence
 ## Log
 - 2026-11-05T04:52:25Z created
+- 2026-11-26T01:49:34Z batched into T-6612
+- 2026-11-30T06:55:26Z data: builder done to on trunk median 42.6 h, p90 179 h; T-8680 (in T-8689) lands a batch's member lanes in one train (brainstorm T-8623)
 ## Follow-ups captured

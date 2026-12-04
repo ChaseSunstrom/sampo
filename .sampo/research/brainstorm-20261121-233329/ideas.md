@@ -1,0 +1,828 @@
+# Ideas by round (deduplicated titles; details in the lens files; "near T-…" names a finished task that shares most of an idea's words)
+Ideas: 540 distinct (the bullets under Round, Deepened and Cross-bred; the tallies below are counts, not ideas)
+
+## Round 1
+- Expose cards to Claude Code through `sampo mcp` — near T-4443 (done): FEATURE: sampo code offers the library's stack cards to its…
+- Log every card call and flag dead cards in `sampo doctor`
+- Put ranked cards into builder briefs and `sampo next`
+- Add a nudge hook that suggests the card at the moment of need
+- Mine card requests from real agent turns — near T-4920 (done): T-4838 part B: cardmine turns pick misses, failed bench sce…
+- Ship gate-fixer cards for the recurring red-trunk classes
+- Wrap the ecosystem's standard tools as fact cards
+- Add checker-only "verifier" cards for big models — near T-3181 (done): Calling cards part 1b: the harness drives the cards, not th…
+- Run a card-on/card-off arm with Claude and local models and keep a per-card value ledger
+- Wild: pre-fetch cards at session start
+- Wild: let merged lane diffs write cards
+- Wild: import skills and plugin scripts as jailed cards
+- Wild: overnight card dreaming with a morning digest
+- Name the ranked cards in every builder brief — near T-4919 (done): T-4838 part A: every card call records its outcome, and pic…
+- Record every call and a use-rate scoreboard — near T-4919 (done): T-4838 part A: every card call records its outcome, and pic…
+- Mine cards from the repeated tool sequences in finished tasks — near T-4920 (done): T-4838 part B: cardmine turns pick misses, failed bench sce…
+- Ship a "big model" card kind: checklists and fact-pack cards
+- Add a card-vs-no-card A/B per real task, not only the bench — near T-4920 (done): T-4838 part B: cardmine turns pick misses, failed bench sce…
+- Turn the user's listed chores into the first twenty cards
+- Make cards cover every language in the stack library — near T-1251 (done): Stack cards cover the 8 androidx dependencies fm scout foun…
+- Retire or fix cards automatically when they never fire or often fail
+- Wild: let cards compete in a nightly tournament on local models
+- Wild: cards as a tiny market between your projects
+- Wild: a card that teaches a card — "show me once" authoring — near T-2337 (done): Calibration ledger (Mission 5, #8): every stated confidence…
+- Warn when a session hand-does what a card would do — near T-3856 (done): Lean context where the tokens go: cache reads are about 70%…
+- Print a "card saved you" receipt after every call
+- Nudge the builder when a card fits — near T-1649 (done): Looks gallery: fm page builds one living specimen per look …
+- Run a weekly "card league" on the Board — near T-4071 (done): FIX: the live page's first snapshot blocks on the slow moon…
+- Tier each card by model size — near T-4838 (done): T-3157 part 4: the calling-card authoring loop: card reques…
+- Add big-model cards: whole-capability recipes
+- Preview a card's result as an animated diff before apply
+- Run `sampo card suggest` over your repo — near T-0939 (done): Pane shows skill use: skills invoked, stack cards read, and…
+- Auto-generate the card catalogue as a browsable gallery
+- Wild: Let a Claude session "teach" a card mid-task
+- Wild: Add a card pack exchange between machines
+- Wild: Make a card duel, big vs small, on the Board — near T-3744 (done): Evaluate two new small models for Sampo: LiquidAI LFM3-1.7B…
+- Wild: Give cards a voice
+- Fix the empty state of the card panel — near T-4995 (done): Two Opus-written art cards: abstract and landscape, panel-*…
+- Expose cards as MCP tools in `sampo mcp` — near T-3744 (done): Evaluate two new small models for Sampo: LiquidAI LFM3-1.7B…
+- Add a PreToolUse nudge when a card would do the job — near T-3044 (done): The live page shows each running job's progress (training m…
+- Write a card usage ledger and "unused card" report — near T-0679 (done): Milestone: Features — Resilience, state and simplicity
+- Ship a refactor-recipe card pack (rename, extract, move, signature change)
+- Ship a dependency and version-bump card pack
+- Ship a "big-model" planning-card class (checklist, brief, review-lens cards) — near T-3133 (done): Batch: FIX: cross-cutting review gen-4 #5 (wha…; FIX: cross…
+- Ship test-scaffold and failing-test-repro cards
+- Convert the 36 authored audit cards into pre-land gates
+- Add a card registry with signed import and export
+- Add card-per-language packs from stack cards (`sampo lib`) — near T-4443 (done): FEATURE: sampo code offers the library's stack cards to its…
+- Wild: Let local models mine the transcript history for repeated hand-edits and propose cards
+- Wild: Run a "card or hand" duel on every closed task and retire the cards that lose
+- Wild: Distil each Claude solution into a local-model card, so Claude teaches the local model — near T-2994 (done): UI cards at scale: a UI grid (component x platform x concer…
+- Put card tools in `sampo mcp` so Claude sessions can see them
+- Drain the 92 card requests before inventing new ones
+- Wrap existing ecosystem tools as checker-only cards
+- Add gate cards that verify a big model's output, not generate it — near T-4837 (done): T-3157 part 3: calling cards with a model step and cards ch…
+- Fill the coverage grid by area × stage and write a card for each empty cell — near T-2994 (done): UI cards at scale: a UI grid (component x platform x concer…
+- Mine cards from repeated tool sequences in real transcripts — near T-3921 (done): T-3867 part 1: sampo repeats --sequences mines multi-call r…
+- Ship a card scorecard and prune the unused ones
+- Inject read-only fact cards automatically through hooks (wild)
+- Have each finished task teach back one card (wild)
+- Synthesize codemod cards from git history pairs (wild)
+- Run a nightly local-vs-Claude card duel and promote only what helps (wild)
+- Compose chain cards from existing cards — near T-3102 (done): Every UI card shows a rendered example of its component: a …
+- Share signed cards across projects on one machine — near T-2371 (done): One find across every shelf (Mission 6, #5): fm which NEED …
+- Log every card call as a typed row — near T-4837 (done): T-3157 part 3: calling cards with a model step and cards ch…
+- Put the ranked cards in every builder brief and check they were used
+- Mutation-test every checker at admission
+- Run a nightly card health canary with auto-quarantine
+- Make SVG and panel card grading deterministic — near T-3662 (done): UI/SVG panel card skills: calling cards that render each Bo…
+- Auto-retire cards that don't beat the free arm
+- Declare version ranges and return an `environment` result outside them
+- Test big-model-authored cards by whether they lift a local model — near T-3488 (done): T-3483 part 5: misses become card requests: each failed loc…
+- Harden card inputs against untrusted data
+- Run an idle-time card fuzz farm (wild)
+- Write a replayable receipt for every applied call (wild) — near T-3122 (done): Moons yield from 3.2% toward 10,000 kept: a 'go wilder' rew…
+- Cross-check twin cards from two authors (wild)
+- Climb a typed fallback ladder after a failed call
+- Add card_list and card_call to `sampo mcp` — near T-3923 (done): T-3867 part 3: sessions and subagents learn the one-call ro…
+- Write one call ledger and show it in `sampo doctor` — near T-4344 (done): FIX: sampo doctor, sampo ship's record and the hook benchma…
+- Keep SVG art cards out of default ranking
+- Add declarative wrapper cards: a manifest names a command and a parser, no gen.py
+- Make stack-library knowledge cards listable as note-kind cards
+- Drain the 92 card requests with one `sampo card grow --drain` run — near T-2909 (done): Small-model cards part 1: a store of cards written for smal…
+- Demote cards with zero calls in 30 days
+- Wild: emit every card as a Claude Code SKILL.md so native discovery finds it
+- Wild: mine transcripts for repeated shell sequences and file them as card requests
+- Wild: add an optional "card-only" smith mode where the local model's only tool is `card call` — near T-3744 (done): Evaluate two new small models for Sampo: LiquidAI LFM3-1.7B…
+- Wild: add a one-line `sampo card quick` for sandboxed shell cards
+- Add a nudge hook that suggests a card when a matching Bash/Grep call happens
+- Put the top-3 ranked cards in every builder and reviewer brief
+- Add a use-rate scoreboard: offered, called, passed, saved — near T-2894 (done): Model bench part 2: every held-out closed task's raw reques…
+- Mine cards from finished tasks' tool-call transcripts — near T-3921 (done): T-3867 part 1: sampo repeats --sequences mines multi-call r…
+- Scale the cards by stack: one reader, fixer and auditor per language and framework in `sampo lib`
+- Make cards a compression layer for big models: Claude calls a card instead of reading files
+- Run a nightly local-vs-Claude shootout per card — near T-3930 (done): Frontier-gap scoreboard: every local profile's distance fro…
+- Turn recurring friction and steers into cards automatically — near T-0125 (done): Recursive self-improvement loop: fm friction digests Forema…
+- Wild: Let Claude write card checkers that a local model then fills in — near T-2994 (done): UI cards at scale: a UI grid (component x platform x concer…
+- Wild: Show a hit-rate card ranking on the Board as a card league
+- Wild: Compile Claude's own tool-call habits into "reflex" cards via a PreToolUse hook
+- Wild: Cross-project card exchange, with each card carrying its test proofs
+- Make model cards run on the user's local engine by default, with a size-matched tier
+- Gate "done" on card checkers where a card covers the changed files — near T-0126 (done): Gates by path: a gate can declare the paths it covers and i…
+- Report reach per card: exists, used, effective
+- Mine cards from big-model sessions' hand-done chores
+- Race every card against raw Claude and retire the losers
+- Check the docs caps at edit time, not only in the full suite — near T-3541 (done): One full test suite at a time on the machine: at 16:25 thre…
+- Lint import-time work such as eager regex compiles — near T-2020 (done): Hooks compile regexes on first use: importing fmcore, fmgua…
+- Serve the Board's last snapshot instantly and refresh behind it
+- Mark every untrusted-text sink and escape it — near T-0286 (done): Self-improvement pass 4: guard heredoc precision, test lock…
+- Test every model-launch path against the budget policy — near T-4210 (done): FIX: sampo code dies when a local model spends its whole ou…
+- Check verdict derivation with property tests
+- Wild: let the big model teach the small one at session end
+- Wild: intercept a grep or read that a card answers in one call — near T-2984 (done): Every card a small model writes is rejected at admission: g…
+- Wild: import third-party skill scripts as sandboxed cards
+- Add an offered → called → passed → saved ladder to the Board
+- Mine cards from the chores that cost agent turns — near T-4816 (done): PERF: builders run tests in the foreground and never end a …
+- Ship review, plan and close-out rubric cards for big models — near T-3133 (done): Batch: FIX: cross-cutting review gen-4 #5 (wha…; FIX: cross…
+- Fill the per-language grid from the stack library
+- Cache card results by file hash and budget latency
+- Nightly cards-on vs cards-off duel with auto-retire
+- Offer a card where Claude is about to spend turns by hand — near T-3856 (done): Lean context where the tokens go: cache reads are about 70%…
+- Draft a card live when the same hand edit repeats three times
+- Publish signed cards as a plugin others can install — near T-2371 (done): One find across every shelf (Mission 6, #5): fm which NEED …
+- Run a card from the Board with one click — near T-4071 (done): FIX: the live page's first snapshot blocks on the slow moon…
+- Explain every non-applied card result in plain words
+
+## Round 2
+- Route proven chores to local models by task kind — near T-4837 (done): T-3157 part 3: calling cards with a model step and cards ch…
+- Show a weekly "hours given back" receipt in dollars, turns and horizon
+- Ship a registry-edit card pack that cannot conflict or bust caps
+- Add profiler-reader cards for the user's CPU complaints — near T-4672 (done): CI failed on this branch: run 43626489292
+- Check "will this get a fix round" before review — near T-3583 (done): T-3558 review follow-ups: the focus peek now runs before th…
+- Add an undo window to every applied card call — near T-3181 (done): Calling cards part 1b: the harness drives the cards, not th…
+- Ship release-and-ship pipeline cards — near T-4805 (done): SECURITY: release _push, ship and the genesis publish (rune…
+- Rank the 92 card requests by value, not age — near T-4838 (done): T-3157 part 4: the calling-card authoring loop: card reques…
+- Install a starter deck at first run, chosen by detected stack
+- Wild: Turn a user's correction of a card's output into a test
+- Wild: Triage card proposals on the phone, one swipe each
+- Wild: Let the weekly budget pace pick the model that fills each card
+- Explain a refusal in one sentence with the next step — near T-2656 (done): A capture that near-duplicates a deferred task of its type …
+- Cap the catalogue's footprint in context — near T-4344 (done): FIX: sampo doctor, sampo ship's record and the hook benchma…
+- Shadow-run each card on what the agent did by hand — near T-1755 (done): Fm code app: an error as a three-row card (what happened / …
+- Make cards lane-aware — near T-5472 (done): MASTER.md and docs/map merge with a key-aware driver: a lin…
+- Ship registry-append cards that cannot conflict
+- Answer a Ward denial with a card — near T-2984 (done): Every card a small model writes is rejected at admission: g…
+- Backtest a card request against history — near T-1058 (done): Backtest any self-change on real history: fm backtest repla…
+- Mine review findings into pre-review cards
+- Route chores to cards when the pace holds
+- Promote a card from project to machine after two projects pass it
+- Wild: keep the drive moving on local cards during a usage wait
+- Wild: tell the user which of their asks would have been a card
+- Wild: score a card by the question its output ends
+- Wild: run card tests on macOS and Linux every night
+- Give each card a name, a one-line personality and an emoji-free glyph
+- Add a "card of the day" line to session start — near T-0235 (done): Second-Foreman session review — at session start, once a da…
+- Light up the card on the Board when it is called — near T-3744 (done): Evaluate two new small models for Sampo: LiquidAI LFM3-1.7B…
+- Give the empty card panel a starter hand
+- Add `sampo card try`, a zero-risk demo of any card on a built-in sample file
+- Wild: Let a card print its own "boxed art" run, like a forge strike animation, in the terminal
+- Wild: Collect cards like a deck, with rarity set by measured value
+- Wild: Hold a "card duel" spectator view where a local model and Claude race the same card scenario, side by side
+- Wild: Let a card sign off with a one-line haiku-style summary of what it changed in the commit trailer
+- Celebrate the first real call of each card — near T-4920 (done): T-4838 part B: cardmine turns pick misses, failed bench sce…
+- Ship structural-rewrite cards (ast-grep / Comby / OpenRewrite style)
+- Ship registry-edit and scaffold cards (Plop / Hygen style)
+- Add conflict-resolver cards for hot registry files
+- Generate grammar-constrained input slots for local models
+- Fill card inputs from task context with `card go` — near T-3181 (done): Calling cards part 1b: the harness drives the cards, not th…
+- Backtest audit cards against git history before admission
+- Ship a performance-reading card pack
+- Ship security-sink cards (Semgrep-style rules)
+- Distil review-finding fixer cards from fix-round data
+- Add offline data-pack cards (OSV, SPDX, model tables)
+- Audit UI accessibility and motion cost with cards — near T-1646 (done): Design gates: an accessibility and motion audit gate and a …
+- Minimise and file every failed card call automatically (autopsy) — near T-4920 (done): T-4838 part B: cardmine turns pick misses, failed bench sce…
+- Wild: Reactive cards that run on save
+- Wild: Fault-injection dungeon that trains and grades fix cards
+- Wild: Contract cards with property checks a big model's patch must satisfy
+- Import rule corpora in bulk as cards
+- Add parametric card families (do less, cover more)
+- Rank the 92 card requests by replayed turn savings — near T-4920 (done): T-4838 part B: cardmine turns pick misses, failed bench sce…
+- Write precomputed fact cards as plain files on post-commit
+- Expose two meta-tools only: `card_find` and `card_run`
+- Turn each steer's automatic check into a card — near T-4920 (done): T-4838 part B: cardmine turns pick misses, failed bench sce…
+- Constrain model cards with grammars from their input and output schemas — near T-4837 (done): T-3157 part 3: calling cards with a model step and cards ch…
+- Mine SWE-bench-style failures to choose card areas
+- Publish `card.json` as a spec with a one-file runner and conformance suite
+- Keep the card catalogue line byte-stable for the prompt cache
+- Wild: compile cards to WASM so they run on any OS, in the browser and on a phone
+- Wild: write a `Card:` trailer on every commit
+- Wild: train a small local model on card-call traces — near T-4838 (done): T-3157 part 4: the calling-card authoring loop: card reques…
+- Write a card call ledger first, and make a missing ledger a doctor failure
+- Make apply atomic and crash-safe — near T-1405 (done): Crash hygiene: stack dumps for hung verbs, safe stale index…
+- Run a post-apply smoke check and auto-revert on regression — near T-3454 (done): Re-land T-3377: auto-reverted (d44abf1bf) by a post-merge r…
+- Pin each card to its input contract with a golden corpus
+- Quarantine cards on failure streaks instead of relying on the three-failure session limit
+- Make the confined runner's degraded modes loud
+- Time-box and budget every card call, with a typed timeout result
+- Wild: Replay every ledger row nightly against current trunk to catch silent rot
+- Wild: Run twin generators from two authors and flag divergence as a reliability bug
+- Wild: Fuzz card inputs during idle CPU and file crashes as card requests
+- Verify model-card output against its schema and retry once with the validator's message — near T-4837 (done): T-3157 part 3: calling cards with a model step and cards ch…
+- Make card-test results hermetic by pinning clock, locale, env and fonts
+- Put every card behind one `sampo run NAME` — near T-4546 (done): FIX: a builder can still run the wide check by putting samp…
+- Fold the 36 authored css/html/json/jsonl audit cards into a handful of parameterized audit cards
+- Cut a card to one file
+- Print the hand-done equivalent with every card result — near T-2949 (done): Small-model playbook variants are scored on checks the writ…
+- Wild: expose each card as a plain executable `sampo-NAME` on PATH, with no MCP and no hook
+- Collapse card kinds from four to two, deterministic and model, and make chain just a list of names
+- Set a hard offer budget: at most 3 cards named per surface, and a description of 80 characters or fewer
+- Name cards by a fixed verb list: outline, find, rename, move, bump, scaffold, fix, explain, audit, summarize
+- Cluster the 92 card requests into about 15 canonical asks and close the duplicates
+- Wild: every passing real call appends itself to the card's tests.json, so use becomes the test suite
+- Wild: fold card help into the schema, so `sampo run NAME --help` is the only documentation
+- Wild: ship a card-free mode as the default comparison, one flag `cards=off` that also removes the code paths
+- Split SVG art drawers into their own `art` namespace outside the card list
+- Backtest every card against git history — near T-1058 (done): Backtest any self-change on real history: fm backtest repla…
+- Run a card-coverage exam with a tool-less child — near T-3744 (done): Evaluate two new small models for Sampo: LiquidAI LFM3-1.7B…
+- Compile plans into ephemeral card chains for a local executor
+- Distil verified card calls into a local-only training and few-shot bank
+- Run speculative card calls while the model thinks — near T-3181 (done): Calling cards part 1b: the harness drives the cards, not th…
+- Emit a card index for every harness — near T-3181 (done): Calling cards part 1b: the harness drives the cards, not th…
+- Red-team the card jail with child-written escape cards
+- Add per-card SLOs to `sampo doctor` — near T-4935 (done): A test's sampo doctor --repair builds the native fast path …
+- Wild: expose cards as a virtual file view any agent can read
+- Wild: evolve cards by selection — near T-1059 (done): Every self-change is a pre-registered trial: fm evolve and …
+- Wild: make a card out of any shell one-liner you run twice
+- Wild: make the card library its own tutor for small models — near T-4443 (done): FEATURE: sampo code offers the library's stack cards to its…
+- Replay real history through the unattended guard — near T-1058 (done): Backtest any self-change on real history: fm backtest repla…
+- Give every always-on surface an idle-cost budget
+- Bound every published metric by physical limits
+- Run surfaces under a synthetic high-load profile in tests — near T-4071 (done): FIX: the live page's first snapshot blocks on the slow moon…
+- File every close-review MEDIUM as a task before the lane closes — near T-5535 (done): A land's close settles the mechanical blockers of a merged,…
+- Auto-file a task when anything waits on a hand-run command
+- Turn each past red-trunk and review-finding class into a card checker — near T-4986 (done): A train's bisection finds every culprit of a red gate in on…
+- Govern the sampo-ui mod's motion by focus, load and battery
+- Wild: Keep an ask-miss ledger that tunes the brainstorm lenses
+- Wild: Run a chaos day in a sandbox clone
+- Wild: Add a pre-mortem card at task close
+- Scan outbound text sinks for attacker-chosen content
+- Tune card descriptions against a reach set
+- Gate MCP card tiers by capability
+- Grammar-constrain local-model card inputs — near T-4838 (done): T-3157 part 4: the calling-card authoring loop: card reques…
+- Lift tests.json into few-shot call examples
+- Run a warm card daemon
+- Turn the repo-shape modules into cached checker cards — near T-5511 (done): PERF!: builders stop re-running the six repo-shape modules …
+- Compile every standing steer into a checker card — near T-4181 (done): A standing steer meter read by a local model (part 1 of T-4…
+- Show a false-pass rate per card on the Board — near T-4071 (done): FIX: the live page's first snapshot blocks on the slow moon…
+- Verify Landlock is enforced at doctor time — near T-0676 (done): Milestone: Features — Performance and cost
+- Give other harnesses a generated card menu in AGENTS.md
+- Redact secrets from card ledgers and results
+- Wild: Cache answer cards for repeated questions
+- Wild: Have a cold model adversarially fool each checker nightly
+- Wild: Let a card publish its own break-even
+
+## Round 3
+- Scope every request into a card coverage receipt
+- Triage the ~40 deferred tasks into card-doable now
+- Reinvest the savings into the backlog
+- Add a hardware probe that says which cards your machine can run
+- Use a free local second-read as the cold reviewer card — near T-0694 (done): Milestone: Intelligence — Research and knowledge
+- Show the cost of not using a card in the request reply — near T-4704 (done): sampo cost shows where a session's context comes from: cach…
+- Add a trust line to every card result
+- Run a bounded card blitz with a burn-down on the Board
+- Mark each card as egress-free and prove it
+- Wild: answer a spoken or phone-typed chore with a card draft
+- Wild: let the user's complaint history generate a "never again" deck
+- Wild: let a card owner's savings be pooled into a "card dividend" you can spend on the big model
+- Write a plain-words "what changed in your queue because of cards" digest
+- Score every card by the user's own KPIs, not call counts
+- Promote hot cards to named MCP tools — near T-2371 (done): One find across every shelf (Mission 6, #5): fm which NEED …
+- Add a plan-time card gap check — near T-2919 (done): Retry gen-4's eight not-yet items and file each one's retri…
+- Autopsy every offered-but-not-called card — near T-4920 (done): T-4838 part B: cardmine turns pick misses, failed bench sce…
+- Give each local model a driving licence
+- Add a brokered fetch phase for jailed cards
+- Put every user-only blocker on one sheet — near T-2547 (done): fm genesis put refuses a Mission whose intake block has mor…
+- Taint-track card requests — near T-4920 (done): T-4838 part B: cardmine turns pick misses, failed bench sce…
+- Start the card programme when the kith session goes idle
+- Strip project data from exported cards — near T-2974 (done): The training lake: `sampo models export` (under an existing…
+- Wild: dress-rehearse cards on clones of your other projects
+- Wild: make preference cards from the user's repeated corrections
+- Wild: hand off between lanes with verified fact receipts
+- Wild: stop the card factory when returns diminish
+- Deal a visible hand in the statusline — near T-4188 (done): FEATURE!: the user's side of the state: a concerns ledger t…
+- Render every card result as a stamped card — near T-4995 (done): Two Opus-written art cards: abstract and landscape, panel-*…
+- Close the loop on a missed card request — near T-4838 (done): T-3157 part 4: the calling-card authoring loop: card reques…
+- Give each card a spinner phrase and a flavour line
+- Add a "new in your deck" digest at session start — near T-1800 (done): Foreman reasons ahead: names why usage burns, unasked (sess…
+- Make `sampo card tour` run on your own repo
+- Print any card as a shareable trading-card SVG — near T-2853 (done): Port 12's palette to the panel (the foreman-ui mod's colour…
+- Let a file be dropped onto a card on the Board
+- Record a shareable "cards on vs off" reel
+- Wild: Draw a three-card spread for the day's queue
+- Wild: Have the local model "sign" what it learned from a card
+- Wild: Give the Board a card-table view where cards fly to the lane that played them
+- Wild: Let a failed call apologise usefully
+- Serve diagnostic-code fix cards — near T-2371 (done): One find across every shelf (Mission 6, #5): fm which NEED …
+- Add LSP-backed reader cards — near T-2652 (done): fm drill --restore [NAME]: restore an upgrade snapshot into…
+- Build a budget-fitted repo-map card — near T-0980 (done): Stack cards reach the edit: the map keeps the repo's langua…
+- Predict a task's files from the co-change graph — near T-3278 (done): Moon C-010008: sampo gatemap FILES predicts which gates a s…
+- Add an allowlisted-egress card tier — near T-3222 (done): Network and filesystem sandboxing as a Sampo feature: one s…
+- Ship an infra-config card pack
+- Ship a git-archaeology card pack
+- Ship property-test and counterexample cards — near T-3424 (done): rune._refresh_cards' publish guard compares only card count…
+- Add a system-state reader pack — near T-3021 (done): The live page keeps its session across server restarts: a r…
+- Add a UI screenshot-diff card — near T-1430 (done): The app-opens TUI test checks the screen it rebuilds from t…
+- Record and replay model-card responses (cassettes) — near T-4838 (done): T-3157 part 4: the calling-card authoring loop: card reques…
+- Wild: Add a binary and format inspector pack
+- Wild: Ship an adversary card that attacks the agent's own claim
+- Wild: Add a diagnostic-to-card flywheel from the user's own compiler output
+- Wild: Make an offline docset card for installed library versions
+- Burst-author the grid while limits are lifted
+- Derive cards from the CLI's own verbs — near T-3973 (done): sampo lane land restarts itself on new code at a train boun…
+- Turn each project's task runners into cards — near T-1782 (done): Fm run --runner NAME --all-projects: work every Foreman pro…
+- Fan out outline, definition and reference cards per language from tree-sitter `tags.scm`
+- Generate dependency-surface cards from the lockfile
+- Gate new cards on the reach of old ones — near T-4805 (done): SECURITY: release _push, ship and the genesis publish (rune…
+- Import tldr-pages as typed template cards
+- Ship a machine-doctor fact pack for the user's Arch box
+- Expose LSP code actions as parametric cards
+- Let a tagged function in the project become a card
+- Add a "big" card kind that a local model calls to reach Claude — near T-4837 (done): T-3157 part 3: calling cards with a model step and cards ch…
+- Run model cards on a second machine over the LAN — near T-3744 (done): Evaluate two new small models for Sampo: LiquidAI LFM3-1.7B…
+- Pin a card's declared file scope against what it actually touched
+- Make the apply a two-phase commit with a content-hash precondition
+- Add a checker-strength floor at admission
+- Record the model identity and quantization in every model card's tests — near T-4838 (done): T-3157 part 4: the calling-card authoring loop: card reques…
+- Return a stable error taxonomy with a retry-safe flag
+- Fence the card catalogue against a poisoned card description
+- Run a startup self-test of the sandbox before the first call — near T-0712 (done): Frontier 12 — Self-improvement flywheel
+- Wild: Prove idempotence by calling twice
+- Wild: Run a canary card every session start
+- Wild: Give each card a "blast radius" budget in lines and files
+- Degrade explicitly when the local engine is down
+- Bound the output size of every card result — near T-0228 (done): foreman-ui catch-up: budget, bench and evolve, research ask…
+- Make every card return a patch or a fact, nothing else
+- Cap the deck at 60 cards with a swap rule — near T-2868 (done): Moonscale part 1: the candidate store (research/genesis/moo…
+- Replace the ranker with an area/verb path
+- Let examples be the tests
+- Print the fix line in every gate failure — near T-3936 (done): run.py's deadline turns load into false failures: under loa…
+- Merge card, do-routine and skill listings into one `sampo ls` — near T-3103 (done): Card grids as data, with new domains: more languages, ops a…
+- Make one bar for admission, with no size tiers — near T-0812 (done): Close warnings: the tier-drift size counts only the task's …
+- Fold ledger, quarantine, SLO and jail checks into one `sampo card doctor` line
+- Make new cards disposable until used twice — near T-0947 (done): Enforce: validators run on every write and block until fixe…
+- Expose cards to Claude as one MCP tool, `sampo(verb, args)` — near T-2371 (done): One find across every shelf (Mission 6, #5): fm which NEED …
+- Generate card.json from the generator's type hints and docstring — near T-4837 (done): T-3157 part 3: calling cards with a model step and cards ch…
+- Ship every card with a one-line "by hand" equivalent, and block cards that have none
+- Delete the card feature for any harness that has not called one in 30 days — near T-4344 (done): FIX: sampo doctor, sampo ship's record and the hook benchma…
+- Grant autonomy per model and per card from a certification exam — near T-3744 (done): Evaluate two new small models for Sampo: LiquidAI LFM3-1.7B…
+- Let Ward trust a card by its manifest, not its command string
+- Use card footprints to schedule lanes and prevent conflicts
+- Turn CI workflows into local cards — near T-4996 (done): SVG technique cards: a design grid of technique by work typ…
+- Serve cards as a PR check bot — near T-2371 (done): One find across every shelf (Mission 6, #5): fm which NEED …
+- Add LSP code actions in both directions — near T-1245 (done): Pages workflow: build job with contents read only, deploy j…
+- Import tldr and man examples as jailed wrapper cards
+- Make the checker's author a different model family from the generator's
+- Wild: Dispatch model cards to the strongest machine on the LAN
+- Wild: Recommend which local model to pull next from card failures
+- Wild: Publish CardBench, an offline yardstick for model plus cards against a bigger model alone
+- Expose cards as a token-gated remote MCP endpoint for cloud and remote lanes
+- Add a cold-start budget to every surface — near T-3703 (done): README visuals for any project: a readme-visuals skill and …
+- Generate the MASTER.md file index and skill-listing caps instead of hand-keeping them
+- Predict trunk red before a lane is accepted — near T-5470 (done): Trunk is red after the 14:53 live land: fix forward its six…
+- Route every status derivation through one function and lint for copies
+- Validate task criteria at creation by dry-running their verify command — near T-0042 (done): Fm task new --ac on an M/L task creates criteria without a …
+- Measure the guard's false-deny rate and give each denial an appeal path
+- Make "run X by hand" a lint error in any message Sampo prints — near T-4493 (done): sampo code hands a step the files earlier steps read: on a …
+- Prove each performance gain transfers to a foreign repo
+- Route every subagent and model spawn through one policy chokepoint
+- Type model output as untrusted at every writer — near T-5496 (done): Builders write their CHANGELOG line and close notes in thei…
+- Wild: Let Sampo ask which other session owns the shared budget before it starts heavy work
+- Wild: Mine the user's asks for the question the earlier brainstorm should have asked, automatically
+- Wild: Keep a "would a card have caught this" tag on every red-trunk and review finding
+- Wild: Replay the user's last 30 days of asks against the current build as a regression exam
+- Surfaces:
+- Actors:
+- Failure modes: — near T-2672 (done): a grid lens in fmideas.LENS_NOTES: cross the request's surf…
+- Cells left empty: — near T-3726 (done): Restore the 37 files a reboot left empty in the main checko…
+- Give card calls their own guard grant class
+- Tag every card call with its provenance — near T-4920 (done): T-4838 part B: cardmine turns pick misses, failed bench sce…
+- Return token-capped result envelopes with a fetch handle
+- Fence card output as untrusted data on the model side — near T-3744 (done): Evaluate two new small models for Sampo: LiquidAI LFM3-1.7B…
+- Check each card's declared verbs and paths for rename drift
+- Render each card per model tier — near T-3744 (done): Evaluate two new small models for Sampo: LiquidAI LFM3-1.7B…
+- Make agents record why they skipped an offered card
+- Lease files across concurrent sessions at apply time — near T-1032 (done): Learn a fix once, apply it every time: when a session hits …
+- Stamp fact results with tree hash and age
+- Send a card kit to every pace-downgraded subagent
+- Add "nothing to do" negative cards (wild) — near T-0900 (done): A close names the criteria nothing here could prove as a ch…
+- Run a stranger test on every card's description (wild)
+- Disable one card per project for a week to measure what it was worth (wild)
+
+## Round 4
+- Add `sampo card why-not` to explain a missed offer — near T-4515 (done): FIX: sampo lane accept warns 'why-not-caught missing' for a…
+- Replay logged pick() queries after every card or description change
+- Cluster cards by behaviour on one shared fixture corpus
+- Add a `ward-explain` fact card that dry-runs a command against the guard
+- Seed honeytoken files into every card's scratch copy
+- Write a pre-compaction fact card that survives context loss
+- Add `sampo card dev`, a watch loop with a jail-denial trace
+- Forecast the saving at `sampo next` — near T-4664 (done): Foresight part B (T-4185): confirmed predictions lead sampo…
+- Run a deck librarian agent weekly with a checked report
+- Refuse edits until a reproduction exists (wild: gate a big model's debugging)
+- Predict the user's next asks and draft their cards overnight (wild)
+- Run `sampo card tour --repo URL` on a stranger's repo (wild)
+- Give the user a one-line "next card to build" pick (wild)
+- Add a steer oracle card
+- Re-orient after compaction with a card — near T-3424 (done): rune._refresh_cards' publish guard compares only card count…
+- Pre-resolve chores at prompt time
+- Seal the card store against hand edits
+- Keep secrets out of the scratch copy — near T-4666 (done): SECURITY: the credentials guard's scratch and template rele…
+- Refuse protected-core scope at authoring time — near T-4018 (done): FIX!: the land's base check fails the hook bench under this…
+- Run card calls at idle priority — near T-4989 (done): Put the running agent sessions' scopes at idle priority thr…
+- Make reviewers cite card results — near T-5051 (done): T-4629 review fixes: a damaged keep_held record fails the k…
+- Ship a `/card-new` skill that authors inside the live session
+- Wild: run an overnight local shadow lane
+- Wild: add `sampo card again` — near T-3744 (done): Evaluate two new small models for Sampo: LiquidAI LFM3-1.7B…
+- Wild: write a handoff file of pre-filled card calls at a usage limit
+- Wild: add a "which of my asks was a card" digest
+- Deal a three-card hand at session start — near T-3923 (done): T-3867 part 3: sessions and subagents learn the one-call ro…
+- Add `sampo card dev`, a watch loop for card authors — near T-4838 (done): T-3157 part 4: the calling-card authoring loop: card reques…
+- Ship a doc-claims checker card — near T-3744 (done): Evaluate two new small models for Sampo: LiquidAI LFM3-1.7B…
+- Ship a SQL playbook checker card — near T-2909 (done): Small-model cards part 1: a store of cards written for smal…
+- Ship a test-health pack: flake rerun, mutation score on changed lines, slowest tests
+- Add a secret and credential scan card — near T-4666 (done): SECURITY: the credentials guard's scratch and template rele…
+- Add an injection-scan fact card for untrusted text
+- Add pluggable sandbox backends with an escape conformance suite
+- Add `sampo card batch` to apply one card across all the user's projects — near T-5060 (done): Home and project slug resolve through one helper that reads…
+- Give cards semver, a changelog and upgrade regression
+- Require licence and provenance on imported rule corpora
+- Wild: use any checker card as a `git bisect` predicate
+- Wild: add a typed-result comprehension exam for every model
+- Wild: run the whole card suite as an acceptance test when a new model ID appears
+- Wild: plant honeypot cards to catch hijackable agents
+- Start every card as a runbook and promote it by evidence
+- Promote the existing `sampo do` routines to cards first
+- Hide a held-out test slice from the card writer — near T-4996 (done): SVG technique cards: a design grid of technique by work typ…
+- Admit generators only against a reference-tool differential — near T-3744 (done): Evaluate two new small models for Sampo: LiquidAI LFM3-1.7B…
+- Allocate authoring budget to areas by observed use
+- Ship big-model cards as pinned subagent definitions
+- Lift MUST/NEVER rules from stack-library prose into checker cards
+- Add `sampo card why NAME` and a watch-mode dev loop
+- Plant honeytoken files in each card's scratch copy
+- Wild: Offer a card to the human at their own shell prompt
+- Wild: Let every Claude escalation return a card draft along with its answer
+- Wild: Cap each area at 12 cards and fill the cap by tournament
+- Add a global cards circuit breaker — near T-0087 (done): Hook circuit breaker: a hook failing 3 times in a row pause…
+- Run every stored card against each plugin upgrade
+- Make the card admission gate run the repo's cheap doc and cap checks
+- Make `sampo card grow --drain` crash-resumable — near T-2909 (done): Small-model cards part 1: a store of cards written for smal…
+- Bound the card scratch area and reap orphans
+- Add a global card-run semaphore with fair CPU quotas
+- Detect cycles and depth in chain cards
+- Flake-gate model cards with an N-run pass floor — near T-4838 (done): T-3157 part 4: the calling-card authoring loop: card reques…
+- Supervise the `sampo mcp` card tools — near T-3744 (done): Evaluate two new small models for Sampo: LiquidAI LFM3-1.7B…
+- Clean-room install test: fresh clone, empty state
+- Wild: Let a card heal its own generator when the repo drifts
+- Wild: Keep a black-box flight recorder for card sessions
+- Wild: Add a dead-man's switch for the whole card programme
+- Make "no calls.jsonl" the one metric: ship a ledger before any new card
+- Expose cards to Claude as one MCP tool, `card(name, args)`, plus `card_find(query)`
+- Cut the catalogue to a 60-card deck before adding "a crap ton"
+- Make a card one file: a script with a docstring and type hints
+- Let examples be the tests: every real passing call appends to tests.json
+- Name the top 3 cards (80-character descriptions) in each builder brief, and log offered vs called
+- Delete a card unused for 30 days, with no committee — near T-0679 (done): Milestone: Features — Resilience, state and simplicity
+- Wild: expose every card as a plain executable `sampo-NAME` on PATH
+- Wild: the card catalogue is a directory of `--help` pages; no ranker
+- Wild: a "card or hand" receipt that shows the hand-done equivalent in one line
+- Make a failed call print the one next step, not a taxonomy — near T-4829 (done): CI failed on this branch: run 43949583029
+- Resolve lane conflicts by replaying card receipts on the new trunk
+- Plan over cards with a symbolic planner — near T-4506 (done): sampo code takes a planner's plan of more than 12 steps ins…
+- Add campaign cards that fan a mechanical change out into disjoint lanes
+- Measure whether Claude actually used each card's output — near T-3930 (done): Frontier-gap scoreboard: every local profile's distance fro…
+- Make a proven card the default path in its area — near T-2185 (done): Initiative detection ladder (steer 2026-10-30 #4, capabilit…
+- Run card generators and checkers under a pinned hermetic interpreter
+- Propagate false-pass counterexamples to every card in the same checker family
+- Add prose cards whose checkers trace every claim to a diff — near T-3287 (done): Moon C-006358: sampo docs --trace links each doc claim to t…
+- Ship a SQL and data card pack with a jailed sqlite/duckdb checker
+- Run card guilds: one owner agent per area with a regression budget
+- Add `sampo card why` to explain every offer and every miss — near T-4515 (done): FIX: sampo lane accept warns 'why-not-caught missing' for a…
+- Generate a characterization test before a refactor card applies — near T-3181 (done): Calling cards part 1b: the harness drives the cards, not th…
+- Run each applying call in two different jails and require identical bytes
+- Hold a monthly "no-card" drill on one lane
+- Share one machine-wide resource arbiter across sessions, lanes, mods and card daemons
+- Bisect red trunk automatically and name the culprit lane — near T-4986 (done): A train's bisection finds every culprit of a red gate in on…
+- Run a class-sibling sweep at every close — near T-3485 (done): T-3483 part 2: a class-to-scaffold registry: each louhi FAI…
+- Add `sampo why <thing>` to explain any wait, denial or red state
+- Scan the state folder for secrets and untrusted text, then gate writes into it
+- Put a growth budget on the state folder
+- Resolve `sampo ask` from the standing steers before it reaches the user
+- Run a clean-room install canary with no `claude` on PATH — near T-0990 (done): fm and its hooks can't find claude when only the native ins…
+- Meter fixed overhead per queue to find the next batching win
+- Wild: Turn the Board into an ambient lamp
+- Wild: Paste a red CI log and get a lane back
+- Wild: Attribute user attention to features
+- Make the hot-file claim in subagent policy checkable: log every spawn with its model, reason and cost
+- Add a batch map mode to `card call` — near T-3744 (done): Evaluate two new small models for Sampo: LiquidAI LFM3-1.7B…
+- Put brand-new cards on probation in unattended runs
+- Require an Origin check and per-session token on the Board's run-a-card endpoint
+- Refuse symlinks and secret-pattern files when copying scope into scratch
+- Explain jail denials to card authors
+- Admit a card only if it saves at least 2 turns against native Read/Grep/Glob
+- Blame trunk red on the card ledger and quarantine the culprit
+- Stamp each result with the card's own version and invalidate caches on change
+- Run card calls at idle priority and defer model cards under load
+- Wild: Vote model cards across two or three local models — near T-3744 (done): Evaluate two new small models for Sampo: LiquidAI LFM3-1.7B…
+- Wild: Train a tiny router on the call ledger
+- Wild: Add a shell prompt segment showing the cards that fit your dirty files
+- Wild: Turn each denied command into a card-fix pair
+
+## Deepened: reach
+- Close the offer→call→effect loop with a card ledger
+- Expose cards through `sampo mcp` as card_find, card_call and card_show — near T-2788 (done): Sampo's theme is the illustrated forge (12-forge-illustrate…
+- Rank cards into every builder and reviewer brief, then score uptake
+- Fire a just-in-time nudge hook on hand-done card work
+- Autopsy every offered-but-ignored card with `sampo card why-not` — near T-4443 (done): FEATURE: sampo code offers the library's stack cards to its…
+- Turn the 36 audit cards into pre-land gates with a one-line fix output
+- Generate a card menu for every harness (AGENTS.md, GEMINI.md, opencode rules, SKILL.md)
+- Mine real sessions for new cards: repeated tool sequences become card requests — near T-4920 (done): T-4838 part B: cardmine turns pick misses, failed bench sce…
+- Add a big-model tier: cards that return facts for Claude, not edits — near T-3181 (done): Calling cards part 1b: the harness drives the cards, not th…
+- Run the cards-on vs cards-off bench on Claude too, every session — near T-0914 (done): foreman-ui foldable cards: the quieter cards (pulse, files,…
+- Wild: Cards as a self-pricing market that Claude bids on
+- Wild: Expose every card as an executable `sampo-NAME` on PATH with tab-completion and --help from card.json
+- Wild: A pre-call oracle — cards propose themselves from the diff as "ghost edits" shown before the model writes anything
+- Wild: Local models write cards for Claude overnight against the ledger's miss list
+
+## Deepened: authoring
+- Make a card one file, born from a script
+- Promote shell one-liners seen twice into cards
+- Write the card for the diagnostic, not the person — near T-4996 (done): SVG technique cards: a design grid of technique by work typ…
+- Split authoring: Claude writes the checker, local fills the generator
+- Surface cards to Claude sessions via MCP and the builder brief — near T-3672 (done): Every agent on this machine starts aware of the user, from …
+- Retire or demote cards the evidence says don't help
+- Wild: Show me once — record a demonstration and get a card
+- Wild: Cards that write cards — a card-of-cards for each language's linter rules — near T-2994 (done): UI cards at scale: a UI grid (component x platform x concer…
+- Wild: Cross-model transfer test as the admission gate
+
+## Deepened: measurement
+- Write the call ledger first, then gate every new card on it — near T-4996 (done): SVG technique cards: a design grid of technique by work typ…
+- Log offered vs called vs passed vs saved as a four-step funnel per card
+- Settle a card against the free arm on every closed task (counterfactual duel) — near T-2594 (done): Gen-2 review: measurements that read wrong (model arm 0/0, …
+- Retire cards automatically by half-life, with an undo
+- Measure saved agent turns, not call counts — near T-4815 (done): PERF: sampo cost --sessions counts a session's turns by wha…
+- Break results out by caller tier (Claude vs local) to show which cards lift small models
+- Mine the transcripts for card-shaped work nobody carded (demand map)
+- Show a card health row in the Board, with one red cell per dead card
+- Wild: Run a "no-card Friday" drill that randomly withholds cards from sessions to measure true lift
+- Wild: Let cards bid for the task, and pay out by measured savings
+- Wild: Publish a "card, hand, or model" receipt on every close
+- Gate card authoring on measured demand and a pre-registered success bar
+- Audit the measurement itself with a cold reviewer for metric gaming
+
+## New ideas per lens
+- user value: 52
+- unspoken needs: 52
+- delight: 37
+- capability map: 57
+- approaches: 50
+- reliability: 50
+- simplicity: 49
+- bold bets: 51
+- blind spots: 51
+- grid: 55
+
+## Coverage (ideas per category)
+- reach 39
+- authoring 14
+- measurement 13
+- local models 12
+- agents 12
+- verification 9
+- coverage 8
+- wild 7
+- observability 7
+- developer experience 7
+- cards 6
+- discovery 6
+- docs 6
+- injection 6
+- reliability 6
+- breadth 5
+- ecosystem 5
+- card supply 5
+- scale 5
+- trust 5
+- guard 5
+- budget 5
+- simplicity 5
+- demand 4
+- card kinds 4
+- sharing 4
+- feedback 4
+- board 4
+- delight 4
+- backlog 4
+- onboarding 4
+- sandbox 4
+- privacy 4
+- user value 4
+- mining 3
+- correctness 3
+- determinism 3
+- pruning 3
+- card quality 3
+- devices 3
+- effectiveness 3
+- security 3
+- integrity 3
+- latency 3
+- autonomy 3
+- safety 3
+- lanes 3
+- surfaces 3
+- gates 3
+- dx 3
+- proof 2
+- adoption 2
+- supply chain 2
+- self-growth 2
+- distillation 2
+- telemetry 2
+- regression 2
+- admission 2
+- fuzzing 2
+- ranking 2
+- unify 2
+- bench 2
+- hooks 2
+- trunk health 2
+- evidence 2
+- ui 2
+- performance 2
+- learning 2
+- cost 2
+- portability 2
+- resilience 2
+- identity 2
+- motion 2
+- gamification 2
+- safety net 2
+- stock pruning 2
+- fallback 2
+- schema 2
+- attention 2
+- ledger 2
+- jail 2
+- meta 2
+- initiative 2
+- terminal 2
+- web ui 2
+- testing 2
+- reuse 2
+- card integrity 2
+- lifecycle 2
+- evaluation 2
+- perf 2
+- load 2
+- session start 2
+- debugging 2
+- big models 2
+- resources 2
+- chores 1
+- zero-turn 1
+- compounding 1
+- unattended 1
+- card hygiene 1
+- card evolution 1
+- stock 1
+- enforcement 1
+- code cards 1
+- maintenance cards 1
+- model-facing cards 1
+- test cards 1
+- reflexes 1
+- synthesis 1
+- evolution 1
+- composition 1
+- staleness 1
+- provenance 1
+- oracle 1
+- recovery 1
+- forcing use 1
+- tokens 1
+- card reach 1
+- card growth 1
+- surface speed 1
+- policy coverage 1
+- record truth 1
+- card flywheel 1
+- reflex cards 1
+- speed 1
+- distribution 1
+- clarity 1
+- routing 1
+- gate fixers 1
+- review 1
+- ship 1
+- context cost 1
+- parallel lanes 1
+- conflict prevention 1
+- prioritisation 1
+- review rounds 1
+- intake 1
+- preview 1
+- errors 1
+- empty state 1
+- spectacle 1
+- charm 1
+- scaffold 1
+- merge 1
+- ergonomics 1
+- reviews 1
+- facts 1
+- automation 1
+- exam 1
+- mcp design 1
+- test quality 1
+- self-healing 1
+- canary 1
+- cross-check 1
+- front door 1
+- authoring cost 1
+- taxonomy 1
+- a/b 1
+- big-to-small 1
+- harness-agnostic 1
+- overhead 1
+- close-out 1
+- land train 1
+- governance 1
+- compression 1
+- economics 1
+- review cost 1
+- use 1
+- legibility 1
+- capability 1
+- unblock 1
+- scheduling 1
+- rollout 1
+- personalisation 1
+- growth 1
+- output polish 1
+- personality 1
+- showcase 1
+- queue 1
+- error text 1
+- fix cards 1
+- code intelligence 1
+- context 1
+- planning 1
+- infra 1
+- history 1
+- ops 1
+- visual verification 1
+- inspectors 1
+- local-model lift 1
+- doing less 1
+- ops area 1
+- refactors 1
+- apply safety 1
+- checker quality 1
+- model drift 1
+- result contract 1
+- liveness 1
+- containment 1
+- context safety 1
+- card contract 1
+- catalogue size 1
+- card format 1
+- vocabulary 1
+- subtraction 1
+- github surface 1
+- editor 1
+- tasks 1
+- coordination 1
+- ranker 1
+- security / dx 1
+- card jail 1
+- big-model cards 1
+- demo 1
+- agents/dx 1
+- confinement 1
+- unattended work 1
+- continuity 1
+- terminal polish 1
+- board motion 1
+- multi-repo 1
+- models 1
+- red team 1
+- card sandbox 1
+- compatibility 1
+- gate hygiene 1
+- long jobs 1
+- model reliability 1
+- surface health 1
+- self-repair 1
+- forensics 1
+- adoption watchdog 1
+- catalogue 1
+- conflicts 1
+- supply-chain 1
+- writing 1
+- data 1
+- release 1
+- throughput 1
+- card runner 1
+- cpu 1
+- harness reach 1
+- tests 1
+- flywheel 1
+- curation 1
+- quality 1
+- guardrails 1
+- funnel 1
+- duel 1
+- value 1
+- segmentation 1
+- visibility 1
+- experiment 1
+- market 1
+- receipts 1
+- gating 1
+Thin (0-1 ideas): none

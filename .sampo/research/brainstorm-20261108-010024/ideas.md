@@ -1,0 +1,706 @@
+# Ideas by round (deduplicated titles; details in the lens files; "near T-…" names a finished task that shares most of an idea's words)
+Ideas: 399 distinct (the bullets under Round, Deepened and Cross-bred; the tallies below are counts, not ideas)
+
+## Round 1
+- Narrow every hook matcher so nothing spawns for tools it ignores
+- Move Ward pre-filters into the host's own rule syntax
+- Fuzz the fast path against the full Ward before it ships
+- Replay recorded hook payloads against each new hook build — near T-0695 (done): Milestone: Intelligence — Steps and execution craft
+- Inject deltas only: hash each context block per session and skip repeats — near T-0680 (done): Milestone: Features — Self-improvement and learning
+- Replace per-hook state tree reads with one prebuilt snapshot file
+- Spool non-decision work instead of doing it inline
+- Add a lazy-import lint with an import-time budget — near T-0676 (done): Milestone: Features — Performance and cost
+- Bench hooks under load, not just idle — near T-1829 (done): fm release-check keeps FOREMAN_DOCTOR_BENCH so the suite's …
+- Wild: Measure hook latency as the user feels it, from transcript timestamps
+- Wild: Pareto-rank hooks by milliseconds per useful byte, and retire the losers
+- Wild: Shadow-race the new hook build against the old for a week before promoting
+- Wild: Hook-free mode proven on a self-test session
+- Run a context census on every session's first reply — near T-2893 (done): Local generation done right: per-profile request extras and…
+- Fail the ship gate on per-source growth — near T-2086 (done): T-2080's close passed its gates but fm ship's scratch-tree …
+- Inject only the delta, never the repeat — near T-3672 (done): Every agent on this machine starts aware of the user, from …
+- Re-inject after compaction only what the summary lost — near T-1155 (done): Show a return-after-gap summary (`fm away`, also once at se…
+- Add a guard-canary to every context cut — near T-3176 (done): A gated merge benches the base tree once per base commit: t…
+- Spill large tool results to a file and keep a handle
+- Cap what subagents return — near T-3145 (done): A builder's own stop marks its lane returned, so the builde…
+- Tier the rules file into resident core and on-demand sections
+- Recommend a fresh start with a handoff brief when a resumed session is heavy
+- Attach a token cost to every hook beside its milliseconds
+- wild — Run a zero-resident session: a 200-token index and a recall verb
+- wild — Expire injected notes after three unused turns
+- wild — Print a weekly context diet receipt
+- Pin guard-critical context lines — near T-3352 (done): Measure the hook handler: hook_ms events carry the tool nam…
+- Fail closed on hook timeout, by command class — near T-2781 (done): The hook's committed-library fallback runs only HEAD code: …
+- Run one refusal corpus across every entry point
+- Add a refusal-monotonic gate — near T-3550 (done): Finish checks scope before the gates: an out-of-scope edit …
+- Differential-fuzz every hook prefilter against the full Ward
+- Run the guard canary before and after `sampo update` — near T-3600 (done): The guard reads a sampo verb before shell variables: V=serv…
+- Make the bench report per-hook milliseconds with guard share — near T-2780 (done): test_evolve_never_revises_the_guards_own_files tries the gu…
+- Detect a running session on a stale Ward
+- Log what the context diet drops — near T-0499 (done): Context injection quality (C044, value 3/5, effort M, risk …
+- Replay 90 days of real commands to measure Ward false refusals — near T-0712 (done): Frontier 12 — Self-improvement flywheel
+- Wild: Dead-man switch for bypass mode
+- Wild: Weekly "blindfold" bypass drill
+- Wild: Guard-weight budget as a ledger line — near T-1080 (done): Risk budget: one daily autonomy budget (destructive asks, r…
+- Add an injection canary to Kalevala session inputs
+- Commit a lean ratchet file that only moves down
+- Prove the fast path and the full Ward agree on every command
+- Add a token-turns meter: injected bytes × remaining turns
+- Detect cache-busting injections — near T-1820 (done): fm cost judges each cache bust by the session's own cache T…
+- Measure hooks under load and with 10× state — near T-2933 (done): fm doctor's hook SLO judges PreToolUse runs taken under 0.5…
+- Budget each hook's imports and file reads — near T-3132 (done): The hook bench never imports the tree's own code into its t…
+- Put a lean line in `sampo doctor` and the scorecard, with the two-tick rule
+- Fail closed for the Ward and open for everything else when a hook is slow
+- Replay real refusals as a guard-intact fixture that grows itself
+- wild — Delta-debug the injected context down to the minimum that still passes
+- wild — Draw a lean line: per-commit hook latency and injected bytes as a sparkline
+- wild — Run a "gremlin" ship: cold page cache, slow disk and low memory
+- wild — Show a session-end lean receipt: tokens Sampo added versus the work it blocked
+- Fuzz every size gate with padding and splitting — near T-0691 (done): Milestone: Intelligence — Planning and decomposition (1)
+- Test prefilter bypass by a safe-looking leading token
+- Make hook overload fail closed, with a starved-box test — near T-2781 (done): The hook's committed-library fallback runs only HEAD code: …
+- Count every silent early exit in the hooks
+- Verify the guard survives compaction — near T-3424 (done): rune._refresh_cards' publish guard compares only card count…
+- Order truncation by load-bearing weight, with a sentinel
+- Gate context changes on cache-prefix stability — near T-3195 (done): Tests never reuse or sign the self-change gate's base cache…
+- Measure tokens-to-close, not injected bytes — near T-0701 (done): Frontier 01 — Zero-token instrument layer
+- Ratchet guard assertions so leanness can't delete them
+- Run the hook bench cold and loaded — near T-3820 (done): SessionStart's crash heal (T-3727) runs once per boot, not …
+- wild — Add a limp mode that swaps in a minimal fast Ward when the budget is missed
+- wild — Run a lean-cheater lane that is rewarded for low tokens and must not break anything
+- wild — Starve a session to 5% of its context budget and rank which rules break first
+- Add a cost-knee restart
+- Freeze the prefix and fail on cache-busting hooks
+- Stub unchanged re-reads
+- Add lean measures to `sampo scorecard` — near T-2917 (done): Small-model playbooks, kept on measured lift: sampo playboo…
+- Run a guard canary after compaction and resume — near T-2967 (done): After sampo migrate the guard's core protection misses the …
+- Diff-inject the session digest — near T-3672 (done): Every agent on this machine starts aware of the user, from …
+- Check Ward behaviour on host payload drift
+- Tree-shake the resident rules — near T-2636 (done): fm prove --steer: a user-steer rule's [check: CMD] that als…
+- Add `sampo hooks explain` — near T-3687 (done): A cross-session message (<cross-session-message …>) is trea…
+- Wild — Run the session in a microVM airlock
+- Wild — Verdict a command while it is still being generated
+- Wild — Show a mass gauge in the statusline
+- Burn bytes out of the main thread
+- Pin the invariants in a user-only file — near T-2579 (done): test_ci_matrix checks the matrix's invariant (each OS's sha…
+- Judge each self-edit with the parent's gate and guard — near T-3219 (done): The standing core yes passes self-change gate holds made on…
+- Ratchet the Ward with a refusal corpus that only grows
+- Diff the resident footprint on every self-edit
+- Ban heavy imports in hot hooks by static check — near T-3272 (done): Moon C-001150: one table of speed promises for hot CLI verb…
+- Stage every update in a ring and prove it on the user's machine
+- Soak a core-area edit before allowing the next one
+- Add a tower that only deletes
+- Mark every self-edit and revert in one key
+- wild — Replay last week's real hook traffic against a proposed self-edit
+- wild — Delta-debug the always-loaded rules until the exam notices
+- wild — Run N-1 as the referee of N
+- wild — Print a lean-and-safe receipt on every self-edit
+
+## Round 2
+- Give Kalevala session children a minimal hook set
+- Measure the host's empty-hook floor and report Sampo's share above it
+- Judge hook regressions with interleaved A/B runs — near T-2798 (done): fm doctor's hook SLO judges only PreToolUse runs taken at n…
+- Merge each event's hooks into one dispatcher process — near T-0001 (done): Phase 3: hooks — one dispatcher per event, guard, stop gate…
+- Start hooks with `python -I -S` from a precompiled zipapp — near T-1280 (done): Hook paths that start fm under a time limit are tested with…
+- Replace `git` subprocess calls in hooks with direct reads of `.git` files — near T-2029 (done): Prompt hook skips the rewind check's git calls when no step…
+- Gate every hook on a spawn budget — near T-3820 (done): SessionStart's crash heal (T-3727) runs once per boot, not …
+- Serve slow hook facts stale-while-revalidate
+- Memoise Ward verdicts by command hash and ruleset hash
+- Pre-touch hook files at SessionStart — near T-3820 (done): SessionStart's crash heal (T-3727) runs once per boot, not …
+- Generate a hooks reference from the bench — near T-3820 (done): SessionStart's crash heal (T-3727) runs once per boot, not …
+- wild — Checkpoint-restore a warm interpreter per hook
+- wild — Hook rush hour: shed non-guard work when 50 lanes are live
+- wild — Hook a replay of the user's last day, scrubbed
+- Hold hook state readers off the lock path
+- Give headless children a minimal profile
+- Hide the state folders from search with one ignore file
+- Lint every verb's default output length — near T-1276 (done): fm output: measure it right (fm-only commands), then trim t…
+- Start each queued task in a fresh session seeded with the brief — near T-3672 (done): Every agent on this machine starts aware of the user, from …
+- Compact at task close, with a ledger-written summary — near T-0682 (done): Milestone: Features — Verification and product checking
+- Seed lanes with the brief's declared file set, not a fork
+- Downscale screenshots and drop old images from context
+- Keep MEMORY.md and the standing-steers digest under a hard cap — near T-3672 (done): Every agent on this machine starts aware of the user, from …
+- Compute each project's skill and MCP allowlist from its real use — near T-2371 (done): One find across every shelf (Mission 6, #5): fm which NEED …
+- wild — Give every injection a token loan that must be repaid
+- wild — Show a live "turn price" in the status line
+- wild — Play the same task twice, with and without each source
+- Pin a guard-intact test to every context cut
+- Freeze the Ward's import graph — near T-2766 (done): sampo's verbs, SAMPO_* env and the Sampo-Task trailer (T-27…
+- Make Ward see the final command after every rewriting hook
+- Mutation-test the Ward module after each lean change
+- Pin skill and playbook bodies by hash in the library index
+- Ship a guard receipt with every release and verify it in `sampo update`
+- Test Ward verdict parity across old and new names — near T-2810 (done): MASTER.md says Sampo: the system map names the product Samp…
+- Snapshot the allowed tool set of every headless session
+- Redact refused commands before they reach any ledger or corpus
+- Generate "What the Ward refuses" from the rule table — near T-2729 (done): gen-4 seed: the selection rule says what gen-0 §3 says of #…
+- Run the Ward's fixtures through codex, gemini and opencode adapters — near T-0929 (done): Say plainly that the Codex, Gemini CLI and opencode adapter…
+- wild — Differential parse: refuse when two shell parsers disagree
+- wild — Fake-authority canary in every injected source
+- wild — Break-glass honesty meter: count the times the guard was weakened
+- wild — A starved-box session that must still refuse
+- Bind a lean receipt to the tree hash
+- Make `sampo update` print a lean delta and refuse a worse receipt
+- Mutation-test the hook fast paths and size gates — near T-3577 (done): PERFORMANCE hooks hot path (user 2026-11-06: fast-track the…
+- Gate on CPU-seconds and noise floor, not wall time
+- Fit a complexity curve for resident bytes and hook ms against N
+- Census resident bytes in every harness's instruction file
+- Budget the live page's idle payload and poll cost
+- Track yield per input token for child sessions — near T-2501 (done): Generation cross-cutting review: after the Mission critique…
+- Add a Ward-only floor tier with its own receipt
+- Add a ratchet waiver with an expiry
+- Publish lean badges and a generated "what Sampo costs" page
+- Wild: Run an obese-agent red lane
+- Wild: Make hooks proof-carrying — near T-3352 (done): Measure the hook handler: hook_ms events carry the tool nam…
+- Wild: Cite-or-cut for injected context — near T-2358 (done): The lean ratchet measures what gen-0 names: hook p95 and in…
+- Wild: Run a lean time machine — near T-3814 (done): fm doctor times hooks only on a calm machine (load under 0.…
+- Count displaced tokens, not just injected ones — near T-0712 (done): Frontier 12 — Self-improvement flywheel
+- Lint compressed rules for dropped negations
+- Detect dark pointers
+- Isolate one hook's overrun from the Ward's budget
+- Put toolchain digests in the memo key
+- Write filed-or-nothing for capped Kalevala sessions
+- Block agent-reachable lean switches
+- Ratchet gate-subset kill power
+- Resurrect a cut on its failure's recurrence — near T-2893 (done): Local generation done right: per-profile request extras and…
+- wild — Run a fat control arm
+- wild — Plant a bloat canary to test the alarms
+- wild — Tell a lean cheater from real savings
+- Compile the Ward into kernel policy for the session tree
+- Give child sessions a role-keyed hook manifest
+- Emit a proof-carrying refusal certificate
+- Replay the Ward against each new model's command dialect — near T-0188 (done): fm cost says where the time went: the model's against each …
+- Index the lean budget to price, not bytes
+- Predict a hook's cost while editing it
+- Run hot hooks as WASM in one resident runtime
+- Meter hook energy in joules
+- Let a dead guard revoke bypass mode on its own (wild)
+- Give every release a context cost label (wild)
+- Run a nightly race against a 2030 context model (wild)
+- Withdraw a rule when removing it changes no outcome (wild)
+- Check that lean cuts keep the Ward's own docs available
+- Gate guard loosening behind a time lock — near T-1743 (done): fm check --affected and --evidence step runs take the machi…
+- Lock the yardstick files against the builder — near T-3609 (done): _mark_builder (hooks.py ~4854) loses the builder-return mar…
+- Run proofs by touched surface — near T-2395 (done): Proof surfaces (Mission 7, #6/#10): the rollup by kind on M…
+- Run a footprint debt ledger
+- Add a post-merge sentinel with auto-revert — near T-3454 (done): Re-land T-3377: auto-reverted (d44abf1bf) by a post-merge r…
+- Stamp constants with their premise
+- Rebuild from a clean room nightly
+- Weight proof by churn
+- Score self-edit predictions — near T-3128 (done): Self-awareness part 3: at each task boundary, the predicted…
+- Leave an undo letter per generation (wild)
+- Hold a tightening-only fast lane (wild)
+- Freeze the self-edit prompts (wild)
+
+## Round 3
+- Detach the auto-update check from SessionStart — near T-0930 (done): Update this machine's installed foreman-ui to 0.7.0 so ever…
+- Make shim plugins register zero hooks, and flag duplicates in doctor
+- Prove .pyc caching works for the installed plugin — near T-0874 (done): Marketplace install works and is documented: /plugin market…
+- Put new hooks behind an admission gate
+- Match skills with a precomputed trigger table, never a model
+- Add a deterministic syscall-count budget per hook
+- Lock waits in hooks are non-blocking and check whether the holder is alive
+- Bench on slow filesystems and weaker machines
+- Cap hook fan-out from subagents — near T-3198 (done): Works check: the use copy cap counts direct use fan-out onl…
+- wild — Run a latency lottery: fully trace 1% of real invocations
+- wild — Allow read-only tools optimistically and audit afterwards
+- wild — Test that the guard still works with every Sampo hook but the Ward off — near T-3342 (done): Mirror folder .foreman/ becomes .sampo/: one constant (core…
+- Trim the context when a session resumes after its cache has expired
+- Find sentences duplicated across resident sources
+- Shrink the brainstorm pack's own "ideas so far" list
+- Cap turns per task kind alongside bytes
+- Clear stale tool results inside the Smith loop
+- Tag steers by area and keep only matching ones resident
+- Make a first Read of a big file return an outline unless a range is given
+- Route all hook output through one shared emitter with a byte cap
+- Race summariser prompts against replayed real sessions — near T-1058 (done): Backtest any self-change on real history: fm backtest repla…
+- wild — Keep a resume capsule updated at every task step
+- wild — Require every new injected source to delete as many bytes as it adds
+- wild — Show the assistant's own narration as a share of context — near T-1257 (done): Fm cost shows Foreman's own share of the context: its skill…
+- wild — Hold a nightly "starve the context" drill that checks guard first
+- Bind a guard-parity gate to every lean cut
+- Make the Ward the last writer before exec
+- Add a timeout-class table: fail closed for refusals, open for context
+- Count silent early-exits as a metric with a ratchet
+- Test guard survival across compaction and resume — near T-0679 (done): Milestone: Features — Resilience, state and simplicity
+- Give Kalevala sessions an explicit minimal hook set with the Ward included
+- Pin guard-critical lines against truncation with a sentinel
+- Fail the ship if lean cuts reduce a guard-keyed mutation score
+- wild — Dead-man switch: bypass mode revokes itself when the guard canary fails
+- Ledger every guard weakening with a time lock — near T-1099 (done): Ledger roll takes the ledger lock and keeps time order: _ro…
+- Verify the Ward after `sampo update` and the rename aliases — near T-2768 (done): The skills, commands and output style say Sampo (T-2742 ste…
+- Book hook-seconds per session, not only p95 — near T-3820 (done): SessionStart's crash heal (T-3727) runs once per boot, not …
+- Prove the auto-update check never blocks a hook
+- Detect duplicate hook and skill registration under the rename shims
+- Put a resident skill-description budget in the ship gate
+- Mute skill offers whose use rate falls below a floor
+- Lint injected text for token-dense strings
+- Cap Sampo-originated lines shown in the terminal — near T-2876 (done): Redesign the Claude Code plugin UI (the foreman-ui mod: pan…
+- Express hook latency in interpreter-start units
+- Attribute cache-miss turns to Sampo-initiated wakeups
+- Log tokens per closed task with each lean commit marked on the series
+- wild — Run one Kalevala session per round in guard-only mode
+- wild — Quiz a cold child on the first-reply context
+- wild — Add `sampo why-slow` for the last minute — near T-3478 (done): Self-check: the landing rate: N finished lanes wait, M land…
+- wild — Seal a lean exam of planted bloat for future models
+- Plant a cut-fact fabrication probe
+- Meter the whole process tree, children included — near T-3132 (done): The hook bench never imports the tree's own code into its t…
+- Fuzz compact output for failure-line survival
+- Fuzz Ward memo-key completeness
+- Age-alarm every spooled or deferred hook job
+- Key delta-injection state by transcript identity
+- Find the per-model lean floor — near T-3080 (done): Exam runs find the model key: the secrets file's default pa…
+- Stamp freshness on stale-while-revalidate facts
+- Require a named loser on every lean cut
+- Wild: mine the exam's blind spots with a cut adversary
+- Wild: sample live traffic for lean-versus-full verdict parity
+- Wild: log tombstone demand for each cut line
+- Separate the lean score from the lean target's author
+- Hook p95 burn-rate alarm on real traffic
+- Run Kalevala waves on one shared prefix — near T-3053 (done): Kalevala part 1: tower namespaces: each Rune tower its own …
+- Pace the drive to the prompt-cache TTL
+- Fast allow, deep check, session revoke
+- Audit what actually executed against what Ward approved
+- Run hooks in an offline, read-only jail during the bench
+- Hook trace waterfall in the Board — near T-0706 (done): Frontier 06 — Debugging intuition engine
+- Page the phone when the guard canary dies mid-night
+- Budget in model-exact tokens, not bytes — near T-2925 (done): Uplift experiment 1: Smith on small models with reasoning o…
+- wild — Cap-and-trade for hook milliseconds and tokens
+- wild — Out-of-band transcript watcher
+- wild — Methuselah session
+- Make a crashing guard hook deny, and compile-check hot files on write
+- Pin each session to an immutable hook generation
+- Trace the guard's read-set and fail closed when an input is missing
+- Diff the capabilities a self-edit adds, by AST
+- Budget the merge train as a whole, with per-lane attribution — near T-3629 (done): Timing tests go red under load and cost merge trains their …
+- Round-trip every state migration against a copy of the real state — near T-0713 (done): Frontier 13 — Intent, planning and change skills
+- Split a frozen hot-path kernel from tower-editable data
+- Lock a hook wiring file with a per-entry budget
+- Anchor steer compaction to the user's verbatim words, with a drift check
+- Keep lean cuts and guard edits in separate tasks
+- Cap guard-adjacent diffs and auto-split them
+- Find revert rot nightly — near T-3544 (done): Merge trains test only what changed: the gate runs the test…
+- Wild: `sampo blame "<command>"` for behaviour
+- Wild: keep overruled review concerns as dissent that reopens on incident
+- Wild: set self-edit ambition by weather
+
+## Round 4
+- Drive headless sessions through the Agent SDK with in-process hook callbacks
+- Index Ward rules by a required literal, compile them lazily, and self-deadline
+- Bind the Ward verdict cache to its owner and to script content
+- Pin absolute interpreter and entry paths in hook commands, and verify them off the critical path
+- Read hook payloads through a bounded streaming reader
+- Run critical-path tomography on recorded traffic
+- Weight hook budgets by felt position
+- Add a per-hook circuit breaker for non-guard hooks — near T-0087 (done): Hook circuit breaker: a hook failing 3 times in a row pause…
+- Authenticate the warm-daemon socket and fall back to the in-process Ward
+- Use unchecked-hash `.pyc` for release installs only
+- Count hooks saved per calling card — near T-1730 (done): Load-proof tests: hook-call timeouts, redaction and loop-re…
+- Cut fsync from hook-path ledger appends and sync at Stop
+- Shell-embedded Ward — near T-3807 (done): Ward pipe-shell data exception: a curl -s … | python3 -c 'j…
+- Autotune the hook strategy at install — near T-2017 (done): Hooks skip work a call doesn't need: plain() fast path, no …
+- Add a snappiness dial
+- Scan spilled tool results for injection off-context
+- Teach the rule in the denial, not in residency
+- Check compaction summaries for laundered instructions
+- Rank routines by turns × context to choose which become macros
+- Learn per-command trim rules from which output lines the model later cites
+- Hand Kalevala children the standing intent by hash plus the one relevant clause
+- Capture oversized pastes to a file at intake — near T-2554 (done): The user model reads only the user's own asks: Mission brie…
+- Run a history-value A/B: resume with full history vs. diff plus brief — near T-0686 (done): Milestone: Intelligence — Debugging and diagnosis
+- Report per-project context outliers with their top contributor
+- wild — Keep-alive heartbeat priced against cache rebuild
+- wild — Rewrite the transcript at close to drop never-cited tool results
+- wild — Session regret log: each retired heavy session names the context it wished it hadn't loaded
+- Census every tool the host has actually called against the guard's matchers
+- Put every macro, calling card and skill step through the Ward
+- Harden Sampo's own git calls against repo-borne execution
+- Scrub spoofable markup out of everything a hook echoes
+- Soak and sign guard-file updates in auto-update
+- Guard persistence paths on the file-write tools — near T-2662 (done): Guard: a sys.path.insert/append path literal in interpreter…
+- Give every permitted destructive verb an undo point
+- Refuse with a safe rewrite — near T-0592 (done): Guard: a plain IFS inside an assignment's value is refused,…
+- Run a false-refusal appeal lane that can only add evidence — near T-2339 (done): Race at plan time, chosen by evidence (Mission 5, #2): fm l…
+- Cite the origin of every Ward rule — near T-2824 (done): Treat the user's visual preference as standing for all Samp…
+- Wild — Run the Ward on the user's own shell — near T-3807 (done): Ward pipe-shell data exception: a curl -s … | python3 -c 'j…
+- Wild — Split the Ward into its own uid
+- Wild — Learn a baseline of the user's commands and escalate only novel destructive shapes
+- Calibrate the bench with planted regressions — near T-3171 (done): The self-change gate test that plants growths takes 238-390…
+- Cross-check wall time with a second instrument
+- Stamp every measurement with an environment fingerprint
+- Bench the old-name path and the shim path — near T-2943 (done): The fmmint and fmtraces shims match the exact old-path shim…
+- Attack the context compactor with an injection — near T-2667 (done): fm burden counts SessionStart context delivered as hook_suc…
+- Secret-scan the replay corpora — near T-3188 (done): Ward treats every file under ~/.config/sampo as a credentia…
+- Give each lean claim an owner, a probe and an expiry
+- Show the user a one-number lean budget they can set — near T-0703 (done): Frontier 03 — Model routing, effort and cache economics
+- Print a plain-language lean verdict at session end
+- wild — Claim bounty lane — near T-3354 (done): Re-land T-3283 and fix the two tests the closes' affected r…
+- wild — Lean league against other plugins on the same host
+- wild — Prove-it-yourself bundle — near T-1076 (done): Upstream watch: fm doctor matches recurring Claude Code err…
+- wild — Performance cliff map
+- Ratify committed `.sampo/` state on first sight — near T-2781 (done): The hook's committed-library fallback runs only HEAD code: …
+- Plant lean-pretext injections in fixtures
+- Poison the skill-trigger table on purpose
+- Census safeguards that exist only as prose
+- Alarm when refusals drop to zero — near T-3088 (done): Sampo task drop drops an active or verifying task silently …
+- Bench hooks against hostile repo shapes
+- Measure hooks alongside typical co-installed plugins
+- Count Stop, SessionStart and spooled work as hooks — near T-3687 (done): A cross-session message (<cross-session-message …>) is trea…
+- Expire "pending" lean rows
+- Lower a ratchet only after repeated readings
+- Treat repeated Ward overrides as a signal
+- wild — Hold out 2% of real sessions as a lean counterfactual — near T-0928 (done): Round-7 review LOWs: fm complete skips sync; tidy backs up …
+- wild — Run a bypass-bait honeypot repo nightly
+- wild — Have a tool-less child list every way to turn Sampo down
+- Checkpoint before every irreversible command, with `sampo rewind`
+- Cap irreversible actions per unattended session
+- Run the Ward under a separate uid behind a socket
+- Wire hooks per project from the detected stack — near T-0706 (done): Frontier 06 — Debugging intuition engine
+- Audit neighbouring plugins' hook and context cost — near T-1257 (done): Fm cost shows Foreman's own share of the context: its skill…
+- Scrub and expire old transcripts at rest
+- Share signed Ward policy bundles across a team's machines
+- Label a refusal with one key at the block itself — near T-2937 (done): Small-model close scaffold: Smith asks a local model for th…
+- Wild: a panic word that freezes everything
+- Wild: run each risky command in a mirror clone first
+- Wild: a one-glyph hook weather in the statusline
+- Replay the user's own history through every self-edit — near T-1058 (done): Backtest any self-change on real history: fm backtest repla…
+- Earn autonomy from the revert rate — near T-1080 (done): Risk budget: one daily autonomy budget (destructive asks, r…
+- Turn a repeated correction into a drafted patch — near T-0712 (done): Frontier 12 — Self-improvement flywheel
+- Cap an edit's scope by where its idea came from
+- Make `sampo update` refuse history rewrites, rollbacks and unsigned tips
+- Verify a user-signed guard manifest once per session — near T-3342 (done): Mirror folder .foreman/ becomes .sampo/: one constant (core…
+- Anchor the self-edit ledger where lanes can't write
+- Remember reverted self-edits and block near-duplicate re-proposals
+- Flag suite-wide assertion loss in any self-edit
+- Weekly self-change digest, silent unless something user-visible moved
+- Gate self-edits on answering "why did you change this?"
+- Run overnight mutant siblings scored on the user's last day
+- Require two lineages to co-sign guard-adjacent edits
+- Let the user spectate and pause a self-editing session
+
+## Deepened: guard
+- Gate every lean cut through a guard-intact contract
+- Prove fast path equals full Ward by differential replay
+- Set a hook p95 budget and wire a starved-box test
+- Make the Ward fail closed on timeout, crash or missing input
+- Add limp mode: a tiny precompiled Ward that takes over when the budget is missed
+- Ratchet a guard corpus that only grows, and block anything that shrinks it
+- Run risky commands in a mirror clone first and diff the effect
+- Track host payload drift with a version-pinned Ward contract test
+
+## Deepened: context
+- Run a context ledger per turn, keyed by source — near T-0280 (done): Bench family: judged cases, plugin duels, version replays, …
+- Gate every context cut on a guard-survival fixture — near T-3176 (done): A gated merge benches the base tree once per base commit: t…
+- Pin a never-truncate core with a checksum sentinel
+- Set a hook latency budget and enforce it in bench — near T-3132 (done): The hook bench never imports the tree's own code into its t…
+- Replace re-injection with context deltas — near T-1258 (done): A context-tax ratchet: a replayed hook session's injected b…
+- Give each child role a context manifest with a budget
+- Cite-or-cut: drop injections never used — near T-0680 (done): Milestone: Features — Self-improvement and learning
+- Wild: A "context diet" nightly Kalevala tower
+- Count budgets in real tokens, not bytes — near T-0320 (done): Subagents budgeted by usage pace, not a daily token count
+
+## Deepened: user value
+- Lean receipt that closes the loop — near T-2655 (done): The drive's end-of-run receipt adds yield per dollar (tasks…
+- Set one lean budget that the hooks enforce — near T-0703 (done): Frontier 03 — Model routing, effort and cache economics
+- Make the Ward untrimmable by the lean system — near T-2810 (done): MASTER.md says Sampo: the system map names the product Samp…
+- Capture oversized pastes at intake and pass a pointer
+- Rank routines by turns × context and macro the top one
+- Wild: a lean ghost that shows the session you would have had
+- Wild: weekly "what Sampo learned about you" page with one-click undo
+- Alarm budget for false alarms — near T-3492 (done): A revert that was itself undone (a re-land reverting it) st…
+
+## Cross-bred
+- Ship-gate ledger: latency, tokens and guard-safety in one verdict
+- Shadow-race hooks on real payloads with a divergence report
+- Delta-only injection with compaction-aware repair
+- Guard-pinned context cuts with a canary check
+- Zero-resident mode: tiny index, recall verb, one snapshot
+- Context diet receipt: ms and tokens per useful byte, with automatic retirement
+
+## New ideas per lens
+- hook latency: 55
+- context size: 51
+- guard integrity: 52
+- proof of lean: 55
+- inversion: how leanness fails or is abused: 52
+- sci-fi: 2030 lean harness: 49
+- self-modification: 54
+
+## Coverage (ideas per category)
+- guard 44
+- context 20
+- measurement 12
+- user value 12
+- hooks 11
+- observability 10
+- lean 7
+- hook speed 5
+- injection 5
+- context/guard 4
+- context cost 4
+- gates 4
+- privacy 4
+- performance 4
+- verification 3
+- startup 3
+- delight 3
+- reliability 3
+- red team 3
+- cache 3
+- developer experience 3
+- legibility 3
+- docs 3
+- kalevala 3
+- trust 3
+- skill routing 3
+- guard parity 2
+- lean context 2
+- compaction 2
+- tool output 2
+- simplicity 2
+- speed 2
+- bench 2
+- load 2
+- rename 2
+- transparency 2
+- self-edit 2
+- process 2
+- devices 2
+- security 2
+- safety 2
+- adversarial 2
+- update path 2
+- context size 2
+- review 2
+- user value/hooks 2
+- supply chain 2
+- hook spawn 1
+- i/o 1
+- async 1
+- real-traffic signal 1
+- hook diet 1
+- safe rollout 1
+- guard canary 1
+- guardrail 1
+- agents 1
+- rules 1
+- session start 1
+- hooks/guard 1
+- ci/guard 1
+- hooks/performance 1
+- update/guard 1
+- guard accuracy 1
+- guard runtime 1
+- guard testing 1
+- agents/guard 1
+- cost 1
+- metrics 1
+- sandbox 1
+- constitution 1
+- separation of duties 1
+- update safety 1
+- drift control 1
+- provenance 1
+- golden master 1
+- prompt diet 1
+- self-hosting 1
+- cold start 1
+- concurrency 1
+- noise 1
+- output budget 1
+- session shape 1
+- lanes 1
+- images 1
+- resident files 1
+- resident listings 1
+- accounting 1
+- visibility 1
+- guard/perf 1
+- hook ordering 1
+- test quality 1
+- update integrity 1
+- docs/dx 1
+- cross-harness 1
+- ward parsing 1
+- updates 1
+- bench reliability 1
+- scaling 1
+- multi-harness 1
+- web ui 1
+- spend 1
+- lite mode 1
+- history 1
+- skills 1
+- caching 1
+- monitoring 1
+- recovery 1
+- reproducibility 1
+- calibration 1
+- cache economics 1
+- dedupe 1
+- smith / local models 1
+- steer digest 1
+- tool-call shaping 1
+- hook runtime 1
+- compaction quality 1
+- session lifecycle 1
+- budget policy 1
+- output side 1
+- guard intact 1
+- ward gate 1
+- hook order 1
+- fail mode 1
+- session continuity 1
+- headless children 1
+- context cut 1
+- mutation 1
+- self-defence 1
+- change control 1
+- hook latency 1
+- rename safety 1
+- attention budget 1
+- bench method 1
+- cache cost 1
+- evidence 1
+- live control 1
+- usefulness density 1
+- user-facing blame 1
+- durability 1
+- lean safety 1
+- lean accounting 1
+- output compaction 1
+- guard cache 1
+- context delta 1
+- small-model lean 1
+- hook facts 1
+- lean process 1
+- lean exam 1
+- live differential 1
+- lean regret 1
+- metric integrity 1
+- scheduling 1
+- ward 1
+- ui 1
+- soak test 1
+- self-edit safety 1
+- update 1
+- architecture 1
+- rollback 1
+- archaeology 1
+- memory 1
+- autonomy 1
+- hooks/headless 1
+- ward/latency 1
+- ward/cache 1
+- hooks/supply chain 1
+- hooks/payload 1
+- hooks/measurement 1
+- hooks/resilience 1
+- daemon/security 1
+- hooks/startup 1
+- hooks/i-o 1
+- ward/wild 1
+- hooks/wild 1
+- summary integrity 1
+- child prompts 1
+- attribution 1
+- resume 1
+- feedback loop 1
+- coverage 1
+- indirection 1
+- update trust 1
+- persistence 1
+- surfaces 1
+- tamper resistance 1
+- prompt reduction 1
+- claims 1
+- benchmarking 1
+- trust boundary 1
+- guard coverage 1
+- guard liveness 1
+- dos and latency 1
+- co-tenancy 1
+- deferred cost 1
+- ratchet integrity 1
+- goodhart 1
+- guard adoption 1
+- lean measurement 1
+- switch audit 1
+- governance 1
+- guard integrity 1
+- audit 1
+- learning 1
+- test integrity 1
+- context/hooks 1
+- context/agents 1
+- context/self-improve 1
+- lean/receipts 1
+- budget 1
+- corrections 1
+- regression 1
+- guard ux 1
+- macros 1
+- control 1
+- receipts 1
+Thin (0-1 ideas): none
+
+## Kill it fast (the quickest test that would show it isn't worth building)
+- Narrow every hook matcher so nothing spawns for tools it ignores — Count how many hook invocations today actually exit without acting; if under ~5% are wasted spawns, narrowing saves nothing.
+- Move Ward pre-filters into the host's own rule syntax — Check whether the host's rule syntax can express even one current Ward pre-filter; if it can't match on args or paths, drop it.
+- Fuzz the fast path against the full Ward before it ships — Diff fast-path and full-Ward verdicts on 1k logged commands; any disagreement that matters means don't ship, zero disagreements means fuzzing is redundant with 42.
+- Replay recorded hook payloads against each new hook build — Replay one day of payloads against the current build; if no hook output differs across the last 10 builds, the harness never catches anything.
+- Inject deltas only: hash each context block per session and skip repeats — Hash the injected blocks across one real session; if under 10% repeat, delta injection saves nothing.
+- Replace per-hook state tree reads with one prebuilt snapshot file — Time the state-tree reads in one hook with strace; if under 5 ms total, a snapshot file isn't worth the staleness risk.
+- Spool non-decision work instead of doing it inline — List non-decision work in hooks and time it; if it totals under 10 ms per call, spooling adds a daemon for nothing.
+- Add a lazy-import lint with an import-time budget — Run `python -X importtime` on each hook; if no import costs over 5 ms, a lint has nothing to catch.
+- Bench hooks under load, not just idle — Run the existing bench with `stress` in the background once; if p95 barely moves, the load bench is redundant.
+- Wild: Measure hook latency as the user feels it, from transcript timestamps — Compare transcript timestamps with hook-reported times on 20 turns; if model latency dominates by 100×, the metric is noise.
+- Wild: Pareto-rank hooks by milliseconds per useful byte, and retire the losers — Compute ms per useful byte for every hook; if the ranking is just "Ward first, rest negligible", no retirement candidates exist.
+- Wild: Shadow-race the new hook build against the old for a week before promoting — Check whether a week of shadow-race traffic would exceed a few hundred events; if so few events, a replay (4) gives the same answer today.
+- Wild: Hook-free mode proven on a self-test session — Run one session with hooks off; if you can't tell the difference in the work done, the self-test proves nothing about the guard, and if you can, it's just a bypass.
+- Run a context census on every session's first reply — Log first-reply context size for 10 sessions; if it varies under 5%, a census adds nothing beyond a one-time measurement.
+- Fail the ship gate on per-source growth — Plot per-source growth over the last 30 commits; if flat, the gate never fires.
+- Inject only the delta, never the repeat — Same test as 5: if repeats are rare, delta-only is a no-op.
+- Re-inject after compaction only what the summary lost — Compare a real compacted summary against the injected context; if the summary already retains the injected lines, re-injection is waste.
+- Add a guard-canary to every context cut — Cut one guard line by hand and see whether any existing test fails; if one does, a canary is already there.
+- Spill large tool results to a file and keep a handle — Measure the share of context taken by tool results over 10 sessions; if the largest is under 5%, spilling saves little.
+- Cap what subagents return — Check subagent return sizes in the last 50 runs; if the median is under 1k tokens, a cap is unneeded.
+- Tier the rules file into resident core and on-demand sections — Count how often rules-file sections are actually referenced in a session; if nearly all are, tiering just adds fetch turns.
+- Recommend a fresh start with a handoff brief when a resumed session is heavy — Check how many resumed sessions are heavy enough to matter; if under 1 in 20, a recommendation prompt is nag-ware.
+- Attach a token cost to every hook beside its milliseconds — Convert hook bytes to tokens for one session; if it's under 1% of the window, the metric is trivia.
+- wild — Run a zero-resident session: a 200-token index and a recall verb — Tally recall-verb hits needed in a normal session; if you'd call it more than ~5 times, round-trip cost beats the resident 200 tokens saved.
+- wild — Expire injected notes after three unused turns — Check how many injected notes are ever referenced after turn 1; if most are used late, expiry drops needed context.
+- wild — Print a weekly context diet receipt — Ask whether you'd act on a receipt last week; if you wouldn't have changed anything, skip it.
+- Pin guard-critical context lines — Test whether any current compaction removes guard lines; if never, pinning is solving nothing (see 58).
+- Fail closed on hook timeout, by command class — List hook timeouts seen in logs; if zero in 90 days, per-class policy is hypothetical.
+- Run one refusal corpus across every entry point — Count entry points and diff their refusal code paths; if they already share one function, one corpus suffices.
+- Add a refusal-monotonic gate — Run the last 5 versions against the corpus; if refusals never regressed, a monotonic gate never triggers.
+- Differential-fuzz every hook prefilter against the full Ward — Same test as 3 and 42: if one differential run passes, a standing fuzz is overkill.
+- Run the guard canary before and after `sampo update` — Run the canary across the last two updates; if it never differs, skip the ritual.
+- Make the bench report per-hook milliseconds with guard share — Check whether bench output already breaks out per-hook ms; if it does, adding guard share is a one-line change, not an idea.
+- Detect a running session on a stale Ward — Count sessions whose Ward is older than the installed one; if update restarts are rare, detection is rare.
+- Log what the context diet drops — Log drops for one session; if you never read the log, don't build it.
+- Replay 90 days of real commands to measure Ward false refusals — Replay 90 days of commands through Ward once; if false refusals are near zero, continuous measurement isn't needed.
+- Wild: Dead-man switch for bypass mode — Check if bypass mode has ever been left on past a session; if never, a dead-man switch is speculative.
+- Wild: Weekly "blindfold" bypass drill — Do the drill once by hand; if the result is obvious (bypass bypasses), a weekly schedule is theater.
+- Wild: Guard-weight budget as a ledger line — Sum guard-line tokens today; if it's a tiny fixed number, a ledger line buys nothing.
+- Add an injection canary to Kalevala session inputs — Check whether Kalevala inputs ever contain untrusted text; if all are authored by you, canarying is pointless.
+- Commit a lean ratchet file that only moves down — Look at the last 20 commits for metric regressions; if none, a ratchet never clicks.
+- Prove the fast path and the full Ward agree on every command — Run exhaustive comparison on logged commands (same as 3); it's the same experiment, so merge.
+- Add a token-turns meter: injected bytes × remaining turns — Multiply bytes by remaining turns for one session; if it reproduces the byte count ranking, the meter adds nothing.
+- Detect cache-busting injections — Diff the prompt prefix between consecutive turns; if it's byte-stable, no busters exist.
+- Measure hooks under load and with 10× state — Seed 10× state once and time the hooks; if latency is flat, skip a standing test.
+- Budget each hook's imports and file reads — Same as 8 and 6: strace one hook; if reads and imports are tiny, no budget is needed.
+- Put a lean line in `sampo doctor` and the scorecard, with the two-tick rule — Check if `sampo doctor` has room for a line anyone reads; if nobody opens it, the line is dead.
+- Fail closed for the Ward and open for everything else when a hook is slow — Check whether current timeouts differ by hook type; if they already do, this is a no-op.
+- Replay real refusals as a guard-intact fixture that grows itself — Count distinct refusals in logs; if under ~20, a handwritten fixture is enough and self-growth is machinery.
+- wild — Delta-debug the injected context down to the minimum that still passes — Try removing half the injected context once by hand; if tests pass without a binary search, you already know the answer.
+- wild — Draw a lean line: per-commit hook latency and injected bytes as a sparkline — Plot latency for 20 commits as a table; if it's flat, a sparkline is decoration.
+- wild — Run a "gremlin" ship: cold page cache, slow disk and low memory — Run the suite once with `echo 3 > drop_caches` and a memory cgroup; if nothing breaks, don't automate it.
+- wild — Show a session-end lean receipt: tokens Sampo added versus the work it blocked — Estimate tokens added versus blocked for one session; if the blocked work is unmeasurable, the receipt can't be computed.
+- Fuzz every size gate with padding and splitting — Pad and split one command around the gate by hand; if the gate holds, fuzzing is duplicate of 31.
+- Test prefilter bypass by a safe-looking leading token — Prefix a dangerous command with `true &&` and `env X=1` and run it through the prefilter; if caught, skip the suite.
+- Make hook overload fail closed, with a starved-box test — Run one hook under `taskset` plus CPU hog; if timeouts never occur, the starved-box test is hypothetical (see 28).
+- Count every silent early exit in the hooks — Grep hooks for early `return`/`exit 0` paths; if there are only a handful and all logged, counting is done.
+- Verify the guard survives compaction — Compact a real session and grep for guard lines; if present, this passes today and is merged with 27.
+- Order truncation by load-bearing weight, with a sentinel — Check whether truncation ever happens in practice; if never, ordering is moot.
+- Gate context changes on cache-prefix stability — Diff the prefix hash for 10 turns of a real session; if stable, the gate would never fire (same as 44).

@@ -2,15 +2,16 @@
 id: T-3524
 type: FEATURE
 tier: M
-status: captured
+status: done
 priority: normal
 scope: []
 depends_on: []
 source: discovered
 created: 2026-11-06T19:20:19Z
-updated: 2026-11-06T19:20:19Z
+updated: 2026-12-01T07:06:55Z
 inferred_deps: [T-2886, T-3042]
 inferred_why: T-2886: named in its request; T-3042: named in its request
+done_in: T-6658
 ---
 # A child task's close checks off the parent step that names it ('child T-N'), with the…
 ## Raw request
@@ -28,4 +29,6 @@ inferred_why: T-2886: named in its request; T-3042: named in its request
 ## Verification evidence
 ## Log
 - 2026-11-06T19:20:19Z created
+- 2026-11-26T01:50:09Z batched into T-6658
+- 2026-12-01T07:06:55Z done in T-6658 (batch)
 ## Follow-ups captured

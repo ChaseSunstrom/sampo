@@ -1,0 +1,363 @@
+# Ideas by round (deduplicated titles; details in the lens files; "near T-…" names a finished task that shares most of an idea's words)
+Ideas: 259 distinct (the bullets under Round, Deepened and Cross-bred; the tallies below are counts, not ideas)
+
+## Round 1
+- Drive the lead from one event bus, not per-chore hooks — near T-0115 (done): Drive trusts the Stop hook's background_tasks list over its…
+- Type every stage with a default model and maxTurns at the policy chokepoint
+- Risk-scaled ceremony: pick the shortest safe pipeline per task
+- Idle-time work: fill gates, builds and review waits
+- Compact state that survives compaction and the 180k re-read — near T-3273 (done): Moon C-001202 (partial): mutation-test any Sampo module: be…
+- Capability-gap board that auto-files every missing cell
+- One `sampo why` for any wait, denial or red — near T-4252 (done): A lane a train drops (its merge turns the gate red, or bise…
+- Record/replay conformance suite for the unattended path
+- wild — Ambient Board as a status lamp
+- wild — Local-model reflex: a tiny router that learns which chore to pre-run
+- Wire every named chore into the event mesh, not the lead
+- Do less: shrink the lead's context so it stops needing calls
+- Reuse `samo run` + the free JARVIS local models as the whole backbone
+- Run a fresh-context lead per phase with a verified handoff receipt
+- Invert pull→push: stream compact events into the lead, capped
+- Give the loop one headless orchestrator; the lead becomes an exception terminal
+- Put one cheap local router at the spawn chokepoint to pick specialist, card, tier
+- Precompute the plan pack in one batched headless job
+- Make the loop crash-safe (blackstart, dead-man's switch, quarantine) before going headless
+- Delete the lead: `samo autopilot` as the default, human as an exception inbox
+- Run the pipeline speculatively: launch N+1 before N confirms, two-phase apply
+- Record and replay the lead's current tool calls as the pipeline spec and baseline
+- Put a tool-call budget SLO on the Board, metered per run
+- Publish the end-of-run receipt as one designed artifact
+- Build the hand-baseline meter from the lead's own pre-automation sessions
+- Close under unrelated trunk red, with a shadow re-verify on green
+- Give every costly autonomous decision a 24h veto window, then default-ratify
+- Forecast each run's cost at launch and show the live burn against it
+- Surface the autonomy boundary: per-project threshold plus a near-miss log
+- Put the mission's pillars live on the Board, not just the queue
+- Close tasks with the measured "saving N", not the filed one — near T-2632 (done): The steer expander returns a Rule (acted on) and Proposals …
+- Publish a legible waiting artifact when parked on a usage limit
+- Quote the user's own words in every automated follow-up — near T-2855 (done): Two tests red after today's renames: test_claims expects 'f…
+- Run the user's shadow over the draft receipt before the run ends
+- Add a one-line run-lamp to the statusline: state, live cost, next user-thing — near T-0847 (done): Fm init says what it registered, where state lives, and the…
+- Time-machine replay of a finished run, branchable at any decision — near T-0707 (done): Frontier 07 — Knowledge graph
+- Kill-switch with full state snapshot and rollback — near T-1085 (done): State rollback on upgrade: fm keeps a snapshot of state bef…
+- Per-lane circuit breaker with automatic quarantine
+- Evidence cache with tree-hash invalidation — near T-2644 (done): fm task finish reuses a criterion's passing run when the sa…
+- Lease take with mandatory conflict resolution, not advisory — near T-3283 (done): A builder's lease take isn't refused by another lane's brie…
+- Guard denial with appeal path and false-deny tracking
+- Idempotence proof for every applying card — near T-2919 (done): Retry gen-4's eight not-yet items and file each one's retri…
+- Black-box flight recorder for unattended runs
+- Chaos-day injection with automatic recovery
+- State-folder integrity check at every session start — near T-3672 (done): Every agent on this machine starts aware of the user, from …
+- Budget-exhaustion graceful degradation, not stall
+- Trunk-red bisect with automatic culprit naming — near T-5506 (done): Trunk is red in five places, which makes every lane's run n…
+- Dead-man's switch: if the lead session dies, the pipeline halts cleanly
+- Make `sampo run --auto` the only lead path — near T-5059 (done): mods/foreman-ui becomes mods/sampo-ui, old path stays a lin…
+- One autonomy dial, not per-stage toggles — near T-2767 (done): Louhi, Moons and Underworld pages from the tower's real rec…
+- Cut subagent context to one line — near T-3856 (done): Lean context where the tokens go: cache reads are about 70%…
+- Collapse the "card" pile into three verbs
+- Delete the card feature that never fired — near T-4344 (done): FIX: sampo doctor, sampo ship's record and the hook benchma…
+- `sampo why` replaces every error taxonomy
+- Kill the second status surface — near T-2868 (done): Moonscale part 1: the candidate store (research/genesis/moo…
+- One failure path: three-strike, then stop — near T-0262 (done): Smarter nudges: already-covered requests, decision revisit …
+- One `--budget` number, not a ladder — near T-0691 (done): Milestone: Intelligence — Planning and decomposition (1)
+- Make the default the good one
+- wild — the lead is a spectator, not a driver
+- wild — "one key" mode: one keystroke does the whole day
+- wild — self-tuning Sampo: it rewrites its own defaults
+- Invert control: events, not turns — near T-4815 (done): PERF: sampo cost --sessions counts a session's turns by wha…
+- One deterministic pipeline graph, compiled per task — near T-0666 (done): Plan as a graph or compiled object (I014, value 3/5, effort…
+- Speculate the whole lane — near T-5483 (done): Sampo lane land --merged never starts a whole suite of its …
+- Collapse the lead context to a state token — near T-5601 (done): Sampo's big skills (sampo:brainstorm and other skills over …
+- Route by risk, model by cost — near T-0487 (done): Route work to the cheapest model (C090, value 3/5, effort M…
+- Self-healing trunk red — near T-5545 (done): Trunk red in test_docs: Skills (Foreman's skill listing is …
+- Autonomy ladder with a single user-only sheet
+- wild — Kill the lead: run Sampo as a daemon
+- wild — The lead is a 5-token model, not Claude — near T-3701 (done): The Claude Code plugin mod (foreman-ui: the band above the …
+- wild — Cost as a first-class, spendable budget — near T-0697 (done): Milestone: Intelligence — Verification reasoning
+- wild — Dream the queue: overnight autonomous pass
+- wild — Provable zero-touch: a conformance suite for the lead
+- Second-order: make every stage idempotent and replayable
+- Second-order: exception-only UI, not a full board
+- wild — Sampo drives itself: the dogfooding loop is the test
+- Route every chore through the cheapest local model, escalating only on a typed failure
+- Collapse the ~180k lead context into one compact event payload
+- Batch independent chores into one headless pipeline run
+- Cache chore verdicts keyed by tree-hash + diff
+- Make the merge train and reviews overlap, not serialize — near T-3380 (done): Merge train: sampo lane train merges N reviewed lanes in a …
+- Pre-warm and warm-cache the headless worker pool
+- Adaptively shrink fix rounds: skip the round when the fix is high-confidence
+- Type and cap every pipeline stage with maxTurns + model
+- wild: Speculative parallel review — run all lenses at once, pay only for the verdict that binds
+- wild: Predict-and-precompute the next chore before the current one finishes
+- wild: Zero-lead "watchdog daemon" — a resident local process that owns the whole chore loop
+- wild: Token-budget-aware scheduler that re-prioritizes chores by cost/turn saved
+- Profile the hot chore path and auto-file a task when it regresses
+- Size every subagent launch by its context footprint, and cap it — near T-3856 (done): Lean context where the tokens go: cache reads are about 70%…
+- Treat a recovered lane as a first-class actor with a cold-start contract
+- Make "already green at this tree" a free evidence source, no re-run — near T-3502 (done): A test result cache: run.py skips a class already green at …
+- Scale ceremony to risk: a fast-path that skips the full loop for low-risk work — near T-0679 (done): Milestone: Features — Resilience, state and simplicity
+- Remove the lead from the chore loop: event-driven pipelines for the lead's recurring turns
+- Handle same-parent-lease and shared-session identity for parallel lanes
+- Auto-file cross-task blockers (red trunk, missing select.md) as their own tasks
+- Predict trunk red before accept, and route it to a card checker
+- wild — A context-budget "load shedder" that routes heavy re-reads to local models
+- wild — "Would a card / a hook / an MCP exposure have caught this" post-mortem tag on every miss
+- wild — A "no-lead" drill: run a full task end-to-end with the lead's tool calls forbidden, and fail loudly where it can't
+- Recover the "user's hand work" as the first measured baseline, not a guess
+- Treat the state folder and ledgers as a growth-bounded, secret-scanned store
+
+## Round 2
+- Ship `sampo autopilot` as the default lead path — near T-5016 (done): sampo wired: list shipped capabilities with no caller on th…
+- Compact handoff receipt: collapse the ~180k lead context into a state token
+- Wild: Local-model reflex router — a tiny model that pre-runs chores before the lead thinks
+- Wild: "No-lead" drill as a standing exam
+- Exception-only UI: the Board as the sole lead surface
+- Record the lead's current chore loop, then replay it as a pipeline spec
+- Delete the lead: a resident daemon owns the chore loop, human is an exception inbox
+- Give the user a pre-run promise, not just a post-run receipt
+- Make "cheap" a number the user sets, not a vibe — near T-3744 (done): Evaluate two new small models for Sampo: LiquidAI LFM3-1.7B…
+- One-tap "stop and show me what you did" mid-run — near T-4185 (done): STEER 2026-11-10 (verbatim): 'and its not just those things…
+- Surface "I almost asked you to stop" as a first-class signal
+- Prove the loop is cheap by replaying the user's *own* last run — near T-3133 (done): Batch: FIX: cross-cutting review gen-4 #5 (wha…; FIX: cross…
+- A "boring mode" the user can flip without fear
+- Show the user the *one thing* only they can do, and only when it's real — near T-3664 (done): The Sampo pane shows the real pipeline: lanes building and …
+- Make the "I'm watching you" feel cheap: a glance, not a read
+- A "what changed since you last looked" diff, not a full state
+- Let the user *set the alarm* for "call me when" — near T-4190 (done): FEATURE: pause knows who set it: a pause set by an agent's …
+- Wild: a "trust receipt" you can hand to a colleague
+- Wild: "what would you do if you were me" — a one-line opinion — near T-3765 (done): How come you never did that either? also, what about in add…
+- Wild: "the run that would have saved you" counterfactual — near T-2857 (done): **Work autonomously.** Don't ask the user for input, prefer…
+- Make "cheap" mean *predictably* cheap, with a worst-case bound
+- Surface the *reason* a run is slow or expensive in one line, on demand
+- Prove zero-touch with a replay conformance suite
+- Give every applying action a two-phase commit + content-hash precondition
+- Add a dead-man's switch and per-lane circuit breaker — near T-0434 (done): Heartbeat and breaker for unattended runs
+- Crash-resumable `sampo card grow --drain` and blackstart for the whole loop
+- Taint-track card requests and redact before filing
+- Predict trunk red before accept; route to a checker, not a fix round
+- Give each subagent a hard context and turn budget, metered on the Board
+- wild — Chaos day: inject faults into a sandboxed clone and auto-recover
+- wild — Local-model dead-man's heartbeat: if Claude dies, JARVIS keeps the train alive
+- Delete the card layer that never fired; keep three verbs
+- Speculative pipeline with two-phase apply
+- Self-healing trunk red: auto-file + bisect culprit lane — near T-5506 (done): Trunk is red in five places, which makes every lane's run n…
+- Compact state that survives compaction — near T-3273 (done): Moon C-001202 (partial): mutation-test any Sampo module: be…
+- One headless orchestrator; lead = exception inbox
+- A "no-lead" drill: forbid lead tool calls and fail loudly
+- Speculatively retire the card feature per harness
+- Cost as a first-class, spendable budget that the pipeline bids against
+- wild — Cost-spendable budget with a "card dividend" that the loop reinvests
+- Provable idempotence: replay every applying chore twice and require identical bytes
+- Risk-scaled ceremony as a compiled pipeline graph, not a ladder
+- Cap subagent context at one line + diff hash; refuse launch above 8k tokens
+- Overlap review and land instead of serializing — near T-5535 (done): A land's close settles the mechanical blockers of a merged,…
+- Speculative N+1: launch the next chore while N's gate is still running — near T-4223 (done): big tiers part D (T-4219): one turn and one report for a bi…
+- Batch independent chore launches into one headless `sampo run` with a single context load
+- wild — A "no-lead" conformance bench: run a full task with the lead's tool calls forbidden
+- wild — Self-tuning chore scheduler: learn the optimal batch size and model tier from the last 100 runs
+- wild — Compress the lead's state into a single 500-token "state token" that survives compaction
+- Build a "missed-ask" regression test for every brainstorm — near T-2076 (done): Brainstorms learn from what they missed: asks no idea predi…
+- Turn every "dropped" request into a spec for what NOT to build — near T-4826 (done): fm-builder and fm-reproducer: pass the Bash tool's timeout …
+- Make "no-lead" a conformance suite, not a goal — near T-2589 (done): The session-start note fits one 1,500-character budget, app…
+- Run a "no-card Friday" drill to measure true lift
+- Give every "missing capability" a named owner, not just a task — near T-2270 (done): Capability-miss trigger (Mission 6, #5): a missing command …
+- Turn the user's corrections into a "never again" deck — near T-4181 (done): A standing steer meter read by a local model (part 1 of T-4…
+- Predict which of the user's next asks would be a card — near T-3128 (done): Self-awareness part 3: at each task boundary, the predicted…
+
+## Round 3
+- Treat the pipeline as a compiled, versioned DAG with `apply`/`rollback`
+- First-class pause/resume/rewind per lane and per run
+- Live cost controller with per-lane/per-stage caps and a worst-case bound
+- A typed event bus with a durable, replayable log
+- Structured decision journal (every costly pick, with veto window)
+- Exception-only lead inbox (the lead sees only 3 exception classes)
+- Local-model reflex router as the spawn chokepoint
+- wild — Cost as a spendable budget the pipeline bids against (card dividend)
+- One cheap local router at the spawn chokepoint
+- wild — Kill the lead: Sampo runs as a resident daemon, human is an exception inbox
+- wild — "No-lead" conformance bench: forbid the lead's tool calls and fail loudly
+- Let the user's next ask be pre-drafted from their recent asks — near T-2912 (done): A local-model arm for the next-request prediction: the 27B …
+- Show the one thing only they can do, once, then stay silent — near T-4742 (done): FIX!: a project the user set to full autonomy silently drop…
+- Let them set an alarm, not watch the Board
+- Replay their last run as the cost proof — near T-2912 (done): A local-model arm for the next-request prediction: the 27B …
+- Trust receipt: hand a colleague one line
+- Let the user’s correction become a test, not just a steer — near T-0242 (done): Regression court — the user's past corrections and steers b…
+- Predict their next ask and draft it overnight — near T-2912 (done): A local-model arm for the next-request prediction: the 27B …
+- Let them set “cheap” as a number, not a vibe
+- A “no-lead” drill that proves the gap
+- Build a "no-lead" conformance exam — near T-4344 (done): FIX: sampo doctor, sampo ship's record and the hook benchma…
+- Run a chaos day in a sandboxed clone with automatic recovery
+- wild — A "no-lead" drill on a rotating lane, like a fire drill
+- Delete the lead from the chore loop; the lead becomes a one-line exception inbox
+- Overlap review and land; speculative N+1 with two-phase apply
+- wild — A "no-lead" conformance suite as a standing exam
+- wild — Provable zero-touch: the receipt is the spec
+- One state folder, growth-bounded and secret-scanned, as the only source of truth
+- wild — Boring mode: a single flag that strips every experiment off
+- Flip the trust model: Sampo vouches for itself — near T-2895 (done): sampo genesis export writes each model as its role in the d…
+- The lead is a 500-token proof, not a session — near T-4816 (done): PERF: builders run tests in the foreground and never end a …
+- Speculative whole-mission replay: run tomorrow's work today
+- Kill the card layer that never fired — near T-1072 (done): Rule and hint hygiene: cards, known fixes, rules and lesson…
+- One number: the "boring score" — near T-2767 (done): Louhi, Moons and Underworld pages from the tower's real rec…
+- The "never again" deck as a first-class artifact
+- Sampo as a *protocol*, not a tool — near T-4830 (done): sampo cost --outputs counts every part of a context, not on…
+- The "watch" is the product
+- Wild: Sampo *eats* its own tail — the dogfooding loop is the only test
+- Wild: The user's *phone* is the exception inbox
+- Wild: Sampo *is* the repo — near T-4947 (done): PERF: sampo lane accept's repo-shape stage (train._shape_st…
+- Make "fast" a *physical* constraint, not a goal — near T-2589 (done): The session-start note fits one 1,500-character budget, app…
+- The "boring" mode is the default — near T-3730 (done): The live Board shows every Sampo project and session at onc…
+- Type every spawn at the chokepoint with a token+turn ceiling
+- One batched context load for the whole queue — near T-4267 (done): Tests cost part A (T-4266): two runs never run the same tes…
+- Local-model reflex router pre-runs the next chore
+- Compress subagent context to one line + diff hash
+- Risk-scaled ceremony: skip the full loop when high-confidence
+- Define 'red' and 'done' in one file, consumed by the close gate and the Board — near T-4196 (done): FIX: sampo doctor dies with 'refused: paused' when its dail…
+- Make the guarantee layer first-class: every applying change gets undo, seal, lease, fence, redact by default
+- One session-identity model: name every session/lease/parent that owns a file, and a single arbitration rule
+- A "no-lead" conformance exam as the definition of done, not a goal
+- Treat 'cheap' as a per-call number, and meter every read/launch against it — near T-3744 (done): Evaluate two new small models for Sampo: LiquidAI LFM3-1.7B…
+- Scale ceremony to measured risk, with risk derived from the diff, not a tier
+- Recover the user's own hand-work as the measured baseline before claiming savings
+- An exception inbox as the *only* human surface: one place, every user-only blocker, with the reason
+- wild — Self-tuning from the miss ledger: Sampo rewrites its own ceremony, budget and model tier from the last N misses
+- wild — "Never again" deck: compile the user's corrections and drops into a checked, replayed guard
+- wild — A "trust receipt": one artifact proving zero-touch, cheap and safe for a run, handable to a colleague
+- Ask the whole project now: which of these guarantees does the *current* apply path actually provide, and where is it silent?
+- wild — Fault-injection on the guarantee layer: a chaos day that kills a session, poisons a lease and corrupts an apply, then checks recovery
+
+## Deepened: reliability
+- Title
+- Title
+- Title
+- Title
+- Title
+- Title
+- Title
+- Title
+- Title
+- Title
+- Title
+- Title
+- Title
+- Title
+- Title
+
+## Deepened: cost
+- Collapse the lead's 180k context into one state token the pipelines read directly
+- Make the tree the cache key: one evidence ledger for all reads, re-runs and resumes — near T-3691 (done): Run cache: 27% of test classes hold a whole-tree '*' key an…
+- One spawn chokepoint does all four cost jobs
+- Run the whole chore backbone on free JARVIS; Claude only at risk-gates
+- Zero-poll: one exception-only event bus replaces every polling call
+- Cost contract: forecast at launch, meter live, shed on overshoot
+- Mine a per-call cost model from session logs — near T-3921 (done): T-3867 part 1: sampo repeats --sequences mines multi-call r…
+- Budget the brief: token cap plus top-N cards by measured demand — near T-2501 (done): Generation cross-cutting review: after the Mission critique…
+- Batch every ready land, accept and close into one headless pass
+- Charge every lead turn a price; grade the pipeline on exception-turns/hour
+- Run a cost duelist that must beat the hand baseline on every chore edge
+- Run a token-diet night job that auto-rewrites the costliest context sources
+
+## Deepened: simplicity
+- Drive every workflow from one event loop — near T-3083 (done): Job progress, the data half: a per-pid progress file Sampo'…
+- Make one risk dial choose the whole ceremony
+- Replace status polling with one exception inbox
+- Make the Board the only state surface — near T-4071 (done): FIX: the live page's first snapshot blocks on the slow moon…
+- Turn reports into machine verdicts — near T-4223 (done): big tiers part D (T-4219): one turn and one report for a bi…
+- Use one handoff receipt for every fresh context — near T-3856 (done): Lean context where the tokens go: cache reads are about 70%…
+- Close tasks automatically when evidence and land agree — near T-3922 (done): T-3867 part 2: one call for the routines the session repeat…
+- Collapse cards into three sealed verbs
+- Fail every stage with one word — near T-4012 (done): FIX!: the GitLab box's disk filled again 2.5 h after T-3992…
+- Cap the whole run with one budget number — near T-5013 (done): Generic Kalevala level: units, signal-floor select, geometr…
+- Replay every run from events — near T-2360 (done): #11 exam kind watch: a zero-token trigger arm on replayed e…
+- Rewrite boring defaults nightly
+- Turn a sentence into the entire mission
+- Publish boring mode as a one-line artifact — near T-2831 (done): Publish the current state of the work's artifacts (reports,…
+
+## New ideas per lens
+- capability map: 23
+- approaches: 18
+- unspoken needs: 37
+- reliability: 24
+- simplicity: 26
+- bold bets: 32
+- performance: 25
+- blind spots: 33
+
+## Coverage (ideas per category)
+- reliability 44
+- cost 25
+- simplicity 17
+- unspoken needs 15
+- trust 14
+- architecture 10
+- delight 7
+- performance 7
+- verification 5
+- autonomy/bold 5
+- speed 5
+- bold 4
+- autonomy 4
+- observability 4
+- measurement 3
+- wild 3
+- ui 3
+- correctness 3
+- security 3
+- reliability/autonomy 3
+- surface 3
+- automation 2
+- reuse 2
+- visibility 2
+- orchestration 2
+- core loop 2
+- recovery 2
+- ux 2
+- simplicity/perf 2
+- performance/bold 2
+- failure 2
+- state 2
+- context 1
+- unconventional 1
+- planning 1
+- governance 1
+- honesty 1
+- concurrency 1
+- privacy 1
+- scope 1
+- simplicity/ux 1
+- perf 1
+- simplicity/reliability 1
+- test/simplicity 1
+- economics/autonomy 1
+- economics/bold 1
+- process 1
+- legibility 1
+- capability 1
+- devices 1
+- definition 1
+- safety 1
+- identity 1
+- exam 1
+- risk 1
+- meta 1
+- self-tune 1
+- memory 1
+- proof 1
+- audit 1
+- cost context 1
+- cost cache 1
+- cost gate 1
+- cost backbone 1
+- cost events 1
+- cost feedback 1
+- cost measure 1
+- cost brief 1
+- cost batch 1
+- policy 1
+- exceptions 1
+- handoff 1
+- lifecycle 1
+- cards 1
+- self-tuning 1
+- intake 1
+- transparency 1
+Thin (0-1 ideas): user value, privacy, devices, agents, developer experience, docs

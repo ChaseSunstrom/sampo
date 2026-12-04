@@ -8,7 +8,8 @@ scope: []
 depends_on: []
 source: discovered
 created: 2026-11-06T14:41:34Z
-updated: 2026-11-06T14:41:34Z
+updated: 2026-11-26T01:50:02Z
+batched_in: T-6647
 ---
 # Recurring obstacle: 0 (met 3 times, no known fix): remove its cause, or teach the fix…
 ## Raw request
@@ -26,4 +27,5 @@ updated: 2026-11-06T14:41:34Z
 ## Verification evidence
 ## Log
 - 2026-11-06T14:41:34Z created
+- 2026-11-26T01:50:02Z batched into T-6647
 ## Follow-ups captured

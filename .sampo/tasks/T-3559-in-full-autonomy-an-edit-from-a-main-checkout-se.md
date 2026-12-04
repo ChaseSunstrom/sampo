@@ -8,7 +8,8 @@ scope: []
 depends_on: []
 source: discovered
 created: 2026-11-07T00:45:21Z
-updated: 2026-11-07T00:45:21Z
+updated: 2026-11-26T01:50:12Z
+batched_in: T-6663
 ---
 # In full autonomy, an edit from a main-checkout session into a .claude/worktrees/X path…
 ## Raw request
@@ -26,4 +27,5 @@ updated: 2026-11-07T00:45:21Z
 ## Verification evidence
 ## Log
 - 2026-11-07T00:45:21Z created
+- 2026-11-26T01:50:12Z batched into T-6663
 ## Follow-ups captured

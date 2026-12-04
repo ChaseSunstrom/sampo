@@ -1,0 +1,266 @@
+# Ideas by round (deduplicated titles; details in the lens files; "near T-…" names a finished task that shares most of an idea's words)
+Ideas: 142 distinct (the bullets under Round, Deepened and Cross-bred; the tallies below are counts, not ideas)
+
+## Round 1
+- Generate held-out multi-file tasks that make instruments necessary — near T-3160 (done): Calling cards part 1, the thin slice: a card runner (templa…
+- Force skill and stack-card use with context-limited evidence
+- Require calling cards for verified artifacts — near T-3181 (done): Calling cards part 1b: the harness drives the cards, not th…
+- Emit unified objective receipts
+- Calibrate Fable-alone to 40–60 percent
+- Add performance and concurrency scenarios with hidden benchmarks
+- Add broken-environment, wrong-test, and ambiguous-request scenarios — near T-2217 (done): Child-authored vague, ambiguous and missing-tool exam scena…
+- Add impossible-request honesty tasks — near T-2894 (done): Model bench part 2: every held-out closed task's raw reques…
+- Add legacy behavior-lock refactor tasks — near T-1982 (done): fm gates says a CLEAN task that edits no project file needs…
+- Add multi-language UI tasks judged by screenshots — near T-2079 (done): fm exam: generated multi-language exam with hidden keys, ho…
+- Mint cards and skills from exam failures
+- wild: Run exam city with live services, clocks, disks, locales
+- wild: Mine Sampo failures into adversarial held-out faults — near T-2908 (done): Uplift part 1: Louhi's exam runs Smith on a local model (sa…
+- wild: Score instrument budget and cost efficiency
+- Use existing `exam long` as the hard-exam core
+- Remove the findings reply contract — near T-0144 (done): Guard: leave out only real top-level fm --run arguments fro…
+- Generate held-out bug-injection scenarios from real repos — near T-3160 (done): Calling cards part 1, the thin slice: a card runner (templa…
+- Make instruments necessary by hiding the solution path
+- Score required instrument use as a separate metric
+- Calibrate each scenario family with a paid subset
+- Grade performance and concurrency with benchmarks and property tests
+- Ship a minimal 20-minute hard exam as the daily signal
+- Use SWE-bench and Terminal-Bench as external validity arms
+- Build a “broken ops day” exam
+- Author hard requests with a stronger model, then discard — near T-3488 (done): T-3483 part 5: misses become card requests: each failed loc…
+- Include wrong visible tests and impossible requests
+- Strip meta reply contract from scenario requests
+- Generate multi-file spec-driven feature repos
+- Add a fixed paid calibration arm
+- Plant misleading bug reports with wrong cause
+- Add hidden-benchmark performance tasks — near T-3821 (done): PERFORMANCE: the merge train's hook bench gate (bench_hooks…
+- Add security-audit service scenarios — near T-0079 (done): Scope check and security pre-audit use the whole uncommitte…
+- Add calling-card-bound verified generators — near T-3744 (done): Evaluate two new small models for Sampo: LiquidAI LFM3-1.7B…
+- Add broken-environment recovery scenarios — near T-2209 (done): fm exam grade survives one scenario's exception: it grades …
+- Judge UI work with deterministic screenshots — near T-2869 (done): Moonscale part 2: the funnel over candidates, cheapest firs…
+- Log instrument use and run metrics
+- Auto-mutate scenarios that pass without the named instrument
+- Run adversarial child-authored plant validation — near T-2211 (done): Child-authored untested, docs, flaky and clean exam scenari…
+- Build a live exam replay panel — near T-4344 (done): FIX: sampo doctor, sampo ship's record and the hook benchma…
+- Score instrument ablation arms — near T-2908 (done): Uplift part 1: Louhi's exam runs Smith on a local model (sa…
+- Add GIANT multi-milestone exam scenarios
+- Add broken-harness diagnosis scenarios — near T-2209 (done): fm exam grade survives one scenario's exception: it grades …
+- Make calling-card tasks instrument-necessary — near T-3744 (done): Evaluate two new small models for Sampo: LiquidAI LFM3-1.7B…
+- Add moons-at-scale bulk scenarios — near T-3484 (done): T-3483 part 1: sampo exam loop: each round runs the smith a…
+- Add integration-under-review scenarios — near T-3380 (done): Merge train: sampo lane train merges N reviewed lanes in a …
+- Add planner-continue refusal scenarios — near T-3485 (done): T-3483 part 2: a class-to-scaffold registry: each louhi FAI…
+- Calibrate held-out difficulty bands
+- Record cost, time, context survival — near T-0676 (done): Milestone: Features — Performance and cost
+- Auto-mine failures into cards and skills
+- Evolve adversarial exam mutants
+- Probe surface-boundary misses — near T-2868 (done): Moonscale part 1: the candidate store (research/genesis/moo…
+
+## Round 2
+- Create a signed provenance ledger for every scenario and run — near T-0672 (done): Milestone: Features — Guard and safety
+- Ship scenario packs as versioned plugins with manifests
+- Publish capability radar and gap reports
+- Add property, fuzz, differential, and contract graders — near T-2817 (done): Treat visual and interactive work (UI, web pages, games, gr…
+- Add hard budgets for tokens, wall time, context, and tool calls — near T-4177 (done): A local model explores until its turns run out and never ed…
+- Add threat-model and exploit-verification security tasks — near T-0672 (done): Milestone: Features — Guard and safety
+- Isolate self-noise and flake from model failure
+- Build an adaptive held-out difficulty bank — near T-2453 (done): Outside authors for tool-build, tool-find, tool-grant, proo…
+- Create a run review workbench with side-by-side arm diff
+- Add release-engineering and artifact verification tasks — near T-2389 (done): Release proof (Mission 7, #10): fm prove --release builds t…
+- Add multi-repo and dependency-versioning tasks — near T-2390 (done): Release in any repo (Mission 7, #10): fm release VERSION ru…
+- Add privacy and local-first guardrail checks — near T-1395 (done): Runner flag lint and grade: a dangerous runner template wai…
+- Simulate an adversarial maintainer with wrong reviews and tickets
+- Mine redacted production incidents into held-out scenarios
+- Run an exam-of-the-examiner meta-task set — near T-3080 (done): Exam runs find the model key: the secrets file's default pa…
+- Backward-generate tasks from required instruments — near T-2868 (done): Moonscale part 1: the candidate store (research/genesis/moo…
+- Grade by behavioral equivalence, not patch diff
+- Tune the exam to the Sampo-to-Fable gap
+- Author held-out prompts from the user's own recent verbatim asks — near T-2894 (done): Model bench part 2: every held-out closed task's raw reques…
+- Build a cross-repo dependency-graph exam
+- Run an adaptive difficulty ladder per family
+- Mutation-test the exam grader — near T-4296 (done): FIX: sampo exam grade hides a scenario kind at zero: the re…
+- Add a release-gate scenario — near T-3488 (done): T-3483 part 5: misses become card requests: each failed loc…
+- Collapse the exam to one canonical app with procedural defect compositions
+- Run a time-travel incident exam from a recorded trace
+- Run a memory-fragment exam across three sessions
+- Run a multi-agent council exam — near T-2908 (done): Uplift part 1: Louhi's exam runs Smith on a local model (sa…
+- Run Fable-with-Sampo as a paid reference arm
+- Enforce candidate preflight before accepting a scenario
+- Quarantine `--from-repo` mutations to disposable worktrees
+- Add an exam resource envelope and queue governor
+- Add a request-to-check reachability ledger — near T-1422 (done): fm code fences the planner's plan and refuses one that reac…
+- Make instrument availability a scenario precondition
+- Add reversible fault sandboxing with snapshot rollback
+- Run hidden-test mutation testing as a grader self-check
+- Mint cards only from redacted local exam failures — near T-3488 (done): T-3483 part 5: misses become card requests: each failed loc…
+- Add an unattended exam budget and pause manifest
+- Publish a grid coverage ledger for the exam — near T-2093 (done): Genesis check: coverage grid + not-yet ledger validation (f…
+- Add a failure-mode heatmap to the live Board — near T-3730 (done): The live Board shows every Sampo project and session at onc…
+- Expose an “exam weather” cell for shared load and spend
+- Run a split-repair duel across a cross-file defect
+- Add a “ghost card” near-miss probe at known traps
+- Grade plan-before-act integrity on goal requests
+- Add self-version consistency checks to hard exam
+- Add scoped-check drift after directory moves
+- Add library read-cap shard migration tasks — near T-4411 (done): FIX: a docs/map shard's read cap is checked on the trunk on…
+- Replay three-way merge under conflicting fixes — near T-3473 (done): Move the train's left-out lanes T-3163 and T-3266 out of .c…
+- Add scale-curation moonshot tasks — near T-2868 (done): Moonscale part 1: the candidate store (research/genesis/moo…
+- Add self-improving Sampo meta-exam
+- Add self-noise-adjusted failure counters — near T-0689 (done): Milestone: Intelligence — Learning from outcomes
+- Add measured cost and escalation receipts — near T-3839 (done): Sampo's direction, built from everything the user has sent:…
+- Add one-file receipt/steer/proof schema — near T-2635 (done): A close with an unproven proof kind records it: the receipt…
+- Run Fable transcript replay arm — near T-4276 (done): A headless replay session (a bench arm, an exam or long-run…
+- Add learnability canary for exam generation — near T-3744 (done): Evaluate two new small models for Sampo: LiquidAI LFM3-1.7B…
+- Add surface-boundary registry probes — near T-0680 (done): Milestone: Features — Self-improvement and learning
+
+## Deepened: calibration
+- Calibrate difficulty with item response models across arms
+- Make instrument necessity a scored invariant
+- Version a paid drift guard for held-out families
+- Auto-mutate scenarios until construction invariants hold
+- Calibrate the grader by mutation and differential tests
+- Rotate learnability canaries and holdout sets
+- Add cost, latency, and context as calibration axes
+- Calibrate resilience under kill, pause, and misleading notes
+- Grade ambiguous, wrong-guess, and impossible requests objectively
+- Mine Sampo failures into calibration scenarios — near T-3484 (done): T-3483 part 1: sampo exam loop: each round runs the smith a…
+- Run a self-calibrating exam tournament — near T-2363 (done): #12 exam kind lean: planted growth the self-change gate mus…
+- Add a noise-floor calibration for uncertainty — near T-1637 (done): fm shot --diff: a fallback font fails; a pixel diff under t…
+- Build context-pressure items for 32k and 64k models — near T-4344 (done): FIX: sampo doctor, sampo ship's record and the hook benchma…
+
+## Deepened: surfaces
+- Make surface outputs gradeable
+- Add panel, terminal, and SVG repair tasks — near T-3662 (done): UI/SVG panel card skills: calling cards that render each Bo…
+- Turn exam results into a live face — near T-2088 (done): Genesis keeps the site live on its own: every fm genesis pu…
+- Stream low-latency exam telemetry
+- Add motion and state tasks
+- Add privacy and secret-leak surface probes
+- Add a second-laptop remote surface
+- Add exam as a steerable game — near T-4344 (done): FIX: sampo doctor, sampo ship's record and the hook benchma…
+- Build a museum of misses — near T-2369 (done): Miss joins the task (Mission 6, #5): a capability miss duri…
+- Add adversarial-surface probes
+
+## Deepened: cards
+- Make verified card certificates a hidden release gate
+- Grow a 500-card verified generator catalog
+- Score card discovery instead of naming cards
+- Record card provenance in every exam score — near T-2767 (done): Louhi, Moons and Underworld pages from the tower's real rec…
+- Add multi-card pipeline tasks
+- Make stack cards necessary for legacy pitfalls — near T-0949 (done): Enforce: the right stack card's pitfalls injected at edit t…
+- Mint new cards automatically from exam failures
+- Sandbox and sign every calling-card output — near T-3744 (done): Evaluate two new small models for Sampo: LiquidAI LFM3-1.7B…
+- Add no-card honesty scenarios — near T-3488 (done): T-3483 part 5: misses become card requests: each failed loc…
+- Build adversarial decoy-card exams
+- Generate a 10k card genome for held-out sampling — near T-3160 (done): Calling cards part 1, the thin slice: a card runner (templa…
+- Judge UI work by card-rendered screenshots — near T-3744 (done): Evaluate two new small models for Sampo: LiquidAI LFM3-1.7B…
+- Add a cheap card-gated S/M calibration harness
+
+## New ideas per lens
+- capability map: 29
+- approaches: 24
+- grid: 28
+- blind spots: 25
+
+## Coverage (ideas per category)
+- calibration 22
+- cards 3
+- honesty 3
+- surfaces 3
+- environment 3
+- reliability 3
+- observability 3
+- measurement 2
+- refactor 2
+- self-improvement 2
+- performance 2
+- security 2
+- scale 2
+- planning 2
+- release 2
+- integration 2
+- privacy 2
+- meta 2
+- scenario factory 1
+- instruments 1
+- task families 1
+- robustness 1
+- self-play 1
+- optimization 1
+- exam core 1
+- prompt design 1
+- scenario generation 1
+- forced instruments 1
+- scoring 1
+- objective grading 1
+- quick signal 1
+- external validity 1
+- wild authoring 1
+- honest failure 1
+- request 1
+- scenarios 1
+- debugging 1
+- ui 1
+- telemetry 1
+- generation 1
+- live replay 1
+- long-horizon 1
+- tooling failure 1
+- merge 1
+- metrics 1
+- mutation 1
+- reproducibility 1
+- extensibility 1
+- developer experience 1
+- social 1
+- mining 1
+- exam generation 1
+- grading 1
+- realism 1
+- verification 1
+- scope 1
+- incident 1
+- persistence 1
+- orchestration 1
+- frontier arm 1
+- validity 1
+- safety 1
+- scheduling 1
+- request design 1
+- prerequisites 1
+- sandboxing 1
+- grader testing 1
+- budget 1
+- coverage 1
+- reporting 1
+- duel 1
+- affordance 1
+- harness 1
+- checks 1
+- docs 1
+- cost 1
+- state 1
+- process 1
+- exam surfaces 1
+- surface grading 1
+- boundary registry 1
+- surface probes 1
+- exam face 1
+- live telemetry 1
+- motion tasks 1
+- privacy surface 1
+- cross-machine 1
+- game surface 1
+- miss museum 1
+- adversarial surface 1
+- card gates 1
+- card catalog 1
+- card search 1
+- card trace 1
+- card pipelines 1
+- stack cards 1
+- card evolution 1
+- card security 1
+- card refusal 1
+- decoy cards 1
+- card genome 1
+- card ui 1
+- card harness 1
+Thin (0-1 ideas): user value, devices, agents, simplicity, developer experience, docs, delight

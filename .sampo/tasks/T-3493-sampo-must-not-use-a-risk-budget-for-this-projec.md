@@ -2,14 +2,15 @@
 id: T-3493
 type: FEATURE
 tier: S
-status: captured
+status: done
 priority: normal
 scope: []
 depends_on: []
 source: steer
 created: 2026-11-06T18:45:21Z
-updated: 2026-11-06T18:45:21Z
+updated: 2026-11-30T02:45:28Z
 steer_method_rate: 0.218
+done_in: T-6656
 ---
 # Sampo must not use a risk budget for this project: disable the risk-budget setting in…
 ## Raw request
@@ -35,4 +36,6 @@ steer_method_rate: 0.218
 ## Verification evidence
 ## Log
 - 2026-11-06T18:45:21Z created
+- 2026-11-26T01:50:08Z batched into T-6656
+- 2026-11-30T02:45:28Z done in T-6656 (batch)
 ## Follow-ups captured

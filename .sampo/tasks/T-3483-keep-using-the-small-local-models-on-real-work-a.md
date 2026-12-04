@@ -8,7 +8,8 @@ scope: []
 depends_on: []
 source: user
 created: 2026-11-06T18:34:00Z
-updated: 2026-11-06T18:37:57Z
+updated: 2026-11-26T01:50:08Z
+batched_in: T-6655
 ---
 # Keep using the small local models on real work, analyse where they fall short of the…
 ## Raw request
@@ -27,4 +28,5 @@ updated: 2026-11-06T18:37:57Z
 ## Log
 - 2026-11-06T18:34:00Z created
 - 2026-11-06T18:37:57Z steer: split into T-3484..T-3488 from the recon: Louhi's smith arm, FAILURE_CLASSES and taxonomy, the cards bench and admit gates exist; missing are the round driver, the class→scaffold registry, the n>=30 re-measure gate, the GPU-idle fix (bench_night blocks on the moons store lock) and misses→card requests
+- 2026-11-26T01:50:08Z batched into T-6655
 ## Follow-ups captured

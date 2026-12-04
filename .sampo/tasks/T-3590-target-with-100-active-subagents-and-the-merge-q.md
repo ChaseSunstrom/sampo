@@ -8,8 +8,9 @@ scope: []
 depends_on: []
 source: steer
 created: 2026-11-07T03:28:12Z
-updated: 2026-11-07T03:28:12Z
+updated: 2026-11-26T01:49:28Z
 steer_method_rate: 0.218
+batched_in: T-6604
 ---
 # **Target:** With 100 active subagents and the merge queue running, total CPU use stays…
 ## Raw request
@@ -40,4 +41,5 @@ steer_method_rate: 0.218
 ## Verification evidence
 ## Log
 - 2026-11-07T03:28:12Z created
+- 2026-11-26T01:49:28Z batched into T-6604
 ## Follow-ups captured

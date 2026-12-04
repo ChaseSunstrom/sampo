@@ -8,8 +8,9 @@ scope: []
 depends_on: []
 source: steer
 created: 2026-11-05T06:06:07Z
-updated: 2026-11-05T06:06:07Z
+updated: 2026-11-26T01:49:36Z
 steer_method_rate: 0.218
+batched_in: T-6615
 ---
 # Start now and keep a running work log of everything done, for as long as the work…
 ## Raw request
@@ -40,4 +41,5 @@ steer_method_rate: 0.218
 ## Verification evidence
 ## Log
 - 2026-11-05T06:06:07Z created
+- 2026-11-26T01:49:36Z batched into T-6615
 ## Follow-ups captured

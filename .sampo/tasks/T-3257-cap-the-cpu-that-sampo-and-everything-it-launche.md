@@ -8,8 +8,9 @@ scope: []
 depends_on: []
 source: steer
 created: 2026-11-06T00:36:56Z
-updated: 2026-11-06T00:36:56Z
+updated: 2026-11-26T01:49:49Z
 steer_method_rate: 0.218
+batched_in: T-6631
 ---
 # Cap the CPU that Sampo and everything it launches may use. The default ceiling is 50% of…
 ## Raw request
@@ -40,4 +41,5 @@ steer_method_rate: 0.218
 ## Verification evidence
 ## Log
 - 2026-11-06T00:36:56Z created
+- 2026-11-26T01:49:49Z batched into T-6631
 ## Follow-ups captured

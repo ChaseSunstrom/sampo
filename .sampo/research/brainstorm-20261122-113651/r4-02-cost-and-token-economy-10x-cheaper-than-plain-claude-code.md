@@ -1,0 +1,3 @@
+# Brainstorm — lens: cost and token economy: 10x cheaper than plain Claude Code
+
+FAILED: no ideas in the required format: **Build a shadow-baseline conformance rig** — FEATURE — 5 — M — low — costWhy: the "10x cheaper than CC" target (10:40 verbatim) has no measured CC s…

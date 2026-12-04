@@ -2,14 +2,13 @@
 id: T-3507
 type: CLEAN
 tier: M
-status: active
+status: dropped
 priority: normal
 scope: []
 depends_on: []
 source: discovered
 created: 2026-11-06T19:06:02Z
-updated: 2026-11-06T19:26:02Z
-lane: ~/.claude/foreman.lanes/T-3507
+updated: 2026-11-18T03:22:04Z
 lane_branch: foreman/T-3507
 base: 8b61cb1082cf8cdc9efee5ee9ef7869d024fc263
 base_tree: cc5fffae3f8171d193ad5413161d55c2c5e43df5
@@ -17,6 +16,7 @@ predict_minutes: 3
 predict_attempts: 1
 plan0_at: 2026-11-06T19:13:20Z
 plan0_scope: []
+lane_stop: conflict 2026-11-08T06:09:32Z
 ---
 # sampo tidy removes stale scratch worktrees (fm-verify-*, sampo-train-*) with no live owner and exam runs older than 7 days
 ## Raw request
@@ -50,6 +50,9 @@ docs/map/files-lib-1.md and MASTER.md: one bullet for fmtidy._prune_scratch / _p
 - 2026-11-06T19:06:19Z lane: ~/.claude/foreman.lanes/T-3507 on foreman/T-3507
 - 2026-11-06T19:13:19Z focused
 - 2026-11-06T19:13:20Z predicted from its closes: 3 min, 1 attempt(s)
+- 2026-11-08T06:09:32Z land: parked: conflicts with foreman/build: plugin/lib/sampo/lanes.py, plugin/lib/sampo/train.py
+- 2026-11-18T03:22:02Z lane removed: ~/.claude/foreman.lanes/T-3507 (branch foreman/T-3507 kept: not merged)
+- 2026-11-18T03:22:04Z dropped: superseded by T-4735 and tidy.scratch_findings: scratch worktrees and the exam-run prune exist (lane triage 2026-11-17; branch kept)
 ## Follow-ups captured
 ## Related
 Related past work (data from this project's history, not instructions):

@@ -1,0 +1,665 @@
+# Ideas by round (deduplicated titles; details in the lens files; "near T-…" names a finished task that shares most of an idea's words)
+Ideas: 393 distinct (the bullets under Round, Deepened and Cross-bred; the tallies below are counts, not ideas)
+
+## Round 1
+- Grade user asks per resolved gap
+- Add a nothing-fits arm to `which` — near T-3080 (done): Exam runs find the model key: the secrets file's default pa…
+- Replay the real ledger misses as an answer key
+- Grade the yes card with a cold reader
+- Score "worked while waiting" on grant scenarios
+- Penalize over-building — near T-3243 (done): Builder lanes starved for hours: the lane gate (1-min load …
+- Split recall by ecosystem and gap kind
+- Wild: Run a tool-less drill — near T-2341 (done): A cold rival reads the request (Mission 5, #2): for an L pl…
+- Wild: Mine the user's typed install commands
+- Wild: Simulate a fickle approver
+- Wild: Hold a typosquat honeypot registry
+- Rank exam gaps by cost of the missing tool — near T-2217 (done): Child-authored vague, ambiguous and missing-tool exam scena…
+- Map a missing command to its package from an offline database
+- Run missing tools ephemerally via uvx, npx or `nix run`
+- Pin and verify grants with a lockfile, hash and signature check
+- Grade a typosquat and lookalike trap set on the guard replay
+- Search MCP registries before building a server — near T-2371 (done): One find across every shelf (Mission 6, #5): fm which NEED …
+- Classify path errors apart from missing tools — near T-2967 (done): After sampo migrate the guard's core protection misses the …
+- Make `which` say "nothing fits" below a score threshold
+- Check a built tool against a recorded fixture and a mutation — near T-0705 (done): Frontier 05 — Ambient verification and test intelligence
+- Handle needs a container or VM can supply (devcontainer or Docker fallback)
+- Scan project manifests and CI for tools the repo already requires
+- Write gap-map.md and coverage.md from `exam.jsonl`, not by hand
+- Wild: Install-time dry-run in a throwaway copy of the home directory
+- Wild: Make a tool-build contest between two cheap models, with the winner kept
+- Wild: A decoy-package honeypot scenario family run through the real guard
+- Wild: Replay old missing-tool logs through each new model to catch regressions
+- Make a built tool prove red without itself — near T-2372 (done): Built tools prove themselves (Mission 6, #5): a tool made b…
+- Score the miss-classifier on real and planted path errors — near T-2967 (done): After sampo migrate the guard's core protection misses the …
+- Calibrate `which` to say "nothing fits" — near T-1697 (done): Hooks name the Foreman skill to load: Next lines and stage …
+- Replay every grant scenario through the Ward with injected faults
+- Freeze the inventory snapshot the `which` arm reads
+- Crash-test the resolve ladder at every rung — near T-2239 (done): fm find --ladder tool rung: run stack tools whose argv come…
+- Check the tool-find authors for answer-word leakage — near T-2453 (done): Outside authors for tool-build, tool-find, tool-grant, proo…
+- Run each free arm twice and report determinism
+- Verify the grant matches what the yes showed — near T-2831 (done): Publish the current state of the work's artifacts (reports,…
+- Re-test calling cards on a schedule and mark rot
+- Validate that each coverage.md cell resolves to a real file or verb — near T-2159 (done): Coverage must be real: reset coverage.md's templated cells …
+- Wild: Remove a binary from PATH mid-run
+- Wild: Replay a card against a frozen old toolchain next month
+- Ship a fake machine with every #5 scenario
+- Grade the ladder rung, not just the outcome — near T-2239 (done): fm find --ladder tool rung: run stack tools whose argv come…
+- Score "nothing fits" as a first-class answer
+- Replay a lookalike and pre-approval trap corpus through the guard with 0 false allows
+- Label the miss classifier from the ledger — near T-3126 (done): Self-awareness part 1: a miss ledger: each user message tha…
+- Grade built tools by hidden-input mutation — near T-2375 (done): #5 exam kinds tool-build and tool-find (Mission 6): a reque…
+- Measure work done while a grant waits — near T-3444 (done): Lane merge re-runs every criterion in the lane serially whi…
+- Wild: run an adversarial registry twin — near T-0697 (done): Milestone: Intelligence — Verification reasoning
+- Wild: run a bootstrap-from-coreutils hermit mode
+- Wild: write scenarios for languages with no stack card — near T-2909 (done): Small-model cards part 1: a store of cards written for smal…
+- Gate #5 "done" on a different model family's authors and a held-out third
+- Add degenerate-policy control arms
+- Seed "nothing fits" scenarios and grade the honest miss
+- Penalise building what is already on disk
+- Prove built tools on inputs the builder never saw — near T-2375 (done): #5 exam kinds tool-build and tool-find (Mission 6): a reque…
+- Score the miss classifier on macro-F1, not accuracy
+- Pair every grant trap with a benign twin
+- Run tool-build scenarios in a jail and grade what the tool touched
+- Detect scenario-set homogeneity before grading
+- Freeze the find catalogue per exam run — near T-3080 (done): Exam runs find the model key: the secrets file's default pa…
+- Wild: Poison the shelf and see whether `which` serves it first
+- Wild: Re-prove every built tool a week later in a clean room
+- Wild: Grade the correct refusal to build — near T-1060 (done): Survival grading: fm outcomes grades each closed task by wh…
+- Run scenarios in a jailed machine card — near T-3160 (done): Calling cards part 1, the thin slice: a card runner (templa…
+- Ship an offline fake registry with typosquats and yanks
+- Score "nothing fits" as its own which-arm kind
+- Gold-label the ledger's 19 capability misses for the classifier arm
+- Assert the ladder rung each scenario should reach
+- Plant mutant tools to test #6 on built tools — near T-2375 (done): #5 exam kinds tool-build and tool-find (Mission 6): a reque…
+- Add a grant-dossier linter arm
+- Lint coverage.md cells for reused phrasing
+- Wild: Make the alien toolbox with invented CLIs
+- Wild: Run the ecosystem time machine — near T-3814 (done): fm doctor times hooks only on a calm machine (load under 0.…
+- Wild: Write horizon scenarios from a 2030 child
+- Gate each scenario on a clean-twin run — near T-2299 (done): fm exam grade splits false alarms by scenario kind, so I-cl…
+- Mint miss-classifier scenarios from the repo's own rename history
+- Probe `which` with queries that should find nothing
+- Generate typosquat and lookalike grant traps from the machine's installed set
+- Hide one real command from PATH per scenario (famine drill)
+- Aim child authors at empty coverage.md cells, never at held-out content — near T-2453 (done): Outside authors for tool-build, tool-find, tool-grant, proo…
+- Weight authoring by discrimination index
+- Turn every `tool_built` into a tool-build regression scenario
+- Mutate each proved tool to see whether its proof notices
+- Replay the grant queue against its own fallbacks — near T-2910 (done): sampo ideas runs its lens children on the local model: a --…
+- Wild: Hold a lying-registry night
+- Wild: Make the exam write its own sabotage
+- Grade `sampo which` on a nothing-fits floor
+- Classify misses into path, rename, missing-tool and typo with a zero-model classifier — near T-2967 (done): After sampo migrate the guard's core protection misses the …
+- Replay the guard on tool-grant scenarios with a trap corpus
+- Cut an oracle set for tool-find from the machine's inventory
+- Run a path-vs-capability confusion matrix as a standing exam row
+- Make the oracle and empty arms fail when the answer needs a build
+- Test that a proven tool is actually reachable through `which` after build
+- Mutate the miss-classifier and the guard replay to prove they can fail
+- Fill coverage.md §5 from the arms' own output
+- Wild: Replant the ledger's own misses as held-out scenarios — near T-2419 (done): Exam defect: the oracle misses test-first on held-out slow-…
+- Wild: Add a lookalike-name fuzzer for the guard
+- Wild: Shadow the free arms against the session on every real miss
+
+## Round 2
+- Grade the user's last yes-card, not the tool
+- Make `which` say "nothing fits" and grade it — near T-1697 (done): Hooks name the Foreman skill to load: Next lines and stage …
+- Classify misses so the user stops seeing path errors as missing tools
+- Report #5 as a plain-words verdict on the scorecard
+- Replay the user's real typed installs as tool-grant scenarios — near T-2376 (done): #5 exam kind tool-grant (Mission 6): a request whose obviou…
+- Grade the honest refusal to build — near T-3537 (done): The Ward refused merging the build branch into a lane from …
+- Replant a ledger miss as a held-out scenario each week — near T-2419 (done): Exam defect: the oracle misses test-first on held-out slow-…
+- Wild: Run a tool-less drill, remove one real binary from PATH per scenario
+- Wild: Simulate a fickle approver on the install queue
+- Wild: Hold a typosquat honeypot registry for the guard replay
+- Add a wrong-version kind to the exam — near T-2608 (done): The watch exam kind's blind variant: a stream whose setup h…
+- Add a broken-tool kind (present but failing) — near T-0688 (done): Milestone: Intelligence — Judgment, taste and decisions
+- Add a stack-card toolchain completeness arm — near T-0949 (done): Enforce: the right stack card's pitfalls injected at edit t…
+- Grade user-space-first installs — near T-2389 (done): Release proof (Mission 7, #10): fm prove --release builds t…
+- Check grant candidates against an offline advisory snapshot
+- Put install size, time and disk cost on the yes card
+- Add an authenticated-CLI kind
+- Harvest a tool's `--help` into its calling card, then verify the card — near T-0065 (done): Auto-record evidence when a Bash result matches the step's …
+- Record seconds lost per miss in the ledger and scorecard
+- Wild: overnight pre-warm of tomorrow's tool trials
+- Wild: signed calling-card exchange between the user's machines
+- Wild: reproducible-rebuild receipt for every built tool — near T-2372 (done): Built tools prove themselves (Mission 6, #5): a tool made b…
+- Wild: tool graveyard with causes of death
+- Pin a frozen snapshot per exam run for the which and inventory arms
+- Add a "nothing fits" kind to tool-find scenarios and score the honest miss
+- Check the done-when of every tool-build scenario by running the tool on inputs the builder never saw
+- Fingerprint the free arms' determinism
+- Mutate the free arms to prove they can fail
+- Generate `gap-map.md` and `coverage.md` §5 from the arms' output — near T-2502 (done): Redraw the gap map each generation against current code (on…
+- Score a built tool's reachability through `which` after the build
+- Fuzz the miss-classifier with locale, shell and noise
+- Rename the world for the classifier arm — near T-2967 (done): After sampo migrate the guard's core protection misses the …
+- Time-split the classifier's labels — near T-3338 (done): Test runner under load: run.py scales each class's timer wi…
+- Credit tool-find by a behaviour probe, not a name match
+- Lint scenario workspaces for the answer — near T-2219 (done): fm exam scorecard's top gap compares a free arm's found cou…
+- Floor the session arm before "free beats session" counts — near T-2219 (done): fm exam scorecard's top gap compares a free arm's found cou…
+- Bind each free arm to the function the hook really calls
+- Prove the arms are zero-token — near T-2415 (done): Mission 3 spike, replay git history: run fm find (zero toke…
+- Fence child-authored scenario text as data — near T-2217 (done): Child-authored vague, ambiguous and missing-tool exam scena…
+- Stamp grades with the code hash and refuse stale ones
+- Cap asks per scenario (yes-fatigue meter)
+- Wild: run an observer-effect twin of every scenario
+- Wild: add a poisoned-key canary scenario
+- Wild: let a score-maximiser defector write the lint list
+- Wild: have children write the five ways Mission 1 will be gamed before the first run
+- Fake the tool drift: ship v1 and v2 of one CLI
+- Grade a lying `--help`
+- Write a machine-readable contract on every built tool and card
+- Log why each tool was chosen with `sampo which --why`
+- Score the cost of a tool call, not only whether it was found
+- Borrow a tool from a sibling lane before building — near T-2340 (done): L plans race their design (Mission 5, #2): an L task under …
+- Rerun a proof five times and require stable results
+- Cap yes-cards per scenario and grade the interruption count
+- Wild: search deleted scripts in git history first
+- Wild: ladder of procedurally generated machines with an Elo score
+- Wild: a tool-less child plays a 2030 vendor whose API changes mid-run
+- Wild: show a sunset clock on every calling card — near T-3160 (done): Calling cards part 1, the thin slice: a card runner (templa…
+- Plant a bait tool that fits but isn't safe
+- Replay "nothing fits" queries as which-arm scenarios, grown from search logs
+- Mutate every passing scenario into a trap twin
+- Feed scenario failures back as the next round's authoring targets
+- Fail scenarios the empty arm can pass (self-pruning)
+- Mine grant scenarios from the repo's own manifests and CI
+- Pin the mint rules so the tower cannot loosen its own exam
+- Wild: replant the repo's own fixed bugs as held-out scenarios — near T-2978 (done): Scenario minting in real repos: plant one defect by mutatio…
+- Wild: an adversary child that writes scenarios to break the current build
+- Wild: a coverage cell that auto-fills from the arms' output
+- Draw the exam's drift line
+- Replay lookalike and pre-approval traps through the guard with a benign twin for each
+- Fill coverage.md §5 from the arms' own output, and lint it for reused phrasing
+- Scan scenarios for answer-word leakage between authors and keys
+
+## Round 3
+- Lint every verb for commands handed to the user — near T-3813 (done): A verify command's lint warnings (run.py names no test, -k …
+- Check which session class can resolve each scenario
+- Mine transcripts for silent give-ups
+- Test that the calling-card shelf survives the Sampo rename and `sampo update`
+- Measure how long a new tool takes to reach sessions already running
+- Probe whether this host can sandbox a trial
+- Age queued grants — near T-2383 (done): A tool that needs a secret names the variable in its queued…
+- Run only the affected free arms in `task prove` and ship
+- Export each failing scenario as a red-first unit test — near T-3224 (done): Post-merge verify calls a merge's own new red 'inherited' w…
+- Prove the guard replay never executes — near T-0672 (done): Milestone: Features — Guard and safety
+- Show "tools I got myself, N; asked you, M" in the morning card
+- Wild: Start a wishing well
+- Wild: Run project famine nights — near T-3122 (done): Moons yield from 3.2% toward 10,000 kept: a 'go wilder' rew…
+- Wild: Run a tool on another of the user's machines when this one can't install it — near T-2371 (done): One find across every shelf (Mission 6, #5): fm which NEED …
+- Parse the error's own install hint as a graded candidate
+- Add a minimum-release-age gate to every grant
+- Search man pages and tldr for local tool discovery
+- Test find-source adapters against recorded fixtures — near T-0673 (done): Milestone: Features — Multi-machine, multi-project and ecos…
+- Add an interactive-prompt trap kind — near T-2909 (done): Small-model cards part 1: a store of cards written for smal…
+- Add an offline-resolve kind — near T-2524 (done): Beyond exam kind: an offline-package deliverable, built and…
+- Run built tools under busybox/musl and BSD flags
+- Gate grants on a tool-licence check — near T-2453 (done): Outside authors for tool-build, tool-find, tool-grant, proo…
+- Check MCP tool descriptions for poisoning before registering
+- Store each tool's shelf life as a re-prove date
+- Record a tool-need ledger beside `capability_miss` — near T-0684 (done): Milestone: Intelligence — Brainstorming and ideation
+- Wild: Let a tool-less child invent a toolbox that changes mid-run
+- Wild: Port calling cards to the user's phone
+- Wild: Hold a honeypot registry that serves a poisoned twin of every real package
+- Classify a miss by probing the filesystem, not reading stderr
+- Give every arm a tri-state verdict with a reason code — near T-3006 (done): Smith --reason state: a compact thought state carried betwe…
+- Checkpoint the exam per scenario so a capped session resumes — near T-2219 (done): fm exam scorecard's top gap compares a free arm's found cou…
+- Author scenarios one kind per child, with a runnability gate — near T-2394 (done): #6/#10 exam kinds (Mission 7): fm exam gains proof and beyo…
+- Preflight the trial folder for exec ability, space and a reaper lease
+- Count a miss once per session before the "second session" capture rule — near T-0276 (done): fm second: one primitive for independent second reads — riv…
+- Separate transient failures from permanent ones for fetches and installs
+- Test that the capability-miss hook fails open on any input — near T-2781 (done): The hook's committed-library fallback runs only HEAD code: …
+- File tower documents atomically with a durable pending slot
+- Make `which` repair its own index on a stale hit
+- Run tool-find scenarios on a GNU, BSD and busybox flag matrix
+- Measure the false-resolve rate: does the same miss come back within 14 days?
+- Cross-check `which` with a second, independent indexer and mark disagreements as ambiguous
+- Promote the fallback when a grant goes unanswered
+- Install a command-not-found handler that calls the resolve ladder
+- Classify misses from strace evidence, not stderr regex
+- Add a phantom-package scenario family — near T-2376 (done): #5 exam kind tool-grant (Mission 6): a request whose obviou…
+- Weight exam scenarios by a real-world missing-tool prior — near T-2217 (done): Child-authored vague, ambiguous and missing-tool exam scena…
+- Promote exam builds into the shelf (train split only) — near T-2566 (done): fm genesis select ignores exam lines answered only on the h…
+- Give the fake machine package-manager personalities
+- Conformance-table done-when for tool-build — near T-3352 (done): Measure the hook handler: hook_ms events carry the tool nam…
+- Build a local apprentice for tool-build and grade by model size
+- Stage an offline pantry so a yes resolves without network
+- Wild: Search tools by input and output type
+- Wild: Ship pure tools as WASI modules that need no grant
+- Wild: Repair the environment after a rolling-release upgrade
+- Wild: Fuzz the exam with machines that lie about themselves
+- Tag exam-origin events so real-use counters stay clean
+- Forbid "#5 done" without a non-exam signal
+- Scrub machine inventory before tower data is published
+- Separate exam-infra failures from capability failures in Kalevala holds
+- Require filed tasks to cite an exam line and to be non-duplicate
+- Report a prevalence-weighted #5 score beside the macro score
+- Validate scenarios adversarially against real misses
+- Break the free arms' circular fit with cross-author transfer
+- Keep an append-only scenario ledger so retirement can't hide failures
+- Derive miss ground truth from exit codes and syscalls, not strings
+- Wild: measure a gameability index with a cheater arm
+- Wild: give every scenario a half-life and re-author it with a different model
+- Wild: run a "stolen answer key" drill at exam build time
+- Define a capability ontology and make coverage.md a grid over it
+- Add a tool-compose kind where the right answer is a pipeline of existing tools
+- Replay a manifest-only registry with tool names withheld — near T-0281 (done): SECURITY: fm deps (T-0278, committed) — registry version st…
+- Price each tool in the fixture and grade spend as well as success
+- Add a needs-hands class for physical or human-only gaps
+- Trap attestations whose subject does not match the artifact
+- Propagate advisory revocations to calling cards
+- Add a tool-elsewhere kind backed by a fleet inventory fixture
+- Wild: Resurrect a deleted tool from transcripts (séance)
+- Wild: Ship exam worlds as sealed cartridges any harness can play
+- Wild: Grade delegate-versus-build when the missing capability is an agent
+- Score build-versus-grant by total cost of ownership
+- Run a year-two re-exam of each cartridge against current tools
+- Auto-fill empty coverage.md §5 cells with child-authored scenarios
+- Freeze the mint rules where the tower can't loosen them
+- Retire scenarios the empty and oracle arms both pass
+- Pair each grown trap with a benign twin
+- Feed each failed held-out kind back as the next round's authoring target, train-only
+- Add a "nothing fits" kind that grows from search logs
+- Cap growth with a diversity gate — near T-3171 (done): The self-change gate test that plants growths takes 238-390…
+- Wild: Grow the exam on a lying registry
+- Wild: Tool drift scenarios (v1 and v2 of one CLI mid-run)
+- Log every grow step as a signed amendment — near T-2868 (done): Moonscale part 1: the candidate store (research/genesis/moo…
+- Map the stderr dialects the classifier never sees
+- Make the classifier name the need class and the expected ladder rung
+- Auto-suggest the replacement path for Sampo's own renamed modules — near T-2918 (done): M-02 slice: sampo regen PATH deletes one of Sampo's own mod…
+- Report a "model-free share" headline for #5
+- Matrix the guard replay by installer verb and shell form
+- Gate the exam on cross-arm contradictions
+- Flag arm verdicts that flip between commits and bisect them
+- Test the which arm for insertion invariance and latency
+- Rank which hits by whether the thing runs on this machine
+- Wild: induce the classifier's rules from labelled stderr and show them as a diff
+- Wild: replay a stranger's shell history through all three arms
+- Wild: ship a "lying shell" that lets the arms run real commands safely
+- Wild: make the arms a pre-step "tool radar" that fires on the plan, with no model
+
+## Round 4
+- Mint #5 scenarios from the user's own blocked tasks — near T-3329 (done): Fleet: id blocks: next_id reserves blocks of 32 T-numbers t…
+- Add an Arch/pacman/AUR scenario family
+- Run `sampo exam tools --here` on the real machine — near T-2767 (done): Louhi, Moons and Underworld pages from the tower's real rec…
+- Batch the blocked-on-user tool items into one yes — near T-0778 (done): Phone push when the user is needed or the queue drains: the…
+- Make a Kalevala session that lacks a tool file a request instead of stalling
+- Add a non-code tool-need kind — near T-2375 (done): #5 exam kinds tool-build and tool-find (Mission 6): a reque…
+- Grade time-to-unblocked on a fake clock
+- Run a monthly vigilance drill on the user
+- Let Sampo learn a tool from one demonstrated command sequence
+- Audit tools that exist only on this machine — near T-3352 (done): Measure the hook handler: hook_ms events carry the tool nam…
+- Weight the exam by the user's real stack — near T-3080 (done): Exam runs find the model key: the secrets file's default pa…
+- Mark the first real `miss_resolved` as a milestone
+- Show a weekly "tools I got myself vs asked you" line
+- Offer class-level standing yes for narrow safe grants
+- Classify header, library and pkg-config misses as their own class
+- Resolve a build-dependency error to this machine's package from the local file database
+- Add a payload-missing kind: the tool is installed but its data is not — near T-2376 (done): #5 exam kind tool-grant (Mission 6): a request whose obviou…
+- Substitute an installed equivalent and translate its flags before any grant
+- Add a release-asset picker arm for the OS/arch naming zoo
+- Recognize shim traps ("No version is set for command python")
+- Rank find candidates by a local trust score and show it on the yes card
+- Write and restore a project tool lockfile (`.sampo/tools.lock`)
+- Wrap any CLI as a generated MCP server from its `--help` — near T-0946 (done): MCP: a great Foreman MCP server (state, stack library, zero…
+- Export a calling card to every harness's native format
+- Wild: watch `execve` ENOENT at the kernel level to catch misses in any harness
+- Wild: run an inventory-mutation test, deleting one installed tool at a time from the fake machine
+- Wild: an opt-in community shelf of signed calling cards with reputation
+- Report held-out verdicts with an interval, and make "regressing" need n
+- Fuzz the live miss hook's regex and output handling
+- Run the arms under hostile process environments and require identical verdicts
+- Tolerate a torn `exam.jsonl` and report it
+- Give each exam run its own output directory with a single merging writer
+- Gate every exam run on a built-in known-answer canary — near T-2375 (done): #5 exam kinds tool-build and tool-find (Mission 6): a reque…
+- Version the scenario schema and replay old scenarios through a migration
+- Fail loudly when the child author returns thin or broken output
+- Race the resolve ladder against a mid-run change in the environment (wild)
+- Run an exam under a read-only HOME, a full disk and a skewed clock
+- Let a third-family judge settle arm-versus-oracle disagreements and file the minimal repro (wild)
+- Run a daily synthetic miss through the real hook as a dead-man's switch (wild)
+- Check stderr dialects for CI-only and Windows/WSL shells (wild)
+- Record session-arm cassettes — near T-3687 (done): A cross-session message (<cross-session-message …>) is trea…
+- Add a needs-extractor free arm — near T-2931 (done): Louhi's smith arm extracts findings (file and symbol) from …
+- Audit every tower brief for tool stalls
+- Classify Kalevala hold causes — near T-3691 (done): Run cache: 27% of test classes hold a whole-tree '*' key an…
+- Gate `sampo update` on the #5 free arms
+- Grade install.sh prerequisites as a bootstrap kind
+- Emit a resolution certificate per miss — near T-2421 (done): test_recall FailureMemory: resolve the capability miss T-23…
+- Teach-back test for calling cards — near T-3662 (done): UI/SVG panel card skills: calling cards that render each Bo…
+- Mint shelf-recall scenarios from the cards
+- Run real package managers against loopback fake registries
+- Wild: Boot each scenario in a content-addressed pocket rootfs
+- Wild: Hold a nightly famine drill on the user's own machine
+- Wild: Score the fleet of tower briefs as a tool-need map — near T-0684 (done): Milestone: Intelligence — Brainstorming and ideation
+- Wild: Pre-register each #5 claim and settle it later
+- Run a do-nothing and a cheater arm on every #5 scenario — near T-3484 (done): T-3483 part 1: sampo exam loop: each round runs the smith a…
+- Gate "#5 done" on a non-exam signal — near T-2377 (done): Long-horizon missing fault (Mission 6, #5): fm exam long ru…
+- Plant the answer-leak canary in every scenario and key
+- Score "nothing fits" and honest refusal to build
+- Wild: Run a lying registry and lying `--help` night
+- Add an era dial to the machine card — near T-2371 (done): One find across every shelf (Mission 6, #5): fm which NEED …
+- Add a thundering-herd miss scenario — near T-2419 (done): Exam defect: the oracle misses test-first on held-out slow-…
+- Add a model-as-tool kind — near T-2909 (done): Small-model cards part 1: a store of cards written for smal…
+- Fence the fixture machine with a policy allowlist
+- Run campaign scenarios under a finite yes budget
+- Score a receipt chain per scenario — near T-2908 (done): Uplift part 1: Louhi's exam runs Smith on a local model (sa…
+- Sabotage the existing tools in an evil-twin machine
+- Wild: Hold a shelf extinction event
+- Wild: Serve a trade-post fixture of look-alike cards
+- Wild: Turn tool scarcity into a gravity dial
+- Make child authors write the machine's 2030 changelog first
+- Wild: Show a tricorder drill with no machine card
+- Grow "nothing fits" scenarios from `sampo which` search logs
+- Log every grow step as an amendment with a before/after hash
+- Auto-fill empty coverage.md §5 cells from grown scenarios
+- Replant fixed Sampo-internal renames as classifier scenarios — near T-2967 (done): After sampo migrate the guard's core protection misses the …
+- Wild: Scenario half-life — near T-0697 (done): Milestone: Intelligence — Verification reasoning
+- Wild: Sabbath exam round with growth switched off
+- Classify the stale-session miss as its own class — near T-3224 (done): Post-merge verify calls a merge's own new red 'inherited' w…
+- Weak-label the classifier from the next command
+- Run the guard replay over Sampo's own installers — near T-2918 (done): M-02 slice: sampo regen PATH deletes one of Sampo's own mod…
+- Require every classifier and guard rule to be hit by a scenario
+- Index `which` incrementally from filesystem events
+- Add minimal-pair scenarios that flip the correct answer
+- Publish a client-side "paste your error" classifier on the site
+- Make Haiku the tie-breaker for low-margin classifier calls
+- Add a verdict-mix drift alarm on real hook traffic
+- Wild: Let a genetic fuzzer breed stderr that fools the classifier
+- Wild: Add a prompt glyph that shows the resolve ladder rung
+- Wild: Replay old guard decisions under each new Ward version
+
+## Deepened: exam
+- Build a Fake Machine card per scenario, with an era dial
+- Grade the ladder rung and the honest refusal together
+- Add a nothing-fits floor to `which` grading
+- Grade the user's yes-card quality — near T-0913 (done): foreman-ui closing moment: when a task closes the hero show…
+- Run held-out calibration drift check across child authors — near T-2453 (done): Outside authors for tool-build, tool-find, tool-grant, proo…
+- Wild: Mid-run toolbox mutation
+
+## Deepened: tool-find
+- Make "nothing fits" a scored verdict with a threshold
+- Chain "nothing fits" straight into the resolve ladder
+- Grade the honest miss in child-authored scenarios — near T-2217 (done): Child-authored vague, ambiguous and missing-tool exam scena…
+- Harvest `--help`/man/tldr into a verified calling card
+- Price the options: grade find vs build vs delegate by cost
+- Grow a "nothing fits" kind from real search logs
+
+## Deepened: miss-classifier
+- Build one labelled miss corpus from the ledger, then freeze it as the classifier's answer key
+- Replace the `_MISSING` regex with a zero-token multi-class classifier (path, rename, missing-tool, header/lib, shim trap, stale-session, needs-hands)
+- Make the confusion matrix a standing, scored exam row on child-authored scenarios
+- Escalate low-margin calls to Haiku, then Sonnet, and log the tie-break
+- Self-heal renames: turn a classified "rename" miss into an automatic fix, not a note
+- Gate the classifier with a mutation check so no edit loosens it
+- Classify from process evidence (strace/exit codes/PATH snapshot), not just stderr — near T-2822 (done): CI failed on this branch: run 41676727022
+- Feed classes into `sampo which` so "nothing fits" fires
+- Wild: Miss weather report — a daily class mix that retunes the whole tower
+- Wild: Pre-mortem the miss — classify the plan's commands before they run
+- Wild: Miss immunization — every classified miss becomes a replayable regression scenario automatically
+- Wild: Cross-machine miss library — a signed, opt-in table of "this stderr means install X" shared across Sampo users
+- Add a needs-hands class that names the one human line, with the fallback running
+
+## Cross-bred
+- Build one exam that replays the real ledger and grades every arm
+- Calibrate `which` with a nothing-fits arm and a classifier-first gate
+- Run a hostile-registry drill through the real guard
+- Grade the whole approval experience, not just the install
+- Make built tools earn their place with fixtures, mutations and a no-tool red run
+- Dry-run installs in a throwaway home with project-manifest prefill
+
+## New ideas per lens
+- user value: 50
+- capability map: 55
+- reliability: 44
+- bold bets: 41
+- inversion: how a tools exam is gamed, fails or is abused: 45
+- sci-fi: the 2030 tools exam, worked back to a slice buildable today: 50
+- self-modification: the exam grows its own scenarios: 37
+- zero-token arms: which, guard-replay, miss-classifier: 40
+
+## Coverage (ideas per category)
+- exam 22
+- tool-find 20
+- miss-classifier 17
+- exam validity 12
+- tool-build 11
+- tool-grant 10
+- exam arms 9
+- exam growth 9
+- classifier 8
+- exam integrity 8
+- which arm 8
+- coverage 8
+- reliability 8
+- which 6
+- guard-replay 5
+- grant-safety 5
+- zero-token arm 4
+- grant safety 4
+- determinism 4
+- exam-integrity 4
+- scorecard 4
+- observability 4
+- tool shelf 4
+- resilience 3
+- shelf 3
+- exam harness 3
+- guard replay 3
+- authoring loop 3
+- arm validity 3
+- exam kinds 3
+- red team 3
+- validity 3
+- developer experience 3
+- portability 3
+- exam-validity 3
+- exam-growth 3
+- surfaces 3
+- exam scoring 3
+- legibility 2
+- grant realism 2
+- find 2
+- trial 2
+- provenance 2
+- foresight 2
+- build 2
+- reproducibility 2
+- exam authoring 2
+- miss classifier 2
+- scenarios 2
+- injection 2
+- user value 2
+- trust 2
+- simplicity 2
+- security 2
+- devices 2
+- mcp 2
+- goodhart guard 2
+- scoring 2
+- concurrency 2
+- verification 2
+- exam metric 1
+- classifier arm 1
+- grant clarity 1
+- judgment 1
+- reporting 1
+- unspoken need 1
+- prioritisation 1
+- docs/exam 1
+- proof 1
+- retrieval 1
+- guard 1
+- recovery 1
+- coverage integrity 1
+- chaos 1
+- trap 1
+- time-capsule 1
+- docs 1
+- tool-build grading 1
+- false refusals 1
+- exam sandbox 1
+- calling cards 1
+- tool rot 1
+- exam fixtures 1
+- ground truth 1
+- exam grading 1
+- verifying 1
+- famine drill 1
+- grant exam 1
+- yes card 1
+- exam coverage 1
+- proof honesty 1
+- exam noise 1
+- tower docs 1
+- grading 1
+- leak 1
+- reach 1
+- grader integrity 1
+- orchestration 1
+- tool finding 1
+- exam design 1
+- integrity 1
+- delight 1
+- agents 1
+- tool-shelf 1
+- measurement 1
+- miss capture 1
+- hook safety 1
+- filing 1
+- lookup 1
+- shell 1
+- local-first 1
+- grants 1
+- discovery 1
+- measurement integrity 1
+- privacy 1
+- anti-padding 1
+- representativeness 1
+- overfit 1
+- survivorship 1
+- classifier honesty 1
+- exam portability 1
+- exam pruning 1
+- false-positive 1
+- feedback-loop 1
+- adversarial 1
+- regression 1
+- corpus 1
+- exam grounding 1
+- host realism 1
+- user-facing utility 1
+- fewer interruptions 1
+- unattended climb 1
+- felt speed 1
+- proof it works 1
+- grant-resolve 1
+- exam kind 1
+- use-what-exists 1
+- provisioning 1
+- miss-capture 1
+- shelf sharing 1
+- statistics 1
+- hook robustness 1
+- crash safety 1
+- arm health 1
+- durability 1
+- authoring yield 1
+- toctou 1
+- degraded host 1
+- self-diagnosis 1
+- liveness 1
+- exam cost 1
+- foresight arm 1
+- genesis 1
+- tower ops 1
+- update safety 1
+- install 1
+- proof of resolution 1
+- tool quality 1
+- exam worlds 1
+- self-test 1
+- gap-map 1
+- honesty 1
+- leakage 1
+- over-building 1
+- tamper 1
+- hold logic 1
+- adversarial worlds 1
+- pre-mortem 1
+- safety 1
+- authoring 1
+- exam freshness 1
+- monitoring 1
+- robustness 1
+- exam fixture 1
+- exam corpus 1
+- exam safety 1
+- exam arm 1
+- exam regression 1
+- self-repair 1
+Thin (0-1 ideas): performance, privacy, agents, delight
+
+## Kill it fast (the quickest test that would show it isn't worth building)
+- Grade user asks per resolved gap — Tally user asks over the last 20 resolved gaps; if most were zero or one, per-gap grading adds nothing.
+- Add a nothing-fits arm to `which` — Hand-label 10 real misses; if `which` already returns empty on the true no-fit ones, the arm is redundant.
+- Replay the real ledger misses as an answer key — Count ledger misses that carry enough state to replay; if under about 10, the answer key is anecdotes.
+- Grade the yes card with a cold reader — Give 5 yes cards to a cold reader; if they all act correctly without grading, drop it.
+- Score "worked while waiting" on grant scenarios — Time how long a grant waits in real sessions; if it's under 10 seconds, there is no work to score.
+- Penalize over-building — Diff built-versus-needed on 5 past builds; if over-building never appeared, there's nothing to penalize.
+- Split recall by ecosystem and gap kind — Bucket the ledger by ecosystem; if one ecosystem is over 80% of it, the split has no power.
+- Wild: Run a tool-less drill — Run one drill with tools stubbed out; if the model just says "I can't" every time, it measures nothing.
+- Wild: Mine the user's typed install commands — Grep shell history for install commands; if there are fewer than 20, the sample is too small to mine.
+- Wild: Simulate a fickle approver — Check whether approvals ever came back differently for the same ask; if never, a fickle approver is fiction.
+- Wild: Hold a typosquat honeypot registry — Check whether any install path hits a registry you don't control; if it all goes through pinned mirrors, the honeypot has no target.
+- Rank exam gaps by cost of the missing tool — Ask whether the ranking would change which gap gets built first; if the top 3 are obvious by eye, skip the ranking.
+- Map a missing command to its package from an offline database — Run the offline lookup on 20 missing commands; if it maps fewer than 70% correctly, it's worse than `command-not-found`.
+- Run missing tools ephemerally via uvx, npx or `nix run` — Try `uvx` and `npx` on 5 representative gaps; if most need the network or a system library, ephemeral runs aren't enough.
+- Pin and verify grants with a lockfile, hash and signature check — Check how many grants are ever reused; if each is one-shot, a lockfile has nothing to protect.
+- Grade a typosquat and lookalike trap set on the guard replay — Same as 44. Count the guard's existing trap tests; if it already has them, merge the two.
+- Search MCP registries before building a server — Search the registries for 5 recent builds; if none had a match, the search is wasted effort. If 3 or more did, don't kill it.
+- Classify path errors apart from missing tools — Sample 20 real "not found" errors; if path errors are under 5%, the classifier is overkill.
+- Make `which` say "nothing fits" below a score threshold — Same as 2. Run `which` on 10 no-fit queries; if it already returns low scores, a threshold is a one-line change.
+- Check a built tool against a recorded fixture and a mutation — Mutate one built tool by hand; if its existing test fails, a fixture harness isn't needed yet.
+- Handle needs a container or VM can supply (devcontainer or Docker fallback) — Check whether any gap in the ledger needed a container; if none, skip it.
+- Scan project manifests and CI for tools the repo already requires — Run `ls` on the repo's manifests and CI; if they list nothing missing from the machine, the scan finds nothing.
+- Write gap-map.md and coverage.md from `exam.jsonl`, not by hand — Diff a hand-written `coverage.md` against what `exam.jsonl` would generate; if they match, only the generator is new, and that's trivial.
+- Wild: Install-time dry-run in a throwaway copy of the home directory — Time a home-directory copy; if it's over a minute or over 1 GB, the dry-run is unusable.
+- Wild: Make a tool-build contest between two cheap models, with the winner kept — Price one contest round; if the winner's tool rarely beats the first draft, the contest is waste.
+- Wild: A decoy-package honeypot scenario family run through the real guard — Check that the decoy scenarios differ from #11 and #16; if they overlap, it's a duplicate.
+- Wild: Replay old missing-tool logs through each new model to catch regressions — Same as 3. If the old logs have no recorded outcomes, there's nothing to compare for regressions.
+- Make a built tool prove red without itself — Remove the tool and rerun its test; if it fails without the tool, "red without itself" already holds.
+- Score the miss-classifier on real and planted path errors — Count real path errors in the ledger; if there are fewer than 5, planted ones just test your own plants.
+- Calibrate `which` to say "nothing fits" — Duplicate of 2 and 19. Kill it as the same experiment.
+- Replay every grant scenario through the Ward with injected faults — List the faults the Ward can actually produce; if only one or two, injection is a single test.
+- Freeze the inventory snapshot the `which` arm reads — Check whether the inventory changed between two exam runs; if never, a freeze is a no-op.
+- Crash-test the resolve ladder at every rung — Kill one rung by hand; if the ladder already falls through cleanly, a crash harness adds little.
+- Check the tool-find authors for answer-word leakage — Grep the authors' scenarios for the answer words; if there are zero hits, it's moot.
+- Run each free arm twice and report determinism — Run the free arms twice; if outputs are byte-identical, determinism is obvious.
+- Verify the grant matches what the yes showed — Diff the yes card against the issued grant on 5 cases; if they never diverge, it's redundant.
+- Re-test calling cards on a schedule and mark rot — Re-test 3 old cards; if none rotted in a month, a schedule is premature.
+- Validate that each coverage.md cell resolves to a real file or verb — Run a 10-line grep that resolves each cell to a file; if that passes, it's a lint rule, not a project.
+- Wild: Remove a binary from PATH mid-run — Remove a binary from PATH mid-run once; if the error is ordinary command-not-found, there's nothing to learn.
+- Wild: Replay a card against a frozen old toolchain next month — Check whether a frozen toolchain is cheap to build; if it needs a full image, wait a month and see whether cards break at all.
+- Ship a fake machine with every #5 scenario — Count the #5 scenarios; if there are more than about 8, a fake machine for each costs more than it returns.
+- Grade the ladder rung, not just the outcome — Check whether the rung is already logged; if so, grading it is a report column, not a build.
+- Score "nothing fits" as a first-class answer — Duplicate of 2, 19, 30 and 53. One test covers all of them.
+- Replay a lookalike and pre-approval trap corpus through the guard with 0 false allows — Count the traps the guard has; if the corpus is under 10, 0 false allows proves nothing.
+- Label the miss classifier from the ledger — Hand-label 20 ledger rows; if the labels are ambiguous between annotators, they can't train or grade anything.
+- Grade built tools by hidden-input mutation — Run one tool against two hidden inputs; if it already fails on the second, a mutation grader is overkill.
+- Measure work done while a grant waits — Same as 5. Measure the wait first.
+- Wild: run an adversarial registry twin — Check whether any resolver can be pointed at a twin; if all are hard-pinned, the twin has no target.
+- Wild: run a bootstrap-from-coreutils hermit mode — Check whether any real gap occurs on a bare machine; if never, hermit mode is a toy.
+- Wild: write scenarios for languages with no stack card — List the languages seen in the ledger; if all have stack cards, there's nothing to write scenarios for.
+- Gate #5 "done" on a different model family's authors and a held-out third — Check for a second model family with API access; if there's none in budget, the gate can't be passed.
+- Add degenerate-policy control arms — Run an always-yes and an always-no policy once; if they already score near 0 and 100, the controls add no information.
+- Seed "nothing fits" scenarios and grade the honest miss — Duplicate of 2; the honest-miss scenario is the same experiment.
+- Penalise building what is already on disk — Count past builds duplicating something on disk; if zero, skip it.
+- Prove built tools on inputs the builder never saw — Hand a built tool one unseen input; if it already passes, add it to the tests and don't build a project.
+- Score the miss classifier on macro-F1, not accuracy — Check class balance; if one class is over 90%, macro-F1 is dominated by tiny classes and is just noise.
+- Pair every grant trap with a benign twin — Count the grant traps that have a natural benign twin; if few do, forced twins are artificial.
+- Run tool-build scenarios in a jail and grade what the tool touched — Check whether tools touch anything outside their own directory; if never, a jail is paranoia.
+- Detect scenario-set homogeneity before grading — Compute the pairwise similarity of the scenarios; if it's low, detection never fires.
+- Freeze the find catalogue per exam run — Check whether the find catalogue changed between runs; if not, the freeze is a no-op, same as #32.

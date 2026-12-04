@@ -8,7 +8,8 @@ scope: []
 depends_on: []
 source: followup
 created: 2026-11-04T11:48:44Z
-updated: 2026-11-04T11:48:44Z
+updated: 2026-11-29T23:24:53Z
+batched_in: T-8267
 ---
 # Catch it earlier: test_ship moved main only in files the branch never touched (T-2212);…
 ## Raw request
@@ -26,4 +27,5 @@ updated: 2026-11-04T11:48:44Z
 ## Verification evidence
 ## Log
 - 2026-11-04T11:48:44Z created
+- 2026-11-29T23:24:53Z batched into T-8267
 ## Follow-ups captured

@@ -2,13 +2,13 @@
 id: T-3556
 type: PERFORMANCE
 tier: M
-status: captured
+status: dropped
 priority: normal
 scope: []
 depends_on: []
 source: discovered
 created: 2026-11-07T00:43:05Z
-updated: 2026-11-07T00:43:05Z
+updated: 2026-12-03T06:39:18Z
 ---
 # Every sampo mutate (cli.mutate) holds the project lock across regen_views (state_dict…
 ## Raw request
@@ -26,4 +26,6 @@ updated: 2026-11-07T00:43:05Z
 ## Verification evidence
 ## Log
 - 2026-11-07T00:43:05Z created
+- 2026-11-08T01:41:30Z 2026-11-08 measure: one mutate's wall time at load ~30 (this line)
+- 2026-12-03T06:39:18Z dropped: done on trunk: cli.py mutate() calls c.regen_views(p, mirror=False) after the lock block (cli.py:~190, comment T-3556); commit 319fe8aa70
 ## Follow-ups captured

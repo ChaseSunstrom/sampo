@@ -2,15 +2,16 @@
 id: T-3165
 type: FIX
 tier: M
-status: captured
+status: done
 priority: normal
 scope: []
 depends_on: []
 source: discovered
 created: 2026-11-05T06:18:15Z
-updated: 2026-11-05T06:18:15Z
+updated: 2026-11-29T12:19:20Z
 trigger: ci-red
 trigger_key: 09aeed4b8bce88fb
+done_in: T-6617
 ---
 # FIX: CI on main is red at f16c5fd (tests)
 ## Raw request
@@ -30,4 +31,6 @@ trigger_key: 09aeed4b8bce88fb
 ## Verification evidence
 ## Log
 - 2026-11-05T06:18:15Z created
+- 2026-11-26T01:49:38Z batched into T-6617
+- 2026-11-29T12:19:20Z done in T-6617 (batch)
 ## Follow-ups captured

@@ -8,8 +8,9 @@ scope: []
 depends_on: []
 source: steer
 created: 2026-11-06T05:38:32Z
-updated: 2026-11-06T05:38:32Z
+updated: 2026-11-26T01:49:55Z
 steer_method_rate: 0.218
+batched_in: T-6639
 ---
 # While the user is away, keep working without waiting for check-ins. Pick up the next…
 ## Raw request
@@ -38,4 +39,5 @@ steer_method_rate: 0.218
 ## Verification evidence
 ## Log
 - 2026-11-06T05:38:32Z created
+- 2026-11-26T01:49:55Z batched into T-6639
 ## Follow-ups captured

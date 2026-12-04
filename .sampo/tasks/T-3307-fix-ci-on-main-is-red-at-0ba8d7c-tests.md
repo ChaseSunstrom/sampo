@@ -8,9 +8,10 @@ scope: []
 depends_on: []
 source: discovered
 created: 2026-11-06T04:00:09Z
-updated: 2026-11-06T04:00:09Z
+updated: 2026-11-26T01:49:53Z
 trigger: ci-red
 trigger_key: 09aeed4b8bce88fb
+batched_in: T-6636
 ---
 # FIX: CI on main is red at 0ba8d7c (tests)
 ## Raw request
@@ -30,4 +31,5 @@ trigger_key: 09aeed4b8bce88fb
 ## Verification evidence
 ## Log
 - 2026-11-06T04:00:09Z created
+- 2026-11-26T01:49:53Z batched into T-6636
 ## Follow-ups captured

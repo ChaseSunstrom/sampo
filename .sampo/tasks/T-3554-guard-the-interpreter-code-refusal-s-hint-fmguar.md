@@ -8,7 +8,8 @@ scope: []
 depends_on: []
 source: self
 created: 2026-11-07T00:39:12Z
-updated: 2026-11-07T00:39:12Z
+updated: 2026-11-26T01:50:11Z
+batched_in: T-6661
 ---
 # Guard: the interpreter-code refusal's hint (fmguard.py:250-251, Write tool then sampo…
 ## Raw request
@@ -26,4 +27,5 @@ updated: 2026-11-07T00:39:12Z
 ## Verification evidence
 ## Log
 - 2026-11-07T00:39:12Z created
+- 2026-11-26T01:50:11Z batched into T-6661
 ## Follow-ups captured

@@ -1,0 +1,747 @@
+# Ideas by round (deduplicated titles; details in the lens files; "near T-…" names a finished task that shares most of an idea's words)
+Ideas: 500 distinct (the bullets under Round, Deepened and Cross-bred; the tallies below are counts, not ideas)
+
+## Round 1
+- Ceiling register with binding measures
+- Synonym-miss probe for lexical lookups
+- Rerank-then-inject for per-turn context — near T-2667 (done): fm burden counts SessionStart context delivered as hook_suc…
+- Steer-rubric pre-flight critic
+- Predict-the-correction check at close — near T-2403 (done): Race tiebreak from the user's own record: when race sides t…
+- Retrieval-augmented intake classifier with calibrated abstain
+- Inbox dedupe and clustering with embeddings — near T-2869 (done): Moonscale part 2: the funnel over candidates, cheapest firs…
+- Screenshot-vs-reference visual critic — near T-1500 (done): UI playbook: visual QA with screenshots and receipts
+- Test selection by embedding plus run-cache — near T-2869 (done): Moonscale part 2: the funnel over candidates, cheapest firs…
+- Local pre-digest stage for frontier prompts
+- wild — Ask-twin that answers before the user types
+- wild — Ceiling auto-upgrader that opens its own PR
+- wild — Overnight "second user" red team on the day's outputs
+- Ceiling ledger: scan every "if X starts to matter" note and give it a live measure
+- Retrieval replay bench: lexical vs embedding vs hybrid+rerank on real past queries
+- Local reranker stage using a generative model as a pointwise judge
+- Mine the user's steers into a pre-ship rubric run by a cheap critic
+- Embedding-based "has the user said this before?" check at intake
+- Wild: Predicted-correction preview ("the user would say…")
+- Cascade runner: small model first, escalate on low margin, log every escalation
+- Inbox dedupe and clustering of the 325 items by embedding, proposing merges — near T-2869 (done): Moonscale part 2: the funnel over candidates, cheapest firs…
+- Context-injection packer: rank candidate notes by embedding and rerank under the 10 KB budget
+- Screenshot critic against the reference image for UI work
+- Wild: Self-upgrading retrieval — Sampo opens its own PR when a ceiling binds
+- Wild: Self-consistency vote on briefs — three cheap local plans, flag where they disagree
+- Wild: "Free-token dividend" meter — what local stages saved in frontier tokens, per pipeline
+- Flaky-test and failure triage retrieval over the run cache
+- Show the retrieval answer's "why it matched" as a lit phrase
+- Print a one-line "caught before you saw it" at close
+- Open every UI change with a side-by-side: reference vs. render
+- Give each steer a "would they have to say this?" checkmark on the close — near T-2732 (done): fm prove --steer and --bugs say the yes is the user's to gi…
+- Let upgrade ceilings announce themselves when they bind
+- Make the cheap-model cascade visible as a small "stairs" glyph
+- Offer a "did you mean this?" before the user types the correction
+- Dedupe the 325-item inbox with a visible "merged these" fold
+- Wild: let the Board's SESSIONS orbit show the model each session called
+- Wild: a "pre-mortem postcard" written in the user's voice before big tasks
+- Wild: a "second opinion chorus" of three small models that votes with a tiny bar
+- Wild: a "ghost reviewer" that screenshots the pane and says one sentence aloud-in-text
+- Show the first-time-right rate as a number that climbs
+- Add a local cross-encoder reranker stage to recall, which and callcards
+- Scan the repo for every ponytail ceiling and attach a probe to each
+- Run an eval-gated index swap: bge-m3 vs nomic vs qwen3-embedding per corpus
+- Pick the per-turn context pack by rerank under the 10 KB budget
+- Add HyDE and query expansion for recall using the local generator
+- Cluster the 325-item inbox by embedding and merge duplicates with a reranked near-dup review
+- Run a small-to-large cascade with logged escalation for every local model job
+- Rank tests by predicted failure given the diff, using embedding similarity plus the run-cache
+- Add a screenshot critic: a local VLM compares the render to the reference image and to a layout checklist before UI work is shown
+- Compile a steer rubric: embed every stored steer and score each draft against the nearest ones before showing
+- Add a pre-mortem pass from a local model: list the three likeliest user corrections, with retrieval over past corrections
+- Calibrate every LLM-judge arm against held-out human verdicts and report agreement before it may gate
+- wild — Train a tiny DSPy-style prompt optimizer over Sampo's own prompts against the exam metric
+- wild — Add a semantic response cache for local calls: near-identical prompts replay a verified earlier answer
+- wild — Keep a "ghost reviewer" fleet that reads each merged diff against the user's last 90 days of corrections and writes the objections as a file the user may never see unless they're severe
+- Build one shared semantic substrate, then migrate callers
+- Embed at write time, not query time — near T-2909 (done): Small-model cards part 1: a store of cards written for smal…
+- Synthetic paraphrase eval that turns every ceiling into a number
+- Ceiling registry scanned from source comments — near T-0673 (done): Milestone: Features — Multi-machine, multi-project and ecos…
+- Rerank with a generative yes/no scorer before reaching for a cross-encoder
+- Retrieval-augmented classification with a margin-based cascade
+- Retrieve past steers as a pre-close rubric — near T-0707 (done): Frontier 07 — Knowledge graph
+- Deterministic geometry check first, vision critic second
+- Shadow-run vector against lexical on real traffic before switching
+- Self-consistency vote for cheap local stages
+- Wild: surprise detector in embedding space
+- Wild: speculative pre-fetch while the user is idle
+- Wild: pipeline as a declared DAG with a free-arm baseline per stage
+- Wild: let the local model write the quiet-miss report nightly
+- Mine every named ceiling into a tripwire
+- Shadow lexical against semantic on every lookup and log the disagreements
+- Stamp every vector with the model digest and refuse cross-model cosine
+- Replace the shared jsonl vector cache with a concurrency-safe store
+- Coalesce embed and rerank calls through a single-flight batching queue
+- Pass a remaining-budget deadline through every pipeline stage
+- Test degrade parity: one contract suite run with and without Ollama
+- Replay the user's past misses as a held-out "would Sampo have caught it first" suite — near T-2419 (done): Exam defect: the oracle misses test-first on held-out slow-…
+- Track critic precision and auto-demote critics that cry wolf
+- Alarm when a cascade's escalation rate leaves its band
+- Treat retrieved lessons as data, and screen them before injection
+- wild — Fuzz the stack by swapping in a deliberately worse embedder
+- wild — Bisect retrieval quality across git history
+- wild — Deterministic mode with a variance flake detector
+- Replace every lexical lookup with one `sampo find` backed by a single embed+rerank index
+- Make each ponytail ceiling a one-line registered measure
+- Add a confidence-gated cascade as the only model-call shape — near T-3160 (done): Calling cards part 1, the thin slice: a card runner (templa…
+- Ship a single "pre-flight" check list drawn from stored steers
+- Delete the second model profile table: purposes live in the model's own card
+- Cap the injected context at a ranked top-N instead of a per-source budget
+- Run one "does Sampo help?" number on every ship, nothing else — near T-3500 (done): Sampo lands its own lanes: the builder's return records the…
+- Make the zero-model path the tested default — near T-3080 (done): Exam runs find the model key: the secrets file's default pa…
+- Collapse the intake classifier's labels to the ones that change an action
+- wild — Let the inbox dedupe itself overnight to one line per theme
+- wild — Predict the user's correction with a nearest-steer diff critic
+- wild — Delete the model registry; ask Ollama what is installed at call time — near T-0701 (done): Frontier 01 — Zero-token instrument layer
+- wild — One reranker, used as a universal "is this relevant?" judge
+- Hybrid retrieve-then-rerank behind one `lookup()` seam
+- Pre-show critic cascade: cheap local critics run before any output reaches the user
+- Steer-to-rubric compiler: every stored steer becomes a runnable pre-close check
+- Confidence cascade for every decider: 0.6B → kNN → 9B → frontier, escalating only on low margin
+- Rerank-then-classify intake: classify with the 7 nearest closed briefs and their outcomes as context — near T-2975 (done): A retrieval baseline decider: for a new brief, the k neares…
+- Inbox dedupe and cluster at capture time (325 items) — near T-2145 (done): Estimate a goal's time to finish from its items' history (M…
+- Per-turn context packer: rerank candidate notes to fill the 10 KB hook budget by predicted usefulness
+- Pre-mortem pass on every plan: a local model lists the 3 likeliest user corrections
+- Failure-signature index: embed every red test log and fix commit so a new red retrieves its past fix
+- wild: Dream lane that replays yesterday's closes against the current models and files the regrets
+- wild: Reference-image critic: screenshot vs design reference scored by a local vision model, gating UI tasks
+- wild: Ceiling forecaster that upgrades itself: when a ceiling's measure binds, it files and runs the upgrade as a gated task
+- wild: A user-voice twin that reviews the diff using only the user's past messages as its rubric, with an off switch
+- Run a cheap-first retrieval cascade with a margin gate
+- Warm a resident embed/rerank broker on a unix socket
+- Share one content-addressed vector store across all lookups
+- Prefetch the per-turn injection in the background — near T-0401 (done): Drive: while background work runs, name a concrete queued t…
+- Add a ceiling census with an auto-fire measure
+- Route by cascade with abstain-escalate on local models — near T-2291 (done): History-based model router (Mission 8, #9): fm lane brief p…
+- Lease the GPU with a priority scheduler
+- Pick tests from the diff embedding plus the run-cache
+- Pre-screen with a local rubric critic
+- Cluster the 325-item inbox once, then incrementally — near T-1165 (done): Add `fm inbox spec FILE` that captures each unchecked `- [ …
+- Add a semantic cache for frontier calls (wild)
+- Draft the plan locally and have the frontier edit it (wild)
+- Use idle-time dream precompute on spare GPU (wild)
+- Use a generative model as a pointwise reranker (wild)
+- Probe for assumed capabilities
+- Attach a measure to every ceiling comment
+- Score every lookup with recall@k from closed tasks — near T-2887 (done): Model bench part 1: a systemone backend kind (Jev's API: Ol…
+- Add a local reranker stage, then a classifier — near T-2994 (done): UI cards at scale: a UI grid (component x platform x concer…
+- Assert declared settings against the captured request
+- Make every fix leave a tripwire
+- List every automatic guard with its off switch
+- Sweep for siblings of every named miss — near T-3186 (done): run.py exits non-zero when a named test module, class or te…
+- Retro-validate each steer's check
+- Bench new models on arrival — near T-3487 (done): T-3483 part 4: the GPU never idles: local-model rounds run …
+- Run a deterministic layout lint before any screenshot critic
+- wild — Spend idle-GPU hours attacking Sampo's own ceilings
+- wild — Mine the user's surprise phrases as a detector
+- wild — Let two embedders disagree on purpose
+
+## Round 2
+- Mine the user's corrections into a labelled corpus — near T-1291 (done): The guard corpus's /tmp hard-reset case means the same on m…
+- Check every message's asks against the close — near T-3200 (done): finish judges audits against an older pre-merge audit tree …
+- Re-verify standing claims on a schedule — near T-0886 (done): The Stop hook checks the final message's specific claims (t…
+- Lint the standing steers against each other — near T-2913 (done): sampo goal plan reads the document a goal cites: the named …
+- Answer "can Sampo do X, and why not?" from the repo — near T-3529 (done): Private terms: the user's private domain names never reach …
+- Explain a recurring problem and where it came back
+- Run new models through the steers before routing them
+- Add a quality dial per project
+- Trim the close receipt to what the user reads — near T-2939 (done): Smith trims its local-model prompts to the served context a…
+- Point at a screenshot to teach a layout rule (wild) — near T-1657 (done): Settings rules: a layout that switches while verify runs; a…
+- Raise rigor automatically when the user sounds exasperated (wild)
+- Build an "unasked" branch overnight (wild)
+- Answer "why not?" from a ledger — near T-3152 (done): Moons' local-only fill names why no local model answered an…
+- Check every clause of a multi-part ask — near T-2146 (done): UserPromptSubmit runs fm clauses on multi-part prompts so t…
+- Predict the "also" follow-up before it's asked — near T-3583 (done): T-3558 review follow-ups: the focus peek now runs before th…
+- Give every "fixed" claim an expiry and a re-measure — near T-3321 (done): Fleet part 1: claims on git refs: take, renew, release and …
+- Turn "won't X help?" into a number with `sampo try` — near T-2759 (done): The landing page in the forge world (T-2742 step 7b): a her…
+- Back off local model and test jobs when the box is busy — near T-2916 (done): The night shift runs on the local models: sampo night adds …
+- Treat vectors as sensitive data
+- Record and replay model calls for tests — near T-3160 (done): Calling cards part 1, the thin slice: a card runner (templa…
+- Route the reviewer lens by what this user complains about in this area
+- wild — Hold a one-time taste calibration session
+- wild — Write a correction autopsy for every user complaint
+- wild — Run a weekly competitor-diff bot
+- Show "caught before you saw it" as a ticking tally
+- Light the phrase that made a retrieval match — near T-1704 (done): Static trigger eval: phrased requests per skill must match …
+- Draw the cascade as a small staircase glyph
+- Let a ceiling announce itself when it binds
+- Predicted-correction preview before close — near T-0677 (done): Milestone: Features — Planning, briefs and queue
+- Show a "free-token dividend" meter
+- Wild: a speculative pre-fetch that is ready when you type
+- Index failure signatures with their fixes — near T-2851 (done): Port 12's landing page into site/: index.html, style.css an…
+- Add a Greptile-style diff reviewer against the user's past corrections
+- Add Aider-style repo map ranked by the task's embedding
+- Route by measured per-purpose score with RouteLLM-style cascade thresholds
+- Pixel-diff plus layout-lint visual regression for every UI change
+- Mine mechanical rules from steers, Semgrep-style
+- Semantic merge-conflict resolver with a verify stage — near T-3473 (done): Move the train's left-out lanes T-3163 and T-3266 out of .c…
+- wild — Build a user-voice twin from the user's message history as a standing reviewer
+- wild — Self-upgrade pipeline: when a ceiling's measure binds, file and run the upgrade as a gated task
+- Add a semantic response cache for deterministic local calls
+- Make bad UI states unrepresentable instead of critiqued
+- Expand notes at write time with doc2query — near T-0691 (done): Milestone: Intelligence — Planning and decomposition (1)
+- Distil bge-m3 into a static token-vector table
+- Try bge-m3's multi-vector and sparse outputs as the reranker
+- Use the frontier model once as a rerank teacher, then cache — near T-0703 (done): Frontier 03 — Model routing, effort and cache economics
+- Fit a tiny learn-to-rank blend on usage labels
+- Pre-flight the likely reaction by artifact-kind base rate
+- Run critics on every save, asynchronously
+- Spend embeddings only on prose and keep code lookups symbolic
+- Generate a trap suite from every stored steer
+- Synthesize the classifier as inspectable code
+- Forecast each ceiling on a synthetic 10x corpus
+- Vote three local drafts and escalate only on disagreement
+- Give every model call a deadline and a typed fallback, with the budget passed down the pipeline
+- Route every lookup through one `lookup(corpus, query)` seam
+- Make a ponytail comment a one-line registered probe
+- Ship one `cascade(stages, margin)` helper as the only shape of a model call
+- Turn each stored steer into a single-line pre-close check, nothing else
+- Cut per-turn injection to a ranked top-N, not per-source budgets
+- Gate every new model feature on one number: beats the zero-model arm or retire
+- Dedupe the inbox once at capture, with one nearest-neighbour check — near T-1165 (done): Add `fm inbox spec FILE` that captures each unchecked `- [ …
+- Use one embedder and one vector file for everything
+- wild — Let a generative model be the reranker, pointwise yes/no, before buying a cross-encoder
+- wild — Delete the zoo: one `sampo judge` verb used as classifier, critic and reranker
+- wild — Make the whole improvement loop a single nightly command: `sampo night`
+- Build the Pre-Show Gauntlet: every user-facing output passes a local critic panel before it is shown
+- Compile every stored steer into a runnable pre-close check, automatically, in the same turn it's stored
+- Replace lexical recall with a single `lookup()` seam: embed at write time, hybrid retrieve, rerank, shadow-compared against BM25
+- Auto-fire the ceilings: scan source for "if X starts to matter" notes, attach a measure, and open a gated upgrade task when it binds
+- Pre-mortem pass: before any plan is accepted, a local model lists the three likeliest user corrections, grounded in retrieved past steers
+- wild — User-voice twin: a reviewer that sees only the user's past messages as rubric and objects to each diff before they could
+- wild — Idle-GPU dream lane: overnight, replay the day's closes through current local models and file only the regrets
+- wild — Self-upgrading retrieval: when a ceiling's measure binds, Sampo runs the eval-gated embedder swap (bge-m3 vs qwen3-embedding vs nomic) and ships it through `fm ship`
+- Add a generative yes/no pointwise reranker as the zero-install stage 2
+- Bind every model call to a latency and VRAM lease
+- Embed at write time and keep one content-addressed vector store
+- Gate every merge on a per-verb CPU budget — near T-3592 (done): PERFORMANCE target (user 2026-11-06): at most 10% of the ma…
+- Cascade small-to-large with a margin gate, logged per escalation
+- Semantic-cache verified local answers
+- wild — Spend idle-GPU hours precomputing "dreams"
+- wild — Draft the plan locally, let the frontier model only edit it — near T-2917 (done): Small-model playbooks, kept on measured lift: sampo playboo…
+- wild — Pointwise generative reranker using a tiny resident model
+- Verify premises when an item is captured — near T-1165 (done): Add `fm inbox spec FILE` that captures each unchecked `- [ …
+- Turn every number in an ask into a close-time assertion — near T-3127 (done): Self-awareness part 2: turn-end self-checks, one per miss c…
+- Run `sampo which` against the user's own phrasings — near T-2913 (done): sampo goal plan reads the document a goal cites: the named …
+- Check README and site claims against reality — near T-2504 (done): Proof before presentation: the sweep compares the site's an…
+- Archive every measured claim and re-run the archive on a schedule — near T-2392 (done): Unproven where the user sees it (Mission 7, #6): a reply cl…
+- Make the inbox and state size count as budgets — near T-0928 (done): Round-7 review LOWs: fm complete skips sync; tidy backs up …
+- Catch model and runtime mismatches before pulling
+- Count what the user types by hand after "done" — near T-0697 (done): Milestone: Intelligence — Verification reasoning
+- Snapshot every surface at ship and diff against an approved baseline
+- Detect silently degraded model replies
+- wild — Anniversary audit: re-ask every closed FIX at 100, 300 and 600 tasks later
+- wild — Time-capsule twin: run Sampo from 600 tasks ago against HEAD on the same exam
+- wild — Interrogator in the user's voice: ask "how come you never…?" of every capability in comparable tools
+
+## Round 3
+- Replay the user's last 30 days of corrections as a "would Sampo have caught it" exam
+- Ceiling register: turn every "if X starts to matter" comment into a live probe
+- Pre-mortem the user's likely correction before any plan or UI is shown
+- Screenshot-vs-reference critic gate for UI work — near T-1737 (done): fm shot presets: --profile tv|eink|car|wrist and --reduced-…
+- Cascade runner with margin gate, used as the only shape of a model call
+- Ask-class ledger from re-asks — near T-3127 (done): Self-awareness part 2: turn-end self-checks, one per miss c…
+- Capability-gap interrogator: "why don't you use X?"
+- Synonym-miss replay bench for lookups
+- Premise check at capture
+- Steer-to-pre-close-check compiler, with a trap test
+- Multi-clause ask ledger — near T-2146 (done): UserPromptSubmit runs fm clauses on multi-part prompts so t…
+- Idle-GPU "ask-ahead" lane
+- Claim expiry and re-measure — near T-3321 (done): Fleet part 1: claims on git refs: take, renew, release and …
+- Docs/README claim verifier — near T-3452 (done): A doc named in passing in a task's Docs impact is claimed a…
+- Wild: Taste calibration session — near T-1064 (done): User proxy for asks: under standard autonomy an ask identic…
+- Wild: Time-capsule twin — near T-0697 (done): Milestone: Intelligence — Verification reasoning
+- Wild: Anniversary audit
+- Show the lookup's matched phrase lit in the result
+- Merged-fold view for inbox dedupe
+- Tell the user what a degraded run skipped — near T-2607 (done): The tick names what it could not watch: each trigger kind i…
+- Wild — Second-opinion chorus with a tiny vote bar
+- Wild — A ghost reviewer that narrates one sentence about the screenshot
+- Tool-output digester before the frontier sees it — near T-2341 (done): A cold rival reads the request (Mission 5, #2): for an L pl…
+- Learned synonym map for the lexical path
+- Structure-aware chunking per corpus
+- Federated lookup with a corpus router
+- Stuck-agent detector from action embeddings
+- Mutation-score check on red-first tests — near T-3224 (done): Post-merge verify calls a merge's own new red 'inherited' w…
+- Prompt-regression matrix for Sampo's own prompts
+- Active-learning question batcher — near T-2688 (done): each AskUserQuestion answer becomes a question_answered led…
+- Prompt compression of injected context — near T-2939 (done): Smith trims its local-model prompts to the served context a…
+- Keep-warm and prefix-cache policy for local models
+- Graph plus vector retrieval across decisions, tasks and commits
+- Synthetic-user UI explorer (wild)
+- Hard-negative museum for the reranker (wild)
+- Capability-gap census against rival tools (wild)
+- Dual-embedder disagreement queue
+- Generate under the steers, not critique after — near T-2501 (done): Generation cross-cutting review: after the Mission critique…
+- Reuse the existing store: FTS5 plus sqlite-vec in one file
+- Do less first: reciprocal-rank fusion, no reranker
+- Rerank with the engine already in use: llama-server `/v1/rerank`
+- Listwise rerank in one local call — near T-3160 (done): Calling cards part 1, the thin slice: a card runner (templa…
+- Precompute neighbours at write time so hooks make zero model calls
+- Inject nothing by default: a relevance gate before the packer
+- Free relevance labels from implicit misses
+- Contract-first: the done-when comes from analogous closed briefs
+- Spot-audit local stages with the frontier model on a small sample
+- Route models by bandit over close outcomes — near T-2739 (done): fm code starts a run on the --escalate model when its own c…
+- Wild: config search on idle GPU
+- Wild: negative-space index for first-time-in-this-area risk
+- Wild: acceptance-surprise score from a user-message twin
+- Trip a persistent circuit breaker per model stage
+- Inject faults with a chaos Ollama shim
+- Guard embed and rerank inputs against silent truncation
+- Serve the unembedded tail lexically
+- Run a loadability probe when a model is registered — near T-2494 (done): The model registry reads TYPESAFE_BASE_URL (selfjev-4b/jeff…
+- Verify the API contract per Ollama version
+- Pick the embedder already resident — near T-2339 (done): Race at plan time, chosen by evidence (Mission 5, #2): fm l…
+- Stamp each lookup with the tier that served it — near T-2894 (done): Model bench part 2: every held-out closed task's raw reques…
+- Make pipeline stages kill-safe and resumable — near T-0679 (done): Milestone: Features — Resilience, state and simplicity
+- Block adoption of a changed model behind a golden-query canary
+- Wild: scrub the vector store like a filesystem
+- Wild: keep a hook flight recorder — near T-0712 (done): Frontier 12 — Self-improvement flywheel
+- Wild: shed load by measured value when 100 agents contend
+- Wild: track abstain calibration with delayed labels
+- Ceiling comment becomes a one-line probe — near T-1087 (done): Review threads and merge train: PR review comments become t…
+- Generative yes/no pointwise reranker, no new install
+- Zero-model arm is the tested default; every model must beat it
+- Dedupe the inbox once, at capture — near T-1165 (done): Add `fm inbox spec FILE` that captures each unchecked `- [ …
+- One embedder, one content-addressed vector file
+- One nightly `sampo night` command — near T-3467 (done): Sessions miss sampo lane train: the next-step hint lists on…
+- wild — Let a failing ceiling file and run its own upgrade
+- Reconstruct the ask from the diff alone
+- Replant historical bugs to test the gates — near T-3176 (done): A gated merge benches the base tree once per base commit: t…
+- Warn on edits that resemble a later-fixed diff
+- Give the frontier model a `recall` tool instead of pushing notes
+- Measure injected context by randomly withholding it — near T-2503 (done): Lean measures substance: code and test lines per module, ho…
+- Fuzz UI states before any screenshot critic
+- Mint calling cards from successful traces
+- Tune Sampo's magic numbers nightly against replay
+- Run routine task classes fully local, with frontier audit by sample
+- Trace every diff line to an ask clause — near T-0701 (done): Frontier 01 — Zero-token instrument layer
+- wild — Speculate the agent's next reads while the frontier model thinks
+- wild — Have a local model play the user to make intake training data
+- wild — Draw memory as a star map where ceilings dim until they bind
+- wild — Fuzz intake with ambiguity-injected asks
+- Classify with one token and read the logprobs
+- Truncate Matryoshka embeddings for stage one — near T-2869 (done): Moonscale part 2: the funnel over candidates, cheapest firs…
+- Binary-quantize vectors with a popcount prefilter
+- Order injected context for frontier prompt-cache hits — near T-0703 (done): Frontier 03 — Model routing, effort and cache economics
+- Pick draft models for speculative decoding on llama-server
+- Memoize read-only verbs by git tree hash
+- Fail fast by running the likeliest-red tests first — near T-3224 (done): Post-merge verify calls a merge's own new red 'inherited' w…
+- Build a 100-agent soak harness that reports CPU%
+- Tier hot and cold state so lookups skip the archive
+- wild — Spend frontier-wait time on GPU precompute
+- wild — Predict each task's cost and admit lanes against a CPU budget
+- wild — Auction frontier tokens among pipeline stages
+- Register every external default Sampo assumes, with a probe
+- Log prompt tokens against window on every model call
+- Census every decision site by intelligence type — near T-0694 (done): Milestone: Intelligence — Research and knowledge
+- Require a tripwire name on every closed FIX — near T-2682 (done): with commits main lacks, the queue closed and the user's st…
+- Inventory every surface the user first sees, and gate each
+- Cluster benchmark failures into Sampo gap tasks
+- Stamp each guard with a cost-and-regret card — near T-0688 (done): Milestone: Intelligence — Judgment, taste and decisions
+- Add time-boxed overrides that restore themselves
+- Derive each purpose-routing choice from a measured score
+- wild — Score how predictable each of the user's asks was from the repo
+- wild — Run a weekly stranger session on a fresh repo with no GPU — near T-0244 (done): Stranger test — a fresh session with only Foreman's README …
+- wild — Keep a leaderboard shadow of other agents on the same benchmark slice
+
+## Round 4
+- Resolve the user's own references before acting
+- Watch deferred tasks' unblock conditions
+- Seal a forecast at intake and score it at close — near T-2970 (done): Sampo's own decision model: train a small classifier on thi…
+- Inject the one relevant lesson at the edit site
+- Stamp cached answers with dependency hashes
+- Scale Ward strictness by a model's measured reliability
+- Rotate subsumed, never-failing tests out of the per-lane gate — near T-3256 (done): A builder's edit inside its own lane worktree counts for th…
+- Order the queue by what is most likely to expose a wrong assumption
+- Turn local-draft disagreement into one clarifying question
+- Keep an accepted/rejected exemplar bank for UI
+- Bisect UI regressions across screenshot history — near T-0686 (done): Milestone: Intelligence — Debugging and diagnosis
+- Run blocked commands in a sandbox and show the damage prevented — near T-0172 (done): Guard blocks log a short redacted command, and the friction…
+- Let the user hand over a time-boxed "away bid"
+- Name the unspoken ask behind each "how come you never…?"
+- Run a capability-vs-resource census: every installed model and tool with its call sites
+- Make each ponytail ceiling a registered probe that fires on its own
+- Replay the user's past misses as a "would it have caught it" exam
+- Run a user-voice pre-flight critic built from the user's own message history
+- Probe whether a lexical lookup's synonym ceiling binds, on replayed real queries
+- Compute a multi-clause ask ledger for each user message — near T-0696 (done): Milestone: Intelligence — Understanding the request and the…
+- Wild: Interrogate every capability of rival agents with "how come you never…?"
+- Mark the cascade with a staircase glyph — near T-2876 (done): Redesign the Claude Code plugin UI (the foreman-ui mod: pan…
+- Side-by-side reference versus render for UI work
+- Fold merged inbox items visibly
+- Draw failing lexical-vs-semantic disagreements as a tiny "second opinion" bar
+- Wild: Free-GPU dream morning
+- Mirror the lookup seam as an MCP server
+- Index library docs locally (docset corpus)
+- Screen frontier-bound context for secrets and PII
+- Return conformal prediction sets from the intake classifier
+- Detect semantic overlap between concurrent lanes
+- Link docs to the code they describe — near T-3287 (done): Moon C-006358: sampo docs --trace links each doc claim to t…
+- Shrink failing cases automatically — near T-3141 (done): Fast merges part 3: land after the fast checks, run the ful…
+- Classify diffs into breaking/risk classes — near T-0613 (done): Classify and fingerprint failures (I052, value 4/5, effort …
+- Gate UI on accessibility and reduced motion — near T-1646 (done): Design gates: an accessibility and motion audit gate and a …
+- Retire superseded lessons with a succession graph — near T-0680 (done): Milestone: Features — Self-improvement and learning
+- Retrieve past UI flaws by image
+- Bisect by prior probability
+- Draw the semantic map as a Board panel
+- Run the docs' examples as an oracle — near T-2909 (done): Small-model cards part 1: a store of cards written for smal…
+- Alert when the user's own words contradict a standing steer — near T-2912 (done): A local-model arm for the next-request prediction: the 27B …
+- Echo the ask back before work starts — near T-1155 (done): Show a return-after-gap summary (`fm away`, also once at se…
+- Return conformal label sets from every classifier
+- Require plans to cite retrieved evidence per section — near T-2913 (done): sampo goal plan reads the document a goal cites: the named …
+- Interleave lexical and semantic results and credit what gets used
+- Run a critic canary that plants known flaws
+- Wake the model broker by socket and let it exit when idle
+- Ablate each pipeline stage nightly, leaving one out at a time
+- Add `sampo why <note>` to explain any injected context — near T-2667 (done): fm burden counts SessionStart context delivered as hook_suc…
+- Spend local samples adaptively by sequential halving
+- Add an air-gap lane
+- Cluster ceiling notes to find the one fix that clears many
+- Pick the layout nearest the reference by sampling
+- Test whether classifier decisions survive rewording
+- Run a steer court when a rule already exists — near T-2774 (done): Rune's anticipation gaps are consumed, not dropped: the nex…
+- Evaluate retrieval leave-one-out — near T-2976 (done): Leave-one-project-out measurement and adoption: the model b…
+- Assert metamorphic invariants on every model stage
+- Quarantine queries of death
+- Validate embedder output before it is cached
+- Run an error budget per model stage — near T-3024 (done): The live page manages the machine: a session rail (every li…
+- Swap retrieval indexes by generation with auto-rollback
+- Add supersession edges so stale lessons lose
+- Supervise local model processes — near T-3597 (done): PERFORMANCE local models: the exam arms thrash the 16 GB GP…
+- Verify the model servers' network exposure
+- Declare postcondition checks per stage
+- Fingerprint resident models hourly (wild)
+- Plant decoy notes in a sandbox corpus (wild)
+- Brown out the box on purpose (wild)
+- Put idempotency keys on model-stage side effects
+- Delete what each upgrade replaces, in the same task — near T-2832 (done): Adopt the fully animated variant as the project's single ca…
+- Cap the inbox with backpressure
+- Give every capability the same eval row
+- Lint that local-model output only picks from a menu — near T-1395 (done): Runner flag lint and grade: a dangerous runner template wai…
+- Make local stages unable to reach the network
+- Cap every Sampo-written prompt by tokens
+- Return one Verdict shape from every model-backed verb
+- Embed titles and first lines only; fetch bodies on demand
+- Replace "ask" with a default that stands unless vetoed — near T-0696 (done): Milestone: Intelligence — Understanding the request and the…
+- Wild: write pipeline stages as plain `stdin → JSON-lines` programs
+- Wild: freeze each injected context pack as a readable file
+- Wild: add a one-word health lamp to every hook, and nothing else
+- Move stale deferrals out of the way with a re-open trigger
+- Put a Sampo Gateway in front of every harness
+- Attempt every routine task twice, once on the shadow local twin
+- Write the oracle blind: tests authored from the ask alone
+- Grow quiz-verified area digests
+- Draft best-of-N locally, let the frontier model only review
+- Predict-and-skip tests, audited by sampling — near T-3558 (done): Sampo focus holds the project lock 1.8-7.3 s (sampled from …
+- Tripwire local injection screening on tool results
+- Scrub outbound prompts for secrets locally
+- Compile the reference image into a numeric layout spec
+- Train a trajectory value head to prune lanes early
+- Wild: self-play from the repo's own history
+- Wild: store frontier answers as a reusable annuity
+- Wild: nightly per-project LoRA on the user's accepted work
+- Put all Sampo background work in a low-priority cgroup slice
+- Gate lane admission on kernel pressure (PSI)
+- Sample real sessions for CPU by verb and by task id — near T-3258 (done): Cap Sampo's CPU at 50%: this session's scope (Claude, build…
+- Audit polling loops and replace them with inotify wake-ups
+- Group-commit ledger writes through one coalescer
+- Add a static native fast-path binary for the hottest hooks
+- Persist the recall index as an mmap'd inverted index updated on write
+- Re-embed only the chunks that changed
+- Plan which models stay resident from measured call frequency
+- Profile lock contention across concurrent agents — near T-2893 (done): Local generation done right: per-profile request extras and…
+- Schedule tests longest-job-first from a CPU-time model
+- Run maintenance as cooperative time slices
+- Speculatively pre-merge the next lane in a shadow worktree
+- Blame every CPU regression to a commit automatically
+- Backtest every brainstorm against past misses — near T-1058 (done): Backtest any self-change on real history: fm backtest repla…
+- Diff installed assets against wired assets
+- Treat interrogative asks as gap reports
+- Map each capability to an external yardstick — near T-2502 (done): Redraw the gap map each generation against current code (on…
+- Translate the user's feeling words into calibrated lints
+- Capture what the user sees, not what the agent built
+- Aggregate real-session CPU per verb into a budget table
+- Prove typed-only switches can't be flipped by an agent
+- Mutate away capabilities and see whether anything notices
+- Run an outsider archetype panel against the product
+- Let idle hardware pick up use-it-or-lose-it jobs
+- Run a "would the user have to say this" backtest on every ship — near T-0712 (done): Frontier 12 — Self-improvement flywheel
+- Mark guards that have never fired as unproven — near T-1072 (done): Rule and hint hygiene: cards, known fixes, rules and lesson…
+
+## Deepened: retrieval
+- Ship one `lookup(corpus, query, k)` seam with a shadow-mode ledger
+- Replay-bench real past queries to find where lexical ceilings bind
+- Rerank with a generative yes/no pointwise scorer on the engine already running
+- Add a margin-gated cascade: lexical, then embedding, then rerank, stopping early
+- Probe synonyms continuously: mine near-miss pairs from the user's own phrasing
+- Retrieve before the user speaks: pre-fetch lessons for the current diff
+- Reuse retrieval as the classifier's memory (retrieve, rerank, vote)
+- Dedupe the 325-item inbox by clustering embeddings and merging into threads — near T-2869 (done): Moonscale part 2: the funnel over candidates, cheapest firs…
+- Credit retrieval by use: learn which hits the session actually acted on
+- Wild: idle-GPU config search for the retrieval stack
+- Wild: a retrieval "ghost" that warns when an edit resembles a later-fixed diff
+- Wild: ponytail-note auditor that turns every "upgrade if X" comment into a probe
+
+## Deepened: meta-miss
+- Ceiling Ledger with Binding Probes — near T-2124 (done): Scout project probes: fm find + prove on the user's own pro…
+- Paraphrase-Miss Probe per Lookup
+- Ceiling Auto-Upgrade Task Filing — near T-3354 (done): Re-land T-3283 and fix the two tests the closes' affected r…
+- Ceiling Shadow Mode — near T-2488 (done): The first uses in shadow mode: intake type and tier, fm fin…
+- Ask-Class Autopsy Miner — near T-3127 (done): Self-awareness part 2: turn-end self-checks, one per miss c…
+- Pre-Ask Audit Per Capability Class
+- Local-Model Idle Map — near T-3487 (done): T-3483 part 4: the GPU never idles: local-model rounds run …
+- Ceiling Probes Run on Idle GPU Only — near T-3487 (done): T-3483 part 4: the GPU never idles: local-model rounds run …
+- Wild: Sampo Night Shift — near T-2916 (done): The night shift runs on the local models: sampo night adds …
+- Wild: Counterfactual Replay of Past Misses — near T-1058 (done): Backtest any self-change on real history: fm backtest repla…
+- Ceiling Retirement Rule
+- Ceiling Comments Linted at Write Time
+
+## Deepened: feed-forward quality
+- Compile every steer into an executable pre-close check — near T-0713 (done): Frontier 13 — Intent, planning and change skills
+- Build a Pre-Show Gauntlet with a cascade
+- Run a backtest exam on the user's correction history — near T-2625 (done): fm exam steer: the steer-expansion exam (MOONSHOT.md B): ca…
+- Predict the correction and show it as a diff-time preview — near T-0677 (done): Milestone: Features — Planning, briefs and queue
+- Verify tests by mutation before trusting them — near T-0682 (done): Milestone: Features — Verification and product checking
+- Write the oracle blind, then compare — near T-0821 (done): Round-1 review fixes (low): outward-tool gate fails closed,…
+- Lint the ceiling comments into live measures
+- Self-consistency votes on risky decisions only
+- Wild: a user-voice twin that objects before the user can
+- Wild: a nightly quiet-miss report from the idle GPU
+- Close with a "caught before you saw it" ledger
+
+## New ideas per lens
+- user value: 43
+- unspoken needs: 46
+- delight: 30
+- capability map: 55
+- approaches: 55
+- reliability: 43
+- simplicity: 44
+- bold bets: 49
+- performance: 48
+- blind spots: 52
+
+## Coverage (ideas per category)
+- meta-miss 34
+- retrieval 33
+- feed-forward 21
+- feed-forward quality 21
+- intake 15
+- context 12
+- inbox 10
+- ui qa 10
+- visual qa 10
+- routing 9
+- regression 9
+- scheduling 8
+- reranking 7
+- diagnosis 6
+- pipelining 6
+- measurement 6
+- models 6
+- classifier 5
+- tests 5
+- eval 5
+- meta 5
+- privacy 5
+- cpu 5
+- pre-mortem 4
+- observability 4
+- pipeline 4
+- backlog 3
+- hook latency 3
+- hooks 3
+- dedupe 3
+- overnight 3
+- self-improvement 3
+- storage 3
+- retrieval eval 3
+- trust 3
+- docs 3
+- status line 3
+- cost 3
+- latency 3
+- ui quality 3
+- local models 3
+- delight 3
+- retrieval polish 3
+- calibration 3
+- frontier tokens 3
+- prediction 2
+- self-tuning 2
+- evidence 2
+- concurrency 2
+- gpu contention 2
+- drift 2
+- robustness 2
+- reliability 2
+- cascade 2
+- serving 2
+- cache 2
+- user control 2
+- legibility 2
+- developer experience 2
+- user model 2
+- close receipt 2
+- pre-ship review 2
+- distillation 2
+- scope 2
+- safe rollout 2
+- testing 2
+- injection 2
+- correctness 2
+- token economy 2
+- resilience 2
+- honesty 2
+- user value 2
+- self-audit 2
+- regressions 2
+- token savings 2
+- model layer 2
+- simplicity 2
+- verification 2
+- cold start 2
+- local inference 2
+- benchmarks 2
+- fleet 2
+- debugging 2
+- indexing 2
+- test-quality 2
+- token cost 1
+- user twin 1
+- self-improve 1
+- pipelines 1
+- hook context 1
+- plan quality 1
+- retrieval ux 1
+- steer rubric 1
+- trend metric 1
+- confidence 1
+- index integrity 1
+- fallback 1
+- false alarms 1
+- context integrity 1
+- determinism 1
+- capability audit 1
+- rubric 1
+- model routing 1
+- unspoken needs 1
+- rules 1
+- self-knowledge 1
+- settings 1
+- adaptation 1
+- initiative 1
+- experiments 1
+- review 1
+- landscape 1
+- retrieval explainability 1
+- ceilings 1
+- progress 1
+- self-consistency 1
+- visual critic 1
+- prompt optimization 1
+- rule mining 1
+- merge 1
+- self-test 1
+- hook-safe semantics 1
+- ranking 1
+- retrieval integrity 1
+- state safety 1
+- discipline 1
+- steer enforcement 1
+- models beside the classifier 1
+- context injection 1
+- inbox hygiene 1
+- unattended 1
+- regression gate 1
+- latency hiding 1
+- test selection 1
+- caching 1
+- speculative work 1
+- acceptance 1
+- discoverability 1
+- attention 1
+- handoff 1
+- baseline 1
+- gap discovery 1
+- rubric gates 1
+- devices/agents 1
+- graceful degradation 1
+- degrade-clean retrieval 1
+- retrieval quality 1
+- agent supervision 1
+- local serving 1
+- graphrag 1
+- retrieval qa 1
+- risk 1
+- freshness 1
+- compatibility 1
+- durability 1
+- agents 1
+- cpu gate 1
+- assumptions 1
+- truncation 1
+- capability map 1
+- guards 1
+- ward 1
+- queue 1
+- unused assets 1
+- self-upgrade 1
+- pre-ship critic 1
+- retrieval measure 1
+- ask coverage 1
+- gap census 1
+- motivation metric 1
+- cost visibility 1
+- latency feel 1
+- planning 1
+- surfaces 1
+- memory 1
+- visual memory 1
+- steers 1
+- critic trust 1
+- pipeline hygiene 1
+- test-time compute 1
+- eval integrity 1
+- test quality 1
+- fault isolation 1
+- data integrity 1
+- slo 1
+- temporal correctness 1
+- process health 1
+- loopback 1
+- stage contracts 1
+- adversarial eval 1
+- soak 1
+- duplicates 1
+- evals 1
+- model safety 1
+- prompt diet 1
+- api 1
+- retrieval cost 1
+- autonomy 1
+- dx 1
+- platform 1
+- exam 1
+- idle cpu 1
+- i/o 1
+- gpu cost 1
+- vram 1
+- meta-quality 1
+- utilisation 1
+- performance 1
+- security 1
+- gate hygiene 1
+- retrieval latency 1
+- classification 1
+- feedback-free learning 1
+- ui-qa 1
+- decisions 1
+- anomaly 1
+Thin (0-1 ideas): performance, security, devices

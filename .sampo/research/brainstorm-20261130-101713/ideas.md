@@ -1,0 +1,670 @@
+# Ideas by round (deduplicated titles; details in the lens files; "near T-…" names a finished task that shares most of an idea's words)
+Ideas: 444 distinct (the bullets under Round, Deepened and Cross-bred; the tallies below are counts, not ideas)
+
+## Round 1
+- Train a ledger outcome verifier on the 27B with LoRA — near T-2977 (done): A close-holds verifier: a head trained on the lake's outcom…
+- Replay the verifier offline against every past fix round before shipping it — near T-1058 (done): Backtest any self-change on real history: fm backtest repla…
+- Select between the real lane and its shadow lane with distinguishing tests
+- Combine execution and execution-free verdicts into one calibrated score
+- Gate tests by mutation, not only red-then-green — near T-3119 (done): Merge trains: land several green lanes with one self-change…
+- Map each done-when criterion to a test that names it before the builder exits — near T-7364 (done): Baseline red at 20c331568, self-docs: MASTER.md:669 names s…
+- Pre-check the top 20 change-request classes with Haiku before review — near T-0068 (done): Deterministic pre-audit script before any reviewer (tests a…
+- Measure the reviewer as a verifier against outcome survival — near T-5843 (done): sampo measure review-cost sums review tokens per day and th…
+- Constrain local tool calls with a grammar and validate them by schema — near T-4837 (done): T-3157 part 3: calling cards with a model step and cards ch…
+- Escalate the model only when cheap verifiers disagree — near T-2291 (done): History-based model router (Mission 8, #9): fm lane brief p…
+- Run a nightly breaker on the 27B against accepted diffs — near T-7297 (done): Close gates judge a lane that merged trunk on trunk's diff …
+- Weight verifiers by their track record — near T-3362 (done): Landscape files what Sampo lacks: new verified items recall…
+- Retrain the verifier on its own misses — near T-3362 (done): Landscape files what Sampo lacks: new verified items recall…
+- Rehearse the review on the LAN box while the lane waits — near T-6331 (done): lane pilot --all reviews returned lanes one at a time from …
+- Constrain tool-call decoding with a grammar
+- Select among candidates with a hybrid verifier, not generate more
+- Train an outcome reward model from the ledger as a LoRA on the 27B
+- Spend compute by difficulty, not uniformly
+- Pre-chew briefs at intake: localize, vote, draft tests
+- Generate distinguishing tests when two patches disagree
+- Run the local agent as a fixed pipeline, not a free loop
+- Keep the LAN model warm with cached repo prefixes
+- Draft the train-red repair on the LAN box before anyone looks
+- Replay failed lanes overnight to mint lessons (wild) — near T-0685 (done): Milestone: Intelligence — Cognitive architecture and wild b…
+- Self-improve by expert iteration on your own wins (wild)
+- Mutate landed commits into an endless exam (wild)
+- Debate between two local samples before a review verdict (wild)
+- The 381 unreturned reports:
+- Haiku agreement on 200 lead decisions: — near T-6308 (done): An untyped or general-purpose Agent or Workflow launch with…
+- Normalised site shapes:
+- Train a ledger verifier and use it to pick among shadow-lane candidates
+- Predict "changes asked" at brief time and spend effort only where the risk is — near T-0677 (done): Milestone: Features — Planning, briefs and queue
+- Mine reviewer findings into pre-flight checks
+- Record builder exit cause and committed-but-green state — near T-6241 (done): Trunk red: 3 more classes since the 07:00 baseline (test_ex…
+- Calibrate lesson confidence from outcomes — near T-3737 (done): panels round 2b: eight more mechanism kinds for time, scale…
+- Replay harness: re-run past decisions against cheaper models — near T-0688 (done): Milestone: Intelligence — Judgment, taste and decisions
+- Build an exam from real ledger failures — near T-5656 (done): `sampo card exam MODEL` asks the real model each model card…
+- Mine fix-round diffs as the 27B's tool-call training data
+- Shape-hash every change site — near T-8059 (done): CHANGELOG line: state the user-facing effect of the trunk s…
+- Predict train reds before landing — near T-6322 (done): The land's review hold passes a lane whose pilot asked for …
+- Distil the ledger into a repo-specific "house critic" model (wild)
+- Reinforcement learning on the 27B using ledger outcomes as reward, run overnight (wild)
+- Counterfactual ledger: "what would Haiku have done?" shadow lanes on every landed task (wild)
+- Retrieve accepted diffs as exemplars in the brief — near T-0688 (done): Milestone: Intelligence — Judgment, taste and decisions
+- Feed past review findings for the touched files into the brief — near T-6297 (done): Hand chores at reset 2026-11-25: (1) lane brief says 'fill …
+- Keep the local model's context fixed-size and its prefix warm
+- Deduplicate repeated tool reads with an output hash — near T-6064 (done): Read dedupe for subagents: within one builder or reviewer s…
+- Carry a structured diagnosis between fix rounds — near T-3736 (done): panels round 2a: eight more mechanism kinds for structure a…
+- Checkpoint the lane scratchpad so dead builders resume — near T-7797 (done): A resumed dead-end lane never learns what to change: no fin…
+- Wire lesson confidence into recall ranking
+- Retrieve correct tool-call exemplars for the local model — near T-4838 (done): T-3157 part 4: the calling-card authoring loop: card reques…
+- Precompute localisation off the critical path — near T-6155 (done): Every S/M lane starts from red tests: at brief time the loc…
+- Record a negative memory of failed approaches — near T-3687 (done): A cross-session message (<cross-session-message …>) is trea…
+- Audit the context budget against what turns actually use — near T-6125 (done): The lead keeps a context budget. Lead cache reads, at 186k …
+- Select candidates by nearest past diffs
+- Let jarvis dream overnight into a per-repo LoRA
+- Exchange lessons across repos by stack card — near T-2371 (done): One find across every shelf (Mission 6, #5): fm which NEED …
+- Lead model vs Haiku agreement: — near T-6308 (done): An untyped or general-purpose Agent or Workflow launch with…
+- Precompute localization and repro while a task waits in the queue — near T-6680 (done): Batch: While waiting on delegated work, backgr…; Local mode…
+- Replace the local agent loop with grammar-constrained micro-calls
+- Turn review findings into parallel micro-fixes, not a full fix session
+- Generate distinguishing tests to select among N cheap drafts
+- Train a ledger outcome model to rank candidates and route tasks — near T-2437 (done): Gen 2: a model layer (user steer 2026-10-31, start after ro…
+- Shard lane context so no sub-agent sees more than 8k tokens
+- Auto-split tasks whose ledger shape predicts many fix rounds
+- Have the planner emit an interface-and-test contract before builders start
+- Measure Haiku agreement on sampled lead decisions and demote where it agrees
+- Diagnose before escalating: pick a new decomposition before a bigger model
+- Run an overnight local tournament over the whole deferred queue
+- Replay landed tasks as a self-curriculum for the ORM and the decomposer
+- Run a debate orchestrator: two cheap builders, one Haiku judge, on contested specs
+- Checkpoint every sub-step as a commit so lane death loses at most one step
+- Review-start wait (42.6 h median): — near T-6331 (done): lane pilot --all reviews returned lanes one at a time from …
+- Repeat reads (19,273 lead turns): — near T-6311 (done): The Stop hook continued kith's lead 946 times ($108) when i…
+- Gate every intelligence idea on cost per landed task — near T-0697 (done): Milestone: Intelligence — Verification reasoning
+- Split lane time into phases and charge each one — near T-3338 (done): Test runner under load: run.py scales each class's timer wi…
+- Keep the LAN model warm and reuse its prefix cache — near T-0676 (done): Milestone: Features — Performance and cost
+- Compact lane context with a rolling summary — near T-6310 (done): Lead context per turn averaged 184k tokens in kith (26,522 …
+- Spend idle review-wait hours on local best-of-N, never on the critical path
+- Pre-screen diffs with a LoRA verifier trained on the ledger
+- Cache tool reads by content hash within a session — near T-6310 (done): Lead context per turn averaged 184k tokens in kith (26,522 …
+- Route by predicted fix rounds, not by a red alone
+- Salvage committed work from unreturned builders
+- Guard hook and start paths with a bench budget — near T-7325 (done): Accept's speed gate reads a lane whose task has no start ag…
+- Run a cost-matched exam: Sampo plus local models against a bare frontier session at equal dollars
+- Night shift: local best-of-16 over the deferred queue
+- Use speculative decoding with a tiny draft model on the LAN box
+- Train a ledger verifier and let it pick the winner — near T-5824 (done): A train resolves pure-insertion conflicts in test files its…
+- Constrain the local model's tool calls by grammar — near T-4838 (done): T-3157 part 4: the calling-card authoring loop: card reques…
+- Give the 27B a fixed pipeline instead of an agent loop — near T-2732 (done): fm prove --steer and --bugs say the yes is the user's to gi…
+- Pick between candidates with tests that tell them apart (S*)
+- Predict the fix-round tasks and route them up front — near T-0713 (done): Frontier 13 — Intent, planning and change skills
+- Write past failures into the brief before the build — near T-6297 (done): Hand chores at reset 2026-11-25: (1) lane brief says 'fill …
+- Keep the LAN box's context hot
+- Turn the ledger into Sampo's own gym
+- Build the next tasks overnight on the local model — near T-4837 (done): T-3157 part 3: calling cards with a model step and cards ch…
+- Plant bugs to test the reviewers — near T-6178 (done): The lane pilot refuses every lane since 21:25: its driver c…
+- Ensemble verifiers into one hybrid gate — near T-6006 (done): Test CPU per landed lane: meter it by origin (builder, land…
+- Match a bare frontier session in a public scorecard
+- Constrain the local model's act turns with a grammar — near T-6155 (done): Every S/M lane starts from red tests: at brief time the loc…
+- Train a ledger verifier and run it in the select stage
+- Use the 65 h review wait for local pre-review — near T-6680 (done): Batch: While waiting on delegated work, backgr…; Local mode…
+- Precompute an Agentless localization for the brief — near T-5906 (done): Local lanes resume and recover as local runs, not Claude ag…
+- Generate distinguishing tests when a fix round opens — near T-3326 (done): Headroom part 2: Kalevala opens towers for new Frame areas,…
+- Wild: grow candidate fixes during the wait
+- Wild: nightly self-distillation on the LAN box
+- Wild: an adversarial test twin — near T-0697 (done): Milestone: Intelligence — Verification reasoning
+- Build a cost-matched, post-cutoff exam arm
+- Show the first-pass scoreboard in the web UI — near T-0187 (done): Self-improvement scoreboard: the friction digest rechecks e…
+- Redact and fence the training corpus
+- Expose selection as a harness-agnostic `sampo select`
+
+## Round 2
+- Hold out a third of each task's acceptance tests from the builder — near T-8833 (done): FIX: the queue runner takes back a lane the land holds: res…
+- Flag diffs that weaken their own oracle
+- Check the builder's claims against the diff — near T-2288 (done): Data/migration proof kind (#10, #6): fm prove --migration r…
+- Skip the full review only under a conformal error bound
+- Let verifiers abstain and route the unsure cases up
+- Select by tournament with pairwise comparisons, not single scores
+- Cluster candidates by behaviour and pick the biggest cluster
+- Learn the verifier cascade order from cost and precision
+- Score each act turn with a step verifier and prune early
+- Verify the spec before the build: test two readings of it — near T-4868 (done): The website's daily stats and genesis refresh (rune live) h…
+- Diff behaviour outside the blast radius
+- Show a verifier reliability page in the web UI — near T-0277 (done): Research rigor: page cache and --file batches, cross-checks…
+- wild — Require proof-carrying patches
+- wild — Predict reverts by replaying a candidate onto future trunk
+- wild — Run a verifier market: verifiers stake credit, outcome survival pays out
+- Prune sampled candidates early by sequential halving
+- Fit a pass@N curve per task class and pick N from it
+- Sample plans cheaply, then execute only the best one — near T-7035 (done): Choose the execution architecture to optimize three goals t…
+- Select by consensus among candidates (minimum Bayes risk on diff ASTs)
+- Branch only at uncertain tokens
+- Cap or extend the 27B's thinking budget per step — near T-6107 (done): A local builder run whose model spends its whole output bud…
+- Ground every self-critique in execution output — near T-0276 (done): fm second: one primitive for independent second reads — riv…
+- Typecheck or lint each edit before the next turn — near T-3181 (done): Calling cards part 1b: the harness drives the cards, not th…
+- Generate property-based tests as a second verifier
+- Diversify samples by varying the brief, not the temperature — near T-3010 (done): Verifier-guided search for small models: on a checkable ste…
+- Run tree search over edits with test-scored nodes, off the critical path
+- Bank unused LAN-box hours as compute credit for the hardest tasks
+- Generate edits as AST operations so every sample parses
+- Show the live selection race in the web UI
+- Turn every reviewed lane into a DPO pair: first draft rejected, accepted diff chosen
+- Label escaped bugs with SZZ blame-tracing
+- Attribute each review finding to the hunk, turn and brief line that caused it
+- Clean the ledger's labels before anything learns from them
+- Weight user corrections and drops as gold labels
+- Compile recurring fix diffs into deterministic ast-grep/semgrep rules
+- Run a contextual bandit over brief templates and routing, rewarded by cost per landed task
+- Prune review lenses by ledger yield per file kind — near T-0680 (done): Milestone: Features — Self-improvement and learning
+- Put every learned artifact on a champion/challenger with a temporal holdout
+- Add a "What Sampo learned this week" page to the web UI
+- Learn the user's build/skip taste from checklist marks — near T-5344 (done): A lane a workflow agent built (builder_proc is the launchin…
+- Wild: replay the project's whole history as an intelligence curve
+- Wild: federate ledgers across repos by sharing rules and LoRA deltas, never code
+- Wild: Sampo writes its own brief critique before each build, trained on lanes where briefs failed
+- Invalidate stale memory when the code it describes changes
+- Log which retrieved items each lane actually used
+- Ablate context items against outcomes to learn a context policy
+- Persist the 27B's prefilled KV state to disk, keyed by commit and card hash
+- Build an incremental symbol and call graph at land time
+- Retrieve "why it is this way" history for every touched function
+- Record a per-file test-impact map — near T-7602 (done): Scope map freshness: _map_links compares the map's recorded…
+- Share a live blackboard across parallel lanes
+- Embed and index memory on the LAN box only
+- Compile per-directory convention cards from recurring review findings
+- Prefetch the reads a lane will predictably need
+- Show a memory browser in the web UI — near T-1521 (done): Fm lib show accepts a card name with its group prefix (web/…
+- Run a nightly memory exam on the 27B — near T-5856 (done): Trunk red: test_night NightLong, Stranger and StrangerGuard…
+- Give each lane a successor letter
+- Fold the dreaming into the context: let the 27B annotate code overnight
+- Make the builder emit claims, and verify each claim in parallel — near T-5791 (done): Live landing's behind verify stops silently: 133 merge reco…
+- Triage review findings by kind and dispatch each kind to a different specialist
+- Resolve ambiguity before the build: a spec-question pass answered from the repo and steers
+- Escalate the sub-step, not the lane
+- Learn a stage routing table from the ledger — near T-2355 (done): One trigger table routes every event to inbox, queue, lane …
+- Replay decomposition recipes by task shape — near T-0624 (done): Decomposition recipes and seams (I012, value 3/5, effort S,…
+- Decompose by failing test: one test, one leaf, one small context — near T-2918 (done): M-02 slice: sampo regen PATH deletes one of Sampo's own mod…
+- Use a typed lane blackboard instead of a transcript handoff
+- Order sub-commits so each slice can land alone — near T-6376 (done): T-6313 landed with the commit-subject check its own criteri…
+- Speculatively pre-build the next sub-step on the LAN box
+- Decompose until the 27B can solve it — near T-3855 (done): Category skills loaded at the moment they fit, not always: …
+- Splice hunks across candidates (patch crossover)
+- Auction sub-steps between agents bidding cost × predicted success
+- Self-play alternative splits of past tasks overnight
+- Give every intelligence feature a payback meter that switches it off when it loses money
+- Keep a permanent feature-off holdout arm — near T-4297 (done): FEATURE: sampo code's default thinking arm for a local prof…
+- Protect prompt-cache hit rate when briefs get richer
+- Stop best-of-N early when candidates agree
+- Re-review only the delta after round one — near T-6303 (done): Pilot fix-round delta (lane_diff since..tip) includes trunk…
+- Route non-urgent Claude calls through the batch API
+- Run only the tests a candidate touches in verifier loops — near T-7360 (done): sampo run never loads landed code: its pick loop re-execs v…
+- Cap output tokens per call type from observed useful length
+- Add stage latency SLOs to the gate, not only hook benches — near T-5935 (done): Slim the live front gate: the hook timing bench runs only w…
+- Charge LAN-box time as a scarce resource with preemption
+- Bisect cost regressions across Sampo's own commits — near T-7903 (done): Trunk red on 2 classes outside T-7822's list (run on the ma…
+- Wild: let tasks bid for model tiers from a weekly budget
+- Wild: print a receipt for every landed task — near T-5866 (done): test_lane_land.StaleCheckStart: three tests red on trunk 5d…
+- Wild: schedule local work by idle GPU and cheap power
+- Make every review finding ship as a failing test — near T-6296 (done): A pilot lens whose Read/Grep were denied reviews nothing ye…
+- Use the frontier model as the architect and the local model as the hands — near T-3933 (done): Orchestration architecture for Sampo: orchestrators managin…
+- Teach the 27B a compact edit language instead of free-form tool JSON
+- Decode code with type and symbol awareness from the LSP
+- Feed runtime traces, not more code, into a fix round — near T-3736 (done): panels round 2a: eight more mechanism kinds for structure a…
+- Run differential behaviour checks against trunk on generated inputs
+- Serve a bouquet of hot-swapped LoRAs on one base
+- Have the 27B watch live builder turns and interrupt only on high confidence — near T-3737 (done): panels round 2b: eight more mechanism kinds for time, scale…
+- Grow a library of verified codemods from landed diffs
+- Price risk with calibrated confidence bids — near T-0619 (done): Calibrate confidence (I090, value 4/5, effort M, risk low)
+- Practise on other people's post-cutoff commits
+- Federate the house critic across consenting Sampo installs
+- Let the 27B rewrite Sampo's own prompts by tournament — near T-3122 (done): Moons yield from 3.2% toward 10,000 kept: a 'go wilder' rew…
+- Publish a "first-pass weather report" per repo — near T-6813 (done): Batch: SessionStart and SubagentStart carry on…; `sampo car…
+- Label the verifier with outcomes, not reviewer accepts — near T-2977 (done): A close-holds verifier: a head trained on the lake's outcom…
+- Label only after a survival window — near T-8290 (done): Batch: CLEAN: panel label polish after T-3737:…; Tiles kind…
+- Detect test-gaming diffs before selection
+- Give the verifier an abstain band
+- Pin model fingerprints on every local verdict — near T-2880 (done): Local model runtime in Sampo's install: install.sh offers (…
+- Schedule jarvis as one preemptive queue
+- Sharpen ambiguous briefs with two divergent readings
+- Pin and authenticate the LAN endpoint
+- Show a selection receipt on each landed task — near T-5591 (done): Sampo pulse: one call shows load, disk, builders, lane land…
+- Build a mechanism ROI board with auto-retire
+- Send a morning digest of the night shift — near T-0236 (done): Night shift — fm night runs budgeted background work while …
+- Let jarvis whisper distinguishing tests into a live lane — near T-4138 (done): FIX: the guard's file-write detector reads interpreter code…
+- Run a Goodhart red team against the verifier
+- Run a time-split exam on Sampo's own history — near T-4083 (done): Smith: fm code --deadline S: each turn says the time left, …
+
+## Round 3
+- Use rejected first drafts from the ledger as real-bug mutants to validate generated tests
+- Let the builder rebut a review finding with evidence; a cheap arbiter keeps or drops it
+- Ask for every review twice, with hunks in a different order
+- Prefer the smallest passing diff (Occam tie-break)
+- Fork every candidate from one built worktree snapshot — near T-0063 (done): Candidate improve/20260926: a smarter, leaner Foreman (T-00…
+- Cache verdicts by (normalised diff hash, test hash, verifier fingerprint)
+- Run every candidate and generated test in a no-network sandbox — near T-3222 (done): Network and filesystem sandboxing as a Sampo feature: one s…
+- Plant prompt-injection canaries against every model verifier
+- Give all verifiers one verdict schema and one `sampo verify --explain`
+- Auto-generate a verifier card per verifier — near T-6515 (done): Custom art engine for cards: procedural generative art per …
+- Select among candidates by composition with other in-flight lanes
+- Send the user an A-or-B choice on their phone when verifiers deadlock — near T-2338 (done): Confidence routes the next step (Mission 5, #8): an M/L cho…
+- Judge UI tasks with a local vision model comparing screenshots to the done-when criteria
+- Land the top two candidates on shadow trunks and keep the survivor
+- Make verifiers earn their place by catching what tests missed, then retire them into tests
+- Sample N candidates in one batched decode, never one after another
+- Fork the trajectory at the first edit, not at the start — near T-6358 (done): T-6158 review follow-ups: MultiEdit regions against the pos…
+- Use the 27B's own log-probs as a free verifier feature — near T-0675 (done): Milestone: Features — Orchestration, lanes and fleets
+- Choose revise-vs-resample by predicted difficulty
+- Memoize test outcomes across candidates by touched-file hash
+- Check each diff by reverse-spec: infer the intent blind, then compare it with the brief
+- Spend parse-failure compute locally: resample only the broken act turn
+- Learn decoding settings per stage from the ledger
+- Majority-vote reproduction tests before the patch exists
+- Halt a candidate when its step verifier and its log-probs both collapse
+- Report "compute receipts" per stage in `sampo select`
+- Evolve candidates for tasks with a numeric fitness — near T-1435 (done): fm evolve keeps a candidate only for a win outside the benc…
+- Train the 27B for minutes on the touched module before hard tasks — near T-6322 (done): The land's review hold passes a lane whose pilot asked for …
+- Run a "thinking auction" between candidates mid-decode
+- Separate harness faults from model faults in every ledger outcome — near T-2739 (done): fm code starts a run on the --escalate model when its own c…
+- Charge late review findings to the reviewer — near T-8028 (done): FIX: the lane pilot's judge of declined findings never runs…
+- Fit turn and time budgets per task shape from the ledger — near T-3737 (done): panels round 2b: eight more mechanism kinds for time, scale…
+- Compile the ledger into one columnar store at land time
+- Version the ledger schema with a written contract and migration tests
+- Gate every learner on label coverage — near T-7917 (done): Merged-trunk fixtures for the close gates not yet covered: …
+- Hash-chain ledger entries and sign them by lane — near T-0672 (done): Milestone: Features — Guard and safety
+- Learn the dormancy hazard per phase and alarm on outliers
+- Add `sampo why T-NNNN`: one lane's story from the ledger — near T-0674 (done): Milestone: Features — Observability, replay and trust
+- Answer ledger questions in plain words with the 27B writing SQL
+- Estimate each mechanism's effect from natural experiments in the ledger
+- Simulate the scheduler from ledger arrivals before changing it — near T-0691 (done): Milestone: Intelligence — Planning and decomposition (1)
+- Let the ledger write Sampo's own failure museum — near T-0676 (done): Milestone: Features — Performance and cost
+- Push a one-line daily ledger pulse to the phone
+- Mine logical coupling from git history into every brief and review
+- Default the builder to skeleton views of files and expand on demand
+- Verify retrieved doc chunks against the live verb registry before they enter a brief
+- Fence durable memory by provenance: only survived lanes write it
+- Retrieve applicable steers per task instead of carrying all of them
+- Treat review precedents as case law: the reviewer cites one or marks a departure
+- Record a context manifest per lane and diff failed lanes against similar landed ones — near T-0705 (done): Frontier 05 — Ambient verification and test intelligence
+- Score localization recall@k nightly against landed diffs
+- Add `sampo recall --why T-xxxx`, a local ledger Q&A for developers
+- Expire memory by code churn, not by age, with a per-record half-life
+- Wild: retrieve the trajectory, not only the diff
+- Wild: decide per fact whether it lives in weights or in retrieval
+- Wild: let a new lane ask the last lane that touched the file
+- Turn the lead into a state machine and call the model only on exceptions — near T-5613 (done): Every row in calls.jsonl carries where the call came from (…
+- Check that a split covers its parent before any leaf starts — near T-2914 (done): Meaning is planned, not labelled after: a user's M or L pla…
+- Partition leaves by write set and refuse overlapping splits
+- Bisect train reds by leaf, not by commit — near T-8390 (done): Batch: FIX: test_lanes has 5 failing tests (Al…; FIX: test_…
+- Peel the failing item out of a batch and land the rest — near T-5806 (done): A live train whose merged batch adds a new repo-shape red s…
+- Route leaves by verifiability: the 27B gets only leaves with a hard oracle
+- Size leaves to the ledger's first-pass sweet spot — near T-2339 (done): Race at plan time, chosen by evidence (Mission 5, #2): fm l…
+- Deduplicate leaves shared across queued tasks
+- Give each leaf a least-privilege tool set and path allowlist
+- Detect lane death with a per-lane heartbeat, not the lead
+- Render the task DAG live in the web UI — near T-3810 (done): Ward: plugin/web/live/board-tokens.json (the Board's design…
+- Document the orchestration contract in one page — near T-2964 (done): Fix the cold review of the shipped site (/tmp/claude-1000/-…
+- Simulate the queue before choosing concurrency (wild)
+- Run a shadow lead on the 27B and hand it the classes it agrees on (wild)
+- Let a leaf that won't converge recurse into its own sub-run (wild)
+- Charge escaped bugs back to the lane that shipped them
+- Evaluate routing and verifier policies offline before turning them on
+- Kill runaway lanes on burn rate, live
+- Lint the critical path structurally, not only by bench
+- Print a token delta on every prompt or card change — near T-3753 (done): Local model calls send their profile's context: the native …
+- Cache exact model responses by input hash — near T-1395 (done): Runner flag lint and grade: a dangerous runner template wai…
+- Keep shadow lanes out of real-lane slots — near T-7834 (done): Lane removal deletes untracked build trees; shadow build ch…
+- Pre-register a kill criterion and budget for every intelligence experiment
+- Report the exam as a Pareto front of pass, dollars and minutes
+- Count wasted spend by exit cause — near T-6689 (done): Batch: Failure recall: a JSONDecodeError trace…; Guard bloc…
+- Price every mission before it runs (wild) — near T-2409 (done): #3 exam kinds forecast and breakage: next-request predictio…
+- Show a meta-tax meter: Sampo improving Sampo vs shipping user work (wild)
+- Auto-write a cost post-mortem for every 3×-envelope task (wild)
+- Land low-risk classes optimistically behind an automatic revert fence
+- Keep trunk green with an overnight local bisect-and-quarantine
+- Collapse every intelligence mechanism into one generate → verify → select primitive with one budget knob
+- Fill typed holes instead of writing free code
+- Stream review over committed sub-steps while the builder is still working — near T-8697 (done): Returned-and-stuck lanes: record why builders stop, measure…
+- Sandbox every local-model lane in a no-network microVM with capability tokens
+- Attach a signed provenance record to every landed diff — near T-2288 (done): Data/migration proof kind (#10, #6): fm prove --migration r…
+- Gate releases on executing the docs — near T-7364 (done): Baseline red at 20c331568, self-docs: MASTER.md:669 names s…
+- Approve the night shift from a phone — near T-2916 (done): The night shift runs on the local models: sampo night adds …
+- One-command local setup: `sampo local up` — near T-4362 (done): FIX: sampo code on a local model: a plan criterion whose ve…
+- Pool every idle GPU on the LAN into a work-stealing swarm
+- Ensemble different model families, not samples of one
+- Let Sampo bet against itself on the public scoreboard
+- Retire the reviewer for any class where tests alone predict outcomes
+- Degrade cleanly when jarvis is down — near T-0408 (done): fm lane rm treats tool caches (.pytest_cache, .mypy_cache, …
+- Give every local verdict a deadline and drop late ones
+- Sandbox every test the local model writes — near T-5886 (done): sampo card admit DIR...: a card folder written by any agent…
+- Scan the training corpus for injected instructions before any LoRA
+- Check the exam set against the training set for contamination — near T-8230 (done): While the user is away, run each watchdog tick in `~…
+- Version the ledger schema with a migration test — near T-2288 (done): Data/migration proof kind (#10, #6): fm prove --migration r…
+- One knob: `sampo intelligence off|lean|max`
+- Generate a docs page per mechanism from the ROI board — near T-3733 (done): panels part 2: sampo panels plan reads any project (service…
+- Serve selection and verification as an MCP server on jarvis
+- Send an optional async nudge to the phone when the verifier abstains
+- Show "intelligence on this lane" in the web UI's lane view — near T-5687 (done): Short task and lane views for subagents: sampo task show an…
+- Wild: a nightly fire drill for the intelligence stack
+- Wild: turn every idle LAN machine into a verifier node
+- Wild: a steer predictor trained on the user's 90+ steers — near T-4662 (done): Foresight part A (T-4185): sampo ahead writes checked predi…
+
+## Round 4
+- Run every candidate's own tests against every other candidate (dual-agreement matrix)
+- Judge the delta between two candidates, not each candidate — near T-0280 (done): Bench family: judged cases, plugin duels, version replays, …
+- Require diff coverage: every added line executed by some test
+- Ablate hunks: drop each one and rerun the touched tests
+- Penalise unbriefed public-API changes with a static semantic diff
+- Make selection flake-aware
+- Run a per-task decoy before trusting a pick — near T-5674 (done): Card requests are redacted before they are filed: pick() wr…
+- Stop running verifiers when no outcome could change the pick (value of information) — near T-4170 (done): Treat continuous, substantial improvement as a default part…
+- Gate selection on whether verifiers agree with each other
+- Penalise candidates whose tests weaken trunk's assertions
+- Wild: let the losing candidate review the winner
+- Wild: keep the runner-up as a hot spare after landing
+- Wild: run selection as a court record — near T-5025 (done): kalevala select records what landed and each item's measure…
+- Measure the 27B's oracle pass@16 on the 88 exam scenarios before building any selector
+- Stop sampling when candidates collapse into one behaviour
+- Turn open decisions into scored choices — near T-2610 (done): Calibration reads compare like with like: a close or a task…
+- Probe the code by running it at plan time — near T-6434 (done): Bottleneck sentinel. The runner records each lane's phase t…
+- Check the plan's assumptions with grep and exec probes before the first edit
+- Water-fill LAN-box compute across the whole queue by marginal gain
+- Show failed siblings to the next sample — near T-7377 (done): Speed gate refuses 32 lanes for a spawn in any module a hoo…
+- Draft at low precision, verify at high precision — near T-0676 (done): Milestone: Features — Performance and cost
+- Score local candidates against what the frontier lane already paid for — near T-0706 (done): Frontier 06 — Debugging intuition engine
+- Grow one shared test pool across sampling rounds
+- Contrastive decoding against a tiny sibling model
+- Write an executable Python spec model as a cross-language oracle
+- Learn a test-time-compute controller from shadow-lane traces
+- Let a candidate interrogate its own plan before building — near T-4580 (done): FIX: Smith's check runs (verify, keep, the plan check's bef…
+- 381 unreturned reports, how many had committed green work? — near T-7864 (done): Report how many work items are finished but not yet merged,…
+- Train reds that pass on a fresh rebase.
+- Calibrate the exam with item response theory
+- Promote the 27B per task class by sequential test on shadow parity
+- Learn optimal stopping for fix rounds: continue, restart or split
+- Learn deterministic JSON repair rules from the corpus of broken act turns
+- Measure same-family self-preference between builder and reviewer
+- Attribute first-pass changes to Sampo's own commits by changepoint detection — near T-1554 (done): Round 3 (T-1520): Scaffolding and dev loop: fm new for proj…
+- Pick which lanes get the expensive full review by active learning
+- Pool ledger estimates hierarchically across task classes and repos
+- Detect flaky tests from ledger reruns and strip them from labels
+- Distil landed frontier-model trajectories into the 27B actor — near T-2995 (done): Exam keeps green Smith run journals and sampo exam models -…
+- Wild: relabel failed lanes with hindsight
+- Wild: train a ledger world model and plan briefs against it — near T-4223 (done): big tiers part D (T-4219): one turn and one report for a bi…
+- Wild: an Elo ladder of Sampo versions playing past tasks
+- Index failure fingerprints to the diffs that fixed them — near T-0613 (done): Classify and fingerprint failures (I052, value 4/5, effort …
+- Deduplicate the idea corpus by meaning before every brainstorm — near T-2659 (done): The brainstorm skill's grounding step asks for MASTER.md fi…
+- Mine retrieval misses from review findings
+- Re-retrieve after the first edit, using the partial diff as the query
+- Retrieve on uncertainty: let the 27B's log-probs trigger lookups
+- Rerank recall with the 27B at queue time and freeze the result into the brief
+- Detect contradictions inside memory overnight
+- Re-validate the brief's cited files by blob hash before the build starts
+- Mine builders' repeated questions into per-repo FAQ cards — near T-5887 (done): Card requests come from the sessions' own repeated chores t…
+- Store conflict hotspots from train reds and retrieve them at plan time
+- Wild: run a kNN-LM over the repo's own tokens for the 27B
+- Wild: retrieve frontier rationales, not just diffs
+- Wild: a "memory diet" day that runs one lane class with memory off
+- Schedule leaves by critical-path slack, not by task
+- Fork on context growth instead of growing the transcript — near T-2893 (done): Local generation done right: per-profile request extras and…
+- Validate a batch's decomposition before any builder starts
+- Model-check the lane state machine for states with no exit — near T-8207 (done): RESEARCH: a small formal model (TLA+ or Lean) of the lane, …
+- Co-schedule lanes by logical coupling to cut train reds
+- Give each DAG a budget envelope that leaves draw from and refund
+- Measure contract drift and re-plan when it fires — near T-7119 (done): The queue runner fills 2 of 16 slots (2026-11-26 22:03: '3 …
+- Rewind to the last green sub-step and re-split, instead of fixing forward
+- Make integration its own leaf with its own oracle
+- Merge identical review findings across lanes into one shared fix leaf
+- Let the 27B plan overnight while the frontier tier only executes
+- Run long-lived file stewards on the 27B — near T-0575 (done): Drive: a subagent never ages out as a long-lived service
+- Let the orchestrator replay its own week under alternative policies
+- Price local compute honestly in cost per landed task — near T-5385 (done): The landing page shows the benchmarks: the same tasks with …
+- Price wall-time inside the cost function, at zero on the review wait
+- Gate mechanisms on the p90 of cost, not the mean
+- Enforce the one-tenth target as a live SLO
+- Escrow a budget per task at brief time — near T-8463 (done): FIX: pilot fix rounds start 2 at a time (pilotsig.MAX_LIVE …
+- Hand off to a fresh session at the context knee — near T-3856 (done): Lean context where the tokens go: cache reads are about 70%…
+- Run local work during usage-limit waits — near T-1476 (done): fm code stops a worker turn at a usage limit instead of wai…
+- Gate `fm ship` on a Haiku cost canary
+- Inject latency on jarvis to prove nothing waits on it — near T-0401 (done): Drive: while background work runs, name a concrete queued t…
+- Meter tokens spent on Sampo's own scaffolding per turn — near T-4177 (done): A local model explores until its turns run out and never ed…
+- Record a per-stage time budget and alarm on drift — near T-3365 (done): Benchmark sessions run unattended on a time budget: a sessi…
+- wild — Prompt diet: let the 27B delete paragraphs overnight
+- wild — Report a "cost weather" forecast before each mission
+- wild — Give mechanisms a carbon-and-dollar budget the user sets once
+- Rewrite the repo so a 27B can work in it
+- Mine likely invariants from trunk test runs and flag diffs that break them
+- Replay recorded real usage against every candidate — near T-2869 (done): Moonscale part 2: the funnel over candidates, cheapest firs…
+- Compile tasks to a plan IR and choose stages with a cost model — near T-7035 (done): Choose the execution architecture to optimize three goals t…
+- Repair the failing hunk only, found by delta debugging
+- Cold-start the verifier for new repos from public review data — near T-8057 (done): FIX: the runner fills its free slots: plan fills show the r…
+- Bake off local models per stage, with a mixture-of-experts model for act turns
+- Add symbolic execution as a verifier for small pure functions
+- Treat the user's own later edits to Sampo's code as labels — near T-5889 (done): Headless pilot runs can't edit any file in this repo: claud…
+- Distil from the frontier only where the 27B is unsure (active learning)
+- Gate every commit, human or agent, on a legibility score
+- Let jarvis rewrite modules clean-room overnight and keep only smaller equivalents
+- Cluster brainstorm ideas into mechanism families before the checklist page
+- Compile steers into hard constraints over every learned policy
+- Requalify everything when the LAN model changes — near T-6061 (done): Local-first builder cascade for S lanes: the LAN box's loca…
+- Invalidate night-shift candidates when the brief, steers or trunk base move
+- Report intelligence reach per harness — near T-6106 (done): Builder briefs never ask for a report file the harness refu…
+- Stop A/B tests early with always-valid statistics
+- Show sample size and intervals on every intelligence number in the web UI
+- Route at intake by slack: local only if it finishes before anyone would look
+- Attribute failures to drift by replaying at the original base
+- Show which model tier made each decision, inline — near T-2894 (done): Model bench part 2: every held-out closed task's raw reques…
+- Wild: a confused-user persona that walks the web UI every night
+- Wild: steer fuzzing
+- Wild: let Sampo grade its own brainstorms against what the user actually asked next
+
+## New ideas per lens
+- verifiers and selection: 56
+- test-time compute for small models: 56
+- learning from Sampo's own ledger: 59
+- memory, context and retrieval: 55
+- orchestration and decomposition: 57
+- cost and speed guard: 56
+- bold bets: 52
+- grid: 53
+
+## Coverage (ideas per category)
+- reliability 20
+- routing 16
+- retrieval 12
+- memory 12
+- decomposition 11
+- selection 10
+- context 10
+- select 7
+- cost 7
+- cost guard 7
+- local model 6
+- verification 6
+- performance 6
+- security 6
+- review 5
+- build 5
+- observability 5
+- orchestration 5
+- speed 5
+- docs 5
+- developer experience 5
+- scheduling 5
+- planning 4
+- throughput 4
+- delight 4
+- verify 4
+- simplicity 4
+- measurement 4
+- guard 4
+- verifier 3
+- brief 3
+- fix 3
+- bold 3
+- wild 3
+- speed guard 3
+- verifiers 3
+- agents 3
+- local compute 3
+- latency 2
+- learning 2
+- training 2
+- eval 2
+- lessons 2
+- ledger hygiene 2
+- local engine 2
+- regression 2
+- training data 2
+- labels 2
+- user value 2
+- ui 2
+- budgets 2
+- memory hygiene 2
+- cost accounting 2
+- devices 2
+- scope verifier 2
+- decoding 2
+- evaluation 2
+- label quality 2
+- fix rounds 2
+- accounting 2
+- kill-test 1
+- hybrid 1
+- test strength 1
+- spec check 1
+- pre-review 1
+- calibration 1
+- format verifier 1
+- wild adversary 1
+- wild ensemble 1
+- wild self-play 1
+- local lanes 1
+- land 1
+- local reliability 1
+- fix stage 1
+- escalation 1
+- cost ledger 1
+- speed ledger 1
+- local decode 1
+- local latency 1
+- context budget 1
+- slack compute 1
+- cheap verifier 1
+- token waste 1
+- waste recovery 1
+- survival 1
+- night 1
+- credit assignment 1
+- data quality 1
+- zero-token checks 1
+- self-tuning 1
+- ui / observability 1
+- privacy / network 1
+- brief quality 1
+- local inference 1
+- privacy 1
+- fix routing 1
+- landing 1
+- review cost 1
+- bold bets 1
+- test oracles 1
+- review precision 1
+- verifier consistency 1
+- simplicity / dx 1
+- search 1
+- allocation 1
+- tuning 1
+- tests 1
+- pruning 1
+- dx 1
+- label hygiene 1
+- review learning 1
+- data 1
+- poisoning 1
+- memory poisoning 1
+- diagnosis 1
+- episodic memory 1
+- memory tiering 1
+- agent memory 1
+- cost visibility 1
+- supply chain 1
+- unspoken needs 1
+- local judge 1
+- execution verifier 1
+- verifier calibration 1
+- confidence 1
+- anti-gaming 1
+- critique 1
+- recovery 1
+- explainability / ui 1
+- budget 1
+- grounding 1
+- sampling 1
+- reuse 1
+- fix loop 1
+- self-regression 1
+- labelling 1
+- statistics 1
+- batching 1
+- environment 1
+- generality 1
+- local models 1
+Thin (0-1 ideas): none
+
+## Kill it fast (the quickest test that would show it isn't worth building)
+- Train a ledger outcome verifier on the 27B with LoRA — Count ledger rows with clean pass/fail outcome labels; under ~2k labeled examples, a LoRA verifier won't beat a prompted baseline, so kill it.
+- Replay the verifier offline against every past fix round before shipping it — Check whether past fix rounds stored the candidate diffs, not just the final ones; if they didn't, there's nothing to replay against.
+- Select between the real lane and its shadow lane with distinguishing tests — Pull 20 past shadow-vs-real pairs; if they rarely produce behaviorally different diffs, no distinguishing test can split them.
+- Combine execution and execution-free verdicts into one calibrated score — Score both verdict types on the same 100 past tasks; if they agree more than 90% of the time, combining them adds no calibration.
+- Gate tests by mutation, not only red-then-green — Run mutmut on 30 accepted tests; if mutation kill rate already exceeds 80%, the extra gate is noise.
+- Map each done-when criterion to a test that names it before the builder exits — Read 20 briefs; if most done-when criteria aren't testable statements, there's nothing to map.
+- Pre-check the top 20 change-request classes with Haiku before review — Tally change requests from the last 200 reviews; if the top 20 classes cover under 50%, the pre-check catches too little.
+- Measure the reviewer as a verifier against outcome survival — Check whether reviewer verdicts and later reverts or fixes are both in the ledger with a join key; if not, you can't measure the reviewer.
+- Constrain local tool calls with a grammar and validate them by schema — Grep local-agent logs for malformed tool calls; under 2% of calls means no payoff.
+- Escalate the model only when cheap verifiers disagree — On 100 past tasks, measure how often cheap verifiers disagree while the final outcome still fails; if that's rare, escalation never triggers usefully.
+- Run a nightly breaker on the 27B against accepted diffs — Hand-break 10 accepted diffs with the 27B; if it finds nothing a human confirms as real, kill the nightly run.
+- Weight verifiers by their track record — Count verdicts per verifier; under ~50 outcome-labeled verdicts each, the track-record weights are just noise.
+- Retrain the verifier on its own misses — Count verifier misses to date; a few dozen misses is too few to retrain on.
+- Rehearse the review on the LAN box while the lane waits — Check how long lanes actually wait on review; if the median wait is under a minute, there's no slack to rehearse in.
+- Constrain tool-call decoding with a grammar — Duplicate of 9; same malformed-call count kills it.
+- Select among candidates with a hybrid verifier, not generate more — Compute pass@k versus pass@1 on past tasks; if they're nearly equal, the candidates are all the same and selection has nothing to pick from.
+- Train an outcome reward model from the ledger as a LoRA on the 27B — Duplicate of 1; same labeled-row count kills it.
+- Spend compute by difficulty, not uniformly — Check whether a cheap difficulty proxy (files touched, brief length) correlates with fix rounds; r below 0.3 kills it.
+- Pre-chew briefs at intake: localize, vote, draft tests — Hand-pre-chew 10 briefs and compare against 10 control briefs; if builder turns and fix rounds don't drop, kill it.
+- Generate distinguishing tests when two patches disagree — Count tasks where multiple patches existed and disagreed; if that's rare, the feature has no input.
+- Run the local agent as a fixed pipeline, not a free loop — Read 30 local-agent traces; if they don't follow a common step sequence, a fixed pipeline won't fit them.
+- Keep the LAN model warm with cached repo prefixes — Measure cold versus warm time-to-first-token on the LAN box; a gap under 2 seconds is not worth the plumbing.
+- Draft the train-red repair on the LAN box before anyone looks — Count train reds per week and the time until a human picks each one up; few reds or fast pickup kills it.
+- Replay failed lanes overnight to mint lessons (wild) — Replay 5 failed lanes by hand and check whether any lesson extracted is new and correct; if none are, kill it.
+- Self-improve by expert iteration on your own wins (wild) — Fine-tune once on wins and eval on held-out tasks; no gain beyond noise kills it.
+- Mutate landed commits into an endless exam (wild) — Mutate 20 commits and check whether the mutants are realistic bugs rather than trivial syntax breaks; if they aren't, kill it.
+- Debate between two local samples before a review verdict (wild) — Run debate on 30 past review verdicts; if accuracy doesn't beat a single sample, kill it.
+- The 381 unreturned reports: — Sample 30 of the 381 unreturned reports; if they share no common cause (mostly timeouts or noise), there's nothing to act on.
+- Haiku agreement on 200 lead decisions: — If Haiku agrees on more than 95% of the 200 decisions, downgrade and stop; if under 70%, kill the Haiku substitution.
+- Normalised site shapes: — Check whether normalised shapes collide across unrelated sites; if they do, the normalization is useless.
+- Train a ledger verifier and use it to pick among shadow-lane candidates — Gated on 1 and 3; if either fails, this dies.
+- Predict "changes asked" at brief time and spend effort only where the risk is — Score the brief-time predictor's AUC on past briefs; below 0.7 kills it.
+- Mine reviewer findings into pre-flight checks — Same tally as 7; if findings don't repeat, there's nothing to mine.
+- Record builder exit cause and committed-but-green state — Check whether exit cause is already recoverable from existing logs; if it is, skip the new recording.
+- Calibrate lesson confidence from outcomes — Count lessons that have outcome links; too few links means confidence can't be calibrated.
+- Replay harness: re-run past decisions against cheaper models — Check whether past decisions stored their full inputs; without them, replay is impossible.
+- Build an exam from real ledger failures — Count distinct ledger failures that have a reproducible environment; under 30 is not an exam.
+- Mine fix-round diffs as the 27B's tool-call training data — Check whether fix-round diffs include the tool-call traces; if they're only diffs, there's no tool-call data to mine.
+- Shape-hash every change site — Same collision test as 30.
+- Predict train reds before landing — Check the base rate of train reds; if it's under 2%, prediction has no value.
+- Distil the ledger into a repo-specific "house critic" model (wild) — Gated on 1's label count.
+- Reinforcement learning on the 27B using ledger outcomes as reward, run overnight (wild) — Gated on 1's label count; with sparse reward and overnight-only compute, check whether a single overnight run even moves the eval.
+- Counterfactual ledger: "what would Haiku have done?" shadow lanes on every landed task (wild) — Cost one Haiku shadow per landed task × volume; if that exceeds the value of 29's agreement answer, kill it.
+- Retrieve accepted diffs as exemplars in the brief — Add exemplars to 10 briefs; if builder turns and fix rounds don't drop, kill it.
+- Feed past review findings for the touched files into the brief — Check whether touched files have prior findings in most tasks; if most don't, there's no input.
+- Keep the local model's context fixed-size and its prefix warm — Check prefix cache hit rate in the server logs; if it's already high, there's nothing to gain.
+- Deduplicate repeated tool reads with an output hash — Count repeated identical reads in traces; if they're under 5% of tokens, kill it.
+- Carry a structured diagnosis between fix rounds — Count tasks that reach round 2 or later; if few do, the diagnosis rarely carries anywhere.
+- Checkpoint the lane scratchpad so dead builders resume — Count builder deaths per week; near zero kills it.
+- Wire lesson confidence into recall ranking — Gated on 35.
+- Retrieve correct tool-call exemplars for the local model — Same malformed-call count as 9.
+- Precompute localisation off the critical path — Measure localisation time as a share of lane wall time; under 10% kills it.
+- Record a negative memory of failed approaches — Check whether failed approaches actually recur across tasks in the traces; if they don't, the memory is never hit.
+- Audit the context budget against what turns actually use — A one-hour log query shows token use per section; if the budget isn't near its cap, the audit is moot.
+- Select candidates by nearest past diffs — Gated on 16; also check whether nearest-diff similarity predicts acceptance on past data.
+- Let jarvis dream overnight into a per-repo LoRA — Gated on 25 and 41.
+- Exchange lessons across repos by stack card — Find lessons that would apply in other repos; if repos share no stack, kill it.
+- Lead model vs Haiku agreement: — Same as 29.
+- Precompute localization and repro while a task waits in the queue — Same as 52, plus queue wait; if wait is short, there's no window to precompute in.
+- Replace the local agent loop with grammar-constrained micro-calls — Same trace read as 21 plus malformed-call rate as 9; both low kills it.

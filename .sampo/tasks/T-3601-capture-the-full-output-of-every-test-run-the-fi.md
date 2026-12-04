@@ -8,8 +8,9 @@ scope: []
 depends_on: []
 source: steer
 created: 2026-11-07T03:47:45Z
-updated: 2026-11-07T03:47:45Z
+updated: 2026-11-26T01:49:21Z
 steer_method_rate: 0.218
+batched_in: T-6592
 ---
 # Capture the full output of every test run the first time it runs (to a log file or by…
 ## Raw request
@@ -36,4 +37,5 @@ steer_method_rate: 0.218
 ## Verification evidence
 ## Log
 - 2026-11-07T03:47:45Z created
+- 2026-11-26T01:49:21Z batched into T-6592
 ## Follow-ups captured

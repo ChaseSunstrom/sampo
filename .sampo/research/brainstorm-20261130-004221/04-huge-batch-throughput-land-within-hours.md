@@ -1,0 +1,3 @@
+# Brainstorm — lens: huge batch throughput: land within hours
+
+FAILED: no ideas in the required format: I'm working as a tool-less brainstormer, so I'm answering from the pack alone. Nothing here was run against the repo.**Batch lanes: one brief, one tr…

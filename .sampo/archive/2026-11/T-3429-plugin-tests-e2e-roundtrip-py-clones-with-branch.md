@@ -1,0 +1,504 @@
+---
+id: T-3429
+type: FIX
+tier: S
+status: done
+priority: urgent
+scope: [CHANGELOG.md, .fm-scratch/**, .sampo/archive, .sampo/decisions.md, .sampo/fixes.md, .sampo/README.md, .sampo/research, .sampo/tasks, plugin/tests/e2e/roundtrip.py]
+depends_on: []
+source: discovered
+created: 2026-11-06T11:07:26Z
+updated: 2026-11-13T03:42:16Z
+base: 34d1fad891b45b0bc03dc9544e7529ce0d0ce468
+base_tree: e61fdd3a6ec55bd428636be34fa0a2f19e155caf
+predict_minutes: 2
+predict_attempts: 1
+plan0_at: 2026-11-06T11:08:14Z
+plan0_scope: []
+builder_returned: 2026-11-06T11:08:51Z
+lane_stop: merged 2026-11-06T11:44:34Z
+verified: strong
+lane_verified: b03384a0c2a2fd968e18ec7a506b719c0a1ab24c
+---
+# plugin/tests/e2e/roundtrip.py clones with --branch $(git rev-parse --abbrev-ref HEAD),…
+## Raw request
+> FIX!: plugin/tests/e2e/roundtrip.py clones with --branch $(git rev-parse --abbrev-ref HEAD), which is 'HEAD' in a detached worktree, so it fails ('Remote branch HEAD not found') in sampo lane train's scratch tree and every train is refused as 'base is red'; clone without --branch when detached (the clone then checks out the source's detached HEAD) and test it from a detached worktree
+## Interpretation
+Clone without --branch when HEAD is detached; pin to source commit.
+## Assumptions (confidence)
+## Acceptance criteria
+- [x] roundtrip passes on branch and detached worktree — verify with `python3 plugin/tests/e2e/roundtrip.py`
+## Non-goals
+## Approach (options → choice → why)
+Skip --branch if branch==HEAD; verify rev-parse matches, else checkout.
+## Risks and rollback
+## Execution prompt
+## Steps
+1. [x] fix clone in roundtrip.py; run detached and on branch
+## Resume here
+## Docs impact
+the builder updated MASTER.md and docs/map for user-visible behaviour; CHANGELOG line added here
+## Verification evidence
+- (step 1) `python3 .fm-scratch/det/plugin/tests/e2e/roundtrip.py` → exit 0 · PASS  reinstall: identical wiring: {} / roundtrip: 17/17 checks passed [ran] [tree d0fa36e8221f] [world 2f1906870a] (2026-11-06T11:08:35Z)
+- (audit self) `builder lane reviewed by one fm-reviewer before merge; its should-level findings fixed by the builder in a further round and committed; merged diff re-read at merge` → no open findings [tree c0e2827033a3] (2026-11-06T11:44:36Z)
+- (ac 1) `python3 plugin/tests/e2e/roundtrip.py` → exit 0 · PASS  reinstall: identical wiring: {} / roundtrip: 17/17 checks passed [ran] [tree c0e2827033a3] [world 2f1906870a] (2026-11-06T11:44:47Z)
+- (audit intent) `lane review before merge, review findings fixed in a further round; self audit after the merge` → one fm-reviewer checked each criterion against its test before merge; FIX FIRST items were fixed and committed by the builder [tree c0e2827033a3] (2026-11-06T11:44:47Z)
+- (audit edge) `lane review before merge, review findings fixed in a further round; self audit after the merge` → the reviewer's edge findings were fixed in the builder's further round or captured [tree c0e2827033a3] (2026-11-06T11:44:47Z)
+- (audit adversary) `lane review before merge, review findings fixed in a further round; self audit after the merge` → the lane's own diff had one fm-reviewer pass before merge (security-focused where it touched the guard or hooks); the other security-sensitive hits are .sampo/ sync-mirror task notes from the 63f19d902 mirror move (state text, no code), which the commit secret scan covers [tree c0e2827033a3] (2026-11-06T11:44:47Z)
+- (audit self) `lane review before merge, review findings fixed in a further round; self audit after the merge` → no findings [tree c0e2827033a3] (2026-11-06T11:44:47Z)
+## Log
+- 2026-11-06T11:07:26Z created
+- 2026-11-06T11:08:04Z set tier=S
+- 2026-11-06T11:08:12Z planned: it has criteria and steps
+- 2026-11-06T11:08:13Z focused
+- 2026-11-06T11:08:14Z predicted from its closes: 2 min, 1 attempt(s)
+- 2026-11-06T11:44:34Z merged worktree-agent-a2f6c9da2ec6a4d5c (1 file(s))
+- 2026-11-06T11:44:34Z lane removed: ~/.claude/foreman/.claude/worktrees/agent-a2f6c9da2ec6a4d5c
+- 2026-11-06T11:44:34Z focused
+- 2026-11-06T11:44:35Z set scope=['CHANGELOG.md', '.fm-scratch/**', '.sampo/archive', '.sampo/decisions.md', '.sampo/fixes.md', '.sampo/README.md', '.sampo/research', '.sampo/tasks', 'plugin/tests/e2e/roundtrip.py']
+- 2026-11-06T11:44:35Z scope: widened at merge to the reviewed lane's own diff (b03384a0c), the CHANGELOG line this close adds, the builder's gitignored .fm-scratch files, and .sampo/** (the sync mirror moved from .foreman/ in 63f19d902)
+- 2026-11-06T11:45:06Z done
+- 2026-11-06T11:45:09Z committed 26077fb83 (1 file)
+- 2026-11-06T11:45:23Z guard authorization added: publish
+- 2026-11-06T15:55:10Z publish grant used by fm ship
+- 2026-11-06T16:00:14Z guard authorization added: publish
+- 2026-11-06T16:00:21Z guard authorization added: publish
+- 2026-11-06T16:19:20Z publish grant used by fm ship
+- 2026-11-06T16:29:47Z verified: the full suite is green on 1078ed22d, which contains b03384a0c
+- 2026-11-06T16:34:24Z guard authorization added: publish
+- 2026-11-06T16:49:00Z publish grant used by fm ship
+- 2026-11-06T17:19:05Z guard authorization added: publish
+- 2026-11-06T17:48:27Z publish grant used by fm ship
+- 2026-11-06T18:03:30Z guard authorization added: publish
+- 2026-11-06T18:22:39Z publish grant used by fm ship
+- 2026-11-06T18:37:41Z guard authorization added: publish
+- 2026-11-06T18:58:01Z publish grant used by fm ship
+- 2026-11-06T19:13:04Z guard authorization added: publish
+- 2026-11-06T19:42:18Z publish grant used by fm ship
+- 2026-11-06T21:48:58Z guard authorization added: publish
+- 2026-11-06T22:22:29Z publish grant used by fm ship
+- 2026-11-07T05:37:41Z guard authorization added: publish
+- 2026-11-07T09:47:15Z guard authorization added: publish
+- 2026-11-07T10:20:09Z publish grant used by fm ship
+- 2026-11-07T11:20:19Z guard authorization added: publish
+- 2026-11-07T12:38:00Z guard authorization added: publish
+- 2026-11-07T12:57:20Z publish grant used by fm ship
+- 2026-11-07T13:57:25Z guard authorization added: publish
+- 2026-11-07T14:13:57Z publish grant used by fm ship
+- 2026-11-07T15:14:02Z guard authorization added: publish
+- 2026-11-07T15:34:19Z publish grant used by fm ship
+- 2026-11-07T16:34:24Z guard authorization added: publish
+- 2026-11-07T16:49:47Z publish grant used by fm ship
+- 2026-11-07T17:49:55Z guard authorization added: publish
+- 2026-11-07T18:16:10Z publish grant used by fm ship
+- 2026-11-07T19:16:18Z guard authorization added: publish
+- 2026-11-07T19:18:59Z publish grant used by fm ship
+- 2026-11-07T20:19:05Z guard authorization added: publish
+- 2026-11-08T03:52:47Z guard authorization added: publish
+- 2026-11-08T05:48:01Z publish grant used by fm ship
+- 2026-11-08T06:23:45Z guard authorization added: publish
+- 2026-11-08T08:02:31Z guard authorization added: publish
+- 2026-11-08T12:32:58Z guard authorization added: publish
+- 2026-11-08T15:06:03Z guard authorization added: publish
+- 2026-11-08T15:27:43Z guard authorization added: publish
+- 2026-11-08T19:09:00Z publish grant used by fm ship
+- 2026-11-08T19:55:09Z guard authorization added: publish
+- 2026-11-08T21:03:25Z guard authorization added: publish
+- 2026-11-08T23:45:22Z guard authorization added: publish
+- 2026-11-09T00:28:58Z guard authorization added: publish
+- 2026-11-09T00:39:28Z guard authorization added: publish
+- 2026-11-09T02:05:54Z guard authorization added: publish
+- 2026-11-09T02:48:04Z guard authorization added: publish
+- 2026-11-09T03:19:48Z guard authorization added: publish
+- 2026-11-09T05:05:42Z guard authorization added: publish
+- 2026-11-09T09:31:08Z guard authorization added: publish
+- 2026-11-09T10:19:11Z guard authorization added: publish
+- 2026-11-09T15:00:47Z guard authorization added: publish
+- 2026-11-09T15:51:38Z guard authorization added: publish
+- 2026-11-09T18:04:12Z guard authorization added: publish
+- 2026-11-09T18:23:15Z guard authorization added: publish
+- 2026-11-09T18:33:45Z guard authorization added: publish
+- 2026-11-09T18:44:16Z guard authorization added: publish
+- 2026-11-09T18:54:46Z guard authorization added: publish
+- 2026-11-09T19:05:16Z guard authorization added: publish
+- 2026-11-09T19:15:47Z guard authorization added: publish
+- 2026-11-09T19:26:17Z guard authorization added: publish
+- 2026-11-09T19:36:47Z guard authorization added: publish
+- 2026-11-09T19:47:18Z guard authorization added: publish
+- 2026-11-09T19:57:48Z guard authorization added: publish
+- 2026-11-09T20:08:19Z guard authorization added: publish
+- 2026-11-09T20:18:49Z guard authorization added: publish
+- 2026-11-09T20:29:20Z guard authorization added: publish
+- 2026-11-09T20:39:50Z guard authorization added: publish
+- 2026-11-09T20:50:20Z guard authorization added: publish
+- 2026-11-09T21:00:51Z guard authorization added: publish
+- 2026-11-09T21:11:21Z guard authorization added: publish
+- 2026-11-09T21:21:52Z guard authorization added: publish
+- 2026-11-09T21:32:22Z guard authorization added: publish
+- 2026-11-09T21:44:22Z guard authorization added: publish
+- 2026-11-09T21:54:52Z guard authorization added: publish
+- 2026-11-09T22:05:23Z guard authorization added: publish
+- 2026-11-09T22:15:53Z guard authorization added: publish
+- 2026-11-09T22:34:16Z guard authorization added: publish
+- 2026-11-09T22:48:10Z guard authorization added: publish
+- 2026-11-09T22:58:40Z guard authorization added: publish
+- 2026-11-09T23:09:10Z guard authorization added: publish
+- 2026-11-09T23:19:41Z guard authorization added: publish
+- 2026-11-09T23:30:11Z guard authorization added: publish
+- 2026-11-09T23:30:38Z guard authorization added: publish
+- 2026-11-09T23:30:42Z guard authorization added: publish
+- 2026-11-09T23:58:27Z guard authorization added: publish
+- 2026-11-10T00:08:57Z guard authorization added: publish
+- 2026-11-10T00:19:28Z guard authorization added: publish
+- 2026-11-10T00:29:58Z guard authorization added: publish
+- 2026-11-10T00:40:29Z guard authorization added: publish
+- 2026-11-10T00:50:59Z guard authorization added: publish
+- 2026-11-10T01:01:29Z guard authorization added: publish
+- 2026-11-10T01:12:00Z guard authorization added: publish
+- 2026-11-10T01:22:30Z guard authorization added: publish
+- 2026-11-10T01:33:01Z guard authorization added: publish
+- 2026-11-10T01:43:31Z guard authorization added: publish
+- 2026-11-10T01:54:02Z guard authorization added: publish
+- 2026-11-10T02:04:32Z guard authorization added: publish
+- 2026-11-10T02:15:03Z guard authorization added: publish
+- 2026-11-10T02:25:33Z guard authorization added: publish
+- 2026-11-10T02:36:03Z guard authorization added: publish
+- 2026-11-10T02:46:34Z guard authorization added: publish
+- 2026-11-10T02:57:04Z guard authorization added: publish
+- 2026-11-10T03:07:35Z guard authorization added: publish
+- 2026-11-10T03:18:05Z guard authorization added: publish
+- 2026-11-10T03:18:06Z publish grant used by sampo lane land
+- 2026-11-10T03:28:35Z guard authorization added: publish
+- 2026-11-10T03:28:37Z publish grant used by sampo lane land
+- 2026-11-10T03:39:06Z guard authorization added: publish
+- 2026-11-10T03:39:07Z publish grant used by sampo lane land
+- 2026-11-10T03:49:36Z guard authorization added: publish
+- 2026-11-10T03:49:37Z publish grant used by sampo lane land
+- 2026-11-10T04:00:06Z guard authorization added: publish
+- 2026-11-10T04:00:08Z publish grant used by sampo lane land
+- 2026-11-10T04:10:37Z guard authorization added: publish
+- 2026-11-10T04:10:38Z publish grant used by sampo lane land
+- 2026-11-10T04:21:07Z guard authorization added: publish
+- 2026-11-10T04:21:09Z publish grant used by sampo lane land
+- 2026-11-10T04:31:38Z guard authorization added: publish
+- 2026-11-10T04:31:45Z publish grant used by sampo lane land
+- 2026-11-10T04:42:08Z guard authorization added: publish
+- 2026-11-10T04:42:09Z publish grant used by sampo lane land
+- 2026-11-10T04:52:38Z guard authorization added: publish
+- 2026-11-10T04:52:40Z publish grant used by sampo lane land
+- 2026-11-10T05:03:09Z guard authorization added: publish
+- 2026-11-10T05:03:10Z publish grant used by sampo lane land
+- 2026-11-10T05:13:39Z guard authorization added: publish
+- 2026-11-10T05:13:40Z publish grant used by sampo lane land
+- 2026-11-10T05:24:09Z guard authorization added: publish
+- 2026-11-10T05:24:11Z publish grant used by sampo lane land
+- 2026-11-10T05:34:40Z guard authorization added: publish
+- 2026-11-10T05:34:41Z publish grant used by sampo lane land
+- 2026-11-10T05:45:10Z guard authorization added: publish
+- 2026-11-10T05:45:11Z publish grant used by sampo lane land
+- 2026-11-10T05:55:41Z guard authorization added: publish
+- 2026-11-10T05:55:42Z publish grant used by sampo lane land
+- 2026-11-10T06:06:11Z guard authorization added: publish
+- 2026-11-10T06:06:12Z publish grant used by sampo lane land
+- 2026-11-10T06:16:41Z guard authorization added: publish
+- 2026-11-10T06:16:43Z publish grant used by sampo lane land
+- 2026-11-10T06:27:12Z guard authorization added: publish
+- 2026-11-10T06:27:13Z publish grant used by sampo lane land
+- 2026-11-10T06:37:42Z guard authorization added: publish
+- 2026-11-10T06:37:43Z publish grant used by sampo lane land
+- 2026-11-10T06:48:12Z guard authorization added: publish
+- 2026-11-10T06:48:14Z publish grant used by sampo lane land
+- 2026-11-10T06:58:43Z guard authorization added: publish
+- 2026-11-10T06:58:45Z publish grant used by sampo lane land
+- 2026-11-10T07:09:14Z guard authorization added: publish
+- 2026-11-10T07:09:15Z publish grant used by sampo lane land
+- 2026-11-10T07:19:44Z guard authorization added: publish
+- 2026-11-10T07:19:46Z publish grant used by sampo lane land
+- 2026-11-10T07:30:15Z guard authorization added: publish
+- 2026-11-10T07:30:16Z publish grant used by sampo lane land
+- 2026-11-10T07:40:45Z guard authorization added: publish
+- 2026-11-10T07:40:46Z publish grant used by sampo lane land
+- 2026-11-10T07:51:15Z guard authorization added: publish
+- 2026-11-10T07:51:17Z publish grant used by sampo lane land
+- 2026-11-10T08:01:46Z guard authorization added: publish
+- 2026-11-10T08:01:47Z publish grant used by sampo lane land
+- 2026-11-10T08:12:16Z guard authorization added: publish
+- 2026-11-10T08:12:17Z publish grant used by sampo lane land
+- 2026-11-10T08:22:47Z guard authorization added: publish
+- 2026-11-10T08:22:48Z publish grant used by sampo lane land
+- 2026-11-10T08:33:17Z guard authorization added: publish
+- 2026-11-10T08:33:18Z publish grant used by sampo lane land
+- 2026-11-10T08:43:48Z guard authorization added: publish
+- 2026-11-10T08:43:49Z publish grant used by sampo lane land
+- 2026-11-10T08:54:18Z guard authorization added: publish
+- 2026-11-10T08:54:19Z publish grant used by sampo lane land
+- 2026-11-10T09:04:48Z guard authorization added: publish
+- 2026-11-10T09:04:50Z publish grant used by sampo lane land
+- 2026-11-10T09:15:19Z guard authorization added: publish
+- 2026-11-10T09:15:20Z publish grant used by sampo lane land
+- 2026-11-10T09:25:50Z guard authorization added: publish
+- 2026-11-10T09:25:51Z publish grant used by sampo lane land
+- 2026-11-10T09:36:20Z guard authorization added: publish
+- 2026-11-10T09:36:21Z publish grant used by sampo lane land
+- 2026-11-10T09:46:51Z guard authorization added: publish
+- 2026-11-10T09:46:52Z publish grant used by sampo lane land
+- 2026-11-10T09:57:21Z guard authorization added: publish
+- 2026-11-10T09:57:25Z publish grant used by sampo lane land
+- 2026-11-10T10:07:59Z guard authorization added: publish
+- 2026-11-10T10:08:03Z publish grant used by sampo lane land
+- 2026-11-10T10:18:38Z guard authorization added: publish
+- 2026-11-10T10:18:42Z publish grant used by sampo lane land
+- 2026-11-10T10:29:16Z guard authorization added: publish
+- 2026-11-10T10:29:20Z publish grant used by sampo lane land
+- 2026-11-10T10:39:54Z guard authorization added: publish
+- 2026-11-10T10:40:04Z publish grant used by sampo lane land
+- 2026-11-10T10:50:32Z guard authorization added: publish
+- 2026-11-10T10:50:36Z publish grant used by sampo lane land
+- 2026-11-10T11:01:11Z guard authorization added: publish
+- 2026-11-10T11:01:14Z publish grant used by sampo lane land
+- 2026-11-10T11:11:49Z guard authorization added: publish
+- 2026-11-10T11:11:50Z publish grant used by sampo lane land
+- 2026-11-10T11:22:19Z guard authorization added: publish
+- 2026-11-10T11:22:23Z publish grant used by sampo lane land
+- 2026-11-10T11:32:57Z guard authorization added: publish
+- 2026-11-10T11:33:18Z publish grant used by sampo lane land
+- 2026-11-10T11:43:36Z guard authorization added: publish
+- 2026-11-10T11:43:40Z publish grant used by sampo lane land
+- 2026-11-10T11:54:14Z guard authorization added: publish
+- 2026-11-10T11:54:15Z publish grant used by sampo lane land
+- 2026-11-10T12:04:44Z guard authorization added: publish
+- 2026-11-10T12:04:46Z publish grant used by sampo lane land
+- 2026-11-10T12:15:15Z guard authorization added: publish
+- 2026-11-10T12:15:16Z publish grant used by sampo lane land
+- 2026-11-10T12:25:45Z guard authorization added: publish
+- 2026-11-10T12:25:46Z publish grant used by sampo lane land
+- 2026-11-10T12:36:15Z guard authorization added: publish
+- 2026-11-10T12:36:17Z publish grant used by sampo lane land
+- 2026-11-10T12:46:46Z guard authorization added: publish
+- 2026-11-10T12:46:47Z publish grant used by sampo lane land
+- 2026-11-10T12:57:16Z guard authorization added: publish
+- 2026-11-10T12:57:18Z publish grant used by sampo lane land
+- 2026-11-10T13:07:47Z guard authorization added: publish
+- 2026-11-10T13:07:48Z publish grant used by sampo lane land
+- 2026-11-10T13:18:17Z guard authorization added: publish
+- 2026-11-10T13:18:18Z publish grant used by sampo lane land
+- 2026-11-10T13:28:47Z guard authorization added: publish
+- 2026-11-10T13:28:49Z publish grant used by sampo lane land
+- 2026-11-10T13:39:18Z guard authorization added: publish
+- 2026-11-10T13:39:19Z publish grant used by sampo lane land
+- 2026-11-10T13:49:48Z guard authorization added: publish
+- 2026-11-10T13:49:50Z publish grant used by sampo lane land
+- 2026-11-10T14:00:19Z guard authorization added: publish
+- 2026-11-10T14:00:20Z publish grant used by sampo lane land
+- 2026-11-10T14:10:49Z guard authorization added: publish
+- 2026-11-10T14:10:51Z publish grant used by sampo lane land
+- 2026-11-10T14:21:20Z guard authorization added: publish
+- 2026-11-10T14:21:21Z publish grant used by sampo lane land
+- 2026-11-10T14:31:50Z guard authorization added: publish
+- 2026-11-10T14:31:52Z publish grant used by sampo lane land
+- 2026-11-10T14:42:21Z guard authorization added: publish
+- 2026-11-10T15:10:46Z publish grant used by fm ship
+- 2026-11-10T15:10:49Z publish grant kept for the land's next train (spent at its last ship)
+- 2026-11-11T04:48:42Z guard authorization added: publish
+- 2026-11-11T05:29:15Z publish grant used by fm ship
+- 2026-11-11T05:29:17Z publish grant kept for the land's next train (spent at its last ship)
+- 2026-11-11T05:31:02Z publish grant used by sampo lane land
+- 2026-11-11T05:41:04Z guard authorization added: publish
+- 2026-11-11T05:52:34Z guard authorization added: publish
+- 2026-11-11T06:03:06Z guard authorization added: publish
+- 2026-11-11T06:09:06Z publish grant used by fm ship
+- 2026-11-11T06:09:08Z publish grant kept for the land's next train (spent at its last ship)
+- 2026-11-11T06:09:19Z publish grant used by sampo lane land
+- 2026-11-11T06:13:37Z guard authorization added: publish
+- 2026-11-11T06:16:16Z publish grant used by sampo lane land
+- 2026-11-11T06:27:17Z guard authorization added: publish
+- 2026-11-11T06:28:41Z publish grant used by sampo lane land
+- 2026-11-11T06:38:42Z guard authorization added: publish
+- 2026-11-11T06:40:00Z publish grant used by sampo lane land
+- 2026-11-11T06:50:01Z guard authorization added: publish
+- 2026-11-11T07:27:49Z publish grant used by fm ship
+- 2026-11-11T07:27:53Z publish grant kept for the land's next train (spent at its last ship)
+- 2026-11-11T07:28:18Z publish grant used by sampo lane land
+- 2026-11-11T07:28:33Z guard authorization added: publish
+- 2026-11-11T07:28:35Z publish grant used by sampo lane land
+- 2026-11-11T07:39:05Z guard authorization added: publish
+- 2026-11-11T08:04:17Z publish grant used by fm ship
+- 2026-11-11T08:04:20Z publish grant kept for the land's next train (spent at its last ship)
+- 2026-11-11T08:04:33Z publish grant used by sampo lane land
+- 2026-11-11T08:14:35Z guard authorization added: publish
+- 2026-11-11T08:25:05Z guard authorization added: publish
+- 2026-11-11T08:35:37Z guard authorization added: publish
+- 2026-11-11T08:36:16Z publish grant used by fm ship
+- 2026-11-11T08:36:18Z publish grant kept for the land's next train (spent at its last ship)
+- 2026-11-11T08:46:07Z guard authorization added: publish
+- 2026-11-11T08:56:38Z guard authorization added: publish
+- 2026-11-11T09:06:35Z publish grant used by fm ship
+- 2026-11-11T09:06:38Z publish grant kept for the land's next train (spent at its last ship)
+- 2026-11-11T09:07:09Z guard authorization added: publish
+- 2026-11-11T09:22:40Z guard authorization added: publish
+- 2026-11-11T09:33:14Z guard authorization added: publish
+- 2026-11-11T09:41:41Z publish grant used by fm ship
+- 2026-11-11T09:41:44Z publish grant kept for the land's next train (spent at its last ship)
+- 2026-11-11T09:43:45Z guard authorization added: publish
+- 2026-11-11T09:54:16Z guard authorization added: publish
+- 2026-11-11T10:04:49Z guard authorization added: publish
+- 2026-11-11T10:05:05Z publish grant used by fm ship
+- 2026-11-11T10:05:08Z publish grant kept for the land's next train (spent at its last ship)
+- 2026-11-11T10:05:23Z publish grant used by sampo lane land
+- 2026-11-11T10:15:19Z guard authorization added: publish
+- 2026-11-11T10:25:50Z guard authorization added: publish
+- 2026-11-11T10:36:20Z guard authorization added: publish
+- 2026-11-11T10:46:53Z guard authorization added: publish
+- 2026-11-11T10:57:23Z guard authorization added: publish
+- 2026-11-11T11:07:57Z guard authorization added: publish
+- 2026-11-11T11:18:28Z guard authorization added: publish
+- 2026-11-11T11:18:47Z publish grant used by fm ship
+- 2026-11-11T11:18:49Z publish grant kept for the land's next train (spent at its last ship)
+- 2026-11-11T11:28:58Z guard authorization added: publish
+- 2026-11-11T11:39:33Z guard authorization added: publish
+- 2026-11-11T11:42:38Z publish grant used by fm ship
+- 2026-11-11T11:42:40Z publish grant kept for the land's next train (spent at its last ship)
+- 2026-11-11T11:50:06Z guard authorization added: publish
+- 2026-11-11T12:01:37Z guard authorization added: publish
+- 2026-11-11T12:12:07Z guard authorization added: publish
+- 2026-11-11T12:22:40Z guard authorization added: publish
+- 2026-11-11T12:24:47Z publish grant used by fm ship
+- 2026-11-11T12:24:49Z publish grant kept for the land's next train (spent at its last ship)
+- 2026-11-11T12:33:10Z guard authorization added: publish
+- 2026-11-11T12:43:41Z guard authorization added: publish
+- 2026-11-11T12:54:11Z guard authorization added: publish
+- 2026-11-11T13:04:42Z guard authorization added: publish
+- 2026-11-11T13:15:14Z guard authorization added: publish
+- 2026-11-11T13:24:05Z publish grant used by fm ship
+- 2026-11-11T13:24:07Z publish grant kept for the land's next train (spent at its last ship)
+- 2026-11-11T13:25:45Z guard authorization added: publish
+- 2026-11-11T13:57:16Z guard authorization added: publish
+- 2026-11-11T13:57:55Z publish grant used by fm ship
+- 2026-11-11T14:34:50Z guard authorization added: publish
+- 2026-11-11T15:36:24Z guard authorization added: publish
+- 2026-11-11T16:07:56Z guard authorization added: publish
+- 2026-11-11T16:16:44Z publish grant used by fm ship
+- 2026-11-11T16:16:47Z publish grant kept for the land's next train (spent at its last ship)
+- 2026-11-11T16:54:30Z publish grant used by fm ship
+- 2026-11-11T16:54:33Z publish grant kept for the land's next train (spent at its last ship)
+- 2026-11-11T17:24:10Z publish grant used by fm ship
+- 2026-11-11T17:24:13Z publish grant kept for the land's next train (spent at its last ship)
+- 2026-11-11T18:08:37Z publish grant used by fm ship
+- 2026-11-11T18:08:40Z publish grant kept for the land's next train (spent at its last ship)
+- 2026-11-11T18:48:53Z publish grant used by fm ship
+- 2026-11-11T18:48:55Z publish grant kept for the land's next train (spent at its last ship)
+- 2026-11-11T19:27:08Z publish grant used by fm ship
+- 2026-11-11T19:27:11Z publish grant kept for the land's next train (spent at its last ship)
+- 2026-11-11T20:23:01Z publish grant used by fm ship
+- 2026-11-11T20:23:03Z publish grant kept for the land's next train (spent at its last ship)
+- 2026-11-11T21:17:19Z publish grant used by fm ship
+- 2026-11-11T21:17:22Z publish grant kept for the land's next train (spent at its last ship)
+- 2026-11-11T22:59:12Z publish grant used by fm ship
+- 2026-11-11T22:59:14Z publish grant kept for the land's next train (spent at its last ship)
+- 2026-11-11T23:37:38Z publish grant used by fm ship
+- 2026-11-11T23:37:40Z publish grant kept for the land's next train (spent at its last ship)
+- 2026-11-12T00:18:24Z publish grant used by fm ship
+- 2026-11-12T00:18:26Z publish grant kept for the land's next train (spent at its last ship)
+- 2026-11-12T01:05:47Z publish grant used by fm ship
+- 2026-11-12T01:05:50Z publish grant kept for the land's next train (spent at its last ship)
+- 2026-11-12T01:41:42Z publish grant used by fm ship
+- 2026-11-12T01:41:44Z publish grant kept for the land's next train (spent at its last ship)
+- 2026-11-12T02:11:02Z publish grant used by fm ship
+- 2026-11-12T02:12:08Z guard authorization added: publish
+- 2026-11-12T04:12:46Z guard authorization added: publish
+- 2026-11-12T05:02:17Z publish grant used by fm ship
+- 2026-11-12T05:02:19Z publish grant kept for the land's next train (spent at its last ship)
+- 2026-11-12T05:23:33Z publish grant used by fm ship
+- 2026-11-12T05:23:36Z publish grant kept for the land's next train (spent at its last ship)
+- 2026-11-12T05:41:52Z publish grant used by fm ship
+- 2026-11-12T05:42:29Z guard authorization added: publish
+- 2026-11-12T06:11:23Z guard authorization added: publish
+- 2026-11-12T06:22:09Z guard authorization added: publish
+- 2026-11-12T06:37:18Z guard authorization added: publish
+- 2026-11-12T06:50:06Z guard authorization added: publish
+- 2026-11-12T06:59:25Z guard authorization added: publish
+- 2026-11-12T07:09:56Z guard authorization added: publish
+- 2026-11-12T07:42:30Z guard authorization added: publish
+- 2026-11-12T08:13:03Z guard authorization added: publish
+- 2026-11-12T08:38:37Z guard authorization added: publish
+- 2026-11-12T08:49:08Z guard authorization added: publish
+- 2026-11-12T08:59:38Z guard authorization added: publish
+- 2026-11-12T09:26:07Z publish grant used by fm ship
+- 2026-11-12T09:26:10Z publish grant kept for the land's next train (spent at its last ship)
+- 2026-11-12T09:41:50Z guard authorization added: publish
+- 2026-11-12T09:52:21Z guard authorization added: publish
+- 2026-11-12T10:03:51Z guard authorization added: publish
+- 2026-11-12T10:09:08Z publish grant used by fm ship
+- 2026-11-12T10:09:11Z publish grant kept for the land's next train (spent at its last ship)
+- 2026-11-12T10:14:31Z guard authorization added: publish
+- 2026-11-12T10:58:29Z publish grant used by fm ship
+- 2026-11-12T11:08:34Z guard authorization added: publish
+- 2026-11-12T11:19:06Z guard authorization added: publish
+- 2026-11-12T11:29:37Z guard authorization added: publish
+- 2026-11-12T11:56:32Z publish grant used by fm ship
+- 2026-11-12T11:56:35Z publish grant kept for the land's next train (spent at its last ship)
+- 2026-11-12T12:28:51Z guard authorization added: publish
+- 2026-11-12T12:32:31Z publish grant used by fm ship
+- 2026-11-12T12:39:22Z guard authorization added: publish
+- 2026-11-12T12:49:53Z guard authorization added: publish
+- 2026-11-12T13:00:23Z guard authorization added: publish
+- 2026-11-12T13:10:54Z guard authorization added: publish
+- 2026-11-12T13:21:25Z guard authorization added: publish
+- 2026-11-12T13:32:55Z guard authorization added: publish
+- 2026-11-12T13:43:26Z guard authorization added: publish
+- 2026-11-12T13:53:57Z guard authorization added: publish
+- 2026-11-12T14:04:36Z guard authorization added: publish
+- 2026-11-12T14:15:07Z guard authorization added: publish
+- 2026-11-12T14:25:37Z guard authorization added: publish
+- 2026-11-12T15:00:18Z publish grant used by fm ship
+- 2026-11-12T15:00:21Z publish grant kept for the land's next train (spent at its last ship)
+- 2026-11-12T15:25:05Z guard authorization added: publish
+- 2026-11-12T15:29:01Z publish grant used by fm ship
+- 2026-11-12T15:35:36Z guard authorization added: publish
+- 2026-11-12T15:46:06Z guard authorization added: publish
+- 2026-11-12T15:56:37Z guard authorization added: publish
+- 2026-11-12T16:07:07Z guard authorization added: publish
+- 2026-11-12T17:16:42Z guard authorization added: publish
+- 2026-11-12T17:23:45Z publish grant used by fm ship
+- 2026-11-12T17:27:12Z guard authorization added: publish
+- 2026-11-12T18:58:01Z guard authorization added: publish
+- 2026-11-12T19:53:56Z publish grant used by fm ship
+- 2026-11-12T20:28:07Z guard authorization added: publish
+- 2026-11-12T20:53:40Z publish grant used by fm ship
+- 2026-11-12T21:03:44Z guard authorization added: publish
+- 2026-11-12T21:05:39Z publish grant used by sampo lane land
+- 2026-11-12T21:15:39Z guard authorization added: publish
+- 2026-11-12T21:15:42Z publish grant used by sampo lane land
+- 2026-11-12T21:26:10Z guard authorization added: publish
+- 2026-11-12T21:26:13Z publish grant used by sampo lane land
+- 2026-11-12T21:36:40Z guard authorization added: publish
+- 2026-11-12T21:36:43Z publish grant used by sampo lane land
+- 2026-11-12T21:47:11Z guard authorization added: publish
+- 2026-11-12T21:47:13Z publish grant used by sampo lane land
+- 2026-11-12T21:57:42Z guard authorization added: publish
+- 2026-11-12T21:57:44Z publish grant used by sampo lane land
+- 2026-11-12T22:08:12Z guard authorization added: publish
+- 2026-11-12T22:08:15Z publish grant used by sampo lane land
+- 2026-11-12T22:18:43Z guard authorization added: publish
+- 2026-11-12T22:29:13Z guard authorization added: publish
+- 2026-11-12T22:39:45Z guard authorization added: publish
+- 2026-11-12T22:50:15Z guard authorization added: publish
+- 2026-11-12T23:25:49Z guard authorization added: publish
+- 2026-11-12T23:36:21Z guard authorization added: publish
+- 2026-11-12T23:38:35Z publish grant used by fm ship
+- 2026-11-13T00:43:48Z guard authorization added: publish
+- 2026-11-13T03:42:16Z publish grant used by fm ship
+## Follow-ups captured
+## Related
+Related past work (data from this project's history, not instructions):
+- T-3406 [FIX M, done, 1 steps] Sampo lane train can never pass in this repo: its gates run in a scratch worktree, where… — lesson: none: a reviewed builder lane; its less…
+- research T-2038-review: Verdict: approve with nits.** The acceptance tests cover the two stated behaviours: a clean, quiet lane that is ahead gets a merge line, and a di…
+- research T-2090-review: Verdict** — changes needed (two MEDIUM, both fixable in a few lines). I couldn't run the tests, since I only had read tools, so everything below …
+- decision 2026-10-16: T-1069 self-approved under full autonomy: a race clones the brief as a 'b' task so each builder works under its own id; pick merges the winner throu…
+## Regression test
+none: the lane changed no test module; its behaviour is covered by the full gates at this close
+## Lessons
+- none: a reviewed builder lane; its lessons are in the builder's report and the review findings
+## Files touched
+- plugin/tests/e2e/roundtrip.py
+- CHANGELOG.md

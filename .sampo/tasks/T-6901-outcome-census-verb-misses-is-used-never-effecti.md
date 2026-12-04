@@ -1,0 +1,33 @@
+---
+id: T-6901
+type: FEATURE
+tier: S
+status: done
+priority: normal
+scope: []
+depends_on: []
+source: discovered
+created: 2026-11-26T08:31:15Z
+updated: 2026-12-01T07:39:21Z
+asked: derived
+done_in: T-8341
+---
+# Outcome census: verb misses is used, never effective in 14 days: wire it in (who should reach it, when) or retire it (caught 2 of 7 asks)
+## Raw request
+> Outcome census: verb misses is used, never effective in 14 days: wire it in (who should reach it, when) or retire it (caught 2 of 7 asks)
+## Interpretation
+## Assumptions (confidence)
+## Acceptance criteria
+## Non-goals
+## Approach (options → choice → why)
+## Risks and rollback
+## Execution prompt
+## Steps
+## Resume here
+## Docs impact
+## Verification evidence
+## Log
+- 2026-11-26T08:31:15Z created
+- 2026-11-29T23:26:19Z batched into T-8341
+- 2026-12-01T07:39:21Z done in T-8341 (batch)
+## Follow-ups captured

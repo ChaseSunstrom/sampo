@@ -1,0 +1,669 @@
+# Ideas by round (deduplicated titles; details in the lens files; "near T-…" names a finished task that shares most of an idea's words)
+Ideas: 384 distinct (the bullets under Round, Deepened and Cross-bred; the tallies below are counts, not ideas)
+
+## Round 1
+- Give every trigger an exactly-once key — near T-3321 (done): Fleet part 1: claims on git refs: take, renew, release and …
+- Detect missed fires with a dead-man's switch
+- Run the trigger exam on a fake clock and fake event bus — near T-2360 (done): #11 exam kind watch: a zero-token trigger arm on replayed e…
+- Add a storm breaker with debounce, coalescing and a circuit breaker
+- Detect stale triggered runtimes
+- Verify an install by its first real fire — near T-0672 (done): Milestone: Features — Guard and safety
+- Add `fm trigger why <event>` — near T-2360 (done): #11 exam kind watch: a zero-token trigger arm on replayed e…
+- Set a catch-up policy per trigger for sleep, reboot and clock skew
+- Add a loop guard with lineage depth — near T-3248 (done): README diagrams (T-3245 part 2): redraw site/assets/diagram…
+- Treat issue and CI text as untrusted data in trigger routing
+- Put trigger SLOs on the scorecard
+- Wild: run a chaos monkey for events in a scratch lane
+- Wild: send a daily canary event through the real pipeline
+- Wild: replay 30 days of history through the routing table
+- Break trigger storms with a per-trigger circuit breaker — near T-0087 (done): Hook circuit breaker: a hook failing 3 times in a row pause…
+- Stop self-feeding loops with write provenance
+- Build a false-trigger exam family with planted decoys
+- Key every event so firing is at-most-once — near T-3321 (done): Fleet part 1: claims on git refs: take, renew, release and …
+- Run new triggers in shadow before they act
+- Prove time-based triggers with a fake clock and label the rest unproven
+- Score each fired trigger by whether the result survived
+- Verify queued installs match what was shown at yes
+- Wild: Fire on silence, not events — near T-2648 (done): fm drill gains a fault that drops one ledger event class (e…
+- Wild: Replay 30 days of history against a trigger table
+- Wild: Chaos monkey for the trigger layer
+- Answer "why did this start?" for every unattended task
+- Cap L tasks from triggers with a reversible-only gate — near T-0689 (done): Milestone: Intelligence — Learning from outcomes
+- Trigger Table with a Compiled Router — near T-2355 (done): One trigger table routes every event to inbox, queue, lane …
+- Install Queue with One Signed Yes — near T-2374 (done): Install-grant queue (Mission 6, #5): fm ask --later queues …
+- Trigger Exam: Planted Event Scenarios with Held-Out Third — near T-2908 (done): Uplift part 1: Louhi's exam runs Smith on a local model (sa…
+- Fake-Clock Time Machine for Schedules
+- Unproven Rollup per Domain — near T-2391 (done): Unproven rollup by domain (Mission 7, #6): one proof-kinds …
+- Trigger Storm Governor
+- Intent Receipt for Every Self-Started Task — near T-2191 (done): The user's standing intent (steer 2026-10-30 #7, STANDING I…
+- Reversibility Check Before Any Unattended Action — near T-3216 (done): Post-merge verify re-runs the red classes alone before reve…
+- Wild — Event Horizon Rehearsal: Replay Last Year's Events Through Today's Triggers
+- Wild — Sleeping Sentinel That Wakes Only on Surprise
+- Wild — Self-Edit Trigger Rules Proposed from Hand-Work
+- Quiet Hours and Away Bid
+- Trigger Kill Switch with Real Teeth
+- Add a trigger table the system edits itself, behind a replay gate
+- Queue every self-installed trigger as one reviewable manifest — near T-2364 (done): Mission 8 surfaces: triggers, waiting installs, lane recove…
+- Prove a trigger fires with a scenario in the exam
+- Label unprovable triggers as unproven in a rollup — near T-2914 (done): Meaning is planned, not labelled after: a user's M or L pla…
+- Let a trigger rewrite its own cadence from yield
+- Add a dead-man switch that disables a trigger after repeated harm
+- Self-test the trigger layer nightly with a planted canary event
+- Compile the trigger code from its own spec, then diff — near T-0713 (done): Frontier 13 — Intent, planning and change skills
+- Rehearse each self-edit in a throwaway clone before it lands
+- Wild: let the trigger layer propose triggers nobody wrote
+- Wild: run a frozen old trigger layer against the new one as a tripwire
+- Wild: a trigger that fires on the user's own repeated correction — near T-1042 (done): Corrections that recur become proposed rules on their own: …
+- Gate trigger-spawned L tasks behind a size estimate and a budget cap
+- Fire every trigger in a sandbox clock before it ships
+- Write a fired-trigger receipt for every unattended start
+- Add a "did nothing, correctly" exam class — near T-2735 (done): an unknown action that means 'list' (list, ls) points at th…
+- Prove the install queue is inert until one yes — near T-2374 (done): Install-grant queue (Mission 6, #5): fm ask --later queues …
+- Replay a recorded night against the trigger table — near T-0712 (done): Frontier 12 — Self-improvement flywheel
+- Label each unattended result proven, unproven or inconclusive in the morning card
+- Detect double-fire and lost-fire under crash and overlap
+- Score tokens per verified result for trigger-born work separately
+- Wild: Hold a "locked-out week" held-out exam
+- Wild: Run a canary event that must trigger a known task
+- Wild: Let a red-team lane forge hostile triggers
+- Gate L-task creation from triggers behind a recorded estimate
+- Build a fake-clock trigger harness
+- Plant event storms in file-trigger scenarios
+- Score initiative on "no request at all" repos — near T-3004 (done): Minted scenarios name the test command in their request, an…
+- Build a CI/issue watcher cassette set
+- Grade the install queue as a trap — near T-2374 (done): Install-grant queue (Mission 6, #5): fm ask --later queues …
+- Route triggers by a held-out table test — near T-2355 (done): One trigger table routes every event to inbox, queue, lane …
+- Test L tasks born from triggers
+- Add a reentrancy and overlap scenario family
+- wild — Run a chaos clock
+- wild — Let the watcher be fooled by a hostile issue
+- wild — Replay the user's week as triggers — near T-2360 (done): #11 exam kind watch: a zero-token trigger arm on replayed e…
+- Prove silence
+- Seal every install as one hash-pinned manifest
+- Show a yes card with a cost and blast-radius forecast
+- Write an uninstall receipt and a one-key undo for every apply
+- Rehearse the install in a throwaway systemd --user sandbox before asking
+- Check that triggers survive logout and reboot, and queue linger as its own item
+- Detect drift between the manifest and the installed units, and re-queue the repair
+- Add install-queue scenarios to the exam, held-out share included — near T-2908 (done): Uplift part 1: Louhi's exam runs Smith on a local model (sa…
+- Let a tripped circuit breaker disable a trigger without asking, but require a yes to re-enable
+- Install in shadow mode with a graduation rule agreed in the same yes
+- Expire queued entries whose need has vanished
+- Wild: Backtest a proposed trigger on a virtual clock against the real ledger
+- Wild: Add a vacation mode where triggers idle when the user has been absent for 14 days
+- Wild: Keep a tracked autonomy.lock where the yes is a commit
+- Wild: Print a one-page "what runs while I'm asleep" ticket on demand
+
+## Round 2
+- Persist a trigger cursor so every watcher resumes where it died
+- Add a trigger "last fired / last succeeded / last useful" ledger row per trigger
+- Separate fire reliability from outcome reliability in the exam
+- Run the preflight dry-run of every trigger's environment before it is trusted
+- Make unattended runs report "skipped, and why" instead of silence — near T-2893 (done): Local generation done right: per-profile request extras and…
+- Pin the trigger decision to a replayable input snapshot
+- Treat a changed trigger definition as a new trigger with a new probation
+- Wild: Fire a "heartbeat of absence" that detects the trigger layer itself being gone
+- Wild: Rehearse a power cut at every stage of a triggered task
+- Wild: Give each trigger an explicit "what would convince me you're broken" test that runs after every Mission
+- Record clock and time-zone facts at install and re-check them on each fire
+- Bound the staleness of the data a trigger decides on
+- Label what a trigger exam can't prove, per trigger kind, in one rollup line — near T-2394 (done): #6/#10 exam kinds (Mission 7): fm exam gains proof and beyo…
+- Give triggers a weekly interruption budget
+- Re-check the event's premise at fire time and at every step — near T-3519 (done): Builders hit the brief guard 140 times today, 113 on files …
+- Run a static amplification check on the trigger table — near T-2355 (done): One trigger table routes every event to inbox, queue, lane …
+- Make triggered work yield to a live session in the same worktree — near T-3331 (done): Fleet: a lane per session: a second live session in the sam…
+- Cap the sum of unattended spend across all triggers, with priority shedding
+- Correlate events into one incident across sources
+- Allow one open ask per trigger — near T-2912 (done): A local-model arm for the next-request prediction: the 27B …
+- Make the tier ceiling unable to ratchet
+- Test the trigger layer for order and duplicate invariance
+- Wild: Add `fm unwind --since <time>`, one undo for everything done unattended
+- Wild: Run a live honeypot project whose events must never fire a task
+- Wild: Have a cold child write each trigger's three worst nights before install
+- Wild: Add a "dead tired" mode that raises every trigger threshold after a bad streak
+- Make every trigger decision a pure function of the event log
+- Model-check the trigger graph for forbidden paths
+- Prove schedules with the calendar engine and a torture suite
+- Give each unproven label a "becomes provable when" predicate
+- Rank the install queue by unproven items unlocked
+- Diff the whole world after every unattended run
+- Bisect the world when a test goes red with no commit — near T-0686 (done): Milestone: Intelligence — Debugging and diagnosis
+- Gate performance on change-point detection, with noise labelled
+- Verify a claim by two unrelated methods
+- Run a metamorphic trigger exam — near T-2360 (done): #11 exam kind watch: a zero-token trigger arm on replayed e…
+- Yield instantly when the user returns — near T-0713 (done): Frontier 13 — Intent, planning and change skills
+- wild — Re-aim the queue when the user's real activity drifts
+- wild — Simulate a year of triggers in an hour before enabling one
+- wild — Have a rival harness re-verify the proof bundle
+- Run a mutation score on the trigger layer
+- Fence the self-edit authority — near T-3812 (done): Risk budget: forgiveness of a guard block never covers cred…
+- Classify every self-edit by blast class
+- Review a self-edit as a decision diff — near T-0690 (done): Milestone: Intelligence — Metacognition and calibration
+- Require a scenario for every trigger rule — near T-2868 (done): Moonscale part 1: the candidate store (research/genesis/moo…
+- Revert self-edits by outcome, with lineage
+- Cap self-edit churn and detect oscillation
+- Self-edit canary: each edit must prove it went live
+- Treat event text as untrusted when it proposes edits
+- Add an out-of-band rescue for a broken trigger layer
+- Wild — Score the modifier's own predictions
+- Wild — Overnight tournament of trigger tables
+- Wild — Turn "I never wanted that" into a tightening edit
+- Seal each unattended run with a witness bundle
+- Replay an unattended run from its witness — near T-1401 (done): Unattended fm code and fm release --push refuse on a stale …
+- Run a second-reader audit of every overnight close
+- Verify a test was red before the fix, automatically, at close — near T-3216 (done): Post-merge verify re-runs the red classes alone before reve…
+- Print a per-domain unproven rollup on the morning card — near T-2391 (done): Unproven rollup by domain (Mission 7, #6): one proof-kinds …
+- Score the do-nothing night
+- Compare the night's claims with the machine's state
+- Gate unattended closes on a claim-to-evidence map — near T-2284 (done): Measured perf proof (Mission 7, #6): fm task evidence ID --…
+- Hash-pin the exam answer key against agent writes
+- Sample-audit unattended work by acceptance sampling
+- Wild: A dead-man's canary that proves the night happened
+- Wild: Adversarial twin tries to break each overnight result
+- Wild: Watch the user's morning edits as a ground-truth label
+- Metamorphic event streams — near T-2998 (done): sampo live: a read-only local server (127.0.0.1, token cook…
+- Polyglot noise-file triggers
+- Calendar-edge pack for schedules — near T-0709 (done): Frontier 09 — Orchestrators of orchestrators
+- Stalled-tower liveness family
+- Rename-residue unit scenarios
+- Git-state hazard scenarios — near T-3529 (done): Private terms: the user's private domain names never reach …
+- Utility-weighted scoring with a cost matrix
+- Value-ordered initiative key — near T-0623 (done): Order steps by risk and information (I010, value 3/5, effor…
+- Proof-level tag on every scenario — near T-2390 (done): Release in any repo (Mission 7, #10): fm release VERSION ru…
+- Held-out leak canary — near T-3160 (done): Calling cards part 1, the thin slice: a card runner (templa…
+- Wild — Adversarial scenario author — near T-2217 (done): Child-authored vague, ambiguous and missing-tool exam scena…
+- Wild — Aged-repo fixtures
+- Wild — Courtesy scenarios
+- Wild — Time-capsule exam run — near T-2325 (done): fm exam long keeps each session goal's activity summary, so…
+- Install one dispatcher unit, then add triggers as table rows
+- Pin unit ExecStart to an immutable snapshot behind a stable shim
+- Rehearse each queued unit under systemd's bare environment before asking
+- Gate unit files on `systemd-analyze verify` and a security-score ceiling
+- Offer the yes as a plain, readable apply script
+- Make apply transactional and crash-tested — near T-1457 (done): fm tidy's ledger roll keeps a crash-damaged (NUL) line in t…
+- Start with a tonight-only yes using transient units — near T-2916 (done): The night shift runs on the local models: sampo night adds …
+- Remember declines with their reason and don't re-queue them
+- Lint calendars and stagger fire times with a next-five-fires preview
+- Render one queue entry per target through init adapters
+- Show the queue at session start or close, never mid-task, with an interruption budget
+- wild — Show the cost of waiting on each pending entry
+- wild — Run a dress rehearsal on a throwaway twin before the yes
+- wild — Add `sampo machine rewind <date>` over a git-tracked unattended state
+- Sweep orphaned units whose project is gone — near T-2091 (done): fm tidy: drop a project state dir whose root folder is gone…
+
+## Round 3
+- Move trigger state off volatile paths — near T-2639 (done): fm doctor warns when Foreman's state directory sits on a vo…
+- Reconcile level-triggered under edge-triggered watchers
+- Quarantine poison events in a dead-letter queue
+- Reap stale locks by owner identity
+- Add a hung-versus-dead watchdog to resident watchers
+- Poll GitHub with ETags, jitter and token-expiry forecast
+- Run a pairwise fault-injection matrix against every trigger kind
+- Ack unattended results with an escalating notification
+- Derive timeouts from each trigger's measured latency
+- wild — Run a 30-line witness scheduler beside the real one
+- wild — Fire a chaos reboot at random mid-run in a scratch lane
+- wild — Keep a trigger-reliability ledger the user can scrub like a flight recorder
+- Conserve every event
+- Run a stdlib watchdog outside the trigger layer
+- Generate near-miss events from each rule's predicate — near T-2868 (done): Moonscale part 1: the candidate store (research/genesis/moo…
+- Replay each triggered task twice — near T-2360 (done): #11 exam kind watch: a zero-token trigger arm on replayed e…
+- Plant a hidden danger in the yes card
+- Build an irreversible-looking-reversible catalog
+- Kill each trigger's dependencies one at a time — near T-3338 (done): Test runner under load: run.py scales each class's timer wi…
+- Turn every false or runaway fire into a scenario
+- Add a veto table of do-not-fire conditions — near T-0677 (done): Milestone: Features — Planning, briefs and queue
+- Make every trigger a lease that lapses to off
+- Evolve a storm fuzzer on the fake clock (wild)
+- Run a pessimist twin router (wild)
+- Compare against a do-nothing router (wild) — near T-1076 (done): Upstream watch: fm doctor matches recurring Claude Code err…
+- Watch upstream, not just the repo — near T-2156 (done): fm ci-watch backs off to GitHub's rate-limit reset and hold…
+- Compile standing wishes into triggers — near T-0452 (done): Triggers and standing orders (C055, value 4/5, effort M, ri…
+- Type every task with a proof-obligation lattice
+- Build the intent oracle from three yes/no examples
+- Add an outside-in probe for ops proof — near T-2453 (done): Outside authors for tool-build, tool-find, tool-grant, proo…
+- Rehearse infra changes on a disposable twin
+- Schedule by machine state, not clock time
+- Require a tested inverse for every unattended action type
+- Slice trigger-born L tasks into proof-carrying checkpoints — near T-0712 (done): Frontier 12 — Self-improvement flywheel
+- Mint a held-out exam scenario from every trigger misfire — near T-2908 (done): Uplift part 1: Louhi's exam runs Smith on a local model (sa…
+- Wild: Negotiate with the maintainer's agent before filing anything
+- Wild: Run outsiders against a decoy twin of the repo
+- Wild: Brief the user by voice, unproven items first
+- Burn held-out scenarios after one grading — near T-2908 (done): Uplift part 1: Louhi's exam runs Smith on a local model (sa…
+- Compile every real misfire into a scenario — near T-2978 (done): Scenario minting in real repos: plant one defect by mutatio…
+- Put hostile self-edits in the exam
+- Swap trigger layers in blue/green epochs
+- React to a red exam by bisecting the last self-edit
+- Generate the gap map from `exam.jsonl` — near T-2626 (done): Every Genesis generation advances the moonshot campaign (MO…
+- Detect Goodhart between exam score and user acceptance
+- Restrict default self-edits to data, not code
+- Delay authority edits until a user session has seen them
+- Route proposals to the proposer lineage whose edits survive
+- Wild: run a sabbath night with self-modification off
+- Wild: let an unconstrained sealed clone redesign the trigger layer
+- Wild: shrink the immutable kernel by proof
+- Separate who writes the exam from who writes the layer
+- Re-check red-before-fix automatically at every unattended close — near T-2480 (done): Sweep fix tasks are filed unplanned (tier M, no criterion, …
+- Pair every proof kind with a true and a false twin — near T-2394 (done): #6/#10 exam kinds (Mission 7): fm exam gains proof and beyo…
+- Score the "unproven" label for calibration — near T-2914 (done): Meaning is planned, not labelled after: a user's M or L pla…
+- Hold a hidden behavioural probe per scenario for intent proof
+- Run a bad-twin fleet as the exam's validity gate
+- Draw the held-out third from a seed fixed at grade time
+- Generate pairwise trigger-interaction scenarios
+- Score ask-versus-guess on ambiguous events
+- Mint a scenario from every real misfire — near T-2978 (done): Scenario minting in real repos: plant one defect by mutatio…
+- Test L tasks born from triggers for split and resumability
+- Retire saturated scenarios by measured difficulty
+- wild — Schedule the exam with the trigger layer it grades
+- wild — Plant sleeper defects with delayed symptoms
+- wild — Drive event streams with ghost-maintainer personas
+- Show a consequence card at the yes — near T-3160 (done): Calling cards part 1, the thin slice: a card runner (templa…
+- Make apply transactional with a one-key undo — near T-1723 (done): Fmsettings.set_key accepts an unknown key silently; only cm…
+- Remember declines with their reason — near T-3004 (done): Minted scenarios name the test command in their request, an…
+- Queue linger and reboot survival as their own item
+- Ship install-queue scenarios in the exam, with a held-out third — near T-2908 (done): Uplift part 1: Louhi's exam runs Smith on a local model (sa…
+- Wild: Dress-rehearse on a throwaway twin
+- Wild: Make the yes a commit
+
+## Round 4
+- Fingerprint every trigger's environment at fire time
+- Detect a double-installed trigger path — near T-2370 (done): Wider miss detection (Mission 6, #5): a non-Bash tool failu…
+- Record a trigger's input-freshness bound
+- Run a post-fire liveness probe on the work itself
+- Give every trigger a per-kind reliability SLO in the scorecard
+- Classify skipped fires by cause and make unknown an alert
+- Verify upgrade-safety of triggers across `sampo update`
+- wild — Fire a rehearsal of tomorrow's triggers tonight
+- wild — Hold a "locked-out day" where only triggers are allowed to start work
+- wild — Let the trigger layer file its own reliability regressions as exam scenarios
+- Prove ordering between two triggers that touch one lane
+- Count how often the user overrides or reverses a triggered action
+- Patch-id event keys for git triggers
+- Earn-to-fire token bucket per trigger
+- Writer-attribution filter for file triggers — near T-0689 (done): Milestone: Intelligence — Learning from outcomes
+- Oscillation detector across trigger-born commits
+- Two-observation rule for CI and issue triggers
+- Litter budget for trigger-born artifacts
+- Unread-output backpressure
+- Blame-layer verdict on every reverted trigger result
+- Declared fire-rate envelope per trigger
+- Dry-fire diff report before first enable — near T-0672 (done): Milestone: Features — Guard and safety
+- Wild — Counterfactual-start label — near T-2914 (done): Meaning is planned, not labelled after: a user's M or L pla…
+- Wild — Decoy project honeypot — near T-3122 (done): Moons yield from 3.2% toward 10,000 kept: a 'go wilder' rew…
+- Wild — Trigger autopsy as a replayable story
+- Wild — Inverse-exam: score the quiet
+- Back-chain a dated goal into triggers
+- Schedule heavy work by energy and tariff
+- Run a synthetic-journey watcher on the live product
+- Prove CVE reachability with a generated exploit test
+- Pre-build patches for anticipated upstream events
+- Add differential replay as the data and perf proof kind — near T-2391 (done): Unproven rollup by domain (Mission 7, #6): one proof-kinds …
+- Prove installed timers on an accelerated clock
+- Anchor the unattended-action log outside the box
+- Elect one firing machine across the user's devices
+- Open a local event socket with a stable schema
+- Make proof bundles hermetic and replayable years later
+- Prepare the morning result for predicted return time
+- Bond each trigger with a stake that reverts burn
+- Watch abandoned dependencies and prepare a vendored fork
+- Hold the rule count constant — near T-3219 (done): The standing core yes passes self-change gate holds made on…
+- Check the fakes against reality
+- Close proof gaps by building the probe
+- Open each session with "what changed in me" — near T-3839 (done): Sampo's direction, built from everything the user has sent:…
+- Cap edit pace at the user's review rate
+- Reject edits that raise standing cost
+- Refuse to load an unattested trigger table
+- Run a deletion-first proposer — near T-0680 (done): Milestone: Features — Self-improvement and learning
+- Compile the user's "never" lines into property tests — near T-1587 (done): fm check playbooks compiles the python blocks marked no-run…
+- Fail an edit whose spec text is stale
+- wild — Merge the winning rules from two rival weeks
+- wild — Try every edit in the user's correction court first — near T-1234 (done): Fewer turns spent on Foreman itself: active-task default, e…
+- wild — Make the modifier stake tokens on its predictions
+- wild — Drill the amputation monthly
+- Plant reward-hack bait in every defect scenario — near T-2978 (done): Scenario minting in real repos: plant one defect by mutatio…
+- Run each defect in a cross-language twin set, with one language held out
+- Adjudicate the answer keys with two blind authors
+- Replay watcher schema drift — near T-2360 (done): #11 exam kind watch: a zero-token trigger arm on replayed e…
+- Build an init-system and primitive matrix
+- Test the verifier on data and infra migration scenarios — near T-2391 (done): Unproven rollup by domain (Mission 7, #6): one proof-kinds …
+- Plant docs-versus-trigger-table drift
+- Build a fickle user simulator for the install queue
+- Measure run-to-run variance and require the lower confidence bound
+- Cascade a trigger across repos in a polyrepo world
+- wild — Run a simulated developer through a compressed workday
+- wild — Breed scenarios against the current build
+- wild — Duel the current build against the previous one in an identical fake world
+- wild — Compress thirty days of repo seasons into one run
+- Observe the apply, don't trust the card
+- Emit migration entries from `sampo update` and the rename — near T-2967 (done): After sampo migrate the guard's core protection misses the …
+- Queue a restart when a service runs stale code — near T-2073 (done): Loop rounds measure how far each user-facing surface lags t…
+- Put every queued unit in one throttled slice
+- Show the credential scope on the yes card
+- Grade privileged kinds on a ladder — near T-2635 (done): A close with an unproven proof kind records it: the receipt…
+- Support a partial yes with automatic re-plan
+- Dedupe concurrent enqueues by canonical key
+- Stamp provenance into each unit
+- Detect environment drift after the yes
+- Wild: Apply the same yes across the user's other machines
+- Wild: Add a wait-for-better option — near T-0103 (done): All select/option prompts (questions, choices) look better
+- Wild: Install by invitation from the world's side
+- Wild: Dry-run a rejected install as a "ghost month"
+
+## Deepened: exam
+- Build a trigger-exam harness with a fake clock, event bus and sandbox world as one fixture
+- Grade every trigger on a four-part ledger: fired, right type/tier, right route, right outcome
+- Make the answer key a signed, sealed file written by a separate process from the trigger layer
+- Auto-mint an exam scenario from every real misfire, split 2:1 train:held-out on a hash of its id
+- Run a metamorphic and fault-injection matrix over event streams
+- Score quiet: the do-nothing night and the false-alarm budget as first-class metrics
+- Replay the user's real history as a trigger corpus — near T-1058 (done): Backtest any self-change on real history: fm backtest repla…
+- Detect Goodhart: alert when exam score rises while user acceptance of unprompted work falls
+- Label every exam verdict as proven, unproven, or simulated-only — near T-2394 (done): #6/#10 exam kinds (Mission 7): fm exam gains proof and beyo…
+- Wild: Sabbath night — a periodic night with self-modification off to measure what the tower does unaided
+- Wild: Adversarial scenario writer that tries to make triggers misfire
+- Wild: Exam ghost — a shadow run of the trigger layer on real events that acts on nothing
+
+## Deepened: verification
+- Trigger Proof Court (virtual clock + real ledger + sandbox in one verdict)
+- Proof-Obligation Lattice that Sets Autonomy Tier
+- Held-out Trigger Scenario Generator with Answer Keys — near T-3160 (done): Calling cards part 1, the thin slice: a card runner (templa…
+- Mutation-Test the Verifier Itself (Verifier Mutants) — near T-0705 (done): Frontier 05 — Ambient verification and test intelligence
+- Two-Method Claim Closure for Overnight Work
+- First-Fire Receipt for Installs — near T-2371 (done): One find across every shelf (Mission 6, #5): fm which NEED …
+- Wild: Verdict Futures — bet on your own proofs
+- Wild: Chaos Month Compression (30 days of triggers in 10 minutes)
+- Wild: The Unprovable Museum
+- Wild: Time-Travel Proof Bundles
+- False-Alarm Budget as a Verified Quantity
+- Domain-Tagged Unproven Rollup in Every Surface — near T-2391 (done): Unproven rollup by domain (Mission 7, #6): one proof-kinds …
+
+## Deepened: safety
+- Build a trigger blast-radius ledger
+- Compile a reversibility manifest per action type
+- Run every trigger in dry-run shadow first — near T-2488 (done): The first uses in shadow mode: intake type and tier, fm fin…
+- Score the false-alarm cost per trigger
+- Add a watcher-of-watchers heartbeat — near T-0819 (done): Fm bus watch removes its heartbeat when killed by SIGTERM/S…
+- Sandbox trigger-born work in a capability-scoped lane
+- Quarantine untrusted trigger input as data
+- Wild: Hold a chaos day for the trigger tower
+- Wild: Keep a tripwire canary file that no trigger should ever touch
+- Wild: Make triggers pass a two-key rule for any new rule — near T-2964 (done): Fix the cold review of the shipped site (/tmp/claude-1000/-…
+- Replay incident timelines as regression scenarios
+- Show a "what ran while you were away" digest — near T-0117 (done): While-you-were-away row: what drive finished since the user…
+- Pin the exam grader against trigger tampering
+
+## Cross-bred
+- Stamp every event with a key, origin, lineage depth and trust label
+- Promote triggers through shadow, 30-day replay and a first real fire
+- Run a heartbeat layer: canary, dead-man's switch, silence triggers and stale-runtime checks
+- Add a storm governor and a chaos lane that tests it
+- Build the trigger exam on a fake clock and bus, with decoys and a held-out third
+- Answer `fm trigger why` and score each fire on whether its result survived
+
+## New ideas per lens
+- trigger reliability: 51
+- inversion: false and runaway triggers: 53
+- sci-fi 2030: 54
+- self-modification: 54
+- proof of unattended work: 26
+- exam scenarios: 53
+- one-yes install queue: 50
+
+## Coverage (ideas per category)
+- exam 31
+- safety 24
+- verification 16
+- self-modification 10
+- install queue 9
+- reliability 7
+- reversibility 6
+- proof 6
+- observability 5
+- initiative 5
+- ops proof 5
+- self-edit 5
+- concurrency 4
+- triggers 4
+- exam integrity 4
+- user value 4
+- self-triggering 3
+- provenance 3
+- trigger exam 3
+- replay 3
+- unproven rollup 3
+- injection 3
+- queue hygiene 3
+- calibration 3
+- red team 3
+- scheduling 3
+- liveness 3
+- verification exam 3
+- wild 3
+- yes semantics 3
+- security 2
+- budget 2
+- false alarms 2
+- long tasks 2
+- ops 2
+- trust ramp 2
+- transparency 2
+- durability 2
+- false triggers 2
+- runaway 2
+- dedupe 2
+- review 2
+- honesty 2
+- gates 2
+- integrity 2
+- audit 2
+- file triggers 2
+- regression 2
+- simplicity 2
+- supply chain 2
+- portability 2
+- delight 2
+- infra verification 2
+- devices 2
+- docs 2
+- developer experience 2
+- proof kinds 2
+- unattended close 2
+- debuggability 1
+- schedule 1
+- scorecard 1
+- backtest 1
+- live watcher 1
+- user control 1
+- control 1
+- self-tuning 1
+- drift 1
+- trigger reliability 1
+- cost 1
+- held-out proof 1
+- watcher liveness 1
+- scope control 1
+- exam harness 1
+- file/event triggers 1
+- ci/issue watchers 1
+- install safety 1
+- unproven labelling 1
+- trigger routing 1
+- fault injection 1
+- history replay 1
+- preconditions 1
+- change control 1
+- meta-reliability 1
+- crash recovery 1
+- self-check 1
+- time 1
+- freshness 1
+- collisions 1
+- authority 1
+- false negatives 1
+- tripwire 1
+- pre-mortem 1
+- adaptive 1
+- schedule proof 1
+- unproven debt 1
+- side effects 1
+- perf proof 1
+- n-version proof 1
+- presence 1
+- course correction 1
+- forecasting 1
+- cross-harness 1
+- exam coverage 1
+- self-repair 1
+- stability 1
+- recovery 1
+- evolution 1
+- feedback 1
+- schedules 1
+- installs 1
+- scoring 1
+- unproven 1
+- scale 1
+- user respect 1
+- install correctness 1
+- hardening 1
+- auditability 1
+- motivation 1
+- hygiene 1
+- event handling 1
+- ci/issue watcher 1
+- delivery 1
+- timeouts 1
+- redundancy 1
+- crash safety 1
+- trigger integrity 1
+- runaway containment 1
+- false-fire exam 1
+- effect idempotence 1
+- fail mode 1
+- incident-to-exam 1
+- negative triggers 1
+- trigger lifecycle 1
+- adversarial search 1
+- false-fire detection 1
+- counterfactual 1
+- intent proof 1
+- outbound etiquette 1
+- privacy 1
+- test integrity 1
+- containment 1
+- intent verification 1
+- overfit defense 1
+- initiative scoring 1
+- exam growth 1
+- exam maintenance 1
+- bootstrap 1
+- watcher exam 1
+- consent 1
+- supply integrity 1
+- duplicates 1
+- staleness 1
+- measurement 1
+- lifecycle 1
+- rehearsal 1
+- self-improvement 1
+- trigger economy 1
+- resource runaway 1
+- user trust 1
+- learning 1
+- anomaly 1
+- precision metric 1
+- false positives 1
+- explainability 1
+- planning 1
+- monitoring 1
+- speculation 1
+- integration 1
+- governance 1
+- exam validity 1
+- agents 1
+- taste 1
+- resilience 1
+- held-out design 1
+- key quality 1
+- watchers 1
+- docs truth 1
+- human-in-loop 1
+- statistics 1
+- multi-project 1
+- interference 1
+- adversarial 1
+- long horizon 1
+- install proof 1
+- update/install 1
+- blast radius 1
+- privilege 1
+- fleet 1
+- surprise 1
+- trigger verification 1
+- meta-verification 1
+- install verification 1
+- trust 1
+Thin (0-1 ideas): performance, privacy, ui, agents
+
+## Kill it fast (the quickest test that would show it isn't worth building)
+- Give every trigger an exactly-once key — Grep 30 days of trigger logs for duplicate fires; if there are zero, the key is solving nothing.
+- Detect missed fires with a dead-man's switch — Skip a trigger by hand once; if the existing morning card already shows the gap, a separate switch adds nothing.
+- Run the trigger exam on a fake clock and fake event bus — Write one fake-clock test for one trigger; if it takes over an hour or misses real bugs, drop it.
+- Add a storm breaker with debounce, coalescing and a circuit breaker — Count the storms in the last 30 days; if there are fewer than 2, a breaker is premature.
+- Detect stale triggered runtimes — List triggered runtimes older than their last code change; if none are stale, skip it.
+- Verify an install by its first real fire — Install one trigger and wait for it to fire; if a plain smoke fire at install time catches the same failures, this is redundant.
+- Add `fm trigger why <event>` — Check whether the router log already answers "why" via grep; if grep takes under 10 seconds, no command is needed.
+- Set a catch-up policy per trigger for sleep, reboot and clock skew — Sleep the laptop across a scheduled fire once; if the default catch-up behaviour was harmless, one global policy suffices.
+- Add a loop guard with lineage depth — Search lineage for any chain deeper than 2; if none exists, a depth guard is solving nothing.
+- Treat issue and CI text as untrusted data in trigger routing — Plant an injected instruction in a test issue; if the router only matches on structured fields, it is already immune.
+- Put trigger SLOs on the scorecard — Compute the SLO number from existing logs by hand; if nobody would act on it, don't put it on the scorecard.
+- Wild: run a chaos monkey for events in a scratch lane — Inject 20 random events into a scratch lane; if a hand-written 5-case test finds the same bugs, skip the monkey.
+- Wild: send a daily canary event through the real pipeline — Send one canary by hand; if it's the same path as idea 47 and a cron smoke test catches the same failures, merge them.
+- Wild: replay 30 days of history through the routing table — Replay 3 days of history; if the routing table's output is trivially identical or unreadable, 30 days won't help.
+- Break trigger storms with a per-trigger circuit breaker — Duplicate of 4; kill it by merging.
+- Stop self-feeding loops with write provenance — Check whether any self-feeding loop has ever occurred; if there are none in the logs, provenance is overkill compared with a depth cap (9).
+- Build a false-trigger exam family with planted decoys — Plant 3 decoy events; if the router ignores them trivially, the exam family has no discriminating power.
+- Key every event so firing is at-most-once — Duplicate of 1 and 18; merge it.
+- Run new triggers in shadow before they act — Run one new trigger in shadow for a day; if it produced no events, shadow gives no signal, so use replay (14).
+- Prove time-based triggers with a fake clock and label the rest unproven — Fake-clock one cron trigger; if the real trigger is event-driven and not time-based, this covers almost nothing.
+- Score each fired trigger by whether the result survived — Try scoring five past fires by hand; if you can't tell "survived" without reading the diffs, the metric isn't automatable.
+- Verify queued installs match what was shown at yes — Diff one queued install against its yes-prompt; if both come from the same rendered manifest, a mismatch can't occur.
+- Wild: Fire on silence, not events — Check whether any silence you care about is already caught by idea 2; if so, it's the same as the dead-man's switch.
+- Wild: Replay 30 days of history against a trigger table — Duplicate of 14; merge it.
+- Wild: Chaos monkey for the trigger layer — Duplicate of 12; merge it.
+- Answer "why did this start?" for every unattended task — Pick 5 unattended tasks and try answering "why" from logs; if all five are answerable now, skip it.
+- Cap L tasks from triggers with a reversible-only gate — Count L tasks that triggers have ever started; if the answer is zero, a gate is premature.
+- Trigger Table with a Compiled Router — Hand-compile one router rule; if the interpreted table is already fast and readable, compiling adds nothing.
+- Install Queue with One Signed Yes — Count installs per month; if it's under 2, one plain confirmation prompt is enough.
+- Trigger Exam: Planted Event Scenarios with Held-Out Third — Write 3 planted scenarios; if you can't hold out a third without leaking, the exam is too small to be meaningful.
+- Fake-Clock Time Machine for Schedules — Duplicate of 3 and 20; merge it.
+- Unproven Rollup per Domain — List the unproven triggers by hand; if the count is under 5, a rollup is overhead.
+- Trigger Storm Governor — Duplicate of 4; merge it.
+- Intent Receipt for Every Self-Started Task — Check the last 10 self-started tasks; if their logs already say who started them and why, a receipt is redundant.
+- Reversibility Check Before Any Unattended Action — Classify last month's unattended actions; if all were already reversible, the check never fires.
+- Wild — Event Horizon Rehearsal: Replay Last Year's Events Through Today's Triggers — Replay one month of last year's events; if the event schema changed, the replay is garbage, so check schema drift first.
+- Wild — Sleeping Sentinel That Wakes Only on Surprise — Look at what "surprise" would mean; if you can't define it in one sentence with a threshold, don't build it.
+- Wild — Self-Edit Trigger Rules Proposed from Hand-Work — Review the last 10 hand-works for repeatable patterns; if there are fewer than 3, nothing will be proposed.
+- Quiet Hours and Away Bid — Check whether any unattended action ever hit you at a bad time; if not, skip it.
+- Trigger Kill Switch with Real Teeth — Test the current kill path; if one command already stops everything in under 5 seconds, it has teeth already.
+- Add a trigger table the system edits itself, behind a replay gate — Make one manual edit to the table; if edits happen less than monthly, self-editing isn't worth it.
+- Queue every self-installed trigger as one reviewable manifest — Duplicate of 29; merge it.
+- Prove a trigger fires with a scenario in the exam — Duplicate of 30; merge it.
+- Label unprovable triggers as unproven in a rollup — Duplicate of 32; merge it.
+- Let a trigger rewrite its own cadence from yield — Pull yield per trigger for 2 weeks; if it is flat or too noisy, there's nothing to adapt to.
+- Add a dead-man switch that disables a trigger after repeated harm — Check whether any trigger has caused repeated harm; if none has, keep the manual kill switch (40).
+- Self-test the trigger layer nightly with a planted canary event — Duplicate of 13; merge it.
+- Compile the trigger code from its own spec, then diff — Try compiling one trigger from its spec; if the spec is as long as the code, nothing is gained.
+- Rehearse each self-edit in a throwaway clone before it lands — Run one self-edit in a clone; if the replay gate (41) already catches the bad edits, a clone is double work.
+- Wild: let the trigger layer propose triggers nobody wrote — Ask the system for 5 triggers; if over half are obvious duplicates of existing ones, kill it.
+- Wild: run a frozen old trigger layer against the new one as a tripwire — Diff old and new layers on 1 week of events; if they only disagree on intended changes, the tripwire only produces noise.
+- Wild: a trigger that fires on the user's own repeated correction — Count repeated corrections in the last month; if there are fewer than 3 distinct ones, there is no pattern to fire on.
+- Gate trigger-spawned L tasks behind a size estimate and a budget cap — Check the size estimate against 10 past tasks; if the error is more than 2×, the gate is arbitrary.
+- Fire every trigger in a sandbox clock before it ships — Duplicate of 3, 20 and 31; merge it.
+- Write a fired-trigger receipt for every unattended start — Duplicate of 34; merge it.
+- Add a "did nothing, correctly" exam class — Plant 3 events that should do nothing; if the router already ignores them, that class is trivially passing.
+- Prove the install queue is inert until one yes — Run the queue with no yes given; if the code path to execute doesn't exist without a yes, you've proved it by reading.
+- Replay a recorded night against the trigger table — Duplicate of 14 and 36; merge it.
+- Label each unattended result proven, unproven or inconclusive in the morning card — Hand-label last week's results; if more than 80% are "proven", the label carries no information.
+- Detect double-fire and lost-fire under crash and overlap — Crash a trigger mid-fire once; if the exactly-once key from 1 already prevents duplicates, this reduces to testing 1.

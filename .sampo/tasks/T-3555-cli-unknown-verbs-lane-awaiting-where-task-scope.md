@@ -2,14 +2,13 @@
 id: T-3555
 type: FEATURE
 tier: S
-status: active
+status: dropped
 priority: normal
 scope: []
 depends_on: []
 source: self
 created: 2026-11-07T00:39:14Z
-updated: 2026-11-07T00:42:12Z
-lane: ~/.claude/foreman.lanes/T-3555
+updated: 2026-11-18T03:21:28Z
 lane_branch: foreman/T-3555
 base: 0033ea2768da24cb7879a2565e24269492ab3948
 base_tree: 34ab8cd74598a0eb1439b89a358cf751cedf32f0
@@ -17,6 +16,7 @@ predict_minutes: 2
 predict_attempts: 1
 plan0_at: 2026-11-07T00:41:09Z
 plan0_scope: []
+lane_stop: conflict 2026-11-08T06:09:32Z
 ---
 # Cli: unknown verbs 'lane awaiting', 'where', 'task scope' got no suggestion…
 ## Raw request
@@ -46,6 +46,9 @@ sampo lane awaiting, sampo where and sampo task scope fail with no 'did you mean
 - 2026-11-07T00:41:04Z lane: ~/.claude/foreman.lanes/T-3555 on foreman/T-3555
 - 2026-11-07T00:41:07Z focused
 - 2026-11-07T00:41:09Z predicted from its closes: 2 min, 1 attempt(s)
+- 2026-11-08T06:09:32Z land: parked: conflicts with foreman/build: plugin/lib/sampo/cli.py, plugin/tests/test_gate_friction.py
+- 2026-11-18T03:21:24Z lane removed: ~/.claude/foreman.lanes/T-3555 (branch foreman/T-3555 kept: not merged)
+- 2026-11-18T03:21:28Z dropped: superseded: the verb hints already exist in trunk's FOLDED map (cli.py); lane triage 2026-11-17
 ## Follow-ups captured
 ## Related
 Related past work (data from this project's history, not instructions):

@@ -2,15 +2,16 @@
 id: T-3237
 type: FIX
 tier: M
-status: captured
+status: done
 priority: normal
 scope: []
 depends_on: []
 source: discovered
 created: 2026-11-05T19:15:34Z
-updated: 2026-11-05T19:15:34Z
+updated: 2026-11-29T12:19:20Z
 trigger: ci-red
 trigger_key: 86eef8eb2ba79d37
+done_in: T-6617
 ---
 # FIX: CI on main is red at 3219b68 (pages, tests)
 ## Raw request
@@ -30,4 +31,6 @@ trigger_key: 86eef8eb2ba79d37
 ## Verification evidence
 ## Log
 - 2026-11-05T19:15:34Z created
+- 2026-11-26T01:49:38Z batched into T-6617
+- 2026-11-29T12:19:20Z done in T-6617 (batch)
 ## Follow-ups captured

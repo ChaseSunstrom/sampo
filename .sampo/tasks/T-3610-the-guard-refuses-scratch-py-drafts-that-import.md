@@ -2,13 +2,14 @@
 id: T-3610
 type: FIX
 tier: L
-status: captured
+status: done
 priority: normal
 scope: []
 depends_on: []
 source: self
 created: 2026-11-07T04:30:00Z
-updated: 2026-11-07T04:30:00Z
+updated: 2026-11-30T12:20:32Z
+done_in: T-6668
 ---
 # The guard refuses scratch .py drafts that import Sampo's modules (9x 'shell text it…
 ## Raw request
@@ -26,4 +27,6 @@ updated: 2026-11-07T04:30:00Z
 ## Verification evidence
 ## Log
 - 2026-11-07T04:30:00Z created
+- 2026-11-26T01:50:15Z batched into T-6668
+- 2026-11-30T12:20:32Z done in T-6668 (batch)
 ## Follow-ups captured

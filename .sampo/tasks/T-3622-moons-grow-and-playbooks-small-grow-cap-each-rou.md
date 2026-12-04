@@ -8,7 +8,8 @@ scope: []
 depends_on: []
 source: discovered
 created: 2026-11-07T05:26:22Z
-updated: 2026-11-07T05:26:22Z
+updated: 2026-11-26T01:49:43Z
+batched_in: T-6623
 ---
 # Moons grow and playbooks small grow cap each round at FAILS - fails calls (3), so…
 ## Raw request
@@ -26,4 +27,5 @@ updated: 2026-11-07T05:26:22Z
 ## Verification evidence
 ## Log
 - 2026-11-07T05:26:22Z created
+- 2026-11-26T01:49:43Z batched into T-6623
 ## Follow-ups captured

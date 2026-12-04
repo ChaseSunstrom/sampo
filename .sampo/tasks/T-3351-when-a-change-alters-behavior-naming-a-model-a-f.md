@@ -8,8 +8,9 @@ scope: []
 depends_on: []
 source: steer
 created: 2026-11-06T05:27:20Z
-updated: 2026-11-06T05:27:20Z
+updated: 2026-11-26T01:49:24Z
 steer_method_rate: 0.218
+batched_in: T-6598
 ---
 # When a change alters behavior, naming, a model, a flag or an interface, update every…
 ## Raw request
@@ -37,4 +38,5 @@ steer_method_rate: 0.218
 ## Verification evidence
 ## Log
 - 2026-11-06T05:27:20Z created
+- 2026-11-26T01:49:24Z batched into T-6598
 ## Follow-ups captured

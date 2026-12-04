@@ -2,15 +2,16 @@
 id: T-3386
 type: FIX
 tier: M
-status: captured
+status: done
 priority: normal
 scope: []
 depends_on: []
 source: discovered
 created: 2026-11-06T06:44:21Z
-updated: 2026-11-06T06:44:21Z
+updated: 2026-12-01T04:02:57Z
 trigger: ci-red
 trigger_key: 09aeed4b8bce88fb
+done_in: T-6643
 ---
 # FIX: CI on main is red at 8709641 (tests)
 ## Raw request
@@ -30,4 +31,6 @@ trigger_key: 09aeed4b8bce88fb
 ## Verification evidence
 ## Log
 - 2026-11-06T06:44:21Z created
+- 2026-11-26T01:49:59Z batched into T-6643
+- 2026-12-01T04:02:57Z done in T-6643 (batch)
 ## Follow-ups captured

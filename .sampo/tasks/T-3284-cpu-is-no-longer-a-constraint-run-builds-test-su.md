@@ -8,8 +8,9 @@ scope: []
 depends_on: []
 source: steer
 created: 2026-11-06T02:32:23Z
-updated: 2026-11-06T02:32:23Z
+updated: 2026-11-26T01:49:49Z
 steer_method_rate: 0.218
+batched_in: T-6631
 ---
 # CPU is no longer a constraint. Run builds, test suites, linters, benchmarks, fuzzing,…
 ## Raw request
@@ -35,4 +36,5 @@ steer_method_rate: 0.218
 ## Verification evidence
 ## Log
 - 2026-11-06T02:32:23Z created
+- 2026-11-26T01:49:49Z batched into T-6631
 ## Follow-ups captured

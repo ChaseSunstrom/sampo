@@ -8,7 +8,10 @@ scope: []
 depends_on: []
 source: discovered
 created: 2026-11-07T00:55:32Z
-updated: 2026-11-07T00:55:32Z
+updated: 2026-11-29T23:24:59Z
+inferred_deps: [T-3538]
+inferred_why: T-3538: named in its request
+batched_in: T-8272
 ---
 # SECURITY guard (prove first): _HEREDOC_START (fmguard.py ~759) has no boundary after the…
 ## Raw request
@@ -26,4 +29,5 @@ updated: 2026-11-07T00:55:32Z
 ## Verification evidence
 ## Log
 - 2026-11-07T00:55:32Z created
+- 2026-11-29T23:24:59Z batched into T-8272
 ## Follow-ups captured

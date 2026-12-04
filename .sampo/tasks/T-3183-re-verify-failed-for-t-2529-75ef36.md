@@ -8,7 +8,8 @@ scope: []
 depends_on: [T-2529]
 source: discovered
 created: 2026-11-05T08:53:57Z
-updated: 2026-11-05T08:53:57Z
+updated: 2026-11-26T01:49:41Z
+batched_in: T-6621
 ---
 # Re-verify failed for T-2529 (75ef36):…
 ## Raw request
@@ -26,4 +27,5 @@ updated: 2026-11-05T08:53:57Z
 ## Verification evidence
 ## Log
 - 2026-11-05T08:53:57Z created
+- 2026-11-26T01:49:41Z batched into T-6621
 ## Follow-ups captured

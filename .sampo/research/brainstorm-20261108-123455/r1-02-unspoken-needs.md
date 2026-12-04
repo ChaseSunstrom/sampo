@@ -1,0 +1,3 @@
+# Brainstorm — lens: unspoken needs
+
+FAILED: no ideas in the required format: **Ask the other machine and hear back**: relayed asks get a closed loop: FEATURE: value 5 — effort M — risk med — category: cross-machine asks  Why: …

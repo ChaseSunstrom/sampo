@@ -2,15 +2,16 @@
 id: T-3261
 type: FEATURE
 tier: S
-status: captured
+status: done
 priority: normal
 scope: []
 depends_on: []
 source: self
 created: 2026-11-06T02:07:09Z
-updated: 2026-11-06T02:07:09Z
+updated: 2026-12-03T18:01:38Z
 explore: true
 confirm: true
+done_in: T-4838
 ---
 # "you don't need to cap card limits, and you can generate thousands or tens of thousands…
 ## Raw request
@@ -29,4 +30,5 @@ confirm: true
 ## Verification evidence
 ## Log
 - 2026-11-06T02:07:09Z created
+- 2026-12-03T18:01:38Z done in T-4838
 ## Follow-ups captured

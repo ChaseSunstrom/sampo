@@ -9,6 +9,7 @@ depends_on: []
 source: user
 created: 2026-10-09T14:30:18Z
 updated: 2026-10-09T14:30:43Z
+dropped_as: mistake
 ---
 # One-command releases and self-test (C086, value 3/5, effort M, risk low)
 ## Raw request

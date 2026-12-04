@@ -9,6 +9,7 @@ depends_on: []
 source: user
 created: 2026-10-09T14:30:18Z
 updated: 2026-10-09T14:30:33Z
+dropped_as: mistake
 ---
 # Observer health (C066, value 4/5, effort S, risk low)
 ## Raw request

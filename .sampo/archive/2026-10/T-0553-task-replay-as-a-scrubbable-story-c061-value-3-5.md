@@ -9,6 +9,7 @@ depends_on: []
 source: user
 created: 2026-10-09T14:30:18Z
 updated: 2026-10-09T14:30:41Z
+dropped_as: mistake
 ---
 # Task replay as a scrubbable story (C061, value 3/5, effort M, risk low)
 ## Raw request

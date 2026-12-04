@@ -8,8 +8,8 @@ scope: []
 depends_on: [T-3016]
 source: discovered
 created: 2026-11-06T09:08:26Z
-updated: 2026-11-06T09:08:26Z
-group: re-verify failures on the same test runs
+updated: 2026-11-26T01:49:41Z
+batched_in: T-6621
 ---
 # Re-verify failed for T-3016 (58d819): python3 plugin/tests/run.py test_code
 ## Raw request
@@ -27,4 +27,5 @@ group: re-verify failures on the same test runs
 ## Verification evidence
 ## Log
 - 2026-11-06T09:08:26Z created
+- 2026-11-26T01:49:41Z batched into T-6621
 ## Follow-ups captured

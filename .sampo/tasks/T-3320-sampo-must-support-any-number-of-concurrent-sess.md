@@ -8,8 +8,9 @@ scope: []
 depends_on: []
 source: steer
 created: 2026-11-06T04:26:29Z
-updated: 2026-11-06T04:26:29Z
+updated: 2026-11-26T01:49:31Z
 steer_method_rate: 0.218
+batched_in: T-6608
 ---
 # Sampo must support any number of concurrent sessions on one repo, including recursive…
 ## Raw request
@@ -40,4 +41,5 @@ steer_method_rate: 0.218
 ## Verification evidence
 ## Log
 - 2026-11-06T04:26:29Z created
+- 2026-11-26T01:49:31Z batched into T-6608
 ## Follow-ups captured

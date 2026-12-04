@@ -8,10 +8,8 @@ scope: []
 depends_on: []
 source: followup
 created: 2026-11-06T18:46:23Z
-updated: 2026-11-06T18:46:23Z
-inferred_deps: [T-3484]
-inferred_why: T-3484: named in its request
-group: local-model exam loop
+updated: 2026-11-26T01:50:03Z
+batched_in: T-6648
 ---
 # GPU-idle sensor (T-3487's unbuilt half): when nvidia-smi shows the GPU under 10% for 10…
 ## Raw request
@@ -29,4 +27,5 @@ group: local-model exam loop
 ## Verification evidence
 ## Log
 - 2026-11-06T18:46:23Z created
+- 2026-11-26T01:50:03Z batched into T-6648
 ## Follow-ups captured

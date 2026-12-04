@@ -8,7 +8,8 @@ scope: []
 depends_on: []
 source: discovered
 created: 2026-11-06T03:39:17Z
-updated: 2026-11-06T03:39:17Z
+updated: 2026-11-26T01:49:51Z
+batched_in: T-6633
 ---
 # test_lanes.LoadGates inherits FOREMAN_LOAD_GATE from the caller: a sampo task finish run…
 ## Raw request
@@ -26,4 +27,5 @@ updated: 2026-11-06T03:39:17Z
 ## Verification evidence
 ## Log
 - 2026-11-06T03:39:17Z created
+- 2026-11-26T01:49:51Z batched into T-6633
 ## Follow-ups captured

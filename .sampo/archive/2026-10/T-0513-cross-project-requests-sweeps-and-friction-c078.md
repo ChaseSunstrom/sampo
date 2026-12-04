@@ -9,6 +9,7 @@ depends_on: []
 source: user
 created: 2026-10-09T14:30:18Z
 updated: 2026-10-09T14:30:34Z
+dropped_as: mistake
 ---
 # Cross-project requests, sweeps and friction (C078, value 4/5, effort M, risk low)
 ## Raw request

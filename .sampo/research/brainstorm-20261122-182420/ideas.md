@@ -1,0 +1,460 @@
+# Ideas by round (deduplicated titles; details in the lens files; "near T-…" names a finished task that shares most of an idea's words)
+Ideas: 240 distinct (the bullets under Round, Deepened and Cross-bred; the tallies below are counts, not ideas)
+
+## Round 1
+- Cap every brief at 8k chars by auto-splitting at intake
+- Push the green watermark, not the trunk — near T-5938 (done): Keep main pushed: after each post-merge verify passes in fu…
+- Let builders fast-forward trunk through one sequencer
+- Bundle small tasks into one lane — near T-5717 (done): Drain small follow-ups in one batched haiku lane
+- Run all seven review lenses as turns of one session on a cached diff
+- Split authorship: an independent cold model writes the acceptance tests first
+- Move the full suite to the LAN box and drop the machine suite slot
+- Keep a warm per-subsystem builder session that takes consecutive lanes
+- Wild: run a cheap-builder tournament — near T-0684 (done): Milestone: Intelligence — Brainstorming and ideation
+- Wild: review hook and lib changes by differential replay of the real call logs
+- Wild: let the next builder on the same files review the previous diff
+- Make brief size a type: split at intake, not after failure
+- Let builders act through one script per turn
+- Write the acceptance tests with a separate actor before the builder starts
+- Review hook and guard changes as a golden-traffic behavior diff
+- Move verify and ship suites to the LAN box
+- Generate every child prompt's output format from its parser schema
+- Fork all review lenses from one cached diff prefix — near T-5683 (done): Per-lens reviewer pack: sampo audit prep gives each review …
+- Demote the hook bench and compile smoke from a train gate to a continuous monitor
+- Replace per-call hook processes with a resident guard daemon — near T-0676 (done): Milestone: Features — Performance and cost
+- Wild — Race cheap builders and let the verify command pick the winner
+- Wild — Plant bugs to measure reviewer recall — near T-0684 (done): Milestone: Intelligence — Brainstorming and ideation
+- Wild — Delete code that real runs never execute — near T-4344 (done): FIX: sampo doctor, sampo ship's record and the hook benchma…
+- Push every landed lane straight to GitHub main through one gate — near T-4087 (done): FIX: sampo ship refuses when a commit's cherry-pick onto ma…
+- Make land a `git push` to a local bare trunk with a pre-receive gate
+- Auto-split any plan whose brief exceeds 8k chars into chained lanes
+- Replace the suite-slot lock with one test-runner service
+- Cap concurrent builders at about cores/2 and let throughput prove it
+- Delete the builder report; derive CHANGELOG, TITLE, LESSON and LENSES from the diff — near T-3920 (done): A builder's CHANGELOG/TITLE/DOCS/LESSON/NUMBERS lines never…
+- Move all lane and task state into one SQLite file — near T-5791 (done): Live landing's behind verify stops silently: 133 merge reco…
+- Run the guard as a resident daemon behind a thin hook client
+- Add a net-negative lines ratchet at merge
+- wild — Make lane state a directory name — near T-5791 (done): Live landing's behind verify stops silently: 133 merge reco…
+- wild — Store merge conflicts as data (jj-style) instead of blocking the land
+- wild — Reduce a lane to a loop: a verify script, a token cap, and nothing else
+- wild — Add a `sampo wontdo` rejection list that deletes pipeline stages by evidence
+- Run hooks from a resident daemon, not a Python spawn per tool call
+- Certify trunk once and make the push a ref move
+- Fork tests from a preloaded interpreter
+- Weight CPU by distance to the push — near T-3441 (done): run.py --load N has no cap, so one --load 32 run (x3, 96 bu…
+- Fan out reviewers from one shared cached prefix
+- Split briefs over 8k chars into stacked lanes at plan time — near T-4223 (done): big tiers part D (T-4219): one turn and one report for a bi…
+- Give builders a multi-op transaction tool — near T-3921 (done): T-3867 part 1: sampo repeats --sequences mines multi-call r…
+- Share one byte-identical builder prefix and keep it warm — near T-1457 (done): fm tidy's ledger roll keeps a crash-damaged (NUL) line in t…
+- Shard the full suite across the LAN box
+- Abort lanes early on a trajectory classifier
+- Land lanes as commuting patches, not merged branches — near T-5806 (done): A live train whose merged batch adds a new repo-shape red s…
+- Put worktrees on copy-on-write snapshots with prebuilt bytecode
+- Kill the PR-shaped ship; let main follow the certified tip on a timer
+- Push the newest verified-green sha, not a fresh trunk HEAD — near T-3666 (done): Sampo ship pushes the newest commit the post-merge verify p…
+- Replace lock files and the suite slot with one resource broker with priority inheritance
+- Replay recorded model replies through every parser in CI — near T-2869 (done): Moonscale part 2: the funnel over candidates, cheapest firs…
+- Reconcile desired state with level-triggered controllers instead of stage-by-stage pushes
+- Run the pipeline state machines under deterministic simulation
+- Control concurrency with a congestion-control loop — near T-1158 (done): Add `fm contract --until HH:MM --usd N` so the drive, `fm r…
+- Give every stage a progress lease instead of a wall-clock cap
+- Route model calls through a backend health breaker with automatic fallback
+- Freeze feature lanes when a reliability SLO burns its error budget
+- Quorum-check the push decision with a second minimal implementation
+- Restore all lanes after a reboot from a supervisor, not a hand recovery
+- Keep a hot-standby read-only twin of the Board and ledgers for the user's phone
+- Sweep every sibling site of a fixed defect — near T-2504 (done): Proof before presentation: the sweep compares the site's an…
+- Generate prompt and parser from one schema — near T-4837 (done): T-3157 part 3: calling cards with a model step and cards ch…
+- Make every gate fail closed with a canary — near T-0821 (done): Round-1 review fixes (low): outward-tool gate fails closed,…
+- Alarm on the verdict-rate drop — near T-6028 (done): auditrun: reviewer replies with the verdict header twice ge…
+- Detect repeated pure work and memoize it by default
+- Lint locks and slots for priority inversion
+- Test tripwire for pinned inventories
+- Give the tool surface an observer-parity test
+- Tie each bug-class fix to a permanent class-wide regression
+- Ask "what would the user have to message next?" at lane accept — near T-2847 (done): Hook, guard, drive and Next-line messages print sampo spell…
+- Wild: an adversarial "second-author" lane that breaks every fix
+- Wild: run a replay museum of every user steer as a continuous exam
+- Wild: auto-diff the pack's own forecasts against reality
+- Wild: make the pipeline emit its own contradiction report
+- Prove every criterion red on base before a builder launches — near T-3844 (done): sampo task prove in a lane made by sampo lane new reports '…
+- Decompose plans to the 8k-char brief ceiling — near T-0692 (done): Milestone: Intelligence — Planning and decomposition (2)
+- Replay recorded hook traffic as a differential oracle
+- Probe the brief with a cold comprehension read before building — near T-3711 (done): Forward fix T-3603: ran_tests treats a class's old-format r…
+- Race two cheap builders and take the first all-green — near T-4279 (done): A map line over 2000 characters (doctor's self-docs rule) i…
+- Give builders an oracle line instead of the lead — near T-2732 (done): fm prove --steer and --bugs say the yes is the user's to gi…
+- Run the diff lenses on the plan as round 0 — near T-5972 (done): One review round: builders self-review with the reviewer's …
+- Gate builder tests by mutation-kill — near T-0679 (done): Milestone: Features — Resilience, state and simplicity
+- Share a frozen lane-kind prefix image across builders
+- Commit the report before the code (wild) — near T-5511 (done): PERF!: builders stop re-running the six repo-shape modules …
+- Quorum of blind test authors (wild)
+- Seed bugs to calibrate reviewers (wild)
+- Close already-true tasks at intake — near T-4705 (done): PERF: a hand close of a lane the train already merged and g…
+- Fold follow-ups into the unlanded parent lane — near T-5717 (done): Drain small follow-ups in one batched haiku lane
+- Review a train once, not each lane — near T-5968 (done): Live trains merge a lane before any review: once the pilot …
+- Dedupe reads with a per-session read ledger — near T-3026 (done): The live page steers sessions: per project drive on and off…
+- Split every builder into explore → edit with a context reset
+- Convoy small disjoint lanes through one builder session
+- Split any brief over 8k chars into a lane chain — near T-5683 (done): Per-lens reviewer pack: sampo audit prep gives each review …
+- Race the cheapest builders on small lanes (wild)
+- Replay the cheapest past lane as a trace (wild) — near T-2291 (done): History-based model router (Mission 8, #9): fm lane brief p…
+- Send off-path model work through the Batch API (wild)
+- Pay a bonus for net-negative diffs (wild)
+
+## Round 2
+- Gate main from a remote CI candidate branch
+- Close the direct-commit door — near T-6025 (done): big close review gate follow-up to T-5968: a child with no …
+- Select tests from a per-test coverage map — near T-0879 (done): Catch it earlier: the test only covered tracked, already-li…
+- Dark-launch hook and guard changes in shadow mode
+- Bounce conflicts to the author session and drop the cold resolver
+- Carve sealed packages with contract tests
+- Serve briefs lazily as a 1k kernel plus pull by section
+- Make the declared lane scope an OS write allowlist — near T-3256 (done): A builder's edit inside its own lane worktree counts for th…
+- Wild: race Approach A against B instead of the rival read — near T-2341 (done): A cold rival reads the request (Mission 5, #2): for an L pl…
+- Wild: shed unmet criteria into child lanes when the token stake runs out
+- Wild: regenerate-a-module probe — near T-3711 (done): Forward fix T-3603: ran_tests treats a class's old-format r…
+- Ship every pipeline change as a randomized experiment — near T-0712 (done): Frontier 12 — Self-improvement flywheel
+- Hold out 5% of lanes per stage to price each stage — near T-5984 (done): Trunk red: test_lane_land -k stale fails twice after the 15…
+- Run the orchestrator as a pinned release with a staging twin
+- Key test results by each test's observed file footprint
+- Remove Bash from builders and give them a typed lane SDK over MCP
+- Rebase conflicts by replaying the builder's structured edit log — near T-5868 (done): pilot resolvers hit a 'sensitive file' block on Edit of con…
+- Replace the self-reported "Choice NN%" with a calibrated prediction from history
+- Give reviewers a behavior delta instead of a diff — near T-5683 (done): Per-lens reviewer pack: sampo audit prep gives each review …
+- Share a fleet-wide, hash-addressed reading room
+- Dial the lead's effort per turn — near T-5973 (done): Targets for what the user had to steer on: push lag, lead c…
+- Wild: rebuild the pipeline as an incremental-computation graph
+- Wild: replace the rival read with cheap parallel trials of both interpretations
+- Wild: evolve the brief dialect by tournament
+- Ablate stages on 10% of lanes and sunset what catches nothing
+- Retry fresh instead of repairing in the old context
+- Make direct trunk commits impossible except through the gate
+- Return replies through a typed tool call and delete the text parsers
+- Derive docs from code and delete the docs-impact close gate — near T-4155 (done): FIX: sampo check and the docs gates misfire in other projec…
+- Pick ceremony from the touched paths, not the plan's words — near T-2017 (done): Hooks skip work a call doesn't need: plain() fast path, no …
+- Run the lifecycle as a Makefile of file targets
+- Reject pipeline changes that don't remove a stage when they tie
+- Replace the five pipelines' separate locks and caps with one job queue
+- Give the lead a task-file view and nothing else — near T-5685 (done): One short startup line for fm-* agents: the SessionStart an…
+- Land trivial lanes with no builder, brief or review — near T-5950 (done): sampo cost --per-lane: tokens per landed lane split lead, b…
+- Key test results by traced dependency closure, not tree hash
+- Certify the push by a rotating slice window, with predicted-fail ordering
+- Replace the wall-clock hook bench with an instruction-count bench — near T-4727 (done): CI failed on this branch: run 43730067915
+- Compose trains by graph-coloring touched-symbol sets
+- Evict stale tool results in cache-aligned blocks
+- Hedge stragglers at p90
+- Rank tests by fail-yield per CPU-second and demote the dead weight
+- Fix rounds run in a cold fixer, not a resumed builder — near T-2205 (done): fm genesis put's cold read doesn't converge on long tower f…
+- Serve every CLI verb from one resident daemon
+- Replace trains with a rolling candidate tree certified incrementally
+- Wild: build a pipeline wind tunnel
+- Wild: run lane worlds as RAM overlays
+- Wild: ping the cache so the lead's prefix stays warm
+- Run the pipeline from a pinned stable channel, apart from trunk
+- Soak control-plane changes in a shadow ring before they bind
+- Run a synthetic heartbeat lane through the whole pipeline every 15 minutes
+- Propagate an end-to-end deadline with each task and degrade by plan
+- Join every gate refusal to its eventual outcome and demote gates that cry wolf
+- Move advisory hooks off the tool-call path onto an async consumer
+- Hedge tail-latency children
+- Put a fleet-wide retry budget on every retry loop
+- Cache review verdicts by diff hash, lens and prompt version
+- Version every on-disk and child-protocol format with an N-1 read contract
+- Wild — Add an independent watchdog in a different language with no shared code
+- Wild — Drill a nightly restore of the whole pipeline onto the LAN box
+- Wild — Index incidents and have a reviewer ask "which past incident does this recreate?"
+- Wild — Run a monthly pipeline-removal drill
+- Which chore should the no-lead harness target first?
+- Is report reading the lead's most expensive chore? — near T-2424 (done): rival_split is read: a parked one-way door says whether the…
+- Submit verdicts through a tool call, not text — near T-3932 (done): sampo conductor send NAME "text": a message to one session …
+- Make every gate verdict tri-state, with no way to allow on unknown
+- Resolve every path through one canonical resolver — near T-0175 (done): Guard: writes through a variable are checked — known NAME=l…
+- Mine co-change contracts and block a land when one half moved alone
+- Generate pinned inventories from code, not by hand — near T-2774 (done): Rune's anticipation gaps are consumed, not dropped: the nex…
+- Count and surface every silent truncation — near T-2273 (done): Unproven rollup (Mission 7, #6): done tasks whose criteria …
+- Render each surface as a scene graph, with screenshots as a view
+- Track follow-up lineage as the real quality metric
+- Compile each fix diff into a defect-signature rule that runs tree-wide
+- Trigger a structural brainstorm when fixes stop moving a metric
+- Wild: Bounty hunt for sibling bugs
+- Wild: Score a steer predictor against what the user actually sent
+- Wild: Backtest an architecture change on last week's lane logs — near T-6011 (done): Lane pilot answers are lost: lanepilot prints {lanes:[…]} a…
+- Pre-stage the co-change closure as failing stubs
+- Fence the builder's write tool to the predicted scope
+- Retrieve the nearest landed sibling lane as the brief's exemplar
+- Let builders abstain in their first turns — near T-4816 (done): PERF: builders run tests in the foreground and never end a …
+- Stamp briefs with base hashes and re-render at launch
+- Land a verified-clean undo patch with every lane — near T-6006 (done): Test CPU per landed lane: meter it by origin (builder, land…
+- Run a cheat-implementation check on the acceptance criteria — near T-2321 (done): Long goals from Foreman's own history carry the task brief'…
+- Require assumptions as checkable predicates — near T-0677 (done): Milestone: Features — Planning, briefs and queue
+- Run a per-surface hostile corpus in builder tests — near T-1396 (done): Hostile skills and plugins can't get past the indexer: a 25…
+- Stress new tests at author time — near T-2341 (done): A cold rival reads the request (Mission 5, #2): for an L pl…
+- Measure scope-prediction divergence as the ambiguity score
+- Rebase and re-verify as the builder's last step — near T-3813 (done): A verify command's lint warnings (run.py names no test, -k …
+- Make one-shot the lane's only success state — near T-5791 (done): Live landing's behind verify stops silently: 133 merge reco…
+- Wild: let the first failing review round write the next lane's tests — near T-0821 (done): Round-1 review fixes (low): outward-tool gate fails closed,…
+- Reprice the ledger in dollars, not tokens — near T-2655 (done): The drive's end-of-run receipt adds yield per dollar (tasks…
+- Charge dead-lane tokens to landed lanes — near T-5950 (done): sampo cost --per-lane: tokens per landed lane split lead, b…
+- Alarm on tokens per diff line, not per lane — near T-5973 (done): Targets for what the user had to steer on: push lag, lead c…
+- Replace data-file lanes with a `sampo patch` verb
+- Add a repo oracle that answers builder lookups in 200 tokens
+- Cut quadratic context cost with stateless per-hunk edit workers
+- Set the lead's thinking effort by turn kind
+- Schedule lead wakes around the cache TTL
+- Enforce a prompt-weight ratchet on fresh sessions
+- Budget hook-injected context per lane — near T-2503 (done): Lean measures substance: code and test lines per module, ho…
+- Govern turn density in builders
+- Wild: Evict stale tool results at batch boundaries in headless children
+- Wild: Inline lane for diffs under 20 lines
+- Wild: Sleep-lane time-shifting to idle local models
+
+## Deepened: land
+- Make `git push` to a bare trunk the only accept
+- Run two refs: `trunk-hot` (merge instantly) and `trunk-cert` (certified)
+- Replace post-merge verify with certificates keyed by tree hash — near T-3176 (done): A gated merge benches the base tree once per base commit: t…
+- Ship continuously: fast-forward GitHub to the newest certified commit on a timer
+- Select tests by a symbol-level impact map instead of batch suites
+- Turn close gates into a committed lane manifest validated at push
+- Predict footprints at brief time and schedule lanes by graph colouring
+- Merge at function granularity with an AST merge driver (Python)
+- Replay yesterday's lanes through the new land in a shadow harness
+- Land the speculative merge queue: certify each lane on top of predicted trunk
+- Race three cheap conflict resolutions on the LAN box and let tests pick
+- Fire a lead digest from ref updates, not polling
+- Mint a "land receipt" git note that lets the next brief skip re-derivation
+
+## Deepened: scheduling
+- Replace the lock files, suite slot and ship hold with one distance-to-push broker
+- Credit one suite run to everyone with sha-keyed test results
+- Admit lanes by marginal throughput, with a congestion-control loop on the whole pipeline
+- Schedule by lane dependency graph and file-overlap clustering, not by arrival order
+- Make bundling a scheduler decision: convoy small disjoint tasks through one warm builder
+- Predict cost and lane risk at intake and route on it
+- Run an event-driven pilot instead of polling lead turns
+- Wild: Sleep-lane time-shifting with a deadline market
+- Wild: Speculative pre-builds on trunk-forecast
+- Wild: Lane that lands itself by default; the user's budget is a throttle dial
+- Replace "ship waits for the suite" with continuous incremental pushing
+- Give the broker a fairness and starvation audit so inversions are caught by test
+- Auto-retry and park by reason class with an exponential cool-off
+
+## Deepened: review
+- Make findings typed records, not prose — near T-3752 (done): Risk budget off switch, global or per project, typed by the…
+- Make findings carry patches and fix them with no builder turn — near T-6028 (done): auditrun: reviewer replies with the verdict header twice ge…
+- Turn every finding into a permanent pre-review check — near T-4388 (done): FEATURE: sampo code's pre-close look (T-4295) finds no gap …
+- Stream review at each criterion commit — near T-6025 (done): big close review gate follow-up to T-5968: a child with no …
+- Gate reviews with a content-addressed attestation
+- Route by risk tier and skip review where gates suffice — near T-0676 (done): Milestone: Features — Performance and cost
+- Replay history to calibrate any new reviewer — near T-2415 (done): Mission 3 spike, replay git history: run fm find (zero toke…
+- Require adversary findings to be failing tests — near T-2400 (done): Cold read: a line that honestly reports a requirement as un…
+- Plan round 0: lint criteria and split by review cost — near T-0691 (done): Milestone: Intelligence — Planning and decomposition (1)
+- Wild: land optimistically and review after the merge — near T-5968 (done): Live trains merge a lane before any review: once the pilot …
+- Wild: three cheap jurors vote, and only splits escalate
+
+## New ideas per lens
+- approaches: 22
+- bold bets: 25
+- simplicity: 24
+- performance: 26
+- reliability: 26
+- blind spots: 29
+- one-shot lanes (first-pass correctness by construction): 26
+- cost floor (tokens per landed lane, by factors): 25
+
+## Coverage (ideas per category)
+- scheduling 22
+- land 10
+- ship 7
+- review 7
+- planning 6
+- architecture 6
+- reliability 5
+- gates 5
+- hooks 4
+- measurement 4
+- quality 3
+- review cost 3
+- builder 3
+- simplicity 3
+- testing 3
+- observability 3
+- test quality 3
+- tokens 3
+- lead cost 3
+- test infra 2
+- builders 2
+- verification 2
+- intake 2
+- tests 2
+- state 2
+- contracts 2
+- liveness 2
+- governance 2
+- ambiguity 2
+- lead turns 2
+- builder shape 2
+- builder context 2
+- test cpu 2
+- first-pass 2
+- tail latency 2
+- control plane 2
+- brief quality 2
+- pipeline shape 2
+- metering 2
+- fixed overhead 2
+- decomposition 1
+- builder loop 1
+- assurance 1
+- pipeline 1
+- codebase 1
+- vcs 1
+- process 1
+- ship pipeline 1
+- test runner 1
+- one-shot rate 1
+- builder turns 1
+- prompt cache 1
+- test capacity 1
+- waste cutting 1
+- merge model 1
+- lane startup 1
+- ship cadence 1
+- resilience 1
+- safety 1
+- recovery 1
+- fix-class 1
+- dedup 1
+- test-coupling 1
+- tooling 1
+- immune-system 1
+- user-value 1
+- red-team 1
+- regression 1
+- meta 1
+- consistency 1
+- intent contract 1
+- execution 1
+- close gates 1
+- reviewers 1
+- lane graph 1
+- review shape 1
+- tool results 1
+- model tiering 1
+- learned procedures 1
+- pricing 1
+- codebase size 1
+- test cost 1
+- guard safety 1
+- isolation 1
+- lane budget 1
+- docs 1
+- plan gate 1
+- lead context 1
+- janitor path 1
+- ship latency 1
+- test suite 1
+- startup 1
+- simulation 1
+- i/o 1
+- cache 1
+- latency control 1
+- amplification 1
+- determinism 1
+- compatibility 1
+- n-version 1
+- disaster recovery 1
+- institutional memory 1
+- guard 1
+- land gate 1
+- ui 1
+- metrics 1
+- self-improvement 1
+- local models 1
+- unspoken needs 1
+- scope 1
+- waste 1
+- staleness 1
+- security / quality 1
+- conflicts 1
+- efficiency 1
+- lane-less fixes 1
+- turn count 1
+- context 1
+- ceremony 1
+- land/testing 1
+- merge 1
+- review schema 1
+- fix rounds 1
+- review-as-code 1
+- attestation 1
+- routing 1
+- calibration 1
+- adversary 1
+- plan review 1
+- optimistic merge 1
+- free review 1
+- behavior diff 1
+- jurors 1
+Thin (0-1 ideas): user value, performance, security, privacy, devices, agents, developer experience, docs, delight
+
+## Kill it fast (the quickest test that would show it isn't worth building)
+- Cap every brief at 8k chars by auto-splitting at intake — Histogram the last 100 brief sizes against lane pass/fail; if oversize briefs don't fail more or are under 5% of lanes, kill.
+- Push the green watermark, not the trunk — Count pushes in the last 50 where trunk HEAD was red but an earlier sha was green; if none, kill.
+- Let builders fast-forward trunk through one sequencer — Count land-time rebase or conflict retries per day; if under 1 per 10 lands, the lock isn't contended and this is dead.
+- Bundle small tasks into one lane — Compare fixed per-lane overhead (setup, gates, land) to median build time in the logs; if overhead is under 20%, bundling saves little.
+- Run all seven review lenses as turns of one session on a cached diff — Run one diff through both setups; if lens turns 2–7 mostly echo turn 1's findings or recall drops, kill.
+- Split authorship: an independent cold model writes the acceptance tests first — Have a cold model write tests from 10 past briefs; if they don't fail on the known-bad builds, or contradict the spec, kill.
+- Move the full suite to the LAN box and drop the machine suite slot — Time the suite on the LAN box including sync; if it's not at least 2x faster end to end, kill.
+- Keep a warm per-subsystem builder session that takes consecutive lanes — Measure the share of builder tokens and time spent on orientation reads; if under 15%, a warm session saves nothing.
+- Wild: run a cheap-builder tournament — Run the cheap builder once on the last 20 briefs; if pass rate × N attempts costs at least one strong builder, kill.
+- Wild: review hook and lib changes by differential replay of the real call logs — Check that the call logs exist and exercise the branches changed by the last 5 hook edits; if not, kill.
+- Wild: let the next builder on the same files review the previous diff — Count consecutive lanes that touch the same files; if under 20%, it rarely applies.
+- Make brief size a type: split at intake, not after failure — Same test as 1: oversize briefs must actually correlate with failure.
+- Let builders act through one script per turn — Replay 10 builder transcripts and count turns that were batchable sequential tool calls; if under 10%, kill.
+- Write the acceptance tests with a separate actor before the builder starts — Same test as 6, plus check whether builders just overfit the pre-written tests.
+- Review hook and guard changes as a golden-traffic behavior diff — Count hook or guard changes in the last 20 commits; if under 1 per week, a golden-traffic harness won't pay back.
+- Move verify and ship suites to the LAN box — Same test as 7, and check if verify and ship are CPU-bound rather than IO or network-bound.
+- Generate every child prompt's output format from its parser schema — Count parse failures in the last 200 child outputs; if under 1%, kill.
+- Fork all review lenses from one cached diff prefix — Check current cache-read share and diff share of lens input tokens; if the diff is under 20% or caching already hits, kill.
+- Demote the hook bench and compile smoke from a train gate to a continuous monitor — List gate failures in the last 90 days that were true positives; if any caught a real regression, don't demote.
+- Replace per-call hook processes with a resident guard daemon — Sum hook spawn time per lane; if under 2% of wall time, kill.
+- Wild — Race cheap builders and let the verify command pick the winner — Measure the verify command's false-pass rate on known-bad diffs; if it passes bad code, winner selection is noise and this is dead.
+- Wild — Plant bugs to measure reviewer recall — Hand-plant 10 bugs in a past diff; if current reviewers already catch 9 or more, there's nothing to measure.
+- Wild — Delete code that real runs never execute — Run coverage over one day of real runs; if uncovered code is under 5% or is just error paths, kill.
+- Push every landed lane straight to GitHub main through one gate — Count lands per day and the remote CI triggered per push; if each push fires paid CI or hits branch protection, kill.
+- Make land a `git push` to a local bare trunk with a pre-receive gate — Time the gate; if over about 60s, pre-receive just reinvents the serial lock with hung pushes.
+- Auto-split any plan whose brief exceeds 8k chars into chained lanes — Same test as 1.
+- Replace the suite-slot lock with one test-runner service — Measure suite-slot wait as a share of lane time; if p50 is under 5%, kill.
+- Cap concurrent builders at about cores/2 and let throughput prove it — Check CPU idle during builds; if builders are API-bound and CPU is mostly idle, a core cap changes nothing.
+- Delete the builder report; derive CHANGELOG, TITLE, LESSON and LENSES from the diff — Diff derived CHANGELOG, TITLE, LESSON and LENSES against builder reports on 10 lanes; if LESSON isn't derivable, kill.
+- Move all lane and task state into one SQLite file — Count state corruption or race incidents from file state in the last month; if zero and reads are fast, kill.
+- Run the guard as a resident daemon behind a thin hook client — Same test as 20.
+- Add a net-negative lines ratchet at merge — Retro-apply the ratchet to the last 50 merges; if it blocks over 30% of legitimate ones, or invites line-golfing, kill.
+- wild — Make lane state a directory name — List every attribute you store per lane; if more than state alone (owner, timestamps, retries), a directory name can't hold it.
+- wild — Store merge conflicts as data (jj-style) instead of blocking the land — Count merge conflicts per week; if under 1, and it forces a VCS swap, kill.
+- wild — Reduce a lane to a loop: a verify script, a token cap, and nothing else — Count real defects caught per pipeline stage over 90 days; if any stage a bare verify loop drops has catches, kill.
+- wild — Add a `sampo wontdo` rejection list that deletes pipeline stages by evidence — Tally catches per stage over 90 days; if every stage has caught something, there's nothing to delete.
+- Run hooks from a resident daemon, not a Python spawn per tool call — Same test as 20.
+- Certify trunk once and make the push a ref move — Count how often trunk moves between certify and push; if it's frequent, the certificate is stale and kill.
+- Fork tests from a preloaded interpreter — Run `python -X importtime` on the suite; if startup is under 10% of runtime, kill.
+- Weight CPU by distance to the push — Check how often load average exceeds core count during lanes; if rarely, weighting is moot.
+- Fan out reviewers from one shared cached prefix — Same test as 18.
+- Split briefs over 8k chars into stacked lanes at plan time — Same test as 1.
+- Give builders a multi-op transaction tool — Same test as 13, restricted to multi-file sequential edits.
+- Share one byte-identical builder prefix and keep it warm — Read cache_read token share from usage logs; if already over 80%, or the 5-minute TTL makes keepalive cost more than it saves, kill.
+- Shard the full suite across the LAN box — Check the test duration distribution; if one file is over 50% of runtime or the suite is under 2 minutes, sharding can't help.
+- Abort lanes early on a trajectory classifier — Compare failed and passed lanes' first-half trajectories on 50 lanes; if no simple feature separates them before late, kill.
+- Land lanes as commuting patches, not merged branches — Count conflicts, and how many semantic breaks a clean patch commute would miss; if conflicts are rare, kill.
+- Put worktrees on copy-on-write snapshots with prebuilt bytecode — Time worktree creation plus first test run; if under 3s of a lane, kill.
+- Kill the PR-shaped ship; let main follow the certified tip on a timer — Check whether anything consumes PRs (branch protection, required checks, reviews); if so, kill.
+- Push the newest verified-green sha, not a fresh trunk HEAD — Same test as 2.
+- Replace lock files and the suite slot with one resource broker with priority inheritance — Count priority inversions (high-priority lane stuck behind a low-priority lock holder) in the logs; if zero, kill.
+- Replay recorded model replies through every parser in CI — Check whether model replies are even retained; replay the last 500 through the parsers, and if all parse, the corpus has no value.
+- Reconcile desired state with level-triggered controllers instead of stage-by-stage pushes — Count lanes stuck from a lost transition or missed event; if zero in 90 days, kill.
+- Run the pipeline state machines under deterministic simulation — Count state-machine race bugs in 90 days; if under 3 and each reproduced from logs, kill.
+- Control concurrency with a congestion-control loop — Plot throughput against concurrency from logs; if there's no knee because API rate limits cap it, kill.
+- Give every stage a progress lease instead of a wall-clock cap — Count lanes killed by the wall-clock cap that were still progressing, plus hung lanes that ran to the cap; if under 2 per week, kill.
+- Route model calls through a backend health breaker with automatic fallback — Sum backend outage minutes over 30 days; if under 1% of time, kill.
+- Freeze feature lanes when a reliability SLO burns its error budget — Check whether a reliability SLO is defined and has ever burned budget; if not, kill.
+- Quorum-check the push decision with a second minimal implementation — Count wrong push decisions in history; if zero, or a second implementation shares the author's misreading of the spec, kill.
+- Restore all lanes after a reboot from a supervisor, not a hand recovery — Run `last reboot` for 90 days; if under 1 per quarter or hand recovery takes under 5 minutes, kill.

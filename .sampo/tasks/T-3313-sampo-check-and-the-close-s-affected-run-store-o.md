@@ -2,13 +2,14 @@
 id: T-3313
 type: FEATURE
 tier: M
-status: captured
+status: done
 priority: normal
 scope: []
 depends_on: []
 source: discovered
 created: 2026-11-06T04:11:42Z
-updated: 2026-11-06T04:11:42Z
+updated: 2026-11-30T03:08:38Z
+done_in: T-6638
 ---
 # Sampo check and the close's affected run store only ~400 characters of output, so the…
 ## Raw request
@@ -26,4 +27,6 @@ updated: 2026-11-06T04:11:42Z
 ## Verification evidence
 ## Log
 - 2026-11-06T04:11:42Z created
+- 2026-11-26T01:49:55Z batched into T-6638
+- 2026-11-30T03:08:38Z done in T-6638 (batch)
 ## Follow-ups captured

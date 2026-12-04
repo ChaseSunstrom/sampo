@@ -8,7 +8,8 @@ scope: []
 depends_on: []
 source: followup
 created: 2026-11-04T23:52:34Z
-updated: 2026-11-04T23:52:34Z
+updated: 2026-11-26T01:49:24Z
+batched_in: T-6597
 ---
 # The brainstorm procedure tries --model local when a local profile is up and says when it…
 ## Raw request
@@ -26,4 +27,5 @@ updated: 2026-11-04T23:52:34Z
 ## Verification evidence
 ## Log
 - 2026-11-04T23:52:34Z created
+- 2026-11-26T01:49:24Z batched into T-6597
 ## Follow-ups captured

@@ -2,14 +2,15 @@
 id: T-3158
 type: FEATURE
 tier: S
-status: captured
+status: done
 priority: normal
 scope: []
 depends_on: []
 source: steer
 created: 2026-11-05T06:04:06Z
-updated: 2026-11-05T06:04:06Z
+updated: 2026-11-30T14:39:44Z
 steer_method_rate: 0.218
+done_in: T-6614
 ---
 # Put the capability the user just discussed (the "that") into the custom model…
 ## Raw request
@@ -37,4 +38,6 @@ steer_method_rate: 0.218
 ## Verification evidence
 ## Log
 - 2026-11-05T06:04:06Z created
+- 2026-11-26T01:49:36Z batched into T-6614
+- 2026-11-30T14:39:44Z done in T-6614 (batch)
 ## Follow-ups captured

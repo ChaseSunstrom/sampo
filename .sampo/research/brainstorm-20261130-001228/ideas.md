@@ -1,0 +1,452 @@
+# Ideas by round (deduplicated titles; details in the lens files; "near T-…" names a finished task that shares most of an idea's words)
+Ideas: 267 distinct (the bullets under Round, Deepened and Cross-bred; the tallies below are counts, not ideas)
+
+## Round 1
+- Charge each lead turn to the lane it acted on — near T-6310 (done): Lead context per turn averaged 184k tokens in kith (26,522 …
+- Key close audits by tree hash, not commit time — near T-5823 (done): The land retries every hand-close leftover after every trai…
+- Sweep a whole class as one train of disjoint lanes — near T-5972 (done): One review round: builders self-review with the reviewer's …
+- Expire tool grants with the lane that asked for them — near T-2453 (done): Outside authors for tool-build, tool-find, tool-grant, proo…
+- Answer each finding item by item in fix rounds — near T-6194 (done): Pilot fix rounds never produce a reviewable commit tonight …
+- Stop reviews from timing out into exceptions; return partial verdicts
+- Answer scout questions by commit and reuse the answer — near T-0688 (done): Milestone: Intelligence — Judgment, taste and decisions
+- Show the top cost line on every receipt — near T-7146 (done): sampo cost --vs-native shows a reviewer share for 8 of 34 l…
+- Wild: Plant known-bad diffs in every review week and score each lens
+- Wild: Prefetch the lead's next reads in a side session — near T-4664 (done): Foresight part B (T-4185): confirmed predictions lead sampo…
+- Charge each lead reply only to the lane it served
+- Circuit-break a lane at 3x its class's median spend
+- Load tool schemas on first use, not on every call — near T-7730 (done): Pilot audits void a whole review on any denied tool call, s…
+- Drop stale thinking blocks from the lead's history — near T-7912 (done): Lead's whole-file leases outlive its focus and block runner…
+- Make context edits append-only so the cache prefix survives
+- Unload skill bodies once their use is done — near T-2298 (done): fm doctor's usage burn and unloaded skills checks reuse the…
+- Filter the skill listing to the lane kind's skills — near T-6310 (done): Lead context per turn averaged 184k tokens in kith (26,522 …
+- Set effort per role from measured first-pass value — near T-0662 (done): Panel design and roles (I096, value 3/5, effort M, risk low)
+- Serve big files as an outline first, with bodies on request
+- Publish the Write-confine table into the brief — near T-6189 (done): Confined builder sessions may write anywhere a scratch fold…
+- Coalesce lead wake-ups into batches of settled events
+- Measure which lead turns changed an outcome, then cut the rest
+- Wild: Draft the lead's next tool call with a small local model
+- Wild: Price every prompt change on recorded sessions before it ships — near T-1058 (done): Backtest any self-change on real history: fm backtest repla…
+- Wild: Put the lead to sleep between lanes and wake it from the state files
+- Shard a class brief into footprint-disjoint lanes
+- Canary one site, then fan out the class — near T-5900 (done): No stub or bad pid can make any Sampo kill site signal ever…
+- Dispatch a whole sweep in one lead turn
+- Run the whole-tree gates once per train, not once per lane — near T-5934 (done): Stacked live trains: train N+1 merges on train N's merged t…
+- Define a sweep as a predicate that must reach zero
+- Land a sweep as one train with an offender named on failure
+- Share a sweep rule card instead of a full brief per lane
+- Review the canary, then sample the fan-out — near T-0787 (done): Later from T-0760: Ship plugin workflows (/foreman:<name>) …
+- Write a one-line sweep receipt for the morning
+- Wild: Tide-sweeps that pick the class from the escape ledger
+- Wild: Infer a sweep rule from a canary diff and check it against labelled sites
+- Wild: Sweep a guard's spellings by generating its mutants
+- Kill the tool-less fixer's blindness: give every fix round a scratch test run
+- Make the builder run its own class sweep before it reports — near T-6303 (done): Pilot fix-round delta (lane_diff since..tip) includes trunk…
+- Turn each repeated refusal into a generated regression test — near T-2992 (done): NOW: a repeat-failure firewall, so Sampo and the models it …
+- Run whole-tree scanners in the lane, not after merge — near T-5536 (done): A hand close right after a merge train re-ran the whole aff…
+- Generate the hand lists from the code they mirror — near T-2774 (done): Rune's anticipation gaps are consumed, not dropped: the nex…
+- Enforce one verdict schema across builder, fixer and reviewer — near T-6043 (done): Typed reviewer replies: one schema {lens, verdict, findings…
+- Re-run a fix's own failing test before accepting the fix — near T-5817 (done): Builders run the cheap repo-shape scans before reporting; l…
+- Put the close-field drafter in front of the refusal — near T-6297 (done): Hand chores at reset 2026-11-25: (1) lane brief says 'fill …
+- Wild: Pair every builder with a shadow reviewer that attacks its tests first
+- Wild: Mutation-test the builder's own change before review — near T-6322 (done): The land's review hold passes a lane whose pilot asked for …
+- Wild: Give the one-shot rate a hard floor and a stop line
+- Wild: Let a builder ask one question mid-lane and get a grounded answer from trunk
+- Wild: Score every review lens by how often its finding survived to a later FIX
+- Hold each lane's land wait to a measured p90 and page the runner when it breaks — near T-7195 (done): Runner dies when a land holds the project lock past 5 s, an…
+- Land a finished lane in one transaction, skipping the close-refusal round trip
+- Run the trunk-red path check against the diff's import closure, not the path list — near T-6896 (done): Post-merge red on trunk after train 3: ShipNoWait patches t…
+- Land express when a lane's tree has already passed its gates on an identical base — near T-3526 (done): A close after a merge train skips its linked-tests run when…
+- Replace the hand list of whole-tree scanners with one generated set — near T-0682 (done): Milestone: Features — Verification and product checking
+- Pre-warm the lane start so the ready wait falls to a single load check
+- Stop the lane-close paperwork from running after the refusal — near T-7922 (done): Trunk red on 5 classes after a1054a89a5: test_ship.Ship, te…
+- Wild: Land a lane speculatively on a shadow trunk and promote it when the real trunk agrees
+- Wild: A stuck land becomes its own short-lived lane with a timeout and a rollback
+- Wild: Play the land queue as a live tide the user can read at a glance
+- Wild: Race two land strategies per train and keep the one that reaches trunk first
+- Generate the whole-tree scanner lists from the code instead of hand-keeping them — near T-4220 (done): big tiers part A (T-4219): XL, HUGE and GIANT accepted wher…
+- Merge the fixer into the builder with one tool set — near T-6169 (done): Detached Sampo loops re-exec when a merge changes their cod…
+- Replace the ship-to-main playbook with one `fm ship` command — near T-2955 (done): fm ship can't ship a branch that touched a file fm genesis …
+- Turn a class fix into one codemod plus one reviewed diff
+- Compute the write set once from the brief's footprint — near T-4906 (done): SECURITY: the Ward's interpreter check names Sampo writers …
+- Retire any close gate that never blocks a real defect
+- Turn lesson injection off by default — near T-3006 (done): Smith --reason state: a compact thought state carried betwe…
+- Build the lead's command list from the role table — near T-6310 (done): Lead context per turn averaged 184k tokens in kith (26,522 …
+- Mutation-prune the test suite — near T-0679 (done): Milestone: Features — Resilience, state and simplicity
+- Make user reverts into deny rules for the next round
+- Derive the lead's decisions from lane state and call a model only on unknowns
+- Turn LOW findings into codemods, not fix rounds — near T-6043 (done): Typed reviewer replies: one schema {lens, verdict, findings…
+- Sweep a whole class with one codemod, then send only the residue to lanes — near T-5972 (done): One review round: builders self-review with the reviewer's …
+- Require a machine-checkable behavior certificate with every patch
+- Review only what changed in behavior, using a differential oracle against trunk — near T-0682 (done): Milestone: Features — Verification and product checking
+- Schedule lanes by predicted file collision, not by queue order — near T-0677 (done): Milestone: Features — Planning, briefs and queue
+- Onboard any repo to a measured baseline in one hour
+- Optimize the builder brief like a compiler against replayed past tasks — near T-1058 (done): Backtest any self-change on real history: fm backtest repla…
+- Wild: Breed the bugs before they happen
+- Wild: Synthesize the fix from ten past fixes of the same class — near T-4986 (done): A train's bisection finds every culprit of a red gate in on…
+- Wild: Sell each lane a cost-and-risk quote before it starts
+- Wild: Keep a fleet-wide ledger of fixes that never regressed
+
+## Round 2
+- Diff headless and plugin runs on the same ask — near T-4662 (done): Foresight part A (T-4185): sampo ahead writes checked predi…
+- Give reviewers the raw test log, not the builder's summary
+- Show the quoted offending line on every cold-read FAIL — near T-8057 (done): FIX: the runner fills its free slots: plan fills show the r…
+- Show every live grant on the Board with its expiry and a revoke button
+- Tag every unattended decision with the steer rule it obeys
+- Explain a missing verb by mapping the sentence to its nearest session path — near T-6689 (done): Batch: Failure recall: a JSONDecodeError trace…; Guard bloc…
+- Start the builder from the brief's first draft and cancel on edit — near T-6358 (done): T-6158 review follow-ups: MultiEdit regions against the pos…
+- Print the one next command after install, based on what is on PATH — near T-4340 (done): FIX: after sampo focus T-ID ran in a .claude/worktrees lane…
+- Put a live proof on the site's first screen — near T-2088 (done): Genesis keeps the site live on its own: every fm genesis pu…
+- Wild: Race Claude and a rival agent on one brief in sealed worktrees
+- Wild: Put a live landing badge in the repo README
+- Wild: Print the morning grid as a card with a QR code
+- Gate every cost cut on cost per escape — near T-6310 (done): Lead context per turn averaged 184k tokens in kith (26,522 …
+- Cap what any tool returns to a lead turn — near T-5973 (done): Targets for what the user had to steer on: push lag, lead c…
+- Auto-correct refused lead commands inside the hook
+- Rotate the lead when re-read cost crosses break-even, not at compaction
+- Escalate models by failure class, not round count — near T-3484 (done): T-3483 part 1: sampo exam loop: each round runs the smith a…
+- Set a per-lane lead-turn budget from its class median — near T-6125 (done): The lead keeps a context budget. Lead cache reads, at 186k …
+- Write cards incrementally, keyed by source hash
+- Let the lead submit a checked script the runner executes as one turn
+- Wild: Price the lead's next turn before it happens
+- Wild: Let a queued lane inherit a warm prefix from a finished lane with the same footprint
+- Wild: Compile the lead's repeated turns into rules overnight
+- Quote a sweep before any lane starts — near T-7414 (done): Lane pilot refuses every lane whose task was closed in its …
+- Order a sweep's trains by import depth
+- Verify commuting lanes in parallel within a train
+- Set a sweep-wide spend envelope with pro-rata lane budgets
+- Scan for near-miss sites the rule skipped — near T-2964 (done): Fix the cold review of the shipped site (/tmp/claude-1000/-…
+- Key each site's outcome by content and rule hash — near T-2964 (done): Fix the cold review of the shipped site (/tmp/claude-1000/-…
+- Hot-patch a corrected rule into not-yet-started lanes — near T-0712 (done): Frontier 12 — Self-improvement flywheel
+- Run two rule versions as a tournament on sampled sites — near T-2964 (done): Fix the cold review of the shipped site (/tmp/claude-1000/-…
+- Blind-taste the swept diff against the user's own past fixes
+- Land a broad rename behind a one-release compatibility shim
+- Show the sweep as a single gallery of before and after cells
+- Lint each brief's Done-when into a runnable check before a lane starts — near T-7414 (done): Lane pilot refuses every lane whose task was closed in its …
+- Carry footprint-matched past escapes into the brief as named checks
+- Predict one-shot odds from brief features and split low-odds briefs before a builder runs
+- Count a review finding as blocking only when it ships a failing reproducer — near T-6296 (done): A pilot lens whose Read/Grep were denied reviews nothing ye…
+- Reproduce each green verdict in a fresh clone before landing
+- Snapshot the public surface a diff touches and refuse changes the brief didn't declare
+- Run three fix candidates in scratch trees and keep the one the finding's test accepts
+- Wild: Make the builder answer each lens's question list in its report before any lens is paid — near T-4495 (done): When testing or evaluating Sampo, cover every stage where a…
+- Wild: A second model writes the acceptance tests from the brief and never reads the implementation
+- Wild: Re-mutate landed code each week and file a task for each surviving mutant
+- Split a lane when it reaches its third changes_asked, not the next round after that
+- Show the one-shot rate per role and lane kind on the Board — near T-6029 (done): sampo shot --height H and --full: capture below the fold — …
+- Merge the four close gates into one pass that reports every failure at once — near T-3526 (done): A close after a merge train skips its linked-tests run when…
+- Auto-expire every blocked state that carries no reason id after 2 h
+- Give each gate a table of the lane kinds it applies to, so docs lanes skip code gates
+- Run gates as a pipe that stops at the first red and streams each verdict to the Board — near T-7756 (done): Every land stops: a red from the live gate's extra scans hi…
+- Let a lens drop out of re-review after it passes two rounds on an unchanged file set — near T-6322 (done): The land's review hold passes a lane whose pilot asked for …
+- Merge blocked and deferred open work into one parked state with a wake condition
+- Retire the speed gate on child processes and read timings from the lane's own timing record — near T-7015 (done): Accept speed gate: getattr(os, "O_NOFOLLOW", 0) is read as …
+- Reject a new steer whose check already exists, at `fm decide --check` time — near T-4188 (done): FEATURE!: the user's side of the state: a concerns ledger t…
+- Drop the plan gate and let the first lane's diff serve as the plan — near T-6686 (done): Batch: Sampo bench swe harness checks: (1) the…; SWE-bench …
+- Expire inbox asks unread for 14 days into a closed receipt
+- Mine the escape ledger into a shared edge corpus
+- Generate property tests from each brief's invariants
+- Skip paid reviews with a local reviewer model trained on past verdicts — near T-4662 (done): Foresight part A (T-4185): sampo ahead writes checked predi…
+- Send non-urgent review and research calls through async batch pricing
+- Review a semantic diff, not the raw patch
+- Generate the CHANGELOG entry from the brief and the landed diff — near T-6313 (done): sampo audit prep for a main-thread task diffs its start tre…
+- Expose verify and land as an MCP server any agent can call
+- Publish the lane contract as a versioned spec with a conformance suite
+- Wild: Break a review tie with a second vendor's model and the test run
+- Wild: Run a weekly harness bake-off per task class and set the default by result
+- Wild: Open a certified-lane intake that outside agents can submit to
+
+## Round 3
+- Record why every dropped user ask was dropped, and show it back — near T-2588 (done): fm doctor's reflex-prompts row says no prompts were recorde…
+- Give each unattended run a confession
+- Settle a red gate with a stake, not a blind rerun — near T-5934 (done): Stacked live trains: train N+1 merges on train N's merged t…
+- Write a builder's partial report to disk at each step — near T-6266 (done): Landscape: Users report Claude Code silent data loss (Write…
+- Adopt an empty grid cell as a standing lane with a weekly budget
+- Cache bench_hooks as a sampled median and widen only on regression
+- Cut subagent thinking carried into each new reply — near T-3856 (done): Lean context where the tokens go: cache reads are about 70%…
+- Write foreign-harness receipts in Claude's schema
+- Show each empty grid cell with its status and last try
+- Show the next lane's budget as a fuse on the Board
+- Preflight every paid review against its known skip conditions
+- Backfill spend from transcripts now, before the usage rows ship
+- Time lead wake-ups inside the prompt-cache window
+- Fail doctor when a role's fixed prefix exceeds its budget
+- Cap lead reply length by turn kind and reject padded replies
+- Stop thinking once a subagent's answer is checked — near T-4210 (done): FIX: sampo code dies when a local model spends its whole ou…
+- Charge the lead a rent on every context block it keeps — near T-6125 (done): The lead keeps a context budget. Lead cache reads, at 186k …
+- Plan tomorrow's lanes in an overnight batch — near T-8329 (done): Batch: T-6851 follow-up: runner planning pass …; The queue …
+- Fork the lead as copy-on-write context — near T-5681 (done): Lean fixer and resolver agent types (sampo:fm-fixer, sampo:…
+- Price each review round in reverted work — near T-8545 (done): 25 lanes are held for good: review fix rounds end with no c…
+- Cap a sweep at two review rounds in total — near T-7144 (done): Pilot fix-round cap resets on every re-exec: M lanes loop 5…
+- Review a sweep by file group, not by lane — near T-6331 (done): lane pilot --all reviews returned lanes one at a time from …
+- Share one verify cache across a sweep, keyed by base tree plus lane diff
+- Generate the docs and CHANGELOG sites from the rule — near T-3093 (done): Model bench, the visible half: a Models section on the site…
+- Close the sweep footprint over callers before any lane is cut
+- Give a sweep's residue to one fixer pass with a scratch test run
+- Ship each sweep's rule as a permanent lint
+- Land a sweep in halves and price the tail as a choice
+- Walk a sweep outward from the escapes
+- Prove each site in a sweep is necessary by reverting it alone
+- Dry-census a sweep rule across the user's other repos before the first lane
+- Freeze acceptance tests in fix rounds: add allowed, edit or delete refused
+- Fold a finding's class into one sweep after it recurs in three lanes
+- Fingerprint each finding across rounds — near T-5972 (done): One review round: builders self-review with the reviewer's …
+- Refuse fix hunks that no open finding cites
+- Escalate a fix loop at its first self-revert — near T-4118 (done): FEATURE!: detectors act and escalate instead of printing: e…
+- Agree each fix plan with the reviewer before any edit — near T-3291 (done): Moon C-000930: 'sampo kickoff ID' dry-runs a task's plan be…
+- Backtest each new test against the commit its escape landed in — near T-5939 (done): red_after_merge recoveries (commits already in HEAD) meet t…
+- Require a negative-space list in every builder report
+- Regenerate from the brief after a second changes-asked instead of patching
+- Commit each accepted finding separately — near T-6188 (done): The pilot's intent lens reads the raw request and criteria …
+- Scope audit freshness to the lane's import closure
+- Audit each builder commit as it lands — near T-6313 (done): sampo audit prep for a main-thread task diffs its start tre…
+- Cache gate verdicts by input hash so a rebase re-runs only what changed — near T-3195 (done): Tests never reuse or sign the self-change gate's base cache…
+- Fast slice before land, canary after — near T-6322 (done): The land's review hold passes a lane whose pilot asked for …
+- Stream verify per commit so verifying overlaps executing — near T-0695 (done): Milestone: Intelligence — Steps and execution craft
+- Land disjoint lanes beside the train, not behind it — near T-5088 (done): A guard or gate that raises on the live tree is answered by…
+- Show the close as a single pass that reports every failure at once — near T-6676 (done): Batch: Sampo ship has no staleness bound again…; UI work ca…
+- Fold the done step into land's transaction — near T-6200 (done): Kith session cost post-mortem: mine kith's whole session (2…
+- Rank the ready queue by how much waiting work each lane unblocks
+- Wake held spawns on the event that clears them — near T-2908 (done): Uplift part 1: Louhi's exam runs Smith on a local model (sa…
+- Wild: Pipeline each builder across its review — near T-2858 (done): Moons go wild: the cold reviewer scores each moonshot's wil…
+- Wild: Start a lane on its predicted ready time, cancelled on mismatch
+- Wild: Tide windows for trunk writes
+- Write close fields and audit as git trailers on the lane's commit — near T-6524 (done): The land writes its own close paperwork: a reused Haiku wri…
+- Replace the Write-confine table with the git pathspec the brief declares
+- Replace the cold Haiku tower read with a deterministic linter, calling a model only on hits
+- Generate coverage.md cells from the file tree and delete the hand-written rows — near T-2474 (done): fm genesis sweep applies the whole-run coverage bar to each…
+- Make a lesson compile to a test or be deleted
+- Merge findings and escapes into one defect record
+- Make a lane a branch plus one trailer, and delete the lane directory
+- Delete any module no run has entered in 60 days, with a restore receipt
+- Read the repo's README test fence as the gate list when no config exists
+- Let git rerere replay resolved conflicts in later lanes
+- Coalesce small disjoint lanes into one builder session
+- Route small asks to one plain session with the gates as hooks — near T-6689 (done): Batch: Failure recall: a JSONDecodeError trace…; Guard bloc…
+- Simulate the factory from the ledger before any policy ships
+- Bisect cost regressions across Sampo's own commits — near T-7903 (done): Trunk red on 2 classes outside T-7822's list (run on the ma…
+- Price each landed change by its survival on trunk at day 7 — near T-5984 (done): Trunk red: test_lane_land -k stale fails twice after the 15…
+- Make the builder delete before it adds
+- Degrade an S lane to the plain-session path when it blows its class hour budget
+- Wild: Ship sweep rules as editor and CI lint
+- Wild: Give each brief a decline verb with a regret score
+- Wild: Give each file a standing reviewer that has read its history — near T-3838 (done): Build the standing direction from everything the user has s…
+
+## Deepened: escapes
+- Mutate the gates: seed known defects and score every lens and test — near T-0683 (done): Milestone: Intelligence — Agent types and roles
+- Bisect a red post-merge train down to its one lane — near T-6896 (done): Post-merge red on trunk after train 3: ShipNoWait patches t…
+- Dream escapes with a tool-less child (wild) — near T-2341 (done): A cold rival reads the request (Mission 5, #2): for an L pl…
+- Auto-revert a train whose post-merge red outlives the shape wall — near T-3446 (done): The post-merge suite reverts a merge whose red classes are …
+- Score each review lens by the escapes it would have caught
+- Quarantine a file that escapes twice
+- Collapse the code paths behind the recent escapes
+- Run the gate suite in serial and pool mode in CI
+- Fuzz restart and execv in the middle of queued closes — near T-5873 (done): Land restarts drop their queued closes: since 07:00 one clo…
+- Generate guard spellings from the parser grammar
+- Ban tests whose only path to the behaviour is a mock
+- Run a standing adversary against trunk and pay per confirmed escape (wild)
+- Rewind trunk to each escape's parent and run today's gates there (wild)
+
+## Deepened: close audits
+- Re-attest audits when the tree hash is unchanged — near T-3593 (done): PERFORMANCE tests at the 10% target: run only the tests a c…
+- Carry audits across rebases and squashes by patch-id
+- Merkle-reuse audit verdicts per file — near T-6028 (done): auditrun: reviewer replies with the verdict header twice ge…
+- Put the audit inside the builder's loop as a tool
+- Return a fill-in patch instead of a refusal — near T-5890 (done): Planning an M task takes one call: sampo lane brief runs th…
+- Audit tiers by blast radius, with no agent for docs or config
+- Audit the merge result, not each lane, in the land train — near T-6480 (done): sampo run hands each finished lane to the lane pilot (revie…
+- Predict the close refusal before the audit runs — near T-3485 (done): T-3483 part 2: a class-to-scaffold registry: each louhi FAI…
+- Wild: Audit receipts travel with the commit
+- Wild: Adversarial auditor must break the claim — near T-0697 (done): Milestone: Intelligence — Verification reasoning
+- Wild: Replay every close audit when trunk goes red — near T-5912 (done): The land never spends its train time re-closing leftovers t…
+- Wild: Audit cost as a budget the lead can spend — near T-0697 (done): Milestone: Intelligence — Verification reasoning
+
+## Deepened: fix rounds
+- Generate docs and CHANGELOG fixes from the finding, not a model turn — near T-6188 (done): The pilot's intent lens reads the raw request and criteria …
+- Turn every edge finding into a failing test before the fix — near T-2297 (done): Sessions account for every fm find lead they were shown: fi…
+- Cluster findings by root cause and fix each cluster once
+- Stop a task after two fix rounds and write the residue as a filed task
+- Refuse fix diffs that touch files no finding names — near T-6313 (done): sampo audit prep for a main-thread task diffs its start tre…
+- Do not re-raise a finding whose file and hash are unchanged since it was answered
+- Cap the fix diff at a line budget and split anything larger into its own lane
+- Give each fixer a finding-class template so the model fills slots instead of planning
+- Demote a mechanical fix class to a cheap model once it has passed a set number of times — near T-6062 (done): Builder explore/edit split: a cheap explorer (Haiku or loca…
+- Run a cold reviewer against the fix alone, not the whole tree — near T-6676 (done): Batch: Sampo ship has no staleness bound again…; UI work ca…
+- Adversarial breaker writes a test to defeat each fix before it is accepted
+- Speculate fixes on the builder's tip and discard them when the builder's next commit covers the finding
+- Keep a library of accepted fix diffs and retrieve by finding signature
+
+## Cross-bred
+- Charge each lead turn to the lane it served, and show the top cost line on its receipt
+- Key close audits by tree hash, and answer each finding item by item in fix rounds
+- Make context edits append-only, and drop stale thinking blocks through the same path
+- Load tool schemas, skill bodies, and file outlines lazily, and unload each once its use ends
+- Sweep a class as a predicate that must reach zero, with a canary site and planted known-bad diffs (wild)
+
+## New ideas per lens
+- grid: 32
+- lead and agent economy: turns, tokens and cost per role (lead, builder, fixer, reviewer, scout, research, cards): 36
+- huge batch tasks: one brief sweeping a whole subsystem or class, built in parallel lanes, landed in one train within hours: 34
+- one-shot quality: fewer review rounds, fewer escapes, class-level fixes: 35
+- speed: hours from ready to on trunk: 24
+- simplicity: delete, merge and automate chores: 31
+- bold bets: 32
+
+## Coverage (ideas per category)
+- escapes 18
+- fix rounds 14
+- close audits 4
+- context size 4
+- land train 4
+- review cost 4
+- observability 4
+- close gates 4
+- cost 4
+- batch work 3
+- review quality 3
+- lead turns 3
+- speed 3
+- scheduling 3
+- cost attribution 2
+- cost control 2
+- lead economy 2
+- batch sweep 2
+- test generation 2
+- close paperwork 2
+- gates 2
+- lessons 2
+- review economy 2
+- learning 2
+- developer experience 2
+- docs 2
+- delight 2
+- lead context 2
+- review rounds 2
+- lane state 2
+- genesis grid 2
+- grants 1
+- pilot outcomes 1
+- scout cache 1
+- cost clarity 1
+- lead reads 1
+- cache hits 1
+- thinking budget 1
+- read cost 1
+- wasted turns 1
+- wake-ups 1
+- speculative turns 1
+- offline eval 1
+- session lifetime 1
+- verify pooling 1
+- done criteria 1
+- context cost 1
+- autonomous sweeps 1
+- codemod synthesis 1
+- one-shot quality 1
+- drift 1
+- contracts 1
+- rework 1
+- landing 1
+- close audit 1
+- close gate 1
+- post-merge red 1
+- lane start 1
+- cost-speed crossover 1
+- visibility 1
+- close fields 1
+- roles 1
+- shipping 1
+- guards 1
+- lead ergonomics 1
+- test speed 1
+- scope memory 1
+- quality gate 1
+- generality 1
+- prompt economy 1
+- escape prevention 1
+- class-level repair 1
+- planning 1
+- parity 1
+- review truth 1
+- approvals 1
+- agents 1
+- economy metrics 1
+- lead cost 1
+- cards 1
+- cost visibility 1
+- cache reuse 1
+- cost preflight 1
+- sequencing 1
+- train speed 1
+- coverage 1
+- reuse 1
+- sweep correction 1
+- rule selection 1
+- safe rollout 1
+- review surface 1
+- brief quality 1
+- escape memory 1
+- dispatch 1
+- review signal 1
+- landing integrity 1
+- contract safety 1
+- self-review 1
+- blind tests 1
+- retro-audit 1
+- backlog 1
+- standing rules 1
+- review input 1
+- interop 1
+- standards 1
+- routing 1
+- ecosystem 1
+- user asks 1
+- unattended trust 1
+- gate trust 1
+- builder reports 1
+- gate speed 1
+- subagent tokens 1
+- harness parity 1
+- spend visibility 1
+- paid waste 1
+- measurement 1
+- cache economy 1
+- prefix budget 1
+- output tokens 1
+- thinking spend 1
+- context economics 1
+- batch planning 1
+- forking 1
+- waste attribution 1
+- verify cost 1
+- docs sweep 1
+- footprint 1
+- class prevention 1
+- test integrity 1
+- class fixes 1
+- review convergence 1
+- fix scope 1
+- oscillation 1
+- fix planning 1
+- test bite 1
+- scope honesty 1
+- regeneration 1
+- revertibility 1
+- gate cache 1
+- whole-tree gates 1
+- verify 1
+- task state 1
+- builder throughput 1
+- ready wait 1
+- write guards 1
+- cold reads 1
+- coverage grid 1
+- defect ledger 1
+- dead code 1
+- onboarding 1
+- merges 1
+- safety 1
+- quality 1
+- distribution 1
+- intake 1
+- review 1
+Thin (0-1 ideas): user value, reliability, performance, security, privacy, devices, agents, simplicity

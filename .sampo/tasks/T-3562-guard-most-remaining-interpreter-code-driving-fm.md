@@ -8,7 +8,10 @@ scope: []
 depends_on: []
 source: discovered
 created: 2026-11-07T00:49:51Z
-updated: 2026-11-07T00:49:51Z
+updated: 2026-11-29T23:24:58Z
+inferred_deps: [T-3538]
+inferred_why: T-3538: named in its request
+batched_in: T-8271
 ---
 # Guard: most remaining interpreter-code-driving-fm refusals after T-3538 come from a…
 ## Raw request
@@ -26,4 +29,5 @@ updated: 2026-11-07T00:49:51Z
 ## Verification evidence
 ## Log
 - 2026-11-07T00:49:51Z created
+- 2026-11-29T23:24:58Z batched into T-8271
 ## Follow-ups captured

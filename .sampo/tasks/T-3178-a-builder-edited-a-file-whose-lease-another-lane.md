@@ -2,13 +2,14 @@
 id: T-3178
 type: FIX
 tier: S
-status: captured
+status: done
 priority: normal
 scope: []
 depends_on: []
 source: discovered
 created: 2026-11-05T08:08:42Z
-updated: 2026-11-05T08:08:42Z
+updated: 2026-12-02T02:52:56Z
+done_in: T-6620
 ---
 # A builder edited a file whose lease another lane held (T-3174 on cli.py::cmd_check, held…
 ## Raw request
@@ -26,4 +27,6 @@ updated: 2026-11-05T08:08:42Z
 ## Verification evidence
 ## Log
 - 2026-11-05T08:08:42Z created
+- 2026-11-26T01:49:41Z batched into T-6620
+- 2026-12-02T02:52:56Z done in T-6620 (batch)
 ## Follow-ups captured

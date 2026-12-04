@@ -8,8 +8,9 @@ scope: []
 depends_on: []
 source: steer
 created: 2026-11-04T06:15:37Z
-updated: 2026-11-04T06:15:37Z
+updated: 2026-12-02T22:30:09Z
 steer_method_rate: 0.218
+batched_in: T-6595
 ---
 # Run the continued genesis and moons implementation workstreams concurrently with the…
 ## Raw request
@@ -37,4 +38,6 @@ steer_method_rate: 0.218
 ## Verification evidence
 ## Log
 - 2026-11-04T06:15:37Z created
+- 2026-11-26T01:49:23Z batched into T-6595
+- 2026-12-02T22:30:09Z reported again on 2026-11-04T18:44:55Z (K-21C1A9, said 2x: parallel execution of genesis/moons work) while open; the work goes on
 ## Follow-ups captured

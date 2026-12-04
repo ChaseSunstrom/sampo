@@ -1,0 +1,32 @@
+---
+id: T-5461
+type: FEATURE
+tier: M
+status: captured
+priority: normal
+scope: []
+depends_on: []
+source: user
+created: 2026-11-21T20:47:15Z
+updated: 2026-11-26T01:51:26Z
+batched_in: T-6803
+---
+# The status line and band show the session's effort level (effort.level) and prompt cache…
+## Raw request
+> FEATURE: the status line and band show the session's effort level (effort.level) and prompt cache warm state and hit ratio (prompt_cache) from the status line input
+> CONTEXT: the user, 2026-11-21: "have sampo use all claude code features from the newer versions if it isn't already". Researched from the Claude Code changelog 2.1.271-2.1.330 and docs; grounded against plugin/ (hooks.json uses 16 events; onFailure, async, asyncRewake, omitClaudeMd, maxTurns, autoCompactWindow, effort, userConfig and engines are already used).
+## Interpretation
+## Assumptions (confidence)
+## Acceptance criteria
+## Non-goals
+## Approach (options → choice → why)
+## Risks and rollback
+## Execution prompt
+## Steps
+## Resume here
+## Docs impact
+## Verification evidence
+## Log
+- 2026-11-21T20:47:15Z created
+- 2026-11-26T01:51:26Z batched into T-6803
+## Follow-ups captured

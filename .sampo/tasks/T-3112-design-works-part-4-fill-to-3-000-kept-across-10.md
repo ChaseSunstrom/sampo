@@ -8,9 +8,10 @@ scope: []
 depends_on: []
 source: user
 created: 2026-11-05T03:08:04Z
-updated: 2026-11-06T03:52:32Z
+updated: 2026-11-26T01:49:32Z
 inferred_deps: [T-3104]
 inferred_why: T-3104: named in its request
+batched_in: T-6609
 ---
 # Design works part 4: fill to 3,000 kept across 10+ types over nights; local models learn SVG techniques as cards and join when their measured lift clears the bar (T-3104)
 ## Raw request
@@ -38,4 +39,7 @@ Reading 1 (chosen): the night grows works while kept works are under 3,000, with
 - 2026-11-05T03:08:34Z blocked: approved; waits for a builder slot (lanes free as the merge queue lands)
 - 2026-11-05T05:59:18Z steer: user 2026-11-05: 'I want opus to design the svg/art walk through cards and such, as it is the best model for UI and stuff, and you can use haiku for moon ideas and cards and whatever if the locals aren't cutting it' -> the design-works writer (drafts, revisions, pairwise rank) is Opus; local models join a type only after their measured lift clears the bar
 - 2026-11-06T03:52:32Z unblocked
+- 2026-11-18T19:51:05Z slice: T-4996 SVG technique cards
+- 2026-11-18T19:51:06Z slice: T-4997 local arm gate
+- 2026-11-26T01:49:32Z batched into T-6609
 ## Follow-ups captured

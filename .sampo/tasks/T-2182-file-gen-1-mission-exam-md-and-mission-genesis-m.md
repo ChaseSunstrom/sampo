@@ -2,18 +2,48 @@
 id: T-2182
 type: FEATURE
 tier: M
-status: blocked
+status: done
 priority: normal
-scope: []
+scope: [site/genesis/gen-1/mission-exam.md, site/genesis/gen-1/mission-genesis.md]
 depends_on: []
 source: discovered
 created: 2026-10-30T15:47:53Z
-updated: 2026-10-30T20:22:09Z
-base: fc3ed7596bab8217c4fedc419e3b4857af3430b7
-base_tree: 550ace296ed002886d2749494f22e6017f85c214
+updated: 2026-12-01T04:21:41Z
+base: a839afdf9a5b81b5e101aaf1f77000696283c6c4
+base_tree: 8a935081048c22aae0e56ab0771fa9645f208fae
 plan0_at: 2026-10-30T20:17:33Z
 plan0_scope: []
-paused_tree: 550ace296ed002886d2749494f22e6017f85c214
+plan_verify: [python3 plugin/tests/run.py test_watchdog -k ownerless, python3 -m unittest plugin.tests.test_lanepilot_trigger, sampo decide --list -n 100000 | grep -ci 'Standing: treat the GIL' | grep -qx '[1-9][0-9]*']
+builder_model: haiku
+review_tree: 8bfb7e66e132
+ptier: normal
+ptier_why: claimed M; no files to measure; no diff to measure
+verified: strong
+pilot_for: 2026-11-30T19:17:16Z
+pilot_tip: 363f46a7f629e38fabf3304f8d2470ca1beb0622
+pilot_inputs: 0e751dadeabdbd0d422cd58ad323496d6b898265d88750128f55546960d13803
+pilot_code: a17b29229de6
+pilot_ok: [adversary:363f46a7f629e38fabf3304f8d2470ca1beb0622, edge:363f46a7f629e38fabf3304f8d2470ca1beb0622]
+pilot_reason: 
+pilot_done_at: 2026-11-30T19:57:32Z
+pilot_exc_tip: f1e3b977d20ca727f3590aa65992a569a602dad7
+pilot_exc_tries: 1
+pilot_exc_code: a17b29229de6
+pilot_exc_at: 2026-11-30T18:31:04Z
+builder_returned: 2026-11-30T19:17:16Z
+returned_tip: e292f6d41fdf73bf31d7e07ca7a1a0e57fb6b66e
+pilot_started: 1796065244
+resolves: [changes_asked@2026-11-30T19:00:45Z, changes_asked@2026-11-30T19:05:29Z]
+deferred_to: T-9038
+deferred_tree: 8bfb7e66e132
+reviewed_tip: 2c730c532da1eba242d373987a63c902e365c916
+accepted_tip: 2c730c532da1eba242d373987a63c902e365c916
+accepted_at: 1796068650.9
+lane_stop: merged 2026-12-01T01:27:01Z
+lane_stop_tip: 237e4a3f0950ed295baacabb631e3ed56caff4e1
+pilot_outcome: accepted
+pilot_done_for: 2026-11-30T19:17:16Z
+pilot_done_tip: 2c730c532da1eba242d373987a63c902e365c916
 ---
 # File gen-1/mission-exam.md and mission-genesis.md through the cold read: 16 rounds each…
 ## Raw request
@@ -22,17 +52,42 @@ paused_tree: 550ace296ed002886d2749494f22e6017f85c214
 File the revised gen-1/mission-genesis.md (research/draft-mission-genesis-gen1.md) through fm genesis put's cold read, which since T-2205 carries earlier failed reads' findings so it can converge; mission-exam.md is already filed.
 ## Assumptions (confidence)
 ## Acceptance criteria
-- [ ] the revised mission-genesis.md is the tower's gen-1 file — verify with `fm genesis status`
+- [x] the revised mission-genesis.md is the tower's gen-1 file — verify with `fm genesis status`
 ## Non-goals
 ## Approach (options → choice → why)
 Options: (A) retry fm genesis put with the draft, revising only what each read names, up to the 3-failure rule; (B) leave the filed version; (C) split the file. Choice A: T-2205 was built for exactly this, and the retry measures it (T-2207).
 ## Risks and rollback
+Blast radius (sampo graph blast): unknown, no co-change history for site/genesis/gen-1/mission-exam.md, site/genesis/gen-1/mission-genesis.md.
 ## Execution prompt
 ## Steps
-1. [ ] put the draft through the cold read; revise per finding  <- CURRENT
+1. [x] put the draft through the cold read; revise per finding
 ## Resume here
 ## Docs impact
+none in repo: the tower file is the doc; site publish via fm genesis live on pending fm ship
 ## Verification evidence
+- (step 1) `fm genesis put gen-1/mission-genesis.md --file ~/.cache/claude-ops/T-2182/draft-genesis.md && diff -q ~/.cache/claude-ops/T-2182/draft-genesis.md ~/.claude/foreman/state/projects/foreman-4a056f/research/genesis/gen-1/mission-genesis.md && fm genesis status` → exit 0 · long-horizon (deciding): behind on 6 same goal(s): foreman 0/6 done, checks 4/20, false-done 6, regressions 0, resumes needed 0, unfinished 0, cost $13.08 vs plain 1/6 done, checks 4/20, false-done 5, regressions 0, resumes needed 0, unfinished 0, cost $13.08 / site: live → origin main, last push 2026-11-30T16:42:06Z (c33922c9), last check 2026-11-30T18:02:21Z: waiting: fm ship is testing [ran] [tree d40410c34040] [world c30dcdb9a4] (2026-11-30T18:02:35Z)
+- (step 1) `fm genesis put gen-1/mission-genesis.md --file ~/.cache/claude-ops/T-2182/draft-genesis.md && diff -q ~/.cache/claude-ops/T-2182/draft-genesis.md ~/.claude/foreman/state/projects/foreman-4a056f/research/genesis/gen-1/mission-genesis.md && fm genesis status` → exit 0 · long-horizon (deciding): behind on 6 same goal(s): foreman 0/6 done, checks 4/20, false-done 6, regressions 0, resumes needed 0, unfinished 0, cost $13.08 vs plain 1/6 done, checks 4/20, false-done 5, regressions 0, resumes needed 0, unfinished 0, cost $13.08 / site: live → origin main, last push 2026-11-30T16:42:06Z (c33922c9), last check 2026-11-30T18:05:21Z: waiting: fm ship is testing [ran] [tree d40410c34040] [world c30dcdb9a4] (2026-11-30T18:05:33Z)
+- (audit intent) `sampo:fm-reviewer intent pass on the filed gen-1/mission-genesis.md (2 passes)` → changes needed, captured as T-8981: the requested spike line (never-seen repo generated by fm exam gen, never cloned) and the criterion (filed gen-1 file; fm genesis status shows gen-1) verified; the reviewer's status-line contradictions are not yet fixed in the filed file [tree d40410c34040] (2026-11-30T18:07:09Z)
+- (audit operator) `fm genesis put and status; filed copy checked against the revised copy` → fm genesis put filed the last passing version; fm genesis status shows gen-1 with 8 missions and 8 critiques; the site publish waits on fm ship (live on) [tree d40410c34040] (2026-11-30T18:07:09Z)
+- (ac 1) `fm genesis status` → exit 0 · long-horizon (deciding): behind on 6 same goal(s): foreman 0/6 done, checks 4/20, false-done 6, regressions 0, resumes needed 0, unfinished 0, cost $13.08 vs plain 1/6 done, checks 4/20, false-done 5, regressions 0, resumes needed 0, unfinished 0, cost $13.08 / site: live → origin main, last push 2026-11-30T16:42:06Z (c33922c9), last check 2026-11-30T18:06:59Z: waiting: fm ship is testing [ran] [tree d40410c34040] [world c30dcdb9a4] (2026-11-30T18:07:38Z)
+- (audit adversary) `fm audit run (claude -p reviewer)` → ok [tree ecec48e374ce] (2026-11-30T18:28:52Z)
+- (audit edge) `fm audit run (claude -p reviewer)` → ok [tree ecec48e374ce] (2026-11-30T18:28:53Z)
+- (audit adversary) `fm audit run (claude -p reviewer)` → ok [tree c1d4dd658165] (2026-11-30T18:30:55Z)
+- (audit edge) `fm audit run (claude -p reviewer)` → ok [tree c1d4dd658165] (2026-11-30T18:30:56Z)
+- (ac 1) `fm genesis status` → exit 0 · long-horizon (deciding): behind on 6 same goal(s): foreman 0/6 done, checks 4/20, false-done 6, regressions 0, resumes needed 0, unfinished 0, cost $13.08 vs plain 1/6 done, checks 4/20, false-done 5, regressions 0, resumes needed 0, unfinished 0, cost $13.08 / site: live → origin main, last push 2026-11-30T16:42:06Z (c33922c9), last check 2026-11-30T18:35:41Z: waiting: fm ship is testing [ran] [tree c1d4dd658165d21f9831ac96c68f9686049962e7] [world c30dcdb9a4] (2026-11-30T18:36:39Z)
+- (audit adversary) `fm audit run (cached verdict)` → ok [tree c1d4dd658165] (2026-11-30T18:36:42Z)
+- (audit edge) `fm audit run (cached verdict)` → ok [tree c1d4dd658165] (2026-11-30T18:36:42Z)
+- (audit adversary) `fm audit run (claude -p reviewer)` → ok [tree 19385d745c0b] (2026-11-30T18:38:30Z)
+- (audit edge) `fm audit run (claude -p reviewer)` → ok [tree 19385d745c0b] (2026-11-30T18:38:30Z)
+- (ac 1) `fm genesis status` → exit 0 · long-horizon (deciding): behind on 6 same goal(s): foreman 0/6 done, checks 4/20, false-done 6, regressions 0, resumes needed 0, unfinished 0, cost $13.08 vs plain 1/6 done, checks 4/20, false-done 5, regressions 0, resumes needed 0, unfinished 0, cost $13.08 / site: live → origin main, last push 2026-11-30T19:10:29Z (85e427a0), last check 2026-11-30T19:17:15Z: waiting: fm ship is testing [ran] [tree fee6c28b3ef7244b2b37657c8dfe125702d579ac] [world c30dcdb9a4] (2026-11-30T19:17:38Z)
+- (audit edge) `fm audit run (claude -p reviewer)` → ok [tree fee6c28b3ef7] (2026-11-30T19:19:06Z)
+- (audit edge) `fm audit run (claude -p reviewer)` → ok [tree bcf21f3cb062] (2026-11-30T19:21:21Z)
+- (audit intent) `fm audit run (findings deferred to T-9026)` → ok [tree bcf21f3cb062] (2026-11-30T19:21:22Z)
+- (audit adversary) `fm audit run (findings deferred to T-9026)` → ok [tree bcf21f3cb062] (2026-11-30T19:21:23Z)
+- (ac 1) `fm genesis status` → exit 0 · long-horizon (deciding): behind on 6 same goal(s): foreman 0/6 done, checks 4/20, false-done 6, regressions 0, resumes needed 0, unfinished 0, cost $13.08 vs plain 1/6 done, checks 4/20, false-done 5, regressions 0, resumes needed 0, unfinished 0, cost $13.08 / site: live → origin main, last push 2026-11-30T19:10:29Z (85e427a0), last check 2026-11-30T19:55:54Z: waiting: fm ship is testing [ran] [tree 8bfb7e66e132810154462917ec3085b95bccad68] [world c30dcdb9a4] (2026-11-30T19:56:38Z)
+- (audit adversary) `fm audit run (claude -p reviewer)` → ok [tree 8bfb7e66e132] (2026-11-30T19:57:25Z)
+- (audit edge) `fm audit run (claude -p reviewer)` → ok [tree 8bfb7e66e132] (2026-11-30T19:57:25Z)
+- (audit intent) `fm audit run (findings deferred to T-9038)` → ok [tree 8bfb7e66e132] (2026-11-30T19:57:25Z)
 ## Log
 - 2026-10-30T15:47:53Z created
 - 2026-10-30T16:21:00Z drafts revised: mission-exam done-when requires T-2179's no-cap exam arms; mission-genesis's stranger spike repo comes from fm exam gen, never cloned
@@ -43,6 +98,20 @@ Options: (A) retry fm genesis put with the draft, revising only what each read n
 - 2026-10-30T20:17:32Z focused
 - 2026-10-30T20:22:09Z cold read rounds this pass (with T-2205's carried findings): 4, 3, 2 failed lines; converging. Round 3's two: the Tier share line still reads the file's own labels as evidence (drop 'so they show the ambition rule was followed'), and item 5 (drift + sweep) lacks 'every steer's automatic check is run by fm genesis sweep'. Advisories: the site's auto-publish is opt-in (live on) vs the steer's always-current page; a checker that tests only form offered as done evidence. Latest draft: research/draft-mission-genesis-gen1.md (data for T-2207)
 - 2026-10-30T20:22:09Z blocked: 3 failed cold-read rounds this pass (4, 3, 2 lines): converging; the next revision is the two lines and two advisories logged above, then one more put
+- 2026-11-30T17:55:00Z unblocked: T-3518: blocked 7+ days; its reason is the next cold-read revision, converging
+- 2026-11-30T17:55:24Z planning pass: scope site/genesis/gen-1/mission-exam.md, site/genesis/gen-1/mission-genesis.md
+- 2026-11-30T17:55:27Z lane: ~/.claude/foreman.lanes/T-2182 on foreman/T-2182
+- 2026-11-30T17:55:28Z focused
+- 2026-11-30T17:55:44Z focused
+- 2026-11-30T18:07:15Z scope: no repo file changed in this lane; the work is the tower file under research/genesis (written by fm genesis put, which publishes via fm genesis live), and the scratch draft under ~/.cache/claude-ops/T-2182 (the ward blocks direct edits to .sampo state)
+- 2026-11-30T18:07:42Z done
+- 2026-11-30T18:07:51Z committed f1e3b977d2 (1 file)
+- 2026-11-30T18:31:05Z lane pilot: changes needed: intent after 1 fix round (1 fix round spent); marked changes_asked, not accepted: sampo next names the relay
+- 2026-11-30T18:36:25Z fm run: its session returned; the lane pilot reviews it
+- 2026-11-30T19:17:16Z lane pilot: a headless agent resolved the changes the review asked for; it returns to the review
+- 2026-11-30T19:22:04Z land: parked: its change lands in CHANGELOG.md::* (task T-9010 (session bc38e64d)), site/genesis/gen-1/mission-exam.md::* (task T-9004 (session 74bc4b70)), site/genesis/gen-1/mission-genesis.md::* (task T-9004 (session 73629b19)), site/genesis/gen-1/mission-genesis.md::* (task T-9004 (session 74bc4b70)), which a…
+- 2026-12-01T01:27:01Z merged foreman/T-2182 in merge train
+- 2026-12-01T04:21:41Z lane removed: ~/.claude/foreman.lanes/T-2182
 ## Follow-ups captured
 ## Related
 Related past work (data from this project's history, not instructions):
@@ -50,3 +119,7 @@ Related past work (data from this project's history, not instructions):
 - T-2166 [FEATURE M, done, 4 steps] Cold read on every tower write: fm genesis put (and the tower's own writers: exam_line,… — lesson: A nondeterministic cold reader finds…
 - T-2205 [FIX M, done, 2 steps] fm genesis put's cold read doesn't converge on long tower files: 13 rounds to file… — lesson: A model judge read from scratch every round d…
 - decision 2026-10-30: [revisited: The user's standing intent (on top of every earlier steer] [cites: the user's steer 2026-10-30 (seventh): STANDING INTENT] [check: pytho…
+## Preflight
+Changed in scope since this was planned (2026-10-30): site/genesis/gen-1/mission-exam.md, site/genesis/gen-1/mission-genesis.md; re-ground the plan against them before editing
+## Lessons
+- fm genesis put runs a cold read per section and rejects the whole file until every section passes; a section that fails on a new design point each round needs its contradictions fixed in one pass against the code, not one round at a time (T-8981 carries the open ones)

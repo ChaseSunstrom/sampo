@@ -8,8 +8,9 @@ scope: []
 depends_on: []
 source: steer
 created: 2026-11-05T13:21:54Z
-updated: 2026-11-05T13:21:54Z
+updated: 2026-11-26T01:49:44Z
 steer_method_rate: 0.218
+batched_in: T-6624
 ---
 # Merge every pending branch and pull request in the current work, without asking for…
 ## Raw request
@@ -39,4 +40,5 @@ steer_method_rate: 0.218
 ## Verification evidence
 ## Log
 - 2026-11-05T13:21:54Z created
+- 2026-11-26T01:49:44Z batched into T-6624
 ## Follow-ups captured

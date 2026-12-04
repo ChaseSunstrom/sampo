@@ -8,7 +8,8 @@ scope: []
 depends_on: []
 source: discovered
 created: 2026-11-06T08:45:32Z
-updated: 2026-11-06T08:45:32Z
+updated: 2026-11-26T01:50:01Z
+batched_in: T-6646
 ---
 # The user's rule no longer holds: Never interrupt the user mid-run: no AskUserQuestion and no fm ask permission p…
 ## Raw request
@@ -26,4 +27,5 @@ updated: 2026-11-06T08:45:32Z
 ## Verification evidence
 ## Log
 - 2026-11-06T08:45:32Z created
+- 2026-11-26T01:50:01Z batched into T-6646
 ## Follow-ups captured

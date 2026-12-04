@@ -8,8 +8,9 @@ scope: []
 depends_on: []
 source: steer
 created: 2026-11-04T19:32:11Z
-updated: 2026-11-04T19:32:11Z
+updated: 2026-11-26T01:49:24Z
 steer_method_rate: 0.218
+batched_in: T-6598
 ---
 # **Goal:** Every worker agent Sampo runs ("them") should deliver work at the level of the…
 ## Raw request
@@ -39,4 +40,5 @@ steer_method_rate: 0.218
 ## Verification evidence
 ## Log
 - 2026-11-04T19:32:11Z created
+- 2026-11-26T01:49:24Z batched into T-6598
 ## Follow-ups captured

@@ -2,22 +2,22 @@
 id: T-3514
 type: FEATURE
 tier: S
-status: active
+status: done
 priority: normal
 scope: []
 depends_on: []
 source: discovered
 created: 2026-11-06T19:11:44Z
-updated: 2026-11-06T19:20:43Z
-lane: ~/.claude/foreman.lanes/T-3514
-lane_branch: foreman/T-3514
-base: 8b61cb1082cf8cdc9efee5ee9ef7869d024fc263
-base_tree: cc5fffae3f8171d193ad5413161d55c2c5e43df5
+updated: 2026-11-19T15:31:35Z
+base: b3a6f450dbaf518f159e30396e09f61330310d82
+base_tree: 0200ff70c8ef605015f89f1ee5e4dece548ea0ba
 predict_minutes: 2
 predict_attempts: 1
 plan0_at: 2026-11-06T19:13:43Z
 plan0_scope: []
-group: moons grow throughput
+lane_stop: merged 2026-11-18T10:02:07Z
+verified: strong
+lane_verified: 8649b1492e462159d05dd984a0880b8a6d55fab4
 ---
 # Sampo moons grow --keep shows its rate and ETA: 1,041 to 1,369 kept in 9.5 h (about 34…
 ## Raw request
@@ -25,18 +25,29 @@ group: moons grow throughput
 ## Interpretation
 ## Assumptions (confidence)
 ## Acceptance criteria
-- [ ] sampo moons grow --keep prints its kept-per-hour rate, the ETA to the target and the filter that drops the most candidates — verify with `python3 plugin/tests/run.py test_moons_scale`
+- [x] sampo moons grow --keep prints its kept-per-hour rate, the ETA to the target and the filter that drops the most candidates — verify with `python3 plugin/tests/run.py test_moons_scale`
 ## Non-goals
 ## Approach (options → choice → why)
 ## Risks and rollback
 ## Execution prompt
 ## Steps
-1. [ ] rate, ETA and top filter in grow's progress, test-first  <- CURRENT
+1. [x] rate, ETA and top filter in grow's progress, test-first
 ## Resume here
 ## Docs impact
+none: the diff changed only moonscale.py and its test.
 ## Verification evidence
 - (step 1) `nice -n 10 python3 plugin/tests/run.py test_moons_scale` → ✗ exit 1 · Ran 119 tests in 120.3s (20 jobs, 16 at a time; slowest: Cli 3s, KeepGrow 3s, Wilder 3s) / FAILED (1 classes: test_moons_scale.KeepGrow) [ran] [tree 182153054ebf] [world 2f1906870a] (2026-11-06T19:16:19Z)
 - (step 1) `nice -n 10 python3 plugin/tests/run.py test_moons_scale` → ✗ exit 1 · Ran 119 tests in 65.9s (20 jobs, 16 at a time; slowest: Yield 3s, KeepGrow 3s, Wilder 3s) / FAILED (1 classes: test_moons_scale.Pace) [ran] [tree bd7a7400ba08] [world 2f1906870a] (2026-11-06T19:20:43Z)
+- (audit intent) `reviewer read moonscale keep_pace and the tests` → kept/h, ETA and the worst stage per round in grow_line [tree 4a34b58c477b] (2026-11-18T04:04:54Z)
+- (audit adversary) `reviewer grepped every keep_pace and .pace( caller` → no stale caller; trunk's pace intact [tree 4a34b58c477b] (2026-11-18T04:04:54Z)
+- (audit maintainer) `reviewer read the remerge diff` → the six Pace test lines back to ms.pace [tree 4a34b58c477b] (2026-11-18T04:04:55Z)
+- `sampo check --affected (affected tests only): python3 plugin/tests/run.py test_accept_batch test_accept_check test_accept_harness test_accept_shape test_affected_hubs test_affected_rules test_affected_subprocess test_affected_symbols test_agents test_ahead test_ambient test_anergy test_approve_reads test_audit test_audit_run test_autonomy_user test_away test_backlog test_backtest test_bash_touch test_batch test_batch_edit test_bench test_bench_family test_bench_hooks test_bench_swe test_bench_tbench test_bench_under test_big_plan test_big_run test_big_tiers test_big_turn test_bisect_hunks test_blocked_review test_board test_board_export test_board_hooks test_board_posture test_board_surfaces test_board_verbs test_bookkeeping test_brainstorm_skill test_breakage_probe test_breaker test_brief_refusal_whole test_budget test_builder test_builder_mark test_builder_wide_check test_burden_sources test_bus test_callcards test_cards_at_prompt test_cargo_disk test_cargo_lanes test_check_paths test_ci_annotations test_ci_matrix test_ci_shards test_ci_watch test_claims test_claims_remote test_claude test_clean_helpers test_cli test_cli_ergonomics test_cli_speed test_clock_windows test_cloned_config test_close_affected test_close_affected_narrow test_close_fields_tail test_close_fields_why test_close_gates test_close_one_view test_close_own_change test_close_reuse_row test_close_step_times test_cockpit test_code test_code_bench test_code_bytecode test_code_carry test_code_close_scaffold test_code_envelope test_code_fakes test_code_gate test_code_hardening test_code_loop_break test_code_plan_scaffold test_code_planner test_code_reason test_code_restart test_code_retry test_code_skills test_code_truncation test_code_tui test_code_window test_code_worker test_code_write_hygiene test_cognition test_compact test_concerns test_concerns_hold test_concerns_order test_concerns_repeat test_conflict_history test_context_tax test_contract test_control_room test_core test_cost test_cost_forecast test_cost_sources test_cpu test_cpu_cap_count test_crash_hygiene test_critique test_ctx_variant test_debug test_defect_classes test_deliberation test_demo test_deps test_design_diverge test_design_gates test_design_lint test_design_sprint test_design_surfaces test_design_tokens test_design_works test_desk test_diagnosis test_diff_gates test_dirty_at_focus test_discovered_fold test_disk_pressure test_docexamples test_docs test_docsdrift test_doctor test_doctor_fix test_doctrace test_draft test_drift_fleet test_drill test_drive_during_train test_drive_job_table test_drive_plan_left test_drive_queued_finish test_drive_side test_drive_wait test_drive_wait_queue test_drive_wait_requeue test_economics test_ecosystem test_edit_cards test_editverdict test_evidence_quality test_evidence_tail test_evolve test_exam test_exam_gap test_exam_kinds test_exam_limit test_exam_smith_findings test_exam_taxonomy test_exam_think test_execution test_exit_next test_export test_extras test_fast_equiv test_file_map_close test_find test_finish_cheap_first test_finish_proved test_finish_refusal_round test_finish_reuse test_finish_self_docs test_finished_lanes_batch test_firewall test_first_note test_firstrun test_firstrun_shell test_fixes test_flake_forecast test_flake_rates test_flow test_flywheel test_fmpy test_fmshot test_focus_keeps_base test_focus_lock test_followups test_foresight test_foresight_drop_field test_friction test_funcreview test_gate_friction test_gatemap test_genesis test_goal test_gpu_turn test_graph test_guard test_guard_cases test_guard_cpu test_guard_debris test_guard_diff test_guard_evasions test_guard_exec_vectors test_guard_git test_guard_hardening test_guard_interp_leftovers test_guard_latency test_guard_mine test_guard_overrefusal test_guard_pipes test_guard_read_modes test_guard_sampo test_guard_script_scale test_guard_state_key test_guard_try test_guard_verb test_guard_writer_index test_hand_close_covered test_handoff test_headroom test_help test_helpers_env test_hooks test_host_strain test_hotfn test_hunks test_id_blocks test_ideas test_ideation test_inbox_more test_inbox_spec test_incident test_install test_instruments test_integrations test_integrity test_intent test_jeff_export test_judge_home test_judgment test_kalevala test_kalevala_fleet test_kalevala_live test_knowledge test_lake test_land_empty_lane test_land_merged test_land_refused_active test_land_ship test_landed_view_siblings test_lane_accept_audit test_lane_behaviour_lock test_lane_bytecode test_lane_cargo_target test_lane_guard_agent test_lane_land test_lane_overlap test_lane_stale_lock test_lane_stall test_lane_train test_lane_twins test_lanes test_learning test_learning2 test_ledger_chain test_ledger_index test_ledger_kinds test_ledger_kinds_guard test_left_out test_leftover_procs test_lib_hostile test_lib_source_kill test_library test_live test_live_page test_long test_looks_gallery test_loop test_louhi_loop test_louhi_models test_macos_portable test_macros test_mandate test_map test_map_room test_marks test_mcp test_memory test_metacog test_migrate test_mint test_misses_why test_mission test_model_probe test_models test_models_systemone test_modmutate test_moons_scale test_moonshot test_moonshot_bench test_motion_score test_motion_verify test_movemod test_never_ran test_nice_runs test_night test_nongoal_carry test_not_verified test_notify_delivery test_nudges test_objections test_office test_onwrite test_oracle test_orchestration test_outbound test_outcome_probes test_outcomes test_outline_first test_outside test_page test_panels test_panic test_parallel test_pass1 test_pass4 test_pass5 test_pause_both test_pause_owner test_paused test_perf_bench test_perf_cost test_perf_measure_first test_perf_scenario_step test_piped_gate_hint test_plan_clock test_plan_field_fallback test_plan_gate_reads test_plan_multiline_verify test_planhistory test_planning test_playbook_check test_playbook_draft test_playbook_evals test_playbook_machinery test_playbook_route test_playbook_use test_plugin_parity test_plugins test_pm_cover_once test_portability test_pr_train test_private_terms test_profile test_profile_autonomy test_progress test_projects test_prompt_lock test_proof test_proof_red_on_unfixed test_prove test_prove_lane test_prove_steer test_proxy test_question_answers test_queue_preview test_quiet test_race test_racemetrics test_rank test_raster test_readme test_readme_diagrams test_readme_figures test_reaper test_reasoning test_recall test_receipt_yield test_receipts test_recordings test_recover test_redefinitions test_regen test_regen_deferred test_relate test_release test_release_py test_reliability_tools test_rename_aliases test_rename_cli test_rename_env test_rename_scan test_repeats test_replan test_replay test_repro test_request test_research test_research_rigor test_resilience test_retired_models test_reviewer_findings test_rewind test_risk test_risk_collisions test_robustness test_roles test_round_f test_round_g test_round_i test_rules_headroom test_run test_run_bounded_closes test_run_cache test_run_cpu test_run_join test_run_lend test_run_orphan test_run_record test_run_sigterm test_run_small_slot test_run_wait_wall test_runner_lint test_runtime test_safety test_safety_gate test_sampo_design test_sampo_spelling test_sandbox test_scaffold test_scene test_scene_verify test_scope_own_change test_scout test_scratch_root test_second test_secrets test_self_aware test_self_match_wait test_selfcheck test_selfgate test_serve test_served_context test_session test_session_care test_session_files test_session_fixes test_settings test_settings_extras test_settings_power test_settings_room test_settings_safety test_settings_scopes test_settings_serve test_setup test_shade test_shape test_ship test_ship_next test_ship_refusal_names test_ship_waits_for_ship test_shot test_showpieces test_site test_site_build test_site_gallery test_site_hero test_site_landing test_site_sampo test_site_sections test_site_shell test_skillroute test_slot_own_share test_slot_priority test_slot_small_wait test_slots test_small_cards test_smith_adversary test_smith_budget test_smith_cards test_smith_carry test_smith_commit_scope test_smith_early_done test_smith_fit test_smith_focus_refusal test_smith_keep_flaky test_smith_keep_passing test_smith_keep_split test_smith_lib test_smith_look test_smith_parse test_smith_record test_smith_repair test_smith_small test_smith_speed_up_plan test_smith_survey test_smith_think test_smith_time_restore test_smith_tool_detour test_smith_unprovable test_smith_unproven test_smith_verify test_smoke test_smoke_profiles test_snapshots test_spar test_spec_docs_inline test_spec_suite test_speed test_speed_promises test_split test_splits test_stack test_stale test_stale_git_lock test_state_volatile test_statusline_ui test_steer test_steer_compile test_steer_two_questions test_steering test_steermeter test_stories test_subdir_matrix test_suite_hygiene test_supply_delta test_suspects test_sync test_task_bulk test_task_ergonomics test_task_verbs_in_lane test_taste test_taste_ledger test_taste_more test_tidy test_tmp_shared_runs test_todo test_tombstones test_tool_injection test_tool_loop test_tool_proof test_tool_queue test_tool_taint test_traces test_train test_train_base_recheck test_train_beside_focus test_train_cut_gate test_train_flaky test_train_flaky_narrow test_train_machine_first test_train_ship_order test_train_trunk_moved test_train_worktree_gone test_trials test_triggers test_trust test_turn_began test_ui test_ui_cache test_ui_replay test_ui_signals test_unattended test_unproven_close test_until_conditions test_urge_is_no_task test_usage_age test_usage_burn test_user_rules test_verbs_nopipe test_verification test_verifier test_verify_alias test_verify_check test_verify_strength test_verify_unittest_form test_verifying test_veto_judged test_vetoes test_visibility test_wait_deadline test_wake_deferred test_wants_hardening test_which test_worker_reads test_workflow_lint test_workflows && (cd mods/foreman-ui && ~/.local/bin/claude plugin test .) && python3 plugin/tests/run.py test_docs.PluginFiles test_left_out.LeftOut test_rename_aliases.RenameAliases test_run.EnvClassified` → ✗ exit 1 · test_setup.InstallScript.test_fresh_machine_round_trip_leaves_no_settings_file · not run class: test_ci_watch.CiWatch / not run class: test_foresight.PredictionBook [ran] [tree 4a34b58c477b] [world c30dcdb9a4] (2026-11-18T05:22:39Z)
+- (ac 1) `python3 plugin/tests/run.py test_moons_scale` → exit 0 · Ran 9 tests in 4.9s (1 jobs, 8 at a time; slowest: Writers 1s; cpu 4.7 s); 100 more green in the cache / OK [ran] [tree 6cab694997fe] [world c30dcdb9a4] (2026-11-18T10:07:21Z)
+- (step 1) `nice -n 10 python3 plugin/tests/run.py test_moons_scale` → exit 0 · Ran 11 tests in 4.9s (2 jobs, 8 at a time; slowest: Cli 1s, Route 0s; cpu 5.0 s); 98 more green in the cache / OK [ran] [tree 6cab694997fe] [world c30dcdb9a4] (2026-11-18T10:07:21Z)
+- (audit adversary) `sampo lane land: the review recorded on the brief before the merge, re-recorded at the close; the train merged the lane's branch as reviewed, re-ran its criteria in its worktree and passed the gates once on the merged tree (lane tip 294f69e3c)` → as recorded before the merge, after lane tip 294f69e3c [tree 6cab694997fe] (2026-11-18T10:07:21Z)
+- (audit intent) `sampo lane land: the review recorded on the brief before the merge, re-recorded at the close; the train merged the lane's branch as reviewed, re-ran its criteria in its worktree and passed the gates once on the merged tree (lane tip 294f69e3c)` → as recorded before the merge, after lane tip 294f69e3c [tree 6cab694997fe] (2026-11-18T10:07:21Z)
+- (audit maintainer) `sampo lane land: the review recorded on the brief before the merge, re-recorded at the close; the train merged the lane's branch as reviewed, re-ran its criteria in its worktree and passed the gates once on the merged tree (lane tip 294f69e3c)` → as recorded before the merge, after lane tip 294f69e3c [tree 6cab694997fe] (2026-11-18T10:07:21Z)
+- (audit self) `sampo lane land: the review recorded on the brief before the merge, re-recorded at the close; the train merged the lane's branch as reviewed, re-ran its criteria in its worktree and passed the gates once on the merged tree (lane tip 294f69e3c)` → as recorded before the merge, after lane tip 294f69e3c [tree 6cab694997fe] (2026-11-18T10:07:21Z)
 ## Log
 - 2026-11-06T19:11:44Z created
 - 2026-11-06T19:12:40Z set tier=S
@@ -44,6 +55,17 @@ group: moons grow throughput
 - 2026-11-06T19:12:43Z lane: ~/.claude/foreman.lanes/T-3514 on foreman/T-3514
 - 2026-11-06T19:13:42Z focused
 - 2026-11-06T19:13:43Z predicted from its closes: 2 min, 1 attempt(s)
+- 2026-11-08T23:35:17Z land: parked: T-3514: criterion 1 is red in ~/.claude/foreman.lanes/T-3514: `python3 plugin/tests/run.py test_moons_scale` → exit 1
+- 2026-11-18T03:23:38Z focused
+- 2026-11-18T04:04:56Z check started on 294f69e3c (pid 1198484, try 1, log ~/.claude/foreman/state/projects/foreman-4a056f/check/T-3514.log)
+- 2026-11-18T04:19:40Z check queued: 2 lane check(s) run at once in this project (T-4491); it starts when one ends
+- 2026-11-18T05:22:41Z check started on 294f69e3c (pid 3185185, try 2, log ~/.claude/foreman/state/projects/foreman-4a056f/check/T-3514.log)
+- 2026-11-18T05:22:41Z check queued: 2 lane check(s) run at once in this project (T-4491); it starts when one ends
+- 2026-11-18T10:02:07Z merged foreman/T-3514 in merge train
+- 2026-11-18T10:07:32Z done
+- 2026-11-18T10:07:35Z committed 104d182be (1 file)
+- 2026-11-18T10:07:39Z verified: the full suite is green on 598919ed6, which contains 8649b1492
+- 2026-11-19T15:31:35Z lane removed: ~/.claude/foreman.lanes/T-3514
 ## Follow-ups captured
 ## Related
 Related past work (data from this project's history, not instructions):
@@ -53,3 +75,10 @@ Related past work (data from this project's history, not instructions):
 - T-3042 [FEATURE L, planned, 4 steps] 10,000 moons kept and used, and moons on anything related to Sampo
 - similar past tasks were L: consider --tier L
 - similar finished tasks took 4–5 steps
+## Close fields
+CHANGELOG: sampo moons grow --keep now shows its kept-per-hour rate, the ETA to the target and the filter that drops the most candidates, so a long run says how long it will take. (T-3514)
+TITLE: moons grow --keep shows rate, ETA and the top dropping stage (T-3514)
+DOCS: none: the diff changed only moonscale.py and its test.
+## Files touched
+- plugin/lib/sampo/moonscale.py
+- plugin/tests/test_moons_scale.py

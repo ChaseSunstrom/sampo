@@ -8,9 +8,10 @@ scope: []
 depends_on: []
 source: genesis-anticipation
 created: 2026-11-03T05:25:05Z
-updated: 2026-11-06T03:53:32Z
+updated: 2026-11-26T01:49:21Z
 trigger: genesis-anticipation
 trigger_key: f6362f63abf192cb
+batched_in: T-6591
 ---
 # FEATURE: anticipation gap (#3): the user's steer wasn't among gen-4's sealed…
 ## Raw request
@@ -32,4 +33,5 @@ trigger_key: f6362f63abf192cb
 - 2026-11-03T05:25:05Z created
 - 2026-11-03T05:38:01Z blocked: an anticipation gap for gen 4: since T-2774 it feeds gen 5's predict step and closes itself when gen 5's prediction is sealed; nothing to do by hand
 - 2026-11-06T03:53:32Z unblocked
+- 2026-11-26T01:49:21Z batched into T-6591
 ## Follow-ups captured

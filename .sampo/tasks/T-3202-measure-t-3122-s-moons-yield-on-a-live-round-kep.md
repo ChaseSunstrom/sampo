@@ -8,7 +8,8 @@ scope: []
 depends_on: []
 source: followup
 created: 2026-11-05T13:18:20Z
-updated: 2026-11-05T13:18:20Z
+updated: 2026-11-26T01:49:43Z
+batched_in: T-6623
 ---
 # Measure T-3122's moons yield on a live round: kept per call and kept per hour before…
 ## Raw request
@@ -26,4 +27,5 @@ updated: 2026-11-05T13:18:20Z
 ## Verification evidence
 ## Log
 - 2026-11-05T13:18:20Z created
+- 2026-11-26T01:49:43Z batched into T-6623
 ## Follow-ups captured

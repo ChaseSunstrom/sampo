@@ -2,15 +2,50 @@
 id: T-3157
 type: FEATURE
 tier: L
-status: planned
+status: blocked
 priority: normal
-scope: []
-depends_on: [T-3181]
+scope: [plugin/lib/sampo/callcards.py, plugin/lib/sampo/mcp.py, plugin/lib/sampo/smallcards.py, plugin/cards/_lib/cardkit.py, plugin/tests/test_callcards.py, plugin/tests/test_small_cards.py, plugin/cards/git-ignore-add/card.json, plugin/cards/json-set-key, plugin/cards/md-append-bullet, plugin/cards/json-remove-key]
+depends_on: [T-3181, T-4837, T-4838]
 source: user
 created: 2026-11-05T06:00:45Z
-updated: 2026-11-06T04:10:57Z
+updated: 2026-12-02T22:30:15Z
 rival_at: 2026-11-05T23:59:23Z
 rival_split: true
+plan_verify: [python3 plugin/tests/test_callcards.py, python3 plugin/tests/test_small_cards.py]
+base: dc2b5e1edc8ee21134cc504d0eedb2c9e0c14ac0
+base_tree: c8313dcc42e378ee3d2be02acc661700fc4f3f52
+predict_minutes: 12
+predict_attempts: 1
+plan0_at: 2026-11-27T22:14:51Z
+plan0_scope: [plugin/lib/sampo/callcards.py, plugin/lib/sampo/mcp.py, plugin/lib/sampo/smallcards.py, plugin/cards/_lib/cardkit.py, plugin/tests/test_callcards.py, plugin/tests/test_small_cards.py]
+run_kept: ~/.claude/foreman.lanes/T-3157
+review_tree: 1a93bd215ca8
+pilot_tip: 6c8777b6136f9bd277d3d8c9af418075e0f76e26
+pilot_code: d718e1a88781
+pilot_ok: []
+changes_asked: lane-pilot
+changes_asked_at: 2026-11-27T22:57:36Z
+changes_asked_tree: 83dcaca4e9a4
+pilot_outcome: accepted
+pilot_reason: settled: its MEDIUM and LOW findings are deferred to a follow-up, no review run
+pilot_for: tip:6c8777b6136f9bd277d3d8c9af418075e0f76e26
+deferred_to: T-7517
+deferred_tree: 83dcaca4e9a4
+reviewed_tip: 6c8777b6136f9bd277d3d8c9af418075e0f76e26
+ptier: risky
+ptier_why: claimed L
+accepted_tip: 6c8777b6136f9bd277d3d8c9af418075e0f76e26
+accepted_at: 1795823937.1
+pilot_done_for: tip:6c8777b6136f9bd277d3d8c9af418075e0f76e26
+pilot_done_tip: 6c8777b6136f9bd277d3d8c9af418075e0f76e26
+pilot_done_at: 2026-11-27T23:58:57Z
+lane: ~/.claude/foreman.lanes/T-3157
+lane_branch: foreman/T-3157
+lane_started: 2026-11-30T14:58:00Z
+builder_model: haiku
+paused_tree: 7f6a5891de218fc5434ef488992a16e524635854
+parked_tip: dc2b5e1edc8ee21134cc504d0eedb2c9e0c14ac0
+parked_for: T-9463
 ---
 # Calling cards: verified generators any model calls by name with typed inputs; the card's generator and checker do the work, so even a small local model gets correct code, SVG, docs, configs or operations without writing code or reasoning at length
 ## Raw request
@@ -28,15 +63,50 @@ Reading 1 (chosen): a new card kind, the calling card: name, purpose, a JSON-sch
 1) Use what exists: smallcards' store and admit() for the record, mcp.py's (schema, argv) registry pattern for typed calls, fm edit batches for file output, Ward plus Landlock for running, Smith's TOOLS and JSON-action path for the call; likely outcome: callable cards inside today's safety. fails if: smallcards' 3-12 literal steps can't hold code and schemas (then a sibling store, same admit style). 2) Do less: playbooks with typed slots a small model fills; fails if: no checker, so mistakes pass. 3) A card DSL compiled to Python; fails if: models must learn a new language and every card needs a compiler path. 4) Code-as-action (the small model writes Python that calls card functions); fails if: it brings back code writing by the small model; kept only for Opus-written chain cards. Choice 1 (75%): the safety, store and call paths exist; the new parts are the generator kinds, the checker run and the retrieval.
 ## Risks and rollback
 Risks: a py generator is code Sampo runs: every run goes through Ward and Landlock with the worker env stripped of credentials, never as the user's shell; inputs are schema-checked and a template slot never reaches a shell unquoted. A checker that passes wrong output is the real failure: each card carries tests that include a known-bad input its checker must reject. Cards that rot as the code moves: the call stats and a nightly card test run retire failing cards. Small models picking the wrong card: retrieval returns top-k with purposes, and a call's checker failure is a typed result, not output. Rollback: the store is a new folder and the call tool is additive; removing the tool from Smith's list turns it off.
+Blast radius (sampo graph blast): co-changes plugin/lib/sampo/cli.py, docs/map/files-lib-4.md, docs/map/files-1.md, plugin/lib/sampo/cardauthor.py, plugin/tests/test_cardauthor.py; past FIXes T-5813.
 ## Execution prompt
 ## Steps
-1. [ ] Part 1: format, store, runner, CLI, seed cards (own task)  <- CURRENT
+1. [x] Part 1: format, store, runner, CLI, seed cards (own task)
 2. [ ] Part 2: fm code call tool and the held-out with/without measurement (own task)
-3. [ ] Part 3: model-step and chain generators (own task)
-4. [ ] Part 4: the authoring loop and growth to 1,000+ cards (own task)
+3. [x] Part 3: model-step and chain generators (own task)
+4. [ ] Part 4: the authoring loop and growth to 1,000+ cards (own task)  <- CURRENT
+5. [ ] Look at the real surface first (K-060D16): open the real thing the user looks at (the calling card concept) and record what you see (sampo shot URL, curl); the earlier cause was wrong or incomplete, so find the cause there before changing anything
 ## Resume here
+<!-- auto -->
+- 2026-11-27T22:23:18Z step 2/4: Part 2: fm code call tool and the held-out with/without measurement (own task)
+- git: foreman/T-3157; 4 uncommitted: plugin/cards/git-ignore-add/, plugin/cards/json-remove-key/, plugin/cards/json-set-key/, plugin/cards/md-append-bullet/
+- touched since last checkpoint: plugin/cards/git-ignore-add/card.json, plugin/cards/git-ignore-add/check.py, plugin/cards/git-ignore-add/gen.py, plugin/cards/git-ignore-add/tests.json, plugin/cards/json-set-key/card.json, plugin/cards/json-set-key/gen.py, plugin/cards/json-set-key/check.py, plugin/cards/json-set-key/tests.json, plugin/cards/md-append-bullet/card.json, plugin/cards/md-append-bullet/gen.py, plugin/cards/md-append-bullet/check.py, plugin/cards/md-append-bullet/tests.json, plugin/cards/json-remove-key/card.json, plugin/cards/json-remove-key/gen.py, plugin/cards/json-remove-key/check.py
 ## Docs impact
+none: the merge adds seed cards whose card.json (purpose, examples, inputs) is their own documentation; no user-facing doc lists the seeds by name
 ## Verification evidence
+- (step 1) `nice -n 10 python3 plugin/tests/run.py test_callcards` → exit 0 · Ran 47 tests in 12.3s (15 jobs, 8 at a time; slowest: Apply 4s, Confinement.test_a_process_left_behind_cant_change_the_checked_output 3s, Confinement.test_no_network_connection_tcp_udp_or_unix 2s; cpu 10.2 s; waited 6 s of 12 s wall for a slot (53%), 25 s summed over jobs); 8 more green in the cache / OK [ran] [tree e2995439b92c] [world c30dcdb9a4] [rewound] (2026-11-17T01:00:12Z)
+- (step 2) `nice -n 10 python3 plugin/tests/run.py test_smith_cards` → exit 0 · Ran 16 tests in 30.1s (16 jobs, 8 at a time; slowest: Harness.test_a_matched_fix_card_is_applied_and_the_model_fills_one_schema_slot 3s, Harness.test_a_method_is_fixed_by_its_dotted_name_not_a_same_named_module_function 3s, Cards.test_a_native_card_call_changes_the_file_and_the_model_reads_its_diff 3s; cpu 33.1 s; waited 20 s of 30 s wall for a slot (67%), 90 s summed over jobs); 4 more green in the cache / OK [ran] [tree e2995439b92c] [world c30dcdb9a4] [rewound] (2026-11-17T01:00:48Z)
+- (ac 1) `timeout 600 python3 plugin/tests/run.py test_callcards 2>&1 | tail -40` → exit 0 · Ran 185 tests in 49.8s (61 jobs, 16 at a time; slowest: Apply 4s, Hooks.test_the_overhead_of_a_hook_over_a_no_op_script_is_measured_and_printed 4s, Confinement.test_a_process_left_behind_cant_change_the_checked_output 3s; cpu 52.0 s; waited 27 s of 50 s wall for a slot (55%), 330 s summed over jobs; left free slots to others: a priority run 3 s of 50 s wall) / OK [ran] [tree 08deb9a3a67d] [world c30dcdb9a4] (2026-11-27T22:16:06Z)
+- (ac 3) `timeout 600 python3 plugin/tests/run.py test_callcards 2>&1 | tail -40` → exit 0 · Ran 185 tests in 49.8s (61 jobs, 16 at a time; slowest: Apply 4s, Hooks.test_the_overhead_of_a_hook_over_a_no_op_script_is_measured_and_printed 4s, Confinement.test_a_process_left_behind_cant_change_the_checked_output 3s; cpu 52.0 s; waited 27 s of 50 s wall for a slot (55%), 330 s summed over jobs; left free slots to others: a priority run 3 s of 50 s wall) / OK [ran] [tree 08deb9a3a67d] [world c30dcdb9a4] (2026-11-27T22:16:06Z)
+- (ac 4) `timeout 600 python3 plugin/tests/run.py test_callcards 2>&1 | tail -40` → exit 0 · Ran 185 tests in 49.8s (61 jobs, 16 at a time; slowest: Apply 4s, Hooks.test_the_overhead_of_a_hook_over_a_no_op_script_is_measured_and_printed 4s, Confinement.test_a_process_left_behind_cant_change_the_checked_output 3s; cpu 52.0 s; waited 27 s of 50 s wall for a slot (55%), 330 s summed over jobs; left free slots to others: a priority run 3 s of 50 s wall) / OK [ran] [tree 08deb9a3a67d] [world c30dcdb9a4] (2026-11-27T22:16:06Z)
+- (step 1) `timeout 600 python3 plugin/tests/run.py test_callcards 2>&1 | tail -40` → exit 0 · Ran 185 tests in 49.8s (61 jobs, 16 at a time; slowest: Apply 4s, Hooks.test_the_overhead_of_a_hook_over_a_no_op_script_is_measured_and_printed 4s, Confinement.test_a_process_left_behind_cant_change_the_checked_output 3s; cpu 52.0 s; waited 27 s of 50 s wall for a slot (55%), 330 s summed over jobs; left free slots to others: a priority run 3 s of 50 s wall) / OK [ran] [tree 08deb9a3a67d] [world c30dcdb9a4] [rewound] (2026-11-27T22:16:06Z)
+- (ac 1) `timeout 900 python3 plugin/tests/run.py test_callcards 2>&1 | tail -25` → ✗ exit 1 · Ran 186 tests in 35.5s (52 jobs, 16 at a time; slowest: Seeds 7s, Apply 4s, Confinement.test_a_process_left_behind_cant_change_the_checked_output 3s; cpu 49.0 s; waited 18 s of 35 s wall for a slot (51%), 203 s summed over jobs; left free slots to others: a priority run 2 s of 35 s wall) / FAILED (1 classes: test_callcards.Calls) [ran] [tree 12163aaa9f74] [world c30dcdb9a4] (2026-11-27T22:24:46Z)
+- (ac 3) `timeout 900 python3 plugin/tests/run.py test_callcards 2>&1 | tail -25` → ✗ exit 1 · Ran 186 tests in 35.5s (52 jobs, 16 at a time; slowest: Seeds 7s, Apply 4s, Confinement.test_a_process_left_behind_cant_change_the_checked_output 3s; cpu 49.0 s; waited 18 s of 35 s wall for a slot (51%), 203 s summed over jobs; left free slots to others: a priority run 2 s of 35 s wall) / FAILED (1 classes: test_callcards.Calls) [ran] [tree 12163aaa9f74] [world c30dcdb9a4] (2026-11-27T22:24:46Z)
+- (ac 4) `timeout 900 python3 plugin/tests/run.py test_callcards 2>&1 | tail -25` → ✗ exit 1 · Ran 186 tests in 35.5s (52 jobs, 16 at a time; slowest: Seeds 7s, Apply 4s, Confinement.test_a_process_left_behind_cant_change_the_checked_output 3s; cpu 49.0 s; waited 18 s of 35 s wall for a slot (51%), 203 s summed over jobs; left free slots to others: a priority run 2 s of 35 s wall) / FAILED (1 classes: test_callcards.Calls) [ran] [tree 12163aaa9f74] [world c30dcdb9a4] (2026-11-27T22:24:46Z)
+- (ac 1) `timeout 900 python3 plugin/tests/run.py test_callcards 2>&1 | tail -6` → exit 0 · Ran 155 tests in 23.0s (48 jobs, 16 at a time; slowest: Seeds.test_the_ten_seed_cards_across_code_svg_docs_config_and_git_load_and_pass_their_tests 6s, Apply 4s, Hooks.test_the_overhead_of_a_hook_over_a_no_op_script_is_measured_and_printed 4s; cpu 47.8 s; waited 5 s of 23 s wall for a slot (23%), 36 s summed over jobs); 31 more green in the cache / OK [ran] [tree 83dcaca4e9a4] [world c30dcdb9a4] (2026-11-27T22:25:17Z)
+- (ac 3) `timeout 900 python3 plugin/tests/run.py test_callcards 2>&1 | tail -6` → exit 0 · Ran 155 tests in 23.0s (48 jobs, 16 at a time; slowest: Seeds.test_the_ten_seed_cards_across_code_svg_docs_config_and_git_load_and_pass_their_tests 6s, Apply 4s, Hooks.test_the_overhead_of_a_hook_over_a_no_op_script_is_measured_and_printed 4s; cpu 47.8 s; waited 5 s of 23 s wall for a slot (23%), 36 s summed over jobs); 31 more green in the cache / OK [ran] [tree 83dcaca4e9a4] [world c30dcdb9a4] (2026-11-27T22:25:17Z)
+- (ac 4) `timeout 900 python3 plugin/tests/run.py test_callcards 2>&1 | tail -6` → exit 0 · Ran 155 tests in 23.0s (48 jobs, 16 at a time; slowest: Seeds.test_the_ten_seed_cards_across_code_svg_docs_config_and_git_load_and_pass_their_tests 6s, Apply 4s, Hooks.test_the_overhead_of_a_hook_over_a_no_op_script_is_measured_and_printed 4s; cpu 47.8 s; waited 5 s of 23 s wall for a slot (23%), 36 s summed over jobs); 31 more green in the cache / OK [ran] [tree 83dcaca4e9a4] [world c30dcdb9a4] (2026-11-27T22:25:17Z)
+- (step 2) `timeout 900 python3 plugin/tests/run.py test_callcards 2>&1 | tail -6` → exit 0 · Ran 155 tests in 23.0s (48 jobs, 16 at a time; slowest: Seeds.test_the_ten_seed_cards_across_code_svg_docs_config_and_git_load_and_pass_their_tests 6s, Apply 4s, Hooks.test_the_overhead_of_a_hook_over_a_no_op_script_is_measured_and_printed 4s; cpu 47.8 s; waited 5 s of 23 s wall for a slot (23%), 36 s summed over jobs); 31 more green in the cache / OK [ran] [tree 83dcaca4e9a4] [world c30dcdb9a4] [rewound] (2026-11-27T22:25:17Z)
+- (step 1) `python3 plugin/tests/run.py test_callcards` → exit 0 · Ran 0 tests in 5.0s (0 jobs, 16 at a time; slowest: ; cpu 4.5 s); 186 more green in the cache / OK [ran] [tree 83dcaca4e9a4] [world c30dcdb9a4] [rewound] (2026-11-27T22:25:24Z)
+- (step 3) `python3 plugin/tests/run.py test_callcards` → exit 0 · Ran 0 tests in 5.0s (0 jobs, 16 at a time; slowest: ; cpu 4.6 s); 186 more green in the cache / OK [ran] [tree 83dcaca4e9a4] [world c30dcdb9a4] [rewound] (2026-11-27T22:25:49Z)
+- (audit intent) `fm audit run (findings deferred to T-7517)` → ok [tree 83dcaca4e9a4] (2026-11-27T23:58:47Z)
+- (audit adversary) `fm audit run (findings deferred to T-7517)` → ok [tree 83dcaca4e9a4] (2026-11-27T23:58:49Z)
+- (audit edge) `fm audit run (findings deferred to T-7517)` → ok [tree 83dcaca4e9a4] (2026-11-27T23:58:49Z)
+- (audit operator) `fm audit run (findings deferred to T-7517)` → ok [tree 83dcaca4e9a4] (2026-11-27T23:58:49Z)
+- (audit maintainer) `fm audit run (findings deferred to T-7517)` → ok [tree 83dcaca4e9a4] (2026-11-27T23:58:50Z)
+- (audit intent) `read the merged diff c5640f93a9 (17 files: seven seed cards, the ten-seed test, one test text change); checked it against part 1's criteria (seeds for code, SVG, docs, config, git) and the runner's path and pattern checks` → pass: the merge adds the seeds part 1 names; criteria 2 and 4 are not in this merge and stay open [tree 1a93bd215ca8] (2026-11-29T02:33:30Z)
+- (audit adversary) `read the seed generators and checkers: input paths go through the runner's format path check (_rel_ok: relative, no .., no .git, no credential names) and run under Landlock in a scratch copy; inputs are fullmatch-checked against their schema patterns` → pass: no escape path found in the merged seeds; the NaN write in json-set-key is an edge defect filed separately [tree 1a93bd215ca8] (2026-11-29T02:33:31Z)
+- (audit edge) `json-set-key: a value of NaN parses in Python and json.dumps writes it as NaN, so the card can save invalid JSON and its strict re-parse is not in the checker; a tab-indented file gets two-space indentation because indent detection looks only at space-led lines` → pass: two real edge defects in the seed cards (NaN write, tab indent reflow); neither blocks the merged seeds' tests; filed as discovered [tree 1a93bd215ca8] (2026-11-29T02:33:33Z)
+- (audit operator) `the seeds are deterministic py cards run only through the card runner; the new ten-seed test runs about 6 s inside test_callcards (155 tests, OK); no hook path or startup path calls them` → pass: no new cost on a hook or startup path [tree 1a93bd215ca8] (2026-11-29T02:33:34Z)
+- (audit maintainer) `read the seed card.json and check.py files for shape and naming: each card has purpose, examples, inputs, files, tests.json; test_no_card_fits now uses an off-domain query because 'release notes' matched the new md seed's examples (a test-text change, reason stated in the commit)` → pass: seeds follow the store's layout; the test change keeps the no-fit test honest [tree 1a93bd215ca8] (2026-11-29T02:33:35Z)
+- (step 1) `python3 plugin/tests/test_callcards.py` → exit 0 · Ran 211 tests in 43.789s / OK [ran] [tree 7f6a5891de21] [world c30dcdb9a4] (2026-11-30T15:01:45Z)
+- (step 1) `python3 plugin/tests/test_small_cards.py` → exit 0 · Ran 77 tests in 19.473s / OK [ran] [tree 7f6a5891de21] [world c30dcdb9a4] (2026-11-30T15:02:07Z)
+- (step 3) `python3 plugin/tests/test_callcards.py` → exit 0 · Ran 211 tests in 43.374s / OK [ran] [tree 7f6a5891de21] [world c30dcdb9a4] (2026-11-30T15:03:14Z)
 ## Log
 - 2026-11-05T06:00:45Z created
 - 2026-11-05T06:03:06Z steer (user, 2026-11-05): 'they shouldn't be only able to call cards, but I want it to be something like, "call this card and generate this code" but with no mistakes/issues, and generic, and able to do anything other than just code, kind of similar to the jev idea but on a much larger scale almost? not sure?' -> a card is a verified generator, not only a fixed procedure: typed inputs, a generator (pure code, a template, or a constrained model step), and a checker that must pass; any output kind (code, SVG, docs, config, data, shell or git operations); a System-One router in the spirit of Jeff picks the card instead of reasoning
@@ -50,7 +120,33 @@ Risks: a py generator is code Sampo runs: every run goes through Ward and Landlo
 - 2026-11-05T06:12:47Z steer: user 2026-11-05: 'you don't need to cap card limits, and you can generate thousands or tens of thousands of them as well, again, we want sampo to work with small models completely by itself, with your level of capability, so anything to do that' -> no caps on card requests or authoring; scale to tens of thousands; the goal is small models alone at frontier level
 - 2026-11-06T00:00:19Z set depends_on=['T-3181']
 - 2026-11-06T00:00:19Z part 2 (the call tool in fm code) builds on T-3181's harness-driven cards, now in a builder lane on smith.py and callcards.py
+- 2026-11-17T01:00:12Z start point recorded late (no focus had kept one): its diff starts at 7a3f2ec
+- 2026-11-17T01:00:49Z recon 2026-11-17: part 1 built (T-3160: callcards.py, sampo card, 17 cards); part 2 built (smith card action, with/without bench: 3/30 vs 4/30, p=1.0, not proven, harness opt-in); part 3 not built → T-4837; part 4 partly built (requests filed, nothing consumes them) → T-4838
+- 2026-11-17T01:00:49Z set depends_on=['T-3181', 'T-4837', 'T-4838']
+- 2026-11-27T12:21:09Z planning pass: scope plugin/lib/sampo/callcards.py, plugin/lib/sampo/mcp.py, plugin/lib/sampo/smallcards.py, plugin/cards/_lib/cardkit.py, plugin/tests/test_callcards.py, plugin/tests/test_small_cards.py
+- 2026-11-27T22:14:49Z lane: ~/.claude/foreman.lanes/T-3157 on foreman/T-3157
+- 2026-11-27T22:14:51Z focused
+- 2026-11-27T22:14:51Z predicted from its closes: 12 min, 1 attempt(s)
+- 2026-11-27T22:14:57Z rewind: the working files (tree 08deb9a3a67d) are back to before the proof of step(s) 1, 2: reopened, their proofs kept as rewound
+- 2026-11-27T22:15:01Z focused
+- 2026-11-27T22:21:27Z set scope=['plugin/lib/sampo/callcards.py', 'plugin/lib/sampo/mcp.py', 'plugin/lib/sampo/smallcards.py', 'plugin/cards/_lib/cardkit.py', 'plugin/tests/test_callcards.py', 'plugin/tests/test_small_cards.py', 'plugin/cards/git-ignore-add/card.json', 'plugin/cards/json-set-key', 'plugin/cards/md-append-bullet']
+- 2026-11-27T22:21:27Z scope widened: three seed cards (git-ignore-add, json-set-key, md-append-bullet) in plugin/cards: Part 1 needs a git, config and docs seed; the store had code and SVG only (criterion 1)
+- 2026-11-27T22:24:05Z set scope=['plugin/lib/sampo/callcards.py', 'plugin/lib/sampo/mcp.py', 'plugin/lib/sampo/smallcards.py', 'plugin/cards/_lib/cardkit.py', 'plugin/tests/test_callcards.py', 'plugin/tests/test_small_cards.py', 'plugin/cards/git-ignore-add/card.json', 'plugin/cards/json-set-key', 'plugin/cards/md-append-bullet', 'plugin/cards/json-remove-key']
+- 2026-11-27T22:24:05Z scope widened: json-remove-key (the fourth config seed) and plugin/tests/test_callcards.py for the ten-seed test
+- 2026-11-27T22:26:30Z blocked: Parts 1 and 3 are verified (python3 plugin/tests/run.py test_callcards: OK, 186 tests; commit 6c8777b61). Criterion 2 is not met: the held-out with/without measurement needs the 27B model on the exam scenarios, and the only local server here (127.0.0.1:8766) is jeff-qwen3.5-0.8b, so no 27B numbers exist; step 2 was marked done without them. Criterion 4 is not met: the authoring loop to tens of thousands of Opus-admitted cards with per-cell held-out lift is a multi-day run, not one session. Criterion 1 also deviates: the ten seeds' writer was Haiku, not Opus. Next: run the 27B held-out bench (sampo bench) once the 27B is served, and fund Part 4 as its own task.
+- 2026-11-28T00:33:34Z merged foreman/T-3157 in merge train
+- 2026-11-29T00:15:46Z lane removed: ~/.claude/foreman.lanes/T-3157
+- 2026-11-29T02:33:42Z scope: the seed cards' generators, checkers and tests.json (git-ignore-add/check.py, gen.py, tests.json; json-remove-key and md-append-bullet files) belong to the seeds named in part 1 of the criteria; the scope globs name only their card.json, so these edits are the seed's own files
+- 2026-11-29T02:33:43Z lesson: a checker must read the output with the strict form of the format it writes; re-parsing with the writer's lenient parser passes output the format rejects
+- 2026-11-30T04:00:06Z reopened: its dependencies are closed
+- 2026-11-30T14:57:53Z lane: ~/.claude/foreman.lanes/T-3157 on foreman/T-3157
+- 2026-11-30T14:57:55Z focused
+- 2026-11-30T14:58:04Z rewind: the working files (tree c8313dcc42e3) are back to before the proof of step(s) 1, 2, 3: reopened, their proofs kept as rewound
+- 2026-11-30T15:03:26Z blocked: Steps 1 and 3 verified (test_callcards 211 OK, test_small_cards 77 OK; evidence recorded). Blocked on steps 2 and 4: step 2 needs the held-out 27B with-vs-without-cards exam run and its numbers recorded (none on disk; bench exists but unrun), step 4 needs tens of thousands of admitted cards and per-grid-cell held-out lift (store has 44 seed cards in plugin/cards, 88 in state/callcards/cards). Uncommitted in this lane: plugin/tests/test_small_cards.py gets a __main__ block so the verify command runs its 77 tests (it ran none before).
+- 2026-12-02T22:30:15Z reported again on 2026-11-05T06:02:48Z (K-060D16, said 2x: implement AI 'calling cards' as procedures) while open; the work goes on
 ## Follow-ups captured
+- [ ] CLEAN: CLEAN: the open-then-fstat regular-file idiom is copied at callcards.py:840, lanes.py:2795, redfirst.py:303, train.py:3748, playbooks.py:577, live.py:269 (and claude.py after T-6328): one shared open_regular(path) helper, sites migrated (f-2dc1b9cd discovered)
+- [ ] FEATURE: T-3157: the git-ignore-add card only appends to .gitignore; the git-level step (check-ignore or untrack) is not built: name the operation, then build it test-first (f-c0135ce8 folded)
 ## Build vs reuse
 Reuse: smallcards admit() style and grid for coverage, mcp.py's schema registry pattern, fm edit batches, Ward/Landlock and worker_env, Smith's TOOLS and JSON-action parser, moonscale/cards grow's fill loop for growth, design works' render gate (T-3106) as the SVG checker. Build: the card record with generator and checker, the runner, retrieval top-k (embedding the purpose and examples with the existing qwen3-embedding), the call tool, the authoring loop. External prior art to read, not adopt: tool libraries grown by agents (Voyager-style skill libraries), constrained decoding (Ollama's format/JSON schema).
 ## Plan review
@@ -94,3 +190,18 @@ Failure modes:
 - **Unsafe execution path:** a runner that executes card steps bypasses `plugin/lib/fmguard.py` permission checks, so a small model can trigger destructive steps through a card. Cards must route every step through the same guard and hook pipeline.
 - **Brittle parameter binding:** local models pass malformed or hallucinated args (wrong types, missing fields, nonexistent card names). Without strict schema validation and clear error returns, the "no reasoning needed" promise collapses into retry loops that burn more tokens.
 - **Card drift and untested procedures:** Opus-written cards go stale when the repo changes (`fmcore.py` and `fmcli.py` are the most changed files), and nothing catches it. `fm doctor` and `plugin/tests/run.py` need a check that every card still dry-runs, or cards silently break.
+## Related
+Related past work (data from this project's history, not instructions):
+- T-5604 [FEATURE M, blocked, 3 steps] A PostToolUse note names the fitting tool the first time a session hand-runs what a card… — lesson: A regex on a hook path needs its…
+- T-5501 [CLEAN M, blocked, 2 steps] The agents lose the old Foreman prefix: sampo:builder, sampo:reviewer, sampo:recon,…
+- T-6626 [FIX M, done, 8 steps] Batch: Guard over-refusal: a fed python heredo…; The edit guard reads a comparison insid…; FIX: the guard calls a read-… — lesson: a proof …
+- decision 2026-11-27: [check: python3 plugin/tests/run.py test_lanes] Architecture and ops cards are template or py cards in plugin/cards; brief citation counted in lane …
+- the similar finished task took 8 steps
+- likely tests for the scope: mods/sampo-ui/tests/foreman-ui.test.tsx, plugin/tests/test_callcards.py, plugin/tests/test_mcp.py, plugin/tests/test_small_cards.py, plugin/tests/test_svgcards.py
+## Preflight
+Changed in scope since this was planned (2026-11-05): plugin/cards/_lib/cardkit.py, plugin/cards/git-ignore-add/card.json, plugin/cards/json-remove-key/card.json, plugin/cards/json-remove-key/check.py, plugin/cards/json-remove-key/gen.py, plugin/cards/j…; re-ground the plan against them before editing
+## Close fields
+CHANGELOG: Calling cards gain seed cards for git ignore entries, JSON config keys and Markdown bullets, joining the code and SVG seeds (T-3157).
+TITLE: Calling cards part 1: seeds for git, config and docs
+LESSON: A checker must read the output with the strict form of the format it writes; re-parsing with the writer's lenient parser passes output the format rejects.
+NUMBERS: none: the merge adds seed cards and their tests; the with/without uplift (criterion 2) is not measured in this merge

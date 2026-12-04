@@ -1,0 +1,605 @@
+# Ideas by round (deduplicated titles; details in the lens files; "near T-…" names a finished task that shares most of an idea's words)
+Ideas: 345 distinct (the bullets under Round, Deepened and Cross-bred; the tallies below are counts, not ideas)
+
+## Round 1
+- Score anticipation by lead time — near T-1627 (done): Motion verification: frames sampled under the frozen-time s…
+- Run a leave-one-incident-out recall exam
+- Model-check the lane/cap/ship pipeline for liveness
+- Embargo predictions of unfixed exploitable flaws
+- Withhold and watch to price prevention
+- Beat a churn × FIX-history baseline — near T-2681 (done): fmforesight.lines shows the newest unscored next-request pr…
+- Reject vague predictions by grammar — near T-2909 (done): Small-model cards part 1: a store of cards written for smal…
+- Forecast reference breaks across open lanes on renames
+- Rehearse the merge-train gate under 2× lane load — near T-3814 (done): fm doctor times hooks only on a calm machine (load under 0.…
+- Generate a "known ways this breaks" page from true predictions
+- Page only on reversible lead time, with a ready patch lane
+- Wild: Bet against the day's fortune line
+- Wild: A doom-clock ring on the astrolabe
+- Wild: An abandonment pre-mortem
+- Score anticipation by recall against the user's later corrections — near T-2505 (done): Find what nobody thought of: each generation writes a seale…
+- Rebuild the eve-of-incident state and time the detection
+- Map failure classes to detectors and list the empty rows
+- Record every gate refusal and alarm on sustained refusal with idle capacity
+- Add `sampo why-idle` — near T-3487 (done): T-3483 part 4: the GPU never idles: local-model rounds run …
+- Watch the host's release notes for premises they break
+- Chase a changed constant through prose
+- Rate each filer by its drop rate and throttle the worst
+- Run a pre-night readiness check — near T-0730 (done): Idle-time pre-plans: fm night reads the plan of a queued L …
+- Count post-ship corrections per feature as a teething score
+- Wild: Run a Cassandra lane that is paid only for predictions that come true
+- Wild: Add a weekly one-line worry slot
+- Wild: Drill each past correction as a staged recurrence — near T-2361 (done): #7 exam kinds recur and correction: a root-cause fix from r…
+- Score anticipation by lead time, against a naive baseline — near T-2912 (done): A local-model arm for the next-request prediction: the 27B …
+- Replay the 2026-11-07/08 incidents as lead-time scenarios
+- Track headroom on every cap, timeout and counter
+- Simulate the lane-cap state machine under bursts
+- Forecast the merge-train outcome when a lane is created — near T-3629 (done): Timing tests go red under load and cost merge trains their …
+- Predict whether a Kalevala session step will fail before launching it
+- Forecast the weekly usage-share exhaustion date
+- Project when each state folder crosses a speed cliff — near T-2091 (done): fm tidy: drop a project state dir whose root folder is gone…
+- Wild: Fake-host-from-the-future exam
+- Wild: Cassandra, paid only for lead time, charged for crying wolf
+- Wild: Pre-run tomorrow's queue as a dry-run on idle hardware
+- Wild: Print a failure-weather line at session start
+- Gate "fixed" claims on a recurrence forecast — near T-2032 (done): Stop hook's claim check flags a future 'when the gates pass…
+- Add a change-reach ladder to `sampo where <task>`
+- Re-exec every long-lived Sampo process when its code changes — near T-3195 (done): Tests never reuse or sign the self-change gate's base cache…
+- Tell running sessions what changed since they started — near T-0145 (done): UI changes reach the running session during a drive: the St…
+- Add `sampo why-idle` to explain why no work is running
+- Coordinate auto-update with trains, lands and open sessions
+- Give every rename alias a usage counter and an expiry date
+- Report the fleet of the user's other projects and sessions — near T-3331 (done): Fleet: a lane per session: a second live session in the sam…
+- Log hand-work against the tool it should have used — near T-2532 (done): A non-tool hook event runs from the committed library when …
+- Add an installer idempotence and failure-point matrix
+- Wild: Record the next hand routine as a macro
+- Wild: Write a "what changed for you" note after each update
+- Wild: Keep a daily "unasked but needed" report
+- Model-check the lane admission state machine — near T-3672 (done): Every agent on this machine starts aware of the user, from …
+- Run a nightly canary task through the whole pipeline
+- Mine precursors from the incident ledger into gauges
+- Require every predicted failure to ship a probe command — near T-2682 (done): with commits main lacks, the queue closed and the user's st…
+- Predict follow-up FIXes from feature commits, graded mechanically
+- Add logical-coupling forecasts from co-change history
+- Census values stored twice and add invariants
+- Project time-to-exhaustion for every finite resource
+- Keep a timeout headroom ledger — near T-1537 (done): Round 3 (T-1520): Taste ledger: learn from what the user ke…
+- Add runtime `assume()` checks for premises
+- Wild: Stub a hostile host that drops and renames features
+- Wild: Print an absence horizon before the user leaves
+- Wild: Keep a ledger of ignored warnings that came true
+- Publish a daily Almanac of calibrated failure odds
+- Register every copy-holder and its refresh trigger
+- Build an expiry horizon for every time-bound grant
+- Forecast run-out dates for every growing quantity
+- Write a hostile changelog for the next host release
+- Score anticipation by who noticed first — near T-0707 (done): Frontier 07 — Knowledge graph
+- Mine a co-failure graph and pre-stage the second failure
+- Break the circuit on a failure count the forecast did not expect
+- Plant a faulty twin inside the exam repos — near T-2384 (done): fm exam long plants Mission 8's faults: a stopped builder l…
+- Show the almanac as a phone card with a one-tap "prepare" action
+- Hold a live game day on the real system with a blast cap
+- Seal a headline-futures envelope each week
+- Make the anticipation exam run itself on spare cycles
+
+## Round 2
+- Pre-register every fix's recurrence probe, then fire it after the next host update
+- Run a rename-residue canary across every old-name path
+- Forecast the weekly share-exhaustion date from the Kalevala spend ledger
+- Alarm when merged work waits for a ship longer than a train cadence
+- Model-check lane admission with merged-but-open lanes
+- Make a hand-closed task replay the close gates in dry-run — near T-1987 (done): Ambient waits out fm ship's run, titles cut at a word, budg…
+- Check that every Kalevala session step is satisfiable before launch
+- Capture the cause when a counter and the truth disagree
+- Fan out every fact change across its citations
+- Date each correction to its earliest predictable commit — near T-0680 (done): Milestone: Features — Self-improvement and learning
+- Split every correction into a premise class and a mechanism class
+- Gate PERFORMANCE filings on a measured share — near T-3593 (done): PERFORMANCE tests at the 10% target: run only the tests a c…
+- Scrub the exam before the site sees it
+- Keep correction text local and send children only class labels
+- Rehearse each auto-update on a copy of real state with lanes in flight
+- Draw a reliability diagram with a table twin
+- Cap the anticipation sweep in CPU-seconds and cache probes by input hash
+- Run the suite against a host stub from the past
+- Draw the corrections as a constellation with empty regions
+- Write the apology and the undo before each update
+- Require a resolver on every forecast
+- Scan every push for private user words — near T-3703 (done): README visuals for any project: a readme-visuals skill and …
+- Compute the worst-case envelope of a capped session
+- Render the Board at three years of data
+- Draw a queue-drain ETA band on the Board
+- Forecast the merge-train cost of an edit before the lane starts — near T-3629 (done): Timing tests go red under load and cost merge trains their …
+- Score forecasts against a persistence baseline — near T-2409 (done): #3 exam kinds forecast and breakage: next-request predictio…
+- Hash-pin each forecast to the tree it was made on — near T-3176 (done): A gated merge benches the base tree once per base commit: t…
+- Add a privacy sink map with a canary run
+- Wild: replay the system on a host from next year
+- Wild: settle a Cassandra bounty by lead time
+- Wild: hold a sealed forecast of the user's next correction
+- Chart the forecast hit rate on the scorecard
+- Roll back an update that fails its first session — near T-2419 (done): Exam defect: the oracle misses test-first on held-out slow-…
+- Hold automatic updates behind a cooldown ring
+- List every outbound connection Sampo makes in `sampo egress`
+- Scrub drafted skills of secrets and personal paths
+- Quarantine drafted skills until they pass provenance and policy lint
+- Resolve every command named in a skill against the live CLI
+- Wild: promote a skill only after a cold follower reproduces the hand work
+- Measure whether each model follows an offered skill
+- Plant repeated procedures in a synthetic history and score the drafter's recall
+- Update fixture homes built from every past release
+- Show a Library page on the Board — near T-3044 (done): The live page shows each running job's progress (training m…
+- Add `sampo forget <topic>` with a receipt — near T-3839 (done): Sampo's direction, built from everything the user has sent:…
+- Wild: rehearse the update in a ghost home, then swap atomically
+- Wild: write a skill obituary with a resurrection trigger
+- Rehearse the pending pacman upgrade before it lands
+- Run the suite nightly on the next Python with deprecations as errors
+- Rank processes for the OOM killer so the Ward and drive outlive lanes
+- Watch model-ID sunsets and test the fallback chain
+- Tell a provider outage from a Sampo fault before it counts as a strike
+- Sweep orphan-spend after a parent dies
+- Probe the isolation primitives that the jail ideas assume
+- Make notification payloads lock-screen-safe
+- Show a stale-forecast state on every predictor card
+- Watch child streams for silence, not only wall time
+- Cap child workspace size on tmpfs
+- Wild: Run a scheduling-jitter canary as the box's pulse
+- Wild: Restart long-lived processes by their own mortality table
+- Wild: Heartbeat between the user's machines through a git ref
+- Audit everything public before each push — near T-2504 (done): Proof before presentation: the sweep compares the site's an…
+- Add a stranger reader to the push gate — near T-3533 (done): sampo ship reuses the gates' pass when the pushed tree also…
+- Canary the mod's patch anchors against newer Claude Code builds
+- Stamp every live page with its build and show a staleness banner
+- Run an upgrade-path matrix from every past tag
+- Model the ship pipeline as a queue and forecast ship lag
+- Try to escape the Kalevala session sandbox on purpose
+- Label where the user's own words travel — near T-2914 (done): Meaning is planned, not labelled after: a user's M or L pla…
+- Run the incremental anticipator on every commit
+- Synthesize shareable fixtures from real sessions — near T-0712 (done): Frontier 12 — Self-improvement flywheel
+- Turn the host-feature roulette on — near T-3222 (done): Network and filesystem sandboxing as a Sampo feature: one s…
+- Keep a terrarium of old-name sessions — near T-3021 (done): The live page keeps its session across server restarts: a r…
+- Price anticipation in hand-minutes avoided
+- Fail closed when the layout lint sees the pane painted in the wrong colours
+
+## Round 3
+- Make the stricter of two aliases win
+- Run an origin exam against the live page server — near T-3086 (done): Job progress for exam runs and genesis steps: one progress …
+- Probe the Ward and the hook parsers for catastrophic backtracking
+- Run a hostile-environment matrix against `install.sh` and `sampo update`
+- Census the feedback loops in Sampo's own learning — near T-3487 (done): T-3483 part 4: the GPU never idles: local-model rounds run …
+- Replay old-code readers against new-format files
+- Size each Kalevala wave from measured headroom
+- Deny headless children reads of credential paths
+- Rehearse a boot storm
+- Wild: pay a falsifier for proving a scary forecast harmless
+- Wild: monkey the user's habits
+- Wild: draw a silence-hazard curve per subsystem
+- Mint standing rules only from typed words
+- Redact secrets at steer and verbatim capture, behind a local vault
+- Run the merge-train gate with no network and no credentials — near T-3820 (done): SessionStart's crash heal (T-3727) runs once per boot, not …
+- Split a multi-part ask into an index parent and executable parts
+- Spend gate minutes by correction heat
+- Re-verify steer premises when the host changes
+- Measure correction latency as a budget — near T-2925 (done): Uplift experiment 1: Smith on small models with reasoning o…
+- Cap a fix's reach to the file set its proof touches — near T-0783 (done): Big Bash outputs reach the model as head, tail and failure …
+- Time-box the anticipation sweep's own CPU and cache by input hash
+- Wild: inject a fake correction through the typed path each week
+- Wild: show a zero-correction streak on the Board
+- Wild: bisect each correction to the commit and the missing exam
+- Treat capped and timed-out runs as censored, not equal to the cap
+- Replay any new cap against 30 days of ledger before it ships
+- Derive SESSION_K and wave size from the measured limit-pause rate
+- Lint tests whose margin to their own timeout is under 2x, then run them under contention
+- Alarm on regime change in headline ledger series and file a "which premise changed?" task
+- Spend cold-review budget by predicted hazard of the diff — near T-0677 (done): Milestone: Features — Planning, briefs and queue
+- Score items in the deferred pile by rot probability and re-verify the likely-dead ones
+- Verify an update against a manifest hash published on a second channel
+- Count refusal-then-rephrase pairs as a Ward drift indicator
+- Wild: write the post-incident review of the anticipation exam failing silently, a year from now
+- Wild: add a "failure runway" gauge that names the next resource to bind and when
+- Wild: have a forecaster commit to a predicted FIX title before a feature merges, then match it against the real one
+- Wild: make a planted "slow burn" scenario that only fails after N simulated days
+- Ship an Arch package and let `sampo update` defer to it
+- Cut a plugin-only release artifact without `.sampo/` state
+- Verify the whole install against a signed per-release manifest
+- Index skills only from trusted roots — near T-0836 (done): Stop tracking the stray repo-root skill-index.json (a cache…
+- Draft skills only from user-authored turns and Sampo's own output
+- Run state migrations as expand/contract with an N and N-1 dual-read window
+- Make every migration declare a time budget and defer heavy ones to idle
+- Round-trip install and uninstall with a byte-identical host settings check
+- Generate a capability parity matrix of verbs × harness × model tier
+- Replay the user's old-verb habits against each new build — near T-2753 (done): The site takes Sampo's design system (T-2742 step 7a): styl…
+- Wild: show the update as a behaviour diff before applying
+- Wild: apply a two-strike rule to hand asks
+- Wild: keep a blind-spot ledger of the question that should have been asked
+- Pin the shim plugins to the origin marketplace — near T-1503 (done): Engineering playbooks: SQL, migrations, text/time/bytes, de…
+- Test the live page server against DNS rebinding — near T-3026 (done): The live page steers sessions: per project drive on and off…
+- Fuzz Ward and hook regexes for catastrophic backtracking
+- Prove no state write follows a symlink out of its root
+- Run a torn-write drill on a tiny tmpfs
+- Budget lane branch refs and archive merged ones
+- Run the suite under a foreign uid, home and hostname
+- Fuzz every git-output parser with hostile filenames
+- Keep a canary secret out of every child environment and artifact
+- Wild: run the whole tower on a thousand-times clock
+- Wild: SIGSTOP a random Sampo process for 60 seconds each hour
+- Wild: roulette the PATH, locale and tool versions on a throwaway user
+- Wild: keep a last-known-good twin that can close tasks when main is broken
+- Run the Anticipation Exam as a lead-time scoreboard on replayed incidents
+- Gate "fixed" closes on a registered recurrence probe — near T-0694 (done): Milestone: Intelligence — Research and knowledge
+- Forecast resource exhaustion with a run-out date per finite quantity
+- Report fail-open versus fail-closed headroom for hooks, timeouts and caps
+- Run an update-path matrix from every released tag in a ghost home
+- Pin a guard-parity check to every lean cut and self-edit
+- Wild: Seal a weekly forecast of the user's next correction, then score it
+- Add a ship-lag alarm and a `sampo why-idle` verb
+- Make the Kalevala session budget a precomputed worst-case envelope
+- Wild: Mutate a hostile host, then see which guards notice
+
+## Round 4
+- Forecast exploit chains across Sampo's own trust boundaries
+- Gate auto-update on a pre-fetch trust check, not only a post-fetch verify
+- Alarm when a security control's own refusal count falls to zero over a quiet week
+- Fuzz every secret-redaction path with the user's real token shapes
+- Predict which lane or session can write outside its allowed footprint before it starts
+- Detect a weakened guard by diffing capability, not text, on every self-edit
+- Wild: Run a nightly "hostile maintainer" that pushes a trojan commit at the update channel
+- Wild: Print a "blast radius if I am wrong" card for every unattended permission
+- Wild: Keep a canary credential that nothing legitimate may ever read
+- Expire every standing permission by default and renew on use
+- Verify the exam's own security scenarios against the hostile paths that really exist
+- Add a leak-check on `git push` for private words and paths — near T-3529 (done): Private terms: the user's private domain names never reach …
+- Scan scripts the session wrote before it executes them
+- Gate package installs and builds as code execution — near T-0694 (done): Milestone: Intelligence — Research and knowledge
+- Refuse exfiltration shapes in the agent's own shell
+- Gate credential reads in the main session and redact the output — near T-2624 (done): The session review captures no credential lines or asks alr…
+- Strip terminal control sequences from untrusted text before the pane renders it
+- Plant reviewer-addressed injections in exam diffs
+- Seal each brief by hash at pick time for unattended work
+- Pin the update origin and refuse a changed remote — near T-0936 (done): Guard: a pinned plugin yes refuses 'claude plugin update' w…
+- Check PATH shadowing of sampo, fm, git and python — near T-3623 (done): T-3593 follow-up: the costliest test classes record the who…
+- Wild: breed Ward evasions as a population
+- Wild: seed a fake grants file as a tripwire
+- Wild: run a hostile-dependency drill on a throwaway lane
+- Wild: sign every unattended action as a replayable intent
+- Forecast squat risk for every retired name
+- Report grant slack per unattended class
+- Chart the authority-inflation curve
+- Price the exposure-days of deferred security work
+- Rank an attack tree by expected loss from Sampo's own incidents
+- Transplant rival-agent CVEs into scenarios
+- Drill key compromise and time the containment
+- Census the taint-to-exec paths across features
+- Count laundering hops for hostile text
+- Wild: Plant a sleeper instruction and forecast its first obeyer
+- Wild: Run a security actuary for the guards — near T-3607 (done): SECURITY: guard rules for writes into plugin/native by carg…
+- Wild: Red-team using only the public docs
+- Forecast the next trust-boundary regression per commit
+- Publish a vulnerability-report path — near T-3546 (done): Re-export the public .sampo mirror with the private terms, …
+- Add a yank and advisory feed for releases
+- Gate pushes at git level, not only in the Ward — near T-3222 (done): Network and filesystem sandboxing as a Sampo feature: one s…
+- Make calling cards and macros argv-only with schemas
+- Confine migrations to a declared path manifest — near T-2746 (done): sampo migrate: move ~/.claude/foreman and its siblings (for…
+- Add a permission manifest to every skill and plugin — near T-3707 (done): Finish T-2742's plugin rename: the marketplace and plugin i…
+- Audit the mod's JS supply chain and CI token scope
+- Give the live page per-device scoped tokens — near T-3055 (done): Live page part 1: a modern theme by default (clean dashboar…
+- Print a lifecycle completeness matrix — near T-0924 (done): Shell completion: fm complete prints verbs and live task id…
+- Normalise other harnesses' histories for the repeat-finder
+- Wild: have a stranger pre-review the installer
+- Wild: rehearse a poisoned release each quarter
+- Wild: add a permission nutrition label
+- Make the Ward obfuscation-proof before matching
+- Fence lane refs with a reference-transaction hook
+- Point every lane at a neutral hooks path — near T-3534 (done): The brief guard's refusal (96+10 fires of brief:path-py/md …
+- Spend push grants in two phases
+- Seal standing steers with a keyed hash kept outside the repo
+- Lock down state file modes and ownership
+- Allowlist stdlib and vendored imports in the ship gate
+- Add a signed revocation list for bad releases
+- Use monotonic time for grant and lease expiry
+- Wild: Plant a honey-steer that trips on obedience
+- Wild: Replay public agent-attack corpora against the guard monthly
+- Wild: Rebuild the release on a second machine and compare bytes
+- Check that guard config can't be loosened through any file the tower writes — near T-2344 (done): #2 and #8 on every surface (Mission 5): fm code's planner w…
+- Cap the cost of a failed cold read — near T-3403 (done): core.log_event has no payload cap, so a list-valued event (…
+- Fire the Ward's own bypass drill from outside the session
+- Taint-label every string that reaches a prompt, with a sink check at exec
+- Make every unattended write path declare itself in one manifest and fail the build on an undeclared one
+- Prove update integrity with a transparency log the user can mirror
+- Run a monthly red-team lane where a tool-less child writes attacks against Sampo's own guards
+- Give each headless child a seccomp/landlock-style profile derived from its role
+- Seal secrets out of memory, steers and verbatim capture with a local vault scan at write time
+- Wild: make bypass mode require a living witness
+- Wild: a honeypot credential in every repo that paging-alerts if any agent reads it
+- Wild: run the Ward under a different uid behind a socket so a compromised session cannot edit it
+- Quarantine drafted skills and macros behind a provenance lint before any model sees them
+- Show the user a one-screen "what Sampo may do while you sleep" permission map
+
+## Deepened: reliability
+- Build a failure-forecast ledger that every gate, lane and ship step writes to
+- Model-check admission, cap and ship as one state machine
+- Replay the last week of lane traffic at 2× against a scratch repo each night
+- Add a "merged but not shipped" invariant checked after every train — near T-2212 (done): fm ship can't ship a lane merged after a conflict resolutio…
+- Give every long-lived process a code-hash heartbeat that triggers a safe re-exec
+- Make auto-update a transaction with a drain, a canary and a rollback
+- Run the installer through a kill-at-every-step matrix — near T-2894 (done): Model bench part 2: every held-out closed task's raw reques…
+- Wild: Let Kalevala run a fire drill against itself weekly
+- Wild: Publish a "stale-copy census" that lists every cached copy and its refresh trigger
+- Add an expiry horizon to every time-bound grant, hold and pause
+- Score the stop and depth rules against reopen cost
+- Make a fix claim carry a recurrence forecast — near T-2392 (done): Unproven where the user sees it (Mission 7, #6): a reply cl…
+
+## Deepened: exam
+- Predict the failure class, not the instance, and score by class — near T-2505 (done): Find what nobody thought of: each generation writes a seale…
+- Require every prediction to carry a probe, and run the probe at grading
+- Score false alarms by what the user pays — near T-2125 (done): Value ranking: severity x proof x reach / effort, per-finde…
+- Use the user's later corrections as the answer key — near T-3188 (done): Ward treats every file under ~/.config/sampo as a credentia…
+- Race a churn × FIX-history baseline and report the margin
+- Grade the changes Sampo itself makes with feature-to-follow-up-FIX pairs
+- Hold out tower-writable depth and policy files with a locked grader
+- Wild: Run a chaos twin that plants a fault the predictor must find before it fires
+- Wild: Let anticipation bet, with a calibration curve
+- Key the exam by who predicts: Opus, Haiku, a local model
+- Record the cost of each miss in a ledger the stop rule is scored against — near T-1908 (done): FIX: fm which misses subcommands and the rules' own phrases…
+
+## Deepened: privacy
+- Build a privacy ledger that unifies egress, words-travel and sink map
+- Run a canary on every release gate — near T-1668 (done): One machine-wide gate lock: release checks and the canary q…
+- Classify every steer and memory by exposure at write time
+- Gate the "work in progress is published" rule with a redaction pass — near T-0821 (done): Round-1 review fixes (low): outward-tool gate fails closed,…
+- Make `sampo forget` cascade through derived data — near T-3083 (done): Job progress, the data half: a per-pid progress file Sampo'…
+- Tag every child prompt with a data-class manifest — near T-2894 (done): Model bench part 2: every held-out closed task's raw reques…
+- Add a local-only mode that fails closed — near T-2929 (done): The silent-cut scan fails on two cuts in T-2912's local-arm…
+- Wild: Encrypt the state at rest with a key held in the OS keyring, so a stolen laptop or backup leaks nothing readable
+- Wild: Differential-privacy "share my lessons" export for other Sampo users
+- Wild: A "paranoid replay" that re-runs a day with a hostile network observer
+- Make notifications and the live page redact by device trust
+- Scrub drafted skills and shareable fixtures through one shared sanitizer
+- Lock down file modes and add `doctor` checks that cannot be loosened by the tower
+
+## Cross-bred
+- Build an anticipation exam with a naive baseline — near T-2409 (done): #3 exam kinds forecast and breakage: next-request predictio…
+- Add a pipeline liveness harness with load rehearsal
+- Alarm on refusals with idle capacity, and add `sampo why-idle`
+- Run a premise-break radar
+- Close the loop from true predictions to action, with an embargo
+- Run a Cassandra lane with a doom clock
+
+## New ideas per lens
+- foreseeing breakage: 46
+- corrections: 50
+- forecasts: 52
+- blind spots: 52
+- reliability: 54
+- bold bets: 49
+
+## Coverage (ideas per category)
+- reliability 25
+- exam 22
+- privacy 20
+- user value 8
+- supply chain 7
+- observability 6
+- anticipation 6
+- update safety 6
+- ui 5
+- delight 4
+- unattended 4
+- agents 4
+- red team 4
+- lanes 3
+- host drift 3
+- capacity 3
+- update trust 3
+- integrity 3
+- tripwire 3
+- injection 3
+- security 2
+- docs 2
+- devices 2
+- coverage 2
+- premises 2
+- simplicity 2
+- anticipation exam 2
+- performance 2
+- developer experience 2
+- calibration 2
+- staleness 2
+- blast radius 2
+- premise drift 2
+- update lifecycle 2
+- skill trust 2
+- update 2
+- throughput 2
+- rename safety 2
+- distribution 2
+- skill library 2
+- secrets 2
+- liveness 2
+- guard liveness 2
+- grants 2
+- authorization 2
+- measurement 1
+- pipeline 1
+- consistency 1
+- gates 1
+- regression 1
+- migration 1
+- budget 1
+- delivery 1
+- concurrency 1
+- close 1
+- prediction 1
+- rehearsal 1
+- invariants 1
+- premise 1
+- ui scale 1
+- ui forecast 1
+- gate timing 1
+- unspoken needs 1
+- ui delight 1
+- scorecard 1
+- skill rot 1
+- skill measurement 1
+- migration test 1
+- skill lifecycle 1
+- forward compat 1
+- resilience 1
+- provider drift 1
+- failure taxonomy 1
+- cost safety 1
+- sandbox honesty 1
+- ui trust 1
+- hang detection 1
+- load sensing 1
+- rejuvenation 1
+- peer watch 1
+- speed 1
+- local server 1
+- guard latency 1
+- installer 1
+- runaway loops 1
+- version skew 1
+- child sandbox 1
+- login surge 1
+- false alarms 1
+- human chaos 1
+- dead-air detection 1
+- steer provenance 1
+- privacy at intake 1
+- train isolation 1
+- intake dedupe 1
+- adaptive gating 1
+- steer rot 1
+- responsiveness 1
+- exam cost 1
+- canary 1
+- delight and incentive 1
+- retro-anticipation 1
+- forecast stats 1
+- guard forecasting 1
+- flake forecast 1
+- review allocation 1
+- backlog forecast 1
+- guard telemetry 1
+- meta-exam 1
+- forecast ui 1
+- forecast scoring 1
+- long-horizon exam 1
+- lifecycle 1
+- meta 1
+- local web 1
+- filesystem 1
+- durability 1
+- git scale 1
+- portability 1
+- parsing 1
+- time 1
+- chaos 1
+- environment 1
+- recovery 1
+- forecasting 1
+- guard integrity 1
+- spend control 1
+- update security 1
+- secret leakage 1
+- containment 1
+- self-edit safety 1
+- consent 1
+- exam coverage 1
+- publishing 1
+- ward 1
+- egress 1
+- ui injection 1
+- web ui 1
+- cold review 1
+- tamper 1
+- auto-update 1
+- doctor 1
+- ward fuzz 1
+- honeytoken 1
+- audit 1
+- least privilege 1
+- security debt 1
+- threat model 1
+- incident response 1
+- composition 1
+- guard economics 1
+- change review 1
+- disclosure 1
+- layered guard 1
+- skills 1
+- surfaces 1
+- blind spots 1
+- skill drafting 1
+- trust 1
+- guard 1
+- kalevala 1
+- write-surface audit 1
+- adversarial exam 1
+- sandbox 1
+- secret hygiene 1
+- dead-man switch 1
+- privilege separation 1
+- skill supply chain 1
+- transparency 1
+Thin (0-1 ideas): none
+
+## Kill it fast (the quickest test that would show it isn't worth building)
+- Score anticipation by lead time — Pull 10 past incidents and check if any signal fired earlier than the human noticed; if lead times are ~0, drop it.
+- Run a leave-one-incident-out recall exam — Hold out each incident from the ledger and see whether the rest would have predicted it; if recall is under ~20%, stop.
+- Model-check the lane/cap/ship pipeline for liveness — Write a 50-line TLA+/Python explorer of the pipeline; if it finds no deadlock or starvation state in 5 minutes, skip the formal model.
+- Embargo predictions of unfixed exploitable flaws — Count past predictions that named an unfixed exploitable flaw; if zero, or if fixing was always cheaper than embargoing, kill it.
+- Withhold and watch to price prevention — Skip one prevention step for a week on a throwaway lane; if nothing breaks, the prevention has no price to measure.
+- Beat a churn × FIX-history baseline — Fit churn × FIX-history on the last 200 commits; if it ranks future FIX files no better than churn alone, drop the model.
+- Reject vague predictions by grammar — Run the grammar check on 20 past predictions; if it rejects fewer than 3, vagueness isn't the problem.
+- Forecast reference breaks across open lanes on renames — Grep the last 10 renames for broken references in open lanes; if none broke, no forecast is needed.
+- Rehearse the merge-train gate under 2× lane load — Replay one day's lane log at 2× speed; if the gate holds, the rehearsal teaches nothing.
+- Generate a "known ways this breaks" page from true predictions — Hand-write the page from the last 5 true predictions; if nobody reads it in a week, kill it.
+- Page only on reversible lead time, with a ready patch lane — Count incidents where the lead time exceeded the fix time; if none, paging is just noise.
+- Wild: Bet against the day's fortune line — Compare "fortune line" bets to coin-flip outcomes over 20 days; if there's no edge, it's a toy.
+- Wild: A doom-clock ring on the astrolabe — Ask whether any user has acted on a doom-clock number; if a static number changes no decision, cut it.
+- Wild: An abandonment pre-mortem — Write the abandonment pre-mortem in 10 minutes; if it lists nothing you didn't already know, skip it.
+- Score anticipation by recall against the user's later corrections — Compare 20 prior predictions to later user corrections; if they overlap under 10%, the signal isn't there.
+- Rebuild the eve-of-incident state and time the detection — Rebuild one eve-of-incident state by hand; if you can't tell it from a normal eve, detection time is meaningless.
+- Map failure classes to detectors and list the empty rows — Fill the failure-class × detector table in 15 minutes; if there are no empty rows, there's nothing to build.
+- Record every gate refusal and alarm on sustained refusal with idle capacity — Grep logs for gate refusals; if sustained refusals with idle capacity never occurred, don't alarm on them.
+- Add `sampo why-idle` — Check whether the answer to "why idle" is ever not in the existing logs; if it always is, a grep alias suffices.
+- Watch the host's release notes for premises they break — Read the last 5 host release notes; if none broke a premise, polling them is wasted effort.
+- Chase a changed constant through prose — Grep for the last constant change and its stale prose mentions; if there are none, the problem is rare.
+- Rate each filer by its drop rate and throttle the worst — Compute per-filer drop rates; if they're roughly uniform, throttling the worst changes nothing.
+- Run a pre-night readiness check — Run the check by hand before tonight; if it never finds a problem across 3 nights, drop it.
+- Count post-ship corrections per feature as a teething score — Count post-ship corrections per feature over 30 days; if the counts are flat or tiny, the score is noise.
+- Wild: Run a Cassandra lane that is paid only for predictions that come true — Pay out one week on hand-graded predictions; if the hit rate is below the cost of reading them, kill it.
+- Wild: Add a weekly one-line worry slot — Add the slot by hand for 4 weeks; if the entries are empty or repeat, remove it.
+- Wild: Drill each past correction as a staged recurrence — Stage one past correction as a recurrence; if the current system already catches it, the drill is redundant.
+- Score anticipation by lead time, against a naive baseline — Compute the naive baseline (e.g. "same file fails again"); if it matches your lead times, the model adds nothing.
+- Replay the 2026-11-07/08 incidents as lead-time scenarios — Replay the 11-07 incident logs and mark the first anomaly; if it appears only after the failure, there's no lead time.
+- Track headroom on every cap, timeout and counter — List every cap and timeout; if fewer than ~5 have ever been hit, headroom tracking is overkill.
+- Simulate the lane-cap state machine under bursts — Fire a burst of 20 lane requests at the cap with a 30-line sim; if the state machine behaves, stop.
+- Forecast the merge-train outcome when a lane is created — Compare merge-train outcomes on 10 past lanes against a "will it conflict?" check; if the check suffices, skip forecasting.
+- Predict whether a Kalevala session step will fail before launching it — Look at the last 20 session step failures; if the cause was unpredictable at launch, a pre-check can't help.
+- Forecast the weekly usage-share exhaustion date — Fit a line to 4 weeks of usage-share; if the usage is bursty (R² low), the date is meaningless.
+- Project when each state folder crosses a speed cliff — Time one state folder at 2× and 4× size; if there's no cliff, drop the projection.
+- Wild: Fake-host-from-the-future exam — Run one fake-future-host test; if the code handles it already, the exam is theater.
+- Wild: Cassandra, paid only for lead time, charged for crying wolf — Run the paid-for-lead-time scoring on 20 historic predictions; if crying wolf dominates, the penalty kills all output.
+- Wild: Pre-run tomorrow's queue as a dry-run on idle hardware — Dry-run tomorrow's queue once; if it differs from the real run's outcomes, the dry-run misleads.
+- Wild: Print a failure-weather line at session start — Print a weather line by hand for 3 days; if you never changed behavior, cut it.
+- Gate "fixed" claims on a recurrence forecast — Check how many past "fixed" claims recurred; if under ~5%, gating costs more than it saves.
+- Add a change-reach ladder to `sampo where <task>` — Run `sampo where` on 5 tasks and see if you'd have wanted a reach ladder; if the answer is "no", skip it.
+- Re-exec every long-lived Sampo process when its code changes — Count incidents from stale processes; if none, restarts add risk for no gain.
+- Tell running sessions what changed since they started — Check if any session misbehaved from missing change info; if sessions ignore the notes, skip the broadcast.
+- Add `sampo why-idle` to explain why no work is running — Duplicate of 19: kill it by merging.
+- Coordinate auto-update with trains, lands and open sessions — Count update collisions with trains or sessions in the past month; if zero, a simple lock suffices.
+- Give every rename alias a usage counter and an expiry date — Grep the alias use over 30 days; if aliases are never used, delete them instead of counting.
+- Report the fleet of the user's other projects and sessions — Check whether any decision ever needed cross-project data; if not, drop the fleet report.
+- Log hand-work against the tool it should have used — Log hand-work for 3 days; if most of it was a one-off, no tool is warranted.
+- Add an installer idempotence and failure-point matrix — Run the installer twice and kill it midway once; if both recover, the matrix is excess.
+- Wild: Record the next hand routine as a macro — Check if the routine has repeated 3 times; if not, a macro is premature.
+- Wild: Write a "what changed for you" note after each update — Write one "what changed for you" note; if it's empty or the user never reads it, drop it.
+- Wild: Keep a daily "unasked but needed" report — Write the "unasked but needed" report for 3 days; if it's empty or all obvious, kill it.
+- Model-check the lane admission state machine — Duplicate of 3 and 31: skip the separate model.
+- Run a nightly canary task through the whole pipeline — Run the canary once by hand; if it passes without exercising the failing stages, it proves nothing.
+- Mine precursors from the incident ledger into gauges — Look for precursors in the last 10 incidents; if no common metric appears before them, mining is empty.
+- Require every predicted failure to ship a probe command — Ask for probe commands for 5 predictions; if most can't be written, the requirement blocks all predictions.
+- Predict follow-up FIXes from feature commits, graded mechanically — Grade follow-up FIXes on 30 historical feature commits; if the precision is below ~30%, drop it.
+- Add logical-coupling forecasts from co-change history — Compute co-change pairs on history; if the top pairs are already obvious (same directory), nothing new.
+- Census values stored twice and add invariants — Grep for duplicated values; if under 3 exist, a one-off cleanup beats a census.
+- Project time-to-exhaustion for every finite resource — List finite resources and their growth rates; if none will exhaust within a year, skip the projections.

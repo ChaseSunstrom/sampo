@@ -8,7 +8,8 @@ scope: []
 depends_on: [T-2949]
 source: discovered
 created: 2026-11-04T08:23:48Z
-updated: 2026-11-04T11:28:23Z
+updated: 2026-11-26T01:49:24Z
+batched_in: T-6597
 ---
 # The first small-model playbook batch (T-2917 criterion 4 and the bench half of 5):…
 ## Raw request
@@ -27,4 +28,5 @@ updated: 2026-11-04T11:28:23Z
 ## Log
 - 2026-11-04T08:23:48Z created
 - 2026-11-04T11:28:23Z set depends_on=['T-2949']
+- 2026-11-26T01:49:24Z batched into T-6597
 ## Follow-ups captured

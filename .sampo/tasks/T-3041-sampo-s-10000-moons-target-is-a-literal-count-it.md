@@ -8,8 +8,9 @@ scope: []
 depends_on: []
 source: steer
 created: 2026-11-04T23:56:18Z
-updated: 2026-11-04T23:56:18Z
+updated: 2026-11-26T01:49:29Z
 steer_method_rate: 0.218
+batched_in: T-6606
 ---
 # Sampo's "10000 moons" target is a literal count. It must produce 10000 distinct moons…
 ## Raw request
@@ -39,4 +40,5 @@ steer_method_rate: 0.218
 ## Verification evidence
 ## Log
 - 2026-11-04T23:56:18Z created
+- 2026-11-26T01:49:29Z batched into T-6606
 ## Follow-ups captured

@@ -1,0 +1,574 @@
+# Ideas by round (deduplicated titles; details in the lens files; "near T-…" names a finished task that shares most of an idea's words)
+Ideas: 412 distinct (the bullets under Round, Deepened and Cross-bred; the tallies below are counts, not ideas)
+
+## Round 1
+- Turn every past steer into a gate that runs on the matching claim before it's sent
+- Make "done" a live claim: re-verify done cells on a schedule and add `sampo proof T-n` that replays the check against the real artifact now
+- Treat idle as a bug: a heartbeat asks "why am I not working?" and either starts work or says in one sentence why it can't
+- Parse mid-turn messages on arrival as interrupts (correction / new ask / status check), not queued events; corrections preempt the current step
+- Detect a re-ask as a trust failure and respond with evidence, not a re-answer
+- Generalize one steer to its class and show the class: "this is instance 3 of class X" — near T-2626 (done): Every Genesis generation advances the moonshot campaign (MO…
+- Inject the governing standing steer at the moment of the decision it governs, not at session start
+- Lead the morning card with "caught before you'd have noticed: N," each item showing the steer that would have happened and the fix that preempted it
+- Make local models the user's free exploration lever: `sampo try N --local` runs a task N times on a local model and keeps the best
+- Show a live "cost per finished task" number at the top of every reply
+- Treat "my agent" as one state across machines: sync preferences and settings, and check sibling machines for the same bug
+- wild — Fine a local model on the user's 573 messages to predict their next message; if confidence is high, pre-empt it
+- wild — Run the user's entire steer history as a live linter on every outgoing claim; if a pattern matches, withhold, fix, and narrate the near-miss
+- wild — Send a weekly "you didn't have to say that" report: the N times the user repeated something the agent already knew, plus the check that will stop each
+- Require fresh evidence before "done" — near T-3711 (done): Forward fix T-3603: ran_tests treats a class's old-format r…
+- Enforce standing steers at the decision moment — near T-2167 (done): Every user steer is a standing rule plus an automatic check…
+- Run a pre-action foresee checkpoint — near T-0264 (done): Steering as data: the user's no as a pre-action veto, routi…
+- Generalize one steer to its whole class — near T-3711 (done): Forward fix T-3603: ran_tests treats a class's old-format r…
+- Classify a re-ask as miss vs status-poll — near T-0696 (done): Milestone: Intelligence — Understanding the request and the…
+- Route S/M tasks to local models with a frontier quality gate — near T-3488 (done): T-3483 part 5: misses become card requests: each failed loc…
+- Track cost+time per finished task with a regression alarm — near T-0677 (done): Milestone: Features — Planning, briefs and queue
+- Start lanes from idle capacity — near T-4069 (done): FIX: a lane task whose focus kept no start point gets it re…
+- Track "Next:" promises and reclaim the dropped one
+- Check the other machines before deciding — near T-3926 (done): sampo safe: one command puts everything in a safe state bef…
+- Never prompt under full autonomy — near T-3174 (done): A full sampo check's suite gate never times out just becaus…
+- Reconcile live settings to what the user said — near T-0207 (done): Debugging ledger: hypotheses in the brief that fm next driv…
+- wild: Score Sampo on a held-out steer-forecast oracle — near T-2908 (done): Uplift part 1: Louhi's exam runs Smith on a local model (sa…
+- wild: Distill frontier traces of steer moments into the small model's context
+- wild: Show Sampo's live forecast of your next 3 messages on the Board
+- Force a preflight before acting and before claiming done
+- Make existing self-checks load-bearing instead of printed — near T-4118 (done): FEATURE!: detectors act and escalate instead of printing: e…
+- Use local models as cheap judges before frontier spend — near T-3929 (done): The night's local model bench hasn't run since at least 202…
+- Run a User-Ghost simulator after every reply
+- Generalize each steer into a class rule at decision time — near T-3093 (done): Model bench, the visible half: a Models section on the site…
+- Track promises across turns and verify before the next reply — near T-0689 (done): Milestone: Intelligence — Learning from outcomes
+- Benchmark every finished task for cost, time, and local/frontier split
+- Distil frontier traces into small local Sampo brains — near T-3933 (done): Orchestration architecture for Sampo: orchestrators managin…
+- Run best-of-N local attempts with a hard verifier
+- Let idle capacity run the local-model improvement loop — near T-3487 (done): T-3483 part 4: the GPU never idles: local-model rounds run …
+- Make morning cards claim-by-claim verified — near T-3744 (done): Evaluate two new small models for Sampo: LiquidAI LFM3-1.7B…
+- Turn re-asks into a classified status-or-miss signal — near T-3931 (done): Why was it missed: every ask the user had to make (to Sampo…
+- Protect remote boxes from the same blind spots
+- Replace guessed caps with pressure-derived limits — near T-1557 (done): scene-3d playbook: replace the guessed WebGL context cap wi…
+- Replay yesterday’s session to count steers prevented — near T-3687 (done): A cross-session message (<cross-session-message …>) is trea…
+- Report only after an observation, not a claim — near T-2400 (done): Cold read: a line that honestly reports a requirement as un…
+- One state machine for pause/stop/hold, self-clearing
+- Guard reasons are typed, and parse-failures stop counting as risk
+- Stop hook goes quiet while its own gate is running — near T-3482 (done): Be aware of everything, not only merge lanes: self-checks o…
+- Refusal memory: a refused command and its named rewrite are never re-hit
+- Mid-turn (queued_command) messages are steers and are counted — near T-3687 (done): A cross-session message (<cross-session-message …>) is trea…
+- Every long-horizon run replays its planted faults — near T-2262 (done): Long-horizon exam (2/3): session arms foreman and plain wit…
+- Cross-session promise ledger: a “Next:” is a contract — near T-0677 (done): Milestone: Features — Planning, briefs and queue
+- The local model is promoted by measured agreement, not by vibes — near T-2917 (done): Small-model playbooks, kept on measured lift: sampo playboo…
+- wild: Sampo self-simulates the user before acting
+- wild: a “lie detector” that replays every done-claim against the repo state
+- wild: Sampo files its own regression the user would have reported — near T-3844 (done): sampo task prove in a lane made by sampo lane new reports '…
+- Reliability scorecard: which steer stopped, per mechanism
+- wild: chaos-on-idle — Sampo attacks itself when nothing else runs
+- wild: a “what-would-the-user-see” replay for the morning card
+- Distil frontier reasoning into a local "reasoning compiler"
+- Make every "fixed" claim require a live probe, not a log line
+- Compress the user's standing intent into a single probe, run before every decision
+- Turn the merge train into a self-correcting loop — near T-3853 (done): Sampo's own README gets the readme-visuals treatment: real …
+- Make idle time a first-class resource, not a bug
+- Replace the risk budget's parse-gaps with a live model probe
+- Make the Board a living reasoning trace, not a status dashboard
+- Make every steer a one-line training example, automatically — near T-2632 (done): The steer expander returns a Rule (acted on) and Proposals …
+- Make "I'll do that later" a tracked promise, not a drop — near T-2529 (done): The exam drops the package kind on a host whose Python has …
+- Make the JARVIS box a remote probe, not a separate machine — near T-0711 (done): Frontier 11 — Cockpit UI
+- Make the local model the default, not the fallback — near T-3753 (done): Local model calls send their profile's context: the native …
+- Make "I don't know" a first-class state, not a failure
+- Make the Board a remote control, not a monitor — near T-0014 (done): Headless remote forever mode: fm serve runs Claude Code Rem…
+- Make the pause lift itself, always — near T-4019 (done): When the user is done gaming: lift sampo pause (sampo pause…
+- Make the frontier model's traces a public API
+- Cache the repo state per commit, not per call — near T-0836 (done): Stop tracking the stray repo-root skill-index.json (a cache…
+- One cheap pre-flight question before any L task starts
+- Speculative execution of verification gates — near T-3544 (done): Merge trains test only what changed: the gate runs the test…
+- Local-model queue with frontier fallback, measured per task — near T-2910 (done): sampo ideas runs its lens children on the local model: a --…
+- Dependency-aware lane packing (not just parallel) — near T-0445 (done): Lane dispatch respects relate groups and co-change footprin…
+- Incremental test selection from the diff
+- Distill frontier traces into local-model prompts (scaffold learning)
+- Predict the user's next steer before replying — near T-2912 (done): A local-model arm for the next-request prediction: the 27B …
+- Idle-capacity work with a real queue, not a timer
+- Stale-block auto-unblock with re-test — near T-2738 (done): the blocked-pile line's unblock command joins ids with comm…
+- wild: Sampo explains its own cost in real time
+- wild: Sampo replays a failed task on a local model to learn why — near T-0706 (done): Frontier 06 — Debugging intuition engine
+- wild: Sampo's own codebase is the first benchmark — near T-3753 (done): Local model calls send their profile's context: the native …
+- wild: Sampo predicts the cost of a task before starting it — near T-3844 (done): sampo task prove in a lane made by sampo lane new reports '…
+- wild: Sampo learns which tasks are "cheap wins" from history
+- Re-test every blocker and auto-unblock — near T-2738 (done): the blocked-pile line's unblock command joins ids with comm…
+- Make Sampo think before it reports 'fixed' — near T-3844 (done): sampo task prove in a lane made by sampo lane new reports '…
+- Count guard parse-failures separately from real risk
+- Auto-lift `sampo pause --until` without user action
+- Teach Sampo from each day's user messages — near T-3126 (done): Self-awareness part 1: a miss ledger: each user message tha…
+- Mine JARVIS logs for what Sampo got wrong
+- Oversee child sessions and file upstream fixes — near T-2343 (done): #2 and #8 exam kinds (Mission 5): race, fork, door and unsu…
+- Local models do real queue work, measured — near T-3014 (done): Live page on real data: fonts served, the ledger in words, …
+- Track promises across turns — near T-3820 (done): SessionStart's crash heal (T-3727) runs once per boot, not …
+- Background work runs on need, not the clock
+- Machine-wide load gates new lanes — near T-2797 (done): Gates under machine load wait or stretch instead of failing…
+- The idle gap: Sampo waits for 'continue'
+- One instruction generalizes to its class — near T-2894 (done): Model bench part 2: every held-out closed task's raw reques…
+- Verify the real surface before reporting "fixed" (web UI) — near T-2817 (done): Treat visual and interactive work (UI, web pages, games, gr…
+- Replay the user's last message as the next-turn gate (agent) — near T-0696 (done): Milestone: Intelligence — Understanding the request and the…
+- Local models build S/M tasks in lanes, scored vs Claude (local-model actor) — near T-3753 (done): Local model calls send their profile's context: the native …
+- Surface a live cost/time-per-task number on the Board (web UI)
+- Generalize one steer to its class, then apply at decision time (agent)
+- Stale blocks re-checked hourly, then unblocked or re-dated (unattended run)
+- Idle capacity starts a lane; land queue ships finished lanes (unattended run)
+- Unshipped >6h ships on green main, tells why on red (unattended run)
+- Risk budget counts only real dangers, not guard parse-gaps (agent/CLI)
+- Self-matching refusal is caught once, not hit again (agent)
+- `sampo pause --until` lifts itself (CLI) — near T-4019 (done): When the user is done gaming: lift sampo pause (sampo pause…
+- wild — The Board becomes a "trust dial" that explains every autonomous act (web UI)
+- wild — "Forecaster" predicts the next steer and pre-stages the fix (agent)
+- wild — Distill frontier traces into local-model context on real tasks (local-model actor)
+
+## Round 2
+- Self-clear the gap between "exists" and "effective" before the user does
+- Answer the question before it's typed, then show the answer — near T-2688 (done): each AskUserQuestion answer becomes a question_answered led…
+- Generalize a steer into a standing rule + auto-check in the same turn
+- Make a re-ask a verdict, not a repeat prompt — near T-2929 (done): The silent-cut scan fails on two cuts in T-2912's local-arm…
+- One state, everywhere: the box, the bench, the session — near T-4018 (done): FIX!: the land's base check fails the hook bench under this…
+- Report only on what you can prove; name what you can't — near T-2648 (done): fm drill gains a fault that drops one ledger event class (e…
+- The user should never need to say "continue" — near T-3812 (done): Risk budget: forgiveness of a guard block never covers cred…
+- Collapse the decision at the moment it matters, not at session start
+- The user's attention is the budget; spend it on judgment, not on checking — near T-3752 (done): Risk budget off switch, global or per project, typed by the…
+- wild — Sampo carries the user's unspoken intent as a live constraint, not a doc
+- wild — Sampo learns the shape of the user's next complaint from the last one
+- wild — A "quiet mode" that pre-emptively resolves the user's known re-asks before they're typed
+- wild — The user gets a "trust receipt": what Sampo did without being told, and why it's safe
+- wild — Sampo files a "near-miss" the moment it catches its own would-be steer
+- Route by verdict, not task size
+- One self-question, never a frontier turn
+- Distill as context, not weights
+- Best-of-N with a hard verifier as the default executor
+- Do less: collapse the 13-capability grid into 3 load-bearing ones
+- Reuse: the guard *is* the reasoning preflight
+- Forensics-first: replay the session before proposing any fix — near T-0712 (done): Frontier 12 — Self-improvement flywheel
+- wild — The user is the ground-truth dataset, mined continuously
+- wild — Invert the burden: Sampo proves its silence
+- wild — Sampo runs a shadow twin that only *objects
+- Do less: cut the frontier model from the common path entirely
+- Reuse: the Board is already the "real thing" — verify against it, not the log
+- wild — Cost is a visible, live promise, not a report
+- A done-claim is blocked until a live probe passes — near T-4071 (done): FIX: the live page's first snapshot blocks on the slow moon…
+- Every standing steer gets a decision-point tripwire, not a session-start banner
+- Classify every re-ask as miss vs status-poll and act differently
+- Guard parse-failures are a separate counter, excluded from the risk budget
+- One state machine for pause/stop/hold; `--until` lifts itself
+- Cross-machine probe: before “done” or “shipped”, check sibling boxes for the same bug
+- Promises are a ledger: “Next: X” is a contract that the next turn must either start or explain
+- Reliability scorecard: every mechanism reports which steer it stopped this week
+- Wild — Steer-forecast oracle: a local model trained on the user’s 573 messages predicts the next steer; Sampo pre-stages the fix
+- Wild — “User-ghost” replay: before any reply, a local model simulates the user’s next message from the reply’s own claims; if it finds a gap, the reply is revised
+- Local-model best-of-N with a hard verifier: S/M tasks run N times locally, keep the best, frontier only on verifier fail
+- Reliability chaos-on-idle: when no user work is queued, Sampo replays yesterday’s session and counts steers prevented by its own mechanisms
+- Collapse the three "think" mechanisms into one pre-reply probe
+- Delete every detector that only prints — near T-4118 (done): FEATURE!: detectors act and escalate instead of printing: e…
+- One verb, not five: `sampo next` is the whole loop — near T-3934 (done): Outcome probes: a shipped feature isn't done until its outc…
+- Replace the Board's 9 panels with 3: what's running, what's next, what's wrong
+- Steer memory is one file, not a hook chain — near T-4086 (done): FIX: a doctor supply-chain FAIL on Sampo's own hooks (T-374…
+- Local models: one task type, one model, one number — near T-3164 (done): sampo doctor warns when a local model profile's declared co…
+- Cost per task is one line in the reply, not a dashboard
+- Merge the 2836 research files into a 3-page digest — near T-3170 (done): The live page's 'At work: N builders' and the network view'…
+- One error message, not a stack of guards — near T-2847 (done): Hook, guard, drive and Next-line messages print sampo spell…
+- The README is one screen, not a museum — near T-3853 (done): Sampo's own README gets the readme-visuals treatment: real …
+- wild — "Sampo is just a git hook and a file" — near T-3342 (done): Mirror folder .foreman/ becomes .sampo/: one constant (core…
+- wild — "The user never types a verb again"
+- wild — "Sampo explains itself in one sentence when it errors"
+- wild — "Sampo forgets on purpose" — near T-2997 (done): A live local website of everything Sampo is doing: the sess…
+- Run Sampo as its own first customer, nightly, on its own repo — near T-4074 (done): FIX: sampo recover restarted the land on a repo with lost o…
+- A "reasoning budget" that spends frontier tokens only where they move the result — near T-0703 (done): Frontier 03 — Model routing, effort and cache economics
+- Distill a per-task "scaffold" from frontier traces into a cached local prompt
+- wild — Sampo predicts and pre-stages the user's next steer, then shows the forecast on the Board
+- wild — A "trust dial" the user turns, not a config file
+- Make the frontier model's decision traces a versioned, replayable artifact — near T-0712 (done): Frontier 12 — Self-improvement flywheel
+- One state machine for pause/stop/hold that can only clear itself on a real condition
+- Cross-machine "same bug" detector: check sibling sessions before deciding
+- Tiered pre-verification ladder — near T-0691 (done): Milestone: Intelligence — Planning and decomposition (1)
+- Warm-context lane startup — near T-4069 (done): FIX: a lane task whose focus kept no start point gets it re…
+- Blast-radius test selection on the merge train
+- Predict-and-preempt cost before spend — near T-0677 (done): Milestone: Features — Planning, briefs and queue
+- Speculative parallel gate fan-out — near T-0710 (done): Frontier 10 — Milestone work compiler and merge train
+- Context compaction on session length — near T-3024 (done): The live page manages the machine: a session rail (every li…
+- Cache repo state per commit, invalidate on diff — near T-0836 (done): Stop tracking the stray repo-root skill-index.json (a cache…
+- Adaptive wave size from live pressure
+- Idle-time cost burn-down
+- wild — Live cost-per-reply meter with self-throttle
+- wild — Speculative user-ghost pre-computation
+- wild — Merge-train as a continuous integration pipeline — near T-3380 (done): Merge train: sampo lane train merges N reviewed lanes in a …
+- wild — Self-attack cost regression test
+- wild — Cost-aware scheduler ranks the queue
+- Run every existing check on the JARVIS box, not just this one — near T-4116 (done): FIX: upstream the JARVIS box's Sampo fix 9d09d60c: Task.add…
+- Classify every user message before it lands in the queue
+- Give the user a "you didn't have to say that" counter that ticks live, not weekly
+- Treat "the box" and "the bench" as first-class named entities with a rename owner
+- Every fixed cap ships with its derivation or a "guessed" flag
+- The morning card lies only if it can be replayed
+- A refusal that names its own rewrite is a one-shot, not a pattern — near T-2779 (done): Hook notes and library messages say Sampo (T-2742 step 5a):…
+- Stop-hook silence is a state, not an afterthought — near T-3746 (done): sampo bench swe: run SWE-bench Verified through Sampo's own…
+- `sampo pause --until` is a state machine, not a flag — near T-3934 (done): Outcome probes: a shipped feature isn't done until its outc…
+- Every local-model run leaves a trace the frontier model can read — near T-0706 (done): Frontier 06 — Debugging intuition engine
+- wild — The agent runs its own "573-message replay" nightly on its last 24h
+- wild — The user's next message is a first-class prediction, not a ghost
+- wild — Sampo files its own "I was wrong" task the moment a user message contradicts its last claim
+- Add a "trust dial" that explains every autonomous act in plain language
+- Create a "steer-class" index that generalizes each user correction
+- Add a "local-model judge" that scores frontier-model outputs before they ship — near T-0712 (done): Frontier 12 — Self-improvement flywheel
+- Build a "promise ledger" that tracks "Next:" across turns
+- Add a "idle-as-bug" heartbeat that asks "why am I not working?" — near T-0706 (done): Frontier 06 — Debugging intuition engine
+- Create a "remote-probe" sync that checks JARVIS box for the same bugs
+- Build a "cost-per-task" live counter on the Board — near T-3170 (done): The live page's 'At work: N builders' and the network view'…
+- Add a "self-matching refusal" cache that stops re-hitting the same guard
+- Build a "pause-lift" mechanism that clears `sampo pause --until` automatically
+- Create a "forecaster" that predicts the user’s next steer — near T-2912 (done): A local-model arm for the next-request prediction: the 27B …
+- Build a "chaos-on-idle" loop that attacks Sampo’s own codebase — near T-3487 (done): T-3483 part 4: the GPU never idles: local-model rounds run …
+- Add a "trust dial" to the morning card
+- Build a "settings-reconcile" check that live-updates config from user steers
+- Create a "local-model actor" that builds S/M tasks in parallel lanes — near T-3753 (done): Local model calls send their profile's context: the native …
+
+## Round 3
+- Build an "interruption cost" budget that Sampo spends and reports
+- Make "memory reconciliation" a first-class, visible action
+- A "quiet confidence" tier: Sampo acts silently when it's >95% sure, and only asks when it's <80%
+- A "cognitive load" meter for the user, visible on the Board
+- wild — Sampo runs a "pre-mortem" on the user's next message: it predicts the 3 most likely corrections and pre-stages the fix
+- A "memory hygiene" report: Sampo shows what it *forgot* and why
+- wild — Sampo learns the user's "no" patterns: if the user has said "don't ask me about X" 3 times, it never asks about X again, and it *shows* the rule
+- A "second-pass" mode: Sampo re-reads its own reply and fixes its own typos, logic errors, and missed steers
+- wild — Sampo files a "near-miss" report: every time it *almost* made a mistake but caught it, it logs it and shows it to the user
+- A "memory versioning" system: Sampo's memory is a git repo, and the user can `git diff` it
+- wild — Sampo runs a "user simulation" on its own memory: it predicts what the user *would* say if they read the memory report, and fixes it before showing it
+- A "cognitive offload" score: Sampo measures how much work it took off the user's plate
+- wild — Sampo learns the user's "energy" patterns: it avoids heavy work when the user is likely to be tired or busy
+- A "trust calibration" loop: Sampo adjusts its autonomy based on the user's reaction to its actions
+- Publish a capability manifest as machine-readable JSON
+- Per-task telemetry: structured event log for every session action — near T-3921 (done): T-3867 part 1: sampo repeats --sequences mines multi-call r…
+- Gate registry: named, versioned, composable verification gates — near T-0689 (done): Milestone: Intelligence — Learning from outcomes
+- Model router: live routing table with cost/quality profiles per task type — near T-0703 (done): Frontier 03 — Model routing, effort and cache economics
+- Session state machine: single source of truth for pause/stop/hold/continue
+- Steer classifier: live, per-message classification with confidence scores
+- Remote-probe registry: named, versioned probes for sibling machines
+- Capability health score: per-capability, per-day, with trend lines
+- Local-model distillation pipeline: frontier traces → local prompts, with A/B measurement
+- Capability gap detector: automated, per-generation, with evidence links
+- wild — Self-attestation: Sampo signs its own claims with a cryptographic hash
+- wild — Time-travel replay: `sampo replay T-123` rebuilds the exact session from events
+- wild — Sampo as a plugin: expose Sampo's capabilities as a Claude Code / Codex plugin
+- wild — Cost budget as a live, editable constraint: `sampo budget set 10`
+- wild — Steer memory as a versioned, diffable artifact: `sampo steers diff`
+- Replay-the-reply as the single pre-send gate
+- Local-model best-of-N as the default executor for S/M tasks — near T-3753 (done): Local model calls send their profile's context: the native …
+- Cost-per-task as a live number, not a dashboard — near T-3580 (done): PERFORMANCE fm ui (biggest live CPU cost, measured 2026-11-…
+- wild — Sampo forgets on purpose: a "fresh eyes" mode that clears context on a new task
+- Make the merge train the reliability spine — near T-4007 (done): FIX!: a merge train's work is thrown away when the main che…
+- Score every landed task for “would it survive a cold restart?”
+- Treat “the user is waiting” as a SLO violation with an alarm
+- Every guard refusal is logged with a “next step” suggestion — near T-2656 (done): A capture that near-duplicates a deferred task of its type …
+- Measure “steer density” as a live health metric
+- wild — Sampo runs a “chaos session” nightly: it replays yesterday’s session on a local model and counts how many steers it would have prevented
+- wild — “Trust decay” detector: if the same class of steer appears 3 times in 7 days, Sampo files a *meta-task* to find why the existing mechanism failed
+- wild — The user’s 573 messages become a *regression test suite*: every new mechanism must pass “would it have prevented steer #k?” for a random sample of 20 past steers
+- Make “the other machine” a first-class probe before any “shipped” claim
+- Every “done” claim includes a *falsification sentence*: “This would be wrong if …”
+- The Board’s “Sampo’s state” panel shows a live *reasoning trace*, not just a status — near T-3730 (done): The live Board shows every Sampo project and session at onc…
+- A “reliability scorecard” that maps every mechanism to the steer-class it stops
+- Make the *absence* of a steer a signal: if a task that historically generated steers completes with zero, flag it for review
+- wild — “Steer entropy” as a complexity proxy: high-entropy steer sequences mean the problem is harder; route them to the frontier model, low-entropy to local
+- Cut the Board from 9 panels to 3: running / next / wrong
+- One loop verb: `sampo next` owns start, verify, land, and report
+- Collapse the steer hooks into one file, one classifier — near T-3932 (done): sampo conductor send NAME "text": a message to one session …
+- A “why did you do that?” one-liner on every autonomous act
+- One self-question, not a preflight chain
+- Make "I don't know" a first-class state that blocks the merge train
+- Speculative gate fan-out on the merge train — near T-3821 (done): PERFORMANCE: the merge train's hook bench gate (bench_hooks…
+- Incremental test selection from diff, not full suite — near T-3711 (done): Forward fix T-3603: ran_tests treats a class's old-format r…
+- Warm-context lane startup: cache repo state per commit — near T-0676 (done): Milestone: Features — Performance and cost
+- wild — Sampo self-attacks its own cost profile
+- Replay T-4161…T-4165 as "should a brainstorm have caught this?" — near T-0706 (done): Frontier 06 — Debugging intuition engine
+- Add a "second message" test to every steer-class fix — near T-3933 (done): Orchestration architecture for Sampo: orchestrators managin…
+- Test the user's actual nouns against the system
+- Boundary-input fuzzing for every user-settable value
+- The "remote machine" blind spot is structural, not incidental
+- Wild — "Second-message" replay: replay the user's actual second message on every fix
+- Wild — "Vocab drift" detector: flag when the user's nouns change meaning
+- The "exists but isn't used" class has a second member nobody named
+- Wild — "Steer latency" as a first-class metric
+- The "ask the user" class has a boundary nobody tested
+- Wild — "The user's silence is a steer"
+- The "JARVIS box" blind spot is a second-order gap
+- Wild — "The blind-spot catalog is the user's, not Sampo's"
+- The "steer mining" blind spot: the miner misses the *shape* of the steer
+- Probe every done-claim against the real surface before it ships
+- Count guard parse-gaps as a separate counter, never as risk
+- Auto-lift `sampo pause --until` on the condition it paused for
+- Pre-stage the user's next steer and show it on the Board — near T-2626 (done): Every Genesis generation advances the moonshot campaign (MO…
+- Local-model best-of-N with a hard verifier for S/M tasks — near T-3676 (done): Local models in Sampo, next round (T-2878): the best local …
+- Treat idle as a bug: heartbeat starts work or says why
+- web UI×slow
+- local model×unsafe — near T-3929 (done): The night's local model bench hasn't run since at least 202…
+- remote box×slow
+- user×unsafe
+- hooks×missing — near T-2781 (done): The hook's committed-library fallback runs only HEAD code: …
+
+## Round 4
+- Make "I didn't notice, so you should have" a first-class state
+- Replace "steers" with "calibration drift" — near T-3334 (done): Fleet: drift fingerprint and fleet view: every claim carrie…
+- Make the user's "silence" a positive test
+- Make "the user's next question" a pre-emptive check — near T-2076 (done): Brainstorms learn from what they missed: asks no idea predi…
+- Make "the user's attention" a budget Sampo spends — near T-3752 (done): Risk budget off switch, global or per project, typed by the…
+- Make "the user's trust" a measurable, decaying asset
+- Make "the user's 'no'" a standing rule, not a one-off — near T-2929 (done): The silent-cut scan fails on two cuts in T-2912's local-arm…
+- Make "the user's 'I'm not home'" a state Sampo respects — near T-3996 (done): Sampo site: clean up the navbar; the features page cleaner,…
+- Make "the user's 'why'" a standing question — near T-0182 (done): Your own messages are panels too; questions and thinking su…
+- Ship a machine-readable capability manifest and health API
+- Expose Sampo’s internal state as a live, queryable event stream (not just a snapshot) — near T-2998 (done): sampo live: a read-only local server (127.0.0.1, token cook…
+- Build a “Sampo-as-plugin” interface that exposes its gates and routing as Claude Code / Codex / Gemini hooks
+- Add a “model router” with live cost/quality profiles and automatic fallback — near T-0703 (done): Frontier 03 — Model routing, effort and cache economics
+- Create a “blast-radius” test selection engine that runs only the tests affected by a diff
+- wild — Expose Sampo’s “reasoning trace” as a replayable, versioned artifact
+- wild — Build a “cognitive load” meter that measures how much work Sampo has offloaded from the user
+- wild — Add a “Sampo-forensics” mode that replays a finished session and identifies every point where a steer *would* have been needed
+- Add a “privacy mode” that keeps all local model traces, reasoning artifacts, and cost data on the owner’s hardware
+- Build a “remote-probe registry” that names, versions, and syncs probes for sibling machines (JARVIS box, etc.)
+- wild — Create a “Sampo-trust dial” that the user can turn, not a config file
+- wild — Expose Sampo’s “steer-class” index as a public, queryable API
+- Adopt a “Cognitive Router” as the single architectural pivot
+- Replace “verification gates” with a “Falsification Ledger” — near T-0697 (done): Milestone: Intelligence — Verification reasoning
+- Do Less: Delete the “Steer Mining” nightly job entirely
+- Local models as “Speculative Executors,” not “Fallbacks” — near T-2910 (done): sampo ideas runs its lens children on the local model: a --…
+- The “Silence is a Steer” heuristic (unconventional)
+- Wild: “Cognitive Debt” as a live metric
+- Wild: “Sampo as a Git Hook, Not a Service” — near T-3342 (done): Mirror folder .foreman/ becomes .sampo/: one constant (core…
+- Wild: “The User is the Test Oracle”
+- Verify the live surface before any "fixed" claim ships
+- Cross-machine "same bug" probe before any "shipped" or "done" claim
+- wild — "Steer entropy" as a routing proxy: high-entropy steer sequences go to frontier, low-entropy to local
+- wild — The user's silence is a steer: if no message arrives for 30 min during a multi-step task, Sampo re-reads its last claim and verifies it live
+- Delete the user-facing “continue”/“next” verbs — near T-2805 (done): Work autonomously by default: when the next step is clear, …
+- Collapse the 9-panel Board to “what’s running / what’s wrong / what I should see”
+- Cut the 13-capability grid to the 3 the user actually scores
+- Local model is the default, frontier is the exception — near T-3753 (done): Local model calls send their profile's context: the native …
+- The other machine is one line, not a registry
+- `sampo forget` — clear context per task — near T-3897 (done): sampo prove --infra checks a compose override file (docker-…
+- Invert the burden: Sampo ships only what it can replay — near T-3246 (done): run.py --sandbox fails when the repo itself is under /tmp (…
+- Make the user’s 573 messages the regression suite — near T-1237 (done): Spec suite, round 2: harder tasks where verification matter…
+- wild — “Trust decay” detector: 3 steers of the same class in 7 days = meta-task
+- wild — Sampo runs a “chaos session” nightly on its own repo — near T-3672 (done): Every agent on this machine starts aware of the user, from …
+- One verb: `sampo next` owns the entire loop — near T-3934 (done): Outcome probes: a shipped feature isn't done until its outc…
+- Route the reasoning preflight by model, not by guess
+- One preflight, not five
+- Speculative gate fan-out with early-kill
+- Local-model best-of-N with early verifier kill — near T-3676 (done): Local models in Sampo, next round (T-2878): the best local …
+- Distill frontier traces into cached local prompts, not weights
+- Batch guard checks with a single model call — near T-0870 (done): fm demo: see Foreman work in a minute without model calls (…
+- Model every inbound channel as a steer source, not just "typed at the prompt"
+- Count every counter's own noise as a separate class
+- Every control the system sets must clear on a condition it named
+- Staleness is a first-class state, not a bug you discover
+- The remote box is a peer, not a target
+- The user's nouns are the API contract
+- wild — Sampo's silence is a steer — near T-3934 (done): Outcome probes: a shipped feature isn't done until its outc…
+- wild — Replay the 4161–4165 fixes as a live regression, not a one-time patch
+- Second-order: combine "freshness" + "self-noise" + "self-clear" into one liveness probe
+- Second-order: "channel registry" is the load-bearing abstraction behind T-4161, 4162, 4165
+- wild — Sampo files its own "second ask" before the user sends it
+- Gap: no idea covers "the user's intent across sessions is not the same as in one"
+- Replay the user's 2nd message before acting — near T-1369 (done): fm code --task runs a task still waiting for the user's yes…
+- One “reasoning trace” panel replaces 5 of the Board's 9
+- `sampo next` as the only loop verb; everything else is a sub-call
+- Local-model “reasoning compiler” as a cached artifact, not a prompt
+- Remote box as a first-class “probe” before any “shipped” claim
+- Idle-time “steer regression replay” — run yesterday's session on a local model
+- wild — The user's 573 messages become a regression test suite for every new mechanism
+- wild — “Steer latency” as a first-class metric: time from user message to Sampo's next action
+
+## Deepened: cost
+- Route every task through a local-model cost predictor before any model call
+- Run Sampo in frontier-free mode: 100 % local + repo tools, frontier only on explicit escalation
+- Write a cost contract per task: max tokens, max time, max frontier calls; kill on breach
+- Let the local model do the thinking; the frontier model does only the execution
+- Run only the tests whose inputs changed, via a test-to-file dependency graph — near T-2817 (done): Treat visual and interactive work (UI, web pages, games, gr…
+- Count user re-asks as the highest-cost event and target them
+- Treat context as a finite cost resource: re-derive key facts from the repo before compacting
+- Use a local model as the cheap verification oracle; escalate to frontier only on ambiguity
+- Auto-open a cost-reduction mission when rolling cost-per-task increases > 10 %
+- Cache repo state per commit; first task pays full read, subsequent tasks pay diff only
+- wild: Pre-compute the next likely user request during idle, so the answer is ready when they type it
+- wild: Measure Sampo running on Sampo as the primary cost benchmark
+- wild: Track cognitive debt from context loss; repay it with a local model before the next decision
+
+## Deepened: reliability
+- Bind every done claim to a live check and falsifier — near T-3853 (done): Sampo's own README gets the readme-visuals treatment: real …
+- Turn re-asks into verdicts that open self-correction tasks — near T-3128 (done): Self-awareness part 3: at each task boundary, the predicted…
+- Run a one-shot pre-action rehearsal before acting
+- Route S/M tasks through a local-model thinking budget — near T-3747 (done): sampo bench tbench: run Terminal-Bench 2 tasks through Samp…
+- Publish a cross-machine truth ledger before claims
+- Break the circuit when a steer class repeats
+- Backfill mid-turn messages in an idle lane
+- Make pause, stop, and hold a live-condition state machine
+- Keep a promise ledger that auto-resumes dropped promises
+- Separate guard parse-gaps from risk and auto-file pattern fixes
+- Use local models to replay steers and score mechanisms — near T-2912 (done): A local-model arm for the next-request prediction: the 27B …
+- Simulate the user’s next message before sending — near T-3932 (done): sampo conductor send NAME "text": a message to one session …
+- Make the Board show open falsifiers, not just green tests
+- Treat zero steers on risky work as suspicious
+- Let Sampo dry-run the user’s steers before shipping — near T-3999 (done): SECURITY: a builder committed a private remote address (the…
+
+## Deepened: simplicity
+- Make every completion one verified receipt — near T-2635 (done): A close with an unproven proof kind records it: the receipt…
+- Run one pre-reply probe before claims and actions
+- Keep all standing preferences and machine names in one steer file — near T-3334 (done): Fleet: drift fingerprint and fleet view: every claim carrie…
+- Make the whole loop one command with one-line answers — near T-3725 (done): Wait-loop refusal: a heredoc that only saves a script holdi…
+- Put local model work on one measurable lane — near T-3124 (done): Smith on the 27B (T-3108, local lane): the model wrote a co…
+- Show one sentence, not the guard stack — near T-3730 (done): The live Board shows every Sampo project and session at onc…
+- Prove every machine with the same one-line receipt — near T-3329 (done): Fleet: id blocks: next_id reserves blocks of 32 T-numbers t…
+- Make the morning report one verified sentence — near T-2944 (done): A re-verify that times out is reported as inconclusive, not…
+- Apply one rule to repeated asks — near T-1042 (done): Corrections that recur become proposed rules on their own: …
+- Reduce the Board to three panels and hide machinery — near T-3744 (done): Evaluate two new small models for Sampo: LiquidAI LFM3-1.7B…
+- Make docs and research one screen of proof — near T-2391 (done): Unproven rollup by domain (Mission 7, #6): one proof-kinds …
+- Make the whole system reducible to one hook and one file — near T-3687 (done): A cross-session message (<cross-session-message …>) is trea…
+- Let Sampo infer the next action without verbs
+- Make forgetting a tested, first-class operation
+
+## New ideas per lens
+- unspoken needs: 51
+- capability map: 42
+- approaches: 40
+- reliability: 45
+- simplicity: 25
+- bold bets: 29
+- performance: 39
+- blind spots: 52
+- grid: 47
+
+## Coverage (ideas per category)
+- reliability 33
+- cost 27
+- trust 13
+- verification 13
+- simplicity 12
+- autonomy 11
+- throughput 9
+- capability map 9
+- memory 8
+- foresight 8
+- learning 6
+- wild 6
+- reasoning 5
+- measurement 5
+- local-model 5
+- architecture 5
+- pre-empt 4
+- scheduling 4
+- ux 4
+- remote 3
+- noise 3
+- continuity 3
+- ui 3
+- speed 3
+- context 3
+- agent 3
+- performance 3
+- delight 3
+- intent 2
+- model routing 2
+- observability 2
+- local models 2
+- steers 2
+- cli 2
+- safety 2
+- resilience 2
+- resource 2
+- value 2
+- transparency 2
+- local-model/cost 2
+- reliability/observability 2
+- complexity 2
+- performance/reliability 2
+- developer experience 2
+- agent-trust 2
+- unattended 2
+- web ui 2
+- rules 2
+- role 2
+- docs 2
+- surface 2
+- idle 1
+- interrupt 1
+- parity 1
+- guardrails 1
+- generalization 1
+- telemetry 1
+- commitment 1
+- distributed state 1
+- permissions 1
+- config drift 1
+- eval 1
+- distillation 1
+- effectiveness 1
+- forecasting 1
+- promises 1
+- search 1
+- legibility 1
+- limits 1
+- time machine 1
+- guard behavior 1
+- capture 1
+- local-ml 1
+- steering 1
+- orchestration 1
+- accountability 1
+- infra 1
+- risk budget 1
+- feedback 1
+- fleet 1
+- steer enforcement 1
+- re-ask handling 1
+- risk accounting 1
+- refusal loop 1
+- pause control 1
+- remote reliability 1
+- promise tracking 1
+- local model 1
+- self-test 1
+- self-proof 1
+- forecast 1
+- interaction 1
+- quality 1
+- docs/interop 1
+- performance/observability 1
+- security/verification 1
+- reliability/cli 1
+- agent/reliability 1
+- devices/remote 1
+- docs/reliability 1
+- security/trust 1
+- observability/debugging 1
+- interop/ecosystem 1
+- cost/reliability 1
+- reuse 1
+- self-correction 1
+- method 1
+- security/reliability 1
+- executor 1
+- startup 1
+- control 1
+- settings 1
+- metrics 1
+- honesty 1
+- audience 1
+- privacy 1
+- devices 1
+- message handling 1
+- session state 1
+- unattended run 1
+- remote verification 1
+- hook behavior 1
+- epistemic honesty 1
+- proactive verification 1
+- meta 1
+- state 1
+- proof 1
+- thinking 1
+- local 1
+- error 1
+- morning 1
+- asks 1
+Thin (0-1 ideas): privacy

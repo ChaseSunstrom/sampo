@@ -1,0 +1,3 @@
+# Brainstorm — lens: deepen: reliability
+
+FAILED: no ideas in the required format: **Render every transcript row type in the mod's style, held by a coverage ledger** — FIX — 5 — M — low — category: reliabilityWhy: The "ran 3 stop ho…

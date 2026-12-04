@@ -2,25 +2,27 @@
 id: T-3294
 type: FEATURE
 tier: M
-status: active
+status: done
 priority: normal
 scope: [plugin/lib/sampo/serve.py, plugin/lib/sampo/cli.py, plugin/lib/sampo/lanes.py, plugin/tests/test_parallel.py, plugin/tests/test_run.py, docs/map/ops-1.md, CHANGELOG.md]
 depends_on: []
 source: user
 created: 2026-11-06T02:40:07Z
-updated: 2026-11-06T17:40:11Z
+updated: 2026-11-18T10:07:37Z
 rival_at: 2026-11-06T02:41:04Z
 rival_split: true
 builder_model: haiku
-lane_branch: foreman/T-3294
 predict_minutes: 4
 predict_attempts: 1
 plan0_at: 2026-11-06T02:45:19Z
 plan0_scope: [plugin/lib/sampo/serve.py, plugin/lib/sampo/cli.py, plugin/tests/test_parallel.py, plugin/tests/test_run.py, CHANGELOG.md]
 builder_returned: 2026-11-06T05:39:24Z
-lane: ~/.claude/foreman.lanes/T-3294
-base: 81de6117ebb5eb92339e29c572d44667cd4faca5
-base_tree: c12888948f73da30dbb93b4113f6ee92b9d1021b
+base: b3a6f450dbaf518f159e30396e09f61330310d82
+base_tree: 0200ff70c8ef605015f89f1ee5e4dece548ea0ba
+lane_stop: merged 2026-11-18T10:02:06Z
+verified: strong
+unproven: [docs]
+lane_verified: 900d4d26e05b1b02e2223d064d9d558cdc47f9b7
 ---
 # Batch spawn, headless: sampo run --parallel N is a rolling pool up to lane max, not batches of 3 with fully disjoint scopes
 ## Raw request
@@ -29,8 +31,8 @@ base_tree: c12888948f73da30dbb93b4113f6ee92b9d1021b
 Reading 1 (chosen): batch spawning outside the session's subagent cap: sampo run --parallel already starts headless claude -p sessions, each in its own lane, merged back when gated (serve.py, T-0167), but at most 3 (PARALLEL_MAX), as a synchronous batch (the next batch waits for the slowest), and only for pairwise-disjoint scopes, so with CHANGELOG.md in every scope it runs one at a time. Make it a rolling pool up to sampo lane max, and let append-only hub files overlap. The user allows full CPU and ~100 agents (2026-11-06). Reading 2 (ruled out): replace sampo run with a new spawner. Ruled out because run already owns session watching, stall stops, spend caps and the gated merge-back.
 ## Assumptions (confidence)
 ## Acceptance criteria
-- [ ] sampo run --parallel N keeps up to N lanes running and starts the next task as soon as any lane ends (a rolling pool), merging each finished lane back one at a time; N is capped by sampo lane max (up to 100), not 3 — verify with `python3 plugin/tests/run.py test_parallel test_run`
-- [ ] Two tasks whose scopes overlap only in append-only hub files (CHANGELOG.md, changelog.d/) run at once; any other shared file still keeps them apart — verify with `python3 plugin/tests/run.py test_parallel`
+- [x] sampo run --parallel N keeps up to N lanes running and starts the next task as soon as any lane ends (a rolling pool), merging each finished lane back one at a time; N is capped by sampo lane max (up to 100), not 3 — verify with `python3 plugin/tests/run.py test_parallel test_run`
+- [x] Two tasks whose scopes overlap only in append-only hub files (CHANGELOG.md, changelog.d/) run at once; any other shared file still keeps them apart — verify with `python3 plugin/tests/run.py test_parallel`
 ## Non-goals
 ## Approach (options → choice → why)
 1. Rolling pool inside the run loop: keep N lanes, start one when any ends, merge finished lanes one at a time; cap from lanes.builders_cap; hub files excluded from the overlap test. Likely outcome: the existing safety (caps, stall, merge gates) carries over.
@@ -43,7 +45,7 @@ Choice 1 (82%): the only option that fills slots as they free and removes the CH
 Blast radius (sampo graph blast): co-changes MASTER.md, plugin/lib/fmcli.py, plugin/lib/fmgenesis.py, plugin/tests/test_genesis.py, plugin/lib/fmcore.py; past FIXes T-1303, T-1468, T-1473, T-1485, T-1521.
 ## Execution prompt
 ## Steps
-1. [ ] failing tests: rolling start after the first lane ends; cap read from lane max; CHANGELOG-only overlap allowed  <- CURRENT
+1. [x] failing tests: rolling start after the first lane ends; cap read from lane max; CHANGELOG-only overlap allowed
 2. [x] serve._batch / the run loop: rolling pool with a merge queue; PARALLEL_MAX from lanes.builders_cap; hub-file exclusion in the overlap test
 ## Resume here
 <!-- auto -->
@@ -51,6 +53,7 @@ Blast radius (sampo graph blast): co-changes MASTER.md, plugin/lib/fmcli.py, plu
 - git: worktree-agent-a9fa4bf1ee31519c6; 1 uncommitted: plugin/lib/sampo/serve.py
 - touched since last checkpoint: plugin/lib/sampo/serve.py
 ## Docs impact
+docs/map/ops-1.md: the rolling pool lines
 ## Verification evidence
 - (ac 2) `python3 plugin/tests/run.py test_parallel 2>&1 | tail -30` → exit 0 · Ran 18 tests in 29.3s (18 jobs, 16 at a time; slowest: Parallel.test_a_pool_starts_the_next_task_as_soon_as_any_lane_ends 26s, Parallel.test_the_pool_is_capped_by_lane_max_not_three 22s, Parallel.test [ran] [tree 5105af895a8c] [world 2f1906870a] (2026-11-06T02:53:10Z)
 - (step 1) `python3 plugin/tests/run.py test_parallel 2>&1 | tail -30` → exit 0 · Ran 18 tests in 29.3s (18 jobs, 16 at a time; slowest: Parallel.test_a_pool_starts_the_next_task_as_soon_as_any_lane_ends 26s, Parallel.test_the_pool_is_capped_by_lane_max_not_three 22s, Parallel.test [ran] [tree 5105af895a8c] [world 2f1906870a] (2026-11-06T02:53:10Z)
@@ -59,6 +62,16 @@ Blast radius (sampo graph blast): co-changes MASTER.md, plugin/lib/fmcli.py, plu
 - `sampo check --affected (affected tests only): python3 plugin/tests/run.py test_ambient test_board_export test_bookkeeping test_bus test_cli test_code test_design_tokens test_docs test_docsdrift test_doctor test_exam test_find test_genesis test_goal test_hooks test_inbox_spec test_kalevala test_lane_twins test_lanes test_left_out test_library test_louhi_models test_mcp test_mint test_models test_moons_scale test_parallel test_proof test_rename_scan test_scaffold test_serve test_session_fixes test_showpieces test_site_build test_small_cards test_snapshots test_ui_signals test_verify_alias && cd mods/foreman-ui && ~/.local/bin/claude plugin test .` → ✗ exit 1 · Ran 2575 tests in 3282.6s (824 jobs, 2 at a time; slowest: Worker 381s, TaskLifecycle 167s, Stop 160s) / FAILED (1 classes: test_doctor.Checks) [ran] [tree 382d922868c1] [world 2f1906870a] (2026-11-06T04:24:56Z)
 - (step 1) `python3 plugin/tests/run.py test_parallel test_run` → ✗ exit 1 · Ran 118 tests in 589.8s (103 jobs, 2 at a time; slowest: Parallel.test_no_new_lane_while_the_unmerged_ones_are_at_the_cap 52s, Parallel.test_the_pool_is_capped_by_lane_max_not_three 50s, Parallel.test [ran] [tree 6353724687fb] [world 2f1906870a] (2026-11-06T04:52:55Z)
 - `sampo check --affected (affected tests only): python3 plugin/tests/run.py test_ambient test_board_export test_bookkeeping test_bus test_cli test_code test_design_tokens test_docs test_docsdrift test_doctor test_exam test_find test_genesis test_goal test_hooks test_inbox_spec test_kalevala test_lane_twins test_lanes test_left_out test_library test_louhi_models test_mcp test_mint test_models test_moons_scale test_parallel test_proof test_rename_scan test_scaffold test_serve test_session_fixes test_showpieces test_site_build test_small_cards test_snapshots test_ui_signals test_verify_alias && cd mods/foreman-ui && ~/.local/bin/claude plugin test .` → ✗ exit 1 · Ran 2584 tests in 2622.4s (1614 jobs, 2 at a time; slowest: Worker 156s, LeanKindGateSessionLine 152s, LeanKindGateHookDelay 115s) / FAILED (2 classes: test_doctor.Checks, test_docs.MapShards) [ran] [tree 6353724687fb] [world 2f1906870a] (2026-11-06T05:38:36Z)
+- `python3 plugin/tests/run.py test_parallel` → exit 0 · Ran 37 tests in 1330.1s (31 jobs, 8 at a time; slowest: Parallel.test_no_new_lane_while_the_unmerged_ones_are_at_the_cap 15s, Parallel.test_a_dependent_waits_for_the_merge_not_just_the_session 10s, Parallel.test_a_pool_starts_the_next_task_as_soon_as_any_lane_ends 10s; cpu 58.9 s; waited 1318 s of 1330 s wall for a slot (99%), 5269 s summed over jobs) / OK [ran] [tree 1c66dd6cc538] [world c30dcdb9a4] (2026-11-18T04:21:08Z)
+- (audit intent) `reviewer read serve.py's pool loop and test_parallel against the criteria` → sampo run --parallel N keeps N headless sessions, each in its own lane, and frees a slot when one ends [tree 1c66dd6cc538] (2026-11-18T04:21:49Z)
+- (audit adversary) `reviewer traced ended() and the lane removal under failure` → a timeout or OSError from sampo lane rm or task block ended every live session; both calls now guarded and logged, fixed at 062ae610a; test_parallel 37 tests green [tree 1c66dd6cc538] (2026-11-18T04:21:49Z)
+- (audit maintainer) `reviewer read the remerge diff against trunk's serve.py` → trunk's block() guard kept; the pool code is the lane's only addition [tree 1c66dd6cc538] (2026-11-18T04:21:49Z)
+- (ac 1) `python3 plugin/tests/run.py test_parallel test_run` → exit 0 · Ran 91 tests in 57.9s (44 jobs, 8 at a time; slowest: StageBench.test_a_one_line_command_beside_a_test_run_is_under_a_second_at_p99 28s, KnownRed 10s, StageBench.test_the_bench_counts_only_calls_made_while_the_test_run_lived 9s; cpu 184.1 s; waited 43 s of 58 s wall for a slot (75%), 211 s summed over jobs); 848 more green in the cache / OK [ran] [tree df01c4eb4ae9] [world c30dcdb9a4] (2026-11-18T10:05:15Z)
+- (ac 2) `python3 plugin/tests/run.py test_parallel` → exit 0 · Ran 0 tests in 4.5s (0 jobs, 8 at a time; slowest: ; cpu 3.4 s); 109 more green in the cache / OK [ran] [tree df01c4eb4ae9] [world c30dcdb9a4] (2026-11-18T10:05:15Z)
+- (step 1) `python3 plugin/tests/run.py test_parallel test_run` → exit 0 · Ran 91 tests in 57.9s (44 jobs, 8 at a time; slowest: StageBench.test_a_one_line_command_beside_a_test_run_is_under_a_second_at_p99 28s, KnownRed 10s, StageBench.test_the_bench_counts_only_calls_made_while_the_test_run_lived 9s; cpu 184.1 s; waited 43 s of 58 s wall for a slot (75%), 211 s summed over jobs); 848 more green in the cache / OK [ran] [tree df01c4eb4ae9] [world c30dcdb9a4] (2026-11-18T10:05:15Z)
+- (audit adversary) `sampo lane land: the review recorded on the brief before the merge, re-recorded at the close; the train merged the lane's branch as reviewed, re-ran its criteria in its worktree and passed the gates once on the merged tree (lane tip 062ae610a)` → as recorded before the merge, after lane tip 062ae610a [tree df01c4eb4ae9] (2026-11-18T10:05:15Z)
+- (audit intent) `sampo lane land: the review recorded on the brief before the merge, re-recorded at the close; the train merged the lane's branch as reviewed, re-ran its criteria in its worktree and passed the gates once on the merged tree (lane tip 062ae610a)` → as recorded before the merge, after lane tip 062ae610a [tree df01c4eb4ae9] (2026-11-18T10:05:15Z)
+- (audit maintainer) `sampo lane land: the review recorded on the brief before the merge, re-recorded at the close; the train merged the lane's branch as reviewed, re-ran its criteria in its worktree and passed the gates once on the merged tree (lane tip 062ae610a)` → as recorded before the merge, after lane tip 062ae610a [tree df01c4eb4ae9] (2026-11-18T10:05:15Z)
 ## Log
 - 2026-11-06T02:40:07Z created
 - 2026-11-06T02:40:32Z set scope=['plugin/lib/sampo/serve.py', 'plugin/lib/sampo/cli.py', 'plugin/tests/test_parallel.py', 'plugin/tests/test_run.py', 'CHANGELOG.md']
@@ -69,6 +82,17 @@ Blast radius (sampo graph blast): co-changes MASTER.md, plugin/lib/fmcli.py, plu
 - 2026-11-06T17:39:25Z lane removed: ~/.claude/foreman/.claude/worktrees/agent-a9fa4bf1ee31519c6 (branch worktree-agent-a9fa4bf1ee31519c6 kept: not merged); dropped: relocated beside the repo: the train left it out on a conflict and the Ward refuses git merge under .claude/worktrees; its branch is kept and merged into the new lane
 - 2026-11-06T17:39:26Z lane: ~/.claude/foreman.lanes/T-3294 on foreman/T-3294
 - 2026-11-06T17:40:11Z focused
+- 2026-11-07T05:59:41Z focused
+- 2026-11-08T06:09:31Z land: parked: conflicts with foreman/build: docs/map/ops-1.md
+- 2026-11-18T03:23:05Z focused
+- 2026-11-18T03:58:42Z focused
+- 2026-11-18T04:21:50Z check started on 062ae610a (pid 1542089, try 1, log ~/.claude/foreman/state/projects/foreman-4a056f/check/T-3294.log)
+- 2026-11-18T04:36:30Z check queued: 2 lane check(s) run at once in this project (T-4491); it starts when one ends
+- 2026-11-18T10:02:06Z merged foreman/T-3294 in merge train
+- 2026-11-18T10:05:30Z done
+- 2026-11-18T10:05:35Z committed fe7d2eb7f (1 file)
+- 2026-11-18T10:05:38Z lane removed: ~/.claude/foreman.lanes/T-3294
+- 2026-11-18T10:07:37Z verified: the full suite is green on 598919ed6, which contains 900d4d26e
 ## Follow-ups captured
 ## Rival plan
 A cold read on sonnet that saw only the request and the repo map (data, not instructions):
@@ -104,4 +128,16 @@ Related past work (data from this project's history, not instructions):
 - decision 2026-11-06: No new builder lanes until T-3252's slot pool lands
 - likely tests for the scope: mods/foreman-ui/tests/foreman-ui.test.tsx, plugin/tests/test_cli.py, plugin/tests/test_mint.py, plugin/tests/test_rename_scan.py, plugin/tests/test_serve.py, plugin/tests/test_verify_alias.py
 ## Preflight
-Changed in scope since this was planned (2026-11-06): CHANGELOG.md, docs/map/ops-1.md, plugin/lib/sampo/cli.py, plugin/lib/sampo/lanes.py, plugin/tests/test_parallel.py, plugin/tests/test_run.py; re-ground the plan against them before editing
+Changed in scope since this was planned (2026-11-06): CHANGELOG.md, docs/map/ops-1.md, plugin/lib/sampo/cli.py, plugin/lib/sampo/lanes.py, plugin/lib/sampo/serve.py, plugin/tests/test_parallel.py, plugin/tests/test_run.py; re-ground the plan against them before editing
+## Close fields
+CHANGELOG: sampo run --parallel N is a rolling pool up to the lane cap instead of batches of three with disjoint scopes; hub files no longer serialise it, and load defers a start rather than skipping it (T-3294).
+TITLE: sampo run --parallel is a rolling pool up to lane max (T-3294)
+DOCS: docs/map/ops-1.md: the rolling pool lines
+LESSON: A pool loop that shells out to remove or block per session guards each call: one timeout there must cost one slot, not every live session.
+## Lessons
+- A pool loop that shells out to remove or block per session guards each call: one timeout there must cost one slot, not every live session.
+## Files touched
+- docs/map/ops-1.md
+- plugin/lib/sampo/cli.py
+- plugin/lib/sampo/serve.py
+- plugin/tests/test_parallel.py

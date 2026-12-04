@@ -1,0 +1,260 @@
+# Ideas by round (deduplicated titles; details in the lens files; "near T-…" names a finished task that shares most of an idea's words)
+Ideas: 147 distinct (the bullets under Round, Deepened and Cross-bred; the tallies below are counts, not ideas)
+
+## Round 1
+- Render the "Ran N stop hooks" row in the mod's style — near T-3163 (done): The Sampo UI mod styles every row kind Claude Code lets a m…
+- Inventory every transcript row type and style the stragglers
+- Fail tests on any unclassified row type — near T-6180 (done): A Sampo automation failing the same way N times in a row pa…
+- Give unknown rows a consistent fallback frame
+- Expand the hook row into who ran, how long and what happened
+- Stay quiet on healthy hooks and stand out on blocked ones
+- Warn when a Claude Code update breaks the mod's rendering — near T-2876 (done): Redesign the Claude Code plugin UI (the foreman-ui mod: pan…
+- Replay real sessions into a before-and-after contact sheet
+- Match the docked pane background to the terminal — near T-3701 (done): The Claude Code plugin mod (foreman-ui: the band above the …
+- Keep every styled row readable at narrow widths and without colour
+- Close each turn with one forged receipt — near T-2635 (done): A close with an unproven proof kind records it: the receipt…
+- Point at an ugly row and have Sampo fix it
+- Strike the anvil once per hook — near T-5446 (done): live landing times the hooks once on the merged batch, not …
+- Restyle the "Ran N stop hooks" line in the mod's visual language, with each hook's name, result and duration
+- Inventory every transcript row type and render each one through a single shared row component
+- Detect unstyled rows automatically from real session transcripts
+- Add a golden terminal screenshot suite for the whole transcript
+- Make the docked pane, transcript rows and band share one background and token set — near T-3701 (done): The Claude Code plugin mod (foreman-ui: the band above the …
+- Turn hook noise into one quiet receipt per turn that speaks up only when something matters
+- Rewrite Sampo's own hook messages so they are designed output rather than raw strings
+- Degrade cleanly where the mod cannot render
+- Let the user point at any ugly line and file it
+- Show stop hooks as the rynd bar turning over the millstone, striking when each gate holds
+- Fold a finished turn into a forged "seal" that expands into what was proved
+- Play back a session as a scrollable illustrated chronicle
+- Give lanes and wake-up messages the same styled voice as the lead terminal
+- Inventory every transcript row type and style each or declare it native
+- Spike which unstyled rows the mod API can reach
+- Render unknown rows with a safe themed fallback
+- Replay real transcripts as render fixtures — near T-1534 (done): Round 3 (T-1520): UI replay and determinism: render foreman…
+- Assert terminal cells in a live pty smoke test — near T-3699 (done): Sampo Code's terminal UI (sampo code tui) in the Board look…
+- Detect Claude Code updates that break rendering
+- Count fallthrough rows locally — near T-5069 (done): Pick the thinking arm from the local-runs A/B rows
+- Check narrow widths, light theme, resize and resume
+- Fold stop hooks into one honest status line — near T-1556 (done): Round 3 (T-1520): Playful extras: fold a run into a printab…
+- Reject lane state that is stale at the tip — near T-5561 (done): The land runs a stale accepted lane's affected check itself…
+- Tag each review round with its cause — near T-6588 (done): Pilot settles a lane parked on an already-reviewed tip from…
+- Let the mod heal its own rendering gaps
+- Ship a render mirror that photographs every row
+- Chaos-test the interface with hostile hooks — near T-0995 (done): The UI harness's interactive session (shot.py) was driven b…
+- Route the stop-hook summary through the mod's standard row style — near T-3163 (done): The Sampo UI mod styles every row kind Claude Code lets a m…
+- List every transcript row kind in one table marked styled, native or unreachable
+- Style unknown rows with one fallback renderer
+- Collapse all row renderers into one `Row(glyph, label, detail, state)` component
+- Show nothing for successful stop hooks — near T-0115 (done): Drive trusts the Stop hook's background_tasks list over its…
+- Merge Sampo's Stop hooks into one dispatcher — near T-4692 (done): FIX: the drive's Stop hook tells the session to focus a que…
+- Replace hardcoded colours with theme-relative tokens — near T-2788 (done): Sampo's theme is the illustrated forge (12-forge-illustrate…
+- Snapshot one real transcript containing every row kind
+- State once which lines the host won't let a mod restyle
+- Fold each turn's end into a single receipt line
+- Let the mod report its own strangers
+- Delete most restyling and speak the host's visual language
+- Derive lane safety from git plus one verdict record
+- Inventory every transcript line type and render it in the mod's style, or record why the host forbids it
+- Fail the gate when a new Claude Code release shows an unclassified line type — near T-0677 (done): Milestone: Features — Planning, briefs and queue
+- Give every non-terminal lane state an owner, a next action and a deadline
+- Run the suite under injected load, frozen clocks and shuffled order
+- Ledger the cause of each review round and red trunk — near T-6303 (done): Pilot fix-round delta (lane_diff since..tip) includes trunk…
+- Track every landing through to what the user actually runs — near T-3362 (done): Landscape files what Sampo lacks: new verified items recall…
+- Prove each always-on piece survives reboot, OOM and logout
+- Seed one fault per pipeline stage and time its detection
+- Route each internal model call by a visible local-versus-Claude parity table
+- Extend the scanner to secrets, dependencies, SBOM and licences, each with verified fixes
+- Replay the user's past asks to grade brainstorms — near T-0707 (done): Frontier 07 — Knowledge graph
+- Spawn a phantom user that watches the real screen and files complaints
+- Forge hook runs into one living line
+
+## Round 2
+- Sweep the whole class when one instance is reported — near T-5972 (done): One review round: builders self-review with the reviewer's …
+- Pin a "waiting on you" line that appears only when true
+- Greet a returning user with what changed since their last message — near T-0117 (done): While-you-were-away row: what drive finished since the user…
+- Answer "where's my ask?" from a few remembered words — near T-0713 (done): Frontier 13 — Intent, planning and change skills
+- Lead every row and receipt with the user's words, not task ids
+- Apply rendering fixes to the running session — near T-5197 (done): What a change needs from a running session
+- Turn the user's taste corrections into a visual contract
+- Make styled rows copy out as clean, reportable text
+- Show the time hooks cost and file the worst offender — near T-1257 (done): Fm cost shows Foreman's own share of the context: its skill…
+- Offer "take that back" on every landed ask — near T-5368 (done): PERF: a land's closes take seconds, not up to 50 minutes ea…
+- Give each ask a thread you can follow across every surface
+- Let a local model narrate "what just happened?" on demand
+- Hand the user a replayable trailer of each big win
+- Teach rows which ones you actually care about
+- Turn "and a few other things" into a named list — near T-4223 (done): big tiers part D (T-4219): one turn and one report for a bi…
+- Prove the fix reached the user's open terminal — near T-2900 (done): A resumed session (SessionStart source resume, a new proces…
+- Require a picture of the complained-about screen — near T-4188 (done): FEATURE!: the user's side of the state: a concerns ledger t…
+- Purge old names and old looks from live output
+- Drive terminal and site from one theme source — near T-2900 (done): A resumed session (SessionStart source resume, a new proces…
+- Retire superseded steers — near T-1121 (done): Retire plugin/tests/mutate_guard.py (T-0496): fm bench guar…
+- Collect everything only the user can unblock onto one sheet
+- Greet the returning user with what changed for them — near T-3544 (done): Merge trains test only what changed: the gate runs the test…
+- Treat a repeated complaint as a failed fix — near T-4920 (done): T-4838 part B: cardmine turns pick misses, failed bench sce…
+- Let a local vision model hunt visual mismatches overnight
+- Show an "Is it insane yet?" scoreboard — near T-3930 (done): Frontier-gap scoreboard: every local profile's distance fro…
+- Have the next ask half-built before it arrives — near T-3934 (done): Outcome probes: a shipped feature isn't done until its outc…
+- Dress the whole terminal for a stranger's screenshot
+- Fall back to the native row when a Sampo renderer throws — near T-1360 (done): Local models' real context: a local server's profile takes …
+- Prove restyling never loses failure text — near T-4139 (done): FIX: worktree agents lose turns to the harness's isolation …
+- Show "unknown" unless success is proven
+- Detect a mod that silently didn't load or only half loaded
+- Prevent old and new UI plugins from double-registering
+- Keep rendering identical across resume, compaction, rewind and resize
+- Fuzz row inputs with malformed and future-shaped data
+- Soak the transcript renderer on a very long session
+- Add a display-only safe mode with per-row switches
+- Turn each rendering failure into a local replay fixture — near T-6155 (done): Every S/M lane starts from red tests: at brief time the loc…
+- Name the hung stop hook while it is still running — near T-6057 (done): Lead turns: the Stop hook demands step evidence while that …
+- Canary the next Claude Code release before the owner upgrades
+- Shadow-render new versions against live rows before switching
+- Have an independent witness check that the screen tells the truth
+- Generate every colour and glyph from one token file — near T-3810 (done): Ward: plugin/web/live/board-tokens.json (the Board's design…
+- Silence successful Sampo hooks at the source — near T-5898 (done): A headless claude -p run's prompt (a pilot run, a builder's…
+- Retire hooks that never change an outcome — near T-4246 (done): Big tiers part E: sampo big adopt (an open task becomes a c…
+- Compile the standing steers into one current rule sheet — near T-2167 (done): Every user steer is a standing rule plus an automatic check…
+- Say everything in the terminal in plain words — near T-5897 (done): The user's own words grant a trigger budget: a prompt like …
+- Offer one verbosity dial with a quiet default
+- Remove interface panels nobody opens
+- Show five everyday commands first — near T-6112 (done): SECURITY: workset._test_cmd accepts any model-written comma…
+- Keep run state out of the code map — near T-3737 (done): panels round 2b: eight more mechanism kinds for time, scale…
+- Archive the stopped design directions — near T-3190 (done): Repo DESIGN.md records Sampo's direction (## Point of view,…
+- Make every UI fix pay for itself in deleted code — near T-3704 (done): Agents never need rm for Sampo's own bookkeeping, and docto…
+- Run a subtraction twin that proves features unnecessary
+- Make Sampo disappear until it has something to say — near T-2768 (done): The skills, commands and output style say Sampo (T-2742 ste…
+- Fit the whole product's behaviour on one generated page
+- Gate publication on a leak and secret check of the outgoing diff
+- Sanitise all outside text before the mod restyles it
+- Show when the running session is older than what landed — near T-5197 (done): What a change needs from a running session
+- Audit every surface for text nobody designed — near T-6042 (done): A reviewer reply with no parsed verdict is an exception ("r…
+- Replace second-resolution ordering with a monotonic sequence everywhere
+- Contract-test every pair of readers of the same fact — near T-4357 (done): Sampo code on local models: loops are still the top failure…
+- Size runner width from live headroom
+- Prove the local-only benchmark rule at the call site — near T-5376 (done): Model bench night rerun calls only local or own model endpo…
+- Run a dead-man check on the watchers themselves — near T-3928 (done): Silent reboot recovery: after a restart nobody announced, S…
+- File complaints from the user's own reactions
+- Predict tomorrow's asks and score the prediction — near T-3128 (done): Self-awareness part 3: at each task boundary, the predicted…
+- Rehearse a day with the lead absent — near T-5973 (done): Targets for what the user had to steer on: push lag, lead c…
+- Let a local vision model judge the screen like the user would
+
+## Deepened: reliability
+
+## Deepened: consistency
+- Restyle every native system row through one row frame
+- Turn "Ran 3 stop hooks" into a forge receipt — near T-6057 (done): Lead turns: the Stop hook demands step evidence while that …
+- Send all Sampo hook text through one voice formatter — near T-3932 (done): sampo conductor send NAME "text": a message to one session …
+- Give unreachable surfaces a deliberate fallback
+- Compare real terminal captures against goldens
+- Detect new row kinds after Claude Code updates — near T-3934 (done): Outcome probes: a shipped feature isn't done until its outc…
+- Hold consistency across terminal conditions
+- Add `sampo ui gallery` showing every row and state — near T-2588 (done): fm doctor's reflex-prompts row says no prompts were recorde…
+- Strike the anvil while hooks run — near T-6057 (done): Lead turns: the Stop hook demands step evidence while that …
+- Let Sampo repair its own visual gaps — near T-1000 (done): Pane: no gaps, everything visual — sections sized to what t…
+- Have a local vision model hunt the odd row out — near T-1360 (done): Local models' real context: a local server's profile takes …
+- Carry the row grammar to every surface — near T-6180 (done): A Sampo automation failing the same way N times in a row pa…
+- Fall back to fully native when a renderer breaks
+
+## New ideas per lens
+- user value: 27
+- unspoken needs: 26
+- reliability: 28
+- simplicity: 27
+- blind spots: 26
+
+## Coverage (ideas per category)
+- reliability 14
+- consistency 5
+- wild 4
+- legibility 3
+- self-repair 3
+- motion 3
+- render coverage 3
+- testing 3
+- design system 3
+- delivery 3
+- ui 3
+- terminal rows 2
+- coverage 2
+- resilience 2
+- noise 2
+- drift 2
+- receipts 2
+- transcript rendering 2
+- voice 2
+- observability 2
+- lane state 2
+- hooks 2
+- user value 2
+- verification 2
+- performance 2
+- security 2
+- agents 2
+- visual proof 1
+- accessibility 1
+- self-checking 1
+- visual testing 1
+- signal 1
+- portability 1
+- feedback 1
+- storytelling 1
+- host limits 1
+- graceful degradation 1
+- end-to-end 1
+- version drift 1
+- render states 1
+- hook clarity 1
+- review metrics 1
+- visual qa 1
+- fault injection 1
+- terminal render 1
+- theming 1
+- honesty 1
+- subtraction 1
+- terminal rendering 1
+- drift detection 1
+- lane liveness 1
+- flakiness 1
+- measurement 1
+- operations 1
+- local models 1
+- scanning 1
+- attention 1
+- recap 1
+- trust 1
+- readability 1
+- design memory 1
+- usability 1
+- speed 1
+- control 1
+- intake 1
+- steering 1
+- user time 1
+- absence 1
+- outcomes 1
+- local qa 1
+- ambition 1
+- anticipation 1
+- delight 1
+- developer experience 1
+- design tokens 1
+- hook output 1
+- rules 1
+- wording 1
+- settings 1
+- surfaces 1
+- cli 1
+- repository 1
+- design 1
+- ratchet 1
+- pruning 1
+- ambient ux 1
+- docs 1
+- privacy 1
+- fallback 1
+- adaptivity 1
+- self-healing 1
+- visual review 1
+- cross-surface 1
+Thin (0-1 ideas): privacy, devices, simplicity, developer experience, docs, delight

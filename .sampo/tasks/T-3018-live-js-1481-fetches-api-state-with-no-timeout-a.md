@@ -2,13 +2,14 @@
 id: T-3018
 type: FEATURE
 tier: L
-status: captured
+status: done
 priority: normal
 scope: []
 depends_on: []
 source: discovered
 created: 2026-11-04T20:31:42Z
-updated: 2026-11-04T20:31:42Z
+updated: 2026-12-02T19:22:34Z
+done_in: T-6600
 ---
 # live.js:1481 fetches `/api/state` with no timeout and swallows errors. The stream covers…
 ## Raw request
@@ -27,4 +28,6 @@ updated: 2026-11-04T20:31:42Z
 ## Verification evidence
 ## Log
 - 2026-11-04T20:31:42Z created
+- 2026-11-26T01:49:25Z batched into T-6600
+- 2026-12-02T19:22:34Z done in T-6600 (batch)
 ## Follow-ups captured

@@ -8,8 +8,9 @@ scope: []
 depends_on: []
 source: steer
 created: 2026-11-06T18:33:19Z
-updated: 2026-11-06T18:33:19Z
+updated: 2026-11-26T01:49:25Z
 steer_method_rate: 0.218
+batched_in: T-6599
 ---
 # Treat the smaller local models as a standing part of Sampo's development loop. Run real…
 ## Raw request
@@ -38,4 +39,5 @@ steer_method_rate: 0.218
 ## Verification evidence
 ## Log
 - 2026-11-06T18:33:19Z created
+- 2026-11-26T01:49:25Z batched into T-6599
 ## Follow-ups captured

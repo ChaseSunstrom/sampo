@@ -2,34 +2,189 @@
 id: T-3328
 type: FEATURE
 tier: M
-status: planned
+status: done
 priority: normal
-scope: [plugin/lib/sampo/headroom.py, plugin/tests/test_headroom.py, plugin/lib/sampo/night.py, plugin/lib/sampo/cli.py]
+scope: [plugin/lib/sampo/headroom.py, plugin/tests/test_headroom.py, plugin/lib/sampo/night.py, plugin/lib/sampo/cli.py, docs/map/files-lib-4.md, MASTER.md]
 depends_on: [T-3316]
 source: followup
 created: 2026-11-06T04:31:29Z
-updated: 2026-11-06T04:31:30Z
+updated: 2026-11-28T22:58:05Z
+base_note: Calibration: this plan states Choice 75% where FEATURE M closes (756) held on the first finish 95% of the time: 20 points under the record. State what you believe; the ledger scores it (fm outcomes --judgment).
+rival_at: 2026-11-18T18:03:44Z
+rival_split: true
+builder_model: haiku
+base: 11a7f66f9f8e3f84947fe13f2052fe436efacc0a
+base_tree: 1fa622173f77df8ae61ce312aba8cb3ef73f9bb1
+predict_minutes: 66
+predict_attempts: 1
+plan0_at: 2026-11-18T18:04:19Z
+plan0_scope: [plugin/lib/sampo/headroom.py, plugin/tests/test_headroom.py, plugin/lib/sampo/night.py, plugin/lib/sampo/cli.py]
+builder_returned: 2026-11-18T18:36:58Z
+lane_stop: merged 2026-11-22T00:05:01Z
+lane_verified: 9e011ce142c75e0f7359f3ec9a0dda1b3b1f7205
+verified: strong
 ---
 # Headroom part 4: orphans and proposals: work that fits no member of a set, a local-model 'what does a complete version lack' pass on the top 5 sets a night, filed through find.capture; sampo headroom and a night job
 ## Raw request
 > Headroom part 4: orphans and proposals: work that fits no member of a set, a local-model 'what does a complete version lack' pass on the top 5 sets a night, filed through find.capture; sampo headroom and a night job
 ## Interpretation
+Reading 1: a nightly local-model pass that asks "what does a complete version of this set lack" for the top 5 sets, with orphans (work that fits no member of a set) as the evidence that decides which sets are asked, filing proposals through find.capture. This is what the criteria say.
+Reading 2: only compute orphans and print them (`sampo headroom`), with no model. Ruled out: the title and second criterion require the model pass, its cache by set hash and the night job.
+Chosen: Reading 1. Grounding: plugin/lib/sampo/headroom.py today has only census(root) (entries of kind "cap" and "set", the set carrying "members") and raised(root, entries) (times a cap's value rose). There is no ranking of sets, no `sampo headroom` verb and no night job, so the dependency T-3316 (done) covers the census only; rank and the CLI are built here. LENSES in plugin/lib/sampo/ideas.py is a real set to use as the orphan fixture; ideas.misses(p) is the model for "asks nobody predicted".
 ## Assumptions (confidence)
 ## Acceptance criteria
-- [ ] orphans(p, set) reads briefs, steer rules, miss events, failures and ideas; 3 fixture steers about a sixth lens are orphans of LENSES — verify with `python3 plugin/tests/run.py test_headroom`
-- [ ] with a fake model, a set with no evidence (not raised, no orphans, no cap hit) is never asked, answers are cached by set hash, a repeat run files nothing new, filings go through find.capture(finder='headroom') so OPEN_CAP and precision muting apply; night.jobs lists headroom at idle priority — verify with `python3 plugin/tests/run.py test_headroom test_night`
+- [x] orphans(p, set) reads briefs, steer rules, miss events, failures and ideas; 3 fixture steers about a sixth lens are orphans of LENSES — verify with `python3 plugin/tests/run.py test_headroom`
+- [x] with a fake model, a set with no evidence (not raised, no orphans, no cap hit) is never asked, answers are cached by set hash, a repeat run files nothing new, filings go through find.capture(finder='headroom') so OPEN_CAP and precision muting apply; night.jobs lists headroom at idle priority — verify with `python3 plugin/tests/run.py test_headroom test_night`
 ## Non-goals
 ## Approach (options → choice → why)
-1) local model only on sets with evidence, rotating, cached: cheap per result. 2) ask about every set nightly: noise and cost. 3) never ask, only measure: misses what's absent from all data. Choice 1.
+A complete version has: orphans(p, set) from briefs, steer rules, miss events, failures and ideas; a ranked top 5 of sets with evidence; a cached local-model pass per set hash; filings through find.capture(finder="headroom"); `sampo headroom [--capture]` and a night job at idle priority.
+1) Add to plugin/lib/sampo/headroom.py: orphans(p, set) (token overlap of each source's text with the set's members, in the style of ideas.misses: content words shared by under half), rank(p, census, raised, orphans) giving each set a score from raised caps, orphans and cap hits and dropping sets with none, ask() calling the local model (moonscale._ask style, local only) with the set's members and orphans, cached in the project's headroom cache keyed by sha of the members; capture() builds finder dicts for find.capture(p, found, n, root) so OPEN_CAP and precision muting apply; cli.py gets `headroom`; night.jobs() appends ("headroom", ["headroom", "--capture", "--local-only"], 0.0) beside "moons grow". likely outcome: all criteria; fails if: precision muting does not know "headroom" as a finder, so a first-night flood is held only by OPEN_CAP (5).
+2) Use what exists: run ideas.run with a "what does a complete version lack" lens and the set's members as the context; ideas.misses already finds asks no brainstorm predicted. likely outcome: no new model path; fails if: it asks about every set, spends cloud budget and has no cache by set hash.
+3) Ask every set nightly. likely outcome: simplest; fails if: noise and cost, and a repeat run files near duplicates.
+4) Never ask, only measure orphans. likely outcome: free; fails if: it cannot see what is absent from all the data.
+5) do less: ship orphans(), rank() and a printing `sampo headroom` now, and the model pass, its cache and the night job as a later task. likely outcome: criterion 1 met, the orphans visible at once; fails if: criterion 2 (the model pass and night job, the part that sees what no data shows) waits, and the title asks for it now.
+Choice 1 (75%): rank-gated, cached, local-only and routed through find.capture; reuse the ideas.misses overlap idea inside orphans().
 ## Risks and rollback
+Blast radius (sampo graph blast): co-changes plugin/lib/sampo/core.py, plugin/tests/test_cli.py, plugin/lib/sampo/train.py, docs/map/files-lib-4.md, MASTER.md; past FIXes T-3194, T-3707, T-4007, T-4015, T-4026.
 ## Execution prompt
 ## Steps
-1. [ ] orphans by ideas.misses-style overlap  <- CURRENT
-2. [ ] rank + ask + cache + capture
-3. [ ] sampo headroom [--capture] and the night job
+1. [x] orphans by ideas.misses-style overlap
+2. [x] rank + ask + cache + capture
+3. [x] sampo headroom [--capture] and the night job
 ## Resume here
+<!-- auto -->
+- 2026-11-18T18:26:15Z steps 3/3 done
+- git: worktree-agent-a5528171eadceaba4; 2 uncommitted: plugin/lib/sampo/headroom.py, plugin/tests/test_headroom.py
+- touched since last checkpoint: plugin/lib/sampo/night.py, plugin/lib/sampo/cli.py, docs/map/files-lib-4.md, MASTER.md, plugin/tests/test_headroom.py, plugin/lib/sampo/headroom.py
 ## Docs impact
+MASTER.md and docs/map/files-lib-4.md fmheadroom bullets
 ## Verification evidence
+- (step 1) `nice -n 10 python3 plugin/tests/run.py test_headroom -k OrphanTest` → exit 0 · Ran 6 tests in 1.8s (1 jobs, 8 at a time; slowest: OrphanTest 1s; cpu 1.1 s) / OK [ran] [tree a1c0dfbe7a74] [world c30dcdb9a4] (2026-11-18T18:11:46Z)
+- (step 2) `nice -n 10 python3 plugin/tests/run.py test_headroom -k PassTest` → exit 0 · Ran 13 tests in 1.8s (1 jobs, 8 at a time; slowest: PassTest 1s; cpu 1.3 s) / OK [ran] [tree a1c0dfbe7a74] [world c30dcdb9a4] (2026-11-18T18:11:50Z)
+- (ac 1) `nice -n 10 python3 plugin/tests/run.py test_headroom test_night 2>&1 | tail -40` → exit 0 · Ran 88 tests in 55.7s (34 jobs, 8 at a time; slowest: HeadroomTest.test_warm_run_on_this_repo_under_3_cpu_seconds 12s, Night.test_a_night_runs_its_jobs_and_the_digest_says_so 9s, Night.test_a_night_records_the_tasks_the_queue_closed_and_the_digest_says_so 7s; cpu 42.4 s; waited 32 s of 56 s wall for a slot (57%), 189 s summed over jobs; left free slots to others: a priority run 6 s of 56 s wall); 8 more green in the cache / OK [ran] [tree e278f956c11c] [world c30dcdb9a4] (2026-11-18T18:13:01Z)
+- (ac 2) `nice -n 10 python3 plugin/tests/run.py test_headroom test_night 2>&1 | tail -40` → exit 0 · Ran 88 tests in 55.7s (34 jobs, 8 at a time; slowest: HeadroomTest.test_warm_run_on_this_repo_under_3_cpu_seconds 12s, Night.test_a_night_runs_its_jobs_and_the_digest_says_so 9s, Night.test_a_night_records_the_tasks_the_queue_closed_and_the_digest_says_so 7s; cpu 42.4 s; waited 32 s of 56 s wall for a slot (57%), 189 s summed over jobs; left free slots to others: a priority run 6 s of 56 s wall); 8 more green in the cache / OK [ran] [tree e278f956c11c] [world c30dcdb9a4] (2026-11-18T18:13:01Z)
+- (step 3) `nice -n 10 python3 plugin/tests/run.py test_headroom test_night 2>&1 | tail -40` → exit 0 · Ran 88 tests in 55.7s (34 jobs, 8 at a time; slowest: HeadroomTest.test_warm_run_on_this_repo_under_3_cpu_seconds 12s, Night.test_a_night_runs_its_jobs_and_the_digest_says_so 9s, Night.test_a_night_records_the_tasks_the_queue_closed_and_the_digest_says_so 7s; cpu 42.4 s; waited 32 s of 56 s wall for a slot (57%), 189 s summed over jobs; left free slots to others: a priority run 6 s of 56 s wall); 8 more green in the cache / OK [ran] [tree e278f956c11c] [world c30dcdb9a4] (2026-11-18T18:13:01Z)
+- (step 3) `nice -n 10 python3 plugin/tests/run.py test_headroom test_night` → exit 0 · Ran 10 tests in 20.2s (6 jobs, 8 at a time; slowest: GuardCases 1s, NightStops 1s, Draft 1s; cpu 10.2 s); 86 more green in the cache / OK [ran] [tree e278f956c11c] [world c30dcdb9a4] (2026-11-18T18:13:25Z)
+- (ac 1) `nice -n 10 python3 plugin/tests/run.py test_headroom test_night` → exit 0 · run.py: waiting for a CPU slot, 5 s / run.py: got a CPU slot after 71 s [ran] [tree f1d4935ffc6f] [world c30dcdb9a4] (2026-11-18T18:31:18Z)
+- (ac 2) `nice -n 10 python3 plugin/tests/run.py test_headroom test_night` → exit 0 · run.py: waiting for a CPU slot, 5 s / run.py: got a CPU slot after 71 s [ran] [tree f1d4935ffc6f] [world c30dcdb9a4] (2026-11-18T18:31:18Z)
+- (step 1) `nice -n 10 python3 plugin/tests/run.py test_headroom -k OrphanTest` → exit 0 · Ran 7 tests in 1.4s (1 jobs, 8 at a time; slowest: OrphanTest 0s; cpu 1.0 s) / OK [ran] [tree 8ecdc5279461] [world c30dcdb9a4] (2026-11-18T18:32:00Z)
+- (step 2) `nice -n 10 python3 plugin/tests/run.py test_headroom -k PassTest` → exit 0 · Ran 18 tests in 1.6s (1 jobs, 8 at a time; slowest: PassTest 1s; cpu 1.2 s) / OK [ran] [tree 8ecdc5279461] [world c30dcdb9a4] (2026-11-18T18:32:02Z)
+- (step 3) `nice -n 10 python3 plugin/tests/run.py test_headroom test_night` → exit 0 · Ran 80 tests in 50.5s (29 jobs, 8 at a time; slowest: HeadroomTest.test_warm_run_on_this_repo_under_3_cpu_seconds 9s, Night.test_a_night_records_the_tasks_the_queue_closed_and_the_digest_says_so 3s, Night.test_a_night_runs_its_jobs_and_the_digest_says_so 3s; cpu 35.0 s; waited 42 s of 51 s wall for a slot (82%), 272 s summed over jobs; left free slots to others: a priority run 6 s of 51 s wall); 22 more green in the cache / OK [ran] [tree 8ecdc5279461] [world c30dcdb9a4] (2026-11-18T18:32:55Z)
+- (audit intent) `fm-reviewer` → fixed test-first (aa894f66e): same-named sets keyed by (file, name); whole-word name matching (MODES no longer gathers 'model' titles); headroom's own filings left out of the pool; unasked sets ranked first; noted: the never-refile key still includes the model's wording, so a reworded proposal can refile after a lost cache (LOW, kept: known() checks every brief that held the key) [tree 21cd9c62a86f] (2026-11-18T18:37:07Z)
+- (audit adversary) `fm-reviewer` → fixed: members reach the prompt one line each, plain, 40 chars, at most 60, the line defanged; model text reaches filed tasks bounded (name 60, why 160) and defanged by find.capture [tree 21cd9c62a86f] (2026-11-18T18:37:07Z)
+- (audit edge) `fm-reviewer` → fixed: a failing or oversized set is cached as a failure marker (retried after 6 h) and the run goes on to the next set instead of stopping [tree 21cd9c62a86f] (2026-11-18T18:37:07Z)
+- (audit operator) `fm-reviewer` → ok: $0 a night (local model only), at most 5 asks and 2 filings, nice 19; fixed: duplicate tier 874 and the unread --local-only flag removed; the CHANGELOG line comes from the Close fields [tree 21cd9c62a86f] (2026-11-18T18:37:08Z)
+- (audit maintainer) `fm-reviewer` → fixed: tests now cover duplicate set names, member defanging, finder briefs in the pool, the failure marker and unasked-first ranking [tree 21cd9c62a86f] (2026-11-18T18:37:08Z)
+- (ac 1) `python3 plugin/tests/run.py test_headroom` → exit 0 · Ran 34 tests in 24.9s (9 jobs, 4 at a time; slowest: HeadroomTest.test_warm_run_on_this_repo_under_3_cpu_seconds 11s, PassTest 1s, CliTest 0s; cpu 16.0 s; waited 8 s of 25 s wall for a slot (31%), 26 s summed over jobs) / OK [ran] [tree 2122fdb2aaca] [world c30dcdb9a4] (2026-11-21T00:24:54Z)
+- (ac 2) `python3 plugin/tests/run.py test_headroom test_night` → exit 0 · Ran 65 tests in 34.8s (24 jobs, 4 at a time; slowest: Night.test_a_night_records_the_tasks_the_queue_closed_and_the_digest_says_so 7s, Night.test_a_night_runs_its_jobs_and_the_digest_says_so 3s, NightInstall 2s; cpu 24.6 s; waited 26 s of 35 s wall for a slot (74%), 72 s summed over jobs); 44 more green in the cache / OK [ran] [tree 2122fdb2aaca] [world c30dcdb9a4] (2026-11-21T00:24:54Z)
+- (audit adversary) `sampo lane land: the review recorded on the brief before the merge, re-recorded at the close; the train merged the lane's branch as reviewed, re-ran its criteria in its worktree and passed the gates once on the merged tree (lane tip aa894f66e)` → as recorded before the merge, after lane tip aa894f66e [tree 2122fdb2aaca] (2026-11-21T00:24:54Z)
+- (audit edge) `sampo lane land: the review recorded on the brief before the merge, re-recorded at the close; the train merged the lane's branch as reviewed, re-ran its criteria in its worktree and passed the gates once on the merged tree (lane tip aa894f66e)` → as recorded before the merge, after lane tip aa894f66e [tree 2122fdb2aaca] (2026-11-21T00:24:54Z)
+- (audit intent) `sampo lane land: the review recorded on the brief before the merge, re-recorded at the close; the train merged the lane's branch as reviewed, re-ran its criteria in its worktree and passed the gates once on the merged tree (lane tip aa894f66e)` → as recorded before the merge, after lane tip aa894f66e [tree 2122fdb2aaca] (2026-11-21T00:24:54Z)
+- (audit maintainer) `sampo lane land: the review recorded on the brief before the merge, re-recorded at the close; the train merged the lane's branch as reviewed, re-ran its criteria in its worktree and passed the gates once on the merged tree (lane tip aa894f66e)` → as recorded before the merge, after lane tip aa894f66e [tree 2122fdb2aaca] (2026-11-21T00:24:54Z)
+- (audit operator) `sampo lane land: the review recorded on the brief before the merge, re-recorded at the close; the train merged the lane's branch as reviewed, re-ran its criteria in its worktree and passed the gates once on the merged tree (lane tip aa894f66e)` → as recorded before the merge, after lane tip aa894f66e [tree 2122fdb2aaca] (2026-11-21T00:24:54Z)
+- (audit adversary) `sampo lane land: the review recorded on the brief before the merge, re-recorded at the close; the train merged the lane's branch as reviewed, re-ran its criteria in its worktree and passed the gates once on the merged tree (lane tip aa894f66e)` → as recorded before the merge, after lane tip aa894f66e [tree 06bffca56ea3] (2026-11-21T02:38:22Z)
+- (audit edge) `sampo lane land: the review recorded on the brief before the merge, re-recorded at the close; the train merged the lane's branch as reviewed, re-ran its criteria in its worktree and passed the gates once on the merged tree (lane tip aa894f66e)` → as recorded before the merge, after lane tip aa894f66e [tree 06bffca56ea3] (2026-11-21T02:38:22Z)
+- (audit intent) `sampo lane land: the review recorded on the brief before the merge, re-recorded at the close; the train merged the lane's branch as reviewed, re-ran its criteria in its worktree and passed the gates once on the merged tree (lane tip aa894f66e)` → as recorded before the merge, after lane tip aa894f66e [tree 06bffca56ea3] (2026-11-21T02:38:22Z)
+- (audit maintainer) `sampo lane land: the review recorded on the brief before the merge, re-recorded at the close; the train merged the lane's branch as reviewed, re-ran its criteria in its worktree and passed the gates once on the merged tree (lane tip aa894f66e)` → as recorded before the merge, after lane tip aa894f66e [tree 06bffca56ea3] (2026-11-21T02:38:22Z)
+- (audit operator) `sampo lane land: the review recorded on the brief before the merge, re-recorded at the close; the train merged the lane's branch as reviewed, re-ran its criteria in its worktree and passed the gates once on the merged tree (lane tip aa894f66e)` → as recorded before the merge, after lane tip aa894f66e [tree 06bffca56ea3] (2026-11-21T02:38:22Z)
+- (audit adversary) `sampo lane land: the review recorded on the brief before the merge, re-recorded at the close; the train merged the lane's branch as reviewed, re-ran its criteria in its worktree and passed the gates once on the merged tree (lane tip aa894f66e)` → as recorded before the merge, after lane tip aa894f66e [tree 0b70e804d684] (2026-11-21T08:55:11Z)
+- (audit edge) `sampo lane land: the review recorded on the brief before the merge, re-recorded at the close; the train merged the lane's branch as reviewed, re-ran its criteria in its worktree and passed the gates once on the merged tree (lane tip aa894f66e)` → as recorded before the merge, after lane tip aa894f66e [tree 0b70e804d684] (2026-11-21T08:55:11Z)
+- (audit intent) `sampo lane land: the review recorded on the brief before the merge, re-recorded at the close; the train merged the lane's branch as reviewed, re-ran its criteria in its worktree and passed the gates once on the merged tree (lane tip aa894f66e)` → as recorded before the merge, after lane tip aa894f66e [tree 0b70e804d684] (2026-11-21T08:55:11Z)
+- (audit maintainer) `sampo lane land: the review recorded on the brief before the merge, re-recorded at the close; the train merged the lane's branch as reviewed, re-ran its criteria in its worktree and passed the gates once on the merged tree (lane tip aa894f66e)` → as recorded before the merge, after lane tip aa894f66e [tree 0b70e804d684] (2026-11-21T08:55:11Z)
+- (audit operator) `sampo lane land: the review recorded on the brief before the merge, re-recorded at the close; the train merged the lane's branch as reviewed, re-ran its criteria in its worktree and passed the gates once on the merged tree (lane tip aa894f66e)` → as recorded before the merge, after lane tip aa894f66e [tree 0b70e804d684] (2026-11-21T08:55:11Z)
+- (audit adversary) `sampo lane land: the review recorded on the brief before the merge, re-recorded at the close; the train merged the lane's branch as reviewed, re-ran its criteria in its worktree and passed the gates once on the merged tree (lane tip aa894f66e)` → as recorded before the merge, after lane tip aa894f66e [tree a469b0f3d3f6] (2026-11-21T12:40:41Z)
+- (audit edge) `sampo lane land: the review recorded on the brief before the merge, re-recorded at the close; the train merged the lane's branch as reviewed, re-ran its criteria in its worktree and passed the gates once on the merged tree (lane tip aa894f66e)` → as recorded before the merge, after lane tip aa894f66e [tree a469b0f3d3f6] (2026-11-21T12:40:41Z)
+- (audit intent) `sampo lane land: the review recorded on the brief before the merge, re-recorded at the close; the train merged the lane's branch as reviewed, re-ran its criteria in its worktree and passed the gates once on the merged tree (lane tip aa894f66e)` → as recorded before the merge, after lane tip aa894f66e [tree a469b0f3d3f6] (2026-11-21T12:40:41Z)
+- (audit maintainer) `sampo lane land: the review recorded on the brief before the merge, re-recorded at the close; the train merged the lane's branch as reviewed, re-ran its criteria in its worktree and passed the gates once on the merged tree (lane tip aa894f66e)` → as recorded before the merge, after lane tip aa894f66e [tree a469b0f3d3f6] (2026-11-21T12:40:41Z)
+- (audit operator) `sampo lane land: the review recorded on the brief before the merge, re-recorded at the close; the train merged the lane's branch as reviewed, re-ran its criteria in its worktree and passed the gates once on the merged tree (lane tip aa894f66e)` → as recorded before the merge, after lane tip aa894f66e [tree a469b0f3d3f6] (2026-11-21T12:40:41Z)
+- (audit adversary) `sampo lane land: the review recorded on the brief before the merge, re-recorded at the close; the train merged the lane's branch as reviewed, re-ran its criteria in its worktree and passed the gates once on the merged tree (lane tip aa894f66e)` → as recorded before the merge, after lane tip aa894f66e [tree 0dacfaf039ec] (2026-11-21T14:40:19Z)
+- (audit edge) `sampo lane land: the review recorded on the brief before the merge, re-recorded at the close; the train merged the lane's branch as reviewed, re-ran its criteria in its worktree and passed the gates once on the merged tree (lane tip aa894f66e)` → as recorded before the merge, after lane tip aa894f66e [tree 0dacfaf039ec] (2026-11-21T14:40:19Z)
+- (audit intent) `sampo lane land: the review recorded on the brief before the merge, re-recorded at the close; the train merged the lane's branch as reviewed, re-ran its criteria in its worktree and passed the gates once on the merged tree (lane tip aa894f66e)` → as recorded before the merge, after lane tip aa894f66e [tree 0dacfaf039ec] (2026-11-21T14:40:19Z)
+- (audit maintainer) `sampo lane land: the review recorded on the brief before the merge, re-recorded at the close; the train merged the lane's branch as reviewed, re-ran its criteria in its worktree and passed the gates once on the merged tree (lane tip aa894f66e)` → as recorded before the merge, after lane tip aa894f66e [tree 0dacfaf039ec] (2026-11-21T14:40:19Z)
+- (audit operator) `sampo lane land: the review recorded on the brief before the merge, re-recorded at the close; the train merged the lane's branch as reviewed, re-ran its criteria in its worktree and passed the gates once on the merged tree (lane tip aa894f66e)` → as recorded before the merge, after lane tip aa894f66e [tree 0dacfaf039ec] (2026-11-21T14:40:19Z)
+- (audit adversary) `sampo lane land: the review recorded on the brief before the merge, re-recorded at the close; the train merged the lane's branch as reviewed, re-ran its criteria in its worktree and passed the gates once on the merged tree (lane tip aa894f66e)` → as recorded before the merge, after lane tip aa894f66e [tree 667411663041] (2026-11-22T01:29:42Z)
+- (audit edge) `sampo lane land: the review recorded on the brief before the merge, re-recorded at the close; the train merged the lane's branch as reviewed, re-ran its criteria in its worktree and passed the gates once on the merged tree (lane tip aa894f66e)` → as recorded before the merge, after lane tip aa894f66e [tree 667411663041] (2026-11-22T01:29:42Z)
+- (audit intent) `sampo lane land: the review recorded on the brief before the merge, re-recorded at the close; the train merged the lane's branch as reviewed, re-ran its criteria in its worktree and passed the gates once on the merged tree (lane tip aa894f66e)` → as recorded before the merge, after lane tip aa894f66e [tree 667411663041] (2026-11-22T01:29:42Z)
+- (audit maintainer) `sampo lane land: the review recorded on the brief before the merge, re-recorded at the close; the train merged the lane's branch as reviewed, re-ran its criteria in its worktree and passed the gates once on the merged tree (lane tip aa894f66e)` → as recorded before the merge, after lane tip aa894f66e [tree 667411663041] (2026-11-22T01:29:42Z)
+- (audit operator) `sampo lane land: the review recorded on the brief before the merge, re-recorded at the close; the train merged the lane's branch as reviewed, re-ran its criteria in its worktree and passed the gates once on the merged tree (lane tip aa894f66e)` → as recorded before the merge, after lane tip aa894f66e [tree 667411663041] (2026-11-22T01:29:42Z)
 ## Log
 - 2026-11-06T04:31:29Z created
+- 2026-11-18T18:04:08Z builder brief: ~/.claude/foreman/state/projects/foreman-4a056f/audits/T-3328.builder.md
+- 2026-11-18T18:04:19Z focused
+- 2026-11-18T18:04:19Z predicted from its closes: 66 min, 1 attempt(s)
+- 2026-11-18T18:21:34Z close fields from the sampo:fm-builder's report: changelog, title, lesson, numbers, docs
+- 2026-11-18T18:36:59Z close fields kept: a later report from sampo:fm-builder left out (changelog, title, lesson, numbers, docs, why_not_caught)
+- 2026-11-19T12:23:32Z merged worktree-agent-a5528171eadceaba4 in merge train
+- 2026-11-19T12:28:26Z land: close refused: T-3328 not finished, nothing ran: 1 thing missing; edited outside scope [plugin/lib/sampo/headroom.py, plugin/tests/test_headroom.py, plugin/lib/sampo/night.py, plugin/lib/sampo/cli.py]: docs/map/files-lib-4.md, MASTER.md; widen it (sampo task set T-3328 scope=…) or say why after your last edit of MASTER.md (sampo task log T-3328 "scope: <why>"; a reason logged before an edit doesn't cover it); i… @ cddc5da3441c aa894f66e 23d9d1270dda
+- 2026-11-19T14:37:37Z land --merged: left active: T-3328 not finished, nothing ran: 1 thing missing; edited outside scope [plugin/lib/sampo/headroom.py, plugin/tests/test_headroom.py, plugin/lib/sampo/night.py, plugin/lib/sampo/cli.py]: docs/map/files-lib-4.md, MASTER.md; widen it (sampo task set T-3328 scope=…) or say why after your last edit of …
+- 2026-11-19T16:29:24Z verified: the full suite is green on 787233b4a, which contains 9e011ce14
+- 2026-11-19T16:37:38Z land: close refused: T-3328 not finished, nothing ran: 1 thing missing; edited outside scope [plugin/lib/sampo/headroom.py, plugin/tests/test_headroom.py, plugin/lib/sampo/night.py, plugin/lib/sampo/cli.py]: docs/map/files-lib-4.md, MASTER.md; widen it (sampo task set T-3328 scope=…) or say why after your last edit of MASTER.md (sampo task log T-3328 "scope: <why>"; a reason logged before an edit doesn't cover it); i… @ cddc5da3441c aa894f66e 74b9c0b6ba61
+- 2026-11-19T17:41:03Z land --merged: left active: T-3328 not finished, nothing ran: 1 thing missing; edited outside scope [plugin/lib/sampo/headroom.py, plugin/tests/test_headroom.py, plugin/lib/sampo/night.py, plugin/lib/sampo/cli.py]: docs/map/files-lib-4.md, MASTER.md; widen it (sampo task set T-3328 scope=…) or say why after your last edit of …
+- 2026-11-19T18:08:48Z set scope=['plugin/lib/sampo/headroom.py', 'plugin/tests/test_headroom.py', 'plugin/lib/sampo/night.py', 'plugin/lib/sampo/cli.py', 'docs/map/files-lib-4.md', 'MASTER.md']
+- 2026-11-19T18:08:49Z scope: widened to docs/map/files-lib-4.md and MASTER.md, where its merged lane updated the map and index entries of its own modules
+- 2026-11-20T19:57:16Z land --merged: left active: the trunk's gates are red, so no close rides on them: ✓ fm doctor → exit 0 · WARN core integrity protected core differs from the last commit: plugin/lib/sampo/louhi.py, plugin/lib/sampo/models.py — commit it through a task, or git checkout it back / fm doctor: OK (67 pass, 19 warn, 0 fail) (32.7 s)…
+- 2026-11-20T20:18:28Z land: close refused: T-3328 not finished, nothing ran: 1 thing missing; T-3328: the newest full sampo check on this tree failed (python3 plugin/tests/run.py: test_run.EnvClassified.test_every_env_name_sampo_reads_is_an_operator_switch_or_a_named_harness_name): fix it and run sampo check again before closing; its lane is kept @ cddc5da3441c aa894f66e 4b96c957ba4d
+- 2026-11-21T00:25:07Z land: close refused: T-3328 not finished: the linked tests are too many to run in a close (affected set is 361 of 614 test files (6208 of 7679 recorded s, 81%): the full check covers it); the next full gate (a train or sampo check) covers this tree: finish again after it, or waive on the record: --skip-affected "<why>"; its lane is kept @ 6e1a0b96dd04 aa894f66e ca937f17fdc3
+- 2026-11-21T02:38:38Z land: close refused: T-3328 not finished: the linked tests are too many to run in a close (affected set is 361 of 618 test files (5557 of 7188 recorded s, 77%): the full check covers it); the next full gate (a train or sampo check) covers this tree: finish again after it, or waive on the record: --skip-affected "<why>"; its lane is kept @ d3f22d3313a9 aa894f66e a7e6000aa72a
+- 2026-11-21T08:55:42Z land: close refused: T-3328 not finished: the linked tests are too many to run in a close (affected set is 362 of 619 test files (5439 of 7075 recorded s, 77%): the full check covers it); the next full gate (a train or sampo check) covers this tree: finish again after it, or waive on the record: --skip-affected "<why>"; its lane is kept @ 3ea746b6f466 aa894f66e 56ca7d691116
+- 2026-11-21T12:41:02Z land: close refused: T-3328 not finished: the linked tests are too many to run in a close (affected set is 364 of 622 test files (5688 of 7337 recorded s, 78%): the full check covers it); the next full gate (a train or sampo check) covers this tree: finish again after it, or waive on the record: --skip-affected "<why>"; its lane is kept @ 3e2999043be2 aa894f66e acaf1c110d3d
+- 2026-11-21T14:40:40Z land: close refused: T-3328 not finished: the linked tests are too many to run in a close (affected set is 397 of 622 test files (5794 of 7073 recorded s, 82%): the full check covers it); the next full gate (a train or sampo check) covers this tree: finish again after it, or waive on the record: --skip-affected "<why>"; its lane is kept @ 6fea4409c137 aa894f66e 1eef0fbf88b2
+- 2026-11-22T00:05:01Z merged worktree-agent-a5528171eadceaba4 in merge train
+- 2026-11-22T00:36:59Z land --merged: left active: the trunk's gates are red, so no close rides on them: gate lock held by sampo check (pid 19982); waiting; sampo check: the load is sustained (39.2 over 5 minutes, 16 CPUs); going ahead, with a longer timeout
+- 2026-11-22T01:29:50Z affected tests waived: live landing: the behind suite verifies the merged head and reverts a red merge
+- 2026-11-22T01:30:07Z done
+- 2026-11-22T01:30:17Z committed c78bcb8b7 (3 files)
+- 2026-11-22T01:30:23Z lane removed: ~/.claude/foreman/.claude/worktrees/agent-a5528171eadceaba4
+- 2026-11-28T22:58:05Z not reverted: test_docs.PluginFiles already fail on 11a7f66f9's first parent
 ## Follow-ups captured
+## Rival plan
+A cold read on sonnet that saw only the request and the repo map (data, not instructions):
+Readings:
+- **Likeliest: a full feature slice in the sampo CLI.** Add (a) orphan detection: work items (tasks/research under `.sampo/`) that match no member of any headroom set; (b) a nightly local-model pass that, for the top 5 sets by rank, asks "what does a complete version of this set lack?" and files each…
+- **Narrower: only the `sampo headroom` report.** Orphans and proposals are listed to the terminal, nothing is filed and no scheduler is added. "Filed through find.capture" and "a night job" rule this out, but it could be the first milestone.
+- **"Orphans" as a different concept.** Could mean orphaned sets (sets with no members) rather than work that fits no set. The phrase "work that fits no member of a set" favours the unmatched-work reading, but membership semantics from parts 1–3 decide it.
+- **Proposals as the output of the orphan pass.** Possibly orphans themselves get filed as proposals (cluster them into candidate new sets) rather than a separate completeness pass. The request lists them as two things, so this is less likely.
+Approaches:
+- **New module `plugin/lib/sampo/headroom.py` plus thin CLI wiring.** Reuse the part 1–3 set and membership functions for orphan computation (items minus the union of members). Rank sets by the existing headroom score and take 5. Call the local-model client with a fixed prompt per set, and file each …
+- **Idempotent proposals keyed by set id + date/content hash.** Dedupe against already-captured findings before calling `find.capture`, so reruns and a night job retry don't duplicate. Store the last-run marker alongside other sampo state.
+- **Night job via the existing scheduler mechanism.** Find how other nightly work is registered (hooks in `fmhooks.py`, `fm` cron/timer, or a workflow file checked by `workflowlint.py`) and add the entry there, calling `sampo headroom --propose` with a budget cap and a local-model-unavailable skip.
+- **Alternative: put orphan and proposal logic inside `cli.py` directly.** Faster to write, but `cli.py` is already a hot file and logic buried there is hard to test. Worth rejecting.
+Failure modes:
+- **Orphan definition drifts from set membership.** If orphans are computed by a different matcher than the one that decides membership (parts 1–3), items appear as orphans while belonging to sets, or vice versa. Everything turns on reusing one membership function.
+- **Local model unavailable or slow at night.** A missing or timed-out model must skip with a recorded reason, not fail the job or fall back to a cloud model. Otherwise `fm doctor` or the night run goes red, or private repo content leaves the machine.
+- **Duplicate or low-quality proposals flood `find.capture`.** Without dedupe and a cap of 5 sets/night, repeated runs refile near-identical "what's lacking" text, and the 2.4k-task `.sampo/tasks/` store grows noisy.
+- **Scale and gate regressions.** Scanning ~2.4k tasks plus ~2.8k research files per run for orphans may be slow. If `sampo headroom` is imported on a hot path, it can break `plugin/tests/bench_hooks.py`. A new job file that fails `workflowlint.py` breaks the gate.
+## Dissent
+- [x] rival reading: **Narrower: only the `sampo headroom` report.** Orphans and proposals are listed to the terminal, nothing is filed and no scheduler is added. "Filed through find.capture" and "a night job" rule this out, but it could be the first milestone. — answered: rejected: the request says filed through find.capture and a night job; the printing report alone is the do-less option 5, ruled out
+- [x] rival reading: **"Orphans" as a different concept.** Could mean orphaned sets (sets with no members) rather than work that fits no set. The phrase "work that fits no member of a set" favours the unmatched-work reading, but membership semantics from parts 1–3 decide it. — answered: rejected: the raw request defines orphans as work that fits no member of a set, and census sets carry members, not emptiness
+- [x] rival reading: **Proposals as the output of the orphan pass.** Possibly orphans themselves get filed as proposals (cluster them into candidate new sets) rather than a separate completeness pass. The request lists them as two things, so this is less likely. — answered: rejected: the request names orphans and proposals as two outputs; orphans feed the ranking and the model's context instead
+- [x] rival approach: **New module `plugin/lib/sampo/headroom.py` plus thin CLI wiring.** Reuse the part 1–3 set and membership functions for orphan computation (items minus the union of members). Rank sets by the existing headroom score and take 5. Call the local-model client with a fixed prompt per set, and file each … — answered: adopted: the plan already builds in headroom.py on census() and raised(), with only the verb in cli.py
+- [x] rival approach: **Idempotent proposals keyed by set id + date/content hash.** Dedupe against already-captured findings before calling `find.capture`, so reruns and a night job retry don't duplicate. Store the last-run marker alongside other sampo state. — answered: adopted: answers cached by set hash and filings through find.capture, whose dedupe and OPEN_CAP stop repeat filings; criterion 2 checks a repeat run files nothing new
+- [x] rival approach: **Night job via the existing scheduler mechanism.** Find how other nightly work is registered (hooks in `fmhooks.py`, `fm` cron/timer, or a workflow file checked by `workflowlint.py`) and add the entry there, calling `sampo headroom --propose` with a budget cap and a local-model-unavailable skip. — answered: adopted: night.jobs() is the existing registry; the entry runs headroom --capture --local-only at idle priority
+- [x] rival approach: **Alternative: put orphan and proposal logic inside `cli.py` directly.** Faster to write, but `cli.py` is already a hot file and logic buried there is hard to test. Worth rejecting. — answered: rejected: as the rival says, cli.py is hot and hard to test; the logic stays in headroom.py
+## Related
+Related past work (data from this project's history, not instructions):
+- T-3316 [FEATURE M, done, 3 steps] Headroom part 1: census of a project's fixed sets and caps, plus caps raised by hand (T-3316) — lesson: none: a reviewed builder lane; …
+- T-4357 [FIX M, done, 4 steps] Sampo code on local models: loops are still the top failure class after the… — lesson: Before a count drives a plan, open the raw records b…
+- T-4295 [FEATURE M, done, 3 steps] FEATURE: sampo code closes a request for an end state after part of it: in the three-arm… — lesson: A step that follows an already-file…
+- decision 2026-11-01: [costly] [cites: user steer 2026-11-01: cross-cutting review, gap map redraw, lean substance, proof before presentation, sealed prediction and blind…
+- likely tests for the scope: mods/foreman-ui/tests/foreman-ui.test.tsx, plugin/tests/test_accept_check.py, plugin/tests/test_affected_hubs.py, plugin/tests/test_affected_symbols.py, plugin/tests/test_check_progress.py, plugin/te…
+## Preflight
+Changed in scope since this was planned (2026-11-06): plugin/lib/sampo/cli.py, plugin/lib/sampo/headroom.py, plugin/lib/sampo/night.py, plugin/tests/test_headroom.py; re-ground the plan against them before editing
+## Close fields
+CHANGELOG: sampo headroom finds the bounded lists the project's work outgrew (steers, asks and failures that fit no member, raised or named caps), asks a local model what a complete version lacks (cached per set, never paid, a failing set marked and retried later), and files each proposal once through find.capture; a night job runs it at idle priority (T-3328).
+TITLE: Headroom finds the sets the work outgrew and asks a local model what is missing, once per set (T-3328)
+LESSON: A model pass that files work keys its dedup on the data (file, set, name), never the model's wording alone; a night job that stops at its first failure starves every input behind it; a finder's own output never counts as its evidence.
+NUMBERS: none: a feature with no measured metric
+DOCS: MASTER.md and docs/map/files-lib-4.md fmheadroom bullets
+## Measurements
+none: a feature with no measured metric
+## Lessons
+- A model pass that files work keys its dedup on the data (file, set, name), never the model's wording alone; a night job that stops at its first failure starves every input behind it; a finder's own output never counts as its evidence.
+## Files touched
+- plugin/tests/test_headroom.py
+- plugin/lib/sampo/headroom.py
+- plugin/lib/sampo/night.py
+- plugin/lib/sampo/cli.py
+- docs/map/files-lib-4.md
+- MASTER.md

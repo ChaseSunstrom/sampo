@@ -1,0 +1,479 @@
+# Ideas by round (deduplicated titles; details in the lens files; "near T-…" names a finished task that shares most of an idea's words)
+Ideas: 266 distinct (the bullets under Round, Deepened and Cross-bred; the tallies below are counts, not ideas)
+
+## Round 1
+- Detach builders from the runner so a runner exit can't kill them — near T-7195 (done): Runner dies when a land holds the project lock past 5 s, an…
+- Stamp project locks with a holder record and a heartbeat
+- Give each pool pass its own typed result record — near T-3752 (done): Risk budget off switch, global or per project, typed by the…
+- Reset the recovery budget when a lane's tip moves
+- Escalate a repeated identical refusal to a different action — near T-0440 (done): Every refusal names its fix; a third identical refusal esca…
+- Preflight reviewer file access before spending a review — near T-3863 (done): For every task, work out the full set of surfaces the chang…
+- Make task finish reversible until the land confirms — near T-2771 (done): When the current task is finished, do not stop or wait for …
+- Write a restart receipt on every runner start
+- Pause the runner before the weekly limit and resume with state intact
+- File unclassifiable lanes to a dead-letter list
+- Wild: Make a stuck land a lane with its own timeout
+- Wild: Run each runner pass in a forked child that reports back
+- Wild: Recover a lane's state from git when its state file is lost — near T-5789 (done): fm ui --json costs 3.4 s CPU per build (57 s wall at load 3…
+- Hold the project lock as a lease the runner can outlast — near T-7195 (done): Runner dies when a land holds the project lock past 5 s, an…
+- Detach builders from the runner's lifetime — near T-6169 (done): Detached Sampo loops re-exec when a merge changes their cod…
+- Turn resume_cause into a table of pilot reasons
+- Snapshot dirty worktrees into a WIP commit and resume them
+- Climb a recovery ladder before parking a lane — near T-5903 (done): After an unexplained session loss, sampo recover names the …
+- Classify denied tool calls as infrastructure errors, not verdicts
+- Re-run stale audits when the tip moves — near T-6322 (done): The land's review hold passes a lane whose pilot asked for …
+- Fill NUMBERS for hot-path lanes by measuring them — near T-6297 (done): Hand chores at reset 2026-11-25: (1) lane brief says 'fill …
+- Let a dead-ended lane re-enter when trunk moves
+- Refuse zero-test verify commands and name the likely one — near T-1369 (done): fm code --task runs a task still waiting for the user's yes…
+- Archive leftovers from merged lanes instead of keeping them alive — near T-1290 (done): The builder rules live once, in plugin/agents/fm-builder.md…
+- Wild: Build an immune memory of repairs
+- Wild: Triage each stuck lane with a local model and a whitelist
+- Wild: Run a scheduled fault drill on a scratch clone
+- Alarm when a lane outlives its stage's measured p90
+- Group refusals by signature and alarm on the repeat
+- Cap alarm fatigue: one page per signature per 30 min, then a digest
+- Show a latency waterfall for every landed task — near T-5591 (done): Sampo pulse: one call shows load, disk, builders, lane land…
+- Count lead turns per landed lane and alarm on a climb — near T-6102 (done): The land resolves its own parked conflicts with no lead tur…
+- Forecast weekly exhaustion and alarm once when the projection crosses reset
+- Capture every stuck-state log line as a deduped discovered task
+- Alarm on a landing flatline while lanes wait — near T-7048 (done): The run pool and lane brief keep new lanes off the files of…
+- Record when each alarm rule last fired and re-test it on an incident — near T-5344 (done): A lane a workflow agent built (builder_proc is the launchin…
+- Write an incident capsule on every stall
+- Wild: a pulse that stops when the runner stops — near T-7061 (done): Sentinel service and remedies: sampo sentinel --service on|…
+- Wild: animate a stall as a one-minute film of the lanes
+- Wild: let a stuck lane explain itself in its own alarm
+- Derive every lane status from one function — near T-6551 (done): The runner derives a scope for a planned S/M task that has …
+- Report a lens that cannot read its inputs as unavailable
+- Replace the three log files with one lane event journal — near T-4239 (done): Fast path part 1: the land never waits for a ship; every la…
+- Retire one park-and-retry table — near T-4222 (done): big tiers part C1 (T-4219): a big task's integration branch…
+- Retry a refused close when its cause clears, without a lead turn
+- Measure NUMBERS automatically and retire the hand-typed line — near T-3228 (done): Kit demo heights come from a measured render, not hand-set …
+- Give every gate a one-line purpose or delete it — near T-4344 (done): FIX: sampo doctor, sampo ship's record and the hook benchma…
+- Cap the ideas page at 30 and archive the rest
+- Make `fm` and `sampo` one verb table — near T-3272 (done): Moon C-001150: one table of speed promises for hot CLI verb…
+- Show every lane as one of three outcomes: land, hold, drop
+- Run the whole pipeline as one cron-driven loop
+- Brainstorm with one child, not nine lenses — near T-2910 (done): sampo ideas runs its lens children on the local model: a --…
+- Rescue dirty lanes into commits, not refusals — near T-5865 (done): lane resume's WIP commit refuses files with conflict marker…
+- Give lens reviewers a read-only snapshot instead of a tool allowlist
+- Run the review pilot on a local model and send only disputes to Claude — near T-6089 (done): The lane pilot reviews on the JARVIS local model first: eac…
+- Let a stuck lane ask the user one question with its options
+- Make the pilot argue for the builder before it may reject
+- Speak an ask into the queue from anywhere — near T-2912 (done): A local-model arm for the next-request prediction: the 27B …
+- Learn standing decisions from repeated picks
+- Pair every hot-path NUMBERS gap with a return to its builder
+- Cut the close form to three fields for low-risk lanes
+- Infer verify commands from the repo's manifests
+- Ship the Board as one offline HTML file — near T-3734 (done): panels part 3: the kit's other outputs: --html, an animated…
+- Capture pilot and land findings as tasks — near T-6588 (done): Pilot settles a lane parked on an already-reviewed tip from…
+- Resume dirty and blocked lanes on their own
+- Match changes-needed reasons by structured code, not text — near T-6011 (done): Lane pilot answers are lost: lanepilot prints {lanes:[…]} a…
+- Alarm when lanes pile up — near T-3478 (done): Self-check: the landing rate: N finished lanes wait, M land…
+- Show "waiting on you" only when true — near T-6487 (done): sampo run says why slots sit empty: a one-line tally of wha…
+- Draft missing close fields from the diff
+- Send an empty NUMBERS prompt back to the builder
+- Retry refused closes when their cause changes — near T-5496 (done): Builders write their CHANGELOG line and close notes in thei…
+- Label a lens with no tool access as blocked, not as changes needed
+- Keep builders alive when the runner waits on the land lock — near T-7195 (done): Runner dies when a land holds the project lock past 5 s, an…
+- Push a lead digest on state change, not on polling — near T-6297 (done): Hand chores at reset 2026-11-25: (1) lane brief says 'fill …
+- Wild: a tide line for the backlog on the Board
+- Wild: a dead-man switch on landing
+- Wild: approve or hold from a read-only phone view
+
+## Round 2
+- Drain the runner before a restart — near T-7061 (done): Sentinel service and remedies: sampo sentinel --service on|…
+- Key each land step by lane and tip sha — near T-6322 (done): The land's review hold passes a lane whose pilot asked for …
+- Compare-and-swap the shared run state — near T-3321 (done): Fleet part 1: claims on git refs: take, renew, release and …
+- Clear stale git locks and orphan worktrees before each land — near T-4707 (done): A stale index.lock in a lane's own git folder (.git/worktre…
+- Write state through temp file, fsync and rename — near T-0821 (done): Round-1 review fixes (low): outward-tool gate fails closed,…
+- Kill the whole process group on any child timeout — near T-1094 (done): Fmbench.py:259-267` already kills the process group on time…
+- Fingerprint the toolchain and pause on drift — near T-3334 (done): Fleet: drift fingerprint and fleet view: every claim carrie…
+- Measure every hard-coded limit against its outcomes
+- Show a scar count on every lane card — near T-3664 (done): The Sampo pane shows the real pipeline: lanes building and …
+- Wild — Let a standby runner on the LAN box take over on heartbeat loss
+- Wild — Bisect a red trunk automatically to name the lane that broke it — near T-5506 (done): Trunk is red in five places, which makes every lane's run n…
+- Wild — Run a nightly chaos pass on a scratch clone and leave a morning receipt
+- Fence each pool pass so one crash cannot end the runner — near T-7284 (done): Runner pool crashes on its next pass: T-7259's gapped bool …
+- Quarantine the poison-pill lane after repeat crashes
+- Roll the runner back to its last good code when a restart crash-loops
+- Bisect a red gate before blaming a lane — near T-4986 (done): A train's bisection finds every culprit of a red gate in on…
+- Fail open on a crashed non-guard hook and leave a receipt — near T-6019 (done): Credential guard follow-up to T-5987: hooks._search_like bu…
+- Revert the landed merge when trunk stays red — near T-5981 (done): Trunk red on test_moons_ground: T-5179 uses moonscale._kept…
+- Dry-run every healing action on a shadow copy before it binds
+- Heal a zero-test verify command by collecting tests and rewriting it
+- Hand an orphaned lane to a cheap surrogate builder
+- Name the cause of every stalled lane on the Board — near T-7153 (done): Orphaned lanes: a lane whose builder died shows 'building' …
+- Re-run a healer after its own fix lands and prove the stall cleared — near T-6104 (done): Sampo lane recover counts a returned Claude builder as aliv…
+- Count silent tool denials as infrastructure errors
+- Give every refusal line a stable code — near T-6323 (done): Trunk red since T-6124 (1e603b1b9): test_cost.py:807 class …
+- Show the project-lock holder and its wait live — near T-7195 (done): Runner dies when a land holds the project lock past 5 s, an…
+- Stamp each lane state with its entry time and show its age
+- Measure the runner's own loop lag and expose heartbeat age
+- Export runner metrics as Prometheus text on localhost
+- Alarm on a refusal signature never seen before — near T-3934 (done): Outcome probes: a shipped feature isn't done until its outc…
+- Attach a one-command fix and a re-check to every alarm — near T-6310 (done): Lead context per turn averaged 184k tokens in kith (26,522 …
+- Keep an always-on on-disk ring of the last 500 events
+- Wild: Make the factory audible
+- Wild: Ask stuck builders for a one-line status on a timer
+- Wild: Page the lead when the digest goes unread
+- Dedupe brainstorm output by normalized title at intake
+- Put each lane's brief, verdict and close in one file — near T-6297 (done): Hand chores at reset 2026-11-25: (1) lane brief says 'fill …
+- Say everything through one verb: `sampo <sentence>` — near T-6871 (done): A lane whose auto start is refused still lets its plan verb…
+- Replace the flag combinations with named profiles
+- Move paused exam tiers out of the live code
+- Cut the standing rules to one check each — near T-2929 (done): The silent-cut scan fails on two cuts in T-2912's local-arm…
+- Print the whole state as one plain text file — near T-4687 (done): CI failed on this branch: run 43677104299
+- Store task verdicts as git notes on the trunk commit — near T-6376 (done): T-6313 landed with the commit-subject check its own criteri…
+- Spend a daily attention budget on decisions only
+- Land a lane's first blocker as a question with two pre-computed answers — near T-3354 (done): Re-land T-3283 and fix the two tests the closes' affected r…
+- Rewind a lane to its last green tip with one command — near T-6588 (done): Pilot settles a lane parked on an already-reviewed tip from…
+- Harvest unfiled asks from session transcripts into the inbox
+- Let idle machines on the LAN borrow lanes under signed receipts
+- Publish a live landing ledger on the public site — near T-2958 (done): The site build crashes on an unrated moon: build.py's moons…
+- Hold a lane past its deadline behind a dark flag with a rollback receipt
+- Run a weekly sealed-bid auction for lane priority, paid in attention budget
+- Wild: Give each stuck lane a courtroom case file argued by two local models
+- Wild: Pulse the Board as a sound-free ambient glow across the room
+- Wild: Pay a bounty in lane credit to whoever finds a failing test
+- Restart the runner without killing live builders — near T-7195 (done): Runner dies when a land holds the project lock past 5 s, an…
+- Resume orphaned lanes without a lead turn — near T-7153 (done): Orphaned lanes: a lane whose builder died shows 'building' …
+- Have the pilot file its own findings as tasks — near T-6588 (done): Pilot settles a lane parked on an already-reviewed tip from…
+- Label tool-denied lenses as blocked, not as changes needed
+- Send an empty NUMBERS line back to its builder — near T-6487 (done): sampo run says why slots sit empty: a one-line tally of wha…
+- Wild: the runner writes a postmortem when a pile-up clears
+- Wild: a Board one-line status read aloud — near T-4665 (done): Foresight part C (T-4185): predictions scored against the u…
+
+## Round 3
+- Ship a 200-line rescue drain that runs without the main runner — near T-2682 (done): with commits main lacks, the queue closed and the user's st…
+- Give every runner generation a fencing epoch that stale writers must present
+- Gate every launch on disk and inode headroom
+- Make every wake and captured finding idempotent by content hash
+- Keep a last-known-good copy of every state file and fall back on parse failure
+- Give the supervisor a restart-or-stop exit-code contract — near T-6924 (done): Lead keepalive: restart the lead session (tmux + Remote Con…
+- Quarantine flaky tests by comparing repeated runs — near T-0988 (done): SessionStart appends Foreman's exports to the env file on e…
+- Publish runner liveness as a git ref every minute
+- Recover the whole pipeline from a sealed daily snapshot with one command
+- Let the runner's own bugs fail forward into a filed task, not a stalled pool
+- Batch every state write into one fsynced flush per pass — near T-0821 (done): Round-1 review fixes (low): outward-tool gate fails closed,…
+- Re-register hooks the host silently dropped
+- Put a circuit breaker on every healer — near T-7047 (done): Circuit breakers: any pipeline loop that repeats stops itse…
+- Auto-prune under disk pressure, oldest merged first, with a receipt
+- Regenerate generated files on conflict instead of refusing — near T-5865 (done): lane resume's WIP commit refuses files with conflict marker…
+- Rebuild the toolchain in a clean env before blaming a lane
+- Quarantine flaky tests and rerun them alone — near T-4676 (done): PERF: a train whose gate is red only in classes that pass a…
+- Restore each state file from its last good copy on parse failure
+- Pin the plugin to the last host version that passed the canary
+- Wild: Hot-restart only the failing stage and keep the lead's cache warm
+- Wild: Paint healed scars across the code map
+- Wild: Borrow a verified stage output from a sibling lane when footprints match
+- Alarm when lanes pile up, with one page per signature
+- Name the stuck lane and its cause on the Board — near T-7153 (done): Orphaned lanes: a lane whose builder died shows 'building' …
+- Fire a dead-man alarm when the runner stops
+- Dead-letter lanes that can't be classified — near T-6548 (done): A returned lane that no process holds is ended: a dead pilo…
+- Wild — Ask a local model "what just happened?" on each alarm
+- Give each setting one home and fail doctor on a second definition — near T-4935 (done): A test's sampo doctor --repair builds the native fast path …
+- Delete settings nothing has read in 30 days — near T-4012 (done): FIX!: the GitLab box's disk filled again 2.5 h after T-3992…
+- Cap the config at ten keys and derive everything else from the repo
+- Budget the surface area with a hard ceiling on verbs, keys, states and hooks
+- Refuse in three parts: what happened, why, and the one command to fix it — near T-4239 (done): Fast path part 1: the land never waits for a ship; every la…
+- Give every alias an expiry date that doctor enforces
+- Show the Board as one sentence and one button, with detail behind a single toggle
+- Ship the core as one readable file a newcomer can audit in an hour
+- Print a plain-English morning paragraph of what landed, held and waits on you
+- Add `sampo retire <verb>` that deletes a verb with its tests, aliases and doc lines
+- Make a verb with no session path or test fail the build — near T-2186 (done): Wire the four verbs gen-1's missions name that no session p…
+- Land a finished lane in one transaction — near T-6480 (done): sampo run hands each finished lane to the lane pilot (revie…
+- Sampo as a GitHub Action: labelled issue in, certified PR out
+- Portable packs: export a repo's gates, cards and lane kinds as one importable bundle
+- Stage the Board as a forge floor, one station per lane
+- Shift handover report every eight hours
+- Give verify the GIL-aware split: CPU work in processes, I/O in asyncio
+- Make every pipeline stage a sandboxed plugin with a manifest
+- Bid on public bug reports, with a human gate before any post
+- Give every lane a timed bet on whether it lands by its deadline
+- Run the whole pipeline from one command line with a named profile per user mode — near T-3004 (done): Minted scenarios name the test command in their request, an…
+- Redact private strings from every prompt before a cloud model sees it
+- Make the read-only proof unable to reach os through pathlib
+- Keep the raw reply of every lost brainstorm lens and re-parse it offline — near T-6043 (done): Typed reviewer replies: one schema {lens, verdict, findings…
+- Give each held lane one plain sentence and its next action on the Board
+- Give each held lane a time-to-next-check on the Board — near T-6331 (done): lane pilot --all reviews returned lanes one at a time from …
+- Board first paint under 200 ms with live updates — near T-4071 (done): FIX: the live page's first snapshot blocks on the slow moon…
+- Turn every grid cell into a named test a lane must fill
+- Wild: Draw the pipeline as a live grid where each cell is one lane — near T-3699 (done): Sampo Code's terminal UI (sampo code tui) in the Board look…
+- Wild: Let thumbs on grid cells set the next lanes' priority
+- Wild: Predict the next red cell from last week's grid and pre-stage its fix
+- Wild: Let a stuck lane file its own failure as a short verse for the morning page
+
+## Round 4
+- Bound every lock hold with a deadline that aborts the holder — near T-4968 (done): The gate's stable cargo folder grows without bound: kith's …
+- Crash the runner at every state-write boundary in CI — near T-3926 (done): sampo safe: one command puts everything in a safe state bef…
+- Check invariants on every lane transition and quarantine the lane, not the pool
+- Bulkhead the pool by work kind
+- Add `sampo fsck`, a read-only integrity report of state, git and task store — near T-3194 (done): Cli reports any ValueError raised inside a verb as 'state l…
+- Diff lane state against git truth on every runner pass
+- Strictly type-check the shared pass state — near T-4221 (done): big tiers part B (T-4219): the full-plan gate for big tasks…
+- Re-run one lens in twenty and file a finding when verdicts flip
+- Cap each child's memory and file descriptors with rlimits
+- Race a second runner against the real one to test mutual exclusion
+- Replay runner decisions from the event journal to prove each pass is deterministic
+- Make the runner predict its next pass, and halt the pool when the prediction is wrong — near T-7284 (done): Runner pool crashes on its next pass: T-7259's gapped bool …
+- Break lock cycles by evicting the youngest waiter
+- Widen a denied reviewer's read path once, then re-run
+- Confirm an alarm with a second independent probe before paging
+- Repair a non-conforming child reply before counting it lost
+- Tag every child process and reap survivors by tag
+- Checkpoint every healer and undo it if the check stays red — near T-5981 (done): Trunk red on test_moons_ground: T-5179 uses moonscale._kept…
+- Explain lost mod rendering by probing causes in cost order
+- Keep a warm standby builder for every pool slot
+- Cap what healing may spend, relative to the work it saves
+- Wild — Dream-time repair proposals for yesterday's failed lanes
+- Wild — Share proven repair recipes across the user's machines and projects
+- Wild — Let the healer's own spend fall when the user's weekly budget tightens
+- Burn-rate alert on builder-to-trunk age
+- Correlate alarms into one incident with a shared suspect
+- Replay each user-found problem as a missed-alarm test — near T-3133 (done): Batch: FIX: cross-cutting review gen-4 #5 (wha…; FIX: cross…
+- Measure each alarm's detection lag against a real stall
+- Dump every thread's stack when the runner stops making progress
+- Keep the full journal only for lanes that went wrong
+- Thread one correlation id from the ask to the landed commit — near T-6313 (done): sampo audit prep for a main-thread task diffs its start tre…
+- Forecast when the pilot backlog clears and page when that slips
+- Give the pager a monthly allowance per alarm rule
+- Learn alarm thresholds from the user's dismissals — near T-2688 (done): each AskUserQuestion answer becomes a question_answered led…
+- Show a daily weather report for the pipeline
+- Collapse the four take-back paths into one resume rule
+- Name models by tier, not vendor id — near T-5714 (done): Plan gate, rival bar and builder model read the process tier
+- Replace the usage pace model with one weekly ceiling — near T-5562 (done): Every session's Claude subagents follow the weekly usage ho…
+- Send brainstorm packs a category count, not the whole idea list — near T-0684 (done): Milestone: Intelligence — Brainstorming and ideation
+- Cut lesson confidence to keep-or-drop — near T-6166 (done): Interpreter-code writes outside a confined lane, or into Cl…
+- Group blocked tasks under the one thing that unblocks them — near T-2738 (done): the blocked-pile line's unblock command joins ids with comm…
+- Fold the "Later from T-0760" buckets into one backlog file — near T-2337 (done): Calibration ledger (Mission 5, #8): every stated confidence…
+- Keep a one-lane serial mode as the default fallback — near T-3730 (done): The live Board shows every Sampo project and session at onc…
+- Wild: a one-line status in the shell prompt replaces opening the Board
+- Wild: turn orchestration into one prompt plus the test suite as the only spec
+- Wild: let one verb reproduce any stuck lane from its ask
+- Fork a decision, not just a lane — near T-4069 (done): FIX: a lane task whose focus kept no start point gets it re…
+- Pre-mortem every brief before a builder starts — near T-7244 (done): Runner starts each lane itself before its session; a kept l…
+- Spike-and-kill the backlog overnight — near T-2687 (done): M-12 kill test (moonshot spike, gen 3): does a log-weighted…
+- Sign every receipt with a hardware-bound key
+- Prove egress stays inside the allowlist — near T-6626 (done): Batch: Guard over-refusal: a fed python heredo…; The edit g…
+- Keep an intent file and fail on drift — near T-6025 (done): big close review gate follow-up to T-5968: a child with no …
+- Run a stranger's install in a clean container — near T-3747 (done): sampo bench tbench: run Terminal-Bench 2 tasks through Samp…
+- Edit the plan as a document — near T-3291 (done): Moon C-000930: 'sampo kickoff ID' dry-runs a task's plan be…
+- Give each agent a passport of its record — near T-6104 (done): Sampo lane recover counts a returned Claude builder as aliv…
+- Land a cross-repo change as one linked pair — near T-5446 (done): live landing times the hooks once on the merged batch, not …
+- Cost-check every landed lane against a native baseline — near T-6060 (done): Cost meter against native: dollars per landed lane across a…
+- Scope the runner's push credential to the certified ref
+- Tell a lock wait from a stall on the Board — near T-4707 (done): A stale index.lock in a lane's own git folder (.git/worktre…
+- Run lens reviews of one lane in parallel from one frozen diff — near T-6322 (done): The land's review hold passes a lane whose pilot asked for …
+- Gate the phone view behind a scoped read-only token
+- Treat gate-changing text in repo or task bodies as a finding
+- Stamp every published page with its source commit
+- Run the no-claude install path in a bare container on every push — near T-0990 (done): fm and its hooks can't find claude when only the native ins…
+- Show cost against the native baseline on each landed receipt — near T-6060 (done): Cost meter against native: dollars per landed lane across a…
+- Name the rule that decided every refusal — near T-5245 (done): Capture classifier: type and tier from one models.decide ca…
+- Let the Ward red-team the grid's empty cells
+- Turn the steer list into an executable pilot contract
+- Play the night's landings back as a one-minute radio bulletin
+
+## New ideas per lens
+- reliability: 48
+- self-healing automation: 48
+- observability and alarms: 41
+- simplicity: 42
+- bold bets: 43
+- grid: 44
+
+## Coverage (ideas per category)
+- observability 11
+- reliability 9
+- alarms 8
+- recovery 4
+- capture 4
+- take-back 3
+- lane state 3
+- delight 3
+- config 3
+- pilot reviews 2
+- lane close 2
+- triage 2
+- fault isolation 2
+- runner lock 2
+- close gates 2
+- developer experience 2
+- cost 2
+- simplicity 2
+- devices 2
+- web ui 2
+- review 2
+- state integrity 2
+- crash recovery 2
+- hooks 2
+- review pilot 2
+- docs 2
+- concurrency 2
+- resources 2
+- durability 2
+- backlog 2
+- planning 2
+- process supervision 1
+- locking 1
+- runner state 1
+- retry policy 1
+- usage limits 1
+- lock scheduling 1
+- state recovery 1
+- runner supervision 1
+- lane recovery 1
+- missing recovery 1
+- recovery policy 1
+- pilot reliability 1
+- speed gate 1
+- train retries 1
+- verify commands 1
+- lane cleanup 1
+- learned repairs 1
+- local triage 1
+- resilience drills 1
+- stuck-lane alarms 1
+- refusal clustering 1
+- alert hygiene 1
+- usage forecast 1
+- self-capture 1
+- alarm audit 1
+- ambient alarm 1
+- replay 1
+- lane self-report 1
+- pilot review 1
+- gates 1
+- brainstorm 1
+- security 1
+- user value 1
+- intake 1
+- resume logic 1
+- retry 1
+- safety 1
+- lead cost 1
+- runner lifecycle 1
+- land idempotence 1
+- git hygiene 1
+- crash safety 1
+- child processes 1
+- environment 1
+- tuning 1
+- resilience proof 1
+- self-update 1
+- attribution 1
+- verification 1
+- self-verification 1
+- logs 1
+- runner health 1
+- metrics 1
+- anomaly 1
+- runbooks 1
+- forensics 1
+- ambient signal 1
+- builders 1
+- attention 1
+- runner restart 1
+- idea dedupe 1
+- entry point 1
+- settings 1
+- dead code 1
+- status surface 1
+- state storage 1
+- lead turns 1
+- unblocking 1
+- fleet 1
+- transparency 1
+- release 1
+- scheduling 1
+- quality 1
+- unattended safety 1
+- unattended recovery 1
+- wrong verdicts 1
+- slow closes 1
+- builder hand-off 1
+- alerting 1
+- unclear state 1
+- remote surface 1
+- watching the watchers 1
+- unattended reporting 1
+- voice surface 1
+- supervision 1
+- test reliability 1
+- land 1
+- verify 1
+- testing 1
+- state 1
+- compatibility 1
+- visibility 1
+- reuse 1
+- complexity 1
+- messaging 1
+- rename 1
+- board 1
+- landing pipeline 1
+- distribution 1
+- portability 1
+- operations 1
+- outbound privacy 1
+- sandbox escape 1
+- child output parsing 1
+- held-lane clarity 1
+- held-lane timing 1
+- board responsiveness 1
+- product coverage gate 1
+- visual pipeline 1
+- user steering 1
+- predictive repair 1
+- unattended narration 1
+- lock safety 1
+- isolation 1
+- integrity check 1
+- drift detection 1
+- static safety 1
+- reviewer reliability 1
+- resource limits 1
+- locks 1
+- brainstorm parsing 1
+- process hygiene 1
+- safe repair 1
+- mod rendering 1
+- builder pool 1
+- cost control 1
+- overnight repair 1
+- fleet immunity 1
+- budget-aware healing 1
+- landing slo 1
+- alarm correlation 1
+- alarm coverage 1
+- alarm quality 1
+- diagnostics 1
+- telemetry 1
+- tracing 1
+- forecast 1
+- runner recovery 1
+- model routing 1
+- budget 1
+- brainstorm cost 1
+- lessons 1
+- surfaces 1
+- architecture 1
+- debugging 1
+- decision branching 1
+- trust 1
+- privacy 1
+- intent 1
+- interface 1
+- agents 1
+- landing 1
+- unattended push 1
+- remote access 1
+- prompt injection 1
+- publish freshness 1
+- newcomer setup 1
+- cost receipts 1
+- refusal clarity 1
+- coverage hunting 1
+- standing rules 1
+Thin (0-1 ideas): user value, performance, security, agents

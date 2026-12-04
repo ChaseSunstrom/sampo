@@ -8,10 +8,8 @@ scope: []
 depends_on: []
 source: followup
 created: 2026-11-06T18:57:34Z
-updated: 2026-11-06T18:57:34Z
-inferred_deps: [T-3484]
-inferred_why: T-3484: named in its request
-group: local-model exam loop
+updated: 2026-11-26T01:50:03Z
+batched_in: T-6648
 ---
 # T-3484's exam loop holds the moons store lock for a whole round (its criterion said to…
 ## Raw request
@@ -29,4 +27,5 @@ group: local-model exam loop
 ## Verification evidence
 ## Log
 - 2026-11-06T18:57:34Z created
+- 2026-11-26T01:50:03Z batched into T-6648
 ## Follow-ups captured

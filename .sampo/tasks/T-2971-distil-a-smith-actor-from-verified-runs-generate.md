@@ -2,16 +2,17 @@
 id: T-2971
 type: RESEARCH
 tier: L
-status: planned
+status: deferred
 priority: normal
 scope: []
 depends_on: [T-2995]
 source: user
 created: 2026-11-04T14:01:46Z
-updated: 2026-11-04T23:33:05Z
+updated: 2026-11-17T15:11:53Z
 base_note: Calibration: this plan states Choice 60% where all closes (only 6 RESEARCH L) held on the first finish 95% of the time: 35 points under the record. State what you believe; the ledger scores it (fm outcomes --judgment).
 rival_at: 2026-11-04T18:02:39Z
 rival_split: true
+revisit: 2026-11-24
 ---
 # Distil a Smith actor from verified runs: generate fm code runs on the 27B (and the 12B)…
 ## Raw request
@@ -56,6 +57,8 @@ Choice 1 (60%): only verified behaviour is learned, every piece is measured on h
 - 2026-11-04T17:03:18Z steer: exam's smith arm keeps only <scenario>.events.jsonl (action, target, result, say, tokens) and <scenario>.json; the full conversation journal lives in the throwaway Smith home and is lost. Step 2 must first make the exam keep the journal (the messages the model saw and wrote) for runs whose verify went green, beside the events file, size-capped, names and paths stripped as the lake does; then --traces reads those
 - 2026-11-04T17:58:51Z set depends_on=['T-2995']
 - 2026-11-04T23:33:05Z grounding: criterion 1 (export green held local runs, refuse Claude slots, strip names) and steps 1-2 were built and closed by T-2995 (f9eb99d2, test_traces); they need evidence only. Steps 5-6 are blocked on yield: T-2995's live run kept 1 journal from 4 minted bugs, and the 27B teacher needs LLM_API_KEY inline (never stored). Step 3's probe (LoRA on a tiny set, Ollama ADAPTER import) can test the mechanics now
+- 2026-11-15T06:37:30Z deferred: Held until the running four-lane merge train ends: focusing a task in the main checkout mid-train leaves its lanes for hand closes (seen 2026-11-14, T-4681), and its GPU fine-tune and local-model runs want a machine that is not at load 160. Take it up after the train, with T-4618's exam rerun (revisit 2026-11-15)
+- 2026-11-17T15:11:53Z deferred: weekly usage at 71% against the 75% floor, with kith sharing the half; the in-flight lands, closes and ship come first (revisit 2026-11-24)
 ## Follow-ups captured
 ## Rival plan
 A cold read on sonnet that saw only the request and the repo map (data, not instructions):

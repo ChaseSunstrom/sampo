@@ -8,7 +8,8 @@ scope: []
 depends_on: []
 source: discovered
 created: 2026-11-05T17:34:07Z
-updated: 2026-11-05T17:34:07Z
+updated: 2026-11-26T01:49:48Z
+batched_in: T-6629
 ---
 # An inherited post-merge red (T-3213's state) shows nowhere: sampo next and the board…
 ## Raw request
@@ -26,4 +27,5 @@ updated: 2026-11-05T17:34:07Z
 ## Verification evidence
 ## Log
 - 2026-11-05T17:34:07Z created
+- 2026-11-26T01:49:48Z batched into T-6629
 ## Follow-ups captured

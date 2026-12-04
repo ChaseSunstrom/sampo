@@ -1,0 +1,141 @@
+# Ideas by round (deduplicated titles; details in the lens files; "near T-…" names a finished task that shares most of an idea's words)
+Ideas: 71 distinct (the bullets under Round, Deepened and Cross-bred; the tallies below are counts, not ideas)
+
+## Round 1
+- Ask the repo, cite the lines, file nothing — near T-3036 (done): Store the user's LLM_API_KEY where every session finds it: …
+- Make every log line a link you can ask about
+- Give every state a word and a shape, not only a colour
+- Draft a heads-up for whoever's code a change touches
+- Ship each unattended change as one carryable patch — near T-0712 (done): Frontier 12 — Self-improvement flywheel
+- Answer in the user's language and keep the English record — near T-0701 (done): Frontier 01 — Zero-token instrument layer
+- Bring your own inbox as a read-only queue — near T-0950 (done): fm scout: Foreman finds its own work (Claude Code updates, …
+- Let a teammate steer one lane and nothing else — near T-0401 (done): Drive: while background work runs, name a concrete queued t…
+- Shadow the user's own edits and offer the test they forgot
+- Ask for the explanation before a merge and keep it as the commit body
+- Cap total retries across the tower with one shared budget
+- Hedge slow tool-less children to a second model — near T-2341 (done): A cold rival reads the request (Mission 5, #2): for an L pl…
+- Pass one deadline down each round instead of per-call timeouts
+- Read back every ledger append before counting it done
+- Give each lane its own cgroup memory and process ceiling
+- Make the land idempotent by tree hash — near T-3176 (done): A gated merge benches the base tree once per base commit: t…
+- Quorum-read the ledger from three copies
+- Audit verdicts by flipping one input byte
+- Publish a 30-day uptime page from the ledger
+- Label every failure as lost, delayed or duplicated
+- Rotate the ledger by new file and rename, crash-tested — near T-1457 (done): fm tidy's ledger roll keeps a crash-damaged (NUL) line in t…
+- Quarantine a torn task file and rebuild it from the event log
+- Make zero mean zero in every budget check
+- Trace a sentinel value through every stage that reads a setting
+- Lint every guard rule against the repo's own file names — near T-0394 (done): CLEAN: the guard's refusal of a plain git merge on Foreman'…
+- Fail task finish on an unknown builder label instead of dropping it
+- Prove infra against the files compose actually merges — near T-3897 (done): sampo prove --infra checks a compose override file (docker-…
+- Drill a reboot in the middle of a lane every week
+- Compare the remote box's plugin tree hash with local after every sync
+- Score each missed ask by whether an automatic check now covers it
+- Put the frontier gap on the nightly scoreboard with a regression line
+- Re-run every measured claim in the README from a script — near T-2504 (done): Proof before presentation: the sweep compares the site's an…
+- Wild: Have a tool-less stranger answer "what should we have asked?" before each missed-ask fix is accepted
+- Wild: Replay the last 30 days of user asks as a blind exam
+- Wild: Keep a tombstone of every setting the code no longer reads
+
+## Round 2
+- Run safe on its own when a reboot is pending
+- Read a re-ask as a verdict on the last answer — near T-3478 (done): Self-check: the landing rate: N finished lanes wait, M land…
+- Echo each noun back as the one object it means
+- Map each clause of the user's sentence to the change that answers it — near T-2627 (done): The steer expander's method prompt anticipates more and har…
+- Hold back a reserve for the user's typed turn — near T-0938 (done): Pane stays put: volatile cards hold their height and linger…
+- Give each request one owner across the user's machines
+- Restore the user's place, not only the session
+- Answer "is JARVIS fine?" from a dated snapshot, not a live call
+- Wild: a fever chart of the user's "still" and "again"
+- Wild: a sealed "what I'd really want" note before sleep
+- Wild: ask "would you have picked this?" beside the user's closest past choice
+- Supervise each long-lived part with a restart strategy
+- Compare-and-swap every merge-train ref move — near T-3544 (done): Merge trains test only what changed: the gate runs the test…
+- Gate new session launches on kernel pressure stall
+- Flap-damp every dependency breaker with hysteresis
+- Make every entry point crash-only, and lint for shutdown-only cleanup
+- Restart in dependency order after a reboot
+- Give the Board a read-your-writes token
+- Build a wait-for graph across lanes, locks and the train
+- Replicate the ledger as an append-only CRDT across the user's machines
+- Attribute every caught fault to the safety net that caught it
+- Wild: Antibodies — a recurring failure earns a precondition check
+- Wild: Duty-cycle the drive by error rate, not only by budget
+- Wild: Dead-reckon the Board through a dropped feed
+- Tell the Board how stale each scheduled job is
+- Refuse stop-rule settings that block the first queued job — near T-0694 (done): Milestone: Intelligence — Research and knowledge
+- Score every frontier-gap row on the same item ids
+- Require a missed-ask root cause to cite the commit that adds its check
+- Expire conductor messages to closed sessions — near T-0696 (done): Milestone: Intelligence — Understanding the request and the…
+- Turn a detected repeated script into a deletion patch — near T-0712 (done): Frontier 12 — Self-improvement flywheel
+- Diff README figures on every release — near T-3703 (done): README visuals for any project: a readme-visuals skill and …
+- Print a recovery receipt of resumed, skipped and refused items
+- Have a subagent write a handoff note before its context fills
+- Wild: Drill a missing check by withholding it for one day
+- Wild: Zero every stop rule in a scratch night and read its first line
+- Wild: Sort the user's typed asks into the classes the tower already has
+
+## New ideas per lens
+- user value: 10
+- unspoken needs: 11
+- reliability: 25
+- blind spots: 25
+
+## Coverage (ideas per category)
+- reliability 5
+- user value 4
+- observability 3
+- crash safety 2
+- blind spots 2
+- read-only answers 1
+- bug intake 1
+- accessibility 1
+- collaboration 1
+- portability 1
+- language 1
+- intake 1
+- pairing 1
+- retry storms 1
+- tail latency 1
+- deadlines 1
+- silent writes 1
+- bulkheads 1
+- replay safety 1
+- failure receipts 1
+- torn state 1
+- budget gates 1
+- silent drops 1
+- guard precision 1
+- report plumbing 1
+- infra proof 1
+- recovery drills 1
+- cross-machine state 1
+- ask accounting 1
+- model parity 1
+- honest metrics 1
+- blind-spot review 1
+- held-out replay 1
+- dead config 1
+- devices 1
+- delight 1
+- process supervision 1
+- concurrency 1
+- admission control 1
+- circuit breaking 1
+- recovery order 1
+- consistency 1
+- deadlock detection 1
+- replication 1
+- safety-net accounting 1
+- learned immunity 1
+- graceful degradation 1
+- ui resilience 1
+- measurement 1
+- process 1
+- messaging 1
+- toil 1
+- docs 1
+- recovery 1
+- agents 1
+Thin (0-1 ideas): performance, security, privacy, devices, agents, simplicity, developer experience, docs, delight

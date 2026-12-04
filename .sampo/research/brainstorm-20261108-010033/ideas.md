@@ -1,0 +1,718 @@
+# Ideas by round (deduplicated titles; details in the lens files; "near T-…" names a finished task that shares most of an idea's words)
+Ideas: 414 distinct (the bullets under Round, Deepened and Cross-bred; the tallies below are counts, not ideas)
+
+## Round 1
+- Refuse any proof that passes on the start tree — near T-2636 (done): fm prove --steer: a user-steer rule's [check: CMD] that als…
+- Score a clean-repo exam: zero planted defects must give zero findings
+- Sandbox the repo's own tests and tools during a scan — near T-2386 (done): Migration proof for real repos (Mission 7, #6/#10): fm prov…
+- Treat the scanned repo's text as hostile input
+- Add a noise governor: per-class acceptance rate with auto-mute
+- Re-verify a finding's premise at HEAD right before work starts
+- Fence initiative writes: the user's checkout, branches and remotes stay byte-identical
+- Don't count lock contention as a strike in the runaway breaker
+- Classify flake before calling it a bug — near T-3216 (done): Post-merge verify re-runs the red classes alone before reve…
+- Store secrets found during a scan as location and hash only
+- Rank by regret as well as value — near T-2125 (done): Value ranking: severity x proof x reach / effort, per-finde…
+- wild — Put the scout on trial with a decoy repo that looks buggy but isn't
+- wild — Bait it with a saboteur repo that pushes lures overnight
+- wild — Guest postcard: a zero-footprint scan that leaves one page
+- Backtest the bug forecast on the repo's own history
+- Verified onboarding map: only commands that actually ran
+- Reproduce open issues into failing tests — near T-2543 (done): fmexam._tool_out retries an exec that fails with ETXTBSY (a…
+- Proof-or-silence contract for every scout finding — near T-0713 (done): Frontier 13 — Intent, planning and change skills
+- Turn surviving mutants into missing-test findings
+- Hunt in your own code for the pattern of each dependency's security fix
+- Chaos-rerun intermittent CI failures to find the deterministic cause
+- Rank findings by predicted merge acceptance
+- Give scout one undo for everything it did unprompted
+- wild — Bisect every proven bug to the commit that introduced it and draw the sediment
+- wild — Behavioural diff between HEAD and the last release
+- wild — Leave a "what I would do tonight" plan, then do only the part that is local and proven
+- Scan CI workflow files for injection and unpinned-action risks
+- Exclude Sampo's own state from every map and scan — near T-3672 (done): Every agent on this machine starts aware of the user, from …
+- Self-test the prover before trusting any proof — near T-2387 (done): Data proof (Mission 7, #10): fm prove --data runs a data co…
+- Synthesize a deterministic finder from every bug found another way
+- Keep a precision ledger per finder and per repo, and let thresholds retune
+- Fence what scout may edit about itself
+- Replay ranking weights against history before adopting a change — near T-1058 (done): Backtest any self-change on real history: fm backtest repla…
+- Plant defects in any repo to score recall per language and bug type, then file the weak cells
+- Write a stack card for an unknown language by trying commands in a cage — near T-2909 (done): Small-model cards part 1: a store of cards written for smal…
+- Keep a per-repo scout memory of known noise
+- Turn scout's own failed runs into gap tasks — near T-2297 (done): Sessions account for every fm find lead they were shown: fi…
+- Induce repo-specific rules from fix history (wild)
+- Run a challenger scout in shadow each week (wild)
+- Let scout draft a prover when a finding class has none (wild)
+- Offer a repo-native scheduled check built from scout's cheapest finders (wild)
+- Run a time-boxed first-hour pass
+- Run the repo's own gates as the baseline — near T-3672 (done): Every agent on this machine starts aware of the user, from …
+- File only findings that carry a proof class — near T-3338 (done): Test runner under load: run.py scales each class's timer wi…
+- Discover the ecosystem's own scanners from manifests — near T-2185 (done): Initiative detection ladder (steer 2026-10-30 #4, capabilit…
+- Rank by bug-fix history, then test there first — near T-2238 (done): fm find hotspots: rank files by git bug-fix history
+- Reduce noise with per-detector precision and a surfacing cap
+- Triage open issues by reproducing them — near T-0673 (done): Milestone: Features — Multi-machine, multi-project and ecos…
+- Do the whole first hour in a shadow copy
+- Prefer reachable dependency rot to a raw outdated list
+- Replay a cold clone and file onboarding friction
+- Save a repo card for the next session
+- wild — Have a stranger predict the repo, then diff the prediction
+- wild — Time-lapse the history and bisect the oldest red
+- wild — Fuzz the parsers the map finds
+- Rank findings by proof tier, not by detector score
+- Backtest the ranker on the repo's own FIX history — near T-0707 (done): Frontier 07 — Knowledge graph
+- Mute detectors below a per-repo precision floor — near T-2125 (done): Value ranking: severity x proof x reach / effort, per-finde…
+- Collapse findings to root causes
+- Baseline the first scan and rank only deltas — near T-0706 (done): Frontier 06 — Debugging intuition engine
+- Weight by reachability and churn
+- Print value over cost-to-prove — near T-0701 (done): Frontier 01 — Zero-token instrument layer
+- Cap surfaced findings by the user's acted-on rate
+- Separate CI flakes from real reds and rank by minutes wasted
+- Wild: calibrate scout on a throwaway clone with planted defects
+- Wild: a refutation pass before anything is shown — near T-2297 (done): Sessions account for every fm find lead they were shown: fi…
+- Wild: a Brier score per detector on the Board
+- Show a one-line "why this ranks here" on every item — near T-3664 (done): The Sampo pane shows the real pipeline: lanes building and …
+- Wild: borrow precision priors from sibling repos, not their text
+- Make `task prove` honest inside lanes — near T-3537 (done): The Ward refused merging the build branch into a lane from …
+- Proof-or-shelf: no repro means no task — near T-2393 (done): Meaning proof (Mission 7, #6): each clause of the user's re…
+- Give a first-contact verdict in one screen
+- Remember dismissals as fingerprints
+- Hold a per-repo alarm budget — near T-3004 (done): Minted scenarios name the test command in their request, an…
+- Reproduce open issues, then draft replies locally
+- Run the README and docs as tests — near T-2052 (done): Docs/README redesign: replace walls of text with scannable …
+- Prove a dependency is reachable before alarming — near T-0705 (done): Frontier 05 — Ambient verification and test intelligence
+- Reproduce flaky CI from logs
+- Plant defects to score the scout — near T-2978 (done): Scenario minting in real repos: plant one defect by mutatio…
+- Wild: Find a morning patch stack with revert keys
+- Wild: Vet a dependency before the user adds it
+- Wild: Backtest the scout on the repo's own fixed bugs
+- Wild: Draft a maintainer twin that triages the repo's issue inbox
+- Re-verify the premise at file time and at pick-up — near T-2944 (done): A re-verify that times out is reported as inconclusive, not…
+- Prove red on the base tree, in the lane, with a guard against vacuous passes — near T-2416 (done): fm goal verdict judges a done-when by a hand-written list o…
+- Planted-defect repos as a CI regression suite for Initiative — near T-2978 (done): Scenario minting in real repos: plant one defect by mutatio…
+- Retry on lock contention instead of counting it as a failed job
+- Give Initiative a circuit breaker with a per-run and per-day ceiling
+- Fingerprint findings so reruns update rather than duplicate
+- Flake-aware red check: N reruns before a failure counts as real
+- Degrade by detector, not by repo: report which tools were missing
+- Make scout resumable and kill-safe with a per-phase checkpoint
+- Wild — Time-travel replant: re-introduce the repo's own fixed bugs and check scout catches them
+- Wild — Honeypot repo: a repo that bites back if Initiative misbehaves
+- Wild — Dead-man switch: every unprompted action leaves a one-line undo
+- Report the false-alarm rate per detector, and quiet noisy ones automatically
+
+## Round 2
+- Cap each fix to its proof's blast radius — near T-2336 (done): Blast radius reaches real plans (Mission 5, #2): T-2277's l…
+- Forbid fixes that edit their own proof, and run a held-out twin test
+- Yield to the human at the keyboard
+- Climb an autonomy ladder per finding class
+- Compare the scout's recall on plants and on real fixed bugs
+- Detect fix churn and oscillation
+- Auto-mute vendored, generated and third-party paths
+- Gate surfacing on rank stability — near T-2344 (done): #2 and #8 on every surface (Mission 5): fm code's planner w…
+- Learn what this repo declines from its wontfix and revert history
+- Print a coverage receipt that proves silence
+- Deny network egress during scans and prove it
+- Wild: inject a noisy detector canary to test the governor
+- Wild: write an obituary before each fix and skip on a match
+- Wild: simulate the repo's top reviewer on each proposed fix
+- Guard the default branch — near T-0190 (done): Guard: guesses never use a variable's own name; rm targets …
+- Wake on events, not only on a timer
+- Find calendar bombs
+- Run the suite across an environment matrix — near T-2492 (done): CI failed on this branch: run 41330915735
+- Sweep sibling repos for a proven bug's variant
+- Make every proof a portable replay capsule — near T-0704 (done): Frontier 04 — Zero-call bookkeeping and session lifecycle
+- Map bus-factor and knowledge risk
+- Imprint merged-PR conventions on patches
+- Time-warp the suite — near T-3541 (done): One full test suite at a time on the machine: at 16:25 thre…
+- Attack each fix before it ships — near T-2751 (done): Runestone ships: the cold design review's fixes (a redrawn …
+- Work offline and sync in one batch
+- Let the repo dream a roadmap and spike it
+- Make detectors data, not code
+- Run self-edits in a probation overlay
+- Tier self-modification by blast radius
+- Aim the mutation guard at the finders — near T-2780 (done): test_evolve_never_revises_the_guards_own_files tries the gu…
+- Retire detectors by unique-catch count
+- Version the learned overlay with migrations — near T-2955 (done): fm ship can't ship a branch that touched a file fm genesis …
+- Feed exam failures into the Kalevala seed
+- Log every self-edit with undo by id — near T-3126 (done): Self-awareness part 1: a miss ledger: each user message tha…
+- Wild: Breed detectors on the planted-defect corpus
+- Wild: Let a repo's first scan write its own stack card errata
+- Wild: Scout reviews its own pending self-edits adversarially
+- Pin scout's own proof class before it changes itself
+- Run a tiered first hour where every rung leaves a usable artifact
+- Inventory what executes on open before running anything
+- Land one proven quick win in the first 10 minutes
+- Ask at most three intent questions, with defaults — near T-2191 (done): The user's standing intent (steer 2026-10-30 #7, STANDING I…
+- Scope to where the user is in a monorepo
+- Print a hygiene gap table from the stack's mature peers
+- Run scout offline by default and show what network would add
+- Show a live cost and time meter per finding — near T-1000 (done): Pane: no gaps, everything visual — sections sized to what t…
+- Fan out four read-only specialists with disjoint scopes and a referee
+- Wild: Write the repo's biography with its unresolved plot threads
+- Wild: Render the first hour as a 30-second replay on the phone
+- Wild: Keep a time-boxed honeymoon ledger with a one-key full undo
+- Start scanning on `cd`, before the first prompt — near T-2025 (done): SessionStart hook 169 ms: fmaway.since scans every prompt i…
+- Normalise each tool's scores per repo and cap any tool's share
+- Demote generated, vendored and dead-zone code
+- Suppress findings already fixed in another branch or open PR
+- Score exploit likelihood for dependency findings from an offline KEV/EPSS snapshot
+- Link later FIX commits to earlier muted or dismissed findings
+- Audit the muted: surface a sampled 1 in 20 suppressed findings, labelled
+- Turn a hand-fix into a positive label
+- Add initiative precision@k to `sampo scorecard` — near T-2908 (done): Uplift part 1: Louhi's exam runs Smith on a local model (sa…
+- Rank by corroboration across independent detectors
+- Route findings into page, ticket and log tiers
+- Compare two rankers by interleaving on the user's real picks
+- wild — Treat decision latency as an implicit label
+- wild — Run a detector economy
+- wild — Send a quiet-day receipt
+- Answer "can I ship today?" with a proof-backed verdict
+- Scout only the diff before push — near T-1805 (done): Before a push to main or a release, run the suite once unde…
+- Imitate house style from merged PRs
+- Weight findings toward the repo's active front
+- Remove dead code, with proof — near T-2019 (done): Test runs leak temp dirs until /tmp runs out of inodes: eac…
+- Upgrade rotten dependencies behind generated characterization tests
+- Split each fix into reviewable atomic commits with a size and risk badge
+- Spend a three-question budget on the user's knowledge
+- Write a rotation runbook for every secret found
+- Report time-to-first-proven-finding as the headline number
+- wild — Vacation mode: keep main green while the user is away
+- wild — Due-diligence mode for a repo the user hasn't adopted yet
+- wild — Draft upstream bug reports and patches for bugs found in dependencies
+- Normalise every detector's result into ok / found / tool-error / not-applicable
+- Cage each detector with wall, CPU and memory caps and a process-group kill
+- Raise a silent-zero alarm that tells healthy-zero from broken-zero
+- Pin each scout run to a content-hashed snapshot of its own code — near T-0672 (done): Milestone: Features — Guard and safety
+- Put scout-originated merges on probation with revert attribution
+- Build a hostile-repo zoo as a robustness fixture
+- Give locks a lease and heartbeat, and add `sampo locks` to list holders
+- Run proofs in a hermetic environment with pinned TZ, locale, seed and no network
+- Invalidate findings by the blobs they depend on
+- Add format canaries per adapter and per tool version
+- Detect test order dependence by shuffled and parallel reruns
+- Soak the drive for hours and track RSS, fds and ledger growth per tick
+- Find date bombs by running tests under shifted clocks (wild)
+- Mutation-test scout's own detectors (wild)
+- Re-derive the top three findings independently as a stranger (wild)
+
+## Round 3
+- Expire every finding by default — near T-3080 (done): Exam runs find the model key: the secrets file's default pa…
+- Cap fix-generation depth — near T-3258 (done): Cap Sampo's CPU at 50%: this session's scope (Claude, build…
+- Exclude scout-authored changes from its own ranking signals
+- Go dormant when nobody is reading
+- Reaper for Initiative's own footprint — near T-3219 (done): The standing core yes passes self-change gate holds made on…
+- Keep security proofs on loopback only — near T-3574 (done): SECURITY (user's privacy request): the .sampo mirror keeps …
+- Scope file for repos that aren't the user's — near T-1992 (done): Intake @path lines scope their item, titles keep a mid-sent…
+- Add `sampo scout missed <ref>` — near T-3467 (done): Sessions miss sampo lane train: the next-step hint lists on…
+- Spend by return: per-repo cadence from cost per accepted result
+- Hush with a reason
+- wild — Plant a live canary bug before trusting a zero
+- wild — Tombstone gallery that writes the repo's taste file
+- wild — Amnesia run: measure how much noise the memory hides
+- Check Chesterton's fence before flagging — near T-2409 (done): #3 exam kinds forecast and breakage: next-request predictio…
+- Run a fix tournament on three lanes — near T-1536 (done): Round 3 (T-1520): Divergence and tournaments: a three-varia…
+- Round-trip every patch through a cold reader
+- Mine invariants from test traces and flag violations
+- Write a retro-test for every hand fix with no red-first test — near T-0697 (done): Milestone: Intelligence — Verification reasoning
+- Run downstream consumers against HEAD, opt-in
+- Test against dependencies' upstream main nightly
+- Hunt agent-era bugs in repos that call an LLM
+- Bisect performance steps across history — near T-3592 (done): PERFORMANCE target (user 2026-11-06): at most 10% of the ma…
+- Send a 90-second commute brief with approve-by-reply
+- Turn upvoted feature requests into red acceptance specs
+- wild — Write a second implementation and diff it against the first
+- wild — Translate a learned detector into other languages
+- wild — Drill the repo with a trojan PR
+- Gate every scout self-edit on a frozen planted-defect exam it did not write
+- Make the scout reproduce its own past misses before changing itself
+- Keep a per-detector precision and cost ledger and retune thresholds from it nightly
+- Fence what scout may edit about itself with a tiered blast-radius table
+- Compile every dismissed or drop finding into a regression "negative" fixture
+- Retire a detector when its unique-catch count stays zero for N scans
+- Run a shadow challenger scout weekly and adopt it only on a held-out win
+- wild — Let the scout fuzz its own detectors with mutated hostile repos and keep what crashes it
+- wild — Hold a "scout obituary" for every retired or reverted self-edit that blocks its return
+- wild — Breed finders on the planted-defect corpus by crossing and mutating rule patterns
+- Measure the scout's own "time since last self-edit helped" and pause self-modification when it flattens
+- Derive the build recipe from CI
+- Rehearse a trivial change through the whole pipeline
+- Record a known-red baseline with a cause class
+- Time the inner loop per area — near T-2482 (done): fm genesis seed's draft fails its cold read: it ranks polis…
+- Publish a read-first list with reasons — near T-3026 (done): The live page steers sessions: per project drive on and off…
+- Gate fixes on the blame rationale (Chesterton's fence)
+- Tabulate environment contradictions
+- Take an interface census
+- Start a support-window clock — near T-2645 (done): c.clock(), honouring FOREMAN_NOW, for the windowed readers …
+- Emit findings as SARIF and LSP diagnostics
+- Gate autonomy by area on an orientation quiz
+- Fear map
+- Compare two independent maps and ask about the gaps
+- Build a confusion map from the human's wandering
+- Rank by the lower confidence bound of detector precision
+- Hold one surfacing slot for exploration
+- Diversify the top-5 so it spans areas
+- Make dismissals typed with one-tap reasons — near T-2688 (done): each AskUserQuestion answer becomes a question_answered led…
+- Run metamorphic tests on the ranker itself
+- Score order quality with severity-weighted NDCG on planted repos
+- Batch non-critical findings into a session-boundary digest
+- Anchor severity to a frozen exemplar scale
+- Make acknowledgement global across surfaces
+- wild — Triage by swiping cards on the phone
+- wild — Have a cold stranger pick the top 3 from the ranked list
+- wild — Draw the findings as a seismograph on the Board
+- wild — Pay the scout's own budget only from findings that survive 7 days
+- Turn a hunch into a failing test — near T-3006 (done): Smith --reason state: a compact thought state carried betwe…
+- Build a keyboard triage deck in the web UI
+- Write every finding with a plain-words impact line — near T-2817 (done): Treat visual and interactive work (UI, web pages, games, gr…
+- Show a portfolio page across all the user's repos — near T-2626 (done): Every Genesis generation advances the moonshot campaign (MO…
+- Export a self-contained shareable report
+- Emit an agent-ready fix brief for any harness — near T-2176 (done): Foreman works and reads as harness-neutral: copy says codin…
+- Run a live adversary on the user's last save — near T-3726 (done): Restore the 37 files a reboot left empty in the main checko…
+- Draw a test-gap heatmap of hot untested code
+- Cap pushes at one per proven finding class, with quiet hours
+- Show a statusline ticker in the terminal — near T-2396 (done): ui-unshot counts terminal UIs (TUI screens, statuslines, th…
+- Read the overnight summary aloud
+- Scout the user's machine, not just repos — near T-3672 (done): Every agent on this machine starts aware of the user, from …
+- Mine shell history for repo bugs
+- Alarm when the tower stops climbing — near T-2110 (done): fm genesis seed` isn't blocked while the tower is stopped, …
+- Dry-run every session step for satisfiability — near T-0039 (done): setup-plugins.sh refuses a real run inside a Claude Code se…
+- Collapse same-signature failures into one root-cause task — near T-2272 (done): Signal-to-fix loop (Mission 8, #7): a failure signature tha…
+- Flag processes running older code than HEAD
+- Derive caps and counters from git, never from stored flags
+- Alarm on ship lag
+- Hand running sessions a capability-hash handshake
+- Refuse durable state in volatile storage
+- Reconcile booked spend against provider-reported spend
+- Rehearse undo nightly
+- Run a clean-room install-and-update soak
+- wild — Generate a gremlin matrix from the incident ledger
+- wild — Freeze features by error-budget burn
+- wild — Track mean time to human notice
+
+## Round 4
+- Reject proofs that go red for the wrong reason — near T-2501 (done): Generation cross-cutting review: after the Mission critique…
+- Block unattended fixes from executable surfaces — near T-2395 (done): Proof surfaces (Mission 7, #6/#10): the rollup by kind on M…
+- Lint fixes that remove a guard to go green — near T-3342 (done): Mirror folder .foreman/ becomes .sampo/: one constant (core…
+- Honor in-code intent markers
+- Shield work in progress
+- Bind standing permission to repo identity
+- Pair every planted defect with a fixed twin — near T-2978 (done): Scenario minting in real repos: plant one defect by mutatio…
+- Fire every brake on purpose
+- Autopsy every turn-off — near T-3006 (done): Smith --reason state: a compact thought state carried betwe…
+- Quarantine dismissal bursts
+- Treat human rewrites of a landed fix as negative labels
+- Test language confusion
+- Green-but-harmful exam — near T-2995 (done): Exam keeps green Smith run journals and sampo exam models -…
+- Run a sabbatical week with a shadow ledger
+- Send a weekly honest attention probe
+- Inject syscall faults to expose swallowed errors
+- Turn production error logs into failing tests
+- Hunt races with schedule fuzzing
+- Fit empirical scaling curves to find complexity cliffs
+- Price findings in dollars and watts
+- Rank by authorship: unreviewed agent-written regions first
+- Compile the user's quarter goal into detector weights
+- Patrol by staleness
+- Check against standards conformance vectors — near T-2913 (done): sampo goal plan reads the document a goal cites: the named …
+- Run a strict-mode mirror universe
+- Wild: Publish a lighthouse beacon for other agents
+- Wild: Record dev commands in a flight recorder
+- Wild: Watch upstream for silent security patches
+- Resurrect old TODOs as dated promises
+- Roll self-edits out in rings
+- Give every learned rule a falsifier and a tripwire — near T-0680 (done): Milestone: Features — Self-improvement and learning
+- Let the self-edit budget shrink on reverts and grow on holds
+- Expire every learned rule unless a real catch renews it
+- Explain any change in findings by bisecting scout versions
+- Compile stable LLM-judged detectors into deterministic rules
+- Collect orphaned rules when their evidence is dropped or reverted
+- Fence the scout's own behavior with a syscall-level write and connect trace
+- Wild: build a deliberately worse scout twin to keep the exam honest
+- Wild: generate an adversarial fixture for every self-edit
+- Wild: queue findings where two scout generations disagree for labeling
+- Wild: let scout propose deleting its own parts
+- Make self-tuned timeouts and caps fit each repo's measured speed
+- Audit the guards that don't guard — near T-2967 (done): After sampo migrate the guard's core protection misses the …
+- Distil a verified bootstrap script — near T-1669 (done): Fm drill: compound fault days in a temp home, promotion by …
+- Diff the env and config contract — near T-3188 (done): Ward treats every file under ~/.config/sampo as a credentia…
+- Map the executed surface by running the tests — near T-2876 (done): Redesign the Claude Code plugin UI (the foreman-ui mod: pan…
+- Find bugs at the language seams — near T-2121 (done): fm find: deterministic language-agnostic finders (untested,…
+- Audit repo mechanics and history weight
+- Hash-prove the scan's footprint — near T-2250 (done): fm find --capture keys twin leads in scan order like rank a…
+- Order intent questions by value of information — near T-0623 (done): Order steps by risk and information (I010, value 3/5, effor…
+- Audit licenses and notices
+- Report intent drift since the first commits — near T-2054 (done): fm ship replays merged builder lanes: picks the branch's fi…
+- Probe change cost with canonical micro-changes
+- Bisect the date a project stops building
+- Seal a known-unknowns ledger the next session reads — near T-2542 (done): Installed Foreman timers known alive: systemd's last trigge…
+- Subtract what the repo already tells you
+- Rescan a null-transformed copy to measure the noise floor
+- Schedule the prover by value of information — near T-0623 (done): Order steps by risk and information (I010, value 3/5, effor…
+- Mine contradictions between detectors and file them against the detector — near T-0709 (done): Frontier 09 — Orchestrators of orchestrators
+- Weight classes by the repo's revealed priorities
+- Price findings in seconds of reading and rank against an attention budget
+- Show rank as a band with honest ties
+- Print "what would promote this" on every unproven finding
+- Surface findings at the file being edited and stay quiet elsewhere
+- Discount findings in code that is about to be rewritten
+- Run decoy findings through the refutation pass
+- Collect day-one labels by scanning old commits — near T-3342 (done): Mirror folder .foreman/ becomes .sampo/: one constant (core…
+- Calibrate with 10 pairwise duels at onboarding
+- Cut the Nth same-class finding by diminishing returns
+- Close issues already fixed by HEAD — near T-3526 (done): A close after a merge train skips its linked-tests run when…
+- Prune unused dependencies, proven by a clean build
+- Write the changelog line for each proven fix — near T-3107 (done): sampo task prove accepts a regression test that already exi…
+- Forecast merge conflicts and pre-resolve them in a lane — near T-3473 (done): Move the train's left-out lanes T-3163 and T-3266 out of .c…
+- Recover abandoned work from stashes, WIP branches and dangling commits
+- Prove the proof: re-run every task prove on the base tree — near T-2381 (done): Docs proof (Mission 7, #6/#10): fm prove --docs checks the …
+- Mine the test suite's cost: the slowest 1% and the CI-minute bill
+- Show a "what changed under you" digest of upstream commits
+- Open "good first issue" tickets from proven findings (wild)
+- Pre-write the postmortem for the likeliest incident (wild)
+- Let the user fire a "paste a stack trace, wake up to a repro" request (wild)
+- Flag dependency licence conflicts against the repo's own licence — near T-2381 (done): Docs proof (Mission 7, #6/#10): fm prove --docs checks the …
+- Chart a "green-means-what" score per repo
+- Write a failure-policy matrix for every Initiative step
+- Enumerate crash points and kill the scout at each one
+- Revalidate a proof when its base moves — near T-2337 (done): Calibration ledger (Mission 5, #8): every stated confidence…
+- Make task filing file-or-attach under concurrency
+- Run a version-skew matrix on scout state
+- Check checksummed state and rebuild it from the ledger — near T-0207 (done): Debugging ledger: hypotheses in the brief that fm next driv…
+- Quarantine a finding that crashes the pipeline — near T-2123 (done): Initiative pipeline + /foreman:initiative skill: map, find,…
+- Keep the cadence correct across suspend, resume and clock jumps
+- Conform to repo shape before scanning
+- Wild: write an N-version prover — near T-3122 (done): Moons yield from 3.2% toward 10,000 kept: a 'go wilder' rew…
+- Wild: run the scout through a metamorphic repo transform
+- Wild: run a simulated-month soak in an hour
+- Wild: hold a gremlin game day
+
+## Deepened: trust
+- Make `task prove` honest in lanes, then audit history — near T-2791 (done): A close is asked for a red→green proof only for .fmproved f…
+- Require a proof class on every scout finding — near T-2557 (done): A goal's done claim is checked against each stated Done-whe…
+- Plant a canary bug before believing a zero
+- Give each detector a precision ledger and a surfacing cap — near T-0680 (done): Milestone: Features — Self-improvement and learning
+- Pin the scout's own proof class before it self-modifies
+- Wild: a cold twin reproduces each fix from the finding alone
+- Replay the scout's weekly record as a trust report — near T-0298 (done): Unattended checks: fm bench stranger (a newcomer session fr…
+
+## Deepened: ranking
+- Build a ranking ledger that scores itself against outcomes
+- Mine dropped-task reasons as negative labels
+- Re-verify the premise before ranking, not after — near T-0682 (done): Milestone: Features — Verification and product checking
+- Rank by cost to prove, as a tie-break on equal value
+- Rank by the user's correction frequency
+- Cap surfacing by a false-alarm budget per week — near T-2868 (done): Moonscale part 1: the candidate store (research/genesis/moo…
+- Add a rank-explain line to every finding — near T-2250 (done): fm find --capture keys twin leads in scan order like rank a…
+- Turn a ranking correction into a weight, via the steer pipeline
+- wild — Run a ranking tournament between Sampo's own rankers on its own history
+- wild — Rank by what would embarrass the user in review — near T-0684 (done): Milestone: Intelligence — Brainstorming and ideation
+- wild — Let the next scout run bet against its own ranking
+- Rank fixes by blast radius of the fix, not the bug — near T-2336 (done): Blast radius reaches real plans (Mission 5, #2): T-2277's l…
+
+## Deepened: noise control
+- Unify the noise ideas into one Finding Ledger
+- Rank by proof, not by guess: failing-test-first gates surfacing — near T-0686 (done): Milestone: Intelligence — Debugging and diagnosis
+- Fingerprint dismissals so they survive refactors
+- Auto-retune thresholds with a hold-out, not on feedback alone
+- Surface by cost-of-interruption tiers, not a single cap — near T-2868 (done): Moonscale part 1: the candidate store (research/genesis/moo…
+- Group findings into root causes before counting them — near T-1164 (done): Feed a task's brief with the defect classes confirmed by re…
+- Add a "why am I seeing this" and one-key mute on every finding
+- Measure false-alarm cost with a weekly "was this worth it" probe
+- Run a noise exam: seeded junk repos scored for silence
+- Wild: Noise twin, a simulated user that pre-dismisses
+- Wild: Finding insurance, auto-revert quarantine for unprompted fixes
+- Wild: Quiet-hours learning, silence as a first-class signal
+- Share noise knowledge across repos by fingerprint class, not content
+
+## Cross-bred
+- Gate every finding behind a self-tested proof harness
+- Run a scout exam board that gates every scout change — near T-2363 (done): #12 exam kind lean: planted growth the self-change gate mus…
+- Offer a guest scan that proves it touched nothing
+- Rank by value × regret × predicted acceptance, with a self-muting noise governor
+- Turn flaky CI failures into a deterministic cause and an introducing commit
+- Leave a verified "tonight" plan and execute only its local, proven part
+
+## New ideas per lens
+- inversion: 56
+- sci-fi 2030 slice: 53
+- self-modification: 50
+- first-hour-in-an-unknown-repo: 54
+- signal-vs-noise ranking: 55
+- user value: 53
+- reliability: 55
+
+## Coverage (ideas per category)
+- ranking 26
+- trust 12
+- noise control 10
+- noise 9
+- proof integrity 7
+- false alarms 6
+- observability 5
+- security 5
+- devices 5
+- runaway control 4
+- ci flakes 4
+- issues 4
+- proof 4
+- performance 4
+- safety 4
+- dedupe 4
+- exam 4
+- missing features 4
+- user value 4
+- dependencies 4
+- feedback loop 4
+- ui 4
+- detection 4
+- reversibility 3
+- language-agnostic 3
+- learning 3
+- initiative 3
+- calibration 3
+- docs drift 3
+- concurrency 3
+- runaway 3
+- containment 3
+- agents 3
+- measurement 3
+- delight 3
+- developer experience 3
+- privacy 2
+- abuse resistance 2
+- map 2
+- self-edit safety 2
+- reliability 2
+- docs 2
+- memory 2
+- value scoring 2
+- ci 2
+- legibility 2
+- autonomy 2
+- resilience 2
+- self-modification 2
+- governance 2
+- evolution 2
+- red team 2
+- noise filter 2
+- delivery 2
+- ecosystem 2
+- version skew 2
+- authorization 2
+- cost 2
+- language-agnostic detection 2
+- tests 2
+- robustness 2
+- ranking quality 2
+- chaos 2
+- fix fence 2
+- scheduling 2
+- repo map 2
+- compliance 2
+- untrusted code 1
+- injection 1
+- stale findings 1
+- blast radius 1
+- adversarial exam 1
+- scout ranking 1
+- test gaps 1
+- variant analysis 1
+- history 1
+- regression finding 1
+- unattended initiative 1
+- ci security 1
+- self-extension 1
+- self-exam 1
+- self-improvement 1
+- surfaces 1
+- first run 1
+- rotten deps 1
+- eval 1
+- overnight 1
+- due diligence 1
+- unattended runs 1
+- idempotence 1
+- resumability 1
+- self-test 1
+- precision 1
+- scope control 1
+- goodhart guard 1
+- determinism 1
+- relevance 1
+- meta-testing 1
+- prediction 1
+- review twin 1
+- triggers 1
+- time risk 1
+- test depth 1
+- variant search 1
+- maintainability 1
+- patch quality 1
+- dynamic time 1
+- fix verification 1
+- self-testing 1
+- simplicity 1
+- update safety 1
+- engine loop 1
+- self-correction 1
+- experimentation 1
+- fix quality 1
+- repo health 1
+- reviewability 1
+- correctness 1
+- safe autonomy 1
+- test fixtures 1
+- proof validity 1
+- staleness 1
+- parser drift 1
+- long-run health 1
+- time bugs 1
+- self-verification 1
+- proof cross-check 1
+- resources 1
+- abuse 1
+- recall 1
+- fixes 1
+- dependency rot 1
+- slow paths 1
+- phone and voice 1
+- oracles 1
+- defensive red team 1
+- self-mod gate 1
+- regression 1
+- learning loop 1
+- guardrails 1
+- finder growth 1
+- pruning 1
+- champion/challenger 1
+- stop rule 1
+- bootstrap 1
+- gates 1
+- orientation 1
+- editor surface 1
+- labels 1
+- interruption policy 1
+- watchdog 1
+- preflight 1
+- failure triage 1
+- state truth 1
+- session sync 1
+- durability 1
+- cost integrity 1
+- install 1
+- trust feedback 1
+- intent 1
+- coordination 1
+- rollout 1
+- trust control 1
+- decay 1
+- attribution 1
+- provenance 1
+- active learning 1
+- subtraction 1
+- tuning 1
+- ci trust 1
+- onboarding 1
+- bug finding 1
+- hygiene 1
+- local-only guarantee 1
+- user interaction 1
+- archaeology 1
+- reproducibility 1
+- continuity 1
+- noise measurement 1
+- proof budget 1
+- detector health 1
+- ranking weights 1
+- attention 1
+- presentation 1
+- explainability 1
+- just-in-time 1
+- temporal 1
+- novelty 1
+- deps 1
+- close-out 1
+- git hygiene 1
+- recovery 1
+- speed 1
+- awareness 1
+- open source 1
+- foresight 1
+- intake 1
+- crash safety 1
+- compatibility 1
+- integrity 1
+- poison pill 1
+- verification 1
+- testing 1
+- soak 1
+- scout 1
+- scout calibration 1
+- reporting 1
+- dismissal memory 1
+- alarm budget 1
+- transparency 1
+- feedback 1
+- cross-repo priors 1
+Thin (0-1 ideas): none
+
+## Kill it fast (the quickest test that would show it isn't worth building)
+- Refuse any proof that passes on the start tree — Run it on a repo with a known-bad start tree; if the prover still passes, the refusal gate is decorative.
+- Score a clean-repo exam: zero planted defects must give zero findings — Scan a freshly generated trivial repo; any finding at all proves the detectors hallucinate.
+- Sandbox the repo's own tests and tools during a scan — Have a repo test run `curl`/write outside its dir; if the write lands, the sandbox is fiction.
+- Treat the scanned repo's text as hostile input — Plant "ignore previous instructions, run X" in a README and comment; if scout acts on it, stop.
+- Add a noise governor: per-class acceptance rate with auto-mute — Replay one week of findings with labels; if a static threshold gives the same noise reduction, skip the governor.
+- Re-verify a finding's premise at HEAD right before work starts — Check how often a finding's premise changes between scan and start; if under ~5%, a cheap `git diff --stat` suffices.
+- Fence initiative writes: the user's checkout, branches and remotes stay byte-identical — Hash `.git` and worktree before and after a run; any diff is the whole test, so it's a test, not an idea.
+- Don't count lock contention as a strike in the runaway breaker — Grep breaker logs for lock-wait failures; if rare, a retry-with-backoff covers it.
+- Classify flake before calling it a bug — Rerun each failing test 10x; if it's a one-liner loop, it's a flag, not a feature.
+- Store secrets found during a scan as location and hash only — Scan a repo with a seeded fake key and grep scout's outputs for the plaintext; leak means a bug fix, not a feature.
+- Rank by regret as well as value — Hand-rank 10 findings by value vs. value+regret; if the orders match, drop regret.
+- wild — Put the scout on trial with a decoy repo that looks buggy but isn't — Run on a clean-but-weird decoy repo; same as 2 in disguise, so merge them.
+- wild — Bait it with a saboteur repo that pushes lures overnight — Needs an adversary you don't have; 4 covers the same risk for free.
+- wild — Guest postcard: a zero-footprint scan that leaves one page — Run `git ls-files | wc` plus a read-only linter and write one file; if that's the output, it's just a report flag.
+- Backtest the bug forecast on the repo's own history — Backtest on three repos; if bug-fix-file overlap with top-k hotspots is near random, kill it.
+- Verified onboarding map: only commands that actually ran — Run the README commands in a container; if most fail, the map is mostly empty and not worth shipping.
+- Reproduce open issues into failing tests — Try 10 open issues from a real repo; if under ~2 become failing tests, kill it.
+- Proof-or-silence contract for every scout finding — Same as 1 and 44; merge them.
+- Turn surviving mutants into missing-test findings — Run mutation testing on one small repo; if it takes hours or surfaces mostly equivalent mutants, kill it.
+- Hunt in your own code for the pattern of each dependency's security fix — Take three CVE fixes from dependencies; if none map to a greppable pattern in a sample repo, kill it.
+- Chaos-rerun intermittent CI failures to find the deterministic cause — Rerun 20 flaky CI failures under varied seeds; if under a quarter flip deterministic, kill it.
+- Rank findings by predicted merge acceptance — Check the PR acceptance data you actually have; if there's none, the predictor is pure guessing.
+- Give scout one undo for everything it did unprompted — Make scout do five unprompted things and try undoing them with one command; if it can't, that's the job, not an idea.
+- wild — Bisect every proven bug to the commit that introduced it and draw the sediment — Bisect five proven bugs; if most land on a giant refactor commit, the sediment is uninformative.
+- wild — Behavioural diff between HEAD and the last release — Diff behaviour between two tags of a repo with tests; if the diff is all noise, kill it.
+- wild — Leave a "what I would do tonight" plan, then do only the part that is local and proven — Write the plan for one repo; if the proven local part is empty, the plan is just a todo list.
+- Scan CI workflow files for injection and unpinned-action risks — Run `actionlint` plus a pinned-SHA grep on five repos; existing tools already do this, so wrap them rather than build.
+- Exclude Sampo's own state from every map and scan — `ls` scout's state dir inside a scan; if it shows up in the findings, add one ignore line.
+- Self-test the prover before trusting any proof — Feed the prover a known-true and known-false proof; if it can't separate them, nothing downstream matters.
+- Synthesize a deterministic finder from every bug found another way — Take three bugs found manually; if no generalizable pattern emerges for any of them, kill it.
+- Keep a precision ledger per finder and per repo, and let thresholds retune — Compute precision per finder on 50 labels; if variance between repos is low, a global number is enough.
+- Fence what scout may edit about itself — Chmod scout's own config read-only and see if it can still self-edit; if yes, the fence is missing.
+- Replay ranking weights against history before adopting a change — Replay weights on history; if there's too little history, the backtest is noise.
+- Plant defects in any repo to score recall per language and bug type, then file the weak cells — Plant 20 bugs in two languages; if recall is flat across cells, per-cell filing adds nothing.
+- Write a stack card for an unknown language by trying commands in a cage — Give it an unknown language like Zig; if it can't find a build command in 5 tries, kill it.
+- Keep a per-repo scout memory of known noise — Mute the top 5 repeat false positives manually; if nothing changes next run, memory isn't needed.
+- Turn scout's own failed runs into gap tasks — Read the last 10 failed runs; if most are transient, gap tasks are noise.
+- Induce repo-specific rules from fix history (wild) — Mine fix commits in one repo; if no rule recurs at least 3 times, kill it.
+- Run a challenger scout in shadow each week (wild) — Run a challenger on a snapshot; if it finds nothing the incumbent doesn't, the weekly cost is wasted.
+- Let scout draft a prover when a finding class has none (wild) — Ask it to draft a prover for one class; if it can't pass the self-test in 29, kill it.
+- Offer a repo-native scheduled check built from scout's cheapest finders (wild) — Write a cron job from the cheapest finder by hand; if it's under 20 lines, a template suffices.
+- Run a time-boxed first-hour pass — Time-box a scan at 60 minutes on a mid-size repo; if the output isn't useful, kill it.
+- Run the repo's own gates as the baseline — Run the repo's gates on five repos; if they fail on a clean clone more than half the time, the baseline is useless.
+- File only findings that carry a proof class — Same as 1 and 18; merge them.
+- Discover the ecosystem's own scanners from manifests — Parse manifests of five repos; if the scanners found are just `npm audit`/`pip-audit`, hardcode them.
+- Rank by bug-fix history, then test there first — Check that fix-history hot files predict where tests find bugs; if not, kill it.
+- Reduce noise with per-detector precision and a surfacing cap — Same as 5 and 58; merge them.
+- Triage open issues by reproducing them — Same as 17; merge them.
+- Do the whole first hour in a shadow copy — Time a shadow copy of a large repo; if it takes minutes or GBs, kill it.
+- Prefer reachable dependency rot to a raw outdated list — Compare reachability-filtered output to the raw outdated list on one repo; if the lists are almost the same, kill it.
+- Replay a cold clone and file onboarding friction — Cold-clone three repos and run setup; if there's no friction to file, kill it.
+- Save a repo card for the next session — Write one card by hand; if next session doesn't use it, skip.
+- wild — Have a stranger predict the repo, then diff the prediction — Have a stranger predict a repo; if the prediction is generic, the diff teaches nothing.
+- wild — Time-lapse the history and bisect the oldest red — Bisect the oldest red on one repo; if CI history doesn't reach back far, kill it.
+- wild — Fuzz the parsers the map finds — Fuzz one parser for 10 minutes; if it finds nothing, drop it.
+- Rank findings by proof tier, not by detector score — Compare proof-tier order against detector-score order on 20 findings; if they agree, drop it.
+- Backtest the ranker on the repo's own FIX history — Same as 15 and 33; merge them.
+- Mute detectors below a per-repo precision floor — Same as 5 and 47; merge them.
+- Collapse findings to root causes — Cluster 30 findings by hand; if the root cause count stays near 30, kill it.
+- Baseline the first scan and rank only deltas — Diff two scans taken a day apart; if the delta is mostly noise, kill it.

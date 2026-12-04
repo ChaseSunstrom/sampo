@@ -9,6 +9,7 @@ depends_on: []
 source: user
 created: 2026-10-09T14:30:18Z
 updated: 2026-10-09T14:30:35Z
+dropped_as: mistake
 ---
 # Budgets and usage (C093, value 4/5, effort M, risk high)
 ## Raw request

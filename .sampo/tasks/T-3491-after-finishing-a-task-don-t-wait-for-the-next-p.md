@@ -8,8 +8,9 @@ scope: []
 depends_on: []
 source: steer
 created: 2026-11-06T18:42:48Z
-updated: 2026-11-06T18:42:48Z
+updated: 2026-11-26T01:49:30Z
 steer_method_rate: 0.218
+batched_in: T-6607
 ---
 # After finishing a task, don't wait for the next prompt. Review the result for gaps,…
 ## Raw request
@@ -39,4 +40,5 @@ steer_method_rate: 0.218
 ## Verification evidence
 ## Log
 - 2026-11-06T18:42:48Z created
+- 2026-11-26T01:49:30Z batched into T-6607
 ## Follow-ups captured

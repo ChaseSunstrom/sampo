@@ -2,13 +2,14 @@
 id: T-3578
 type: FEATURE
 tier: M
-status: captured
+status: done
 priority: normal
 scope: []
 depends_on: []
 source: discovered
 created: 2026-11-07T02:44:46Z
-updated: 2026-11-07T02:44:46Z
+updated: 2026-11-30T03:08:38Z
+done_in: T-6638
 ---
 # cli._paths_unchanged ignores a check result's 'affected' list, so a hand-run fm check…
 ## Raw request
@@ -26,4 +27,6 @@ updated: 2026-11-07T02:44:46Z
 ## Verification evidence
 ## Log
 - 2026-11-07T02:44:46Z created
+- 2026-11-26T01:49:55Z batched into T-6638
+- 2026-11-30T03:08:38Z done in T-6638 (batch)
 ## Follow-ups captured

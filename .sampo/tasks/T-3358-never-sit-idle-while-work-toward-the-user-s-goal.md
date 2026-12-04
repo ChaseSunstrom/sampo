@@ -8,8 +8,9 @@ scope: []
 depends_on: []
 source: steer
 created: 2026-11-06T05:48:32Z
-updated: 2026-11-06T05:48:32Z
+updated: 2026-12-02T22:30:15Z
 steer_method_rate: 0.218
+batched_in: T-6639
 ---
 # Never sit idle while work toward the user's goal remains. Whenever agent slots or other…
 ## Raw request
@@ -35,9 +36,12 @@ steer_method_rate: 0.218
 ## Risks and rollback
 ## Execution prompt
 ## Steps
+1. [ ] Look at the real surface first (K-151D5F): open the real thing the user looks at (the merge queue) and record what you see (sampo shot URL, curl); the earlier cause was wrong or incomplete, so find the cause there before changing anything  <- CURRENT
 ## Resume here
 ## Docs impact
 ## Verification evidence
 ## Log
 - 2026-11-06T05:48:32Z created
+- 2026-11-26T01:49:55Z batched into T-6639
+- 2026-12-02T22:30:15Z reported again on 2026-11-06T14:33:05Z (K-151D5F, said 3x: unattended execution) while open; the work goes on
 ## Follow-ups captured

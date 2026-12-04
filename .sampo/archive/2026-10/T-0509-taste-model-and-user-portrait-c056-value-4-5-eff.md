@@ -9,6 +9,7 @@ depends_on: []
 source: user
 created: 2026-10-09T14:30:18Z
 updated: 2026-10-09T14:30:33Z
+dropped_as: mistake
 ---
 # Taste model and user portrait (C056, value 4/5, effort M, risk med)
 ## Raw request

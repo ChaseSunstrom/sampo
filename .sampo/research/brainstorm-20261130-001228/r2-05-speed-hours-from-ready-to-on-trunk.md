@@ -1,0 +1,3 @@
+# Brainstorm — lens: speed: hours from ready to on trunk
+
+FAILED: no ideas in the required format: 1. **Admit lanes from a FIFO slot queue, not a load check** — FEATURE — 5 — S — low — category: lane admission   Why: The median wait before a lane e…

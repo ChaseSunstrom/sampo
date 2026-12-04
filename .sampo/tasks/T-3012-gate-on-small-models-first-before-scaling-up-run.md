@@ -8,8 +8,9 @@ scope: []
 depends_on: []
 source: steer
 created: 2026-11-04T19:35:56Z
-updated: 2026-11-04T19:35:56Z
+updated: 2026-11-26T01:49:25Z
 steer_method_rate: 0.218
+batched_in: T-6599
 ---
 # **Gate on small models first.** Before scaling up, run the compression method on the…
 ## Raw request
@@ -37,4 +38,5 @@ steer_method_rate: 0.218
 ## Verification evidence
 ## Log
 - 2026-11-04T19:35:56Z created
+- 2026-11-26T01:49:25Z batched into T-6599
 ## Follow-ups captured

@@ -1,0 +1,59 @@
+# Brainstorm — lens: bold bets
+
+Reading through the pack through the "bold bets" lens: the user's repeated, unfiltered ask is "make the lead do nothing, including subagents, and stay fast and cheap." The existing pile is full of *gradual* wins (cards, nudges, compact views, per-lens packs, local-model routing). The bold bets are the ones that change the *shape* of the system rather than trim its overhead, and the ones that would make "no tool calls by the lead" a *proof property*, not an aspiration. I'm skipping everything already in the pile (event bus, state token, no-lead drill, watchdog daemon, cost budget, two-phase commit, local router, speculative N+1, etc.) and going for second-order and genuinely wild.
+
+- **Flip the trust model: Sampo vouches for itself** — FEATURE — value 5 — effort L — risk high — category: trust
+  Why: the user says "no tool calls, incredibly fast and cheap" — but every chore the lead does today exists because the *user* has to trust the outcome. The wild bet: a standing "self-vouch" ledger where every automated accept/land/close carries a cryptographic-ish signature (tree-hash + evidence digest + model identity), so the user can hand a single artifact to a colleague, auditor, or future self and verify the claim without re-running. The pack has "trust receipt" and "what would you do if you were me" as wilds, but nobody has made *verifiability* a first-class capability the product ships.
+  Done when: a `sampo verify <receipt>` command runs offline, re-checks every evidence digest against the stored tree-hash, and prints a one-line PASS/FAIL the user can screenshot.
+
+- **The lead is a 500-token proof, not a session** — FEATURE — value 5 — effort M — risk med — category: architecture
+  Why: the pile has "compress the lead's state into a 500-token state token" and "no-lead drill." The bold bet is the inverse: stop treating the lead as a session at all. The lead becomes a *proof artifact* — a 500-token file that says "the pipeline is at step N, the invariants I need you to check are A, B, C." A local model (JARVIS) reads the proof, checks the invariants, and *the lead never wakes*. The user's "no tool calls" is then a structural property, not a budget goal.
+  Done when: a full task runs end-to-end with the lead session's tool-call count at zero, verified by a conformance test that greps the transcript.
+
+- **Speculative whole-mission replay: run tomorrow's work today** — FEATURE — value 5 — effort L — risk high — category: performance
+  Why: the pack shows `samo run` works headless, and local JARVIS models are free. The wild bet: while the user is *reading* a report or *thinking*, Sampo speculatively runs the *next* mission's full pipeline on local models, producing a draft diff, a draft receipt, and a draft brainstorm — all staged in a shadow tree. When the user finally says "go," the shadow result is *already there*, and only the final Claude review is needed. This turns "fast" from "we trimmed overhead" into "we started before you asked." The pack has "predict the user's next asks and draft their cards overnight" but nobody has made the *whole mission* speculative.
+  Done when: a timed test shows the user's time-to-accept drops by more than 50% when the shadow lane is warm.
+
+- **Kill the card layer that never fired** — CLEAN — value 5 — effort S — risk low — category: simplicity
+  Why: the pack lists 92 card requests and a huge pile of card ideas, but the user's *own words* show the real chores are: read cards, card undo, card apply, card sealing, card canary. The bold bet: delete the speculative card *program* (the 200+ ideas in the pile) and keep only the three verbs the user actually used. "Bold" here means *subtraction* — the most expensive thing in the repo is the maintenance cost of a feature that doesn't exist yet. The standing rule "no idea is killed for ambition" is about *ideas*, not about shipping 200 unshipped features.
+  Done when: `plugin/lib/sampo/callcards.py` is under 2000 lines and the only card verbs are `read`, `apply`, `undo`, `seal`, `canary`.
+
+- **One number: the "boring score"** — FEATURE — value 4 — effort M — risk low — category: simplicity
+  Why: the user keeps asking "why isn't there a faster way" and "why does this cost so much." The pile has cost budgets, spendable budgets, card dividends. The bold bet: collapse *all* of it into one number on the Board — a "boring score" from 0–100, where 100 means "this run was so boring it could have been a cron job." The score is computed from: tool-calls-by-lead (0 = perfect), wall-clock vs. baseline, cost vs. baseline, and the number of times the user had to look at the screen. One number, one color, no dashboard. The user's words say they want "incredibly fast and cheap" — one number that says "yes" or "no" is the boldest UI bet in the pile.
+  Done when: the Board's first panel is a single 0–100 score, and `sampo run` prints it at the end.
+
+- **The "never again" deck as a first-class artifact** — FEATURE — value 4 — effort M — risk med — category: delight
+  Why: the pack shows a long list of "dropped" requests — things the user asked for, that were already done, or that were made by mistake. The pile has "turn the user's corrections into a 'never again' deck" as a wild, but nobody has made it a *shippable artifact*. The bold bet: a `never_again.md` file in the repo, auto-appended every time a request is dropped or a steer is made. It becomes the *real* spec for what not to build, and every brainstorm reads it first. The user's standing rule "every steer becomes a standing rule plus an automatic check" already does half this; the bold bet is making the *negative* spec as visible and maintained as the positive one.
+  Done when: `fm doctor` fails if `never_again.md` is missing or if a dropped request from the last 30 days isn't listed in it.
+
+- **Sampo as a *protocol*, not a tool** — FEATURE — value 5 — effort L — risk high — category: capability
+  Why: the pack shows Sampo is deeply coupled to Claude Code, Codex, Gemini, opencode. The wild bet: extract the *core loop* (plan → build → review → fix → accept → land) as a JSON-lines protocol that any agent, any model, any language can speak. The `samo run` binary becomes a *protocol server*, and the Claude/Codex/Gemini adapters become *clients*. This is the boldest bet in the pile because it changes Sampo from "a tool for coding agents" to "the operating system for coding agents." The user's standing rule "Sampo isn't specific to Claude Code" already points here; the bold bet is making it *true*, not just a docstring.
+  Done when: a new adapter for a hypothetical "Agent X" can be written in under 200 lines, without touching the core loop.
+
+- **The "watch" is the product** — FEATURE — value 4 — effort M — risk med — category: ui
+  Why: the pack has a live Board, a watch mode, a statusline. The pile has "ambient Board as a status lamp" as a wild. The bold bet: invert the relationship. The *watch* is the product; the *work* is the backend. The user's primary interaction is *looking at the Board*, not *driving the work*. Every other surface (CLI, daemon, MCP) is a way to *feed* the Board. This means the Board isn't a dashboard — it's the *primary input surface*. You don't "run a task and watch the Board"; you "watch the Board and it runs the task." The user's "no tool calls" is then the *natural* state, because the Board is already watching.
+  Done when: `samo watch` alone, with no other command, can start, stop, and complete a full task.
+
+- **Wild: Sampo *eats* its own tail — the dogfooding loop is the only test** — FEATURE — value 5 — effort L — risk high — category: reliability
+  Why: the pile has "Sampo drives itself: the dogfooding loop is the test" as a wild. The bold bet: *every* task in the queue is run by Sampo itself, on its own repo, with the *current* build. There is no separate test suite for Sampo; the *work* is the test. If Sampo can't finish its own queue, it's broken. This is the boldest bet because it makes the product's success condition *observable in real time* — the queue is the dashboard, the failures are the bug reports, and the user's "no tool calls" is verified by the fact that *the user isn't calling tools*.
+  Done when: a 7-day run shows Sampo completing its own queue with zero human tool-calls, and every failure is auto-filed as a task.
+
+- **Wild: The user's *phone* is the exception inbox** — FEATURE — value 4 — effort M — risk med — category: devices
+  Why: the pack's "Surfaces found" is "web UI." The user's words show they're on a machine (Arch, JARVIS box). The wild bet: the *only* surface the user ever touches is a phone notification. Everything else — the Board, the CLI, the daemon — is invisible. The user gets a push: "Sampo finished T-5587, cost $0.03, boring score 94. Tap to see the receipt." They tap, read one line, tap away. The "no tool calls" is then *literal* — the user never opens a terminal.
+  Done when: a full mission can be supervised from a phone notification, with no other surface opened.
+
+- **Wild: Sampo *is* the repo** — FEATURE — value 5 — effort L — risk high — category: bold
+  Why: the boldest bet of all: the `plugin/` directory *is* the Sampo instance. There is no separate "Sampo process"; the repo *is* Sampo. Every file in `plugin/lib/sampo/` is both the tool and its own configuration. The `state/` folder is the work-in-progress. The `tests/` folder is the evidence. The `README.md` is the receipt. This is the boldest bet because it collapses the boundary between "tool" and "product" — Sampo is not a tool *for* the repo; Sampo *is* the repo, running itself.
+  Done when: deleting `plugin/` and re-cloning from the repo's own history produces a working Sampo with all state intact.
+
+- **Make "fast" a *physical* constraint, not a goal** — FEATURE — value 4 — effort M — risk low — category: performance
+  Why: the user keeps saying "incredibly fast." The pile has cost budgets, maxTurns, model tiers. The bold bet: *time* is a first-class constraint, enforced by the scheduler. Every stage has a *wall-clock* budget, not just a token budget. If a review takes more than 60 seconds, it's *killed* and re-routed to a cheaper model. The "incredibly fast" is then a *measured property*, not a vibe. The pack shows the user is sensitive to latency (the 8s vs 21s read-card complaint, the 2s Board cold-snapshot budget).
+  Done when: `samo run` prints a wall-clock per stage, and any stage over its budget is auto-escalated or skipped.
+
+- **The "boring" mode is the default** — FEATURE — value 4 — effort S — risk low — category: simplicity
+  Why: the pile has "a 'boring mode' the user can flip without fear." The bold bet: *make it the default.* The current mode (the one that reads 180k context, calls tools, re-briefs lanes) is the *advanced* mode. The default is: one local model, one compact state, no lead session, no cards, no brainstorm unless asked. The user's "no tool calls" is then the *normal* state, and the current behavior is an opt-in for when they want the full ritual.
+  Done when: `samo run` with no flags uses the local model, compact state, and zero lead tool-calls.
+
+Next question: does the user's "incredibly fast" mean *wall-clock* (time-to-accept) or *perceptual* (time-to-see-a-result)? The pile treats them as the same, but the 2s Board cold-snapshot and the 8s read-card suggest *perceptual* latency is the real constraint, and the "fast" bet should target the *first pixel*, not the *final receipt*.
+
+Next question: what is the *one* surface the user actually opens on a given day? The pack says "web UI," but the user's words (Arch box, JARVIS, phone-typed chore) suggest the *real* surface is a terminal or a phone, and the Board may be a *secondary* surface that should be *pulled* (push to phone) rather than *pushed* (open the browser).

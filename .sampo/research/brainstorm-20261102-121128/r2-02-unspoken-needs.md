@@ -25,7 +25,7 @@
   Done when: a removed verb or flag prints "removed in T-xxxx, use <replacement>" and exits non-zero. Intake treats the text as a command, not a task. A test pins `--print-timer`.
 
 - **Scrub a pasted secret from every stored copy and say to rotate it** — SECURITY — value 4 — effort M — risk med — category: secrets
-  Why: T-2624 stops redacted credentials reaching the inbox, but `MODELS_API_KEY=` and `JARVIS_TOKEN=` were pasted as plain text. Assumption: the originals still sit in transcripts, ledgers or captures.
+  Why: T-2624 stops redacted credentials reaching the inbox, but `MODELS_API_KEY=[REDACTED]JARVIS_TOKEN=` were pasted as plain text. Assumption: the originals still sit in transcripts, ledgers or captures.
   Done when: after a paste, a grep of Foreman's own stores finds no raw value. The session note says "a key was pasted; rotate it; N copies scrubbed".
 
 - **Forecast the end of a long run** — FEATURE — value 4 — effort M — risk low — category: planning

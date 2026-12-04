@@ -1,0 +1,772 @@
+# Ideas by round (deduplicated titles; details in the lens files; "near T-…" names a finished task that shares most of an idea's words)
+Ideas: 443 distinct (the bullets under Round, Deepened and Cross-bred; the tallies below are counts, not ideas)
+
+## Round 1
+- Make every rejected approach carry a kill reason and a probe — near T-2868 (done): Moonscale part 1: the candidate store (research/genesis/moo…
+- Print a depth receipt at close — near T-2655 (done): The drive's end-of-run receipt adds yield per dollar (tasks…
+- Stop thinking when the next angle stops finding new failure modes
+- Add a falsifier child that must produce a runnable counterexample
+- Crossbreed the race losers into a hybrid candidate
+- Measure instinct drift to catch ritual thinking
+- Replay the user's real corrected asks as a readings exam
+- Ask only when readings diverge in blast radius
+- Run a use-what-exists probe before any build approach — near T-2340 (done): L plans race their design (Mission 5, #2): an L task under …
+- Trace each later FIX back to the missed angle
+- Wild: Show a summonable devil's seat for any rejected approach
+- Wild: Preview three tiny spiked diffs before committing to an L task
+- Wild: Put a morning card of unattended decisions with their killed alternatives
+- Wild: Hold a monthly thinking-off week to price the value of exhaustive thinking
+- Seal the first instinct before the race
+- Report the changed-answer rate — near T-2784 (done): fm task finish answers only for the task's own changes when…
+- Fail fake alternatives with a distance check — near T-2271 (done): Stuck ladder races the runner-up (Mission 5, #2): 3 failed …
+- Demand a run probe for every rejected approach — near T-3687 (done): A cross-session message (<cross-session-message …>) is trea…
+- Cap exhaustive thinking by tier, and audit the skips
+- Stop on marginal yield, not on count — near T-3687 (done): A cross-session message (<cross-session-message …>) is trea…
+- Score precision as well as recall of readings
+- Add "obvious" scenarios where the right depth is zero — near T-2376 (done): #5 exam kind tool-grant (Mission 6): a request whose obviou…
+- Lint rituals: the same Approach phrasing across tasks
+- Require crossbreeds to beat both parents
+- Wild: run a placebo depth arm
+- Wild: pay a devil's-advocate lane only for a failing probe
+- Wild: pre-register a one-line prediction and credit only surprises
+- Wild: count paralysis as a failure the exam can see
+- Persist a decision tree per non-trivial task
+- Prune with cheap probes before any lane race — near T-2340 (done): L plans race their design (Mission 5, #2): an L task under …
+- Stop on marginal novelty
+- Escalate depth mid-flight on a probe surprise
+- Collapse readings that yield the same plan — near T-2344 (done): #2 and #8 on every surface (Mission 5): fm code's planner w…
+- Run a tool-less falsifier child on the chosen design — near T-2341 (done): A cold rival reads the request (Mission 5, #2): for an L pl…
+- Crossbreed the surviving candidates — near T-2869 (done): Moonscale part 2: the funnel over candidates, cheapest firs…
+- Meter the first-instinct rig
+- Fit a depth-cost knee per tier from history — near T-1878 (done): Fm queue --cost quotes the queue before it starts: a per-ti…
+- Seed failure modes from the file's own fix history — near T-2908 (done): Uplift part 1: Louhi's exam runs Smith on a local model (sa…
+- Wild: start new tasks from the nearest closed tree
+- Wild: fork candidate lanes copy-on-write in under two seconds
+- Wild: back-test the thinking procedure on closed FIX tasks
+- Wild: have an adversarial twin argue each rejected option
+- Log a depth ledger per task — near T-3126 (done): Self-awareness part 1: a miss ledger: each user message tha…
+- Fit depth knobs to the ledger, behind a replay gate
+- Add a fake-alternative exam family
+- Track a per-tier depth-regret rate — near T-0689 (done): Milestone: Intelligence — Learning from outcomes
+- Treat the depth rules as a versioned overlay with probation
+- Freeze the exam and its answer key from the tuner
+- Let the first-instinct baseline measure rigged races
+- Wild: breed the depth prompt like a population
+- Wild: run a falsifier twin that attacks each chosen approach
+- Wild: replay a past miss under a deeper policy
+- Show the stop reason in the close receipt — near T-0674 (done): Milestone: Features — Observability, replay and trust
+- Require a kill reason with a probe on every rejected approach — near T-2868 (done): Moonscale part 1: the candidate store (research/genesis/moo…
+- Accept only kill probes that really ran
+- Steelman each rejected option with a tool-less child — near T-2341 (done): A cold rival reads the request (Mission 5, #2): for an L pl…
+- Detect fake alternatives by overlap
+- Test order invariance of the choice
+- Stop by marginal yield, not by a fixed list length
+- Add a falsifier line with a probe that runs before the first edit — near T-0706 (done): Frontier 06 — Debugging intuition engine
+- Add a crossbreed step after the ledger
+- Score kill reasons by how often they are overturned
+- Run the existence probe automatically before "use what exists" can be killed — near T-1339 (done): fm code run friction: a blocked, stalled or killed run, or …
+- Wild: race the devil's twin
+- Wild: a graveyard of kills with resurrection conditions
+- Wild: blind reading audit at close — near T-3200 (done): finish judges audits against an older pre-merge audit tree …
+- Wild: replay reopened tasks as under-thinking scenarios
+- Log a novelty curve for every thinking pass
+- Calibrate depth per tier from the 27 scenarios — near T-2601 (done): fm exam runs lists each exam run: id, tier, scenarios and h…
+- Block a stop at the first plausible answer — near T-0674 (done): Milestone: Features — Observability, replay and trust
+- Count decision flips per reading type and drop the ones that never flip
+- Score depth regret in both directions
+- Add S-task trap scenarios where deeper thinking loses
+- Order probes by how much of the field each one splits — near T-0696 (done): Milestone: Intelligence — Understanding the request and the…
+- Escalate depth when two independent cheap readings disagree
+- Tune depth thresholds on train only and burn held-out after one grade
+- Wild: run a falsifier whose only reward is killing the leading plan
+- Wild: let idle S tasks donate unspent depth to the queue's L tasks
+- Wild: replay closed tasks at depth 0 and at full depth on idle hardware
+- Wild: breed hybrids from the top two approaches and keep the step only if hybrids win
+- Lint the Approach section, zero model calls — near T-0088 (done): Round I core: fm ui --json view model + section aliases/tic…
+- Compare against a cold reading list — near T-3321 (done): Fleet part 1: claims on git refs: take, renew, release and …
+- Log the first instinct, then score the flip rate
+- Falsify the chosen approach with a different-model child — near T-2341 (done): A cold rival reads the request (Mission 5, #2): for an L pl…
+- Probe first, race only on disagreement — near T-3456 (done): The post-merge newest-first probe is skipped whenever any p…
+- Retrieve what won and what was killed on similar closed briefs
+- Add a crossbreed step before choosing — near T-2751 (done): Runestone ships: the cold design review's fixes (a redrawn …
+- Seal the readings before the first edit — near T-2505 (done): Find what nobody thought of: each generation writes a seale…
+- Tune depth thresholds from exam and outcome data, behind a replay gate
+- Wild: argue the rejected option with an advocate and a judge
+- Wild: write each approach's post-mortem before trying it
+- Wild: re-ask the request in N paraphrases to test whether the plan holds
+- Wild: keep a persistent decision tree per area, pruned nodes retained
+- Require two independent reading passes and treat the difference as the gap
+- Checkpoint the decision tree to disk at every step — near T-2829 (done): test_site_landing counts the myth paragraph, not every Ilma…
+- Stop re-proposing rejected approaches after compaction — near T-1438 (done): fm code hardening nits from T-1432's review: no re-kill aft…
+- Make each kill reason carry a re-runnable probe, and re-run it at close
+- Measure the stop rule with planted late readings
+- Test order invariance of the chosen approach — near T-2339 (done): Race at plan time, chosen by evidence (Mission 5, #2): fm l…
+- Pick race winners by lower confidence bound, not one run
+- Validate the answer key with three blind cold authors
+- Make a hybrid pass the same probes as its parents
+- Wild: delete each reading and see if the choice moves
+- Wild: plant a plausible false premise in the request pack
+- Wild: replay a finished analysis under a model one tier down
+
+## Round 2
+- Show a provisional answer now, then the verdict as a diff
+- Keep the runner-up approach warm as a parked lane — near T-2271 (done): Stuck ladder races the runner-up (Mission 5, #2): 3 failed …
+- Speak only on a changed mind
+- Learn the user's reading preferences from past disambiguations — near T-1872 (done): Fm inbox prefer --why T-xxxx explains a learned priority (t…
+- Preview the readings at capture, with a default that stands — near T-2817 (done): Treat visual and interactive work (UI, web pages, games, gr…
+- Run probes for vague complaints before asking what they meant
+- Add `sampo rethink <task|decision>` as a user-triggered escalation
+- Allocate a weekly depth budget by regret across the queue
+- Pin the thinking depth per area in the user's words
+- Offer think-only tasks that deliver a decision memo by morning
+- Wild: Make the decision fan steerable on the Board
+- Wild: Highlight ambiguity inside the user's own sentence
+- Wild: Run a plain-words explainer check on the chosen plan
+- Inherit the parent's decision tree in split tasks — near T-0709 (done): Frontier 09 — Orchestrators of orchestrators
+- Park the tree after the choice — near T-3526 (done): A close after a merge train skips its linked-tests run when…
+- Filter approaches through standing steers before listing them — near T-2817 (done): Treat visual and interactive work (UI, web pages, games, gr…
+- Order depth by premise falsification first
+- Test the exam judge for verbosity bias
+- Re-tier from the actual diff and flag chronic under-tiering
+- End every thinking pass in a filed artifact
+- Turn probe-proof uncertainty into a spike
+- Scale depth by churn and FIX history in the blast radius
+- Audit approach diversity across model families
+- Add a per-message depth dial with a regret ledger
+- Wild: lazy-twin bounty
+- Wild: autopilot flag
+- Wild: stop-loss with a next-five-minutes note
+- Compute the frontier before imagining it — near T-1246 (done): Site: prose figures computed from stats.json, and the saved…
+- Score approach recall: was the shipped approach in the tree?
+- Recompute tier from blast radius and audit the label
+- Keep a typed probe catalogue with measured cost and precision
+- Memoise probe results by touched-tree hash across branches and tasks
+- Re-plan incrementally with premise hashes, like a build system
+- Pre-register the thinking plan and flag budget deviations
+- Calibrate the leader's posterior and score it with Brier on outcomes
+- Check premises across tasks for contradictions
+- Draw the tree as a Board map and a phone card — near T-3662 (done): UI/SVG panel card skills: calling cards that render each Bo…
+- Wild: have a future model appeal today's prunes
+- Wild: pre-plan the inbox on idle hardware with staleness checks
+- Wild: compile survivors into reflexes
+- Wild: weight an ensemble of cheap local forecasters by calibration
+- Cap edit pace and revert on regret — near T-0677 (done): Milestone: Features — Planning, briefs and queue
+- Backtest depth policies on closed FIX tasks
+- Wild: Breed depth prompts as a population on idle hardware
+- Wild: A falsifier twin that attacks the tuner's own edit
+- Wild: A graveyard of rejected depth edits with resurrection conditions
+- Ban unfalsifiable kill words — near T-2868 (done): Moonscale part 1: the candidate store (research/genesis/moo…
+- Check that cited blockers exist — near T-1339 (done): fm code run friction: a blocked, stalled or killed run, or …
+- Write kills as break-even inequalities
+- Spend probe budget on the weakest kill only
+- Detect advocacy asymmetry between chosen and rejected options
+- Reconcile kills across tasks — near T-2626 (done): Every Genesis generation advances the moonshot campaign (MO…
+- Grade kill-reason correctness against the answer key
+- Scale the ledger by tier
+- Catch a smuggled rejected approach at close — near T-0693 (done): Milestone: Intelligence — Reasoning and thought process
+- Wild: keep an xfail witness for each killed approach
+- Wild: replay rejected options against the choice on idle hardware
+- Wild: stake each kill, then debit it when reopened
+- Show the loser in the close receipt — near T-2635 (done): A close with an unproven proof kind records it: the receipt…
+- Price depth in cache-read tokens, not output tokens
+- Run extra readings in tool-less children and keep the main thread at one pass
+- Compute a marginal-yield stop from overlap between consecutive passes
+- Fit each tier's yield floor from closed-task reopen rates — near T-2894 (done): Model bench part 2: every held-out closed task's raw reques…
+- Share a readings cache across sibling briefs of one Mission
+- Let a probe surprise buy more depth, and nothing else
+- Count the Approach section's distinct failure modes, not its length — near T-2335 (done): Plan gate asks for readings and each approach's outcome (Mi…
+- Budget depth from the Kalevala spend cap per round
+- Wild: Bill depth like a loan with a repayment test
+- Wild: Run a depth thermostat with a counterfactual twin
+- Wild: Show a depth gauge that fills as yield falls
+- Wild: Pay for depth only where the past shows variance
+- Gate the S-tier on a "why not deeper" one-liner
+- Bracket the request with a minimal and a maximal reading — near T-1346 (done): Fm code request box (U4): a real line editor (arrows, histo…
+- Ban the winner and re-plan
+- Write the close note before the work — near T-3256 (done): A builder's edit inside its own lane worktree counts for th…
+- Make the assumption ledger the primary object, not the approach list
+- Fan the existing brainstorm lenses out over a single brief
+- Deepen only after a second failure — near T-2684 (done): fmserve._notify records each delivery's result, exit code i…
+- Set depth by reversibility and blast radius rather than the S/M/L label
+- Walk a taxonomy of change classes as data
+- Think at review: let a cold reviewer enumerate the missed angles, then tune depth per area
+- Wild: misread the request on purpose to test the done-when
+- Wild: reproduce the interactions in a toy repo before touching the real tree
+- Wild: auction depth between sibling approaches by the cost of being wrong
+- Write a completeness marker last — near T-2808 (done): Agents, plugin and marketplace descriptions, install.sh's m…
+- Separate "probe could not run" from "probe ran and refuted"
+- Degrade to a zero-model checklist when thinking can't run — near T-2916 (done): The night shift runs on the local models: sampo night adds …
+- Stamp each reading with the HEAD it was formed at, and re-check blast radius at pick time
+- Make an empty or tiny blast radius a suspect result — near T-2336 (done): Blast radius reaches real plans (Mission 5, #2): T-2277's l…
+- Isolate race lanes so they can't cross-talk — near T-2339 (done): Race at plan time, chosen by evidence (Mission 5, #2): fm l…
+- Require the winner's discriminating test to fail on a loser
+- Add a compare-and-swap version to the Approach section — near T-0693 (done): Milestone: Intelligence — Reasoning and thought process
+- Run a nightly canary that the depth gate still refuses a one-line L approach
+- Run a 9-scenario reading canary on every model or version change
+- Wild: Chaos the thinker
+- Wild: Keep a frozen reference thinker as a witness
+- Wild: Pre-register the stop-reason and fail loudly if the real one differs
+
+## Round 3
+- Sweep the deferred pile once, with kill probes
+- Detect one mechanism serving several asks
+- Enumerate the user-state matrix before any migration feature
+- Turn a blocked item into one question for the user — near T-0147 (done): Stop: a turn that ends on purpose for a mod reload isn't bl…
+- Audit the missed angle after every hand-work day — near T-2967 (done): After sampo migrate the guard's core protection misses the …
+- Show the changed-mind line only when depth changed the answer
+- Price depth per user-visible outcome, not per token
+- Let Kalevala session steps carry a thinking floor that the tower cannot lower
+- Wild: Hold a Monday memo, a week of idle-budget thinking
+- Wild: Post premise bounties for idle agents to falsify
+- Wild: Regret futures — the agent's predicted reopen date
+- Wild: Offer a "plain vs deep" duel on one real task a week
+- Refuse thinking scaffolding on tasks with one obvious reading
+- Make every probe prove it can fail — near T-2960 (done): Ship's scratch-tree suite fails on two site tests: the Code…
+- Measure the falsifier's cry-wolf rate with known-correct plans
+- Fence thinking against hostile text
+- Credit valid readings the answer key missed
+- Flag approaches written to fit the diff
+- Measure the anchoring cost of reused decision trees
+- Keep crossbreeds inside the brief's footprint — near T-1910 (done): The guard keeps a builder's write inside its worktree named…
+- Count thinking that never closes as infinite cost
+- Lint depth prompts for exam-corpus vocabulary
+- Keep thinking in one record per task, with an expiry — near T-2869 (done): Moonscale part 2: the funnel over candidates, cheapest firs…
+- Redact the brief before tool-less thinking children see it — near T-2341 (done): A cold rival reads the request (Mission 5, #2): for an L pl…
+- Wild: flip the runner-up on a dice roll
+- Wild: plant a plausible but irrelevant decoy approach
+- Wild: run a minimalist twin that is paid for deleting readings
+- Compile the Approach section into an executable probe graph
+- Jail every probe in a read-only sandbox
+- Prune by dominance before spending a probe
+- Calibrate predicted blast radius against the real diff
+- Seed the tree with a reopen-risk prior
+- Write architecture decision records from closed trees — near T-2426 (done): fmcli._write_decision closes the decisions file it reads
+- Give external children a claims-only brief — near T-2394 (done): #6/#10 exam kinds (Mission 7): fm exam gains proof and beyo…
+- Add a zero-flag `sampo think next`
+- Wild: store the thought tree as git refs
+- Wild: ablate each standing steer to see which ones move the plan
+- Wild: choose the falsifier by its record of overturning this planner
+- Wild: export a portable thought capsule between harnesses
+- Add a probe-cost table measured per repo
+- Run a standing randomized depth trial in unattended work
+- Extract every depth knob from prose into one manifest
+- Re-fit a knob when its premise is invalidated
+- Map knob sensitivity and interactions, then delete dead knobs
+- Require exam and outcome signals to agree before a self-edit lands
+- Calibrate a zero-model surrogate before tuning on it
+- Delta-debug each winning edit to its minimal hunks — near T-0706 (done): Frontier 06 — Debugging intuition engine
+- Keep a small Pareto set of depth policies and choose per exam kind
+- Key depth overlays by model id — near T-3192 (done): Selfgate's MAC key path follows SAMPO_SECRETS/FOREMAN_SECRE…
+- Push a deliberately bad depth edit through the real tuner each cycle
+- Judge a self-edit on a pre-registered verdict clock counted in tasks
+- Widen a knob's range only when its best value sits on the boundary
+- Wild: run two adversarial tuners, one minimizing cost and one maximizing recall
+- Wild: mine "did you consider X?" turns from real sessions as labels for which readings matter
+- Wild: run the depth rules as a thermostat with a user-set setpoint
+- Make a rejected option carry a strongest-version brief
+- Reject kill reasons that don't name a probe result
+- Add a kill-reason taxonomy with a per-class overturn rate — near T-3484 (done): T-3483 part 1: sampo exam loop: each round runs the smith a…
+- Force the "do less" option to be the most developed loser
+- Run a swap test: ask a cold child to choose with the labels shuffled and the chosen marker removed
+- Make rejected approaches expire into a re-open list with a trigger condition
+- Score the straw-man ledger on a "winner was the loser" exam kind
+- Charge the ledger only on L and on S tasks that touch fix-heavy files — near T-1061 (done): Calibration ledger: a plan predicts its size (files touched…
+- Detect an unreadable steelman: flag cases where the strongest-version child agrees with the chooser
+- Wild: Hold a monthly inversion day where the ledger's losers are built in spikes
+- Wild: A kill-reason bounty paid to a child that finds the cheapest probe overturning it
+- Wild: Keep a graveyard of killed approaches that a later brainstorm must read before proposing
+- Bind each kill to the file hash set it was decided on
+- Randomize depth on a small slice so history can be learned from
+- Count novelty by canonical failure-mode key — near T-2335 (done): Plan gate asks for readings and each approach's outcome (Mi…
+- Stop with a missing-mass estimate (Chao1 / capture-recapture)
+- Credit a reading only if it survived to close or outcome — near T-2977 (done): A close-holds verifier: a head trained on the lake's outcom…
+- Stop a race when the candidate diffs converge
+- Key the depth knee by model id, with a widened cold start
+- Pick the next thinking step by yield per token across step types
+- Keep a fixed-count governor as the permanent control arm
+- Floor depth on guard paths and fall back to fixed defaults when the ledger is bad
+- Score the recall-versus-tokens curve in the exam
+- Stop brainstorm rounds on the unique-idea rate — near T-1150 (done): Forever loop round 2: brainstorm past everything shipped th…
+- Generate the depth policy as a readable page
+- Wild: shadow deep pass on sampled closes using idle hardware
+- Wild: detect a stuck thinker by compression ratio, with no model call
+- Wild: distil the stop rule into a readable decision tree after ~500 ledgers
+- Gate S tasks on one executed falsifier — near T-1645 (done): fm design check: opt-in gates, advisory or blocking, starti…
+- Turn each reading into a table of example inputs and outputs — near T-0897 (done): Fm spec starts from the input/output examples the user alre…
+- Count kills by a typed reason — near T-2869 (done): Moonscale part 2: the funnel over candidates, cheapest firs…
+- Make the "use what exists" probe run for real before a build wins
+- Plan on a scratch branch, with crossbreeding as a merge
+- Split the work by model: a cheap model enumerates, a strong one picks — near T-2353 (done): The router picks the cheapest model that holds: probing dow…
+- Deal 5 angles per task from a deck keyed to the blast radius
+- Rank approaches by the tests that tell them apart, not by opinion — near T-0712 (done): Frontier 12 — Self-improvement flywheel
+- Seed the plan with the ask's neighbours from closed tasks — near T-0683 (done): Milestone: Intelligence — Agent types and roles
+- Wild: Replay a rejected approach's best case as a Board card
+- Wild: Do the thinking after the fact at depth 0 and full depth, and file only the disagreements
+- Wild: A thinker that must hand in a prediction before it looks
+- Distinguish "found nothing" from "never looked" — near T-1236 (done): Hook's Claude Code process found by a fixed shape (one pyth…
+- Put a truncation sentinel on every thinking child's output
+- Make a retried task inherit the previous attempt's tree
+- Cap thinking spend below a reserved verification share
+- Order angles by expected yield so a cap cut loses the least
+- Quarantine exam scenarios whose judge verdict flips on replay
+- Refuse to tune depth on a delta below the measured noise floor
+- Pin one depth-policy version per task — near T-1611 (done): Fm code app settings scope picker (this run, this project, …
+- Write a fail-mode table per tier for broken thinking infrastructure
+- Cross-check blast radius against a plain grep
+- Wild: dead-letter lane for tasks whose thinking failed twice
+- Wild: replay old thinking capsules on every new model to catch regressions
+- Wild: a reliability twin that deliberately sabotages one reading step per run
+
+## Round 4
+- Resolve the user's own vocabulary before listing readings
+- Split a dense ask into numbered parts at intake — near T-3127 (done): Self-awareness part 2: turn-end self-checks, one per miss c…
+- Put a paste-and-see demo line in every Approach
+- Quote the user's own steer in each kill reason — near T-2865 (done): Moons at scale: grow the Moons catalogue to 10,000 candidat…
+- Show a mock transcript of the finished behaviour before building
+- Promise wall-clock time, not tokens — near T-2310 (done): Complexity bars in tests time CPU; only deadlines keep the …
+- Coach the user's phrasing, privately
+- Flip the decision after the fact with one verb
+- Cross-harness plan diff — near T-2339 (done): Race at plan time, chosen by evidence (Mission 5, #2): fm l…
+- Explain "use what exists" as a how-to, not a closure
+- Publish a worked "how Sampo thinks" example — near T-3839 (done): Sampo's direction, built from everything the user has sent:…
+- Wild: a "second reader" voice note for L tasks
+- Count rework the user avoided, honestly — near T-1702 (done): fm usage counts skills honestly: hook-named skills, slash c…
+- Ban "too ambitious" as a kill reason
+- Keep Sampo's own notes out of the "use what exists" probe — near T-2918 (done): M-02 slice: sampo regen PATH deletes one of Sampo's own mod…
+- Add a unanimity alarm
+- Cap depth by brief trust before reading it — near T-0728 (done): recall --ask: redact before indexing (snippet markers can s…
+- Prompt-exemplar audit for ritual lists
+- Put a ceiling on the sum of mandatory thinking steps per tier
+- Skip scaffolding the host's own thinking already covered
+- Rule out infeasible alternatives at listing time
+- Invalidate in-flight thinking when a steer changes
+- Retire receipt lines the user never acts on — near T-3839 (done): Sampo's direction, built from everything the user has sent:…
+- Start the reversible first edit while thinking continues
+- Check reviewers for rubber-stamping the Approach section
+- Wild: flag confidence that rises without evidence
+- Wild: link each diff hunk to the reading behind it — near T-1067 (done): Diff ablation at close: for a task's change, revert each hu…
+- Wild: rotate three Approach templates and see whether structure matters
+- Fold mid-flight user messages into the live plan
+- Contract an anytime best-so-far plan
+- Arm tripwires from each kill reason during the edit — near T-3006 (done): Smith --reason state: a compact thought state carried betwe…
+- Choose by minimax rework when the posterior is flat
+- Pre-warm a probe-answer table overnight
+- Predict probe outcomes, run only the surprising ones
+- Add a sunk-cost meter to the implementation phase
+- Compare approaches as patch skeletons — near T-2748 (done): Internals become Sampo (T-2742 step 4): plugin/lib/fmX.py m…
+- Stamp commits with decision provenance — near T-2397 (done): Research claims say how they were learned (ran, read, recal…
+- Rehearse the rollback as a chooser feature — near T-0691 (done): Milestone: Intelligence — Planning and decomposition (1)
+- Wild: race approaches on one shared scaffold
+- Wild: push a falsified premise to every live tree and lane
+- Wild: fund rework from a reopen insurance pool
+- Meter the tuner's exam queries with a reusable-holdout budget
+- Judge edits by walk-forward backtest
+- Gate cumulative drift against a certified anchor
+- Make depth-prompt edits survive paraphrase
+- Adopt edits by sequential test, not a fixed window
+- Share strength across areas and models with partial pooling
+- Record how often an edit would have changed real hook output
+- Enforce a lineage-disjoint split between tuning and exam
+- Try to loosen the Ward through every file the tuner can write — near T-3803 (done): Ward: a value spelled like a variable's name (tier=S) no lo…
+- Randomly drop one adopted edit per task to measure its marginal contribution
+- Wild: run a random-nudge control tuner beside the real one
+- Wild: settle a market of rival tuners by what the user reopens
+- Wild: make every edit predict its own effect and check the prediction
+- Wild: pay back edit cost within a fixed number of tasks, or revert
+- Extract every kill into atomic claims with a verifier command
+- Expire capability kills when the model changes
+- Scale probe duty by what a wrong kill costs to undo
+- Require a salvage clause on every kill — near T-2868 (done): Moonscale part 1: the candidate store (research/genesis/moo…
+- Apply the ledger to the tower's own session steps
+- Require steer citations to be real — near T-2160 (done): Write the steer's standing rules (testing cadence, real cov…
+- Show a ledger ROI line on the scorecard — near T-3126 (done): Self-awareness part 1: a miss ledger: each user message tha…
+- Flag kills that resemble past overturned kills
+- Make the done-when fail on every loser
+- Wild: Spike the worst-ranked loser on a small random slice
+- Wild: Keep the ledger as an append-only signed log — near T-2244 (done): fm log EVENT appends any event name, so every gate that rea…
+- Wild: Inversion exam with a planted correct loser
+- Show a one-line loser at close with a flip command — near T-0679 (done): Milestone: Features — Resilience, state and simplicity
+- Race the instinct edit against the deep pass
+- Weight depth by dependency fan-out
+- Predict required depth from the brief before any thinking
+- Cap the governor's own cost — near T-3839 (done): Sampo's direction, built from everything the user has sent:…
+- Property-test the governor with metamorphic checks
+- Add hysteresis to mid-flight escalation
+- Treat interrupts as depth labels — near T-2817 (done): Treat visual and interactive work (UI, web pages, games, gr…
+- Fund extra depth from idle share slack
+- Stop a depth A/B early with a sequential test — near T-3180 (done): Smith refuses done while the plan's verify is red and no ed…
+- Replay closed tasks on a depth staircase to find the knee
+- Gate depth on a plan-confidence logprob — near T-2344 (done): #2 and #8 on every surface (Mission 5): fm code's planner w…
+- Wild: Sleep on it
+- Wild: Harness-enforced tourniquet with a map of what was left unexplored
+- Ship the thinking protocol as an on-demand category skill, not resident rules
+- Route by kind with a zero-model classifier and a 5-line protocol each
+- Arm the exam with native effort settings — near T-3006 (done): Smith --reason state: a compact thought state carried betwe…
+- Reuse the exam's scenario writer as a runtime ambiguity generator
+- Take the union of K cheap readings samples, deduped, then one strong pick
+- Score readings with a free embedding arm — near T-2219 (done): fm exam scorecard's top gap compares a free arm's found cou…
+- Test plans with a cold restate pass — near T-2964 (done): Fix the cold review of the shipped site (/tmp/claude-1000/-…
+- Gate depth on the model's own uncertainty (local models) — near T-3487 (done): T-3483 part 4: the GPU never idles: local-model rounds run …
+- Borrow rival harnesses as free readers
+- Grade the Approach section against the train rubric before editing
+- Wild: plan from an anonymised brief
+- Wild: let a literal genie execute the plan
+- Wild: sleep on it for L tasks
+- Journal thinking passes and cache child results by prompt hash
+- Reject non-answers before they count as readings
+- Classify thinking failures and alarm on the unclassified share
+- Let degraded thinking raise downstream scrutiny
+- Test depth monotonicity
+- Pin exam fixtures to a frozen snapshot and lint answer keys for renamed names
+- Check the exam judge against a frozen golden set before each scoring run
+- Report thinking coverage as an SLI with bypass reasons
+- Detect sessions running a stale depth policy
+- Write a pre-step black-box record, and add `sampo think autopsy`
+- Require a quorum of two thinkers to agree on blast class for irreversible tasks
+- Rerun the thinking exam with child latency multiplied by 5
+- Make the per-brief reading set pass a seed-stability check — near T-3380 (done): Merge train: sampo lane train merges N reviewed lanes in a …
+
+## Deepened: depth governor
+- Fuse the stop rules into one governor verb
+- Score the governor against planted late readings
+- Fit stop thresholds per tier from outcome history
+- Probe before you race — near T-2341 (done): A cold rival reads the request (Mission 5, #2): for an L pl…
+- Make the ledger charge by cost of a wrong kill
+- Wild: price depth in a model's own uncertainty
+
+## Deepened: calibration
+- Build a depth ledger that every thinking pass writes to — near T-2453 (done): Outside authors for tool-build, tool-find, tool-grant, proo…
+- Fit a yield floor per tier from reopen rates, and let the governor stop at it
+- Gate the calibrator itself on held-out exam scenarios — near T-2908 (done): Uplift part 1: Louhi's exam runs Smith on a local model (sa…
+- Fence the ledger's update rule so unattended sessions cannot tune depth to zero
+
+## Deepened: exam
+- Build a depth-tuner exam loop (combine fake-alternative, trap, and recall curves)
+- Add a paired "same scenario, three depths" arm
+- Mine "premise refuted" drops into a readings exam
+- Ground the kill-reason grader with executable probes
+- Plant a correct loser and an order-swapped twin
+- Wild: Let the exam breed its own hardest scenarios
+- Wild: Run a tournament of thinking procedures
+- Wild: Replay the user's corrections as a counterfactual exam — near T-2473 (done): The cold reader's exam summary drops the per-kind closed co…
+- Add a cheap zero-model screen arm before any session arm
+- Score stopping, not just coverage — near T-2459 (done): Round first covers the drive's side-work offers too: while …
+- Publish the exam as a held-out leaderboard on the site — near T-2908 (done): Uplift part 1: Louhi's exam runs Smith on a local model (sa…
+
+## Cross-bred
+- Build a Rejection Ledger where every loser must be killed by a probe
+- Add a Depth Governor: sealed instinct, marginal-yield stop, tier caps, skip audit
+- Run a Depth Exam from the user's real corrected asks, with placebo and paralysis arms
+- Prune with cheap probes, spike three tiny diffs, then crossbreed the losers
+- Print a Morning Card with decision trees, blast-radius asks, and FIX trace-back
+
+## New ideas per lens
+- user value: 53
+- inversion: 57
+- sci-fi: 54
+- self-modification: 45
+- straw-man ledger: 53
+- depth governor: 54
+- approaches: 50
+- reliability: 51
+
+## Coverage (ideas per category)
+- depth governor 28
+- exam 24
+- calibration 22
+- falsification 10
+- self-tuning 10
+- straw-man ledger 7
+- measurement 7
+- thinking 7
+- ritual detection 7
+- thinking-exam 6
+- tiering 6
+- memory 5
+- reuse 5
+- probes 5
+- observability 4
+- crossbreeding 4
+- simplicity 4
+- reliability 4
+- crossbreed 4
+- legibility 4
+- ambiguity 3
+- docs 3
+- lanes 3
+- race integrity 3
+- counterfactual 3
+- scorecard 3
+- exam validity 3
+- intake 3
+- cost 3
+- consistency 3
+- verification 3
+- drift 3
+- staleness 3
+- wild 3
+- budget 3
+- thinking quality 2
+- agents 2
+- delight 2
+- exists exam 2
+- coverage 2
+- variance 2
+- user control 2
+- anti-paralysis 2
+- stop rule 2
+- depth calibration 2
+- allocation 2
+- privacy 2
+- fake alternatives 2
+- self-edit gate 2
+- straw-man 2
+- planner 2
+- execution 2
+- chooser 2
+- validation 2
+- ledger integrity 2
+- user value 2
+- falsify 2
+- exam integrity 2
+- anti-ritual 1
+- unknown-unknowns 1
+- self-tuning data 1
+- self-edit safety 1
+- goodhart guard 1
+- evolution 1
+- adversarial 1
+- approach ledger 1
+- proof 1
+- ledger validity 1
+- self-calibration 1
+- exam growth 1
+- floor 1
+- value of information 1
+- disagreement signal 1
+- anti-goodhart 1
+- adversarial depth 1
+- depth auction 1
+- counterfactual labels 1
+- gate 1
+- synthesis 1
+- integrity 1
+- pre-mortem 1
+- metamorphic 1
+- anti-anchoring 1
+- resumability 1
+- determinism 1
+- race flakiness 1
+- latency feel 1
+- unattended decisions 1
+- close legibility 1
+- ask less 1
+- vague asks 1
+- dial 1
+- thinking as product 1
+- web ui 1
+- intake delight 1
+- clarity 1
+- context 1
+- waste 1
+- ordering 1
+- correlated blind spots 1
+- depth pricing 1
+- self-report 1
+- decision tree 1
+- model upgrades 1
+- speculation 1
+- goodhart fence 1
+- safe rollout 1
+- churn control 1
+- replay 1
+- approach quality 1
+- decision records 1
+- living kills 1
+- depth cost 1
+- depth routing 1
+- escalation 1
+- unattended depth 1
+- s-task discipline 1
+- readings 1
+- approaches 1
+- working backwards 1
+- do less 1
+- failure modes 1
+- audit 1
+- acceptance 1
+- simulation 1
+- crash-safety 1
+- kill-reason integrity 1
+- graceful degradation 1
+- tool trust 1
+- concurrency 1
+- gate liveness 1
+- portfolio 1
+- unblocking 1
+- learning 1
+- unattended 1
+- initiative 1
+- trust 1
+- security 1
+- scope 1
+- goodhart 1
+- causal evidence 1
+- waste list 1
+- ward 1
+- prediction 1
+- dx 1
+- thinking storage 1
+- lean thinking 1
+- devices/agents 1
+- tunables 1
+- simplification 1
+- tuning cost 1
+- self-edit hygiene 1
+- depth policy 1
+- model routing 1
+- gate canary 1
+- user signal 1
+- control loop 1
+- kill reasons 1
+- bias 1
+- reversibility 1
+- stopping rule 1
+- yield accounting 1
+- race cost 1
+- safety 1
+- brainstorm cost 1
+- loop detection 1
+- self-modification 1
+- depth tiers 1
+- cost per verified result 1
+- evidence 1
+- user trust 1
+- thinking integrity 1
+- child output 1
+- retries 1
+- budget degradation 1
+- exam reliability 1
+- degradation 1
+- blast accuracy 1
+- recovery 1
+- model drift 1
+- fault injection 1
+- traceability 1
+- preview 1
+- expectation 1
+- user model 1
+- control 1
+- second opinion 1
+- answers 1
+- devices 1
+- proof of value 1
+- kill ledger 1
+- probe integrity 1
+- blind spots 1
+- wallet defence 1
+- ritual thinking 1
+- gate stacking 1
+- double thinking 1
+- stale decisions 1
+- attention cost 1
+- time to first edit 1
+- reviewer attention 1
+- rationalisation signature 1
+- provenance 1
+- ritual test 1
+- comparison 1
+- race 1
+- coordination 1
+- governor 1
+- overfitting 1
+- robustness 1
+- statistics 1
+- blast footprint 1
+- leakage 1
+- self-edit fence 1
+- attribution 1
+- placebo 1
+- selection 1
+- self-knowledge 1
+- roi 1
+- kalevala 1
+- exploration 1
+- tamper evidence 1
+- tests 1
+- experiments 1
+- capability 1
+- skills 1
+- depth 1
+- baseline 1
+- recall 1
+- cross-model 1
+- self-check 1
+- anchoring 1
+- time-shift 1
+- resilience 1
+- compensation 1
+- metamorphic test 1
+Thin (0-1 ideas): performance, security, developer experience
+
+## Kill it fast (the quickest test that would show it isn't worth building)
+- Make every rejected approach carry a kill reason and a probe — Grep 20 past transcripts for rejected approaches; if most already state a reason, mandatory kill reasons add nothing.
+- Print a depth receipt at close — Ask 5 users to read a receipt and say what they'd change; if none would act on it, it's decoration.
+- Stop thinking when the next angle stops finding new failure modes — Replay 10 closed tasks and mark where the last new failure mode appeared; if it's the final angle every time, no stop rule is detectable.
+- Add a falsifier child that must produce a runnable counterexample — Run a falsifier on 10 past correct designs; if under 2 produce a runnable counterexample, it's noise.
+- Crossbreed the race losers into a hybrid candidate — Hybridize the losers on 5 past races; if no hybrid beats the winner in a blind comparison, drop it.
+- Measure instinct drift to catch ritual thinking — Compute drift on 20 transcripts; if it doesn't correlate with later FIX commits, it measures nothing.
+- Replay the user's real corrected asks as a readings exam — Check whether 10 corrected asks are fully recoverable from the transcript; if not, the exam has no answer key.
+- Ask only when readings diverge in blast radius — Count past ambiguous tasks where readings diverged in blast radius; if under 5%, the rule almost never fires.
+- Run a use-what-exists probe before any build approach — Grep for an existing solution on 10 past build tasks; if it's found in under 2, the probe is wasted effort.
+- Trace each later FIX back to the missed angle — Trace 10 FIX commits to their cause; if most are not attributable to a missed angle (typos, env), the trace is empty.
+- Wild: Show a summonable devil's seat for any rejected approach — Count how often anyone summons a rejected approach in a log; if never, the seat is unused.
+- Wild: Preview three tiny spiked diffs before committing to an L task — Time three spiked diffs on one L task; if cost exceeds just building the best guess, it's a net loss.
+- Wild: Put a morning card of unattended decisions with their killed alternatives — Draft a morning card for one night of unattended work; if the user skips it, the card is unused.
+- Wild: Hold a monthly thinking-off week to price the value of exhaustive thinking — Price one thinking-off week against a baseline; with n=1 per month the noise exceeds any effect, so it's unmeasurable.
+- Seal the first instinct before the race — Seal the instinct on 20 tasks; if it matches the final choice over 90% of the time, the race is theater.
+- Report the changed-answer rate — Compute changed-answer rate on a past sample; if it's near 0% or 100%, the metric carries no signal.
+- Fail fake alternatives with a distance check — Run a distance check on 20 listed alternatives; if embedding or text overlap can't separate known fakes from real ones, it fails.
+- Demand a run probe for every rejected approach — Try writing a run probe for 10 rejected approaches; if most are untestable (design taste), the demand is unmeetable.
+- Cap exhaustive thinking by tier, and audit the skips — Tier 30 past tasks by hand; if raters disagree over 30% on tier, the cap is arbitrary.
+- Stop on marginal yield, not on count — Plot novelty per angle on 10 tasks; if the curve has no knee, marginal yield can't trigger a stop.
+- Score precision as well as recall of readings — Score readings on 10 tasks; if extra readings are nearly always valid, precision is a non-issue.
+- Add "obvious" scenarios where the right depth is zero — Check that a zero-depth scenario exists in real logs; if a trivial task's extra depth never changes the answer, you need no exam for it.
+- Lint rituals: the same Approach phrasing across tasks — Run n-gram overlap on 30 Approach sections; if no repeated template appears, a linter finds nothing.
+- Require crossbreeds to beat both parents — Compare crossbreeds to parents blindly on 5 cases; if parents win most, the rule always rejects hybrids.
+- Wild: run a placebo depth arm — Run a placebo arm on 10 tasks; if graders can't tell it from real depth, the grading is too weak to use.
+- Wild: pay a devil's-advocate lane only for a failing probe — Count past failing probes; if fewer than a handful exist, the lane almost never gets paid.
+- Wild: pre-register a one-line prediction and credit only surprises — Log one-line predictions on 20 tasks; if nearly all are confirmed, surprises are too rare to credit.
+- Wild: count paralysis as a failure the exam can see — Time-box 10 tasks for analysis paralysis; if none show it, the exam has nothing to detect.
+- Persist a decision tree per non-trivial task — Check whether any tree is reopened after a task closes; if none are, persistence is dead storage.
+- Prune with cheap probes before any lane race — Run cheap probes on 10 past races; if they prune nothing, the lanes still race and you saved no cost.
+- Stop on marginal novelty — Measure novelty with a text diff on 10 tasks; if scores are noisy run to run, stopping will be erratic.
+- Escalate depth mid-flight on a probe surprise — Count probe surprises in 20 past tasks; if under 2, mid-flight escalation almost never triggers.
+- Collapse readings that yield the same plan — Cluster readings by resulting plan on 10 tasks; if plans rarely coincide, there's nothing to collapse.
+- Run a tool-less falsifier child on the chosen design — Run a tool-less falsifier on 10 designs; if it only restates known risks, it adds nothing beyond the design's own risk list.
+- Crossbreed the surviving candidates — Crossbreed survivors on 5 tasks; if the result matches the better survivor each time, it's redundant with idea 24.
+- Meter the first-instinct rig — Meter the rig on 10 tasks; if the meter's own overhead exceeds 5% of task cost, it distorts the result.
+- Fit a depth-cost knee per tier from history — Fit a knee on the ledger; with under 50 tasks per tier the fit is noise.
+- Seed failure modes from the file's own fix history — Grep fix history for 5 files; if commit messages don't name failure modes, seeding has no source.
+- Wild: start new tasks from the nearest closed tree — Look up the nearest closed tree for 10 new tasks; if similarity is low in most cases, it misleads more than it helps.
+- Wild: fork candidate lanes copy-on-write in under two seconds — Time a copy-on-write fork on the real working tree; if over 2s or it breaks with untracked files, it's dead.
+- Wild: back-test the thinking procedure on closed FIX tasks — Back-test on 10 closed FIX tasks; if the procedure wouldn't have changed the original choice in most, it adds nothing.
+- Wild: have an adversarial twin argue each rejected option — Have a twin argue 5 rejected options; if its arguments mostly repeat the original kill reason, it's redundant with idea 1.
+- Log a depth ledger per task — Log depth for 5 tasks; if nobody reads the ledger, it isn't worth the overhead.
+- Fit depth knobs to the ledger, behind a replay gate — Replay-gate a knob change on 10 tasks; if the gate passes random knob changes equally often, it doesn't gate.
+- Add a fake-alternative exam family — Write 5 fake-alternative exam items; if a baseline model already catches 90% of them, the exam is too easy.
+- Track a per-tier depth-regret rate — Define regret on 10 tasks; if two raters can't agree on what counts as regret, the rate is meaningless.
+- Treat the depth rules as a versioned overlay with probation — Check the overlay on a past rule change; if probation can't be told apart from the original rules after a week, versioning adds overhead for nothing.
+- Freeze the exam and its answer key from the tuner — Check that the tuner could ever read the exam; if it has no access path, freezing is moot.
+- Let the first-instinct baseline measure rigged races — Run the baseline on 10 races; if its results are the same as the race winners, the rig is unneeded.
+- Wild: breed the depth prompt like a population — Run 3 generations of prompt mutation; if the exam score stays flat within noise, breeding is wasted spend.
+- Wild: run a falsifier twin that attacks each chosen approach — Run a falsifier twin on 10 choices; if its findings are the same as idea 4's, merge them and drop one.
+- Wild: replay a past miss under a deeper policy — Replay 3 past misses under deeper policy; if the miss recurs in all 3, depth isn't the fix.
+- Show the stop reason in the close receipt — Show stop reasons in 10 receipts; if they're always "done" or "budget," the field has no information.
+- Require a kill reason with a probe on every rejected approach — Compare with idea 1 side by side; if it's the same with "probe" added, merge it and drop the duplicate.
+- Accept only kill probes that really ran — Check 10 logged probes for execution evidence; if the logs can't prove a run, the acceptance check is unenforceable.
+- Steelman each rejected option with a tool-less child — Run a steelman child on 5 rejected options; if none ever flips a decision, it costs more than it yields.
+- Detect fake alternatives by overlap — Test overlap on 20 alternative pairs; if it can't tell fakes from real ones, it's the same as idea 17.
+- Test order invariance of the choice — Shuffle option order on 10 tasks; if choices never change, the test shows nothing new.
+- Stop by marginal yield, not by a fixed list length — Compare against idea 20; if the two stop rules fire at the same point on 10 tasks, they're one idea.
+- Add a falsifier line with a probe that runs before the first edit — Write the falsifier line for 10 past tasks; if the probe can't run before the first edit in most (needs a build), the timing rule fails.

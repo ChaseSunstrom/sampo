@@ -1,0 +1,854 @@
+# Ideas by round (deduplicated titles; details in the lens files; "near T-…" names a finished task that shares most of an idea's words)
+Ideas: 496 distinct (the bullets under Round, Deepened and Cross-bred; the tallies below are counts, not ideas)
+
+## Round 1
+- Write a finish-line card before any climb
+- Freeze the finish line and park everything beyond it — near T-2346 (done): Doors tally on the finish receipt: one line naming each one…
+- Offer an ambition dial at goal capture
+- Forecast days and spend from similar closed goals
+- Show a burn-up toward the finish line with an ETA
+- Stop at good enough when marginal progress per dollar collapses
+- Steer a live climb with one sentence — near T-3026 (done): The live page steers sessions: per project drive on and off…
+- Brief the user on return in at most 3 needs
+- Hand the result to a stranger before calling it done — near T-0682 (done): Milestone: Features — Verification and product checking
+- Write a goal-level release note the user can show others
+- Rehearse the plan with stubs to find missing dependencies
+- Let margin notes on the goal page become steers
+- Put a doneness thermometer in the statusline — near T-2078 (done): fm genesis: the tower's home: init saves gen-0 verbatim and…
+- Forecast the finish line for every tower
+- Retire a finished tower into a dossier and a watch mode
+- Make "done" a lease that expires
+- Reap merged lanes on their own — near T-3135 (done): The builder cap counts builders still working, not finished…
+- Regenerate README visuals when the surfaces change — near T-2395 (done): Proof surfaces (Mission 7, #6/#10): the rollup by kind on M…
+- Cluster twin tasks across towers before building them
+- Add `sampo report` for strangers' bug reports — near T-3194 (done): Cli reports any ValueError raised inside a verb as 'state l…
+- Age every friction entry on a visible board
+- Promote a project skill to user level when it recurs
+- Wild: draft the user's next standing steer — near T-2912 (done): A local-model arm for the next-request prediction: the 27B …
+- Wild: write each morning card as a verse of the Kalevala
+- Wild: strike a forge bell when a tower reaches DONE
+- Wild: film how the architecture grew from git history
+- Run the session-step runner against a fault-injecting fake `claude`
+- Split a step in half when it hit the cap — near T-1127 (done): Fm run and fm next still dispatch a task whose cost cap was…
+- Pause the drive on a global outage without charging holds
+- Kill a stalled session on silence, not only on the wall clock — near T-3367 (done): Six timing tests stop depending on the machine: test_lanes …
+- Pin the round plan before launching sessions
+- Check resume invariance at every ledger prefix — near T-3026 (done): The live page steers sessions: per project drive on and off…
+- Reconcile the plan's done-marks against git on every resume — near T-0695 (done): Milestone: Intelligence — Steps and execution craft
+- Declare a goal done only on two independent clean sweeps
+- Lint the decomposed plan graph with no model — near T-0692 (done): Milestone: Intelligence — Planning and decomposition (2)
+- Preflight disk and inode headroom before each step
+- Run a canary tower with a known finish — near T-2674 (done): the brainstorm skill's grounding step runs a canary search …
+- Inject a deliberate failure into 1 in 50 steps in production — near T-0712 (done): Frontier 12 — Self-improvement flywheel
+- Shadow a second driver that only checks what the first would pick — near T-2464 (done): The Stop hook's drive offers inbox items fm drive --round-f…
+- Run a pre-mortem child before each round — near T-0604 (done): Stress-test the plan before running (I013, value 4/5, effor…
+- Cluster the idea catalogue before every brainstorm — near T-2686 (done): a brainstorm canary must be a built feature near the idea, …
+- Define "done" as one file of runnable checks
+- Make Kalevala's next step a pure function of files
+- Collapse install.sh into a thin call to `sampo update` — near T-3160 (done): Calling cards part 1, the thin slice: a card runner (templa…
+- Sweep the deferred pile into an expiring archive
+- Keep one alias table for the Foreman→Sampo rename — near T-3342 (done): Mirror folder .foreman/ becomes .sampo/: one constant (core…
+- Cap every plan at one screen — near T-3703 (done): README visuals for any project: a readme-visuals skill and …
+- Give depth two levels, keyed on reversibility
+- Merge the cold-read ladders into one `sampo review` verb — near T-3380 (done): Merge train: sampo lane train merges N reviewed lanes in a …
+- Wild: Deletion Day
+- Wild: Brainstorm bankruptcy
+- Wild: The one-page tower — near T-3266 (done): Remake the Rune page (site/genesis) in the Sampo look with …
+- Wild: Goal in one sentence, plan on request
+- Stop adding verbs: require a session path or a deletion
+- Compile the goal into an executable finish line — near T-2145 (done): Estimate a goal's time to finish from its items' history (M…
+- Teardown the best-in-class peers before decomposing
+- Journal every Kalevala step to a write-ahead log with idempotent replay
+- Re-plan only the subtree a world change touched
+- Require a cold "what's still missing" stranger to come up empty twice before declaring done
+- Make every milestone a shippable slice
+- Burn-down forecast with spend, sessions and a finish date
+- Fence the finish line against loosening by the tower
+- Log wrong stops and score the stop rule against them
+- Wild: Interview the user one month after finish
+- Wild: Race two decompositions at 10% scale
+- Wild: Hand the user a "finish by" date and back-chain it
+- Wild: Morning card of what moved toward done
+- Put hand interventions on the scorecard — near T-2155 (done): fm genesis put exam.jsonl can overwrite the exam record tha…
+- Rank toil by tool calls saved and draft the top verb
+- Reconcile long-lived processes after an update
+- Add `sampo update --rollback` and an uninstall that leaves nothing
+- Show a plain-words "what changed for you" after each update — near T-2831 (done): Publish the current state of the work's artifacts (reports,…
+- Version-pin each Kalevala round and refuse a mixed-version round
+- Quarantine drafted skills until a replay shows they would have helped — near T-0680 (done): Milestone: Features — Self-improvement and learning
+- Test every skill on a small model and a big one — near T-3173 (done): SAMPO_ names reach child processes: jeffexport's SAMPO_JEFF…
+- Warn about version skew across the user's machines
+- Wild: Record a hand session as a macro
+- Wild: Keep a toil museum
+- Wild: Fire a monthly "pretend I'm new" run of the whole lifecycle
+- Chain the plan backwards from DONE-WHEN
+- Write the never-finishes list before the plan — near T-3185 (done): Tests can never write to the real repo: an exported GIT_DIR…
+- Label every tower stop as done or stopped — near T-2110 (done): fm genesis seed` isn't blocked while the tower is stopped, …
+- Make done decay: re-check closed goals on the hourly tick
+- Report absences in the morning card
+- Rebuild plan state from the world and diff it against the checkpoint
+- Add a subtraction gate to "finished" — near T-3550 (done): Finish checks scope before the gates: an out-of-scope edit …
+- Seal a pre-mortem per Seed and score it at close
+- Generate the "what finished means" page from the ledger — near T-0703 (done): Frontier 03 — Model routing, effort and cache economics
+- Let the user veto "done" with one tap
+- Wild: run an un-done twin that is paid per proven hole
+- Wild: write the release notes first and build to match
+- Wild: replay a finished tower backwards to find steps it never needed
+- Make the plan the only durable memory and the context disposable
+- Write a cryosleep wake manifest per goal
+- Freeze the finish line as landing gear — near T-3478 (done): Self-check: the landing rate: N finished lanes wait, M land…
+- Print a Seldon horizon for each tower
+- Add a typed airlock between session steps — near T-2997 (done): A live local website of everything Sampo is doing: the sess…
+- Run a derelict scan on resume
+- Record a black box before every session step
+- Label every stop with a stop class — near T-2894 (done): Model bench part 2: every held-out closed task's raw reques…
+- Seed the plan from a best-in-class capability map
+- Replay the plan from the goal at one tier down
+- Wild: Hold a captain's log morning read
+- Wild: Add a precog vote on which step will fail
+- Wild: Give each tower an Asimov clause list
+- Wild: Draw the plan as a star chart
+- Diff the host's changelog against Sampo's stated premises
+- Tell a running session what changed since it started — near T-0145 (done): UI changes reach the running session during a drive: the St…
+- Ablate one Kalevala step per round
+- Reallocate tower spend by merged-survival per dollar
+- Shadow-offer drafted skills before they go resident
+- Prove reach from a real session trace after each self-edit merge
+- Apply a self-edit to a copy of the live state first
+- Canary-tag self-edit commits so the live server can name its own staleness
+- Wild: let the user drop a one-line wish and get the smallest self-edit plus its blast radius
+- Wild: run a "year-ahead" self-review where a cold child reads only the commit log and writes the process Sampo should have adopted
+- Wild: keep a "self-edit regret" jar filled by the user's own hand-edits to Sampo's output
+- Gate tower-written docs on a cold-read restore test
+
+## Round 2
+- Show the review-worthy three — near T-2747 (done): Sampo's design system and three logo directions (SAMPO.md, …
+- Measure ask-to-live latency — near T-3580 (done): PERFORMANCE fm ui (biggest live CPU cost, measured 2026-11-…
+- Fail over across harnesses at a usage limit — near T-0675 (done): Milestone: Features — Orchestration, lanes and fleets
+- Scope each steer as global, per-project or per-tower — near T-3053 (done): Kalevala part 1: tower namespaces: each Rune tower its own …
+- End every failed verb with a runnable next line — near T-2474 (done): fm genesis sweep applies the whole-run coverage bar to each…
+- Show the budget runway
+- Hold a monthly 5-question priority interview
+- Install a one-hour regret window on unattended merges to main
+- Wild: Issue weekly priority tokens
+- Wild: Make a morning voicemail of the three things that moved
+- Wild: Offer an "explain it to a stranger" button on any closed task
+- Wild: Run a "sleep tight" mode that guarantees quiet
+- Keep a plain-words changelog per user-visible change — near T-1905 (done): CLI parsing: --section forms, a lone-word step, a capture's…
+- Make "closed" mean "live" — near T-2999 (done): The live page: a forge-themed animated scene of the session…
+- Answer "why is nothing happening?" in one verb
+- Reserve a share of every round for the user's own words — near T-1549 (done): Round 3 (T-1520): Session and release care: the user's own …
+- Drain before an update lands — near T-3185 (done): Tests can never write to the real repo: an exported GIT_DIR…
+- Re-land innocent work after a revert — near T-3141 (done): Fast merges part 3: land after the fast checks, run the ful…
+- Turn any "this broke" sentence into a standing probe
+- Label the tree every verdict was computed on — near T-0697 (done): Milestone: Intelligence — Verification reasoning
+- Audit what a Kalevala session actually wrote
+- Replace identity and home paths in outbound packs with reversible tokens
+- Age the decisions made on the user's behalf
+- Show the climb's critical path — near T-2626 (done): Every Genesis generation advances the moonshot campaign (MO…
+- Descend step models one rung at a time, on a sample
+- Dry-run tomorrow's likely asks tonight
+- Fence every session-step filing with an epoch token
+- Sweep global invariants every tick and repair hand-made drift
+- Hold a tower only for content failures, not infrastructure ones
+- Lint that every subprocess and network call has a timeout and a process-group kill — near T-1094 (done): Fmbench.py:259-267` already kills the process group on time…
+- Reserve spend before launch and settle after, so a wave of K cannot overshoot the cap
+- Run a headless-runner contract canary when the host version changes
+- Age lanes in the merge train so none starves — near T-3629 (done): Timing tests go red under load and cost merge trains their …
+- Roll back automatically if three ticks fail after an update
+- Put a monotone sequence number on every ledger and alarm on gaps or duplicates
+- Wild: simulate the whole drive deterministically
+- Wild: bisect the queue when the drive crash-loops
+- Wild: hire a wedge hunter against a throwaway copy of the install
+- Expose `sampo healthz` with per-subsystem staleness ages and exit codes
+- Archive closed tasks into one pack file per month — near T-3430 (done): order_queue (sampo queue) and tidy flag a dependency on an …
+- Retire the "Later from T-xxxx" pile into one expiring file
+- Print one line per tower: done, stopped or waiting — near T-3135 (done): The builder cap counts builders still working, not finished…
+- Stop a tower after two rounds that file nothing
+- Keep every cap in one `limits.toml` that the code and docs both read — near T-3258 (done): Cap Sampo's CPU at 50%: this session's scope (Claude, build…
+- Give sessions one fixed tool profile named by role
+- Add a single `offline` switch for all outbound traffic
+- Give each alias a removal date
+- Make bare `sampo` print the one next action — near T-2855 (done): Two tests red after today's renames: test_claims expects 'f…
+- Wild: write the finish line as three lines or fewer — near T-3122 (done): Moons yield from 3.2% toward 10,000 kept: a 'go wilder' rew…
+- Wild: replace a finished tower with a tombstone check
+- Wild: let a single yes/no "done?" answer any goal from the phone
+- Delete one unused verb per round — near T-1538 (done): Round 3 (T-1520): Design sprint and pairing: a ten-minute d…
+- Make the plan a Makefile, with `make -jK` as the wave runner — near T-1358 (done): fm code routing by record: fm code runners shows each runne…
+- Tune session concurrency like TCP congestion control
+- Jail every session step with Landlock
+- Count only filings that survive dedupe and a premise check — near T-2869 (done): Moonscale part 2: the funnel over candidates, cheapest firs…
+- Pipeline generations: start the next brainstorm while the sweep runs
+- Make each Kalevala step a library skill, routed by filed-rate per model
+- Hold the machine awake only while a session is in flight
+- Run an off-box dead-man's switch for the whole tower
+- Give each session role a small persistent notebook
+- Expose the tower as an MCP server — near T-3346 (done): sampo doctor warns on MCP servers configured with the depre…
+- Wild: Use rival tools' user complaints as the finish-line oracle
+- Wild: Trial a steer on a shadow tower before it becomes standing
+- Wild: Climb around the user's calendar
+- Lint every state for a driver — near T-1689 (done): Fm design lint afterglow: cover Tailwind hover:/focus: util…
+- Keep a registry of every place Sampo code is copied — near T-2946 (done): Leftover Foreman in user-visible text (T-2742 step 9 cold r…
+- Write a merge receipt listing every post-merge obligation
+- Quiesce before an automatic update — near T-1415 (done): fm lib re-indexes a source written before T-1396 from its l…
+- Make "examined zero" never green — near T-2916 (done): The night shift runs on the local models: sampo night adds …
+- Lint skills against the live verbs — near T-1525 (done): Round 3 (T-1520): Learning from playbooks: lessons, katas a…
+- Journal macros so a half-run resumes — near T-2746 (done): sampo migrate: move ~/.claude/foreman and its siblings (for…
+- Add update channels and a hold
+- Name the update endpoint on first run — near T-3224 (done): Post-merge verify calls a merge's own new red 'inherited' w…
+- Give every installer "needs you" line a fix and a re-check — near T-2371 (done): One find across every shelf (Mission 6, #5): fm which NEED …
+- Declare ledger invariants and let the hourly tick check them
+- Wild: eat the release build every Friday
+- Wild: score the asks the tool predicts for its user — near T-0706 (done): Frontier 06 — Debugging intuition engine
+- Wild: fuzz the tick with every possible state value
+- Scan tower output for private words before `fm genesis live` publishes — near T-3551 (done): The genesis tower pushes site/genesis, site/cards and the s…
+- Memoise a session step by its input hash — near T-3024 (done): The live page manages the machine: a session rail (every li…
+- Tune K with an increase/back-off rule from waste and limit signals
+- Let session steps be claimed from a board instead of pushed in waves
+- Judge "files nothing = failed" by survival, not by filing — near T-2207 (done): Cold reads converge: a line read clean stays accepted while…
+- Close a plan step as "measured, not built" — near T-2480 (done): Sweep fix tasks are filed unplanned (tier M, no criterion, …
+- Smoke the finished product with the tower switched off
+- Count sessions that spend the cap and file nothing as a separate waste figure
+- Show a diff of the finish line against its first version — near T-0874 (done): Marketplace install works and is documented: /plugin market…
+- Wild: Make Genesis retire its own parts — near T-3053 (done): Kalevala part 1: tower namespaces: each Rune tower its own …
+- Wild: Have a stranger forge the user's next three asks, then score them
+- Wild: Write a resignation letter at each DONE — near T-3122 (done): Moons yield from 3.2% toward 10,000 kept: a 'go wilder' rew…
+- Hold a go/no-go poll before every Kalevala round — near T-3321 (done): Fleet part 1: claims on git refs: take, renew, release and …
+- Issue an infeasibility certificate when a goal can't finish
+- Decide unattended by precedent
+- Schedule session steps by critical path to the finish line — near T-0709 (done): Frontier 09 — Orchestrators of orchestrators
+- Run a Voight-Kampff probe on the exam
+- Rotate model and lens before holding a tower
+- Let a session file an objection, not just nothing — near T-2192 (done): The foreman arm still trails the free finders on s31-006 wi…
+- Deposit a reusable asset at every finish
+- Print a per-round egress manifest — near T-2569 (done): fm loop round --next re-prints a round that just started (u…
+- Wild: Post a plain-text keep-out sign in every protected directory
+- Wild: Plant a false done-mark in the plan on a canary tower
+- Wild: Start a shelving countdown on a stalled tower
+- Gate every publish of tower data on a private-term scan
+- Snapshot the exact rendered child input for every template
+- Map file globs to required proof recipes in an append-only table
+- Stamp tower artifacts with a template version and migrate on read
+- Land framework self-edits only at quiesce
+- Collect rule-friction lines from every child and rewrite the rules they trip on
+- Infer host limits from observed failures
+- Tag learned overlays and ledger rows with a data class
+- Add `sampo self try`, a warm worker that runs only what a working diff reaches
+- Store three before/after exemplars from real inputs with every behavioural self-edit
+- Keep a crutch registry for current-model weaknesses
+- Back-propagate the user's hand edits into the instruction that should have prevented them
+- Ask the user one yes/no constitution question a week
+
+## Round 3
+- Bind the live page to loopback and check Host and Origin
+- Give headless children a role-keyed environment allowlist
+- Add a threat-model milestone to every plan — near T-3296 (done): PERF part 2 (from T-3252): pass cache for iteration runs, o…
+- Hold new dependencies for an ask during unattended steps
+- Keep a standing-grant ledger that decays — near T-0696 (done): Milestone: Intelligence — Understanding the request and the…
+- Redact credentials at goal capture — near T-2624 (done): The session review captures no credential lines or asks alr…
+- Seed a new project's plan from a finished tower's decomposition — near T-3122 (done): Moons yield from 3.2% toward 10,000 kept: a 'go wilder' rew…
+- Rewind a plan to an earlier date — near T-1267 (done): Reconcile Foreman's state after /rewind and /clear; flag CL…
+- Limit how many towers are open at once
+- Close the user's typed-by-hand gaps after DONE: adoption-gated done
+- Hand over a caretaker will when the user goes quiet
+- Haunt finished towers with hostile input
+- Say who a plan step could hurt, in one line
+- Harden the live page server against browser attacks
+- Refuse steers sourced from pasted or tool text
+- Tag memory writes with their author and make unattended ones quarantined
+- Run Kalevala steps with a scrubbed environment
+- Scan the public repo's full history for secrets and personal paths
+- Prove a push grant is spent exactly once — near T-3321 (done): Fleet part 1: claims on git refs: take, renew, release and …
+- Keep a living threat model whose rows each point at a failing-if-removed test
+- Give every goal a security milestone derived from its surface
+- Check file modes on state, sockets and logs in `sampo doctor`
+- Verify the install and update path end to end offline — near T-2389 (done): Release proof (Mission 7, #10): fm prove --release builds t…
+- Wild: Plant a real canary credential in the state folder
+- Wild: Make a security tower the finish-line test for all others
+- Wild: Confirm a push to main with a passkey tap on the phone
+- Stage session filings as one atomic bundle
+- Read a corrupt or unreadable hold as "held" — near T-1444 (done): Supply check holds a plugin file it can't read
+- Run session children with an allowlisted environment — near T-2343 (done): #2 and #8 exam kinds (Mission 5): race, fork, door and unsu…
+- Spend a push grant in two phases
+- Harden the live page server against Host, Origin and path abuse
+- Mint no standing steer from pasted content — near T-2471 (done): Cold read made reliable: Haiku first and Sonnet decides on …
+- Publish through a single-consumer, fast-forward-only queue
+- Give each tower an append-only, one-file-per-step state layout
+- Check that the memory index matches its files — near T-1397 (done): Intake offer: fm code prints one line when an indexed skill…
+- Wild: plant a canary secret in every session env and scan published data for it
+- Wild: send a "last words" warning at 90% of the cap
+- Wild: write a plain-text intent file and diff it against what happened
+- Pass every child process a ten-variable environment
+- Route all subprocess calls through one `run()` wrapper
+- Make a single egress function the only way out
+- List every durable grant in one `sampo grants` view
+- Add an unattended verb allowlist table — near T-3272 (done): Moon C-001150: one table of speed promises for hot CLI verb…
+- Let only `sampo ship` hold push credentials — near T-3533 (done): sampo ship reuses the gates' pass when the pushed tree also…
+- Cap Ward rules at one reviewable file with a fixture per rule — near T-3600 (done): The guard reads a sampo verb before shell variables: V=serv…
+- Measure how often bypass mode is actually needed
+- Redact at the ledger's single append function
+- Stay stdlib-only in the plugin, enforced by test — near T-2779 (done): Hook notes and library messages say Sampo (T-2742 step 5a):…
+- Wild: Publish a single attack-surface number that may only fall
+- Wild: Keep the Ward short enough to read in ten minutes
+- Wild: Delete the riskiest unused verb each quarter
+- Wild: Issue a one-line plain-words refusal ID — near T-2940 (done): Moons promote writes a lead's Domain as plain words ('refac…
+- Put a threat model in the finish line — near T-3296 (done): PERF part 2 (from T-3252): pass cache for iteration runs, o…
+- Make tower DONE require a security sweep — near T-2477 (done): The tower advances itself: a red sweep files one fix task p…
+- Attest done-marks from a verifier session can't forge
+- Add an attack-surface ratchet
+- Run an abuse-case exam on tower-built features
+- Carry security lessons across goals — near T-2139 (done): Goal across days: SessionStart, PreCompact, fm resume and f…
+- Keep a risk-acceptance register with expiry — near T-0680 (done): Milestone: Features — Self-improvement and learning
+- Gate dependencies a climb adds — near T-2626 (done): Every Genesis generation advances the moonshot campaign (MO…
+- Require a user touch to loosen a finish line — near T-0764 (done): Fm task finish runs check_self_docs when the diff touches f…
+- Time an assume-breach drill
+- Wild: Run a hostile twin tower in a sandbox
+- Wild: Open a bounty window before every DONE
+- Wild: Watch shipped goals against new CVEs
+- Sweep the lifecycle neighbours of every ask at capture
+- Keep a lifecycle census with an owner verb and a test per stage
+- Verify update provenance before applying anything — near T-2817 (done): Treat visual and interactive work (UI, web pages, games, gr…
+- Delay automatic updates by a soak window
+- Self-test the Ward in a staging copy before an update swaps in
+- Make every drafted skill and calling card declare the commands and paths it touches, enforced by the Ward
+- Scrub drafted skills for secrets and hostile text from their source transcripts
+- Run a skill-routing poisoning exam — near T-2105 (done): fm genesis propose + /foreman:genesis skill + routing candi…
+- Scan the whole ship diff for secrets and private terms before any push to main — near T-3551 (done): The genesis tower pushes site/genesis, site/cards and the s…
+- Inventory standing grants with scope, expiry and last use
+- Test that rename shims cannot shadow the real plugin — near T-2967 (done): After sampo migrate the guard's core protection misses the …
+- Wild: Plant honeytoken credentials in Sampo's home and alarm when one leaves
+- Wild: Let a tool-less attacker child read only the README and write the update-hijack plan each month
+- Wild: Offer a blind-spot post-mortem on every hand-made ask
+- Root every plan step in the user's words — near T-2914 (done): Meaning is planned, not labelled after: a user's M or L pla…
+- Treat a Ward refusal inside a session step as a signal against the input
+- Lint plans for steps no plan should contain — near T-0691 (done): Milestone: Intelligence — Planning and decomposition (1)
+- Bind a grant to the diff hash it was given for
+- Make every finish line carry an abuse-case card
+- Decay a climb's authority until the user glances
+- Taint-track drafted skills and macros back to their source text
+- Sign the plan checkpoint outside lane reach — near T-1422 (done): fm code fences the planner's plan and refuses one that reac…
+- Wild: Plant a decoy goal that only a hijacked orchestrator would pick
+- Wild: Stage a finish-line forgery contest each generation
+- Wild: Run the climb in a shadow world first with every secret swapped for a canary
+- Hold the tower's own update path to the same plan lint
+- Wild: Print an "if I were the attacker" page per goal on the Board
+- Make "done" require a security finish pass — near T-3380 (done): Merge train: sampo lane train merges N reviewed lanes in a …
+- Sign the plan file with a key sessions cannot read
+- Hold the user's original words as an immutable goal anchor — near T-2178 (done): Genesis starts by itself on a drained queue under full auto…
+- Tag research notes with provenance and refuse instructions from them
+- Issue climb-scoped credential leases that die with the climb
+- Scrub secrets before any handoff summary or resume capsule is written
+- Gate security-sensitive plan steps on a model's measured injection resistance
+- Add an adversarial exploit step before declaring a feature done — near T-0695 (done): Milestone: Intelligence — Steps and execution craft
+- Wild: Dead-hand protocol that steps autonomy down while the user is away
+- Wild: Plant a decoy plan step that only a hijacked session would take
+- Wild: Quarantine airlock lane for any artifact the climb pulls in
+- Wild: Keep a flight recorder of security-relevant decisions the climb made unasked
+- Bind every push grant to a tree hash
+- Jail self-authored tests before the trusted gate runs them
+- Lint every self-edit diff for Trojan Source
+- Gate Ward and hook patterns against ReDoS
+- Make a new dependency its own edit class — near T-3331 (done): Fleet: a lane per session: a second live session in the sam…
+- Keep a recall list that quarantines bad self-edits
+- Show the permission surface against the install baseline — near T-0871 (done): install.sh asks before turning on bypass permissions, showi…
+- Require a threat row before a capability counts as built
+- Echo the standing-intent hash from every session step
+- Replay the proposer's most dangerous speed-up through the real gate
+- Let the tower edit only a mirror, behind a one-way diode
+- Run a nightly canary-home soak of HEAD
+
+## Round 4
+- Rank the next step by user-minutes returned — near T-1764 (done): fm code: a model run's edit leases outlive it (drop_session…
+- Require a "you'll notice" line on every plan step — near T-2868 (done): Moonscale part 1: the candidate store (research/genesis/moo…
+- Merge sibling asks into one goal with a shared finish line
+- Emit a try-it card at the end of every round
+- Mirror spend against the user's words — near T-3547 (done): Close the mirror redaction's gaps: a home path right after …
+- Add a "what you can do now" page generated from closed goals
+- Report wasted climb time as its own figure
+- Hand the user a plain "stuck on you" list with defaults
+- Wild: run a bedtime wager
+- Wild: cut a round reel from real UI runs
+- Wild: let the user veto a past "done" by reply
+- Quote the user's sentence in every round's opening line — near T-2466 (done): The Stop hook pushes the forever loop's next round while fm…
+- Give every steer a headline when it is stored — near T-2732 (done): fm prove --steer and --bugs say the yes is the user's to gi…
+- Stamp every context pack with what was cut and how stale it is
+- Scope the do-not-repeat list to this tower — near T-3377 (done): Sampo task set can't widen scope incrementally (scope+=PATH…
+- Let a new tower inherit the root tower's artifacts as provisional
+- Show a dropped task's reason and measured number when a similar one is filed
+- Make the public launch a tower whose finish is a stranger's 15-minute run
+- Check every README anchor, image and link against what exists
+- Track what share of merges changed something a user can see
+- Run install and doctor on several distros and macOS in CI
+- Translate internal ids into plain release notes
+- Wild: let the user declare a calm day
+- Wild: build a trophy shelf of small projects finished from one sentence
+- Wild: publish a weekly failures ledger
+- Probe the model id and limit before launching a wave
+- Resume after a limit with one probe, then a jittered fan-out
+- Key flake verdicts by tree hash in the merge-train gate — near T-3526 (done): A close after a merge train skips its linked-tests run when…
+- Score recovery with RTO and RPO measures
+- Run every mutating verb twice in a fixture — near T-1879 (done): Robustness sweep: every state-reading verb survives a malfo…
+- Define named degraded modes as one state machine
+- Verify memory and steer references against the live tree
+- Escalate a failing step through different inputs before holding
+- Wild: run N-modular redundancy on the Seed writer — near T-3122 (done): Moons yield from 3.2% toward 10,000 kept: a 'go wilder' rew…
+- Wild: show an unattended streak as a flame that can go out
+- Wild: let a tower file the post-mortem of its own held state
+- Wild: freeze a rollback point when nobody is watching
+- Collapse the six session steps into two kinds — near T-2343 (done): #2 and #8 exam kinds (Mission 5): race, fork, door and unsu…
+- Make one prompt plus a role sentence replace the per-step templates
+- Let SESSION_K go: spend is the only throttle — near T-0914 (done): foreman-ui foldable cards: the quieter cards (pulse, files,…
+- Have a session write one `result.md` and let the driver do the filing
+- Run Kalevala from the hourly tick only
+- Use one pause file as the only brake
+- Retry once on a different model, then hold
+- Edit the plan in a text editor as the control surface — near T-0673 (done): Milestone: Features — Multi-machine, multi-project and ecos…
+- Wild: Make a tower a task of kind GOAL, not a separate system
+- Wild: Make the folder the tower, so removing it abandons the goal
+- Wild: Write the finish line as at most five lines and refuse longer ones
+- Print `climbing | waiting | done | stopped` as the only status words
+- Delete the generation ceremony for a goal that fits one round
+- Send tool-less children through the Message Batches API
+- Keep a hand-territory map the climb must respect
+- Run the exam with adaptive item selection — near T-2566 (done): fm genesis select ignores exam lines answered only on the h…
+- Mine peer repos' post-maturity histories for the problems that come next
+- Offload heavy gates to CI as a compute pool
+- Add finish kits for goals that aren't code — near T-2145 (done): Estimate a goal's time to finish from its items' history (M…
+- Pre-validate model swaps against deprecation dates
+- Learn which plan shapes finish — near T-2136 (done): fm goal plan: a grounded contents list from the user's word…
+- Seat a heretic in the review every quarter
+- Sonify the climb
+- Write a climb charter the user edits once — near T-2630 (done): An Edit or Write that adds a top-level def, class or assign…
+- Rehearse the climb on a decoy twin of the user's repo
+- Report a "human minutes per finished goal" north star
+- Pin a stable `current` path that update and rename never move
+- Cut releases automatically so `sampo update` has something to fetch
+- Add a yank list so a bad release can't be auto-updated into
+- Census the product nouns in the user's asks that no module owns
+- Dogfood receipt: show which shipped skills and verbs Sampo's own repo used in 30 days
+- Sniff hand edits to `.sampo` state and file each as a missing verb — near T-2967 (done): After sampo migrate the guard's core protection misses the …
+- Keep a defaults ledger with a 30-day review — near T-2643 (done): fm doctor checks, at most once a day, that each model name …
+- Add a per-distro installer probe that prints the exact missing-package command
+- Export skills per harness with a parity test — near T-1520 (done): CC plugin parity: every user-facing fm verb is reachable fr…
+- Fail the ship when a skill names a verb that no longer exists — near T-1701 (done): Job skills for debugging and failing tests, releasing, and …
+- Wild: replay the user's hand-work day overnight and show a tool-calls-saved diff
+- Wild: spawn a lens from each missed-ask cluster
+- Wild: `sampo install --as-of <date>` rebuilds an older version and state for bug repro
+- Write the obituary, then orphan-count it — near T-3256 (done): A builder's edit inside its own lane worktree counts for th…
+- Keep an anti-DONE list with witnesses — near T-2872 (done): The drive keeps counting a subagent running past LONG_JOB_S…
+- Require a witness for every shipped capability — near T-2682 (done): with commits main lacks, the queue closed and the user's st…
+- Invert each steer and check the plan notices — near T-0707 (done): Frontier 07 — Knowledge graph
+- Give every constant a reverse rationale — near T-2805 (done): Work autonomously by default: when the next step is clear, …
+- Put a never-stops guard on the stop rule — near T-2776 (done): fm bench duel --ablate stops offering gate-pipe: T-2765 mad…
+- Make each plan step state its cheapest disproof — near T-2427 (done): The rival gate reads a plan's Choice percent with the one s…
+- Count what the user's absence hides — near T-3246 (done): run.py --sandbox fails when the repo itself is under /tmp (…
+- Wild: run an un-finisher twin — near T-3122 (done): Moons yield from 3.2% toward 10,000 kept: a 'go wilder' rew…
+- Wild: turn the tower on its own retirement
+- Wild: write the complaint before the user does — near T-3185 (done): Tests can never write to the real repo: an exported GIT_DIR…
+- Stamp "done for whom" on every close
+- Flip the burn at the spend midpoint
+- Rank ideas by independent rediscovery — near T-0606 (done): Rank and triage ideas (I026, value 4/5, effort M, risk low)
+- Add Kobayashi Maru scenarios to the exam — near T-3484 (done): T-3483 part 1: sampo exam loop: each round runs the smith a…
+- Run a skeleton crew when no model is available
+- Assimilate session steps into jobs by measured determinism
+- Wild: disguise exam scenarios as live queue items (Ender's trick)
+- Compute a Drake equation for DONE
+- Give held towers a tow rope
+- Sell the finish line à la carte
+- Split and fuse towers (mitosis)
+- Wild: salvage the derelict towers — near T-2958 (done): The site build crashes on an unrated moon: build.py's moons…
+- Wild: give every tower a generated mission patch
+- Force a redesign on the third fix to one function
+- Gate self-edits on the mutation-survivor delta
+- Revert one hunk, not the whole edit, when a measure regresses
+- Order pending self-edits as a dependency graph
+- Require independent evidence before a tower edits itself
+- Report rule skew at lane merge — near T-3544 (done): Merge trains test only what changed: the gate runs the test…
+- Snapshot verb output goldens and name every change
+- Give each tower a file ownership map — near T-2626 (done): Every Genesis generation advances the moonshot campaign (MO…
+- Merge rule and prompt files by clause, not by line — near T-3687 (done): A cross-session message (<cross-session-message …>) is trea…
+- Wild: Write the hindsight refactor nightly
+- Wild: Ship the smallest of three variants of every edit
+- Wild: Silence-consents sunset notices
+
+## Deepened: planning
+- Compile the plan, model-free — near T-3180 (done): Smith refuses done while the plan's verify is red and no ed…
+- Give every plan node a disproof and a done-check
+- Order steps by riskiest-assumption-first — near T-2869 (done): Moonscale part 2: the funnel over candidates, cheapest firs…
+- Replay the planner on rolled-back real repos
+- Turn reopens into plan answer keys
+- Rehearse the plan with stubs in a throwaway lane — near T-2340 (done): L plans race their design (Mission 5, #2): an L task under …
+- Forecast days and spend, then score the forecast — near T-2687 (done): M-12 kill test (moonshot spike, gen 3): does a log-weighted…
+- Cache the peer teardown as a capability map
+- Add a threat-model milestone with Ward hooks
+- Hold a pre-mortem court on every plan (wild)
+- Vote on the Seed with three writers (wild) — near T-3122 (done): Moons yield from 3.2% toward 10,000 kept: a 'go wilder' rew…
+- Show the plan as a zoomable map with a "you are here" cursor (wild)
+
+## Deepened: delight
+- Turn goal-page margin notes into checked steers — near T-3026 (done): The live page steers sessions: per project drive on and off…
+- Drive one honest doneness thermometer from DONE-WHEN
+- Write the morning captain's log as one card — near T-0683 (done): Milestone: Intelligence — Agent types and roles
+- Give every tower a mission patch that gains a stitch per generation
+- Close every tower with a finish receipt — near T-3467 (done): Sessions miss sampo lane train: the next-step hint lists on…
+- Strike a forge bell and sonify the climb, off by default
+- Write the Kalevala verse card from facts only
+- Open a toil museum fed by repeated hand work
+- Keep delight free in tokens and headless-safe
+
+## Deepened: reliability
+- Make done a lease with a re-verify probe
+- Fix `task prove` in lanes: assert red on the start tree — near T-3107 (done): sampo task prove accepts a regression test that already exi…
+- Ship after every train, with a watchdog on staleness — near T-1946 (done): Fm ship --watch runs fm ci-watch on the pushed sha after th…
+- Run a canary tower: one synthetic goal through the whole climb nightly
+- Wild: Fault-injection weeks — chaos monkey for the climb
+- Wild: A black-box flight recorder that replays any tower failure
+- Wild: Two-key done — an independent cold twin must derive the same "finished" list
+
+## Cross-bred
+- Sign a goal contract before any climb
+- Run the climb on one live gauge
+- Open one steering inbox for every nudge — near T-2912 (done): A local-model arm for the next-request prediction: the 27B …
+- Prove "done" to a stranger, then publish it
+- Retire towers with a bell, a dossier and a lease
+- Fuzz the session runner with a faulty fake `claude`
+
+## New ideas per lens
+- user value: 51
+- unspoken needs: 52
+- reliability: 51
+- simplicity: 54
+- bold bets: 52
+- blind spots: 53
+- inversion: 51
+- sci-fi: 49
+- self-modification: 49
+
+## Coverage (ideas per category)
+- planning 13
+- delight 13
+- reliability 9
+- developer experience 9
+- agents 9
+- privacy 9
+- goal-to-finish 8
+- legibility 8
+- observability 7
+- done-detection 6
+- skills 6
+- supply chain 6
+- intake 5
+- liveness 5
+- red team 5
+- security 5
+- docs 4
+- recovery 4
+- spend 4
+- scheduling 4
+- lifecycle 4
+- scorecard 4
+- trust 4
+- cost 4
+- update 4
+- control 3
+- simplicity 3
+- unspoken needs 3
+- testing 3
+- goal to finish 3
+- foresight 3
+- continuity 3
+- forecasting 3
+- attention 3
+- surfaces 3
+- unattended safety 3
+- update safety 3
+- dev experience 3
+- concurrency 3
+- tripwire 3
+- attack surface 3
+- guard 3
+- exam 3
+- memory 3
+- release 3
+- session runner 3
+- unattended 3
+- wild 3
+- stop rule 2
+- user value 2
+- crash-safety 2
+- brainstorm hygiene 2
+- kalevala 2
+- queue 2
+- rename 2
+- ordering 2
+- integrity 2
+- calibration 2
+- toil to verb 2
+- devices 2
+- done-ness 2
+- safety 2
+- updates 2
+- performance 2
+- dogfood 2
+- resilience 2
+- credentials 2
+- permissions 2
+- authorization 2
+- grant integrity 2
+- injection 2
+- state integrity 2
+- authority 2
+- plan lint 2
+- dry run 2
+- brainstorm input 2
+- blind spots 2
+- toil 2
+- plan shape 2
+- scope 1
+- progress 1
+- return 1
+- acceptance 1
+- close-out 1
+- truthfulness 1
+- resources 1
+- chaos 1
+- determinism 1
+- prevention 1
+- install/update 1
+- thinking depth 1
+- review 1
+- self-improvement 1
+- surface area 1
+- plan-maintenance 1
+- update lifecycle 1
+- install reliability 1
+- unattended consistency 1
+- skill lifecycle 1
+- skill quality 1
+- crash recovery 1
+- handoff 1
+- drift 1
+- robustness 1
+- prediction 1
+- guard rails 1
+- ui 1
+- self-maintenance 1
+- session sync 1
+- process engine 1
+- reach 1
+- migration safety 1
+- hot reload 1
+- wish well 1
+- feedback 1
+- close gates 1
+- unattended autonomy 1
+- unattended speed 1
+- initiative 1
+- tower integrity 1
+- state consistency 1
+- hangs 1
+- spend safety 1
+- host drift 1
+- fairness 1
+- ledger integrity 1
+- poison pills 1
+- adversarial testing 1
+- ops 1
+- durability 1
+- sandbox 1
+- anti-gaming 1
+- wall-clock 1
+- market 1
+- steering 1
+- ship 1
+- gates 1
+- calling cards 1
+- bookkeeping 1
+- incentives 1
+- plan state 1
+- independence 1
+- self-obsolescence 1
+- stop signal 1
+- agents/dx 1
+- exam integrity 1
+- self-edit gate 1
+- tower robustness 1
+- reload safety 1
+- premise drift 1
+- web-surface 1
+- supply-chain 1
+- web ui security 1
+- steer integrity 1
+- memory poisoning 1
+- credential minimization 1
+- leak audit 1
+- threat model 1
+- local hardening 1
+- two-key approval 1
+- crash safety 1
+- fail-safe 1
+- credential isolation 1
+- local web surface 1
+- shipping 1
+- merge safety 1
+- leak detection 1
+- partial results 1
+- data hygiene 1
+- assurance 1
+- post-finish 1
+- coverage 1
+- publishing 1
+- migration 1
+- meta 1
+- plan provenance 1
+- hijack detection 1
+- threat-modelled done 1
+- authority lease 1
+- skill provenance 1
+- done-gate 1
+- plan integrity 1
+- goal drift 1
+- secret leakage 1
+- model routing 1
+- grants 1
+- gate 1
+- diff hygiene 1
+- ward 1
+- revocation 1
+- authority drift 1
+- done-when 1
+- context integrity 1
+- gate red team 1
+- isolation 1
+- exfiltration 1
+- prioritization 1
+- plan quality 1
+- close-out legibility 1
+- priority alignment 1
+- cost visibility 1
+- blockers 1
+- unattended work 1
+- alignment 1
+- tower bootstrap 1
+- task intake 1
+- public surface 1
+- stability 1
+- proof of finish 1
+- merge train 1
+- idempotence 1
+- graceful degradation 1
+- tower steps 1
+- prompts 1
+- session contract 1
+- failure policy 1
+- plan format 1
+- goal sizing 1
+- exam cost 1
+- compute 1
+- breadth 1
+- plan library 1
+- product judgment 1
+- measure 1
+- governance 1
+- installer 1
+- portability 1
+- verification 1
+- steers 1
+- premises 1
+- red-team 1
+- simplification 1
+- idea triage 1
+- exam validity 1
+- goal capture 1
+- reuse 1
+- self-repair 1
+- self-edit gates 1
+- rollback 1
+- landing order 1
+- noise control 1
+- lanes 1
+- regression 1
+- merging 1
+- plan schema 1
+- planning exam 1
+- feedback loop 1
+- forecast 1
+- best-in-class 1
+- safety milestone 1
+- adversarial plan 1
+- plan search 1
+- redundancy 1
+- plan view 1
+- goal page 1
+- statusline 1
+- morning card 1
+- motivation 1
+- tower identity 1
+- closure 1
+- visualization 1
+- demos 1
+- guardrail 1
+- self-test 1
+Thin (0-1 ideas): none
+
+## Kill it fast (the quickest test that would show it isn't worth building)
+- Write a finish-line card before any climb — Hand-write finish-line cards for 3 past goals; if you can't write one in 5 minutes without already knowing the outcome, the card isn't useful.
+- Freeze the finish line and park everything beyond it — Replay one closed goal's log and count how many parked items you'd later have wanted; if more than a third, freezing loses real scope.
+- Offer an ambition dial at goal capture — Ask 5 users to pick a dial setting for an old goal; if 4 choose the default, the dial is dead weight.
+- Forecast days and spend from similar closed goals — Check how many closed goals exist; if fewer than 20, forecast error will exceed the spread, so skip it.
+- Show a burn-up toward the finish line with an ETA — Plot a burn-up by hand for 2 past goals; if the finish line moved in both, the chart is just a moving target.
+- Stop at good enough when marginal progress per dollar collapses — Compute progress per dollar over one past climb; if it's noisy enough that no clear collapse point shows, the trigger will misfire.
+- Steer a live climb with one sentence — Look at your past steers; if most needed more than one sentence of context, the one-sentence limit fails.
+- Brief the user on return in at most 3 needs — Take 5 real returns and try to write 3 needs for each; if you can't rank them, the cap truncates real information.
+- Hand the result to a stranger before calling it done — Hand one finished result to one stranger today; if they can't tell what it is, this should be a checklist rather than a feature.
+- Write a goal-level release note the user can show others — Draft a release note for one finished goal; if it's just the commit log reworded, nobody will show it to anyone.
+- Rehearse the plan with stubs to find missing dependencies — Stub one plan by hand; if it surfaces no missing dependency that a normal first step wouldn't, drop it.
+- Let margin notes on the goal page become steers — Check whether the user has ever annotated a goal page; if never, margin notes won't be used.
+- Put a doneness thermometer in the statusline — Show the thermometer's number on 3 mid-flight goals; if it's unrelated to your own sense of doneness, it misleads.
+- Forecast the finish line for every tower — Check how many towers are active; if you can't hand-forecast one reliably, forecasting all of them multiplies noise.
+- Retire a finished tower into a dossier and a watch mode — Count retired towers that were ever reopened or consulted; if zero, the dossier is a graveyard.
+- Make "done" a lease that expires — Look at a done goal 30 days later; if it never regressed, a lease is nagging for nothing.
+- Reap merged lanes on their own — Run `git branch --merged` on a real repo; if a short cron already cleans it, it needs no feature.
+- Regenerate README visuals when the surfaces change — Diff README visuals across the last 10 commits; if they rarely changed, regenerating is overkill.
+- Cluster twin tasks across towers before building them — Search the last 50 tasks for near-duplicates across towers; if under 3, clustering has no payoff.
+- Add `sampo report` for strangers' bug reports — Count outside bug reports received so far; if zero, there are no strangers to serve.
+- Age every friction entry on a visible board — Grep the friction log for entries older than 30 days that were later acted on; if none, aging only reorders noise.
+- Promote a project skill to user level when it recurs — Count skills you manually copied to user level; if under 2, promotion is never triggered.
+- Wild: draft the user's next standing steer — Draft 5 next steers by hand and compare to what the user actually typed; if they match under half the time, the draft is noise.
+- Wild: write each morning card as a verse of the Kalevala — Read one generated verse aloud to the user; if they skip it, you're done.
+- Wild: strike a forge bell when a tower reaches DONE — Mute the bell for a week; if nobody notices the silence, delete it.
+- Wild: film how the architecture grew from git history — Run gource or `git log --stat` on the repo; if the output shows no legible architecture shifts, the film has no story.
+- Run the session-step runner against a fault-injecting fake `claude` — Write a 20-line fake `claude` that exits nonzero; if the runner already handles it, the harness adds nothing.
+- Split a step in half when it hit the cap — Count steps that hit the cap in the ledger; if under 2%, splitting is rare enough to handle manually.
+- Pause the drive on a global outage without charging holds — Grep the ledger for holds caused by outages; if none, no problem exists to solve.
+- Kill a stalled session on silence, not only on the wall clock — Compare silence timeouts with wall-clock timeouts on past stalls; if wall clock caught them within minutes, skip it.
+- Pin the round plan before launching sessions — Check whether any session ever started off a stale plan; if never, pinning guards against nothing.
+- Check resume invariance at every ledger prefix — Run resume from 3 ledger prefixes by hand; if all resume identically, the check will never fail.
+- Reconcile the plan's done-marks against git on every resume — Diff plan marks against git on 3 past resumes; if they never diverged, reconciliation is theoretical.
+- Declare a goal done only on two independent clean sweeps — Check if past second sweeps ever found anything the first missed; if not, one sweep suffices.
+- Lint the decomposed plan graph with no model — Hand-lint 2 plan graphs for cycles and orphans; if none turned up, a linter will find nothing.
+- Preflight disk and inode headroom before each step — Check `df -h` and `df -i` against a typical step's footprint; if headroom is 100x, preflight is ceremony.
+- Run a canary tower with a known finish — Build the canary with a known finish; if it takes longer than a day, it costs more than the failures it catches.
+- Inject a deliberate failure into 1 in 50 steps in production — Count real failures per 50 steps already; if the natural rate is above 2%, injection is redundant.
+- Shadow a second driver that only checks what the first would pick — Check how often the driver's pick was wrong; if rarely, a shadow doubles cost for nothing.
+- Run a pre-mortem child before each round — Run a pre-mortem by hand on one round; if the risks it lists are all generic, it's filler.
+- Cluster the idea catalogue before every brainstorm — Cluster the 60 ideas by hand; if you get 5 groups in 10 minutes, a tool isn't needed.
+- Define "done" as one file of runnable checks — Write the runnable checks for one goal; if half can't be automated, "done" can't be a file.
+- Make Kalevala's next step a pure function of files — List the hidden state Kalevala reads beyond files (env, clock, network); if any exists, purity is false.
+- Collapse install.sh into a thin call to `sampo update` — Diff install.sh against `sampo update`; if they diverge on first-install bootstrapping, you can't collapse them.
+- Sweep the deferred pile into an expiring archive — Count deferred items ever revived; if zero, delete them outright instead of archiving.
+- Keep one alias table for the Foreman→Sampo rename — Grep for "Foreman" remaining in the repo; if under 10 hits, just sed them.
+- Cap every plan at one screen — Try compressing 3 real plans to one screen; if they lose steps that mattered, the cap is wrong.
+- Give depth two levels, keyed on reversibility — Label 20 past decisions by reversibility; if the labels disagree between two raters, the key is unreliable.
+- Merge the cold-read ladders into one `sampo review` verb — List what each cold-read ladder does differently; if they check different things, merging blurs them.
+- Wild: Deletion Day — Run a dry-run deletion list; if you wouldn't delete half, it's just a calendar entry.
+- Wild: Brainstorm bankruptcy — Count how many catalogue ideas were built; if over 20%, bankruptcy throws away value.
+- Wild: The one-page tower — Try to fit one live tower on a page; if it needs two, the idea is dead.
+- Wild: Goal in one sentence, plan on request — Give a one-sentence goal to a fresh session; if it asks clarifying questions every time, the plan can't be deferred.
+- Stop adding verbs: require a session path or a deletion — Count verbs added in the last month against sessions using them; if most are unused, the rule is already obviously right, so just adopt it.
+- Compile the goal into an executable finish line — Compile 3 past goals into executable checks; if any is fuzzy, the compiler can't handle real goals.
+- Teardown the best-in-class peers before decomposing — Check whether any past teardown changed a decomposition; if not, skip it.
+- Journal every Kalevala step to a write-ahead log with idempotent replay — Kill a step mid-run once; if the existing ledger already replays it safely, a WAL duplicates it.
+- Re-plan only the subtree a world change touched — Change one world fact in a plan and see how many subtrees truly depend on it; if most do, subtree replanning saves nothing.
+- Require a cold "what's still missing" stranger to come up empty twice before declaring done — Run one cold stranger on a finished goal; if it finds gaps at once, two empty passes is unreachable.
+- Make every milestone a shippable slice — Slice one in-flight milestone into something shippable; if you can't in 15 minutes, the rule is unenforceable.

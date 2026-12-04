@@ -8,8 +8,10 @@ scope: []
 depends_on: []
 source: steer
 created: 2026-11-05T03:06:07Z
-updated: 2026-11-05T05:59:17Z
+updated: 2026-12-03T12:47:07Z
 steer_method_rate: 0.218
+review_freed: 2026-11-22T14:49:51Z
+batched_in: T-6608
 ---
 # Design works at scale: thousands of genuinely good SVG drawings and designs across many types, each rendered, checked, revised and ranked, with the user's picks setting the bar
 ## Raw request
@@ -44,6 +46,9 @@ The user (2026-11-05): 'how can we make it so svg drawings and actual design and
 - 2026-11-05T03:07:10Z set approved=True
 - 2026-11-05T03:08:31Z blocked: umbrella: parts T-3106, T-3110 to T-3112 wait for builder slots
 - 2026-11-05T05:59:17Z steer: user 2026-11-05: 'I want opus to design the svg/art walk through cards and such, as it is the best model for UI and stuff, and you can use haiku for moon ideas and cards and whatever if the locals aren't cutting it' -> the design-works writer (drafts, revisions, pairwise rank) is Opus; local models join a type only after their measured lift clears the bar
+- 2026-11-22T14:50:06Z unblocked: blocked review: capacity is never a block (the reason read as capacity only, 100%)
+- 2026-11-26T01:49:31Z batched into T-6608
+- 2026-12-03T12:47:07Z blocked: L task: lane brief refuses L tiers until T-10304 (lane brief takes an L task) lands; it is accepted and in the priority landing wave; unblock and brief it to a Sonnet builder then
 ## Follow-ups captured
 ## Build vs reuse
 Reuses the site's headless chrome shot tools (shot.sh, realshot.py's chrome shell) for renders, the card store's admit-and-dedupe pattern, the moons funnel's cheap-first stages and families for dedupe, the design tokens and directions skill for styles, Rune's pairwise bench pattern for ranking, and the live and site pages for the gallery; new: a works store, the gates per type and the critique loop.

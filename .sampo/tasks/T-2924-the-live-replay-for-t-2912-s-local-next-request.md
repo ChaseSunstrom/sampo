@@ -8,7 +8,8 @@ scope: []
 depends_on: []
 source: discovered
 created: 2026-11-04T07:46:22Z
-updated: 2026-11-04T07:46:22Z
+updated: 2026-11-26T01:49:24Z
+batched_in: T-6597
 ---
 # The live replay for T-2912's local next-request arm: louhi.replay_forecast(p,…
 ## Raw request
@@ -26,4 +27,5 @@ updated: 2026-11-04T07:46:22Z
 ## Verification evidence
 ## Log
 - 2026-11-04T07:46:22Z created
+- 2026-11-26T01:49:24Z batched into T-6597
 ## Follow-ups captured

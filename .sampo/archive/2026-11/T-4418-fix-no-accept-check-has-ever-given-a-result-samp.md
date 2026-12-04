@@ -1,0 +1,100 @@
+---
+id: T-4418
+type: FIX
+tier: S
+status: done
+priority: normal
+scope: []
+depends_on: []
+source: discovered
+created: 2026-11-11T23:00:58Z
+updated: 2026-11-12T00:57:58Z
+base: 6cf42dcb0c2bac12afb3d4f837ae465954b8380b
+base_tree: 434511d1dd7947d48f5ed9dc466196275e298f4f
+predict_minutes: 20
+predict_attempts: 1
+plan0_at: 2026-11-11T23:02:12Z
+plan0_scope: []
+check_state: running
+check_tip: 01d77d09b6d01406c5d37a739f046d436099b965
+check_pid: 1371830
+check_ticks: 21945053
+check_tries: 1
+check_log: ~/.claude/foreman/state/projects/foreman-4a056f/check/T-4418.log
+inferred_deps: [T-4286]
+inferred_why: T-4286: named in its request
+group: accept check starvation and stopping
+lane_stop: merged 2026-11-12T00:47:40Z
+verified: strong
+lane_verified: 7d9cb76900f22a56d7a84b12aa232bedd27165b0
+---
+# FIX: no accept check has ever given a result: sampo check --json prints its result over…
+## Raw request
+> FIX: no accept check has ever given a result: sampo check --json prints its result over 17 lines and train._result_of reads one line, so every check since T-4286 landed (10 of 10 on 2026-11-11) ended 'cut off 2x at its deadline' after running its suite twice; and the check picks its tests from the lane's active task, so for a lane whose task is not focused there it runs only the four held classes
+## Interpretation
+## Assumptions (confidence)
+## Acceptance criteria
+- [x] the accept check reads the result sampo check --json really prints (an object over many lines, after any other output): green queues the lane, red names its classes, and the stand-in checks of the tests print it that way — verify with `python3 plugin/tests/run.py test_accept_check test_accept_harness -k result`
+- [x] sampo check --affected --hold --evidence ID picks its tests from the named task's own changes whether or not that task is the lane's active one — verify with `python3 plugin/tests/run.py test_accept_check -k named_task`
+- [x] the accept suites stay green — verify with `python3 plugin/tests/run.py test_accept_check test_accept_harness`
+## Non-goals
+## Approach (options → choice → why)
+## Risks and rollback
+## Execution prompt
+## Steps
+1. [x] red tests: the stand-in check prints its JSON as cli.out does (indent 2) and one with text after it; affected() under --hold for a lane whose task is not the active one lists the lane's changed files
+2. [x] train._result_of decodes the last JSON object in the output wherever its lines break; cli._check_affected hands affected() the task --evidence names when --hold is given
+## Resume here
+## Docs impact
+none
+## Verification evidence
+- (step 1) `python3 plugin/tests/run.py test_accept_check -k result -k named_task` → exit 0 · Ran 7 tests in 88.0s (3 jobs, 16 at a time; slowest: Result 1s, NamedTask 1s, CutOff 0s; cpu 2.3 s; waited 102 s for a slot) / OK [ran] [tree 1f33c6115138] [world c30dcdb9a4] (2026-11-11T23:14:04Z)
+- (step 2) `python3 plugin/tests/run.py test_accept_check -k result -k named_task` → exit 0 · Ran 7 tests in 14.6s (3 jobs, 16 at a time; slowest: Result 1s, NamedTask 1s, CutOff 0s; cpu 2.2 s; waited 28 s for a slot) / OK [ran] [tree 1f33c6115138] [world c30dcdb9a4] (2026-11-11T23:14:20Z)
+- (ac 1) `python3 plugin/tests/run.py test_accept_check test_accept_harness -k result` → exit 0 · Ran 8 tests in 10.3s (3 jobs, 16 at a time; slowest: Result 1s, NoResult 1s, CutOff 0s; cpu 2.2 s; waited 21 s for a slot) / OK [ran] [tree 1f33c6115138] [world c30dcdb9a4] (2026-11-11T23:14:31Z)
+- (ac 2) `python3 plugin/tests/run.py test_accept_check -k named_task` → exit 0 · Ran 1 tests in 1.5s (1 jobs, 16 at a time; slowest: NamedTask 1s; cpu 1.1 s) / OK [ran] [tree 1f33c6115138] [world c30dcdb9a4] (2026-11-11T23:14:33Z)
+- (ac 3) `python3 plugin/tests/run.py test_accept_check test_accept_harness` → exit 0 · Ran 3 tests in 6.2s (1 jobs, 16 at a time; slowest: Starts 1s; cpu 5.3 s); 52 more green in the cache / OK [ran] [tree 1f33c6115138] [world c30dcdb9a4] (2026-11-11T23:14:39Z)
+- `python3 plugin/tests/run.py test_accept_check -k result -k named_task` → ✗ exit 1 · Ran 7 tests in 40.4s (3 jobs, 16 at a time; slowest: Result 1s, NamedTask 0s, CutOff 0s; cpu 5.0 s; waited 62 s for a slot) / FAILED (2 classes: test_accept_check.NamedTask, test_accept_check.Result) (start tree + this task's tests) [ran] [tree 1f33c6115138] [world c30dcdb9a4] (2026-11-11T23:17:29Z)
+- `python3 plugin/tests/run.py test_accept_check -k result -k named_task` → exit 0 · Ran 7 tests in 127.4s (3 jobs, 16 at a time; slowest: Result 1s, NamedTask 1s, CutOff 0s; cpu 2.4 s; waited 151 s for a slot) / OK [ran] [tree 1f33c6115138] [world c30dcdb9a4] (2026-11-11T23:17:29Z)
+- `sampo check --affected (affected tests only): python3 plugin/tests/run.py test_accept_check test_accept_harness test_affected_hubs test_affected_rules test_affected_symbols test_ambient test_audit test_audit_run test_autonomy_user test_backlog test_bash_touch test_batch_edit test_bench test_bench_family test_bench_hooks test_bench_under test_big_plan test_big_tiers test_board test_board_export test_board_hooks test_board_posture test_board_surfaces test_board_verbs test_bookkeeping test_budget test_builder test_builder_mark test_bus test_check_paths test_claims test_clean_helpers test_cli test_cli_ergonomics test_cli_speed test_clock_windows test_close_affected test_close_gates test_cockpit test_code test_code_bench test_code_bytecode test_code_close_scaffold test_code_envelope test_code_fakes test_code_loop_break test_code_planner test_code_reason test_code_restart test_code_truncation test_code_tui test_code_worker test_code_write_hygiene test_cognition test_concerns test_concerns_order test_conflict_history test_contract test_core test_cost test_cost_forecast test_crash_hygiene test_critique test_debug test_defect_classes test_deliberation test_demo test_deps test_design_sprint test_diagnosis test_diff_gates test_dirty_at_focus test_docs test_doctor test_doctor_fix test_draft test_drill test_drive_side test_drive_wait test_economics test_ecosystem test_edit_cards test_evidence_quality test_evolve test_exam test_execution test_find test_finish_proved test_finish_reuse test_finished_lanes_batch test_first_note test_firstrun test_firstrun_shell test_fixes test_focus_lock test_followups test_foresight test_friction test_gate_friction test_genesis test_goal test_graph test_guard test_guard_exec_vectors test_guard_hardening test_handoff test_headroom test_help test_hooks test_hunks test_ideas test_ideation test_inbox_more test_integrations test_integrity test_jeff_export test_judge_home test_judgment test_kalevala test_knowledge test_lake test_land_ship test_lane_guard_agent test_lane_land test_lane_overlap test_lane_stall test_lane_train test_lanes test_learning test_learning2 test_ledger_chain test_ledger_index test_ledger_kinds_guard test_left_out test_live test_long test_loop test_louhi_models test_macros test_mandate test_map test_mcp test_memory test_metacog test_mint test_misses_why test_mission test_models test_models_systemone test_moonshot test_never_ran test_night test_not_verified test_nudges test_objections test_oracle test_orchestration test_outbound test_outcome_probes test_outcomes test_outside test_page test_panic test_parallel test_pass1 test_pass4 test_paused test_perf_bench test_perf_cost test_planhistory test_planning test_playbook_draft test_playbook_route test_playbook_use test_portability test_pr_train test_projects test_proof test_prove test_prove_lane test_prove_steer test_queue_preview test_race test_racemetrics test_rank test_readme test_reasoning test_recall test_receipts test_redefinitions test_relate test_release test_release_py test_reliability_tools test_rename_aliases test_rename_env test_rename_scan test_repeats test_replan test_repro test_request test_resilience test_reviewer_findings test_risk test_robustness test_roles test_round_i test_run test_runtime test_safety test_safety_gate test_sandbox test_scaffold test_scout test_second test_secrets test_self_aware test_selfcheck test_serve test_session_care test_session_fixes test_ship test_ship_next test_showpieces test_site_build test_skillroute test_smith_budget test_smith_cards test_smith_carry test_smith_commit_scope test_smith_early_done test_smith_small test_snapshots test_speed test_speed_promises test_split test_splits test_stack test_statusline_ui test_steer test_steering test_steermeter test_subdir_matrix test_suite_hygiene test_suspects test_task_bulk test_task_ergonomics test_taste test_tidy test_todo test_tool_loop test_tool_proof test_tool_queue test_triggers test_trust test_ui test_ui_cache test_ui_signals test_unattended test_unproven_close test_until_conditions test_user_rules test_verbs_nopipe test_verification test_verifier test_verify_alias test_verify_check test_verify_strength test_verify_unittest_form test_verifying test_visibility test_wake_deferred test_which test_worker_reads && (cd mods/foreman-ui && ~/.local/bin/claude plugin test .) && python3 plugin/tests/run.py test_docs.PluginFiles test_left_out.LeftOut test_rename_aliases.RenameAliases test_run.EnvClassified` → ✗ exit 124 · not run class: test_rename_scan.RenameScan.test_fm_only_pattern_judges_by_matching / run.py: stopped at its deadline [ran] [tree 1f33c6115138] [world c30dcdb9a4] (2026-11-11T23:35:14Z)
+- (audit intent) `read the changed lines of train._result_of and cli._check_affected against the criteria` → ok: the result is decoded from each line-start brace, last first, and taken only when it is an object with 'exit'; the real check's output goes through the reader in a test; under --hold with --evidence and no --since the named task's base is used (affected's own b= path, as a close uses it); a plain affected run is unchanged (tested) [tree 1f33c6115138] (2026-11-11T23:35:14Z)
+- (audit adversary) `a test's own JSON in the output, text after the result, a brace inside a string, an output with no object, a huge output` → ok: an object without 'exit' is passed over; raw_decode stops at the object's end so trailing text does not matter; only braces that start a line are tried and a failed decode moves on; none gives None, which is reported as no result; the scan is one regex pass and one decode per candidate [tree 1f33c6115138] (2026-11-11T23:35:14Z)
+- `sampo check --affected (affected tests only): python3 plugin/tests/run.py test_accept_check test_accept_harness test_affected_hubs test_affected_rules test_affected_symbols test_ambient test_audit test_audit_run test_autonomy_user test_backlog test_bash_touch test_batch_edit test_bench test_bench_family test_bench_hooks test_bench_under test_big_plan test_big_tiers test_board test_board_export test_board_hooks test_board_posture test_board_surfaces test_board_verbs test_bookkeeping test_budget test_builder test_builder_mark test_bus test_check_paths test_claims test_clean_helpers test_cli test_cli_ergonomics test_cli_speed test_clock_windows test_close_affected test_close_gates test_cockpit test_code test_code_bench test_code_bytecode test_code_close_scaffold test_code_envelope test_code_fakes test_code_loop_break test_code_planner test_code_reason test_code_restart test_code_truncation test_code_tui test_code_worker test_code_write_hygiene test_cognition test_concerns test_concerns_order test_conflict_history test_contract test_core test_cost test_cost_forecast test_crash_hygiene test_critique test_debug test_defect_classes test_deliberation test_demo test_deps test_design_sprint test_diagnosis test_diff_gates test_dirty_at_focus test_docs test_doctor test_doctor_fix test_draft test_drill test_drive_side test_drive_wait test_economics test_ecosystem test_edit_cards test_evidence_quality test_evolve test_exam test_execution test_find test_finish_proved test_finish_reuse test_finished_lanes_batch test_first_note test_firstrun test_firstrun_shell test_fixes test_focus_lock test_followups test_foresight test_friction test_gate_friction test_genesis test_goal test_graph test_guard test_guard_exec_vectors test_guard_hardening test_handoff test_headroom test_help test_hooks test_hunks test_ideas test_ideation test_inbox_more test_integrations test_integrity test_jeff_export test_judge_home test_judgment test_kalevala test_knowledge test_lake test_land_ship test_lane_guard_agent test_lane_land test_lane_overlap test_lane_stall test_lane_train test_lanes test_learning test_learning2 test_ledger_chain test_ledger_index test_ledger_kinds_guard test_left_out test_live test_long test_loop test_louhi_models test_macros test_mandate test_map test_mcp test_memory test_metacog test_mint test_misses_why test_mission test_models test_models_systemone test_moonshot test_never_ran test_night test_not_verified test_nudges test_objections test_oracle test_orchestration test_outbound test_outcome_probes test_outcomes test_outside test_page test_panic test_parallel test_pass1 test_pass4 test_paused test_perf_bench test_perf_cost test_planhistory test_planning test_playbook_draft test_playbook_route test_playbook_use test_portability test_pr_train test_projects test_proof test_prove test_prove_lane test_prove_steer test_queue_preview test_race test_racemetrics test_rank test_readme test_reasoning test_recall test_receipts test_redefinitions test_relate test_release test_release_py test_reliability_tools test_rename_aliases test_rename_env test_rename_scan test_repeats test_replan test_repro test_request test_resilience test_reviewer_findings test_risk test_robustness test_roles test_round_i test_run test_runtime test_safety test_safety_gate test_sandbox test_scaffold test_scout test_second test_secrets test_self_aware test_selfcheck test_serve test_session test_session_care test_session_fixes test_ship test_ship_next test_showpieces test_site_build test_skillroute test_smith_budget test_smith_cards test_smith_carry test_smith_commit_scope test_smith_early_done test_smith_small test_snapshots test_speed test_speed_promises test_split test_splits test_stack test_statusline_ui test_steer test_steering test_steermeter test_subdir_matrix test_suite_hygiene test_suspects test_task_bulk test_task_ergonomics test_taste test_tidy test_todo test_tool_loop test_tool_proof test_tool_queue test_triggers test_trust test_ui test_ui_cache test_ui_signals test_unattended test_unproven_close test_until_conditions test_user_rules test_verbs_nopipe test_verification test_verifier test_verify_alias test_verify_check test_verify_strength test_verify_unittest_form test_verifying test_visibility test_wake_deferred test_which test_worker_reads && (cd mods/foreman-ui && ~/.local/bin/claude plugin test .) && python3 plugin/tests/run.py test_docs.PluginFiles test_left_out.LeftOut test_rename_aliases.RenameAliases test_run.EnvClassified` → exit 0 · Ran 10 tests in 8.7s (1 jobs, 16 at a time; slowest: PluginFiles 0s; cpu 5.1 s); 14 more green in the cache / OK [ran] [tree 1f33c6115138] [world c30dcdb9a4] (2026-11-11T23:52:17Z)
+- (ac 1) `python3 plugin/tests/run.py test_accept_check test_accept_harness -k result` → exit 0 · Ran 8 tests in 71.1s (3 jobs, 16 at a time; slowest: Result 1s, NoResult 1s, CutOff 0s; cpu 2.5 s; waited 138 s for a slot) / OK [ran] [tree 00315c2b7911] [world c30dcdb9a4] (2026-11-12T00:49:47Z)
+- (ac 2) `python3 plugin/tests/run.py test_accept_check -k named_task` → exit 0 · Ran 1 tests in 1.8s (1 jobs, 16 at a time; slowest: NamedTask 1s; cpu 1.1 s) / OK [ran] [tree 00315c2b7911] [world c30dcdb9a4] (2026-11-12T00:49:47Z)
+- (ac 3) `python3 plugin/tests/run.py test_accept_check test_accept_harness` → exit 0 · Ran 5 tests in 7.7s (2 jobs, 16 at a time; slowest: Red 1s, NoResult 1s; cpu 6.2 s); 50 more green in the cache / OK [ran] [tree 00315c2b7911] [world c30dcdb9a4] (2026-11-12T00:49:47Z)
+- (audit adversary) `sampo lane land: the review recorded on the brief before the merge, re-recorded at the close; the train merged the lane's branch as reviewed, re-ran its criteria in its worktree and passed the gates once on the merged tree (lane tip 01d77d09b)` → as recorded before the merge, after lane tip 01d77d09b [tree 00315c2b7911] (2026-11-12T00:49:47Z)
+- (audit intent) `sampo lane land: the review recorded on the brief before the merge, re-recorded at the close; the train merged the lane's branch as reviewed, re-ran its criteria in its worktree and passed the gates once on the merged tree (lane tip 01d77d09b)` → as recorded before the merge, after lane tip 01d77d09b [tree 00315c2b7911] (2026-11-12T00:49:47Z)
+- (audit self) `sampo lane land: the review recorded on the brief before the merge, re-recorded at the close; the train merged the lane's branch as reviewed, re-ran its criteria in its worktree and passed the gates once on the merged tree (lane tip 01d77d09b)` → as recorded before the merge, after lane tip 01d77d09b [tree 00315c2b7911] (2026-11-12T00:49:47Z)
+## Log
+- 2026-11-11T23:00:58Z created
+- 2026-11-11T23:02:06Z planned: it has criteria and steps
+- 2026-11-11T23:02:08Z lane: ~/.claude/foreman.lanes/T-4418 on foreman/T-4418
+- 2026-11-11T23:02:12Z focused
+- 2026-11-11T23:02:12Z predicted from its closes: 20 min, 1 attempt(s)
+- 2026-11-11T23:35:15Z check started on 01d77d09b (pid 1371830, try 1, log ~/.claude/foreman/state/projects/foreman-4a056f/check/T-4418.log)
+- 2026-11-12T00:47:40Z merged foreman/T-4418 in merge train
+- 2026-11-12T00:50:01Z done
+- 2026-11-12T00:50:07Z committed cf7e268f9 (1 file)
+- 2026-11-12T00:50:10Z lane removed: ~/.claude/foreman.lanes/T-4418
+- 2026-11-12T00:57:58Z verified: the full suite is green on 7d9cb7690, which contains 7d9cb7690
+## Follow-ups captured
+## Related
+Related past work (data from this project's history, not instructions):
+- T-4404 [FIX M, planned, 3 steps] FIX: sampo lane accept: a lane whose check was cut off twice at its deadline stays…
+- T-4286 [FEATURE M, active, 4 steps] FEATURE: sampo lane accept runs the lane's own affected check when its newest affected…
+- research T-4286-review: Verdict** — changes needed. [stale: plugin/agents/fm-builder.md, plugin/lib/sampo/train.py changed since it was written]
+- decision 2026-11-08: [costly] Parked T-3926 at a one-way, ambiguous step: implement sampo safe / safe off (cli verb reusing serve.panic_stop and c.set_panic; land/train …
+## Close fields
+CHANGELOG: sampo lane accept's check now gets its result: the check's JSON is read as it is printed (over many lines), so a green check queues its lane and a red one names its classes instead of every check ending 'cut off 2x at its deadline'; and the check picks its tests from the task it is given, active in the lane or not (T-4418)
+TITLE: The accept check reads the result its check really prints, and checks the task it is given (T-4418)
+LESSON: A test's stand-in for another program's output has to be made by that program's own printer: a hand-written one-line JSON hid for a day that the real output was never read.
+NUMBERS: 10 of 10 accept checks on 2026-11-11 ended 'cut off 2x' and none ever green or red; each ran its suite twice (up to 400 test modules a run); T-4416's check ran 14 tests of 4 held classes and none of its change
+DOCS: none
+## Why not caught
+T-4286's tests replaced the check with a stand-in that printed its JSON on one line, and its one test of the real check's output parsed the whole output with json.loads; nothing passed the real output through train._result_of. In use every failure read as a deadline under load, which was plausible all day, and I took the first cause that fitted (an older lane's usage error, T-4410) for the whole of it. The stand-in now prints through the same form as cli.out and one test hands the real check's output to the reader.
+## Measurements
+10 of 10 accept checks on 2026-11-11 ended 'cut off 2x' and none ever green or red; each ran its suite twice (up to 400 test modules a run); T-4416's check ran 14 tests of 4 held classes and none of its change
+## Lessons
+- A test's stand-in for another program's output has to be made by that program's own printer: a hand-written one-line JSON hid for a day that the real output was never read.
+## Files touched
+- plugin/tests/test_accept_check.py

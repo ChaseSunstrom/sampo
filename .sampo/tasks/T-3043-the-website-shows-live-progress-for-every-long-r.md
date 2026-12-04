@@ -8,8 +8,9 @@ scope: []
 depends_on: []
 source: steer
 created: 2026-11-04T23:57:34Z
-updated: 2026-11-04T23:57:34Z
+updated: 2026-11-26T01:49:24Z
 steer_method_rate: 0.218
+batched_in: T-6598
 ---
 # The website shows live progress for every long-running task Sampo runs, such as model…
 ## Raw request
@@ -40,4 +41,5 @@ steer_method_rate: 0.218
 ## Verification evidence
 ## Log
 - 2026-11-04T23:57:34Z created
+- 2026-11-26T01:49:24Z batched into T-6598
 ## Follow-ups captured

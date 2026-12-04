@@ -8,7 +8,8 @@ scope: []
 depends_on: []
 source: discovered
 created: 2026-11-06T06:21:32Z
-updated: 2026-11-06T06:21:32Z
+updated: 2026-11-26T01:49:58Z
+batched_in: T-6642
 ---
 # A lane builder's worktree code ran sync's mirror move against the MAIN checkout and…
 ## Raw request
@@ -26,4 +27,5 @@ updated: 2026-11-06T06:21:32Z
 ## Verification evidence
 ## Log
 - 2026-11-06T06:21:32Z created
+- 2026-11-26T01:49:58Z batched into T-6642
 ## Follow-ups captured

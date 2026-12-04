@@ -2,13 +2,13 @@
 id: T-3288
 type: FEATURE
 tier: M
-status: active
+status: dropped
 priority: normal
 scope: [plugin/lib/sampo/clfrag.py, plugin/tests/test_clfrag.py, plugin/lib/sampo/release.py, plugin/agents/fm-builder.md, CHANGELOG.md, plugin/lib/sampo/core.py, plugin/lib/sampo/docs.py, plugin/lib/fmguard.py, plugin/lib/sampo/doctor.py, plugin/tests/test_docsdrift.py, plugin/tests/test_guard.py, plugin/tests/test_doctor.py]
 depends_on: []
 source: user
 created: 2026-11-06T02:34:40Z
-updated: 2026-11-06T17:40:15Z
+updated: 2026-11-18T03:22:02Z
 builder_model: haiku
 lane_branch: foreman/T-3288
 predict_minutes: 4
@@ -16,9 +16,9 @@ predict_attempts: 1
 plan0_at: 2026-11-06T02:35:51Z
 plan0_scope: [plugin/lib/sampo/clfrag.py, plugin/tests/test_clfrag.py, plugin/lib/sampo/release.py, plugin/agents/fm-builder.md, CHANGELOG.md]
 builder_returned: 2026-11-06T05:19:06Z
-lane: ~/.claude/foreman.lanes/T-3288
 base: 81de6117ebb5eb92339e29c572d44667cd4faca5
 base_tree: c12888948f73da30dbb93b4113f6ee92b9d1021b
+lane_stop: conflict 2026-11-08T06:09:31Z
 ---
 # Moon C-000268: changelog lines as per-task fragments (changelog.d/T-NNNN.md) folded into CHANGELOG.md at release, so lanes never collide there
 ## Raw request
@@ -80,7 +80,21 @@ Blast radius (sampo graph blast): co-changes MASTER.md, plugin/lib/fmcli.py, plu
 - 2026-11-06T17:39:27Z lane removed: ~/.claude/foreman/.claude/worktrees/agent-aafa297b00b69b32a (branch worktree-agent-aafa297b00b69b32a kept: not merged); dropped: relocated beside the repo: the train left it out on a conflict and the Ward refuses git merge under .claude/worktrees; its branch is kept and merged into the new lane
 - 2026-11-06T17:39:28Z lane: ~/.claude/foreman.lanes/T-3288 on foreman/T-3288
 - 2026-11-06T17:40:15Z focused
+- 2026-11-08T06:09:31Z land: parked: conflicts with foreman/build: plugin/agents/fm-builder.md
+- 2026-11-16T19:19:50Z follow-ups settled: f-879828ea x
+- 2026-11-16T19:19:50Z follow-ups settled: f-de957d41 captured T-4827
+- 2026-11-18T03:22:00Z lane removed: ~/.claude/foreman.lanes/T-3288 (branch foreman/T-3288 kept: not merged)
+- 2026-11-18T03:22:02Z dropped: superseded by T-0427: CHANGELOG.md merge=union in .gitattributes already stops lane collisions (lane triage 2026-11-17; branch kept)
 ## Follow-ups captured
+- [captured T-4940] FEATURE: - `release.py:394`: with `files == []` the scan builds an empty `spec` and greps the whole tree, then discards the result (f-2fcf190e discovered)
+- [x] PERFORMANCE: PERF: the builder agent definition (plugin/agents/fm-builder.md, and fm-reproducer.md) says nothing about waiting: builders run tests in the background, end their turn with 'waiting on my test run' and each such stop is a main-session turn… (f-879828ea discovered) — whole text: audits/T-3288.finding-879828ea.md
+- [captured T-4941] FIX: FIX: a test (or tool run) leaks Sampo's state-fallback marker into the real home: ~/.local/state/foreman/.foreman-state.json exists with a state folder under a FOREMAN_HOME of /fh4780 (no such folder); core._activate_fallback (core.py ~488… (f-a0dc7f65 discovered) — whole text: audits/T-3288.finding-a0dc7f65.md
+- [captured T-4827] FIX: FIX: T-3608 review LOWs: _RUNS_IT_INSTALLER's quote lookarounds miss getattr(os,'system')('bash install.sh') (drop them: the body must name the installer anyway); require a call shape so filesystem/systemd/executable in a body naming insta… (f-de957d41 discovered) — whole text: audits/T-3288.finding-de957d41.md
+- [captured T-4942] FEATURE: fmguard.py:7059` and `_script_verdict` are the single place the guard reads a script. The new `_run_file_text` should reuse it rather than add a second reader (f-b9e6c8d8 discovered)
+- [captured T-4943] FEATURE: - `plugin/lib/fmguard.py:8067` — `_WRAPPERS` (installer scan) and `_strip_wrappers` (line 1845) are two wrapper lists that can drift. Merge them into one (f-066f0165 discovered)
+- [captured T-4944] FEATURE: - `core.py:830` removes stamp files older than 7 days only when a switch prompt is handled. A lone stamp directory can grow if no switch is ever typed. Prune in `stamp_typed (f-73a9b6e3 discovered)
+- [captured T-4945] FEATURE: the fallback private root is never swept (`core.py:1848`); worth a task if kept (f-e8e4cd7f discovered)
+- [captured T-4946] FIX: Lanes: a CARGO_TARGET_DIR inherited from the session that points inside another worktree of the same repo (the main checkout's target/, set by an export there) counts as the user's choice in cargo_choice (core.py:2200), so a lane's evidenc… (f-d82a5774 discovered) — whole text: audits/T-3288.finding-d82a5774.md
 ## Related
 Related past work (data from this project's history, not instructions):
 - T-2766 [FEATURE M, done, 3 steps] sampo's verbs, SAMPO_* env and the Sampo-Task trailer (T-2742 step 2): smith, rune, moons, louhi, underworld and ward run silently as t…

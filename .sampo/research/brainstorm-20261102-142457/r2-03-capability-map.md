@@ -25,7 +25,7 @@
   Done when: after `fm forget <repo>`, a grep of the state dir for the repo's path and a distinctive planted token finds nothing, and the hash chain still verifies via a recorded tombstone.
 
 - **Flag secrets in command arguments** — SECURITY — value 3 — effort S — risk low — category: guard
-  Why: tokens typed on a command line (`curl -H "Authorization: [REDACTED]"`, `--password=`) end up in `ps`, shell history, transcripts and the ledger. "Scan allowed outbound text" covers a different surface.
+  Why: tokens typed on a command line (`curl -H "Authorization: [REDACTED]"`, `--password=[REDACTED]ps`, shell history, transcripts and the ledger. "Scan allowed outbound text" covers a different surface.
   Done when: the guard warns on a literal token in argv, suggests an env var or a file, and the ledger line stores the redacted form.
 
 - **Ship a typed safe-ops tool server in place of raw bash for risky verbs** — FEATURE — value 4 — effort L — risk med — category: guard

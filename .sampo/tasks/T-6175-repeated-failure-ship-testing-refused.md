@@ -1,0 +1,56 @@
+---
+id: T-6175
+type: FIX
+tier: M
+status: captured
+priority: normal
+scope: []
+depends_on: []
+source: self
+created: 2026-11-23T04:33:14Z
+updated: 2026-12-02T08:30:35Z
+asked: derived
+trigger: failure classes
+trigger_key: 49e71ed3427518d9
+failure_class: ship testing refused
+batched_in: T-6722
+---
+# Repeated failure: ship testing refused
+## Raw request
+> Repeated failure: ship testing refused
+> 
+> The same class of failure, in the land, ship and local logs (the instances are the lines the logs wrote):
+> - 00:10:56 Ship (T-3429's grant): refused: testing 3 commits on origin main, a snapshot of the head at fab22bb48 (a later head is never in it): python3 plugin/tests/run.py -j 6; testing the 59 affected test file(s) first; test_cli_speed.Fork…
+> - 01:14:35 Ship (T-3429's grant): refused: testing 6 commits on origin main, a snapshot of the head at 814512d0b (a later head is never in it): python3 plugin/tests/run.py -j 6; testing the 83 affected test file(s) first; sampo ship: the loa…
+> 
+> Next: name the change that removes this class; its later instances are appended to this task.
+## Interpretation
+## Assumptions (confidence)
+## Acceptance criteria
+## Non-goals
+## Approach (options → choice → why)
+## Risks and rollback
+## Execution prompt
+## Steps
+## Resume here
+## Docs impact
+## Verification evidence
+## Log
+- 2026-11-23T04:33:14Z created
+- 2026-11-23T04:33:19Z instance: 00:07:25 refused: testing 1 commit on origin main, a snapshot of the head at 1cc66b125 (a later head is never in it): python3 plugin/tests/run.py -j 6; testing the 29 affected test file(s) first; run.py: joining 75 class(es) a run beside t…
+- 2026-11-23T04:33:19Z instance: 00:10:56 refused: testing 3 commits on origin main, a snapshot of the head at fab22bb48 (a later head is never in it): python3 plugin/tests/run.py -j 6; testing the 59 affected test file(s) first; test_cli_speed.ForkServer, test_hooks.NoTa…
+- 2026-11-23T04:33:20Z instance: 00:14:16 refused: testing 3 commits on origin main, a snapshot of the head at fab22bb48 (a later head is never in it): python3 plugin/tests/run.py -j 6; testing the 85 affected test file(s) first; sampo ship: waiting for the machine's load…
+- 2026-11-23T04:33:20Z instance: 00:36:51 refused: testing 5 commits on origin main, a snapshot of the head at 96febd9eb (a later head is never in it): python3 plugin/tests/run.py -j 6; testing the 179 affected test file(s) first; test_cli_speed.ForkServer, test_guard.Dat…
+- 2026-11-23T04:33:20Z instance: 00:49:24 refused: testing 5 commits on origin main, a snapshot of the head at 96febd9eb (a later head is never in it): python3 plugin/tests/run.py -j 6; testing the 119 affected test file(s) first; test_cli_speed.ForkServer failed in the f…
+- 2026-11-23T04:33:20Z instance: 00:55:19 refused: testing 5 commits on origin main, a snapshot of the head at 96febd9eb (a later head is never in it): python3 plugin/tests/run.py -j 6; testing the 123 affected test file(s) first; test_cli_speed.ForkServer, test_guard.Dat…
+- 2026-11-23T04:33:20Z instance: 01:14:35 refused: testing 6 commits on origin main, a snapshot of the head at 814512d0b (a later head is never in it): python3 plugin/tests/run.py -j 6; testing the 83 affected test file(s) first; sampo ship: the load is sustained (28.1 ov…
+- 2026-11-23T04:33:20Z instance: 01:32:25 refused: testing 8 commits on origin main, a snapshot of the head at 2cee968e4 (a later head is never in it): python3 plugin/tests/run.py -j 6; testing the 138 affected test file(s) first; sampo ship: the load is sustained (27.7 o…
+- 2026-11-23T04:33:20Z instance: 02:02:56 refused: testing 9 commits on origin main, a snapshot of the head at ad1fdcd78 (a later head is never in it): python3 plugin/tests/run.py -j 6; testing the 416 affected test file(s) first; test_cli_speed.ForkServer, test_guard.Dat…
+- 2026-11-23T04:33:20Z instance: 02:28:29 refused: testing 11 commits on origin main, a snapshot of the head at fdad9257f (a later head is never in it): python3 plugin/tests/run.py -j 6; testing the 127 affected test file(s) first; sampo ship: the load is sustained (32.9 …
+- 2026-11-23T04:33:21Z instance: 18:08:29 refused: testing 58 commits on origin main, a snapshot of the head at a5f7e2086 (a later head is never in it): python3 plugin/tests/run.py -j 6; affected set is 607 of 611 test files (10531 of 10507 recorded s, 100%): the full che…
+- 2026-11-23T04:33:21Z instance: 20:04:44 refused: testing 576 commits on origin main, a snapshot of the head at 3b117b65b (a later head is never in it): python3 plugin/tests/run.py -j 6; affected set is 717 of 711 test files (13623 of 13442 recorded s, 101%): the full ch…
+- 2026-11-23T07:29:09Z instance: 20:34:39 sampo lane land: the earlier ship ended at 20:04:45 (T-5938's grant): refused: testing 576 commits on origin main, a snapshot of the head at 3b117b65b (a later head is never in it): python3 plugin/tests/run.py -j 6; affected set i…
+- 2026-11-26T01:50:43Z batched into T-6722
+- 2026-12-02T08:30:33Z instance: 00:44:04 sampo lane land: the earlier ship ended at 23:47:08 (T-5410's grant): refused: testing 478 commits on origin main, a snapshot of the head at f9cecbc58 (a later head is never in it): python3 plugin/tests/run.py -j 6; affected set i…
+- 2026-12-02T08:30:35Z instance: 23:47:08 refused: testing 478 commits on origin main, a snapshot of the head at f9cecbc58 (a later head is never in it): python3 plugin/tests/run.py -j 6; affected set is 792 of 798 test files (21120 of 21071 recorded s, 100%): the full ch…
+## Follow-ups captured

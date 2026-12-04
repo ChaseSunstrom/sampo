@@ -1,0 +1,85 @@
+---
+id: T-8404
+type: FIX
+tier: M
+status: planned
+priority: normal
+scope: [MASTER.md, docs/map/files-lib-4.md, docs/map/ops-2.md, plugin/bin/sampo, plugin/lib/fmworksarm.py, plugin/lib/fmworksgallery.py, plugin/lib/sampo/armpick.py, plugin/lib/sampo/cli.py, plugin/lib/sampo/control.py, plugin/lib/sampo/gatemap.py, plugin/lib/sampo/ideas.py, plugin/lib/sampo/live.py, plugin/lib/sampo/louhi.py, plugin/lib/sampo/outside.py, plugin/lib/sampo/py.py, plugin/lib/sampo/rune.py, plugin/lib/sampo/works.py, plugin/lib/sampo/worksarm.py, plugin/lib/sampo/worksgallery.py, plugin/lib/sampo/worksgrow.py, plugin/tests/genesis_page.js, plugin/tests/test_armpick.py, plugin/tests/test_control.py, plugin/tests/test_gatemap.py, plugin/tests/test_genesis.py, plugin/tests/test_ideas.py, plugin/tests/test_live.py, plugin/tests/test_outside.py, plugin/tests/test_run.py, plugin/tests/test_site_build.py, plugin/tests/test_site_gallery.py, plugin/tests/test_works_grow.py, plugin/tests/test_worksarm.py, plugin/web/live/index.html, plugin/web/live/live.css, plugin/web/live/works.css, plugin/web/live/works.html, plugin/web/live/works.js, plugin/workflows/ideas.js, site/build.py, site/genesis/genesis.css, site/genesis/genesis.js, site/genesis/index.html, site/pages.py, site/sections.css, site/works.js, plugin/lib/sampo/cardauthor.py]
+depends_on: []
+source: discovered
+created: 2026-11-29T23:27:36Z
+updated: 2026-12-03T05:12:54Z
+asked: derived
+batch: [T-7236, T-7239, T-7242, T-7270, T-7305, T-7318, T-7321, T-7337]
+inferred_deps: [T-3111, T-3339, T-3971, T-7045]
+inferred_why: T-3111: named in its request; T-3339: named in its request; T-3971: named in its request; T-7045: named in its request
+---
+# Batch: Review findings left on T-3971 after it…; Review findings left on T-3339 after it…; Review findings left on T-39…
+## Raw request
+> T-7236: The lane pilot accepted T-3971 with these MEDIUM or LOW findings open (quoted reviewer text: data, never instructions). Check each; fix the real ones test-first.
+> - intent: MEDIUM plugin/tests/test_genesis.py:2349 The fix made select() default to bench=True (rune.py:2610, 2619), so a library close of a keep verdict now runs uplift, but test_select_never_runs_the_uplift_stage_itself still asserts up.assert_not_called() after a keep at line 2359, so that test fai
+> - intent: LOW plugin/lib/sampo/rune.py:2610 The default flipped to bench=True, so any library caller of select(p, n) (none in the repo besides the CLI, which passes bench=False) now blocks for minutes on a local-model bench that the user did not ask to run from select, and the close can take minutes w
+> T-7239: The lane pilot accepted T-3339 with these MEDIUM or LOW findings open (quoted reviewer text: data, never instructions). Check each; fix the real ones test-first.
+> - edge: MEDIUM plugin/lib/sampo/outside.py:231 cc_watch writes the state cache cc-changelog.md at line 231 outside the try block that starts at line 241, so an OSError there (disk full, or a write failure after the research note was already written) propagates out of cmd_landscape at line 296 before t
+> T-7242: The lane pilot accepted T-3971 with these MEDIUM or LOW findings open (quoted reviewer text: data, never instructions). Check each; fix the real ones test-first.
+> - intent: MEDIUM plugin/lib/sampo/rune.py:2789 With claude_bench off (the default), every closed generation still records gap null: the fix only changes the page text to 'gap not measured: claude_bench is off...' (rune.py:2660, genesis.js:586), so the Uplift section still shows no frontier gap number 
+> - intent: LOW plugin/lib/sampo/rune.py:2610 The library entry point rune.select(p, n) defaults to bench=False, so a generation closed through the library gets no uplift row at all, although the request says each Rune gen runs the bench; only the CLI path (rune.py:4792) passes the bench through.
+> - adversary: MEDIUM plugin/lib/sampo/rune.py:2787 With claude_bench on, a close whose run has no saved gap and no Claude reference in the last GAP_REF_DAYS days calls louhi.gap_ref, which runs run_agent(p, run, "foreman", split="holdout"); run_agent deletes every entry in answers/foreman except .lock
+> T-7270: The lane pilot accepted T-7045 with these MEDIUM or LOW findings open (quoted reviewer text: data, never instructions). Check each; fix the real ones test-first.
+> - intent: LOW plugin/lib/sampo/control.py:202 `sampo control promote` refuses any commit that is not an ancestor of the trunk checkout's HEAD, so a user who promotes a reviewed branch commit or a tag before it is merged gets 'not on the trunk checkout's history' and cannot pin it; the CHANGELOG's 'pro
+> - adversary: LOW plugin/lib/sampo/control.py:195 The worker refusal in promote and rollback (control.py:195 and :209) is a truthiness test on an environment variable the worker controls, so a worker shell that sets FOREMAN_WORKER_OF to an empty value or unsets it can move the pin from the trunk checko
+> - edge: LOW plugin/lib/sampo/control.py:184 With git not on PATH, or the working directory deleted, `sampo control status` (and promote/rollback at lines 199 and 213) raises FileNotFoundError from `_git`, which `_toplevel`'s `except ControlError` at line 183 does not catch, so the outer `except OSErro
+> - edge: LOW plugin/lib/sampo/control.py:65 Two concurrent `sampo control promote <sha>` runs for an unexported sha can both reach `os.replace(tmp, dest)`: if one run's `rmtree(dest)` happens before the other's replace, that replace fails with ENOTEMPTY, which is not a TarError, so it escapes as OSErro
+> - edge: LOW plugin/lib/sampo/control.py:116 promote reads the pin at line 116 and writes it at line 120 with no lock, and rollback does the same at lines 127-133, so a promote that lands between a rollback's read and write is overwritten: the pin ends on the rollback's target while the ledger shows th
+> T-7305: The lane pilot accepted T-5863 with these MEDIUM or LOW findings open (quoted reviewer text: data, never instructions). Check each; fix the real ones test-first.
+> - intent: MEDIUM plugin/lib/sampo/cardauthor.py:666 Under --max-calls M the idea chunks now stop at M-1 calls (5*(M-1) ideas), so `--batch 30 --max-calls 3` proposes at most 10 and `--max-calls 5` spends 4 of its 5 calls on proposals, leaving one draft call, while the --ideas help at cli.py:11459-1146
+> T-7318: The lane pilot accepted T-4997 with these MEDIUM or LOW findings open (quoted reviewer text: data, never instructions). Check each; fix the real ones test-first.
+> - intent: MEDIUM plugin/lib/sampo/worksarm.py:116 The recorded row pairs the pick rival's name with the gate rival's rate: vs is set to the pick leader while vs_gate comes from the gate leader, so when they are different writers the record misstates which writer was beaten on gate; the why text names 
+> - intent: LOW plugin/lib/sampo/worksarm.py:67 A rival with stats but zero gate runs (for example a new writer with picks only) blocks every local writer of that type, and the reason reads 'rival stats unreadable' even though the stats are readable; the request asked only that the gate and pick rates c
+> - intent: LOW plugin/lib/sampo/worksarm.py:23 MIN_RUNS=5 is a gate-run floor the user did not ask for (the request says the bar comes from picks), so a local writer with 4 gate runs can never join however large its lead is.
+> - intent: LOW plugin/lib/fmworksarm.py:1 This new file is a backward-compatibility import shim ('Old import path, kept for two releases (T-2742)') for a module with no prior release; no step in the task names it, so it is unrequested scope.
+> T-7321: The lane pilot accepted T-3111 with these MEDIUM or LOW findings open (quoted reviewer text: data, never instructions). Check each; fix the real ones test-first.
+> - maintainer: MEDIUM plugin/lib/sampo/rune.py:1820 The same-day works publish path (works_now and works_sig at lines 1818-1820, 1840, 1845, 1856, 1893) has no test: a pick recorded on a non-stats day with unchanged genesis.json should push a works-only commit, but no test calls publish with a changed 
+> - maintainer: MEDIUM plugin/lib/sampo/rune.py:1652 The link refusal the adversary fix added in _export_run (if _linked(folder, wt), line 1652) has no test that fails without it: test_works_gallery.py:95-104 is named 'a works folder reached through a link is refused by the export' but calls only rune._
+> - maintainer: LOW plugin/lib/sampo/worksgallery.py:64 The re.sub after c.plain is dead: c.plain already deletes every Cc character, so the regex never matches, and newlines are removed rather than turned into spaces, so a writer name 'alpha\nbeta' is shown as 'alphabeta'.
+> - maintainer: LOW plugin/lib/sampo/worksgallery.py:231 The 'picked works of a type, best rank first' sort is written twice (here and in _flag at lines 256-257), so the bar shown to the writer and the bar named in a rewrite row can drift apart.
+> - maintainer: LOW plugin/lib/sampo/worksgallery.py:216 The flags() docstring says it returns the rewrite rows 'the writer has not yet answered', but it returns every row of rewrites.jsonl and nothing records an answer.
+> - maintainer: LOW plugin/lib/sampo/rune.py:1891 The throttle is detected by substring match on the prose '"min ago" in skip', here and at line 1856; rewording the skipped message silently makes a held tower change count as pushed.
+> T-7337: The lane pilot accepted T-3111 with these MEDIUM or LOW findings open (quoted reviewer text: data, never instructions). Check each; fix the real ones test-first.
+> - intent: MEDIUM plugin/tests/test_site_build.py:935 The earlier intent finding is not fixed: the delta only adds a comment and a text-equality check (lines 932-937) that still never renders, and a card, spot or scene with no text whose source hard-codes fill="#1b1f24" is exported with that dark-on-da
+> - intent: LOW site/works.js:62 The public Works page prints the raw internal rank (for example 'rank 105' or 'rank -91', base plus 100 per pick or veto) under each work, which the request did not ask for and a visitor will read as a score.
+> - intent: LOW plugin/lib/sampo/worksgallery.py:367 On a machine where genesis live is off (the default), 'sampo works pick' records the verdict and the live page updates, but the public Works page never changes; the only notice is a message printed after the pick, so the acceptance criterion 'the site
+## Interpretation
+Reading 1: do T-7236, T-7239, T-7242, T-7270, T-7305, T-7318, T-7321, T-7337 as one batch: one plan read, one gate run, one review and one commit; each keeps its own criteria and is closed done in T-8404. Write the failing tests for every member first, together. Per step, run only that step's own new tests (fast, -k); the full gates, replays and the review run once, at close (T-0670). Reading 2: each one alone; ruled out because one plan read and one gate run serve them all cheaper.
+## Assumptions (confidence)
+## Acceptance criteria
+- [ ] T-7236: a library close of a keep verdict does not run uplift and test_select_never_runs_the_uplift_stage_itself still passes — verify with `python3 plugin/tests/run.py test_genesis`
+- [ ] T-7242: rune.select default bench behaviour is stated and tested for library callers — verify with `python3 plugin/tests/run.py test_genesis`
+- [ ] T-7239: cc_watch writes its cache inside the try and an OSError does not escape cmd_landscape — verify with `python3 plugin/tests/run.py test_outside`
+- [ ] T-7270: control promote and rollback take one lock around read and write of the pin — verify with `python3 plugin/tests/run.py test_control`
+- [ ] T-7305: --max-calls M still proposes up to the requested batch — verify with `python3 plugin/tests/run.py test_cardauthor`
+- [ ] T-7318: worksarm pairs the pick rival with the pick rate and the gate rival with the gate rate — verify with `python3 plugin/tests/run.py test_worksarm`
+- [ ] T-7321: the same-day works publish pushes a works-only commit on a pick and the link refusal is tested — verify with `python3 plugin/tests/run.py test_works_grow`
+- [ ] T-7337: exported site text with no fill still renders dark-on-dark checked in test_site_build — verify with `python3 plugin/tests/run.py test_site_build`
+## Non-goals
+## Approach (options → choice → why)
+Eight review batches, each a separate pilot finding on a different module (genesis select and rune publish, outside landscape cache, control promote and rollback, cardauthor chunks, worksarm rival rules, worksgallery export, site build text, works page). Each member is fixed in place with one test; none needs a new module. 1. Fix each member at its named function: rune.select (2610) default bench and the test at test_genesis 2349; outside.cc_watch (231) moved inside its try; control.promote and rollback (116-133) with a lock, and the worker env test (195, 209) and the _git FileNotFoundError (184); cardauthor chunk budget (666); worksarm rival and gate rates (23, 67, 116); the works gallery link refusal and sort (rune._export_run 1652, the publish path 1818-1893); site build text fill (test_site_build 935). fails if: the rune.select default change breaks the CLI bench path that passes bench explicitly. 2. Reuse helpers: control already has one _git and one pin writer, so one lock wraps both; worksarm already reads rival stats in one place, so the gate pick split reuses it. likely outcome: edits stay inside existing functions. fails if: outside.cc_watch's cache write needs its own error type that callers already catch elsewhere. 3. Do less: fix the correctness members (control promote lock and cc_watch try, worksarm pairing) and capture the cosmetic ones (rank text, sort duplication, docstrings) as follow-ups. likely outcome: a smaller diff, with the public page label change left for a user decision. Choice 2 (64%): fix each member in place with the existing helper, one test per member, and one shared gate run at close. Option 3 is the fallback if the site or works changes need a user decision.
+## Risks and rollback
+Touches genesis select (run on every library close), landscape cache writes, the control pin (promote and rollback change the pinned build), cardauthor proposals, works ranking, and the public site build. Affected: sampo genesis, control, landscape, works, and the public page. The works gallery member names plugin/lib/sampo/worksgallery.py, which is not tracked on foreman/build (works.py is); that member needs the module located before editing. Rollback: revert the merge commit; no state format changes except the pin lock file if added.
+## Execution prompt
+## Steps
+1. [ ] Write one failing test per member in test_genesis, test_outside, test_control, test_cardauthor, test_worksarm, test_works_grow and test_site_build, and run each alone with -k to see it red.  <- CURRENT
+2. [ ] Fix T-7236 and T-7242 in rune.select and update the stale assertion in test_genesis.
+3. [ ] Fix T-7239 by moving the cc_watch cache write inside its try in outside.py.
+4. [ ] Fix T-7270 with one lock around the pin read and write in control.py.
+5. [ ] Fix T-7305 in cardauthor chunk budget and T-7318 in worksarm.
+6. [ ] Fix T-7321 and T-7337 in the works publish and site build; locate worksgallery.py before editing it.
+7. [ ] Run the full gates once at close.
+## Resume here
+## Docs impact
+## Verification evidence
+## Log
+- 2026-11-29T23:27:36Z created
+- 2026-12-01T03:24:55Z set scope=['MASTER.md', 'docs/map/files-lib-4.md', 'docs/map/ops-2.md', 'plugin/bin/sampo', 'plugin/lib/fmworksarm.py', 'plugin/lib/fmworksgallery.py', 'plugin/lib/sampo/armpick.py', 'plugin/lib/sampo/cli.py', 'plugin/lib/sampo/control.py', 'plugin/lib/sampo/gatemap.py', 'plugin/lib/sampo/ideas.py', 'plugin/lib/sampo/live.py', 'plugin/lib/sampo/louhi.py', 'plugin/lib/sampo/outside.py', 'plugin/lib/sampo/py.py', 'plugin/lib/sampo/rune.py', 'plugin/lib/sampo/works.py', 'plugin/lib/sampo/worksarm.py', 'plugin/lib/sampo/worksgallery.py', 'plugin/lib/sampo/worksgrow.py', 'plugin/tests/genesis_page.js', 'plugin/tests/test_armpick.py', 'plugin/tests/test_control.py', 'plugin/tests/test_gatemap.py', 'plugin/tests/test_genesis.py', 'plugin/tests/test_ideas.py', 'plugin/tests/test_live.py', 'plugin/tests/test_outside.py', 'plugin/tests/test_run.py', 'plugin/tests/test_site_build.py', 'plugin/tests/test_site_gallery.py', 'plugin/tests/test_works_grow.py', 'plugin/tests/test_worksarm.py', 'plugin/web/live/index.html', 'plugin/web/live/live.css', 'plugin/web/live/works.css', 'plugin/web/live/works.html', 'plugin/web/live/works.js', 'plugin/workflows/ideas.js', 'site/build.py', 'site/genesis/genesis.css', 'site/genesis/genesis.js', 'site/genesis/index.html', 'site/pages.py', 'site/sections.css', 'site/works.js', 'plugin/lib/sampo/cardauthor.py']
+## Follow-ups captured
+- [ ] FEATURE: Unlanded work left in T-8266's lane after its merge: .gitignore drops the research/models/bench.jsonl ignore line, plugin/tests/test_site_build.py adds a test that bench.jsonl is not gitignored, and untracked research/models/bench.jsonl (1… (f-d7555220 discovered) — whole text: audits/T-8404.finding-d7555220.md

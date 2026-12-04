@@ -8,7 +8,8 @@ scope: []
 depends_on: []
 source: followup
 created: 2026-11-05T18:59:10Z
-updated: 2026-11-05T18:59:10Z
+updated: 2026-11-26T01:49:48Z
+batched_in: T-6630
 ---
 # Job sandbox for fm code's tool commands: run each in sampo sandbox's job tier (net from…
 ## Raw request
@@ -26,4 +27,5 @@ updated: 2026-11-05T18:59:10Z
 ## Verification evidence
 ## Log
 - 2026-11-05T18:59:10Z created
+- 2026-11-26T01:49:48Z batched into T-6630
 ## Follow-ups captured

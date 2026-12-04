@@ -3,13 +3,14 @@ id: T-3314
 type: RESEARCH
 tier: M
 status: captured
-priority: normal
+priority: urgent
 scope: []
 depends_on: []
 source: self
 created: 2026-11-06T04:17:42Z
-updated: 2026-11-06T04:17:42Z
-friction_at: 2026-11-06T04:17:42Z
+updated: 2026-11-26T01:49:37Z
+friction_at: 2026-11-28T01:23:15Z
+batched_in: T-6616
 ---
 # Improve fm: sampo mission + sampo ideas from the user's friction
 ## Raw request
@@ -28,4 +29,5 @@ friction_at: 2026-11-06T04:17:42Z
 ## Verification evidence
 ## Log
 - 2026-11-06T04:17:42Z created
+- 2026-11-26T01:49:37Z batched into T-6616
 ## Follow-ups captured

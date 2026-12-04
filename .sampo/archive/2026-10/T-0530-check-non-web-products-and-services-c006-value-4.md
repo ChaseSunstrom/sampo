@@ -9,6 +9,7 @@ depends_on: []
 source: user
 created: 2026-10-09T14:30:18Z
 updated: 2026-10-09T14:30:37Z
+dropped_as: mistake
 ---
 # Check non-web products and services (C006, value 4/5, effort M, risk low)
 ## Raw request

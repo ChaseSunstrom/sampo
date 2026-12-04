@@ -8,7 +8,8 @@ scope: []
 depends_on: []
 source: discovered
 created: 2026-11-07T00:51:19Z
-updated: 2026-11-07T00:51:19Z
+updated: 2026-11-26T01:50:13Z
+batched_in: T-6665
 ---
 # SECURITY guard: an exported GIT_DIR / GIT_WORK_TREE / GIT_CONFIG_* set earlier on the…
 ## Raw request
@@ -26,4 +27,5 @@ updated: 2026-11-07T00:51:19Z
 ## Verification evidence
 ## Log
 - 2026-11-07T00:51:19Z created
+- 2026-11-26T01:50:13Z batched into T-6665
 ## Follow-ups captured

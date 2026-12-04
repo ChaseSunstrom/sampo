@@ -8,7 +8,8 @@ scope: []
 depends_on: []
 source: discovered
 created: 2026-11-05T05:19:13Z
-updated: 2026-11-05T05:19:13Z
+updated: 2026-11-26T01:49:35Z
+batched_in: T-6613
 ---
 # fm lane merge says 'fm lane new ID re-attaches its kept branch X' when a held lane's…
 ## Raw request
@@ -26,4 +27,5 @@ updated: 2026-11-05T05:19:13Z
 ## Verification evidence
 ## Log
 - 2026-11-05T05:19:13Z created
+- 2026-11-26T01:49:35Z batched into T-6613
 ## Follow-ups captured

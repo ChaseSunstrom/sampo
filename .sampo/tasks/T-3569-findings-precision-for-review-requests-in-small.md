@@ -8,7 +8,8 @@ scope: []
 depends_on: []
 source: discovered
 created: 2026-11-07T01:51:08Z
-updated: 2026-11-07T01:51:08Z
+updated: 2026-11-26T01:50:14Z
+batched_in: T-6666
 ---
 # Findings precision for review requests in small-model mode: qwen3.8-27b's remaining…
 ## Raw request
@@ -26,4 +27,5 @@ updated: 2026-11-07T01:51:08Z
 ## Verification evidence
 ## Log
 - 2026-11-07T01:51:08Z created
+- 2026-11-26T01:50:14Z batched into T-6666
 ## Follow-ups captured

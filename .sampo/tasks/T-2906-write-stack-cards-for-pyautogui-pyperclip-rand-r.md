@@ -2,13 +2,14 @@
 id: T-2906
 type: FEATURE
 tier: S
-status: captured
+status: done
 priority: normal
 scope: []
 depends_on: []
 source: scout
 created: 2026-11-04T06:33:52Z
-updated: 2026-11-04T06:33:52Z
+updated: 2026-11-28T05:38:20Z
+done_in: T-6596
 ---
 # Write stack cards for pyautogui, pyperclip, rand, russh, rust-embed, 3 left out
 ## Raw request
@@ -26,4 +27,6 @@ updated: 2026-11-04T06:33:52Z
 ## Verification evidence
 ## Log
 - 2026-11-04T06:33:52Z created
+- 2026-11-26T01:49:23Z batched into T-6596
+- 2026-11-28T05:38:20Z done in T-6596 (batch)
 ## Follow-ups captured

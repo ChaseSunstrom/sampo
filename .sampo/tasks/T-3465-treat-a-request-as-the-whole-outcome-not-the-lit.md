@@ -8,8 +8,9 @@ scope: []
 depends_on: []
 source: steer
 created: 2026-11-06T16:28:22Z
-updated: 2026-11-06T16:28:22Z
+updated: 2026-12-02T22:30:15Z
 steer_method_rate: 0.218
+batched_in: T-6606
 ---
 # Treat a request as the whole outcome, not the literal sentence. Work out the steps the…
 ## Raw request
@@ -40,4 +41,6 @@ steer_method_rate: 0.218
 ## Verification evidence
 ## Log
 - 2026-11-06T16:28:22Z created
+- 2026-11-26T01:49:29Z batched into T-6606
+- 2026-12-02T22:30:15Z reported again on 2026-11-06T18:47:34Z (K-D5673E, said 2x: full autonomous execution without prompting) while open; the work goes on
 ## Follow-ups captured

@@ -8,7 +8,8 @@ scope: []
 depends_on: []
 source: followup
 created: 2026-11-07T00:36:20Z
-updated: 2026-11-07T00:36:20Z
+updated: 2026-11-26T01:50:05Z
+batched_in: T-6651
 ---
 # Catch it earlier: the builder's own failing test before the fix, then the lane review;…
 ## Raw request
@@ -26,4 +27,5 @@ updated: 2026-11-07T00:36:20Z
 ## Verification evidence
 ## Log
 - 2026-11-07T00:36:20Z created
+- 2026-11-26T01:50:05Z batched into T-6651
 ## Follow-ups captured

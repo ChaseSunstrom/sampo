@@ -8,8 +8,9 @@ scope: []
 depends_on: []
 source: steer
 created: 2026-11-04T03:40:57Z
-updated: 2026-11-04T03:40:57Z
+updated: 2026-11-26T01:49:21Z
 steer_method_rate: 0.218
+batched_in: T-6592
 ---
 # Read "jeff" as the name of a classifier in Sampo, not a person, a typo, or an unrelated…
 ## Raw request
@@ -37,4 +38,5 @@ steer_method_rate: 0.218
 ## Verification evidence
 ## Log
 - 2026-11-04T03:40:57Z created
+- 2026-11-26T01:49:21Z batched into T-6592
 ## Follow-ups captured

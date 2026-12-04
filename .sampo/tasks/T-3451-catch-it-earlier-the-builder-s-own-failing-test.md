@@ -2,14 +2,14 @@
 id: T-3451
 type: FEATURE
 tier: S
-status: captured
+status: done
 priority: normal
 scope: []
 depends_on: []
 source: followup
 created: 2026-11-06T15:39:25Z
-updated: 2026-11-06T15:39:25Z
-group: builder regression tests before lane review
+updated: 2026-11-30T12:15:29Z
+done_in: T-6650
 ---
 # Catch it earlier: the builder's own failing test before the fix, then the lane review;…
 ## Raw request
@@ -27,4 +27,6 @@ group: builder regression tests before lane review
 ## Verification evidence
 ## Log
 - 2026-11-06T15:39:25Z created
+- 2026-11-26T01:50:05Z batched into T-6650
+- 2026-11-30T12:15:29Z done in T-6650 (batch)
 ## Follow-ups captured

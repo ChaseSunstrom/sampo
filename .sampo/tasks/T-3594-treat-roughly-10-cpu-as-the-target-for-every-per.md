@@ -8,8 +8,9 @@ scope: []
 depends_on: []
 source: steer
 created: 2026-11-07T03:34:43Z
-updated: 2026-11-07T03:34:43Z
+updated: 2026-12-02T22:30:21Z
 steer_method_rate: 0.218
+batched_in: T-6604
 ---
 # Treat roughly 10% CPU as the target for every performance or efficiency change, not as a…
 ## Raw request
@@ -33,9 +34,12 @@ steer_method_rate: 0.218
 ## Risks and rollback
 ## Execution prompt
 ## Steps
+1. [ ] Look at the real surface first (K-38763D): open the real thing the user looks at (the merge queue) and record what you see (sampo shot URL, curl); the earlier cause was wrong or incomplete, so find the cause there before changing anything  <- CURRENT
 ## Resume here
 ## Docs impact
 ## Verification evidence
 ## Log
 - 2026-11-07T03:34:43Z created
+- 2026-11-26T01:49:28Z batched into T-6604
+- 2026-12-02T22:30:21Z reported again on 2026-11-07T03:38:30Z (K-38763D, said 2x: merge speed and efficient CPU usage) while open; the work goes on
 ## Follow-ups captured

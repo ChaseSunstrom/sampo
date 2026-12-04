@@ -2,15 +2,14 @@
 id: T-3337
 type: FIX
 tier: S
-status: captured
+status: done
 priority: normal
 scope: []
 depends_on: []
 source: discovered
 created: 2026-11-06T05:02:35Z
-updated: 2026-11-06T05:02:35Z
-inferred_deps: [T-3248, T-3285, T-3287]
-inferred_why: T-3248: named in its request; T-3285: named in its request; T-3287: named in its request
+updated: 2026-11-23T03:57:31Z
+done_in: T-6104
 ---
 # Lane stall/recover hints misfire on resumed builders: after SendMessage resumes a…
 ## Raw request
@@ -28,4 +27,5 @@ inferred_why: T-3248: named in its request; T-3285: named in its request; T-3287
 ## Verification evidence
 ## Log
 - 2026-11-06T05:02:35Z created
+- 2026-11-23T03:57:31Z done in T-6104
 ## Follow-ups captured

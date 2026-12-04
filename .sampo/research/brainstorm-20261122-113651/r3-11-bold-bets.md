@@ -1,0 +1,3 @@
+# Brainstorm — lens: bold bets
+
+FAILED: no ideas in the required format: **Invert the model hierarchy: local is the default, Claude is the exception** — PERFORMANCE — 5 — L — high — model routingWhy: 59 % of weekly Claude …

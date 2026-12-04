@@ -8,7 +8,8 @@ scope: []
 depends_on: []
 source: discovered
 created: 2026-11-07T00:43:06Z
-updated: 2026-11-07T00:43:06Z
+updated: 2026-11-26T01:50:12Z
+batched_in: T-6662
 ---
 # SessionStart loses its whole context when the project lock stays busy past its retry…
 ## Raw request
@@ -26,4 +27,5 @@ updated: 2026-11-07T00:43:06Z
 ## Verification evidence
 ## Log
 - 2026-11-07T00:43:06Z created
+- 2026-11-26T01:50:12Z batched into T-6662
 ## Follow-ups captured

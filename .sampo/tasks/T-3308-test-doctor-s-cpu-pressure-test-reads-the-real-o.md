@@ -2,13 +2,13 @@
 id: T-3308
 type: FEATURE
 tier: M
-status: captured
+status: dropped
 priority: normal
 scope: []
 depends_on: []
 source: discovered
 created: 2026-11-06T04:01:04Z
-updated: 2026-11-06T04:01:04Z
+updated: 2026-12-03T17:55:00Z
 ---
 # test_doctor's cpu-pressure test reads the real os.cpu_count(), which Python 3.13+ takes…
 ## Raw request
@@ -26,4 +26,5 @@ updated: 2026-11-06T04:01:04Z
 ## Verification evidence
 ## Log
 - 2026-11-06T04:01:04Z created
+- 2026-12-03T17:55:00Z dropped: done on trunk: plugin/tests/test_doctor.py:199,206,213 pin os.cpu_count via mock.patch.object(d.os, 'cpu_count', lambda: 16), so PYTHON_CPU_COUNT no longer matters
 ## Follow-ups captured

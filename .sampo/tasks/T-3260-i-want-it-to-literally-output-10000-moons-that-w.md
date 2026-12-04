@@ -2,13 +2,13 @@
 id: T-3260
 type: FEATURE
 tier: S
-status: captured
+status: dropped
 priority: normal
 scope: []
 depends_on: []
 source: self
 created: 2026-11-06T02:07:08Z
-updated: 2026-11-06T02:07:08Z
+updated: 2026-12-03T18:01:34Z
 explore: true
 confirm: true
 ---
@@ -29,4 +29,5 @@ confirm: true
 ## Verification evidence
 ## Log
 - 2026-11-06T02:07:08Z created
+- 2026-12-03T18:01:34Z dropped: duplicate of T-3042: it is the 10,000 moons kept and used task (blocked, still open)
 ## Follow-ups captured

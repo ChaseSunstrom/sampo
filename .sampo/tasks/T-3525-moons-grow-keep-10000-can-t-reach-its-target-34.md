@@ -8,10 +8,10 @@ scope: []
 depends_on: []
 source: discovered
 created: 2026-11-06T19:26:12Z
-updated: 2026-11-06T19:26:12Z
-inferred_deps: [T-3042, T-3514]
-inferred_why: T-3042: named in its request; T-3514: named in its request
-group: moons grow throughput
+updated: 2026-11-26T01:49:43Z
+inferred_deps: [T-3042]
+inferred_why: T-3042: named in its request
+batched_in: T-6623
 ---
 # Moons grow --keep 10000 can't reach its target: 34 kept an hour (1,041 to 1,369 in 9.5…
 ## Raw request
@@ -29,4 +29,5 @@ group: moons grow throughput
 ## Verification evidence
 ## Log
 - 2026-11-06T19:26:12Z created
+- 2026-11-26T01:49:43Z batched into T-6623
 ## Follow-ups captured

@@ -8,7 +8,8 @@ scope: []
 depends_on: []
 source: discovered
 created: 2026-11-07T00:45:34Z
-updated: 2026-11-07T00:45:34Z
+updated: 2026-11-26T01:50:13Z
+batched_in: T-6664
 ---
 # Guard cwd walk: a later 'for V in $(…)' (or `…`) loop anywhere on a line makes the guard…
 ## Raw request
@@ -26,4 +27,5 @@ updated: 2026-11-07T00:45:34Z
 ## Verification evidence
 ## Log
 - 2026-11-07T00:45:34Z created
+- 2026-11-26T01:50:13Z batched into T-6664
 ## Follow-ups captured

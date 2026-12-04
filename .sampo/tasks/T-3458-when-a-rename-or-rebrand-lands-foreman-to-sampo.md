@@ -8,8 +8,9 @@ scope: []
 depends_on: []
 source: steer
 created: 2026-11-06T16:09:51Z
-updated: 2026-11-06T16:24:13Z
+updated: 2026-11-26T01:49:36Z
 steer_method_rate: 0.218
+batched_in: T-6615
 ---
 # When a rename or rebrand lands (Foreman to Sampo, Rune to Kalevala), treat it as…
 ## Raw request
@@ -38,4 +39,5 @@ steer_method_rate: 0.218
 ## Log
 - 2026-11-06T16:09:51Z created
 - 2026-11-06T16:24:13Z steer: the stale .foreman/ was folded into .sampo/ by sync.move's no-loss rules and committed gone (f6777351f, between queue rows)
+- 2026-11-26T01:49:36Z batched into T-6615
 ## Follow-ups captured

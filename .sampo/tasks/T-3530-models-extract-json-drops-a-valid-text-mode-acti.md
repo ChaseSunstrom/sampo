@@ -8,9 +8,8 @@ scope: []
 depends_on: []
 source: discovered
 created: 2026-11-06T19:50:52Z
-updated: 2026-11-06T19:50:52Z
-inferred_deps: [T-2878]
-inferred_why: T-2878: named in its request
+updated: 2026-11-26T01:50:10Z
+batched_in: T-6660
 ---
 # models.extract_json drops a valid text-mode action whose string holds an invalid JSON…
 ## Raw request
@@ -28,4 +27,5 @@ inferred_why: T-2878: named in its request
 ## Verification evidence
 ## Log
 - 2026-11-06T19:50:52Z created
+- 2026-11-26T01:50:10Z batched into T-6660
 ## Follow-ups captured

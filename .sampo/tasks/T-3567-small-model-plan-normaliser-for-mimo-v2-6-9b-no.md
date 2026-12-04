@@ -8,7 +8,8 @@ scope: []
 depends_on: []
 source: discovered
 created: 2026-11-07T01:51:07Z
-updated: 2026-11-07T01:51:07Z
+updated: 2026-11-26T01:50:14Z
+batched_in: T-6666
 ---
 # Small-model plan normaliser for mimo-v2.6:9b: no valid plan ends 27-30 of 44 exam…
 ## Raw request
@@ -26,4 +27,5 @@ updated: 2026-11-07T01:51:07Z
 ## Verification evidence
 ## Log
 - 2026-11-07T01:51:07Z created
+- 2026-11-26T01:50:14Z batched into T-6666
 ## Follow-ups captured

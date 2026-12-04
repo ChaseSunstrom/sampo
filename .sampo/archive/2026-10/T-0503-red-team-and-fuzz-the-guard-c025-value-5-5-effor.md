@@ -9,6 +9,7 @@ depends_on: []
 source: user
 created: 2026-10-09T14:30:17Z
 updated: 2026-10-09T14:30:32Z
+dropped_as: mistake
 ---
 # Red-team and fuzz the guard (C025, value 5/5, effort M, risk med)
 ## Raw request

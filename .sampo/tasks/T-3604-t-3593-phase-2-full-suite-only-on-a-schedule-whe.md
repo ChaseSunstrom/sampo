@@ -8,7 +8,8 @@ scope: []
 depends_on: []
 source: followup
 created: 2026-11-07T04:13:14Z
-updated: 2026-11-07T04:13:14Z
+updated: 2026-11-26T01:50:14Z
+batched_in: T-6667
 ---
 # T-3593 phase 2: full suite only on a schedule when the machine is idle (nightly or load…
 ## Raw request
@@ -26,4 +27,5 @@ updated: 2026-11-07T04:13:14Z
 ## Verification evidence
 ## Log
 - 2026-11-07T04:13:14Z created
+- 2026-11-26T01:50:14Z batched into T-6667
 ## Follow-ups captured

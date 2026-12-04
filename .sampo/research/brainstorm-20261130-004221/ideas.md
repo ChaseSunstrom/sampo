@@ -1,0 +1,97 @@
+# Ideas by round (deduplicated titles; details in the lens files; "near T-…" names a finished task that shares most of an idea's words)
+Ideas: 46 distinct (the bullets under Round, Deepened and Cross-bred; the tallies below are counts, not ideas)
+
+## Round 1
+- Gate lead context growth and cache busts on a replayed session in CI — near T-6310 (done): Lead context per turn averaged 184k tokens in kith (26,522 …
+- Triage tool results with a small model before the lead reads them — near T-6815 (done): Batch: `sampo digest` ends with one `cards:` l…; `sampo gra…
+- Deliver monitor events only when their state field changes
+- Require independent reads in one tool-call block — near T-3752 (done): Risk budget off switch, global or per project, typed by the…
+- Pin the lane brief as one hashed cached block — near T-4071 (done): FIX: the live page's first snapshot blocks on the slow moon…
+- Evict acted-on lead replies once their state change is on disk
+- Return file reads as diffs against the lead's last view — near T-0278 (done): Outside view: fm landscape (diff the harness landscape agai…
+- Wild: Page the lead's context like virtual memory
+- Wild: Make each lead turn stateless from a state digest — near T-6815 (done): Batch: `sampo digest` ends with one `cards:` l…; `sampo gra…
+- Wild: Speak to the lead in a fixed token dictionary
+- Answer small asks inline instead of spawning
+- Stop a fix round that closes no finding — near T-5972 (done): One review round: builders self-review with the reviewer's …
+- Stop a subagent when its last reads add no new fact — near T-5825 (done): Builders and reproducers stop writing .fm-scratch/report.md…
+- Truncate grep and sed output with continuation handles
+- Pin a minimal tool schema per subagent role
+- Cap a subagent's return to a verdict and archive the rest
+- Share a dead-end ledger across one lane's subagents — near T-7797 (done): A resumed dead-end lane never learns what to change: no fin…
+- Resume a subagent from its last verified checkpoint — near T-8126 (done): fm lane resume refuses lanes the queue runner capped in the…
+- Race a cheap answer against a mid-effort one, escalate on disagreement
+- Auction fix-round tokens across findings in one task — near T-5953 (done): sampo lane say T-X delta|fix|merge-trunk: the round message…
+- Start each subagent into the warmest shared prefix of its role
+- Give each subagent a read manifest instead of open repo access
+- Hand the builder its callers and siblings before it edits — near T-3181 (done): Calling cards part 1b: the harness drives the cards, not th…
+- Build the builder report from the tool log, not from prose — near T-5825 (done): Builders and reproducers stop writing .fm-scratch/report.md…
+- Show a re-use inventory before any new helper is written — near T-4742 (done): FIX!: a project the user set to full autonomy silently drop…
+- Pre-mortem against the last 30 days of findings
+- Attach the commit history of each touched range to the brief — near T-0222 (done): Fm bench build --commits RANGE --verify CMD — bench cases f…
+- Generate boundary inputs for every touched signature
+- Format the base before the first edit — near T-5600 (done): Format-on-edit: after an Edit or Write of a .rs file the Po…
+- Every builder commit passes its affected tests on its own — near T-7354 (done): test_cli LeadSequences fold test passes on the base commit:…
+- Every behavioural claim in a report cites a test node id
+- Wild: Run a throwaway footprint spike before the real lane — near T-2340 (done): L plans race their design (Mission 5, #2): an L task under …
+- Wild: Tutor reads the plan, not the code
+- Wild: Make the builder predict its own test failures before running them
+- Collapse the .sampo layout into one store
+- Make one event log the only write path — near T-6572 (done): Review T-6533's headless path helpers into the state-write …
+- Replace the per-gate hook scripts with one dispatcher and one table — near T-2352 (done): Self-change gate at lane merge: guard replay, hook p95 and …
+- Cut the flag matrix on `fm drive` to three named profiles
+- Delete the Genesis paperwork that no session reads — near T-2907 (done): Read the hot files no session has read: MASTER.md, plugin/l…
+- Reduce the CLI to next, run and done
+- Use a plain git merge queue for landing instead of the train — near T-6480 (done): sampo run hands each finished lane to the lane pilot (revie…
+- Delete the separate lane-lease ledger and check the pathspec at land
+- Derive cards from the repo's own config files — near T-6551 (done): The runner derives a scope for a planned S/M task that has …
+- Wild: Run the whole loop as one Opus session with a 300-line brief as the baseline
+- Wild: Replace the review roster with one reviewer that runs a fixed checklist — near T-2858 (done): Moons go wild: the cold reviewer scores each moonshot's wil…
+- Wild: Keep state as git refs and delete every file the lead reads from disk
+
+## New ideas per lens
+- lead turns and context per turn: 10
+- subagent tokens and rounds: 12
+- one-shot quality at the builder: 12
+- huge batch throughput: land within hours: 0
+- simplicity: delete and merge machinery: 12
+
+## Coverage (ideas per category)
+- lead turns 3
+- context 3
+- edge coverage 2
+- cli surface 2
+- lead context 1
+- lead wake-ups 1
+- tool results 1
+- lead replies 1
+- spawn economy 1
+- round economy 1
+- subagent turns 1
+- tool output 1
+- prompt cache 1
+- result size 1
+- duplicate work 1
+- retry cost 1
+- scope 1
+- report return 1
+- duplicate code 1
+- review rounds 1
+- escapes 1
+- diff noise 1
+- train red 1
+- untested claims 1
+- brief completeness 1
+- plan quality 1
+- self-knowledge 1
+- state layout 1
+- telemetry 1
+- hooks 1
+- genesis 1
+- landing 1
+- leases 1
+- cards 1
+- baseline 1
+- review 1
+- state 1
+Thin (0-1 ideas): user value, reliability, performance, security, privacy, ui, devices, agents, simplicity, developer experience, observability, docs, delight

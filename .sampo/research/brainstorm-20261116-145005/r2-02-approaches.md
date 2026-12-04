@@ -1,0 +1,3 @@
+# Brainstorm — lens: approaches
+
+FAILED: no ideas in the required format: Through the "approaches" lens, the core challenge is not just *integrating* the six repos, but *replacing* the current manual, ad-hoc adoption proces…

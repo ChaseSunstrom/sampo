@@ -8,7 +8,8 @@ scope: []
 depends_on: []
 source: discovered
 created: 2026-11-06T19:11:44Z
-updated: 2026-11-06T19:11:44Z
+updated: 2026-11-29T23:24:57Z
+batched_in: T-8270
 ---
 # Leftover folders and branches: .claude/worktrees/agent-a51c9257 (41 MB, broken),…
 ## Raw request
@@ -26,4 +27,5 @@ updated: 2026-11-06T19:11:44Z
 ## Verification evidence
 ## Log
 - 2026-11-06T19:11:44Z created
+- 2026-11-29T23:24:57Z batched into T-8270
 ## Follow-ups captured

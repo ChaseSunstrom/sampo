@@ -9,6 +9,7 @@ depends_on: []
 source: user
 created: 2026-10-09T14:30:18Z
 updated: 2026-10-09T14:30:32Z
+dropped_as: mistake
 ---
 # Friction capture and self-improvement loop (C040, value 5/5, effort M, risk low)
 ## Raw request

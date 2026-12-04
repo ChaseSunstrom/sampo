@@ -8,8 +8,8 @@ scope: []
 depends_on: []
 source: followup
 created: 2026-11-06T22:22:08Z
-updated: 2026-11-06T22:22:08Z
-group: builder regression tests before lane review
+updated: 2026-11-26T01:50:06Z
+batched_in: T-6652
 ---
 # Catch it earlier: the builder's own failing test before the fix, then the lane review;…
 ## Raw request
@@ -27,4 +27,5 @@ group: builder regression tests before lane review
 ## Verification evidence
 ## Log
 - 2026-11-06T22:22:08Z created
+- 2026-11-26T01:50:06Z batched into T-6652
 ## Follow-ups captured

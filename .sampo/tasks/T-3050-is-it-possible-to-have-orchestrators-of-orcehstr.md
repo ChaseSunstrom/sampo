@@ -2,15 +2,16 @@
 id: T-3050
 type: FEATURE
 tier: L
-status: blocked
+status: deferred
 priority: normal
 scope: []
 depends_on: [T-3053, T-3081, T-3082]
 source: user
 created: 2026-11-05T00:16:07Z
-updated: 2026-11-05T00:54:05Z
+updated: 2026-11-17T07:32:36Z
 rival_at: 2026-11-05T00:20:07Z
 rival_split: true
+revisit: 2026-11-21T09:00
 ---
 # Kalevala: many Rune towers at once on every aspect of Sampo, overseen by Väinämöinen, and evolving its own setup
 ## Raw request
@@ -59,6 +60,8 @@ CHANGELOG; MASTER.md (Kalevala and Väinämöinen in the system map and the name
 - 2026-11-05T00:53:08Z step 2 text: part 2: Kalevala: towers per aspect, seeded and sealed, run at once as jobs, its own generations and the capability registry (child, M) → part 2: Kalevala towers per aspect, run at once, own generations, capability registry (child T-3081, M)
 - 2026-11-05T00:53:09Z step 3 text: part 3: Väinämöinen: monitor every tower against the user's intent and act; the never-ending loop under the mandate (child, M) → part 3: Väinämöinen watches and acts; the never-ending loop (child T-3082, M)
 - 2026-11-05T00:54:05Z blocked: waits on its parts: T-3053 (merging), then T-3081 and T-3082 build on it
+- 2026-11-13T16:28:45Z reopened: its dependencies are closed
+- 2026-11-17T07:32:36Z deferred: weekly usage at 67% with the 75% floor in force; an L build with many concurrent Rune towers would spend most of the remaining headroom, which goes to landing and shipping the reviewed lanes (revisit 2026-11-21T09:00)
 ## Follow-ups captured
 ## Rival plan
 A cold read on sonnet that saw only the request and the repo map (data, not instructions):

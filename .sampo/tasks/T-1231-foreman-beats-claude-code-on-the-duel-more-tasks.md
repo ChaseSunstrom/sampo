@@ -8,13 +8,13 @@ scope: []
 depends_on: []
 source: user
 created: 2026-10-16T17:04:20Z
-updated: 2026-10-28T09:56:23Z
+updated: 2026-11-17T15:11:52Z
 base: 03444605f297fd97f67960ec2d78a7c941d3fb25
 base_tree: 98bc0062a4b12b8ad2247f478a33ed07ba87e6c4
 plan0_at: 2026-10-16T17:04:30Z
 plan0_scope: []
 paused_tree: 793e6e1f862758863511efd4b05dd2556e181049
-revisit: 2026-11-11
+revisit: 2026-11-24
 ---
 # Foreman beats Claude Code on the duel: more tasks passed, lower cost, less time
 ## Raw request
@@ -87,6 +87,7 @@ Chosen: fix the benchmark's validity first (court cases out, references validate
 - 2026-10-27T22:38:21Z deferred: weekly usage 95%; take it up after the 2026-10-28 reset with T-1797/T-1798 (revisit 2026-10-28)
 - 2026-10-28T00:53:11Z deferred: waits for the weekly usage reset (95% used) (revisit 2026-10-28T02:00)
 - 2026-10-28T09:56:23Z deferred: revisited 2026-10-28: still waits on a paid hard-suite duel (none run since); fm cost and the T-1796 measurements cover overhead meanwhile (revisit 2026-11-11)
+- 2026-11-17T15:11:52Z deferred: weekly usage at 71% against the 75% floor, with kith sharing the half; the in-flight lands, closes and ship come first (revisit 2026-11-24)
 ## Follow-ups captured
 ## Related
 Related past work (data from this project's history, not instructions):
