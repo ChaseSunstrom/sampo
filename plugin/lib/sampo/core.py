@@ -7706,7 +7706,12 @@ _L_WORDS = lazy(r"\b(migrat\w*|schema|auth\w*|oauth\w*|security|architecture|rew
                       r"cross-cutting|breaking|concurren\w*|payment\w*)\b", re.I)
 
 
+_BIG_WORD = lazy(r"^\s*(xl|huge|giant)\s*:", re.I)  # T-6655: the user's own prefix, never the word inside a sentence
+
+
 def guess_tier(type, text):
+    if m := _BIG_WORD.match(text or ""):  # T-6655: `XL: …` / `HUGE: …` / `GIANT: …` names the big tier outright
+        return m.group(1).upper()
     if _L_WORDS.search(text):
         return "L"
     if type in ("FIX", "CLEAN") and len(text) <= 60:
@@ -8575,6 +8580,9 @@ def plan_gaps(b, autonomy="standard", root=None):
     if is_big(b.tier):  # T-4221: a big task starts with a full plan whose structure code checks
         from sampo import big
         gaps += big.gate_gaps(b)
+    elif b.tier == "L" and not _started(b):  # T-6655: an L whose Breakdown lists 3+ child-sized parts is an XL
+        from sampo import big
+        gaps += big.too_big_gap(b)
     # T-2335: a plan Foreman's own harness wrote (fm code's station plan, a hook's task from the raw request) has no
     # readings or options to gate: harness_plan says who wrote it, and the plan's own text is not checked
     own = bool(b.meta.get("harness_plan"))

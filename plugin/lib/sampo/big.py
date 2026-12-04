@@ -352,6 +352,21 @@ def gate_gaps(b, root="."):
     return [f"a full plan ({shown}{more}; sampo big check {b.id} says how to fix each)"]
 
 
+L_PARTS = 2  # an L is at most this many child-sized parts; a third makes it an XL (T-4219 part A)
+
+
+def too_big_gap(b):
+    """T-6655: [one gap] when an L task's Breakdown holds more than L_PARTS blocks, else []. Only blocks are counted
+    (parse_blocks stops at MAX_BLOCKS and its problems are the big gate's to report, not an L's)."""
+    if b.tier != "L" or _empty(b.section("Breakdown")):
+        return []
+    n = len(parse_blocks(b.section("Breakdown"))[0])
+    if n <= L_PARTS:
+        return []
+    return [f"{n} child-sized parts in its Breakdown: an L has at most {L_PARTS}, so make it big "
+            f"(sampo task set {b.id} tier=XL), then sampo big check {b.id}"]
+
+
 def next_line(b):
     """The next action for a big task whose plan has problems ('' when it has none)."""
     if not gate_gaps(b):

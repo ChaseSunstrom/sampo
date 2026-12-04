@@ -572,6 +572,46 @@ class Bounds(Base):
         self.assertTrue(any("more than" in x for x in self.problems(tid)), self.problems(tid))
 
 
+class Promote(Base):
+    """T-6655 (T-4219 part A's intake words and the L that is really an XL): the user's own `XL:` / `HUGE:` / `GIANT:`
+    prefix sets the guessed tier, and an L whose Breakdown lists more than 2 child-sized parts is told to become an XL."""
+
+    def test_promote_a_leading_tier_word_with_a_colon_sets_the_guess(self):
+        for text, tier in (("XL: rework the land and the train", "XL"), ("huge: every surface gets a panel", "HUGE"),
+                           ("  Giant : a programme of five milestones", "GIANT"),
+                           ("XL: migrate the auth schema", "XL")):  # the word wins over the L words
+            self.assertEqual(c.guess_tier("FEATURE", text), tier, text)
+
+    def test_promote_the_word_inside_a_sentence_changes_nothing(self):
+        for text, tier in (("a huge log file fills the disk", "M"), ("the XL size of the button is wrong", "M"),
+                           ("fix the giant: label", "M"), ("Huge refactor of the cache", "M"),
+                           ("export the XL: column", "M")):
+            self.assertEqual(c.guess_tier("FEATURE", text), tier, text)
+
+    def test_promote_an_l_with_three_parts_is_told_to_become_an_xl(self):
+        tid = self.make("L")
+        self.plan(tid, breakdown(C1, C2, C3))
+        gaps = c.plan_gaps(c.find_brief(self.p, tid))
+        self.assertTrue(any("tier=XL" in g and "3" in g for g in gaps), gaps)
+
+    def test_promote_an_l_with_two_parts_or_none_is_left_alone(self):
+        tid = self.make("L")
+        self.assertFalse(any("tier=XL" in g for g in c.plan_gaps(c.find_brief(self.p, tid))))
+        self.plan(tid, breakdown(C1, C2))
+        self.assertFalse(any("tier=XL" in g for g in c.plan_gaps(c.find_brief(self.p, tid))))
+
+    def test_promote_an_xl_and_a_started_l_are_not_told(self):
+        tid = self.make("XL")
+        self.good(tid)
+        self.assertFalse(any("tier=XL" in g for g in c.plan_gaps(c.find_brief(self.p, tid))))
+        lid = self.make("L")
+        self.plan(lid, breakdown(C1, C2, C3))
+        b = c.find_brief(self.p, lid)
+        b.meta["plan0_at"] = c.now()  # started: not re-gated
+        c.save_brief(self.p, b)
+        self.assertFalse(any("tier=XL" in g for g in c.plan_gaps(c.find_brief(self.p, lid))))
+
+
 class TiersSingleSource(ForemanTestCase):
     """T-4299: the big tiers are core's one constant; big.py and bigview.py hold no copy of the names or of is_big."""
 
