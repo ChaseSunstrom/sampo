@@ -641,3 +641,74 @@ class Criteria(Repeat):
         self.assertEqual(action, "captured")
         self.assertNotEqual(b.id, other.id)
         self.assertNotIn("fired again", self.brief(other.id).section("Log"))
+
+
+class StaleOpen(Repeat):
+    """T-8624: a concern said again and again while its only linked open task sat unstarted is filed a FIX of its own,
+    not raised on a task nobody works."""
+
+    def setUp(self):
+        super().setUp()
+        self.cid = cn.concern_id("sess-1", "u1")
+
+    def linked(self, status="captured", created_h=60, title="push it"):
+        tid = self.linked_task(self.cid, title=title)
+        b = self.brief(tid)
+        b.meta["created"] = stamp(created_h)
+        b.meta["status"] = status
+        c.save_brief(self.p, b)
+        return tid
+
+    def say(self, hours):
+        """The concern said once per entry of hours (hours ago), the first one being the concern's own id."""
+        for i, h in enumerate(hours, 1):
+            self.book(f"u{i}", f"still not pushed {i}", stamp(h), repeat_of=None if i == 1 else "still not pushed 1")
+
+    def test_StaleOpenRepeat(self):
+        """The K-25C87E shape: three sayings after an unrelated captured task was linked: one linked FIX with the
+        surface step, once per saying; the next saying is raised on that FIX."""
+        tid = self.linked()
+        self.say((40, 20, 2))
+        self.assertEqual([(x["id"], x["trigger"], x["task"]) for x in cn.repeated(self.p)], [(self.cid, "stale", tid)])
+        done = cn.act(self.p)
+        self.assertEqual([(x["action"], x["trigger"]) for x in done], [("captured", "stale")])
+        new = done[0]["task"]
+        self.assertNotEqual(new, tid)
+        b = self.brief(new)
+        self.assertEqual(b.type, "FIX")
+        self.assertIn(self.cid, b.section("Raw request"))
+        self.assertIn("while its linked task sat unstarted", b.section("Raw request"))
+        self.assertIsNotNone(self.surface_step(b))
+        self.assertEqual(self.brief(tid).status, "captured", "the old task is not touched")
+        self.assertEqual(cn.act(self.p), [], "once per saying")
+        b.meta["created"] = stamp(1)  # the clock here is real: the FIX was filed an hour before the next saying
+        c.save_brief(self.p, b)
+        self.book("u4", "still not pushed 4", stamp(0.5), repeat_of="still not pushed 1")
+        self.assertEqual([(x["action"], x["task"]) for x in cn.act(self.p)], [("raised", new)])
+
+    def test_StaleOpenKeepsRaise(self):
+        """A planned or active linked task, or fewer than UNLINKED_N sayings since it was created, is raised on that
+        task, never re-filed."""
+        tid = self.linked(status="planned")
+        self.say((40, 20, 2))
+        self.assertEqual([(x["trigger"], x["task"]) for x in cn.repeated(self.p)], [("open", tid)])
+        self.assertEqual([(x["action"], x["task"]) for x in cn.act(self.p)], [("raised", tid)])
+
+    def test_StaleOpenKeepsRaiseActive(self):
+        tid = self.linked(status="active")
+        self.say((40, 20, 2))
+        self.assertEqual([(x["action"], x["task"]) for x in cn.act(self.p)], [("raised", tid)])
+
+    def test_StaleOpenKeepsRaiseFewSayings(self):
+        """Only two sayings after the captured task was created (the first came before it): raised."""
+        tid = self.linked(created_h=30)
+        self.say((40, 20, 2))
+        self.assertEqual([(x["trigger"], x["task"]) for x in cn.repeated(self.p)], [("open", tid)])
+        self.assertEqual([(x["action"], x["task"]) for x in cn.act(self.p)], [("raised", tid)])
+
+    def test_StaleOpenKeepsRaiseOneRunnableAmongOpen(self):
+        """One runnable linked task is enough: a captured one beside it does not make the concern stale."""
+        self.linked(created_h=60)
+        run = self.linked(status="planned", created_h=59, title="watch the host")
+        self.say((40, 20, 2))
+        self.assertEqual([(x["trigger"], x["task"]) for x in cn.repeated(self.p)], [("open", run)])

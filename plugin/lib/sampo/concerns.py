@@ -1249,7 +1249,8 @@ def repeated(p, briefs=None):
     """The concerns reported again that nobody has acted on yet: [{id, text, surface, said, trigger, when, task,
     closed_at, refuted}]. trigger: "remeasure" (its shown number got worse), "closed" (said again after its linked task
     closed; task is that task), "open" (said again after its linked task was opened, while it is still open; task is
-    that task, T-5976), "said" (said UNLINKED_N times within REPEAT_DAYS with no task linked; T-5975) or "proof" (said
+    that task, T-5976), "stale" (said UNLINKED_N times since its newest open task was created while none of its linked
+    open tasks is planned, active or verifying; task is the newest, T-8624), "said" (said UNLINKED_N times within REPEAT_DAYS with no task linked; T-5975) or "proof" (said
     again after a proof was shown; refuted is that proof). Nothing for a concern that was acted on at or after the
     report (a repeat event's since). Meaning is fold's: a message is the same concern when the meter said so."""
     bs = list(c.load_briefs(p) if briefs is None else briefs)
@@ -1275,6 +1276,9 @@ def repeated(p, briefs=None):
             if len(x["said_at"]) < 2 or not any(a > created for a in x["said_at"]):
                 continue
             kind, when, closed_at = "open", x["last_said"], None
+            # T-8624: nobody runs any linked task and UNLINKED_N sayings came after the newest was created: the same as no task
+            if not any(b.status in c.RUNNABLE for b in opened) and sum(a > created for a in x["said_at"]) >= UNLINKED_N:
+                kind = "stale"
         else:
             closed = [(done_at[b.id], b) for b in linked if b.status == "done" and done_at.get(b.id)]
             closed_at, task = max(closed, key=lambda z: z[0]) if closed else (None, None)
@@ -1367,6 +1371,7 @@ def _capture(p, r):
     said = c.fit(c.plain(" ".join(str(r["text"]).split())), 100)
     why = {"remeasure": "its shown number got worse when read again", "proof": "said again after its proof was shown",
            "closed": "said again after its linked task closed",
+           "stale": "said again and again while its linked task sat unstarted",
            "said": f"said again and again within {REPEAT_DAYS} days with no task linked"}[r["trigger"]]
     refuted = c.plain(" ".join(str(r["refuted"] or "").split()))  # T-4663: a proof is the CLI's text: no newline, no control
     text = (f"{said} ({r['id']}, said {r['said']}x)\nCONTEXT: {r['id']} reported again on {r['when']}: {why}; the earlier "
