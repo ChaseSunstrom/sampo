@@ -2092,7 +2092,7 @@ class TurnWaste(LaneCostBase):
     def test_turn_waste_the_five_causes_are_named_and_each_writes_one_row(self):
         from sampo import core as c
         self.assertEqual(c.TURN_WASTE_CAUSES, ("refused_command", "guard_refusal", "hook_timeout", "retried_command",
-                                               "workaround_script"))
+                                               "workaround_script", "usage_error"))  # T-8610: usage_error is logged, never ranked
         for cause in c.TURN_WASTE_CAUSES:
             c.log_turn_waste(self.p, cause, what="check", gap="why", session="s1")
         c.log_turn_waste(self.p, "not_a_cause", what="check")
@@ -2476,7 +2476,7 @@ class TurnWaste(LaneCostBase):
         self.assertEqual(got, {"check": "a[31mbc", "cost": "d]0;xe"}, "the reader strips a control character too")
         self.assertNotIn("\x1b", self.fm("cost", "--turns").stdout)
 
-    def test_turn_waste_mistyped_verb_or_flag_is_a_refused_command_row(self):
+    def test_turn_waste_mistyped_verb_or_flag_is_a_usage_error_row(self):  # T-8610: logged for the record, never ranked
         import contextlib
         import io
         from sampo import cli
@@ -2487,7 +2487,7 @@ class TurnWaste(LaneCostBase):
         with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
             cli.main(["cost", "--turnz"])
         self.assertEqual([(r["data"]["cause"], r["data"]["what"]) for r in self.turn_waste()],
-                         [("refused_command", "cost")], "an argparse refusal costs the turn too")
+                         [("usage_error", "cost")], "an argparse refusal is its own cause")
 
 
 class ZeroCountShare(unittest.TestCase):  # T-6077: a models map that holds only zero counts divides by zero turns
@@ -2580,6 +2580,66 @@ class SemicolonTail(unittest.TestCase):  # T-6459: a ';' tail can't hide a test 
         from sampo import cost
         self.assertIsNone(cost._fm_verb("fm task log T-1 x; python3 -m unittest"))
         self.assertFalse(cost._only_bookkeeping("fm task log T-1 x; python3 -m unittest"))
+
+
+class RealFailuresOnly(LaneCostBase):
+    """T-8610: the board, risk and cost guard counts read only real guard_block rows: the guard probe's refusal, which
+    pilotsig sends from a headless env that resolves to the lane's project (so its row carries that project's slug and
+    passes a project filter), is no block. A fix round's cache miss is no duplicate review."""
+    PROBE = "pilot-guard-probe"
+
+    def put(self, session, hours=9.9, cmd="rm -rf /x"):
+        from sampo import core as c
+        row = {"ts": c.iso(self.at(hours)), "kind": "guard_block", "session_id": session, "category": "confine",
+               "rule": "r", "tool": "Bash", "project": self.p.slug, "target": "x", "cmd": cmd}
+        c.append_line(os.path.join(c.state_dir(), "events.jsonl"), json.dumps(row) + "\n")
+
+    def test_the_cost_learned_count_reads_real_blocks_only(self):
+        from sampo import cost
+        self.put(self.PROBE)
+        self.put("sess-real")
+        got = cost.learned(self.p, 2, 1)
+        self.assertEqual(got["interventions"], 1, "the probe's row is no intervention")
+
+    def test_the_cost_false_positive_inbox_skips_a_probe_row(self):
+        from sampo import cost
+        self.put(self.PROBE, cmd="echo probe-only")
+        self.put("sess-real", cmd="echo real-one")
+        seen = []
+        with unittest.mock.patch("sampo.friction._recheck", side_effect=lambda blocks: (seen.extend(blocks), {})[1]):
+            cost.eval_inbox(self.p)
+        self.assertEqual([b["cmd"] for b in seen], ["echo real-one"])
+
+    def test_the_board_guard_tally_skips_a_probe_row(self):
+        from sampo import board, core as c
+        self.put(self.PROBE, hours=0)
+        self.put("sess-real", hours=0)
+        with unittest.mock.patch("sampo.board.time.time", return_value=self.at(0) + 30):
+            got = board._guard([self.p.slug])
+        self.assertEqual(got["refused"], 1)
+        self.assertEqual(len(got["recent"]), 1)
+
+    def test_the_risk_day_count_skips_a_legacy_probe_ledger_row(self):
+        from sampo import core as c, risk
+        c.log_event(self.p, "guard_block", data={"category": "confine"}, session=self.PROBE)
+        c.log_event(self.p, "guard_block", data={"category": "confine"}, session="sess-real")
+        day = c.now()[:10]
+        self.assertEqual(risk._counts(self.p, day)["destructive block"], 1)
+
+    def test_the_flow_guard_count_skips_a_legacy_probe_ledger_row(self):
+        from sampo import core as c, flowreport
+        c.log_event(self.p, "guard_block", data={"category": "confine"}, session=self.PROBE)
+        c.log_event(self.p, "guard_block", data={"category": "confine"}, session="sess-real")
+        self.assertEqual(flowreport.compute(self.p, 1)["guard"], {"confine": 1})
+
+    def test_a_fix_round_cache_miss_adds_no_review_round(self):
+        from sampo import core as c, outcomes
+        c.log_event(self.p, "audit_prepped", task="T-1", data={"tree": "t1" * 20})
+        before = outcomes.review_rounds(c.ledger_events(self.p))
+        for cached in (False, True):  # the fix round's lenses: a miss runs a reviewer, a hit replays one
+            c.log_event(self.p, "pilot_lens", task="T-1", data={"lens": "intent", "scope": "delta", "since": "abc",
+                                                                "tip": "t2" * 6, "cached": cached, "verdict": "ok"})
+        self.assertEqual(outcomes.review_rounds(c.ledger_events(self.p)), before)
 
 
 if __name__ == "__main__":

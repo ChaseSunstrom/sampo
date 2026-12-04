@@ -677,7 +677,7 @@ def _guard(slugs, by=False):
     slugs, now = set(slugs), time.time()
     total, each, recent = _tally(), {}, []
     for e in c.tail_jsonl(os.path.join(c.state_dir(), "events.jsonl"), GUARD_LINES):
-        if not isinstance(e, dict) or e.get("project") not in slugs:
+        if not isinstance(e, dict) or e.get("project") not in slugs or c.probe_row(e):  # T-8610: the probe's refusal is no block
             continue
         kind = e.get("kind")
         if kind not in ("tool", "tool_fail", "guard_block"):

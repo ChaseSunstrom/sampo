@@ -11370,7 +11370,7 @@ class _Parser(argparse.ArgumentParser):
         gone = TOMBSTONES.get((words[0] if words else "", word))  # T-2641: removed on purpose, not mistyped
         if gone:
             super().error(f"{word} is gone ({gone})")
-        _turn_lost("refused_command", words[0] if words else "", message)  # T-5731: a mistyped verb or flag costs a turn
+        _turn_lost("usage_error", words[0] if words else "", message)  # T-5731: a mistyped verb or flag costs a turn; T-8610: its own cause, not a refused command
         if not _SILENT[0] and word and not re.fullmatch(r"T-\d+", word) and not re.search(r"\s", word):  # T-2382: a vote for a verb or flag
             # that isn't there (fm friction); T-4402: a word with a space is prose a value was given, never a verb
             try:

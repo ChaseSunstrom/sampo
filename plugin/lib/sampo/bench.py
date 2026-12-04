@@ -427,7 +427,7 @@ def _diagnose(state):
             source = re.search(r"(?m)^source: *(\S+)", head)
             titles[meta["id"]] = (title[1].strip() if title else "") + (f" ({source[1]})" if source else "")
     for e in c.tail_jsonl(os.path.join(state, "events.jsonl"), 50000):
-        if e.get("kind") == "guard_block":
+        if e.get("kind") == "guard_block" and not c.probe_row(e):
             blocks[str(e.get("category"))] += 1
         elif e.get("kind") == "tool":
             tools[str(e.get("tool"))] += 1
@@ -1159,7 +1159,7 @@ def stranger(p, plugin, model=None, budget=3.0, timeout=20):
         found = []
         for e in c.tail_jsonl(os.path.join(state, "events.jsonl"), 20000):
             what = c.fit(c.plain(str(e.get("target") or e.get("detail") or "")), 100)
-            if e.get("kind") == "guard_block":
+            if e.get("kind") == "guard_block" and not c.probe_row(e):
                 found.append(f"guard block ({e.get('category')})" + (f": {what}" if what else ""))
             elif e.get("kind") == "tool_fail" and re.match(r"\s*(?:\S*/)?(?:fm|sampo)\s", str(e.get("target") or "")):
                 found.append(f"failed fm call: {what} — {c.fit(c.plain(str(e.get('error') or '')), 100)}")

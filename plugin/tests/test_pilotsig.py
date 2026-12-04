@@ -328,6 +328,13 @@ class HeadlessEdit(LaneCase):
         with mock.patch.dict(os.environ, {"FOREMAN_HOME": self.home}):
             self.assertTrue(pilotsig._guard_denies(self.lane, plugin, "sampo:fm-resolver"),
                             "the real hook refuses an outside write from this lane, from a cwd that is no project's")
+        import json
+        with open(os.path.join(self.home, "state", "events.jsonl"), encoding="utf-8") as f:  # T-8610: the refusal is the answer it wants, not a failure
+            rows = [json.loads(x) for x in f if "pilot-guard-probe" in x]
+        self.assertTrue(rows and {r["kind"] for r in rows} == {"guard_probe"}, rows)
+        with mock.patch.dict(os.environ, {"FOREMAN_HOME": self.home}):
+            self.assertEqual(c.ledger_events(c.find_project(self.repo), ("guard_block", "turn_waste")), [],
+                             "no guard_block or turn_waste row for the probe")
         self.assertEqual(self.mode(self.argv(self.lane, guard=False)), "acceptEdits", "no guard answer: the narrower mode")
         self.assertEqual(self.mode(self.argv(self.lane, guard=True)), "bypassPermissions")
         broken = os.path.join(self.tmp, "no-plugin")

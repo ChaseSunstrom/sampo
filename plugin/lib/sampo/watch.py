@@ -56,7 +56,7 @@ def gather(p):
     sd = c.state_dict(p, briefs)
     act = c.active_brief(briefs, p.lane)
     events = _tail_jsonl(os.path.join(c.state_dir(), "events.jsonl"))
-    mine = [e for e in events if e.get("project") in (p.slug, None)]
+    mine = [e for e in events if e.get("project") in (p.slug, None) and not c.probe_row(e)]
     running = {}
     for e in events:
         if e.get("kind") == "subagent_start":

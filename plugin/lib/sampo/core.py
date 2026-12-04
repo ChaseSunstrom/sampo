@@ -5212,11 +5212,18 @@ def log_event(p, event, task=None, data=None, session=None, seal=None, wait=True
 
 SPENDING_EVENTS = ("close_affected", "lane_red_after_merge")  # a failed close (exit set) and Sampo's own revert of a red merge
 
-TURN_WASTE_CAUSES = ("refused_command", "guard_refusal", "hook_timeout", "retried_command", "workaround_script")
+TURN_WASTE_CAUSES = ("refused_command", "guard_refusal", "hook_timeout", "retried_command", "workaround_script", "usage_error")
 TURN_WASTE_VERB = lazy(r"(?:^|[\s;&|(])(?:sampo|fm)\s+([a-z][a-z-]*)")
 TURN_WASTE_WHAT = lazy(r"[A-Za-z][\w.:-]{0,39}")  # one word: a verb, a tool, a hook event, a script's git
 TURN_WASTE_PY_IMPORT = lazy(r"from[ \t]+(?:sampo|fm)[ \t]+import\b|(?<![^\n;])[ \t]*import[ \t]+(?:sampo|fm)\b")  # T-8414: a Python import (`from sampo import x` anywhere; a bare `import sampo` starting a line or after `;`), not a verb call; `sampo import sampo.x` stays the verb
 GUARD_PROBE_SESSION = "pilot-guard-probe"  # T-8414: the session pilotsig's guard probe sends (pilotsig._guard_answer); its refusal is the answer it wants
+
+
+def probe_row(e):
+    """T-8610: True for a guard_block row the guard probe's own refusal wrote before the hooks logged it as `guard_probe`
+    (session GUARD_PROBE_SESSION). The probe's refusal is the answer it wants, not a failure: readers of real guard
+    blocks skip these legacy rows."""
+    return isinstance(e, dict) and e.get("kind", e.get("event")) == "guard_block" and e.get("session_id") == GUARD_PROBE_SESSION
 
 
 def turn_waste_verb(text):
@@ -5409,7 +5416,7 @@ def ledger_events(p, kinds=None, since=""):
             e = json.loads(raw)
         except (ValueError, RecursionError):
             return
-        if isinstance(e, dict) and (not kinds or e.get("event") in kinds) and str(e.get("ts") or "") >= since:
+        if isinstance(e, dict) and (not kinds or e.get("event") in kinds) and str(e.get("ts") or "") >= since and not probe_row(e):
             out.append(e)
 
     for path in ledger_files(p):
@@ -5482,9 +5489,9 @@ def ledger_tail(p, n=200, kinds=None):
     last_change's T-2017 read), so only their lines are decoded: fm next's two looks at 5,000 lines want ~500."""
     path = os.path.join(p.dir, "ledger.jsonl")
     if not kinds:
-        return tail_jsonl(path, n)
+        return [e for e in tail_jsonl(path, n) if not probe_row(e)]
     rx = re.compile(b"|".join(re.escape(f'"{k}"'.encode()) for k in kinds))
-    return [e for e in _tail_rows(path, n, rx=rx) if isinstance(e, dict) and e.get("event") in kinds]
+    return [e for e in _tail_rows(path, n, rx=rx) if isinstance(e, dict) and e.get("event") in kinds and not probe_row(e)]
 
 
 def global_event_files():
@@ -5502,7 +5509,7 @@ def global_events(since):
     as well as the live events.jsonl, so a report over a week isn't a report over the day since the last rotation."""
     for path in global_event_files():
         for e in tail_jsonl(path, 200000):
-            if isinstance(e, dict) and str(e.get("ts") or "") >= since:
+            if isinstance(e, dict) and str(e.get("ts") or "") >= since and not probe_row(e):
                 yield e
 
 

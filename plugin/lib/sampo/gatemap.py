@@ -99,7 +99,7 @@ def learn(p, gates=None):
             add("close failed", [("command", c.fit(c.plain(str(d.get("cmd") or "?")), 80))])
     if wanted("guard block"):
         for e in c.tail_jsonl(os.path.join(c.state_dir(), "events.jsonl"), 30000):
-            if e.get("kind") == "guard_block" and e.get("project") == p.slug:
+            if e.get("kind") == "guard_block" and e.get("project") == p.slug and not c.probe_row(e):
                 add("guard block", [("command", c.fit(c.plain(str(e.get("cmd") or e.get("category") or "?")), 80))])
     return [{"gate": k, "count": v["count"],
              "triggers": [{"kind": kind, "value": val, "count": n} for (kind, val), n in v["triggers"].most_common(20)]}

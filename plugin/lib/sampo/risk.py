@@ -113,7 +113,7 @@ def _counts(p, day):
                     d = d if isinstance(d, dict) else {}
                     if isinstance(e, dict) and str(e.get("ts") or "") >= day:
                         if e.get("event") == "guard_block" and d.get("category") in DESTRUCTIVE:
-                            n["destructive block"] += 1
+                            n["destructive block"] += not c.probe_row(e)  # T-8610: the guard probe's refusal is no block
                         elif e.get("event") == "guard_forgiven" and d.get("category") in DESTRUCTIVE:  # T-3752
                             n["destructive block"] = max(0, n["destructive block"] - 1)
                             n["excused"] += 1

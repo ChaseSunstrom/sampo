@@ -2302,6 +2302,15 @@ def _by_cause(groups, sessions):
     return out, sess
 
 
+NOT_FAILURE_CAUSES = ("usage_error",)  # T-8610: a turn_waste cause logged for the record (a mistyped flag), left out of the rank, status and misses
+
+
+def _real_waste(events):
+    """T-8610: the turn_waste rows that are failures: a usage_error (argparse's own refusal of a mistyped flag) is logged,
+    but ranked, counted and shown nowhere as a failure."""
+    return [e for e in events if str((e.get("data") or {}).get("cause") or "") not in NOT_FAILURE_CAUSES]
+
+
 def turn_waste_rank(events, turn_tokens=None, per_cause=False):
     """T-5731: the wasted-turn causes, ranked by count times the median lead turn's tokens (the count alone with none):
     one row per cause and verb (`what`), keeping the gap its first row named, and `sessions`, how many sessions lost
@@ -2309,7 +2318,7 @@ def turn_waste_rank(events, turn_tokens=None, per_cause=False):
     per_cause, one row per cause over all its verbs (_by_cause): what `sampo cost --turns` ranks. Ties keep the
     ledger's order."""
     groups, sessions = {}, {}
-    for e in events:
+    for e in _real_waste(events):
         d = e.get("data") or {}
         key = (str(d.get("cause") or ""), str(d.get("what") or ""))
         g = groups.setdefault(key, {"cause": key[0], "what": key[1], "gap": c.plain(str(d.get("gap") or "")), "count": 0})
@@ -2339,7 +2348,7 @@ def turn_waste(p, days):
     median turn; `top` is the cause that lost the most turns."""
     since = _since(days)
     c.flush_turn_waste(p)
-    evs = c.ledger_events(p, ("turn_waste",), since=since)
+    evs = _real_waste(c.ledger_events(p, ("turn_waste",), since=since))
     tokens = _lead_turn_tokens(project_folders(p), since) if evs else None  # no lost turn, no transcript walk (status runs it)
     causes = turn_waste_rank(evs, tokens, per_cause=True)
     return {"days": days, "median_turn_tokens": tokens, "turns": len(evs), "causes": causes,
@@ -2359,7 +2368,7 @@ def turn_waste_by_day(p, days):
     window, not this calendar split: each surface's label says which one it is."""
     c.flush_turn_waste(p)
     byday = collections.defaultdict(collections.Counter)
-    for e in c.ledger_events(p, ("turn_waste",), since=_since(days)):
+    for e in _real_waste(c.ledger_events(p, ("turn_waste",), since=_since(days))):
         d = e.get("data") or {}
         byday[str(e.get("ts") or "")[:10]][(str(d.get("cause") or ""), str(d.get("what") or ""))] += 1
     return {day: [{"cause": k[0], "what": k[1], "count": n} for k, n in cnt.most_common()]
@@ -3013,7 +3022,7 @@ def eval_inbox(p, n=20):
     # T-0754: a block the user then granted is the guard working; a false positive is a block today's guard allows
     from sampo import friction
     blocks = [e for e in c.tail_jsonl(os.path.join(c.state_dir(), "events.jsonl"), 30000)
-              if e.get("kind") == "guard_block" and e.get("project") == p.slug and e.get("cmd")
+              if e.get("kind") == "guard_block" and not c.probe_row(e) and e.get("project") == p.slug and e.get("cmd")
               and e.get("category") != "brief"][-50:]  # "no active task" depends on the moment, not the rule
     try:
         now = friction._recheck(blocks)

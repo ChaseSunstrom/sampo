@@ -26,7 +26,7 @@ def _ledgers(start, here=None):
         if here and p.slug != here.slug and c.read_meta(p).get("sensitive"):
             continue  # T-0435: a sensitive project's ledger stays out of another project's digest
         for e in c.tail_jsonl(os.path.join(p.dir, "ledger.jsonl"), 6000):
-            if (e.get("ts") or "") > start:
+            if (e.get("ts") or "") > start and not c.probe_row(e):  # T-8610: the guard probe's legacy block row
                 yield p, e
 
 
@@ -295,7 +295,7 @@ def digest(p, recheck=True):
     window's counts (kept at --mark for the next digest's trend)."""
     meta = c.read_meta(p)
     start = _start(meta)
-    events = [e for e in c.tail_jsonl(os.path.join(c.state_dir(), "events.jsonl"), 30000) if (e.get("ts") or "") > start]
+    events = [e for e in c.tail_jsonl(os.path.join(c.state_dir(), "events.jsonl"), 30000) if (e.get("ts") or "") > start and not c.probe_row(e)]  # T-8610: the guard probe's refusal is no block
     ledger = list(_ledgers(start, p))
     label = lambda lp: "" if lp.slug == p.slug else f"[{lp.slug}] "  # T-0435: which project a line came from
     out = {}
@@ -584,7 +584,7 @@ def classes(p, day=None):
     day = day or c.now()[:10]
     n = collections.Counter()
     for e in c.tail_jsonl(os.path.join(c.state_dir(), "events.jsonl"), 30000):
-        if e.get("kind") == "guard_block" and str(e.get("ts") or "").startswith(day):
+        if e.get("kind") == "guard_block" and not c.probe_row(e) and str(e.get("ts") or "").startswith(day):
             n[f"guard block: {c.plain(str(e.get('category') or '?'))}"] += 1
     for e in c.ledger_events(p, ("enforce", "self_change_refused", "first_brief_close_failed"), since=day):
         d, ev = e.get("data") or {}, e.get("event")
