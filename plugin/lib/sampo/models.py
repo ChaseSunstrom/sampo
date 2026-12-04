@@ -652,6 +652,24 @@ def local_off():
     return bool(os.environ.get("FOREMAN_NO_LOCAL_MODELS")) or _flag_set()
 
 
+def default_engine(p):
+    """T-4166: the engine a Sampo role runs on when nothing names one. Claude models stay permitted everywhere. The local
+    model is the default only where it is served on this machine (not `sampo models local off`) and its parity with
+    Claude is measured on the lanes: every (lens, class) the local_parity events name has a full window of samples, and
+    none is routed back (lanepilot). Anything else answers "claude"."""
+    if local_off():
+        return "claude"
+    from sampo import lanepilot
+    rows = lanepilot.parity_rows(p)
+    pairs = {(r.get("lens"), r.get("class")) for r in rows}
+    if not pairs:
+        return "claude"
+    for lens, cls in pairs:
+        if lanepilot.parity_window(rows, lens, cls)[2] < lanepilot.PARITY_WINDOW or lanepilot.routed_back(rows, lens, cls):
+            return "claude"
+    return "local"
+
+
 def _flag_set():
     """The flag file exists; a folder that can't be read counts as set (a stop switch fails closed)."""
     try:

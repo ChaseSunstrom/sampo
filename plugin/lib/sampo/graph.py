@@ -293,8 +293,15 @@ def cmd_graph(args):
                 pass
         n = con.execute("SELECT COUNT(*) FROM edges").fetchone()[0]
         return cli.out(args, {"edges": n}, f"Graph: {n} edges (code, tests, tasks, co-change).")
+    if args.action == "agents":  # T-3033: the agents, models and tools and their calls (agentnet)
+        from sampo import agentnet
+        g = agentnet.build(p)
+        path = agentnet.write(g, os.path.abspath(args.html) if args.html else None)
+        n = len(g["nodes"])
+        return cli.out(args, g, f"Agent graph: {n} nodes, {len(g['edges'])} edges, last {g['window_s'] // 60} min. "
+                                f"View: {path}")
     if not args.words:
-        raise cli.UsageError("fm graph blast PATH… | pack \"<task text>\" [--as-of ISO time]")
+        raise cli.UsageError("fm graph blast PATH… | pack \"<task text>\" [--as-of ISO time] | agents [--html PATH]")
     as_of = _utc(args.as_of) if args.as_of else None
     if args.action == "blast":
         paths = [os.path.relpath(os.path.abspath(w), p.root) if os.path.exists(w) else w for w in args.words]

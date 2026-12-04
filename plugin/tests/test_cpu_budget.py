@@ -118,3 +118,84 @@ class CpuBudget(ForemanTestCase):
         d = copy.deepcopy(fixture())
         d["estimates"]["pre"] = -1
         self.refused(d, "estimates")
+
+
+class T3590Projection(ForemanTestCase):
+    """T-3590: the budget projects the whole machine's CPU at 100 subagents (merge queue included): the seeded file fits
+    the goal, and a surface over its share does not."""
+
+    def test_t3590_the_seeded_budget_fits_the_goal_at_100_agents(self):
+        r = cb.check(cb.load(SEED))
+        self.assertEqual(r["agents"], 100)
+        self.assertLess(r["pct"], r["goal_pct"])
+        self.assertTrue(r["fits"])
+        self.assertGreater(r["surfaces"]["merge"]["used_ms"], 0)  # the merge queue's lines are counted
+
+    def test_t3590_a_surface_over_its_share_does_not_fit(self):
+        d = copy.deepcopy(fixture())
+        d["rates"]["pre"]["per_agent_hour"] = 100000  # hooks alone would take the whole machine
+        r = cb.check(d)
+        self.assertFalse(r["fits"])
+        self.assertGreater(r["surfaces"]["hooks"]["used_ms"], r["surfaces"]["hooks"]["allowed_ms"])
+
+
+class T3594Goal(ForemanTestCase):
+    """T-3594: 10% CPU is the goal every efficiency change is measured against, not a cap: a cut is reported as progress
+    even above the goal, a rise is reported and never blocked."""
+
+    def test_t3594_a_cut_is_progress_even_above_the_goal(self):
+        hot = copy.deepcopy(fixture())
+        hot["rates"]["pre"]["per_agent_hour"] = 20000  # far above the goal
+        cooler = copy.deepcopy(hot)
+        cooler["rates"]["pre"]["per_agent_hour"] = 10000
+        p = cb.progress(hot, cooler)
+        self.assertLess(p["delta_pct"], 0)
+        self.assertTrue(p["toward_goal"])
+        self.assertFalse(p["at_goal"])
+        self.assertFalse(p["blocks"])
+
+    def test_t3594_a_rise_is_reported_and_never_blocked(self):
+        cool = copy.deepcopy(fixture())
+        hot = copy.deepcopy(cool)
+        hot["rates"]["pre"]["per_agent_hour"] = 100000
+        p = cb.progress(cool, hot)
+        self.assertGreater(p["delta_pct"], 0)
+        self.assertFalse(p["toward_goal"])
+        self.assertFalse(p["blocks"])
+
+
+class T4439Joint(ForemanTestCase):
+    """T-4439: speed, quality and cost are one joint target: a change counts only when none of the three gets worse and at
+    least one gets better. A change that buys speed with quality, or cost with speed, does not count."""
+
+    def before(self):
+        return {"speed_ms": 1000, "quality": 0.9, "cost_usd": 0.5}
+
+    def test_t4439_a_change_better_on_one_axis_and_worse_on_none_counts(self):
+        after = dict(self.before(), speed_ms=800)
+        r = cb.joint(self.before(), after)
+        self.assertTrue(r["counts"])
+        self.assertEqual(r["better"], ["speed_ms"])
+        self.assertEqual(r["worse"], [])
+
+    def test_t4439_faster_but_lower_quality_does_not_count(self):
+        after = dict(self.before(), speed_ms=500, quality=0.85)
+        r = cb.joint(self.before(), after)
+        self.assertFalse(r["counts"])
+        self.assertEqual(r["worse"], ["quality"])
+
+    def test_t4439_cheaper_but_slower_does_not_count(self):
+        after = dict(self.before(), cost_usd=0.2, speed_ms=1200)
+        r = cb.joint(self.before(), after)
+        self.assertFalse(r["counts"])
+        self.assertEqual(r["worse"], ["speed_ms"])
+
+    def test_t4439_no_change_on_any_axis_does_not_count(self):
+        r = cb.joint(self.before(), self.before())
+        self.assertFalse(r["counts"])
+        self.assertEqual(r["better"], [])
+
+    def test_t4439_a_missing_axis_is_refused_by_name(self):
+        with self.assertRaises(ValueError) as cm:
+            cb.joint(self.before(), {"speed_ms": 1, "quality": 1})
+        self.assertIn("cost_usd", str(cm.exception))

@@ -6381,12 +6381,13 @@ def route(p, tier, tid=None, outs=None, racing=False, art=False):
     `tid` when the hash names it, the pick reworks 0.1 or less over 5+ lanes, no probe reworked in the last 5 closes and
     no revert is still quiet. 5+ probes (last 10) reworking within 0.1 of the pick's rate promote the cheaper model
     (provisional until the long-horizon run confirms it). A racing task is never a probe. T-6101: in the default (haiku)
-    mode there is no probe and no promotion: the pick is haiku, or opus for an art or UI purpose (art)."""
+    mode there is no probe and no promotion: the pick is haiku, or opus for an art or UI purpose (art). T-3899: an art or
+    UI purpose is opus in either mode, so the route never probes or promotes below it."""
     from sampo import outcomes
+    if art:
+        return "opus", f"{tier} lane for an art or UI purpose: opus (T-3899: UI work on opus where possible)", False
     outs = outs if outs is not None else outcomes.outcomes(p)
     if c.models_default(p) != "route":
-        if art:
-            return "opus", f"{tier} lane for an art or UI purpose: opus (T-6101: the one purpose that picks it)", False
         return (*model_route(p, tier, outs), False)
     base, line = model_route(p, tier, outs)
     lanes = _lanes(p, tier, outs)

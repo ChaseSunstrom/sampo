@@ -93,3 +93,48 @@ def allowance(line, budget=None):
     goal_cores = b["goal_pct"] / 100 * b["cores_basis"]
     surface_ms_per_hour = b["shares"][surface] / 100 * goal_cores * 3600 * 1000
     return surface_ms_per_hour / (b["agents"] * total)
+
+
+def check(budget=None):
+    """T-3590: the budget's projection at its `agents` subagents: every measured line makes its calls per agent-hour at
+    its estimate, so the total CPU is the sum over the lines. {"pct": share of cores_basis cores, "goal_pct", "surfaces":
+    {surface: {"used_ms", "allowed_ms"}}, "fits": every surface within its share and the total within goal_pct}. A line
+    with no measured rate (rate 0) adds nothing yet, so the projection is only as complete as the measurements."""
+    b = budget if budget is not None else load()
+    per_hour = {s: 0.0 for s in SURFACES}
+    for line, r in b["rates"].items():
+        per_hour[r["surface"]] += r["per_agent_hour"] * b["estimates"].get(line, 0) * b["agents"]  # CPU ms per hour
+    used = sum(per_hour.values())
+    pct = used / (3600 * 1000) / b["cores_basis"] * 100
+    goal_ms = b["goal_pct"] / 100 * b["cores_basis"] * 3600 * 1000
+    surfaces = {s: {"used_ms": round(v), "allowed_ms": round(b["shares"].get(s, 0) / 100 * goal_ms)}
+                for s, v in per_hour.items()}
+    fits = pct <= b["goal_pct"] and all(v["used_ms"] <= v["allowed_ms"] for v in surfaces.values())
+    return {"pct": round(pct, 3), "goal_pct": b["goal_pct"], "agents": b["agents"], "surfaces": surfaces, "fits": fits}
+
+
+JOINT = {"speed_ms": -1, "quality": 1, "cost_usd": -1}  # T-4439: the sign each axis improves in (speed, cost: less)
+
+
+def joint(before, after):
+    """T-4439: speed, quality and cost as one joint target. A change counts only when none of the three gets worse and at
+    least one gets better; a cut in one bought with a loss in another does not count. {"counts", "moved": {axis: after -
+    before}, "worse": [axes], "better": [axes]}. An axis missing from either side is refused by name."""
+    for side, d in (("before", before), ("after", after)):
+        for axis in JOINT:
+            if axis not in d or not _num(d[axis]):
+                raise ValueError(f"joint: {side} has no {axis}")
+    moved = {a: round(after[a] - before[a], 6) for a in JOINT}
+    worse = [a for a, s in JOINT.items() if moved[a] * s < 0]
+    better = [a for a, s in JOINT.items() if moved[a] * s > 0]
+    return {"counts": not worse and bool(better), "moved": moved, "worse": worse, "better": better}
+
+
+def progress(before, after):
+    """T-3594: a performance change is judged against the goal, never capped by it: the projection before and after,
+    the change, and whether it moved toward the goal. It never blocks: a change that cuts CPU is good even while the
+    machine is still above goal_pct, and one that adds CPU is reported, not refused."""
+    a, b = check(before), check(after)
+    delta = round(b["pct"] - a["pct"], 3)
+    return {"before_pct": a["pct"], "after_pct": b["pct"], "delta_pct": delta, "goal_pct": b["goal_pct"],
+            "toward_goal": delta < 0, "at_goal": b["pct"] <= b["goal_pct"], "blocks": False}

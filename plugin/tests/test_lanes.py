@@ -10162,6 +10162,35 @@ class ArtPurposeNeedsScreenFiles(RouteBase):  # T-6356: a UI word in a title is 
         self.assertEqual(slanes.art_purpose(self.brief("Redesign the landing page", ["plugin/lib/sampo/lanes.py"])), "")
 
 
+class T3899UiOpus(RouteBase):
+    """T-3899: UI work is done by Opus where possible. An art or UI purpose takes opus in the history route too (not only
+    the default haiku mode), and the headless run path (serve._routed) passes the purpose as the lane path does."""
+
+    def ui_brief(self):
+        self.fm("task", "new", "Restyle the UI of the dashboard", "--type", "FEATURE", "--tier", "S", "--ac", "ok :: true",
+                "--step", "s", "--scope", "site/app.css")
+        return c.find_brief(self.p, c.load_briefs(self.p)[-1].id)
+
+    def test_t3899_a_ui_purpose_takes_opus_in_the_route_mode(self):
+        self.assertEqual(slanes.route(self.p, "S", outs=self.outs, art=True)[0], "opus")
+        self.assertEqual(slanes.route(self.p, "S", outs=self.outs)[0], "sonnet")  # no history: the route's own answer
+
+    def test_t3899_a_ui_brief_runs_on_opus_through_the_headless_route(self):
+        from sampo import serve
+        b = self.ui_brief()
+        self.assertEqual(slanes.art_purpose(b), "ui")
+        serve._routed(self.p, b, {}, SimpleNamespace(runner=None))
+        self.assertEqual(c.find_brief(self.p, b.id).meta.get("builder_model"), "opus")
+
+    def test_t3899_a_plain_brief_does_not_take_opus_through_the_headless_route(self):
+        from sampo import serve
+        self.fm("task", "new", "Fix the parser bug", "--type", "FIX", "--tier", "S", "--ac", "ok :: true", "--step", "s",
+                "--scope", "plugin/lib/sampo/lanes.py")
+        b = c.find_brief(self.p, c.load_briefs(self.p)[-1].id)
+        serve._routed(self.p, b, {}, SimpleNamespace(runner=None))
+        self.assertNotEqual(c.find_brief(self.p, b.id).meta.get("builder_model"), "opus")
+
+
 class EffortByStep(RouteBase):
     """T-6124: effort follows the step, not the agent. A builder launches at low for an S tier or a light process-tier scope
     and at medium otherwise; each failed review round lifts it one level (capped at high), a HIGH finding on the last round

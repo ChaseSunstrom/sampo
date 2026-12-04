@@ -6,6 +6,7 @@ import os
 import tempfile
 import threading
 import unittest
+import unittest.mock
 
 import helpers  # noqa: F401  (puts plugin/lib on sys.path)
 from sampo import models as m
@@ -1342,3 +1343,42 @@ class LoopbackForms(unittest.TestCase):  # T-5884
             self.assertTrue(m.is_loopback(host), host)
         for host in ("", "jarvis", "gpu.example.test", "10.0.0.5", "192.168.1.9", "128.0.0.1", "8.8.8.8", "1.2.3.4.5"):
             self.assertFalse(m.is_loopback(host), host)
+
+
+class T4166DefaultEngine(helpers.ForemanTestCase):
+    """T-4166: Claude models stay permitted, and the local model is the default engine only where it is served here and its
+    parity with Claude is measured on the lanes. Off here, or unmeasured, the default is claude."""
+
+    def setUp(self):
+        super().setUp()
+        from sampo import core as c
+        self.fm("init")
+        self.p = c.find_project(self.repo)
+
+    def seed(self, matched, claude, n, lens="correctness", cls="S/FEATURE"):
+        from sampo import core as c
+        for _ in range(n):
+            c.log_event(self.p, "local_parity", data={"lens": lens, "class": cls, "matched": matched,
+                                                       "claude_findings": claude})
+
+    def test_t4166_local_off_here_the_default_is_claude_even_with_parity(self):
+        self.seed(2, 2, 10)
+        with unittest.mock.patch.dict(os.environ, {"FOREMAN_NO_LOCAL_MODELS": "1"}):
+            self.assertEqual(m.default_engine(self.p), "claude")
+
+    def test_t4166_local_on_without_measured_parity_the_default_is_still_claude(self):
+        with unittest.mock.patch.dict(os.environ, {"FOREMAN_NO_LOCAL_MODELS": ""}):
+            self.assertEqual(m.default_engine(self.p), "claude")
+            self.seed(2, 2, 4)  # 4 samples: under the window of 10
+            self.assertEqual(m.default_engine(self.p), "claude")
+
+    def test_t4166_local_on_with_full_parity_is_the_default(self):
+        self.seed(2, 2, 10)
+        with unittest.mock.patch.dict(os.environ, {"FOREMAN_NO_LOCAL_MODELS": ""}):
+            self.assertEqual(m.default_engine(self.p), "local")
+
+    def test_t4166_one_lens_routed_back_sends_the_default_to_claude(self):
+        self.seed(2, 2, 10)
+        self.seed(0, 5, 10, lens="maintainer")  # finds none of Claude's: routed back
+        with unittest.mock.patch.dict(os.environ, {"FOREMAN_NO_LOCAL_MODELS": ""}):
+            self.assertEqual(m.default_engine(self.p), "claude")

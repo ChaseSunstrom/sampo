@@ -1976,8 +1976,9 @@ def _routed(p, b, models, args):
         cli.mutate(p, b.id, escalate, "resume_escalated", {"model": model})
         print(f"{b.id}: model {model}: the last resume under the cap (T-7797)", flush=True)
         return {b.tier: model}
+    purpose = slanes.art_purpose(b)  # T-3899: an art or UI brief takes opus here too, as the lane path does
     model, line, probe = slanes.route(p, "M" if b.tier == "L" else b.tier, tid=b.id,
-                                      racing=bool(b.meta.get("race") or b.meta.get("race_of")))
+                                      racing=bool(b.meta.get("race") or b.meta.get("race_of")), art=bool(purpose))
 
     def mark(x):
         x.meta["builder_model"] = model

@@ -133,6 +133,7 @@ One line per module, so two changes to different modules never touch the same li
 - `fmcodetui` (T-1283: `sampo smith tui`, sampo smith's terminal UI, drawn only… [→ files-lib-1](docs/map/files-lib-1.md)
 - `fmcontract` (T-1158: `sampo contract`, how long and how much an unattended run… [→ files-lib-1](docs/map/files-lib-1.md)
 - `fmcore` (state, briefs, queue, intake, ledger, locks, audits; T-2015… [→ files-lib-5](docs/map/files-lib-5.md)
+- `fmagentnet` (T-3033: `sampo graph agents [--html PATH] [--json]`, `sampo/agentnet.py`: the agent graph of the last five minutes, the lead and each lane's builder, the models they call and the tools they use, as nodes and edges from the call log, the lanes and events.jsonl; one static HTML view (no script, no network), every label through c.redact. Read-only, covered by `test_graph`… [→ files-lib-5](docs/map/files-lib-5.md)
 - `fmcost` (`sampo burden`: Sampo's own cost per session and version from the… [→ files-lib-5](docs/map/files-lib-5.md)
 - `fmcpu` (T-3592: `sampo cpu`, this session's CPU from its cgroup by kind; the 10% goal self-check… [→ files-lib-5](docs/map/files-lib-5.md)
 - `fmcpubudget` (T-5105: shim for the old import path, kept for two releases (T-2742); the module is… [→ files-lib-5](docs/map/files-lib-5.md)

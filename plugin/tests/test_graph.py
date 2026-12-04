@@ -3,6 +3,7 @@ change's blast radius and a task's ranked read-set, as of any moment."""
 import json
 import os
 import subprocess
+import time
 
 from helpers import ForemanTestCase
 
@@ -300,3 +301,72 @@ class Graphify(Base):
             "links": [{"source": "inv", "target": "sess", "relation": "calls"}]}))
         out = self.fm("graph", "blast", "app/session.py").stdout
         self.assertIn("app/billing.py", out.split("co-change")[0])
+
+
+class AgentGraph(ForemanTestCase):
+    """T-3033 (step 1): the agent graph: agents, models and tools as nodes, their calls as edges, from the call log and
+    the tool rows; one static HTML view and the same model as JSON."""
+
+    def setUp(self):
+        super().setUp()
+        self.fm("init")
+
+    def rows(self, name, rows):
+        from sampo import core as c
+        with open(os.path.join(c.state_dir(), name), "w") as f:
+            for r in rows:
+                f.write(json.dumps(r) + "\n")
+
+    def traffic(self):
+        from sampo import core as c
+        now = c.iso(time.time())
+        p = c.find_project(self.repo)
+        self.rows("calls.jsonl", [{"ts": now, "from": "card grow", "to": "claude-opus-5-5", "kind": "write"},
+                                  {"ts": now, "from": "card grow", "to": "claude-opus-5-5", "kind": "write"},
+                                  {"ts": now, "from": "card grow", "to": "<script>x</script>", "kind": "judge"}])
+        self.rows("events.jsonl", [{"ts": now, "kind": "tool", "tool": "Edit", "project": p.slug, "agent_type": "builder"},
+                                   {"ts": now, "kind": "tool_fail", "tool": "Bash", "project": p.slug,
+                                    "agent_type": "builder"},
+                                   {"ts": now, "kind": "tool", "tool": "Read", "project": "other-project"}])
+        return p
+
+    def test_t3033_the_model_has_agents_models_and_tools_with_their_edges(self):
+        from sampo import agentnet
+        p = self.traffic()
+        g = agentnet.build(p)
+        ids = {n["id"]: n for n in g["nodes"]}
+        self.assertIn("agent:card grow", ids)
+        self.assertIn("model:claude-opus-5-5", ids)
+        self.assertIn("tool:Edit", ids)
+        self.assertNotIn("tool:Read", ids)  # another project's tool row is not this graph's
+        self.assertEqual(ids["tool:Bash"]["status"], "failed")
+        self.assertEqual(ids["model:claude-opus-5-5"]["status"], "running")  # a call in the last minute
+        edges = {(e["from"], e["to"], e["kind"]): e for e in g["edges"]}
+        self.assertEqual(edges[("agent:card grow", "model:claude-opus-5-5", "model call")]["count"], 2)
+        self.assertEqual(edges[("agent:builder", "tool:Bash", "tool call")]["failed"], 1)
+        self.assertEqual(edges[("agent:builder", "tool:Edit", "tool call")]["count"], 1)
+
+    def test_t3033_the_html_view_is_static_and_escapes_every_name(self):
+        from sampo import agentnet
+        p = self.traffic()
+        page = agentnet.render_html(agentnet.build(p))
+        self.assertIn("<svg", page)
+        self.assertIn("Sampo agent graph", page)
+        self.assertNotIn("<script", page)  # no script and no network: the view is only what the model says
+        self.assertNotIn("src=", page)
+        self.assertIn("&lt;script&gt;", page)
+
+    def test_t3033_an_empty_window_says_so(self):
+        from sampo import agentnet
+        from sampo import core as c
+        page = agentnet.render_html(agentnet.build(c.find_project(self.repo)))
+        self.assertIn("No agent traffic in the last five minutes.", page)
+
+    def test_t3033_the_cli_writes_the_view_and_prints_the_model(self):
+        self.traffic()
+        data = json.loads(self.fm("graph", "agents", "--json").stdout)
+        self.assertIn("model:claude-opus-5-5", [n["id"] for n in data["nodes"]])
+        path = os.path.join(self.home, "state", "agents.html")
+        with open(path, encoding="utf-8") as f:
+            self.assertIn("<svg", f.read())
+        self.assertIn(path, self.fm("graph", "agents").stdout)

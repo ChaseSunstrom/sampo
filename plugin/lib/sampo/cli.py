@@ -12463,9 +12463,10 @@ def _build_parser(only=None):
     s.add_argument("--day", help="YYYY-MM-DD (default: today)")
     s = add("graph", lazy("sampo.graph", "cmd_graph"), tier=("Finding your way", 620), help="the work graph: blast radius of a change, a task's ranked "
                                                         "read-set, as of any moment (T-0707)")
-    s.add_argument("action", choices=["blast", "pack", "build"])
+    s.add_argument("action", choices=["blast", "pack", "build", "agents"])
     s.add_argument("words", nargs="*")
     s.add_argument("--as-of", help="only what was known by this ISO time (backtests)")
+    s.add_argument("--html", metavar="PATH", help="agents: where to write the view (default: the state folder's agents.html)")
     s.add_argument("--top", type=int, default=15)
     s = add("whyred", lazy("sampo.debug", "cmd_whyred"), tier=("Finding your way", 590), help="the minimal hunks of this task's change that turn a command "
                                                            "red (delta debugging, T-0706)")
