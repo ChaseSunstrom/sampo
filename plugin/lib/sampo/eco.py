@@ -71,8 +71,12 @@ def capture_once(p, text, type_, source, key=None, trigger=None, bound=None, tri
         # the word-end guard only when the key ends in a word character: "CONTEXT: <url>, " ends in a space, so "opened" follows it
         tail = r"(?![0-9A-Za-z_])" if key and re.search(r"[0-9A-Za-z_]$", key) else ""
         line = re.compile(r"(?m)^(?:> ?)?" + re.escape(key) + tail) if key else None  # review: a whole line of Foreman's,
+        # T-7746: the key's own hash, stored on the brief it filed: a repeat whose text does not hold the key as a line (a class
+        # set written unsorted or cut) still finds it; the line match stays for briefs filed before the hash
+        ck = trials.key_hash("capture:" + key) if key else None
         for b in c.load_briefs(p, include_archive=bool(key)):                   # never text inside a quoted issue
-            if (line.search(b.section("Raw request")) and (not open_only or b.status not in c.CLOSED)) if key else (
+            if ((line.search(b.section("Raw request")) or b.meta.get("capture_key") == ck)
+                    and (not open_only or b.status not in c.CLOSED)) if key else (
                     b.status not in c.CLOSED and b.title == title):
                 return b, False
         if not new and (j := open_rule(p, title, source)):  # T-3517: a repeat of an open auto-captured rule joins it
@@ -102,6 +106,9 @@ def capture_once(p, text, type_, source, key=None, trigger=None, bound=None, tri
                     b.meta["lane_only"] = True
             except Exception:
                 pass
+        if ck:
+            b.meta["capture_key"] = ck
+        if source != "user" or ck:
             c.save_brief(p, b)
         c.log_event(p, "capture", task=b.id, data={"source": source, "type": type_, "trigger": trigger,
                                                    **({"from": bound} if bound else {})},  # T-2349: the task it follows
@@ -160,13 +167,18 @@ def trunk_red_file(p, text, key, classes):
     """T-10254: capture_once's trunk-red FIX, filed planned when it is new: its scope and one verify per class, so the
     runner takes it at once (a capture left unplanned sat for days, unscoped, and blocked the push it was for). A plan that
     fails leaves the capture as filed, and logs why. (brief, new)."""
-    b, new = capture_once(p, text, "FIX", TRUNK_RED, key=key)
-    # T-10254: a repeat that joins an open capture still unplanned (filed before the plan existed) plans it now
-    if not new and not (b.status == "captured" and b.meta.get("trigger") == TRUNK_RED):
-        return b, new
     from sampo import cli
+    b, new = capture_once(p, text, "FIX", TRUNK_RED, key=key)
+    owned = sorted(classes)  # T-7746: meta trunk_red, what lanes._pm_trunk_red and train._fix_open look an owner up by
+    # T-10254: a repeat that joins an open capture still unplanned (filed before the plan existed) plans it now
+    plan = new or (b.status == "captured" and b.meta.get("trigger") == TRUNK_RED)
+    if not plan and (b.status in c.CLOSED or b.meta.get("trunk_red") == owned):
+        return b, new
+    # the plan's own mutate stamps the owner meta too; a joined task that needs no plan gets the stamp alone
+    fn = ((lambda x: (trunk_red_plan(p, x, classes, text), x.meta.update(trunk_red=owned))) if plan
+          else (lambda x: x.meta.update(trunk_red=owned)))
     try:
-        cli.mutate(p, b.id, lambda x: trunk_red_plan(p, x, classes, text), "trunk_red_planned", {"classes": classes[:20]})
+        cli.mutate(p, b.id, fn, "trunk_red_planned" if plan else "trunk_red_owned", {"classes": classes[:20]})
     except Exception as e:  # noqa: BLE001: the capture stands unplanned, as before, and says why
         c.log_event(p, "trunk_red_plan_failed", task=b.id, data={"error": c.fit(str(e), 200)})
     return c.find_brief(p, b.id) or b, new

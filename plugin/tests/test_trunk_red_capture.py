@@ -12,7 +12,7 @@ from sampo import eco
 CLASSES = ["test_docs.Agents", "test_map.Tree"]
 
 
-class TrunkRedCapture(ForemanTestCase):
+class _TrunkRepo(ForemanTestCase):
     def setUp(self):
         super().setUp()
         self.fm("init")
@@ -32,6 +32,8 @@ class TrunkRedCapture(ForemanTestCase):
         # the callers' text opens with the key's line: capture_once dedupes on a line of the raw request
         return eco.trunk_red_file(self.p, f"{key}\n\nthe classes fail on trunk.", key, classes)
 
+
+class TrunkRedCapture(_TrunkRepo):
     def test_planned_with_scope_and_a_verify_per_class(self):
         b, new = self.capture()
         self.assertTrue(new)
@@ -86,3 +88,81 @@ class TrunkRedCapture(ForemanTestCase):
         self.assertEqual(b.status, "planned", "the old open capture is planned, not left unscoped")
         self.assertIn("plugin/tests/test_docs.py", b.meta.get("scope") or [])
         self.assertEqual(len(b.acceptance()), len(CLASSES))
+
+
+class KeyHash(ForemanTestCase):
+    """T-7746: capture_once's key dedup matched only a whole line of the raw request; the train keys on the sorted class set
+    but writes the classes in call order (and cut), so the key was no line of its text and every land filed a new task."""
+
+    def setUp(self):
+        super().setUp()
+        self.fm("init")
+        self.p = c.find_project(self.repo)
+
+    def once(self, text, key="Trunk red: a.A, b.B", **kw):
+        return eco.capture_once(self.p, text, "FIX", eco.TRUNK_RED, key=key, **kw)
+
+    def test_a_repeat_whose_text_lacks_the_key_line_joins_the_first(self):
+        first, new = self.once("Trunk red: b.B, a.A\n\nunsorted, so the key is no line of this.")
+        again, new_again = self.once("Trunk red: b.B, a.A (and more)\n\nunsorted again.")
+        self.assertTrue(new)
+        self.assertFalse(new_again, "one red set is one task, whatever order its text lists the classes in")
+        self.assertEqual(again.id, first.id)
+        self.assertEqual(len([b for b in c.load_briefs(self.p) if b.meta.get("trigger") == eco.TRUNK_RED]), 1)
+
+    def test_the_key_hash_is_stored_for_a_source_that_has_no_trial(self):
+        for source in ("user", "discovered"):
+            b, _ = eco.capture_once(self.p, f"text for {source}", "FIX", source, key=f"key of {source}")
+            self.assertTrue(c.find_brief(self.p, b.id).meta.get("capture_key"), source)
+
+    def test_a_different_key_does_not_join(self):
+        first, _ = self.once("Trunk red: b.B, a.A\n\nx")
+        other, new = self.once("Trunk red: c.C\n\ny", key="Trunk red: c.C")
+        self.assertTrue(new)
+        self.assertNotEqual(other.id, first.id)
+
+    def test_a_brief_filed_before_the_hash_still_matches_on_its_key_line(self):
+        first, _ = self.once("Trunk red: a.A, b.B\n\nold.")
+        from sampo import cli  # the old brief is made by dropping the stored hash
+        cli.mutate(self.p, first.id, lambda x: x.meta.pop("capture_key", None), "t", {})
+        self.assertNotIn("capture_key", c.find_brief(self.p, first.id).meta)
+        again, new = self.once("Trunk red: a.A, b.B\n\nagain.")
+        self.assertFalse(new)
+        self.assertEqual(again.id, first.id)
+
+    def test_open_only_skips_a_closed_brief_found_by_hash(self):
+        first, _ = self.once("Trunk red: b.B, a.A\n\nx")
+        from sampo import cli
+        cli.mutate(self.p, first.id, lambda x: x.meta.update(status="dropped"), "t", {})
+        again, new = self.once("Trunk red: b.B, a.A\n\ny", open_only=True)
+        self.assertTrue(new, "a key that comes back after its task closed files a new one")
+        self.assertNotEqual(again.id, first.id)
+
+
+class OwnerMeta(_TrunkRepo):
+    """T-7746: lanes._pm_trunk_red and train._fix_open find a task by meta trunk_red (the sorted classes)."""
+
+    def test_trunk_red_meta_is_the_sorted_set_for_a_new_capture(self):
+        unsorted = ["test_map.Tree", "test_docs.Agents"]
+        b, new = self.capture(classes=unsorted)
+        self.assertTrue(new)
+        self.assertEqual(c.find_brief(self.p, b.id).meta.get("trunk_red"), sorted(unsorted))
+
+    def test_a_joined_capture_gets_the_meta_and_the_owner_check_finds_it(self):
+        from sampo import train
+        key = "Trunk red: " + ", ".join(sorted(CLASSES))
+        old, _ = eco.capture_once(self.p, f"{key}\n\nold.", "FIX", eco.TRUNK_RED, key=key)  # filed before: no meta
+        self.assertIsNone(c.find_brief(self.p, old.id).meta.get("trunk_red"))
+        again, new = self.capture(classes=list(reversed(CLASSES)))
+        self.assertFalse(new)
+        self.assertEqual(c.find_brief(self.p, again.id).meta.get("trunk_red"), sorted(CLASSES))
+        self.assertEqual(train._fix_open(self.p, " ".join(CLASSES)), old.id)
+
+    def test_the_unsorted_repeat_files_one_task(self):
+        unsorted = ["test_map.Tree", "test_docs.Agents"]
+        key = "Trunk red: " + ", ".join(sorted(unsorted))
+        text = "Trunk red: " + ", ".join(unsorted) + "\n\nfail."  # call order: the key is no line of it
+        first, _ = eco.trunk_red_file(self.p, text, key, unsorted)
+        again, new = eco.trunk_red_file(self.p, text, key, unsorted)
+        self.assertFalse(new)
+        self.assertEqual(again.id, first.id)
