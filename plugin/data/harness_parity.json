@@ -1,0 +1,493 @@
+{
+  "v": 1,
+  "doc": "T-6405: the harness parity registry. For each family of Sampo features, what each harness gets: works (ev names the repo file or file::TestClass that proves it), partial or missing (why, and task: the gap task that closes it, listed in tasks), na (why). plugin/tests/test_harness_parity.py finds the features from the code and fails when one has no family, so a new verb, skill, hook event, card, agent or provider adds its name to a family's members (or a new family) in the same change. Hosts enforce the guard by their own hooks; backends run only under sampo code, so a backend cell never beats the sampo_code cell of its family. A cells key joins harnesses with +.",
+  "harnesses": {
+    "claude_code": {"kind": "host", "name": "Claude Code (the Sampo plugin)"},
+    "sampo_code": {"kind": "host", "name": "sampo code, the headless loop and TUI (fm code, smith)"},
+    "codex": {"kind": "host", "name": "Codex CLI (fm agents install codex)"},
+    "gemini": {"kind": "host", "name": "Gemini CLI (fm agents install gemini)"},
+    "opencode": {"kind": "host", "name": "opencode (fm agents install opencode)"},
+    "aider": {"kind": "host", "name": "aider (a fm code worker preset only)"},
+    "openai_api": {"kind": "backend", "name": "an OpenAI-compatible API (OpenAI, OpenRouter, Groq, Gemini's endpoint, LiteLLM) under sampo code"},
+    "anthropic_api": {"kind": "backend", "name": "the Anthropic API under sampo code"},
+    "local_models": {"kind": "backend", "name": "a local model server (Ollama, LM Studio, llama.cpp, vLLM) under sampo code"}
+  },
+  "tasks": {
+    "T-0335": {"title": "fm ask grants on Codex, Gemini CLI and opencode", "status": "blocked"},
+    "T-0336": {"title": "Live-verify fm agents on real codex, gemini and opencode", "status": "blocked"},
+    "T-1366": {"title": "fm code: live progress from codex and gemini streams", "status": "blocked"},
+    "T-10508": {"title": "Factory: organizations, teams, members, roles, projects and repos", "status": "planned"},
+    "T-10510": {"title": "Factory: machines, enrollment, reports and presence", "status": "planned"},
+    "T-10511": {"title": "Factory: deployments, environments, gate, rollback, logs", "status": "planned"},
+    "T-10512": {"title": "Factory: providers and harness integrations with server-side keys", "status": "planned"},
+    "T-10514": {"title": "Factory: usage, cost per org and project, routing and failover", "status": "planned"},
+    "T-10516": {"title": "Factory: cross-machine collaboration, claims view and message relay", "status": "planned"},
+    "T-10610": {"title": "Hook events beyond the five on Codex, Gemini CLI and opencode", "status": "planned"},
+    "T-10611": {"title": "Skills, slash commands and subagent roles on Codex, Gemini CLI and opencode", "status": "planned"},
+    "T-10612": {"title": "An aider host adapter: conventions file, lint and test hooks, git guard", "status": "planned"},
+    "T-10613": {"title": "Lanes, builders and reviewers on any runner, not only Claude Code subagents", "status": "planned"},
+    "T-10614": {"title": "The whole Sampo loop on an API or local-model backend with no Claude Code", "status": "planned"},
+    "T-10615": {"title": "Transcript-based reports read Codex, Gemini CLI, opencode and fm code sessions", "status": "planned"}
+  },
+  "families": [
+    {
+      "id": "tasks-and-queue", "name": "Tasks, the inbox, the queue and the resume point",
+      "members": {"verbs": ["adopt", "batch", "big", "blocked", "capture", "checkpoint", "clauses", "decide", "do", "focus", "fold", "gates", "inbox", "init", "intake", "log", "next", "orders", "queue", "relate", "resume", "round", "state", "status", "steward", "task", "todo", "triage", "triggers"]},
+      "cells": {
+        "claude_code": {"s": "works", "ev": "plugin/tests/test_task_reads.py"},
+        "sampo_code": {"s": "works", "ev": "plugin/tests/test_task_reads.py"},
+        "codex+gemini+opencode": {"s": "works", "ev": "plugin/tests/test_agents.py", "note": "plain shell verbs; fm agents install writes the rules file that names them"},
+        "aider": {"s": "partial", "why": "no rules file or MCP from fm agents install, so aider's model never learns the verbs; a user types them in a shell", "task": "T-10612"},
+        "openai_api+anthropic_api+local_models": {"s": "works", "ev": "plugin/tests/test_task_reads.py", "note": "sampo code's Bash tool runs the verb"}
+      }
+    },
+    {
+      "id": "planning-and-research", "name": "Planning, research, recall and the thinking verbs",
+      "members": {"verbs": ["deps", "exam", "find", "genesis", "ideas", "kalevala", "kickoff", "landscape", "mission", "oracle", "playbooks", "recall", "research", "scout", "second", "show", "which"]},
+      "cells": {
+        "claude_code": {"s": "works", "ev": "plugin/tests/test_research.py"},
+        "sampo_code": {"s": "works", "ev": "plugin/tests/test_research.py"},
+        "codex+gemini+opencode": {"s": "works", "ev": "plugin/tests/test_agents.py", "note": "plain shell verbs"},
+        "aider": {"s": "partial", "why": "no rules file or MCP, so the model never learns the verbs", "task": "T-10612"},
+        "openai_api+anthropic_api+local_models": {"s": "works", "ev": "plugin/tests/test_research.py"}
+      }
+    },
+    {
+      "id": "checks-and-proof", "name": "Gates, proof, smoke checks and the self-checks",
+      "members": {"verbs": ["canary", "check", "ci-watch", "dev", "drill", "evals", "flakes", "fsck", "prove", "sentinel", "smoke", "spar", "trial", "verify-ledger"]},
+      "cells": {
+        "claude_code": {"s": "works", "ev": "plugin/tests/test_prove.py"},
+        "sampo_code": {"s": "works", "ev": "plugin/tests/test_prove.py"},
+        "codex+gemini+opencode": {"s": "works", "ev": "plugin/tests/test_agents.py", "note": "plain shell verbs"},
+        "aider": {"s": "partial", "why": "no rules file or MCP, so the model never learns the verbs", "task": "T-10612"},
+        "openai_api+anthropic_api+local_models": {"s": "works", "ev": "plugin/tests/test_prove.py"}
+      }
+    },
+    {
+      "id": "debug-tools", "name": "Failure reading, tracing and known fixes",
+      "members": {"verbs": ["at", "bisect", "fail", "fix", "logs", "quiet", "record", "repro", "spec", "trace", "whyred"]},
+      "cells": {
+        "claude_code": {"s": "works", "ev": "plugin/tests/test_traces.py"},
+        "sampo_code": {"s": "works", "ev": "plugin/tests/test_traces.py"},
+        "codex+gemini+opencode": {"s": "works", "ev": "plugin/tests/test_agents.py", "note": "plain shell verbs"},
+        "aider": {"s": "partial", "why": "no rules file or MCP, so the model never learns the verbs", "task": "T-10612"},
+        "openai_api+anthropic_api+local_models": {"s": "works", "ev": "plugin/tests/test_traces.py"}
+      }
+    },
+    {
+      "id": "code-reading", "name": "Reading code: outlines, symbols, the map, the work graph, blame",
+      "members": {"verbs": ["data", "graph", "hotfn", "impact", "lib", "map", "outline", "seams", "shape", "sym", "tour", "why", "wired"]},
+      "cells": {
+        "claude_code": {"s": "works", "ev": "plugin/tests/test_map.py"},
+        "sampo_code": {"s": "works", "ev": "plugin/tests/test_map.py"},
+        "codex+gemini+opencode": {"s": "works", "ev": "plugin/tests/test_agents.py", "note": "plain shell verbs"},
+        "aider": {"s": "partial", "why": "no rules file or MCP, so the model never learns the verbs", "task": "T-10612"},
+        "openai_api+anthropic_api+local_models": {"s": "works", "ev": "plugin/tests/test_map.py"}
+      }
+    },
+    {
+      "id": "edit-tools", "name": "Batch edits, renames, codemods and templates",
+      "members": {"verbs": ["codemod", "edit", "move", "new", "rewrite", "sub"]},
+      "cells": {
+        "claude_code": {"s": "works", "ev": "plugin/tests/test_movemod.py"},
+        "sampo_code": {"s": "works", "ev": "plugin/tests/test_movemod.py"},
+        "codex+gemini+opencode": {"s": "works", "ev": "plugin/tests/test_agents.py", "note": "plain shell verbs"},
+        "aider": {"s": "partial", "why": "no rules file or MCP, so the model never learns the verbs", "task": "T-10612"},
+        "openai_api+anthropic_api+local_models": {"s": "works", "ev": "plugin/tests/test_movemod.py"}
+      }
+    },
+    {
+      "id": "visual-and-ui-tools", "name": "Screenshots, design lint, motion, marks, panels and README figures",
+      "members": {"verbs": ["critique", "design", "extras", "flow", "img", "marks", "motion", "panels", "readme", "scene", "shot", "stories", "works"]},
+      "cells": {
+        "claude_code": {"s": "works", "ev": "plugin/tests/test_shot.py"},
+        "sampo_code": {"s": "works", "ev": "plugin/tests/test_shot.py"},
+        "codex+gemini+opencode": {"s": "works", "ev": "plugin/tests/test_agents.py", "note": "plain shell verbs"},
+        "aider": {"s": "partial", "why": "no rules file or MCP, so the model never learns the verbs", "task": "T-10612"},
+        "openai_api+anthropic_api+local_models": {"s": "works", "ev": "plugin/tests/test_shot.py"}
+      }
+    },
+    {
+      "id": "guard",
+      "name": "The guard: a hook before every command and write, its categories and its rules",
+      "members": {
+        "hook_events": ["PreToolUse"],
+        "guard_categories": ["brief", "confine", "confirm", "core", "credentials", "git-destructive", "pipe-shell", "plugin", "publish", "remote", "rm-outside", "self-authorize", "state-direct", "system"],
+        "verbs": ["backtest", "dojo", "explain", "guard", "outbound", "private", "replay", "risk", "rule", "sandbox", "secrets", "sensitive", "surprise", "trust", "vetoes"]
+      },
+      "cells": {
+        "claude_code": {"s": "works", "ev": "plugin/tests/test_guard.py"},
+        "sampo_code": {"s": "works", "ev": "plugin/tests/test_guard_sampo.py::SameAsFm"},
+        "codex+gemini+opencode": {"s": "partial", "why": "fm agents install wires PreToolUse (BeforeTool on Gemini) and the adapter judges payloads in tests, but none of the three was ever run live: tool names and exit-code semantics are unverified", "task": "T-0336"},
+        "aider": {"s": "missing", "why": "aider has no hook before a command or a write, and fm agents install does not know it", "task": "T-10612"},
+        "openai_api+anthropic_api+local_models": {"s": "works", "ev": "plugin/tests/test_guard_sampo.py::SameAsFm", "note": "sampo code runs the same guard before each tool call, whatever model"}
+      }
+    },
+    {
+      "id": "guard-ask-grants",
+      "name": "Asking the user to grant a guard category: sampo ask, standing yeses, the permission dialog",
+      "members": {"hook_events": ["PermissionRequest"], "verbs": ["approve-reads", "ask", "standing"]},
+      "cells": {
+        "claude_code": {"s": "works", "ev": "plugin/tests/test_approve_reads.py"},
+        "sampo_code": {"s": "partial", "why": "a grant the user made earlier is honored, but a headless fm code run has no prompt to ask one", "task": "T-0335"},
+        "codex+gemini+opencode": {"s": "missing", "why": "they cannot show Claude Code's permission prompt, so a category can only be granted from a Claude session", "task": "T-0335"},
+        "aider": {"s": "missing", "why": "no hook and no prompt path", "task": "T-0335"},
+        "openai_api+anthropic_api+local_models": {"s": "partial", "why": "same as sampo_code: an earlier grant is read, no prompt", "task": "T-0335"}
+      }
+    },
+    {
+      "id": "snapshots-and-undo", "name": "Work snapshots before a discarding command, oops and rollback",
+      "members": {"verbs": ["oops", "rollback", "snapshots"]},
+      "cells": {
+        "claude_code": {"s": "works", "ev": "plugin/tests/test_snapshots.py"},
+        "sampo_code": {"s": "works", "ev": "plugin/tests/test_snapshots.py"},
+        "codex+gemini+opencode": {"s": "partial", "why": "the snapshot is taken by the guard's hook, which is unverified live on these hosts; oops and rollback are plain verbs", "task": "T-0336"},
+        "aider": {"s": "missing", "why": "no guard hook, so no snapshot is taken before a discarding command", "task": "T-10612"},
+        "openai_api+anthropic_api+local_models": {"s": "works", "ev": "plugin/tests/test_snapshots.py"}
+      }
+    },
+    {
+      "id": "drive-and-done-gate",
+      "name": "The drive, the loop and the done-gate: a Stop hook keeps the session working while the queue has work",
+      "members": {"hook_events": ["Stop", "SubagentStop", "TaskCompleted"], "verbs": ["autonomy", "contract", "drive", "goal", "keeper", "loop", "mandate", "night", "pause"]},
+      "cells": {
+        "claude_code": {"s": "works", "ev": "plugin/tests/test_claude_gate.py"},
+        "sampo_code": {"s": "works", "ev": "plugin/tests/test_code_gate.py::UndoGate"},
+        "codex": {"s": "partial", "why": "Codex has a Stop hook and the adapter maps it, but the drive was never run on a real Codex", "task": "T-0336"},
+        "gemini+opencode": {"s": "missing", "why": "no Stop hook is wired: Gemini's AfterAgent deny throws the answer away and retries, and opencode has none", "task": "T-10610"},
+        "aider": {"s": "missing", "why": "no hook, so nothing keeps the session working or gates done", "task": "T-10612"},
+        "openai_api+anthropic_api+local_models": {"s": "works", "ev": "plugin/tests/test_code_gate.py::UndoGate", "note": "sampo code has its own loop and done-gate"}
+      }
+    },
+    {
+      "id": "context-hooks-core",
+      "name": "Context and records: SessionStart, UserPromptSubmit and PostToolUse hooks",
+      "members": {"hook_events": ["PostToolUse", "SessionStart", "UserPromptSubmit"]},
+      "cells": {
+        "claude_code": {"s": "works", "ev": "plugin/tests/test_hooks.py"},
+        "sampo_code": {"s": "works", "ev": "plugin/tests/test_code_envelope.py"},
+        "codex+gemini+opencode": {"s": "partial", "why": "the adapter maps all three events (Gemini's BeforeAgent and AfterTool), but none was run on a real install", "task": "T-0336"},
+        "aider": {"s": "missing", "why": "no hook to carry the context in or the records out", "task": "T-10612"},
+        "openai_api+anthropic_api+local_models": {"s": "works", "ev": "plugin/tests/test_code_envelope.py"}
+      }
+    },
+    {
+      "id": "hook-events-extra",
+      "name": "The other hook events: PostToolUseFailure, PreCompact, SessionEnd, SubagentStart, Notification, model switches",
+      "members": {"hook_events": ["MessageDisplay", "Notification", "PostModelSwitch", "PostToolUseFailure", "PostToolUseValidate", "PreCompact", "PreModelSwitch", "SessionEnd", "SubagentStart", "SubagentStartContext"]},
+      "cells": {
+        "claude_code": {"s": "works", "ev": "plugin/tests/test_hooks.py"},
+        "sampo_code": {"s": "na", "why": "fm code fires only PreToolUse, PostToolUse and PostToolUseFailure; its compaction, session end and subagent points are its own loop's, not hook events"},
+        "codex+gemini+opencode": {"s": "missing", "why": "only five Claude Code events are wired on these hosts (none for Stop on Gemini and opencode); the rest never reach Sampo", "task": "T-10610"},
+        "aider": {"s": "missing", "why": "no hook at all", "task": "T-10612"},
+        "openai_api+anthropic_api+local_models": {"s": "na", "why": "a backend is a model behind sampo code, which has no such events"}
+      }
+    },
+    {
+      "id": "host-adapters",
+      "name": "Making another harness a host: fm agents install, the MCP server, AGENTS.md export, the language server",
+      "members": {"verbs": ["agents", "export", "lsp", "mcp"]},
+      "cells": {
+        "claude_code": {"s": "works", "ev": "plugin/tests/test_plugin_parity.py"},
+        "sampo_code": {"s": "works", "ev": "plugin/tests/test_mcp.py"},
+        "codex+gemini+opencode": {"s": "partial", "why": "install writes hooks, the MCP entry and the rules file, tested against temp config dirs; never installed on a real codex, gemini or opencode", "task": "T-0336"},
+        "aider": {"s": "missing", "why": "aider is not in agents.NAMES: nothing installs for it; fm export AGENTS.md is the only thing it can read", "task": "T-10612"},
+        "openai_api+anthropic_api+local_models": {"s": "na", "why": "a backend is a model, not a harness to install into"}
+      }
+    },
+    {
+      "id": "lanes-builders-reviewers",
+      "name": "Lanes, builders, reviewers, the train and land, unattended runs",
+      "members": {
+        "verbs": ["audit", "control", "draft", "jobs", "lane", "lease", "pipewatch", "pr", "recover", "run"],
+        "agents": ["fm-builder", "fm-debugger", "fm-fixer", "fm-recon", "fm-reproducer", "fm-resolver", "fm-reviewer", "fm-scout"]
+      },
+      "cells": {
+        "claude_code": {"s": "works", "ev": "plugin/tests/test_lanes.py"},
+        "sampo_code": {"s": "partial", "why": "the lane verbs run from its shell, but builders, fixers and reviewers are Claude Code subagents and claude -p sessions", "task": "T-10613"},
+        "codex+gemini+opencode": {"s": "partial", "why": "lane, lease and audit are plain verbs a session can run; the builder and reviewer roles exist only as Claude subagents", "task": "T-10613"},
+        "aider": {"s": "partial", "why": "same as the other CLIs, and no rules file names the verbs", "task": "T-10613"},
+        "openai_api+anthropic_api+local_models": {"s": "partial", "why": "the whole loop (plan, lane, review rounds, train, land) does not run on a bare backend", "task": "T-10614"}
+      }
+    },
+    {
+      "id": "subagent-roles",
+      "name": "Subagent definitions",
+      "members": {"manual": ["subagent-definitions-dir"]},
+      "manual_reason": "plugin/agents holds the fm-* roles, already listed under lanes-builders-reviewers; this row says how a harness gets such a definition, which the code cannot enumerate",
+      "cells": {
+        "claude_code": {"s": "works", "ev": "plugin/tests/test_hooks_subagent.py"},
+        "sampo_code": {"s": "partial", "why": "fm code's planner and adversary are child model calls, not the fm-* roles", "task": "T-10613"},
+        "codex+gemini+opencode": {"s": "missing", "why": "no agent definition files are written for them", "task": "T-10611"},
+        "aider": {"s": "missing", "why": "no subagent notion", "task": "T-10611"},
+        "openai_api+anthropic_api+local_models": {"s": "partial", "why": "child calls run on the backend, the fm-* roles do not", "task": "T-10613"}
+      }
+    },
+    {
+      "id": "skills",
+      "name": "Skills: the playbooks the model loads by name",
+      "members": {"skills": ["board-panels", "brainstorm", "capture", "coverage", "debug-test", "design-extract", "directions", "doctor", "genesis", "hand-close", "improve", "initiative", "intake", "library", "next", "performance", "playbooks", "problem-solving", "readme-visuals", "refactor", "reflect", "release", "research", "resume", "safe-rename", "security-audit", "skill-writing", "status", "tidy", "train-triage", "ui-design", "write-docs"]},
+      "cells": {
+        "claude_code": {"s": "works", "ev": "plugin/tests/test_skill_route.py"},
+        "sampo_code": {"s": "works", "ev": "plugin/tests/test_code_skills.py"},
+        "codex+gemini+opencode": {"s": "missing", "why": "the skills exist as a Claude Code plugin folder only; these hosts get the rules text and the MCP server", "task": "T-10611"},
+        "aider": {"s": "missing", "why": "no skill loader and no install", "task": "T-10611"},
+        "openai_api+anthropic_api+local_models": {"s": "works", "ev": "plugin/tests/test_code_skills.py"}
+      }
+    },
+    {
+      "id": "slash-commands",
+      "name": "Slash commands in plugin/commands",
+      "members": {"commands": ["backlog", "build", "looks", "settings"]},
+      "cells": {
+        "claude_code": {"s": "works", "ev": "plugin/tests/test_plugin_parity.py"},
+        "sampo_code": {"s": "works", "ev": "plugin/tests/test_code_tui.py"},
+        "codex+gemini+opencode": {"s": "missing", "why": "no command files are written for them", "task": "T-10611"},
+        "aider": {"s": "missing", "why": "no command install", "task": "T-10611"},
+        "openai_api+anthropic_api+local_models": {"s": "works", "ev": "plugin/tests/test_code_tui.py"}
+      }
+    },
+    {
+      "id": "code-app-commands",
+      "name": "The sampo code app's slash commands",
+      "members": {"app_commands": ["backlog", "board", "breakout", "diff", "down", "expand", "focus", "follow", "help", "history", "hush", "looks", "model", "new", "photo", "pr", "projects", "queue", "quit", "resume", "search", "settings", "stop", "thoughts", "tickets", "undo", "up"]},
+      "cells": {
+        "claude_code": {"s": "na", "why": "these are the sampo code terminal app's own commands; Claude Code has its own"},
+        "sampo_code": {"s": "works", "ev": "plugin/tests/test_code_tui.py"},
+        "codex+gemini+opencode": {"s": "na", "why": "the app is sampo code's own screen"},
+        "aider": {"s": "na", "why": "the app is sampo code's own screen"},
+        "openai_api+anthropic_api+local_models": {"s": "works", "ev": "plugin/tests/test_code_tui.py", "note": "the app runs on any model"}
+      }
+    },
+    {
+      "id": "sampo-code",
+      "name": "sampo code itself: the loop, the model picker, the profile and settings",
+      "members": {"verbs": ["code", "models", "profile", "settings"]},
+      "cells": {
+        "claude_code": {"s": "works", "ev": "plugin/tests/test_code_envelope.py", "note": "run from a shell; fm code can also drive claude as a worker"},
+        "sampo_code": {"s": "works", "ev": "plugin/tests/test_code_envelope.py"},
+        "codex+gemini+opencode": {"s": "works", "ev": "plugin/tests/test_code_worker.py", "note": "fm code --worker runs codex and gemini headless; opencode has no preset, its template goes in code.toml"},
+        "aider": {"s": "works", "ev": "plugin/tests/test_code_worker.py", "note": "the aider worker preset"},
+        "openai_api+anthropic_api+local_models": {"s": "works", "ev": "plugin/tests/test_models.py"}
+      }
+    },
+    {
+      "id": "settings-and-budgets",
+      "name": "Settings, posture, budgets, notification and output shaping",
+      "members": {"verbs": ["board", "budget", "compact-output", "cpu", "notify", "posture"]},
+      "cells": {
+        "claude_code": {"s": "works", "ev": "plugin/tests/test_budget.py"},
+        "sampo_code": {"s": "works", "ev": "plugin/tests/test_budget.py"},
+        "codex+gemini+opencode": {"s": "partial", "why": "the verbs run, but posture and output compaction act through hooks that are unverified live here", "task": "T-0336"},
+        "aider": {"s": "missing", "why": "no hook for posture or output compaction to act through", "task": "T-10612"},
+        "openai_api+anthropic_api+local_models": {"s": "works", "ev": "plugin/tests/test_budget.py"}
+      }
+    },
+    {
+      "id": "reports-and-learning",
+      "name": "Reports and self-improvement: cost, usage, steers, misses, bench, evolve, taste",
+      "members": {"verbs": ["ahead", "away", "bench", "burden", "claude-bench", "concerns", "cost", "digest", "dream", "evolve", "friction", "gatemap", "localruns", "looks", "measure", "misses", "outcomes", "repeats", "scorecard", "steers", "targets", "taste", "tripwire", "usage"]},
+      "cells": {
+        "claude_code": {"s": "works", "ev": "plugin/tests/test_cost.py"},
+        "sampo_code": {"s": "partial", "why": "the ledger-based reports work, the transcript-based ones read only Claude Code's transcripts", "task": "T-10615"},
+        "codex+gemini+opencode": {"s": "partial", "why": "the reports cannot read a Codex, Gemini or opencode transcript", "task": "T-10615"},
+        "aider": {"s": "partial", "why": "no transcript adapter", "task": "T-10615"},
+        "openai_api+anthropic_api+local_models": {"s": "partial", "why": "same as sampo_code: no transcript adapter", "task": "T-10615"}
+      }
+    },
+    {
+      "id": "sessions-and-fleet",
+      "name": "Sessions, the board, projects, machines and the live dashboards",
+      "members": {"verbs": ["bus", "claude", "conductor", "desk", "fleet", "glance", "machine", "page", "projects", "pulse", "serve", "session", "timeline", "ui", "watch"]},
+      "cells": {
+        "claude_code": {"s": "works", "ev": "plugin/tests/test_sessions.py"},
+        "sampo_code": {"s": "works", "ev": "plugin/tests/test_sessions.py"},
+        "codex+gemini+opencode": {"s": "works", "ev": "plugin/tests/test_session.py", "note": "the session verb lists and drives codex, gemini and opencode sessions; the rest are plain verbs"},
+        "aider": {"s": "partial", "why": "aider is not among the sessions the session verb drives, and no rules file names the verbs", "task": "T-10612"},
+        "openai_api+anthropic_api+local_models": {"s": "works", "ev": "plugin/tests/test_sessions.py"}
+      }
+    },
+    {
+      "id": "release-update-and-sync",
+      "name": "Release, ship, update, migrate, sync and sharing",
+      "members": {"verbs": ["home", "migrate", "release", "share", "ship", "sync", "update"]},
+      "cells": {
+        "claude_code": {"s": "works", "ev": "plugin/tests/test_ship.py"},
+        "sampo_code": {"s": "works", "ev": "plugin/tests/test_ship.py"},
+        "codex+gemini+opencode": {"s": "works", "ev": "plugin/tests/test_agents.py", "note": "plain shell verbs"},
+        "aider": {"s": "partial", "why": "no rules file or MCP, so the model never learns the verbs", "task": "T-10612"},
+        "openai_api+anthropic_api+local_models": {"s": "works", "ev": "plugin/tests/test_ship.py"}
+      }
+    },
+    {
+      "id": "install-and-health",
+      "name": "Install, doctor, wiring, docs drift, hygiene, completion",
+      "members": {"verbs": ["complete", "docs", "doctor", "headroom", "install-user", "plugins", "release-check", "tidy", "uninstall-user", "wiring"]},
+      "cells": {
+        "claude_code": {"s": "works", "ev": "plugin/tests/test_install.py"},
+        "sampo_code": {"s": "works", "ev": "plugin/tests/test_doctor.py"},
+        "codex+gemini+opencode": {"s": "partial", "why": "doctor and wiring report the three hosts' install state, never checked against a real install", "task": "T-0336"},
+        "aider": {"s": "missing", "why": "doctor and wiring do not know aider", "task": "T-10612"},
+        "openai_api+anthropic_api+local_models": {"s": "works", "ev": "plugin/tests/test_doctor.py"}
+      }
+    },
+    {
+      "id": "help-and-onboarding",
+      "name": "Help and the demo",
+      "members": {"verbs": ["demo", "help"]},
+      "cells": {
+        "claude_code": {"s": "works", "ev": "plugin/tests/test_help.py"},
+        "sampo_code": {"s": "works", "ev": "plugin/tests/test_help.py"},
+        "codex+gemini+opencode": {"s": "works", "ev": "plugin/tests/test_demo.py", "note": "plain shell verbs"},
+        "aider": {"s": "works", "ev": "plugin/tests/test_demo.py", "note": "the demo runs in any terminal"},
+        "openai_api+anthropic_api+local_models": {"s": "works", "ev": "plugin/tests/test_help.py"}
+      }
+    },
+    {
+      "id": "cards-fix",
+      "name": "Calling cards: verified generators called by name, and the sampo card verb",
+      "members": {"verbs": ["card"], "cards": ["failing-frame", "git-ignore-add", "json-remove-key", "json-set-key", "locate-function", "md-append-bullet", "pick-function", "py-callers", "py-none-guard", "py-outline"]},
+      "cells": {
+        "claude_code": {"s": "works", "ev": "plugin/tests/test_card_kinds.py"},
+        "sampo_code": {"s": "works", "ev": "plugin/tests/test_smith_cards.py"},
+        "codex+gemini+opencode": {"s": "works", "ev": "plugin/tests/test_card_kinds.py", "note": "sampo card is a plain verb"},
+        "aider": {"s": "partial", "why": "no rules file or MCP, so the model never learns the verb", "task": "T-10612"},
+        "openai_api+anthropic_api+local_models": {"s": "works", "ev": "plugin/tests/test_smith_cards.py"}
+      }
+    },
+    {
+      "id": "cards-panels",
+      "name": "Panel and art cards: the picture library behind sampo panels",
+      "members": {"cards": ["art-abstract", "art-landscape", "panel-arch", "panel-bloom", "panel-chord", "panel-circuit", "panel-cluster", "panel-constellation", "panel-conveyor", "panel-coremap", "panel-dtree", "panel-filetree", "panel-flame", "panel-funnel", "panel-gate", "panel-globe", "panel-heatmap", "panel-hourglass", "panel-lanes", "panel-layers", "panel-metro", "panel-network", "panel-orbit", "panel-radar", "panel-rain", "panel-river", "panel-sequence", "panel-statemachine", "panel-tanks", "panel-terminal", "panel-tiles", "panel-transform", "panel-treemap", "panel-waterfall"]},
+      "cells": {
+        "claude_code": {"s": "works", "ev": "plugin/tests/test_panels.py"},
+        "sampo_code": {"s": "works", "ev": "plugin/tests/test_panels.py"},
+        "codex+gemini+opencode": {"s": "works", "ev": "plugin/tests/test_panels.py", "note": "rendered by a plain verb to a file"},
+        "aider": {"s": "partial", "why": "no rules file or MCP, so the model never learns the verb", "task": "T-10612"},
+        "openai_api+anthropic_api+local_models": {"s": "works", "ev": "plugin/tests/test_panels.py"}
+      }
+    },
+    {
+      "id": "provider-claude",
+      "name": "Claude through the claude CLI (a subscription session, claude -p workers and planners)",
+      "members": {"manual": ["claude-cli"]},
+      "manual_reason": "the claude CLI is a runner in smith.RUNNERS, not a models.py provider kind, so the provider tables do not list it",
+      "cells": {
+        "claude_code": {"s": "works", "ev": "plugin/tests/test_claude.py"},
+        "sampo_code": {"s": "works", "ev": "plugin/tests/test_code_worker.py"},
+        "codex+gemini+opencode": {"s": "works", "ev": "plugin/tests/test_run.py", "note": "sampo run and draft shell out to claude -p whatever harness the user sits in"},
+        "aider": {"s": "partial", "why": "same shell verbs, but no rules file names them", "task": "T-10612"},
+        "openai_api+anthropic_api+local_models": {"s": "na", "why": "claude -p is the CLI, not an API backend (see provider-anthropic-compatible)"}
+      }
+    },
+    {
+      "id": "provider-codex",
+      "name": "Codex CLI as an fm code worker and planner",
+      "members": {"manual": ["codex-cli-worker"]},
+      "manual_reason": "a CLI runner in smith.RUNNERS, not a models.py provider kind",
+      "cells": {
+        "claude_code": {"s": "partial", "why": "fm code --worker codex runs headless from a shell, but shows no live progress: only claude's stream-json is read", "task": "T-1366"},
+        "sampo_code": {"s": "partial", "why": "the codex preset runs (workspace sandbox) with no live progress stream, never recorded from a real codex", "task": "T-1366"},
+        "codex+gemini+opencode": {"s": "partial", "why": "same preset, same missing live stream", "task": "T-1366"},
+        "aider": {"s": "partial", "why": "same preset, same missing live stream", "task": "T-1366"},
+        "openai_api+anthropic_api+local_models": {"s": "na", "why": "a CLI runner, not an API backend"}
+      }
+    },
+    {
+      "id": "provider-openrouter",
+      "name": "OpenRouter (an OpenAI-compatible router with OPENROUTER_API_KEY)",
+      "members": {"providers": ["openrouter"]},
+      "cells": {
+        "claude_code": {"s": "works", "ev": "plugin/tests/test_models.py", "note": "the model-backed verbs call it from any shell"},
+        "sampo_code": {"s": "works", "ev": "plugin/tests/test_models.py"},
+        "codex+gemini+opencode": {"s": "works", "ev": "plugin/tests/test_models.py"},
+        "aider": {"s": "partial", "why": "no rules file or MCP; aider has its own OpenRouter support but not Sampo's", "task": "T-10612"},
+        "openai_api": {"s": "works", "ev": "plugin/tests/test_models.py"},
+        "anthropic_api+local_models": {"s": "na", "why": "a different backend row"}
+      }
+    },
+    {
+      "id": "provider-litellm",
+      "name": "LiteLLM (a proxy that speaks the OpenAI API)",
+      "members": {"manual": ["litellm-proxy"]},
+      "manual_reason": "no preset: a LiteLLM proxy is a user-defined openai-kind profile with its own base_url, so the provider tables list no row for it",
+      "cells": {
+        "claude_code": {"s": "works", "ev": "plugin/tests/test_models.py", "note": "via a custom openai-kind profile"},
+        "sampo_code": {"s": "works", "ev": "plugin/tests/test_models.py"},
+        "codex+gemini+opencode": {"s": "works", "ev": "plugin/tests/test_models.py"},
+        "aider": {"s": "partial", "why": "no rules file or MCP", "task": "T-10612"},
+        "openai_api": {"s": "works", "ev": "plugin/tests/test_models.py"},
+        "anthropic_api+local_models": {"s": "na", "why": "a different backend row"}
+      }
+    },
+    {
+      "id": "provider-local",
+      "name": "Local servers: Ollama, LM Studio, llama.cpp, vLLM",
+      "members": {"providers": ["llamacpp", "lmstudio", "ollama", "vllm"]},
+      "cells": {
+        "claude_code": {"s": "works", "ev": "plugin/tests/test_models.py"},
+        "sampo_code": {"s": "works", "ev": "plugin/tests/test_models.py"},
+        "codex+gemini+opencode": {"s": "works", "ev": "plugin/tests/test_models.py"},
+        "aider": {"s": "partial", "why": "no rules file or MCP", "task": "T-10612"},
+        "local_models": {"s": "works", "ev": "plugin/tests/test_models.py"},
+        "openai_api+anthropic_api": {"s": "na", "why": "a different backend row"}
+      }
+    },
+    {
+      "id": "provider-openai-compatible",
+      "name": "OpenAI-compatible APIs: OpenAI, Groq, Gemini's OpenAI endpoint",
+      "members": {"providers": ["gemini", "groq", "openai"]},
+      "cells": {
+        "claude_code": {"s": "works", "ev": "plugin/tests/test_models.py"},
+        "sampo_code": {"s": "works", "ev": "plugin/tests/test_models.py"},
+        "codex+gemini+opencode": {"s": "works", "ev": "plugin/tests/test_models.py"},
+        "aider": {"s": "partial", "why": "no rules file or MCP", "task": "T-10612"},
+        "openai_api": {"s": "works", "ev": "plugin/tests/test_models.py"},
+        "anthropic_api+local_models": {"s": "na", "why": "a different backend row"}
+      }
+    },
+    {
+      "id": "provider-anthropic-compatible",
+      "name": "The Anthropic API (kind anthropic, ANTHROPIC_API_KEY) and the typed-decision API",
+      "members": {"providers": ["anthropic", "systemone"]},
+      "cells": {
+        "claude_code": {"s": "works", "ev": "plugin/tests/test_models.py"},
+        "sampo_code": {"s": "works", "ev": "plugin/tests/test_models.py"},
+        "codex+gemini+opencode": {"s": "works", "ev": "plugin/tests/test_models.py"},
+        "aider": {"s": "partial", "why": "no rules file or MCP", "task": "T-10612"},
+        "anthropic_api": {"s": "works", "ev": "plugin/tests/test_models_systemone.py"},
+        "openai_api+local_models": {"s": "na", "why": "a different backend row"}
+      }
+    },
+    {
+      "id": "factory-organizations", "name": "Factory: organizations, teams, members, roles, projects and repos",
+      "members": {},
+      "cells": {"claude_code+sampo_code+codex+gemini+opencode+aider+openai_api+anthropic_api+local_models": {"s": "missing", "why": "the Factory server is not built (T-6407): no organization model exists for any harness to join", "task": "T-10508"}}
+    },
+    {
+      "id": "factory-machines", "name": "Factory: machines, enrollment, reports and presence",
+      "members": {},
+      "cells": {"claude_code+sampo_code+codex+gemini+opencode+aider+openai_api+anthropic_api+local_models": {"s": "missing", "why": "no machine agent or enrollment yet; sampo machine only names this device", "task": "T-10510"}}
+    },
+    {
+      "id": "factory-providers", "name": "Factory: providers and harness integrations with server-side keys",
+      "members": {},
+      "cells": {"claude_code+sampo_code+codex+gemini+opencode+aider+openai_api+anthropic_api+local_models": {"s": "missing", "why": "keys live on each machine today; no server-side provider table or harness integration list", "task": "T-10512"}}
+    },
+    {
+      "id": "factory-deployments", "name": "Factory: deployments, environments, gate, rollback and logs",
+      "members": {},
+      "cells": {"claude_code+sampo_code+codex+gemini+opencode+aider+openai_api+anthropic_api+local_models": {"s": "missing", "why": "no deployment record, gate or runner exists", "task": "T-10511"}}
+    },
+    {
+      "id": "factory-usage-cost", "name": "Factory: usage and cost per organization and project, routing and failover",
+      "members": {},
+      "cells": {"claude_code+sampo_code+codex+gemini+opencode+aider+openai_api+anthropic_api+local_models": {"s": "missing", "why": "sampo cost is per project on one device; no roll-up per organization, no routing or failover", "task": "T-10514"}}
+    },
+    {
+      "id": "factory-relay", "name": "Factory: cross-machine collaboration, claims view and message relay",
+      "members": {},
+      "cells": {"claude_code+sampo_code+codex+gemini+opencode+aider+openai_api+anthropic_api+local_models": {"s": "missing", "why": "sampo bus and lease work on one machine only; fleet reads a shared remote's claims, nothing relays messages", "task": "T-10516"}}
+    }
+  ]
+}
