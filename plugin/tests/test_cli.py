@@ -2412,6 +2412,39 @@ class TaskShowInALane(ForemanTestCase):  # T-5687: a builder's `task show` is th
         self.assertIn("list: every lane's row, or in a builder's lane its own row and a count of the others", text)
 
 
+class PhantomTouch(ForemanTestCase):  # T-9675: an edit-log line for a file the lane's own diff never changed is no edit
+    def setUp(self):
+        super().setUp()
+        self.fm("init")
+        self.p = c.find_project(self.repo)
+        self.fm("task", "new", "Scoped change", "--type", "FEATURE", "--tier", "S", "--ac", "works :: true",
+                "--step", "s", "--scope", "a.py")
+        self.lane = json.loads(self.fm("lane", "new", "T-0001", "--json").stdout)["path"]
+
+    def write_lane(self, rel, text):
+        with open(os.path.join(self.lane, rel), "w") as f:
+            f.write(text)
+
+    def log_touch(self, rel):  # the hook's edit-log line for a file in the lane, as the ledger holds it
+        with open(os.path.join(self.p.dir, "ledger.jsonl"), "a") as f:
+            f.write(json.dumps({"ts": "2999-01-01T00:00:00Z", "task": "T-0001", "event": "touched",
+                                "data": {"file": os.path.join(self.lane, rel), "tool": "Edit"}}) + "\n")
+
+    def test_a_lane_whose_diff_stays_in_scope_closes_past_a_phantom_touch(self):
+        self.write_lane("a.py", "VALUE = 2\n")
+        self.log_touch("outside.py")  # logged, but the lane never changed outside.py
+        p = self.fm("task", "done", "T-0001", cwd=self.lane, check=False)
+        self.assertNotIn("edited outside scope", p.stderr, p.stderr)
+
+    def test_an_outside_file_the_lane_diff_changes_is_still_refused(self):
+        self.write_lane("a.py", "VALUE = 2\n")
+        self.write_lane("outside.py", "VALUE = 2\n")
+        self.log_touch("outside.py")
+        p = self.fm("task", "done", "T-0001", cwd=self.lane, check=False)
+        self.assertIn("edited outside scope", p.stderr)
+        self.assertIn("outside.py", p.stderr)
+
+
 class EmptyModule(unittest.TestCase):
     """T-3727: a crash can leave one of Sampo's own modules empty on disk; bin/sampo heals it from HEAD or names the
     file and the one fix, never an AttributeError traceback."""

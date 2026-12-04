@@ -3293,9 +3293,15 @@ def _task_view(p, b):
     # T-3968: a lane already merged is judged on its own commits (the span); later merges by others aren't its change.
     # T-4628: else a task the trunk holds is judged by its own landing, as the linked tests are (T-4635: one view)
     view = _own_view(p, b, base, span=(lo, hi) if tip else None) if base else None
+    diff = view.text() if view else None  # the one read of the change, None when git can't say (read before the touches)
     if base:  # R1: edits made through the shell or outside Claude count too
         base, changed = view.base, view.files
         theirs = set(_theirs(p, b, changed))  # T-1968: another task's edits are its to answer for (scope, audit)
+        # T-9675: an edit-log entry the change never changed (edited and reverted, or a hook's guess) is no edit of this
+        # task's: a close is judged on what its merge would change, so a clean lane isn't refused for T-5041's or
+        # T-5150's phantom files. Git that can't say keeps the log's touches, as before (fail closed, not open).
+        if diff is not None:
+            touches = {f: t for f, t in touches.items() if f in set(changed)}
         # T-3550: a file untracked at the start and removed since (another task, a shell rm) is no edit of this task's:
         # read as touched now, no 'scope:' reason could ever cover it. Tracked at the start or in HEAD, it still counts.
         gone = {f for f in changed if f not in touches and not os.path.lexists(os.path.join(p.root, f))}
@@ -3310,7 +3316,6 @@ def _task_view(p, b):
                     touches[f] = c.iso(os.path.getmtime(os.path.join(p.root, f)))
                 except OSError:  # deleted
                     touches[f] = c.now()
-    diff = view.text() if view else None
     risky = c.sensitive(list(touches), diff or "")
     recorded = b.meta.get("base_tree") or b.meta.get("base")  # never focused: no start point, as before
     if diff is None and recorded and c.git_root(p.root):  # T-0078 review: what can't be read isn't passed as clean
