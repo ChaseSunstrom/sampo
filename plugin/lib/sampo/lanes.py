@@ -8279,13 +8279,142 @@ def stack_base(p, b, briefs):
             building.append(x.id)
         elif x.status not in c.CLOSED:
             (unreported if x.id in heads else building).append(x.id)
+    top, one = _top_tips(main, tips)
+    if not one:
+        return StackBase(None, tuple(building), tuple(sorted(top)), tuple(unreported))
+    return StackBase((top[0], tips[top[0]], sorted(tips)) if top else None, tuple(building), (), tuple(unreported))
+
+
+def _top_tips(main, tips):
+    """T-10733 (stack_base's rule, shared): ({id: tip sha} -> the ids whose tip no other tip contains, whether they are on one
+    line of history). A tip that is an ancestor of another is covered by it; two tips that are not on one line are split."""
     top = [d for d in tips if not any(e != d and tips[e] != tips[d]
                                        and _git(main, "merge-base", "--is-ancestor", tips[d], tips[e]).returncode == 0
                                        for e in tips)]
-    heads = dict.fromkeys(tips[d] for d in top)
-    if len(heads) > 1:
-        return StackBase(None, tuple(building), tuple(sorted(top)), tuple(unreported))
-    return StackBase((top[0], tips[top[0]], sorted(tips)) if top else None, tuple(building), (), tuple(unreported))
+    return top, len(dict.fromkeys(tips[d] for d in top)) <= 1
+
+
+CLAIM_LANES_MAX = 8  # T-10733: claimer lanes one brief reads (by id); the rest are left unread
+CLAIM_CARRY_MAX = 4  # claimers whose diff a brief carries
+CLAIM_DIFF_BYTES = 5000  # one carried diff; the whole section is held to CLAIM_CARRY_BYTES
+CLAIM_CARRY_BYTES = 14000
+
+
+class ClaimLanes(typing.NamedTuple):
+    """T-10733: what claim_lanes says: the stack (as stack_base's, now also covering claimer lanes) and the claimers a brief
+    carries instead: (id, title, branch, [functions it changed], why it is no base, its tip sha)."""
+    stack: tuple | None = None
+    carry: tuple = ()
+
+
+def claim_lanes(p, b, briefs, stack=None):
+    """T-10733: the open lanes whose bus post says they changed a function b's scope names and that have not landed (a lane keeps
+    its post until it lands: bus.finish_intent). One finished, clean, reported claimer, or several on one line of history,
+    is a base like a dependency's: the stack is that lane's tip, merged with `stack` (a dependency's) when both are on one
+    line. A claimer that cannot be one (still building, uncommitted files, stopped unreported, or on a line of its own) is
+    carried: its diff goes in the brief. Never a claimer b is built on already (stack_base's), one that depends on b or is
+    stacked on it (a stack on it would make a land cycle), one whose work is on HEAD, a race or a spike. Only a scope that
+    names the function counts, a whole-file scope entry takes every changed function of the file. No post naming one of b's
+    functions costs no git call. At most CLAIM_LANES_MAX lanes are read."""
+    from sampo import bus
+    empty = ClaimLanes(stack)
+    targets = bus.scope_targets(p, b)
+    if not targets:
+        return empty
+    whole = {f for f, s in targets if s == "*"}
+    named = [f"{f}::{s}" for f, s in targets if s != "*"]
+    by = {x.id: x for x in briefs}
+    hits = {}
+    for v in bus.live_intents(p):
+        x = by.get(v.get("task"))
+        if x is None or x.id == b.id:
+            continue
+        mine = sorted({fn for fn in v.get("changed") or [] if isinstance(fn, str) and (
+            fn.split("::", 1)[0] in whole or any(fn == w or fn.startswith(w + ".") for w in named))})
+        if mine:
+            hits[x.id] = (mine, str(v.get("branch") or ""))
+    if not hits:
+        return empty
+    after, grew = {b.id}, True  # b and everything that lands after it: stacking b on one of them would make a cycle
+    while grew:
+        grew = False
+        for x in briefs:
+            if x.id not in after and (after & set(x.meta.get("depends_on") or []) or x.meta.get("stacked_on") in after):
+                after.add(x.id)
+                grew = True
+    deps = set(b.meta.get("depends_on") or [])
+    cands = [x for x in (by[t] for t in sorted(hits)) if x.id not in after and x.id not in deps
+             and x.status not in c.CLOSED and x.meta.get("lane") and not x.meta.get("lane_spike")
+             and not (x.meta.get("race") or x.meta.get("race_of")) and os.path.isdir(x.meta["lane"])][:CLAIM_LANES_MAX]
+    if not cands:
+        return empty
+    main = c.main_worktree(p.root) or p.root
+    head = _git(main, "rev-parse", "HEAD").stdout.strip()
+    tips = _lane_tips(main, cands)
+    met = _merged_deps(main, [x.id for x in cands if x.id in tips])
+    done = set(c.finished_lanes(p, briefs, quiet_min=0, fresh=True))
+    base_ids = {x.id for x in cands}
+    good, why = {}, {}
+    for x in cands:
+        tip = tips.get(x.id)
+        if not tip or x.id in met or _git(main, "merge-base", "--is-ancestor", tip, head).returncode == 0:
+            continue  # its work is on HEAD (or its tip can't be read): nothing to build on or carry
+        st = _git(x.meta["lane"], "status", "--porcelain")
+        if st.returncode != 0 or st.stdout.strip():
+            why[x.id] = "it has uncommitted files in its lane"
+        elif x.id in done and _reported(x):
+            good[x.id] = tip
+        elif x.id in done:
+            why[x.id] = "its builder stopped with no return, accept or review on record"
+        else:
+            why[x.id] = "its builder has not returned"
+    if stack:
+        good[stack[0]] = stack[1]
+    one = True
+    if len(good) > 1 or (good and not stack):
+        top, one = _top_tips(main, good)
+        if not one:  # no one base: each claimer is carried, and a dependency's stack stays as it was
+            for t in good:
+                if not stack or t != stack[0]:
+                    why[t] = "its tip is on another line of history than the base this brief builds on"
+            good = {stack[0]: stack[1]} if stack else {}
+            top = [stack[0]] if stack else []
+    else:
+        top = list(good)
+    new = None
+    if good and top:
+        covered = sorted(set(good) | set(stack[2] if stack else ()))
+        new = (top[0], good[top[0]], covered)
+    carry = tuple((t, by[t].title, hits[t][1], hits[t][0], w, tips[t]) for t, w in sorted(why.items())
+                  if t in base_ids and t in tips)
+    return ClaimLanes(new if good else stack, carry[:CLAIM_CARRY_MAX])
+
+
+def claim_carry_lines(main, base, carry):
+    """T-10733: the "## Unlanded work on your functions" section: for each carried claimer (claim_lanes), what it changed past
+    `base` in the files it changed (git diff of the merge-base to its tip, each diff cut at CLAIM_DIFF_BYTES, each line at
+    300 characters, fenced past any backtick run in it). A claimer with nothing past base is left out; [] when none is left.
+    The text is repo data: redacted and capped by _section, and a fault in git leaves the claimer out."""
+    blocks = []
+    for tid, title, branch, fns, why, tip in carry:
+        mb =_git(main, "merge-base", base, tip).stdout.strip()
+        files = sorted({fn.split("::", 1)[0] for fn in fns})
+        if not mb or mb == tip or not files:
+            continue
+        out = _git(main, "diff", "-U3", "--no-color", "--no-ext-diff", "--no-renames", mb, tip, "--", *files, timeout=30)
+        if out.returncode != 0 or not out.stdout.strip():
+            continue
+        text = "\n".join(c.fit(ln, 300) for ln in out.stdout.splitlines())
+        if len(text.encode()) > CLAIM_DIFF_BYTES:
+            text = text.encode()[:CLAIM_DIFF_BYTES].decode(errors="ignore") + "\n... (cut: git show the lane's tip for the rest)"
+        fence = "`" * max(3, max((len(r) for r in re.findall(r"`+", text)), default=0) + 1)
+        blocks.append(f"- {tid} ({c.fit(c.plain(title), 60)}, branch `{c.fit(c.plain(branch), 80)}`) changed "
+                      f"{c.fit(', '.join(c.plain(f) for f in fns), 200)}, and is no base for you: {why}. Its diff past your "
+                      f"base:\n{fence}diff\n{text}\n{fence}")
+    return _section(["## Unlanded work on your functions",
+                     "Lanes that have not landed changed functions your scope names. Build on their change, never against it "
+                     "or in place of it: expect to land after them, and merge a lane's branch into yours only when the "
+                     "contract says so."], blocks, CLAIM_CARRY_BYTES)
 
 
 def stale_stack(p, b):
@@ -9107,6 +9236,12 @@ def builder_brief(p, b, args, resume_branch=None, after="", stacked=None, check=
                    f"{b.id} once it reports or lands)"
                    if unreported else f"each is a finished lane not landed, and a lane starts from one base: land one "
                    f"first (sampo lane land --bg), then brief {b.id}"))
+    carry = ()
+    if not anchor and resume_branch is None:  # T-10733: a lane that changed a function the scope names and has not landed
+        try:
+            stack, carry = claim_lanes(p, b, briefs, stack)
+        except Exception as e:  # noqa: BLE001 — a fault in the claim read costs the stack or the carry, never the brief
+            print(f"sampo: {b.id}: unlanded claims not read: {c.fit(str(e), 200)}", file=sys.stderr)
     # T-4821: focus's door gaps for a root door, read with no write (after the cheap refusals). T-7835: before the verify
     # below: a plan gap refuses in seconds, not after the criteria ran on HEAD for minutes (three briefs did, then refused)
     gaps = _brief_gaps(p, b)
@@ -9125,7 +9260,7 @@ def builder_brief(p, b, args, resume_branch=None, after="", stacked=None, check=
     true_now, red_now, unencoded = [], None, []
     skip = ("a recovery or resume: its lane has the work" if resume_branch is not None or not check
             else "a child of a big task: its lane is cut from the big branch, not HEAD" if anchor
-            else "a stacked lane: built on a dependency's unlanded lane, not HEAD" if stack
+            else "a stacked lane: built on another task's unlanded lane, not HEAD" if stack
             else "a batch host: its members' work sits under it" if b.meta.get("batch")
             else f"a batch member (in {b.meta['batched_in']}): its host is worked" if b.meta.get("batched_in")
             else "no criterion has a verify command" if not any(v for _, v in b.verify_cmds(unchecked=True)) else "")
@@ -9233,12 +9368,18 @@ def builder_brief(p, b, args, resume_branch=None, after="", stacked=None, check=
                   f"onto `{cut['branch']}`.", ""]
     if stack:  # T-5725: the dependency's work is not on main yet: the lane is cut from its tip (lane start brings it in)
         base = stack[1]
+        needs = set(b.meta.get("depends_on") or [])
+        deps = [t for t in stack[2] if t in needs]
+        claims = [t for t in stack[2] if t not in needs]  # T-10733: lanes that changed a function the scope names
+        why = " and ".join(([f"{b.id} depends on {', '.join(deps)}"] if deps else [])
+                           + ([f"{b.id}'s scope names functions {', '.join(claims)} changed"] if claims else []))
         parts += [f"## Built on {stack[0]}",
-                  f"{b.id} depends on {', '.join(stack[2])}, whose finished lane has not landed: your base `{base}` is the tip "
+                  f"{why}, {'whose finished lane' if not claims else 'and the finished lane'} has not landed: your base `{base}` is the tip "
                   f"of {stack[0]}'s lane, which has the code your steps call (the contract below names it as <BASE>). "
                   f"Sampo brings it into your worktree at your first call: a fast-forward, or a merge when main moved on "
                   f"(it stops and names both commits if the merge conflicts). Build on that work, never re-author it; "
                   f"{stack[0]} lands before this branch, and your commits are the ones past `{base[:12]}`.", ""]
+    parts += claim_carry_lines(main, base, carry)  # T-10733: a claimer that is no base: its diff is here instead
     held, create = cited_missing(p, main, base, b)  # T-4928: a file only an unlanded branch has is a dependency
     if held:
         deps = set(b.meta.get("depends_on") or [])

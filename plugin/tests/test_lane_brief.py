@@ -18,6 +18,7 @@ from unittest import mock
 from helpers import PLUGIN, ForemanTestCase, read_text
 from test_big_run import Base as BigBase
 from test_lane_land import LandCase
+from test_lane_train import first
 
 from sampo import big
 from sampo import core as c
@@ -1239,6 +1240,123 @@ class DirtyDepNotStacked(LandCase):
         c.save_brief(p, b)
         sb = self.stack_of(dep)
         self.assertNotIn(dep, sb.building, sb)
+
+
+class ClaimStack(LandCase):
+    """T-10733: a finished lane that has not landed keeps its function claims (bus posts), so a brief whose scope names one
+    of those functions is cut from that lane's tip (stacked_on set, a Built on line), not from main without the change. A
+    claimer that cannot be a base (two of them on diverging lines, one still building) has its diff carried in the brief."""
+
+    SRC = "def f(x):\n    return x + 1\n\n\ndef g(y):\n    return y * 2\n"
+
+    def setUp(self):
+        super().setUp()
+        with open(os.path.join(self.repo, "mod.py"), "w") as f:
+            f.write(self.SRC)
+        subprocess.run(G + ["add", "mod.py"], cwd=self.repo, check=True)
+        subprocess.run(G + ["commit", "-qm", "mod.py: f and g"], cwd=self.repo, check=True)
+
+    def claimer(self, n, old="x + 1", new="x + 2", finished=True):
+        """A lane whose one commit changes the function holding `old`, its post as the commit hook writes it, and (when
+        finished) its builder's return: the post then outlives the building lane's lapse."""
+        from sampo import bus
+        tid = self.lane(n, "mod.py", text=self.SRC.replace(old, new))
+        p = c.find_project(self.repo)
+        if finished:
+            b = c.find_brief(p, tid)
+            b.meta["builder_returned"] = c.now()
+            c.save_brief(p, b)
+        with self.in_project():
+            bus.post_commit(c.find_project(os.path.join(self.tmp, f"lane{n}")))
+            if finished:
+                bus.release_return(p, tid)
+        return tid
+
+    def queued(self, scope="mod.py::f", *more):
+        return first(self.fm("task", "new", "Edit a function", "--type", "FEATURE", "--tier", "S", "--ac", "ok :: true",
+                             "--step", "s", "--scope", scope, *more, "--json").stdout)["id"]
+
+    def briefed(self, tid):
+        self.fm("lane", "brief", tid)
+        p = c.find_project(self.repo)
+        with open(os.path.join(p.dir, "audits", f"{tid}.builder.md")) as f:
+            return self.meta(tid), f.read()
+
+    def test_a_brief_naming_a_function_a_finished_lane_changed_is_cut_from_that_lanes_tip(self):
+        lane = self.claimer(1)
+        tip = self.git("rev-parse", "HEAD", cwd=os.path.join(self.tmp, "lane1"))
+        meta, text = self.briefed(self.queued())
+        self.assertEqual(meta.get("stacked_on"), lane, meta)
+        self.assertEqual(meta.get("big_base"), tip)
+        self.assertIn(f"## Built on {lane}", text)
+        self.assertRegex(text, rf"(?m)^- Built on {lane} \(unlanded lane\)")
+        self.assertIn(f"`{tip}`", text)
+
+    def test_a_function_no_claimer_changed_stacks_on_nothing(self):
+        self.claimer(1)  # f changed; the task edits g
+        meta, text = self.briefed(self.queued("mod.py::g"))
+        self.assertFalse(meta.get("stacked_on"), meta)
+        self.assertNotIn("Built on", text)
+        self.assertNotIn("## Unlanded work", text)
+
+    def test_two_finished_claimers_on_diverging_lines_are_carried_in_the_brief_not_stacked_on(self):
+        a, b = self.claimer(1, new="x + 2"), self.claimer(2, new="x + 3")
+        meta, text = self.briefed(self.queued())
+        self.assertFalse(meta.get("stacked_on"), meta)
+        self.assertNotIn("Built on", text)
+        self.assertIn("## Unlanded work on your functions", text)
+        for tid, plus in ((a, "x + 2"), (b, "x + 3")):
+            self.assertIn(tid, text)
+            self.assertIn(f"+    return {plus}", text, "the claimer's diff is in the brief")
+
+    def test_a_claimer_that_is_still_building_is_carried_never_stacked_on(self):
+        lane = self.claimer(1, finished=False)
+        meta, text = self.briefed(self.queued())
+        self.assertFalse(meta.get("stacked_on"), meta)
+        self.assertIn("## Unlanded work on your functions", text)
+        self.assertIn(lane, text)
+        self.assertIn("+    return x + 2", text)
+
+    def test_a_lane_already_on_trunk_is_no_base(self):
+        self.claimer(1)
+        subprocess.run(G + ["merge", "--no-ff", "-q", "-m", "land", "foreman/lane1"], cwd=self.repo, check=True)
+        meta, text = self.briefed(self.queued())  # the post is still there; the work is on HEAD
+        self.assertFalse(meta.get("stacked_on"), meta)
+        self.assertNotIn("Built on", text)
+        self.assertNotIn("## Unlanded work", text)
+
+    def test_a_claimer_that_depends_on_the_task_is_never_its_base(self):
+        lane = self.claimer(1)
+        tid = self.queued()
+        self.fm("task", "set", lane, f"depends_on={tid}")  # stacking on it would make a cycle
+        meta, text = self.briefed(tid)
+        self.assertFalse(meta.get("stacked_on"), meta)
+        self.assertNotIn("Built on", text)
+
+    def test_a_claimer_under_the_dependencys_tip_is_covered_and_named_in_the_same_stack(self):
+        claim = self.claimer(1)
+        dep = self.lane(2, "dep.py")
+        subprocess.run(G + ["merge", "-q", "-m", "take lane 1", "foreman/lane1"], cwd=os.path.join(self.tmp, "lane2"), check=True)
+        p = c.find_project(self.repo)
+        b = c.find_brief(p, dep)
+        b.meta["builder_returned"] = c.now()
+        c.save_brief(p, b)
+        tid = self.queued()
+        self.fm("task", "set", tid, f"depends_on={dep}")
+        meta, text = self.briefed(tid)
+        self.assertEqual(meta.get("stacked_on"), dep, meta)  # the dependency's tip holds the claimer's: one line
+        built = text.partition(f"## Built on {dep}")[2].partition("\n## ")[0]
+        self.assertIn(claim, built, "the claimer the stack covers is named with the dependency")
+        self.assertNotIn("## Unlanded work", text)
+
+    def test_a_claimer_with_uncommitted_files_is_carried_not_stacked_on(self):
+        lane = self.claimer(1)
+        with open(os.path.join(self.tmp, "lane1", "wip.py"), "w") as f:
+            f.write("x = 1\n")
+        meta, text = self.briefed(self.queued())
+        self.assertFalse(meta.get("stacked_on"), meta)
+        self.assertIn("## Unlanded work on your functions", text)
+        self.assertIn(lane, text)
 
 
 class LaneFiles(ForemanTestCase):

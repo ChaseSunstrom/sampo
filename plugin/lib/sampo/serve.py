@@ -1167,7 +1167,7 @@ def _batch(p, head, skip, n, running=None, landing=True, past=False, trace=None)
     group = lambda b: b.meta.get("group")  # T-0445: fm relate's groups are related work: one at a time
     owners = {}  # T-9252: _passed_on's cache, one pick's names for the tally
     from sampo import bus  # T-9351: the live peers' posts, read once for the whole pick
-    posts = bus.live_intents(p)
+    posts = bus.live_intents(p, building=True)  # T-10733: a building peer holds a queued task; a finished one's brief stacks on it
     wide = []  # T-6412: in the pool a wide task waits until no lane runs and nothing narrow fits, and blocks nothing
     hid, run_ids = head.id if head is not None else None, {x.id for x in running or ()}
     # T-8108: a running task holds its files already (run, waiting): passed over, its own scope would hold a head's files

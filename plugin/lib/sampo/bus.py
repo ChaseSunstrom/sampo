@@ -838,6 +838,7 @@ def release_return(p, task_id):
         for wait in (5.0, 15.0):
             try:
                 release(p, task_id, preclaim=False, by=BUILDER_TAGS, wait=wait)
+                finish_intent(p, task_id, wait)  # T-10733: the post stays, as a finished one, until the lane lands
                 return True
             except c.LockTimeout:
                 pass
@@ -852,6 +853,7 @@ def release_return(p, task_id):
 # builder about to edit a function a live peer changed is told to merge that peer's branch first (intent_conflict).
 
 INTENT_S = 2 * LEASE_S  # a post lives this long past the lane's last post; a release or the task's close drops it at once
+FINISHED_S = 24 * 3600  # T-10733: a finished lane's post (its builder returned) lives this long: until its land, not a building lane's lapse
 GIT_COMMIT = re.compile(r"\bgit\b(?:\s+(?:-C\s+\S+|-c\s+\S+|--no-pager|--\S+))*\s+commit\b")  # a Bash command that commits
 
 
@@ -881,19 +883,23 @@ def _write_intents(data):
     c.write_atomic(os.path.join(_dir(), "intents.json"), json.dumps(data, indent=1))
 
 
-def live_intents(p):
-    """T-9351: the live posts of p's project whose task is still open: a closed task's lane is no peer."""
+def live_intents(p, building=False):
+    """T-9351: the live posts of p's project whose task is still open: a closed task's lane is no peer. T-10733:
+    building=True leaves out the finished ones (a lane whose builder returned and that waits to land)."""
     status = {b.id: b.status for b in _briefs_now(p)}
-    return [v for v in _intents().values() if v.get("project") == p.slug and status.get(v.get("task")) not in c.CLOSED]
+    return [v for v in _intents().values() if v.get("project") == p.slug and status.get(v.get("task")) not in c.CLOSED
+            and not (building and v.get("finished"))]
 
 
 def _put_intent(p, task_id, fill):
     """One post's record under the bus lock: fill(rec) gets the record as it stands (planned and changed empty when new)
-    and returns the record's new fields; the lane, task, project and branch are kept or set; the post is renewed."""
+    and returns the record's new fields; the lane, task, project and branch are kept or set; the post is renewed.
+    A post written here is a building lane's: a finished flag is cleared (T-10733: a builder that works again is building)."""
     key = _intent_key(p, task_id)
     with c.lock(_dir()):
         data = _intents(strict=True)  # a file it can't read is raised, never overwritten: peers' posts stay
         rec = dict(data.get(key) or {"planned": [], "changed": [], "files": []})
+        rec.pop("finished", None)
         rec.update(fill(rec))
         rec.update({"project": p.slug, "task": task_id, "lane": p.root,
                     "branch": rec.get("branch") or f"foreman/{task_id}", "until": time.time() + INTENT_S})
@@ -961,13 +967,36 @@ def post_commit(p):
     return _put_intent(p, task, fill)
 
 
-def intent_claims(p, task_id, functions, posts=None):
+def finish_intent(p, task_id, wait=5.0):
+    """T-10733: a builder's return makes its lane's post a finished one: the claim stays until the lane lands (its release
+    drops it) or FINISHED_S passes. A task with no live post makes none; an unreadable file or a busy lock leaves the post
+    as it is (it lapses like a building one). True when the post is finished."""
+    key = _intent_key(p, task_id)
+    try:
+        with c.lock(_dir(), timeout=wait):
+            try:
+                data = _intents(strict=True)
+            except ValueError:
+                return False
+            rec = data.get(key)
+            if not rec:
+                return False
+            rec.update({"finished": c.now(), "until": time.time() + FINISHED_S})
+            _write_intents(data)
+            return True
+    except (OSError, c.LockTimeout):
+        return False
+
+
+def intent_claims(p, task_id, functions, posts=None, building=False):
     """T-9351: the live peers' posts that claim one of these functions (file::symbol), planned or changed: (function, peer
-    task) pairs. The task's own post never claims against it; posts is live_intents(p), read once by a caller's pass."""
+    task) pairs. The task's own post never claims against it; posts is live_intents(p), read once by a caller's pass.
+    T-10733: building=True counts a building peer's post only; a finished one (it waits to land) is no hold on a queued task."""
     want = set(functions)
     if not want:
         return []
     return [(fn, v["task"]) for v in (live_intents(p) if posts is None else posts) if v.get("task") != task_id
+            and not (building and v.get("finished"))
             for fn in sorted((set(v.get("planned") or []) | set(v.get("changed") or [])) & want)]
 
 

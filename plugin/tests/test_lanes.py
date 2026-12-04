@@ -8045,6 +8045,18 @@ class IntentPick(_IntentRig):  # T-9351: the runner's pick skips a queued lane w
         self.assertIn(tb, ids(sserve._batch(p, c.find_brief(p, tb), set(), 3, [])),
                       "once the post is gone, f starts")
 
+    def test_T10733_a_finished_peer_holds_no_queued_task_only_a_building_one_does(self):
+        from sampo import bus, serve as sserve
+        ta, pa = self.lane_for("shared.py::f", title="Peer on f")
+        self.fm("lane", "start", ta, cwd=pa)
+        tb = self.queued("Mine on f", "shared.py::f")
+        p = c.find_project(self.repo)
+        ids = lambda bs: [b.id for b in bs]
+        self.assertNotIn(tb, ids(sserve._batch(p, c.find_brief(p, tb), set(), 3, [])), "the peer builds: b waits")
+        bus.release_return(p, ta)  # the peer's builder returned: its post stays, finished, for b's brief to stack on
+        self.assertTrue([v for v in bus.live_intents(p) if v["task"] == ta], "the finished post is still a claim")
+        self.assertIn(tb, ids(sserve._batch(p, c.find_brief(p, tb), set(), 3, [])), "a finished peer no longer holds b")
+
 
 class DefectClassesCached(ForemanTestCase):
     """T-5723: the builder brief's "Defects this project keeps shipping" section: confirmed review findings classed by a
