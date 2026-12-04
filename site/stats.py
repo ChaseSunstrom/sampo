@@ -4,7 +4,8 @@
 Reads this repo's Sampo state (the ledger, the task briefs) and git, and writes site/data/stats.json. Only counts,
 categories and timings are written, plus the benchmark repos' short task names and the titles of work a marathon found
 there (toy repos, published on purpose), and the tower's moonshot titles, waiting ideas and the first clause of each
-one's blocker (T-2767, the Moons and Underworld pages, published on purpose, paths and quoted commands cut): never this
+one's blocker (T-2767, the Moons and Underworld pages, published on purpose, paths and quoted commands cut), and the
+model bench's accuracies by Rune generation (T-10347, the Models section; no per-task id, path or host): never this
 repo's task titles, a path, a command or a session id. CI has no Sampo state, so
 this runs here and its output is committed; site/build.py only reads it."""
 import argparse
@@ -223,6 +224,88 @@ def bench():
                        capture_output=True, text=True, timeout=600)
     data = json.loads(p.stdout or "{}")
     return {k: {"p50": v["p50"], "p95": v["p95"], "budget": v["budget"]} for k, v in data.items() if "p95" in v}
+
+
+MODEL_KEYS = ("backend", "run", "gen", "complete", "accuracy", "brier", "p50_ms", "p95_ms", "n", "errors", "timeout",
+              "stale_since", "frozen_n", "rolling_n")
+BASE_KEYS = ("accuracy", "brier", "n")
+
+
+def _num(x):
+    return x if isinstance(x, (int, float)) and not isinstance(x, bool) else None
+
+
+def model_snapshot(rows, frozen, p=None):
+    """T-10347: the model bench as the Pages site publishes it, since CI has no bench.jsonl (machine-local, gitignored).
+    {uses, history, lanes}: `uses` is louhi.models_view's latest complete run per use and backend, cut to counts, accuracies
+    and generation numbers (the rows' per-task ids and paths stay here); `history` is {use: {backend: [{gen, run, accuracy,
+    n}, ...]}} by Rune generation, ascending, from complete decision rows only (an errored run, an n 0 run and a row with
+    no generation make no point), the rules path (orchestrator) and the majority baseline as series of their own, the
+    later run of one generation winning; `lanes` is the model scene's lanes."""
+    sys.path.insert(0, os.path.join(ROOT, "plugin", "lib"))
+    from sampo import louhi, scene
+    rows = [r for r in rows if isinstance(r, dict)]
+    view, uses = louhi.models_view(rows, frozen or {}, p=p), {}
+    for use, d in view["uses"].items():
+        backends = []
+        for b in d["backends"]:
+            v = b.get("verdict")
+            backends.append({**{k: b.get(k) for k in MODEL_KEYS},
+                             "verdict": None if not v else {"pass": bool(v.get("pass")), "why": " ".join(
+                                 re.sub(r"`[^`]*`|\S*/\S*", " ", str(v.get("why") or "")).split())}})
+        uses[use] = {"backends": backends, "ceiling": _num(d.get("ceiling")),
+                     **{k: {x: _num((d.get(k) or {}).get(x)) for x in BASE_KEYS} if d.get(k) else None
+                        for k in ("path", "majority")}}
+    return {"uses": uses, "history": model_history(rows), "lanes": scene.model_lanes(rows)}
+
+
+def model_history(rows):
+    """T-10347: {use: {backend: [{gen, run, accuracy, n}, ...]}} from the complete decision rows (see model_snapshot)."""
+    sys.path.insert(0, os.path.join(ROOT, "plugin", "lib"))
+    from sampo import louhi
+    by = {}
+    for r in (r for r in rows if isinstance(r, dict)):
+        gen = r.get("gen")
+        if (r.get("use") in louhi.BENCH_USES and isinstance(r.get("backend"), str) and louhi._complete(r)
+                and isinstance(gen, int) and not isinstance(gen, bool) and _num(r["accuracy"]) is not None
+                and _num(r["n"]) is not None):
+            by.setdefault(r["use"], {}).setdefault(r["backend"], {})[gen] = {
+                "gen": gen, "run": str(r.get("run") or ""), "accuracy": round(r["accuracy"], 4), "n": int(r["n"])}
+    return {u: {b: [pts[g] for g in sorted(pts)] for b, pts in sorted(bk.items())} for u, bk in sorted(by.items())}
+
+
+def keep_model_history(old, new):
+    """T-10347: a refreshed snapshot never loses a generation the last one held (the bench file is machine-local and may be
+    trimmed or absent on the machine that refreshes): the new snapshot's points win per (use, backend, gen), and with no
+    new rows at all the old snapshot stands."""
+    if not (new.get("uses") or new.get("history")):
+        return old if isinstance(old, dict) and old.get("uses") else new
+    history = {u: {b: {p["gen"]: p for p in pts} for b, pts in bk.items()} for u, bk in ((old or {}).get("history") or {}).items()}
+    for u, bk in new["history"].items():
+        for b, pts in bk.items():
+            history.setdefault(u, {}).setdefault(b, {}).update({p["gen"]: p for p in pts})
+    return {**new, "history": {u: {b: [pts[g] for g in sorted(pts)] for b, pts in sorted(bk.items())}
+                               for u, bk in sorted(history.items())}}
+
+
+def model_rows():
+    """The bench rows and the frozen ids on this machine, read where site/build.py reads them (core.bench_path,
+    research/models/frozen.json); ([], {}, None) when there are none."""
+    sys.path.insert(0, os.path.join(ROOT, "plugin", "lib"))
+    from sampo import core
+    rows, frozen, proj = [], {}, None
+    try:
+        proj = core.find_project(ROOT)
+        with open(core.bench_path(proj), encoding="utf-8") as f:
+            rows = [json.loads(x) for x in f if x.strip()]
+    except (OSError, ValueError, AttributeError):
+        pass
+    try:
+        with open(os.path.join(ROOT, "research", "models", "frozen.json"), encoding="utf-8") as f:
+            frozen = (json.load(f) or {}).get("ids") or {}
+    except (OSError, ValueError, AttributeError):
+        pass
+    return rows, frozen, proj
 
 
 def models(state):
@@ -483,17 +566,29 @@ def main():
                     help="a Sampo project state folder whose newest duel to show, named (repeatable); default: this "
                          "repo's, as the quality duel")
     ap.add_argument("--no-bench", action="store_true", help="keep the hook timings already in stats.json")
+    ap.add_argument("--models-only", action="store_true", help="refresh only the model bench snapshot (after a Rune "
+                    "generation's bench run) and keep every other figure in stats.json")
     a = ap.parse_args()
-    state = a.state or state_dir()
-    if not state:
-        sys.exit("no Sampo state for this repo (SAMPO_HOME/state/projects/foreman-*)")
     old = {}
     if os.path.isfile(OUT):
         with open(OUT, encoding="utf-8") as f:
             old = json.load(f)
+    bench_rows, bench_frozen, bench_proj = model_rows()  # T-10347: the Pages site's model bench, published as a snapshot
+    models_bench = keep_model_history(old.get("models_bench"), model_snapshot(bench_rows, bench_frozen, bench_proj))
+    if a.models_only:
+        with open(OUT, "w", encoding="utf-8") as f:
+            json.dump({**old, "models_bench": models_bench}, f, indent=1)
+            f.write("\n")
+        print(f"wrote {OUT}: model bench over {len(bench_rows)} rows, "
+              f"{len(models_bench.get('history') or {})} uses with a history")
+        return
+    state = a.state or state_dir()
+    if not state:
+        sys.exit("no Sampo state for this repo (SAMPO_HOME/state/projects/foreman-*)")
     stats = {"generated": datetime.date.today().isoformat(), **ledger(state, None), "releases": releases(),
              "cards": cards(), "code": code_counts(), "calibration": calibration(), "proof": proof(old.get("proof")), "self_running": self_running(state), "models": models(state), "decisions": decisions(state),
              "louhi": louhi(state), "proving": proving(state), "moons": moons(state), "underworld": underworld(state),"bench": old.get("bench", {}) if a.no_bench else bench(),
+             "models_bench": models_bench,
              "duels": merge_duels(old.get("duels") or [], [dict(d, name=n) for n, d in ((x.partition("=")[0], duel(
                  *x.partition("=")[2].split("@", 1), kind=next((k for k in ("long", "marathon") if x.startswith(k)), "")))
                                                      for x in (a.duel or [f"quality={state}"])) if d])}
@@ -502,7 +597,8 @@ def main():
         json.dump(stats, f, indent=1)
         f.write("\n")
     print(f"wrote {OUT}: {stats['totals']['tasks_done']} tasks, {len(stats['daily'])} days, "
-          f"{len(stats['releases'])} releases, {len(stats['bench'])} hook timings")
+          f"{len(stats['releases'])} releases, {len(stats['bench'])} hook timings, "
+          f"{len(stats['models_bench'].get('history') or {})} model bench uses")
 
 
 if __name__ == "__main__":

@@ -5055,5 +5055,600 @@
    "marathon": 5,
    "name": "marathon"
   }
- ]
+ ],
+ "models_bench": {
+  "uses": {
+   "intake-tier": {
+    "backends": [
+     {
+      "backend": "d3:4b",
+      "run": "m20261111-055012500",
+      "gen": 4,
+      "complete": true,
+      "accuracy": 0.51,
+      "brier": 0.225,
+      "p50_ms": 251,
+      "p95_ms": 481,
+      "n": 600,
+      "errors": 0,
+      "timeout": null,
+      "stale_since": null,
+      "frozen_n": 400,
+      "rolling_n": 200,
+      "verdict": {
+       "pass": false,
+       "why": "the path scored 0 of them, need 200"
+      }
+     },
+     {
+      "backend": "jeff",
+      "run": "m20261103-223621959",
+      "gen": null,
+      "complete": true,
+      "accuracy": 0.235,
+      "brier": 0.396,
+      "p50_ms": 16,
+      "p95_ms": 17,
+      "n": 200,
+      "errors": 0,
+      "timeout": null,
+      "stale_since": "gen 4",
+      "frozen_n": 0,
+      "rolling_n": 0,
+      "verdict": {
+       "pass": false,
+       "why": "0 frozen rows scored, need 200"
+      }
+     },
+     {
+      "backend": "jeff-code-router",
+      "run": "m20261103-223621959",
+      "gen": null,
+      "complete": true,
+      "accuracy": 0.095,
+      "brier": 0.348,
+      "p50_ms": 18,
+      "p95_ms": 21,
+      "n": 200,
+      "errors": 0,
+      "timeout": null,
+      "stale_since": "gen 4",
+      "frozen_n": 0,
+      "rolling_n": 0,
+      "verdict": {
+       "pass": false,
+       "why": "0 frozen rows scored, need 200"
+      }
+     },
+     {
+      "backend": "jeff-sampo-decide",
+      "run": "m20261111-055012500",
+      "gen": 4,
+      "complete": false,
+      "accuracy": null,
+      "brier": null,
+      "p50_ms": null,
+      "p95_ms": null,
+      "n": 0,
+      "errors": 600,
+      "timeout": null,
+      "stale_since": null,
+      "frozen_n": 0,
+      "rolling_n": 0,
+      "verdict": null
+     },
+     {
+      "backend": "jeff-triage",
+      "run": "m20261103-223621959",
+      "gen": null,
+      "complete": true,
+      "accuracy": 0.47,
+      "brier": 0.316,
+      "p50_ms": 19,
+      "p95_ms": 22,
+      "n": 200,
+      "errors": 0,
+      "timeout": null,
+      "stale_since": "gen 4",
+      "frozen_n": 0,
+      "rolling_n": 0,
+      "verdict": {
+       "pass": false,
+       "why": "0 frozen rows scored, need 200"
+      }
+     },
+     {
+      "backend": "kev:0.8b-q8_0",
+      "run": "m20261111-055012500",
+      "gen": 4,
+      "complete": true,
+      "accuracy": 0.357,
+      "brier": 0.23,
+      "p50_ms": 25,
+      "p95_ms": 37,
+      "n": 600,
+      "errors": 0,
+      "timeout": null,
+      "stale_since": null,
+      "frozen_n": 400,
+      "rolling_n": 200,
+      "verdict": {
+       "pass": false,
+       "why": "the path scored 0 of them, need 200"
+      }
+     },
+     {
+      "backend": "kev:4b-q8_0",
+      "run": "m20261111-055012500",
+      "gen": 4,
+      "complete": true,
+      "accuracy": 0.297,
+      "brier": 0.216,
+      "p50_ms": 37,
+      "p95_ms": 54,
+      "n": 600,
+      "errors": 0,
+      "timeout": null,
+      "stale_since": null,
+      "frozen_n": 400,
+      "rolling_n": 200,
+      "verdict": {
+       "pass": false,
+       "why": "the path scored 0 of them, need 200"
+      }
+     },
+     {
+      "backend": "kev:9b-q4_K_M",
+      "run": "m20261111-055012500",
+      "gen": 4,
+      "complete": true,
+      "accuracy": 0.333,
+      "brier": 0.229,
+      "p50_ms": 54,
+      "p95_ms": 93,
+      "n": 600,
+      "errors": 0,
+      "timeout": null,
+      "stale_since": null,
+      "frozen_n": 400,
+      "rolling_n": 200,
+      "verdict": {
+       "pass": false,
+       "why": "the path scored 0 of them, need 200"
+      }
+     },
+     {
+      "backend": "tev1:4b",
+      "run": "m20261111-055012500",
+      "gen": 4,
+      "complete": true,
+      "accuracy": 0.358,
+      "brier": 0.26,
+      "p50_ms": 41,
+      "p95_ms": 51,
+      "n": 600,
+      "errors": 0,
+      "timeout": null,
+      "stale_since": null,
+      "frozen_n": 400,
+      "rolling_n": 200,
+      "verdict": {
+       "pass": false,
+       "why": "the path scored 0 of them, need 200"
+      }
+     },
+     {
+      "backend": "without",
+      "run": "m20261103-220906682",
+      "gen": null,
+      "complete": true,
+      "accuracy": 0.562,
+      "brier": null,
+      "p50_ms": null,
+      "p95_ms": null,
+      "n": 48,
+      "errors": 0,
+      "timeout": null,
+      "stale_since": null,
+      "frozen_n": 0,
+      "rolling_n": 0,
+      "verdict": null
+     }
+    ],
+    "ceiling": 0.872,
+    "path": {
+     "accuracy": null,
+     "brier": null,
+     "n": 0
+    },
+    "majority": {
+     "accuracy": 0.488,
+     "brier": null,
+     "n": 600
+    }
+   },
+   "intake-type": {
+    "backends": [
+     {
+      "backend": "d3:4b",
+      "run": "m20261111-055012500",
+      "gen": 4,
+      "complete": true,
+      "accuracy": 0.715,
+      "brier": 0.157,
+      "p50_ms": 272,
+      "p95_ms": 384,
+      "n": 600,
+      "errors": 0,
+      "timeout": null,
+      "stale_since": null,
+      "frozen_n": 400,
+      "rolling_n": 200,
+      "verdict": {
+       "pass": false,
+       "why": "the path scored 0 of them, need 200"
+      }
+     },
+     {
+      "backend": "jeff",
+      "run": "m20261103-223621959",
+      "gen": null,
+      "complete": true,
+      "accuracy": 0.52,
+      "brier": 0.278,
+      "p50_ms": 17,
+      "p95_ms": 19,
+      "n": 200,
+      "errors": 0,
+      "timeout": null,
+      "stale_since": "gen 4",
+      "frozen_n": 0,
+      "rolling_n": 0,
+      "verdict": {
+       "pass": false,
+       "why": "0 frozen rows scored, need 200"
+      }
+     },
+     {
+      "backend": "jeff-code-router",
+      "run": "m20261111-055012500",
+      "gen": 4,
+      "complete": false,
+      "accuracy": null,
+      "brier": null,
+      "p50_ms": null,
+      "p95_ms": null,
+      "n": 0,
+      "errors": 600,
+      "timeout": null,
+      "stale_since": null,
+      "frozen_n": 0,
+      "rolling_n": 0,
+      "verdict": null
+     },
+     {
+      "backend": "jeff-sampo-decide",
+      "run": "m20261111-055012500",
+      "gen": 4,
+      "complete": false,
+      "accuracy": null,
+      "brier": null,
+      "p50_ms": null,
+      "p95_ms": null,
+      "n": 0,
+      "errors": 600,
+      "timeout": null,
+      "stale_since": null,
+      "frozen_n": 0,
+      "rolling_n": 0,
+      "verdict": null
+     },
+     {
+      "backend": "jeff-triage",
+      "run": "m20261103-223621959",
+      "gen": null,
+      "complete": true,
+      "accuracy": 0.475,
+      "brier": 0.319,
+      "p50_ms": 19,
+      "p95_ms": 20,
+      "n": 200,
+      "errors": 0,
+      "timeout": null,
+      "stale_since": "gen 4",
+      "frozen_n": 0,
+      "rolling_n": 0,
+      "verdict": {
+       "pass": false,
+       "why": "0 frozen rows scored, need 200"
+      }
+     },
+     {
+      "backend": "kev:0.8b-q8_0",
+      "run": "m20261111-055012500",
+      "gen": 4,
+      "complete": true,
+      "accuracy": 0.21,
+      "brier": 0.216,
+      "p50_ms": 21,
+      "p95_ms": 34,
+      "n": 600,
+      "errors": 0,
+      "timeout": null,
+      "stale_since": null,
+      "frozen_n": 400,
+      "rolling_n": 200,
+      "verdict": {
+       "pass": false,
+       "why": "the path scored 0 of them, need 200"
+      }
+     },
+     {
+      "backend": "kev:4b-q8_0",
+      "run": "m20261111-055012500",
+      "gen": 4,
+      "complete": true,
+      "accuracy": 0.56,
+      "brier": 0.235,
+      "p50_ms": 36,
+      "p95_ms": 55,
+      "n": 600,
+      "errors": 0,
+      "timeout": null,
+      "stale_since": null,
+      "frozen_n": 400,
+      "rolling_n": 200,
+      "verdict": {
+       "pass": false,
+       "why": "the path scored 0 of them, need 200"
+      }
+     },
+     {
+      "backend": "kev:9b-q4_K_M",
+      "run": "m20261111-055012500",
+      "gen": 4,
+      "complete": true,
+      "accuracy": 0.478,
+      "brier": 0.228,
+      "p50_ms": 52,
+      "p95_ms": 87,
+      "n": 600,
+      "errors": 0,
+      "timeout": null,
+      "stale_since": null,
+      "frozen_n": 400,
+      "rolling_n": 200,
+      "verdict": {
+       "pass": false,
+       "why": "the path scored 0 of them, need 200"
+      }
+     },
+     {
+      "backend": "tev1:4b",
+      "run": "m20261111-055012500",
+      "gen": 4,
+      "complete": true,
+      "accuracy": 0.688,
+      "brier": 0.177,
+      "p50_ms": 40,
+      "p95_ms": 50,
+      "n": 600,
+      "errors": 0,
+      "timeout": null,
+      "stale_since": null,
+      "frozen_n": 400,
+      "rolling_n": 200,
+      "verdict": {
+       "pass": false,
+       "why": "the path scored 0 of them, need 200"
+      }
+     },
+     {
+      "backend": "without",
+      "run": "m20261103-220906682",
+      "gen": null,
+      "complete": true,
+      "accuracy": 0.979,
+      "brier": null,
+      "p50_ms": null,
+      "p95_ms": null,
+      "n": 48,
+      "errors": 0,
+      "timeout": null,
+      "stale_since": null,
+      "frozen_n": 0,
+      "rolling_n": 0,
+      "verdict": null
+     }
+    ],
+    "ceiling": 0.972,
+    "path": {
+     "accuracy": null,
+     "brier": null,
+     "n": 0
+    },
+    "majority": {
+     "accuracy": 0.287,
+     "brier": null,
+     "n": 600
+    }
+   }
+  },
+  "history": {
+   "intake-tier": {
+    "d3:4b": [
+     {
+      "gen": 4,
+      "run": "m20261111-055012500",
+      "accuracy": 0.51,
+      "n": 600
+     }
+    ],
+    "kev:0.8b-q8_0": [
+     {
+      "gen": 4,
+      "run": "m20261111-055012500",
+      "accuracy": 0.357,
+      "n": 600
+     }
+    ],
+    "kev:4b-q8_0": [
+     {
+      "gen": 4,
+      "run": "m20261111-055012500",
+      "accuracy": 0.297,
+      "n": 600
+     }
+    ],
+    "kev:9b-q4_K_M": [
+     {
+      "gen": 4,
+      "run": "m20261111-055012500",
+      "accuracy": 0.333,
+      "n": 600
+     }
+    ],
+    "majority": [
+     {
+      "gen": 4,
+      "run": "m20261130-023415725",
+      "accuracy": 0.488,
+      "n": 600
+     }
+    ],
+    "tev1:4b": [
+     {
+      "gen": 4,
+      "run": "m20261111-055012500",
+      "accuracy": 0.358,
+      "n": 600
+     }
+    ]
+   },
+   "intake-type": {
+    "d3:4b": [
+     {
+      "gen": 4,
+      "run": "m20261111-055012500",
+      "accuracy": 0.715,
+      "n": 600
+     }
+    ],
+    "kev:0.8b-q8_0": [
+     {
+      "gen": 4,
+      "run": "m20261111-055012500",
+      "accuracy": 0.21,
+      "n": 600
+     }
+    ],
+    "kev:4b-q8_0": [
+     {
+      "gen": 4,
+      "run": "m20261111-055012500",
+      "accuracy": 0.56,
+      "n": 600
+     }
+    ],
+    "kev:9b-q4_K_M": [
+     {
+      "gen": 4,
+      "run": "m20261111-055012500",
+      "accuracy": 0.478,
+      "n": 600
+     }
+    ],
+    "majority": [
+     {
+      "gen": 4,
+      "run": "m20261130-023415725",
+      "accuracy": 0.287,
+      "n": 600
+     }
+    ],
+    "tev1:4b": [
+     {
+      "gen": 4,
+      "run": "m20261111-055012500",
+      "accuracy": 0.688,
+      "n": 600
+     }
+    ]
+   }
+  },
+  "lanes": [
+   {
+    "kind": "claude",
+    "name": "Claude Code",
+    "job": "plans and judges",
+    "value": null,
+    "backend": "orchestrator",
+    "metric": "accuracy",
+    "calls": 0
+   },
+   {
+    "kind": "kev",
+    "name": "Kev",
+    "job": "routes and classifies",
+    "value": 0.56,
+    "backend": "kev:4b-q8_0",
+    "metric": "decision accuracy",
+    "calls": 600
+   },
+   {
+    "kind": "jeff",
+    "name": "Jeff",
+    "job": "routes and classifies",
+    "value": 0.52,
+    "backend": "jeff",
+    "metric": "decision accuracy",
+    "calls": 200
+   },
+   {
+    "kind": "selfjev",
+    "name": "SelfJev",
+    "job": "routes and classifies",
+    "value": null,
+    "backend": null,
+    "metric": "accuracy",
+    "calls": null
+   },
+   {
+    "kind": "embedders",
+    "name": "embedders",
+    "job": "dedupe and recall",
+    "value": 0.85,
+    "backend": "bge-m3:567m",
+    "metric": "recall@1",
+    "calls": 200
+   },
+   {
+    "kind": "rerankers",
+    "name": "rerankers",
+    "job": "order the candidates",
+    "value": null,
+    "backend": null,
+    "metric": "accuracy",
+    "calls": null
+   },
+   {
+    "kind": "generators",
+    "name": "small generators",
+    "job": "fan out ideas and seeds",
+    "value": null,
+    "backend": null,
+    "metric": "accuracy",
+    "calls": null
+   },
+   {
+    "kind": "jarvis",
+    "name": "big local models",
+    "job": "builds the change",
+    "value": null,
+    "backend": null,
+    "metric": "accuracy",
+    "calls": null
+   }
+  ]
+ }
 }

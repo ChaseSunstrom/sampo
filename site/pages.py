@@ -4,7 +4,7 @@ import re
 
 import os
 
-from build import GROUPS, TYPES, columns, dials, esc, hbars, line, pairs, table, tiles, verdicts
+from build import GROUPS, TYPES, columns, dials, esc, figure, hbars, line, pairs, table, tiles, verdicts
 
 LIBRARY = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "plugin", "skills", "playbooks",
                        "references")
@@ -228,8 +228,57 @@ def _model_bench(s):
                        + "</tr>" for k, r in enumerate(rows))
         out += (f"<h3>{esc(use)}</h3>" + '<div class="verdicts"><table><thead><tr>' + "".join(f"<th>{h}</th>" for h in head)
                 + f"</tr></thead><tbody>{body}</tbody></table></div>"
-                + f"<p>Noise ceiling {pct(ceil)}: re-tiered tasks show where even the truth shifts.</p>")
+                + f"<p>Noise ceiling {pct(ceil)}: re-tiered tasks show where even the truth shifts.</p>"
+                + _model_history((s.get("model_history") or {}).get(use)))
     return out
+
+
+def _model_history(series):
+    """T-10347: a use's accuracy by Rune generation, from complete decision rows: a line per backend, the rules path and the
+    majority baseline dashed, in the site's series colours, and for each backend with two generations or more a sentence
+    'N generations, first X% to latest Y%'. One generation is drawn as its points and claims no trend; none draws nothing."""
+    num = lambda v: isinstance(v, (int, float)) and not isinstance(v, bool)  # noqa: E731
+    series = {b: {p["gen"]: p for p in pts if isinstance(p, dict) and num(p.get("gen")) and num(p.get("accuracy"))}
+              for b, pts in (series or {}).items() if isinstance(pts, list)}  # one point per generation, the last wins
+    series = {b: [pts[g] for g in sorted(pts)] for b, pts in series.items() if pts}
+    if not series:
+        return ""
+    base = {"orchestrator": "rules path", "majority": "majority baseline"}
+    names = sorted(b for b in series if b not in base) + [b for b in base if b in series]
+    gens = sorted({p["gen"] for pts in series.values() for p in pts})
+    pct = lambda x: f"{x * 100:.1f}%"  # noqa: E731
+    w, h, left, bottom, top_pad = 640, 220, 50, 26, 16
+    plot_w, plot_h = w - left - 24, h - bottom - top_pad
+    x = lambda g: left + (plot_w * gens.index(g) / (len(gens) - 1) if len(gens) > 1 else plot_w / 2)  # noqa: E731
+    y = lambda v: top_pad + plot_h - plot_h * min(1.0, max(0.0, v))  # noqa: E731
+    svg = [f'<svg class="viz" viewBox="0 0 {w} {h}" role="img" aria-label="Accuracy by Rune generation">']
+    for t in (0, 25, 50, 75, 100):
+        svg.append(f'<line class="grid" x1="{left}" x2="{left + plot_w}" y1="{y(t / 100):.1f}" y2="{y(t / 100):.1f}"/>'
+                   f'<text class="tick" x="{left - 8}" y="{y(t / 100) + 4:.1f}" text-anchor="end">{t}%</text>')
+    legend, step = [], -(-len(gens) // 12)
+    for i, name in enumerate(names):
+        label, cls = base.get(name, name), f"s{i % 4 + 1}" if name not in base else f"s{5 + list(base).index(name)}"
+        pts = series[name]
+        if len(pts) > 1:
+            dash = ' stroke-dasharray="5 4"' if name in base else ""
+            line_pts = " ".join(f"{x(p['gen']):.1f},{y(p['accuracy']):.1f}" for p in pts)
+            svg.append(f'<polyline class="ln {cls}" points="{line_pts}" fill="none"{dash}/>')
+        for p in pts:
+            svg.append(f'<circle class="dot {cls}" cx="{x(p["gen"]):.1f}" cy="{y(p["accuracy"]):.1f}" r="4"><title>{esc(label)}'
+                       f' · gen {p["gen"]}: {pct(p["accuracy"])} ({p.get("n", 0)} rows)</title></circle>')
+        legend.append(f'<li><i class="sw {cls}"></i>{esc(label)}</li>')
+    for i, g in enumerate(gens):
+        if i % step == 0:
+            svg.append(f'<text class="tick" x="{x(g):.1f}" y="{h - 8}" text-anchor="middle">gen {g}</text>')
+    svg.append(f'<line class="axis" x1="{left}" x2="{left + plot_w}" y1="{top_pad + plot_h}" y2="{top_pad + plot_h}"/></svg>')
+    at = {n: {p["gen"]: pct(p["accuracy"]) for p in series[n]} for n in names}
+    rows = [[f"gen {g}"] + [at[n].get(g, "-") for n in names] for g in gens]
+    trend = [f"<li>{esc(n)}: {len(series[n])} generations, first {pct(series[n][0]['accuracy'])} to latest "
+             f"{pct(series[n][-1]['accuracy'])}</li>" for n in names if n not in base and len(series[n]) > 1]
+    note = "<ul>" + "".join(trend) + "</ul>" if trend else "" if len(gens) > 1 else "<p>One generation measured so far: a line needs two.</p>"
+    return (figure("By generation", "Accuracy on each Rune generation's bench run; dashed lines are the baselines",
+                   '<ul class="legend">' + "".join(legend) + "</ul>" + "".join(svg), table(["generation"] + [base.get(n, n) for n in names], rows))
+            + note)
 
 
 def _say(text):

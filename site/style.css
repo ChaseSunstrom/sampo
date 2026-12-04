@@ -567,6 +567,8 @@ footer .brand { font-size: 1.3rem; }
   .viz.draw.armed.drawn .dot { opacity: 1; }
 }
 .viz .ln { stroke: var(--s1); stroke-width: 2; fill: none !important; } /* site review: .viz .s1's fill made a wedge */
+.viz .ln.s2 { stroke: var(--s2); } .viz .ln.s3 { stroke: var(--s3); } .viz .ln.s4 { stroke: var(--s4); }
+.viz .ln.s5 { stroke: var(--s5); } .viz .ln.s6 { stroke: var(--s6); } /* T-10347: a line per series on the model history chart */
 .viz .dot { fill: var(--s1); stroke: var(--panel); stroke-width: 2; }
 .viz .s1 { fill: var(--s1); } .viz .s2 { fill: var(--s2); } .viz .s3 { fill: var(--s3); }
 .viz .s4 { fill: var(--s4); } .viz .s5 { fill: var(--s5); } .viz .s6 { fill: var(--s6); }

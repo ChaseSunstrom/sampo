@@ -216,6 +216,18 @@ class ModelBench(unittest.TestCase):
         for want in ("80.0%", "60.0%", "50.0%", "Noise ceiling 90.0%"):  # the fixture's own numbers, read from its rows
             self.assertIn(want, html, "the section shows the rows' numbers, not just some percentage")
 
+    def test_a_built_site_shows_the_models_numbers_and_the_generation_chart(self):  # T-10347
+        """The whole build, on a checkout with or without a local bench.jsonl: the tokens check passes (the build exits 0),
+        the Models section shows numbers, not 'No model bench run yet', and draws the By generation chart."""
+        with tempfile.TemporaryDirectory() as out:
+            p = subprocess.run([sys.executable, os.path.join(ROOT, "site", "build.py"), out], capture_output=True,
+                               text=True, timeout=300)
+            self.assertEqual(p.returncode, 0, p.stderr)
+            html = read_text(os.path.join(out, "features", "benchmarks.html"))
+        self.assertNotIn("No model bench run yet", html)
+        self.assertIn("By generation", html)
+        self.assertRegex(html.split("Models: do the local models", 1)[1], r"\d+\.\d%")
+
     def test_models_the_repo_holds_a_bench_run_and_the_section_shows_its_numbers(self):  # T-7346
         """Where the bench has run on this machine (research/models/bench.jsonl, machine-local, so absent on a fresh
         checkout and in CI: the check is skipped there), the site's Models section, built from it, shows numbers."""
@@ -235,6 +247,143 @@ class ModelBench(unittest.TestCase):
         html = pages._model_bench({"model_bench": view})
         self.assertNotIn("No model bench run yet", html)
         self.assertRegex(html, r"\d+\.\d%", "the section shows numbers")
+
+
+def _history_rows(gens=(4, 5, 6)):
+    """T-10347: decision rows over Rune generations, kev and jeff getting better, the rules path and the majority flat,
+    with rows the history must drop (an errored run, an n 0 run, a skipped run, an embedding row)."""
+    row = lambda run, gen, backend, acc, **kw: {"run": run, "gen": gen, "arm": "decision", "use": "intake-type",  # noqa: E731
+                                                "backend": backend, "accuracy": acc, "brier": 0.2, "p50_ms": 120,
+                                                "p95_ms": 900, "n": 250, "errors": 0, **kw}
+    kev, jeff = {4: 0.5, 5: 0.65, 6: 0.8}, {4: 0.4, 5: 0.5, 6: 0.6}
+    rows = []
+    for g in gens:
+        rows += [row(f"r{g}", g, "kev", kev[g], ok={"T-4242": [1, 0.9]}), row(f"r{g}", g, "jeff", jeff[g]),
+                 row(f"r{g}", g, "orchestrator", 0.6), row(f"r{g}", g, "majority", 0.5, ceiling=0.9)]
+    return rows + [row("r7", 7, "kev", 0.1, errors=3), row("r8", 8, "kev", 0.9, n=0),
+                   {"arm": "skipped", "use": "*", "backend": "*", "gen": 9, "run": "r9", "why": "/home/someone/private"},
+                   {"run": "r9", "gen": 9, "arm": "embedding", "use": "title-to-brief", "backend": "bge-m3", "recall_at_1": 0.9,
+                    "n": 60, "errors": 0}]
+
+
+class ModelHistory(unittest.TestCase):
+    """T-10347: the Models section shows the local models getting better, per Rune generation, from the bench rows, and
+    on CI (no bench.jsonl) from the snapshot site/stats.py committed."""
+
+    def setUp(self):
+        sys.path.insert(0, os.path.join(PLUGIN, "lib"))
+        self.stats, self.pages, self.build = site("stats"), site("pages"), site("build")
+
+    def html(self, gens=(4, 5, 6)):
+        snap = self.stats.model_snapshot(_history_rows(gens), {})
+        return self.pages._model_bench({"model_bench": {"uses": snap["uses"]}, "model_history": snap["history"]})
+
+    def test_snapshot_keeps_complete_decision_rows_by_generation_with_the_baselines(self):
+        rows = _history_rows()
+        rows = [r for r in rows if r.get("gen") != 5] + [r for r in rows if r.get("gen") == 5]  # gen 5 written last
+        snap = self.stats.model_snapshot(rows, {})
+        hist = snap["history"]["intake-type"]
+        self.assertEqual(sorted(hist), ["jeff", "kev", "majority", "orchestrator"])
+        self.assertEqual([p["gen"] for p in hist["kev"]], [4, 5, 6], "ascending, whatever the file's order")
+        self.assertEqual([p["accuracy"] for p in hist["kev"]], [0.5, 0.65, 0.8])
+        self.assertEqual([p["accuracy"] for p in hist["jeff"]], [0.4, 0.5, 0.6])
+        self.assertEqual([p["accuracy"] for p in hist["majority"]], [0.5] * 3)
+        self.assertEqual(sorted({"gen", "run", "accuracy", "n"}), sorted(hist["kev"][0]))
+        self.assertEqual(sorted(snap["history"]), ["intake-type"], "the embedding and skipped rows make no series")
+        self.assertIn("uses", snap)
+        self.assertEqual(snap["uses"]["intake-type"]["majority"]["accuracy"], 0.5)
+
+    def test_snapshot_drops_error_rows_zero_n_rows_and_rows_without_a_generation(self):
+        rows = _history_rows() + [{"run": "x", "arm": "decision", "use": "intake-type", "backend": "kev", "accuracy": 0.99,
+                                   "n": 250, "errors": 0}]  # no gen: it has no place on a generation axis
+        hist = self.stats.model_snapshot(rows, {})["history"]["intake-type"]
+        self.assertEqual([p["gen"] for p in hist["kev"]], [4, 5, 6], "gen 7 had errors, gen 8 had n 0")
+        self.assertNotIn(0.99, [p["accuracy"] for p in hist["kev"]])
+        self.assertEqual(self.stats.model_snapshot([], {})["history"], {})
+
+    def test_snapshot_keeps_the_later_run_of_one_generation_and_publishes_no_private_text(self):
+        rows = _history_rows((4, 5, 6)) + [{"run": "again", "gen": 6, "arm": "decision", "use": "intake-type",
+                                            "backend": "kev", "accuracy": 0.85, "n": 250, "errors": 0}]
+        kev = self.stats.model_snapshot(rows, {})["history"]["intake-type"]["kev"]
+        self.assertEqual([(p["gen"], p["accuracy"]) for p in kev], [(4, 0.5), (5, 0.65), (6, 0.85)])
+        text = json.dumps(self.stats.model_snapshot(_history_rows(), {}))
+        for private in ("T-4242", "/home/", "someone"):
+            self.assertNotIn(private, text)
+
+    def test_a_refresh_keeps_the_generations_the_last_snapshot_held(self):
+        old = self.stats.model_snapshot(_history_rows((4, 5, 6)), {})
+        new = self.stats.model_snapshot([r for r in _history_rows((4, 5, 6)) if r.get("gen") != 4], {})
+        got = self.stats.keep_model_history(old, new)["history"]["intake-type"]["kev"]
+        self.assertEqual([p["gen"] for p in got], [4, 5, 6], "gen 4 stays though the new rows lack it")
+        empty = self.stats.model_snapshot([], {})
+        self.assertEqual(self.stats.keep_model_history(old, empty), old, "no bench rows here: the old snapshot stands")
+        self.assertEqual(self.stats.keep_model_history(None, empty), empty)
+
+    def test_models_only_refreshes_the_snapshot_and_keeps_every_other_figure(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = os.path.join(tmp, "stats.json")
+            with open(out, "w", encoding="utf-8") as f:
+                json.dump({"generated": "2026-01-01", "totals": {"tasks_done": 7}}, f)
+            self.stats.OUT, self.stats.model_rows = out, lambda: (_history_rows(), {}, None)
+            old_argv, sys.argv = sys.argv, ["stats.py", "--models-only"]
+            try:
+                self.stats.main()
+            finally:
+                sys.argv = old_argv
+            with open(out, encoding="utf-8") as f:
+                got = json.load(f)
+        self.assertEqual((got["generated"], got["totals"]), ("2026-01-01", {"tasks_done": 7}))
+        self.assertEqual([p["gen"] for p in got["models_bench"]["history"]["intake-type"]["kev"]], [4, 5, 6])
+
+    def test_three_generations_draw_a_polyline_per_series_with_the_baselines_dashed_and_the_trend(self):
+        html = self.html()
+        lines = re.findall(r"<polyline[^>]*>", html)
+        self.assertEqual(len(lines), 4, "kev, jeff and the two baselines")
+        dashed = [x for x in lines if "stroke-dasharray" in x]
+        self.assertEqual(len(dashed), 2, "only the baselines are dashed")
+        self.assertIn("By generation", html)
+        self.assertIn("first 50.0% to latest 80.0%", html)
+        self.assertIn("first 40.0% to latest 60.0%", html)
+        self.assertIn("3 generations", html)
+
+    def test_one_generation_holds_the_point_but_claims_no_trend(self):
+        html = self.html((6,))
+        self.assertIn("By generation", html)
+        self.assertNotIn("<polyline", html, "one point is no line")
+        self.assertRegex(html, r"<circle[^>]*>.*?gen 6.*?80\.0%", "the point is drawn and says its number")
+        self.assertNotIn("first ", html)
+        self.assertNotIn("latest ", html)
+
+    def test_no_history_adds_no_empty_heading(self):
+        snap = self.stats.model_snapshot(_history_rows(), {})
+        for history in ({}, None, {"intake-type": {}}):
+            html = self.pages._model_bench({"model_bench": {"uses": snap["uses"]}, "model_history": history})
+            self.assertNotIn("By generation", html)
+            self.assertIn("80.0%", html, "the table still shows the latest run")
+        self.assertNotIn("By generation", self.pages._model_bench({}))
+
+    def test_a_build_with_no_bench_rows_reads_the_committed_snapshot_and_live_rows_win(self):
+        snap = self.stats.model_snapshot(_history_rows(), {})
+        data = self.build.model_data([], {}, None, snap)
+        html = self.pages._model_bench(data)
+        self.assertNotIn("No model bench run yet", html)
+        self.assertIn("first 50.0% to latest 80.0%", html, "the snapshot's own numbers")
+        live = [dict(r, accuracy=0.31) if r["backend"] == "kev" else r for r in _history_rows()]
+        html = self.pages._model_bench(self.build.model_data(live, {}, None, snap))
+        self.assertIn("31.0%", html)
+        self.assertNotIn("first 50.0% to latest 80.0%", html, "live rows replace the snapshot")
+        empty = self.pages._model_bench(self.build.model_data([], {}, None, {}))
+        self.assertIn("No model bench run yet", empty, "no rows and no snapshot still says so")
+
+    def test_the_committed_stats_hold_a_model_snapshot_the_site_shows(self):
+        with open(os.path.join(ROOT, "site", "data", "stats.json"), encoding="utf-8") as f:
+            committed = json.load(f)
+        snap = committed.get("models_bench") or {}
+        self.assertTrue(snap.get("uses"), "site/stats.py writes the model bench snapshot")
+        html = self.pages._model_bench(self.build.model_data([], {}, None, snap))
+        self.assertNotIn("No model bench run yet", html)
+        self.assertRegex(html, r"\d+\.\d%")
+        self.assertNotIn("/home/", json.dumps(snap))
 
 
 class Stories(unittest.TestCase):

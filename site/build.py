@@ -915,6 +915,21 @@ def fill_record(page, stats, rows):
     return page
 
 
+def model_data(rows, frozen, proj, committed):
+    """T-10347: what the Models section reads: model_bench (the latest complete run per use and backend), model_history (its
+    accuracies by Rune generation) and model_lanes (the scene). The bench rows when this machine has complete ones; else
+    the snapshot site/stats.py committed in stats.json (CI has no bench.jsonl); else empty, and the section says no run."""
+    sys.path.insert(0, os.path.join(ROOT, "plugin", "lib"))
+    from sampo import louhi, scene  # T-2888: the model scene's lanes, from the same bench rows
+    view = louhi.models_view(rows, frozen, p=proj)
+    if view["uses"] or not (isinstance(committed, dict) and committed.get("uses")):
+        sys.path.insert(0, HERE)
+        import stats as site_stats
+        return {"model_bench": view, "model_history": site_stats.model_history(rows), "model_lanes": scene.model_lanes(rows)}
+    return {"model_bench": {"uses": committed["uses"]}, "model_history": committed.get("history") or {},
+            "model_lanes": committed.get("lanes") or scene.model_lanes([])}
+
+
 def build(out):
     sys.path.insert(0, HERE)
     import pages as P
@@ -951,9 +966,7 @@ def build(out):
         proj = core.find_project(ROOT)
     except (AttributeError, OSError):
         proj = None
-    stats["model_bench"] = louhi.models_view(rows, frozen, p=proj)
-    from sampo import scene  # T-2888: the model scene's lanes, from the same bench rows
-    stats["model_lanes"] = scene.model_lanes(rows)
+    stats.update(model_data(rows, frozen, proj, stats.get("models_bench")))
     stats = roles(stats)
     with open(os.path.join(HERE, "style.css"), encoding="utf-8") as f:
         check_tokens(f.read())
