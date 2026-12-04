@@ -7737,6 +7737,34 @@ def steers_block(b, room=STEERS_MAX):
     return ["## Steers (newest wins over the steps)", *out, ""] if out else []
 
 
+LEFT_OUT_LINE = 1200  # T-10626: characters of the left-out line the brief's "## Left out of a train" section carries
+LEFT_OUT_CLASSES = 12  # T-10626: the most classes that section names in its run command
+_LEFT_OUT = re.compile(r"^- (\S+) left out of a merge train: (.*)$")
+
+
+def _left_out_section(b):
+    """T-10626: the '## Left out of a train: start here' lines for a task whose newest Log line says a merge train left it
+    out (train.py writes it at the park): that line whole (defanged data), its timestamp, and as the first instruction
+    to run the test classes it names red, fix, run them green. A fix round briefed again (resume, recover, a fresh builder
+    after a lost lane folder) starts from the failing classes, not a full run (T-10590: 30+ min). [] when the Log has
+    no such line; a line naming no test class says no class is known."""
+    found = [m for l in b.section("Log").splitlines() if (m := _LEFT_OUT.match(l))]
+    if not found:
+        return []
+    from sampo import train  # only for a task that was left out: the module is big
+    when, text = found[-1].group(1), found[-1].group(2)
+    names = list(dict.fromkeys(m.group(1) for m in train._TEST_CLASS.finditer(text) if m.group(1).startswith("test_")))
+    if names:
+        cmd = f"python3 plugin/tests/run.py {' '.join(names[:LEFT_OUT_CLASSES])}"
+        first = (f"Before anything else: run `{cmd}` red on your tip, fix what it shows, then run it green. If it is already "
+                 f"green (the line is old and a fix landed), skip the fix and go on to the steps.")
+    else:
+        first = ("Before anything else: no failing class is known from the line below, so read it, run the check it names "
+                 "(or the criteria's verify commands) red, fix, then run it green.")
+    shown = c.fit(c.defang(c.plain(text)), LEFT_OUT_LINE)
+    return ["## Left out of a train: start here", first, f"Left out at {when}: {shown}", ""]
+
+
 CARDS_MAX = 400  # T-5605: the brief's "## Calling cards" section, characters (about 100 tokens)
 CARDS_PURPOSE = 80  # the characters of a card's purpose the section names it with
 CARDS_HEAD = ("## Calling cards", "Call one in place of a hand search: `sampo card call NAME key=value`.")
@@ -8428,7 +8456,7 @@ def builder_brief(p, b, args, resume_branch=None, after="", stacked=None, check=
     for name in ("Raw request", "Interpretation", "Acceptance criteria", "Non-goals", "Approach (options → choice → why)",
                  "Race", "Steps"):  # Race: a race's b side is told to take another approach (T-1069)
         if name == "Steps":  # T-6354: a steer logged after planning overrides the steps: its section sits just above them
-            parts += steers_block(b)
+            parts += _left_out_section(b) + steers_block(b)  # T-10626: the red a train left it out for comes first
         body = b.section(name).strip()
         if name == "Acceptance criteria" and true_now and red_now:  # T-6063: the criteria already true on HEAD are not work
             body = reduced
