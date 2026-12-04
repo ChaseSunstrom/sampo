@@ -1858,8 +1858,16 @@ class MergeHint(GuardCase):
                     "GIT_DIR=/tmp/x git merge --ff-only yolo/all", "env git merge --ff-only yolo/all",
                     "git -c core.hooksPath=/tmp merge --ff-only yolo/all",
                     "git merge --no-ff foreman/T-2",  # its branch writes under Sampo's state folder: trust never covers it
-                    "git merge --ff-only no-such-branch"):  # git can't say what it brings: refused
+                    "git merge --ff-only no-such-branch",  # git can't say what it brings: refused
+                    # round 2: nothing else on the line may move the branch between the check and the merge
+                    "git branch -f yolo/all foreman/T-2; git merge --ff-only yolo/all",
+                    "true && git merge --ff-only yolo/all"):
             self.assertBlocked(run(cmd), "core", cmd)
+        # round 2: git names the paths from the work tree's top, so a merge run in a subfolder is judged the same way
+        sub = os.path.join(self.fhome, "plugin")
+        ctx = g.Ctx(cwd=sub, project_root=None, home=self.home, foreman_home=self.fhome, scratch=["/tmp"],
+                    task_id="T-0007", trusted=True)
+        self.assertBlocked(g.check("Bash", {"command": "git merge --no-ff foreman/T-2"}, ctx), "core")
 
 
 class PipeShellHint(GuardCase):
