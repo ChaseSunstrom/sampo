@@ -1661,18 +1661,50 @@ def _renders(f, globs):
     return f in RENDERERS or any(_glob_match(g, f) for g in (*PAGE_SCRIPTS, *globs))
 
 
+def _lane_diff(p, b):
+    """T-10575 (T-8614 part 3): the files a lane task changed itself (its start, or the point it last merged trunk, to its
+    working files; a done task whose dir is gone, its branch), or None when the task has no lane or git can't say: the
+    caller then keeps the scope and the attributed edits, so an unreadable diff never narrows the gate."""
+    named = b.meta.get("lane")
+    if not (named or b.meta.get("lane_branch")):
+        return None  # no lane was ever made for it (the brief decides, never the folder the question is asked from)
+    lane = named if isinstance(named, str) and os.path.isdir(named) else ""
+    done = getattr(b, "status", None) == "done"
+    if not lane and not done:
+        return None
+    try:
+        if lane and not done:  # open: the working files, uncommitted ones and untracked included
+            base, tip, where = c.task_base(lane, b), c.worktree_tree(lane), lane
+        else:  # done: no tree to add (ahead asks about up to 20 of them): the branch the lane left
+            main = c.main_worktree(lane) if lane else c.main_worktree(p.root) or p.root
+            base = c.task_base(lane, b) if lane else b.meta.get("base")
+            tip, where = b.meta.get("lane_branch") or f"foreman/{b.id}", main
+        if not (base and tip and where):
+            return None
+        names = c._git(where, "diff", "--name-only", "--no-renames", base, tip, timeout=60, fail=None)
+    except Exception:
+        _log_error("lane_diff")
+        return None
+    return None if names is None else [f for f in names.splitlines() if f]
+
+
 def user_facing(p, b):
     """T-5026: the paths of a task that the user would look at (core.ui_paths: markup, styles, components, TUI screens;
     never tests): its scope entries and the files the hooks attributed to its edits. T-5240: and the renderer table's page
     builders, the page scripts and the meta surface_paths globs. Paths decide, never the words of a title. An edit list
-    that can't be read leaves the scope's answer."""
-    scope = [s for s in b.meta.get("scope") or [] if isinstance(s, str)]
-    try:
-        touched = list(_touched_files(p, b.id))
-    except Exception:
-        _log_error("user_facing")
-        touched = []
-    files = list(dict.fromkeys(scope + touched))
+    that can't be read leaves the scope's answer. T-10575: a task with a lane reads its own diff instead (_lane_diff): a
+    scope that names a page the lane never changed, or an edit another task's merge brought in, asks for no surface run."""
+    own = _lane_diff(p, b)
+    if own is not None:
+        files = own
+    else:
+        scope = [s for s in b.meta.get("scope") or [] if isinstance(s, str)]
+        try:
+            touched = list(_touched_files(p, b.id))
+        except Exception:
+            _log_error("user_facing")
+            touched = []
+        files = list(dict.fromkeys(scope + touched))
     # terminal UI (TUI screens, mods' hooks, statuslines) is not a page a surface command can look at (core._need_tui)
     ui = set(f for f in c.ui_paths(files) if not (c._UI_TUI.search(f.lower()) or c._UI_OTHER.search(f)))
     globs = _surface_globs(p)

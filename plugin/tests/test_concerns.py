@@ -702,3 +702,75 @@ class Tick(Ledger):
             cn.tick(self.p)
         got = cn.tick(self.p)
         self.assertEqual([x["trigger"] for x in got["repeats"]], ["said"])
+
+
+class SurfaceOwnDiff(Ledger):
+    """T-10575 (T-8614 part 3): the surface gate reads a lane task's own diff, not its scope and attributed edits."""
+
+    def lane_task(self, files, scope=(), dirty=()):
+        """A task with a real lane (a worktree on foreman/<id> cut from the repo's HEAD, with `files` committed) whose
+        brief names its start and scope."""
+        tid = json.loads(self.task("tidy the page"))["id"]
+        base = subprocess.run(["git", "rev-parse", "HEAD"], cwd=self.repo, check=True, capture_output=True,
+                              text=True).stdout.strip()
+        path = os.path.join(self.tmp, "lane-" + tid)
+        git = ["git", "-c", "user.name=t", "-c", "user.email=t@example.test", "-c", "commit.gpgsign=false"]
+        subprocess.run([*git, "worktree", "add", "-q", "-b", f"foreman/{tid}", path, "HEAD"], cwd=self.repo, check=True)
+        self.write(path, files, "x\n")
+        subprocess.run([*git, "add", "-A"], cwd=path, check=True)
+        subprocess.run([*git, "commit", "-q", "-m", f"work {tid}"], cwd=path, check=True)
+        self.write(path, dirty, "y\n")  # uncommitted work in the lane
+        b = c.find_brief(self.p, tid)
+        b.meta.update({"lane": path, "base": base, "scope": list(scope)})
+        c.save_brief(self.p, b)
+        return tid
+
+    def write(self, root, files, text):
+        for rel in files:
+            os.makedirs(os.path.dirname(os.path.join(root, rel)), exist_ok=True)
+            with open(os.path.join(root, rel), "w") as f:
+                f.write(text)
+
+    def touch(self, tid, rel):
+        c.log_event(self.p, "touched", task=tid, data={"file": os.path.join(self.repo, rel)})
+
+    def test_t8614_surface_a_lane_whose_own_diff_is_no_page_is_not_asked_for_a_surface_run(self):
+        tid = self.lane_task(["notes/plan.txt"], scope=["web/app.css", "site/*.html"])
+        self.touch(tid, "web/other.css")  # attributed, but the lane's diff never holds it
+        b = c.find_brief(self.p, tid)
+        self.assertEqual(cn.user_facing(self.p, b), [], "scope and attributed edits are not its diff")
+        self.assertEqual(cn.surface_gaps(self.p, b), [])
+
+    def test_t8614_surface_a_lane_whose_diff_holds_a_page_without_a_surface_run_is_still_refused(self):
+        tid = self.lane_task(["web/app.css", "notes/plan.txt"])
+        b = c.find_brief(self.p, tid)
+        self.assertEqual(cn.user_facing(self.p, b), ["web/app.css"])
+        got = cn.surface_gaps(self.p, b)
+        self.assertEqual(len(got), 1)
+        self.assertIn("web/app.css", got[0])
+        b.add_step("do it")
+        b.add_evidence("sampo smoke", "exit 0", step=1, ran=True)
+        c.save_brief(self.p, b)
+        self.assertEqual(cn.surface_gaps(self.p, c.find_brief(self.p, tid)), [], "a real surface run closes it")
+
+    def test_t8614_surface_an_uncommitted_page_in_the_lane_counts(self):
+        tid = self.lane_task(["notes/plan.txt"], dirty=["web/index.html"])
+        self.assertEqual(cn.user_facing(self.p, c.find_brief(self.p, tid)), ["web/index.html"])
+
+    def test_t8614_surface_a_lane_branch_is_read_when_its_dir_is_gone_and_the_task_is_done(self):
+        tid = self.lane_task(["web/app.css"])
+        b = c.find_brief(self.p, tid)
+        b.meta["status"] = "done"
+        c.save_brief(self.p, b)
+        subprocess.run(["git", "worktree", "remove", "--force", b.meta["lane"]], cwd=self.repo, check=True)
+        self.assertEqual(cn.user_facing(self.p, c.find_brief(self.p, tid)), ["web/app.css"], "read from its branch")
+
+    def test_t8614_surface_a_task_with_no_lane_keeps_scope_and_attributed_edits(self):
+        tid = json.loads(self.task("no lane"))["id"]
+        self.touch(tid, "web/app.css")
+        self.assertEqual(cn.user_facing(self.p, c.find_brief(self.p, tid)), ["web/app.css"])
+
+    def test_t8614_surface_a_diff_that_cannot_be_read_falls_back_to_scope_and_edits(self):
+        tid = self.lane_task(["notes/plan.txt"], scope=["web/app.css"])
+        with mock.patch.object(c, "worktree_tree", return_value=None):
+            self.assertEqual(cn.user_facing(self.p, c.find_brief(self.p, tid)), ["web/app.css"])
