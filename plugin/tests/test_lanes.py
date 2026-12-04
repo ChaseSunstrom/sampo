@@ -9725,6 +9725,119 @@ class ResumeUnowned(_LaneRepo):
         self.assertTrue(os.path.isdir(path), "a working lane (a queue runner's worker) is never taken")
 
 
+class RunnerLaneRedPark(_LaneRepo):
+    """T-9457: a lane the queue runner kept has no builder on its brief; when the land parks it for its own red class
+    (refused, postmerge_red) fm lane fixes, recover, resume and brief all refused it (no builder on record) and the lead fixed
+    it by hand in the lane. fm lane resume (and recover, which calls it) takes such a parked lane back with the red classes in
+    the new builder brief; a lane a process, a live pilot, a person or a guard holds is refused and kept."""
+
+    RED = "repo-shape: test_rename_aliases, RecoveryLadder"
+
+    def parked(self, kind="refused", status="active", red=RED, block=None):
+        """A runner lane (no builder stamp) with one commit, its brief marked as the land leaves a red-after-merge park."""
+        tid = first(self.fm("task", "new", "Built", "--type", "FEATURE", "--tier", "M", "--ac", "ok :: true", "--step", "s",
+                            "--interpretation", "Reading 1: a. Reading 2: b.", "--approach", "1) a; fails if: x 2) use what exists: b; fails if: y 3) do less: c; fails if: z Choice 1 (80%): a", "--json").stdout)["id"]
+        path = json.loads(self.fm("lane", "new", tid, "--json").stdout)["path"]
+        with open(os.path.join(path, "work.py"), "w") as f:
+            f.write("x = 1\n")
+        self.git(path, "add", "work.py")
+        self.git(path, "commit", "-qm", "work")
+        p = c.find_project(self.repo)
+        b = c.find_brief(p, tid)
+        for k in ("builder", "builder_proc"):
+            b.meta.pop(k, None)
+        b.meta["status"] = status
+        at = c.now()  # after the commit: the park has no commit since (parked())
+        b.meta["lane_stop"] = f"{kind} {at}"
+        if red:
+            b.meta.update(postmerge_red=red, postmerge_sha="a" * 40, postmerge_at=at)
+        if block:
+            b.append_log(f"blocked: {block}")
+        c.save_brief(p, b)
+        return tid, path, p
+
+    def test_a_runner_lane_parked_for_its_red_is_taken_back_with_the_red_classes_in_the_brief(self):
+        tid, path, p = self.parked()
+        out = self.fm("lane", "resume", tid).stdout
+        brief = open(re.search(r"builder brief (\S+\.builder\.md)", out).group(1), encoding="utf-8").read()
+        self.assertIn("test_rename_aliases", brief, "the park's red classes ride into the new builder's brief")
+        self.assertIn("RecoveryLadder", brief)
+        self.assertFalse(os.path.isdir(path), "the old worktree goes")
+        self.assertIn("work", self.git(self.repo, "log", "--format=%s", f"foreman/{tid}").splitlines(), "the branch keeps the work")
+        self.assertFalse(c.find_brief(p, tid).meta.get("lane"), "the task is free for the new builder")
+
+    def test_a_done_task_whose_red_merge_was_reverted_is_reopened_for_the_new_builder(self):
+        tid, path, p = self.parked(status="done")
+        out = self.fm("lane", "resume", tid).stdout
+        self.assertIn("builder brief", out)
+        self.assertEqual(c.find_brief(p, tid).status, "planned", "a builder takes a task nobody works on, not a closed one")
+
+    def test_recover_on_a_builderless_parked_lane_takes_it_back_the_same_way(self):
+        tid, path, p = self.parked()
+        out = self.fm("lane", "recover", tid).stdout
+        brief = open(re.search(r"builder brief (\S+\.builder\.md)", out).group(1), encoding="utf-8").read()
+        self.assertIn("test_rename_aliases", brief)
+        self.assertIn("revert", brief, "a red merge's revert is named for the builder, as recover words it")
+        self.assertFalse(os.path.isdir(path))
+
+    def test_fixes_names_the_resume_route_instead_of_the_no_builder_refusal(self):
+        tid, path, p = self.parked()
+        r = self.fm("lane", "fixes", tid, check=False)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn(f"fm lane resume {tid}", r.stdout + r.stderr)
+        self.assertIn("red_after_merge", r.stdout + r.stderr, "the park's own class is named")
+        self.assertTrue(os.path.isdir(path), "fixes starts nothing")
+
+    def test_a_process_in_the_lane_keeps_it(self):
+        tid, path, p = self.parked()
+        sleeper = subprocess.Popen(["sleep", "60"], cwd=path)
+        self.addCleanup(sleeper.wait)
+        self.addCleanup(sleeper.kill)
+        for verb in ("resume", "recover"):
+            r = self.fm("lane", verb, tid, check=False)
+            self.assertNotEqual(r.returncode, 0, verb)
+            self.assertTrue(os.path.isdir(path), f"{verb}: nothing removed under a live process")
+            self.assertEqual(c.find_brief(p, tid).meta.get("lane"), path)
+
+    def test_a_live_pilot_keeps_the_lane(self):
+        tid, path, p = self.parked()
+        b = c.find_brief(p, tid)
+        with mock.patch("sampo.pilotsig.held", return_value=True):
+            self.assertFalse(slanes._parked_free(p, b))
+        self.assertTrue(slanes._parked_free(p, b), "the same lane with no pilot is free (the test's own control)")
+
+    def test_a_person_block_keeps_the_lane(self):
+        tid, path, p = self.parked(status="blocked", block="the user decides the schema first")
+        r = self.fm("lane", "resume", tid, check=False)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertTrue(os.path.isdir(path), "a person's block is theirs to lift")
+        self.assertEqual(c.find_brief(p, tid).meta.get("lane"), path)
+
+    def test_a_guard_park_keeps_the_lane(self):
+        tid, path, p = self.parked(kind="guard", red="")
+        for verb in ("resume", "recover"):
+            r = self.fm("lane", verb, tid, check=False)
+            self.assertNotEqual(r.returncode, 0, verb)
+            self.assertTrue(os.path.isdir(path), f"{verb}: a guard park waits on a grant, not a new builder")
+
+    def test_a_lane_with_a_builder_or_no_park_is_not_parked_free(self):
+        tid, path, p = self.parked()
+        b = c.find_brief(p, tid)
+        b.meta["builder"] = "agent-1"
+        self.assertFalse(slanes._parked_free(p, b), "a lane with a builder on record has its own routes")
+        b.meta.pop("builder")
+        b.meta.pop("lane_stop")
+        self.assertFalse(slanes._parked_free(p, b), "no land park: nothing says the lane waits on a builder")
+
+    def test_a_process_that_steps_in_after_the_check_keeps_the_lane(self):
+        tid, path, p = self.parked()
+        b = c.find_brief(p, tid)
+        with mock.patch.object(slanes, "_cwds", return_value=[path]):
+            with self.assertRaises(c.PolicyError):
+                slanes.resume(p, b, self.repo, argparse.Namespace(force=None), unowned=True)
+        self.assertTrue(os.path.isdir(path), "the cwds are read again just before the worktree goes")
+
+
 class _FixesRound(_LaneRepo):
     """T-6320/T-6327: the fixtures of `sampo lane fixes` (a briefed builder lane, its reported findings), shared with Lanes."""
     stopped_builder = Lanes.stopped_builder

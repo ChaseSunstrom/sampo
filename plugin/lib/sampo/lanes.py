@@ -1392,18 +1392,23 @@ def cmd_lane(args):
     if args.action == "say":  # T-5953: the round's message for a builder or reviewer, built from state: no model call
         return say(p, b, main, more, args)
     if args.action == "resume":
-        free = not b.meta.get("builder") and _unowned(b)
+        free = not b.meta.get("builder") and (_unowned(b) or _parked_free(p, b))  # T-9457: or a runner lane the land parked
         if not b.meta.get("builder") and not free:
             raise cli.UsageError(f"{b.id} has no builder to resume (fm lane brief {b.id}); a lane the queue runner or "
-                                 f"recover blocked at its cap, that nobody holds, is taken back once no process stands "
-                                 f"in it (a person's block or a guard park is theirs to lift: fm task unblock {b.id})")
+                                 f"recover blocked at its cap, or the land parked (a merge conflict or a red merge), that "
+                                 f"nobody holds, is taken back once no process stands in it (a person's block or a guard "
+                                 f"park is theirs to lift: fm task unblock {b.id})")
         _refuse_merged_resume(b, main)  # T-9304
         return resume(p, b, main, args, unowned=free)
     if args.action == "recover":  # T-2354: the one recovery for why the lane stopped; never over a live builder
         if not b.meta.get("builder"):
             if unbuilt_changes(p, b):  # T-5748: a lane whose audit asked for changes gets its brief, not a refusal
                 return changes_brief(p, b, main, args)
-            raise cli.UsageError(f"{b.id} has no builder to recover (fm lane brief {b.id})")
+            if _parked_free(p, b):  # T-9457: a runner lane the land parked: the same take-back as fm lane resume
+                _refuse_merged_resume(b, main)
+                return resume(p, b, main, args, unowned=True)
+            raise cli.UsageError(f"{b.id} has no builder to recover (fm lane brief {b.id}; fm lane resume {b.id} takes back "
+                                 f"a lane the queue runner or the land stopped, once nothing holds it)")
         return recover(p, b, main, args)
     if args.action == "precheck":  # T-3444: a queue runner checks the next lanes while one merge lands
         runs = []
@@ -1942,6 +1947,21 @@ def _unowned(b, busy=UNREAD):
         return False
     busy = _cwds() if busy is UNREAD else busy
     return busy is not None and not _occupied(path, busy)
+
+
+def _parked_free(p, b, busy=UNREAD):
+    """T-9457: a lane the queue runner kept (no builder on its brief) that the land parked, for a merge conflict or its own
+    red (refused, postmerge_red), and that nothing holds: resume_cause reads it as a take-back (so never a guard park, a lease
+    wait, a person's block or a closed-as-dropped task, and not over uncommitted work someone may be at), and here no builder
+    process is alive or unreadable, no live pilot holds it and no process stands in it. fm lane resume and recover take it
+    back; before this all refused it for want of a builder. Fails closed: cwds unread → False."""
+    from sampo import bus, pilotsig
+    if b.meta.get("builder") or b.status in ("blocked", "dropped") or _stop(b)[0] not in ("conflict", "refused") or not parked(b):
+        return False
+    if bus.proc_state(b.meta.get("builder_proc")) in ("alive", "unknown") or pilotsig.held(b):
+        return False
+    busy = _cwds() if busy is UNREAD else busy
+    return busy is not None and bool(resume_cause(p, b, busy))
 
 
 # T-8126: the queue runner's cap line (serve._block_capped) in both wordings, the newer ', the last on <model>' and the
@@ -3046,6 +3066,10 @@ def fixes(p, b, args):
     sends and starts nothing. Refused with no builder agent id on record or with no reported finding."""
     from sampo import cli
     got = fixes_for(p, b)
+    if not got["agent"] and _parked_free(p, b):  # T-9457: no builder to message; the route is the take-back
+        raise c.PolicyError(f"{b.id} has no builder on record: the queue runner's lane was parked by the land "
+                            f"({_STOP_KINDS[_stop(b)[0]]}{', red: ' + str(b.meta['postmerge_red'])[:200] if b.meta.get('postmerge_red') else ''}) "
+                            f"and nothing holds it: fm lane resume {b.id} starts a builder from its branch with the park's findings")
     if not got["agent"]:
         raise c.PolicyError(f"{b.id} has no builder agent on record (its lane isn't an agent-<id> worktree and no builder "
                             f"return is in the ledger): fm lane resume {b.id} starts a builder from its branch")
@@ -3854,13 +3878,15 @@ def resume(p, b, main, args, ended=False, recover=None, after="", unowned=False)
             x.meta.pop(k, None)
         if recover:
             x.meta["recoveries"] = [*_recoveries(x), f"{recover['cause']}@{c.now()}"]
-        if x.status in ("active", "verifying"):
+        if x.status in ("active", "verifying") or (unowned and x.status == "done"):  # T-9457: a done task's land parked: open again
             x.meta["status"] = "planned"
         x.append_log(f"builder stopped: lane {path} removed" + (f", work kept on {branch}" if have else "")
                      + (f", ANDON.md note kept at {kept}" if kept else "")
                      + (f" (forced: {why})" if why else "")
                      + (f" — recovery {recover['attempt']} of {RECOVERIES_MAX}: {STOP_CAUSES[recover['cause']][0]}"
                         if recover else ""))
+    if not after and unowned and b.meta.get("postmerge_red") and _stop(b)[0] == "refused":
+        after = recovery_after(p, b)  # T-9457: a red merge's revert and the red classes, worded as recover words them
     after = after or _stop_text(p, b)  # T-5684: read before reset() clears the stop mark (a recovery's own cause stays)
     found = fixes_for(p, b)["findings"]  # T-6297: read before reset() too, from the ledger: the open findings, in full
     from sampo import breaker  # T-7047: the lane's tip when it stopped, which a new commit changes (the breaker's reset)
