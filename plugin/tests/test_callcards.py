@@ -1693,6 +1693,50 @@ class Seeds(Steps):
             self.assertEqual([(n, why) for n, why in res if why], [], name)
 
 
+class RankWords(Base):
+    """T-4958, T-7518: a word no card knows weighs a request down, and a word most of the deck shares says nothing."""
+
+    def test_shared_word_long_request_does_not_lift_a_card_over_the_floor(self):
+        self.card("shout", purpose="uppercase the readme")
+        text = ("fix the billing crash in the checkout service after the deploy on the staging cluster, the retry loop "
+                "keeps timing out for the payment gateway, see the readme")
+        score = {cd["name"]: s for s, cd in callcards.rank(text, k=500)}
+        self.assertLess(score["shout"], callcards.LEXICAL_FLOOR, "one shared word lifted a long request over the floor")
+        self.assertGreaterEqual(callcards.rank("uppercase the readme", k=500)[0][0], callcards.LEXICAL_FLOOR)
+        # what a caller sees: the long request is a miss (filed), the short one picks the card; a brief names neither
+        self.assertEqual(callcards.pick(text)["status"], "no_card")
+        self.assertEqual(callcards.pick("uppercase the readme")["cards"][0]["name"], "shout")
+        self.assertEqual(callcards.brief_fits(text), [])
+
+    def test_generic_words_a_word_most_cards_share_does_not_fit_a_card(self):
+        # 'module' goes in enough cards to pass the generic share of the deck (seeds included), so it says nothing about
+        # which one fits; a content word in fewer cards (function, markdown on the real deck) still counts
+        seeds = len(callcards.cards()[0])
+        n = max(callcards.BRIEF_DF, seeds // (callcards.GENERIC_SHARE - 1)) + 2
+        for i in range(n):
+            self.card(f"mod-{i}", purpose=f"module helper number {i}", examples=[f"tidy the module {i}"])
+        scores = {cd["name"]: s for s, cd in callcards.rank("update the module", k=500)}
+        self.assertTrue(all(scores[f"mod-{i}"] < callcards.LEXICAL_FLOOR for i in range(n)), scores)
+        self.assertEqual(callcards.pick("update the module")["status"], "no_card")
+
+    def test_generic_words_cutoff_leaves_every_seed_card_reachable(self):
+        # a cutoff that drops content words (function, markdown) leaves cards no example of theirs can reach
+        self.assertEqual(callcards.reach()["unreached"], [])
+
+    def test_generic_words_do_not_rank_an_off_task_card_first(self):
+        # the T-5965 title: py-unused-imports (an authored card, so not in the seeds) shares only generic words (file,
+        # module, every) with it; py-outline is on task
+        self.card("py-unused-imports", purpose="List every import in a Python file whose symbol is never referenced in "
+                  "the module's code, so dead imports can be removed.",
+                  examples=["find unused imports in this file", "which imports are never used", "clean out dead imports",
+                            "list the unnecessary imports", "check for unused symbols from imports"])
+        text = ("Briefs name symbol line ranges (sampo outline) for every file to read, so builders never open a "
+                "6-13k-line module whole")
+        names = [cd["name"] for _, cd in callcards.rank(text, k=500)]
+        self.assertNotEqual(names[0], "py-unused-imports", names[:4])
+        self.assertIn("py-outline", names[:3], names[:4])
+
+
 class CallStats(Base):
     """T-4919: every call records one outcome row per card, and pick orders the fitting cards by the pass rate."""
 

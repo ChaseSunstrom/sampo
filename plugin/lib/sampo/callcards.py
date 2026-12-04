@@ -68,6 +68,10 @@ HAND_MAX = 1_000_000  # T-5616: the most calls or tokens a card.json "hand" may 
 LEXICAL_FLOOR = 0.15  # pick(): a card scoring under this doesn't fit
 BRIEF_FLOOR = 0.25  # T-5605: a builder brief names a read card scoring at this or over (LEXICAL_FLOOR names generic titles)
 BRIEF_SHARED, BRIEF_DF = 2, 5  # brief_fits: the task words a card shares with it, each in at most BRIEF_DF cards
+# T-7518, T-4958: tuned on the real deck's reach (136 cards): hit@1 0.656 -> 0.661, hit@3 0.829 -> 0.824, none unreached;
+# share 7 dropped content words (function in 23 cards, markdown in 19) and left md-anchor-slugs unreached
+GENERIC_SHARE = 4  # T-7518: a word in more than max(BRIEF_DF, cards // GENERIC_SHARE) cards says nothing about which fits
+UNKNOWN_WEIGHT = 0.5  # T-4958: a word no card knows weighs the request's norm at this multiple of the rarest word's idf
 CALLS_CAP = 256 << 10  # calls.jsonl rotates to calls.jsonl.1 past this many bytes (about 2000 rows each)
 CLASSES = ("pass", "check_failed", "refused", "failed", "machine")  # a call's outcome class
 OK = ("applied", "facts")
@@ -2411,7 +2415,10 @@ def bench(p, run, models, out, limit=10, kinds=("bug",), lang="python", log=prin
 # --- ranking ---------------------------------------------------------------------------------------------------------
 
 _STOP = set("a an the of to in on for and or with by from this that it its is are be as at into each all any my me "
-            "our so do does please can you".split())
+            "our so do does please can you never ever every also just only very some such than then there here "
+            "what which when where how why would should could will may might too".split())  # T-7518: function words say
+# nothing about which card fits ('never' stays: it alone lifted py-unused-imports to the top for the T-5965 title);
+# 'test' and 'always' are content words, so GENERIC_SHARE drops them where most cards share them
 
 
 def _tokens(text):
@@ -2440,12 +2447,18 @@ def _index(root=None, found=None):
     idf = {t: math.log(1 + len(docs) / n) for t, n in df.items()}
     norms = {n: math.sqrt(sum(idf[t] ** 2 for t in toks)) or 1.0 for n, toks in docs.items()}
 
+    generic = max(BRIEF_DF, len(docs) // GENERIC_SHARE)
+    unknown_idf = math.log(1 + len(docs))  # T-4958: a word no card knows is as rare as the rarest known word
+
     def score(text):
-        # ponytail: words no card knows don't count against it (a long request names its own files and symbols), so
-        # one rare shared word can lift a card; the embedding ranker replaces this where a local embedder answers
-        q = _tokens(text) & set(idf)
-        qn = math.sqrt(sum(idf[t] ** 2 for t in q)) or 1.0
-        return [(sum(idf[t] ** 2 for t in q & toks) / (qn * norms[n]), found[n]) for n, toks in docs.items()]
+        # T-7518: a word most of the deck shares (module, test, Python) counts for nothing, so it can't lift a card.
+        # T-4958: a word no card knows weighs the request down (in the norm, as the rarest word), so one shared common
+        # word can't lift a long request over the floor. The embedding ranker replaces this where a local embedder answers
+        toks = _tokens(text)
+        q = {t for t in toks if t in idf and df[t] <= generic}
+        unknown = sum(1 for t in toks if t not in idf)
+        qn = math.sqrt(sum(idf[t] ** 2 for t in q) + (UNKNOWN_WEIGHT * unknown_idf) ** 2 * unknown) or 1.0
+        return [(sum(idf[t] ** 2 for t in q & ts) / (qn * norms[n]), found[n]) for n, ts in docs.items()]
     return found, docs, df, score
 
 
