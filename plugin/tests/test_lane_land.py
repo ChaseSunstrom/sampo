@@ -562,6 +562,27 @@ class Land(LandCase):
         self.assertFalse(self.brief(x).meta.get("lane"), r.stderr)
         self.assertEqual(self.brief(x).status, "done")
 
+    def test_a_closed_lane_the_land_cannot_remove_says_how_to_clear_it_and_is_not_retried(self):
+        # T-3969: an ignored file the land won't delete: the land names the way out, and the next land doesn't retry it
+        x, y = self.lane(1, "x.txt", when=OLD), self.lane(2, "y.txt", when=OLD)
+        self.audited(x, y)
+        self.returned(y)
+        self.train(x)
+        with open(os.path.join(self.repo, ".git", "info", "exclude"), "a", encoding="utf-8") as f:
+            f.write("scratch.bin\n")
+        with open(os.path.join(self.tmp, "lane1", "scratch.bin"), "w", encoding="utf-8") as f:
+            f.write("kept\n")
+        p = c.find_project(self.repo)
+        b = c.find_brief(p, x)
+        b.meta["status"] = "done"
+        c.save_brief(p, b)
+        r = self.land()
+        self.assertIn("clear it, then sampo lane rm", r.stdout + r.stderr)
+        self.assertNotIn("then sampo focus", r.stdout + r.stderr)
+        self.assertTrue(os.path.isdir(os.path.join(self.tmp, "lane1")))
+        r = self.land()
+        self.assertIn("(unchanged since the land that refused it: no retry)", r.stdout + r.stderr)
+
     def test_a_returned_or_first_lane_lands_without_the_quiet_wait(self):
         # T-3824: a lane waited 30 minutes past its last commit even after its builder returned, and --first dropped
         # two finished lanes as "not finished" minutes after their commit

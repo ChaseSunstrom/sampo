@@ -6692,7 +6692,8 @@ def _land_trains(p, main, batch, owed, closer=None):
     hand.extend((t, f"waits for {f} (an express trunk-red FIX) to land, then closes again") for t, f in fixwait.items())  # T-5791
     hand.extend((t, f"skipped: its last refusal names only classes red on trunk ({c.joinmore(sorted(n), 6)}): it closes "
                     "again when they go green (sampo lane land --merged)") for t, n in redwait.items())  # T-5912
-    hand = list(dict(hand).items())  # a leftover retried after its brief changed: its newest answer
+    # a leftover retried after its brief changed: its newest answer; one that closed on a later pass is not left for a hand
+    hand = [(t, w) for t, w in dict(hand).items() if t not in {x for x, _ in closed}]
     return {"landed": landed, "merged_earlier": earlier, "closed": [t for t, _ in closed], "hand": hand, "settled": settled, "parked": parked, "trains": trains,
             "stopped": stopped, "restart": restart, "ship": said, "ship_grant": grant, "lines": closed,
             "train_times": times, "ship_asked": asked, "ship_own": own_ship, "ship_failed": ship_failed}
@@ -7103,7 +7104,10 @@ def _retry_due(p, tid):
     older than its backoff (T-5823: a code-only change waits, doubling per identical refusal) or REFUSAL_TTL_S (a
     closed one: only a done task, whose lane is all that's left)."""
     from sampo import cli
-    b = cli.need_brief(p, tid)
+    try:
+        b = cli.need_brief(p, tid)
+    except cli.UsageError:  # its brief is gone: nothing to retry
+        return False
     if b.status in c.CLOSED and b.status != "done":
         return False
     path = b.meta.get("lane") or ""
@@ -7430,6 +7434,12 @@ def _gate_refused(p, tid, gate, why):
     return why, ""
 
 
+def _lane_busy(path):
+    """T-3969: a process or a shell stands in the lane: the land leaves its folder to a later land (as stale() does)."""
+    from sampo import lanes
+    return lanes._in_use(path, lanes._busy_dirs())
+
+
 def _close(p, main, tid, settled=None, commit_wait=None):
     """('', 'TITLE — the close's last line'), or (why it's left for a hand close, ''). The task closes from the main
     checkout with its lane still in place, which goes only once the close is done: a refused close keeps it for a fix.
@@ -7441,6 +7451,7 @@ def _close(p, main, tid, settled=None, commit_wait=None):
         return _gate_refused(p, tid, "close:held", f"{why.split(': finish')[0]}, so land closes nothing more")
     b = cli.need_brief(p, tid)
     path = b.meta.get("lane") or ""
+    sha = _git(path, "rev-parse", "--short", "HEAD").stdout.strip() if path else ""
     if b.status == "done" and _commit_pending(b):  # T-5368: its criteria passed in an earlier land; the commit waited
         f, brief = _close_record(b, path, tid)  # T-5496 / T-6524: the brief's fields, the lane's for the rest, as at the close
         title = lanes.close_line(f.get("title"), "title", tid)[0] or lanes.close_line(b.title, "title", tid)[0]
@@ -7451,14 +7462,21 @@ def _close(p, main, tid, settled=None, commit_wait=None):
     if b.status == "done":  # T-3907: closed inside its lane; the merge was all it lacked
         if not path:  # T-7987: closed, its lane meta gone: there is no lane left to remove
             return "", f"{b.title} — already closed; no lane left"
+        if (was := _refused_before(b, sha)) is not None:  # T-3969: the same refusal, unchanged: no retry
+            return c.fit(was, 340) + " (unchanged since the land that refused it: no retry)", ""
+        if _lane_busy(path):  # T-3969: a process or a shell stands in it: a later land removes it (as lanes.stale does)
+            return "merged; a process is working in its lane: left for a later land", ""
         try:
             lanes.remove(p, b, main)
         except (c.PolicyError, cli.UsageError) as e:
             reason = str(e).splitlines()[0]  # T-6970 review: "not merged" only when the lane really is unmerged
-            return (f"not merged; its lane stays: {reason}" if "isn't merged" in reason
-                    else f"its lane stays: {reason}"), ""
+            why = (f"not merged; its lane stays: {reason}" if "isn't merged" in reason
+                   else f"merged and closed; its lane stays: {reason}; clear it, then sampo lane rm {tid}")
+            nb = cli.need_brief(p, tid)  # T-3969: logged as a refusal, so the next land leaves it until the brief or lane changes
+            nb.append_log(_refusal_record(' '.join(why.split()), nb, sha))
+            c.save_brief(p, nb)
+            return why, ""
         return "", f"{b.title} — already closed in its lane"
-    sha = _git(path, "rev-parse", "--short", "HEAD").stdout.strip() if path else ""
     last = float(_git(path, "log", "-1", "--format=%ct").stdout.strip() or 0) if path else 0.0
     f, brief = _close_record(b, path, tid)  # T-5496 / T-6524: the brief's fields, the lane's trailers or subject for the rest
     if not f.get("changelog"):
@@ -7576,7 +7594,7 @@ def _finish_close(p, main, tid, path, title, out, finish_s):
     """The lane goes once its task is closed and committed ('', the close's last line)."""
     from sampo import cli
     from sampo import lanes
-    done = cli.need_brief(p, tid)
+    done =cli.need_brief(p, tid)
     t_lane = time.monotonic()
     if path and done.meta.get("lane"):
         try:
@@ -8615,6 +8633,11 @@ _HAND_REASONS = [
 _HAND_FALLBACK = "sampo focus {t}; sampo task finish {t}"
 
 
+def _lane_only(text):
+    """T-3969: True for a hand-close reason about a closed, merged task's lane folder only (nothing left to finish)."""
+    return "merged and closed; its lane stays" in text or "a process is working in its lane" in text
+
+
 def _hand_close_lines(left):
     """T-5516: the hand-close leftovers [(id, why)] as one line per reason, `  hand close group (N) REASON: IDS (clear with:
     COMMAND, once for each id)`, N the lanes it leaves and COMMAND filled for the first id, then the per-lane lines as
@@ -8623,6 +8646,8 @@ def _hand_close_lines(left):
     groups = {}  # reason: (command, [ids])
     for t, w in left:
         text = " ".join(str(w).split())
+        if _lane_only(text):
+            continue
         known = next(((lab, cmd) for lab, cmd in _HAND_REASONS if lab in text), None)
         label, cmd = known or (re.sub(r"\bT-\d+\b", "<id>", re.sub(r"\b[0-9a-f]{7,40}\b", "<sha>", text)), _HAND_FALLBACK)
         groups.setdefault(label, (cmd, []))[1].append(t)
@@ -8630,7 +8655,9 @@ def _hand_close_lines(left):
     order = [lab for lab in known_labels if lab in groups] + [lab for lab in groups if lab not in known_labels]
     lines = [f"  hand close group ({len(groups[lab][1])}) {lab}: {', '.join(groups[lab][1])} (clear with: "
              f"{groups[lab][0].format(t=groups[lab][1][0])}, once for each id)" for lab in order]
-    return lines + [f"  hand close {t}: {w} (then sampo focus {t}; sampo task finish {t})" for t, w in left]
+    # T-3969: a closed task's lane that stays names its own way out (or waits for the process in it): no focus and finish
+    return lines + [f"  hand close {t}: {w}" + ("" if _lane_only(" ".join(str(w).split())) else
+                                              f" (then sampo focus {t}; sampo task finish {t})") for t, w in left]
 
 
 def _counted_lenses(b, path):
