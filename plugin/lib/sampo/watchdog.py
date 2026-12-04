@@ -26,12 +26,14 @@ state["note"].
 
 While the user is away (away_now: their silence runs up to now), each tick also checks the overnight items, model-free, and
 notes each broken one: the disk under DISK_FLOOR_GB, finished lanes waiting to land with no land running, queued tasks with
-no runner (overnight). Two of them the tick starts itself (T-8460): a land or the runner, detached and awaited by no one, at
-most once per GAP_S. The disk and the rest stay notes: the lead runs the fix the note names."""
+no runner, lanes the land left for a hand close (T-8621; named while no land runs) (overnight). Two of them the tick starts
+itself (T-8460): a land (--batch 16) or the runner, detached and awaited by no one, at most once per GAP_S. The disk, the
+hand closes and the rest stay notes: the lead runs the fix the note names."""
 import glob
 import json
 import math
 import os
+import re
 import shutil
 import statistics
 import subprocess
@@ -50,6 +52,9 @@ LAND_BAR_H = SHIP_BAR_H = 24  # watchdog defaults: a finished lane or a landed c
 PILOT_REPEAT = 3  # the user's bar: the same pilot exception this many times in the window
 DISK_FLOOR_GB = 9  # T-8186: under this much free, free lane caches before any train starts
 OVERNIGHT_KEYS = ("land", "runner")  # T-8460: the overnight checks the tick starts the fix of, once per GAP_S each
+LAND_ARGV = ["lane", "land", "--bg", "--batch", "16"]  # T-8621: the land the tick starts trains 16 lanes at a time (default 8)
+HAND_TAIL_BYTES = 256 * 1024  # T-8621: the land.log tail read for the lanes left for a hand close
+HAND_RX = re.compile(r"\b(?:left for a hand close|hand close) (T-\d+):")  # the words the land prints (hooks._OUT_SKILLS)
 RUNNER_ARGV = ["run", "--parallel", "32", "--max", "60"]  # T-8460: the runner run_keeper.sh keeps (its pgrep matches this form)
 RUNNER_GATE = "T-7801"  # T-8460: the runner starts only once this task is on trunk (the user's one-night gate)
 STAGES = ("parked", "held", "land", "ship", "idle", "pilot")
@@ -349,12 +354,34 @@ def _on_trunk(p, tid):
     return bool(c._git(p.root, "log", "-1", "--format=%h", "-E", f"--grep={tid}([^0-9]|$)").strip())
 
 
+def hand_closes(p):
+    """T-8621: the ids the land log's last HAND_TAIL_BYTES name as left for a hand close and whose tasks are still open, in the
+    order the log first names them. Model-free: a read of the log and of the briefs. [] when the log is missing or unreadable."""
+    try:
+        with open(os.path.join(p.dir, "land.log"), "rb") as f:
+            size = f.seek(0, os.SEEK_END)
+            f.seek(max(0, size - HAND_TAIL_BYTES))
+            raw = f.read()
+    except OSError:
+        return []
+    text = raw.decode("utf-8", "replace")
+    if size > HAND_TAIL_BYTES:  # the cut falls inside a line: that first part line is not read
+        text = text.partition("\n")[2]
+    named = list(dict.fromkeys(HAND_RX.findall(text)))
+    if not named:
+        return []
+    open_ = {b.id for b in c.load_briefs(p) if b.status not in c.CLOSED}
+    return [t for t in named if t in open_]
+
+
 def overnight(p, cen, now=None, launched=None):
     """T-8186, T-8230 and T-8460: the overnight checks, model-free, one note line per broken check (none when all is sane): the
     disk under DISK_FLOOR_GB (a note: freeing caches deletes data, so the lead picks what goes); finished lanes waiting to land
-    with no land running (started); queued tasks with no runner (started, once RUNNER_GATE is on trunk). The parked and stalled
-    lanes and the idle slots are the census's own measures, not repeated here. Not done by the tick (T-8460 gap, open): trunk
-    health (a red trunk fixed in a lane or its merge reverted), stuck-lane fixers and the builder and CPU checks."""
+    with no land running (started, with --batch 16); queued tasks with no runner (started, once RUNNER_GATE is on trunk); and,
+    with no land running, the lanes the land log says it left for a hand close whose tasks are still open (T-8621: a note
+    naming them and sampo:hand-close, never a start: the lead closes them). The parked and stalled lanes and the idle slots
+    are the census's own measures, not repeated here. Not done by the tick (T-8460 gap, open): trunk health (a red trunk
+    fixed in a lane or its merge reverted), stuck-lane fixers and the builder and CPU checks."""
     from sampo import train
     now = time.time() if now is None else now
     launched = {} if launched is None else launched
@@ -364,8 +391,11 @@ def overnight(p, cen, now=None, launched=None):
     if not ok:
         out.append(f"disk {gb:.1f} GB free, under the {DISK_FLOOR_GB} GB floor: free lane caches before any train starts")
     if cen.get("land") and not train.landing(p):
-        out.append(_start(p, "land", ["lane", "land", "--bg"],
+        out.append(_start(p, "land", LAND_ARGV,
                           f"{cen['land']} finished lane(s) wait to land and no land runs", launched, now, ok))
+    if not train.landing(p) and (hand := hand_closes(p)):
+        out.append(f"{len(hand)} lane(s) the land left for a hand close are still open ({', '.join(hand[:12])}{f' and {len(hand) - 12} more' if len(hand) > 12 else ''}) and no land runs: "
+                   f"load sampo:hand-close and close them")
     if cen.get("queued") and _on_trunk(p, RUNNER_GATE) and not runner_alive():
         out.append(_start(p, "runner", RUNNER_ARGV, f"{cen['queued']} task(s) queued and no runner runs", launched, now, ok))
     return out

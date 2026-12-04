@@ -600,12 +600,76 @@ class Overnight(Stubs):
         self.patch("sampo.watchdog.runner_alive", return_value=True)
         self.patch("sampo.train.landing", return_value=False)
         got = watchdog.overnight(self.p, self.census(land=2), T0)
-        self.assertEqual(got, ["2 finished lane(s) wait to land and no land runs: started `fm lane land --bg` "
+        self.assertEqual(got, ["2 finished lane(s) wait to land and no land runs: started `fm lane land --bg --batch 16` "
                                "(detached; output in watchdog-starts.log)"])
-        self.launch.assert_called_once_with(self.p, ["lane", "land", "--bg"])
+        self.launch.assert_called_once_with(self.p, ["lane", "land", "--bg", "--batch", "16"])
         self.patch("sampo.train.landing", return_value=True)
         self.assertEqual(watchdog.overnight(self.p, self.census(land=2), T0), [])
         self.launch.assert_called_once()
+
+    def test_the_land_start_carries_batch_16(self):
+        """T-8621: the land trains 16 lanes at a time overnight (the default is 8)."""
+        self.disk(40)
+        self.patch("sampo.watchdog.runner_alive", return_value=True)
+        self.patch("sampo.train.landing", return_value=False)
+        self.assertEqual(watchdog.LAND_ARGV, ["lane", "land", "--bg", "--batch", "16"])
+        watchdog.overnight(self.p, self.census(land=3), T0)
+        self.launch.assert_called_once_with(self.p, ["lane", "land", "--bg", "--batch", "16"])
+
+    def hand_log(self, *lines):
+        with open(os.path.join(self.p.dir, "land.log"), "w", encoding="utf-8") as f:
+            f.write("".join(f"{ln}\n" for ln in lines))
+
+    def test_hand_close_lanes_are_one_note_when_no_land_runs(self):
+        """T-8621: the land log's 'left for a hand close' lines whose tasks are still open are one note naming
+        sampo:hand-close; a done task, a task the log never names and a running land give no note."""
+        self.disk(40)
+        self.patch("sampo.watchdog.runner_alive", return_value=True)
+        self.patch("sampo.core.load_briefs", return_value=[planned("T-5", "active"), planned("T-6", "done"),
+                                                           planned("T-7", "active"), planned("T-8", "active")])
+        self.hand_log("10:00:01 sampo lane land: left for a hand close T-5: no close fields on its brief",
+                      "10:00:02 sampo lane land: left for a hand close T-6: docs impact missing",
+                      "10:00:03 sampo lane land: hand close T-7: no retry",
+                      "10:00:04 sampo lane land: left for a hand close T-5: still no close fields",
+                      "10:00:05 Land: 3 lane(s) landed in 1 train(s): 0 closed, 3 left for a hand close, 0 parked.")
+        self.patch("sampo.train.landing", return_value=False)
+        got = watchdog.overnight(self.p, self.census(), T0)
+        self.assertEqual(len(got), 1)
+        self.assertIn("T-5, T-7", got[0])
+        self.assertIn("sampo:hand-close", got[0])
+        self.assertNotIn("T-6", got[0])
+        self.assertNotIn("T-8", got[0])
+        self.launch.assert_not_called()  # a note, never a start
+        self.patch("sampo.train.landing", return_value=True)
+        self.assertEqual(watchdog.overnight(self.p, self.census(), T0), [])
+        self.patch("sampo.train.landing", return_value=False)
+        self.hand_log("10:00:02 sampo lane land: left for a hand close T-6: docs impact missing")
+        self.assertEqual(watchdog.overnight(self.p, self.census(), T0), [])  # every named task is done
+        os.remove(os.path.join(self.p.dir, "land.log"))
+        self.assertEqual(watchdog.overnight(self.p, self.census(), T0), [])  # no land log at all
+
+    def test_a_long_hand_close_list_is_cut_in_the_note(self):
+        self.disk(40)
+        self.patch("sampo.watchdog.runner_alive", return_value=True)
+        self.patch("sampo.train.landing", return_value=False)
+        ids = [f"T-{i}" for i in range(100, 120)]
+        self.patch("sampo.core.load_briefs", return_value=[planned(t, "active") for t in ids])
+        self.hand_log(*(f"10:00:00 sampo lane land: left for a hand close {t}: x" for t in ids))
+        got = watchdog.overnight(self.p, self.census(), T0)[0]
+        self.assertIn("20 lane(s)", got)
+        self.assertIn("T-111 and 8 more", got)
+        self.assertNotIn("T-112", got)
+
+    def test_the_hand_close_reader_reads_only_the_tail_of_a_long_log(self):
+        self.patch("sampo.core.load_briefs", return_value=[planned("T-5", "active"), planned("T-9", "active")])
+        self.hand_log("10:00:01 sampo lane land: left for a hand close T-5: old", "x" * (watchdog.HAND_TAIL_BYTES + 10),
+                      "10:00:02 sampo lane land: left for a hand close T-9: new")
+        self.assertEqual(watchdog.hand_closes(self.p), ["T-9"])
+
+    def test_the_overnight_doc_names_the_hand_close_check_and_not_as_a_gap(self):
+        doc = " ".join(watchdog.overnight.__doc__.split())
+        self.assertIn("hand close", doc)
+        self.assertNotIn("hand close", doc.split("Not done by the tick")[1])
 
     def test_a_broken_check_starts_its_fix_once_per_half_hour(self):
         self.disk(40)
@@ -625,9 +689,9 @@ class Overnight(Stubs):
         self.patch("sampo.watchdog.runner_alive", return_value=True)
         self.launch.return_value = False
         got = watchdog.overnight(self.p, self.census(land=1), T0)
-        self.assertIn("could not start `fm lane land --bg`", got[0])
+        self.assertIn("could not start `fm lane land --bg --batch 16`", got[0])
         self.launch.return_value = True
-        self.assertIn("started `fm lane land --bg`", watchdog.overnight(self.p, self.census(land=1), T0)[0])
+        self.assertIn("started `fm lane land --bg --batch 16`", watchdog.overnight(self.p, self.census(land=1), T0)[0])
 
     def test_a_stamp_ahead_of_the_clock_never_reopens_the_gate_early(self):
         self.disk(40)
@@ -639,7 +703,7 @@ class Overnight(Stubs):
         self.launch.assert_not_called()
         far = {"land": T0 + 2 * watchdog.GAP_S}  # a stamp two gaps ahead is a bad clock: taken as stale, one start now
         watchdog.overnight(self.p, self.census(land=1), T0, far)
-        self.launch.assert_called_once_with(self.p, ["lane", "land", "--bg"])
+        self.launch.assert_called_once_with(self.p, ["lane", "land", "--bg", "--batch", "16"])
         self.assertEqual(far["land"], T0)  # and the stamp is reset to now, so the gate runs from the real time
 
     def test_the_start_gets_no_pilot_settings_and_its_output_goes_to_the_log(self):
@@ -733,9 +797,9 @@ class Overnight(Stubs):
         self.disk(40)  # the disk is freed: the next tick, an hour on and still waiting, starts the land
         with mock.patch("sampo.watchdog.away_now", return_value=True):
             st = watchdog.tick(self.p, T0 + 7 * H)
-        self.assertIn("started `fm lane land --bg`", " ".join(st["note"]))
+        self.assertIn("started `fm lane land --bg --batch 16`", " ".join(st["note"]))
         self.assertEqual(watchdog._load(self.p)["launched"], {"land": T0 + 7 * H})  # the last start is kept in watchdog.json
-        self.launch.assert_called_once_with(self.p, ["lane", "land", "--bg"])
+        self.launch.assert_called_once_with(self.p, ["lane", "land", "--bg", "--batch", "16"])
 
     def test_away_now_is_true_only_when_the_silence_reaches_now(self):
         self.patch("sampo.away.since", return_value=(c.iso(T0 - 3 * H), 3 * H))
