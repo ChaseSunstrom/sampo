@@ -91,9 +91,12 @@ class Claims:
         return f"refs/sampo/{self.slug}/claim/{key.replace(':', '%3A')}"
 
     def _git(self, *a, input=None):
+        from sampo import remotecap  # T-8900: a claim's ls-remote, fetch and push take the claims host's slot
         try:
-            return subprocess.run(["git", *a], cwd=self.root, capture_output=True, text=True, input=input,
-                                  timeout=GIT_TIMEOUT, env=dict(os.environ, **_ENV))
+            with remotecap.slot(remotecap.git_host(self.root, a) if a and a[0] in remotecap.NETWORK else None,
+                                wait=GIT_TIMEOUT):
+                return subprocess.run(["git", *a], cwd=self.root, capture_output=True, text=True, input=input,
+                                      timeout=GIT_TIMEOUT, env=dict(os.environ, **_ENV))
         except (OSError, subprocess.SubprocessError):
             return _failed()
 

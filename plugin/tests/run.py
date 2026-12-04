@@ -89,6 +89,7 @@ OPERATOR_SWITCHES = {"LOAD_GATE", "LOAD_WAIT", "FULL_GATE", "SENTINEL", "SENTINE
 
 SLOT_ENV = "SAMPO_SLOT"  # T-3252: set in a class's children, so a run.py inside a slot never waits on its parent's pool
 OPERATOR_SWITCHES.add("LANE_PREVIEW_BUDGET_S")  # T-3268: the lane list preview's time budget; a test sets its own
+OPERATOR_SWITCHES.add("REMOTE_CAP")  # T-8900: slots per remote host for network calls; a test sets its own
 OPERATOR_SWITCHES.add("LAND_NICE")  # T-5527: the nice level a land or train lowers itself to; a test sets its own
 OPERATOR_SWITCHES.add("LAND_HANDOFF")  # T-5733: the land lock's descriptor a restart's exec hands on; a land sets it itself, never a test's
 OPERATOR_SWITCHES.add("PROVE_RED_T")  # T-6822: the cap on prove's red run of the start tree; a test sets its own

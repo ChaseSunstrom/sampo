@@ -11897,9 +11897,12 @@ def _git(root, *args, timeout=2, fail="", proc=False):
             r = subprocess.CompletedProcess(cmd, *GIT_KEPT[key])
             return r if proc else r.stdout if r.returncode == 0 else fail
     env = dict({k: v for k, v in os.environ.items() if not k.startswith("GIT_")}, GIT_TERMINAL_PROMPT="0")
+    from sampo import remotecap  # T-8900: a network call (push, fetch, pull, ls-remote, clone) takes its host's slot
     try:  # never interactive: no terminal prompt, no stdin to wait on
-        r = subprocess.run(cmd, capture_output=True, text=True, errors="replace", timeout=timeout, env=env,
-                           stdin=subprocess.DEVNULL)
+        with remotecap.slot(remotecap.git_host(where, args[i:]) if i < len(args) and str(args[i]) in remotecap.NETWORK
+                            else None, wait=timeout):
+            r = subprocess.run(cmd, capture_output=True, text=True, errors="replace", timeout=timeout, env=env,
+                               stdin=subprocess.DEVNULL)
     except subprocess.TimeoutExpired as e:
         r = subprocess.CompletedProcess(cmd, 124, "", f"timed out after {e.timeout:g} s")
     except (OSError, subprocess.SubprocessError) as e:

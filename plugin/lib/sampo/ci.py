@@ -12,9 +12,11 @@ from sampo import core as c
 
 def _gh(p, *argv):
     from sampo.cli import UsageError
+    from sampo import remotecap  # T-8900: gh shares the forge host's slots with git pushes and fetches to it
     try:
-        r = subprocess.run(["gh", *argv], cwd=p.root, capture_output=True, text=True, errors="replace", timeout=120,
-                           stdin=subprocess.DEVNULL)
+        with remotecap.slot(remotecap.gh_host(), wait=120):
+            r = subprocess.run(["gh", *argv], cwd=p.root, capture_output=True, text=True, errors="replace", timeout=120,
+                               stdin=subprocess.DEVNULL)
     except FileNotFoundError:
         raise UsageError("gh isn't installed (https://cli.github.com); fm reads runs and PRs through it")
     except subprocess.TimeoutExpired:
@@ -56,8 +58,9 @@ def _api(p, path, gh_error):
         raise gh_error
     req = urllib.request.Request(f"https://api.github.com/repos/{repo}/{path}",
                                  headers={"Accept": "application/vnd.github+json", "User-Agent": "foreman"})
+    from sampo import remotecap  # T-8900: the public API is github.com's host: one budget with gh and git
     try:
-        with urllib.request.urlopen(req, timeout=20) as r:
+        with remotecap.slot("github.com", wait=20), urllib.request.urlopen(req, timeout=20) as r:
             return json.load(r)
     except urllib.error.HTTPError as err:
         h = err.headers or {}

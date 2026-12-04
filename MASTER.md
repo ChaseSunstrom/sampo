@@ -181,6 +181,7 @@ One line per module, so two changes to different modules never touch the same li
 - `fmtargets` (T-5709, `sampo targets [--json]`, the shim for `sampo.targets`): the outcome targets in… [→ files-lib-8](docs/map/files-lib-8.md)
 - `fmkalevala_levels` (T-5013: the shim for `sampo.kalevala_levels`, one generic level type… [→ files-lib-2](docs/map/files-lib-2.md)
 - `fmkalevala_landed` (T-5025: `sampo/kalevala_landed.py`, what `kalevala select` records of a gen's GIANT task: each… [→ files-lib-2](docs/map/files-lib-2.md)
+- `fmremotecap` (T-8900: `sampo/remotecap.py`, a per-remote cap on network calls shared across processes, `SAMPO_REMOTE_CAP`… [→ files-lib-7](docs/map/files-lib-7.md)
 - `fmgrants` (T-2374: the install-grant queue [→ files-lib-7](docs/map/files-lib-7.md)
 - `fmgraph` (`sampo graph blast|pack|build`: one local sqlite graph of code… [→ files-lib-7](docs/map/files-lib-7.md)
 - `fmgatemap` (`sampo gatemap [FILES] [--json]`, T-3278, the shim for `sampo.gatemap`): `learn(p)` reads the ledger's… [→ files-lib-2](docs/map/files-lib-2.md)

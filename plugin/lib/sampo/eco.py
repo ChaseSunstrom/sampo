@@ -428,9 +428,11 @@ def _gh(p, args, timeout=120):
     failed."""
     from sampo.cli import UsageError
     what = "gh " + " ".join(args[:2])  # not a list: a path or word fragment, not a list
+    from sampo import remotecap  # T-8900: gh shares the forge host's slots with git pushes and fetches to it
     try:
-        r = subprocess.run(["gh", *args], cwd=p.root, capture_output=True, text=True, errors="replace",
-                           timeout=timeout, stdin=subprocess.DEVNULL)
+        with remotecap.slot(remotecap.gh_host(), wait=timeout):
+            r = subprocess.run(["gh", *args], cwd=p.root, capture_output=True, text=True, errors="replace",
+                               timeout=timeout, stdin=subprocess.DEVNULL)
     except FileNotFoundError:
         raise UsageError("gh isn't installed (https://cli.github.com); Sampo reads GitHub issues through it")
     except subprocess.TimeoutExpired:

@@ -502,8 +502,10 @@ def _git(root, *argv):
 def _gh(root, *argv):
     """gh's stdout for argv in root; raises when gh fails or runs past GH_TIMEOUT."""
     import subprocess
-    r = subprocess.run(["gh", *argv], cwd=root, capture_output=True, text=True, timeout=GH_TIMEOUT,
-                       stdin=subprocess.DEVNULL)
+    from sampo import remotecap  # T-8900: gh shares the forge host's slots with git pushes and fetches to it
+    with remotecap.slot(remotecap.gh_host(), wait=GH_TIMEOUT):
+        r = subprocess.run(["gh", *argv], cwd=root, capture_output=True, text=True, timeout=GH_TIMEOUT,
+                           stdin=subprocess.DEVNULL)
     if r.returncode:
         raise RuntimeError(f"gh exit {r.returncode}")
     return r.stdout
