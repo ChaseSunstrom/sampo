@@ -14250,6 +14250,47 @@ class LandChildrenReaped(unittest.TestCase):  # T-8705: a fire-and-forget child 
         self.assertNotIn(proc.pid, self._zombies(), "the exited child leaves no defunct child of this process")
 
 
+class ReturnShapeBeforeCommit(unittest.TestCase):  # T-5943, T-5996: a return runs the cheap scans on the tip, and a new module adds RenameAliases
+    def _scan(self, added, verdict):
+        runs = []
+
+        def shape(path, wall=None, classes=None, priority=False, keep=None):
+            runs.append(classes)
+            return verdict
+
+        listing = mock.Mock(returncode=0, stdout="".join(f"{f}\n" for f in added))
+        with mock.patch.object(slanes, "_git", return_value=listing), \
+                mock.patch.object(slanes, "_extract_archive", side_effect=lambda *a, **kw: None), \
+                mock.patch.object(train, "_shape_run", side_effect=shape):
+            why = slanes.return_scan("/wt", "T-9", "trunksha")
+        return why, runs
+
+    def test_a_tip_that_passes_the_cheap_scans_returns_clean(self):
+        why, runs = self._scan(["plugin/tests/test_x.py"], ("green", ""))
+        self.assertEqual(why, "")
+        self.assertEqual(set(runs[0].split()), set(slanes._RETURN_SHAPE))
+        self.assertTrue({"test_docs", "test_left_out", "test_run.EnvClassified"} <= set(runs[0].split()))
+
+    def test_a_red_scan_on_the_tip_refuses_the_return_and_names_the_class(self):
+        why, _ = self._scan(["plugin/tests/test_x.py"], ("red", "test_run.EnvClassified"))
+        self.assertIn("test_run.EnvClassified", why)
+        self.assertIn("T-9", why)
+
+    def test_a_lane_that_adds_a_lib_module_also_runs_rename_aliases_at_return(self):
+        why, runs = self._scan(["plugin/lib/sampo/new_thing.py"], ("green", ""))
+        self.assertIn("test_rename_aliases.RenameAliases", runs[0].split())
+
+
+class NewModuleShape(unittest.TestCase):  # T-5943: RenameAliases joins the return scans only for a module the lane adds
+    def test_a_new_lib_or_hook_file_adds_rename_aliases(self):
+        for f in ("plugin/lib/sampo/new_thing.py", "plugin/hooks/new_hook.py"):
+            self.assertIn("test_rename_aliases.RenameAliases", slanes.return_scan_classes([f]), f)
+
+    def test_a_test_file_or_a_changed_lib_file_does_not(self):
+        self.assertNotIn("test_rename_aliases.RenameAliases", slanes.return_scan_classes(["plugin/tests/test_x.py"]))
+        self.assertEqual(slanes.return_scan_classes([]), list(slanes._RETURN_SHAPE))
+
+
 class MergedInHeadOwner(unittest.TestCase):  # T-10594: a subject that starts with a task id is that task's work alone
     def setUp(self):
         self.root = tempfile.mkdtemp()

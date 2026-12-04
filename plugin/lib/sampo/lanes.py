@@ -9341,6 +9341,10 @@ def local_run(p, b):
         # must be the very state the first check judged, green verify or red (a red one's leftovers would ride the WIP commit)
         bounds, _ = localruns.check_bounds(c.find_brief(p, b.id), lane, base, seen=seen)
     outcome, owhy = localruns.outcome_of(rc, made, verified, stop_text, bounds)
+    if outcome == "landed":  # T-5996: the return's own scans on the tip; a red one refuses the return, so the land never meets it
+        scan = return_scan(lane, b.id, base)
+        if scan:
+            outcome, owhy = "refused", scan
     try:
         localruns.record_attempt(p, b.id, localruns.class_of(c.find_brief(p, b.id)), outcome, owhy or why)
     except OSError:  # a record that can't be written never costs the lane its hand-over
@@ -9526,6 +9530,40 @@ def _return_shape(wt, branch, trunk, tid, keep=None):
     kept = f"; its output: {keep}" if keep and os.path.isfile(keep) else ""
     return (f"{tid}: its merge with trunk breaks the repo-shape check ({', '.join(red)}): fix it on the lane (merge "
             f"trunk in, then precheck again){kept}")
+
+
+def return_scan_classes(added):
+    """T-5943: the classes a builder's return runs on its tip: the cheap repo-shape scans (_RETURN_SHAPE), and
+    test_rename_aliases.RenameAliases too when the lane adds a module under plugin/lib or plugin/hooks (`added`: the
+    files it adds since its base)."""
+    new = any(f.endswith(".py") and f.startswith(("plugin/lib/", "plugin/hooks/")) for f in added)
+    return list(_RETURN_SHAPE) + (["test_rename_aliases.RenameAliases"] if new else [])
+
+
+def return_scan(wt, tid, base, keep=None):
+    """T-5943, T-5996: '' when the lane's tip passes return_scan_classes, else the refusal naming the red classes. The
+    tip is archived into a scratch folder and run there, so the lane's own tree is never touched; a cut archive is no
+    verdict (''), and the land's gate runs the same classes."""
+    from sampo import train
+    if not wt or not base:
+        return ""
+    added = [f for f in _git(wt, "diff", "--name-only", "--no-renames", "--diff-filter=A", base, "HEAD").stdout.splitlines() if f]
+    classes = " ".join(return_scan_classes(added))
+    git_env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    tmp = tempfile.mkdtemp(prefix="fm-return-tip-")
+    try:
+        try:
+            _extract_archive(wt, "HEAD", tmp, env=git_env)
+        except (OSError, ValueError, tarfile.TarError):  # ValueError: past the archive cap (T-6329)
+            return ""
+        verdict, names = train._shape_run(tmp, _RETURN_SHAPE_WALL_S, classes, keep=keep)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    if verdict != "red":
+        return ""
+    kept = f"; its output: {keep}" if keep and os.path.isfile(keep) else ""
+    return (f"{tid}: its tip breaks the repo-shape scans a return runs ({names}): fix it on the lane, then return "
+            f"again{kept}")
 
 
 def _lane_tree(wt, branch):

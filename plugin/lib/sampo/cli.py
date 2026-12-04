@@ -4848,9 +4848,10 @@ def task_wait(p, args):
     claimed by renaming its marker, so two waits never both report it, nor one read what the other is clearing."""
     need_brief(p, args.id)
     d = _bg_dir(p, args.id)
-    end = time.monotonic() + max(args.timeout, 0)
-    metas, stamp = {}, None  # T-5554: the runs as last listed, the folder's mtime then (None: list again)
-    while True:
+    metas, stamp, pending = {}, None, []  # T-5554: the runs as last listed, the folder's mtime then (None: list again)
+
+    def settle():  # T-5788: one poll through core.poll_until: True when none of this task's runs is still pending
+        nonlocal metas, stamp, pending
         try:
             mt = os.stat(d).st_mtime_ns  # a stat per poll; the folder is listed only when it changed or is due
         except OSError:
@@ -4869,9 +4870,8 @@ def task_wait(p, args):
             stamp = mt if mt is not None and mt < read_at - RACY_NS else None
         pending = [b for b, m in metas.items() if not os.path.exists(b + ".exit")
                    and m.get("start") is not None and _bg_start(m.get("pid", 0)) == m["start"]]
-        if not pending or time.monotonic() >= end:
-            break
-        time.sleep(0.5)
+        return not pending
+    c.poll_until(settle, max(args.timeout, 0), 0.5, check_first=True)
     done, lines, failed = [], [], False
     for b, m in metas.items():
         where = f"step {m['step']}" if m.get("step") is not None else f"ac {m['ac']}" if m.get("ac") is not None else "run"

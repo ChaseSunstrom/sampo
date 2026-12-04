@@ -1,6 +1,10 @@
 """T-5591: one call shows the load, the disk, the builders, the long verbs' jobs and their log tails; sampo pulse --wait N
 returns when the board changes or a job ends, and by N seconds otherwise. A long verb (land, train, lane verify, lane
 precheck, the full check, task finish) registers itself in the jobs registry while it runs and ends with its exit code."""
+import argparse
+import contextlib
+import io
+import json
 import os
 import time
 import unittest
@@ -281,6 +285,29 @@ class Pulse(ForemanTestCase):
         self.assertIsNone(hooks._overdue_push(self.p, d, True), "said once for this train")
         self.assertIsNotNone(hooks._overdue_push(self.p, {}, True), "a Stop with no record of it says it")
         self.assertIsNone(hooks._overdue_push(self.p, {}, False), "not recorded as said: said at a Stop that can")
+
+
+class WaitShared(ForemanTestCase):  # T-5788: pulse --wait and sampo task wait poll through one shared helper
+    def setUp(self):
+        super().setUp()
+        self.fm("init")
+        self.p = c.find_project(self.repo)
+
+    def test_pulse_wait_and_task_wait_both_poll_through_c_poll_until(self):
+        tid = json.loads(self.fm("task", "new", "Slow", "--type", "FIX", "--tier", "S", "--ac", "it holds :: true",
+                                 "--step", "do it", "--json").stdout)["id"]
+        real, polls = c.poll_until, []
+
+        def spy(*a, **kw):
+            polls.append(a)
+            return real(*a, **kw)
+        clock = Clock()
+        with mock.patch.object(c, "poll_until", side_effect=spy), contextlib.redirect_stdout(io.StringIO()):
+            pulse.wait(self.p, 5, sleep=clock.sleep, clock=clock.now)
+            after_pulse = len(polls)
+            cli.task_wait(self.p, argparse.Namespace(id=tid, timeout=0))
+        self.assertGreater(after_pulse, 0, "pulse --wait polls through the helper")
+        self.assertGreater(len(polls), after_pulse, "sampo task wait polls through the same helper")
 
 
 if __name__ == "__main__":

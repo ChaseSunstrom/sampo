@@ -12,6 +12,7 @@
 ### Everything else
 - Builder worktrees under the main checkout take a git merge and stay hidden from git status; a lane resume refuses before it stops the builder when a gate would refuse it (T-6653).
 - Unknown verbs and flags name their home (task --priority, bus --all, lane --status, concerns list); finished lanes read the parsed builder return; a review in progress holds its lane; a security lane needs an adversary audit before it lands (T-6807).
+- Sampo: pulse --wait and task wait share one poll helper; a pre-round map-room note; a class blamed on another lane in the next round stops the train; a landed local return runs the repo-shape scans on its tip (T-6808).
 - Fix rounds no longer commit the sync mirror (.sampo/): a lane that carries mirror files is held by name, and the pilot restores them to the merge base; the guard is unchanged (T-8559).
 - Focus drops are logged in the ledger whichever writer moved them; merge trains re-probe a red-alone lane stacked on the green ones ahead; a cached finished-lane answer is dropped when its tip moved; a changes_asked lane is held at a reviewed tip; a security-sensitive close asks the adversary lens once (T-6659).
 - Sampo's own caches under __pycache__ (regex-*.marshal and <name>.<tag>.json) count as rebuildable, not work, so a lane holding only them gets its headless resolver and recovery again; a notes file beside them still keeps the lane (T-8710).

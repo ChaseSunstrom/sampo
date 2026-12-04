@@ -1299,6 +1299,15 @@ class InsertionUnionLib(AffectedBase):
         self.parked(r, b)
         self.assertIn("return 1", self.read(self.LIB))
 
+    def test_a_test_file_hunk_that_changed_base_lines_still_parks(self):  # T-5895: only a pure insertion is unioned
+        other = "plugin/tests/test_other.py"
+        self.based(other, "X = 1\n")
+        a = self.lane(1, other, "X = 2\n")
+        b = self.lane(2, other, "X = 3\n")
+        r = self.train(a, b, check=False)
+        self.parked(r, b, other)
+        self.assertIn("X = 2", self.read(other))
+
     def test_a_union_that_does_not_compile_still_parks(self):
         """Each side compiles alone; `x = 1` then `global x` in one body is a SyntaxError no per-block parse sees."""
         self.based(self.LIB, "def f():\n    pass\n")
@@ -4051,6 +4060,58 @@ class BuiltOnBlockedBaseIsNamed(unittest.TestCase):  # T-7324: a finished lane h
         lane = FakeBrief("T-6309", "active", {"stacked_on": "T-5731"})
         base = FakeBrief("T-5731", "blocked", {}, log=BLOCK_LINE)
         self.assertEqual(slanes.blocked_base_holds([lane, base], []), [])
+
+
+class SharedBudget(unittest.TestCase):  # T-5542: lanes that grow one map file past its room are named before round one
+    def test_two_lanes_that_fit_the_room_together_both_stay(self):
+        room = {"MASTER.md": 100}
+        self.assertEqual(train.budget_left_out(room, [("T-1", {"MASTER.md": 60}), ("T-2", {"MASTER.md": 40})]), [])
+
+    def test_the_lane_that_takes_the_room_past_the_cap_is_left_out_and_named(self):
+        got = train.budget_left_out({"MASTER.md": 100}, [("T-1", {"MASTER.md": 60}), ("T-2", {"MASTER.md": 50})])
+        self.assertEqual([i for i, _ in got], ["T-2"])
+        self.assertIn("MASTER.md", got[0][1])
+        self.assertIn("110", got[0][1], "the bytes it would take name the overrun")
+
+    def test_a_lane_left_out_takes_no_room_from_the_lanes_after_it(self):
+        got = train.budget_left_out({"MASTER.md": 100}, [("T-1", {"MASTER.md": 150}), ("T-2", {"MASTER.md": 90})])
+        self.assertEqual([i for i, _ in got], ["T-1"])
+
+    def test_a_file_with_no_room_figure_or_no_growth_is_never_refused(self):
+        self.assertEqual(train.budget_left_out({}, [("T-1", {"MASTER.md": 999})]), [])
+        self.assertEqual(train.budget_left_out({"MASTER.md": 1}, [("T-1", {"MASTER.md": 0})]), [])
+
+    def test_a_lane_over_the_room_is_taken_out_of_the_candidates_and_never_merges(self):  # T-6808: named AND left out
+        b1, b2 = type("B", (), {"id": "T-1"})(), type("B", (), {"id": "T-2"})()
+        cands = [(b1, "t1"), (b2, "t2")]
+        over = train.budget_left_out({"MASTER.md": 100}, [("T-1", {"MASTER.md": 60}), ("T-2", {"MASTER.md": 50})])
+        kept, left = train.room_left_out(cands, over)
+        self.assertEqual([b.id for b, _ in kept], ["T-1"])
+        self.assertEqual([i for i, _ in left], ["T-2"])
+        self.assertIn("MASTER.md", left[0][1])
+
+
+class SameClassBlame(unittest.TestCase):  # T-5542: a class blamed on a different lane in the next round stops the train
+    def test_the_same_class_blamed_on_one_lane_each_round_is_no_move(self):
+        seen = {}
+        train.blame_moved(seen, {"T-1": ("its diff touches", "test_map.Map")})
+        train.blame_moved(seen, {"T-1": ("its diff touches", "test_map.Map")})
+        self.assertEqual(seen, {"test_map.Map": "T-1"})
+
+    def test_a_class_blamed_on_another_lane_in_the_next_round_stops_and_names_it(self):
+        seen = {}
+        train.blame_moved(seen, {"T-1": ("r", "test_docs.MapShards")})
+        with self.assertRaises(c.PolicyError) as got:
+            train.blame_moved(seen, {"T-2": ("r", "test_docs.MapShards")})
+        self.assertIn("test_docs.MapShards", str(got.exception))
+        self.assertIn("T-1", str(got.exception))
+        self.assertIn("T-2", str(got.exception))
+
+    def test_blame_with_no_class_name_is_never_a_move(self):
+        seen = {}
+        train.blame_moved(seen, {"T-1": ("r", "")})
+        train.blame_moved(seen, {"T-2": ("r", "")})
+        self.assertEqual(seen, {})
 
 
 class LeaseAtAdmission(unittest.TestCase):

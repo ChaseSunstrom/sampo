@@ -634,6 +634,71 @@ def _rule(n, k, text, files, tests):
 _WEAK = "its diff touches"  # T-4289: rule (b)'s wording: a map link, no proof; a base red in the same class is checked first
 
 
+def budget_left_out(room, lanes):
+    """T-5542: [(lane, why)] for the lanes that take a map file past its room, in train order. `room` {file: bytes left
+    under its cap on the base}; `lanes` [(lane, {file: bytes it adds})]. A lane left out adds nothing for the lanes after
+    it; a file with no room figure is no budget (the cap itself is the gate's check)."""
+    used, out = {}, []
+    for lane, grow in lanes:
+        over = [(f, used.get(f, 0) + n) for f, n in sorted(grow.items())
+                if n > 0 and f in room and used.get(f, 0) + n > room[f]]
+        if over:
+            f, want = over[0]
+            out.append((lane, f"its map growth takes {f} to {want} bytes, past the {room[f]} bytes left under its cap "
+                               f"once the lanes before it land: split the file (a docs/map shard) or shorten its entries"))
+            continue
+        for f, n in grow.items():
+            used[f] = used.get(f, 0) + n
+    return out
+
+
+def room_left_out(cands, over):
+    """T-6808: (cands kept, [(lane, why)] left out) for budget_left_out's `over`: a lane over the room never merges."""
+    gone = dict(over)
+    return [(b, t) for b, t in cands if b.id not in gone], [(i, f"map room: {why}") for i, why in over]
+
+
+def _map_budget(p, main, base, cands):
+    """T-5542: budget_left_out over the candidate lanes' growth of MASTER.md and its docs/map shards (each lane's tip
+    against the base the train builds on), before round one: [(lane, why)]."""
+    rels = sorted({os.path.relpath(f, p.root).replace(os.sep, "/")
+                   for f in [os.path.join(p.root, "MASTER.md")] + list(c.map_shards(p.root))})
+
+    def sizes(rev):
+        got = {}
+        for line in _git(main, "ls-tree", "-l", rev, "--", *rels).stdout.splitlines():
+            head, _, path = line.partition("\t")
+            size = head.split()[-1] if head.split() else ""
+            if size.isdigit():
+                got[path] = int(size)
+        return got
+    at_base = sizes(base)
+    room = {f: c.MAP_FILE_BYTES - n for f, n in at_base.items()}
+    lanes = []
+    for b, tip in cands:
+        now = sizes(tip)
+        lanes.append((b.id, {f: now.get(f, 0) - n for f, n in at_base.items() if now.get(f, 0) > n}))
+    return budget_left_out(room, lanes)
+
+
+def blame_moved(seen, blamed):
+    """T-5542: `seen` {red class: the lane blamed for it in an earlier round}; `blamed` {lane: (rule, class)} of this
+    round. A class blamed on a different lane than before is a shared budget or an interaction, not one culprit that a
+    later round would name: the train stops and names it. A class with no name is never a move. This round's blames
+    are recorded in `seen`."""
+    now = {}
+    for lane, (_, k) in blamed.items():
+        if k:
+            now.setdefault(k, lane)
+    for k, lane in now.items():
+        was = seen.get(k)
+        if was is not None and was != lane:
+            raise c.PolicyError(f"the same class {k} is blamed on {was} in one round and on {lane} in the next: a shared "
+                                f"budget or an interaction, not one lane, so the train stops and names it (nothing this "
+                                f"round lands); fix the shared budget, then land again")
+    seen.update(now)
+
+
 def _same(a, b):
     """T-4289: test names a and b are one class's (equal, or one inside the other: mod.Class, mod.Class.test)."""
     return a == b or a.startswith(b + ".") or b.startswith(a + ".")
@@ -3352,6 +3417,11 @@ def _run(p, main, ids, defer_verify=False, judged=None, stack=None):
         notes += seen
         left.append((b.id, why)) if why else cands.append((b, tip))
     t1 = time.monotonic()
+    # T-5542, T-6808: a lane whose map growth overruns the room before round one is left out (it never merges), and
+    # the lanes after it take no room from it; the merge's own cap check (_over_cap, T-4980, T-5381) still guards the rest
+    if cands:
+        cands, over_room = room_left_out(cands, _map_budget(p, main, base, cands))
+        left += over_room
     if not cands:
         raise _none("nothing to merge: ", left)
     from sampo import mapmerge
@@ -3965,6 +4035,7 @@ def _run(p, main, ids, defer_verify=False, judged=None, stack=None):
         cutoffs = 0  # T-4889: suite gates cut at their deadline with nothing failed, each run once more
         unrun = set()  # T-5365: the left-out lanes' reach stems: no confirm reruns them, the landed tree claims none green
         unknown_reach = False  # T-5365: a left-out lane's reach could not be listed
+        moves = {}  # T-5542: red class -> the lane blamed for it in the last round that named it
         while not ok or pending:  # T-3602: blame from the red run itself; bisect only what it can't pin on one lane
             if ok:
                 passed.clear()
@@ -4104,6 +4175,7 @@ def _run(p, main, ids, defer_verify=False, judged=None, stack=None):
                     only = "only " + c.joinmore(own, 4) if own else "the whole red gate"
                     blamed.setdefault(ids[at - 1], (f"bisection, {spent} probe(s) of {only}", ""))
                     mine.setdefault(ids[at - 1], own)
+            blame_moved(moves, blamed)  # T-5542: a class blamed on another lane next round stops the train
             texts = _texts(red["out"], red.get("failing") or [])
             for i in (i for i in ids if i in blamed):
                 rule, k = blamed[i]

@@ -3639,6 +3639,22 @@ def _wait_echoed(pr, timeout, watch, every, echo):
     return "".join(lines)
 
 
+def poll_until(done, secs, poll, sleep=time.sleep, clock=time.monotonic, check_first=False):
+    """T-5788: the one wait loop of `sampo pulse --wait` and `sampo task wait`: done() is asked every `poll` seconds (not
+    past `secs`) until it returns true, or first, before any sleep, with check_first. True when done() did; False when
+    the time ran out. The caller owns what done() checks and what its bounds are; sleep and clock are injectable."""
+    end = clock() + max(0.0, float(secs))
+    if check_first and done():
+        return True
+    while True:
+        left = end - clock()
+        if left <= 0:
+            return False
+        sleep(min(poll, left))
+        if done():
+            return True
+
+
 def _wait_out(pr, timeout, watch, every):
     """pr's output once it ends (communicate's); with `watch`, watch() runs every `every` seconds meanwhile, and a
     raise from it ends the wait (T-4540: a train stops its gate when trunk moved). TimeoutExpired past `timeout`."""

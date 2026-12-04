@@ -115,15 +115,19 @@ def wait(p, secs, sleep=time.sleep, clock=time.time, poll=POLL_S):
     parts, read = board_parts(p), clock()
     first = pulse(p, parts=parts)
     base, started = digest(first), {r["id"]: r for r in first["jobs"] if r["state"] == "running"}
-    snap, returned = first, "capped"
-    while secs - (clock() - start) > 0:
-        sleep(min(poll, secs - (clock() - start)))
+    box = {"snap": first, "returned": "capped"}
+
+    def changed():  # T-5788: one poll through core.poll_until; the board is re-read every BOARD_S only
+        nonlocal parts, read
         if clock() - read >= BOARD_S:
             parts, read = board_parts(p), clock()
-        snap = pulse(p, parts=parts)
-        if digest(snap) != base:
-            returned = "changed"
-            break
+        box["snap"] = pulse(p, parts=parts)
+        if digest(box["snap"]) != base:
+            box["returned"] = "changed"
+            return True
+        return False
+    c.poll_until(changed, secs - (clock() - start), poll, sleep=sleep, clock=clock)
+    snap, returned = box["snap"], box["returned"]
     now_running, rows = {r["id"] for r in snap["jobs"] if r["state"] == "running"}, {r["id"]: r for r in snap["jobs"]}
     ended = []
     for jid, was in started.items():  # the id diff: a row that vanished (pruned, removed) still shows as ended
