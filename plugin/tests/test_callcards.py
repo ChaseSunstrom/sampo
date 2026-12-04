@@ -2018,7 +2018,8 @@ class Suggest(Base):
         return {"type": "object", "required": ["path"],
                 "properties": {"path": {"type": "string", "format": "path", "pattern": rx}}}
 
-    def repo_of(self, name, files):
+    def repo_of(self, name, files, tracked=True):
+        # tracked: the files are staged (git ls-files --cached sees them); False leaves them untracked
         root = os.path.join(self.tmp, name)
         for rel, text in files.items():
             p = os.path.join(root, rel)
@@ -2027,6 +2028,8 @@ class Suggest(Base):
                 f.write(text)
         os.makedirs(root, exist_ok=True)
         subprocess.run(["git", "init", "-q", root], check=True)
+        if tracked and files:
+            subprocess.run(["git", "-C", root, "add", "-A"], check=True)
         return root
 
     def here(self):
@@ -2087,6 +2090,44 @@ class Suggest(Base):
             p = self.fm("card", "suggest", bad, check=False, cwd=self.here())
             self.assertNotEqual(p.returncode, 0)
             self.assertIn("suggest", p.stdout + p.stderr)
+
+    def test_suggest_outside_worktree_refuses_with_not_a_git_worktree(self):  # T-7058: no walk of a plain folder
+        plain = os.path.join(self.tmp, "plain")
+        os.makedirs(plain)
+        with open(os.path.join(plain, "notes.md"), "w") as f:
+            f.write("# notes\n")
+        self.card("md-plain", inputs=self.path_schema(r".*\.md$"))
+        p = self.fm("card", "suggest", check=False, cwd=plain)
+        self.assertNotEqual(p.returncode, 0, p.stdout)
+        self.assertIn("not a git worktree", p.stdout + p.stderr)
+        self.assertNotIn("md-plain", p.stdout)
+
+    def test_suggest_json_ascii_cap_keeps_ten_cjk_purposes_under_two_kilobytes(self):  # T-7229
+        # three .md files make the ten CJK cards count 3 and their names (a0..a9) sort ahead of the shipped cards, so all
+        # ten are in the shortlist and the test reads them, not a seed card that happens to fill a slot
+        root = self.repo_of("cjkrepo", {"a.md": "# x\n", "b.md": "# y\n", "c.md": "# z\n"})
+        purpose = "文" * 60  # sixty non-ASCII characters: 180 UTF-8 bytes each, 360 once json escapes them as \uXXXX
+        for i in range(10):
+            self.card(f"a{i}-cjk", inputs=self.path_schema(r".*\.md$"), purpose=purpose)
+        raw = self.fm("card", "suggest", "--json", cwd=root).stdout
+        self.assertLess(len(raw.encode("utf-8")), 2048, raw[:200])
+        self.assertIn("文", raw, "non-ASCII is written as itself, not escaped")
+        cards = [x for x in json.loads(raw)["cards"] if x["name"].endswith("-cjk")]
+        self.assertEqual(len(cards), 10, cards)
+        self.assertTrue(all(x["purpose"].startswith("文") for x in cards), cards)
+
+    def test_suggest_tracked_only_lists_tracked_files_and_check_inputs_keeps_untracked(self):  # T-7230
+        # three .py files stay untracked (not ignored) and two .md files are tracked: on base the untracked card leads the
+        # list (count 3); a family cap or the seed cards' ten lines can't hide it, so the test reads the rule itself
+        root = self.repo_of("trackrepo", {"a.md": "# x\n", "c.md": "# y\n", "b.py": "x = 1\n", "d.py": "x = 2\n",
+                                          "e.py": "x = 3\n"}, tracked=False)
+        subprocess.run(["git", "-C", root, "add", "a.md", "c.md"], check=True)
+        self.card("md-tracked", inputs=self.path_schema(r".*\.md$"))
+        self.card("zz-untracked", inputs=self.path_schema(r".*\.py$"))
+        out = self.fm("card", "suggest", cwd=root).stdout.splitlines()
+        self.assertTrue(any(re.match(r"\s*2 md-tracked:", line) for line in out), out)
+        self.assertFalse(any("zz-untracked" in line for line in out), out)
+        self.assertIn("b.py", callcards.repo_files(root), "check_inputs and the card run keep the untracked list")
 
 
 class Reach(Base):

@@ -683,17 +683,22 @@ def repo_files(root, budget_s=REPO_FILES_MAX_S):
     return _listing(root, budget_s)[0]
 
 
-def _listing(root, budget_s):
+def _listing(root, budget_s, tracked=False):
     """(files, complete): the worktree's files, git's tracked and unignored ones, else a walk past the usual heavy folders.
-    Git and the walk share one budget_s. complete is False when the budget or the walk's cap cut the list short."""
+    Git and the walk share one budget_s. complete is False when the budget or the walk's cap cut the list short.
+    tracked (T-7230, the card suggest verb): git's tracked files alone, no untracked ones; a git that fails or runs slow
+    gives ([], False), never the walk, which would list untracked files."""
     start = time.monotonic()
     try:
-        r = subprocess.run(["git", "-C", root, "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
+        r = subprocess.run(["git", "-C", root, "ls-files", "-z", "--cached"]
+                           + ([] if tracked else ["--others", "--exclude-standard"]),
                            capture_output=True, timeout=0.6 * budget_s)  # T-5611 review: git never takes the whole budget
         if r.returncode == 0:
             return sorted({x for x in r.stdout.decode("utf-8", "surrogateescape").split("\0") if x}), True
     except (OSError, subprocess.TimeoutExpired):
         pass
+    if tracked:
+        return [], False
     # a slow git leaves the walk its share (40%), so the fallback is never empty but root-level files. The walk's
     # deadline counts from now, not from the call's start: a deadline already past would cut the walk at the root
     now = time.monotonic()
@@ -803,6 +808,25 @@ def _brief(card):
     flat = " ".join(text.split())
     # T-5611 review: this line reaches a session's context, so it stays data; a cut says so ("..." in the 60)
     return c.defang(flat if len(flat) <= 60 else flat[:57] + "...")
+
+
+SUGGEST_JSON_BYTES = 2047  # T-7229: the card suggest --json line stays under 2 KB in UTF-8 bytes
+
+
+def _suggest_json(r):
+    """T-7229: the --json line for [(count, card)], its non-ASCII written as itself (ensure_ascii=False) and held to
+    SUGGEST_JSON_BYTES in UTF-8. Over it, every purpose is cut to one shared length (never fewer cards), so the bound
+    holds with all of them."""
+    texts = [_brief(cd) for _, cd in r]
+    limit = 60
+    while True:
+        cards = [{"name": cd["name"], "count": k, "read": cd["read"],
+                  "purpose": t if len(t) <= limit else t[:max(limit - 3, 0)] + "..."}
+                 for (k, cd), t in zip(r, texts)]
+        out = json.dumps({"cards": cards}, ensure_ascii=False)
+        if len(out.encode("utf-8")) <= SUGGEST_JSON_BYTES or limit <= 3:
+            return out
+        limit -= 1
 
 
 CARDS_LINE = 300  # T-5611: the Cards: line a session's or a subagent's start carries, in characters
@@ -2731,6 +2755,17 @@ def _root(args):
     return os.getcwd()
 
 
+def _in_worktree(root):
+    """T-7058: whether root is inside a git worktree, by git's own answer. A git that fails or runs past its time is no:
+    suggest then refuses, so a plain folder is never walked whole (its 100k cap is per folder and it loses .gitignore)."""
+    try:
+        r = subprocess.run(["git", "-C", root, "rev-parse", "--is-inside-work-tree"], capture_output=True, text=True,
+                           timeout=10)
+        return r.returncode == 0 and r.stdout.strip() == "true"
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
 def cmd_card(args):
     from sampo import cli
     act, js = args.action or "list", getattr(args, "json", False)
@@ -2783,11 +2818,12 @@ def cmd_card(args):
         n = min(int(args.name), SUGGEST_N) if args.name is not None else SUGGEST_N
         if n < 1:
             raise cli.UsageError(f"sampo card suggest [N]: N is a count from 1 to {SUGGEST_N}")
-        r = suggest(root, n=n)
+        if not _in_worktree(root):  # T-7058: the shortlist is git's list of this worktree's files, never a walk of a plain folder
+            raise cli.UsageError(f"sampo card suggest: {root} is not a git worktree; run it inside the repo")
+        r = suggest(root, n=n, listing=_listing(root, REPO_FILES_MAX_S, tracked=True)[0])  # T-7230: tracked files only
         record_offers([cd["name"] for _, cd in r], "suggest")  # T-5614: offered
         if js:
-            print(json.dumps({"cards": [{"name": cd["name"], "count": k, "read": cd["read"], "purpose": _brief(cd)}
-                                        for k, cd in r]}))
+            print(_suggest_json(r))
             return 0
         for k, cd in r:
             print(f"{k} {cd['name']}: {_brief(cd)}")

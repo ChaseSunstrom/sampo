@@ -5,6 +5,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import unittest
 from unittest import mock
 
@@ -500,6 +501,136 @@ class LandlockOptional(unittest.TestCase):
             paths, note = smith.worker_confinement("/tmp")
         self.assertIsNone(paths)
         self.assertIn("FOREMAN_CONFINE=0", note)
+
+
+REPO = os.path.dirname(os.path.dirname(HERE))  # this worktree's root: plugin/tests sits two levels under it
+SCRATCH = os.path.join(tempfile.gettempdir(), "claude-0", "-proj", "session", "scratchpad")  # the harness scratchpad's shape, built at run time
+
+
+class BatchGuard(unittest.TestCase):
+    """T-7328, T-7695, T-7989, T-8036, T-8182: the state and commit readers the guard runs on every Bash call. Each case is a
+    command a builder runs (the runner, a background test run into the scratchpad, env -C into a lane, a Python launcher,
+    a verb word the shell fills in); each names the reader it pins."""
+
+    def setUp(self):
+        # the harness puts its key shim on PYTHONPATH (helpers.py), and the guard reads an inherited PYTHON* setting as a
+        # moved runner (T-1204's rule): a shell with none, which is the case T-7695 names, is the one judged here
+        env = mock.patch.dict(os.environ)
+        env.start()
+        self.addCleanup(env.stop)
+        for k in ("PYTHONINSPECT", *fmguard._PY_PATH_VARS):
+            os.environ.pop(k, None)
+
+    def ctx(self, cwd):
+        from sampo import replay
+        return replay._ctx(cwd)
+
+    def test_sweep_flag_verb_words_a_shell_filled_verb_is_self_authorize(self):  # T-7328
+        ctx = self.ctx(REPO)
+        for verb in ("task", "capture", "ship", "goal"):
+            flag = fmguard.FM_CMD_FLAGS[verb][0]
+            for word in (verb[:-1] + "*", "$" + verb.upper()):
+                cmd = f"sampo {word} x {flag} 'rm -rf ~'"
+                with self.subTest(cmd=cmd):
+                    b = fmguard.check("Bash", {"command": cmd}, ctx)
+                    self.assertEqual(getattr(b, "category", None), "self-authorize", cmd)
+
+    def test_quoted_option_after_a_shell_filled_verb_is_self_authorize(self):  # T-7328 steer: the shell removes the quotes
+        ctx = self.ctx(REPO)
+        for word in ("tas*", "$TASK"):
+            for opt in ('"--bench"', "'--bench'", "--b\\ench", '--bench="rm -rf ~"'):
+                cmd = f"sampo {word} x {opt} 'rm -rf ~'"
+                with self.subTest(cmd=cmd):
+                    b = fmguard.check("Bash", {"command": cmd}, ctx)
+                    self.assertEqual(getattr(b, "category", None), "self-authorize", cmd)
+
+    def test_quoted_option_on_a_plain_verb_is_not_changed(self):  # T-7328 steer: no shell-filled word, no change
+        ctx = self.ctx(REPO)
+        for quoted in ('"--bench"', "'--bench'"):
+            with self.subTest(quoted=quoted):
+                plain = fmguard.check("Bash", {"command": "sampo task x --bench 'rm -rf ~'"}, ctx)
+                got = fmguard.check("Bash", {"command": f"sampo task x {quoted} 'rm -rf ~'"}, ctx)
+                self.assertEqual(getattr(got, "category", None), getattr(plain, "category", None), quoted)
+                self.assertNotEqual(getattr(got, "category", None), "self-authorize", quoted)
+
+    def test_a_word_filled_in_later_after_a_filled_verb_is_self_authorize(self):  # T-7328 steer, second review
+        # the shell may fill a later word into an option (a $(…), a backtick, ${X}, a glob): known only at run time
+        ctx = self.ctx(REPO)
+        for verb in ("tas*", "$TASK"):
+            for filled in ("$(echo --bench)", "`echo --bench`", "${X}", "--be*"):
+                cmd = f"sampo {verb} x {filled} 'rm -rf ~'"
+                with self.subTest(cmd=cmd):
+                    b = fmguard.check("Bash", {"command": cmd}, ctx)
+                    self.assertEqual(getattr(b, "category", None), "self-authorize", cmd)
+
+    def test_a_command_substitution_option_after_a_plain_verb_is_self_authorize(self):  # T-7328 steer, second review
+        ctx = self.ctx(REPO)
+        for cmd in ('sampo task x $(echo --bench) "rm -rf ~"', 'sampo task x "$(echo --bench)" "rm -rf ~"'):
+            with self.subTest(cmd=cmd):
+                b = fmguard.check("Bash", {"command": cmd}, ctx)
+                self.assertEqual(getattr(b, "category", None), "self-authorize", cmd)
+
+    def test_an_unquoted_value_after_a_plain_verb_keeps_its_category(self):  # T-7328 steer, second review
+        ctx = self.ctx(REPO)
+        literal = fmguard.check("Bash", {"command": "sampo task x v 'rm -rf ~'"}, ctx)
+        value = fmguard.check("Bash", {"command": "sampo task x $VAR 'rm -rf ~'"}, ctx)
+        self.assertEqual(getattr(value, "category", None), getattr(literal, "category", None))
+        self.assertNotEqual(getattr(value, "category", None), "self-authorize")
+
+    def test_runner_command_no_tmpdir_passes_the_state_guard(self):  # T-7695
+        from sampo import hooks
+        for cmd in ("python3 plugin/tests/run.py test_run_cache", "python3 plugin/tests/run.py test_guard_hardening -k Batch"):
+            with self.subTest(cmd=cmd):
+                self.assertEqual(fmguard.state_env_run(cmd, cwd=REPO), [], cmd)
+                self.assertIsNone(hooks._state_env_ask({"tool_name": "Bash", "tool_input": {"command": cmd}, "cwd": REPO}),
+                                  cmd)
+
+    def test_scratchpad_redirect_not_tmpdir_assignment(self):  # T-7989
+        from sampo import hooks
+        for cmd in (f"python3 plugin/tests/run.py test_guard_hardening > {SCRATCH}/run.log 2>&1",
+                    f"python3 plugin/tests/run.py test_guard_hardening -k Batch > {SCRATCH}/run.log 2>&1 &"):
+            with self.subTest(cmd=cmd):
+                self.assertEqual(fmguard.state_env_run(cmd, cwd=REPO), [], cmd)
+                self.assertIsNone(hooks._state_env_ask({"tool_name": "Bash", "tool_input": {"command": cmd}, "cwd": REPO}),
+                                  cmd)
+        self.assertIn("TMPDIR", fmguard.state_env_run(f"TMPDIR={SCRATCH} python3 plugin/bin/sampo next", cwd=REPO),
+                      "a real TMPDIR= assignment that runs Sampo still asks")
+
+    def test_env_chdir_commit_target_is_the_lane_worktree(self):  # T-8036
+        main, lane = os.path.join(self.tmp_dir(), "main"), os.path.join(self.tmp_dir(), "lane")
+        os.makedirs(os.path.join(main, ".git"))
+        os.makedirs(lane)
+        with open(os.path.join(lane, ".git"), "w") as f:  # a linked worktree's .git is a file
+            f.write("gitdir: " + os.path.join(main, ".git", "worktrees", "lane") + "\n")
+        ctx = self.ctx(main)
+        ctx.train_hold = lambda: {"pid": 1, "root": os.path.realpath(main), "lanes": ["T-1"], "held": 1.0}
+        for cmd in (f"git -C {main} commit -m x", f"env -C {main} git commit -m x"):
+            with self.subTest(cmd=cmd):
+                self.assertEqual(getattr(fmguard.check("Bash", {"command": cmd}, ctx), "category", None), "confirm", cmd)
+        for cmd in (f"git -C {lane} commit -m x", f"env -C {lane} git commit -m x"):
+            with self.subTest(cmd=cmd):
+                self.assertIsNone(fmguard.check("Bash", {"command": cmd}, ctx), cmd)
+
+    def test_python_launcher_state_read(self):  # T-8182: a Python file is read as code, not walked as shell
+        from sampo import hooks
+        self.assertEqual(fmguard.state_env_run("./plugin/bin/sampo next", cwd=REPO), [], "a Python launcher names nothing")
+        self.assertIsNone(hooks._state_env_ask({"tool_name": "Bash", "tool_input": {"command": "./plugin/bin/sampo next"},
+                                                "cwd": REPO}), "the hook path asks nothing for the launcher")
+        self.assertIsNone(fmguard.check("Bash", {"command": "./plugin/bin/sampo next"}, self.ctx(REPO)))
+        folder = self.tmp_dir()
+        with open(os.path.join(folder, "setter.sh"), "w") as f:
+            f.write("#!/bin/sh\nFOREMAN_STATE=/x\nexport FOREMAN_STATE\nsampo status\n")
+        self.assertIn("FOREMAN_STATE", fmguard.state_env_run("./setter.sh", cwd=folder), "a sh script that sets it still names it")
+        with open(os.path.join(folder, "setter.py"), "w") as f:
+            f.write("#!/usr/bin/env python3\nimport os\nos.environ['FOREMAN_STATE'] = '/x'\n")
+        self.assertIn("FOREMAN_STATE", fmguard.state_env_run("./setter.py", cwd=folder), "Python code that sets it still names it")
+
+    def tmp_dir(self):
+        import tempfile
+        if not hasattr(self, "_tmp"):
+            self._tmp = tempfile.mkdtemp(prefix="batch-guard-")
+            self.addCleanup(shutil.rmtree, self._tmp, True)
+        return self._tmp
 
 
 if __name__ == "__main__":

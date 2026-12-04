@@ -114,6 +114,23 @@ FM_STORING = tuple(dict.fromkeys(("task", "intake", "check", "smoke", "notify", 
                                  + tuple(FM_CMD_FLAGS)))  # the verbs _fm_stored and
 # _fm_runs read a command from: a new one adds its verb here. With USER_ONLY_FM and FM_GATED they make _NET_VERBS, and a
 # test scans the sources for a verb literal missing from it
+_FM_OPT_WORDS = frozenset({"--user", "--cmd"} | {f for vs in FM_CMD_FLAGS.values() for f in vs})  # T-7328: an option word
+# that stores or runs a command (FM_CMD_FLAGS, --user --cmd), matched on the shell's words (quotes and escapes gone)
+_FM_FLAG_RE = re.compile(r"(?<![\w-])(?:" + "|".join(re.escape(f) for f in _FM_OPT_WORDS) + r")(?![\w-])")  # the raw text:
+# a $(…), a backtick or a ${…} can make an option word the words never show (T-7328: the second review)
+_FILL_RE = re.compile(r"[*?\[\]{}$`(]|[+@!]\(")  # a word the shell may fill in at run time (a glob, brace, $, extglob)
+
+
+def _open_verb(words):
+    """T-7328 (second review): a verb word the shell fills in (a glob, $, a brace) and a later word the shell may fill
+    into an option (a $, a backtick, a glob, a brace): the option is known only at run time, so the line is no grant.
+    `words` are the shell's words of the whole line; the verb is the first word after the fm name, past any flag."""
+    k = next((i for i, w in enumerate(words) if os.path.basename(w) in ("fm", "sampo")), None)
+    if k is None:  # the name is in a path or a string only (sampo/train.py): no fm command word, no verb
+        return False
+    tail = words[k + 1:]
+    v = next((i for i, w in enumerate(tail) if not w.startswith("-")), None)
+    return v is not None and bool(_FILL_RE.search(tail[v])) and any(re.search(r"[$`*?\[\]{}(]", w) for w in tail[v + 1:])
 
 
 def _pause_is_agents(ctx):
@@ -11556,6 +11573,7 @@ def check_bash(cmd, ctx, depth=0, tails=True, at=False):
         argv, via_xargs = _strip_wrappers(c.argv)
         xodd = via_xargs and any(_xargs_opts(c.argv[j + 1:])[1] for j, x in enumerate(c.argv[:len(c.argv) - len(argv)])
                                  if os.path.basename(x) == "xargs")  # T-1123
+        wrapdir = _wrapper_dir(c.argv[:len(c.argv) - len(argv)])  # T-8036: env -C DIR git commit runs git in DIR
         if not c.piped:
             chain = []
         name = os.path.basename(argv[0]) if argv else ""
@@ -12044,7 +12062,11 @@ def check_bash(cmd, ctx, depth=0, tails=True, at=False):
             for w in dict.fromkeys([cwd] + cwds):  # T-1923: in every folder the shell may be (cd $X: home, too)
                 found += [f for f in _check_rm(nm, [_with_vars(a, rm_vars) for a in args] if rm_vars else args,
                                                via_xargs, chain, w, ctx, xodd) if f not in found]
-            found += _check_git(nm, args, cwd, ctx)
+            gits = [cwd] if wrapdir is None else [_resolve(_expand(wrapdir, ctx), cwd)] if not (
+                _unliteral(wrapdir) or re.search(r"[*?\[]", wrapdir)) else list(dict.fromkeys([cwd] + cwds))  # T-8036: an
+            # unreadable folder (a variable, a glob) may be any folder the line names: each one is checked
+            for g in gits:
+                found += [f for f in _check_git(nm, args, g, ctx) if f not in found]
             if nm == "git":  # T-1482: what the hook saves, in each folder it may run in, through known names
                 wargs = [_with_vars(a, known) for a in args]
                 _DISCARDS.extend((d and w, x) for d in here_dirs for w, x in _git_discards(wargs, d or "/"))  # d None:
@@ -12060,11 +12082,20 @@ def check_bash(cmd, ctx, depth=0, tails=True, at=False):
         chain.append(Cmd(c.argv if val is None else c.argv[:len(c.argv) - len(argv)] + val.split() + args, c.redirs,
                          c.piped))
     masked = _mask_quotes(cmd)
-    if re.search(r"[*?\[\]{}$`(]|[+@!]\(", masked) and re.search(r"\b(?:fm|sampo)\b", masked) \
-            and re.search(r"\b(?:panel|board)\b|--user|--cmd", masked):
+    shell_words = [w for x in cmds for w in x.argv]  # the words as the shell passes them: a quoted option is still one
+    fm_named = re.search(r"\b(?:fm|sampo)\b", masked) or any(os.path.basename(w) in ("fm", "sampo") for w in shell_words)
+    # T-7328 steer: $ and ` expand inside double quotes too, so they are read raw (masked, they would hide one)
+    filled = (re.search(r"[*?\[\]{}(]|[+@!]\(", masked) or re.search(r"[$`]", cmd)) and fm_named
+    # T-7328 second review: the raw text too (a $(…), a backtick or a ${…} in double quotes hides an option from masked),
+    # and a shell-filled verb with a later word the shell may fill (it may become an option word at run time) is no grant
+    raw_opt = _FM_FLAG_RE.search(masked) or (re.search(r"\$\(|`|\$\{", cmd) and _FM_FLAG_RE.search(cmd))
+    if (fm_named and _open_verb(shell_words)) or (filled and (
+            re.search(r"\b(?:panel|board)\b|--user|--cmd", masked) or raw_opt
+            or any(w.split("=", 1)[0] in _FM_OPT_WORDS or w in ("panel", "board") for w in shell_words))):
         # T-5001 review: an unquoted word the shell fills in (a glob, brace, $, extglob) in a command that names fm and a
         # board panel (or --user/--cmd) may hide the stored --cmd the user alone types: the reader can't see which words
-        # are which (a glob can fill panel, board or the verb itself), so no grant lifts it
+        # are which (a glob can fill panel, board or the verb itself), so no grant lifts it. T-7328: the same holds for
+        # any verb's command option (FM_CMD_FLAGS: --bench, --signal, --done-when …): the glob may fill that verb
         return found + [("self-authorize", "an fm command with a word the shell fills in at run time and a board panel "
                                            "(or --user/--cmd) can store a command the Board runs unattended: the user "
                                            "types it")]
