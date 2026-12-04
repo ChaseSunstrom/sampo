@@ -1228,11 +1228,16 @@ def cmd_task(args):
             if getattr(args, "background", False):  # T-3536: a long run never holds a tool call past its limit
                 return _evidence_bg(p, args)
             t0 = time.monotonic()
-            code, output, timing = _repeat_runs(run_root, args.run, args.repeat,
-                                                c.load_scaled(args.timeout if args.timeout > 0 else None), run_argv0)
+            # T-5686: a pass the hook logged on these files and this world runs no second time
+            reused = _green_reuse(p, pre, run_root, args.run) if args.repeat == 1 and start_tree is None \
+                and run_file is None and not getattr(args, "expect_fail", False) else None
+            code, output, timing = (0, "", None) if reused else _repeat_runs(
+                run_root, args.run, args.repeat, c.load_scaled(args.timeout if args.timeout > 0 else None), run_argv0)
             took = round((time.monotonic() - t0) / max(args.repeat, 1), 1)  # T-3418: the slow-verify note reads it
             shown_cmd = run_label or args.run  # T-4139: a --run-file script is recorded by its path, the text is what ran
             cmd, result, shown = shown_cmd, c.run_result(code, output, shown_cmd), "\n".join(output.rstrip().splitlines()[-20:])
+            if reused:
+                result, shown = reused, ""
             if code and not getattr(args, "expect_fail", False):  # T-2370: fm ran it, so no hook is needed for the miss
                 try:
                     from sampo import hooks
@@ -4191,6 +4196,40 @@ def _ran_in(p, root, b=None):
             return f" · lane {lane} is gone: ran in {p.root}"
         return f" · lane {lane} not used (its branch is merged here or not checked out there): ran in {p.root}"
     return ""
+
+
+def _green_reuse(p, b, root, cmd):
+    """T-5686: the stored result of this command's pass on this tree and world, for this task, as the hook logged it
+    (ran_green), unless a related red run (ran_red) came after it on the same files and world. A green run of a wider
+    check covers a narrower request. None: run it. T-5686 review 5: not Brief.passed_here (T-2644), which reads the task's
+    own [ran] evidence lines for fm task finish; this reads the hook's ledger for runs typed outside fm, by superset."""
+    from sampo import hooks
+    if "\n" in cmd.strip() or hooks._runner(" ".join(cmd.split())) is None:
+        return None  # a second line or a chain is no one command's pass: its exit is another part's
+    want, piped = hooks._unpiped(" ".join(cmd.split()))
+    want = c.redact(want)  # the ledger keeps the whole command redacted as its key (T-5686): match on that, never a cut
+    if piped:
+        return None  # the fresh run of `cmd | tail` reads pipefail's exit, which no hook-seen run had: run it
+    tree, world, env = c.worktree_id(root), c.world(root)[0], c.env_id()
+    if not tree:
+        return None  # no git tree (no folder, or a git add that timed out): a None == None is no match
+    for e in reversed([e for e in c.ledger_tail(p, 300, kinds=["ran_green", "ran_red"]) if e.get("task") == b.id]):
+        d = e.get("data") or {}
+        if d.get("tree") != tree or d.get("world") != world:
+            continue
+        ran = str(d.get("key") or "")
+        if e.get("event") == "ran_red":  # any red on these files that overlaps the request, piped or not, withdraws reuse
+            if not ran or hooks._overlaps(ran, want):
+                return None  # a red run of this check (or a wider or narrower one) after the pass: run it again
+            continue
+        # a pass counts in its own environment (PATH, virtualenv: as the gate cache keys it) and while recent (CACHE_DAYS);
+        # a hook-seen env is the hook's: a shell that differs from it reruns, never a wrong reuse
+        if not ran or d.get("piped") or d.get("env") != env or (c.age_days(e.get("ts")) or CACHE_DAYS) >= CACHE_DAYS:
+            continue
+        if hooks._same_check(ran, want) >= 1:
+            return f"{d.get('result') or ''} · reused: the same command passed on this tree and world at " \
+                   f"{e.get('ts') or '?'}, not re-run"
+    return None
 
 
 def _repair_touches_red(start, now, output):

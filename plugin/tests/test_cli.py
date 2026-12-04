@@ -782,6 +782,127 @@ class TaskLifecycle(ForemanTestCase):
         self.assertEqual(self.fm("task", "evidence", "T-0001", "--step", "1", "pytest", check=False).returncode, 1,
                          "a typed result is still required without --run")
 
+    def _check_script(self):
+        # T-5686: a check that counts its runs in ran.txt, so a test can tell a run from a reuse
+        with open(os.path.join(self.repo, "check.py"), "w") as f:
+            f.write("open('ran.txt', 'a').write('x')\nprint('3 passed in 0.2s')\n")
+
+    def _ran(self):
+        path = os.path.join(self.repo, "ran.txt")
+        return len(open(path).read()) if os.path.exists(path) else 0
+
+    def test_evidence_reuses_a_green_run_at_the_same_tree(self):
+        # T-5686: the hook saw this command pass on these files and world: the evidence is that run, not a second one
+        self._check_script()
+        self.fm("task", "step", "T-0001", "add", "a")
+        self.fm("task", "ac", "T-0001", "add", "works")
+        self.fm("focus", "T-0001")
+        cmd = "python3 check.py test_x"
+        self.hook("PreToolUse", {"tool_name": "Bash", "tool_input": {"command": cmd}, "tool_use_id": "t1"})
+        self.hook("PostToolUse", {"tool_name": "Bash", "tool_input": {"command": cmd}, "tool_use_id": "t1",
+                                  "tool_response": {"stdout": "3 passed in 0.2s", "stderr": "", "interrupted": False}})
+        out = self.fm("task", "evidence", "T-0001", "--step", "1", "--run", cmd).stdout
+        self.assertIn("reused", out)
+        self.assertEqual(self._ran(), 0, "the command ran a second time")
+        self.assertIn("reused", self.brief().evidence()[-1])
+        self.assertIn("3 passed", self.brief().evidence()[-1])
+
+    def test_evidence_reruns_after_an_edit_or_a_narrower_run(self):
+        # T-5686: a green run never stands for a wider request, for a tree it wasn't seen on, or after a red one there
+        self._check_script()
+        self.fm("task", "step", "T-0001", "add", "a")
+        self.fm("task", "ac", "T-0001", "add", "works")
+        self.fm("focus", "T-0001")
+        cmd, wide = "python3 check.py test_x", "python3 check.py test_x test_y"
+        green = {"stdout": "3 passed in 0.2s", "stderr": "", "interrupted": False}
+        self.hook("PreToolUse", {"tool_name": "Bash", "tool_input": {"command": cmd}, "tool_use_id": "t1"})
+        self.hook("PostToolUse", {"tool_name": "Bash", "tool_input": {"command": cmd}, "tool_use_id": "t1",
+                                  "tool_response": green})
+        self.fm("task", "evidence", "T-0001", "--step", "1", "--run", wide)  # the narrower green is no proof of it
+        self.assertEqual(self._ran(), 1, "a wider request ran")
+        with open(os.path.join(self.repo, "edit.txt"), "w") as f:
+            f.write("x\n")
+        self.fm("task", "evidence", "T-0001", "--step", "1", "--run", cmd)  # an edit since the green run
+        self.assertEqual(self._ran(), 2, "an edit since the green run did not rerun")
+        self.hook("PreToolUse", {"tool_name": "Bash", "tool_input": {"command": cmd}, "tool_use_id": "t2"})
+        self.hook("PostToolUse", {"tool_name": "Bash", "tool_input": {"command": cmd}, "tool_use_id": "t2",
+                                  "tool_response": green})
+        self.hook("PostToolUseFailure", {"tool_name": "Bash", "tool_input": {"command": cmd},
+                                         "error": "Exit code 1\nFAILED (failures=1)"})
+        self.fm("task", "evidence", "T-0001", "--step", "1", "--run", cmd)  # a red run after the green one
+        self.assertEqual(self._ran(), 3, "a green run before a red one on the same tree was reused")
+
+    def test_evidence_reruns_a_multi_line_request(self):
+        # T-5686 review 5: a request with a second line is two commands; a pass logged for the first never stands for it
+        self._check_script()
+        self.fm("task", "step", "T-0001", "add", "a")
+        self.fm("task", "ac", "T-0001", "add", "works")
+        self.fm("focus", "T-0001")
+        cmd = "python3 check.py test_x"
+        green = {"stdout": "3 passed in 0.2s", "stderr": "", "interrupted": False}
+        self.hook("PreToolUse", {"tool_name": "Bash", "tool_input": {"command": cmd}, "tool_use_id": "t1"})
+        self.hook("PostToolUse", {"tool_name": "Bash", "tool_input": {"command": cmd}, "tool_use_id": "t1",
+                                  "tool_response": green})
+        self.fm("task", "evidence", "T-0001", "--step", "1", "--run", cmd + "\necho OK")
+        self.assertEqual(self._ran(), 1, "a multi-line request was reused from the green run of its first line")
+
+    def test_a_red_run_of_a_piped_or_wider_check_withdraws_a_green_one(self):
+        # T-5686 review 4: a red run of the same check after the pass on these files withdraws the reuse, piped or not;
+        # a bare run of the runner is wider than the request and withdraws it too
+        self._check_script()
+        self.fm("task", "step", "T-0001", "add", "a")
+        self.fm("task", "ac", "T-0001", "add", "works")
+        self.fm("focus", "T-0001")
+        cmd, piped = "python3 check.py test_x", "python3 check.py test_x | tail -3"
+        green = {"stdout": "3 passed in 0.2s", "stderr": "", "interrupted": False}
+        self.hook("PreToolUse", {"tool_name": "Bash", "tool_input": {"command": cmd}, "tool_use_id": "t1"})
+        self.hook("PostToolUse", {"tool_name": "Bash", "tool_input": {"command": cmd}, "tool_use_id": "t1",
+                                  "tool_response": green})
+        self.hook("PostToolUse", {"tool_name": "Bash", "tool_input": {"command": piped}, "tool_response": {
+            "stdout": "FAILED (failures=1)", "stderr": "", "interrupted": False}})
+        self.fm("task", "evidence", "T-0001", "--step", "1", "--run", cmd)
+        self.assertEqual(self._ran(), 1, "a piped red run after the pass did not withdraw the reuse")
+        self.hook("PreToolUse", {"tool_name": "Bash", "tool_input": {"command": cmd}, "tool_use_id": "t2"})
+        self.hook("PostToolUse", {"tool_name": "Bash", "tool_input": {"command": cmd}, "tool_use_id": "t2",
+                                  "tool_response": green})
+        self.hook("PostToolUseFailure", {"tool_name": "Bash", "tool_input": {"command": "python3 check.py"},
+                                         "error": "Exit code 1\nFAILED (failures=1)"})
+        self.fm("task", "evidence", "T-0001", "--step", "1", "--run", cmd)
+        self.assertEqual(self._ran(), 2, "a bare, wider red run after the pass did not withdraw the reuse")
+
+    def _seen(self, cmd, at=None, **over):
+        # T-5686 review: a ran_green the hook logged, as the ledger holds it; over replaces a field, at stamps its time
+        d = {"cmd": cmd, "key": cmd, "piped": False, "tree": c.worktree_id(self.repo), "world": c.world(self.repo)[0],
+             "env": c.env_id(), "result": "3 passed in 0.2s", **over}
+        old = os.environ.get("FOREMAN_NOW")
+        if at:
+            os.environ["FOREMAN_NOW"] = at
+        try:
+            c.log_event(c.find_project(self.repo), "ran_green", task="T-0001", data=d)
+        finally:
+            if old is None:
+                os.environ.pop("FOREMAN_NOW", None)
+            else:
+                os.environ["FOREMAN_NOW"] = old
+
+    def test_evidence_never_reuses_a_pass_from_another_environment_or_long_ago(self):
+        # T-5686 review: a pass is for the environment it ran in (PATH, virtualenv) and for a recent time only
+        self._check_script()
+        self.fm("task", "step", "T-0001", "add", "a")
+        self.fm("task", "ac", "T-0001", "add", "works")
+        self.fm("focus", "T-0001")
+        cmd = "python3 check.py test_x"
+        self._seen(cmd, env="another-environment")
+        self.fm("task", "evidence", "T-0001", "--step", "1", "--run", cmd)
+        self.assertEqual(self._ran(), 1, "a pass from another environment was reused")
+        self._seen(cmd, at="2020-01-01T00:00:00Z")
+        self.fm("task", "evidence", "T-0001", "--step", "1", "--run", cmd)
+        self.assertEqual(self._ran(), 2, "a pass from long ago was reused")
+        piped = cmd + " | tail -3"
+        self._seen(piped, piped=True)
+        self.fm("task", "evidence", "T-0001", "--step", "1", "--run", piped)
+        self.assertEqual(self._ran(), 3, "a piped request was reused from a pass whose exit was the filter's")
+
     def test_targeted_runs_never_wait_for_load_and_a_full_wait_is_capped(self):
         # T-3144: evidence and check --affected ran at once; a load wait is at most 60 s whatever FOREMAN_LOAD_WAIT says
         env = {"FOREMAN_HOST": "load=24,cpus=8,mem_mb=8192", "FOREMAN_LOAD_WAIT": "0"}

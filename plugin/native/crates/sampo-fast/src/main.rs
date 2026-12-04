@@ -79,7 +79,7 @@ const MIRRORS: [(&str, &str); 32] = [
     ("hooks.run", "e9a5910273f5"),
     ("hooks._run", "eb973d02be8f"),
     ("hooks._run_body", "9c3667d205ae"),
-    ("hooks._pre_tool_use", "6cecd64f4118"),
+    ("hooks._pre_tool_use", "e2caf44919c8"), // T-5686: the new Bash-only tree stamp; Bash is Python's here, no answer changes
     ("hooks._credential_like", "08fce2b10d8f"),
     ("hooks._credential_read", "6ed174ed2226"),
     ("hooks._outline_first", "a2870fe5cde5"),

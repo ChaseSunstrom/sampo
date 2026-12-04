@@ -5406,6 +5406,11 @@ def _pre_tool_use(raw):
                     "isn't a string), so it is refused. Give the command as one string.")}}))
                 return 2
             # a Monitor with no command key at all (a websocket one) has no command line to guard
+        if tool == "Bash":  # T-5686: the tree and world a test-like run starts on, read before it runs (fails closed)
+            try:
+                _pre_run_stamp(pl)
+            except Exception:
+                log_error("PreToolUse", _tb())
         if os.environ.get("FOREMAN_FAULT_LANE"):  # T-2384: an exam's planted stop; one env read when unset
             stop = _lane_fault(pl)
             if stop:
@@ -8597,14 +8602,78 @@ def _redefinition_note(pl, path, ti, root=None):
             f"earlier for every caller: {'; '.join(notes)}{more}. Rename one, unless the replacement is deliberate.")
 
 
+_PRE_RUN = "pre_run.json"  # T-5686: the stamps of the runs in flight, one file in the project's folder
+_PRE_KEEP = 20
+
+
+def _run_key(pl):
+    """T-5686: a Bash call's command as the hooks compare it: one line, one space between words, no fm quiet prefix."""
+    cmd = " ".join(str((pl.get("tool_input") or {}).get("command") or "").split())
+    return re.sub(r"^(?:fm|sampo) quiet (?:--(?:tail|timeout) \S+ )*(?:-- )?", "", cmd)
+
+
+def _pre_slots(p):
+    try:
+        with open(os.path.join(p.dir, _PRE_RUN)) as f:
+            slots = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    return slots if isinstance(slots, dict) else {}
+
+
+def _pre_key(pl, cmd):
+    return f"{pl.get('tool_use_id') or ''}\n{cmd}"  # the call's own id tells two runs of one command apart
+
+
+def _pre_write(p, slots):
+    path = os.path.join(p.dir, _PRE_RUN)
+    tmp = f"{path}.{os.getpid()}"  # one file per writer, then a rename: a reader never sees half of it
+    with open(tmp, "w") as f:
+        json.dump(dict(list(slots.items())[-_PRE_KEEP:]), f)
+    os.replace(tmp, path)
+
+
+_PRE_TREE_SECONDS = 8  # T-5686 review 5: the hook's limit is 20 s; a tree that takes longer gets no stamp, so no pass
+
+
+def _pre_run_stamp(pl):
+    """T-5686 (review 3): PreToolUse reads the tree and world a test-like run starts on, so its PostToolUse logs a pass
+    only when the files held still while it ran. Only a run typed in the project's own root, with no leading cd."""
+    cmd = _run_key(pl)
+    if not pl.get("tool_use_id") or not cmd or _CD.match(cmd) or not _testish(cmd):
+        return  # no call id to tell it from another run of the same command: no stamp, so no pass is logged
+    p = c.find_project(_project_cwd(pl))
+    if not p or os.path.realpath(_cwd(pl)) != os.path.realpath(p.root) or not c.active_brief_fast(p, p.lane):
+        return
+    tree = c.worktree_tree(p.root, timeout=_PRE_TREE_SECONDS)  # bounded: a slow git add -A leaves no stamp (no pass)
+    slots = _pre_slots(p)
+    slots[_pre_key(pl, cmd)] = {"tree": tree[:12] if tree else None, "world": c.world(p.root)[0]}
+    _pre_write(p, slots)
+
+
+def _pop_pre_run(p, pl, cmd):
+    """T-5686: the stamp PreToolUse left for this call, taken out of the file; None when it left none."""
+    slots = _pre_slots(p)
+    key = _pre_key(pl, cmd)
+    if key not in slots:
+        return None
+    stamp = slots.pop(key)
+    try:
+        _pre_write(p, slots)
+    except OSError:
+        log_error("PostToolUse", _tb())
+    return stamp if isinstance(stamp, dict) and "tree" in stamp and "world" in stamp else None  # a damaged one: none
+
+
 def _auto_evidence(pl, p, ok):
     """R6 (T-0063): a Bash command that is exactly a criterion's verify command is recorded as that criterion's
     evidence with its real result, as if fm had run it ([ran]); no second run through fm task evidence --run.
     T-3501: or that command behind a cd to the root, nice, timeout or env, or naming a superset of its modules."""
     raw = str((pl.get("tool_input") or {}).get("command") or "")
     lines = "\n" in raw.strip()  # T-3501 review: a second line is a second command, whose exit the run reports
-    cmd = " ".join(raw.split())
-    cmd = re.sub(r"^(?:fm|sampo) quiet (?:--(?:tail|timeout) \S+ )*(?:-- )?", "", cmd)  # the same check, run quietly
+    cmd = _run_key(pl)  # the same check, run quietly: the fm quiet prefix is not part of it
+    pre = _pop_pre_run(p, pl, cmd)  # T-5686: the tree and world PreToolUse read before this run, when it stamped one
+    here = not _CD.match(cmd) and os.path.realpath(_cwd(pl)) == os.path.realpath(p.root)  # T-5686: typed in the root
     if (m := _CD.match(cmd)) and (d := _cd_path(_cwd(pl), m)) != os.path.realpath(p.root):
         gr = c.git_root(d)  # T-3501: a builder subagent's hook has the main cwd while its run cds into its lane
         q = c.find_project(gr) if gr and os.path.isfile(os.path.join(gr, ".git")) else None  # a linked worktree only
@@ -8621,12 +8690,14 @@ def _auto_evidence(pl, p, ok):
     if not hits:
         if (ok or piped) and act:
             _runner_evidence(pl, p, act, cmd)
+        _run_seen(pl, p, act, cmd, ok, here, pre, "not a criterion's verify command")
         return
     if piped and not exact:  # T-1256: the exit is the filter's, so the runner's own summary decides
         r = pl.get("tool_response")
         output = (f"{r.get('stdout') or ''}\n{r.get('stderr') or ''}" if isinstance(r, dict) else str(r or "")) if ok \
             else str(pl.get("error") or "")
         if not (c.passed_summary(output) or c.failed_summary(output)):
+            _run_seen(pl, p, act, cmd, ok, here, pre, None)  # T-5686: a piped test run with no summary is a red too
             return
         code = 0 if c.passed_summary(output) else 1
     elif ok:
@@ -8639,6 +8710,7 @@ def _auto_evidence(pl, p, ok):
         code, output = (int(m.group(1)) if m else 1), err.split("\n", 1)[-1]
     hits = [n for n in hits if code == 0 or found[n] == 2]  # T-3501: a failing wider run may fail in another module
     if not hits:
+        _run_seen(pl, p, act, cmd, ok, here, pre, "a failing run of a wider check than the criterion's")
         return
     result, tree = c.run_result(code, c.redact(output), cmd), c.worktree_id(p.root)
     with c.lock(p.dir, timeout=LOCK_SLOW):  # T-3535: an async hook: waiting costs nothing, a lost write costs evidence
@@ -8652,6 +8724,7 @@ def _auto_evidence(pl, p, ok):
         c.save_brief(p, b)
         c.log_event(p, "evidence", task=b.id, data={"ac": hits, "step": step, "cmd": c.cmd_for_log(cmd, 200), "auto": True},
                     session=pl.get("session_id"))
+    _run_seen(pl, p, act, cmd, ok, here, pre, None)  # T-5686: the criterion's own run leaves its pass or red for reuse
 
 
 _WRAP = c.lazy(r"(?:nice(?: (?:-n ?-?\d+|-\d+|--adjustment=-?\d+))?|timeout(?: (?:-s ?\S+|--signal=\S+|-k ?\S+|"
@@ -8700,7 +8773,29 @@ def _same_check(run, verify):
     return int(bool(a and b) and a[:2] == b[:2] and a[2] >= b[2])
 
 
+def _overlaps(a, b):
+    """T-5686 (review 4): two checks overlap when either is the other's check (_same_check, either way), or one's words
+    are a leading prefix of the other's: a bare `pytest` is wider than `pytest tests/x`, and a red of it withdraws a pass."""
+    if _same_check(a, b) or _same_check(b, a):
+        return True
+    wa, wb = a.split(), b.split()
+    n = min(len(wa), len(wb))
+    return n > 0 and wa[:n] == wb[:n]
+
+
+_TESTISH = c.lazy(r"(?i)(?:^|[\s/=])(?:test|tests|pytest|unittest|check|spec|jest|vitest|rspec|nextest)\b")
+_TEST_WRAP = re.compile(r"^(?:(?:nice|env|time|exec|timeout)(?: +-\S+| +\d+(?:\.\d+)?[smhd]?)* +)+")  # what runs a command
 _INTERPRETERS = c.lazy(r"python[0-9.]*|node|bun|deno|bash|sh|ruby|perl|php")
+
+
+def _testish(cmd):
+    """T-5686 review: a test-like run names a test runner in the program words of one of its simple commands (what
+    _runner keys on), not a test-ish path or argument: `cat plugin/tests/test_hooks.py` or `ls plugin/tests/` runs no test."""
+    for seg in re.split(r"\||;|&&|\|\|", _unpiped(cmd)[0]):
+        if _TESTISH.search(" ".join(_runner(_TEST_WRAP.sub("", " ".join(seg.split()))) or ())):
+            return True
+    return False
+
 _RED_STEP = c.lazy(r"(?i)\b(fail|red\b|reproduc|repro\b)")
 
 
@@ -8762,6 +8857,55 @@ def _runner_evidence(pl, p, act, cmd):
         b.add_evidence(cmd, result, step=cur.n, tree=tree, ran=True)
         c.save_brief(p, b)
         c.log_event(p, "evidence", task=b.id, data={"step": cur.n, "cmd": c.cmd_for_log(cmd, 200), "auto": "runner"},
+                    session=pl.get("session_id"))
+
+
+_ZERO_TESTS = re.compile(r"(?mi)^Ran 0 tests?\b|\bno tests ran\b|\bcollected 0 items\b|^0 passed\b")
+
+
+def _run_seen(pl, p, act, cmd, ok, here, pre, why):
+    """T-5686: a test run's own summary, whatever the task's verify commands are. A pass leaves a ran_green and a failure
+    a ran_red, each stamped with the tree and world it ran on, so `sampo task evidence --run` can reuse a pass on the same
+    files and world instead of running it again (a red run after it stops that). A test-like run that recorded no
+    evidence leaves an auto event with why, so the non-match reads back from the ledger."""
+    if not act:
+        return
+    r = pl.get("tool_response")
+    output = (f"{r.get('stdout') or ''}\n{r.get('stderr') or ''}" if isinstance(r, dict) else str(r or "")) if ok \
+        else str(pl.get("error") or "")
+    base, piped = _unpiped(cmd)
+    passed = c.passed_summary(output)
+    # T-5686 review 5: a second line, or a ; && || chain, has its exit set by another part (`check.py || true` exits 0
+    # for a silent red): only one simple command is a pass; a test-like one that is not simple counts as a red
+    lines = "\n" in str((pl.get("tool_input") or {}).get("command") or "").strip()
+    simple = not lines and _runner(cmd) is not None
+    # T-5686 review: a pass is the run's own exit: `cmd | tail` exits with tail's 0 here, though the fresh run of the same
+    # line reads pipefail's, so a piped pass is no green; `Ran 0 tests` then OK exits 0 and proves nothing
+    green = simple and passed and ok and not piped and not _ZERO_TESTS.search(output)
+    # T-5686: a red is any failed run, summary or not; a piped or chained test run whose exit may not be the check's too
+    red = not green and (not ok or c.failed_summary(output)
+                         or ((not simple or (piped and not passed)) and _TESTISH.search(base)))
+    kind = None
+    if green or red:
+        now = {"tree": c.worktree_id(p.root), "world": c.world(p.root)[0]}
+        if red:  # a red counts whatever the files did: it withdraws the reuse of a pass on them
+            kind = "ran_red"
+        elif here and pre == now and now["tree"]:  # T-5686: a pass where it was typed, on files that held still, in git
+            kind = "ran_green"
+    if kind:
+        stamp = pre or now  # the files the run started on
+        key = c.redact(base)  # a command can carry a secret in an env assignment: the ledger keeps it redacted, whole
+        data = {"cmd": key[:200], "key": key, "piped": piped, "tree": stamp["tree"], "world": stamp["world"],
+                "env": c.env_id(),  # the environment it ran in (PATH, virtualenv…): another one is no reuse, as the gate cache
+                "result": c.run_result(0 if kind == "ran_green" else 1, c.redact(output), cmd)[:300]}
+        last = [e for e in c.ledger_tail(p, 50, kinds=["ran_green", "ran_red"]) if e.get("task") == act.id]
+        prev = (last[-1].get("data") or {}) if last else {}
+        same = bool(last) and last[-1].get("event") == kind and \
+            all(prev.get(k) == data[k] for k in ("key", "tree", "world", "env"))
+        if not same:  # a repeat of the run last logged for this task, on the same files and world, adds nothing
+            c.log_event(p, kind, task=act.id, data=data, session=pl.get("session_id"))
+    if why and _TESTISH.search(base):  # a test-like run that recorded no evidence says why, so its non-match reads back
+        c.log_event(p, "auto", task=act.id, data={"cmd": c.redact(cmd)[:200], "outcome": f"no match: {why}"},
                     session=pl.get("session_id"))
 
 

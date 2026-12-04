@@ -4462,6 +4462,16 @@ class PluginPins(HookCase):
 class AutoEvidence(HookCase):
     """R6 (T-0063): running a criterion's verify command records its real result; no second run via fm."""
 
+    def _pre(self, cmd, tu, cwd=None):
+        # T-5686: PreToolUse stamps the tree and world a run starts on; the PostToolUse with the same tool_use_id reads it
+        payload = {"tool_name": "Bash", "tool_input": {"command": cmd}, "tool_use_id": tu}
+        if cwd:
+            payload["cwd"] = cwd
+        self.hook("PreToolUse", payload)
+
+    def _logged(self, kind, tid):
+        return [e for e in c.ledger_tail(self.project(), 300, kinds=[kind]) if e.get("task") == tid]
+
     def test_a_verify_command_run_in_bash_is_recorded_as_evidence(self):
         self.fm("init")
         tid = self.task()
@@ -4501,6 +4511,170 @@ class AutoEvidence(HookCase):
         self.assertTrue(c.find_brief(self.project(), tid).has_evidence(step=1))
         p = self.hook("Stop", {"stop_hook_active": False, "last_assistant_message": "Step 1 is done: the test passes."})
         self.assertNotIn("no recorded verification evidence", p.stdout)
+
+    def test_a_green_non_verify_test_run_is_logged_for_reuse(self):
+        # T-5686: a test run that is no criterion's verify command leaves a ran_green stamped with the tree and world,
+        # so `sampo task evidence --run` can reuse it on the same files; a red run, or a piped one that failed, leaves none
+        self.fm("init")
+        tid = self.task()
+        cmd = "python3 plugin/tests/run.py test_x"
+        ok = {"stdout": "3 passed in 0.2s", "stderr": "", "interrupted": False}
+        self._pre(cmd, "t1")
+        self.hook("PostToolUse", {"tool_name": "Bash", "tool_input": {"command": cmd}, "tool_use_id": "t1",
+                                  "tool_response": ok})
+        seen = [e for e in c.ledger_tail(self.project(), 300, kinds=["ran_green"]) if e.get("task") == tid]
+        self.assertEqual([e["data"]["cmd"] for e in seen], [cmd], seen)
+        self.assertTrue(seen[0]["data"].get("tree") and seen[0]["data"].get("world"), seen[0])
+        self.hook("PostToolUseFailure", {"tool_name": "Bash", "tool_input": {"command": cmd},
+                                         "error": "Exit code 1\nFAILED (failures=1)"})
+        piped = "python3 plugin/tests/run.py test_x 2>&1 | tail -3"
+        self.hook("PostToolUse", {"tool_name": "Bash", "tool_input": {"command": piped},
+                                  "tool_response": {"stdout": "FAILED (failures=2)", "stderr": "",
+                                                    "interrupted": False}})
+        after = [e for e in c.ledger_tail(self.project(), 300, kinds=["ran_green"]) if e.get("task") == tid]
+        self.assertEqual(len(after), 1, "a red or piped-failing run leaves no ran_green")
+
+    def test_a_green_run_keeps_its_whole_command_as_the_match_key(self):
+        # T-5686 review 1: the match key is the whole redacted command; the cut copy is for display only
+        self.fm("init")
+        tid = self.task()
+        cmd = "python3 plugin/tests/run.py test_x --note " + "n" * 240
+        self._pre(cmd, "t1")
+        self.hook("PostToolUse", {"tool_name": "Bash", "tool_input": {"command": cmd}, "tool_use_id": "t1",
+                                  "tool_response": {"stdout": "3 passed in 0.2s", "stderr": "", "interrupted": False}})
+        seen = self._logged("ran_green", tid)
+        self.assertEqual(len(seen), 1, seen)
+        self.assertEqual(seen[0]["data"].get("key"), cmd, "the match key is cut or missing")
+        self.assertLessEqual(len(seen[0]["data"]["cmd"]), 200)
+
+    def test_a_non_zero_run_without_a_summary_is_logged_as_red(self):
+        # T-5686 review 2: every non-zero unpiped run is a red, with or without a summary the hook can read
+        self.fm("init")
+        tid = self.task()
+        cmd = "python3 plugin/tests/run.py test_x"
+        self.hook("PostToolUseFailure", {"tool_name": "Bash", "tool_input": {"command": cmd}, "error": "Exit code 2\nboom"})
+        reds = self._logged("ran_red", tid)
+        self.assertEqual([e["data"].get("key") for e in reds], [cmd], reds)
+
+    def test_a_failing_criterion_check_without_a_summary_is_logged_as_red(self):
+        # T-5686 review 2: the criterion-hit path records its red too
+        self.fm("init")
+        tid = self.task()
+        self.fm("task", "ac", tid, "add", "slow login passes", "--verify", "pytest -k slow")
+        self.hook("PostToolUseFailure", {"tool_name": "Bash", "tool_input": {"command": "pytest -k slow"},
+                                         "error": "Exit code 2\nboom"})
+        reds = self._logged("ran_red", tid)
+        self.assertEqual([e["data"].get("key") for e in reds], ["pytest -k slow"], reds)
+
+    def test_a_green_run_is_logged_only_where_it_was_typed(self):
+        # T-5686 review 3: a leading cd, or a hook cwd off the project root, leaves no ran_green
+        self.fm("init")
+        tid = self.task()
+        sub = os.path.join(self.repo, "sub")
+        os.makedirs(sub)
+        cmd = "python3 plugin/tests/run.py test_x"
+        green = {"stdout": "3 passed in 0.2s", "stderr": "", "interrupted": False}
+        for n, (cwd, command) in enumerate(((self.repo, "cd " + self.repo + " && " + cmd), (sub, cmd))):
+            self._pre(command, f"t{n}", cwd)
+            self.hook("PostToolUse", {"tool_name": "Bash", "tool_input": {"command": command}, "cwd": cwd,
+                                      "tool_use_id": f"t{n}", "tool_response": green})
+        self.assertEqual(self._logged("ran_green", tid), [], "a cd-led or off-root run was logged as a green")
+
+    def test_a_green_run_whose_files_moved_while_it_ran_is_not_logged(self):
+        # T-5686 review 3: the tree is read before the run too; a run that changed the files it ran on proves nothing
+        self.fm("init")
+        tid = self.task()
+        cmd = "python3 plugin/tests/run.py test_x"
+        green = {"stdout": "3 passed in 0.2s", "stderr": "", "interrupted": False}
+        self._pre(cmd, "t1")
+        with open(os.path.join(self.repo, "moved.txt"), "w") as f:
+            f.write("x\n")
+        self.hook("PostToolUse", {"tool_name": "Bash", "tool_input": {"command": cmd}, "tool_use_id": "t1",
+                                  "tool_response": green})
+        self.assertEqual(self._logged("ran_green", tid), [], "a run that moved its files was logged as a green")
+        self._pre(cmd, "t2")
+        self.hook("PostToolUse", {"tool_name": "Bash", "tool_input": {"command": cmd}, "tool_use_id": "t2",
+                                  "tool_response": green})
+        self.assertEqual(len(self._logged("ran_green", tid)), 1, "a run whose files held still was not logged")
+
+    def test_auto_evidence_logs_why_a_run_did_not_match(self):
+        # T-5686: a test-like run that matches no criterion's verify command leaves its reason in the ledger
+        self.fm("init")
+        tid = self.task()
+        cmd = "python3 -m pytest tests"
+        ok = {"stdout": "3 passed in 0.2s", "stderr": "", "interrupted": False}
+        self.hook("PostToolUse", {"tool_name": "Bash", "tool_input": {"command": cmd}, "tool_response": ok})
+        why = [e for e in c.ledger_tail(self.project(), 300, kinds=["auto"]) if e.get("task") == tid]
+        self.assertTrue(any(e["data"].get("cmd") == cmd and "no match" in e["data"].get("outcome", "") for e in why),
+                        why)
+
+    def test_a_chained_or_multi_line_run_is_no_pass(self):
+        # T-5686 review 5: a second line or a || chain has its exit set by another part: a silent failing check
+        # followed by `|| true` (or a newline and an echo) is no pass, and a test-like chain counts as a red
+        self.fm("init")
+        tid = self.task()
+        green = {"stdout": "3 passed in 0.2s", "stderr": "", "interrupted": False}
+        silent = {"stdout": "", "stderr": "", "interrupted": False}
+        cmd = "python3 plugin/tests/run.py test_x"
+        for n, (command, out) in enumerate(((cmd + "\necho OK", green), (cmd + " || true", silent))):
+            self._pre(command, f"t{n}")
+            self.hook("PostToolUse", {"tool_name": "Bash", "tool_input": {"command": command}, "tool_use_id": f"t{n}",
+                                      "tool_response": out})
+        self.assertEqual(self._logged("ran_green", tid), [], "a chained or multi-line run was logged as a pass")
+        self.assertTrue(self._logged("ran_red", tid), "a test-like chain that may hide a red was not logged")
+
+    def test_a_run_that_is_not_test_like_leaves_no_no_match_reason(self):
+        # T-5686 review 5: only a test-like run that recorded no evidence says why; a plain command leaves nothing
+        self.fm("init")
+        tid = self.task()
+        ok = {"stdout": "listing", "stderr": "", "interrupted": False}
+        self.hook("PostToolUse", {"tool_name": "Bash", "tool_input": {"command": "ls -la"}, "tool_response": ok})
+        why = [e for e in self._logged("auto", tid) if "no match" in str(e.get("data", {}).get("outcome", ""))]
+        self.assertEqual(why, [], "a non-test command logged a no-match reason")
+
+    def test_a_zero_test_run_that_says_ok_is_no_pass(self):
+        # T-5686 review: `Ran 0 tests in 0.000s` then `OK` exits 0 and proves nothing; the hook counts it as a failure
+        self.fm("init")
+        tid = self.task()
+        cmd = "python3 plugin/tests/run.py test_x"
+        self._pre(cmd, "t1")
+        self.hook("PostToolUse", {"tool_name": "Bash", "tool_input": {"command": cmd}, "tool_use_id": "t1",
+                                  "tool_response": {"stdout": "Ran 0 tests in 0.000s\n\nOK", "stderr": "",
+                                                    "interrupted": False}})
+        self.assertEqual(self._logged("ran_green", tid), [], "a zero-test run was logged as a green")
+
+    def test_a_piped_test_pass_is_no_green_since_its_exit_is_the_filters(self):
+        # T-5686 review: `cmd | tail` exits with tail's 0, and the fresh run of the same line reads pipefail's exit
+        self.fm("init")
+        tid = self.task()
+        piped = "python3 plugin/tests/run.py test_x 2>&1 | tail -3"
+        self._pre(piped, "t1")
+        self.hook("PostToolUse", {"tool_name": "Bash", "tool_input": {"command": piped}, "tool_use_id": "t1",
+                                  "tool_response": {"stdout": "3 passed in 0.2s", "stderr": "", "interrupted": False}})
+        self.assertEqual(self._logged("ran_green", tid), [], "a piped pass was logged as a green")
+
+    def test_a_stamp_without_a_world_is_no_stamp_and_a_red_run_is_still_logged(self):
+        # T-5686 review: a stamp file with a call's entry that lacks a key (an older or damaged file) must not raise in
+        # _run_seen and lose the red that withdraws a pass
+        from sampo import hooks
+        self.fm("init")
+        tid = self.task()
+        cmd = "python3 plugin/tests/run.py test_x"
+        p = self.project()
+        hooks._pre_write(p, {hooks._pre_key({"tool_use_id": "t1"}, cmd): {"tree": "abc"}})
+        self.hook("PostToolUseFailure", {"tool_name": "Bash", "tool_input": {"command": cmd}, "tool_use_id": "t1",
+                                         "error": "Exit code 1\n1 failed"})
+        self.assertTrue(self._logged("ran_red", tid), "a damaged stamp lost the red")
+        self.assertEqual(hooks._pre_slots(p), {}, "a damaged stamp was left in the file")
+
+    def test_a_test_word_in_a_path_argument_stamps_no_pre_run_tree(self):
+        # T-5686 review: `cat plugin/tests/test_hooks.py` is no test run: PreToolUse must not read the tree (git add -A)
+        from sampo import hooks
+        self.fm("init")
+        self.task()
+        for n, cmd in enumerate(("cat plugin/tests/test_hooks.py", "ls plugin/tests/", "grep -rn check plugin/lib")):
+            self.hook("PreToolUse", {"tool_name": "Bash", "tool_input": {"command": cmd}, "tool_use_id": f"t{n}"})
+        self.assertEqual(hooks._pre_slots(self.project()), {}, "a non-test command left a pre-run stamp")
 
 
 class CapabilityMiss(HookCase):
