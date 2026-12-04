@@ -323,12 +323,20 @@ def on_failure(p, sid, cmd, err):
         _bump(f["id"], offered=1)
         note = _say(f, p, st)
     elif p and (st.get("sigs") or {}).get(sig, {}).get("seen", 0) >= ESCALATE \
-            and not (st.get("sigs") or {}).get(sig, {}).get("escalated"):
+            and not (st.get("sigs") or {}).get(sig, {}).get("escalated") and _escalates(cmd, sig):
         _bump(sig=sig, escalated=True)
         _escalate(p, sig)
     sess["offered"] = offered
     _save(spath, sess)
     return note
+
+
+def _escalates(cmd, sig):
+    """Whether a signature met ESCALATE times files its recurring task (T-3440, T-3717, T-3886, T-6540: the count alone
+    filed "ls: cannot access", "head: cannot open" and a bare traceback header as obstacles). A look around that finds
+    nothing is a probe, not an obstacle; a signature with no cause is recall's own gate, which these skipped."""
+    from sampo import recall
+    return not _LOOK.match(_norm(cmd)) and recall._capturable(sig)
 
 
 def _escalate(p, sig):

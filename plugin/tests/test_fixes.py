@@ -106,6 +106,22 @@ class KnownFixes(ForemanTestCase):
         titles = [x["title"] for x in st.get("inbox", [])]
         self.assertEqual(sum("Recurring obstacle" in t for t in titles), 1, titles)
 
+    def test_a_look_around_or_a_bare_traceback_header_met_three_times_captures_nothing(self):
+        """T-3440/T-3717/T-3886/T-6540: the escalation skipped the signature filter, so a failing ls or head (a probe that
+        finds nothing) and a bare traceback header each filed "Recurring obstacle" tasks. Neither is an obstacle."""
+        from sampo import recall
+        for noise in ("0", "timed out after 0 s", "indexerror: list index out of range",
+                      "Traceback (most recent call last):"):
+            self.assertFalse(recall._capturable(recall.failure_signature(noise) or noise), noise)
+        self.assertTrue(recall._capturable("failed class: test_hooks.pretooluse"))
+        for s in ("a", "b", "c", "d"):
+            self.run_fail("ls t-0", err="ls: cannot access 't-0': no such file or directory", session=s)
+            self.run_fail("head ideas.out", err="head: cannot open 'ideas.out' for reading: no such file or directory",
+                          session=s)
+            self.run_fail("python3 x.py", err="Traceback (most recent call last):", session=s)
+        titles = [x["title"] for x in self.fm_json("state").get("inbox", [])]
+        self.assertEqual(sum("Recurring obstacle" in t for t in titles), 0, titles)
+
     def test_secrets_never_reach_the_store(self):
         key = "sk-" + "ant-api03-" + "A" * 48  # built here, so no key-shaped literal sits in the source
         self.run_fail(f"curl -H 'Authorization: Bearer {key}' https://x", err="curl: (6) Could not resolve host: x")

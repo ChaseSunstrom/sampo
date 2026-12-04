@@ -690,7 +690,7 @@ def note_failure(p, task, text):
 RECUR = 3  # T-2272: distinct tasks one obstacle has to hit before it's the project's to fix, not each task's
 # no single cause to fix: Foreman's own messages (its refusals are rules at work), a summary of results, and a builtin
 # exception's bare message (an empty-input JSON error or an index error in three tasks are three bugs)
-_NO_CAUSE = c.lazy(r"^fm[: ]|failed \(|^[\w.]*(?:error|exception)(?::[^/]*)?$")
+_NO_CAUSE = c.lazy(r"^fm[: ]|failed \(|^[\w.]*(?:error|exception)(?::[^/]*)?$|^traceback \(most recent call last\)")  # a bare header: its cause is the line after it, not here
 
 
 def _captured(recs, sig):
