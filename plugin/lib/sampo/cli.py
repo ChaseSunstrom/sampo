@@ -11250,6 +11250,7 @@ USAGE_EXAMPLES = {
     "task ac": 'task ac T-1 add "the done-when line" --verify "python3 -m pytest -q test_x.py"',
     "task finish": 'task finish T-1 --run "python3 -m pytest -q test_x.py" --audit "self-review: edge and adversary lenses on the diff"',
     "task prove": 'task prove T-1 --run "python3 -m pytest -q test_x.py"',
+    "task auto": 'task auto T-1 --step 1 --run "python3 -m pytest -q test_x.py"',  # T-7934: --step is an int, not STEP
 }
 
 

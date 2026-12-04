@@ -31,7 +31,8 @@ UNGATED = {
     ("ideas.py", "child_cmd"):"fm relate's brainstorm child: it writes ideas, it is not a benchmark or eval; exam "
                                "authoring through it is noted for a follow-up (T-5584)",
 }
-GATED_CALLS = ("claude_gate(", "gate_here(", "open_here(")
+# T-6589: kalevala's session_argv gates through _claude_on, which is open_here() or claude_on(p): the helper is a gate too
+GATED_CALLS = ("claude_gate(", "gate_here(", "open_here(", "_claude_on(")
 # the start paths that must gate themselves whatever calls them (a run's cmd gate is not enough alone)
 BACKSTOPS = [("bench.py", "_turn"), ("kalevala.py", "session_argv"), ("kalevala.py", "_spawn"),
              ("bench_swe.py", "profile_for"), ("benchtb.py", "run_bench")]

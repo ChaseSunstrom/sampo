@@ -370,6 +370,8 @@ ALLOWED = {  # name: why it reads a diff itself, and why that is no close-time r
                     "unlanded behaviour is locked and which a landed task has nothing left to stage in",
     "task_prove_hunks": "sampo task prove --hunks: the hunks of base..tree no check notices, an audit of the whole diff by design",
     "task_prove": "sampo task prove: runs a test on the start tree and the tree now; its changed tests are the whole range by design",
+    "task_show": "T-7937: sampo task show --diff prints git diff --stat of the project's working tree (no task base; staged and "
+                 "untracked files are not listed), a view the user reads, not a close-time reading of the task's change",
     "_cmd_check": "sampo check: the files a gate run wrote, one tree against the next",
     "_paths_unchanged": "a gate's cached pass: the tree it passed on against the tree now, no task involved",
     "_tree_diff": "files between two trees a caller names, no task base",
