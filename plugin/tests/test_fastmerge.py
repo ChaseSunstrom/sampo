@@ -145,6 +145,16 @@ class FastMerge(FastBase):
         self.assertIn("exit 3", str(cm.exception))
         self.assertEqual(self.head(), before, "nothing merged")
 
+    def test_a_names_runner_gets_only_test_modules_never_a_helper_of_the_tests_folder(self):
+        """2026-12-04: plugin/tests/__init__.py in the affected list made run.py fail 'no test matches __init__' on both
+        sides, so 20 lanes could not land. A {names} runner gets test modules only, of its own kind."""
+        got = fastmerge._for_template(self.p, "python3 plugin/tests/run.py {names}",
+                                      ["plugin/tests/test_a.py", "plugin/tests/__init__.py", "plugin/tests/helpers.py",
+                                       "plugin/tests/fixtures/data.py", "ui/app.test.mjs"])
+        self.assertEqual(got, ["plugin/tests/test_a.py"])
+        self.assertEqual(fastmerge._for_template(self.p, "python3 -m pytest {tests}", ["t/test_b.py", "t/conftest.py"]),
+                         ["t/test_b.py", "t/conftest.py"], "a {tests} runner takes paths: a helper there collects nothing")
+
     def test_an_unnamed_red_only_the_merge_shows_names_its_lane_with_how_the_run_ended(self):
         self.grant()
         a = self.lane(1, "test_a.py", TEST.format("A", "True"))

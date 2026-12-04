@@ -98,14 +98,16 @@ def _for_template(p, template, tests):
     """The tests the one affected `template` runs, as cli.affected groups them: its runner's kind (cli._runnable), none an
     affected_by runner takes, and for a {names} runner only its own folder. 2026-12-04: a JavaScript test in the list made
     run.py fail 'no test matches foreman-ui.test' on trunk and on the merge alike, so nothing could land; the tests
-    another runner takes are left to the post-merge verify."""
+    another runner takes are left to the post-merge verify. A {names} runner finds a module by its bare name, so only a
+    file named as a test (test_x.py, x_test.py, x.test.py) goes to it: a helper in the tests folder (__init__.py,
+    helpers.py) made run.py fail 'no test matches __init__' on both sides, 2026-12-04."""
     from sampo import cli
     by = c.read_meta(p).get("affected_by") or {}
     ts = cli._runnable(template, [t for t in tests if not any(t.endswith(e) for e in by)])
     if "{names}" in template:
         run = cli._template_runner(p.root, template)
         home = os.path.dirname(run) + "/" if run and os.path.dirname(run) else ""
-        ts = [t for t in ts if t.startswith(home)]
+        ts = [t for t in ts if t.startswith(home) and c.TESTISH.search(os.path.basename(t))]
     return ts
 
 
