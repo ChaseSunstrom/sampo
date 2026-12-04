@@ -1928,19 +1928,44 @@ def _live_shape(wt, p=None, main=None, base=None, classes=None, files=None, own=
     extra = [m for m in extra if m not in gone]
     if not extra:
         return rep
+    extra = _extra_order(p, extra)  # T-10408: recent reds, then the touched files' modules, then the scans
+    early, side = [], []
+    if p is not None and main and base:  # T-10408: the base judges the recent reds beside the extras, not after them
+        early = [m for m in extra if m in set(_extra_recent(p))]
+    judge = None
+    if early:
+        def judge_early():
+            try:
+                side.append(_base_extra_judged(p, main, base, early, LIVE_BASE_EXTRA_WALL_S))
+            except Exception:  # noqa: BLE001: no verdict: the sequential judgment below asks again
+                pass
+        judge = threading.Thread(target=judge_early, daemon=True, name="base-extra-judgment")
+        judge.start()
     red, unrun, secs = _extra_run(wt, extra, LIVE_EXTRA_WALL_S)
+    if judge is not None:
+        judge.join(LIVE_BASE_EXTRA_WALL_S + 120)  # bounded by its own wall; one that outlives it gave no verdict
     if unrun:
         _live_unrun(p, unrun, secs, f"the {LIVE_EXTRA_WALL_S} s wall ran out")
     old, unknown = [], set()
     if red and p is not None and main and base:
         try:  # the base's verdict on the modules the merged tree turned red (a base with none forgives nothing), on what
             # its own wall (T-10104: not what the merged tree's extras left, which is often none): the live gate's extra
-            # work is LIVE_EXTRA_WALL_S plus this bounded judgment, which runs only for the modules the merged tree turned red
-            old, unrun_base = _base_extra_red(main, base, sorted({n.partition(".")[0] for n in red}),
-                                              LIVE_BASE_EXTRA_WALL_S) or ([], [])
-            unknown = {n.partition(".")[0] for n in unrun_base}
+            # work is LIVE_EXTRA_WALL_S plus this bounded judgment, which runs only for the modules the merged tree turned
+            # red. T-10408: a module judged on this base sha already (this land's earlier trains, or the recent reds
+            # judged beside the extras) is answered from the kept verdict, never run twice
+            redmods = sorted({n.partition(".")[0] for n in red})
+            pre_red, pre_unrun = side[0] if side else ([], [])
+            old = list(pre_red)
+            unknown = {m for m in pre_unrun if m in redmods}
+            rest = [m for m in redmods if not (side and m in early)]
+            if rest:
+                more, cut = _base_extra_judged(p, main, base, rest, LIVE_BASE_EXTRA_WALL_S)
+                old += more
+                unknown |= set(cut)
         except Exception:  # noqa: BLE001: no base verdict forgives nothing
             old, unknown = [], set()
+    if p is not None and (red or old):
+        _extra_note_red(p, sorted({n.partition(".")[0] for n in [*red, *old]}))
     if unknown:  # the base could not judge these modules: not forgiven (fails closed), so the batch's red reads red; logged too
         _live_unrun(p, sorted(unknown), 0, "the base's run had no time left, so its red is not forgiven (fails closed)")
     own_now = (own() if callable(own) else own) if red else ()
@@ -1971,17 +1996,104 @@ def _live_extra_names(p, files):
 
 def _base_extra_red(main, base, modules, wall):
     """T-7666: (red, unrun): the classes red on `base` in `modules` (a fresh tree of the base, the same runs as the merged
-    tree's extras) within `wall` seconds, and the names the wall left unrun; None with no base tree."""
+    tree's extras) within `wall` seconds, and the names the wall left unrun; None with no base tree.
+    T-10408: a module the base has no file for (a lane added it) is green there and never run."""
     wt = c.scratch_tree("sampo-shape-base-", main)
     try:
         if _git(main, "worktree", "add", "-q", "--detach", wt, base).returncode or not _shape_tree(wt):
             return None
-        red, unrun, _secs = _extra_run(wt, modules, wall)
+        there = [m for m in modules if os.path.isfile(os.path.join(wt, "plugin", "tests", m.partition(".")[0] + ".py"))]
+        red, unrun, _secs = _extra_run(wt, there, wall)
     finally:
         _git(main, "worktree", "remove", "--force", wt)
         shutil.rmtree(wt, ignore_errors=True)
         c.scratch_release(wt)
     return red, unrun
+
+
+LIVE_EXTRA_BASE = "live_extra_base"  # T-10408: meta key: {base sha: {module: [classes red on it there]}} (EXTRA_BASE_KEEP bases)
+EXTRA_BASE_KEEP = 3  # the bases whose extra verdicts are kept (a land's trains, and the next land's, share one while trunk holds)
+LIVE_EXTRA_RECENT = "live_extra_recent"  # T-10408: meta key: [the extra modules red on a merged tree or a base, newest first]
+EXTRA_RECENT_KEEP = 30
+
+
+def _extra_base_all(p):
+    """T-10408: the kept extra verdicts ({sha: {module: [classes]}}), {} when none or the meta can't be read (then the
+    base is simply asked again: a cache that can't be read only costs time, it never forgives)."""
+    try:
+        got = c.read_meta(p).get(LIVE_EXTRA_BASE)
+    except Exception:  # noqa: BLE001
+        return {}
+    return got if isinstance(got, dict) else {}
+
+
+def _extra_base_cached(p, base):
+    """T-10408: {module: [classes red on `base`]} the base's judgment already gave, a module with [] green there."""
+    got = _extra_base_all(p).get(base)
+    return {m: [str(x) for x in v] for m, v in got.items() if isinstance(v, list)} if isinstance(got, dict) else {}
+
+
+def _extra_base_keep(p, base, judged):
+    """T-10408: keep `judged` ({module: [red classes]}) as `base`'s verdicts, beside the ones kept; the oldest bases past
+    EXTRA_BASE_KEEP go. A meta that won't write costs the next train one more base run."""
+    if not judged:
+        return
+    allv = _extra_base_all(p)
+    prev = allv.pop(base, None)
+    allv[base] = {**(prev if isinstance(prev, dict) else {}), **judged}
+    allv = dict(list(allv.items())[-EXTRA_BASE_KEEP:])
+    with contextlib.suppress(Exception):
+        c.update_meta(p, **{LIVE_EXTRA_BASE: allv})
+
+
+def _extra_recent(p):
+    """T-10408: the extra modules red lately (on a merged tree or a base), newest first; [] with no project or meta."""
+    try:
+        got = c.read_meta(p).get(LIVE_EXTRA_RECENT)
+    except Exception:  # noqa: BLE001
+        return []
+    return [str(m) for m in got] if isinstance(got, list) else []
+
+
+def _extra_note_red(p, modules):
+    """T-10408: `modules` (in their order) lead the recent-reds list; it keeps EXTRA_RECENT_KEEP. Never raises."""
+    if not modules:
+        return
+    with contextlib.suppress(Exception):
+        c.update_meta(p, **{LIVE_EXTRA_RECENT: list(dict.fromkeys([*modules, *_extra_recent(p)]))[:EXTRA_RECENT_KEEP]})
+
+
+def _extra_order(p, names):
+    """T-10408: `names` (extra modules) by risk: the recent reds first (newest first), then the modules the touched files
+    link (every one that is no whole-tree scan), then the scans, each group in its given order. Under the wall a cut
+    drops the end of the list, so the end is what a train least needs to know."""
+    rank = {m: i for i, m in enumerate(_extra_recent(p))}
+    scans = set(LIVE_SCANS)
+    return sorted(names, key=lambda m: (0, rank[m]) if m in rank else (2 if m in scans else 1, 0))
+
+
+def _base_extra_judged(p, main, base, modules, wall):
+    """T-10408: (red classes, unrun modules) of `base` on the extra `modules`: a module the base was judged on already (any
+    train on this base sha) is answered from the kept verdicts, only the others run (_base_extra_red, `wall` seconds), and
+    the ones that ran are kept for the next train. A module the run cut, or a base with no tree, is unrun: no verdict, and
+    a red there is not forgiven. A module red in a cut run is not kept (its red may be partial); one green is."""
+    cached = _extra_base_cached(p, base)
+    red = [n for m in modules if m in cached for n in cached[m]]
+    todo = [m for m in modules if m not in cached]
+    if not todo:
+        return red, []
+    got = _base_extra_red(main, base, todo, wall)
+    if got is None:
+        return red, todo
+    new_red, cut = got
+    cut_mods = {n.partition(".")[0] for n in cut}
+    judged = {}
+    for m in todo:
+        mine = [n for n in new_red if n.partition(".")[0] == m]
+        if m not in cut_mods and not (cut_mods and mine):
+            judged[m] = mine
+    _extra_base_keep(p, base, judged)
+    return red + list(new_red), [m for m in todo if m in cut_mods]
 
 
 def _live_unrun(p, names, secs, why):
@@ -2468,7 +2580,9 @@ def overdue_train(p, now=None, chain=None):
     if age < OVERDUE_MIN_S:
         return None
     secs = []
-    for e in c.ledger_tail(p, 3000, ["land_train"])[-20:]:
+    for e in [e for e in c.ledger_tail(p, 3000, ["land_train"]) if not (isinstance(e.get("data"), dict)
+                                                                       and e["data"].get("lanes") == [])][-20:]:
+        # T-10408: a train that landed no lane (its record says lanes []) is no typical time of one that lands
         v = finite_num((e.get("data") or {}).get("seconds")) if isinstance(e.get("data"), dict) else None
         if v is not None and v > 0:
             secs.append(v)
@@ -4538,7 +4652,7 @@ def _train_times(p, land_id, n, got, by, wall, closes=0.0, classes=None):
         lanes_st = {t: {**st, **shared} for t, st in _lane_stages(by, got["merged"]).items()}
         hist = []  # T-6168: the last trains' records, read before this train's own is written (its flags compare with them)
         try:
-            hist = [e.get("data") or {} for e in c.ledger_tail(p, 50, ["land_train"])]
+            hist = [d for e in c.ledger_tail(p, 50, ["land_train"]) if (d := e.get("data") or {}).get("lanes") != []]  # T-10408: zero-lane trains compare with none
             c.log_event(p, "land_train", data={"land": land_id, "train": n, "lanes": list(got["merged"]),
                                                "seconds": round(wall, 1), "gate_s": round(gate * 60, 1),
                                                "wait_s": round(max(0.0, wall - gate * 60), 1),
@@ -4551,6 +4665,14 @@ def _train_times(p, land_id, n, got, by, wall, closes=0.0, classes=None):
         flags += lane_speed_flags(lanes_st, hist)  # T-6168: a slowed class, stage or lane stage files its task (never stops the land)
         if flags:
             file_speed_tasks(p, flags, c.joinmore(list(got["merged"]), 8))
+    else:  # T-10408: a train that landed nothing is recorded too (83 such trains, 18 h, left no trace but the land log)
+        try:
+            c.log_event(p, "land_train", data={"land": land_id, "train": n, "lanes": [], "seconds": round(wall, 1),
+                                               "gate_s": round(gate * 60, 1),
+                                               "wait_s": round(max(0.0, wall - gate * 60), 1), "at": round(time.time(), 3),
+                                               "accepted": {}, "left_out": [str(t) for t in got.get("left_out") or []][:40]})
+        except Exception:  # noqa: BLE001 — a record that can't be written never stops the land
+            pass
     return row
 
 

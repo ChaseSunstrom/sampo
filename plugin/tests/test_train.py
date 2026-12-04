@@ -386,6 +386,159 @@ class ShapeExtraRed(unittest.TestCase):
         self.assertEqual(got, [*(m for m in train.LIVE_SCANS if m not in c.repo_shape_modules()), "test_bx"])
 
 
+class BaseVerdictPerSha(ForemanTestCase):
+    """T-10408: a trunk-red class is judged once per base sha (the verdict is kept in meta and read across trains), the
+    base's judgment of the likeliest reds runs beside the extras (not after them), a base run the wall cut defers to the
+    verdict already kept instead of failing closed, extras run in risk order (recent reds, then the modules the touched
+    files link, then the whole-tree scans), and a train that landed no lane is recorded (83 of them ran unrecorded)."""
+
+    def setUp(self):
+        super().setUp()
+        self.fm("init")
+        self.p = c.find_project(self.repo)
+        self.base_calls, self.extra_calls, self.unrun = [], [], []
+
+    def live(self, extras, merged_red, base=None, base_sha="b1", own=(), during=None):
+        """_live_shape on a merged tree whose extras `extras` ran red on `merged_red`; `base(modules) -> (red, unrun)` is
+        the base's run (default: green)."""
+        def base_run(main, sha, modules, wall):
+            self.base_calls.append(list(modules))
+            return (base or (lambda m: ([], [])))(modules)
+
+        def extra_run(wt, names, wall):
+            self.extra_calls.append(list(names))
+            if during:
+                during()
+            return list(merged_red), [], 1.0
+        with mock.patch.object(train, "_repo_shape_verdict", return_value=train.ShapeVerdict("green", "", 1.0)), \
+                mock.patch.object(train, "_live_extra_names", return_value=list(extras)), \
+                mock.patch.object(train.os.path, "isfile", return_value=True), \
+                mock.patch.object(train, "_extra_run", side_effect=extra_run), \
+                mock.patch.object(train, "_base_extra_red", side_effect=base_run), \
+                mock.patch.object(train, "_live_unrun", side_effect=lambda p, names, secs, why: self.unrun.append((names, why))), \
+                mock.patch.object(train, "_trunk_red_capture"):
+            return train._live_shape("wt", self.p, "main", base_sha, files=["plugin/lib/sampo/x.py"], own=own)
+
+    def test_a_class_red_on_the_base_is_judged_once_per_base_sha_and_parks_no_lane(self):
+        base = lambda m: (["test_a.K"], [])  # noqa: E731
+        got = self.live(["test_a", "test_b"], ["test_a.K"], base)
+        self.assertEqual((got.verdict, self.base_calls), ("green", [["test_a"]]), "the base's red is forgiven, no lane to blame")
+        got = self.live(["test_a", "test_b"], ["test_a.K"], base)  # the next train, the same base: no second judgment
+        self.assertEqual((got.verdict, self.base_calls), ("green", [["test_a"]]))
+        got = self.live(["test_a", "test_b"], ["test_a.K"], base, base_sha="b2")  # a moved base is judged anew
+        self.assertEqual((got.verdict, len(self.base_calls)), ("green", 2))
+
+    def test_the_forgiven_red_holds_for_every_lane_of_the_batch_but_not_a_lane_that_owns_the_module(self):
+        base = lambda m: (["test_a.K"], [])  # noqa: E731
+        # two lanes ride the base; each lane's own modules (here test_x, test_y) are other modules than the base's red
+        got = self.live(["test_a", "test_x", "test_y"], ["test_a.K"], base, own=["test_x", "test_y"])
+        self.assertEqual((got.verdict, self.base_calls), ("green", [["test_a"]]), "no lane of the batch is parked")
+        # the same red in a module one of the lanes owns is that lane's: never forgiven
+        got = self.live(["test_a", "test_x"], ["test_a.K"], base, base_sha="b3", own=["test_a", "test_x"])
+        self.assertEqual((got.verdict, got.names), ("red", "test_a.K"))
+
+    def test_a_base_green_module_is_kept_too_and_a_class_the_merge_added_stays_red(self):
+        got = self.live(["test_a"], ["test_a.K"])
+        self.assertEqual((got.verdict, got.names), ("red", "test_a.K"))
+        got = self.live(["test_a"], ["test_a.K"])
+        self.assertEqual((got.verdict, len(self.base_calls)), ("red", 1), "green on the base is a verdict kept as well")
+
+    def test_a_timed_out_base_run_defers_to_the_cached_verdict_instead_of_failing_closed(self):
+        train._extra_base_keep(self.p, "b1", {"test_a": ["test_a.K"]})
+        cut = lambda m: ([], list(m))  # noqa: E731
+        got = self.live(["test_a"], ["test_a.K"], cut)
+        self.assertEqual((got.verdict, self.base_calls, self.unrun), ("green", [], []), "the kept verdict answers, no run")
+        # a module the kept verdicts lack is asked, and its cut run still fails closed for that module alone
+        got = self.live(["test_a", "test_b"], ["test_a.K", "test_b.M"], cut)
+        self.assertEqual((got.verdict, got.names, self.base_calls), ("red", "test_b.M", [["test_b"]]))
+        self.assertIn("fails closed", self.unrun[-1][1])
+        # the cut run kept nothing for test_b, and a later train on the same base judges it
+        got = self.live(["test_a", "test_b"], ["test_a.K", "test_b.M"], lambda m: (["test_b.M"], []))
+        self.assertEqual((got.verdict, self.base_calls[-1]), ("green", ["test_b"]))
+
+    def test_a_cut_run_keeps_the_modules_it_judged_and_drops_a_partly_run_red_one(self):
+        with mock.patch.object(train, "_base_extra_red", return_value=(["test_a.K"], ["test_c"])):
+            red, unrun = train._base_extra_judged(self.p, "main", "b1", ["test_a", "test_b", "test_c"], 60)
+        self.assertEqual((red, unrun), (["test_a.K"], ["test_c"]))
+        self.assertEqual(train._extra_base_cached(self.p, "b1"), {"test_b": []},
+                         "test_a's run was cut (its red may be partial): kept for nothing; test_c never ran")
+
+    def test_a_lane_own_module_is_never_forgiven_by_a_kept_verdict(self):
+        train._extra_base_keep(self.p, "b1", {"test_a": ["test_a.K"]})
+        got = self.live(["test_a"], ["test_a.K"], own=["test_a"])
+        self.assertEqual((got.verdict, got.names), ("red", "test_a.K"))
+
+    def test_the_base_judgment_of_a_recent_red_runs_beside_the_extras_not_after_them(self):
+        train._extra_note_red(self.p, ["test_a"])
+        started, beside = threading.Event(), []
+
+        def during():  # the extras are running: the base's judgment must already have begun
+            beside.append(started.wait(10))
+
+        def base(modules):
+            started.set()
+            return (["test_a.K"], [])
+        got = self.live(["test_a", "test_b"], ["test_a.K"], base, during=during)
+        self.assertEqual(beside, [True], "the base run started while the extras ran")
+        self.assertEqual((got.verdict, self.base_calls), ("green", [["test_a"]]), "judged once: no second, sequential run")
+
+    def test_a_red_no_recent_red_names_is_judged_after_the_extras_as_before(self):
+        got = self.live(["test_a", "test_b"], ["test_b.M"], lambda m: (["test_b.M"], []))
+        self.assertEqual((got.verdict, self.base_calls), ("green", [["test_b"]]))
+
+    def test_extras_run_recent_reds_first_then_the_touched_files_modules_then_the_scans(self):
+        scans = list(train.LIVE_SCANS[:2])
+        train._extra_note_red(self.p, ["test_old"])
+        train._extra_note_red(self.p, [scans[1], "test_new"])  # the latest red set leads
+        got = train._extra_order(self.p, [*scans, "test_aff", "test_new", "test_old", "test_aff2"])
+        self.assertEqual(got, [scans[1], "test_new", "test_old", "test_aff", "test_aff2", scans[0]])
+        self.live([*scans, "test_aff"], [])
+        self.assertEqual(self.extra_calls, [[scans[1], "test_aff", scans[0]]])
+
+    def test_a_red_extra_is_noted_as_a_recent_red_for_the_next_train(self):
+        self.live(["test_a", "test_b"], ["test_b.M"])
+        self.assertEqual(train._extra_recent(self.p)[:1], ["test_b"])
+        for i in range(train.EXTRA_RECENT_KEEP + 5):
+            train._extra_note_red(self.p, [f"test_m{i}"])
+        self.assertEqual(len(train._extra_recent(self.p)), train.EXTRA_RECENT_KEEP, "the list is bounded")
+
+    def test_the_kept_verdicts_cover_a_few_bases_and_a_broken_meta_asks_again(self):
+        for i in range(train.EXTRA_BASE_KEEP + 2):
+            train._extra_base_keep(self.p, f"s{i}", {"test_a": []})
+        self.assertIsNone(train._extra_base_cached(self.p, "s0") or None)
+        self.assertEqual(train._extra_base_cached(self.p, f"s{train.EXTRA_BASE_KEEP + 1}"), {"test_a": []})
+        c.update_meta(self.p, **{train.LIVE_EXTRA_BASE: "junk"})
+        self.assertEqual(train._extra_base_cached(self.p, "s9"), {})
+        self.assertEqual(train._extra_recent(object()), [], "no project: nothing recent, no error")
+
+    def test_the_base_run_leaves_out_a_module_the_base_does_not_have(self):
+        wt = tempfile.mkdtemp(prefix="base-")
+        os.makedirs(os.path.join(wt, "plugin", "tests"))
+        with open(os.path.join(wt, "plugin", "tests", "test_have.py"), "w") as f:
+            f.write("")
+        ran = []
+        with mock.patch.object(c, "scratch_tree", return_value=wt), mock.patch.object(c, "scratch_release"), \
+                mock.patch.object(train, "_git", return_value=mock.Mock(returncode=0)), \
+                mock.patch.object(train, "_shape_tree", return_value=True), \
+                mock.patch.object(train, "_extra_run", side_effect=lambda w, names, wall: ran.append(list(names)) or ([], [], 0.0)):
+            got = train._base_extra_red("main", "b1", ["test_have", "test_new"], 60)
+        self.assertEqual((got, ran), (([], []), [["test_have"]]), "test_new is not on the base: green there, never run")
+
+    def test_a_train_that_landed_no_lane_is_recorded_and_never_sets_the_typical_time(self):
+        got = {"merged": [], "left_out": ["T-1", "T-2"], "minutes": {"gate": 1.5}}
+        row = train._train_times(self.p, "L-0", 1, got, {}, 900.0)
+        self.assertEqual(row["lanes"], [])
+        ev = c.ledger_tail(self.p, 50, ["land_train"])[-1]["data"]
+        self.assertEqual((ev["land"], ev["lanes"], ev["left_out"], ev["seconds"], ev["gate_s"]), ("L-0", [], ["T-1", "T-2"], 900.0, 90.0))
+        for i in range(3):
+            train._train_times(self.p, "L-1", i, {"merged": ["T-9"], "left_out": [], "minutes": {}}, {}, 100.0)
+        for i in range(10):
+            train._train_times(self.p, "L-2", i, {"merged": [], "left_out": ["T-1"], "minutes": {}}, {}, 1.0)
+        hold = {"at": time.time() - 5000, "lanes": ["T-9"], "pid": 1}
+        with mock.patch.object(train, "train_hold", return_value=hold):
+            self.assertEqual(train.overdue_train(self.p)["typical"], 100, "the zero-lane trains' seconds are not the typical")
+
+
 PIPE_FILE = "plugin/lib/sampo/train.py"
 
 
@@ -2587,7 +2740,9 @@ class ExcuseSitesKnownRed(unittest.TestCase):
         ("train.py", "_known_red"): "asks run.py which classes are red on trunk; _red_waiting removes the lane's own first",
         ("lanes.py", "merge"): "'based' here is a git base, not an excuse",
         ("lanes.py", "based"): "nested in merge: a git base, not an excuse",
-        ("lanes.py", "_pm_trunk_red"): "files a FIX for the classes _pm_judge already decided inherited (own excluded)",
+        ("lanes.py", "_pm_semantic"): "T-5791: files an express FIX for repo-shape classes the merged lane passed alone "
+                                      "(_pm_green_alone, its own brief's check_shape) and does not revert; it excuses no test",
+        ("lanes.py", "_pm_trunk_red"):"files a FIX for the classes _pm_judge already decided inherited (own excluded)",
         ("cli.py", "_concern_links"): "inherit_concerns is a concern-link option, not a red excuse",
         ("cli.py", "_cmd_check"): "sampo check (the main thread's tree), not a lane gate; it only calls _baseline",
         ("cli.py", "_baseline"): "captures a baseline FIX from an unchanged tree sampo check ran; no lane's tests are judged",
