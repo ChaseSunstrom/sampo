@@ -7,6 +7,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import types
 import unittest
@@ -1236,6 +1237,295 @@ class ViaPilotReturn(LaneFiles):
         from sampo import cli
         with mock.patch.object(cli, "mutate", side_effect=c.LockTimeout("busy")):
             self.assertFalse(sserve._clear_return(p, b))
+
+
+class WorkerReturnStamp(RunCase):
+    """T-9685: a runner worker is the lane's builder. Its process replaces the lead session's builder_proc at its start,
+    its exit stamps the return (builder_returned, returned_tip), and a run's start stamps the return a kept lane's gone
+    worker left, so finished_lanes lists the lane and the pilot takes it without a person."""
+
+    def kept(self, code=0, block=False):
+        """A lane an earlier run kept with its work (run_kept), briefed by a live lead session (builder_proc = this test).
+        block: the worker blocks its own task after its commit (a blocked task is no pilot's to take)."""
+        from sampo import bus
+        tid = self.task("kept")
+        path = json.loads(self.fm("lane", "new", tid, "--json").stdout)["path"]
+        with open(os.path.join(path, "a.txt"), "w") as f:
+            f.write("A = 1\n")
+        subprocess.run(["git", "-C", path, "add", "a.txt"], check=True)
+        subprocess.run(["git", "-C", path, "commit", "-qm", f"work {tid}"], check=True)
+        p = c.find_project(self.repo)
+        b = c.find_brief(p, tid)
+        b.meta.update(status="active", lane=path, run_kept=path, lane_started=c.now(),
+                      builder_proc=f"{bus.host_id()}|{os.getpid()}|{bus._proc(os.getpid())[1]}")
+        c.save_brief(p, b)
+        blocks = (f'{sys.executable} {FM} task block $FOREMAN_DRIVE_TASK "stub: blocked" >/dev/null\n' if block else "")
+        # the worker records its pid, commits one new file in its lane, and exits with the code given (not closing the task)
+        self.stub("claude", f'echo "$$" > {self.tmp}/worker.pid\n'
+                  'echo work > "w$RANDOM.txt"\ngit add -A\ngit commit -qm "worker"\n' + blocks + f"exit {code}\n")
+        return tid, path, p
+
+    def head(self, path):
+        return subprocess.run(["git", "-C", path, "rev-parse", "HEAD"], capture_output=True, text=True,
+                              check=True).stdout.strip()
+
+    @contextlib.contextmanager
+    def lock_held_elsewhere(self, p):
+        """The project lock held by ANOTHER thread (a land's, a hook's): this thread's take waits, it never nests (a
+        same-thread take fails at once, which proves nothing about a wait)."""
+        held, release = threading.Event(), threading.Event()
+
+        def hold():
+            with c.lock(p.dir):
+                held.set()
+                release.wait(60)
+        t = threading.Thread(target=hold, daemon=True)
+        t.start()
+        try:
+            self.assertTrue(held.wait(10), "the other thread took the project lock")
+            yield
+        finally:
+            release.set()
+            t.join(30)
+
+    def assert_returned(self, tid, path, p):
+        b = c.find_brief(p, tid)
+        self.assertTrue(b.meta.get("builder_returned"), "the worker's exit is its return")
+        self.assertEqual(b.meta.get("returned_tip"), self.head(path), "the tip it returned with")
+        self.assertIn(tid, c.finished_lanes(p, c.load_briefs(p), fresh=True), "the lane is finished, not held")
+        from sampo import lanepilot  # AC1: the pilot's gate passes the returned lane too (review: the gate was not asserted)
+        self.assertEqual(lanepilot.gate(p, b, c.main_worktree(p.root) or p.root), "", "the pilot may take the lane")
+
+    def test_a_worker_that_exits_0_with_commits_stamps_its_return_and_tip(self):
+        tid, path, p = self.kept(code=0)
+        self.assertEqual(c.finished_lanes(p, c.load_briefs(p), fresh=True), [], "a live lead session holds the lane")
+        self.run_fm("--parallel", "2", check=False)
+        self.assert_returned(tid, path, p)
+
+    def test_a_worker_that_exits_nonzero_with_commits_stamps_its_return_and_tip(self):
+        tid, path, p = self.kept(code=3)
+        self.run_fm("--parallel", "2", check=False)
+        self.assert_returned(tid, path, p)
+
+    def test_the_workers_start_replaces_a_builder_proc_that_names_another_session(self):
+        tid, path, p = self.kept()
+        self.assertEqual(c.find_brief(p, tid).meta["builder_proc"].split("|")[2], str(os.getpid()),
+                         "before the run the lead session is the builder")
+        self.run_fm("--parallel", "2", check=False)
+        worker = read_text(os.path.join(self.tmp, "worker.pid")).strip()
+        self.assertEqual(c.find_brief(p, tid).meta["builder_proc"].split("|")[2], worker,
+                         "the worker's own process is the builder now")
+        self.assertEqual(c.find_brief(p, tid).meta["worker_proc"].split("|")[2], worker,
+                         "and it is recorded as the runner's worker, which the run start waits on")
+
+    def test_a_busy_project_lock_does_not_stall_the_worker_start(self):
+        """The worker's start stamp is one try: a lock another thread holds (a land's) is skipped, not waited out
+        (LOCK_WAIT is the runner's 300 s)."""
+        tid, path, p = self.kept()
+        saved = c.LOCK_WAIT
+        c.LOCK_WAIT = 300.0
+        try:
+            with self.lock_held_elsewhere(p):
+                t0 = time.monotonic()
+                sserve._stamp_worker(p, tid, types.SimpleNamespace(pid=os.getpid()))
+                elapsed = time.monotonic() - t0
+        finally:
+            c.LOCK_WAIT = saved
+        self.assertLess(elapsed, 5, "a busy lock is not waited out in the pool loop")
+
+    def test_a_return_a_busy_lock_refused_is_stamped_once_the_lock_frees(self):
+        """T-9685 review: the exit stamp is no longer the only try. A busy lock answers False (the pool asks again), and
+        the next try stamps the return with the tip the worker left."""
+        tid, path, p = self.kept()
+        with self.lock_held_elsewhere(p):
+            self.assertFalse(sserve._stamp_return(p, tid, path), "a busy lock is asked again, never waited out")
+            self.assertFalse(c.find_brief(p, tid).meta.get("builder_returned"))
+        self.assertTrue(sserve._stamp_return(p, tid, path))
+        self.assert_returned(tid, path, p)
+
+    def test_a_worker_that_exits_0_with_no_commits_stamps_no_return_and_frees_its_lane(self):
+        """A session that left nothing: no return is stamped, and its empty lane is freed (then the task is no progress)."""
+        tid = self.task("empty")
+        p = c.find_project(self.repo)
+        self.stub("claude", "exit 0\n")
+        self.run_fm("--parallel", "2", check=False)
+        b = c.find_brief(p, tid)
+        self.assertFalse(b.meta.get("builder_returned"), "no work, no return")
+        self.assertFalse(b.meta.get("returned_tip"), "no return tip either")
+        self.assertFalse(b.meta.get("lane") and os.path.isdir(b.meta["lane"]), "the empty lane is freed")
+
+    def test_a_fresh_tasks_first_exit_is_resumed_and_its_last_exit_stamps_the_return(self):
+        """T-9685 review (MEDIUM): a first exit with commits that the run resumes in place is no return (the resume's start
+        would clear the stamps, and a pilot could take the lane between): the worker runs again, and the exit that is
+        not resumed stamps the return, so the run ends with the lane finished, not held."""
+        tids = [json.loads(self.fm("task", "new", f"fresh {s}", "--type", "FIX", "--tier", "S", "--scope", f"{s}.py",
+                                   "--ac", "ok :: true", "--step", "fix it", "--json").stdout)["id"] for s in "ab"]
+        p = c.find_project(self.repo)
+        self.stub("claude", f'echo x >> {self.tmp}/runs\necho work > "w$RANDOM.txt"\ngit add -A\ngit commit -qm worker\nexit 0\n')
+        r = self.run_fm("--parallel", "2", check=False)
+        self.assertEqual(len(read_text(os.path.join(self.tmp, "runs")).split()), 4, "each resumed once in its lane"
+                         + r.stdout + r.stderr)
+        for tid in tids:
+            self.assert_returned(tid, c.find_brief(p, tid).meta["lane"], p)
+
+    def test_a_worker_that_blocks_its_task_with_commits_stamps_no_return(self):
+        """T-9685 review: a task the worker blocked is no pilot's to take, so its exit stamps no return."""
+        tid, path, p = self.kept(block=True)
+        self.run_fm("--parallel", "2", check=False)
+        b = c.find_brief(p, tid)
+        self.assertEqual(b.status, "blocked", "the worker blocked its task")
+        self.assertFalse(b.meta.get("builder_returned"), "a blocked task is not returned to the pilot")
+
+    def dead_worker(self):
+        """A worker_proc naming a process that has already exited (its worker is gone)."""
+        from sampo import bus
+        gone = subprocess.Popen([sys.executable, "-c", "pass"])
+        gone.wait()
+        return f"{bus.host_id()}|{gone.pid}|gone"
+
+    def test_a_run_start_stamps_the_return_a_kept_lanes_gone_worker_left(self):
+        tid, path, p = self.kept()
+        b = c.find_brief(p, tid)
+        b.meta["worker_proc"] = self.dead_worker()
+        c.save_brief(p, b)
+        sserve._stamp_kept_returns(p, set())
+        self.assert_returned(tid, path, p)
+
+    def test_a_run_start_stamps_a_kept_lane_past_its_resume_cap_whose_worker_is_gone(self):
+        """T-9685 (AC3, through the run's start): a kept lane no run resumes (its recoveries spent) with its worker gone
+        is stamped returned by the run itself, so the lane pilot takes it without a person."""
+        from sampo import lanes as slanes
+        tid, path, p = self.kept()
+        b = c.find_brief(p, tid)
+        b.meta["worker_proc"] = self.dead_worker()
+        b.meta["recoveries"] = [f"run_unfinished@{c.now()}"] * slanes.RESUME_CAP
+        c.save_brief(p, b)
+        self.run_fm("--parallel", "2", check=False)  # no task and no lane to resume: the run stamps before it ends
+        self.assert_returned(tid, path, p)
+
+    def test_a_serial_run_that_starts_a_task_stamps_a_kept_lane_whose_worker_is_gone(self):
+        """T-9685 review (AC3, serial runs): a serial run resumes no kept lane, so it stamps each gone worker's lane at its
+        start. --max 1 ends the run after its one task, before the end-of-run stamp, so only the start can stamp it."""
+        tid, path, p = self.kept()
+        b = c.find_brief(p, tid)
+        b.meta["worker_proc"] = self.dead_worker()
+        c.save_brief(p, b)
+        self.stub("claude", "exit 0\n")  # the serial run's one task: its session ends without work
+        self.task("other")
+        self.run_fm("--max", "1", check=False)
+        self.assert_returned(tid, path, p)
+
+    def test_a_kept_lane_whose_worker_is_gone_is_stopped_for_the_resume_guard_only(self):
+        """T-9685 review: a kept lane the pool resumes is not offered for a relaunch (stopped), but a manual resume of it
+        is allowed once its builder has stopped, as it was before the change."""
+        from sampo import lanes as slanes
+        tid, path, p = self.kept()
+        b = c.find_brief(p, tid)
+        b.meta["builder_proc"] = self.dead_worker()
+        b.meta["worker_proc"] = self.dead_worker()
+        c.save_brief(p, b)
+        self.assertNotIn(tid, slanes.stopped(p, [b]), "the relaunch offer skips a kept lane")
+        self.assertIn(tid, slanes.stopped(p, [b], relaunch=False), "the resume guard accepts a stopped kept lane")
+
+    def test_a_kept_lane_whose_worker_is_still_alive_is_not_stamped(self):
+        from sampo import bus
+        tid, path, p = self.kept()
+        b = c.find_brief(p, tid)
+        b.meta["worker_proc"] = f"{bus.host_id()}|{os.getpid()}|{bus._proc(os.getpid())[1]}"  # this test's live process
+        c.save_brief(p, b)
+        sserve._stamp_kept_returns(p, set())
+        self.assertFalse(c.find_brief(p, tid).meta.get("builder_returned"), "a live worker still holds the lane")
+
+    def test_a_kept_lane_briefed_by_a_live_lead_session_with_no_worker_is_stamped(self):
+        """T-9685 (AC3): the lead session is the brief's builder_proc, not a worker. Its being alive holds no lane: the
+        59 kept lanes of 2026-12-01 have no worker left and must go to the pilot without a person."""
+        tid, path, p = self.kept()  # builder_proc names this live lead session
+        sserve._stamp_kept_returns(p, set())
+        self.assert_returned(tid, path, p)
+
+    def test_a_kept_lane_a_pilot_holds_is_not_queued_and_counts_no_recovery(self):
+        """T-9685 review: a pilot's lane is dropped before it is queued, so each run it is held does not use up one of its
+        RESUME_CAP recoveries (which would block the lane once the pilot had it three runs)."""
+        from sampo import lanes as slanes
+        tid, path, p = self.kept()
+        b = c.find_brief(p, tid)
+        b.meta["claude_starting"] = str(time.time())  # held (pilotsig.held)
+        c.save_brief(p, b)
+        self.assertEqual(sserve._queue_kept(p, set(), set(), set(), {}), [], "a held lane is not queued")
+        self.assertEqual(len(slanes._recoveries(c.find_brief(p, tid))), 0, "no recovery counted for a held lane")
+
+    def test_a_kept_lane_whose_task_is_blocked_is_listed_after_the_quiet_window(self):
+        """T-9685 review: a blocked task is no resume's, so its kept lane with the worker gone is not held forever."""
+        tid, path, p = self.kept()
+        b = c.find_brief(p, tid)
+        b.meta["status"] = "blocked"
+        b.meta["worker_proc"] = b.meta["builder_proc"] = self.dead_worker()
+        c.save_brief(p, b)
+        self.assertIn(tid, c.finished_lanes(p, c.load_briefs(p), quiet_min=0, fresh=True),
+                      "a blocked kept lane is listed by the quiet window, as before")
+
+    def test_a_kept_lane_whose_worker_is_gone_is_not_reported_stopped_for_a_relaunch(self):
+        """T-9685 review: recover offers a relaunch for a stopped builder; the pool resumes a kept lane itself."""
+        from sampo import lanes as slanes
+        tid, path, p = self.kept()
+        b = c.find_brief(p, tid)
+        b.meta["worker_proc"] = b.meta["builder_proc"] = self.dead_worker()
+        c.save_brief(p, b)
+        self.assertNotIn(tid, slanes.stopped(p), "the pool resumes a kept lane: no relaunch offer")
+        b = c.find_brief(p, tid)
+        b.meta.pop("run_kept", None)  # control: without the kept mark an ordinary stopped builder is reported
+        c.save_brief(p, b)
+        self.assertIn(tid, slanes.stopped(p), "control: an ordinary stopped builder is reported")
+
+    def test_a_kept_lane_whose_worker_exited_is_not_finished_by_the_quiet_window(self):
+        """T-9685 review: a kept lane a run resumes waits for its resume or its return stamp, never the quiet window."""
+        tid, path, p = self.kept()
+        b = c.find_brief(p, tid)
+        b.meta["worker_proc"] = b.meta["builder_proc"] = self.dead_worker()
+        c.save_brief(p, b)
+        self.assertNotIn(tid, c.finished_lanes(p, c.load_briefs(p), quiet_min=0, fresh=True),
+                         "a kept lane waits for its resume or its return stamp")
+
+    def test_a_kept_lane_held_by_a_pilot_is_not_stamped(self):
+        tid, path, p = self.kept()
+        b = c.find_brief(p, tid)
+        b.meta["claude_starting"] = str(time.time())  # a claim the pilot has just started: held (pilotsig.held)
+        c.save_brief(p, b)
+        sserve._stamp_kept_returns(p, set())
+        self.assertFalse(c.find_brief(p, tid).meta.get("builder_returned"), "a pilot-held lane is the pilot's")
+
+    def test_a_kept_lane_with_a_worker_live_in_this_run_is_not_stamped(self):
+        tid, path, p = self.kept()
+        sserve._stamp_kept_returns(p, {tid})
+        self.assertFalse(c.find_brief(p, tid).meta.get("builder_returned"))
+
+    def test_a_kept_lane_the_run_queues_to_resume_is_not_stamped_returned(self):
+        """T-9685 review (HIGH): a lane queued to resume this run is not stamped returned, or the lane pilot takes it
+        before its start: the queue comes first at the run's start (_queue_kept)."""
+        tid, path, p = self.kept()
+        pending = {}
+        queued = sserve._queue_kept(p, set(), set(), set(), pending)
+        self.assertEqual([b.id for b, _ in queued], [tid], "the run resumes the kept lane")
+        self.assertFalse(c.find_brief(p, tid).meta.get("builder_returned"), "a queued resume is no return")
+        self.assertEqual(pending, {}, "nothing the lock refused")
+
+    def test_a_kept_lane_a_pilot_holds_is_not_resumed(self):
+        """T-9685 review (HIGH): a resume of a kept lane whose claim a live pilot holds is refused under the lock, and
+        the same lane resumes once no pilot holds it."""
+        tid, path, p = self.kept()
+        pilot = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)", "sampo.pilotsig"])
+        try:
+            b = c.find_brief(p, tid)
+            b.meta["pilot_pid"] = str(pilot.pid)
+            c.save_brief(p, b)
+            self.assertFalse(sserve._clear_return(p, c.find_brief(p, tid), resume=True), "a live pilot's lane is its own")
+            b = c.find_brief(p, tid)
+            b.meta.pop("pilot_pid", None)
+            c.save_brief(p, b)
+            self.assertTrue(sserve._clear_return(p, c.find_brief(p, tid), resume=True), "a lane no pilot holds resumes")
+        finally:
+            pilot.kill()
+            pilot.wait()
 
 
 class HeadStuckLane(LaneFiles):
@@ -3067,6 +3357,55 @@ class ReexecCase(ForemanTestCase):  # T-7360, T-9285: the rig the re-exec tests 
         from sampo import core as c
         return [f for f in c._git(p.root, "ls-files", timeout=30).splitlines() if f][0]
 
+class PoolHeldResume(ReexecCase):  # T-9685 review round 2: a kept lane a pilot holds is dropped, never a slot's hold
+    def test_a_held_kept_lane_does_not_stall_the_free_slots_a_runnable_task_takes(self):
+        import contextlib
+        import io
+        from types import SimpleNamespace
+        from unittest import mock
+        from sampo import core as c
+        from sampo import pilotsig, serve
+        self.task("held", "work-T-0001.txt")
+        self.fm("task", "new", "tidy the part", "--type", "FIX", "--tier", "S", "--ac", "works :: true", "--step", "fix it")
+        p = c.find_project(self.repo)
+        briefs = c.load_briefs(p)
+        held_b = next(b for b in briefs if b.meta.get("scope"))
+        held = held_b.id
+        runnable = next(b.id for b in briefs if not b.meta.get("scope"))
+        tracked = self.tracked_file(p)
+        fm = f"{sys.executable} {FM}"
+        self.stub("claude", f't=$FOREMAN_DRIVE_TASK\necho "start $t $PWD" >> {self.log}\n{fm} focus $t >/dev/null\n'
+                            f'echo "$t" >> "{tracked}"\n'
+                            f'{fm} task finish $t --run true --audit "self check" --commit "work $t" >/dev/null\n'
+                            f'echo "end $t" >> {self.log}\n')
+        waits = []
+        real_wait = serve._wait_timeout
+
+        def recorded(deferred, free_now):  # the wait the pool chose for each tick
+            waits.append(deferred)
+            return real_wait(deferred, free_now)
+        args = SimpleNamespace(timeout=1, _handoff=None)
+        buf = io.StringIO()
+        with contextlib.ExitStack() as st:
+            st.enter_context(mock.patch.object(serve, "_kept_lanes", lambda p_, skip_: [(held_b, self.tmp)]))
+            st.enter_context(mock.patch.object(pilotsig, "held", lambda b: b.id == held))  # a lane pilot holds it
+            st.enter_context(mock.patch.object(serve, "_wait_timeout", recorded))
+            st.enter_context(mock.patch.object(serve, "_haiku_plan", self.planner(tracked)))
+            st.enter_context(mock.patch.object(serve, "_integrate", self.merging()))
+            st.enter_context(mock.patch.object(serve, "_claude_cmd", lambda *a: [os.path.join(self.bin, "claude")]))
+            st.enter_context(mock.patch.object(serve, "LOAD_RETRY_S", 0))
+            st.enter_context(mock.patch.object(serve, "LOAD_TRIES", 2))
+            st.enter_context(contextlib.redirect_stdout(buf))
+            try:
+                serve._run_pool(p, args, {}, os.path.join(self.tmp, "run.log"), set(), set(), False, 2, 2)
+            except SystemExit:  # the held lane deferring every tick ends the pool here: the start below is what fails
+                pass
+        self.assertTrue(any(ln.startswith(f"start {runnable} ") for ln in self.events()),
+                        f"the free slot starts the runnable task on the first tick\n{buf.getvalue()}")
+        self.assertFalse(any(ln.startswith(f"start {held} ") for ln in self.events()), "the pilot's lane gets no worker")
+        self.assertFalse(any(waits), "no LOAD_RETRY wait is chosen for a tick the held lane was dropped on")
+
+
 class ReexecHandoff(ReexecCase):  # T-7360: the handoff's tests (the rig above is ReexecCase)
     def test_a_busy_resume_holds_the_free_slot_so_no_new_task_starts_that_tick(self):
         import contextlib
@@ -3083,7 +3422,7 @@ class ReexecHandoff(ReexecCase):  # T-7360: the handoff's tests (the rig above i
         unscoped = next(b for b in briefs if not b.meta.get("scope"))
         calls = []
 
-        def busy(p_, b):  # the resumed lane's start is busy: every start returns False
+        def busy(p_, b, resume=False):  # the resumed lane's start is busy: every start returns False
             calls.append(b.id)
             return False
         args = SimpleNamespace(timeout=1, _handoff=None)

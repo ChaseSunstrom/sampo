@@ -2324,19 +2324,40 @@ def _mark_resume(p, tid, path):
 RETURN_STAMPS = ("start_refused", "builder_returned", "returned_tip", "verify_gaps")  # T-7377: what a run's start and return leave on a brief
 
 
-def _clear_return(p, b):
+class PilotHeld:
+    """T-9685: _clear_return's answer for a kept lane a lane pilot holds. Falsy, so a start is refused as a busy lock is,
+    but told apart from one (is PILOT_HELD): the pool drops that resume, it does not defer the free slots for it."""
+
+    def __bool__(self):
+        return False
+
+
+PILOT_HELD = PilotHeld()
+
+
+def _clear_return(p, b, resume=False):
     """T-7377: clear the last run's start refusal and return stamps from b before a new session starts on it (a new
     session is a new builder run, as lanes.py's start clears them for a local builder). True when cleared or none were
-    there (no lock taken); False when the project lock is busy, so the pool asks again later."""
+    there (no lock taken); False when the project lock is busy, so the pool asks again later.
+    T-9685: resume (a kept lane resumed in place) checks the brief's claim under the lock first: a lane a lane pilot holds
+    (pilotsig.held) is the pilot's, so it is not resumed: PILOT_HELD (falsy), with nothing cleared."""
+    from sampo import cli, pilotsig
     stale = [k for k in RETURN_STAMPS if b.meta.get(k)]
-    if not stale:
+    if not stale and not resume:
         return True
-    from sampo import cli
+    held = []
+
+    def clear(x):
+        if resume and pilotsig.held(x):
+            held.append(True)
+            return False  # changed nothing
+        for k in stale:
+            x.meta.pop(k, None)
     try:  # cleared before any lane is made: a busy lock then leaves no lane behind for the retry to duplicate (T-7053)
-        cli.mutate(p, b.id, lambda x: [x.meta.pop(k, None) for k in stale], None)
+        cli.mutate(p, b.id, clear, None, wait=0 if resume else None)  # T-9685: a resume is in the pool loop, never waits
     except c.LockTimeout:
         return False
-    return True
+    return PILOT_HELD if held else True
 
 
 def _clear_resume_why(p, tid):
@@ -2584,6 +2605,7 @@ def _run_pool(p, args, models, log, skip, told, fit, n, left, fails=0):
     from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
     from sampo import cli
     live, merging, lanes, done_ids = {}, {}, {}, set()  # live: watcher future -> (brief, path, proc, out, t0)
+    pending_returns = {}  # T-9685: tid -> lane path, a return the project lock kept from being stamped: asked again
     finished, limited = 0, False
     stall_s = getattr(args, "stall", 20) * 60
     serving = bool(c.read_meta(p).get("serve"))
@@ -2601,8 +2623,9 @@ def _run_pool(p, args, models, log, skip, told, fit, n, left, fails=0):
     def start(b, kept=None):
         """True when b was dealt with (started, or skipped for good); False when the host is too loaded for a lane now.
         kept: the lane b already has with work (T-6442), resumed in place instead of a new one."""
-        if not _clear_return(p, b):  # the project lock is busy: it keeps its place and the pool asks again, as for load
-            return False
+        cleared = _clear_return(p, b, resume=bool(kept))
+        if not cleared:  # the project lock is busy (False: it keeps its place, the pool asks again), or a pilot holds the
+            return cleared  # kept lane (PILOT_HELD: never resumed here, the resume loop drops it)
         if kept:
             path = lanes[b.id] = kept
         else:
@@ -2661,6 +2684,7 @@ def _run_pool(p, args, models, log, skip, told, fit, n, left, fails=0):
             if not kept and not _lane_has_work(p, path):
                 _fm(p.root, "lane", "rm", b.id)
             raise
+        _stamp_worker(p, b.id, proc)  # T-9685: the worker is the lane's builder from its start
         t0 = time.monotonic()
         ph(b.id)["wait"] = t0 - first_seen.get(b.id, t0)  # T-6434: from its first turn as the head to its session
 
@@ -2723,6 +2747,12 @@ def _run_pool(p, args, models, log, skip, told, fit, n, left, fails=0):
         # away nor left for a person
         resume = (not freed and not hit and not refused and tid not in resumed and after.status in ("active", "planned")
                   and len(slanes._recoveries(after)) < slanes.RESUME_CAP)
+        # T-9685: any exit with work returns the lane, except one this run resumes in place (its start would clear the
+        # stamps, and a pilot could take the lane between): that lane is stamped at its last exit, or at the next run's
+        # start (_queue_kept: resumed again, or stamped past RESUME_CAP) when the run ends before the resume starts
+        if worked and not resume:  # a worker that stopped with work has returned: the lane pilot may take it, unless
+            if not _stamp_return(p, tid, path):  # this run resumes the lane (its start clears the stamps: the pilot never sees it)
+                pending_returns[tid] = path  # the project lock was busy: asked again each pass, and at the pool's end
         if freed and after.meta.get("run_kept"):
             _mutate_waiting(p, tid, lambda x: x.meta.pop("run_kept", None))
         elif not freed and not resume:
@@ -2816,11 +2846,13 @@ def _run_pool(p, args, models, log, skip, told, fit, n, left, fails=0):
     published = None  # T-9715: the run state last written for `fm run --max` (cap, finished, running)
     said = None  # T-9715: the capped-room line last printed: (cap, runnable waiting)
     # lanes earlier runs kept with work go first; after a re-exec, never one already live or resumed (T-7360)
-    for b, path in _kept_lanes(p, set(skip) | resumed | {lb.id for lb, *_ in live.values()}):
-        resumes.append((_mark_resume(p, b.id, path), path))
-        resumed.add(b.id)
+    # T-9685: the lanes this run resumes are queued before any return is stamped (_queue_kept), so the pilot cannot take one
+    resumes.extend(_queue_kept(p, skip, resumed, {lb.id for lb, *_ in live.values()}, pending_returns))
     try:
         while True:
+            for ptid, ppath in list(pending_returns.items()):  # T-9685: a return the lock kept from stamping is asked again
+                if _stamp_return(p, ptid, ppath):
+                    pending_returns.pop(ptid, None)
             draining = _reexec_due(pin0) and time.monotonic() >= retry_at  # T-9285: changed code is taken on as soon as it is seen
             if draining:  # the queued merges are cancelled (one under way is not) and carried to the re-exec's image
                 for fut in [f for f in list(merging) if f.cancel()]:
@@ -2863,12 +2895,17 @@ def _run_pool(p, args, models, log, skip, told, fit, n, left, fails=0):
                         rpath = None
                         _mutate_waiting(p, rb.id, lambda x: x.meta.pop("run_kept", None))
                         print(f"{rb.id}: its lane landed with another task's; starting it in a new lane", flush=True)
-                    elif rpath:
-                        print(f"{rb.id}: resuming in its lane {rpath}", flush=True)
-                    if not start(rb, rpath):  # T-7244: its lane start was busy: resumed after the next wakeup
+                    res = start(rb, rpath)
+                    if res is PILOT_HELD:  # T-9685: a lane pilot owns this lane now: dropped from this run's resumes (resumed
+                        # already holds it, so no head takes it either); a later run queues it again if the pilot gives it back
+                        print(f"{rb.id}: a lane pilot holds its kept lane, not resumed", flush=True)
+                        continue  # no slot taken and no wait: the free slot goes on to the next resume or a new task
+                    if not res:  # T-7244: its lane start was busy: resumed after the next wakeup
                         resumes.insert(0, (rb, rpath))
                         deferred = True
                         break
+                    if rpath:
+                        print(f"{rb.id}: resuming in its lane {rpath}", flush=True)
                     room -= 1
                 every = c.load_briefs(p)
                 unlanded &= _still_unlanded(p, every, unlanded)  # T-8029: a lane the land took releases its dependents
@@ -2977,9 +3014,16 @@ def _run_pool(p, args, models, log, skip, told, fit, n, left, fails=0):
                     retry_at, draining = time.monotonic() + CODE_CHECK_S, False  # refused: the next pass lands the carried merges here
                     continue  # the next round starts the work this one held back (draining is off for CODE_CHECK_S)
             if not live and not merging:
+                for ptid, ppath in list(pending_returns.items()):  # T-9685: the pool's last try waits the lock as a run's write does
+                    if not _stamp_return(p, ptid, ppath, wait=None):
+                        break  # one lock, so one busy answer means every pending tid waits (not one LOCK_WAIT each)
+                    pending_returns.pop(ptid, None)
                 if not deferred:
                     wait = _replan_wait(gapped, scoped_at_gap, waited, time.monotonic())  # T-9691: the held heads' retry
                     if wait is None:
+                        for ptid in pending_returns:
+                            print(f"fm run: {ptid}: its return is not stamped (the project lock stayed busy); its lane stays "
+                                  f"run_kept, so the next run's start stamps it", file=sys.stderr)
                         break
                     seconds, held = wait
                     waited |= held  # once per head per run: a gap that holds them again ends the run
@@ -3457,6 +3501,92 @@ def _mutate_waiting(p, tid, fn):
     return cli.mutate(p, tid, fn, None)
 
 
+def _stamp_worker(p, tid, proc):
+    """T-9685: the runner's worker is the lane's builder from its start. Its process replaces builder_proc, which named
+    the lead session (alive after the worker's return) or nothing, so a worker that dies reads as stopped. A stamp that
+    cannot be written is printed and the run goes on: the worker's exit still returns the lane (_stamp_return)."""
+    from sampo import bus, cli
+    info = bus._proc(proc.pid)  # None when the worker already exited: the exit stamp covers it
+    if not info:
+        return
+    rec = f"{bus.host_id()}|{proc.pid}|{info[1]}"
+
+    def stamp(x):
+        x.meta["builder_proc"] = rec
+        x.meta["worker_proc"] = rec  # the runner's own worker: _stamp_kept_returns waits on this, never on the lead's pid
+    try:  # one try, as _clear_return's: a busy lock is not waited out in the pool loop (the exit stamp still returns it)
+        cli.mutate(p, tid, stamp, None,
+                   wait=0)  # T-9685 review: a busy lock is skipped at once, never waited out for the runner's LOCK_WAIT
+    except (c.LockTimeout, cli.UsageError, OSError, subprocess.SubprocessError) as e:
+        print(f"fm run: {tid}: its worker is not recorded as the builder ({e})", file=sys.stderr)
+
+
+def _stamp_return(p, tid, path, wait=0):
+    """T-9685: a session that stopped with work in its lane has returned: builder_returned, and the tip it returned with
+    (returned_tip, read before the project lock). finished_lanes and the lane pilot judge a returned lane by these. A
+    lane resumed in place clears them at its next start (_clear_return). Only a runnable task is stamped (planned, active,
+    verifying: a blocked or closed one is no pilot's to take). True when settled (stamped, or nothing to stamp, or a
+    failed write printed: the next run stamps it); False when the project lock is busy, so the caller asks again.
+    wait: the lock wait (0 at a worker's exit, so the pool does not stall; None at the pool's end)."""
+    from sampo import cli, lanes as slanes, pilotsig
+    try:
+        tip = slanes.return_tip(None, lane=str(path))  # read before the mutate, so git never runs under the project lock
+
+        def back(x):
+            if x.status in c.RUNNABLE and not pilotsig.held(x):  # T-9685 review: a lane a pilot claimed meanwhile is the pilot's
+                x.meta["builder_returned"] = c.now()
+                x.meta["returned_tip"] = tip
+        cli.mutate(p, tid, back, None, wait=wait)
+        return True
+    except c.LockTimeout:
+        return False
+    except (cli.UsageError, OSError, subprocess.SubprocessError) as e:  # a brief gone, or git failing: printed, never raised
+        print(f"fm run: {tid}: its return is not stamped ({e})", file=sys.stderr)
+        return True
+
+
+def _stamp_kept_returns(p, skip):
+    """T-9685: at a run's start, each lane an earlier run kept with work (run_kept) whose worker is gone is stamped
+    returned, so the lane pilot takes it when nothing resumes it. skip: the task ids this run has a session on or
+    resumes (_queue_kept), which are no gone worker's lane. Assumes one runner per project: a kept lane's worker is gone
+    once no live session of this run holds it, and its recorded worker_proc (the runner's own worker, T-9685) is not still
+    running: a lane with no worker recorded (a lead session's builder_proc names only the session) has no worker left to
+    wait for; an unverifiable worker, from another host or PID namespace, fails closed and keeps the lane. A pilot-held
+    lane is the pilot's, never stamped. Returns {tid: path} for the lanes the project lock kept from stamping."""
+    from sampo import bus, cli, pilotsig
+    busy = {}
+    for b in c.load_briefs(p):
+        path = b.meta.get("run_kept")
+        if (not path or b.id in skip or b.status not in c.RUNNABLE or b.meta.get("builder_returned")
+                or not os.path.isdir(path)):
+            continue
+        if bus.proc_state(b.meta.get("worker_proc")) in ("alive", "unknown") or pilotsig.held(b):
+            continue
+        try:
+            if _lane_has_work(p, path) and not _stamp_return(p, b.id, path):
+                busy[b.id] = path  # the pool asks again (pending_returns)
+        except (c.LockTimeout, cli.UsageError, OSError, subprocess.SubprocessError) as e:  # fails open: the lane keeps its place
+            print(f"fm run: {b.id}: its kept lane is not checked for a return ({e})", file=sys.stderr)
+    return busy
+
+
+def _queue_kept(p, skip, resumed, live, pending):
+    """T-6442, T-9685: the run's start. Each lane an earlier run kept with work that this run resumes is queued (its take
+    marked: [(brief, path)]), and resumed records it. Only then are the other kept lanes whose worker is gone stamped
+    returned (_stamp_kept_returns), so a queued lane is never stamped: the lane pilot cannot take it before its start, and
+    the start checks the claim again (_clear_return). Lanes the lock kept from a stamp go to pending (the pool asks again)."""
+    from sampo import pilotsig
+    queued = []
+    for b, path in _kept_lanes(p, set(skip) | resumed | live):
+        resumed.add(b.id)
+        if pilotsig.held(b):  # T-9685 review: a pilot's lane is not queued, so no recovery is counted against it (the start
+            print(f"{b.id}: a lane pilot holds its kept lane, not resumed", flush=True)  # checks the claim again)
+            continue
+        queued.append((_mark_resume(p, b.id, path), path))
+    pending.update(_stamp_kept_returns(p, resumed | live))
+    return queued
+
+
 def cmd_run(args):
     saved = c.LOCK_WAIT
     c.LOCK_WAIT = max(saved, RUN_LOCK_WAIT_S)  # T-7195: a daemon waits out a land's lock, never exits on it
@@ -3549,6 +3679,11 @@ def _cmd_run(args):
         raise c.PolicyError(f"fm serve is running Remote Control for {p.slug}, so fm run works beside it only in lanes, "
                             f"and a measured run (--max-usd, --stall-usd or a USD contract) works the main checkout: "
                             f"drop the cap, or fm serve stop first")
+    if args.parallel == 1 and not serving and not getattr(args, "_handoff", None):
+        # T-9685 review: a serial run resumes no kept lane (kept is pool-only), so each kept lane whose worker is gone is
+        # stamped returned at its start, or the lane pilot never sees it when the run ends before its no-head stamp. A busy
+        # lock is asked again by that stamp (the run's end) and by the next run's start.
+        _stamp_kept_returns(p, set(skip))
     pin0, retry_at = _pin_sha(), 0.0  # T-7360: the control pin the run started on; a refused re-exec is asked again later
     while finished < _run_cap(p, args.max):
         _publish_run(p, _run_cap(p, args.max), finished, 0)  # T-9715: the state a raise of --max reads
@@ -3580,6 +3715,10 @@ def _cmd_run(args):
             kept = False
         handed = bool(any((getattr(args, "_handoff", None) or {}).get(k) for k in ("live", "to_merge")))  # T-7360, T-9285: sessions and carried merges a re-exec left go to the pool
         if not b and not kept and not handed:
+            # T-9685: no pool starts here, so the start's stamp (_queue_kept, in the pool) never runs: a kept lane past its
+            # resume cap whose worker is gone is stamped returned here, or the pilot never sees it. A lock the stamp
+            # finds busy leaves the lane for the next run's start.
+            _stamp_kept_returns(p, skip)
             break
         slots = min(args.parallel, _pool_cap(p))  # the free slots; --max (a raise of it included) bounds the room in the pool
         cap_left = _run_cap(p, args.max) - finished

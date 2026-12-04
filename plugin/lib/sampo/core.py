@@ -10433,7 +10433,10 @@ def finished_lanes(p, briefs, quiet_min=30, fresh=False):
              and (b.meta.get("builder_returned") or b.meta.get("accepted_at") or b.meta.get("reviewed_tip")
                   or bus.proc_state(b.meta.get("builder_proc")) != "alive")]
     held = {b.id for b in lanes if not b.meta.get("builder_returned")  # a live launcher, no return mark: waits for its accept
-            and bus.proc_state(b.meta.get("builder_proc")) == "alive"}
+            and bus.proc_state(b.meta.get("builder_proc")) == "alive"
+            or b.meta.get("run_kept") and not b.meta.get("builder_returned") and b.status in ("active", "planned")}
+    # T-9685: a kept lane a run resumes waits for its resume or its return stamp (serve._stamp_kept_returns), never the quiet
+    # window: its builder's exit reads as finished. A blocked one is no resume's, so the quiet window lists it as before.
     if not lanes or p.lane:  # only the main checkout merges; no lane costs no git call
         return []
     main = main_worktree(p.root) or p.root

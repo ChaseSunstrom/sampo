@@ -1561,8 +1561,9 @@ def brief_contract(id, base, main, steps=(), covered=(), proof=None):
     return CONTRACT_HEADING + "\n".join(lines) + "\n" + (repo_rules() if repo_here(main) else "")
 
 
-def stopped(p, briefs=None):
+def stopped(p, briefs=None, relaunch=True):
     """T-1028: ids of open tasks with a worktree whose builder's Claude Code process (on this host) has ended.
+    relaunch=False: the resume guard's reading, which counts a kept lane (run_kept) whose builder stopped too (T-9685).
     T-6982: or whose builder returned after its launch (_returned_since_launch) with no review pilot or resolver holding
     the lane (_pilot_has_b): an in-process Agent-tool builder's builder_proc is the lead's own process, which lives on,
     so the return is what stops it, while the lane is quiet since the return (_quiet_since_return: a builder resumed by
@@ -1574,7 +1575,8 @@ def stopped(p, briefs=None):
             continue
         if _returned_since_launch(b) and _quiet_since_return(b) and not _pilot_has_b(b):
             out.append(b.id)
-        elif b.meta.get("builder_proc") and bus.proc_state(b.meta["builder_proc"]) == "stopped":
+        elif (b.meta.get("builder_proc") and not (relaunch and b.meta.get("run_kept"))  # T-9685: a kept lane the pool resumes is not
+              and bus.proc_state(b.meta["builder_proc"]) == "stopped"):  # a stopped builder to relaunch
             out.append(b.id)
         elif _subagent_ended(p, b):  # T-7563: an Agent-tool builder with no return stamp, whose agent row is the proof
             out.append(b.id)
@@ -3722,7 +3724,7 @@ def resume(p, b, main, args, ended=False, recover=None, after="", unowned=False)
     lost.refuse_held(p, b.id)
     why = "" if ended else (getattr(args, "force", None) or "").strip()
     # T-8072: an unowned lane (_unowned: blocked, no builder, nothing standing in it) has no builder to be stopped
-    if not ended and not why and not unowned and b.id not in stopped(p, [b]) and not _changes_asked_ended(p, b):  # T-6305
+    if not ended and not why and not unowned and b.id not in stopped(p, [b], relaunch=False) and not _changes_asked_ended(p, b):  # T-6305
         state = bus.proc_state(b.meta.get("builder_proc"))
         raise c.PolicyError(f"{b.id}'s builder isn't known to be stopped ({state or 'no process recorded'}"
                             f"{', recorded on another host' if state == 'unknown' else ''}): resuming would remove a "
