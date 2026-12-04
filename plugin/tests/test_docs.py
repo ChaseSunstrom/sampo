@@ -14,7 +14,7 @@ from sampo import core as c
 from test_hooks import HookCase  # T-6310: LeadContextBudget runs the real PostToolUse hook in a project
 
 SKILLS = ["intake", "next", "resume", "status", "capture", "tidy", "doctor", "reflect", "improve", "playbooks", "brainstorm",
-          "directions", "design-extract", "ui-design", "genesis", "initiative", "readme-visuals",
+          "directions", "design-extract", "ui-design", "genesis", "initiative", "readme-visuals", "small-model-brief",
           "skill-writing", "problem-solving", "coverage", "board-panels",
           "train-triage", "hand-close", "safe-rename", "show-it"]  # T-3855: the category skills, loaded by prompt words, plan stage, failures; T-3733: board-panels; T-3857: the three by-hand procedures; T-4913: show-it, the close of a change the user sees
 CATEGORY_SKILLS = ("skill-writing", "problem-solving", "coverage")
@@ -205,6 +205,7 @@ class Skills(unittest.TestCase):
         # T-1253: Claude Code 2.1.304 sends the skill listing again after every compaction, so Foreman's share of it
         # (model-visible skill and command descriptions, workflow descriptions) is paid once per compaction
         self.assertLessEqual(listing_bytes(), 3000, "Foreman's part of the skill listing")  # T-1700/T-1701/T-2072: the job skills
+        # T-4915: small-model-brief (+97): one description line, loaded when a card's model step or a local-model prompt is written
         # T-3703: readme-visuals (+110): a README gets its figures unasked
         # T-3855: skill-writing, problem-solving, coverage (+303): each a 100-character router line
         # T-3733: board-panels (+101): a diagram or dashboard is planned from the repo's parts unasked
@@ -434,7 +435,7 @@ class LeadContextBudget(HookCase):
 
 class SkillBody2600(unittest.TestCase):  # T-6342: a SKILL.md body is a stub under 2,600 bytes; the rest is references/procedure.md
     SPLIT = ("design-extract", "problem-solving", "skill-writing", "readme-visuals", "coverage", "release", "library",
-             "directions", "performance")
+             "directions", "performance", "small-model-brief")
 
     def test_the_skill_body_budget_is_2600_bytes(self):
         self.assertEqual(read_json(os.path.join(PLUGIN, "data", "lead-context-budget.json"))["parts"]["skill_body"]["bytes"],
