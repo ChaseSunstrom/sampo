@@ -6204,8 +6204,9 @@ def _focus_refusal(p, target):
     gaps = [] if target.status in ("active", "verifying") else c.plan_gaps(target, c.effective_autonomy(p), p.root)
     if gaps:
         c.log_plan_gate_refused(p, gaps, task=target.id, where="focus")  # T-5887
-        e = c.PolicyError(f"{target.id} isn't planned enough to start: missing {', '.join(gaps)} "
-                          f"(sampo task set/ac/step, or /sampo:intake; sampo next says what's next)")
+        e = c.PolicyError(c.with_example(f"{target.id} isn't planned enough to start: missing {', '.join(gaps)} "
+                                         f"(sampo task set/ac/step, or /sampo:intake; sampo next says what's next)",
+                                         target, gaps))  # T-8616: the empty fields come with an example that passes
         e.lead_only = True  # T-5771: a plan is the lead's to write
         raise e
     if c.held_elsewhere(target, p.lane):  # T-0134: one checkout works a task at a time

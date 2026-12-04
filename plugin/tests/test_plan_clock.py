@@ -225,7 +225,8 @@ class PlanningShare(Base):
         replan.assert_not_called()
         resolved = [c for c in self.calls if c[:3] == ("task", "dissent", "T-0001")]
         self.assertEqual([c[4] for c in resolved], ["1", "2"], "each open rival line, by its number, none other")
-        self.assertTrue(all(c[3] == "resolve" and c[5].startswith("rejected:") for c in resolved), resolved)
+        self.assertTrue(all(c[3] == "resolve" and c[5].startswith(("adopted:", "rejected:")) and "not weighed" not in c[5]
+                            for c in resolved), resolved)  # T-8616: each line is weighed against the plan's words
         self.assertEqual([c[0] for c in self.calls if c[0] == "focus"], ["focus"] * 3, "refused, refused, then taken")
         self.assertEqual(run.tid, "T-0001")
         self.assertTrue(any("plan in hand" in t for t in self.said()), self.said())

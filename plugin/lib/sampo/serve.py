@@ -1595,7 +1595,7 @@ def _fill_entry(p, b, autonomy):
     rival = _open_rival(b)
     if not gaps or not fields <= set(FILL_FIELDS) | {"rival"} or not (fields & set(FILL_FIELDS) or rival):
         return None
-    entry = c.plan_skeleton(b, gaps)[0]
+    entry = c.plan_skeleton(b, gaps, example=False)[0]  # T-8616: no example in a model's skeleton: it would copy it
     if rival:
         # T-8108: each line is named '#n' (its open rival line's number), so the reply's answer matches it by id
         entry["dissent"] = [f"#{n} {c.TODO_MARK} adopted: or rejected: and why, for: {t} >" for n, t in rival]
@@ -1721,6 +1721,10 @@ def _fill_write(p, heads, ask, autonomy, reads):
     written, refused = set(), {}
     for tid, (b, entry, fields) in todo.items():
         vals = _fill_values(entries.get(tid), fields)
+        if vals is None and "dissent" in fields and entries.get(tid) is not None:
+            # T-8616: a reply whose plan fields are usable but whose answer lines are not (none, or an echoed 'adopted: or
+            # rejected:') leaves the lines to be weighed against the written plan (second.weigh_dissent), not a refusal
+            vals = _fill_values(entries.get(tid), [k for k in fields if k != "dissent"])
         if vals is None:
             refused[tid] = ("the reply has no usable " + ", ".join(fields) if entries.get(tid) is not None
                             else "the reply has no entry for it")
@@ -1733,12 +1737,15 @@ def _fill_write(p, heads, ask, autonomy, reads):
                 raise c.PolicyError(f"{x.id} changed since the planning pass read it: nothing written")
             opened = _open_rival(x)
             # T-8108: each open rival line takes the answer that names its '#n' (a positional answer when none names one)
-            answers = _dissent_match(opened, vals.get("dissent") or [], ids)
+            weigh = "dissent" in fields and "dissent" not in vals  # T-8616: no usable answer line: each is weighed
+            answers = _dissent_match(opened, vals.get("dissent") or [], ids) if not weigh else []
             if answers is None:
                 raise c.PolicyError(f"{x.id}: no answer for {len(opened)} open rival line(s): nothing written")
             crit = vals.get("criteria")
             cli._plan_into(x, {"interpretation": vals.get("interpretation"), "approach": vals.get("approach"),
                                "risks": vals.get("risks"), "replan": bool(crit)}, crit, vals.get("steps"))
+            if weigh:  # against the plan as just written
+                answers = [second.weigh_dissent(x, text) for _n, text in opened]
             for (n, _text), how in zip(opened, answers):  # T-7608: the shared resolver answers each open rival line
                 second.resolve_dissent(x, [n], c.fit(c.plain(how), 200))
             c.plan_autofill(p, x)

@@ -8475,6 +8475,34 @@ _EMPTY_SHAPE = {
 }
 
 
+# T-8616: a filled example of each section the plan gate asks for whole. Set on a task as written, it leaves no
+# Interpretation or Approach gap (test_plan_gate_example), so a refusal shows the shape, not only the rule. Its text holds no
+# '<', '>' or apostrophe (a TODO mark ends at its first '>'; the example rides in a shell-quoted command), its choice is
+# at the race bar (no cold rival read is asked for it) and it names the chosen reading after the readings (chosen_reading).
+PLAN_EXAMPLE = {
+    "interpretation": "Reading 1: the parser drops the last row, so fix its loop bound. Reading 2: the test data is short "
+                      "by one row, so fix the data (ruled out: the data matches the spec). The chosen: Reading 1.",
+    "approach": "1) fix the loop bound in the parser; fails if: a short file still drops its row 2) use what exists: the "
+                "parser row counter, no new code; likely outcome: the count stays in step with the rows 3) do less: leave "
+                "it and document the limit; fails if: users keep losing a row. Choice 1 (80%): the smallest change that "
+                "removes the cause.",
+}
+_EXAMPLE_SECTION = (("interpretation", "Interpretation"), ("approach", "Approach"))
+
+
+def example_lines(b, gaps):
+    """T-8616: one line per section (Interpretation, Approach) that some gap in gaps names, each the command that sets
+    the filled PLAN_EXAMPLE on brief b: what a refusal adds so the fix is seen, not only the rule."""
+    fields = {gap_field(str(g)) for g in gaps}
+    return [f"e.g. {name} (your own words; this passes the gate as it stands): sampo task set {b.id} --section {name} "
+            f"--text '{PLAN_EXAMPLE[field]}'" for field, name in _EXAMPLE_SECTION if field in fields]
+
+
+def with_example(msg, b, gaps):
+    """T-8616: msg with example_lines(b, gaps) under it, one per line."""
+    return "\n".join([msg, *example_lines(b, gaps)])
+
+
 def _empty_shape(name, b):
     """T-5714: _EMPTY_SHAPE[name] for brief b, its rival bar read now: FOREMAN_PROCESS_TIER=off says 80% for every M plan."""
     bar = race_bar("normal")
@@ -8535,7 +8563,7 @@ def plan_gaps(b, autonomy="standard", root=None):
 # `sampo task plan --file` call fills. A gap the file can hold is a "- " line with a <TODO: …> in its field; the rest
 # (an approval, an assumption, a door) are "* " lines the file cannot fix.
 TODO_MARK = "<TODO:"
-_GAP_SHORT = (("Interpretation:", "Interpretation: 2+ readings (or the one reading and the one you ruled out, with why)"),
+_GAP_SHORT = (("Interpretation:", "Interpretation: 2+ readings: 'Reading 1: … Reading 2: … (ruled out: why)', then the chosen: Reading N"),
               ("Approach (options", "Approach: 3+ options, each 'fails if: …' or 'likely outcome: …'; use-what-exists; "
                                     "do-less; 'Choice N (NN%): why'"))
 
@@ -8608,9 +8636,11 @@ def log_gate_refused(p, gate, task=None, where="land", why=""):
         pass
 
 
-def plan_skeleton(b, gaps):
+def plan_skeleton(b, gaps, example=True):
     """(entry, lines, others, rival): the PLANS.json entry for brief b as it is now, a <TODO: gap> in the field of each gap
-    the file can hold, the "- " line of each of those, the gaps it cannot hold (short), and the rival gaps."""
+    the file can hold, the "- " line of each of those, the gaps it cannot hold (short), and the rival gaps.
+    T-8616: the Interpretation and Approach marks end '| example: <PLAN_EXAMPLE text>>', the text that passes the gate as
+    it stands (example=False: a model that fills the file is not shown it, so it cannot copy it)."""
     acs, entry = b.acceptance(), {"id": b.id}
     crit = []
     for a in acs:
@@ -8619,10 +8649,13 @@ def plan_skeleton(b, gaps):
     inter, appr = b.section("Interpretation").strip(), b.section("Approach (options → choice → why)").strip()
     steps = [s.text for s in b.steps()]
     risks = b.section("Risks and rollback").strip()
-    lines, others, rival, extra = [], [], [], []
+    lines, others, rival, extra, shown = [], [], [], [], set()
     for g in gaps:
         field, line = gap_field(g), gap_line(g)
         mark = f"{TODO_MARK} {line.replace('<', '(').replace('>', ')')}>"
+        if example and field in PLAN_EXAMPLE and field not in shown:  # once a field: its other gaps' marks are plain
+            shown.add(field)
+            mark = f"{mark[:-1]} | example: {PLAN_EXAMPLE[field]}>"
         if field == "interpretation":
             inter = f"{inter} {mark}".strip()
         elif field == "approach":

@@ -4074,7 +4074,8 @@ def _ready(p, b, n=2):
                             f"(fm task set {b.id} approved=true after it)")
     gaps = c.plan_gaps(b, "full" if c.at_least(b.tier, "L") else c.effective_autonomy(p), p.root)
     if gaps:
-        raise c.PolicyError(f"{b.id} isn't planned enough for a builder: missing {', '.join(gaps)} (fm task set/ac/step)")
+        raise c.PolicyError(c.with_example(
+            f"{b.id} isn't planned enough for a builder: missing {', '.join(gaps)} (fm task set/ac/step)", b, gaps))
     if not [v for _, v in b.verify_cmds() if v]:
         raise cli.UsageError(f"{b.id} has no criterion with a verify command: a race is scored on them")
     out = [x.id for x in c.load_briefs(p) if x.meta.get("builder") and x.status not in c.CLOSED and x.id != b.id]
@@ -8157,6 +8158,7 @@ def _plan_refusal(p, b, gaps):
     rest = [g for g in rival if g not in asked or not running]  # a read that could not start is named as it was
     out = [f"{b.id} isn't planned enough for a builder:"]
     out += lines + [f"* {o}" for o in others] + [f"* {c.gap_line(g)}" for g in rest]
+    out += c.example_lines(b, gaps)  # T-8616: an empty Interpretation or Approach comes with text that passes
     if lines:
         out.append(c.plan_draft_line(p, _entry))  # T-6321: a linked .fm-scratch gets no draft; the lead is told why
     if others or rest:

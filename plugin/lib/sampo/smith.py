@@ -10813,15 +10813,16 @@ def _plan_late(run, what):
 
 
 def _waive_rival(run, p, tid):
-    """T-4588: past the planning share, the rival lines still open at the task gate are answered 'rejected' with that said
-    (sampo task dissent resolve), not put to a re-plan; whether any was open. The note and the line say it was not weighed."""
+    """T-4588, T-8616: past the planning share, the rival lines still open at the task gate are not put to a re-plan: each is
+    weighed against the plan's own words (second.weigh_dissent: 'adopted: <the part that covers it>' or 'rejected: <the words
+    it lacks>') and answered with sampo task dissent resolve; whether any was open. No line is waved through unweighed."""
     from sampo import second
     b = core.find_brief(p, tid)
-    still = [n for n, t in second.open_dissent(b) if t.startswith("rival ")] if b else []
+    still = [(n, t) for n, t in second.open_dissent(b) if t.startswith("rival ")] if b else []
     if not still or not _plan_late(run, "the re-plan for the rival's lines"):
         return False
-    for n in still:
-        run.fm("task", "dissent", tid, "resolve", str(n), "rejected: not weighed, planning had used its share of the clock")
+    for n, t in still:
+        run.fm("task", "dissent", tid, "resolve", str(n), second.weigh_dissent(b, t))
     return True
 
 

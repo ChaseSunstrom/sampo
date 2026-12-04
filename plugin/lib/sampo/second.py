@@ -333,6 +333,35 @@ def open_dissent(b):
     return [(i, ln[6:].strip()) for i, ln in enumerate(items, 1) if ln.startswith("- [ ]")]
 
 
+_PLAN_PARTS = (("Interpretation", "Interpretation"), ("Approach (options → choice → why)", "Approach"),
+               ("Steps", "Steps"), ("Acceptance criteria", "Acceptance criteria"))
+_RIVAL_PREFIX = re.compile(r"(?i)^\s*rival\s+\w+\s*:\s*")
+_WEIGH_WORDS = 6  # how many of a line's words an answer names
+
+
+def weigh_dissent(b, text):
+    """T-8616: the answer to the open Dissent line text, weighed against the plan's own words and never a model: 'adopted:
+    <the part of the plan that covers it>' when the plan holds SAME of the line's content words (the test `rival` opens a line
+    by), else 'rejected: <the words it lacks>'. The plan is its Interpretation, Approach, Steps and criteria, the Dissent
+    section itself left out. One line of plain words that fits the resolver's 200 characters; no 'rival ...:' prefix counted."""
+    item = _RIVAL_PREFIX.sub("", text)
+    seen, words = set(), []  # the line's content words, in the order it says them
+    for tok in re.findall(r"[a-z0-9]{3,}", item.lower()):
+        for w in _content(tok):  # the one stemmed word, or none for a generic or stop word
+            if w not in seen:
+                seen.add(w)
+                words.append(w)
+    if not words:
+        return "rejected: the line names nothing specific (no file, symbol or behaviour) to weigh against the plan"
+    parts = [(label, _content(b.section(name))) for name, label in _PLAN_PARTS]
+    have = set().union(*(w for _, w in parts))
+    lacks = [w for w in words if w not in have]
+    if len(words) - len(lacks) >= SAME * len(words):
+        label, shared = max(((lb, [w for w in words if w in ws]) for lb, ws in parts), key=lambda t: len(t[1]))
+        return c.fit(f"adopted: the plan covers it, {label} holds {', '.join(shared[:_WEIGH_WORDS])}", 200)
+    return c.fit(f"rejected: the plan lacks {', '.join(lacks[:_WEIGH_WORDS])} ({len(lacks)} of {len(words)} of its words)", 200)
+
+
 def resolve_dissent(x, ns, how):
     """T-5516, T-7608: answer the open objections ns (numbers counted over every Dissent checkbox line, answered or not)
     with how, all or none. The one resolver: sampo task dissent resolve and the planning pass's answers both use it."""
