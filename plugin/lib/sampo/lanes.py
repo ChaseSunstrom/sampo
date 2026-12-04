@@ -5121,6 +5121,222 @@ def _hook_side(cur, reach=None):
     return os.path.basename(cur)[:-3] in (hook_reach() if reach is None else reach)
 
 
+SPEED_GRAPH_MODS = 400  # T-10576: modules the hook-path graph may parse (a hook reaches ~190 of ~240); past it the whole-file rule holds
+SPEED_GRAPH_BYTES = 12_000_000  # T-10576: source bytes the graph may read in all; past it the whole-file rule holds
+
+
+class _GraphCap(Exception):
+    """T-10576: the hook-path graph cannot be built (a cap, no entry point): the caller keeps the whole-file rule."""
+
+
+def _graph_path(root, name):
+    """T-10576: the lane-tree file of a lib module named `name` (plugin/lib/sampo first, then plugin/lib: fmguard sits there),
+    None when the name is no plain module name, has no file or is a link (no read leaves the tree)."""
+    if not re.fullmatch(r"\w+", name or ""):
+        return None
+    for d in ("plugin/lib/sampo", "plugin/lib"):
+        p = os.path.join(root, d, name + ".py")
+        if os.path.isfile(p) and not os.path.islink(p):
+            return p
+    return None
+
+
+def _graph_imports(node, root):
+    """T-10576: what one import statement binds: ({name: ('mod', stem) | ('func', stem, orig) | ('pkg',)}, {stems it loads})."""
+    bound, mods = {}, set()
+    if isinstance(node, ast.Import):
+        for a in node.names:
+            parts = a.name.split(".")
+            if parts[0] == "sampo":
+                if len(parts) > 1 and _graph_path(root, parts[1]):
+                    mods.add(parts[1])
+                    if a.asname:
+                        bound[a.asname] = ("mod", parts[1])
+                if not a.asname:
+                    bound["sampo"] = ("pkg",)
+            elif _graph_path(root, parts[0]):
+                mods.add(parts[0])
+                bound[a.asname or parts[0]] = ("mod", parts[0])
+    elif isinstance(node, ast.ImportFrom):
+        top = (node.module or "").split(".")
+        if top[0] == "sampo" and len(top) == 1 or (node.level and not node.module):
+            for a in node.names:  # 'from sampo import hooks': the names are modules
+                if _graph_path(root, a.name):
+                    mods.add(a.name)
+                    bound[a.asname or a.name] = ("mod", a.name)
+        else:
+            stem = top[1] if top[0] == "sampo" and len(top) > 1 else top[0]
+            if _graph_path(root, stem):
+                mods.add(stem)
+                for a in node.names:
+                    bound[a.asname or a.name] = ("func", stem, a.name)
+    return bound, mods
+
+
+def _graph_scope(nodes, stem, aliases, root):
+    """T-10576: what the nodes of one scope refer to: ({('f', stem, name)}, {module stems loaded}, {attribute names}).
+    By name only: a bare name or an attribute resolves to a function of that name in this module, 'alias.name' also in the
+    aliased module, and any attribute names methods (matched later, in every module the graph reaches); a string that is
+    a plain identifier counts too (a dispatch by name)."""
+    refs, mods, attrs = set(), set(), set()
+    for n in nodes:
+        if isinstance(n, (ast.Import, ast.ImportFrom)):
+            mods |= _graph_imports(n, root)[1]
+        elif isinstance(n, ast.Name):
+            got = aliases.get(n.id)
+            if got and got[0] == "func":
+                refs.add(("f", got[1], got[2]))
+                mods.add(got[1])
+            elif got and got[0] == "mod":
+                mods.add(got[1])
+            refs.add(("f", stem, n.id))
+        elif isinstance(n, ast.Attribute):
+            base = n.value
+            got = aliases.get(base.id) if isinstance(base, ast.Name) else None
+            if got and got[0] == "mod":
+                refs.add(("f", got[1], n.attr))
+            elif (isinstance(base, ast.Attribute) and isinstance(base.value, ast.Name)
+                  and (aliases.get(base.value.id) or ("",))[0] == "pkg"):  # sampo.x.f(...)
+                refs.add(("f", base.attr, n.attr))
+                mods.add(base.attr)
+            refs.add(("f", stem, n.attr))
+            attrs.add(n.attr)
+        elif isinstance(n, ast.Constant) and isinstance(n.value, str) and n.value.isidentifier():
+            refs.add(("f", stem, n.value))
+    return refs, mods, attrs
+
+
+def _graph_facts(text, stem, root):
+    """T-10576: one module's facts for the hook-path graph, None when it does not parse: its units (each function not
+    nested in another function, methods included: name -> [(first line, last line, refs, mods, attrs, is_method)]) and
+    what its import-time code (everything outside a function body) refers to."""
+    try:
+        tree = ast.parse(text)
+    except (SyntaxError, ValueError, RecursionError):
+        return None
+    aliases = {}
+    for n in ast.walk(tree):
+        if isinstance(n, (ast.Import, ast.ImportFrom)):
+            aliases.update(_graph_imports(n, root)[0])
+    units, top_nodes, stack = {}, [], [(tree, False)]
+    while stack:
+        node, in_class = stack.pop()
+        for ch in ast.iter_child_nodes(node):
+            if isinstance(ch, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                first = min([ch.lineno] + [d.lineno for d in ch.decorator_list])
+                units.setdefault(ch.name, []).append(
+                    (first, ch.end_lineno or ch.lineno, _graph_scope(ast.walk(ch), stem, aliases, root), in_class))
+                for e in ch.decorator_list + ch.args.defaults + [d for d in ch.args.kw_defaults if d is not None]:
+                    top_nodes.extend(ast.walk(e))  # a decorator and a default value run on import; the body does not
+            else:
+                top_nodes.append(ch)
+                stack.append((ch, isinstance(ch, ast.ClassDef)))
+    return {"units": units, "top": _graph_scope(top_nodes, stem, aliases, root)}
+
+
+class _HookGraph:
+    """T-10576: the functions the hook entry points reach, over the lane's tree: from each plugin/hooks script (all that it
+    refers to) through the modules and functions it names, by name, to a fixed point. Conservative on purpose: a name
+    that could be a call counts as one, import-time code of a loaded module counts, and a module past the caps raises
+    _GraphCap (the whole-file rule holds). Built once per speed_blocks call, only when a hook file has a spawn to judge."""
+
+    def __init__(self, root):
+        self.root, self.facts, self.reached, self.loaded = root, {}, set(), set()
+        self.bytes, self.methods, self.attrs = 0, {}, set()
+        self.todo = []
+        self._seed()
+        while self.todo:
+            kind, *rest = self.todo.pop()
+            if kind == "m":
+                self._load(rest[0])
+            else:
+                self._call(*rest)
+
+    def _seed(self):
+        folder = os.path.join(self.root, "plugin", "hooks")
+        try:
+            names = sorted(os.listdir(folder))
+        except OSError:
+            raise _GraphCap("no hook scripts")
+        found = False
+        for name in names:
+            path = os.path.join(folder, name)
+            if not os.path.isfile(path) or os.path.islink(path):
+                continue
+            try:
+                with open(path, encoding="utf-8", errors="replace") as f:
+                    tree = ast.parse(f.read(1_000_000))
+            except (OSError, SyntaxError, ValueError, RecursionError):  # fast is a shell script
+                continue
+            aliases = {}
+            nodes = list(ast.walk(tree))
+            for n in nodes:
+                if isinstance(n, (ast.Import, ast.ImportFrom)):
+                    aliases.update(_graph_imports(n, self.root)[0])
+            refs, mods, attrs = _graph_scope(nodes, f"<script {name}>", aliases, self.root)
+            found = found or bool(mods)
+            self._push(refs, mods, attrs)
+        if not found:
+            raise _GraphCap("no hook script names a sampo module")
+
+    def _push(self, refs, mods, attrs):
+        for m in mods:
+            if SPEED_HOOK.search(m + ".py") or m == "fmguard":  # an import loads a hook or guard module's own import-time code;
+                self.todo.append(("m", m))  # any other module is read when a function of it is named (what keeps this to the
+                #                             modules a hook calls into, not the ~190 it imports; the import-time rule covers the rest)
+        for r in refs:
+            self.todo.append(("f", r[1], r[2]))
+        for a in attrs - self.attrs:
+            self.attrs.add(a)
+            for stem in self.methods.get(a, ()):
+                self.todo.append(("f", stem, a))
+
+    def _load(self, stem):
+        path = _graph_path(self.root, stem)
+        if path is None or stem in self.loaded:  # no file: a stdlib name, a script's own name
+            return
+        self.loaded.add(stem)
+        if len(self.loaded) > SPEED_GRAPH_MODS:
+            raise _GraphCap("module cap")
+        with open(path, encoding="utf-8", errors="replace", newline="") as f:
+            text = f.read(SPEED_GRAPH_BYTES + 1).replace("\r", " ")
+        self.bytes += len(text)
+        if self.bytes > SPEED_GRAPH_BYTES:
+            raise _GraphCap("byte cap")
+        facts = _graph_facts(text, stem, self.root)
+        self.facts[stem] = facts
+        if facts is None:
+            return
+        for name, units in facts["units"].items():
+            if any(u[3] for u in units):  # a method: an attribute of that name anywhere calls it
+                self.methods.setdefault(name, set()).add(stem)
+                if name in self.attrs:
+                    self.todo.append(("f", stem, name))
+        self._push(*facts["top"])
+
+    def _call(self, stem, name):
+        if (stem, name) in self.reached:
+            return
+        self._load(stem)
+        facts = self.facts.get(stem)
+        if not facts or name not in facts["units"]:
+            return
+        self.reached.add((stem, name))
+        for u in facts["units"][name]:
+            self._push(*u[2])
+
+    def off_path(self, stem, path, at):
+        """True when line `at` of lib module `stem` sits in a function the entry points do not reach; False when it is
+        reached, at import time, in no function, or the module is one the graph did not load (judged whole-file)."""
+        if path != _graph_path(self.root, stem) or stem not in self.loaded or not self.facts.get(stem):
+            return False
+        for name, units in self.facts[stem]["units"].items():
+            for first, last, *_ in units:
+                if first <= at <= last:
+                    return (stem, name) not in self.reached
+        return False
+
+
 def speed_blocks(files, diff, numbers, root=None):
     """T-6168: (blocking findings, notes) of a lane's diff at accept. Three blatant slowdowns block. (2) and (3) pass with a
     note when the NUMBERS line states a measured cost win (a figure) and a bound (a figure); (1) never passes on the
@@ -5138,7 +5354,10 @@ def speed_blocks(files, diff, numbers, root=None):
     that parses, a spawn counts only on a line inside an ast.Call node (a docstring or a comment naming it blocks nothing).
     T-8156: (1) nets per hook or guard file: its added child-process lines minus its removed ones. A net increase blocks;
     a spawn moved or replaced within its file (net 0 or less) is a 'speed note:'; a spawn removed from one file and added
-    in another blocks at the file it was added to."""
+    in another blocks at the file it was added to. T-10576: with `root`, a spawn in a hook or guard file's function that no
+    hook entry point reaches (a bounded static graph by name from the plugin/hooks scripts, _HookGraph) is a 'speed note:';
+    a spawn at import time, in a reached function, or anywhere the graph cannot judge (no entry point, a file that does
+    not parse, a cap) blocks as before."""
     text = diff.decode("utf-8", "replace") if isinstance(diff, (bytes, bytearray)) else str(diff or "")
     added, lines_at, cur, old, new, lno = [], [], "", 0, 0, 0
     removed = []  # T-8156: (file, text) of each removed line, netted against the added spawn lines of its file
@@ -5259,7 +5478,18 @@ def speed_blocks(files, diff, numbers, root=None):
         ann = {id(sub) for n in ast.walk(tree) if isinstance(n, ast.AnnAssign) for sub in ast.walk(n.annotation)}  # T-8156 fix: 'See: subprocess.run(..)' is prose
         return any(isinstance(n, ast.Call) and id(n) not in ann and spawn.search(ast.unparse(n.func) + "(")
                    for n in ast.walk(tree))  # the callee only
-    hits, stalls, calls = [], [], []
+    graph = []  # T-10576: the hook-path graph of the lane's tree, built once and only for a spawn in a hook file (None: it cannot be)
+
+    def off_path(cur, at):  # T-10576: a hook file's line in a function no hook entry point reaches (False: judge it whole-file)
+        if not root or not cur.endswith(".py") or os.path.isabs(cur):
+            return False
+        if not graph:
+            try:
+                graph.append(_HookGraph(root))
+            except Exception:  # _GraphCap, an unreadable tree, a tree too deep: the whole-file rule holds
+                graph.append(None)
+        return bool(graph[0]) and graph[0].off_path(os.path.basename(cur)[:-3], os.path.join(root, cur), at)
+    hits, stalls, calls, off = [], [], [], []
     for cur, body, at in body_of:
         hook_file = bool(SPEED_HOOK.search(cur))
         side = hook_file or _hook_side(cur, reach)
@@ -5267,7 +5497,9 @@ def speed_blocks(files, diff, numbers, root=None):
         if spawned and hook_file and not in_call(cur, at):
             spawned = False  # T-7835: a docstring or a comment naming a spawn is no child process (T-7801)
         # T-7377: a hook file runs its lines on every call; a reached module runs only its import-time lines on import
-        if spawned and (hook_file or (side and on_import(cur, body, at))):
+        if spawned and hook_file and not on_import(cur, body, at) and off_path(cur, at):
+            off.append(f"{cur}: {c.fit(body.strip(), 80)}")  # T-10576: no hook entry point reaches this function
+        elif spawned and (hook_file or (side and on_import(cur, body, at))):
             hits.append((cur, f"{cur}: {c.fit(body.strip(), 80)}"))
         elif SPEED_STALL.search(body) and SPEED_START_FILE.search(cur):
             stalls.append(f"{cur}: {c.fit(body.strip(), 80)}")
@@ -5278,6 +5510,9 @@ def speed_blocks(files, diff, numbers, root=None):
     call_notes = [f"speed note: {len(calls)} child process call(s) in functions a hook or a builder's start may run: "
                   f"{'; '.join(calls[:3])} (not blocked: the land's hook bench times the merged hooks and leaves out a "
                   "lane that slows them)"] if calls else []
+    if off:  # T-10576: the hook file's own spawn that no hook entry point reaches: a note, not a block
+        call_notes.append(f"speed note: {len(off)} child process call(s) in a hook file in functions no hook entry point "
+                          f"reaches (a static graph from the plugin/hooks scripts; not blocked): {'; '.join(off[:3])}")
     moved = []  # T-8156: a hit in a file with no net new spawn: the spawn moved or was replaced there
     if hits:  # T-6168 review: a child on a hook path is paid on every call, so the builder's own figures never pass it
         added_n = collections.Counter(cur for cur, _ in hits)

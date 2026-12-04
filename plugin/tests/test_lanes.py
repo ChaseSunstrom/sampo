@@ -11359,6 +11359,120 @@ class SpeedNarrow(ForemanTestCase):
         self.assertTrue(slanes.SPEED_HOOK.search("plugin/lib/fmguard.py"))
 
 
+class SpeedHookPath(ForemanTestCase):
+    """T-10576 (T-8614 part 4): in a hook or guard file, a child process blocks only where a hook entry point reaches it
+    (a bounded static graph from the plugin/hooks scripts, by name, across modules); import-time lines always block, and a
+    graph that cannot be built (no tree, no entry point, a file that does not parse, past the cap) is today's whole-file rule."""
+
+    SCRIPT = "#!/usr/bin/env python3\nimport sys\nfrom sampo import hooks\nsys.exit(hooks.run('X', ''))\n"
+    SPAWN = "    subprocess.run(['git', 'status'])"
+
+    def tree(self, files, script=SCRIPT):
+        """The lane's tree: plugin/hooks/hook (`script`, None for no entry point) and each `files` path with its text."""
+        root = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, root, True)
+        files = dict(files)
+        if script is not None:
+            files["plugin/hooks/hook"] = script
+        for path, text in files.items():
+            os.makedirs(os.path.join(root, os.path.dirname(path)), exist_ok=True)
+            with open(os.path.join(root, path), "w", encoding="utf-8") as f:
+                f.write(text)
+        return root
+
+    def speed(self, root, *paths):
+        """speed_blocks over a diff that adds each of `paths` whole (its text in the tree)."""
+        diff = ""
+        for path in paths:
+            with open(os.path.join(root, path), encoding="utf-8") as f:
+                lines = f.read().split("\n")[:-1]
+            diff += (f"diff --git a/{path} b/{path}\n--- /dev/null\n+++ b/{path}\n@@ -0,0 +1,{len(lines)} @@\n"
+                     + "".join(f"+{ln}\n" for ln in lines))
+        return slanes.speed_blocks(list(paths), diff.encode(), "", root=root)
+
+    HOOKS = "plugin/lib/sampo/hooks.py"
+
+    def test_t8614_hookpath_a_spawn_no_hook_entry_point_reaches_is_not_blocked(self):
+        root = self.tree({self.HOOKS: "import subprocess\n\ndef run(event, raw):\n    return 0\n\n"
+                                      "def offline_report():\n" + self.SPAWN + "\n"})
+        blocks, notes = self.speed(root, self.HOOKS)
+        self.assertEqual(blocks, [], blocks)
+        self.assertTrue(any("no hook" in n and "hooks.py" in n for n in notes), notes)
+
+    def test_t8614_hookpath_a_spawn_a_hook_entry_point_reaches_still_blocks(self):
+        # run -> _step -> _deep: three calls down is still on every hook call's path
+        root = self.tree({self.HOOKS: "import subprocess\n\ndef run(event, raw):\n    return _step()\n\n"
+                                      "def _step():\n    return _deep()\n\ndef _deep():\n" + self.SPAWN + "\n"})
+        blocks, _ = self.speed(root, self.HOOKS)
+        self.assertEqual(len(blocks), 1, blocks)
+        self.assertIn("hooks.py", blocks[0])
+
+    def test_t8614_hookpath_a_spawn_at_import_time_blocks_whatever_calls_it(self):
+        root = self.tree({self.HOOKS: "import subprocess\nHEAD = subprocess.run(['git', 'rev-parse'])\n\ndef run(e, r):\n    return 0\n"})
+        blocks, _ = self.speed(root, self.HOOKS)
+        self.assertEqual(len(blocks), 1, blocks)
+
+    def test_t8614_hookpath_a_function_a_module_level_table_names_is_reached(self):
+        # a dispatch table at import time holds the handler: a hook that looks it up pays the spawn
+        root = self.tree({self.HOOKS: "import subprocess\nHANDLERS = {'x': handler}\n\ndef run(e, r):\n    return HANDLERS[e]()\n\n"
+                                      "def handler():\n" + self.SPAWN + "\n"})
+        blocks, _ = self.speed(root, self.HOOKS)
+        self.assertEqual(len(blocks), 1, blocks)
+
+    def test_t8614_hookpath_a_string_name_or_a_method_reached_by_attribute_counts(self):
+        root = self.tree({self.HOOKS: "import subprocess\n\nclass Store:\n    def save(self):\n" + self.SPAWN + "\n\n"
+                                      "def run(e, r):\n    return make().save()\n\ndef make():\n    return Store()\n"})
+        blocks, _ = self.speed(root, self.HOOKS)
+        self.assertEqual(len(blocks), 1, blocks)
+
+    def test_t8614_hookpath_the_graph_follows_a_call_into_another_hook_file(self):
+        guards = "plugin/lib/sampo/guards.py"
+        root = self.tree({self.HOOKS: "from sampo import guards\n\ndef run(e, r):\n    return guards.check(r)\n",
+                          guards: "import subprocess\n\ndef audit():\n    return 0\n\ndef check(r):\n" + self.SPAWN + "\n"})
+        blocks, _ = self.speed(root, guards)
+        self.assertEqual(len(blocks), 1, blocks)
+        self.assertIn("guards.py", blocks[0])
+
+    def test_t8614_hookpath_a_function_only_a_guard_file_defines_off_path_is_not_blocked(self):
+        guards = "plugin/lib/sampo/guards.py"
+        root = self.tree({self.HOOKS: "from sampo import guards\n\ndef run(e, r):\n    return guards.check(r)\n",
+                          guards: "import subprocess\n\ndef check(r):\n    return 0\n\ndef audit():\n" + self.SPAWN + "\n"})
+        blocks, notes = self.speed(root, guards)
+        self.assertEqual(blocks, [], blocks)
+        self.assertTrue(notes, notes)
+
+    def test_t8614_hookpath_without_a_graph_the_whole_file_rule_holds(self):
+        text = "import subprocess\n\ndef run(e, r):\n    return 0\n\ndef offline_report():\n" + self.SPAWN + "\n"
+        other = "plugin/lib/sampo/other.py"
+        for what, root in (("no tree", None),
+                           ("no entry point", self.tree({self.HOOKS: text}, script=None)),
+                           ("an entry script that names no sampo module", self.tree({self.HOOKS: text}, script="print(1)\n")),
+                           ("a file that does not parse", self.tree({self.HOOKS: text + "def broken(:\n"})),
+                           ("a module no entry point reaches", self.tree({self.HOOKS: text, other: "def go():\n    return 1\n"},
+                                                                         script="from sampo import other\nother.go()\n"))):
+            with self.subTest(what=what):
+                if root is None:
+                    diff = (f"diff --git a/{self.HOOKS} b/{self.HOOKS}\n--- a/{self.HOOKS}\n+++ b/{self.HOOKS}\n@@ -1,1 +1,2 @@\n x = 1\n+{self.SPAWN}\n")
+                    blocks, _ = slanes.speed_blocks([self.HOOKS], diff.encode(), "")
+                else:
+                    blocks, _ = self.speed(root, self.HOOKS)
+                self.assertEqual(len(blocks), 1, blocks)
+
+    def test_t8614_hookpath_a_graph_past_the_module_cap_falls_back_to_the_whole_file(self):
+        root = self.tree({self.HOOKS: "from sampo import a\nimport subprocess\n\ndef run(e, r):\n    return 0\n\ndef offline_report():\n"
+                          + self.SPAWN + "\n",
+                          "plugin/lib/sampo/a.py": "from sampo import b\n", "plugin/lib/sampo/b.py": "x = 1\n"})
+        self.assertEqual(self.speed(root, self.HOOKS)[0], [], "under the cap the off-path spawn passes")
+        with mock.patch.object(slanes, "SPEED_GRAPH_MODS", 0):  # hooks.py alone is already one module too many
+            blocks, _ = self.speed(root, self.HOOKS)
+        self.assertEqual(len(blocks), 1, blocks)
+
+    def test_t8614_hookpath_a_new_spawn_in_a_reached_function_is_not_hidden_by_an_off_path_one(self):
+        root = self.tree({self.HOOKS: "import subprocess\n\ndef run(e, r):\n" + self.SPAWN + "\n\ndef offline():\n" + self.SPAWN + "\n"})
+        blocks, _ = self.speed(root, self.HOOKS)
+        self.assertEqual(len(blocks), 1, blocks)
+
+
 class SpeedGetattr(ForemanTestCase):
     """T-7015: getattr on a spawning module refuses only when the attribute is a spawn name (run, Popen, system, spawn*,
     exec*, fork*) or a name the check cannot read (a variable, a conditional). A constant such as O_NOFOLLOW or DEVNULL
