@@ -35,7 +35,8 @@ def join_rule(p, b, title, text):
     return b
 
 
-def capture_once(p, text, type_, source, key=None, trigger=None, bound=None, trial_key=None, open_only=False, new=False):
+def capture_once(p, text, type_, source, key=None, trigger=None, bound=None, trial_key=None, open_only=False, new=False,
+                 budget=True):
     """(brief, new): text captured into p's inbox, unless an open brief has its title (or, with key, any brief's raw
     request holds key) — a sweep, adopt or canary run twice asks once. open_only: a closed brief holding key does not
     count, so a key that comes back after its task closed files a new one. The key must end at a non-word character
@@ -43,7 +44,9 @@ def capture_once(p, text, type_, source, key=None, trigger=None, bound=None, tri
     one whose recent closed captures were mostly dropped files at low priority (T-2276, fm triggers). bound: the task
     this one follows, kept on the capture event as from (T-2349).
     new: T-6833: the caller's own filing (a repeat the concerns pass acts on): no join to an open rule, nor to the
-    trigger's open capture past its allowance (a muted trigger still joins); a key still finds that concern's own FIX."""
+    trigger's open capture past its allowance (a muted trigger still joins); a key still finds that concern's own FIX.
+    budget=False (T-7047, the breaker): the trigger's budget and muting never apply, so a trip files its own task; the
+    key dedupe still does."""
     from sampo import cli
     trigger = trigger or source
     title = cli._title(text)
@@ -53,7 +56,7 @@ def capture_once(p, text, type_, source, key=None, trigger=None, bound=None, tri
     except Exception:
         low = None
     try:  # T-2355: the trigger's row (route, budget, burst); a failure files as before
-        row = triggers.row(p, trigger) if source != "user" else None
+        row = triggers.row(p, trigger) if source != "user" and budget else None  # T-7047: a breaker's trip files its own
         held = (f"muted (fm triggers set {trigger} --route inbox unmutes it)" if row and row["route"] == "muted"
                 else triggers.over_budget(p, trigger, row) if row else None)
     except Exception:

@@ -175,15 +175,21 @@ def _env(state):
     return dict({k: os.environ[k] for k in keep if k in os.environ}, FOREMAN_STATE=state)
 
 
-def _run_chunk(plugin, cmds):
+class ReplayTimeout(RuntimeError):
+    """T-7047: a replay chunk ran out of its window (its own timeout, its retry refused). The only failure the replay stage
+    records as a stopped stage; any other RuntimeError is a failed replay, not a timeout."""
+
+
+def _run_chunk(plugin, cmds, limit=600):
     """One replay process's (verdicts, closure) for cmds, in a state folder of its own; None when that process timed out.
-    closure is the runner's record (None from a runner that records none: the caller treats that as unknown)."""
+    closure is the runner's record (None from a runner that records none: the caller treats that as unknown).
+    T-7047: limit is the seconds it may run (the replay stage's deadline passes less than the default)."""
     # T-2363: a hook the bench started may still be writing its state as this returns; a leftover file is no reason
     # for the gate to fail (a gate that can't run refuses)
     with tempfile.TemporaryDirectory(prefix="fm-gate-state-", ignore_cleanup_errors=True) as state:
         try:
             r = subprocess.run([sys.executable, "-I", "-c", _RUNNER, os.path.join(plugin, "lib")], input=json.dumps(cmds),
-                               capture_output=True, text=True, timeout=600, env=_env(state))
+                               capture_output=True, text=True, timeout=limit, env=_env(state))
         except subprocess.TimeoutExpired:
             return None
     got = json.loads(r.stdout or "null")
@@ -210,22 +216,35 @@ def _closure_add(rec, clo):
     rec["listed"].update(clo["listed"])
 
 
-def _verdicts(plugin, cmds):
+def _verdicts(plugin, cmds, limit=600):
     """Each command's verdict from this tree's own guard, judged by the base's fmreplay. T-6154: the commands go in chunks
     of REPLAY_CHUNK, REPLAY_JOBS processes at once, so one long replay on a loaded machine can't time the gate out; a
     chunk that times out is run once more, alone, before the gate says it couldn't run. T-9867: .closure is the union of
-    what the chunks recorded (see _Verdicts)."""
+    what the chunks recorded (see _Verdicts). T-7047: limit (seconds a chunk may
+    run) is the replay stage's remaining deadline. T-7047 review: one window for the whole call. A chunk's first run gets
+    half of what the window has left when it starts, so a timed-out chunk keeps room for its retry, and queued chunks
+    never start a run past the window."""
+    from sampo import breaker
+    end = breaker._now() + limit
     chunks = [cmds[i:i + REPLAY_CHUNK] for i in range(0, len(cmds), REPLAY_CHUNK)]
     if not chunks:
         return _Verdicts()
+
+    def first(ch):
+        left = end - breaker._now()
+        return _run_chunk(plugin, ch, max(1.0, left / 2)) if left >= 1 else None  # no time left: a retry is refused below
+
     with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, min(REPLAY_JOBS, len(chunks)))) as pool:
-        parts = list(pool.map(lambda ch: _run_chunk(plugin, ch), chunks))
+        parts = list(pool.map(first, chunks))
     out, rec = _Verdicts(), {"unknown": False, "paths": set(), "listed": set()}
     for ch, got in zip(chunks, parts):  # the pool is done: a retry has the machine to itself
         if got is None:
-            got = _run_chunk(plugin, ch)
+            left = end - breaker._now()
+            if left < 1:  # the first run used the window: a retry would run past the stage's deadline
+                raise ReplayTimeout(f"guard replay: a chunk of {len(ch)} commands timed out, and the replay's deadline has passed")
+            got = _run_chunk(plugin, ch, left)
             if got is None:
-                raise RuntimeError(f"guard replay: a chunk of {len(ch)} commands timed out twice")
+                raise ReplayTimeout(f"guard replay: a chunk of {len(ch)} commands timed out twice")
         out.extend(got[0])
         _closure_add(rec, got[1])
     out.closure = {"unknown": rec["unknown"], "paths": sorted(rec["paths"]), "listed": sorted(rec["listed"])}
@@ -277,6 +296,32 @@ def _closure_after(base, prior, got):
     merged = dict(prior["states"]) if prior else {}
     merged.update(states)
     return {"unknown": False, "states": merged}
+
+
+def _judged_replay(p, tid, base, new, cmds, cache, reads_only=False):
+    """(base verdicts, branch verdicts, whether the branch was replayed) under the replay stage's deadline (T-7047). A chunk
+    that timed out with the window spent is a cut: the stage is recorded as stopped, even when the stage's own deadline has
+    not passed (the window can end first), and the gate refuses as it did before."""
+    from sampo import breaker
+    # T-6031: never beside another judgement's hook bench. ran=False: a replay the cache answered runs no process, so its
+    # few ms are no sample of the stage (the p90 would cut the next real replay short)
+    with QUIET.replay(), breaker.stage(p, "replay", tid=tid, ran=False) as d:
+        held = len(cache.get("verdicts") or {}) if isinstance(cache, dict) else 0
+        try:
+            v0, v1, ran = _judge_replay(base, new, [list(x) for x in cmds], cache, d, reads_only)
+            # the branch ran, or the base replayed a miss (its verdicts grew)
+            d.ran = bool(ran) or (len(cache.get("verdicts") or {}) > held if isinstance(cache, dict) else False)
+            return v0, v1, ran
+        except ReplayTimeout:  # only a chunk's timeout is a stop; any other RuntimeError is a failure, logged as one
+            d.stop("guard replay: a chunk timed out with the replay's window spent")
+            raise
+
+
+def _judge_replay(base, new, cmds, cache, d, reads_only=False):
+    """(base verdicts, branch verdicts, whether the branch was replayed) for the replay stage d. T-7047: the two halves share
+    the stage's deadline, so each gets half of what it has left at the start: the branch's replay can't be starved by the
+    base's taking the whole."""
+    return _pair_verdicts(base, new, cmds, cache, reads_only, limit=d.remaining() / 2)
 
 
 def _bench(plugin):
@@ -421,15 +466,16 @@ def _save(p, key, cache, name=CACHE_FILE):
             os.unlink(tmp)
 
 
-def _base_verdicts(base, cmds, cache):
+def _base_verdicts(base, cmds, cache, limit=600):
     """The base's verdict for each command; only those not in the cache are replayed. T-9867: the cached ones stand while
-    the closure they were replayed under still holds on this base, else they are all replayed again."""
+    the closure they were replayed under still holds on this base, else they are all replayed again. T-7047: limit is the
+    seconds the replay may take."""
     if not _holds(base, cache.get("closure")):
         cache["verdicts"], cache["closure"] = {}, None
     seen = cache.setdefault("verdicts", {})
     miss = [x for x in cmds if json.dumps(x) not in seen]
     if miss:
-        got = _verdicts(base, miss)
+        got = _verdicts(base, miss, limit)
         seen.update(zip(map(json.dumps, miss), got))
         cache["closure"] = _closure_after(base, cache.get("closure"), getattr(got, "closure", None))
     return [seen[json.dumps(x)] for x in cmds]
@@ -442,14 +488,15 @@ def _closure_only(files):
     return all(f.startswith("plugin/lib/") and "__pycache__" not in f.split("/") for f in files if _judged(f))
 
 
-def _pair_verdicts(base, new, cmds, cache, reads_only):
+def _pair_verdicts(base, new, cmds, cache, reads_only, limit=600):
     """(the base's verdicts, the branch's, whether the branch was replayed) for cmds. T-9867: when reads_only and every path
-    the base's replay read is in the same state on the branch, the branch's verdicts are the base's and it isn't replayed."""
+    the base's replay read is in the same state on the branch, the branch's verdicts are the base's and it isn't replayed.
+    T-7047: limit is the seconds each half's replay may take."""
     legacy = bool(cache.get("verdicts")) and cache.get("closure") is None  # written before closures: no proof of what it read
-    v0 = _base_verdicts(base, cmds, cache)
+    v0 = _base_verdicts(base, cmds, cache, limit)
     if reads_only and not legacy and _holds(new, cache.get("closure")):
         return v0, list(v0), False
-    return v0, _verdicts(new, cmds), True
+    return v0, _verdicts(new, cmds, limit), True
 
 
 class _Quiet:
@@ -713,6 +760,21 @@ def _refresh(files, hmap):
         needs_timing([f for f in files if f != "CHANGELOG.md"], hmap)
 
 
+def _write_nofollow(path, body):
+    """T-7047 review (f-90c1a862): the tmp file is opened O_NOFOLLOW, so a symlink planted at its predictable name is never
+    followed (the write refuses it, as _save does). Written then renamed into place; raises OSError, after its tmp is gone."""
+    tmp = f"{path}.{os.getpid()}.{threading.get_ident()}.tmp"  # T-6031: concurrent holds each write their own
+    try:
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(body, f)
+        os.replace(tmp, path)
+    except OSError:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp)  # removes a planted link itself, never its target
+        raise
+
+
 def hook_map(p, main, head, base):
     """T-3139: {fixture: [files]}, the union over runs of what each hook process imported, in the project's
     hook-modules.json keyed by the base commit it was last true for. Kept when the commits between touched no hook entry,
@@ -736,14 +798,10 @@ def hook_map(p, main, head, base):
         except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
             return {}
         got = {k: sorted(set(old.get(k, [])) | set(fresh.get(k, []))) for k in set(old) | set(fresh)}
-    tmp = f"{path}.{os.getpid()}.{threading.get_ident()}.tmp"  # T-6031: concurrent holds each write their own
     try:
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump({"sha": head, "map": got}, f)
-        os.replace(tmp, path)
+        _write_nofollow(path, {"sha": head, "map": got})
     except OSError:
-        with contextlib.suppress(OSError):
-            os.remove(tmp)
+        pass  # the map is a cache: the next hold rebuilds it
     return got
 
 
@@ -1003,9 +1061,7 @@ def gate(p, b, main, ref, files, cache_name=CACHE_FILE, timing=True, record=Fals
                 for (cmd, cwd), i in was.items() if (cmd, cwd) not in now]
         if any(_judged(f) for f in files) or was != now:
             cmds = list(dict.fromkeys(list(was) + list(now) + _corpus()))
-            with QUIET.replay():  # T-6031: never beside another judgement's hook bench
-                v0, v1, ran = _pair_verdicts(base, new, [list(x) for x in cmds], cache,
-                                             reads_only=was == now and _closure_only(files))
+            v0, v1, ran = _judged_replay(p, b.id, base, new, cmds, cache, reads_only=was == now and _closure_only(files))
             if not ran:  # T-9867: the branch reads what the base reads, in the same state: its verdicts are the base's
                 c.log_event(p, "self_gate_replay_skipped", task=b.id, data={"sha": sha, "files": files[:20]})
             for (cmd, _), a, z in zip(cmds, v0, v1):

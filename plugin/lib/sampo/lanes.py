@@ -2763,6 +2763,15 @@ def never_accepted_line(rows):
             f"sampo lane accept {oldest}, or sampo lane rm {oldest} if superseded")
 
 
+def _breaker_branch(b):
+    """The branch the lane breaker reads a lane's tip from, as resume records it (T-7047): the lane folder's checked-out
+    branch when there is a folder, else foreman/<id>. lane_branch is not used: it can be stale, and then the tip the
+    breaker compares never matches the one resume recorded."""
+    path = str(b.meta.get("lane") or "")
+    named = _git(path, "rev-parse", "--abbrev-ref", "HEAD", timeout=20).stdout.strip() if path and os.path.isdir(path) else ""
+    return named if named not in ("", "HEAD") else f"foreman/{b.id}"  # a detached folder prints HEAD: resume names it foreman/<id>
+
+
 def recover(p, b, main, args):
     """T-2354: the one recovery for the cause its lane stopped by (STOP_CAUSES), never over a builder that may be alive:
     - a process that ended (this host) is proof: recover, as resume does; so is a live process whose builder's agent
@@ -2811,6 +2820,8 @@ def recover(p, b, main, args):
     if cause == "stalled" and not agent_stopped:
         raise c.PolicyError(f"{b.id} is stalled with a live process: {recovery_text(cause, b.id)}. Resuming a lane its "
                             f"agent may still be writing in would race it")
+    from sampo import breaker  # T-7047: a loop that keeps recovering one lane with no new commit stops itself
+    breaker.guard(p, b.id, tip=breaker.tip(main, _breaker_branch(b)))  # as resume records it
     tried = _recoveries(b)  # the cap comes after the guards above: a lane being worked is never blocked under its builder
     if len(tried) >= RECOVERIES_MAX:
         why = (f"{b.id} stopped a third time ({label}) after {len(tried)} recoveries: "
@@ -3852,8 +3863,10 @@ def resume(p, b, main, args, ended=False, recover=None, after="", unowned=False)
                         if recover else ""))
     after = after or _stop_text(p, b)  # T-5684: read before reset() clears the stop mark (a recovery's own cause stays)
     found = fixes_for(p, b)["findings"]  # T-6297: read before reset() too, from the ledger: the open findings, in full
+    from sampo import breaker  # T-7047: the lane's tip when it stopped, which a new commit changes (the breaker's reset)
     cli.mutate(p, b.id, reset, "lane_recover" if recover else "lane_resume",
-                 {"path": path, "branch": branch if have else None, "forced": why or None, **(recover or {})})
+                 {"path": path, "branch": branch if have else None, "forced": why or None, "tip": breaker.tip(main, branch) if have else None,
+                  **(recover or {})})
     bus.release(p, b.id)  # T-1068: the fresh brief claims again
     return builder_brief(p, c.find_brief(p, b.id), args, resume_branch=branch if have else None, after=after, check=False,
                          findings=found, resumed=True)
@@ -8682,7 +8695,12 @@ def builder_brief(p, b, args, resume_branch=None, after="", stacked=None, check=
         print(f"sampo: {b.id}: criteria not run on HEAD before this brief: {skip}", file=sys.stderr)
     if not skip and brief_verify_on(args):
         main = c.main_worktree(p.root) or p.root
-        if (res := verify_at_head(p, b, main, getattr(args, "verify_deadline", None))) is not None:
+        from sampo import breaker  # T-7047: the behind-verify stage has a deadline; past it the verify is cut and recorded
+        with breaker.stage(p, "verify", tid=b.id) as d:
+            res = verify_at_head(p, b, main, breaker.cut(d, getattr(args, "verify_deadline", None)))
+            if d.expired():
+                d.stop("behind verify ran past its deadline")
+        if res is not None:
             true_now, red_now, tree, head = res
             unencoded = [n for n, cmd, _ in true_now if not _encodes_change(main, b, cmd)]  # T-6361
             if unencoded:  # green on HEAD, but its tests predate the task: briefed as red, never closed already true

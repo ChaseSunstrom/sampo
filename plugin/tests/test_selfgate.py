@@ -5,6 +5,7 @@ T-2992: base and branch are benched interleaved over 3 pairs; only a rise seen i
 # (T-3577: LoadedWallCheck execs louhi's planted hook wait; a louhi-only change must run it)
 import json
 import os
+import threading
 import unittest
 from unittest import mock
 
@@ -575,7 +576,7 @@ class MergedJudgment(unittest.TestCase):  # T-3647: a train lands the lane merge
         git("add", "-A")
         git("commit", "-q", "-m", "tighten")
 
-        def verdicts(tree, cmds):
+        def verdicts(tree, cmds, limit=600):
             text = open(os.path.join(tree, "lib", "rule.txt")).read()
             return ["block" if "block" in text and "loosen" not in text else "allow"] * len(cmds)
         p, b = SimpleNamespace(dir=tempfile.mkdtemp()), SimpleNamespace(id="T-9")
@@ -695,7 +696,7 @@ class BaseCache(unittest.TestCase):  # T-3176: the base tree's bench and guard r
             seen["base"] += tree == "base"
             return {"Stop": {"p95": 100.0, "load": 0, "budget": 500}}, {}
 
-        def verdicts(tree, cmds):
+        def verdicts(tree, cmds, limit=600):
             seen["cmds"] += cmds
             out = g._Verdicts(["allow"] * len(cmds))  # T-9867: the replay reads lib/a.py only
             out.closure = {"unknown": False, "paths": ["lib/a.py"], "listed": ["lib"]}
@@ -739,7 +740,7 @@ class BaseCache(unittest.TestCase):  # T-3176: the base tree's bench and guard r
         from sampo import selfgate as g
         self.gate_side()
         cache = g._load(self.p, g._key(self.base))
-        with mock.patch.object(g, "_verdicts", lambda t, cmds: ["deny"] * len(cmds)) as _:
+        with mock.patch.object(g, "_verdicts", lambda t, cmds, limit=600: ["deny"] * len(cmds)) as _:
             got = g._base_verdicts(self.base, [["ls", ""], ["rm", ""]], cache)
         self.assertEqual(got, ["allow", "deny"])
 
@@ -793,7 +794,7 @@ class ClosureSkip(unittest.TestCase):  # T-9867: a branch that leaves what the g
         self.apply(root, edits)
         return root
 
-    def guard(self, plugin, cmds):
+    def guard(self, plugin, cmds, limit=600):
         """Stands in for the replay process and its record: the guard reads lib/sampo/rules.txt and
         lib/sampo/data/allow.txt, lists lib and lib/sampo as the import system does, and asks about lib/json.py for 'json'
         (a module that shadows the stdlib); 'spawn' starts a process, which the record marks unknown."""
@@ -908,6 +909,28 @@ class RunnerRecord(unittest.TestCase):  # T-9867: the real replay process record
         self.assertTrue(g._holds(plugin, clo))
 
 
+class ReplayHalves(unittest.TestCase):  # T-7047: the base and branch replays share the stage's deadline, half each
+    def test_each_half_gets_half_the_stage_limit_so_neither_is_starved(self):
+        from sampo import selfgate as g
+
+        class Stage:
+            def remaining(self):
+                return 1200.0
+        got = {}
+
+        def base(b, cmds, cache, limit=600):
+            got["base"] = limit
+            return ["allow"] * len(cmds)
+
+        def branch(plugin, cmds, limit=600):
+            got["branch"] = limit
+            return ["allow"] * len(cmds)
+        with mock.patch.object(g, "_base_verdicts", base), mock.patch.object(g, "_verdicts", branch):
+            v0, v1, ran = g._judge_replay("base", "new", [["ls", ""]], {}, Stage())
+        self.assertEqual(got, {"base": 600.0, "branch": 600.0})
+        self.assertEqual((v0, v1, ran), (["allow"], ["allow"], True))
+
+
 class KeyPath(unittest.TestCase):  # T-3192: the MAC key lives in the account's own ~/.config/sampo, whatever SAMPO_SECRETS says
     def setUp(self):
         import os
@@ -940,6 +963,19 @@ class KeyPath(unittest.TestCase):  # T-3192: the MAC key lives in the account's 
         self.assertNotEqual(key, b"k" * 32)
         self.assertTrue(os.path.isfile(os.path.join(self.home, ".config", "sampo", "selfgate.key")))
         self.assertEqual(os.listdir(self.elsewhere), ["selfgate.key"])
+
+
+class ReplayStop(unittest.TestCase):  # T-7047 review: a replay cut by its window is a stopped stage, even before the stage's deadline
+    def test_a_window_cut_is_recorded_as_a_stopped_stage(self):
+        from sampo import breaker, selfgate
+        rows = []
+        with mock.patch.object(breaker, "limit_s", return_value=1200.0), \
+                mock.patch.object(breaker.c, "log_event", side_effect=lambda p, kind, task=None, data=None: rows.append((kind, data))), \
+                mock.patch.object(selfgate, "_judge_replay", side_effect=selfgate.ReplayTimeout("guard replay: a chunk timed out")):
+            with self.assertRaises(RuntimeError):
+                selfgate._judged_replay(None, "T-1", "base", "new", [("cmd", "")], None)
+        stopped = [d for kind, d in rows if kind == "stage_stopped"]
+        self.assertEqual([d["stage"] for d in stopped], ["replay"])
 
 
 class ReplayChunks(unittest.TestCase):  # T-6154: the guard replay runs in chunks, a few processes at once; a timed-out chunk runs once more alone
@@ -1032,6 +1068,78 @@ class ReplayChunks(unittest.TestCase):  # T-6154: the guard replay runs in chunk
                 self.assertRaisesRegex(RuntimeError, "guard replay: .*timed out twice"):
             g._verdicts("/nonexistent/plugin", self.CMDS)
         self.assertEqual(sum(1 for r in log if ["cmd 4", ""] in r["cmds"]), 2, "exactly one retry, then the refusal")
+
+    def fake_clocked(self, clock, runs, hang):
+        """A subprocess stand-in on a fake clock: a run takes 1 s, or all of its timeout when hang(cmds) says so."""
+        import subprocess
+
+        def run(args, input=None, env=None, timeout=None, **kw):
+            cmds = json.loads(input)
+            runs.append(timeout)
+            if hang(cmds):  # a process killed at its timeout has used all of it
+                clock[0] += timeout
+                raise subprocess.TimeoutExpired(args, timeout)
+            clock[0] += 1
+            return subprocess.CompletedProcess(args, 0, json.dumps([f"verdict {c}" for c, _ in cmds]), "")
+        return run
+
+    def test_a_retry_gets_only_what_the_window_has_left(self):  # T-7047 review: a first run leaves its retry the rest
+        from unittest import mock
+        from sampo import breaker
+        from sampo import selfgate as g
+        clock, runs, hangs = [0.0], [], [0]
+
+        def hang(cmds):  # the chunk holding cmd 4 hangs once, then answers
+            if ["cmd 4", ""] in cmds and not hangs[0]:
+                hangs[0] += 1
+                return True
+            return False
+        with mock.patch.object(g, "REPLAY_CHUNK", 3), mock.patch.object(g, "REPLAY_JOBS", 1), \
+                mock.patch.object(breaker, "_now", lambda: clock[0]), \
+                mock.patch.object(g.subprocess, "run", side_effect=self.fake_clocked(clock, runs, hang)):
+            got = g._verdicts("/nonexistent/plugin", self.CMDS, limit=100)
+        self.assertEqual(len(got), len(self.CMDS))
+        self.assertEqual(hangs[0], 1, "the hung chunk was retried once")
+        self.assertLess(runs[1], 50, "the first run takes at most half the window, so its retry has room")
+        self.assertAlmostEqual(runs[-1], 100 - (clock[0] - 1), delta=1e-6, msg="the retry gets what the window has left")
+        self.assertLessEqual(clock[0], 100, "the replay never runs past its window")
+
+    def test_queued_chunks_stay_inside_the_window(self):  # T-7047 review: chunks queued behind the pool share one window
+        from unittest import mock
+        from sampo import breaker
+        from sampo import selfgate as g
+        clock, runs = [0.0], []
+        with mock.patch.object(g, "REPLAY_CHUNK", 3), mock.patch.object(g, "REPLAY_JOBS", 1), \
+                mock.patch.object(breaker, "_now", lambda: clock[0]), \
+                mock.patch.object(g.subprocess, "run", side_effect=self.fake_clocked(clock, runs, lambda cmds: True)), \
+                self.assertRaisesRegex(RuntimeError, "timed out twice|deadline has passed"):
+            g._verdicts("/nonexistent/plugin", self.CMDS, limit=100)
+        self.assertLessEqual(clock[0], 100, "every chunk's run, retries included, ends inside the window")
+
+
+class TmpNoFollow(unittest.TestCase):  # T-7047 review: the hook map's tmp write must not follow a planted symlink
+    def test_a_symlink_planted_at_the_tmp_name_does_not_redirect_the_write(self):
+        import tempfile
+        from sampo import selfgate as g
+        d = tempfile.mkdtemp()
+        path, victim = os.path.join(d, "hook-modules.json"), os.path.join(d, "victim.txt")
+        with open(victim, "w", encoding="utf-8") as f:
+            f.write("keep me")
+        tmp = f"{path}.{os.getpid()}.{threading.get_ident()}.tmp"
+        os.symlink(victim, tmp)  # the predictable name a concurrent or hostile writer would plant
+        with self.assertRaises(OSError):
+            g._write_nofollow(path, {"sha": "x", "map": {}})
+        with open(victim, encoding="utf-8") as f:
+            self.assertEqual(f.read(), "keep me")
+        self.assertFalse(os.path.exists(path), "nothing was written at the real path either")
+
+    def test_the_hook_map_is_written_through_the_nofollow_helper(self):
+        import tempfile
+        from sampo import selfgate as g
+        d = tempfile.mkdtemp()
+        g._write_nofollow(os.path.join(d, "hook-modules.json"), {"sha": "abc", "map": {"Stop": ["a.py"]}})
+        with open(os.path.join(d, "hook-modules.json"), encoding="utf-8") as f:
+            self.assertEqual(json.load(f), {"sha": "abc", "map": {"Stop": ["a.py"]}})
 
 
 class CorpusLiveState(unittest.TestCase):  # T-7148: a guard verdict that reads a live process is not a gate input

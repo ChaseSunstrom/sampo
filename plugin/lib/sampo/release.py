@@ -1522,7 +1522,11 @@ def _affected_first(p, wt, base, env, only=None):
     run_env, venv = cli._venv_env(wt, run_env, cmd)  # T-4150: the project's own interpreter, as the close runs it
     if venv:
         print(cli._venv_note(venv), flush=True)
-    code, out = c.run_command(wt, cmd, limit, niced=True, env=run_env, origin="ship")  # T-4197
+    from sampo import breaker  # T-7047: the ship stage's deadline cuts its affected run (the sooner of the two limits)
+    with breaker.stage(p, "ship") as d:
+        code, out = c.run_command(wt, cmd, min(limit, d.remaining()), niced=True, env=run_env, origin="ship")  # T-4197
+        if d.expired():
+            d.stop("the affected run ran past its deadline")
     truly = []  # the killed classes far over their recorded time
     if code == 124 and not _TEST_RED.search(out) and _killed(out):
         # T-4788: cut at its limit with classes running and no test failed: said from the run's own totals. Only a class

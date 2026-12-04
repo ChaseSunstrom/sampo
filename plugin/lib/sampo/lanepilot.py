@@ -50,7 +50,7 @@ from sampo import pilotsig
 from sampo import spawn
 from sampo import train
 
-ACCEPT_TIMEOUT = 600  # s: the accept starts the lane's check and returns; the check runs detached
+ACCEPT_DRAIN_S = 10  # s: after the accept's group is killed, how long its pipes get to close (a setsid grandchild may hold them)
 SAMPO = os.path.join(c.PLUGIN_ROOT, "bin", "sampo")
 
 
@@ -495,7 +495,7 @@ def _moved_why(lane, before, now):
     return why + "; nothing accepted, rerun the pilot"
 
 
-def review(p, tid, lenses, model, since="", note="", effort=""):
+def review(p, tid, lenses, model, since="", note="", effort="", deadline=None):
     """fm audit run's reviewers on these lenses (since: a commit, so they read only the fix after it, T-6044); auditrun
     records each clean one against the lane's tree. `note` (T-5707) is appended to each reviewer's prompt as data: a
     re-review's fix delta and prior findings. Returns
@@ -516,13 +516,19 @@ def review(p, tid, lenses, model, since="", note="", effort=""):
             f"this diff is only the builder's fix since {since[:12]}, which you (or a reviewer of your lens) already found "
             f"clean; review the fix and what it can break, not the code it did not touch")
     buf, why = io.StringIO(), ""
-    try:
-        with contextlib.redirect_stdout(buf):
-            auditrun.run(p, args)
-    except (cli.UsageError, c.PolicyError) as e:
-        why = str(e)
-    except c.LockTimeout:  # auditrun locks after its reviewers answered: a rerun here would pay for them twice
-        why = BUSY_WHY
+    from sampo import breaker  # T-7047: the review stage's deadline cuts its reviewers (their run's timeout)
+    own = deadline is None  # review_cached passes its one stage, so its lens groups share one deadline, not one each
+    with (breaker.stage(p, "review", tid=tid) if own else contextlib.nullcontext(deadline)) as d:
+        args.timeout = min(float(getattr(args, "timeout", None) or d.limit), d.remaining())
+        try:
+            with contextlib.redirect_stdout(buf):
+                auditrun.run(p, args)
+        except (cli.UsageError, c.PolicyError) as e:
+            why = str(e)
+        except c.LockTimeout:  # auditrun locks after its reviewers answered: a rerun here would pay for them twice
+            why = BUSY_WHY
+        if own and d.expired():
+            d.stop("the review ran past its deadline")
     try:
         data = json.loads(buf.getvalue() or "{}")
     except ValueError:
@@ -567,8 +573,9 @@ def scopes_for(main, b, lenses, tip, whole, sensitive):
     return scopes
 
 
-def review_cached(p, b, main, before, lenses, model, scopes, note="", effort="", queue=None):
+def review_cached(p, b, main, before, lenses, model, scopes, note="", effort="", queue=None, deadline=None):
     """review() through the verdict cache (T-6044): same return, and `note` goes to every review that runs (T-5707).
+    deadline (T-7047): the review stage's deadline when the caller already opened it, else this call opens one.
     One pilot_lens line per lens goes to `queue` (a list the caller writes with _flush once its round ends, T-6164: the
     lock is never waited on between two paid runs); with no queue each is written at once, one non-blocking try.
     A lens whose key (diff bytes it reads, lens, model, prompt version, brief, effort) is stored is answered from the store
@@ -594,19 +601,31 @@ def review_cached(p, b, main, before, lenses, model, scopes, note="", effort="",
                 _record_cached(p, b.id, x, tree)
         else:
             todo.append(x)
-    for since in sorted({scopes.get(x, ("", b""))[0] for x in todo}, key=lambda s: (s != "", s)):
-        group = [x for x in todo if scopes.get(x, ("", b""))[0] == since]
-        v, f, w, u, fl = review(p, b.id, group, model, since=since, note=note, effort=effort)
-        verdicts.update(v)
-        findings += f
-        unparsed += u
-        failed += fl
-        if w:
-            whys.append(w)
-        if BUSY_WHY in w:  # a whole-run refusal (busy lock): the next group's reviewers would be paid for again
-            break  # any other why names its lenses, and the groups after it still run
-        for x in group:
-            found[x] = [y[len(x) + 2:] for y in f if y.startswith(x + ": ")]
+    from sampo import breaker  # T-7047: one deadline for the whole review, however many lens groups it takes
+    started, cut = set(), False  # T-7047 review: a lens that failed in time was not cut; one that ran out at the deadline was
+    with (breaker.stage(p, "review", tid=b.id, ran=False) if deadline is None else contextlib.nullcontext(deadline)) as d:
+        for since in sorted({scopes.get(x, ("", b""))[0] for x in todo}, key=lambda s: (s != "", s)):
+            group = [x for x in todo if scopes.get(x, ("", b""))[0] == since]
+            if d.expired():  # a group that starts past the deadline is not run: its lenses get no verdict
+                break
+            started.update(group)
+            d.ran = True  # T-7047 review: a review that only read the verdict cache is no sample of the stage's time
+            v, f, w, u, fl = review(p, b.id, group, model, since=since, note=note, effort=effort, deadline=d)
+            if d.expired() and any(x not in v for x in group):  # its run is bounded by the deadline: a lens left without a verdict ran out
+                cut = True
+            verdicts.update(v)
+            findings += f
+            unparsed += u
+            failed += fl
+            if w:
+                whys.append(w)
+            if BUSY_WHY in w:  # a whole-run refusal (busy lock): the next group's reviewers would be paid for again
+                break  # any other why names its lenses, and the groups after it still run
+            for x in group:
+                found[x] = [y[len(x) + 2:] for y in f if y.startswith(x + ": ")]
+        if cut or (any(x not in started for x in todo) and d.expired()):  # stopped only when a lens was cut: a finished review isn't
+            d.stop("the review's lens groups ran past its deadline")
+            whys.append("the review ran past its deadline")
     if todo and _state(main, b) == before:
         now, new = time.time(), {}
         for x in todo:
@@ -644,11 +663,18 @@ def review_escalated(p, b, main, before, lenses, scopes, note="", effort="", que
     pilot_escalate line with its reason before the sonnet run. A lens still with no verdict keeps the why review() gave
     it. `queue` (a list; the caller _flushes it when its round ends) takes every ledger line: the lock is never waited
     on between two paid runs."""
+    from sampo import breaker  # T-7047: one deadline for the lane's whole review: every Haiku run and the Sonnet escalation share it
+    with breaker.stage(p, "review", tid=b.id, ran=False) as d:  # T-7047 review: unsampled until a lens group runs
+        return _escalated(p, b, main, before, lenses, scopes, note, effort, queue, d)
+
+
+def _escalated(p, b, main, before, lenses, scopes, note, effort, queue, d):
+    """review_escalated's rule under its deadline d: the runs stop when d has expired, and an expired review escalates nothing."""
     queue = [] if queue is None else queue
     verdicts, findings, whys, unparsed, todo, runs = {}, [], [], [], list(lenses), 0
-    while todo and runs < HAIKU_RUNS:  # a lens its own Haiku run failed, or left unparsed, gets one more Haiku run
+    while todo and runs < HAIKU_RUNS and not d.expired():  # a lens its own Haiku run failed, or left unparsed, gets one more Haiku run
         runs += 1
-        v, f, w, u, failed = review_cached(p, b, main, before, todo, HAIKU, scopes, note, effort, queue)
+        v, f, w, u, failed = review_cached(p, b, main, before, todo, HAIKU, scopes, note, effort, queue, deadline=d)
         verdicts.update(v)
         findings += f
         unparsed += u
@@ -661,11 +687,14 @@ def review_escalated(p, b, main, before, lenses, scopes, note="", effort="", que
     answered = {x: HAIKU for x in verdicts}
     if not todo:  # a Haiku run the retry resolved is not a reason; a lens still with no verdict keeps its why
         return verdicts, findings, _why(whys) if any(x not in verdicts for x in lenses) else "", unparsed, answered
+    if d.expired():  # past the deadline no lens runs again: no escalation is queued, and the stop is recorded
+        d.stop("the review ran past its deadline")
+        return verdicts, findings, _why(whys + ["the review ran past its deadline"]), unparsed, answered
     why = c.redact(_why(whys))[:300]
     for x in todo:
         reason = f"Haiku failed {runs} times: " + "; ".join(s for s in (why, "reply unparsed" if x in unparsed else "") if s)
         queue.append(("pilot_escalate", b.id, {"lens": x, "from": HAIKU, "to": SONNET, "reason": c.redact(reason)[:300]}))
-    v, f, w, u, _failed = review_cached(p, b, main, before, todo, SONNET, scopes, note, effort, queue)
+    v, f, w, u, _failed = review_cached(p, b, main, before, todo, SONNET, scopes, note, effort, queue, deadline=d)
     for x in todo:
         verdicts.pop(x, None)  # a Haiku verdict an escalation replaces is not kept, nor its findings, nor its answerer
         answered.pop(x, None)
@@ -2830,21 +2859,37 @@ def _hand_back(p, b, tip, asked_at, stuck, fixes, why, done, exc=False, tainted=
 
 
 def _accept(tid, main):
-    """(exit code, the line that says what the accept did) of `sampo lane accept` run in the main checkout. T-7377: the
+    """(exit code, the line that says what the accept did) of `sampo lane accept` run in the main checkout. T-7047: the
+    land stage's deadline (breaker.stage) cuts it, and the accept that runs past it is stopped and recorded. T-7377: the
     footer ('Next: …', '[Sampo: …]', '⚠ Needs you: …') is never that line; a failed accept gives its refusal or error
     line, so a 'not accepted: the close would refuse this lane: speed: …' reaches the pilot's log, not 'Next: sampo next'."""
-    try:
-        r = subprocess.run([sys.executable, SAMPO, "lane", "accept", tid], cwd=main, capture_output=True, text=True,
-                           timeout=ACCEPT_TIMEOUT, env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"})  # T-6194: no bytecode
-    except subprocess.TimeoutExpired:
-        return 124, f"sampo lane accept ran past {ACCEPT_TIMEOUT} s"
-    lines = [x.strip() for x in ((r.stdout or "") + "\n" + (r.stderr or "")).splitlines() if x.strip()]  # T-7377 review: a last stdout line with no newline stays its own line
+    from sampo import breaker
+    with breaker.stage(c.find_project(main), "land", tid=tid) as d:
+        # T-7047: its own session, so a timeout kills the accept's merge and checks with it (subprocess.run kills only the accept)
+        proc = subprocess.Popen([sys.executable, SAMPO, "lane", "accept", tid], cwd=main, stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE, text=True, start_new_session=True,
+                                env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"})  # T-6194
+        try:
+            out, err = proc.communicate(timeout=d.remaining())  # T-7047: the land deadline is the cut, not a 600 s cap
+        except subprocess.TimeoutExpired:
+            pilotsig._kill_group(proc)
+            try:
+                proc.communicate(timeout=ACCEPT_DRAIN_S)
+            except subprocess.TimeoutExpired:  # T-7047 review: a setsid grandchild keeps the pipes open; stop waiting on them
+                for f in (proc.stdout, proc.stderr):
+                    f.close()
+            d.stop(f"sampo lane accept ran past its {d.limit:g} s deadline")
+            return 124, f"sampo lane accept ran past {d.limit:g} s"
+        except BaseException:  # Ctrl-C or any other error: the accept's group is not left running behind the raise
+            pilotsig._kill_group(proc)
+            raise
+    lines = [x.strip() for x in ((out or "") + "\n" + (err or "")).splitlines() if x.strip()]  # T-7377 review: a last stdout line with no newline stays its own line
     said = [x for x in lines if not ACCEPT_FOOTER.match(x)]  # T-8560: a footer is never the reason, even when it is all there is
-    if r.returncode == 0:
+    if proc.returncode == 0:
         return 0, (said[-1] if said else "accept printed no line")[:300]
     pick = (next((x for x in said if NOT_ACCEPTED.search(x)), "") or next((x for x in said if ACCEPT_REFUSAL.search(x)), "")
             or (said[-1] if said else ""))  # its own 'not accepted' line, else another refusal line, else its last words
-    return r.returncode, (pick or f"sampo lane accept exited {r.returncode} with no reason line")[:300]
+    return proc.returncode, (pick or f"sampo lane accept exited {proc.returncode} with no reason line")[:300]
 
 
 ACCEPT_FOOTER = re.compile(r"^(?:Next:|\[Sampo:|⚠ Needs you:)")  # T-7377: the footer lines the verbs print (Next, Needs you, the output-cut notice)

@@ -456,7 +456,7 @@ class PilotHaikuCase(PilotCase):
         real, plan = lanepilot.review, {k: list(v) for k, v in plan.items()}
         self.attempts = []
 
-        def fake(p, tid, lenses, model, since="", note="", effort=""):
+        def fake(p, tid, lenses, model, since="", note="", effort="", deadline=None):
             v, f, w, u, fl, real_lenses = {}, [], "", [], [], []
             for x in lenses:
                 self.attempts.append((x, model))
@@ -474,7 +474,7 @@ class PilotHaikuCase(PilotCase):
                     v[x] = got[0]
                     f += [f"{x}: {sev} {at} {text}" for sev, at, text in got[1]]
             if real_lenses:
-                rv, rf, rw, ru, rfl = real(p, tid, real_lenses, model, since=since, note=note, effort=effort)
+                rv, rf, rw, ru, rfl = real(p, tid, real_lenses, model, since=since, note=note, effort=effort, deadline=deadline)
                 v.update(rv)
                 f, w, u, fl = f + rf, "; ".join(s for s in (w, rw) if s), u + ru, fl + rfl
             return v, f, w, u, fl
@@ -597,7 +597,7 @@ class PilotHaiku(PilotHaikuCase):
                           ("fm audit run: lane has no diff", 2)):
             calls = []
 
-            def fake(p, tid, group, model, since="", note="", effort="", why=why, calls=calls):
+            def fake(p, tid, group, model, since="", note="", effort="", deadline=None, why=why, calls=calls):
                 calls.append(list(group))
                 return {}, [], why, [], []
 
@@ -766,6 +766,74 @@ class VerdictCache(PilotCase):
 
     def launches(self):
         return len(self.calls())
+
+    def test_Deadline_the_lens_groups_of_one_review_share_one_stage(self):
+        """T-7047: a review's lens groups share one deadline. Past it, the groups left unrun get no verdict, the stage is
+        recorded once as stopped, and nothing is stored for them."""
+        from sampo import breaker
+        clock, calls = [1000.0], []
+
+        def fake(p, tid, lenses, model, since="", note="", effort="", deadline=None):
+            calls.append(list(lenses))
+            clock[0] += 1300  # the first group alone runs past the whole review's deadline (1200 s by default)
+            return {}, [], "", [], []
+        b0 = self.brief()
+        before = lanepilot._state(self.repo, b0)
+        _, whole = lanepilot.lane_diff(self.repo, before[0])
+        scopes = {"intent": ("", whole), "adversary": ("abc123", whole)}  # two groups: whole and a delta
+        with mock.patch.object(lanepilot, "review", side_effect=fake), mock.patch.object(breaker, "_now", lambda: clock[0]):
+            lanepilot.review_cached(self.p, b0, self.repo, before, ["intent", "adversary"], "haiku", scopes)
+        self.assertEqual(len(calls), 1, calls)
+        stopped = c.ledger_tail(self.p, n=50, kinds=("stage_stopped",))
+        self.assertEqual([e["data"]["stage"] for e in stopped], ["review"])
+
+    def test_Deadline_a_lens_that_ran_and_failed_is_no_cut_stop(self):  # T-7047 review: a lens that failed in time was not cut
+        from sampo import breaker
+        clock = [1000.0]
+
+        def fake(p, tid, lenses, model, since="", note="", effort="", deadline=None):
+            clock[0] += 100  # the group fails well inside the deadline: the lens was run and failed, not cut off
+            return {}, [], "", [], list(lenses)
+        b0 = self.brief()
+        before = lanepilot._state(self.repo, b0)
+        _, whole = lanepilot.lane_diff(self.repo, before[0])
+        with mock.patch.object(lanepilot, "review", side_effect=fake), mock.patch.object(breaker, "_now", lambda: clock[0]):
+            lanepilot.review_cached(self.p, b0, self.repo, before, ["intent"], "haiku", {"intent": ("", whole)})
+        self.assertEqual(c.ledger_tail(self.p, n=50, kinds=("stage_stopped",)), [])
+
+    def test_Deadline_a_lens_killed_at_the_deadline_is_a_cut_stop(self):  # T-7047 review: a reviewer killed at the deadline lands in failed
+        from sampo import breaker
+        clock = [1000.0]
+
+        def fake(p, tid, lenses, model, since="", note="", effort="", deadline=None):
+            clock[0] += 1300  # its run was bounded by the deadline (review's timeout): it ran out, and the lens is in failed
+            return {}, [], "", [], list(lenses)
+        b0 = self.brief()
+        before = lanepilot._state(self.repo, b0)
+        _, whole = lanepilot.lane_diff(self.repo, before[0])
+        with mock.patch.object(lanepilot, "review", side_effect=fake), mock.patch.object(breaker, "_now", lambda: clock[0]):
+            lanepilot.review_cached(self.p, b0, self.repo, before, ["intent"], "haiku", {"intent": ("", whole)})
+        stopped = c.ledger_tail(self.p, n=50, kinds=("stage_stopped",))
+        self.assertEqual([e["data"]["stage"] for e in stopped], ["review"])
+
+    def test_Deadline_an_escalation_shares_the_review_deadline(self):  # T-7047 review: Haiku retries and Sonnet share one deadline
+        from sampo import breaker
+        clock, models = [1000.0], []
+
+        def fake(p, tid, lenses, model, since="", note="", effort="", deadline=None):
+            models.append(model)
+            clock[0] += 700  # each run takes 700 s: the review's 1200 s is spent by the second run
+            return {}, [], "", [], list(lenses)  # every run fails its lens, so the rule wants another run
+        b0 = self.brief()
+        before = lanepilot._state(self.repo, b0)
+        _, whole = lanepilot.lane_diff(self.repo, before[0])
+        scopes = {"intent": ("", whole)}
+        with mock.patch.object(lanepilot, "review", side_effect=fake), mock.patch.object(breaker, "_now", lambda: clock[0]):
+            lanepilot.review_escalated(self.p, b0, self.repo, before, ["intent"], scopes)
+        self.assertEqual(len(models), 2, models)
+        self.assertNotIn(lanepilot.SONNET, models, "past the deadline no escalation runs")
+        stopped = c.ledger_tail(self.p, n=50, kinds=("stage_stopped",))
+        self.assertEqual([e["data"]["stage"] for e in stopped], ["review"], "one stop for the whole review")
 
     def test_a_verdict_made_at_one_effort_is_not_replayed_at_another(self):
         """T-6124: the effort is part of the key, so a FOREMAN_EFFORT toggle or a different depth re-reviews."""
@@ -4214,7 +4282,12 @@ class AcceptLine(unittest.TestCase):
     hidden behind the trailing "Next: …" line, so 32 refused lanes read as "exception: Next: sampo next"."""
 
     def accept(self, rc, out, err=""):
-        with mock.patch.object(lanepilot.subprocess, "run", return_value=subprocess.CompletedProcess([], rc, out, err)):
+        # T-7047: the accept runs in its own session under the land stage's deadline (Popen + breaker.stage)
+        proc = mock.Mock(pid=424246, returncode=rc)
+        proc.communicate.return_value = (out, err)
+        stage = mock.MagicMock()
+        stage.return_value.__enter__.return_value.remaining.return_value = 60
+        with mock.patch.object(lanepilot.subprocess, "Popen", return_value=proc), mock.patch("sampo.breaker.stage", stage):
             return lanepilot._accept("T-0001", "/nonexistent")
 
     def test_a_refusal_is_returned_over_the_footer(self):

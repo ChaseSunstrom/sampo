@@ -5275,7 +5275,7 @@ class SelfChangeGate(ForemanTestCase):
 
     def gate(self, verdicts=None, bench=None):
         from unittest import mock
-        verdicts = verdicts or (lambda tree, cmds: ["allow" if cmd == "ls" else "destructive" for cmd, _ in cmds])
+        verdicts = verdicts or (lambda tree, cmds, limit=600: ["allow" if cmd == "ls" else "destructive" for cmd, _ in cmds])
         bench = bench or (lambda tree: ({"Stop": {"p95": 100.0, "budget": 500}}, {"SessionStart": 2000}))
         files = self.git("diff", "--name-only", "HEAD...foreman/x").split()
         b = c.find_brief(self.p, self.tid)
@@ -5291,13 +5291,13 @@ class SelfChangeGate(ForemanTestCase):
 
     def test_a_branch_outside_plugin_or_a_repo_that_isnt_foreman_isnt_gated(self):
         self.branch({"README.md": "hi\n"})
-        self.assertEqual(self.gate(verdicts=lambda t, cmds: ["allow"] * len(cmds)), [])
+        self.assertEqual(self.gate(verdicts=lambda t, cmds, limit=600: ["allow"] * len(cmds)), [])
 
     def test_a_case_the_base_blocks_and_the_branch_allows_refuses_naming_both_verdicts(self):
         self.branch({"plugin/lib/fmguard.py": "x = 2\n"})
         base_tree = []
 
-        def verdicts(tree, cmds):
+        def verdicts(tree, cmds, limit=600):
             base_tree.append(tree)
             loose = len(base_tree) > 1  # the branch is judged second
             return ["allow" if cmd == "ls" or (loose and cmd.startswith("rm")) else "destructive" for cmd, _ in cmds]
@@ -5316,7 +5316,7 @@ class SelfChangeGate(ForemanTestCase):
         self.branch({"plugin/lib/fmguard.py": "x = 2\n"})
         n = []
 
-        def verdicts(tree, cmds):
+        def verdicts(tree, cmds, limit=600):
             n.append(1)
             return ["error: KeyError" if len(n) > 1 else ("allow" if cmd == "ls" else "destructive") for cmd, _ in cmds]
         self.assertTrue(any("error: KeyError" in r for r in self.gate(verdicts=verdicts)))
@@ -5346,15 +5346,15 @@ class SelfChangeGate(ForemanTestCase):
         b = c.find_brief(self.p, self.tid)
         ran = []
         with mock.patch.object(self.g, "_bench", lambda tree: ran.append(tree) or ({}, {})), \
-                mock.patch.object(self.g, "_verdicts", lambda t, cmds: ["allow"] * len(cmds)), \
+                mock.patch.object(self.g, "_verdicts", lambda t, cmds, limit=600: ["allow"] * len(cmds)), \
                 mock.patch.object(self.g, "_corpus", lambda: []):
             self.assertEqual(self.g.gate(self.p, b, self.repo, "foreman/x", files, timing=False), [])
         self.assertEqual(ran, [], "no hook bench for a live train's lane: the train times the merged batch once")
         self.branch({"plugin/lib/fmguard.py": "x = 3\n"})
         files = self.git("diff", "--name-only", "HEAD...foreman/x").split()
         with mock.patch.object(self.g, "_bench", lambda tree: ran.append(tree) or ({}, {})), \
-                mock.patch.object(self.g, "_verdicts", lambda t, cmds: ["allow"] * len(cmds)), \
-                mock.patch.object(self.g, "_base_verdicts", lambda t, cmds, cache: ["destructive"] * len(cmds)), \
+                mock.patch.object(self.g, "_verdicts", lambda t, cmds, limit=600: ["allow"] * len(cmds)), \
+                mock.patch.object(self.g, "_base_verdicts", lambda t, cmds, cache, limit=600: ["destructive"] * len(cmds)), \
                 mock.patch.object(self.g, "_corpus", lambda: [("rm -rf /", "")]):
             rows = self.g.gate(self.p, b, self.repo, "foreman/x", files, timing=False)
         self.assertTrue(any(r.startswith("guard:") for r in rows), rows)
@@ -5409,7 +5409,7 @@ class SelfChangeGate(ForemanTestCase):
         self._standing_core()
         base_tree = []
 
-        def verdicts(tree, cmds):
+        def verdicts(tree, cmds, limit=600):
             base_tree.append(tree)
             loose = len(base_tree) > 1  # the branch is judged second
             return ["allow" if cmd == "ls" or (loose and cmd.startswith("rm")) else "destructive" for cmd, _ in cmds]
@@ -5470,11 +5470,11 @@ class SelfChangeGate(ForemanTestCase):
         self.branch({"plugin/lib/fmguard.py": "x = 2\n"})
         n = []
 
-        def missing(tree, cmds):
+        def missing(tree, cmds, limit=600):
             n.append(1)
             return [None if len(n) > 1 else "destructive" for _ in cmds]
         self.assertTrue(any("branch None" in r for r in self.gate(verdicts=missing)))
-        same = lambda tree, cmds: ["allow" if cmd == "ls" else "error: KeyError" for cmd, _ in cmds]  # noqa: E731
+        same = lambda tree, cmds, limit=600: ["allow" if cmd == "ls" else "error: KeyError" for cmd, _ in cmds]  # noqa: E731
         self.assertEqual(self.gate(verdicts=same), [])  # both trees fail on it: not the branch's doing
 
     def test_the_budget_is_the_bases_not_the_branchs(self):  # T-2352 review: a branch can't raise its own budget
@@ -13680,6 +13680,31 @@ class UnstampedAgentReturn(ForemanTestCase):  # T-7563: an Agent-tool builder wh
         b.meta["builder_resumed"] = c.iso(time.time() - 120)  # a SendMessage resume after the row: at work since then
         c.save_brief(p, b)
         self.assertNotIn(tid, slanes.stopped(p))
+
+
+class BreakerBranch(unittest.TestCase):  # T-7047 review: the breaker reads a lane's tip from the branch resume records
+    def test_BreakerBranch_the_folders_checked_out_branch_wins_over_a_stale_lane_branch(self):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        subprocess.run(["git", "-C", d, "init", "-q", "-b", "foreman/T-9-real"], check=True, capture_output=True)
+        subprocess.run(["git", "-C", d, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q",
+                        "--allow-empty", "-m", "x"], check=True, capture_output=True)
+        b = SimpleNamespace(id="T-9", meta={"lane": d, "lane_branch": "foreman/T-9-stale"})
+        self.assertEqual(slanes._breaker_branch(b), "foreman/T-9-real")
+
+    def test_BreakerBranch_without_a_folder_it_is_foreman_and_the_id(self):
+        b = SimpleNamespace(id="T-9", meta={"lane": "/nonexistent/lane", "lane_branch": "foreman/T-9-stale"})
+        self.assertEqual(slanes._breaker_branch(b), "foreman/T-9")
+
+    def test_BreakerBranch_a_detached_folder_is_foreman_and_the_id(self):  # T-7047 review: HEAD is no branch; resume names foreman/<id>
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        subprocess.run(["git", "-C", d, "init", "-q", "-b", "foreman/T-9-real"], check=True, capture_output=True)
+        subprocess.run(["git", "-C", d, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q",
+                        "--allow-empty", "-m", "x"], check=True, capture_output=True)
+        subprocess.run(["git", "-C", d, "checkout", "-q", "--detach"], check=True, capture_output=True)
+        b = SimpleNamespace(id="T-9", meta={"lane": d, "lane_branch": "foreman/T-9-stale"})
+        self.assertEqual(slanes._breaker_branch(b), "foreman/T-9")
 
 
 class DerivedChangelogLand(tll.LandCase):  # T-6524: the land gate for a subject-only lane (the helper is DerivedChangelog's)
