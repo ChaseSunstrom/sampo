@@ -5666,6 +5666,14 @@ def _plan_field(text):
     return c._unmarked(c.redact(one))
 
 
+def _named_scope(b, e):
+    """T-9349: the paths a plan names: its own scope list and the task's (a string or a list), as strings."""
+    own = [e.get("scope") or []] if isinstance(e.get("scope"), str) else list(e.get("scope") or [])
+    kept = b.meta.get("scope") or []
+    kept = [kept] if isinstance(kept, str) else list(kept)
+    return [str(s) for s in own + kept if str(s).strip()]
+
+
 def _plan_into(x, e, crit, steps):
     """T-5516 item 6: one entry's plan written into the brief as it is now (judged here, under the batch's lock): a task
     that started or was planned since the file was checked is refused, as is a re-plan without "replan"."""
@@ -5675,6 +5683,11 @@ def _plan_into(x, e, crit, steps):
         raise c.PolicyError(f"{x.id} is already planned with criteria; set \"replan\": true to re-plan it")
     if x.status == "captured":
         x.meta["status"] = "planned"
+    if e.get("functions"):  # T-9349: the functions this plan changes, kept on the brief: a lane's hold names them
+        pairs, why = c.plan_functions(e["functions"], _named_scope(x, e))
+        if why:
+            raise c.PolicyError(f"{x.id}: functions: {why}")
+        x.meta["functions"] = [f"{f}::{n}" for f, n in pairs]
     # T-9305: each plan scope entry is one path, as written (a space in a name is not a split). A scope written by a plan
     # never becomes the task's: it would waive the one-way step gate (_one_way reads a stated scope as evidence), so it is
     # logged only. The task's scope is set by task new --scope or a scope already on the brief.
@@ -5741,6 +5754,20 @@ def plan_file(p, args):
         if not (isinstance(scope, list) and all(isinstance(s, str) for s in scope)) or any(
                 ord(ch) < 32 for s in scope for ch in s):  # a line break in a path would write a front matter line of its own
             problems.append(f"{b.id}: scope is a list of file paths (no line breaks)")
+            continue
+        fns = e.get("functions") or []  # T-9349: the functions a plan changes, "path::name"; a plan on code names one
+        if not (isinstance(fns, list) and all(isinstance(s, str) for s in fns)):
+            problems.append(f"{b.id}: functions is a list of \"path::name\" entries")
+            continue
+        named = _named_scope(b, e)
+        pairs, why = c.plan_functions(fns, named)
+        if why:
+            problems.append(f"{b.id}: functions: {why}")
+            continue
+        code = c.code_paths(named)
+        if code and not pairs:
+            problems.append(f"{b.id} changes code ({', '.join(code)}) and names no functions: give \"functions\": "
+                            f"[\"{code[0]}::name\", …] for each function it changes (\"{code[0]}::*\" for the whole file)")
             continue
         if any(c.TODO_MARK in t for t in [e.get("interpretation", ""), e.get("approach", ""), e.get("risks", ""), *crit, *steps]):
             problems.append(f"{b.id} still has a {c.TODO_MARK} …> mark from the skeleton: write each one in your own words")

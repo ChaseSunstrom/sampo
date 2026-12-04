@@ -15406,6 +15406,140 @@ class PmJudgeTimeout(unittest.TestCase):  # T-6039: a timed-out alone-rerun is n
         self.assertEqual(reach, [])
 
 
+
+class FunctionHoldBase(ForemanTestCase):  # T-9349: helpers only; the cases are the classes below
+    CODE = "plugin/lib/sampo/lanes.py"
+
+    def plan_file(self, entry, name="PLANS.json"):
+        """Write one plan entry to a plan file and run `sampo task plan --file` on it (check=False: the caller reads it)."""
+        path = os.path.join(self.tmp, name)
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump([entry], f)
+        return self.fm("task", "plan", "--file", path, check=False)
+
+    def captured(self, title, type_="FEATURE"):
+        self.fm("init")
+        return first(self.fm("task", "new", title, "--type", type_, "--tier", "S", "--ac", "ok :: true",
+                             "--step", "s", "--json").stdout)["id"]
+
+    def planned(self, title, functions, type_="FEATURE", scope=None):
+        """A planned S task on CODE whose plan names these functions (a "path::name" list)."""
+        tid = self.captured(title, type_)
+        self.fm("task", "set", tid, f"scope={scope or self.CODE}")
+        r = self.plan_file({"id": tid, "interpretation": "one reading", "approach": "do it", "replan": True,
+                            "criteria": ["it works :: true"], "steps": ["do it"], "functions": functions},
+                           name=f"{tid}.json")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        return tid
+
+
+class FunctionHold(FunctionHoldBase):  # T-9349: a plan names the functions it changes; the parser refuses a code plan that names none
+    def test_a_plan_that_changes_code_and_names_no_functions_is_refused(self):
+        tid = self.captured("Plan a code change")
+        r = self.plan_file({"id": tid, "interpretation": "one reading", "approach": "do it", "replan": True,
+                            "criteria": ["it works :: true"], "steps": ["do it"], "scope": [self.CODE]})
+        self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("functions", r.stdout + r.stderr)
+
+    def test_a_plan_that_names_its_functions_is_written_and_keeps_them_on_the_brief(self):
+        tid = self.captured("Plan named functions")
+        r = self.plan_file({"id": tid, "interpretation": "one reading", "approach": "do it", "replan": True,
+                            "criteria": ["it works :: true"], "steps": ["do it"], "scope": [self.CODE],
+                            "functions": [f"{self.CODE}::overlap", f"{self.CODE}::brief_ready"]})
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        p = c.find_project(self.repo)
+        self.assertEqual(c.find_brief(p, tid).meta.get("functions"),
+                         [f"{self.CODE}::overlap", f"{self.CODE}::brief_ready"])
+
+    def test_a_plan_naming_a_function_outside_its_scope_or_a_bad_name_is_refused(self):
+        tid = self.captured("Plan bad functions")
+        for bad in (["plugin/lib/sampo/core.py::overlap"], [f"{self.CODE}::not a name"], [f"{self.CODE}"]):
+            r = self.plan_file({"id": tid, "interpretation": "one reading", "approach": "do it", "replan": True,
+                                "criteria": ["it works :: true"], "steps": ["do it"], "scope": [self.CODE],
+                                "functions": bad})
+            self.assertNotEqual(r.returncode, 0, (bad, r.stdout + r.stderr))
+            self.assertIn("functions", r.stdout + r.stderr)
+
+
+class FunctionHoldShared(FunctionHoldBase):  # T-9349: lanes on one file start when their named functions differ
+    def briefed_and_skipped(self):
+        out = json.loads(self.fm("lane", "brief", "--ready", "--json").stdout)
+        return [x["id"] for x in out["briefed"]], {x["id"]: x["reason"] for x in out["skipped"]}
+
+    def test_two_lanes_naming_different_functions_in_one_file_both_start(self):
+        self.fm("lane", "max", "3")
+        a = self.planned("Shared overlap", [f"{self.CODE}::overlap"])
+        b = self.planned("Shared brief", [f"{self.CODE}::brief_ready"], type_="FEATURE")
+        briefed, skipped = self.briefed_and_skipped()
+        self.assertEqual(sorted(briefed), sorted([a, b]), skipped)
+
+    def test_a_lane_naming_a_function_another_lane_holds_waits_for_it(self):
+        self.fm("lane", "max", "3")
+        a = self.planned("Shared holder", [f"{self.CODE}::overlap"])
+        c = self.planned("Shared same function", [f"{self.CODE}::overlap"], type_="FIX")
+        briefed, skipped = self.briefed_and_skipped()
+        self.assertEqual(len(briefed), 1, (briefed, skipped))  # one of the two starts; the other waits on it
+        other = ({a, c} - set(briefed)).pop()
+        self.assertEqual(skipped.get(other), f"scope overlaps {briefed[0]}")
+
+    def test_a_lane_with_no_named_functions_holds_the_whole_file(self):
+        self.fm("lane", "max", "3")
+        a = self.planned("Shared named", [f"{self.CODE}::overlap"])
+        whole = self.captured("Shared whole file", type_="FIX")
+        self.fm("task", "set", whole, f"scope={self.CODE}")  # no plan names functions: the file as a whole
+        briefed, skipped = self.briefed_and_skipped()
+        self.assertEqual(len(briefed), 1, (briefed, skipped))  # the whole-file lane and the named one never run together
+        other = ({a, whole} - set(briefed)).pop()
+        self.assertEqual(skipped.get(other), f"scope overlaps {briefed[0]}")
+
+
+class FunctionHoldReturn(FunctionHoldBase):  # T-9349: a builder's lane that edits a function its plan does not name is refused
+    CODE = "mod.py"
+    SRC = "def overlap():\n    return 1\n\n\ndef other():\n    return 2\n"
+
+    def setUp(self):
+        super().setUp()
+        self.fm("init")
+        with open(os.path.join(self.repo, self.CODE), "w", encoding="utf-8") as f:
+            f.write(self.SRC)
+        subprocess.run(["git", "-C", self.repo, "add", self.CODE], check=True)
+        subprocess.run(["git", "-C", self.repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "base"],
+                       check=True)
+
+    def returned_edit(self, tid, old, new):
+        """The lane `fm lane new` gives tid, its one edit (old -> new) committed and reviewed at its tip, as a return leaves it."""
+        path = json.loads(self.fm("lane", "new", tid, "--json").stdout)["path"]
+        with open(os.path.join(path, self.CODE), encoding="utf-8") as f:
+            src = f.read()
+        with open(os.path.join(path, self.CODE), "w", encoding="utf-8") as f:
+            f.write(src.replace(old, new))
+        subprocess.run(["git", "-C", path, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qam", "return"],
+                       check=True)
+        self.stamp_review(tid)
+        return path
+
+    def test_a_return_that_edits_a_function_its_plan_does_not_name_is_refused_at_merge(self):
+        tid = self.planned("Return work", [f"{self.CODE}::overlap"])
+        self.returned_edit(tid, "return 2", "return 3")  # other(), which the plan does not name
+        r = self.fm("lane", "merge", tid, check=False)
+        self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn(f"{self.CODE}::other", r.stdout + r.stderr)
+        self.assertIn("its plan does not name", r.stdout + r.stderr)
+        self.assertNotIn("return 3", open(os.path.join(self.repo, self.CODE), encoding="utf-8").read(), "nothing merged")
+
+    def test_a_return_that_edits_only_its_named_functions_is_not_refused_for_them(self):
+        tid = self.planned("Return work", [f"{self.CODE}::overlap"])
+        self.returned_edit(tid, "return 1", "return 9")  # overlap(), the one the plan names
+        r = self.fm("lane", "merge", tid, check=False)
+        self.assertNotIn("its plan does not name", r.stdout + r.stderr)
+
+    def test_a_plan_naming_the_whole_file_lets_any_function_change(self):
+        tid = self.planned("Return work", [f"{self.CODE}::*"])
+        self.returned_edit(tid, "return 2", "return 3")
+        r = self.fm("lane", "merge", tid, check=False)
+        self.assertNotIn("its plan does not name", r.stdout + r.stderr)
+
+
 class MirrorHold(_LaneRepo):
     """T-8559: a lane that carries sync-mirror files (.sampo/) is held by name, as its own cause (kind "mirror", not a guard
     refusal a person must grant), and the pilot's recovery restores them to the merge base in one commit, so the lane

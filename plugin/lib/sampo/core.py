@@ -13113,6 +13113,36 @@ def _plan_scope(scope):
     return out
 
 
+FN_CODE_EXT = (".py", ".pyi", ".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".go", ".rs", ".rb", ".java", ".kt",
+               ".swift", ".c", ".h", ".cc", ".cpp", ".cs", ".php", ".sh", ".bash")  # T-9349: a plan on one names its functions
+FN_NAME = re.compile(r"[A-Za-z_$][\w$.]*|\*")  # a function name (Class.method too); "*" is the whole file
+
+
+def plan_functions(fns, scope):
+    """T-9349: a plan's "path::name" entries as normal (path, name) pairs, or (None, why) when one is malformed or names a
+    file the plan's scope does not. A path must be in scope (a scope entry's own ::symbol counts as its file); a name is a
+    function or "*" (the whole file). [] when the plan names none."""
+    import posixpath
+    files = {posixpath.normpath(str(s).strip().partition("::")[0].strip()) for s in scope if str(s).strip()}
+    out = []
+    for raw in fns:
+        f, sep, name = str(raw).strip().partition("::")
+        f, name = posixpath.normpath(f.strip() or "."), name.strip()
+        if not sep or not FN_NAME.fullmatch(name):
+            return None, f"{raw!r} is not path::name (a function name, or * for the whole file)"
+        if f not in files:
+            return None, f"{f} is not in the plan's scope"
+        if (f, name) not in out:
+            out.append((f, name))
+    return out, None
+
+
+def code_paths(scope):
+    """T-9349: the scope's source files (a scope entry's ::symbol dropped): the ones a plan must name functions in."""
+    return sorted({str(s).strip().partition("::")[0].strip() for s in scope
+                   if str(s).strip().partition("::")[0].strip().lower().endswith(FN_CODE_EXT)})
+
+
 def _scope_is_docs_and_tests(files):
     """True when every (normalized) scope path is a test file, a prose file or an extensionless docs path."""
     for f in files:

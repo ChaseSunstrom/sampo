@@ -2546,6 +2546,29 @@ def awaiting_merge(p, briefs, quiet_min=30, fresh=False):
             and not held_back(i)]
 
 
+def unnamed_changes(functions, changed):
+    """T-9349: the changes a return makes outside the functions its plan names. `functions` is the brief's meta["functions"]
+    (["path::name", …], "path::*" the whole file); `changed` is functions_changed(diff): {path: [name, …]}. Returns
+    ["path::name", …] (a code file no plan names: its path alone), [] when all is named or no plan names functions.
+    Only source files are checked: a plan needs no functions for a doc or a data file."""
+    if not functions:
+        return []
+    named = {}
+    for item in functions:
+        f, _, n = str(item).rpartition("::")
+        named.setdefault(f, set()).add(n)
+    out = []
+    for f, names in changed.items():
+        if not f.endswith(c.FN_CODE_EXT) or "*" in named.get(f, ()):
+            continue
+        mine = named.get(f)
+        if mine is None:  # a source file no plan names: changed anywhere, or inside a function, it is unnamed
+            out.extend([f"{f}::{n}" for n in names] or [f])
+        else:
+            out.extend(f"{f}::{n}" for n in names if n not in mine)
+    return out
+
+
 def _lease_held(p, b):
     """T-10000: True while another task's builder leases a symbol this lane's change lands in: the test the train makes
     before a merge (train._lease_clashed), read here. Fails closed: a git that fails or no trunk head reads as held."""
@@ -6911,6 +6934,43 @@ SKIPS_SHOWN = 15  # T-3293: a batch that skips more lists this many and says how
 BATCH_CAP = 4  # T-5478: `brief --ready` puts at most this many related S tasks into one host
 
 
+def hold_keys(b, paths):
+    """T-9349: the keys a task holds in the batch pass, from its concrete scope paths: the file as a whole ("file"), or
+    each function its plan names ("file::name") in a file whose plan names its functions (a "*" names the whole file).
+    A scope entry's own ::symbol is one of those functions too."""
+    named = {}  # file -> the functions the plan names ("*": the whole file)
+    for s in b.meta.get("functions") or []:
+        f, _, n = str(s).rpartition("::")
+        named.setdefault(f, set()).add(n or "*")
+    own = {}  # file -> the ::symbols its scope entries name (a plain file entry names none)
+    for s in paths:
+        f, _, n = s.partition("::")
+        own.setdefault(f, set())
+        if n and n != "*":
+            own[f].add(n)
+    out = []
+    for f in dict.fromkeys([*own, *named]):
+        if "*" in named.get(f, ()):
+            out.append(f)
+            continue
+        names = named.get(f, set()) | own.get(f, set())
+        if names:
+            out.extend(f"{f}::{x}" for x in sorted(names))
+        else:
+            out.append(f)
+    return out
+
+
+def keys_clash(a, t):
+    """T-9349: whether two hold keys (hold_keys') clash: the same file as a whole, or a file as a whole and one of its
+    functions, or a folder and anything in it; two different functions of one file do not."""
+    fa, sa, _ = a.partition("::")
+    ft, st, _ = t.partition("::")
+    if fa == ft:
+        return a == t or not (sa and st)
+    return fa.startswith(ft + "/") or ft.startswith(fa + "/")
+
+
 def _batch_ready(p, cands, concrete, overlap, autonomy):
     """T-5478: group the ready S tasks that name the same file (or one inside the other's folder), same type, at most
     BATCH_CAP each, and make each group of two or more one batch host (cli._make_batch, kept S). A host that would
@@ -7202,13 +7262,14 @@ def brief_ready(p, args):
         ids = {x.id for x in queue}
         return [x for x in queue if x.status == "planned"] + [x for x in briefs if x.status == "planned" and x.id not in ids]
     todo = planned_todo()
-    def concrete(b):  # T-3293: the scope files a brief names outright (a glob names no one file)
-        return [s.rstrip("/") for s in b.meta.get("scope") or [] if s.rstrip("/") and not re.search(r"[*?\[]", s)]
+    def concrete(b):  # T-3293: the scope files a brief names outright (a glob names no one file); T-9349: as hold keys,
+        # so a plan that names its functions holds those functions, and a file's other functions stay free
+        return hold_keys(b, [s.rstrip("/") for s in b.meta.get("scope") or [] if s.rstrip("/") and not re.search(r"[*?\[]", s)])
 
     def overlap(paths, taken):  # the id of the first brief in this batch whose file is, holds or sits in one of these
         for a in paths:
             for t, owner in taken.items():
-                if a == t or a.startswith(t + "/") or t.startswith(a + "/"):
+                if keys_clash(a, t):
                     return owner
         return None
 
@@ -10453,6 +10514,13 @@ def merge(p, b, main, unverified=None):
     merge.functions = functions_changed(_git(main, "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "diff",
                                              "-U0", "--no-renames", "--no-ext-diff", "--no-textconv",
                                              f"HEAD...{tip}").stdout)
+    unnamed = unnamed_changes(b.meta.get("functions"), merge.functions)  # T-9349: a return edits only what its plan names
+    if unnamed:
+        c.log_event(p, "enforce", task=b.id, data={"kind": "merge_refused", "branch": branch, "reason": "unnamed_function",
+                                                   "functions": unnamed[:20]})
+        stop_mark(p, b.id, "refused")
+        raise c.PolicyError(f"{b.id}: {branch} changes {c.joinmore(unnamed, 5)}, which its plan does not name: name them "
+                            f"in the plan (sampo task plan), or capture that change as its own task, then merge again")
     clashes = _lease_clashes(p, b, files, merge.functions)  # T-3178: a symbol another lane's builder leases is not merged over
     if clashes:
         c.log_event(p, "enforce", task=b.id, data={"kind": "merge_refused", "branch": branch, "reason": "lease",

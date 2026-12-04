@@ -729,6 +729,10 @@ def scope_targets(p, b):
     splits on the `::` (the symbol "*", the default, is the whole file)."""
     if b.meta.get("race") or b.meta.get("race_of"):
         return []
+    named = {}  # T-9349: file -> the functions its plan names ("*": the whole file); a plain scope file then leases those
+    for s in b.meta.get("functions") or []:
+        f, _, n = str(s).rpartition("::")
+        named.setdefault(f, set()).add(n or "*")
     out = []
     for s in b.meta.get("scope") or []:
         f, _, sym = str(s).strip().partition("::")
@@ -737,7 +741,13 @@ def scope_targets(p, b):
                 or (sym != "*" and re.search(r"[*?\[]", sym)) or os.path.isdir(os.path.join(p.root, f)) \
                 or (f, sym) in out:
             continue
+        if sym == "*" and named.get(f) and "*" not in named[f]:
+            continue  # its plan names functions: those are the leases below, the rest of the file stays free
         out.append((f, sym))
+    for f, names in named.items():  # T-9349: a function a plan names is leased by its name, whether or not scope lists the file
+        for n in ["*"] if "*" in names else sorted(names):
+            if (f, n) not in out and not os.path.isabs(f) and not f.startswith("../"):
+                out.append((f, n))
     return out
 
 

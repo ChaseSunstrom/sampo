@@ -122,6 +122,7 @@ class TaskPlanFile(ForemanTestCase):
     def test_PlanScopeLogged_a_plan_file_scope_is_logged_and_never_written_onto_a_task_that_has_none(self):
         plans = self.plans()
         plans[0]["scope"] = ["src/login.py", "docs/read me.md"]
+        plans[0]["functions"] = ["src/login.py::login"]  # T-9349: a code plan names its functions
         code, text = self.run_plan(plans)
         self.assertEqual(code, 0, text)
         self.assertFalse(self.brief(self.a).meta.get("scope"), "a plan's scope never waives the one-way gate")
@@ -132,7 +133,8 @@ class TaskPlanFile(ForemanTestCase):
         kept = json.loads(self.fm("task", "new", "Keep scope", "--type", "FIX", "--tier", "S", "--scope", "src/keep.py",
                                   "--json").stdout)["id"]
         plans = [{"id": kept, "interpretation": "keep it", "approach": "as it is", "criteria": ["kept :: pytest -k kept"],
-                  "steps": ["a step"], "scope": ["src/other.py"]}]
+                  "steps": ["a step"], "scope": ["src/other.py"],
+                  "functions": ["src/other.py::run"]}]
         code, text = self.run_plan(plans)
         self.assertEqual(code, 0, text)
         self.assertEqual(self.brief(kept).meta.get("scope"), ["src/keep.py"])
@@ -142,7 +144,8 @@ class TaskPlanFile(ForemanTestCase):
                                   "--json").stdout)["id"]
         cli.mutate(c.find_project(self.repo), kept, lambda x: x.meta.__setitem__("scope", "src/keep.py"), None)
         plans = [{"id": kept, "interpretation": "keep it", "approach": "as it is", "criteria": ["kept :: pytest -k kept"],
-                  "steps": ["a step"], "scope": ["src/other.py"]}]
+                  "steps": ["a step"], "scope": ["src/other.py"],
+                  "functions": ["src/other.py::run"]}]
         code, text = self.run_plan(plans)
         self.assertEqual(code, 0, text)
         self.assertIn("plan: scope kept src/keep.py; the plan named src/other.py", self.fm("task", "show", kept).stdout)
