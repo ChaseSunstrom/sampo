@@ -8310,6 +8310,17 @@ class LocalBuilder(ForemanTestCase):
         self.assertIn("local builder stopped", b.section("Log"))
         pilot.assert_not_called()
 
+    def test_a_run_is_refused_when_the_project_turned_sensitive_or_the_endpoint_went_away_after_the_brief(self):
+        tid = self.task()
+        self.brief(tid)  # briefed while the project was not sensitive
+        with mock.patch.object(slanes, "local_profile", return_value=None), \
+                mock.patch.object(slanes, "_local_code") as code, mock.patch("sampo.pilotsig.spawn") as pilot:
+            with self.assertRaises(c.PolicyError) as e:
+                slanes.local_run(self.p, c.find_brief(self.p, tid))
+        self.assertIn("sonnet", str(e.exception), "the refusal names the Claude fallback")
+        code.assert_not_called()  # sampo code never runs on a sensitive project or a down endpoint
+        pilot.assert_not_called()
+
     def test_sampo_code_lane_commits_with_trailers_the_land_reads_and_never_finishes(self):
         from sampo import smith
         d = tempfile.mkdtemp()

@@ -8798,7 +8798,7 @@ def builder_brief(p, b, args, resume_branch=None, after="", stacked=None, check=
             chosen, route, probe = LOCAL, f"local-first: sampo code on {local} ({why}); Claude takes over if it stops", False
         elif why:
             route += f" (not local-first: {why})"
-    paused = paused if chosen != LOCAL else ""  # T-5884: a local run spends no Claude usage: the hold does not apply to it
+    paused = paused if chosen != LOCAL else ""  # T-5884: the local run itself spends no Claude usage, so the hold does not reroute it (its review is the usual Claude review, unrouted, as any builder's is)
     if paused:  # T-5562: the hook rewrites a launch to haiku while the hold lasts; the printed call says so up front
         chosen, route, probe = budget.HELD_MODEL, f"{budget.HELD_MODEL} while usage is ahead of pace ({paused})", False
     escalated = esc[1] if esc and chosen == "sonnet" else ""  # T-6101: the reason the brief and the ledger carry
@@ -9144,6 +9144,9 @@ def local_run(p, b):
     main = c.main_worktree(p.root) or p.root
     if c.panicked():
         raise c.PolicyError(c.PAUSED)
+    if not local_profile(p):  # re-checked at run time: the project may have turned sensitive, or the endpoint gone, since the brief
+        raise c.PolicyError(f"no local endpoint may run {b.id} now (the project is sensitive or the JARVIS endpoint does not "
+                            f"answer): sampo lane brief {b.id} --model sonnet briefs it for a Claude builder instead")
     lane = str(b.meta.get("lane") or "")
     if not lane or not os.path.isdir(lane):
         lane = _new_lane(p, b, main, f"foreman/{b.id}")[0]
