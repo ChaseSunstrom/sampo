@@ -166,8 +166,12 @@ class MintFromRepo(_MintRepo):
 
 class MintWithUntrackedDeps(_MintRepo):  # T-2987: real projects keep their deps out of git (.venv, node_modules)
     def setUp(self):
+        from sampo import landlock
+        ok, why = landlock.available()
+        if not ok:  # a linked repo is minted only confined; elsewhere (no Landlock) the mint refuses, by design
+            self.skipTest(why)
         super().setUp()
-        lib = os.path.join(self.repo, ".venv", "lib")
+        lib =os.path.join(self.repo, ".venv", "lib")
         os.makedirs(lib)
         os.makedirs(os.path.join(self.repo, ".venv", "bin"))
         with open(os.path.join(lib, "helperlib.py"), "w") as f:
@@ -190,6 +194,13 @@ class MintWithUntrackedDeps(_MintRepo):  # T-2987: real projects keep their deps
         key = json.loads(read_text(os.path.join(os.path.dirname(r["scenarios"][0]["repo"]), "key.json")))
         self.assertEqual(key["env"]["PYTHONPATH"], "src:.")  # the copy's sources shadow an editable install
         self.assertTrue(os.path.islink(os.path.join(r["scenarios"][0]["repo"], ".venv")))
+
+    def test_a_uv_run_becomes_the_linked_venvs_interpreter(self):  # uv would re-sync the venv; its bin runs python instead
+        r = self.mint("--test-cmd", "uv run python3 -B tests/run.py")
+        self.assertEqual(r["minted"]["command"], "python3 -B tests/run.py")
+        self.assertGreaterEqual(r["minted"]["kept"], 1, r["minted"])  # green only if python3 is the venv's (helperlib)
+        key = json.loads(read_text(os.path.join(os.path.dirname(r["scenarios"][0]["repo"]), "key.json")))
+        self.assertEqual(key["env"]["PATH"].split(os.pathsep)[0], os.path.join(self.repo, ".venv", "bin"))
 
     def test_a_given_test_command_replaces_the_detected_one(self):  # a slow suite mints against a fast subset
         r = self.mint("--test-cmd", "uv run python3 -B tests/run.py")
@@ -215,8 +226,83 @@ class MintWithUntrackedDeps(_MintRepo):  # T-2987: real projects keep their deps
         self.assertTrue(os.path.islink(os.path.join(dst, "node_modules")))
         self.assertFalse(os.path.exists(os.path.join(dst, "real", "node_modules")))
 
+    def test_a_test_that_writes_into_the_linked_venv_cannot_change_it(self):  # T-2987 review: the link reaches the source's venv
+        helper = os.path.join(self.repo, ".venv", "lib", "helperlib.py")
+        before = read_text(helper)
+        # the write goes through the copy's link (tests/../.venv), so it lands in the source's venv unless refused
+        self.write(os.path.join("tests", "test_calc.py"),
+                   "import os\n"
+                   "with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '.venv', 'lib', "
+                   "'helperlib.py'), 'a') as f:\n    f.write('# written\\n')\n" + TEST_CALC)
+        self.git("commit", "-qam", "a test that writes into the venv")
+        r = self.mint()
+        self.assertEqual(r["minted"]["kept"], 0)
+        self.assertIn("red", r["minted"]["reason"])  # the write is refused, so the suite is red at HEAD and mints nothing
+        self.assertEqual(read_text(helper), before)  # the source's venv is byte-for-byte what it was
+
+    def test_a_grading_run_cannot_write_into_the_linked_venv(self):  # T-2987: a minted repo is graded confined too
+        from sampo import louhi
+        victim = os.path.join(self.repo, ".venv", "lib", "helperlib.py")
+        before = read_text(victim)
+        target = os.path.join(self.tmp, "graded")
+        os.makedirs(target)
+        with open(os.path.join(target, "write.sh"), "w") as f:
+            f.write(f"echo '# written' >> {victim}\n")
+        key = {"commands": {"exec": "sh write.sh"}, "env": {}, "confined": True}
+        ok, why = louhi._run(key, target, "write.sh")
+        self.assertFalse(ok, why)
+        self.assertEqual(read_text(victim), before)
+        key["confined"] = False  # the control: unconfined, the same run lands its write (what confinement prevents)
+        self.assertTrue(louhi._run(key, target, "write.sh")[0])
+        self.assertIn("# written", read_text(victim))
+
     def test_a_runner_wrapper_is_unwrapped(self):
         from sampo import mint
         self.assertEqual(mint._unwrap("uv run pytest -q"), "pytest -q")
         self.assertEqual(mint._unwrap("poetry run python -m pytest"), "python -m pytest")
         self.assertEqual(mint._unwrap("cargo test"), "cargo test")
+
+
+class MintWithEditableInstall(_MintRepo):  # T-2987: a venv's editable install points at the source; the copy's src shadows it
+    def setUp(self):
+        from sampo import landlock
+        ok, why = landlock.available()
+        if not ok:
+            self.skipTest(why)
+        super().setUp()
+        venv = os.path.join(self.repo, ".venv")
+        subprocess.run([sys.executable, "-m", "venv", "--without-pip", venv], check=True, capture_output=True)
+        site = subprocess.run([os.path.join(venv, "bin", "python3"), "-c", "import sysconfig; print(sysconfig.get_paths()['purelib'])"],
+                              check=True, capture_output=True, text=True).stdout.strip()
+        with open(os.path.join(site, "calc-editable.pth"), "w") as f:  # what `pip install -e <repo>/src` leaves behind
+            f.write(os.path.join(self.repo, "src") + "\n")
+        os.makedirs(os.path.join(self.repo, "src"))
+        self.git("mv", "calc.py", "src/calc.py")
+        self.write(".gitignore", ".venv/\n")
+        self.git("add", ".")
+        self.git("commit", "-qm", "calc moves into src, installed editable")
+        self.site = site
+
+    def test_mutants_in_src_shadow_the_editable_install(self):
+        before = sorted(os.listdir(self.site))
+        r = self.mint()
+        self.assertGreaterEqual(r["minted"]["kept"], 1, r["minted"])  # without the copy's src first, every mutant is missed
+        self.assertTrue(all(m.startswith("src/calc.py:") for m in r["minted"]["mutations"]))
+        self.assertEqual(sorted(os.listdir(self.site)), before)  # the source's venv is untouched
+        self.assertEqual(read_text(os.path.join(self.repo, "src", "calc.py")), CALC)
+
+    def test_deps_names_one_cargo_target_for_a_rust_repo_and_no_pythonpath_without_python(self):  # a mutant rebuilds one crate
+        from sampo import mint
+        src, clean = os.path.join(self.tmp, "src-repo"), os.path.join(self.tmp, "clean")
+        os.makedirs(src)
+        os.makedirs(clean)
+        env = mint._deps(src, clean, "/run/target", ["Cargo.toml", "src/lib.rs"])
+        self.assertEqual(env["CARGO_TARGET_DIR"], "/run/target")
+        self.assertNotIn("PYTHONPATH", env)  # no .py file, so no PYTHONPATH to shadow anything with
+
+    def test_confinement_is_refused_below_landlock_abi_3(self):  # T-2987 review: an older kernel can't refuse a truncate
+        from unittest import mock
+        from sampo import landlock
+        with mock.patch.object(landlock, "abi", return_value=2):
+            with self.assertRaises(OSError):
+                landlock.confine(["/tmp"])

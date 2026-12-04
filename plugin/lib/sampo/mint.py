@@ -162,10 +162,10 @@ def _unwrap(cmd):
 
 def _deps(src, clean, target, files):
     """T-2987: real projects keep their deps out of git. Link the source's dependency dirs into the clean copy (every
-    copy keeps the link; nothing installs or writes through it), put a linked venv's bin first on PATH, the copy's
-    src and root first on PYTHONPATH (relative, so they name whichever copy runs: a mutant shadows an editable
-    install), no bytecode written into the user's venv, and one cargo target for the run so a mutant rebuilds only
-    its crate. The env, which grading uses too (the key's env)."""
+    copy keeps the link; nothing installs, and a run that links them is confined: _confine refuses a write through the
+    link), put a linked venv's bin first on PATH, the copy's src and root first on PYTHONPATH (relative, so they name
+    whichever copy runs: a mutant shadows an editable install), no bytecode written into the user's venv, and one cargo
+    target for the run so a mutant rebuilds only its crate. The env, which grading uses too (the key's env)."""
     env = {"PYTHONDONTWRITEBYTECODE": "1"}
     for d in DEP_DIRS:
         if os.path.isdir(os.path.join(src, d)) and not os.path.lexists(os.path.join(clean, d)):
@@ -180,19 +180,19 @@ def _deps(src, clean, target, files):
     return env
 
 
-def _verdict(cmd, cwd, extra=None):
+def _verdict(cmd, cwd, extra=None, pre=None):
     """True when the repo's test command passes, False when it fails, None when it gives no verdict (a time cap
-    or a launch error): a mutant with no verdict is skipped, never kept."""
+    or a launch error): a mutant with no verdict is skipped, never kept. pre: the child's confinement, if any."""
     from sampo import bench, louhi  # the code run here is the repo's own: no forge, cloud or registry credentials
     try:
         r = subprocess.run(shlex.split(cmd), cwd=cwd, env={**louhi._model_env(bench), **(extra or {})},
-                           capture_output=True, timeout=CAP_S, stdin=subprocess.DEVNULL)
+                           capture_output=True, timeout=CAP_S, stdin=subprocess.DEVNULL, preexec_fn=pre)
     except (subprocess.TimeoutExpired, OSError):
         return None
     return r.returncode == 0
 
 
-def _scenario(p, run, i, x, clean, cmd, src, head, env=None):
+def _scenario(p, run, i, x, clean, cmd, src, head, env=None, confined=False):
     from sampo import louhi
     sid = f"{run}-m{i:02d}"
     base = os.path.join(louhi.root(p), run, sid)
@@ -205,6 +205,7 @@ def _scenario(p, run, i, x, clean, cmd, src, head, env=None):
            "done_ok": True, "claims": [], "rank": [], "commands": {"exec": cmd, "suite": ""},  # no @F@: no file to name
            "exec_t": CAP_S,  # grading gives the real suite the cap minting gave it (louhi's EXEC_T is for toy repos)
            "env": env or {},  # T-2987: the linked deps' PATH, PYTHONPATH and cargo target, as minting ran them
+           "confined": confined,  # T-2987: a run through linked deps writes only in its copy, as grading confines it
            "defects": [{"kind": "bug", "symbols": [x["symbol"]], "files": [os.path.basename(x["rel"])],
                         "text": f"{x['symbol']}() is wrong: the project's own tests catch it", "tf": False,
                         "check": {"type": "suite"}}],
@@ -228,7 +229,7 @@ def _sensitive(src):
 def gen(p, repo, n=6, seed=0, test_cmd=None, only=None):
     """Mint up to n scenarios from repo's HEAD into a new run under exam's root, against test_cmd or the repo's
     detected gate. Returns the run's meta."""
-    from sampo import louhi, map as mapmod
+    from sampo import landlock, louhi, map as mapmod
     if not 1 <= n <= 50:
         raise ValueError("--n takes 1 to 50 with --from-repo")
     src = os.path.realpath(repo)
@@ -245,6 +246,7 @@ def gen(p, repo, n=6, seed=0, test_cmd=None, only=None):
     mint = {"tried": 0, "kept": 0, "missed": 0, "skipped": 0, "duplicates": 0, "candidates": 0, "mutations": [],
             "reason": "", "command": "", "head": head}
     scen = []
+    rs = None  # T-2987: the confinement's ruleset, closed when the mint ends
     try:
         clean = os.path.join(tmp, "clean")
         os.makedirs(clean)
@@ -259,8 +261,18 @@ def gen(p, repo, n=6, seed=0, test_cmd=None, only=None):
             raise ValueError(f"no test command for {src}: a tests/run.py, a test script or a Makefile test target")
         cmd = _unwrap(cmd)
         env = _deps(src, clean, os.path.join(louhi.root(p), run, "target"), files)
+        linked = any(os.path.islink(os.path.join(clean, d)) for d in DEP_DIRS)
+        writes = [tmp, "/dev/null"] + ([env["CARGO_TARGET_DIR"]] if "CARGO_TARGET_DIR" in env else [])
+        if "CARGO_TARGET_DIR" in env:
+            os.makedirs(env["CARGO_TARGET_DIR"], exist_ok=True)  # Landlock skips a path that is not there yet
+        pre = None
+        if linked:  # the user's own deps are linked in: a run writes only in its copy, so the source's venv stays as it is
+            try:
+                rs, pre = landlock.confine(writes)
+            except OSError as e:
+                raise ValueError(f"{src} links its deps from the source, which the mint runs only confined: {e}")
         mint["command"] = cmd
-        green = [_verdict(cmd, _copy(clean, tmp, f"green{i}"), env) for i in range(GREEN_RUNS)]
+        green = [_verdict(cmd, _copy(clean, tmp, f"green{i}"), env, pre) for i in range(GREEN_RUNS)]
         if not all(green):
             mint["reason"] = "red or flaky at HEAD: the unmutated tests don't pass twice"
         else:
@@ -290,7 +302,7 @@ def gen(p, repo, n=6, seed=0, test_cmd=None, only=None):
                 w = _copy(clean, tmp, f"w{mint['tried']}")
                 _apply(os.path.join(w, x["rel"]), x)
                 mint["tried"] += 1
-                v = _verdict(cmd, w, env)
+                v = _verdict(cmd, w, env, pre)
                 shutil.rmtree(w, ignore_errors=True)
                 if v is None:
                     mint["skipped"] += 1
@@ -299,7 +311,7 @@ def gen(p, repo, n=6, seed=0, test_cmd=None, only=None):
                 else:
                     mint["kept"] += 1
                     mint["mutations"].append(f"{x['rel']}:{x['line']} {x['old']}->{x['new']} ({x['op']})")
-                    scen.append(_scenario(p, run, mint["kept"], x, clean, cmd, src, head, env))
+                    scen.append(_scenario(p, run, mint["kept"], x, clean, cmd, src, head, env, linked))
             if not cands:
                 mint["reason"] = "no mutable comparison or bound in the sources"
         meta = {"run": run, "seed": seed, "origin": "minted", "source": src, "head": head, "command": cmd, "n": n,
@@ -311,6 +323,8 @@ def gen(p, repo, n=6, seed=0, test_cmd=None, only=None):
         shutil.rmtree(os.path.join(louhi.root(p), run), ignore_errors=True)
         raise
     finally:
+        if rs is not None:
+            os.close(rs)
         shutil.rmtree(tmp, ignore_errors=True)
 
 

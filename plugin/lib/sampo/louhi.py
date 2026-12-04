@@ -2968,22 +2968,35 @@ def _run(key, target, test_file, slow=False):
     from sampo import bench  # the code run here is model-written: no forge, cloud or registry credentials reach it
     cmds, env = key["commands"], {**_model_env(bench), **key.get("env", {})}  # T-2987: a minted repo's linked deps
     with tempfile.TemporaryDirectory() as out:
-        # a minted key carries its repo's own time cap: a real suite is slower than a seeded one (T-2978)
-        for step, limit in (("build", BUILD_T), ("exec", key.get("exec_t") or (SLOW_T if slow else EXEC_T))):
-            if step not in cmds:
-                continue
-            argv = [a.replace("@F@", test_file).replace("@OUT@", out) for a in shlex.split(cmds[step])]
+        pre, rs = _nocore, None
+        if key.get("confined"):  # T-2987: a minted repo's deps are the user's own: a run writes only beneath its copy
+            from sampo import landlock
+            writes = [target, out, "/dev/null"] + ([env["CARGO_TARGET_DIR"]] if "CARGO_TARGET_DIR" in env else [])
             try:
-                r = subprocess.run(argv, cwd=target, env=env, capture_output=True, text=True, timeout=limit,
-                                   stdin=subprocess.DEVNULL, preexec_fn=_nocore)
-            except subprocess.TimeoutExpired:
-                return False, f"{step} timed out after {limit}s"
+                rs, confine = landlock.confine(writes)
             except OSError as e:
-                return False, f"{step}: {e}"
-            if r.returncode:
-                text = (r.stderr or r.stdout).strip()
-                m = ERRLINE.search(text)  # node and ruby end on a stack frame or a version line, not the error
-                return False, f"{step} exit {r.returncode}: {c.fit(c.plain(m[0] if m else (text.splitlines() or [''])[-1]), 120)}"
+                return False, f"confinement couldn't be set up ({e}): the linked deps stay read-only, so it isn't run"
+            pre = lambda: (_nocore(), confine())  # noqa: E731
+        try:
+            # a minted key carries its repo's own time cap: a real suite is slower than a seeded one (T-2978)
+            for step, limit in (("build", BUILD_T), ("exec", key.get("exec_t") or (SLOW_T if slow else EXEC_T))):
+                if step not in cmds:
+                    continue
+                argv = [a.replace("@F@", test_file).replace("@OUT@", out) for a in shlex.split(cmds[step])]
+                try:
+                    r = subprocess.run(argv, cwd=target, env=env, capture_output=True, text=True, timeout=limit,
+                                       stdin=subprocess.DEVNULL, preexec_fn=pre)
+                except subprocess.TimeoutExpired:
+                    return False, f"{step} timed out after {limit}s"
+                except OSError as e:
+                    return False, f"{step}: {e}"
+                if r.returncode:
+                    text = (r.stderr or r.stdout).strip()
+                    m = ERRLINE.search(text)  # node and ruby end on a stack frame or a version line, not the error
+                    return False, f"{step} exit {r.returncode}: {c.fit(c.plain(m[0] if m else (text.splitlines() or [''])[-1]), 120)}"
+        finally:
+            if rs is not None:
+                os.close(rs)
     return True, ""
 
 

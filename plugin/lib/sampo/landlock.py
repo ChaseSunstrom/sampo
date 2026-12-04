@@ -895,6 +895,17 @@ def prepare(paths):
                                                 for p in paths])
 
 
+def confine(paths):
+    """T-2987: (ruleset fd, preexec_fn) for a child that reads anywhere and writes only beneath paths, so a test that
+    writes through a linked dep (the user's own .venv or node_modules) is refused by the kernel before it lands. Close
+    the fd once the child has started. Raises OSError without Landlock, or below ABI 3: TRUNCATE is what refuses a
+    write that truncates a linked file, and an older kernel leaves it unchecked."""
+    if abi() < 3:  # ponytail: refuse here, not per caller, so every confined run fails closed on an old kernel
+        raise OSError("Landlock ABI < 3 can't refuse a truncate of a linked dep")
+    rs = prepare(paths)
+    return rs, (lambda: enter(rs))
+
+
 _READS = _A["EXECUTE"] | _A["READ_FILE"] | _A["READ_DIR"]
 NET_ABI, SCOPE_ABI = 4, 6  # TCP bind/connect rules; abstract unix sockets and signals scoped to the domain
 
