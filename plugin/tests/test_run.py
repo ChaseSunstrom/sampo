@@ -1440,3 +1440,25 @@ class FallbackMarkerLeak(unittest.TestCase):
         self.assertEqual(self.run_with(lambda: None, code=1)[0], 1)
         got, err = self.run_with(lambda: None, code=2)
         self.assertEqual((got, err), (2, ""))
+
+
+class OverrideList(unittest.TestCase):
+    def test_test_overrides_unparsed_is_loud(self):  # T-4364: a reformatted tuple used to scrub nothing, silently
+        import io
+        with tempfile.TemporaryDirectory() as d:
+            os.makedirs(os.path.join(d, "tests"))
+            os.makedirs(os.path.join(d, "lib", "sampo"))
+            with open(os.path.join(d, "lib", "sampo", "core.py"), "w", encoding="utf-8") as f:
+                f.write('TEST_OVERRIDES = (\n    "FM_STALL",\n)  # reformatted: no longer one line\n')
+            err = io.StringIO()
+            with mock.patch.object(run, "HERE", os.path.join(d, "tests")), mock.patch.object(run, "_OVERRIDES", None), \
+                    contextlib.redirect_stderr(err):
+                self.assertEqual(run.override_prefixes(), ())
+            self.assertIn("TEST_OVERRIDES", err.getvalue(), "an unparsed list is said on stderr, not dropped silently")
+
+    def test_test_overrides_parsed_is_quiet(self):  # T-4364: the real list still reads without a word
+        import io
+        err = io.StringIO()
+        with mock.patch.object(run, "_OVERRIDES", None), contextlib.redirect_stderr(err):
+            self.assertIn("FM_STALL", run.override_prefixes())
+        self.assertEqual(err.getvalue(), "")

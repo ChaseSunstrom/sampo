@@ -16,6 +16,7 @@ Truth (from what happened to the brief, never from a model): done_in HOST gives 
 and duplicate when it was done by then; folded_into gives child; a join whose target closed done with the step still in
 it gives join; a brief closed done on its own gives new. Open work, a drop with no host and anything unknown give no row.
 """
+import datetime
 import re
 from typing import NamedTuple
 
@@ -47,6 +48,19 @@ def _answers(place):
     return (rv if isinstance(rv, str) else None), (mv if isinstance(mv, str) else None)
 
 
+def _when(s):
+    """T-6468: a stamp as a time, so two stamps compare as times and not as text ('+02:00' and 'Z' differ as text);
+    None when unreadable. A stamp with no offset is UTC, as the ledger's are."""
+    t = c.parse_ts(s) if s else None
+    if t is None and s:
+        try:
+            t = datetime.datetime.fromisoformat(str(s))
+        except ValueError:
+            return None
+        t = t.replace(tzinfo=datetime.timezone.utc) if t.tzinfo is None else t.astimezone(datetime.timezone.utc)
+    return t
+
+
 def _truth(brief, at, briefs):
     """What happened to a capture's own brief, or None (open work, a drop with no host, anything unknown)."""
     if brief is None:
@@ -57,14 +71,14 @@ def _truth(brief, at, briefs):
         if host is None or host.status == "dropped":
             return None
         if host.status == "done":
-            # the close in force at the capture: the last done line at or before it (a host closed again after the
-            # capture was done then too); a host with no done line counts by its updated stamp, as outcomes.done_at does
-            stamps = [h for h in re.findall(r"(?m)^- (\S+) done\b", host.section("Log")) if h] or [
-                str(host.meta.get("updated") or "")]
-            stamps = [s for s in stamps if s]
-            if not stamps:
+            # a capture is a duplicate when the host was closed done at or before it (a host closed again after the
+            # capture was done then too). T-6477: a host with no done line has no close to compare, so its updated stamp
+            # does not stand in for one; T-6468: the stamps and the capture are compared as times
+            closes = [_when(h) for h in re.findall(r"(?m)^- (\S+) done\b", host.section("Log"))]
+            closes, when = [t for t in closes if t is not None], _when(at)
+            if not closes or when is None:
                 return None
-            return "duplicate" if any(s <= at for s in stamps) else "merge"  # done by the capture: a duplicate; else open
+            return "duplicate" if any(t <= when for t in closes) else "merge"  # closed by the capture: duplicate; else open
         return "merge"  # open at the capture
     if brief.meta.get("folded_into"):
         return "child"

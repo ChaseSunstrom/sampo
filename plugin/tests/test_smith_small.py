@@ -541,23 +541,24 @@ class PlanForm(CodeCase):
 
     def test_focus_refusal_twice_for_a_clause_gets_one_targeted_question_and_the_task_starts(self):
         # T-4363: the order is the mapping question first (two replies that fill nothing), the whole re-plan next, and
-        # on its refusal the mapping question again: its reply, a new criterion, starts the task
+        # T-4398: the re-plan is mapped again before it is filed: its reply, a new criterion, starts the task
         f, r = self.go(plan(M_PLAN), {"text": "hmm"}, {"text": "nope"}, plan(M_PLAN),
                        {"text": "0\nthe test file is unchanged :: python3 test_calc.py"},
                        FIX_EDIT, DONE, CLOSE, request="fix add, and keep the tests as they are", kind="anthropic")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertIn("a criterion for", f.said(4))
+        self.assertIn("which of your criteria delivers", f.said(4))
         self.assertIn("keep the tests as they are", f.said(4))
-        self.assertEqual([self.task(t)["status"] for t in ("T-0001", "T-0002", "T-0003")],
-                         ["dropped", "dropped", "done"], r.stdout + r.stderr)
-        self.assertIn("the test file is unchanged", json.dumps(self.task("T-0003")))
+        self.assertEqual([self.task(t)["status"] for t in ("T-0001", "T-0002")],
+                         ["dropped", "done"], r.stdout + r.stderr)
+        self.assertIn("the test file is unchanged", json.dumps(self.task("T-0002")))
 
     def test_focus_refusal_whose_targeted_reply_fills_nothing_starts_with_the_part_set_aside(self):
         # T-4386: it ended with the refusal; now the clause no reply could tie to a check is carried as unproven (the
-        # tests in test_smith_unproven.py hold the rest), after the same six requests and no more
+        # tests in test_smith_unproven.py hold the rest). T-4398: the re-plan is mapped again before it is filed, and
+        # the re-plan's refusal asks the mapping its two rungs again: eight requests, then the set-aside
         f, r = self.go(plan(M_PLAN), {"text": "hmm"}, {"text": "nope"}, plan(M_PLAN), {"text": "hmm"},
-                       {"text": "nope"}, FIX_EDIT, DONE, CLOSE, request="fix add, and keep the tests as they are",
-                       kind="anthropic")
+                       {"text": "nope"}, {"text": "hmm"}, {"text": "nope"}, FIX_EDIT, DONE, CLOSE,
+                       request="fix add, and keep the tests as they are", kind="anthropic")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("set aside, to start without it", r.stdout)
         self.assertEqual(self.task("T-0002")["status"], "dropped")
@@ -699,8 +700,8 @@ class PlanForm(CodeCase):
     def test_clause_map_a_reply_that_fills_nothing_twice_goes_to_the_whole_replan_without_its_own_words_hint(self):
         again = dict(M_PLAN, criteria=M_PLAN["criteria"] + [
             {"text": "keep the tests as they are: test_calc.py is unchanged", "verify": "python3 test_calc.py"}])
-        f, r = self.go(plan(M_PLAN), {"text": "hmm"}, {"text": "nope"}, plan(again), FIX_EDIT, DONE, CLOSE,
-                       request="fix add, and keep the tests as they are", kind="anthropic")
+        f, r = self.go(plan(M_PLAN), {"text": "hmm"}, {"text": "nope"}, plan(again), {"text": "hmm"}, {"text": "nope"},
+                       FIX_EDIT, DONE, CLOSE, request="fix add, and keep the tests as they are", kind="anthropic")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("The plan gate refused this plan", f.said(3))
         self.assertNotIn("own words", f.said(3))
@@ -727,8 +728,9 @@ class PlanForm(CodeCase):
     def test_clause_map_zero_with_a_check_that_passes_now_goes_to_the_replan_with_that_problem(self):
         again = dict(M_PLAN, criteria=M_PLAN["criteria"] + [
             {"text": "keep the tests as they are: test_calc.py is unchanged", "verify": "python3 test_calc.py"}])
-        f, r = self.go(plan(M_PLAN), {"text": "0\nthe module loads :: python3 -c 'import calc'"}, plan(again), FIX_EDIT,
-                       DONE, CLOSE, request="fix add, and keep the tests as they are", kind="anthropic")
+        f, r = self.go(plan(M_PLAN), {"text": "0\nthe module loads :: python3 -c 'import calc'"}, plan(again),
+                       {"text": "hmm"}, {"text": "nope"}, FIX_EDIT, DONE, CLOSE,
+                       request="fix add, and keep the tests as they are", kind="anthropic")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("already passes before any work", f.said(2))
         self.assertEqual(self.task("T-0002")["status"], "done", r.stdout + r.stderr)
@@ -775,7 +777,8 @@ class PlanForm(CodeCase):
         self.assertEqual(self.downgrades(), [])
 
     def test_m_form_downgrade_twice_over_a_replan_is_reported_once_for_the_plan_that_stands(self):
-        passes = dict(M_ONE, criteria=[{"text": "calc.add adds two numbers", "verify": "test -f calc.py"}])
+        # T-4464: a verify that already passes is refused before any work, so this one fails now (test_calc.py does)
+        passes = dict(M_ONE, criteria=[{"text": "calc.add adds two numbers", "verify": "python3 test_calc.py"}])
         # the replies report the prompt they were sent (the fake's default of 5 tokens reads as a truncated prompt once
         # the replan chain's history passes 8000 characters: check_truncated, T-1404)
         read = {"in": 4000}

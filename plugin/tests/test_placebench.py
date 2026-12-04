@@ -57,7 +57,7 @@ class Placebench(ForemanTestCase):
         self.done_host = self.mk("Render the settings dialog")
         self.big = self.mk("Refactor the importer")
         self.target = self.mk("Fix the importer retry loop", type_="FIX", step="joined: Rename the export headers")
-        self.edit(self.done_host, status="done", updated="2020-01-01T00:00:00Z")
+        self.close(self.done_host, "2020-01-01T00:00:00Z")  # T-6477: a close is a done line, not the updated stamp
         self.edit(self.target, status="done", updated="2020-01-02T00:00:00Z")
 
     def mk(self, title, type_="FEATURE", step="do it"):
@@ -67,6 +67,12 @@ class Placebench(ForemanTestCase):
     def edit(self, tid, **meta):
         b = c.find_brief(self.p, tid)
         b.meta.update(meta)
+        c.save_brief(self.p, b, touch=False)
+
+    def close(self, tid, ts):
+        b = c.find_brief(self.p, tid)
+        b.append_log("done", ts=ts)
+        b.meta.update(status="done")
         c.save_brief(self.p, b, touch=False)
 
     def log(self, task, placed_rec):
@@ -79,7 +85,7 @@ class Placebench(ForemanTestCase):
         self.edit(dup, status="done", done_in=self.done_host)  # host closed in 2020, before the capture
         late = self.mk("Late one")
         host_late = self.mk("Late host")
-        self.edit(host_late, status="done", updated="2999-01-01T00:00:00Z")  # host closed after the capture: open then
+        self.close(host_late, "2999-01-01T00:00:00Z")  # host closed after the capture: open then
         self.edit(late, status="done", done_in=host_late)
         child = self.mk("Child one")
         self.edit(child, status="dropped", folded_into=self.big)
@@ -171,6 +177,25 @@ class Placebench(ForemanTestCase):
         self.log(new, placed(new, "reclosed dup", "merge"))
         (r,) = pb.rows(self.p)
         self.assertEqual(r.truth, "duplicate")  # the last done line is 2999; the close in force at the capture is 2020
+
+    def test_rows_compares_times_numerically(self):
+        host = self.mk("Offset host")
+        self.close(host, "2026-11-28T11:30:00+02:00")  # 09:30Z: before the capture, though its text sorts after it
+        new = self.mk("Offset dup")
+        self.edit(new, status="done", done_in=host)
+        fake = [{"ts": "2026-11-28T10:00:00Z", "task": self.open_host,
+                 "data": {"placed": placed(new, "offset dup", "merge")}}]
+        with mock.patch.object(c, "ledger_events", return_value=fake):
+            (r,) = pb.rows(self.p)
+        self.assertEqual(r.truth, "duplicate")
+
+    def test_done_at_no_log_line_not_meta_updated(self):
+        host = self.mk("Updated only host")
+        self.edit(host, status="done", updated="2020-01-01T00:00:00Z")  # no done line: no close to compare
+        new = self.mk("Updated only dup")
+        self.edit(new, status="done", done_in=host)
+        self.log(new, placed(new, "updated only dup", "merge"))
+        self.assertEqual(pb.rows(self.p), [])
 
     def test_an_event_with_no_timestamp_is_no_row(self):
         fake = [{"ts": "", "task": self.open_host, "data": {"placed": placed(self.open_host, "no ts", "merge")}}]

@@ -767,13 +767,35 @@ class Review(CodeCase):
             self.assertIn("refused by Smith's guard", smith._plan_problem(run))
             ran.assert_not_called()
 
+    def test_waited_criterion_gets_baseline_probe(self):  # T-4374: the baseline after focus is its already-passes probe
+        from unittest import mock
+        sys.path.insert(0, os.path.join(PLUGIN, "lib"))
+        from sampo import smith
+        plan = dict(PLAN, criteria=[{"text": "a", "verify": "rm -f data.db && python3 t.py"},
+                                    {"text": "b", "verify": "python3 t2.py"}])
+        run = mock.Mock(plan=plan, root=self.repo, small=False, waived=set())
+        run.guard.side_effect = lambda tool, args: ("Sampo: no active task in this project, so data.db can't be edited yet"
+                                                    if "data.db" in args["command"] else None)
+        with mock.patch.object(smith, "run_bounded", return_value=(1, "")):
+            smith._plan_problem(run)
+        self.assertEqual(run.waited, {1}, "the waiting criterion is kept for the baseline probe after focus")
+        run.emit.reset_mock()
+        smith._waited_probe(run, [(2, "python3 t2.py", "fail")])  # criterion 1 passes before any work: noted
+        self.assertEqual(run.emit.call_count, 1)
+        self.assertIn("plan check 1", run.emit.call_args[0][1])
+        self.assertIn("already passes", run.emit.call_args[0][1])
+        run.emit.reset_mock()
+        smith._waited_probe(run, [(1, "rm -f data.db && python3 t.py", "fail")])  # still red: nothing to note
+        run.emit.assert_not_called()
+
     def test_a_plan_focus_refuses_goes_back_to_the_planner_once(self):
         # T-3016: 3 of 15 local exam runs ended here (an M plan with no criterion for a clause of the request)
         kept = dict(M_PLAN, criteria=M_PLAN["criteria"] + [
             {"text": "keep the tests as they are", "verify": "python3 test_calc.py"}])
-        # T-4363: the mapping question comes first; two replies that fill nothing leave the whole re-plan to do it
-        f = self.serve("anthropic", plan(M_PLAN), {"text": "hmm"}, {"text": "nope"}, plan(kept),
-                       call("edit", file="calc.py", old="a - b", new="a + b"), call("done", summary="x"), CLOSE)
+        # T-4363: the mapping question comes first; two replies that fill nothing leave the whole re-plan to do it, and
+        # T-4398: the re-plan is mapped again before it is filed (two more replies that fill nothing)
+        f = self.serve("anthropic", plan(M_PLAN), {"text": "hmm"}, {"text": "nope"}, plan(kept), {"text": "hmm"},
+                       {"text": "nope"}, call("edit", file="calc.py", old="a - b", new="a + b"), call("done", summary="x"), CLOSE)
         r = self.code("fix add, and keep the tests as they are", "--model", "fake", check=False)
         self.assertIn("isn't planned enough", f.said(3))
         self.assertEqual(self.task("T-0001")["status"], "dropped", r.stdout + r.stderr)
@@ -782,8 +804,10 @@ class Review(CodeCase):
     def test_a_plan_refused_twice_starts_with_the_clause_set_aside(self):
         # T-4386: it ended with the refusal (T-0002 left planned); now the clause no reply could tie to a check is
         # carried as unproven, and the run starts on the plan's own criteria in a third task
+        # T-4398: the re-plan is mapped again, and its refusal asks the mapping its two rungs again
         self.serve("anthropic", plan(M_PLAN), {"text": "hmm"}, {"text": "nope"}, plan(M_PLAN), {"text": "hmm"},
-                   {"text": "nope"}, call("edit", file="calc.py", old="a - b", new="a + b"),
+                   {"text": "nope"}, {"text": "hmm"}, {"text": "nope"}, call("edit", file="calc.py", old="a - b",
+                                                                              new="a + b"),
                    call("done", summary="x"), CLOSE)
         r = self.code("fix add, and keep the tests as they are", "--model", "fake", check=False)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
@@ -2287,6 +2311,69 @@ class Search(CodeCase):
             p = self.code("make calc.add add", "--search", bad, check=False)
             self.assertNotEqual(p.returncode, 0, bad)
             self.assertIn("--search", p.stdout + p.stderr)
+
+
+class AlreadyPassing(unittest.TestCase):  # T-4464
+    """A criterion whose verify already passes before any work is refused at the start gate, not noted and focused."""
+
+    def test_already_passing_criterion_refused(self):
+        from types import SimpleNamespace
+        from unittest import mock
+        from sampo import smith
+        plan = {"type": "FIX", "tier": "M", "title": "fix add", "criteria": [{"text": "add works", "verify": "python3 t.py"}],
+                "steps": ["edit calc.py"]}
+        run = SimpleNamespace(plan=plan, tid="T-0001", fm=mock.Mock(return_value=(0, "")), emit=mock.Mock())
+        flaw = "Criterion 1's verify `python3 t.py` already passes before any work, so it proves nothing"
+        with mock.patch.object(smith, "_plan_problem", return_value=flaw):
+            with self.assertRaises(smith.CodeError):
+                smith._start_task(run, None)
+        run.fm.assert_not_called()  # no task is focused on a plan that proves nothing
+
+
+class PerfClose(unittest.TestCase):  # T-4447
+    """A PERFORMANCE close needs a gain the harness timed itself: the same command before the work and after it."""
+
+    def _run(self, kind="PERFORMANCE", scenario=None):
+        from types import SimpleNamespace
+        from unittest import mock
+        plan = {"type": kind, "tier": "M", "title": "faster", "criteria": [{"text": "fast", "verify": "python3 t.py"}],
+                "steps": ["edit"]}
+        return SimpleNamespace(plan=plan, root=".", measure_cmd=scenario, perf=None, emit=mock.Mock(), log=mock.Mock(),
+                               env=lambda: {}, confine=lambda: None)
+
+    def test_perf_close_needs_timed_gain(self):
+        from unittest import mock
+        from sampo import smith
+        run = self._run(scenario="python3 big.py")
+        clock = iter([0.0, 10.0, 10.0, 19.5])  # before: 10 s; after: 9.5 s, a gain of 5%, inside the noise
+        with mock.patch.object(smith, "run_bounded", return_value=(0, "")), \
+                mock.patch.object(smith.time, "monotonic", side_effect=lambda: next(clock)):
+            smith._perf_before(run)
+            self.assertEqual(run.perf["cmd"], "python3 big.py", "the measured scenario is what is timed")
+            with self.assertRaises(smith.Blocked) as cm:
+                smith._perf_gain(run)
+        self.assertIn("measured gain", str(cm.exception))
+        run.perf = {"cmd": "python3 big.py", "before": 10.0}
+        clock = iter([0.0, 4.0])  # 4 s against 10 s: a real gain, the close goes on
+        with mock.patch.object(smith, "run_bounded", return_value=(0, "")), \
+                mock.patch.object(smith.time, "monotonic", side_effect=lambda: next(clock)):
+            smith._perf_gain(run)
+        self.assertIn("faster", run.emit.call_args[0][1])
+        # a task of another type is never timed, and a plan with no timed before is not refused here
+        other = self._run(kind="FIX")
+        smith._perf_before(other)
+        self.assertIsNone(other.perf)
+        smith._perf_gain(other)
+        no_before = self._run()
+        smith._perf_gain(no_before)
+
+    def test_perf_first_criterion_is_timed_when_nothing_was_measured(self):
+        from unittest import mock
+        from sampo import smith
+        run = self._run()
+        with mock.patch.object(smith, "run_bounded", return_value=(1, "")):  # red before the work is the usual baseline
+            smith._perf_before(run)
+        self.assertEqual(run.perf["cmd"], "python3 t.py")
 
 
 if __name__ == "__main__":

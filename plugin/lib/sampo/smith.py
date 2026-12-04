@@ -2399,6 +2399,7 @@ class Run:
         # T-4579: a speed-up request (the judge's field), the measure phase that lets `run` through a read-only phase, the
         # scenario command it timed, and the measured text the planner is handed
         self.speed_up, self.measuring, self.measure_cmd, self.measured = False, False, None, None
+        self.perf = None  # T-4447: the PERFORMANCE command and its harness-timed before
         self.own_plan = False  # T-1422: the plan is the user's (--task's brief, --verify's), not a planner's
         # T-4362: what the repair of a check has seen, asked and doubted (all journaled: a resume goes on from it)
         self.repairs, self.codes, self.repairable = {"seen": {}, "asked": set(), "doubt": {}}, {}, True
@@ -10488,6 +10489,7 @@ def _plan_problem(run, profile=None):
     if run.plan["type"] not in (CHANGE_TYPES if small else ("FIX", "FEATURE")):
         return None
     from sampo import doors
+    run.waited = waits  # T-4374: the criteria that waited for their task: the baseline run after focus is their probe
     failed = []
     for n, cr in enumerate(run.plan["criteria"], 1):
         if n in waits:
@@ -10636,7 +10638,10 @@ def _replan(run, profile, tid, why, repaired, code):
 
     def end(text):  # T-4386: a clause the gate can tie to no check, after every repair, is set aside, never the end of the run
         if code != 124 and _clause_aside(run, why, orig):
-            return _remake(run, profile, tid, why, repaired, "set aside the part the plan gate could tie to no check")
+            problem = _plan_problem(run)  # T-4405: the fallback, the refused plan with its clauses set aside, passes the
+            if not problem:  # plan checks before it is filed, as a re-plan does
+                return _remake(run, profile, tid, why, repaired, "set aside the part the plan gate could tie to no check")
+            text = f"{text}\nset-aside plan: {problem}"
         raise CodeError(text, then=then)
     if getattr(run, "clause_aside", None) is True:  # the one try is made: a refusal after it ends the run as before
         raise CodeError(why, then=then)
@@ -10675,6 +10680,15 @@ def _replan(run, profile, tid, why, repaired, code):
         if problem:  # the refused task stays, to be looked at
             run.plan = orig  # a clause refusal goes on with the plan that was refused, which was sound; this one wasn't
             return end(f"{why}\nre-plan: {problem}")
+        if _GATE_CLAUSES.search(why):  # T-4398: the clause mapping is redone for the plan the gate is shown next, bounded
+            # per plan: the re-plan's own criteria carry no mapping, so the gate would refuse the same clauses again
+            again = _piece(run, run.planner or profile, msgs, why)
+            if again:
+                kept, run.plan = run.plan, again
+                if _plan_problem(run):
+                    run.plan = kept
+                else:
+                    how = "re-planned once, its clauses mapped again"
     return _remake(run, profile, tid, why, repaired, how)
 
 
@@ -10736,9 +10750,10 @@ def _clause_aside(run, why, plan):
             or not isinstance(plan, dict) or plan.get("tier") != "M" or not plan.get("criteria")):
         return False
     items = []
+    covered = {_one_line(x["clause"], 300) for x in getattr(plan, "mapped", ())}  # T-4398: a clause the final plan maps is not set aside
     for clause in re.findall(r'"([^"\n]*)"', hit.group(1)):
         bare = _one_line(clause.strip(" .;,…"), 300)
-        if bare and bare not in [x["text"] for x in items]:
+        if bare and bare not in covered and bare not in [x["text"] for x in items]:
             items.append({"text": bare, "why": "the plan gate could tie it to no criterion's check"})
     if not items:
         return False
@@ -10827,7 +10842,8 @@ def _piece(run, profile, msgs, why):
                 got = None  # a second none, the only clause, or past the bound on mapped clauses: read as no reply
             if got and got[0] == "crit":
                 cr = pl["criteria"][got[1] - 1]
-                pl["criteria"][got[1] - 1] = dict(cr, text=f"{bare}: {cr['text']}")  # its check stays as it was
+                new_text = cr["text"] if bare in cr["text"] else f"{bare}: {cr['text']}"  # T-4398: a re-plan's criterion
+                pl["criteria"][got[1] - 1] = dict(cr, text=new_text)  # that already names the part is not named twice
                 pl.mapped.append({"clause": bare, "criterion": got[1]})
                 maps.append(f"{bare!r} -> criterion {got[1]}")
             elif got and got[0] == "none":
@@ -11338,8 +11354,8 @@ def _printable(s):
 def _start_task(run, profile):
     """T-1330: focus the brief --task named and start its journal; a check the guard refuses stops it here."""
     why = _plan_problem(run)
-    if why and "already passes" not in why:  # a refused or unrunnable check stops it; one already passing is noted
-        raise CodeError(why)
+    if why:  # T-4464: a refused, unrunnable or already-passing check stops it: a criterion that passes before any work
+        raise CodeError(why)  # proves nothing, and a plan the make step let through is no reason to focus it
     code, out = run.fm("focus", run.tid)
     if code:
         raise CodeError(f"can't start {run.tid}: {_one_line(out, 300)}")
@@ -11661,6 +11677,53 @@ def _lacks(run):
             "instead of trying to get around it):\n" + run.fence("\n".join(rows)) + "\n\n")
 
 
+def _waited_probe(run, failed):
+    """T-4374: a criterion whose verify waited for its task (no task at plan time) had no already-passes probe there.
+    The baseline run after focus is that probe: one that passes before any work is noted, as _start_task notes one."""
+    red = {n for n, *_ in failed}
+    for n in sorted(getattr(run, "waited", None) or ()):
+        if n not in red and n not in run.waived:
+            run.emit("note", f"plan check {n}: its verify already passes before any work (it waited for its task, so the "
+                             "plan gate never ran it)", criterion=n)
+
+
+PERF_GAIN = 0.9  # T-4447: a PERFORMANCE close needs the timed command at 90% of its before time or less
+
+
+def _perf_time(run, cmd):
+    """T-4447: the wall seconds the harness takes to run `cmd` once (its exit code doesn't matter here)."""
+    began = time.monotonic()
+    run_bounded(cmd, run.root, VERIFY_TIMEOUT, run.env(), 200, confine=run.confine())
+    return time.monotonic() - began
+
+
+def _perf_before(run):
+    """T-4447: a PERFORMANCE plan's command (the measured scenario, else its first criterion's verify) is timed by the
+    harness before any work, kept as run.perf and journaled; typed numbers in a done are not a measurement (the hard exam's
+    perf problem ended 'done' with 0 of 4 checks). Any other type: nothing."""
+    run.perf = None
+    if run.plan.get("type") != "PERFORMANCE":
+        return
+    cmd = getattr(run, "measure_cmd", None) or run.plan["criteria"][0]["verify"]
+    run.perf = {"cmd": cmd, "before": round(_perf_time(run, cmd), 3)}
+    run.log(kind="perf", **run.perf)
+
+
+def _perf_gain(run):
+    """T-4447: the same command timed again before the close: slower than PERF_GAIN of the before time is a close without
+    a measured gain, refused (blocked, the work kept). No timed before (another type, or a resume that lost it): nothing."""
+    perf = getattr(run, "perf", None)
+    if not perf:
+        return
+    after = _perf_time(run, perf["cmd"])
+    if after > perf["before"] * PERF_GAIN:
+        raise Blocked(f"fm code: a PERFORMANCE task closes on a measured gain, and `{_one_line(perf['cmd'], 160)}` took "
+                      f"{after:.2f} s after the work against {perf['before']:.2f} s before it (needs {PERF_GAIN:.0%} of the "
+                      "before time or less)")
+    run.emit("note", f"timed by the harness: `{_one_line(perf['cmd'], 120)}` {perf['before']:.2f} s before, {after:.2f} s "
+                     f"after: {perf['before'] / max(after, 1e-9):.1f}x faster", perf=perf, after=round(after, 3))
+
+
 def _drive(run, profile):
     pl = run.plan
     if (run.keep_cmd or run.keep_state) and not run.keep_logged:  # T-4425: found while planning, before a journal
@@ -11676,6 +11739,8 @@ def _drive(run, profile):
         failed = run.verify("before")
         run.baseline = _failures(failed) or "every verify passes already"
         run.log(kind="baseline", text=run.baseline)
+        _waited_probe(run, failed)  # T-4374
+        _perf_before(run)  # T-4447
         run.harness(profile, failed)  # T-3181: the cards the harness runs before turn 1, not the model
     else:
         getattr(run, "proof_resume", int)()  # T-4590: the base the journal replayed, or the check off
@@ -11784,6 +11849,7 @@ def _drive(run, profile):
             run.phase(f"fix:{rounds}", model, text + ", then call done.")
     _keep_end(run, profile)  # T-4425
     _proof_end(run)  # T-4590
+    _perf_gain(run)  # T-4447
     (_finish_lane if getattr(run.args, "lane", False) else _finish)(run, profile)
 
 
@@ -12160,6 +12226,8 @@ def _load(run, tid, ended=False):
             run.review, run.review_text = rec, funcreview.planner_text(run, rec)
         elif k == "baseline":
             run.baseline = r["text"]
+        elif k == "perf" and isinstance(r.get("cmd"), str) and isinstance(r.get("before"), (int, float)):  # T-4447
+            run.perf = {"cmd": r["cmd"], "before": r["before"]}
         elif k == "harness":  # T-3181: what the harness ran before turn 1, and the baseline after any fix it applied
             run.harness_text, run.baseline = r.get("text"), r.get("baseline", run.baseline)
         elif k == "keep" and (r.get("state") in ("green", "red", "none", None)):  # T-4425

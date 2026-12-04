@@ -591,6 +591,7 @@ class CannotFail(CodeCase):
         again = dict(clean, criteria=clean["criteria"] + [
             {"text": "keep the tests as they are: test_calc.py is unchanged", "verify": "python3 test_calc.py"}])
         f = self.serve("anthropic", plan(clean), {"text": "0\nthe test file is unchanged :: true"}, plan(again),
+                       {"text": "hmm"}, {"text": "nope"},  # T-4398: the re-plan's clauses are mapped again, bounded
                        FIX_EDIT, DONE, CLOSE)
         r = self.code("fix add, and keep the tests as they are", "--model", "fake", check=False)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)

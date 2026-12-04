@@ -398,3 +398,73 @@ class WhichFindsIt(ForemanTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ClauseMapping(unittest.TestCase):
+    """T-4398: the clause mapping (T-4363) is redone for each plan the gate is shown, and a set-aside names only the
+    clauses the final plan does not map."""
+    WHY = ('fm focus refused the plan: the plan gate refused it: a criterion for "keep the tests as they are" '
+           "(sampo task ac T-0001 add ...)")
+    PLAN = {"type": "FIX", "tier": "M", "title": "fix add", "criteria": [{"text": "add works", "verify": "python3 t.py"}],
+            "steps": ["edit calc.py"]}
+
+    def run_(self, plan):
+        from types import SimpleNamespace
+        return SimpleNamespace(plan=plan, request="fix add, and keep the tests as they are", emit=mock.Mock(),
+                               plan_msgs=[{"role": "user", "content": "x"}], root=".", planner=None, clause_aside=False,
+                               unproven=[], own_plan=False, waived={})
+
+    def test_clause_mapping_redone_per_plan(self):
+        from sampo import smith
+        replan = dict(self.PLAN, criteria=[{"text": "add works", "verify": "python3 t2.py"}])
+        mapped = smith._ClauseMap(replan, criteria=list(replan["criteria"]), steps=list(replan["steps"]))
+        mapped.mapped = [{"clause": "keep the tests as they are", "criterion": 1}]
+        run = self.run_(dict(self.PLAN))
+        filed = []
+
+        def remake(run, profile, tid, why, repaired, how):  # the plan the gate is shown next, as _remake files it
+            filed.append(run.plan)
+            return "made"
+        # the first clause question finds nothing; the re-plan (JSON) is shown to the gate with its clause mapped again
+        with mock.patch.object(smith, "_piece", side_effect=[None, mapped]) as piece, \
+                mock.patch.object(smith, "slot", return_value=replan), \
+                mock.patch.object(smith, "_plan_problem", return_value=None), \
+                mock.patch.object(smith, "_remake", side_effect=remake):
+            self.assertEqual(smith._replan(run, None, None, self.WHY, 0, 1), "made")
+        self.assertEqual(piece.call_count, 2, "the clause question asked again for the re-plan, not only for the first plan")
+        self.assertEqual(getattr(filed[-1], "mapped", None), mapped.mapped, "the re-plan the gate sees keeps its mapping")
+
+    def test_clause_aside_names_only_the_clauses_the_final_plan_does_not_map(self):
+        from sampo import smith
+        final = smith._ClauseMap(self.PLAN, criteria=list(self.PLAN["criteria"]), steps=list(self.PLAN["steps"]))
+        final.mapped = [{"clause": "keep the tests as they are", "criterion": 1}]
+        run = self.run_(final)
+        why = ('fm focus refused the plan: the plan gate refused it: a criterion for "keep the tests as they are", '
+               '"ship it" (sampo task ac T-0001 add ...)')
+        self.assertTrue(smith._clause_aside(run, why, final))
+        self.assertEqual([x["text"] for x in run.unproven], ["ship it"])
+
+
+class ReplanFallback(unittest.TestCase):
+    """T-4405: the plan _replan falls back to (the refused plan with its clauses set aside) goes through the plan checks
+    before it is filed, as a re-plan does."""
+
+    def test_replan_fallback_runs_plan_problem(self):  # T-4405
+        from sampo import smith
+        orig = dict(ClauseMapping.PLAN)
+        replan = dict(ClauseMapping.PLAN, criteria=[{"text": "add works", "verify": "python3 t2.py"}])
+        run = ClauseMapping().run_(orig)
+        seen = []  # the plan each check ran on: the two re-plan checks, then the fallback's
+
+        def check(r, profile=None):
+            seen.append(r.plan)
+            return "criterion 1's verify can't run here"
+        with mock.patch.object(smith, "_piece", return_value=None), \
+                mock.patch.object(smith, "slot", return_value=replan), \
+                mock.patch.object(smith, "_plan_problem", side_effect=check), \
+                mock.patch.object(smith, "_remake", return_value="made") as remake:
+            with self.assertRaises(smith.CodeError):
+                smith._replan(run, None, None, ClauseMapping.WHY, 0, 1)
+        self.assertEqual(len(seen), 3, "the set-aside fallback is checked before it is filed")
+        self.assertIs(seen[-1], orig, "the check runs on the plan it falls back to")
+        remake.assert_not_called()  # a fallback the plan checks refuse is not filed as the next task
