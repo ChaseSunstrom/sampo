@@ -8693,6 +8693,26 @@ def _git_env_plain(env=None):
     return all(k in _GIT_INERT_ENV for k in (os.environ if env is None else env) if k.upper().startswith("GIT_"))
 
 
+def _merge_spares_state(cwd, branch, ctx):
+    """2026-12-04 security review of the trusted-merge lift: whether merging `branch` into cwd's HEAD writes no path under
+    a Sampo state folder (trust never covers state: only fm writes it, _trust_covers). The paths the merge brings are
+    `git diff --name-only HEAD...branch`; any error, a timeout or an unreadable answer fails closed (False)."""
+    import subprocess
+    try:
+        r = subprocess.run(["git", "diff", "--name-only", "--no-renames", "-z", f"HEAD...{branch}", "--"], cwd=cwd,
+                           capture_output=True, text=True, timeout=_GIT_CONFIG_TIMEOUT, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return False
+    if r.returncode != 0:
+        return False
+    states = [os.path.realpath(d) for d in ctx.state_dirs if d]
+    for rel in filter(None, r.stdout.split("\0")):
+        path = os.path.realpath(os.path.join(cwd, rel))
+        if any(_under(path, d) for d in states):
+            return False
+    return True
+
+
 def _git_hooks_inert(cwd):
     """T-5916: whether the repo's hooks folder (`git rev-parse --git-path hooks`, which follows core.hooksPath) holds no
     executable file but a _GIT_QUIET_HOOKS one (a .sample is never run). No folder is fine; any error fails closed."""
@@ -11823,9 +11843,11 @@ def check_bash(cmd, ctx, depth=0, tails=True, at=False):
         # 2026-12-04 (the user, trust on: "edit something to allow you to run merge directly"): while the user's trust is
         # on, a plain `git merge BRANCH` (only _LANE_MERGE_FLAGS, git typed bare at depth 0, no GIT_* name on the line)
         # is no core refusal: its tree write is the lead landing lanes; every other category it hits still applies
+        # (security review: and only a merge that writes nothing under a state folder, which trust never covers)
         lifted = merge and bool(getattr(ctx, "trusted", False)) and _merge_branch(args) is not None and \
             c.argv[:1] == ["git"] and argv == c.argv and not depth and not git_env and not lost and bare is not None \
-            and not any(n.startswith("GIT_") for n in bare)
+            and not any(n.startswith("GIT_") for n in bare) and len(cwds or [ctx.cwd]) == 1 and \
+            _merge_spares_state((cwds or [ctx.cwd])[0], _merge_branch(args), ctx)
         for target in [] if bare_init else _tree_targets(name, targs) + git_env:
             found += [h for h in _target_cats(target, known, bare, cwds, lost, scan, ctx, classify_tree,
                                               " (a tree write over it" + ("; git merge" + (

@@ -1833,6 +1833,20 @@ class MergeHint(GuardCase):
     def test_with_trust_on_a_plain_merge_of_one_branch_lands_and_every_other_form_is_still_refused(self):
         # 2026-12-04, the user with trust on: "edit something to allow you to run merge directly": the lead lands lanes
         # with a plain git merge; trust off, a strategy option, a GIT_* name or a wrapper keep the core refusal
+        def git(*a):
+            subprocess.run(["git", "-C", self.fhome, *a], check=True, capture_output=True)
+        git("init", "-q")
+        git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "base")
+        for br, rel in (("yolo/all", "plugin/lib/new.py"), ("foreman/T-1", "plugin/lib/other.py"),
+                        ("foreman/T-2", "state/projects/p/meta.json")):
+            git("checkout", "-q", "-b", br)
+            os.makedirs(os.path.dirname(os.path.join(self.fhome, rel)), exist_ok=True)
+            with open(os.path.join(self.fhome, rel), "w") as f:
+                f.write("x\n")
+            git("add", "-f", rel)
+            git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", br)
+            git("checkout", "-q", "-")
+
         def run(cmd, trusted=True):
             ctx = g.Ctx(cwd=self.fhome, project_root=None, home=self.home, foreman_home=self.fhome, scratch=["/tmp"],
                         task_id="T-0007", trusted=trusted)
@@ -1842,7 +1856,9 @@ class MergeHint(GuardCase):
             self.assertBlocked(run(cmd, trusted=False), "core", cmd)
         for cmd in ("git merge -s ours foreman/T-1", "git merge -X theirs foreman/T-1", "git merge a b",
                     "GIT_DIR=/tmp/x git merge --ff-only yolo/all", "env git merge --ff-only yolo/all",
-                    "git -c core.hooksPath=/tmp merge --ff-only yolo/all"):
+                    "git -c core.hooksPath=/tmp merge --ff-only yolo/all",
+                    "git merge --no-ff foreman/T-2",  # its branch writes under Sampo's state folder: trust never covers it
+                    "git merge --ff-only no-such-branch"):  # git can't say what it brings: refused
             self.assertBlocked(run(cmd), "core", cmd)
 
 
