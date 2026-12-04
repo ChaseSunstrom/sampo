@@ -112,6 +112,7 @@ One line per module, so two changes to different modules never touch the same li
 - `fmobjections` (T-3276: `sampo audit ahead ID` ranks ledger `finding` events (rejected and this task's left out… [→ files-lib-1](docs/map/files-lib-1.md)
 - `fmauditrun` (T-1186: `sampo audit run ID`, the audit lenses as headless… [→ files-lib-1](docs/map/files-lib-1.md)
 - `fmlanepilot` (T-5706: `sampo lane pilot`, a returned lane reviewed headless; T-6089: a local model reviews first) [→ files-lib-1](docs/map/files-lib-1.md)
+- `fmlensyield` (T-8998: a yield ledger per review lens, tier and path class; a same-family check on the adversary lens) [→ files-lib-1](docs/map/files-lib-1.md)
 - `fmaway` (T-1155: `sampo away`, the summary on return after a long gap) [→ files-lib-1](docs/map/files-lib-1.md)
 - `fmbacktest` (T-1058: `sampo backtest`, where a changed rule, known fix or card… [→ files-lib-1](docs/map/files-lib-1.md)
 - `fmbench`… [→ files-lib-1](docs/map/files-lib-1.md)

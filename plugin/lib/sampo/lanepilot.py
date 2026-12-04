@@ -17,7 +17,13 @@ reviews a lens only when the local reply has a HIGH or CRITICAL finding, no verd
 slots, prompt past LOCAL_PROMPT_CAP), or its lane class routes back. The adversary lens is Claude's on every lane, and a
 sensitive lane is read by Claude on every lens (security round). A lane picked by a secret salt and its diff (1 in
 LOCAL_SAMPLE), or any lane of a class with fewer than PARITY_WINDOW samples, is reviewed by Claude on every lens too, and
-each local verdict is checked against it (the local_parity events, `sampo cost --local-parity`)."""
+each local verdict is checked against it (the local_parity events, `sampo cost --local-parity`).
+
+T-8998: a lens that found nothing in its last YIELD_WINDOW runs on this tier and path class is skipped there, and the report
+says so (lensyield; never the adversary lens, and only Claude whole-diff first reads count); a lane built by Claude whose
+adversary lens runs on Claude is flagged same-family, and the local model reads that lens too as an advisory second
+family (Claude's adversary verdict decides: no local verdict settles it). A running lane's new commits are read by substep (intent and adversary
+on haiku, docs and tests-only tails skipped) after a sweep, so the final review reads only the unreviewed tail."""
 import concurrent.futures
 import contextlib
 import fnmatch
@@ -44,6 +50,7 @@ from sampo import contract
 from sampo import core as c
 from sampo import killsafe
 from sampo import lanes
+from sampo import lensyield
 from sampo import localruns
 from sampo import mapmerge
 from sampo import pilotsig
@@ -67,6 +74,11 @@ ESCALATE = ("CRITICAL", "HIGH")  # a local finding this severe or worse sends it
 LOCAL_PROMPT_CAP = 64 << 10  # bytes: the brief and the diff a local model is asked at once; past it, Claude reads the lens
 LOCAL_MATCH_LINES = 5  # a Claude finding is matched by a local one in the same file within this many lines
 SALT_FILE = "local-parity.salt"  # T-6089: the secret salt of the sample pick, in project state, created once with mode 0600
+SUBSTEP_MAX = 3  # T-8998: sub-step reviews of one running lane (each is two Haiku reads of the commits since the last one)
+SUBSTEP_LANES = 2  # lanes one sweep's sub-step pass reads
+SUBSTEP_LENSES = ("intent", "adversary")  # what a sub-step reads: the two lenses every light lane gets
+SUBSTEP_SKIP = ("docs", "tests")  # a tail of only these paths waits for the final review
+SUBSTEP_DIR = "lane-pilot-substep"  # the lock of one sub-step pass, taken without waiting
 
 
 # T-6164: the pilot's headless reviewers run on Haiku at every tier, the user's rule (2026-11-22: Haiku for everything, sonnet
@@ -571,9 +583,10 @@ def scopes_for(main, b, lenses, tip, whole, sensitive):
     one (no rewritten history), the new diff is not sensitive and the fix is not empty; any doubt reads the whole diff."""
     whole = own_whole(main, tip, whole)  # T-6303: every lens's whole is the lane's own change, never trunk's files
     scopes = {x: ("", whole) for x in lenses}
-    prior = b.meta.get("pilot_tip") or ""
-    oks = b.meta.get("pilot_ok")
-    clean = {x.rsplit(":", 1)[0] for x in oks if isinstance(x, str) and x.endswith(":" + prior)} \
+    prior, oks = b.meta.get("pilot_tip") or "", b.meta.get("pilot_ok")
+    if not prior:  # T-8998: no final review yet: the sub-steps' tip and clean lenses (substep) are the reviewed part
+        prior, oks = b.meta.get("substep_tip") or "", b.meta.get("substep_ok")
+    clean ={x.rsplit(":", 1)[0] for x in oks if isinstance(x, str) and x.endswith(":" + prior)} \
         if prior and isinstance(oks, list) else set()
     if not clean or prior == tip or sensitive or not whole:
         return scopes
@@ -779,7 +792,8 @@ def sampled(p, whole):
 def local_lenses(lenses, sensitive):
     """The lenses the local model reads first (T-6089, security round): none on a sensitive lane, never the adversary lens
     (Claude's on every lane), and none at all on a lane with no adversary lens, so no lane is accepted on local verdicts
-    alone."""
+    alone. (T-8998: the same-family check's other-family read of the adversary lens is an extra, advisory one, asked beside
+    these in _local_reviews and never settled.)"""
     if sensitive or "adversary" not in lenses:
         return []
     return [x for x in lenses if x != "adversary"]
@@ -899,11 +913,13 @@ def _local_here():
         return False
 
 
-def _local_reviews(p, b, lenses, sensitive, whole, cls, sample, rows):
+def _local_reviews(p, b, lenses, sensitive, whole, cls, sample, rows, moved=False):
     """{lens: (verdict or None, found)} for each lens the local model reads first (T-6089): local_lenses, and no lens its
     class routes back to Claude unless the lane is sampled (a sample needs every lens's local answer to check). Nothing is
     asked when the diff or the brief is unreadable or past LOCAL_PROMPT_CAP, or no local model is configured here."""
     asks = [x for x in local_lenses(lenses, sensitive) if sample or not routed_back(rows, x, cls)]
+    if moved and not sensitive and "adversary" in lenses:  # T-8998: the other family's second read; Claude's adversary read decides
+        asks.append("adversary")
     if not asks or not whole or len(whole) > LOCAL_PROMPT_CAP or not _local_here():
         return {}
     brief_text = _brief_text(p, b, lenses)
@@ -3070,14 +3086,23 @@ def pilot(p, tid, main):
             effort = review_effort(lane_class(b), effort, review_gate(p))
         except (c.CorruptState, OSError):
             pass  # an unreadable gate lifts nothing: the depth's own effort runs, as before the gate
-        res.update(lenses=lenses, model=model)
+        # T-8998: a lens that never paid on this tier and class is skipped (sampled lanes still run it); a Claude-built lane
+        # whose adversary lens Claude reads is flagged same-family, and the local model reads it too, as an advisory second family
+        probed = sampled(p, whole)
+        yields, pclass = lensyield.rows(p), lensyield.path_class(names)
+        lenses, skipped = lensyield.skips(yields, b, lenses, pclass, sensitive, probed,
+                                          ptiers=lambda: _ptiers(p, b, names, whole))
+        family = lensyield.same_family(p, b, lenses, sensitive)
+        moved = bool(family and family["moved"])
+        res.update(lenses=lenses, model=model, skipped=skipped, family=family)
         # T-6089: the local model reads each lens first; a sampled lane, or a lane of a cold class, is read by Claude on every
         # lens, to check the local reviewer against it. The adversary lens and a sensitive lane are never local (local_lenses)
         cls, rows = lane_class(b), parity_rows(p)
-        sample = sampled(p, whole) or cold(rows, local_lenses(lenses, sensitive), cls)
+        sample = probed or cold(rows, local_lenses(lenses, sensitive), cls)
         own = own_whole(main, before[0], whole)  # T-6303: the reviewers read the lane's own change, not trunk's files
-        local = _local_reviews(p, b, lenses, sensitive, own, cls, sample, rows)
-        settled = {} if sample else {x: r for x, r in local.items() if _settled(r)}
+        local = _local_reviews(p, b, lenses, sensitive, own, cls, sample, rows, moved)
+        # the adversary lens is never settled by a local verdict (security round): its local read is advisory only
+        settled = {} if sample else {x: r for x, r in local.items() if x != "adversary" and _settled(r)}
         claude, clean = [x for x in lenses if x not in settled], []
         # T-6044: the first read may take only the fix for a lens that was clean at the last stamped tip; after a fix
         # round of this pilot every lens reads the whole diff (the accept needs each one at the new tip, T-5707)
@@ -3095,6 +3120,11 @@ def pilot(p, tid, main):
         try:
             with auditrun.deferring(audits):
                 verdicts, findings, why, unparsed, answered = review_escalated(p, b, main, before, claude, scopes, pnote, effort, queue)  # not _busy: its lock comes after the reviewers
+            if not fixes:  # T-8998: the first read of a tip is the lens's yield (a fix round's re-read finds what it was told to)
+                with contextlib.suppress(Exception):  # a ledger line is a record: its failure never changes the review
+                    # in the round's queue, so one lock take writes it with the pilot_lens lines; a settled local lens has
+                    # no verdict here, so it writes no row: the skip ledger counts Claude's reads only
+                    queue += lensyield.lines(b, yields, pclass, before[0], lenses, verdicts, findings, skipped, family, queue)
         finally:
             unlogged = _flush(p, queue)  # one non-blocking try; an escalation the busy lock kept out is on the result
             if any(x[0] == "pilot_lens" for x in unlogged):  # T-6322: a verdict of this round is unlogged: no ok audit lands
@@ -3105,6 +3135,9 @@ def pilot(p, tid, main):
         for x, (verdict, found) in settled.items():  # T-6089: the local answer that stands, as review() words a Claude one
             verdicts[x], answered[x] = verdict, "local"
             findings += [f"{x}: " + " ".join(f"{sev} {at} {text}".split()) for sev, at, text in found[:20]]
+        if moved and "adversary" in local:  # T-8998: the other family's advisory read of the adversary lens: a HIGH or CRITICAL finding is said, never a verdict
+            findings += [f"adversary (other family, advisory): " + c.redact(" ".join(f"{sev} {at} {text}".split()))[:300]
+                         for sev, at, text in local["adversary"][1][:5] if sev in ESCALATE]
         res["findings"], res["reviews"] = findings + speed_finds, fixes + 1  # T-6168: an empty NUMBERS line on a hot path
         res["model"], res["lens_models"] = _models(lenses, answered, model)  # T-6164: this round's; per lens in lens_models
         if unparsed:  # T-6042: counted before any other exit (selfcheck.verdict_rate reads it), even when the tip moved
@@ -3249,6 +3282,120 @@ def _accept_once(p, b, main, before, asked_at, lenses, fixes, rounds, clean, don
     return done("exception", why), None
 
 
+def _ptiers(p, b, names, whole):
+    """The process tier this review was planned at, as a list ([] when it cannot be read): the close-gate groups a skipped
+    lens must not empty are read at it too (lensyield.groups). Called only when a lens has a yield that says skip."""
+    from sampo import cli
+    try:
+        d = lanes.review_depth(b, names, whole.decode("utf-8", "replace"), p=p, tests_linked=cli._tests_linked(p, b, names))
+        return [d["ptier"]] if d.get("ptier") else []
+    except Exception:  # an unreadable depth skips nothing it cannot see: groups() still reads the brief's own tiers
+        return []
+
+
+# ---------------------------------------------------------------- T-8998: a running lane's committed sub-steps
+
+
+def _tail(main, tip, prior):
+    """(names, diff bytes, since) of what the lane changed after `prior` (a sub-step's reviewed tip, an ancestor of tip with
+    trunk's own files left out: fix_delta_base), else of the whole lane with since '' (no prior, a rewritten history, any doubt)."""
+    if prior and prior != tip:
+        try:
+            if train._git(main, "merge-base", "--is-ancestor", prior, tip, timeout=SENSITIVE_TIMEOUT, proc=True).returncode == 0:
+                base = fix_delta_base(main, prior, tip)
+                names, delta = lane_diff(main, tip, since=base) if base else (None, b"")
+                if names and delta:
+                    return names, delta, prior
+        except Exception:
+            pass
+    names, whole = lane_diff(main, tip)
+    return names, own_whole(main, tip, whole), ""
+
+
+def substep(p, b, main):
+    """T-8998: one running lane's newest commits, read now (intent and adversary on Haiku) instead of waiting for the final
+    review, which then reads only what came after (scopes_for takes substep_tip and substep_ok as its reviewed tip). Returns
+    the row, or None when there is nothing to read: no builder at work, the cap (SUBSTEP_MAX reads a lane) spent, no new
+    commit, or a tail of docs or tests only (it waits, unread, for the final review: its tip is not advanced). Advisory:
+    it accepts nothing, records no audit (the ok audits are dropped), and its findings go to the ledger and the report.
+    A lens is kept clean only when it was clean at the earlier sub-step too, so one finding is never read past."""
+    from sampo import auditrun
+    m = b.meta
+    lane = m.get("lane") or ""
+    if (not m.get("builder") or lanes._builder_returned(b) or m.get("accepted_at") or not (lane and os.path.isdir(lane))
+            or int(m.get("substep_n") or 0) >= SUBSTEP_MAX):
+        return None
+    before = _state(main, b)
+    tip, prior = before[0], m.get("substep_tip") or ""
+    if not tip or tip == prior or not lanes.builder_running(p, b.id):
+        return None
+    names, delta, since = _tail(main, tip, prior)
+    pclass = lensyield.path_class(names)
+    if not names or not delta or pclass in SUBSTEP_SKIP:
+        return None
+    all_names, whole = lane_diff(main, tip)
+    planned, _model, effort = plan_for(b, _sensitive(main, tip), p, all_names, whole)
+    lenses = [x for x in SUBSTEP_LENSES if x in planned]
+    if not lenses:
+        return None
+    queue, audits = [], []
+    try:
+        with auditrun.deferring(audits):  # a read of part of the lane stands for no audit: what it holds is dropped below
+            verdicts, findings, why, unparsed, _answered = review_escalated(
+                p, b, main, before, lenses, {x: (since, delta) for x in lenses}, "", effort, queue)
+    finally:
+        _flush(p, queue)  # the pilot_lens lines; a busy lock keeps them out, the review already ran
+    prev = {x.rsplit(":", 1)[0] for x in (m.get("substep_ok") or []) if isinstance(x, str) and x.endswith(":" + prior)}
+    clean = [f"{x}:{tip}" for x in lenses if verdicts.get(x) == "ok" and (not prior or x in prev)]
+
+    def mark(x):
+        x.meta["substep_tip"], x.meta["substep_ok"] = tip, clean
+        x.meta["substep_n"] = int(x.meta.get("substep_n") or 0) + 1
+    row = {"tid": b.id, "tip": tip, "since": since, "lenses": lenses, "class": pclass, "clean": clean,
+           "findings": findings, "why": why if not unparsed else f"reply unparsed: {', '.join(unparsed)}; {why}"}
+    from sampo import cli
+    _busy(cli.mutate, p, b.id, mark, "substep_mark", {"tip": tip[:12], "lenses": lenses})
+    with contextlib.suppress(Exception):  # the ledger line is a record; its failure never undoes a read already paid for
+        _log(p, "substep_review", b.id, {
+            "tip": tip[:12], "since": since[:12], "lenses": lenses, "class": pclass,
+            "verdicts": {x: verdicts.get(x, "") for x in lenses},
+            "findings": [c.redact(" ".join(f.split()))[:300] for f in findings[:c.FINDING_LOG_CAP]], "why": c.redact(row["why"])[:300]})
+    return row
+
+
+def substep_line(row):
+    """The one line a sub-step prints: the lane, the commit, and each lens's result (its findings cut, a reviewer's text is data)."""
+    bad = [x for x in row["lenses"] if f"{x}:{row['tip']}" not in row["clean"]]
+    said = f"{', '.join(bad)} not clean: " + _digest_reason(c.joinmore(row["findings"], 3, "; ") or row["why"]) if bad else "clean"
+    return f"{row['tid']}: sub-step {row['tip'][:12]} read ({', '.join(row['lenses'])}): {said}"
+
+
+def _substeps(p, main):
+    """T-8998: after a sweep, the sub-steps of up to SUBSTEP_LANES running lanes (their builder out, new commits since the last
+    read), one pass at a time (its lock, taken without waiting). Each lane's read is its own try; a line goes to stderr, so
+    `--json` output stays one document. Returns the rows read."""
+    todo = [b for b in c.load_briefs(p)
+            if b.meta.get("builder") and b.meta.get("lane") and not b.meta.get("accepted_at") and b.status not in c.CLOSED
+            and not lanes._builder_returned(b) and int(b.meta.get("substep_n") or 0) < SUBSTEP_MAX]
+    out = []
+    try:
+        with c.lock(os.path.join(p.dir, SUBSTEP_DIR), timeout=0.0):
+            for b in todo:
+                if len(out) >= SUBSTEP_LANES:
+                    break
+                try:
+                    row = substep(p, b, main)
+                except Exception as e:  # noqa: BLE001 - one lane's read failing is its own line, not the sweep's
+                    print(f"{b.id}: sub-step not read: {_plain(type(e).__name__ + ': ' + str(e))[:200]}", file=sys.stderr)
+                    continue
+                if row:
+                    out.append(row)
+                    print(substep_line(row), file=sys.stderr)
+    except c.LockTimeout:
+        pass  # another pass is reading: it covers these lanes
+    return out
+
+
 def plan(p, b, main):
     """What the pilot would do with this lane, read only (T-5706: --dry)."""
     res = {"tid": b.id, "outcome": "dry", "lenses": [], "findings": [], "model": "", "seconds": 0.0, "reason": ""}
@@ -3262,24 +3409,30 @@ def plan(p, b, main):
         res.update(settle=len(spent[1]))
         return res
     names, whole = lane_diff(main, tip)
-    lenses, model = lenses_for(b, _sensitive(main, tip), p, names, whole)
-    res.update(lenses=lenses, model=model)
+    sensitive = _sensitive(main, tip)
+    lenses, model = lenses_for(b, sensitive, p, names, whole)
+    lenses, skipped = lensyield.skips(lensyield.rows(p), b, lenses, lensyield.path_class(names), sensitive, sampled(p, whole),
+                                      ptiers=lambda: _ptiers(p, b, names, whole))  # T-8998: the plan the pilot would run
+    res.update(lenses=lenses, model=model, skipped=skipped)
     return res
 
 
 def line(r):
     """The one line a lane prints (T-5706): accepted, changes needed, one exception, or the dry plan."""
+    said = lensyield.note(r.get("skipped"), r.get("family"))  # T-8998: the skipped lenses and the same-family flag, said
     if r["outcome"] == "accepted":
         running = ", check running" if r["reason"] == "check running" else ""
-        return f"{r['tid']}: accepted{running} ({', '.join(r['lenses'])} on {r['model']}, {r['seconds']:g} s)"
+        return f"{r['tid']}: accepted{running} ({', '.join(r['lenses'])} on {r['model']}, {r['seconds']:g} s)" + (
+            f" [{_digest_reason(said)}]" if said else "")
     if r["outcome"] == "changes":
-        return f"{r['tid']}: {_digest_reason(r['reason'])}"
+        return f"{r['tid']}: {_digest_reason(r['reason'])}" + (f" [{_digest_reason(said)}]" if said else "")
     if r["outcome"] == "dry":
         if r["reason"]:
             return f"{r['tid']}: would stop: {_digest_reason(r['reason'])}"
         if r.get("settle") is not None:  # T-6588: a spent tip whose findings settle: deferred, accepted, no review
             return f"{r['tid']}: would settle (defer {r['settle']} findings, accept)"
-        return f"{r['tid']}: would review {', '.join(r['lenses'])} on {r['model']}, then accept"
+        return f"{r['tid']}: would review {', '.join(r['lenses'])} on {r['model']}, then accept" + (
+            f" [{_digest_reason(said)}]" if said else "")
     return f"{r['tid']}: exception: {_digest_reason(r['reason'])}"
 
 
@@ -3298,9 +3451,10 @@ def answer(r):
     ends it early; findings and text are cut, so it stays under the reader's cap."""
     def cut(x):
         return " ".join(c.redact(str(x)).split())[:ANSWER_TEXT]  # T-5734: a secret never reaches the lead's answer line
+    said = lensyield.note(r.get("skipped"), r.get("family"))  # T-8998: what the yield ledger skipped, the family check found
     row = {"tid": r["tid"], "outcome": r["outcome"],
            "rounds": r.get("reviews") or (1 if r["outcome"] in ("accepted", "changes") else 0),  # T-5707: reviews run
-           "why": cut(r["reason"]), "lenses": [cut(x) for x in r["lenses"]],
+           "why": cut("; ".join(x for x in (r["reason"], said) if x)), "lenses": [cut(x) for x in r["lenses"]],
            "findings": [cut(x) for x in r["findings"][:ANSWER_FINDINGS]], "model": cut(r["model"]),
            "lens_models": {cut(k): cut(v) for k, v in (r.get("lens_models") or {}).items()},  # T-6164: who answered each lens
            "seconds": r["seconds"]}
@@ -3586,12 +3740,18 @@ def cmd(p, args, main):
     if getattr(args, "all", False) and not getattr(args, "dry", False) and not getattr(args, "held", False):
         # T-6226: one sweep at a time: the sweep holds its lock for its whole run, taken without waiting; a held lock
         # means a sweep is already running, and that is a quiet exit 0
+        swept = False
         try:
             with c.lock(os.path.join(p.dir, SWEEP_DIR), timeout=0.0):
+                swept = True
                 return cmd(p, types.SimpleNamespace(**{**vars(args), "held": True}), main)
         except c.LockTimeout:
             print("a lane pilot sweep is already running; it covers every returned lane")
             return None
+        finally:
+            if swept:  # T-8998: the sweep's lock is released: the running lanes' new commits are read now, never a failure of the sweep
+                with contextlib.suppress(Exception):
+                    _substeps(p, main)
     top = getattr(args, "max", None)
     if getattr(args, "all", False):
         if args.id:

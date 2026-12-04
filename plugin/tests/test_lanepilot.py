@@ -4488,6 +4488,412 @@ class SameSha(PilotCase):  # T-6326 (in T-6846): "tip moved X->X" never stops a 
         self.assertEqual(w.call_count, 1)
 
 
+class LensYield(PilotCase):
+    """T-8998: a yield ledger per lens, tier and path class; a lens that never pays on a class is skipped there, said so."""
+    name = "f1.py"
+
+    def setUp(self):
+        super().setUp()
+        patch = mock.patch.object(lanepilot, "sampled", return_value=False)  # the sample lane (a probe) is its own test
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def seed(self, lens, n, found=0, tier="S", cls="code", skipped=False, **extra):
+        """n ledger rows of a Claude whole-diff first read (what counts toward a skip), unless `extra` overrides a field."""
+        p = c.find_project(self.repo)
+        for i in range(n):
+            c.log_event(p, "lens_yield", task="T-0", data={
+                "lens": lens, "tier": tier, "class": cls, "tip": f"{i:040x}", "found": found, "verdict": "ok",
+                "backend": "claude", "scope": "whole", "cached": False,
+                **({"skipped": True} if skipped else {}), **extra})
+
+    def rows(self):
+        return [e["data"] for e in c.ledger_tail(c.find_project(self.repo), 500, kinds=("lens_yield",)) if e.get("task") == self.tid]
+
+    def test_lens_yield_is_recorded_per_lens_tier_and_path_class(self):
+        r = self.pilot()
+        self.assertEqual(r["outcome"], "accepted", r)
+        got = {(x["lens"], x["tier"], x["class"], x["found"]) for x in self.rows()}
+        self.assertEqual(got, {("intent", "S", "code", 0), ("adversary", "S", "code", 0)})
+        self.assertEqual({(x["backend"], x["scope"], x["cached"]) for x in self.rows()}, {("claude", "whole", False)},
+                         "each row says who read it and how much: only a Claude whole-diff first read counts toward a skip")
+
+    def test_lens_yield_counts_a_medium_or_worse_finding_as_found_by_its_own_lens(self):
+        self.no_fix_rounds()
+        with mock.patch.dict(os.environ, {"STUB_BAD_LENS": "adversary"}):
+            r = self.pilot()
+        self.assertEqual(r["outcome"], "changes", r)
+        found = {x["lens"]: x["found"] for x in self.rows()}
+        self.assertEqual(found["intent"], 0)
+        self.assertGreaterEqual(found["adversary"], 1)
+
+    def test_lens_yield_skips_a_lens_that_never_paid_in_its_window_and_says_so(self):
+        self.seed("intent", lanepilot.lensyield.YIELD_WINDOW)
+        r = self.pilot()
+        self.assertEqual(r["outcome"], "accepted", r)
+        self.assertEqual(r["lenses"], ["adversary"])
+        self.assertEqual(self.reviewed_lenses(), ["adversary"], "the skipped lens is never paid for")
+        self.assertIn("intent", r["skipped"])
+        self.assertIn("skipped intent", lanepilot.line(r))
+        self.assertIn("skipped intent", json.loads(lanepilot.answer(r))["why"])
+        row = [x for x in self.rows() if x.get("skipped")]
+        self.assertEqual([(x["lens"], x["class"]) for x in row], [("intent", "code")], "the skip is a ledger row")
+
+    def reviewed_lenses(self):
+        return sorted(x["lens"] for x in self.calls())
+
+    def test_lens_yield_the_dry_plan_shows_the_skip_it_would_make(self):
+        self.seed("intent", lanepilot.lensyield.YIELD_WINDOW)
+        p = c.find_project(self.repo)
+        r = lanepilot.plan(p, c.find_brief(p, self.tid), self.repo)
+        self.assertEqual((r["outcome"], r["lenses"], sorted(r["skipped"])), ("dry", ["adversary"], ["intent"]), r)
+        self.assertIn("skipped intent", lanepilot.line(r))
+
+    def test_lens_yield_keeps_a_lens_one_run_short_of_its_window(self):
+        self.seed("intent", lanepilot.lensyield.YIELD_WINDOW - 1)
+        r = self.pilot()
+        self.assertEqual(sorted(r["lenses"]), ["adversary", "intent"])
+        self.assertFalse(r.get("skipped"))
+
+    def test_lens_yield_keeps_a_lens_that_paid_once_in_its_window(self):
+        self.seed("intent", lanepilot.lensyield.YIELD_WINDOW - 1)
+        self.seed("intent", 1, found=1)
+        self.assertEqual(sorted(self.pilot()["lenses"]), ["adversary", "intent"])
+
+    def test_lens_yield_skipped_rows_are_no_runs(self):
+        self.seed("intent", lanepilot.lensyield.YIELD_WINDOW, skipped=True)
+        self.assertEqual(sorted(self.pilot()["lenses"]), ["adversary", "intent"], "a skip row is not a run that found nothing")
+
+    def test_lens_yield_of_another_class_or_tier_never_skips_this_one(self):
+        self.seed("intent", lanepilot.lensyield.YIELD_WINDOW, cls="docs")
+        self.seed("intent", lanepilot.lensyield.YIELD_WINDOW, tier="M")
+        self.assertEqual(sorted(self.pilot()["lenses"]), ["adversary", "intent"])
+
+    def test_lens_yield_a_sampled_lane_runs_every_lens_so_a_skipped_lens_can_earn_its_place_back(self):
+        self.seed("intent", lanepilot.lensyield.YIELD_WINDOW)
+        with mock.patch.object(lanepilot, "sampled", return_value=True):
+            r = self.pilot()
+        self.assertEqual(sorted(r["lenses"]), ["adversary", "intent"])
+
+    def test_lens_yield_never_skips_on_a_sensitive_lane(self):
+        self.seed("intent", lanepilot.lensyield.YIELD_WINDOW)
+        with mock.patch.object(lanepilot, "_sensitive", return_value=True):
+            r = self.pilot()
+        self.assertIn("intent", r["lenses"])
+
+    def test_lens_yield_never_skips_the_adversary_lens_whatever_its_record(self):
+        self.seed("adversary", lanepilot.lensyield.YIELD_WINDOW * 2)
+        r = self.pilot()
+        self.assertEqual(sorted(r["lenses"]), ["adversary", "intent"])
+        self.assertFalse(r.get("skipped"))
+        data = lanepilot.lensyield.rows(c.find_project(self.repo))
+        kept, out = lanepilot.lensyield.skips(data, types.SimpleNamespace(tier="S", id="T-1"), ["adversary", "intent"],
+                                              "code", False, False, ptiers=lambda: ["small"])
+        self.assertEqual((kept, out), (["adversary", "intent"], {}), "a security reader is never taken out by a count")
+
+    def test_lens_yield_only_a_claude_whole_diff_first_read_counts_toward_a_skip(self):
+        n = lanepilot.lensyield.YIELD_WINDOW
+        for extra in ({"backend": "local"}, {"scope": "delta"}, {"cached": True}, {"backend": ""}, {"scope": ""}):
+            with self.subTest(extra=extra):
+                self.seed("intent", n, **extra)
+                self.assertEqual(sorted(self.pilot_lenses()), ["adversary", "intent"], "a weak read earns no skip")
+        legacy = [{"lens": "intent", "tier": "S", "class": "code", "found": 0, "tip": f"{i:040x}"} for i in range(n)]
+        self.assertEqual(lanepilot.lensyield.window(legacy, "intent", "S", "code"), (0, 0), "a row with no backend fails closed")
+
+    def test_lens_yield_lines_take_scope_cache_and_backend_from_the_rounds_pilot_lens_lines(self):
+        b = types.SimpleNamespace(tier="S", id="T-1")
+        queue = [("pilot_lens", "T-1", {"lens": "intent", "scope": "delta", "since": "abc", "cached": False}),
+                 ("pilot_lens", "T-1", {"lens": "adversary", "scope": "whole", "since": "", "cached": True}),
+                 ("pilot_lens", "T-1", {"lens": "edge", "scope": "whole", "since": "", "cached": False})]
+        got = lanepilot.lensyield.lines(b, [], "code", "a" * 40, ["intent", "adversary", "edge", "operator"],
+                                        {x: "ok" for x in ("intent", "adversary", "edge", "operator")}, [], {}, None, queue)
+        by = {d["lens"]: (d["backend"], d["scope"], d["cached"]) for _e, _t, d in got}
+        self.assertEqual(by, {"intent": ("claude", "delta", False), "adversary": ("claude", "whole", True),
+                              "edge": ("claude", "whole", False), "operator": ("", "", False)},
+                         "a lens with no pilot_lens line has no known reader or scope: it counts for nothing")
+
+    def pilot_lenses(self):
+        p = c.find_project(self.repo)
+        return lanepilot.plan(p, c.find_brief(p, self.tid), self.repo)["lenses"]
+
+    def test_lens_yield_never_takes_the_last_lens_of_a_close_gate_group_or_the_last_lens(self):
+        data = [{"lens": x, "tier": "M", "class": "code", "found": 0, "tip": f"{i:040x}", "backend": "claude", "scope": "whole"}
+                for x in ("adversary", "edge", "intent") for i in range(lanepilot.lensyield.YIELD_WINDOW)]
+        b = types.SimpleNamespace(tier="M", id="T-1")
+        with mock.patch.object(lanepilot.lensyield, "groups", return_value=[{"intent"}, {"adversary", "edge"}]):
+            kept, out = lanepilot.lensyield.skips(data, b, ["intent", "edge"], "code", False, False)
+            kept2, out2 = lanepilot.lensyield.skips(data, b, ["edge"], "code", False, False)
+            kept3, out3 = lanepilot.lensyield.skips(data, b, ["intent", "adversary", "edge"], "code", False, False)
+        self.assertEqual((kept, out), (["intent", "edge"], {}), "intent is its group's only lens and edge the last one of its group")
+        self.assertEqual((kept2, out2), (["edge"], {}), "a lane is never left with no lens")
+        self.assertEqual((kept3, sorted(out3)), (["intent", "adversary"], ["edge"]), "edge goes when adversary still covers its group")
+
+    def test_lens_yield_path_class_is_code_over_tests_over_docs(self):
+        pc = lanepilot.lensyield.path_class
+        self.assertEqual(pc(["a.py", "README.md"]), "code")
+        self.assertEqual(pc(["plugin/tests/test_a.py", "docs/x.md"]), "tests")
+        self.assertEqual(pc(["docs/a.md", "notes.rst"]), "docs")
+        self.assertEqual((pc([]), pc(None)), ("", ""), "an unreadable diff has no class: nothing is skipped on it")
+
+    def test_lens_yield_path_class_reads_only_real_tests_and_docs_as_such(self):
+        pc = lanepilot.lensyield.path_class
+        for name in ("tests/conftest.py", "plugin/tests/conftest.py", "tests/setup.py", "tests/setup.cfg", "tests/run.sh",
+                     "tests/data.json", "tests/__init__.py", "test_helper.sh", "tests/Makefile", "tests/runner"):
+            with self.subTest(name=name):
+                self.assertEqual(pc([name]), "code", "a test-looking name that can run or steer the suite is code")
+        for name in ("requirements.txt", "MANIFEST.txt", "notes.txt", "docs/conf.py", "docs/build.sh", "README",
+                     ".claude/agents/x.md", "CLAUDE.md", "plugin/skills/a/SKILL.md", "plugin/rules/sampo.md"):
+            with self.subTest(name=name):
+                self.assertEqual(pc([name]), "code", "only a Markdown or reStructuredText page that no model reads as a rule is docs")
+        self.assertEqual(pc(["tests/test_a.py", "tests/helpers/test_b.py"]), "tests")
+        self.assertEqual(pc(["docs/a.md", "docs/guide/b.rst"]), "docs")
+
+
+class SameFamily(LocalReviewCase):
+    """T-8998: a lane built by a Claude model and read by Claude's adversary lens is flagged, and that lens moves to another
+    family at no higher cost; never onto a Claude model unless claude_bench is on."""
+    name = "f1.py"
+
+    def setUp(self):
+        super().setUp()
+        patch = mock.patch.object(lanepilot, "sampled", return_value=False)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def built_by(self, model):
+        p = c.find_project(self.repo)
+        b = c.find_brief(p, self.tid)
+        b.meta["builder_model"] = model
+        c.save_brief(p, b)
+
+    def warm(self, *lenses):
+        cls = lanepilot.lane_class(self.brief())
+        for lens in lenses:
+            for _ in range(lanepilot.PARITY_WINDOW):
+                self.seed_parity(lens, cls, claude=2, matched=2)
+
+    def flags(self):
+        return [e["data"] for e in c.ledger_tail(c.find_project(self.repo), 500, kinds=("same_family",))]
+
+    def test_same_family_flags_a_claude_built_lane_read_by_claudes_adversary_lens(self):
+        self.built_by("sonnet")
+        self.pilot()
+        self.assertEqual(len(self.flags()), 1)
+        f = self.flags()[0]
+        self.assertEqual((f["lens"], f["builder"], f["reviewer"], f["target"]), ("adversary", "claude", "claude", "local-stub"))
+
+    def test_same_family_raises_no_flag_for_a_lane_with_no_known_claude_builder(self):
+        self.pilot()
+        self.assertEqual(self.flags(), [], "no builder_model: no family is known")
+
+    def test_same_family_adds_the_other_familys_read_of_the_adversary_lens_and_claude_still_reads_it(self):
+        self.built_by("sonnet")
+        self.warm("intent")
+        r = self.pilot()
+        self.assertEqual(r["outcome"], "accepted", r)
+        self.assertEqual(sorted(self.stub.asked), ["adversary", "intent"], "the other family reads the adversary lens too")
+        self.assertEqual(self.reviewed_by_claude(), ["adversary"], "the adversary verdict is Claude's: intent is the warm local one")
+        self.assertNotEqual(r["lens_models"]["adversary"], "local", "a local verdict never stands for the adversary lens")
+        self.assertTrue(self.flags()[0]["moved"])
+        self.assertIn("same family", lanepilot.line(r) + json.loads(lanepilot.answer(r))["why"])
+
+    def test_same_family_a_local_adversary_ok_never_stands_in_for_claudes_adversary_finding(self):
+        self.built_by("sonnet")
+        self.warm("intent", "adversary")
+        self.no_fix_rounds()
+        with mock.patch.dict(os.environ, {"STUB_BAD_LENS": "adversary"}):
+            r = self.pilot()
+        self.assertEqual(r["outcome"], "changes", r)
+        self.assertIn("adversary", self.reviewed_by_claude(), "the adversary lens is read by Claude, moved or not")
+        self.assertFalse(self.accepted())
+
+    def test_same_family_a_high_local_adversary_finding_is_reported_as_advisory_and_blocks_nothing(self):
+        self.built_by("sonnet")
+        self.warm("intent")
+        self.stub.replies["adversary"] = typed("adversary", "changes needed", [
+            {"severity": "HIGH", "file": "f1.py", "line": 1, "text": "second family sees it"}])
+        r = self.pilot()
+        self.assertEqual(r["outcome"], "accepted", r)
+        self.assertTrue(any("second family" in x and x.startswith("adversary (other family, advisory)") for x in r["findings"]), r["findings"])
+
+    def test_same_family_a_cold_adversary_class_is_read_by_claude_too(self):
+        self.built_by("sonnet")
+        r = self.pilot()
+        self.assertEqual(self.reviewed_by_claude(), ["adversary", "intent"], "a cold class is sampled: Claude reads every lens")
+        self.assertIn("adversary", self.stub.asked, "the other family's read is asked on a sampled lane too")
+        self.assertEqual(r["outcome"], "accepted", r)
+
+    def test_same_family_never_moves_a_sensitive_lane(self):
+        self.built_by("sonnet")
+        self.warm("intent", "adversary")
+        with mock.patch.object(lanepilot, "_sensitive", return_value=True):
+            self.pilot()
+        self.assertEqual(self.stub.asked, [])
+        self.assertIn("adversary", self.reviewed_by_claude())
+        self.assertFalse(self.flags()[0]["moved"])
+
+    def test_same_family_alternatives_are_another_family_at_most_haikus_price_and_no_claude_without_claude_bench(self):
+        from sampo import models
+        reg = [{"profile": {"name": "opus", "kind": "anthropic", "model": "claude-opus-4"}, "local": False},
+               {"profile": {"name": "gem", "kind": "openai", "model": "gemini-flash", "price": {"in": 0.1, "out": 0.4}}, "local": False},
+               {"profile": {"name": "big", "kind": "openai", "model": "gpt-big", "price": {"in": 5, "out": 15}}, "local": False},
+               {"profile": {"name": "mystery", "kind": "openai", "model": "gpt-x"}, "local": False},
+               {"profile": {"name": "qwen", "kind": "openai", "model": "qwen3", "base_url": "http://127.0.0.1:1/v1"}, "local": True}]
+        table = {"haiku": {"input": 1.0, "output": 5.0}, "opus": {"input": 15.0, "output": 75.0}}
+        p = c.find_project(self.repo)
+        with mock.patch.object(models, "registry", return_value=reg), mock.patch.object(models, "claude_on", return_value=False):
+            names = [x["name"] for x in lanepilot.lensyield.alternatives(p, "claude", 6.0, table)]
+        self.assertEqual(names, ["qwen", "gem"], "free local first; a dearer, an unpriced and a Claude backend are out")
+        with mock.patch.object(models, "registry", return_value=reg), mock.patch.object(models, "claude_on", return_value=False):
+            names = [x["name"] for x in lanepilot.lensyield.alternatives(p, "gpt", 100.0, table)]
+        self.assertNotIn("opus", names, "a Claude model is never a target while claude_bench is off")
+        with mock.patch.object(models, "registry", return_value=reg), mock.patch.object(models, "claude_on", return_value=True):
+            names = [x["name"] for x in lanepilot.lensyield.alternatives(p, "gpt", 100.0, table)]
+        self.assertIn("opus", names, "claude_bench on: a Claude model may be the other family")
+
+    def test_same_family_an_unpriced_cost_limit_moves_nothing(self):
+        p = c.find_project(self.repo)
+        self.assertEqual(lanepilot.lensyield.alternatives(p, "claude", None, {}), [])
+
+
+class LensYieldLocal(LocalReviewCase):
+    """T-8998 security: a verdict the local model settled is no yield row, so a skip is never earned from a weak read."""
+    name = "f1.py"
+
+    def test_lens_yield_a_local_settled_lens_writes_no_row_and_claudes_read_writes_a_claude_row(self):
+        with mock.patch.object(lanepilot, "sampled", return_value=False):
+            self.warm_intent()
+            r = self.pilot()
+        self.assertEqual(r["outcome"], "accepted", r)
+        self.assertEqual(self.stub.asked, ["intent"], "intent was settled by the local model")
+        rows = [e["data"] for e in c.ledger_tail(c.find_project(self.repo), 500, kinds=("lens_yield",)) if e.get("task") == self.tid]
+        self.assertEqual([(x["lens"], x["backend"], x["scope"]) for x in rows], [("adversary", "claude", "whole")])
+
+    def warm_intent(self):
+        cls = lanepilot.lane_class(self.brief())
+        for _ in range(lanepilot.PARITY_WINDOW):
+            self.seed_parity("intent", cls, claude=2, matched=2)
+
+
+class SubstepReview(PilotCase):
+    """T-8998: a builder's committed sub-step is reviewed (intent and adversary, Haiku) while the lane runs, so the final
+    review reads only the unreviewed tail. Docs and tests-only tails wait for the final review."""
+
+    def setUp(self):
+        super().setUp()
+        self.sub = self.lane(2, "g.py", text="step_one = 1\n", tier=self.tier)  # a lane with a commit made now, builder out
+        p = c.find_project(self.repo)
+        b = c.find_brief(p, self.sub)
+        b.meta["builder"] = c.now()
+        b.meta["builder_proc"] = f"{bus.host_id()}|{os.getpid()}|{bus._proc(os.getpid())[1]}"  # a builder still at work
+        c.save_brief(p, b)
+
+    def commit(self, rel, text):
+        import subprocess
+        lane = c.find_brief(c.find_project(self.repo), self.sub).meta["lane"]
+        os.makedirs(os.path.dirname(os.path.join(lane, rel)) or lane, exist_ok=True)
+        with open(os.path.join(lane, rel), "w") as f:
+            f.write(text)
+        subprocess.run(["git", "-C", lane, "add", "--", rel], check=True)
+        subprocess.run(["git", "-C", lane, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", f"add {rel}"],
+                       check=True)
+        return train._lane_tip(self.repo, c.find_brief(c.find_project(self.repo), self.sub))
+
+    def meta(self):
+        return c.find_brief(c.find_project(self.repo), self.sub).meta
+
+    def step(self):
+        p = c.find_project(self.repo)
+        return lanepilot.substep(p, c.find_brief(p, self.sub), self.repo)
+
+    def events(self):
+        return [e["data"] for e in c.ledger_tail(c.find_project(self.repo), 500, kinds=("substep_review",))]
+
+    def test_substep_review_reads_a_committed_sub_step_with_intent_and_adversary_on_haiku(self):
+        tip = self.commit("h.py", "step_two = 2\n")
+        row = self.step()
+        self.assertEqual(sorted(row["lenses"]), ["adversary", "intent"], row)
+        self.assertEqual(sorted(x["lens"] for x in self.calls()), ["adversary", "intent"])
+        self.assertEqual({self.arg(x, "--model") for x in self.calls()}, {"haiku"})
+        self.assertEqual(self.meta().get("substep_tip"), tip)
+        self.assertEqual(sorted(self.meta().get("substep_ok")), sorted(f"{x}:{tip}" for x in ("adversary", "intent")))
+        self.assertEqual([e["tip"] for e in self.events()], [tip[:12]])
+
+    def test_substep_review_reads_a_tip_once(self):
+        self.commit("h.py", "step_two = 2\n")
+        self.assertTrue(self.step())
+        n = len(self.calls())
+        self.assertIsNone(self.step(), "the same tip is not read twice")
+        self.assertEqual(len(self.calls()), n)
+
+    def test_substep_review_reports_a_finding_and_never_accepts(self):
+        self.commit("h.py", "step_two = 2\n")
+        with mock.patch.dict(os.environ, {"STUB_BAD_LENS": "adversary"}):
+            row = self.step()
+        self.assertTrue(any(f.startswith("adversary:") for f in row["findings"]), row)
+        self.assertIn("adversary", lanepilot.substep_line(row))
+        self.assertFalse(self.meta().get("accepted_at"))
+        self.assertEqual(self.meta().get("substep_ok"), [f"intent:{row['tip']}"], "only the clean lens is kept for the tail")
+        self.assertTrue(self.events()[0]["findings"])
+
+    def test_substep_review_leaves_the_final_review_only_the_unreviewed_tail(self):
+        first = self.commit("h.py", "step_two = 2\n")
+        self.step()
+        last = self.commit("k.py", "step_three = 3\n")
+        p = c.find_project(self.repo)
+        b = c.find_brief(p, self.sub)
+        b.meta["builder_returned"] = c.now()
+        c.save_brief(p, b)
+        os.remove(self.log)
+        r = lanepilot.pilot(p, self.sub, self.repo)
+        self.assertEqual((r["ran"], r["lenses"]), (True, ["intent", "adversary"]), r)  # (a code lane's accept needs a check)
+        rows = [e["data"] for e in c.ledger_tail(p, 500, kinds=("pilot_lens",)) if e.get("task") == self.sub
+                and e["data"]["tip"] == last[:12]]  # the final review's own lines (the sub-step's are at the earlier tip)
+        self.assertEqual({(x["lens"], x["scope"], x["since"]) for x in rows},
+                         {("intent", "delta", first[:12]), ("adversary", "delta", first[:12])})
+        stdin = "\n".join(x["stdin"] for x in self.calls())
+        self.assertIn("step_three", stdin)
+        self.assertNotIn("step_two", stdin, "the reviewed sub-step is not read again")
+
+    def test_substep_review_skips_a_tail_of_docs_or_tests_only(self):
+        self.assertTrue(self.step(), "the lane's own first commit is code: read")
+        os.remove(self.log)
+        self.commit("notes.md", "words\n")
+        self.assertIsNone(self.step())
+        self.commit("tests/test_x.py", "x = 1\n")
+        self.assertIsNone(self.step())
+        self.assertEqual(self.calls(), [], "nothing was paid for")
+        self.commit("h.py", "step_two = 2\n")
+        self.assertTrue(self.step(), "a code commit reads the whole unreviewed tail")
+
+    def test_substep_review_leaves_a_returned_lane_to_the_pilot(self):
+        self.commit("h.py", "step_two = 2\n")
+        p = c.find_project(self.repo)
+        b = c.find_brief(p, self.sub)
+        b.meta["builder_returned"] = c.now()
+        c.save_brief(p, b)
+        self.assertIsNone(self.step())
+        self.assertEqual(self.calls(), [])
+
+    def test_substep_review_is_capped_per_lane(self):
+        for i in range(lanepilot.SUBSTEP_MAX + 1):
+            self.commit(f"h{i}.py", f"step = {i}\n")
+            self.step()
+        self.assertEqual(len(self.events()), lanepilot.SUBSTEP_MAX)
+
+    def test_substep_review_runs_after_a_sweep_and_a_failure_never_fails_it(self):
+        self.commit("h.py", "step_two = 2\n")
+        p = c.find_project(self.repo)
+        args = types.SimpleNamespace(id="", all=True, dry=False, held=False, max=None, json=False, retry=False)
+        with mock.patch.object(lanepilot, "_sweep", return_value=[]):
+            lanepilot.cmd(p, args, self.repo)
+        self.assertEqual(len(self.events()), 1, "the sweep's own process reads the running lane's sub-step")
+        self.commit("k.py", "step_three = 3\n")
+        with mock.patch.object(lanepilot, "_sweep", return_value=[]), \
+                mock.patch.object(lanepilot, "substep", side_effect=RuntimeError("boom")):
+            lanepilot.cmd(p, args, self.repo)  # no raise
+
+
 class SameShaMoved(ForemanTestCase):  # T-6326 (in T-6846): a stale read stops nothing; a real edit or tip move still does
     def test_the_same_tip_and_an_unreadable_id_on_both_reads_is_no_move(self):
         self.assertFalse(lanepilot._moved(("a" * 40, None), ("a" * 40, None)))
