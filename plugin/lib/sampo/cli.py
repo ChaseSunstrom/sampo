@@ -12887,6 +12887,9 @@ def _build_parser(only=None):
     s.add_argument("--from-veto", type=int, metavar="N", help="the rule from veto N (sampo vetoes): its key words")
     s.add_argument("--moves", metavar="METRIC", help="the ledger metric this should lower (e.g. corrections): a trial sampo digest grades")
     s.add_argument("--by", type=int, default=30, metavar="DAYS", help="days until the trial is graded (default 30)")
+    s = add("rules", lazy("sampo.rules", "cmd_rules"), tier=("Finding your way", 301), help="the repo-shape rules a path touches "
+            "(the test class, what it requires, the list or file to edit), read from the shape tests; --json the same (T-10638)")
+    s.add_argument("paths", nargs="*", metavar="PATH", help="a file, as in the repo (plugin/lib/sampo/NAME.py); one that is not there yet counts")
     s = add("trial", lazy("sampo.trials", "cmd_trial"), tier=("Reports", 1110), help="self-changes registered with --moves, graded once due (T-1059)")
     s = add("surprise", cmd_surprise, tier=("Finding your way", 280), help="log where the model of the code was wrong: \"<expected> → <observed>\"")
     s.add_argument("text", nargs="+")

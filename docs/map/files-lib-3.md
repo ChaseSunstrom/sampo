@@ -2,7 +2,7 @@
 
 Full entries for [MASTER.md](../../MASTER.md) section 3 (File map); MASTER.md keeps one index line for each, linking here. A new entry goes here in full and gets one index line there.
 
-### plugin/lib modules, fmmap to fmrollback
+### plugin/lib modules, fmmap to fmrules
 
 <details>
 <summary>every module, one line each</summary>
@@ -87,5 +87,6 @@ Full entries for [MASTER.md](../../MASTER.md) section 3 (File map); MASTER.md ke
 - `fmrisk` (T-1080: the daily risk budget: destructive blocks, failed closes and reverts spend points; past the cap autonomy steps down) T-4742: a refused call followed by a passing rewrite of the same step done the allowed way (`risk.pick` on comparison fields `block_fields` kept per session under `risk/pending-*.json`, locked: same tool, program and subcommand, alike, no longer naming the block's detail target, an rm inside the project) is excused on PostToolUse (`risk.forgive`, after every deny path), not spent, in the EXCUSABLE categories (never credentials or self-authorize; system and confine only when `fmguard._hint` has a rewrite), at most half the cap a day per project; an unchanged or cosmetic retry (`cosmetic_key`: cd, VAR=, sh -c peeled) spends; `state_dict` carries `risk_step_down`, `announce` (where a point is spent: a block, a failed close or red-merge revert via `core.log_event`, a `git revert` at PostToolUse; detached `_spawn_tell`, the child marks the day told once delivered) notifies once per UTC day; a file tool's block is excused only by a write of the same basename inside the project; `sampo risk replay [--days N]` reads the ledger and global events read-only, never prints command text; cargo, rustc and rustup write into the assigned cargo target (`fmguard._cargo_assigned`, no `..`, realpath inside), nothing else under state; `sampo guard mine -p SLUG` mines one project
 - `fmroll` (T-1648: `sampo design roll`, a seeded, coherent pick of one look card's palette, type, motion and texture)
 - `fmrollback` (T-1085: a snapshot of every project's record before a new version runs, and `sampo rollback` to restore it)
+- `fmrules` + `sampo/rules.py` (T-10638: `sampo rules PATH... [--json]` prints, per path, the repo-shape rules it touches: the test class (`test_run.ClosureReuse` with its sites, `EnvClassified` with `OPERATOR_SWITCHES`, `RenameAliases` and `PluginFiles` for a new module, `LeftOut`, `MapShards`, `Passthrough`, `RenameScan`), what it requires and the list or file to edit, `OWED` when the path breaks it; the index is read from the shape tests' syntax trees at call time, never imported, and `unindexed()` fails a test when a structured rule or a table of names in a REPO_SHAPE module has no entry and no reason in `NOT_A_RULE`)
 
 </details>
