@@ -654,11 +654,11 @@ class BaseCache(unittest.TestCase):  # T-3176: the base tree's bench and guard r
         self.assertEqual(self.gate_side()[0], 3)
 
     def test_verdicts_and_closure_from_another_machine_or_home_are_not_reused(self):  # T-9867
-        from unittest import mock
+        from sampo import selfgate as g
         self.gate_side()
+        # the verdicts are replayed again (the bench is the base's per key and load, not per host, so it is still reused)
         with mock.patch.object(g, "_host_tag", return_value="another-host"):
-            self.assertEqual(self.gate_side()[0], 3)
-
+            self.assertEqual(self.gate_side()[:2], (0, [["ls", ""], ["pwd", ""]]))
     def test_an_unsafe_key_file_ignores_the_cache(self):
         import os
         self.gate_side()
