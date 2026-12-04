@@ -1243,11 +1243,15 @@ def cmd_lane(args):
                          "tasks": [{"id": b.id, "status": b.status, "title": b.title} for b in tasks]})
             gone = not os.path.isdir(path)  # deleted by hand: git lists it until pruned
             rows[-1]["missing"] = gone
+            conflicted = not gone and marked_lane(path)  # T-8175: a merge left conflict markers in its train.py
+            rows[-1]["conflicted"] = conflicted
             andon = dict(c.andons(tasks))  # T-0648
             rows[-1]["andon"] = next(iter(andon.values()), None)
             lines.append(f"{path} [{'missing' if gone else rows[-1]['branch'] or 'detached'}]: "
                          + ("; ".join(f"{b.id} {b.status} {c.fit(b.title, 50)}" for b in tasks) or "no task")
                          + (f" — fm lane rm {tasks[0].id} frees it" if gone and tasks else "")
+                         + (" — CONFLICTED: its train.py holds conflict markers: resolve them or git checkout that file"
+                            if conflicted else "")
                          + (f" — ANDON: {c.fit(rows[-1]['andon'], 120)}" if andon else ""))
         idle = stalled(p, briefs)
         dormant = set(_slots(p, briefs)[2])  # T-4153: stopped or silent for 6 h: no slot, no first-lane exemption lost
@@ -1261,8 +1265,7 @@ def cmd_lane(args):
             if r["stalled_min"] is not None:
                 lines[i] += (f" — STALLED {r['stalled_min']} min: no edit, commit or event; stop its agent "
                              f"(TaskStop), then fm lane recover {tid} --agent-stopped")
-        from sampo import train as _train  # T-4286: a lane held by the check accept started says so
-        notes = _train.check_notes(briefs, main)
+        notes = _check_notes(briefs, main)  # T-4286: a lane held by the check accept started says so
         for i, r in enumerate(rows):
             tid = r["tasks"][0]["id"] if r["tasks"] else None
             r["check"] = notes.get(tid)
@@ -12584,6 +12587,44 @@ def _save_drop(p, tid, drop):
     with c.lock(p.dir):
         os.makedirs(os.path.dirname(_drop_path(p, tid)), exist_ok=True)
         c.write_atomic(_drop_path(p, tid), json.dumps(drop))
+
+
+_CONFLICT_STATE = ("MERGE_HEAD", "CHERRY_PICK_HEAD", "REBASE_HEAD", "rebase-merge", "rebase-apply")
+
+
+def marked_lane(path):
+    """T-8175: True when a lane's train.py holds git conflict markers, which a conflicted merge, rebase or pick leaves
+    in the file (so it no longer imports). Only a lane git says is mid-conflict is read: a stat or two per lane, where
+    reading every lane's train.py would cost ~120 MB on each lane list. Reads up to the first marker line."""
+    try:
+        with open(os.path.join(path, ".git"), encoding="utf-8") as f:
+            line = f.readline(4096)
+    except (OSError, UnicodeDecodeError):
+        return False
+    if not line.startswith("gitdir:"):
+        return False
+    gd = os.path.join(path, line[len("gitdir:"):].strip())
+    if not any(os.path.exists(os.path.join(gd, name)) for name in _CONFLICT_STATE):
+        return False
+    try:
+        with open(os.path.join(path, "plugin", "lib", "sampo", "train.py"), encoding="utf-8", errors="replace") as f:
+            for ln in f:
+                s = ln.rstrip("\r\n")
+                if s == "=======" or s.startswith(("<<<<<<< ", ">>>>>>> ")):
+                    return True
+    except OSError:
+        pass
+    return False
+
+
+def _check_notes(briefs, main):
+    """T-4286: sampo lane list's check notes, from train. T-8175: the import is a SyntaxError when this lane's own
+    train.py holds conflict markers; that is no note, and the listing goes on (its row says CONFLICTED)."""
+    try:
+        from sampo import train as _train
+    except SyntaxError:
+        return {}
+    return _train.check_notes(briefs, main)
 
 
 def listing(main, briefs):

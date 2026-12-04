@@ -7328,6 +7328,51 @@ class RecordedAuditsCount(tla.AuditCase):
                          "no audit was recorded or counted: the review did not see this tip")
 
 
+class ConflictMarkers(_LaneRepo):  # T-8175: a lane whose train.py holds conflict markers is listed as conflicted; lane list goes on
+    def test_lane_list_lists_the_conflicted_lane_and_the_others(self):
+        self.fm("init")
+        for title in ("First lane", "Second lane"):
+            self.fm("task", "new", title, "--type", "FEATURE", "--tier", "S", "--ac", "ok :: true", "--step", "s")
+        bad = json.loads(self.fm("lane", "new", "T-0001", "--json").stdout)["path"]
+        other = json.loads(self.fm("lane", "new", "T-0002", "--json").stdout)["path"]
+        rel = os.path.join("plugin", "lib", "sampo", "train.py")
+        train_py = os.path.join(bad, rel)
+
+        def write(body):
+            os.makedirs(os.path.dirname(train_py), exist_ok=True)
+            with open(train_py, "w") as f:
+                f.write(body)
+        # a real conflicted merge: the lane and a side branch change the same line; git itself writes the markers
+        write("def f():\n    return 0\n")
+        self.git(bad, "add", rel)
+        self.git(bad, "commit", "-qm", "base")
+        lane_branch = self.git(bad, "rev-parse", "--abbrev-ref", "HEAD").strip()
+        self.git(bad, "checkout", "-q", "-b", "side")
+        write("def f():\n    return 2\n")
+        self.git(bad, "commit", "-qam", "side")
+        self.git(bad, "checkout", "-q", lane_branch)
+        write("def f():\n    return 1\n")
+        self.git(bad, "commit", "-qam", "lane")
+        merged = subprocess.run(["git", "-C", bad, "merge", "-q", "--no-edit", "side"], capture_output=True, text=True)
+        self.assertNotEqual(merged.returncode, 0, "the merge conflicts")
+        self.assertIn("<<<<<<< ", open(train_py).read())
+        out = self.fm("lane", "list", "--all").stdout
+        self.assertIn(bad, out)
+        self.assertIn(other, out)
+        self.assertIn("conflict", next(ln for ln in out.splitlines() if bad in ln).lower())
+
+    def test_a_syntax_error_importing_train_is_no_check_note(self):  # the lane's own train.py is the one that fails to import
+        real = __import__
+
+        def broken(name, *args, **kw):
+            fromlist = args[2] if len(args) > 2 else kw.get("fromlist")
+            if name == "sampo" and fromlist and "train" in fromlist:
+                raise SyntaxError("invalid syntax")
+            return real(name, *args, **kw)
+        with mock.patch("builtins.__import__", side_effect=broken):
+            self.assertEqual(slanes._check_notes([], self.repo), {})
+
+
 class LaneListCompact(_LaneRepo):  # T-5687: a builder's lane list is its own row and a count; --all is every lane
     def test_lane_list_in_a_lane_is_compact(self):
         self.fm("init")
