@@ -1023,8 +1023,8 @@ def _retrieval_rows(base, name, held, train, near, note):
     return rows
 
 
-def _bm25(texts):
-    """`near(raw)`: the indexes of the RETRIEVAL_K texts nearest the request (recall's tokens and BM25 formula)."""
+def _bm25(texts, k=None):
+    """`near(raw)`: the indexes of the `k` (default RETRIEVAL_K) texts nearest the request (recall's tokens and BM25 formula)."""
     from sampo import recall
     docs = [recall._tokens(t) for t in texts]
     avg, df = (sum(map(len, docs)) / len(docs) if docs else 1) or 1, collections.Counter(w for d in docs for w in set(d))
@@ -1037,7 +1037,7 @@ def _bm25(texts):
                     for w, f in tf.items())
             if s > 0:
                 sc.append((s, i))
-        return [i for _, i in sorted(sc, key=lambda x: -x[0])[:RETRIEVAL_K]]
+        return [i for _, i in sorted(sc, key=lambda x: -x[0])[:k or RETRIEVAL_K]]
     return near
 
 
@@ -1507,6 +1507,7 @@ def loo_models(p, rows=None, contestants=None, thresholds=LOO_THRS, seed=LOO_SEE
             tot = [sum(v[i] for v in projs.values()) for i in range(6)]
             fmt = lambda t, extra: {**base, **extra, "n": t[0], "answered": t[1],  # noqa: E731
                                     "coverage": round(t[1] / t[0], 3) if t[0] else None,
+                                    "abstain_rate": round(1 - t[1] / t[0], 3) if t[0] else None,  # T-3778: beside accuracy
                                     "accuracy": round(t[2] / t[1], 3) if t[1] else None,
                                     "wilson_lb": round(models.wilson_lower(t[2], t[1]), 3), "errors": t[5],
                                     "path_accuracy": round(t[4] / t[0], 3) if t[0] else None}
@@ -6061,6 +6062,9 @@ def cmd_exam(args):
                 from sampo import jeffexport
                 if jeffexport.PROFILE in cons:  # T-2970: scored only in the round that holds out its own holdout
                     cons[jeffexport.PROFILE] = _held_out_only(cons[jeffexport.PROFILE], jeffexport.holdout_of(p))
+                from sampo import louhi_pipeline  # T-3778: retrieve, rerank, calibrate, cascade; adopted only by the gate below
+                cons.update(louhi_pipeline.contestants(p, list({x["name"]: x for x in dec + models.systemone_profiles()}.values()),
+                                                       models.embedding_profiles()))
                 prev = _loo_runs(p)
                 res = loo_models(p, contestants=cons, cap=args.limit or BENCH_CAP)
                 msg = [f"{res['run']}: {len(res['rows'])} rows written to {BENCH}"] + [

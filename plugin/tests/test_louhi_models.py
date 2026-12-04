@@ -457,6 +457,19 @@ class LouhiLoo(ForemanTestCase):
         fl = [r for r in res["rows"] if r["backend"] == "flaky" and r["project"] == "pooled" and r["use"] == "intake-type"]
         self.assertTrue(fl and all(r["errors"] == 3 for r in fl), fl)
 
+    def test_default_contestants_are_unchanged_and_each_row_carries_its_abstain_rate(self):  # T-3778: the pipeline adds a column, not a contestant
+        rows, truth = _pool()
+        res = louhi.loo_models(self.p, rows=rows)  # no contestants given: the two baselines only
+        self.assertEqual({r["backend"] for r in res["rows"]}, {"majority", "bm25"})
+        self.assertNotIn("pipeline", {r["backend"] for r in res["rows"]})
+        for r in res["rows"]:
+            self.assertIn("abstain_rate", r)
+            if r["n"]:
+                self.assertAlmostEqual(r["abstain_rate"], round(1 - r["coverage"], 3), places=3, msg=r)
+        res = self.loo(rows, good=_model(truth))
+        top = [r for r in res["rows"] if r["backend"] == "good" and r["project"] == "pooled" and r["thr"] == 0.95]
+        self.assertTrue(top and all(r["abstain_rate"] == 1.0 for r in top), top)  # conf 0.9 abstains over 0.95
+
     def test_majority_share_is_the_held_out_projects_own_top_class_and_a_one_project_result_says_so(self):
         # T-3071: type is 50/50 here (k=2), tier all S (k=1): the baseline is never under 1/k, never impossible for a majority class
         rows, truth = _pool()
