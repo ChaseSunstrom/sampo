@@ -43,7 +43,7 @@ GROUPS = (("The loop", "plan, prove, decide, learn", ("planning", "judgment", "p
                                                               "lacks")),
           ("Where you see it", "every view, one state", ("panel", "code", "tools", "speed")),
           ("Library and looks", "what it knows and draws", ("cards", "playbooks", "shaders", "gallery")),
-          ("The record", "measured, then shipped", ("benchmarks", "releases")))
+          ("The record", "measured, then shipped", ("benchmarks", "native-bench", "releases")))
 
 
 def tokens_css():
@@ -879,6 +879,10 @@ def build(out):
     if os.path.isfile(bench_path):  # T-1222: the safety benchmark (site/bench_safety.py)
         with open(bench_path, encoding="utf-8") as f:
             stats.update(json.load(f))
+    native_path = os.path.join(HERE, "data", "native-bench.json")
+    if os.path.isfile(native_path):  # T-7529: the five-task Sampo vs plain Claude Code run, copied from the research output
+        with open(native_path, encoding="utf-8") as f:
+            stats["native_bench"] = json.load(f)
     sys.path.insert(0, os.path.join(ROOT, "plugin", "lib"))
     from sampo import louhi
     from sampo import core

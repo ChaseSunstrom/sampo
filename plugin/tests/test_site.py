@@ -622,3 +622,112 @@ class CurrentNames(unittest.TestCase):
             self.assertNotRegex(svg, r"\bGuard\b|\bfm oops\b|\bForeman\b", name)
             if name.startswith("guard"):
                 self.assertIn("sampo oops", svg, name)
+
+
+class NativeBenchPage(unittest.TestCase):
+    """T-7529: the 'Sampo vs plain Claude Code' page: every figure on it is read from site/data/native-bench.json."""
+
+    @classmethod
+    def setUpClass(cls):
+        sys.path.insert(0, SITE)
+        try:
+            import build
+            import pages
+        finally:
+            sys.path.pop(0)
+        cls.build, cls.pages = build, pages
+        with open(os.path.join(SITE, "data", "native-bench.json"), encoding="utf-8") as f:
+            cls.data = json.load(f)
+        cls.page = next(x for x in pages.PAGES if x["slug"] == "native-bench")
+
+    def render(self, data=None):
+        return self.build.render_page(self.page, {"native_bench": self.data if data is None else data}, self.pages.PAGES)
+
+    def rows(self, html, task):
+        """The task's table as {row label: [cells]}."""
+        m = re.search(rf'<table class="native-task" data-task="{task}">(.*?)</table>', html, re.S)
+        self.assertTrue(m, f"no table for {task}")
+        return {re.sub(r"<[^>]+>", "", th): [re.sub(r"<[^>]+>", "", td) for td in re.findall(r"<td>(.*?)</td>", row, re.S)]
+                for row, th in ((r, re.search(r"<th[^>]*>(.*?)</th>", r, re.S).group(1))
+                                for r in re.findall(r"<tr>(.*?)</tr>", m.group(1), re.S) if "<th" in r and "<td" in r)}
+
+    def test_every_task_figure_on_the_page_equals_the_data_file(self):
+        html = self.render()
+        self.assertEqual(len(self.data["cases"]), 5)
+        usd = lambda v: f"${v:.4f}"  # noqa: E731
+        for c in self.data["cases"]:
+            r = self.rows(html, c["task"])
+            s, n, t, j = c["sampo"], c["native"], c["landed_tests"], c["judge"]
+            self.assertEqual(r["Cost, USD"], [usd(s["usd"]), usd(n["usd"])], c["task"])
+            self.assertEqual(r["Sampo builder"][0], usd(s["builder_usd"]))
+            self.assertEqual(r["Sampo fixer"][0], usd(s["fixer_usd"]))
+            self.assertEqual(r["Sampo reviewer"][0], usd(s["reviewer_usd"]))
+            self.assertEqual(r["Active minutes"], [f"{s['active_min']:g}", f"{n['min']:g}"], c["task"])
+            self.assertEqual(r["Elapsed hours"][0], "not recorded" if s["elapsed_h"] is None else f"{s['elapsed_h']:g}")
+            self.assertEqual(r["Landed tests passed, fail-to-pass"][1], f"{t['f2p_green']} of {t['f2p_total']}")
+            self.assertEqual(r["Landed tests passed, pass-to-pass"][1], f"{t['p2p_green']} of {t['p2p_total']}")
+            self.assertEqual(r["Judge score, 0 to 10"], [f"{j['sampo_score']:g}", f"{j['native_score']:g}"], c["task"])
+            who = {"native": "Plain Claude Code", "sampo": "Sampo"}[j["winner"]]
+            seg = html[html.index(f'data-task="{c["task"]}"'):].split('data-task="')[1]  # up to the next task's table
+            self.assertIn(f"Winner: {who}.</strong> {self.build.esc(j['why'])}", seg, c["task"])
+
+    def test_landed_tests_passed_figures_match_data(self):
+        html = self.render()
+        r = self.rows(html, "T-6239")
+        self.assertEqual(r["Landed tests passed, fail-to-pass"][1], "8 of 10")
+        self.assertEqual(r["Landed tests passed, pass-to-pass"][1], "229 of 229")
+        for c in self.data["cases"]:
+            t, r = c["landed_tests"], self.rows(html, c["task"])
+            self.assertEqual(r["Landed tests passed, fail-to-pass"][1], f"{t['f2p_green']} of {t['f2p_total']}")
+            self.assertEqual(r["Landed tests passed, pass-to-pass"][1], f"{t['p2p_green']} of {t['p2p_total']}")
+
+    def test_totals_ratio_and_judge_wins_come_from_the_file(self):
+        html = self.render()
+        t = self.data["totals"]
+        for want in (f"${t['sampo_usd']:.4f}", f"${t['native_usd']:.4f}", f"{t['ratio']:g}",
+                     f"{t['sampo_score_mean']:.1f}", f"{t['native_score_mean']:.1f}",
+                     f"{t['judge_wins']['native']} of {len(self.data['cases'])}"):
+            self.assertIn(want, html)
+
+    def test_page_says_plain_claude_code_won_and_shows_method_and_caveats(self):
+        html = self.render()
+        self.assertGreater(self.data["totals"]["judge_wins"]["native"], self.data["totals"]["judge_wins"]["sampo"])
+        self.assertIn("plain Claude Code won on quality", html)
+        self.assertIn("4 of 5", html)
+        self.assertIn("8.0", html)
+        self.assertIn("5.8", html)
+        self.assertIn(self.build.esc(self.data["method"]), html)
+        for caveat in self.data["caveats"]:
+            self.assertIn(self.build.esc(caveat), html)
+        flipped = json.loads(json.dumps(self.data))
+        flipped["totals"]["judge_wins"] = {"native": 1, "sampo": 4}
+        self.assertNotIn("plain Claude Code won on quality", self.render(flipped))  # the sentence follows the data
+
+    def test_a_changed_figure_in_the_data_changes_the_page(self):
+        html = self.render()
+        for path in (("cases", 0, "sampo", "usd"), ("cases", 1, "sampo", "builder_usd"), ("cases", 2, "native", "min"),
+                     ("cases", 3, "landed_tests", "f2p_green"), ("cases", 4, "judge", "sampo_score"),
+                     ("totals", "ratio")):
+            d = json.loads(json.dumps(self.data))
+            node = d
+            for k in path[:-1]:
+                node = node[k]
+            node[path[-1]] = node[path[-1]] + 1.25
+            self.assertNotEqual(self.render(d), html, path)
+
+    def test_no_user_host_or_path_strings_and_models_by_family_and_size(self):
+        html = self.render()
+        body = html[html.index("<h1"):html.index('<p class="next">')]  # the page's own text, not the shell's links
+        self.assertIn("Winner:", body)
+        for bad in ("/home", "~/", "/Users", "http://", "https://", "claude-opus", "claude-haiku", "claude-sonnet"):
+            self.assertNotIn(bad, body, bad)
+        for c in self.data["cases"]:
+            for arm in ("sampo", "native"):
+                for name in c[arm]["models"]:
+                    self.assertRegex(name, r"^(Haiku|Sonnet|Opus) \d+(\.\d+)?$")
+                    self.assertIn(name, html)
+
+    def test_page_sits_in_the_record_group_and_the_missing_file_says_so(self):
+        group = next(g for g in self.build.GROUPS if g[0] == "The record")
+        self.assertIn("native-bench", group[2])
+        self.assertIn("not been loaded", self.build.render_page(self.page, {}, self.pages.PAGES))

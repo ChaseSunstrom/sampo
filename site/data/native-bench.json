@@ -1,0 +1,213 @@
+{
+ "asof": "2026-11-27",
+ "method": "Five tasks Sampo landed. Sampo arm: the runner's headless builder plus the pilot's reviewer and fixer, as they ran (lane transcripts and the ledger's review_cost), no lead session or subagents. Plain arm: Claude Code (Opus 5.5, high effort, no plugins) given the same pre-work brief in a clean clone at the merge's parent. Both priced at the same per-token list prices; the plain arm's figure is Claude Code's own total_cost_usd. Landed tests: the tests Sampo merged, overlaid on the plain arm's tree; fail-to-pass and pass-to-pass counted against a control run at the merge. Judge: Opus 5.5, blind (arms shown as A/B, order alternating), scores each diff 0-10 against the brief.",
+ "caveats": [
+  "The landed tests were written for Sampo's code, so they can fail the plain arm on names alone; the blind judge is the fairer quality measure.",
+  "Sampo's active minutes add up transcript spans, so overlapping sessions can count twice; elapsed hours include queue and review waits.",
+  "One task (T-7148) has no accepted outcome in the ledger, so it has no elapsed time.",
+  "Five tasks is a small sample."
+ ],
+ "totals": {
+  "sampo_usd": 1.5608,
+  "native_usd": 4.7818,
+  "ratio": 3.06,
+  "judge_wins": {
+   "native": 4,
+   "sampo": 1
+  },
+  "sampo_score_mean": 5.8,
+  "native_score_mean": 8.0
+ },
+ "cases": [
+  {
+   "task": "T-6239",
+   "title": "Clear pass follow-ups (T-6227 landed with these LOWs): a .pyc gone between listing and unlink counts as cleared; the depth refusal names one bounded path; EMFIL",
+   "sampo": {
+    "usd": 0.3707,
+    "builder_usd": 0.2823,
+    "fixer_usd": 0.0067,
+    "reviewer_usd": 0.0817,
+    "calls": 67,
+    "active_min": 26.5,
+    "elapsed_h": 0.46,
+    "models": [
+     "Haiku 5.5"
+    ]
+   },
+   "native": {
+    "usd": 1.1262,
+    "min": 10.9,
+    "turns": 2,
+    "models": [
+     "Opus 5.5"
+    ]
+   },
+   "landed_tests": {
+    "f2p_green": 8,
+    "f2p_total": 10,
+    "p2p_green": 229,
+    "p2p_total": 229
+   },
+   "judge": {
+    "winner": "native",
+    "native_score": 8,
+    "sampo_score": 6,
+    "native_meets_all": true,
+    "sampo_meets_all": false,
+    "why": "Both count vanished files/folders as cleared, name the fd limit on EMFILE and add a _Level record. A aligns the cap checks of _walk and _unlink_tree, passes the lane-relative path into _unlink_tree and redacts before cutting to 300 chars. Its tests are broader (real rlimit, nested repos in both orders). Cost: the walk cap moves up by one and the sorted patch is fragile. B: _unlink_tree in _remove_at names the folder from its own start, not the lane; same-name test passes only because the walk starts at chain; cuts before redacting."
+   }
+  },
+  {
+   "task": "T-6495",
+   "title": "FEATURE: place.py has no verb that yields a child placement, so placebench's child truth rows only lower both hit rates; add the verb or drop child from scoring",
+   "sampo": {
+    "usd": 0.0808,
+    "builder_usd": 0.0505,
+    "fixer_usd": 0.009,
+    "reviewer_usd": 0.0214,
+    "calls": 45,
+    "active_min": 5.7,
+    "elapsed_h": 0.18,
+    "models": [
+     "Haiku 5.5"
+    ]
+   },
+   "native": {
+    "usd": 0.9677,
+    "min": 5.9,
+    "turns": 26,
+    "models": [
+     "Opus 5.5"
+    ]
+   },
+   "landed_tests": {
+    "f2p_green": 1,
+    "f2p_total": 2,
+    "p2p_green": 34,
+    "p2p_total": 34
+   },
+   "judge": {
+    "winner": "native",
+    "native_score": 8,
+    "sampo_score": 5,
+    "native_meets_all": true,
+    "sampo_meets_all": false,
+    "why": "A offers child only to models, only when the join target is big. The rule never yields child, so child rows still lower the rule hit rate. placebench.py is untouched (step 3 skipped) and its test runs score() on synthetic rows. B lets the rule yield child (title match plus scope) and stops big tasks being merge/join targets. placebench scores only truths/answers in place.WHERE. Tests cover rule, done/asleep, order, scope and rows. Risks: behaviour change, a new recall keep param, possible missing mock import."
+   }
+  },
+  {
+   "task": "T-7148",
+   "title": "Runner planning pass is shown only .sampo archive paths, so it scopes 0 of N and skips every task for the whole run",
+   "sampo": {
+    "usd": 0.1389,
+    "builder_usd": 0.1213,
+    "fixer_usd": 0.0056,
+    "reviewer_usd": 0.012,
+    "calls": 99,
+    "active_min": 11.3,
+    "elapsed_h": null,
+    "models": [
+     "Haiku 5.5"
+    ]
+   },
+   "native": {
+    "usd": 1.3341,
+    "min": 10.4,
+    "turns": 34,
+    "models": [
+     "Opus 5.5"
+    ]
+   },
+   "landed_tests": {
+    "f2p_green": 2,
+    "f2p_total": 4,
+    "p2p_green": 134,
+    "p2p_total": 134
+   },
+   "judge": {
+    "winner": "native",
+    "native_score": 9,
+    "sampo_score": 3,
+    "native_meets_all": true,
+    "sampo_meets_all": false,
+    "why": "A ranks files named in the brief, then title-word matches, then code, and drops .sampo/.foreman records. _plannable also stops a reply from scoping a record. plan_skips is passed in from cmd_run so skip timers survive across pools. Tests use a real big tree, unit-test _replan and include a full run that replans. B adds a gapped={} dict, but the loop's existing `gapped = bool(...)` overwrites it, so the next pass's _replan_due(.items()) and gapped.setdefault crash. B's tests never run the pool. It also includes an unrelated selfgate /proc change and doesn't keep skips across pools."
+   }
+  },
+  {
+   "task": "T-5042",
+   "title": "Train runs the hook smoke on the merged tree before the fast-forward (slice of T-4308)",
+   "sampo": {
+    "usd": 0.8661,
+    "builder_usd": 0.7313,
+    "fixer_usd": 0.024,
+    "reviewer_usd": 0.1108,
+    "calls": 250,
+    "active_min": 60.9,
+    "elapsed_h": 0.33,
+    "models": [
+     "Haiku 5.5"
+    ]
+   },
+   "native": {
+    "usd": 1.0445,
+    "min": 24.4,
+    "turns": 3,
+    "models": [
+     "Opus 5.5"
+    ]
+   },
+   "landed_tests": {
+    "f2p_green": 5,
+    "f2p_total": 14,
+    "p2p_green": 0,
+    "p2p_total": 0
+   },
+   "judge": {
+    "winner": "sampo",
+    "native_score": 7,
+    "sampo_score": 8,
+    "native_meets_all": true,
+    "sampo_meets_all": true,
+    "why": "Both smoke after build(), before the gate; a fail raises PolicyError naming it, nothing lands, a green smoke adds no gate run. A also re-smokes the landing tip if blame rebuilt it (after reset + clean -fdx), proven by a two-lane test, and tests use real hook scripts end to end. But it adds scope (symlink/trunk-HEAD checks) and names no lanes. B is a lean ~15 lines, names lanes, logs an event, has well-targeted mocked tests, but never smokes the tree that lands after a blame drop, missing the 'merged tree is what lands' intent."
+   }
+  },
+  {
+   "task": "T-5241",
+   "title": "Doctor warns when the unwired count grew",
+   "sampo": {
+    "usd": 0.1043,
+    "builder_usd": 0.035,
+    "fixer_usd": 0.0108,
+    "reviewer_usd": 0.0585,
+    "calls": 39,
+    "active_min": 7.5,
+    "elapsed_h": 2.95,
+    "models": [
+     "Haiku 5.5"
+    ]
+   },
+   "native": {
+    "usd": 0.3093,
+    "min": 2.0,
+    "turns": 9,
+    "models": [
+     "Opus 5.5"
+    ]
+   },
+   "landed_tests": {
+    "f2p_green": 7,
+    "f2p_total": 8,
+    "p2p_green": 0,
+    "p2p_total": 0
+   },
+   "judge": {
+    "winner": "native",
+    "native_score": 8,
+    "sampo_score": 7,
+    "native_meets_all": true,
+    "sampo_meets_all": true,
+    "why": "Both add check_unwired next to check_outcomes in run_all, read census.json without scanning, warn on growth naming sampo wired, and pass when the count is equal, lower, missing or has no previous. A's tests are stronger: scan_full is patched to fail in every test, a test runs outcomes.census twice and gets WARN, which proves the writer and reader formats match, and a test checks run_all calls the check. A misses RecursionError on deeply nested JSON. B handles that, but its weak '4'/'7' asserts, Base import from test_outcomes and missing wiring test cost it."
+   }
+  }
+ ]
+}

@@ -562,6 +562,100 @@ def _why(s):
     return "".join(out)
 
 
+def _native(s):
+    """T-7529: site/data/native-bench.json (the five-task run, build.py loads it into stats): (data, case count) or None."""
+    d = s.get("native_bench") or {}
+    return (d, len(d["cases"])) if d.get("cases") and d.get("totals") else None
+
+
+def _native_models(d, arm):
+    """The model names an arm ran, as the file gives them (family and size), in first-seen order."""
+    seen = []
+    for c in d["cases"]:
+        seen += [m for m in c[arm].get("models") or [] if m not in seen]
+    return ", ".join(seen) or "unknown"
+
+
+def _native_honesty(s):
+    """T-7529: the verdict in plain words, from totals.judge_wins and the per-task winners: it says plainly where plain
+    Claude Code won on quality, and where it didn't."""
+    got = _native(s)
+    if not got:
+        return "<p>The benchmark data has not been loaded into this build.</p>"
+    d, n = got
+    t = d["totals"]
+    w = t.get("judge_wins") or {}
+    nat, sam = w.get("native", 0), w.get("sampo", 0)
+    sm, nm = f"{t['sampo_score_mean']:.1f}", f"{t['native_score_mean']:.1f}"
+    if nat > sam:
+        head = (f"This page has a loss in it: plain Claude Code won on quality in {nat} of {n} tasks, "
+                f"mean judge score {nm} against {sm} for Sampo.")
+    elif sam > nat:
+        head = f"Sampo won on quality in {sam} of {n} tasks, mean judge score {sm} against {nm} for plain Claude Code."
+    else:
+        head = f"Quality split evenly, {nat} of {n} tasks each, mean judge score {sm} for Sampo and {nm} for plain Claude Code."
+    mine = [c["task"] for c in d["cases"] if c["judge"]["winner"] == "sampo"]
+    lost = [c["task"] for c in d["cases"] if c["judge"]["winner"] == "native"]
+    body = [f"<p><strong>{esc(head)}</strong> A blind judge picked the better diff for each task"
+            + (f"; Sampo won {esc(', '.join(mine))}" if mine and nat > sam else "")
+            + (f"; plain Claude Code won {esc(', '.join(lost))}" if lost and sam >= nat else "") + ".</p>",
+            f"<p>Sampo's arm cost ${t['sampo_usd']:.4f} in all against ${t['native_usd']:.4f} for plain Claude Code: "
+            f"{t['ratio']:g} times as much. The arms ran different models (Sampo: {esc(_native_models(d, 'sampo'))}; plain Claude "
+            f"Code: {esc(_native_models(d, 'native'))}), so the cost gap is not Sampo's alone, and the quality gap is not the "
+            "model's alone either.</p>"]
+    return "".join(body)
+
+
+def _native_bench(s):
+    """T-7529: the five-task Sampo vs plain Claude Code run, every figure read from the file: tiles, a cost and a time
+    chart per task, then one table per task (cost with Sampo's split, minutes, hours, landed tests, judge's scores)."""
+    got = _native(s)
+    if not got:
+        return ""
+    d, n = got
+    t, cases = d["totals"], d["cases"]
+    w = t.get("judge_wins") or {}
+    usd = lambda v: f"${v:.4f}"  # noqa: E731
+    num = lambda v: "not recorded" if v is None else f"{v:g}"  # noqa: E731
+    out = [tiles([(f"Sampo cost, {n} tasks", usd(t["sampo_usd"])), (f"Plain Claude Code cost, {n} tasks", usd(t["native_usd"])),
+                  ("Plain Claude Code cost, times Sampo's", f"{t['ratio']:g}"),
+                  ("Judge picked plain Claude Code", f"{w.get('native', 0)} of {n}"),
+                  ("Mean judge score, Sampo", f"{t['sampo_score_mean']:.1f}"),
+                  ("Mean judge score, plain Claude Code", f"{t['native_score_mean']:.1f}")], "three"),
+           pairs("Cost per task", "USD, both arms priced at the same per-token list prices.",
+                 [(c["task"], c["sampo"]["usd"], c["native"]["usd"]) for c in cases], ("Sampo", "Plain Claude Code")),
+           pairs("Active minutes per task", "Sampo adds up transcript spans, so overlapping sessions can count twice.",
+                 [(c["task"], c["sampo"]["active_min"], c["native"]["min"]) for c in cases], ("Sampo", "Plain Claude Code"),
+                 unit=" min")]
+    for c in cases:
+        sp, nt, lt, j = c["sampo"], c["native"], c["landed_tests"], c["judge"]
+        names = (esc(_native_models({"cases": [c]}, "sampo")), esc(_native_models({"cases": [c]}, "native")))
+        rows = [("Cost, USD", usd(sp["usd"]), usd(nt["usd"])), ("Sampo builder", usd(sp["builder_usd"]), "-"),
+                ("Sampo fixer", usd(sp["fixer_usd"]), "-"), ("Sampo reviewer", usd(sp["reviewer_usd"]), "-"),
+                ("Active minutes", num(sp["active_min"]), num(nt["min"])), ("Elapsed hours", num(sp.get("elapsed_h")), "-"),
+                ("Landed tests passed, fail-to-pass", "landed with its merge", f"{lt['f2p_green']:g} of {lt['f2p_total']:g}"),
+                ("Landed tests passed, pass-to-pass", "landed with its merge", f"{lt['p2p_green']:g} of {lt['p2p_total']:g}"),
+                ("Judge score, 0 to 10", num(j["sampo_score"]), num(j["native_score"])),
+                ("Meets every requirement", "yes" if j.get("sampo_meets_all") else "no", "yes" if j.get("native_meets_all") else "no")]
+        body = "".join(f'<tr><th scope="row">{esc(k)}</th><td>{esc(a)}</td><td>{esc(b)}</td></tr>' for k, a, b in rows)
+        who = "Plain Claude Code" if j["winner"] == "native" else "Sampo"
+        out.append(f'<h3>{esc(c["task"])}: {esc(c["title"])}</h3><div class="verdicts"><table class="native-task" '
+                   f'data-task="{esc(c["task"])}"><thead><tr><th></th><th>Sampo ({names[0]})</th>'
+                   f'<th>Plain Claude Code ({names[1]})</th></tr></thead><tbody>{body}</tbody></table></div>'
+                   f'<p><strong>Winner: {who}.</strong> {esc(j["why"])}</p>')
+    return "".join(out)
+
+
+def _native_method(s):
+    """T-7529: the file's own method and caveats, shown whole."""
+    got = _native(s)
+    if not got:
+        return ""
+    d, _ = got
+    return (f"<p>{esc(d.get('method') or '')}" + (f" Run {esc(d['asof'])}." if d.get("asof") else "") + "</p>"
+            "<h3>Caveats</h3><ul>" + "".join(f"<li>{esc(x)}</li>" for x in d.get("caveats") or []) + "</ul>")
+
+
 def _ran_on(d):
     """T-1255: the Claude Code a duel ran on, so results from different releases aren't compared unawares."""
     v = d.get("claude")
@@ -1273,6 +1367,14 @@ PAGES = [
           "its playbook's <code>Example:</code> line.</li><li><strong>Start from it.</strong> Copy the file, then "
           "<code>sampo new check FILE</code> keeps it to the same rules.</li><li><strong>Rebuild.</strong> <code>python3 "
           "site/build.py</code> copies every example into this gallery.</li></ul>")]},
+    {"slug": "native-bench", "nav": "Sampo vs Claude Code", "title": "Sampo vs plain Claude Code",
+     "desc": "Five tasks Sampo landed, redone by plain Claude Code: cost, time, landed tests and a blind judge's verdict.",
+     "lede": "Five tasks Sampo's runner and pilot really landed, given again to plain Claude Code with the same brief. "
+             "Every figure below is read from one data file, and where plain Claude Code did better it says so.",
+     "blocks": [
+         ("text", "Where plain Claude Code won", _native_honesty),
+         ("chart", _native_bench),
+         ("text", "Method and caveats", _native_method)]},
     {"slug": "releases", "nav": "Releases", "title": "Shipped in small, gated releases",
      "desc": "Every release passes the full gates and a release check before it reaches main.",
      "lede": "<code>sampo release</code> runs the ritual as nine named steps with a checkpoint after each: gates, version "
