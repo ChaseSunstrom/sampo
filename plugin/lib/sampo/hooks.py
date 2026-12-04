@@ -5789,12 +5789,37 @@ def _pre_tool_use(raw):
             print(told, file=sys.stderr)
             return 2
     try:
-        _record_asks(pl, p, guard)
-        decision = _ask_prompt(pl, p, guard) or (_taint_check(pl, p) if tool == "Bash" else None) or _gate_pipe_deny(pl) or _builder_check_deny(pl, guard) or _wait_loop(pl) or _rm_var(pl) or _self_match(pl) or _stdin_hang(pl) or _state_env_ask(pl, guard, p)
-        decision = _ward_tighten(pl, p, decision)  # T-2981: after every rule, and only an allow can become an ask
+        _record_asks(pl, p, guard)  # only records: its failure leaves the rules to run (a cosmetic loss, not a hole)
     except Exception:
         log_error("PreToolUse", _tb())
-        decision = None
+    # T-10168: first match wins, in this order; each rule in its own try, and one that raises fails closed (a deny naming
+    # it), as the rest of this chain's checks do. Only guarded tools (Bash, PowerShell, the file tools) get here: Read,
+    # Grep and Glob returned above, so a broken rule never locks the session out of reading the code and hooks.log
+    rules = (("ask_prompt", lambda: _ask_prompt(pl, p, guard)),
+             ("taint_check", lambda: _taint_check(pl, p) if tool == "Bash" else None),
+             ("gate_pipe_deny", lambda: _gate_pipe_deny(pl)), ("builder_check_deny", lambda: _builder_check_deny(pl, guard)),
+             ("wait_loop", lambda: _wait_loop(pl)), ("rm_var", lambda: _rm_var(pl)),
+             ("self_match", lambda: _self_match(pl)), ("stdin_hang", lambda: _stdin_hang(pl)),
+             ("state_env_ask", lambda: _state_env_ask(pl, guard, p)))
+    decision = None
+    for rule_name, rule in rules:
+        try:
+            decision = rule()
+        except Exception as e:
+            log_error("PreToolUse", f"guard rule {rule_name} raised:\n" + _tb())
+            try:  # the refusal must come out even if the state folder can't be named
+                where = os.path.join(c.state_dir(), "logs", "hooks.log")
+            except Exception:
+                where = "hooks.log"
+            decision = ("deny", f"Sampo: the guard rule {rule_name} failed ({type(e).__name__}), so this call is refused "
+                                f"rather than let through unchecked. The traceback is in {where} (sampo doctor shows it); "
+                                "the rule needs fixing before this call can run. Reading files still works.")
+        if decision:
+            break
+    try:
+        decision = _ward_tighten(pl, p, decision)  # T-2981: after every rule, and only an allow can become an ask
+    except Exception:  # it can only tighten, so its failure keeps the rules' own decision (a deny stays a deny)
+        log_error("PreToolUse", _tb())
     _TIMING["guard"] = time.monotonic()  # the guard has decided (before the snapshot note and the builders)
     mark("asks")
     if decision:  # fm ask: Claude Code's own permission prompt carries the request to the user
