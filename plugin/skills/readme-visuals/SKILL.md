@@ -14,4 +14,5 @@ The full procedure, with every flag and the diagram spec, is in `references/proc
 3. **Draw how it works**: a spec, then `sampo readme diagram docs/assets/diagrams/architecture.json` for a dark and a light SVG, laid out by rank. Groups are the layers, nodes the real files and services. A chart of measured numbers follows `../playbooks/references/ui/data-viz.md`; mechanism panels follow `../board-panels/SKILL.md`.
 4. **Ship each figure dark and light** in a `<picture>`, with alt text that says what the figure shows, never "screenshot".
 5. **Check it all**: `sampo readme check` holds every image to its file, alt text, dark/light pair and size budget, and the prose to no wall of text. For the page's look: `../playbooks/references/ui/visual-qa.md`.
-6. **Say it in the close**: `sampo task finish ID --docs "README: <the figures added>"`.
+6. **Look at every figure** before the close: load: Skill sampo:show-it (open each shot, both themes, put the proof in the evidence).
+7. **Say it in the close**: `sampo task finish ID --docs "README: <the figures added>"`.

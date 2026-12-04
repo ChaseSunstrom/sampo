@@ -7563,15 +7563,16 @@ _UI = lazy(r"(?i)(?<![\w-])(?<!fm )(?<!sampo )(ui|ux)(?![\w-]| tests?\b| --)|\b(
                  r"three\.?js|r3f)\b|(?<!fm )(?<!sampo )\bmotion\b")  # T-1700: animation, motion and 3D reach the ui-design skill
 
 
-_WORD_RX = {}  # T-3703: routing.json's readme_words (T-3733: panel_words) as one pattern each, built on first use
+_WORD_RX = {}  # T-3703: routing.json's readme_words (T-3733: panel_words, T-4913: show_words) as one pattern each, built on first use
 
 
-def _words_rx(key):
-    if key not in _WORD_RX:
+def _words_rx(key, plural=True):
+    if (key, plural) not in _WORD_RX:
         words = [w for w in routing().get(key) or [] if w.strip()]
-        _WORD_RX[key] = (re.compile(r"(?i)(?<![\w-])(?:" + "|".join(map(re.escape, words)) + r")s?(?![\w-])")
-                         if words else None)  # s?: a plural fires too ("dashboards", "diagrams")
-    return _WORD_RX[key]
+        _WORD_RX[(key, plural)] = (re.compile(r"(?i)(?<![\w-])(?:" + "|".join(map(re.escape, words)) + r")"
+                                              + (r"s?" if plural else "") + r"(?![\w-])")  # s?: a plural fires too
+                                   if words else None)  # ("dashboards", "diagrams"); not for "show it" in "show its owner"
+    return _WORD_RX[(key, plural)]
 
 
 # T-3733: a change to a diagram or dashboard that exists, or a bug in one, is not a request to draw a new one
@@ -7581,11 +7582,13 @@ _PANEL_NOT = lazy(r"(?i)\b(fix|bug|broken|crash\w*|rename|delete|remove|refactor
 def ui_request(text):
     """T-1697: "design" for a request for a new look, "ui" for a smaller change to a screen, else "" (SKILL_FOR keys).
     T-3703: "readme" first, for a README or docs page (routing.json's readme_words): its figures.
+    T-4913: last, "show", for a request to see the change (show_words): the show-it skill. A design, ui or panels
+    request that also says "show it" keeps its class (its skill note and art route); its close still gets show-it."
     T-3733: "panels" after a new look and before a small screen change, for a diagram or dashboard to draw
     (panel_words): the board-panels skill plans it from the repo."""
-    t, rx, px = text or "", _words_rx("readme_words"), _words_rx("panel_words")
-    return ("readme" if rx and rx.search(t) else "design" if _DESIGN.search(t) else
-            "ui" if _UI.search(t) else "panels" if px and px.search(t) and not _PANEL_NOT.search(t) else "")
+    t, rx, show, px = text or "", _words_rx("readme_words"), _words_rx("show_words", plural=False), _words_rx("panel_words")
+    return ("readme" if rx and rx.search(t) else "design" if _DESIGN.search(t) else "ui" if _UI.search(t)
+            else "panels" if px and px.search(t) and not _PANEL_NOT.search(t) else "show" if show and show.search(t) else "")
 
 
 def is_broad(text):
@@ -7762,7 +7765,9 @@ SKILL_FOR = {
     "ui": "load: Skill sampo:ui-design, or for a small change sampo playbooks show ui/INDEX",
     "readme": "load: Skill sampo:readme-visuals (screenshots and diagrams, dark and light: sampo readme plan)",  # T-3703
     "panels": "load: Skill sampo:board-panels (a diagram or dashboard from the repo's real parts: sampo panels plan)",  # T-3733
+    "show": "load: Skill sampo:show-it (run the real surface, capture it, check it, put the proof in the close)",  # T-4913
 }
+SHOW_AT_CLOSE = "before the close: load: Skill sampo:show-it"  # T-4913: a UI task's verifying hint ends with it
 
 
 # T-3855: the category skills, loaded by Sampo itself rather than picked from Claude Code's listing: on the prompt's
@@ -7812,7 +7817,10 @@ def skill_for(b, st):
         return THINK_FOR["coverage"]
     if st == "executing" and step_fails(b) >= 2:
         return THINK_FOR["problem-solving"]
-    return SKILL_FOR.get(b.type if st == "executing" else st, "")
+    hint = SKILL_FOR.get(b.type if st == "executing" else st, "")
+    if st == "verifying" and hint and ui_request(getattr(b, "title", "")):  # any class: each is a surface
+        return f"{hint}; {SHOW_AT_CLOSE}"  # T-4913: the change is built; a screen's close needs its proof
+    return hint
 
 
 def needs_approval(b, autonomy="standard"):
@@ -9177,7 +9185,7 @@ def routing_problem(r):
             return f"{key} must map stage names to lists of strings"
     if any(not re.fullmatch(r"[\w:.-]+", x) for k in ("builtin_skills", "lens_builtin") for x in sum((r.get(k) or {}).values(), [])):
         return "builtin_skills must be plain skill names"
-    for key in ("ui_words", "readme_words", "panel_words"):
+    for key in ("ui_words", "readme_words", "panel_words", "show_words"):  # T-4913: show_words
         if not strs(r.get(key, [])):
             return f"{key} must be a list of strings"
     groups = r.get("review_groups", [])

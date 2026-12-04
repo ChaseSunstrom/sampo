@@ -156,6 +156,17 @@
     "board panel",
     "panels"
   ],
+  "show_words": [
+    "show it",
+    "show me the result",
+    "show me the change",
+    "screenshot the",
+    "screenshot it",
+    "take a screenshot",
+    "like a designer",
+    "visual check",
+    "visual qa"
+  ],
   "builtin_skills": {
     "SECURITY": [
       "security-review"

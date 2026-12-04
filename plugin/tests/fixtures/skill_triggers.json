@@ -134,5 +134,10 @@
     "Rename the sampo command to a new name and keep the old one working",
     "We are renaming the env var, migrate the data with backups",
     "Rename this module and its folder without breaking users"
+  ],
+  "show-it": [
+    "The change is about to close: screenshot the page and check the output before it does",
+    "Before this change closes, show it: shoot the pane and check it, then attach the proof",
+    "A change the user sees is done: screenshot the output and check the page before the close"
   ]
 }

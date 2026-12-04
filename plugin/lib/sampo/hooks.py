@@ -3845,7 +3845,7 @@ def user_prompt_submit(pl):
     # doesn't fit waits rather than cutting the Next line. A UI request's note first: it isn't asked for again.
     room = lambda extra: len("Sampo: " + ". ".join(parts) + ".") + extra <= PROMPT_BUDGET
     ui = c.ui_request(text)
-    ui_note = f"{ {'design': 'Design', 'readme': 'README', 'panels': 'Panels'}.get(ui, 'UI')} request: {c.SKILL_FOR[ui]}" if ui else ""
+    ui_note = f"{ {'design': 'Design', 'readme': 'README', 'panels': 'Panels', 'show': 'Show-it'}.get(ui, 'UI')} request: {c.SKILL_FOR[ui]}" if ui else ""
     if ui_note and room(len(ui_note) + 2) and _skill_once(sid, c.SKILL_FOR[ui]):
         parts.append(ui_note)
     # T-3855: the category skills, on the prompt's words; T-8344: a pasted log's build words alone make a build request

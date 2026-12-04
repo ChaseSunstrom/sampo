@@ -60,7 +60,7 @@ The plugin itself: CLI, hooks, rules, skills, agents, tests.
 - `plugin/rules/sampo.md` always-on operating rules (protected; reached from… [→ files-1](docs/map/files-1.md)
 - `plugin/rules/foreman.md` symlink to `sampo.md`, kept so the user's… [→ files-1](docs/map/files-1.md)
 - `plugin/output-styles/foreman.md` the Sampo reply format (task/stage header… [→ files-1](docs/map/files-1.md)
-- `plugin/skills/` intake, train-triage, safe-rename (a renamed name keeps working)… [→ files-1](docs/map/files-1.md)
+- `plugin/skills/` intake, train-triage, safe-rename (a renamed name keeps working), show-it (drive and capture a change before closing it)… [→ files-1](docs/map/files-1.md)
 - `plugin/agents/` (T-0768: `effort`, `maxTurns`, and `omitClaudeMd` on the… [→ files-1](docs/map/files-1.md)
 - `plugin/commands/build.md` `/sampo:build` (the bootstrap) [→ files-1](docs/map/files-1.md)
 - `plugin/commands/backlog.md` `/sampo:backlog` (T-1664: `sampo inbox first`… [→ files-1](docs/map/files-1.md)

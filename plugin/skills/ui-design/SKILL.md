@@ -14,5 +14,5 @@ Work inside a focused task (each step edits files). Per step, read only the play
 3. Build: `sampo new web DIR` (a page) or `sampo new scene DIR` (a 3D scene), then `sampo new check PATH`. Playbooks: `../playbooks/references/ui/composition.md`, `interaction.md`.
 4. Motion: `../playbooks/references/ui/motion.md`; write `motion.toml`, then `sampo motion check` and `sampo motion compile`.
 5. 3D: `../playbooks/references/ui/scene-3d.md`; describe the scene as data in `scene.json`, then `sampo scene compile`.
-6. Check: `sampo design lint SRC`, `sampo design check`, `sampo critique URL`, `sampo smoke`, `sampo img diff A.png B.png`; Read the PNGs and look. Playbook: `../playbooks/references/ui/visual-qa.md`.
+6. Check: `sampo design lint SRC`, `sampo design check`, `sampo critique URL`, `sampo smoke`, `sampo img diff A.png B.png`; Read the PNGs and look. Playbook: `../playbooks/references/ui/visual-qa.md`. Before the close, load: Skill sampo:show-it (the proof in the close).
 7. Taste: `sampo looks keep LOOK` or `sampo looks revert LOOK`, so the next ranking learns it.

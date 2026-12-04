@@ -16,7 +16,7 @@ from test_hooks import HookCase  # T-6310: LeadContextBudget runs the real PostT
 SKILLS = ["intake", "next", "resume", "status", "capture", "tidy", "doctor", "reflect", "improve", "playbooks", "brainstorm",
           "directions", "design-extract", "ui-design", "genesis", "initiative", "readme-visuals",
           "skill-writing", "problem-solving", "coverage", "board-panels",
-          "train-triage", "hand-close", "safe-rename"]  # T-3855: the category skills, loaded by prompt words, plan stage, failures; T-3733: board-panels; T-3857: the three by-hand procedures
+          "train-triage", "hand-close", "safe-rename", "show-it"]  # T-3855: the category skills, loaded by prompt words, plan stage, failures; T-3733: board-panels; T-3857: the three by-hand procedures; T-4913: show-it, the close of a change the user sees
 CATEGORY_SKILLS = ("skill-writing", "problem-solving", "coverage")
 # everything else Claude may start itself when the user asks in plain words; design-extract: the 2,000-character
 # listing has no room for it, so Claude reaches its verbs through the directions skill and the UI playbooks (T-1507)
