@@ -1805,9 +1805,10 @@ def classify_write(path, ctx, real=True):
                      or _trusted_tree(p, main)):  # T-6189: scratch, but a tree Sampo's code runs later
             cats.append("confine")
         root = getattr(ctx, "unbriefed", None)  # strictly inside: a checkout-wide git write (merge, pull) is no edit
-        if root and _strictly_under(p, root) and "state-direct" not in cats and not any(  # a scratch dir holding the
+        # T-3636: a lane's files need the lane's own task too, so the lanes folder counts as the unbriefed root as well
+        if root and (_strictly_under(p, root) or _strictly_under(p, root + ".lanes")) and "state-direct" not in cats and not any(  # a scratch dir holding the
                 _under(p, d) for d in [*ctx.scratch, os.path.join(ctx.home, ".claude", "projects")]  # project (/tmp)
-                if not _under(root, d)) and not _in_briefed_lane(p, ctx):  # T-4340: this variant, as it is
+                if not _under(root, d)) and not _in_briefed_lane(p, ctx) and not _in_tool_folder(p, root):  # T-4340
             cats.append("brief")
     return list(dict.fromkeys(cats))  # a/link/../x: the caller judges where it really goes too (_walk, _judge: T-4667)
 
@@ -1846,6 +1847,24 @@ def _trusted_tree(p, main):
         lanes = (main + ".lanes", os.path.realpath(main) + ".lanes")
         if any(_under(p, d) or _under(os.path.realpath(p), d) for d in lanes):
             return True
+    return False
+
+
+_TOOL_FOLDERS = frozenset({".venv", "venv", "node_modules", "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache",
+                           ".tox"})  # T-3872: gitignored build and tool folders, never project edits
+
+
+def _in_tool_folder(p, root):
+    """T-3872: whether path p lies inside a build or tool folder (.venv, node_modules, caches) under a lane of its checkout:
+    a lane's own .venv needs no brief (the folder is gitignored, not project source). T-6675: the exemption is for a lane.
+    A lane session's root is the lane's own worktree (<main>.lanes/<id>), so its tool folders count; the main checkout's
+    own tool folders get none (the brief rule holds there), and only <main>.lanes/<id>/… is matched from main."""
+    if not root:
+        return False
+    if os.path.basename(os.path.dirname(root.rstrip("/"))).endswith(".lanes") and _strictly_under(p, root):
+        return any(x in _TOOL_FOLDERS for x in p[len(root) + 1:].split("/")[:-1])  # root is a lane's worktree
+    if _strictly_under(p, root + ".lanes"):  # <lanes>/<id>/…: the first part is the lane's id, not a folder of it
+        return any(x in _TOOL_FOLDERS for x in p[len(root) + len(".lanes") + 1:].split("/")[1:-1])
     return False
 
 
@@ -3318,6 +3337,10 @@ class _Quoted(str):
     separator. _split reads it as a word; it still equals its text (find -exec … ';' ends at it)."""
 
 
+class _QuotedBraces(str):
+    """T-6675: a word whose braces are all quoted ('{"a":1,"b":2}' is one word to bash, never a brace list)."""
+
+
 _OPS = ";&|()<>"
 # what shlex mustn't see as itself, as plain word characters: _ESC and a digit is _ENCODED's character at that place,
 # _ESC _ESC is _ESC (so no character a line already holds can pass for one: self-review)
@@ -3335,7 +3358,7 @@ def _decode(token):
     out, i = [], 0
     while 0 <= (j := token.find(_ESC, i)) < len(token) - 1:
         c = token[j + 1]
-        out += [token[i:j], _ESC if c == _ESC else _ENCODED[int(c)]]
+        out += [token[i:j], _ESC if c == _ESC else c if c in "{}" else _ENCODED[int(c)]]
         i = j + 2
     return "".join(out) + token[i:]
 
@@ -3372,14 +3395,27 @@ def _hide_quoted_ops(text, encoded=False):
             q = None if ch == q else q
         elif ch in "'\"":
             q = ch
-        out.append(hide(ch) if q else ch)
+        out.append((_ESC + ch if ch in "{}" else hide(ch)) if q else ch)  # T-6675: a quoted brace is data, never a list
         i += 1
     return "".join(out), tail + (q or "")
 
 
+def _brace_text(t):
+    """T-6675: an encoded word with each quoted brace blanked (an _ESC pair), so _BRACES reads only what bash expands."""
+    out, i = [], 0
+    while i < len(t):
+        if t[i] == _ESC and i + 1 < len(t):
+            out.append("x" if t[i + 1] in "{}" else t[i:i + 2])
+            i += 2
+        else:
+            out.append(t[i])
+            i += 1
+    return "".join(out)
+
+
 def _shlex_words(text, close=False, encoded=False):
     """shlex's words, quoted operators as _Quoted; close: an odd quote runs to the end of the text, a trailing \\ is
-    itself."""
+    itself. T-6675: a word whose braces are all quoted reads as _QuotedBraces (its list is data, not an expansion)."""
     hidden, closer = _hide_quoted_ops(text, encoded)
     lex = shlex.shlex(hidden + closer if close else hidden, posix=True, punctuation_chars=_OPS)
     lex.whitespace_split = True
@@ -3387,6 +3423,8 @@ def _shlex_words(text, close=False, encoded=False):
     out = []
     for t in lex:
         w = _decode(t) if _ESC in t else t
+        if (_ESC + "{" in t or _ESC + "}" in t) and not _BRACES.search(_brace_text(t)):
+            w = _QuotedBraces(w)
         out.append(_Quoted(w) if w is not t and _op_word(w) else w)
     return out
 
@@ -5202,7 +5240,9 @@ _PY_PURE = {"re": (set("sub subn search match fullmatch findall finditer split c
                    set("error I IGNORECASE M MULTILINE S DOTALL X VERBOSE A ASCII".split())),
             "json": ({"loads", "dumps", "load", "dump"}, {"JSONDecodeError"}),
             "textwrap": ({"dedent", "indent", "fill", "wrap", "shorten"}, set()),
-            "sys": ({"exit"}, {"argv", "stdin"})}  # T-0344: reading stdin writes nothing
+            "sys": ({"exit"}, {"argv", "stdin"}),  # T-0344: reading stdin writes nothing
+            # T-4512: plain value types (counting, grouping, records): none opens a file or reaches one
+            "collections": ({"Counter", "defaultdict", "OrderedDict", "deque", "namedtuple", "ChainMap"}, set())}
 _FRAME_ATTR = lazy(r"(?:gi|cr|ag|f|tb)_")
 _PY_PATH_VARS = ("PYTHONPATH", "PYTHONHOME", "PYTHONUSERBASE", "PYTHONPLATLIBDIR", "PYTHONSTARTUP")  # what imports load
 # T-5379 security review: the PYTHON* names that change no import, bytecode location or startup (output, checks, a no-write flag)
@@ -5241,8 +5281,16 @@ def _open_targets(code):
             isinstance(n, ast.Attribute) and (n.attr in _DYNAMIC or n.attr.startswith("__") or n.attr == "open"
                                               or _FRAME_ATTR.match(n.attr)) for n in nodes) or any(
             isinstance(n, ast.Constant) and isinstance(n.value, str) and n.value.startswith("__") for n in nodes) or \
-            any(isinstance(n, (ast.ImportFrom, ast.Match, ast.Global, ast.Nonlocal)) for n in nodes):
+            any(isinstance(n, (ast.Match, ast.Global, ast.Nonlocal)) for n in nodes):
         return None
+    # T-4512: `from M import name` only for a pure module's own names (never aliased, never a relative import)
+    froms = {}
+    for n in nodes:
+        if isinstance(n, ast.ImportFrom):
+            calls, values = _PY_PURE.get(n.module or "", (set(), set()))
+            if n.level or n.module not in _PY_PURE or any(a.asname or a.name not in calls | values for a in n.names):
+                return None
+            froms.update({a.name: n.module for a in n.names})
     mods = {a.name for n in nodes if isinstance(n, ast.Import) for a in n.names}
     if any(a.name not in _PY_PURE or a.asname for n in nodes if isinstance(n, ast.Import) for a in n.names):
         return None
@@ -5258,13 +5306,17 @@ def _open_targets(code):
             bound[n.name] += 1
         elif isinstance(n, ast.ExceptHandler) and n.name:
             bound[n.name] += 1
-    if bound["open"] or any(bound[m] != 1 for m in mods):
+    if bound["open"] or any(bound[m] != 1 for m in [*mods, *froms]):
         return None
     if {n.id for n in nodes if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load)} - set(bound) - _PY_BUILTINS \
             - {"open"}:
         return None  # a builtin outside the plain list
     for n in nodes:
         p = parent.get(n)
+        if isinstance(n, ast.Name) and n.id in froms:  # T-4512: a pure name from `from M import` is a function called or a value
+            calls, values = _PY_PURE[froms[n.id]]
+            if not (n.id in values or n.id in calls and isinstance(p, ast.Call) and p.func is n):
+                return None
         if isinstance(n, ast.Name) and n.id in mods:
             calls, values = _PY_PURE[n.id]
             called = isinstance(parent.get(p), ast.Call) and parent[p].func is p
@@ -7559,7 +7611,10 @@ def _interpreter_writes(cmd, ctx):
             # T-4673: -c code (and code the chain can't pin to one folder) opens a relative name where the shell may be
             # when it runs: the places the walk follows in order, else after any cd the line names
             walk = _interp_walk(cmd, ctx)
-            bases = list(dict.fromkeys(bases + (walk[1] if walk is not None else _cd_union(cmd, ctx))))
+            # T-3636: a single `cd DIR && python3` runs the code in DIR alone; with ;, a newline or || a cd may not
+            # happen, so the session's folder stays with the walk's places (the walk alone was too sure there)
+            sure = walk is not None and not re.search(r"[;\n]|\|\|", cmd)
+            bases = list(dict.fromkeys(walk[1] if sure else bases + (walk[1] if walk is not None else _cd_union(cmd, ctx))))
     for path, real in proved if proved is not None else [
             _walk(_expand(x, ctx), b) for x in _quoted_paths(cmd) + _out_prefixed_paths(cmd, ctx) for b in bases]:
         what = f"{path} (written from interpreter code)" if "$" not in path else (  # T-4138: a $name the shell fills in
@@ -9906,11 +9961,15 @@ def _writes_nothing(x, cwds):
     checked here too) and no printf -v; a command of NAME=value words only sets names, each absent from the
     environment (so not exported to python) and none that python, its loader or the shell reads (_REACHES_PYTHON).
     T-3693: a tool given as a path must be that tool by the file it runs too (./cat linked to curl takes -o)."""
-    if x.redirs or any(_RUNS.search(w) or _BRACES.search(w) for w in x.argv):  # T-0422: {-o,json.py} is -o json.py
+    # T-0422: {-o,json.py} is -o json.py; T-6675: a word whose braces are all quoted ('{"a":1,"b":2}') is data
+    if x.redirs or any(_RUNS.search(w) or _BRACES.search(w) and not isinstance(w, _QuotedBraces) for w in x.argv):
         return False
     sets = [_ASSIGN.match(w) for w in x.argv]
     if x.argv and all(sets):
         return not any(m.group(1) in os.environ or _REACHES_PYTHON.fullmatch(m.group(1)) for m in sets)
+    # T-4512: a plain `cd DIR` writes nothing; the folder it names is already the cwd the walk judges python in
+    if x.argv[:1] == ["cd"] and len(x.argv) == 2 and re.fullmatch(r"[\w./-]+", x.argv[1]) and x.argv[1] != "-":
+        return True
     a, _ = _strip_wrappers(x.argv)
     real = _system_files(a[0], cwds) if a else None
     if x.argv != a or real is None or os.path.basename(a[0]) not in _DATA_TOOLS | _READ_ONLY_NAMES or any(
@@ -9929,9 +9988,9 @@ def _writes_nothing(x, cwds):
         i = 0  # -b reads cookies (a string or a jar it only reads; -c is the jar it writes)
         while i < len(args):
             w, v = args[i], args[i + 1] if i + 1 < len(args) else ""
-            # T-3722: a request body, its user and its retry count are sent, never written: their value is skipped too
+            # T-3722, T-6675: a request body (-d and its --data forms; only @file reads a local file), its user and its retry count are sent, never written: their value is skipped too
             if w in ("-H", "--header", "-A", "--user-agent", "-X", "--request", "-b", "--cookie", "-d", "--data",
-                     "--data-raw", "--data-binary", "--data-urlencode", "--json", "-u", "--user", "--retry") or \
+                     "--data-raw", "--data-binary", "--data-ascii", "--data-urlencode", "--json", "-u", "--user", "--retry") or \
                     w in ("-w", "--write-out") and "%output{" not in v or w in ("-o", "--output") and v == "/dev/null" \
                     or _CURL_TIMES.fullmatch(w) and re.fullmatch(r"\d+(?:\.\d+)?", v):
                 i += 2
@@ -10797,10 +10856,11 @@ def _mktemp_literal(cmd):
     return _MKTEMP_D.sub(lit, cmd)
 
 
-def _track_vars(words, env, home=None, spaces=False):
+def _track_vars(words, env, home=None, spaces=False, pwd=None):
     """T-0161: the variables after one simple command (its words as written), or None once any could be unknown.
     spaces (T-4785 round 4, a sampo word's reader): a quoted value holding a space is kept (C="sampo task"; $C splits it
-    as bash does) where a path reader drops it."""
+    as bash does) where a path reader drops it. pwd (T-4256): the folder $PWD names here, when the walk knows it: a
+    value of exactly $PWD or ${PWD} (quoted or not) is that folder, so a later $NAME reads it."""
     words = [w for i, w in enumerate(words) if not re.match(r"\d*(?:[<>]|&>)", w)  # redirections and their targets
              and not (i and re.fullmatch(r"\d*(?:[<>]+&?|&>>?)\|?", words[i - 1]))]
     runner = False
@@ -10816,6 +10876,8 @@ def _track_vars(words, env, home=None, spaces=False):
             k, rv = _ASSIGN.match(w).group(1), w.partition("=")[2]
             # T-0330: an unquoted leading ~ or ~/ in an assignment is the home folder (bash expands it there)
             v = _unquote(home + rv[1:] if home and re.match(r"~(?:/|$)", rv) else rv)
+            if pwd and v in ("$PWD", "${PWD}"):  # T-4256: the folder the walk is in, as bash sets it
+                v = pwd
             if k == "IFS":
                 return None  # word splitting changes: no expansion can be read
             if _SHELL_SET.match(k) or v is None or _unresolvable(v) or re.search(r"[*?\[~]" if spaces else r"[*?\[~\s]", v):
@@ -11330,7 +11392,7 @@ def check_bash(cmd, ctx, depth=0, tails=True, at=False):
             base = (cwds, lost, set(made)) if "&&" in seg else None
             rbase = list(rd) if base else None
         if env is not None:
-            env = _track_vars(raw[idx], env, tilde)
+            env = _track_vars(raw[idx], env, tilde, pwd=cwds[0] if len(cwds) == 1 else None)  # T-4256
         known = outside if env is None else {**outside, **env}
         argv, via_xargs = _strip_wrappers(c.argv)
         xodd = via_xargs and any(_xargs_opts(c.argv[j + 1:])[1] for j, x in enumerate(c.argv[:len(c.argv) - len(argv)])

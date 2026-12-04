@@ -6254,6 +6254,49 @@ class LaneAutoFocus(ForemanTestCase):
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
         return json.loads(p.stdout)["hookSpecificOutput"]["permissionDecisionReason"]
 
+    def test_T_5306_a_lane_held_tasks_bash_grant_counts_for_a_cd_into_its_lane_from_main(self):
+        """T-5306: the hook payload's cwd is the main checkout; `cd <lane> && systemd-run …` runs in the lane, so the
+        lane's own active task's --allow system covers it. Another lane's grant, a later cd out, and main stay refused."""
+        tid, other = self.planned("Needs systemd"), self.planned("Plain")
+        lane, lane2 = self.sampo_lane(tid), self.sampo_lane(other)
+        self.fm("focus", tid, cwd=lane)
+        self.fm("focus", other, cwd=lane2)
+        run = "systemd-run --user --scope true"
+
+        def bash(cmd):
+            return self.hook("PreToolUse", {"tool_name": "Bash", "cwd": self.repo, "session_id": "sess-main",
+                                            "tool_input": {"command": cmd}})
+        self.assertEqual(bash(f"cd {lane} && {run}").returncode, 2, "no grant yet")
+        self.fm("task", "set", tid, "--allow", "system", cwd=lane)
+        p = bash(f"cd {lane} && {run}")
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        for cmd in (run, f"cd {lane2} && {run}", f"cd {lane} && cd {lane2} && {run}", f"cd {lane}/.. && {run}",
+                    f"{run} && cd {lane}", f"cd {lane} && env --chdir={self.repo} {run}", f"cd {lane} && c\\d {self.repo}; {run}",
+                    f"cd {lane} && env -C {self.repo} {run}", f"cd {os.path.basename(lane)} && {run}",
+                    f"cd {lane} && systemd-run -p WorkingDirectory={self.repo} --user --scope true",
+                    f"cd {lane} && systemd-run --property=WorkingDirectory={self.repo} --user --scope true",
+                    f"cd {lane} && systemd-run -p RootDirectory={self.repo} --user --scope true",
+                    f"cd {lane} && systemd-run -p BindPaths={self.repo} --user --scope true"):
+            p = bash(cmd)
+            self.assertEqual(p.returncode, 2, cmd + p.stdout)
+
+    def test_T_3991_the_coordinator_edits_and_merges_in_a_lane_held_task_without_resuming_a_builder(self):
+        """T-3991: the main session (its cwd is the main checkout, no task of its own) makes a one-line fix in a lane's
+        file and merges a branch in the lane's root: the lane's task is the one that covers both, never main's."""
+        tid = self.planned("Lane fix")
+        lane = self.sampo_lane(tid)
+        self.fm("focus", tid, cwd=lane)  # the builder's task, active in the lane
+        subprocess.run(["git", "-C", self.repo, "branch", "sibling"], check=True)
+        calls = ({"tool_name": "Write", "tool_input": {"file_path": os.path.join(lane, "x.py"), "content": "x"}},
+                 {"tool_name": "Bash", "tool_input": {"command": f"cd {lane} && git merge sibling"}})
+        for pl in calls:
+            p = self.hook("PreToolUse", dict(pl, cwd=self.repo, session_id="sess-main"))
+            self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertEqual((self.active(lane), self.active(self.repo)), (tid, None))  # main stays task-less
+        p = self.hook("PreToolUse", {"tool_name": "Write", "cwd": self.repo, "session_id": "sess-main",
+                                     "tool_input": {"file_path": os.path.join(self.repo, "y.py"), "content": "y"}})
+        self.assertEqual(p.returncode, 2, "main's own files still need main's own task")
+
     def test_a_lane_on_its_tasks_branch_focuses_that_task_and_the_edit_goes_ahead(self):
         tid = self.planned("Lane work")
         lane = self.sampo_lane(tid)

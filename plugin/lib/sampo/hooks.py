@@ -6533,6 +6533,7 @@ def _guard_ctx(pl, fmguard, lanes=()):
             act = (cc.active_brief(cc.load_briefs(p), lane) if lane else cc.active_brief(cc.load_briefs(p))) if p else None
         except Exception:
             log_error("PreToolUse", _tb())  # unreadable state: no authorizations, guard still runs
+    lane_allow = _cd_lane_allow(p, pl, cwd, fmguard) if p and _is_bash(pl) and not c.consent_overridden() else set()  # T-5306
     drive = _drive_lane_brief(p, pl) if p and not act else None  # T-6521/T-7309: the lane pilot's fix session in its unlanded lane
     if drive:
         act = drive
@@ -6547,7 +6548,7 @@ def _guard_ctx(pl, fmguard, lanes=()):
     ctx = fmguard.Ctx(cwd=cwd, project_root=fmguard.project_root_for(pcwd, home), home=home,
                       foreman_home=c.foreman_home(), state_dir=c.state_dir(),
                       state_fallbacks=c.state_fallbacks(), scratch=scratch,
-                      allow=c.consent_allow(act), task_id=act.id if act else None,
+                      allow=c.consent_allow(act) | lane_allow, task_id=act.id if act else None,
                       standing=c.consent_standing(meta), trusted=bool(c.trusted()),
                       confine=confine,
                       unbriefed=p.root if p and not act and not _quiet() else None)  # T-0308: Bash writes too
@@ -6557,6 +6558,54 @@ def _guard_ctx(pl, fmguard, lanes=()):
         ctx.cargo_target = lambda: c.cargo_assigned_dir(p)
         ctx.train_hold = lambda: _train_hold(p)  # T-5077: read only when a git command that moves trunk is checked
     return ctx, p, act
+
+
+def _is_bash(pl):
+    return pl.get("tool_name") == "Bash" and isinstance((pl.get("tool_input") or {}).get("command"), str)
+
+
+# T-5306: a plain destination only: no variable, substitution, glob, tilde or escape the shell would read differently
+_CD_LEAD = re.compile(r"""\s*cd\s+(?:--\s+)?("[^"$`\\]+"|'[^']+'|[^\s"'$`\\;&|<>()*?\[\]{}~!#]+)\s*(?:&&|;)\s*""")
+# the rest of the line must be plain words: no quote, escape, expansion or group (c\d, c""d, $'\143d' spell cd), no cd-like
+# word, and no option that moves the folder (env --chdir=, -C DIR, --working-directory): the text is no walk of the shell
+_CD_ELSEWHERE = re.compile(r"[\\$\"'`(){}]|(?<![\w.-])(?:cd|pushd|popd|chdir)(?![\w.-])|(?<!\S)(?:-C|-D|--chdir|--working-directory|--directory)")
+
+
+def _cd_lane_allow(p, pl, cwd, fmguard):
+    """T-5306: the Bash grants of the task active in a lane the command itself runs in. The hook payload's cwd is where the
+    session stands (the main checkout), and `cd <lane> && systemd-run …` runs in the lane, whose task holds the
+    `--allow system`: only when the command's first statement is `cd <lane root or a folder in it>` and no other cd,
+    pushd or popd follows (the whole command then runs in that one lane). A call already in a lane (p.lane) has that
+    lane's task as its active one; a category only the user grants (core, remote, plugin, confirm) is never carried over."""
+    try:
+        if getattr(p, "lane", None):
+            return set()
+        cmd = pl["tool_input"]["command"]
+        m = _CD_LEAD.match(cmd)
+        # T-6675: a systemd-run property (-p WorkingDirectory=, RootDirectory=, BindPaths=, or --property=) moves the unit's
+        # view of the folders as -C does: any property on a systemd-run refuses the carry-over (fails closed)
+        rest = cmd[m.end():] if m else ""
+        if not m or _CD_ELSEWHERE.search(rest) or "WorkingDirectory=" in rest or \
+                re.search(r"(?<![\w-])systemd-run(?![\w-]).*(?<!\S)(?:-p|--property)", rest):
+            return set()
+        dest = m.group(1).strip("\"'")
+        if not dest.startswith(("/", "./", "../")):  # $CDPATH may name another folder for a bare name
+            return set()
+        dest = os.path.join(cwd, dest)
+        real = os.path.realpath(dest)
+        if os.path.normpath(dest) != real:  # a link on the way: bash's cd resolves `..` in the link's own folder
+            return set()
+        dest = real
+        lane = _lane_dir(p, dest, root=True)
+        if not lane or os.path.realpath(lane) != lane or not (dest == lane or dest.startswith(lane + "/")):
+            return set()
+        if not _lane_tasks(p, lane):  # the folder is a worktree's top, not a plain folder or a link
+            return set()
+        b = c.active_brief(c.load_briefs(p), lane)
+        return {a for a in (b.meta.get("allow") or []) if a not in fmguard.USER_ONLY} if b else set()
+    except Exception:
+        log_error("PreToolUse", _tb())
+        return set()
 
 
 def _train_hold(p):

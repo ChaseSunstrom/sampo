@@ -11,6 +11,7 @@ import hashlib
 import hmac
 import json
 import os
+import posixpath
 import re
 import shlex
 import stat
@@ -9463,17 +9464,38 @@ def own_test_modules(changed, cmds=()):
         return None
     own = {f.rsplit("/", 1)[-1].rsplit(".", 1)[0] for f in changed if _OWN_FILE.match(f or "")}
     for cmd in cmds or ():
-        try:
-            toks = shlex.split(cmd or "")
-        except ValueError:
-            toks = (cmd or "").split()
-        toks = [w for t in toks for w in (t.split() if re.search(r"\s", t) else [t])]  # `bash -c 'a && b'` is one token
-        for n, t in enumerate(toks):
-            # ponytail: a glob with nothing after `test_` (test_*, test_*_*) names no module: it would match every test
-            if (m := _OWN_MOD.match(t)) and not t.startswith("-") and (n == 0 or toks[n - 1] != "-k") \
-                    and m.group(1).replace("*", "").replace("?", "").strip("_") != "test":
-                own.add(m.group(1))
+        own.update(_verify_scope(cmd)[1])
     return sorted(own)
+
+
+def _verify_scope(cmd):
+    """T-6349: one parse of a verify command, the answer for both its test folder and its test modules (own_test_modules
+    and in_scope both read it, so they cannot disagree). The folder is the one the first `.py` path token is in (the
+    runner, `plugin/tests/run.py`, or a test, `plugin/tests/test_x.py::C`; `./` is the same folder), joined under a leading
+    `cd DIR &&` when the path is relative to it; a command that names no folder (a bare `test_x`) gives None. The modules
+    are the test module tokens (`test_x`, `-p test_x*.py`, ...), but a `.py` path token names one only when no module came
+    before it: a second path widens nothing. A `-k` word and a glob with nothing after `test_` name no module."""
+    try:
+        toks = shlex.split(cmd or "")
+    except ValueError:
+        toks = (cmd or "").split()
+    toks = [w for t in toks for w in (t.split() if re.search(r"\s", t) else [t])]  # `bash -c 'a && b'` is one token
+    cd = next((toks[n + 1] for n, t in enumerate(toks[:-1]) if t == "cd"), None)
+    folder, mods = None, []
+    for n, t in enumerate(toks):
+        path = t.partition("::")[0]
+        is_path = path.endswith(".py") and "/" in path
+        if is_path and folder is None:
+            folder = posixpath.normpath(path.rpartition("/")[0])
+        # ponytail: a glob with nothing after `test_` (test_*, test_*_*) names no module: it would match every test
+        m = _OWN_MOD.match(t)
+        if not m or t.startswith("-") or (n and toks[n - 1] == "-k") \
+                or m.group(1).replace("*", "").replace("?", "").strip("_") == "test" or (is_path and mods):
+            continue
+        mods.append(m.group(1))
+    if cd and not cd.startswith("/"):
+        folder = posixpath.normpath(posixpath.join(cd, folder or ""))
+    return folder, mods
 
 
 def is_own_test(name, own):
@@ -12373,25 +12395,12 @@ def _map_links(b):
     return links if _git_head(root) == head else None  # T-6341: a branch switch makes the map stale until fm rebuilds it
 
 
-def _test_dirs(cmds):
-    """T-6299: the folders a verify command names its test files in (`python3 plugin/tests/run.py test_x` and
-    `plugin/tests/test_x.py::C` both give plugin/tests). Empty when a command names no folder (a bare `test_x`)."""
-    dirs = set()
-    for cmd in cmds or ():
-        for t in (cmd or "").split():
-            t = t.strip("'\"`").split("::", 1)[0]
-            if "/" in t and t.endswith(".py"):
-                d = t.rpartition("/")[0]
-                dirs.add(d[2:] if d.startswith("./") else d)
-    return dirs
-
-
 def in_scope(b, rel):
     """T-6299: is rel inside b's scope? A scope glob matches it; or it is a test module one of the task's own criteria
-    names (own_test_modules, a `-p` glob included), in the folder that same criterion names (_test_dirs; a criterion that
-    names no folder names no file, so only the map can say which one it is); or it is a test the repo map links to a
-    scoped file (map.tests_for). A test of code outside the scope is still outside. Shared by scope_drift, edit's write
-    check and the hook's scope note."""
+    names (_verify_scope, a `-p` glob included), in the folder that same criterion names (a criterion that names no
+    folder names no file, so only the map can say which one it is); or it is a test the repo map links to a scoped file
+    (map.tests_for). A test of code outside the scope is still outside. Shared by scope_drift, edit's write check and the
+    hook's scope note."""
     scope = b.meta.get("scope") or []
     if any(glob_match(rel, s) for s in scope):
         return True
@@ -12400,9 +12409,12 @@ def in_scope(b, rel):
     base = rel.rsplit("/", 1)[-1]
     verify = getattr(b, "verify_cmds", None)
     for _, cmd in (verify() if verify else ()):
-        if not cmd or not base.endswith(".py") or rel.rpartition("/")[0] not in _test_dirs([cmd]):
+        if not cmd or not base.endswith(".py"):
             continue
-        if any(fnmatch.fnmatchcase(base[:-3], n) for n in own_test_modules((), [cmd]) or ()):
+        folder, mods = _verify_scope(cmd)  # T-6349: the same parse own_test_modules reads
+        if folder is None or posixpath.normpath(rel.rpartition("/")[0] or ".") != folder:
+            continue
+        if any(fnmatch.fnmatchcase(base[:-3], n) for n in mods):
             return True
     links = _map_links(b)
     if not links:

@@ -2893,6 +2893,39 @@ class ScopeCoversOwnTests(ForemanTestCase):  # T-6299: a task's scope covers the
                          ["plugin/tests/test_core.py", "plugin/lib/sampo/core.py"])
 
 
+class ScopeCoversOwnTestsFollowups(ForemanTestCase):  # T-6349: one parse of a verify command decides its folder and module
+    brief = ScopeCoversOwnTests.brief  # the same brief as ScopeCoversOwnTests, without re-running its tests
+
+    def test_a_second_test_path_token_widens_nothing(self):  # the first module a command names is its module; a later .py path is not
+        b = self.brief(["plugin/lib/sampo/hooks.py"], "python3 plugin/tests/run.py test_hooks -k Scope plugin/tests/test_core.py")
+        self.assertTrue(c.in_scope(b, "plugin/tests/test_hooks.py"))
+        self.assertFalse(c.in_scope(b, "plugin/tests/test_core.py"), "a second .py token names no module in scope")
+        self.assertEqual(c.own_test_modules((), ["python3 plugin/tests/run.py test_hooks plugin/tests/test_core.py"]),
+                         ["test_hooks"])
+
+    def test_a_leading_cd_into_the_test_folder_names_the_module_in_it(self):  # the cd folder is the folder the runner is in
+        b = self.brief(["plugin/lib/sampo/hooks.py"], "cd plugin/tests && python3 run.py test_hooks -k Scope")
+        self.assertTrue(c.in_scope(b, "plugin/tests/test_hooks.py"))
+        self.assertFalse(c.in_scope(b, "vendor/other/tests/test_hooks.py"))
+
+    def test_a_dot_slash_runner_path_matches_the_folder(self):  # ./ is the same folder as none
+        b = self.brief(["plugin/lib/sampo/hooks.py"], "python3 ./plugin/tests/run.py test_hooks -k Scope")
+        self.assertTrue(c.in_scope(b, "plugin/tests/test_hooks.py"))
+
+    def test_a_bare_glob_names_no_module_and_widens_nothing(self):  # test_*_* has no word after test_: it is every test
+        for i, cmd in enumerate(("python3 plugin/tests/run.py -p 'test_*_*.py' -k Scope",
+                                 "python3 plugin/tests/run.py test_*_* -k Scope")):
+            with self.subTest(cmd=cmd):
+                b = self.brief(["plugin/lib/sampo/hooks.py"], cmd, name=f"proj{i}")
+                self.assertFalse(c.in_scope(b, "plugin/tests/test_hooks_x.py"))
+                self.assertFalse(c.in_scope(b, "plugin/tests/test_hooks.py"))
+
+    def test_a_named_glob_still_counts_its_modules(self):  # a glob with a word after test_ names the modules it matches
+        b = self.brief(["plugin/lib/sampo/hooks.py"], "python3 plugin/tests/run.py -p 'test_hooks*.py' -k Scope")
+        self.assertTrue(c.in_scope(b, "plugin/tests/test_hooks.py"))
+        self.assertTrue(c.in_scope(b, "plugin/tests/test_hooks_x.py"))
+
+
 class MapLinksBounded(ForemanTestCase):  # T-6341: the hook's map read is size-capped and only uses a map of the repo's HEAD
     HEAD = "a" * 40
 
