@@ -204,6 +204,7 @@ One line per module, so two changes to different modules never touch the same li
 - `fmrecover` (T-3928, `sampo/recover.py`; T-6387: `sampo recover` finishes the lanes itself via… [→ files-lib-2](docs/map/files-lib-2.md)
 - `fmjobsreg` (T-5031, `sampo.jobsreg`: `sampo jobs add NAME --why WHY` registers a job started by hand in the… [→ files-lib-2](docs/map/files-lib-2.md)
 - `fmpulse` (T-5591, `sampo/pulse.py`: `sampo pulse` is one screen: the machine's load and free disk, the builder… [→ files-lib-8](docs/map/files-lib-8.md)
+- `fmkinds` (T-10542, `sampo/kinds.py`: the non-code task kinds DOCUMENT, ANALYSIS, OPS and MESSAGE: tag, done-when, verify… [→ files-lib-8](docs/map/files-lib-8.md)
 - `fmlandlock` (T-1607: a sampo smith worker's writes confined with Landlock… [→ files-lib-2](docs/map/files-lib-2.md)
 - `fmmacros` (T-3922, `sampo.macros`): `sampo do NAME` runs a routine from `plugin/macros/*.json` (1 to 3 verb steps… [→ files-lib-3](docs/map/files-lib-3.md)
 - `fmlane_overlap` (T-3285, `sampo/lane_overlap.py`): `scan()` gives `sampo lane list` one `OVERLAP A and B:` line per… [→ files-lib-2](docs/map/files-lib-2.md)

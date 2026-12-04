@@ -246,7 +246,9 @@ def restore_env(saved):
 mirror_env(os.environ)
 claude_path(os.environ)
 
-TYPES = ["RESEARCH", "CLEAN", "PERFORMANCE", "SECURITY", "FIX", "FEATURE"]
+from sampo import kinds as _kinds  # T-10542: the non-code kinds; it imports nothing from here
+
+TYPES = ["RESEARCH", "CLEAN", "PERFORMANCE", "SECURITY", "FIX", "FEATURE", *_kinds.NAMES]
 RANK = {t: i for i, t in enumerate(TYPES)}
 RUNNABLE = {"planned", "active", "verifying"}
 OPEN = RUNNABLE | {"captured", "blocked", "deferred"}
@@ -7337,7 +7339,7 @@ def _cycles(graph):
 WORK_TAGS = {"CLEAN": "CLEAN", "REFACTOR": "CLEAN", "TIDY": "CLEAN", "PERFORMANCE": "PERFORMANCE", "PERF": "PERFORMANCE",
              "SECURITY": "SECURITY", "SEC": "SECURITY", "FIX": "FIX", "BUG": "FIX", "FEATURE": "FEATURE",
              "FEAT": "FEATURE", "CAPABILITY": "FEATURE", "CAP": "FEATURE", "ADD": "FEATURE",
-             "RESEARCH": "RESEARCH", "SPIKE": "RESEARCH", "INVESTIGATE": "RESEARCH"}
+             "RESEARCH": "RESEARCH", "SPIKE": "RESEARCH", "INVESTIGATE": "RESEARCH", **_kinds.TAGS}
 BLOCK_TAGS = {"CONTEXT": "context", "NOTE": "context", "CONSTRAINT": "constraints", "MUST": "constraints",
               "NEVER": "constraints", "DONE-WHEN": "done_when", "ACCEPT": "done_when", "SKIP": "skip", "OUT": "skip"}
 _TAG_LINE = lazy(r"^(?P<tag>[A-Za-z][A-Za-z-]*)(?P<mod>[!?])?:(?:\s+|$)(?P<text>.*)$")

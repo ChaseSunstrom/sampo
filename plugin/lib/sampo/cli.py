@@ -19,6 +19,7 @@ import time
 import types
 
 from sampo import core as c
+from sampo import kinds as work_kinds  # not `kinds`: several functions here keep a local of that name
 
 RUN_LIMIT_MAX = 86400.0  # T-6391: a --timeout a run may take: a day (a wait past the clock's range overflows, a whole run has --background)
 
@@ -432,6 +433,8 @@ def cmd_intake(args):
             if _block(item, r, "skip"):
                 b.set_section("Non-goals", "".join(f"- {s}\n" for s in _block(item, r, "skip")))
                 c.save_brief(p, b, touch=False)
+            if work_kinds.fill(b, _block(item, r, "done_when"), item.scopes):  # T-10542: a non-code kind starts with its criterion
+                c.save_brief(p, b, touch=False)
             _shadow_intake(p, item.text, b)
             created.append(b)
         c.log_event(p, "intake", data={"created": [b.id for b in created], "overrides": r.overrides,
@@ -532,6 +535,8 @@ def cmd_capture(args):
                     depends=list(dict.fromkeys(c._REF_RE.findall(args.text or ""))),  # T-0334: as fm intake does
                     priority="urgent" if args.urgent else "normal", explore=explore,
                     asked=args.source == "user")  # T-5494: a discovered, followup, self or cross-project capture is not the user's
+        if work_kinds.fill(b, [], b.meta.get("scope") or []):  # T-10542: as sampo intake does
+            c.save_brief(p, b, touch=False)
         from sampo import triggers  # T-4743: a capture that went the fold's way is marked: that is what the allowance counts
         c.log_event(p, "capture", task=b.id, session=session(), data=dict(
             {"source": args.source, "type": type_},
