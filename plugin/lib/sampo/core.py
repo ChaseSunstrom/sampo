@@ -4158,7 +4158,8 @@ def main_worktree(gr):
 def builder_confine(p, b, agent=""):
     """T-4785 round 9: the guard's confine pair (the lane's worktree, its main checkout) for the active brief `b` when a
     builder works it in a lane `p`, else None. T-5681: and for any editing agent (`agent`, the hook payload's agent_type,
-    in EDITING_AGENT_NAMES) working in a lane, with or without a brief: a fixer or resolver has no builder brief. The
+    in EDITING_AGENT_NAMES) working in a lane, with or without a brief: a fixer or resolver has no builder brief. T-10042:
+    and a lane's own session whose brief names the lane (a runner worker: no builder meta, no agent_type). The
     hook, a stored command's guard and a settings write all confine by this one rule, so a change to it reaches the three.
     T-5889 round 2: under the lane pilot's headless claude (headless_pilot()) the pair comes from the pilot's own
     environment (headless_lane), never from the payload's cwd or from a project lookup, and never fails open: with no
@@ -4168,7 +4169,10 @@ def builder_confine(p, b, agent=""):
     lane = getattr(p, "lane", None)
     if not lane:
         return None
-    return (lane, main_worktree(lane)) if agent in EDITING_AGENT_NAMES or (b and b.meta.get("builder")) else None
+    # T-10042: and a session working its own lane's task (the brief names a lane): a runner worker has no builder meta and
+    # no agent_type, and its Edit of the main checkout's MASTER.md leaked an unlanded lane's map line into trunk's tree
+    mine = b and (b.meta.get("builder") or b.meta.get("lane") or b.meta.get("lane_branch"))
+    return (lane, main_worktree(lane)) if agent in EDITING_AGENT_NAMES or mine else None
 
 
 HEADLESS_ENV = "FOREMAN_PILOT_HEADLESS"  # T-5766: the lane pilot's `claude -p` sets it: that main session is a builder, confined

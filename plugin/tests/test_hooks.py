@@ -10511,3 +10511,74 @@ class RepoNoteRecordedWhenShort(HookCase):  # T-7126 (decided: the T-6342 design
             f.write('{"hooks": {"PostToolUse": [{"matcher": "Edit", "hooks": [{"type": "command", "command": "echo \\ud800"}]}]}}')
         out = json.loads(self.hook("SessionStart", {"source": "startup"}, env={"CLAUDE_ENV_FILE": self.env_file}).stdout)
         self.assertIn("hookSpecificOutput", out, "the reply holds even with a surrogate in the repo's hook command")
+
+
+class LaneSessionEditMain(HookCase):
+    """T-10042: a runner worker in its own lane has no builder meta and no agent_type, so builder_confine left its edits of
+    the main checkout's files unconfined: its Edit of the main MASTER.md leaked an unlanded lane's map line into trunk's
+    working tree. A session in its own lane (p.lane set, a brief that names the lane) is confined to it like a builder;
+    a main-checkout session and a main session visiting an agent-<id> worktree stay free."""
+
+    def setUp(self):
+        super().setUp()
+        self.fm("init")
+        self.main_map = os.path.join(self.repo, "MASTER.md")
+        with open(self.main_map, "w") as f:
+            f.write("map\n")
+
+    def lane_session(self, name=None):
+        tid = self.task("Lane worker", focus=False)
+        lane = os.path.join(self.repo + ".lanes", name or tid)
+        subprocess.run(["git", "-C", self.repo, "worktree", "add", "-q", "-b", f"foreman/{tid}", lane], check=True)
+        self.fm("focus", tid, cwd=lane)
+        with open(os.path.join(lane, "MASTER.md"), "w") as f:
+            f.write("map\n")
+        return tid, lane
+
+    def edit(self, path, cwd, **extra):
+        return self.hook("PreToolUse", dict({"tool_name": "Edit", "cwd": cwd, "session_id": "s-lane",
+                                             "tool_input": {"file_path": path, "old_string": "map", "new_string": "map\nfm solving"}},
+                                            **extra))
+
+    def test_lane_session_edit_main_is_confined_to_its_lane(self):
+        tid, lane = self.lane_session()
+        p = c.find_project(lane)
+        act = c.active_brief_fast(p, p.lane)
+        self.assertEqual((act.id, bool(act.meta.get("builder")), bool(act.meta.get("lane_branch"))), (tid, False, True))
+        self.assertEqual(c.builder_confine(p, act, ""), (lane, os.path.realpath(self.repo)))
+        denied = self.edit(self.main_map, lane)
+        self.assertEqual(denied.returncode, 2, denied.stdout + denied.stderr)
+        self.assertIn("deny", denied.stdout)
+        allowed = self.edit(os.path.join(lane, "MASTER.md"), lane)
+        self.assertEqual(allowed.returncode, 0, allowed.stdout + allowed.stderr)
+        with open(self.main_map) as f:
+            self.assertEqual(f.read(), "map\n", "the main checkout's file is as it was")
+
+    def test_lane_session_edit_main_is_confined_for_a_bash_write_and_only_with_a_lane_brief(self):
+        tid, lane = self.lane_session()
+        p = c.find_project(lane)
+        act = c.active_brief_fast(p, p.lane)
+        bash = self.hook("PreToolUse", {"tool_name": "Bash", "cwd": lane, "session_id": "s-lane",
+                                        "tool_input": {"command": f"echo x > {self.main_map}"}})
+        self.assertEqual(bash.returncode, 2, bash.stdout + bash.stderr)
+        self.assertIsNone(c.builder_confine(p, None, ""), "no brief at all: nothing names the lane, as before")
+        act.meta.pop("lane_branch")
+        act.meta.pop("lane")
+        self.assertIsNone(c.builder_confine(p, act, ""), "a brief that names no lane confines nothing")
+
+    def test_lane_session_edit_main_leaves_a_main_session_and_a_visitor_unconfined(self):
+        tid = self.task("Main work")
+        p = self.project()
+        self.assertIsNone(p.lane)
+        self.assertIsNone(c.builder_confine(p, c.active_brief_fast(p, None), ""), "a main-checkout session is not confined")
+        ok = self.edit(self.main_map, self.repo)
+        self.assertEqual(ok.returncode, 0, ok.stdout + ok.stderr)
+        from sampo import hooks
+        import fmguard
+        _, agent_lane = self.lane_session("agent-abcd1234")
+        c._BRIEF_MEMO.clear()
+        ctx, vp, act = hooks._guard_ctx({"tool_name": "Edit", "tool_input": {}, "cwd": agent_lane}, fmguard)
+        self.assertEqual(vp.lane, agent_lane)
+        self.assertIsNone(ctx.confine, "the main session visiting an agent-<id> worktree stays unconfined")
+        ctx, vp, act = hooks._guard_ctx({"tool_name": "Edit", "tool_input": {}, "cwd": agent_lane, "agent_id": "a1"}, fmguard)
+        self.assertEqual(ctx.confine, (agent_lane, os.path.realpath(self.repo)), "the subagent's own call is confined")
