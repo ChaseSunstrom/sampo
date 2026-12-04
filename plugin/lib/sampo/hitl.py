@@ -236,7 +236,7 @@ def confinement(p):
     the markers are what the pilot sets, and a child of it that unsets one is still a child), or reads a state a session
     moved (consent_overridden). Decided by the process, never by the cwd alone."""
     for name in (c.HEADLESS_ENV, c.PILOT_LANE_ENV, c.PILOT_MAIN_ENV):
-        if os.environ.get(name) or os.environ.get("SAMPO_" + name[len("FOREMAN_"):]):
+        if os.environ.get(name) or c.env_get("SAMPO_" + name[len("FOREMAN_"):]):  # env_get: the SAMPO_ name or its twin
             return f"the lane pilot's environment ({name} is set)"
     if getattr(p, "lane", None) or c.caller_is_lane():
         return "a lane"

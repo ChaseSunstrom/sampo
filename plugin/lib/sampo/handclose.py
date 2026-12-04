@@ -41,7 +41,7 @@ from sampo import killsafe
 
 # the one rollback (SAMPO_HAND_CLOSE for the operator: core.mirror_env moves it here): 0, off, no or false turns the pass
 # off, and the land prints its leftovers as before
-SWITCH = "FOREMAN_HAND_CLOSE"
+HAND_CLOSE_ENV = "FOREMAN_HAND_CLOSE"  # (not SWITCH: test_core.SampoEnvNames reads module constants by name, and pilotsig.SWITCH is SAMPO_LANE_PILOT)
 OFF = ("0", "off", "no", "false")
 CLOSER_MAX = 2  # the closers that run at once, across every land (a slot lock each)
 PER_LAND_CAP = 4  # the hand closes one land starts; the rest wait for the next land
@@ -74,7 +74,7 @@ HIGH_SEVERITIES = ("CRITICAL", "HIGH")  # the findings that file a FIX (core's B
 
 
 def enabled():
-    return os.environ.get(SWITCH, "1").strip().lower() not in OFF
+    return os.environ.get(HAND_CLOSE_ENV, "1").strip().lower() not in OFF
 
 
 def eligible(why):
@@ -786,7 +786,7 @@ def cmd(p, args, main):
     if p.lane:
         raise c.PolicyError(f"fm lane closes runs from the main checkout ({main}), not from inside a lane")
     if not enabled():
-        return cli.out(args, {"enabled": False}, f"{SWITCH} is off: the land prints its hand-close lines as before")
+        return cli.out(args, {"enabled": False}, f"{HAND_CLOSE_ENV} is off: the land prints its hand-close lines as before")
     tid = (getattr(args, "id", "") or "").strip()
     if tid and not TASK_ID.fullmatch(tid):  # before any path is built from it, --dry's read included (T-6187 review)
         raise c.PolicyError(f"fm lane closes: {tid!r} is not a task id (T-<n>)")

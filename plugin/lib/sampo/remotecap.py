@@ -39,7 +39,8 @@ _SCP = re.compile(r"(?:[^@/:\s]+@)?([^/:\s]+):(?!//)")  # [user@]host:path, the 
 def cap():
     """Slots per host: SAMPO_REMOTE_CAP, default 2; 0 means off (also off, no, false, none and a negative number);
     anything unreadable is the default."""
-    raw = os.environ.get("SAMPO_REMOTE_CAP")
+    # sampo.core's mirror_env moves a SAMPO_ name the user set to its FOREMAN_ twin on import: read both
+    raw = os.environ.get("SAMPO_REMOTE_CAP", os.environ.get("FOREMAN_REMOTE_CAP"))
     if raw is None:
         return CAP_DEFAULT
     s = raw.strip().lower()
