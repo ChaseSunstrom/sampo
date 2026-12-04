@@ -88,3 +88,20 @@ class UnionLease(Base):  # T-9041: a lease on a union-merged file (CHANGELOG.md)
         bus._claim(data, p, "sess-a", "T-0001", "MASTER.md", "*", 600, by="lane")
         bus._write_leases(data)
         self.assertEqual(slanes._lease_clashes(p, SimpleNamespace(id="T-0002"), ["MASTER.md"], {}), [])
+
+
+class AcceptedLaneLease(Base):  # T-10713: a finished, accepted lane lands; the builder holding the lease merges trunk later
+    def test_an_accepted_lane_is_never_held_by_another_builders_function_lease(self):
+        """2026-12-04 13:05: three accepted lanes in a row were refused because builders started an hour earlier leased
+        the functions they change (fm5 lost three the same way at 10:21). Landing first: the accepted lane merges, and
+        the builder that holds the lease merges trunk on its return as for any moved base."""
+        from types import SimpleNamespace
+        from sampo import lanes as slanes
+        p = self.project()
+        data = {}
+        bus._claim(data, p, "sess-a", "T-0001", "mod.py", "*", 600, by="lane")
+        bus._write_leases(data)
+        accepted = SimpleNamespace(id="T-0002", meta={"accepted_at": "1796400000.0"})
+        building = SimpleNamespace(id="T-0003", meta={})
+        self.assertEqual(slanes._lease_clashes(p, accepted, ["mod.py"], {}), [], "an accepted lane is never held")
+        self.assertEqual(len(slanes._lease_clashes(p, building, ["mod.py"], {})), 1, "a lane not yet accepted still is")

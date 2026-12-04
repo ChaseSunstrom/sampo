@@ -10154,7 +10154,13 @@ def _lease_clashes(p, b, files, funcs):
     not a lane's lease, so it never refuses a merge (BUILDER_TAGS: scope, edit, lane)."""
     from sampo import bus
     from sampo import serve as sserve
-    out, hubs = [], sserve._hubs(p)  # T-9041: a file git merges by union (or a merge driver) never keeps two lanes apart
+    if (getattr(b, "meta", None) or {}).get("accepted_at"):
+        # T-10713: landing first: an accepted lane merges, and a builder still holding a lease on what it changes merges
+        # trunk on its return, as for any moved base (2026-12-04: 3 accepted lanes in a row refused for builders' leases)
+        return []
+    # T-9041: a file git merges by union (or a merge driver) never keeps two lanes apart (a project with no root, as a
+    # test's stand-in has, has no attribute files to read: no hub)
+    out, hubs = [], (sserve._hubs(p) if getattr(p, "root", None) else ())
     for v in bus._leases().values():
         f, sym = v.get("file"), v.get("symbol")
         if v.get("project") != p.slug or f not in files or v.get("task") == b.id or v.get("session") == f"lane-{b.id}":
