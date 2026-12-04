@@ -76,7 +76,7 @@ class Backtest(ForemanTestCase):
         return self.fm("backtest", *args, env={"HOME": self.uhome, "SAMPO_CALLCARDS": self.cards_dir}, check=check)
 
     def test_calling_card_counts_the_hand_runs_it_replaces(self):
-        self.calling_card(hand=[r"grep -rn \w+ \."])
+        self.calling_card(hand_patterns=[r"grep -rn \w+ \."])
         self.write_calls([("Bash", {"command": "grep -rn foo ."}, "a" * 100, False),
                           ("Bash", {"command": "grep -rn bar ."}, "b" * 60, False),
                           ("Bash", {"command": "grep -rn baz ."}, "e" * 40, True),
@@ -90,21 +90,29 @@ class Backtest(ForemanTestCase):
         self.assertIn("errored or not", text)
         self.assertIn("no once-per-session limit", text)
 
+    def test_calling_card_with_a_hand_receipt_still_backtests_its_hand_patterns(self):
+        """T-8893: a card's \"hand\" is T-5616's {calls, tokens} receipt; its regexes live under \"hand_patterns\"."""
+        self.calling_card(hand={"calls": 3, "tokens": 900}, hand_patterns=[r"grep -rn \w+ \."])
+        self.write_calls([("Bash", {"command": "grep -rn foo ."}, "a" * 100, False),
+                          ("Bash", {"command": "ls"}, "ok", False)])
+        d = json.loads(self.cards_bt("--card", "grep-runs", "--json").stdout)
+        self.assertEqual((d["fires"], d["result_bytes"]), (1, 100))
+
     def test_calling_card_ignores_a_read_of_the_same_words(self):
-        self.calling_card(hand=[r"grep -rn \w+ \."])
+        self.calling_card(hand_patterns=[r"grep -rn \w+ \."])
         self.write_calls([("Read", {"file_path": "grep -rn foo ."}, "r" * 500, False)])
         d = json.loads(self.cards_bt("--card", "grep-runs", "--json").stdout)
         self.assertEqual((d["fires"], d["result_bytes"], d["tokens_read_est"]), (0, 0, 0))
 
     def test_calling_card_matches_the_command_not_its_description(self):
-        self.calling_card(hand=[r"grep -rn \w+ \."])
+        self.calling_card(hand_patterns=[r"grep -rn \w+ \."])
         self.write_calls([("Bash", {"command": "ls", "description": "grep -rn foo ."}, "x" * 100, False),
                           ("Bash", {"command": "grep -rn foo .", "description": "list"}, "y" * 100, False)])
         d = json.loads(self.cards_bt("--card", "grep-runs", "--json").stdout)
         self.assertEqual((d["fires"], d["result_bytes"]), (1, 100))
 
     def test_calling_card_reads_only_the_first_2000_characters_of_a_command(self):
-        self.calling_card(hand=[r"grep -rn foo \."])
+        self.calling_card(hand_patterns=[r"grep -rn foo \."])
         self.write_calls([("Bash", {"command": "grep -rn foo ." + " " * 2500}, "ok", False)])
         early = json.loads(self.cards_bt("--card", "grep-runs", "--json").stdout)
         self.write_calls([("Bash", {"command": "x" * 2100 + " grep -rn foo ."}, "ok", False)])
@@ -112,29 +120,29 @@ class Backtest(ForemanTestCase):
         self.assertEqual((early["fires"], late["fires"]), (1, 0))
 
     def test_calling_card_counts_result_bytes_in_utf8(self):
-        self.calling_card(hand=[r"grep -rn \w+ \."])
+        self.calling_card(hand_patterns=[r"grep -rn \w+ \."])
         self.write_calls([("Bash", {"command": "grep -rn foo ."}, "é" * 50, False)])
         d = json.loads(self.cards_bt("--card", "grep-runs", "--json").stdout)
         self.assertEqual((d["result_bytes"], d["tokens_read_est"]), (100, 25))
 
     def test_calling_card_without_hand_is_refused_naming_the_field(self):
         self.calling_card("bare-card")
-        self.calling_card("empty-hand", hand=[])
+        self.calling_card("empty-hand", hand_patterns=[])
         self.write_calls([("Bash", {"command": "ls"}, "ok", False)])
         for name in ("bare-card", "empty-hand"):
             r = self.cards_bt("--card", name, check=False)
             self.assertNotEqual(r.returncode, 0, name)
-            self.assertIn('"hand"', r.stdout + r.stderr, name)
+            self.assertIn('"hand_patterns"', r.stdout + r.stderr, name)
 
     def test_calling_card_bad_hand_pattern_is_refused(self):
-        self.calling_card(hand=["grep ("])
+        self.calling_card(hand_patterns=["grep ("])
         self.write_calls([("Bash", {"command": "ls"}, "ok", False)])
         r = self.cards_bt("--card", "grep-runs", check=False)
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("is not a regex", r.stdout + r.stderr)
 
     def test_stack_card_wins_over_a_calling_card_of_the_same_name(self):
-        self.calling_card("react-hook-form", hand=[r"cat react"])
+        self.calling_card("react-hook-form", hand_patterns=[r"cat react"])
         self.write_calls([("Bash", {"command": "cat react-hook-form.md"}, "ok", False),
                           ("Bash", {"command": "ls"}, "ok", False)])
         d = json.loads(self.cards_bt("--card", "react-hook-form", "--json").stdout)
@@ -142,7 +150,7 @@ class Backtest(ForemanTestCase):
         self.assertNotIn("result_bytes", d)
 
     def test_unknown_card_name_is_refused_naming_both_shelves(self):
-        self.calling_card(hand=[r"x"])
+        self.calling_card(hand_patterns=[r"x"])
         r = self.cards_bt("--card", "no-such-card-zz", check=False)
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("sampo card list", r.stdout + r.stderr)

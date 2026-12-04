@@ -8,21 +8,22 @@ HAND_CMD_MAX = 2000  # the characters of a by-hand command a hand pattern reads 
 
 
 def _hand(name, card):
-    """T-5612: a calling card's hand patterns (its "hand" list of regexes, the by-hand Bash runs it would replace),
-    compiled, or UsageError naming what's missing. A stopgap: once T-5604's shared callcards.hand_patterns (with
-    load-time validation) lands, it replaces this check and the loader's."""
+    """T-5612: a calling card's hand patterns (its "hand_patterns" list of regexes, the by-hand Bash runs it would
+    replace; not "hand", T-5616's {calls, tokens} receipt), compiled, or UsageError naming what's
+    missing. A stopgap: once T-5604's shared callcards.hand_patterns (with load-time validation) lands, it replaces
+    this check and the loader's."""
     from sampo import cli
-    pats = card.get("hand")
+    pats = card.get("hand_patterns")
     if not isinstance(pats, list) or not pats:
-        raise cli.UsageError(f'card {name} has no hand patterns: add "hand": [regex, ...] to its card.json')
+        raise cli.UsageError(f'card {name} has no hand patterns: add "hand_patterns": [regex, ...] to its card.json')
     out = []
     for p in pats:
         if not isinstance(p, str):
-            raise cli.UsageError(f"card {name}: hand patterns are strings (regexes), not {p!r}")
+            raise cli.UsageError(f'card {name}: "hand_patterns" are strings (regexes), not {p!r}')
         try:
             out.append(re.compile(p))
         except re.error as e:
-            raise cli.UsageError(f"card {name}: hand pattern {p!r} is not a regex: {e}")
+            raise cli.UsageError(f'card {name}: "hand_patterns" entry {p!r} is not a regex: {e}')
     return out
 
 
