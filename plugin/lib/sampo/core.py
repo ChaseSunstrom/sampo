@@ -2209,7 +2209,7 @@ def landed_change(root, b):
     return (files, first, commits) if first else None
 
 
-SQUASH_LANDING = re.compile(r"\((T-\d+)\)\s*$")  # a squash landing's subject ends with its task (landed_change's shape)
+SQUASH_LANDING = lazy(r"\((T-\d+)\)\s*$")  # a squash landing's subject ends with its task (landed_change's shape)
 
 
 def squash_task(subject, files, touched):
