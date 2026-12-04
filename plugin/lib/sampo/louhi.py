@@ -4179,8 +4179,13 @@ def gate_mutations(runs=2, only=None):
 
         def run(job):
             name, _, check, files = job
-            r = subprocess.run([sys.executable, "-c", _GATE_RUNNER, os.path.join(c.PLUGIN_ROOT, "lib"), src, f"mut/{name}",
-                                str(runs), f"-,{check}" if check else "-", json.dumps(files)], cwd=src, env=env,
+            # -I: the runner's imports must not take a file from its cwd (T-6343); it inserts lib itself. The cwd stays
+            # src, the repo the gate reads: -I already keeps that tree off sys.path, so it is only where the runner's
+            # relative paths and git calls resolve, not an import path. -B: -I drops PYTHONDONTWRITEBYTECODE (-E), so
+            # no __pycache__ lands in the mutated tree
+            r = subprocess.run([sys.executable, "-I", "-B", "-c", _GATE_RUNNER, os.path.join(c.PLUGIN_ROOT, "lib"),
+                                src, f"mut/{name}", str(runs), f"-,{check}" if check else "-", json.dumps(files)],
+                               cwd=src, env=env,
                                capture_output=True, text=True, timeout=1200)
             try:
                 return json.loads(r.stdout.strip().splitlines()[-1])

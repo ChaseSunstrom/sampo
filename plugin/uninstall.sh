@@ -26,11 +26,11 @@ say() { printf '\033[1m==>\033[0m %s\n' "$*"; }
 run() { if [ "$DRY" = 1 ]; then echo "    (dry-run) $*"; else "$@"; fi; }
 
 # The state dir in use (FOREMAN_STATE, <home>/state, or the read-only-home fallback), as fm resolves it.
-state="$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); from sampo import core; print(core.state_dir())' "$HERE/lib" 2>/dev/null \
+state="$(python3 -I -c 'import sys; sys.path.insert(0, sys.argv[1]); from sampo import core; print(core.state_dir())' "$HERE/lib" 2>/dev/null \
   || echo "$FOREMAN_HOME/state")"
 manifest="$state/install-manifest.json"
 if [ -f "$manifest" ]; then
-  disabled="$(python3 -c 'import json,sys; print(" ".join(json.load(open(sys.argv[1])).get("plugins_disabled", [])))' "$manifest" 2>/dev/null || true)"
+  disabled="$(python3 -I -c 'import json,sys; print(" ".join(json.load(open(sys.argv[1])).get("plugins_disabled", [])))' "$manifest" 2>/dev/null || true)"
 else
   disabled=""
 fi

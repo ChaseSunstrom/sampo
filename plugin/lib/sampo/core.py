@@ -1884,6 +1884,17 @@ def run_queue_share(proc=None, sample=True):
     return share
 
 
+def detached_env():
+    """T-6343: the environment of a child that runs from `/`: a relative path it resolves (FOREMAN_STATE, FOREMAN_HOME,
+    XDG_STATE_HOME which state_fallbacks reads, the temp dirs gettempdir reads, HOME) is made absolute here, in the
+    parent's cwd, so the child reads the same paths the parent did."""
+    env = dict(os.environ)
+    for k in ("FOREMAN_STATE", "FOREMAN_HOME", "XDG_STATE_HOME", "HOME", "TMPDIR", "TMP", "TEMP"):
+        if env.get(k):
+            env[k] = os.path.abspath(os.path.expanduser(env[k]))
+    return env
+
+
 def _runq_refresh():
     """T-4277 review: the hook's path reads only the cache and only the lane gates wrote it; a hook that reads 'loaded'
     offers no lane, so no gate ran and the hook stayed on the CPU-time share for good. A stale cache starts one detached
@@ -1900,11 +1911,13 @@ def _runq_refresh():
         pass
     try:
         write_atomic(stamp, repr(_wall()))
-        subprocess.Popen([sys.executable, "-c", "import os, sys; os.nice(10); sys.path.insert(0, sys.argv[1]); "
+        # -I: no cwd on sys.path, so a module planted in the user's repo can't shadow the stdlib (T-6343)
+        subprocess.Popen([sys.executable, "-I", "-c",
+                          "import os, sys; os.nice(10); sys.path.insert(0, sys.argv[1]); "
                           "from sampo import core; core._runq_refresh_main()",
                           os.path.dirname(os.path.dirname(os.path.abspath(__file__)))],
                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                         start_new_session=True)
+                         start_new_session=True, cwd=os.sep, env=detached_env())
     except OSError:
         return False
     return True
@@ -2540,6 +2553,18 @@ def nice_argv(argv, level=NICE_LANE):
     that must not compete with the user's session."""
     nice = shutil.which("nice")
     return [nice, "-n", str(level), *argv] if nice else list(argv)
+
+
+# T-6343: what `python -m MOD ARGS` runs, isolated: -I keeps the cwd (where a cloned repo's json.py would sit) off sys.path,
+# and the lib folder is put first here instead. Runs MOD as __main__ with sys.argv as -m sets it.
+_RUN_MODULE = ("import runpy, sys; sys.path.insert(0, sys.argv[1]); mod = sys.argv.pop(2); sys.argv.pop(1); "
+               "runpy.run_module(mod, run_name='__main__', alter_sys=True)")
+
+
+def module_argv(mod, *args):
+    """T-6343: the argv of a Sampo module run as `python -m` would run it, with -I (see _RUN_MODULE)."""
+    lib = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    return [sys.executable, "-I", "-c", _RUN_MODULE, lib, mod, *args]
 
 
 LAND_NICE = 10  # T-5527: the nice value a land or train lowers itself to
@@ -13568,9 +13593,24 @@ def unrunnable(cmd, root, notes=None):
             notes.append(why)
         elif re.fullmatch(r"python[0-9.]*", words[0]) and "-m" in words[:-1] and shutil.which(words[0]):
             mod = words[words.index("-m") + 1].split(".")[0]
-            r = subprocess.run([words[0], "-c", "import importlib.util,sys; sys.exit(not importlib.util.find_spec("
-                                "sys.argv[1]))", mod], cwd=cwd if os.path.isdir(cwd) else root, capture_output=True,
-                               timeout=20)
+            # T-6343: -I keeps the repo's own files off sys.path while the stdlib loads (a repo's importlib/__init__.py
+            # would run here). -I also drops PYTHONPATH and the user site, which `python -m` keeps, so the probe adds
+            # them back: PYTHONPATH first, then PYTHONHOME's stdlib dir (-I implies -E, which ignores PYTHONHOME too: the
+            # interpreter's own prefix still starts it, and this finds the modules the variable names), the user site (its
+            # .pth files run, as site runs them) unless PYTHONNOUSERSITE is set; then the cwd, so a module the repo holds
+            # counts as `python -m` finds it. Python 2 rejects -I (exit 2, "Unknown option: -I"): that line is left alone,
+            # since its probe can't be read for sure
+            r = subprocess.run([words[0], "-I", "-c", "import importlib.util,os,site,sys; "
+                                "home = os.environ.get('PYTHONHOME', '').split(os.pathsep)[0]; "
+                                "ver = 'python%d.%d' % (sys.version_info.major, sys.version_info.minor); "
+                                "sys.path[0:0] = ([os.path.join(home, 'lib', ver)] "
+                                "if home else []) + [p for p in os.environ.get('PYTHONPATH', '').split(os.pathsep) if p]; "
+                                "os.environ.get('PYTHONNOUSERSITE') or site.addsitedir(site.getusersitepackages()); "
+                                "sys.path.insert(0, os.getcwd()); "
+                                "sys.exit(not importlib.util.find_spec(sys.argv[1]))", mod],
+                               cwd=cwd if os.path.isdir(cwd) else root, capture_output=True, timeout=20)
+            if r.returncode == 2 and b"Unknown option: -I" in r.stderr:  # Python 2 has no -I: leave the line alone
+                continue
             if r.returncode:
                 return f"{words[0]} can't import {mod} (No module named {mod})"
         elif words[0] in ("fm", "sampo"):

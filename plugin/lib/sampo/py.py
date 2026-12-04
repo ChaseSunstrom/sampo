@@ -139,8 +139,11 @@ def find(names=NAMES, uv="python3.1[2-9]"):
     names, uv: only these (T-1805: fm check --python 3.12 passes ("python3.12",), "python3.12")."""
     import glob  # T-2023: only a search, rare, pays for these
     import subprocess
-    dirs = os.environ.get("PATH", "").split(os.pathsep) + [os.path.join(os.path.expanduser("~"), ".local", "bin")]
-    cands = [os.path.join(d, n) for n in names for d in dirs if d]
+    # only absolute PATH entries: a relative one (or "") names the caller's cwd, a cloned repo's bin/ that a background
+    # probe must not run (T-6343). A user whose PATH holds a relative dir loses that interpreter here: a decision
+    dirs = [d for d in os.environ.get("PATH", "").split(os.pathsep) if os.path.isabs(d)]
+    dirs.append(os.path.join(os.path.expanduser("~"), ".local", "bin"))
+    cands = [os.path.join(d, n) for n in names for d in dirs]
     cands += sorted(glob.glob(os.path.join(os.path.expanduser("~"), ".local", "share", "uv", "python",
                                            "cpython-3.1[2-9]*", "bin", uv)), reverse=True)
     seen = set()
@@ -150,8 +153,8 @@ def find(names=NAMES, uv="python3.1[2-9]"):
             continue
         seen.add(real)
         try:
-            out = subprocess.run([exe, "-c", "import sys; print(*sys.version_info[:3])"], capture_output=True,
-                                 text=True, timeout=10).stdout.split()
+            out = subprocess.run([exe, "-I", "-c", "import sys; print(*sys.version_info[:3])"], capture_output=True,
+                                 text=True, timeout=10, cwd=os.sep).stdout.split()
             if ok(tuple(int(x) for x in out)):
                 return exe
         except (OSError, ValueError, subprocess.SubprocessError):

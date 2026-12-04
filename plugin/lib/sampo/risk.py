@@ -653,8 +653,10 @@ def _spawn_tell(p, line=""):
     try:
         import subprocess
         libdir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        subprocess.Popen([sys.executable, "-c", _TELL, libdir, p.root, *([line] if line else [])], stdin=subprocess.DEVNULL,
-                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True, close_fds=True)
+        # -I: no cwd on sys.path, so a module planted in the user's repo can't shadow the stdlib (T-6343)
+        subprocess.Popen([sys.executable, "-I", "-c", _TELL, libdir, p.root, *([line] if line else [])],
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                         start_new_session=True, close_fds=True, cwd=os.sep, env=c.detached_env())
         return True
     except OSError:
         return False

@@ -61,7 +61,7 @@ fi
 
 # 0. Python: fm and every hook run on the python3 on PATH. Sampo needs 3.12.7+: older ones break `communicate()`
 #    on a closed stdin, and argparse before 3.12.7 (and in 3.13.0) drops `fm task evidence ID --ac N CMD RESULT`.
-py_ok() { python3 -c 'import sys; v = sys.version_info[:3]; sys.exit(not (v >= (3, 12, 7) and v != (3, 13, 0)))' >/dev/null 2>&1; }
+py_ok() { python3 -I -c 'import sys; v = sys.version_info[:3]; sys.exit(not (v >= (3, 12, 7) and v != (3, 13, 0)))' >/dev/null 2>&1; }
 if ! py_ok; then
   case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) die "Sampo needs Linux or macOS; on Windows, install it inside WSL" ;; esac
   have="$(python3 --version 2>&1)" || have="no python3"
@@ -201,7 +201,7 @@ elif [ "$WIRING" = 1 ]; then
 fi
 if [ "$WIRING" = 1 ]; then
   # setup.ensure_fm_link: makes the sampo and fm links, repairs a dangling one of Sampo's, leaves anyone else's alone
-  python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); from sampo import setup; setup.ensure_fm_link()' "$SAMPO_HOME/plugin/lib" || true
+  python3 -I -c 'import sys; sys.path.insert(0, sys.argv[1]); from sampo import setup; setup.ensure_fm_link()' "$SAMPO_HOME/plugin/lib" || true
   case ":$PATH:" in *":$HOME/.local/bin:"*) ;; *) say "Add ~/.local/bin to your PATH so any shell finds sampo" ;; esac
 fi
 if [ "$WIRING" = 1 ] && [ "$CLAUDE" = 0 ]; then
@@ -217,7 +217,7 @@ fi
 # 6. Foreman Desktop (--desktop): the newest release's build for this machine, no Rust or bun needed here
 if [ "$DESKTOP" = 1 ]; then
   asset() {  # the download URL of the newest release's asset whose name ends with $1
-    curl -fsSL "https://api.github.com/repos/$SAMPO_DESKTOP_REPO/releases/latest" | python3 -c '
+    curl -fsSL "https://api.github.com/repos/$SAMPO_DESKTOP_REPO/releases/latest" | python3 -I -c '
 import json, sys
 print(next(a["browser_download_url"] for a in json.load(sys.stdin)["assets"] if a["name"].endswith(sys.argv[1])))' "$1" \
       || die "the newest Foreman Desktop release ($SAMPO_DESKTOP_REPO) has no *$1"

@@ -453,11 +453,13 @@ def idle_at_start(claude_pid, proc="/proc", spawn=True):
             st["idle"] = {"on": True, "unit": unit, "scope": d, "how": how, "at": c.now(), "by": "session start"}
             c.write_atomic(path, json.dumps(st))
             if spawn and not os.environ.get("FOREMAN_NO_BACKGROUND"):
-                subprocess.Popen([sys.executable, "-c", "import os, sys; os.nice(10); sys.path.insert(0, sys.argv[1]); "
+                # -I: no cwd on sys.path, so a module planted in the user's repo can't shadow the stdlib (T-6343)
+                subprocess.Popen([sys.executable, "-I", "-c",
+                                  "import os, sys; os.nice(10); sys.path.insert(0, sys.argv[1]); "
                                   "from sampo import cpu; cpu._release_main(*sys.argv[2:])",
                                   os.path.dirname(os.path.dirname(os.path.abspath(__file__))), d, unit, str(claude_pid)],
                                  stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                 start_new_session=True)
+                                 start_new_session=True, cwd=os.sep, env=c.detached_env())
         return how
     except Exception:  # noqa: BLE001 — a priority that isn't set must never cost the session its start
         return None

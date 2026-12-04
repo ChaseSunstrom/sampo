@@ -43,8 +43,10 @@ def module_of(rel):
 def _once(root, name, cwd, env, secs):
     """One import's milliseconds in a fresh interpreter, or None (it failed, or timed out)."""
     try:
-        got = subprocess.run([sys.executable, "-c", _SCRIPT, os.path.join(root, LIB.rstrip("/")), name], cwd=cwd,
-                             env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=secs)
+        # -I keeps the tree off sys.path (the module is put first by _SCRIPT); cwd is the empty temp dir the caller passes,
+        # never the tree. -B keeps the import from writing __pycache__ into the timed tree (T-6343)
+        got = subprocess.run([sys.executable, "-I", "-B", "-c", _SCRIPT, os.path.join(root, LIB.rstrip("/")), name],
+                             cwd=cwd, env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=secs)
     except (OSError, subprocess.TimeoutExpired):
         return None
     try:  # the module may print anything (any bytes) before our last line

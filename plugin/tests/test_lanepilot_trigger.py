@@ -244,7 +244,7 @@ class LanePilot(PilotCase):
         self.assertEqual(self.claimed(), "777")
         self.assertEqual(self.meta("pilot_for"), RETURNED, "the claim does not say which return it serves")
         argv = popen.call_args[0][0]
-        self.assertEqual(argv[-3:], ["-m", "sampo.pilotsig", TID])  # the nice wrapper comes before the module
+        self.assertEqual(argv[-2:], ["sampo.pilotsig", TID])  # core.module_argv (-I, runner, lib) comes before the module
         self.assertEqual(popen.call_args[1]["stdin"], subprocess.DEVNULL)
         self.assertTrue(popen.call_args[1]["start_new_session"], "the pilot is not detached")
 
@@ -505,7 +505,7 @@ class LanePilot(PilotCase):
             self.assertEqual(pilotsig.resolve(self.p, TID), live)
             self.assertEqual(popen.call_count, 1)
             argv = popen.call_args[0][0]
-            self.assertEqual(argv[-4:], ["-m", "sampo.pilotsig", TID, "resolve"])
+            self.assertEqual(argv[-3:], ["sampo.pilotsig", TID, "resolve"])
             self.assertTrue(popen.call_args[1]["start_new_session"], "the resolver's pilot is not detached")
             self.assertEqual(self.claimed(), str(live), "the claim is the pilot's single flight")
             self.assertIsNone(pilotsig.resolve(self.p, TID), "a second park within the claim started a second resolver")
@@ -1296,7 +1296,7 @@ class ChangesAskedRelay(_Relay):  # T-6967: a lane the pilot handed back changes
         with self.pinned(), mock.patch.object(pilotsig, "_start", return_value=mock.Mock(pid=os.getpid())) as popen:
             self.assertEqual(pilotsig.tick(self.p), [os.getpid()], "the tick starts no fix round for a handed-back lane")
         self.assertEqual(popen.call_count, 1)
-        self.assertEqual(popen.call_args[0][0][-4:], ["-m", "sampo.pilotsig", TID, "resolve"])
+        self.assertEqual(popen.call_args[0][0][-3:], ["sampo.pilotsig", TID, "resolve"])
 
     def test_the_fix_round_is_the_builder_on_the_brief_and_its_commit_re_arms_the_review(self):
         self.claude(commit=True)

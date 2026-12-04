@@ -1986,7 +1986,8 @@ def _live_smoke(wt):
     projects (no plugin/lib/sampo) have nothing to brick: ''."""
     if not os.path.isdir(os.path.join(wt, "plugin", "lib", "sampo")):
         return ""
-    r = subprocess.run([sys.executable, *LIVE_SMOKE], cwd=wt, capture_output=True, text=True, timeout=300)
+    # -I: a compileall.py planted in the tree is not run
+    r = subprocess.run([sys.executable, "-I", *LIVE_SMOKE], cwd=wt, capture_output=True, text=True, timeout=300)
     return "" if r.returncode == 0 else (r.stdout + r.stderr).strip()[-600:] or f"exit {r.returncode}"
 
 
@@ -2921,7 +2922,7 @@ def _child_argv(p, main, base, tid, tip, probe_tests, judged=False, stack=()):
     T-3642: `stack`, the tips of the green lanes ahead of it in the train (its probe runs on them too)."""
     arg = json.dumps({"project": [p.slug, p.root, p.dir, p.lane], "main": main, "base": base, "id": tid, "tip": tip,
                       "tests": bool(probe_tests), "judged": bool(judged), "stack": list(stack)})
-    return [sys.executable, "-m", "sampo.train", arg]
+    return c.module_argv("sampo.train", arg)  # T-6343: isolated (-I), the lib folder first (not `-m` with the cwd on sys.path)
 
 
 def _fan(argvs, cwd, jobs, timeout=7200):
@@ -4930,7 +4931,7 @@ def _ship_request(p, main, final):
         arg = json.dumps({"ship": {"project": [p.slug, p.root, p.dir, p.lane], "main": main, "grant": grant.id}})
         try:
             with open(log, "a", encoding="utf-8") as out:
-                proc = subprocess.Popen(c.nice_argv([sys.executable, "-m", "sampo.train", arg]), cwd=main, env=env,
+                proc = subprocess.Popen(c.nice_argv(c.module_argv("sampo.train", arg)), cwd=main, env=env,
                                         stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT,
                                         start_new_session=True)
         except OSError as e:
@@ -8096,7 +8097,7 @@ def _spawn_check(p, b, main, *, tip, since, tries, low=False):
     with open(log, "a" if tries > 1 else "w", encoding="utf-8") as out:  # T-4862: a retry keeps the try before it
         out.write(f"sampo: try {tries} on {tip[:9]} at {c.now()}\n")
         out.flush()  # the header precedes the child's own lines, which it writes to this file as it runs
-        proc = c.reap_later(subprocess.Popen(c.nice_argv([sys.executable, "-m", "sampo.train", arg]), cwd=b.meta.get("lane") or main,
+        proc = c.reap_later(subprocess.Popen(c.nice_argv(c.module_argv("sampo.train", arg)), cwd=b.meta.get("lane") or main,
                                              stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT, start_new_session=True,
                                              env=env))  # T-8705: the check is detached; nothing here waits on it
     return proc.pid, log

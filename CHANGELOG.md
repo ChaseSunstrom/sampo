@@ -229,6 +229,7 @@
 - FIX: a file lease never blocks a lane from resolving its own merge conflict: an edit to a file unmerged in the editing worktree's index passes, and takes no lease (T-8101).
 - take back only a machine cap block (_capped), never a guard park; read cwds again before the worktree goes (T-8072).
 - Guard denials are shorter and name the fix; known-safe guard blocks are rewritten by the hook; sampo outline ends Rust, JS and Go definitions at the closing brace; plain cd-lane commands and --help on guarded verbs are no longer refused; the Bash output hook elides long explicit code reads; a JSONDecodeError from an ad-hoc heredoc no longer gets an unrelated known-fix hint (T-6689).
+- SECURITY: Sampo's own Python helpers (`-c` probes and the `-m sampo.*` train, ship and pilot runs) start isolated (`-I`), so a `json.py` in a cloned repo can't shadow the stdlib. Background helpers run from `/`, with relative state paths made absolute first. Interpreter discovery now skips relative `PATH` entries (T-6343).
 - FIX: the fill names the repo's own runners, takes loosely worded dissent, retries the cold read, and shares big files with passed heads (T-8057).
 - only evidence/prove flags that run nothing, with a number or id value, keep the reads-only waiver (--bench, --same, --run-file, abbreviations, command-shaped values void it) (T-8041).
 - A builder's return now registers its worktree as the task's lane when no edit did, so `lane accept` finds a resume that only fast-forwarded the kept branch (T-5864).

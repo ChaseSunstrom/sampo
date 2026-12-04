@@ -2379,8 +2379,9 @@ def check_lock_probe(state):
     except OSError as e:
         return Result("lock probe", "WARN", f"not probed: {e}")
     try:
-        child = subprocess.Popen([sys.executable, "-c", held, probe], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                 stderr=subprocess.DEVNULL, text=True)
+        # -I: no cwd on sys.path, so a module planted in the user's repo can't shadow the stdlib (T-6343)
+        child = subprocess.Popen([sys.executable, "-I", "-c", held, probe], stdin=subprocess.PIPE,
+                                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, cwd=os.sep, env=c.detached_env())
     except OSError as e:
         return Result("lock probe", "WARN", f"couldn't start the probe child: {e}; not probed")
     try:

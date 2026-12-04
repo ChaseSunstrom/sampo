@@ -236,7 +236,7 @@ def spawn(p, tid, again=False, fresh=False):
                     return None  # the pilot of this return settled: a retake would report it twice
                 for k in ("pilot_done_for", "pilot_done_tip", "pilot_outcome"):
                     b.meta.pop(k, None)
-            argv = c.nice_argv([sys.executable, "-m", "sampo.pilotsig", tid], NICE)
+            argv = c.nice_argv(c.module_argv("sampo.pilotsig", tid), NICE)  # T-6343: isolated (-I)
             with open(_log(p), "a", encoding="utf-8") as log:
                 proc = subprocess.Popen(argv, cwd=_cwd(p), stdin=subprocess.DEVNULL, stdout=log,
                                         stderr=subprocess.STDOUT, start_new_session=True, env=_env(tid))
@@ -777,7 +777,7 @@ def resolve(p, tid):
             if budget_high(p) or sum(1 for x in c.load_briefs(p) if x.id != tid and x.meta.get("pilot_kind") == KIND
                                     and held(x)) >= MAX_LIVE:
                 return None  # a quiet wait: the lane is the lead's recovery line until a window or a run frees
-            argv = c.nice_argv([sys.executable, "-m", "sampo.pilotsig", tid, RESOLVE_ARG], NICE)
+            argv = c.nice_argv(c.module_argv("sampo.pilotsig", tid, RESOLVE_ARG), NICE)  # T-6343: isolated (-I)
             with open(_log(p), "a", encoding="utf-8") as log:
                 proc = _start(argv, cwd=_cwd(p), stdin=subprocess.DEVNULL, stdout=log,
                               stderr=subprocess.STDOUT, start_new_session=True, env=_env(tid))

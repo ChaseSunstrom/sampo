@@ -138,7 +138,8 @@ class AtStart(Idle):
                 mock.patch.object(cpu.subprocess, "Popen", popen):
             self.start()
         (argv, kw), = started
-        self.assertIn("cpu._release_main(*sys.argv[2:])", argv[2])
+        self.assertEqual(argv[1:3], ["-I", "-c"], "the waiter runs isolated: no cwd on sys.path (T-6343)")
+        self.assertIn("cpu._release_main(*sys.argv[2:])", argv[3])
         self.assertEqual(argv[-3:], [self.cg, "kitty-1-0.scope", "20"])
         self.assertTrue(kw["start_new_session"])
         released = []
