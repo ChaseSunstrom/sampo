@@ -1296,6 +1296,24 @@ class ReadmeShape(unittest.TestCase):  # T-2052
         longest = max((l for l in lines if not l.lstrip().startswith("<")), key=len)
         self.assertLessEqual(len(longest), 300, f"split this paragraph or table row: {longest[:80]}…")
 
+    def test_the_layout_block_rows_start_their_text_in_one_column(self):  # T-3300: a row one space off
+        text = read_text(os.path.join(self.root, "README.md"))
+        block = re.search(r"(?m)^```\n(BUILD_PROMPT\.md .*?)^```", text, re.S).group(1)
+        rows = [l for l in block.splitlines() if l.strip()]
+        self.assertGreater(len(rows), 15, "the layout block was found")
+        col = re.match(r"\S+ +", rows[0]).end()
+        for row in rows:
+            name = re.match(r"(.*?\S) {2,}(?=\S)", row)  # the first run of two spaces ends the name
+            if name and len(name.group(1)) < col - 1:  # a name past the column (a list of files) sets its own gap
+                self.assertEqual(re.match(r".*?\S {2,}", row).end(), col, f"one space off the neighbours: {row[:50]}")
+
+    def test_install_md_names_the_desktop_app_as_install_sh_does(self):  # T-3300: Sampo Desktop vs Foreman Desktop
+        flag = next(l for l in read_text(os.path.join(self.root, "INSTALL.md")).splitlines() if l.lstrip().startswith("| `--desktop`"))
+        usage = next(l for l in read_text(os.path.join(self.root, "install.sh")).splitlines() if l.startswith("#   --desktop"))
+        name = re.search(r"install (\w+ Desktop)", usage).group(1)
+        self.assertIn(name, flag)
+        self.assertNotIn("Sampo Desktop", flag)
+
     def test_every_image_exists_and_the_diagrams_are_safe_self_contained_tiles(self):
         import xml.etree.ElementTree as ET
         ns = "{http://www.w3.org/2000/svg}"
