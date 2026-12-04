@@ -995,6 +995,21 @@ def _audit_from_review(p, args):
     return 1 if refused else 0  # a refused lens exits non-zero: the lead re-reviews it and runs the verb again
 
 
+def _landed_lane(own, lane_dir, main_root):
+    """Whether a builder lane's work is on trunk: the tip the main thread accepted (meta accepted_tip, written only by an
+    accept) and the lane's HEAD are both in the real main checkout's HEAD. 2026-12-04: T-7934's live-lane refusal also
+    stopped the land's own close (run from the main checkout; the lane stays until the close removes it), so every
+    builder lane merged since 12-01 was left for a hand close (324 refusals in land.log). Adversary review: the accepted
+    tip, not only the HEAD (a lane reset to a trunk commit holds no work), GIT_* can't redirect git (core._git), and the
+    caller passes the project's own main checkout, never the cwd's root (a nested .git there). Fails closed."""
+    acc = str(own.meta.get("accepted_tip") or "")
+    if not acc or not main_root:
+        return False
+    tip = c._git(lane_dir, "rev-parse", "--verify", "-q", "HEAD", timeout=10).strip()
+    on = lambda sha: c._git(main_root, "merge-base", "--is-ancestor", sha, "HEAD", timeout=10, proc=True).returncode == 0
+    return bool(tip) and on(acc) and on(tip)
+
+
 def cmd_task(args):
     p = resolve(args)
     sub = args.task_cmd
@@ -1010,8 +1025,14 @@ def cmd_task(args):
         # T-10300 review: `-p SLUG` (or a cd) from outside every checkout reaches the main project, so only a call made
         # from the main checkout itself may record an audit on a live lane; anywhere else the builder guard holds
         cwd_gr = c.git_root(os.getcwd())
-        from_main = bool(cwd_gr) and c.main_worktree(cwd_gr) is None and cwd_proj is not None and not in_lane
-        live = bool(lane_dir) and os.path.isdir(lane_dir) and not (sub == "audit" and from_main)
+        # 2026-12-04 adversary review: and that root is the project's own main checkout (a nested `.git` folder inside a
+        # lane made its own folder look like a main checkout, with -p SLUG reaching the main project)
+        pgr = c.git_root(p.root)
+        real_main = (c.main_worktree(pgr) or pgr) if pgr else ""
+        from_main = bool(cwd_gr) and c.main_worktree(cwd_gr) is None and cwd_proj is not None and not in_lane \
+            and bool(real_main) and os.path.realpath(cwd_gr) == os.path.realpath(real_main)
+        live = bool(lane_dir) and os.path.isdir(lane_dir) and not (sub == "audit" and from_main) and not (
+            sub in ("finish", "done") and from_main and _landed_lane(own, lane_dir, real_main))
         if own and own.meta.get("builder") and (in_lane or live):
             # T-4606: the refusal's last line is the one a '| tail' or a skimmer keeps: it names the command
             main = c.main_worktree(c.git_root(p.root) or p.root)

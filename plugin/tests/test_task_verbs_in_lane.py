@@ -96,11 +96,12 @@ class BuilderTaskInLane(VerbsInLane):
 
     def test_the_same_verbs_from_the_main_checkout_write(self):
         # T-10583: a builder's task with its lane still live is refused from the main checkout too (T-7934 review: the
-        # refusal keys on the task's own live lane); the main thread closes it after `sampo lane rm`, as the refusal says
-        r = self.fm("task", "audit", self.tid, "intent", "read the diff", "matches the request", check=False)
+        # refusal keys on the task's own live lane) for a close; T-10300 (merged later) records an audit there, which is
+        # no close. 2026-12-04: so the close verb is the one checked here; an unlanded lane's finish is still refused
+        r = self.fm("task", "finish", self.tid, "--audit", "self: checked", check=False)
         self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
         self.assertIn("builder's task", r.stderr)
-        self.assertEqual(self.brief().audits(), [])
+        self.assertNotEqual(self.brief().status, "done")
         self.fm("lane", "rm", self.tid)
         super().test_the_same_verbs_from_the_main_checkout_write()
 

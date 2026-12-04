@@ -328,6 +328,44 @@ class Contract(_Tasks):
         p = self.fm("-p", slug, "task", "audit", tid, "self", "x", "ok", cwd=self.tmp, check=False)
         self.assertNotEqual(p.returncode, 0, "audit by -p SLUG from outside the lane")
 
+    def test_a_merged_lane_is_closed_from_the_main_checkout_and_an_unmerged_one_is_not(self):
+        # 2026-12-04: the land closes a merged lane from the main checkout before it removes the lane; T-7934's live-lane
+        # refusal turned every such close into a hand close. Merged: the builder refusal is gone (other gates still hold)
+        tid, wt = self.lane("Close once merged")
+        with open(os.path.join(wt, "merged.py"), "w", encoding="utf-8") as fh:
+            fh.write("x = 1\n")
+        git(wt, "add", "merged.py")
+        git(wt, "commit", "-qm", "the lane's work")
+        refusal = "is a builder's task"
+        from sampo import core as c
+        tip = git(wt, "rev-parse", "HEAD")
+
+        def finish(cwd, *pre):
+            p = self.fm(*pre, "task", "finish", tid, "--audit", "self: ok", cwd=cwd, check=False)
+            return p.stdout + p.stderr
+        self.assertIn(refusal, finish(self.repo), "unmerged and unaccepted")
+        p = c.find_project(self.repo)
+        b = c.find_brief(p, tid)
+        b.meta["accepted_tip"] = tip  # what the main thread's accept records
+        c.save_brief(p, b)
+        self.assertIn(refusal, finish(self.repo), "accepted but not merged: the main thread lands it first")
+        git(self.repo, "merge", "-q", "--no-ff", "-m", "land it", f"builder/{tid}")
+        self.assertIn(refusal, finish(wt), "never from the lane itself")
+        self.assertIn(refusal, self.fm("task", "done", tid, cwd=wt, check=False).stderr + "", "done from the lane")
+        # adversary review: a nested .git folder in the lane is not the main checkout, even with -p reaching the project
+        os.makedirs(os.path.join(wt, "sub", ".git"))
+        self.fm("task", "ls", cwd=os.path.join(wt, "sub"), check=False)  # the review's sequence: a project for it first
+        slug = c.slug_for(os.path.realpath(self.repo))
+        self.assertIn(refusal, finish(os.path.join(wt, "sub"), "-p", slug), "a nested .git in the lane")
+        self.assertNotIn(refusal, finish(self.repo), "accepted, merged, from the main checkout")
+
+    def test_a_merged_but_unaccepted_lane_is_not_closed_from_the_main_checkout(self):  # adversary review: a lane reset to
+        tid, wt = self.lane("Reset to trunk")  # a trunk commit is "merged" with no work; only an accepted tip counts
+        git(self.repo, "commit", "-q", "--allow-empty", "-m", "trunk moves")
+        git(wt, "reset", "-q", "--hard", git(self.repo, "rev-parse", "HEAD"))
+        p = self.fm("task", "finish", tid, "--audit", "self: ok", cwd=self.repo, check=False)
+        self.assertIn("is a builder's task", p.stdout + p.stderr)
+
     def test_a_live_lane_audit_is_recorded_from_the_main_checkout(self):  # T-10300: the drill's stand-in review
         tid, wt = self.lane("Audit from main")
         p = self.fm("task", "audit", tid, "self", "x", "ok", cwd=self.repo, check=False)
