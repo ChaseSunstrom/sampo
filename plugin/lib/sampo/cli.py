@@ -185,6 +185,8 @@ def mutate(p, tid, fn, event, data=None, wait=None):
             c.log_event(p, "stage", task=b.id, data={"from": before, "to": after}, session=session())
         c.export_mirror(p)
     c.regen_views(p, mirror=False)  # every brief re-read: never while hooks queue on the project lock
+    if was == "done" and b.status != "done" and b.meta.get("batch"):  # T-10607: a member is done only while its host is
+        _reopen_batch(p, b)
     if (b.status in c.CLOSED or b.status in ("blocked", "deferred")) and was != b.status:  # T-3330: on the change into it only
         from sampo import fleet  # a task no longer worked frees its fleet claim (a no-op unless fleet took one)
         fleet.release(p, b.id)
@@ -226,6 +228,9 @@ def cmd_state(args):
     if not args.line:  # T-1267: a /rewind or a revert took back a done step's files: reopen it
         with c.lock(p.dir):
             hit = c.reconcile_rewind(p, getattr(p, "lane", None))
+            for h in c.load_briefs(p):  # T-10607: a member done in a host that is open again (any path that left done)
+                if h.meta.get("batch") and h.status not in c.CLOSED:
+                    _reopen_members(p, h)
         if hit and not args.json:
             print(c.rewind_note(hit) + "\n")
     sd = c.state_dict(p)
@@ -5507,6 +5512,33 @@ def _settle_batch(p, h, done):
                 b.append_log(f"unbatched: {h.id} was dropped")
             c.save_brief(p, b)
         c.regen_views(p)
+
+
+def _reopen_members(p, h):
+    """T-10607: a batch host that is not done holds its members: one a batch close made done in it goes back to batched
+    (open, hidden behind its host, counted in the queue). Only a member _settle_batch closed ('done in H (batch)' in its
+    Log) comes back: a `task drop --done-in` by hand, a dropped member or one done on its own stays as it is. The caller
+    holds the project lock. Returns the ids put back."""
+    back = []
+    for mid in h.meta.get("batch") or []:
+        b = c.find_brief(p, mid)
+        if not b or b.status != "done" or b.meta.get("done_in") != h.id or f"done in {h.id} (batch)" not in b.section("Log"):
+            continue
+        b.meta.pop("done_in", None)
+        b.meta["status"] = "planned" if b.acceptance() else "captured"
+        b.meta["batched_in"] = h.id
+        b.append_log(f"reopened with {h.id}: it is {h.status}, so its batch is not done: batched again")
+        c.save_brief(p, b)
+        c.log_event(p, "batch_reopen", task=b.id, data={"host": h.id, "host_status": h.status}, session=session())
+        back.append(b.id)
+    return back
+
+
+def _reopen_batch(p, h):
+    """T-10607: the host left done (reopened, then blocked or worked again): its members are open again."""
+    with c.lock(p.dir):
+        if _reopen_members(p, h):
+            c.regen_views(p)
 
 
 def task_new(p, args):

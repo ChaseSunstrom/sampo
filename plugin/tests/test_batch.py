@@ -425,3 +425,87 @@ class BatchSplitAndDrop(ForemanTestCase):  # T-9058: an oversize batch splits by
         for b in res["batches"]:
             self.assertLessEqual(lanes.own_chars(c.find_brief(p, b["id"])), lanes.OWN_CAP, b["id"])
         self.assertTrue(all(len(b["members"]) < 3 for b in res["batches"]), res)  # three x 3000 chars never fit one host
+
+
+class MemberOpenUntilHost(ForemanTestCase):  # T-10607: a batched member is done only while its host is done
+    def setUp(self):
+        super().setUp()
+        self.fm("init")
+        self.ids = [self.capture(f"FEATURE: member {i}\nDONE-WHEN: member {i} works") for i in range(2)]
+        self.host = json.loads(self.fm("batch", *self.ids, "--json").stdout)["id"]
+        from sampo import core as c
+        self.c, self.p = c, c.find_project(self.repo)
+
+    def capture(self, block):
+        return next(w for w in self.fm("intake", block).stdout.split() if w.startswith("T-"))
+
+    def member(self, tid):
+        return self.c.find_brief(self.p, tid)
+
+    def close_host(self):  # the host's own close gates are the Batch class's business: this takes its status and settles
+        from sampo import cli
+        h = self.c.find_brief(self.p, self.host)
+        h.meta["status"] = "done"
+        self.c.save_brief(self.p, h)
+        cli._settle_batch(self.p, h, done=True)
+
+    def test_a_member_stays_open_while_its_host_is_blocked(self):
+        self.fm("task", "block", self.host, "waiting on a decision")
+        for tid in self.ids:
+            self.assertNotEqual(self.member(tid).status, "done", tid)
+            self.assertEqual(self.member(tid).meta.get("batched_in"), self.host)
+        inbox = [x["id"] for x in json.loads(self.fm("state", "--json").stdout)["inbox"]]
+        self.assertFalse(set(self.ids) & set(inbox), "a batched member is held by its host, not an inbox item")
+
+    def test_the_host_closing_done_closes_its_members_in_it(self):
+        self.close_host()
+        for tid in self.ids:
+            self.assertEqual((self.member(tid).status, self.member(tid).meta.get("done_in")), ("done", self.host))
+
+    def test_a_host_reopened_puts_its_members_back_to_batched(self):
+        self.close_host()
+        self.fm("task", "set", self.host, "status=planned")
+        for tid in self.ids:
+            m = self.member(tid)
+            self.assertNotEqual(m.status, "done", tid)
+            self.assertNotIn("done_in", m.meta)
+            self.assertEqual(m.meta.get("batched_in"), self.host)
+            self.assertIn(f"reopened with {self.host}", m.section("Log"))
+
+    def test_a_host_blocked_after_a_reopen_keeps_its_members_open_and_closing_again_closes_them(self):
+        self.close_host()
+        self.fm("task", "set", self.host, "status=planned")
+        self.fm("task", "block", self.host, "stuck")
+        self.assertEqual({self.member(t).status for t in self.ids} & {"done"}, set())
+        self.fm("task", "set", self.host, "status=planned")
+        self.close_host()
+        self.assertEqual({self.member(t).status for t in self.ids}, {"done"})
+
+    def test_a_member_dropped_while_batched_stays_dropped_when_its_host_reopens(self):
+        self.fm("task", "drop", self.ids[0], "moved out")
+        self.close_host()
+        self.fm("task", "set", self.host, "status=planned")
+        self.assertEqual(self.member(self.ids[0]).status, "dropped")
+        self.assertNotEqual(self.member(self.ids[1]).status, "done")
+
+    def test_state_repairs_a_member_left_done_under_an_open_host(self):
+        # the shape T-9047 was found in: done in a host that is blocked today (the host left done by a path that
+        # never touched its members)
+        self.close_host()
+        h = self.c.find_brief(self.p, self.host)
+        h.meta["status"] = "blocked"
+        self.c.save_brief(self.p, h)
+        self.assertEqual(self.member(self.ids[0]).status, "done")
+        self.fm("state")
+        for tid in self.ids:
+            self.assertNotEqual(self.member(tid).status, "done", tid)
+            self.assertEqual(self.member(tid).meta.get("batched_in"), self.host)
+
+    def test_state_leaves_a_member_done_in_a_host_by_hand(self):
+        other = self.capture("FEATURE: lone\nDONE-WHEN: lone works")
+        m = self.member(other)
+        m.meta["status"], m.meta["done_in"] = "done", self.host
+        m.append_log(f"done in {self.host}")  # sampo task drop --done-in by hand: no "(batch)" mark
+        self.c.save_brief(self.p, m)
+        self.fm("state")
+        self.assertEqual(self.member(other).status, "done")
