@@ -1,6 +1,9 @@
 """T-3126 (T-3123 part 1): a message that points something out is a miss, logged with its class; `sampo misses` counts
 them by class and per day. Fixtures are the user's own words from the evening of 2026-11-05."""
 import json
+import os
+import time
+from unittest import mock
 
 from helpers import ForemanTestCase
 
@@ -154,3 +157,116 @@ class Boundary(ForemanTestCase):
         self.sa.boundary(self.p)
         self.assertEqual(self.sa.catch(self.p, "do the retry work"), [])  # one matched word of four
         self.assertEqual(len(self.sa.catch(self.p, "retry the flaky deploy")), 1)
+
+
+def ago(minutes):
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - minutes * 60))
+
+
+class TurnEnd(ForemanTestCase):
+    """T-3123 part 2: a turn-end check per miss class, each naming its numbers before the user has to ask."""
+    def setUp(self):
+        super().setUp()
+        self.fm("init")
+        self.p = c.find_project(self.repo, create=False)
+        from sampo import selfcheck
+        self.sc = selfcheck
+
+    def task(self, title, minutes, source="user", status=None, **meta):
+        tid = json.loads(self.fm("capture", title, "--json", "--source", source).stdout)
+        tid = (tid[0] if isinstance(tid, list) else tid)["id"]
+        b = c.find_brief(self.p, tid)
+        b.meta.update(meta, updated=ago(minutes))
+        if status:
+            b.meta["status"] = status
+        c.save_brief(self.p, b, touch=False)
+        return tid
+
+    def run_check(self, fn):
+        return fn(self.p, c.load_briefs(self.p), time.time())
+
+    def test_every_miss_class_the_user_points_out_has_a_turn_end_check(self):
+        mapped = self.sc.MISS_CLASS
+        for cls in ("stalled", "unfiled", "unmeasured", "invisible", "unreachable", "unused", "dead"):
+            self.assertIn(cls, mapped)
+            for name in mapped[cls]:
+                self.assertIn(getattr(self.sc, name), self.sc.CHECKS + self.sc.LIVE, name)
+
+    def test_a_user_task_unmoved_for_an_hour_is_named_with_its_minutes(self):
+        old = self.task("remake the rune page", 190)
+        self.task("fresh ask", 20)
+        self.task("a bug found while working", 300, source="discovered")
+        hit = self.run_check(self.sc.stalled_asks)
+        self.assertIn("1 of the user's tasks", hit)
+        self.assertIn(f"{old} (3 h", hit)
+        self.assertTrue(hit.tell)
+        self.fm("task", "drop", old, "--reason", "done elsewhere")
+        self.assertIsNone(self.run_check(self.sc.stalled_asks))
+
+    def test_a_workaround_script_with_no_capture_since_is_named_and_a_capture_settles_it(self):
+        c.log_turn_waste(self.p, "workaround_script", what="lane", gap="x.py", session="s1")
+        c.log_turn_waste(self.p, "workaround_script", what="lane", gap="y.py", session="s1")
+        hit = self.run_check(self.sc.workaround_unfiled)
+        self.assertIn("2 scripts", hit)
+        self.assertIn("lane", hit)
+        self.assertIsNone(self.sc.workaround_unfiled(self.p, [], time.time() + 3 * 3600), "past its hour: not this turn's")
+        self.fm("capture", "--source", "discovered", "the refusal the script stood in for")
+        self.assertIsNone(self.run_check(self.sc.workaround_unfiled))
+
+    def test_a_merge_waiting_past_30_minutes_and_an_idle_slot_are_named_with_minutes(self):
+        from sampo import hooks, lanes
+        tid = self.task("a finished lane", 50, builder_returned=ago(45))
+        with mock.patch.object(lanes, "awaiting_merge", return_value=[tid]), \
+                mock.patch.object(hooks, "lanes_free", return_value=False):
+            hit = self.run_check(self.sc.waiting_long)
+            self.assertIn("1 finished lane waits 45 min on a merge", hit)
+            b = c.find_brief(self.p, tid)
+            b.meta["builder_returned"] = ago(10)
+            c.save_brief(self.p, b, touch=False)
+            self.assertIsNone(self.run_check(self.sc.waiting_long), "10 min is no wait")
+        planned = self.task("a planned ask", 40, status="planned")
+        with mock.patch.object(lanes, "awaiting_merge", return_value=[]), \
+                mock.patch.object(hooks, "lanes_free", return_value=True):
+            hit = self.run_check(self.sc.waiting_long)
+            self.assertIn(f"a builder slot is free and {planned} (40 min", hit)
+
+    def test_a_store_over_500_items_no_page_lists_is_named_and_a_page_naming_it_settles_it(self):
+        with open(os.path.join(self.p.dir, "bigstore.jsonl"), "w") as f:
+            f.write('{"a": 1}\n' * 600)
+        with open(os.path.join(self.p.dir, "smallstore.jsonl"), "w") as f:
+            f.write('{"a": 1}\n' * 100)
+        with mock.patch.object(self.sc, "_page_text", return_value="nothing here"):
+            hit = self.run_check(self.sc.unviewed_store)
+            self.assertIn("bigstore.jsonl", hit)
+            self.assertIn("over 500", hit)
+            self.assertNotIn("smallstore", hit)
+        with mock.patch.object(self.sc, "_page_text", return_value="reads bigstore rows"):
+            self.assertIsNone(self.run_check(self.sc.unviewed_store))
+
+    def test_a_backlog_the_landing_rate_cannot_clear_in_a_week_is_named_with_the_rate(self):
+        for i in range(6):
+            self.task(f"ask number {i} about the pages", 10)
+        hit = self.run_check(self.sc.backlog_rate)
+        self.assertIn("6 of the user's asks are open and none landed in the last 3 days", hit)
+        c.log_event(self.p, "lane_merge", task="T-9001", data={})
+        hit = self.run_check(self.sc.backlog_rate)
+        self.assertIn("1 landed in 3 days (0.3 a day): 6 asks take ~18 days", hit)
+        for i in range(8):
+            c.log_event(self.p, "lane_merge", task=f"T-91{i:02d}", data={})
+        self.assertIsNone(self.run_check(self.sc.backlog_rate), "9 in 3 days clears 6 in 2")
+
+    def test_a_running_builder_silent_for_30_minutes_is_named_and_another_project_s_is_not(self):
+        from sampo import hooks
+
+        def row(agent, minutes, project):
+            return json.dumps({"ts": ago(minutes), "kind": "tool", "tool": "Bash", "agent_id": agent, "project": project})
+        with open(os.path.join(c.state_dir(), "events.jsonl"), "w") as f:
+            f.write("\n".join([row("quiet1", 45, self.p.slug), row("busy22", 3, self.p.slug),
+                               row("other3", 90, "elsewhere-0000")]) + "\n")
+        running = {"quiet1": ago(120), "busy22": ago(120), "other3": ago(120)}
+        with mock.patch.object(hooks, "_running", side_effect=lambda sid, **kw: kw["every"].update(running) or []):
+            hit = self.run_check(self.sc.silent_jobs)
+        self.assertIn("1 running builder silent 30+ min", hit)
+        self.assertIn("quiet1 (45 min)", hit)
+        self.assertNotIn("busy22", hit)
+        self.assertNotIn("other3", hit)

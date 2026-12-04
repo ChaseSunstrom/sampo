@@ -5,6 +5,7 @@ the messages". Each check reads state and at most one git call; lines() caches t
 next_for (sampo next and the drive's line) shows it in every state, not only when idle."""
 import calendar
 import collections
+import glob
 import json
 import os
 import re
@@ -764,6 +765,203 @@ def dead_feature(p, briefs, now):
 
 
 CHECKS += (dead_feature,)  # its own line: another lane's check joins the tuple above without a conflict
+
+# T-3123 part 2: a turn-end check per class of miss the user points out (selfaware.CLASSES), each naming its numbers
+STALL_H, WORKAROUND_H, WAIT_LONG_MIN, SILENT_MIN = 1, 1, 30, 30  # an hour unmoved; an hour of scripts; 30 min waits
+STORE_ITEMS, BACKLOG_DAYS, CLEAR_DAYS, BACKLOG_MIN = 500, 3, 7, 3  # a store over 500; asks open vs. landings of 3 days
+PAGE_SOURCES = ("web/live/*.js", "web/live/*.html", "lib/sampo/serve.py", "lib/sampo/live.py", "lib/sampo/page.py",
+                "lib/sampo/panels.py")  # the code behind the pages, under the plugin folder
+PAGE_READ = 2 << 20  # one page source's bytes read; a store named past it reads as unlisted (the tell is an advice)
+STORE_SCAN = 64 << 20  # bytes of one store read for its item count: it stops at STORE_ITEMS lines
+
+
+def _iso(t):
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t))
+
+
+def _mins(secs):
+    return f"{secs / 60:.0f} min"
+
+
+def _user_asks(p, briefs):
+    """The user's own open tasks (a Sampo note or the tower's own is not one): the read open_asks does, without its ages."""
+    from sampo import foresight
+    tower = foresight._tower_ids(p)
+    return [b for b in briefs if b.meta.get("source") == "user" and b.status in OPEN and b.id not in tower
+            and not c._NOTE_RAW.search(b.section("Raw request"))]
+
+
+def _since(b, key, now):
+    """Seconds since the brief's meta[key] (a ts), or None when it has none."""
+    t = c.parse_ts(str(b.meta.get(key) or ""))
+    return now - t.timestamp() if t else None
+
+
+def stalled_asks(p, briefs, now):
+    """T-3123 (stalled): "why isn't X done yet": the user's tasks no step, log or evidence has touched for STALL_H hour or
+    more (within ASK_DAYS days), longest first, each with its minutes: the age of the last change to its brief."""
+    rows = []
+    for b in _user_asks(p, briefs):
+        idle = _since(b, "updated", now)
+        if idle is not None and STALL_H * 3600 <= idle <= ASK_DAYS * 86400:
+            rows.append((idle, b))
+    if not rows:
+        return None
+    rows.sort(key=lambda r: -r[0])
+    shown = [f"{b.id} ({_age(idle)}, {b.status})" for idle, b in rows[:3]]
+    return Hit(f"{len(rows)} of the user's tasks unmoved {STALL_H} h or more; longest: " + "; ".join(shown)
+               + " → move the longest (a step, a lane) or say what it waits on", tell=True, level=len(rows) // 5)
+
+
+def workaround_unfiled(p, briefs, now):
+    """T-3123 (unfiled): a scratch script that calls a sampo verb (a turn_waste workaround_script row) stands in for a
+    refusal or a gap; "are you also tracking the workarounds you come across" is the ask. The scripts of the last
+    WORKAROUND_H hour with no capture in the ledger since the first of them."""
+    since = _iso(now - WORKAROUND_H * 3600)
+    rows = [e for e in c.ledger_events(p, ("turn_waste",), since=since) if (e.get("data") or {}).get("cause") == "workaround_script"]
+    if not rows or c.ledger_events(p, ("capture",), since=min(str(e.get("ts")) for e in rows)):
+        return None
+    verbs = collections.Counter(str((e.get("data") or {}).get("what") or "?") for e in rows)
+    n = len(rows)
+    return Hit(f"{n} script{'s' if n > 1 else ''} routed around sampo verbs ({c.joinmore([f'{v} x{k}' for v, k in verbs.most_common()], 3)}) "
+               f"in the last {WORKAROUND_H} h and nothing was captured since → capture what each stood in for "
+               "(sampo capture --source discovered)", tell=True, level=n // 3)
+
+
+def waiting_long(p, briefs, now):
+    """T-3123 (unmeasured): "how can we speed up the merge queue": a finished lane that waits WAIT_LONG_MIN minutes or
+    more on a merge (since its builder returned), and a free builder slot beside a planned ask of the user's that waited as
+    long, each with its minutes."""
+    from sampo import hooks
+    from sampo import lanes as slanes
+    by_id = {b.id: b for b in briefs}
+    waits = [w for i in slanes.awaiting_merge(p, briefs) if i in by_id
+             and (w := _since(by_id[i], "builder_returned", now)) is not None and w >= WAIT_LONG_MIN * 60]
+    parts = []
+    if waits:
+        n = len(waits)
+        parts.append(f"{n} finished lane waits {_mins(max(waits))} on a merge" if n == 1
+                     else f"{n} finished lanes wait up to {_mins(max(waits))} on a merge")
+    if hooks.lanes_free(briefs, p):
+        idle = [(w, b) for b in _user_asks(p, briefs) if b.status == "planned"
+                and (w := _since(b, "updated", now)) is not None and w >= WAIT_LONG_MIN * 60]
+        if idle:
+            w, b = max(idle, key=lambda r: r[0])
+            parts.append(f"a builder slot is free and {b.id} ({_mins(w)}, planned) waits for one")
+    if not parts:
+        return None
+    return Hit("; ".join(parts) + " → sampo lane land, sampo lane brief ID", tell=True, level=len(parts))
+
+
+def _page_text():
+    """What the pages' code says, for a store's name to be found in: the PAGE_SOURCES files, each read to PAGE_READ bytes."""
+    out = []
+    for pat in PAGE_SOURCES:
+        for path in sorted(glob.glob(os.path.join(c.PLUGIN_ROOT, pat))):
+            try:
+                with open(path, "rb") as f:
+                    out.append(f.read(PAGE_READ).decode("utf-8", "replace"))
+            except OSError:
+                pass
+    return "\n".join(out)
+
+
+def _lines_over(path, items):
+    """Whether the file holds more than `items` lines: read in chunks, stopping at the count or STORE_SCAN bytes."""
+    n = read = 0
+    with open(path, "rb") as f:
+        while read < STORE_SCAN and (chunk := f.read(1 << 16)):
+            read += len(chunk)
+            n += chunk.count(b"\n")
+            if n > items:
+                return True
+    return False
+
+
+def unviewed_store(p, briefs, now):
+    """T-3123 (invisible): "how can I view all of the X": a store (a project's .jsonl file) of over STORE_ITEMS items that
+    no page's code names (by its file stem), with its size. Only the files' first lines are counted, past their size
+    minimum, so a big ledger costs a few chunk reads."""
+    try:
+        names = sorted(n for n in os.listdir(p.dir) if n.endswith(".jsonl") and not n.startswith("turn_waste.pending."))
+    except OSError:
+        return None
+    big = []
+    for n in names:
+        path = os.path.join(p.dir, n)
+        try:
+            size = os.stat(path).st_size
+            if size > STORE_ITEMS * 2 and _lines_over(path, STORE_ITEMS):  # an item is at least 2 bytes: a smaller file is under
+                big.append((n, size))
+        except OSError:
+            continue
+    if not big:
+        return None
+    text = _page_text()
+    unlisted = [(n, s) for n, s in big if n[:-len(".jsonl")] not in text]
+    if not unlisted:
+        return None
+    return Hit(f"{len(unlisted)} store{'s' if len(unlisted) > 1 else ''} over {STORE_ITEMS} items that no page lists: "
+               + c.joinmore([f"{n} ({s / 1024:.0f} KB)" for n, s in unlisted], 3)
+               + " → list it on a page (sampo ui) or retire it", tell=True, level=len(unlisted) // 3)
+
+
+def backlog_rate(p, briefs, now):
+    """T-3123 (unreachable): the target "the user's open asks cleared within CLEAR_DAYS days", at the measured rate of
+    landings over the last BACKLOG_DAYS days: with BACKLOG_MIN asks or more open, none landed or the days they take past
+    the target is named with both numbers."""
+    asks = _user_asks(p, briefs)
+    if len(asks) < BACKLOG_MIN:
+        return None
+    since = _iso(now - BACKLOG_DAYS * 86400)
+    landed = {e.get("task") for e in c.ledger_events(p, ("lane_merge",), since=since) if not (e.get("data") or {}).get("undone")}
+    n = len(asks)
+    tail = " → land the finished lanes (sampo lane land), start the planned ones, or drop what is not wanted"
+    if not landed:
+        return Hit(f"{n} of the user's asks are open and none landed in the last {BACKLOG_DAYS} days" + tail, tell=True)
+    rate = len(landed) / BACKLOG_DAYS
+    days = n / rate
+    if days <= CLEAR_DAYS:
+        return None
+    return Hit(f"{n} of the user's asks are open and {len(landed)} landed in {BACKLOG_DAYS} days ({rate:.1f} a day): "
+               f"{n} asks take ~{days:.0f} days, past {CLEAR_DAYS}" + tail, tell=True, level=int(days) // 10)
+
+
+def silent_jobs(p, briefs, now):
+    """T-3123 (dead): "is it stuck": a builder still running (hooks._running's every-session pass) whose own last tool call
+    in this project, in events.jsonl's newest rows, was SILENT_MIN minutes ago or more. A builder with no call of its own
+    in them, or only another project's, is not named: nothing says whose it is."""
+    from sampo import hooks
+    running = {}
+    hooks._running(None, every=running)
+    if not running:
+        return None
+    last = {}
+    for e in c._tail_matches(os.path.join(c.state_dir(), "events.jsonl"), 4000, re.compile(rb'"agent_id"')):
+        t = c.parse_ts(e.get("ts")) if isinstance(e, dict) else None
+        if t and e.get("agent_id") in running and e.get("project") == p.slug:
+            last[e["agent_id"]] = max(last.get(e["agent_id"], 0), t.timestamp())
+    rows = []
+    for k, at in last.items():
+        began = c.parse_ts(str(running[k]))
+        quiet = now - max(at, began.timestamp() if began else 0)
+        if quiet >= SILENT_MIN * 60:
+            rows.append((quiet, k))
+    if not rows:
+        return None
+    rows.sort(reverse=True)
+    n = len(rows)
+    return Hit(f"{n} running builder{'s' if n > 1 else ''} silent {SILENT_MIN}+ min: "
+               + c.joinmore([f"{k} ({_mins(q)})" for q, k in rows], 3)
+               + " → SendMessage it to see where it waits, or stop it (TaskStop)", tell=True, level=n // 2)
+
+
+CHECKS += (stalled_asks, workaround_unfiled, waiting_long, unviewed_store, backlog_rate, silent_jobs)
+# T-3123: the checks that answer each class of miss (selfaware.CLASSES: stalled ... dead), a test holds every class covered
+MISS_CLASS = {"stalled": ("stalled_asks", "asks_waiting"), "unfiled": ("workaround_unfiled", "turn_waste_fix"),
+              "unmeasured": ("waiting_long", "landing_rate"), "invisible": ("unviewed_store",),
+              "unreachable": ("backlog_rate", "targets_regressed"), "unused": ("feature_fit", "dead_feature"),
+              "dead": ("silent_jobs", "long_background")}
 
 # T-4118: findings act or tell, with drive on or off (night.tick runs act: the Stop hook's sweep and the hourly timer).
 # An action runs detached at most once per ACT_BACKOFF_S and ACT_PER_DAY times a day per check; a tell, an action that
