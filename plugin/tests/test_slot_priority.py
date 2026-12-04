@@ -318,6 +318,72 @@ class GateKeepsFirstClaim(SlotCase):
                 self.assertLess(time.monotonic() - start, 0.25, f"{kw}: a lane run under a deadline is not held by a gate")
 
 
+class LandRank(SlotCase):
+    """T-10676: a run whose origin is land (the train's gate, the fast merge's runs) takes a freed slot ahead of the ordinary
+    runs whatever SAMPO_SLOT_PRIORITY it inherited: train._spawn_check sets it to 0 for a low-priority check, and a land run
+    with that =0 waited behind ~29 builders' runs (1012 of 1038 s). An ordinary run with the same =0 stays ordinary."""
+
+    def setUp(self):
+        super().setUp()
+        m = mock.patch.object(run, "DEFER_MAX", 0.3)
+        m.start()
+        self.addCleanup(m.stop)
+        m = mock.patch.dict(run._ORIGIN, {"v": "builder"})
+        m.start()
+        self.addCleanup(m.stop)
+
+    def test_a_land_run_with_an_inherited_zero_takes_the_freed_slot_before_eight_ordinary_waiters(self):
+        for _ in range(3):  # without the rank the nine poll for it and the land run draws one in nine: three rounds
+            free, order, lock = self.hold(), [], threading.Lock()
+
+            def body(who):
+                with run.cpu_slot(wait=1000, poll=0.01):
+                    with lock:
+                        order.append(who)
+                    time.sleep(0.05)
+
+            with mock.patch.dict(os.environ, {"SAMPO_SLOT_PRIORITY": "0"}):  # inherited from a low-priority check
+                with mock.patch.dict(run._ORIGIN, {"v": "land"}):  # read at the call: this run's alone
+                    land = threading.Thread(target=body, args=("land",), daemon=True)
+                    land.start()
+                    self.assertTrue(self.wait_for(lambda: self.markers("prio-")), "the waiting land run leaves its marker")
+                others = [threading.Thread(target=body, args=(f"run{i}",), daemon=True) for i in range(8)]
+                for t in others:
+                    t.start()
+                time.sleep(0.6)  # past DEFER_MAX: the ordinary waiters' bounded deferral is over
+                free.set()
+                for t in [land, *others]:
+                    t.join(10)
+            self.assertEqual(len(order), 9)
+            self.assertEqual(order[0], "land", "the land run takes the freed slot before the ordinary waiters")
+            run._DEFER["first"] = None
+
+    def test_an_ordinary_run_with_the_same_zero_is_not_a_priority_run(self):
+        free = self.hold()
+        with mock.patch.dict(os.environ, {"SAMPO_SLOT_PRIORITY": "0"}):
+            self.assertEqual(run.slot_kind(), "normal")
+            t = threading.Thread(target=lambda: run.cpu_slot(wait=10, poll=0.01).__enter__(), daemon=True)
+            t.start()
+            self.assertTrue(self.wait_for(lambda: self.markers("wait-")), "it waits as an ordinary run")
+            time.sleep(0.1)
+            self.assertEqual(self.markers("prio-"), [], "no priority marker for an ordinary run")
+        free.set()
+        t.join(10)
+
+    def test_the_kind_of_a_land_run_is_priority_whatever_it_inherited(self):
+        for inherited in (None, "0", "1"):
+            env = {} if inherited is None else {"SAMPO_SLOT_PRIORITY": inherited}
+            with mock.patch.dict(os.environ, env), mock.patch.dict(run._ORIGIN, {"v": "land"}):
+                if inherited is None:
+                    os.environ.pop("SAMPO_SLOT_PRIORITY", None)
+                self.assertEqual(run.slot_kind(), "priority", inherited)
+
+    def test_a_land_run_that_waits_leaves_a_gate_marker_and_the_ship_and_ordinary_runs_are_not_land(self):
+        for origin, marked in (("land", True), ("builder", False), ("ship", False), ("verify", False), ("probe", False)):
+            self.assertEqual(run.is_land(origin), marked, origin)
+        self.assertFalse(run.is_land())  # the process's origin here is builder (setUp)
+
+
 class HeldSlotsAreRecorded(ForemanTestCase):
     def setUp(self):
         super().setUp()

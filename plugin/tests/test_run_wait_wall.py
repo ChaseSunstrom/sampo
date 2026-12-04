@@ -1,6 +1,7 @@
 """T-4582: run.py's summary says the wall-clock time the run spent with a job waiting for a slot, and its share of the
 run, before the figure summed over its worker threads (which, with -j 8, adds up to about 8 times the wall)."""
 import contextlib
+import json
 import threading
 import time
 from unittest import mock
@@ -73,3 +74,59 @@ class WaitWall(ForemanTestCase):
             got = run.slot_fields(100.0, 160.0)
         self.assertEqual(got["waited_s"], 20.0)
         self.assertEqual(got["waited_wall_s"], 10.0)
+
+
+# one run.py of this fixture: JOBS classes in turn, each taking a CPU slot for HOLD s, then its record's slot fields
+CHILD = """
+import json, sys, time
+sys.path.insert(0, sys.argv[1])
+import run
+run._ORIGIN["v"] = sys.argv[2]
+t0 = time.time()
+for _ in range(int(sys.argv[3])):
+    a = time.monotonic()
+    with run.cpu_slot(wait=120, poll=0.01):
+        b = time.monotonic()
+        run.WAIT_SPANS.append((a, b))
+        run.WAITED[len(run.WAITED)] = b - a
+        time.sleep(float(sys.argv[4]))
+        run.HELD[len(run.HELD)] = float(sys.argv[4])
+print(json.dumps(run.slot_fields(t0, time.time())))
+"""
+
+
+class LandShare(ForemanTestCase):
+    """T-10676: eight ordinary runs and one land run share one CPU slot, SAMPO_SLOT_PRIORITY=0 inherited by every one of them
+    (train._spawn_check's low-priority checks do): the land run's slot wait share, waited_wall_s over seconds in its record,
+    is at most half of an ordinary run's. 2026-12-04: a fast merge's probe waited 1012 of 1038 s for a slot."""
+    JOBS, HOLD = 6, 0.05
+
+    def start(self, origin):
+        import os
+        import subprocess
+        import sys
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("SAMPO_SLOT", "FOREMAN_SLOT"))}
+        env.update(XDG_RUNTIME_DIR=self.tmp, SAMPO_SLOTS="1", SAMPO_SLOT_PRIORITY="0")
+        p = subprocess.Popen([sys.executable, "-c", CHILD, run.HERE, origin, str(self.JOBS), str(self.HOLD)], env=env,
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        self.addCleanup(lambda: p.poll() is None and (p.kill(), p.wait()))
+        return p
+
+    def done(self, p):
+        out, err = p.communicate(timeout=120)
+        self.assertEqual(p.returncode, 0, err)
+        return json.loads(out.strip().splitlines()[-1])
+
+    def test_a_land_run_waits_at_most_half_the_share_of_an_ordinary_run_under_the_same_load(self):
+        ordinary = [self.start("builder") for _ in range(8)]
+        time.sleep(0.4)  # the eight are queued for the slot when the land run arrives
+        land = self.start("land")
+        land_rec = self.done(land)
+        recs = [self.done(p) for p in ordinary]
+        share = lambda r: r["waited_wall_s"] / r["seconds"]
+        mean = sum(share(r) for r in recs) / len(recs)
+        print(f"\nLandShare: slot wait share of a land run {share(land_rec):.0%} ({land_rec['waited_wall_s']} of "
+              f"{land_rec['seconds']} s, kind {land_rec['kind']}), of the eight ordinary runs {mean:.0%} on average")
+        self.assertEqual(land_rec["kind"], "priority")
+        self.assertEqual({r["kind"] for r in recs}, {"normal"})
+        self.assertLessEqual(share(land_rec), mean / 2)

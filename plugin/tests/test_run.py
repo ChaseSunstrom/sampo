@@ -907,6 +907,22 @@ class SuitePreempt(SuiteSlot):
         self.assertIsNone(low.poll(), "the low holder is still running")
         self.assertFalse(self.asks())
 
+    def test_a_land_runs_lock_names_its_rank_and_a_land_waiter_never_asks_a_low_holder_to_end(self):
+        """T-10676: the train gate's and the fast merge's runs (origin land) hold the suite lock at their own rank, between a
+        builder's and the ship's; only a ship asks a low holder to end."""
+        land = self.holder("land")
+        self.addCleanup(self.reap, land)
+        with open(self.lock) as f:
+            self.assertIn('"rank": "land"', f.read())
+        self.reap(land)
+        low =self.holder("verify")
+        self.addCleanup(self.reap, low)
+        waiter = self.start("--deadline", "120", SAMPO_RUN_ORIGIN="land", SAMPO_SLOT_PRIORITY="0")
+        self.addCleanup(self.reap, waiter)
+        time.sleep(3)
+        self.assertIsNone(low.poll(), "the low holder is still running")
+        self.assertFalse(self.asks())
+
     def test_the_ask_reaches_a_holder_whose_runtime_folder_is_not_the_waiters(self):
         """The marker sits beside the lock (the one path both share), not in a per-process runtime folder: a verify
         started under another XDG_RUNTIME_DIR than the ship's is still asked."""

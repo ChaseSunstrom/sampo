@@ -439,6 +439,142 @@ class Slots(ForemanTestCase):
         self.assertLess(run.WAITED["test_w.W"] - before, 0.5)
 
 
+class LandSuite(ForemanTestCase):
+    """T-10676: a full suite whose origin is land (the train's gate) ranks between a builder's and the ship's on the machine's
+    suite lock: while it waits, ordinary full-suite waiters stand off the lock for at most SUITE_STANDOFF, so it takes the
+    lock when the holder ends instead of racing ~29 builders' suites for it; only a ship ever asks a low holder to end."""
+
+    def setUp(self):
+        super().setUp()
+        env = {"XDG_RUNTIME_DIR": self.tmp, "XDG_CACHE_HOME": os.path.join(self.tmp, "cache"), "SAMPO_SLOTS": "1"}
+        patch = mock.patch.dict(os.environ, env)
+        patch.start()
+        self.addCleanup(patch.stop)
+        for k in (run.SLOT_ENV, "FOREMAN_SLOT", run.SUITE_ENV, "FOREMAN_NO_SUITE_SLOT", "SAMPO_SLOT_PRIORITY", "FOREMAN_SLOT_PRIORITY",
+                  run.LOW_ENV, "FOREMAN_SLOT_LOW"):
+            os.environ.pop(k, None)
+        self.folder = run._slot_folder()
+        self.stops = []
+        self.addCleanup(lambda: [e.set() for e in self.stops])
+
+    def hold(self, rank=run.RANK_NORMAL):
+        """The suite lock, held by a thread until the returned event is set."""
+        held, free = threading.Event(), threading.Event()
+
+        def body():
+            with run.suite_slot(time.time() + 120, rank):
+                held.set()
+                free.wait(30)
+
+        t = threading.Thread(target=body, daemon=True)
+        t.start()
+        self.stops.append(free)
+        self.addCleanup(t.join, 10)
+        self.assertTrue(held.wait(5), "the lock was not free")
+        return free
+
+    def waiter(self, rank, log, name):
+        def body():
+            with run.suite_slot(time.time() + 120, rank):
+                log.append((name, time.monotonic()))
+        t = threading.Thread(target=body, daemon=True)
+        t.start()
+        self.addCleanup(t.join, 10)
+        return t
+
+    def markers(self, suffix=""):
+        return [x for x in os.listdir(self.folder) if x.startswith("suite-") and x.endswith(suffix)]
+
+    def wait_for(self, what, secs=5):
+        end = time.monotonic() + secs
+        while time.monotonic() < end:
+            if what():
+                return True
+            time.sleep(0.01)
+        return what()
+
+    def test_the_land_rank_sits_between_normal_and_ship(self):
+        self.assertEqual(run.suite_rank("land"), run.RANK_LAND)
+        order = [run.RANK_LOW, run.RANK_NORMAL, run.RANK_LAND, run.RANK_SHIP]
+        self.assertEqual(len(set(order)), 4)
+        self.assertEqual(run.RANKS, tuple(order))
+        self.assertEqual([run.suite_rank(o) for o in ("verify", "builder", "land", "ship")], order)
+        self.assertEqual(run.suite_rank("probe"), run.RANK_NORMAL)
+
+    def test_a_low_run_is_still_low_when_it_is_the_verify(self):
+        with mock.patch.dict(os.environ, {run.LOW_ENV: "1"}):
+            self.assertEqual(run.suite_rank("builder"), run.RANK_LOW)
+
+    def test_the_holder_writes_the_rank_it_holds_at(self):
+        free = self.hold(run.RANK_LAND)
+        lock = os.path.join(os.environ["XDG_CACHE_HOME"], "sampo", "suite.lock")
+        with open(lock) as f:
+            self.assertEqual(json.load(f)["rank"], "land")
+        free.set()
+
+    def test_a_waiting_land_suite_leaves_a_marker_of_its_own_and_removes_it(self):
+        free, log = self.hold(), []
+        t = self.waiter(run.RANK_LAND, log, "land")
+        self.assertTrue(self.wait_for(lambda: self.markers(run.LAND_SUFFIX)), "the waiting land suite says so")
+        free.set()
+        t.join(10)
+        self.assertEqual([n for n, _ in log], ["land"])
+        self.assertEqual(self.markers(), [], "nobody waits: no marker is left")
+
+    def test_an_ordinary_waiter_stands_off_the_lock_while_a_land_suite_waits_but_only_for_the_bound(self):
+        mark = run._mark(self.folder, "suite-", run.LAND_SUFFIX)  # a land suite waits (and never gets the lock: a stuck one)
+        self.addCleanup(run._unmark, mark)
+        self.assertEqual(run.SUITE_STANDOFF, 300.0)
+        for rank in (run.RANK_NORMAL, run.RANK_LOW):
+            with mock.patch.object(run, "SUITE_STANDOFF", 0.6):
+                start = time.monotonic()
+                with run.suite_slot(time.time() + 120, rank):
+                    took = time.monotonic() - start
+            self.assertGreaterEqual(took, 0.5, f"{rank}: the free lock is left to the waiting land suite first")
+            self.assertLess(took, 10, f"{rank}: and only for the bound")
+
+    def test_a_land_or_ship_suite_never_stands_off_for_a_land_suite(self):
+        mark = run._mark(self.folder, "suite-", run.LAND_SUFFIX)
+        self.addCleanup(run._unmark, mark)
+        for rank in (run.RANK_LAND, run.RANK_SHIP):
+            start = time.monotonic()
+            with run.suite_slot(time.time() + 120, rank):
+                self.assertLess(time.monotonic() - start, 0.5, rank)
+
+    def test_a_land_suite_takes_the_lock_before_eight_ordinary_waiters_when_the_holder_ends(self):
+        for _ in range(3):  # without the stand-off the nine poll at random phases and the land suite wins one in nine
+            free, log = self.hold(), []
+            land = self.waiter(run.RANK_LAND, log, "land")
+            self.assertTrue(self.wait_for(lambda: self.markers(run.LAND_SUFFIX)))
+            others = [self.waiter(run.RANK_NORMAL, log, f"run{i}") for i in range(8)]
+            time.sleep(0.5)  # every ordinary waiter has polled the lock
+            free.set()
+            for t in [land, *others]:
+                t.join(30)
+            self.assertEqual(len(log), 9)
+            self.assertEqual(log[0][0], "land", "the land suite takes the lock first")
+
+    def test_only_a_ship_asks_a_low_holder_to_end(self):
+        for rank, asks in ((run.RANK_LAND, False), (run.RANK_NORMAL, False), (run.RANK_SHIP, True)):
+            free, log = self.hold(run.RANK_LOW), []
+            with mock.patch.object(run, "_ask_to_end", return_value=0) as ask:
+                t = self.waiter(rank, log, "w")
+                time.sleep(1.5)
+                self.assertEqual(bool(ask.called), asks, rank)
+            free.set()
+            t.join(10)
+
+    def test_a_land_suite_waiting_makes_no_holder_end_and_the_holder_keeps_running(self):
+        free, log = self.hold(run.RANK_LOW), []
+        t = self.waiter(run.RANK_LAND, log, "land")
+        self.assertTrue(self.wait_for(lambda: self.markers(run.LAND_SUFFIX)))
+        time.sleep(1.2)  # past the holder's end-request poll
+        self.assertEqual(log, [], "the land suite still waits")
+        self.assertEqual([x for x in os.listdir(os.path.join(os.environ["XDG_CACHE_HOME"], "sampo")) if x.startswith(run.END_ASK)], [])
+        free.set()
+        t.join(10)
+
+
 @unittest.skipUnless(hasattr(os, "sched_getscheduler"), "scheduler policies (SCHED_IDLE) are Linux only")
 class Idle(unittest.TestCase):
     def on_thread(self, fn):  # sched_setscheduler(0) changes the calling thread only: the test process stays normal

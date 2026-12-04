@@ -1038,6 +1038,64 @@ class Recorder(unittest.TestCase):
             with self.subTest(code):
                 self.assertLessEqual({"*", run.GIT_STATE}, self.record(code + "\n"))
 
+    @staticmethod
+    def harden_git():
+        lib = os.path.realpath(os.path.join(run.HERE, "..", "lib"))
+        if lib not in sys.path:
+            sys.path.insert(0, lib)
+        from sampo import core
+        return list(core.HARDEN_GIT)
+
+    def test_a_git_with_only_the_program_disabling_options_of_harden_git_keys_on_its_reads(self):  # T-10675
+        harden = self.harden_git()
+        for args, keys in (("'rev-parse', '--abbrev-ref', 'HEAD'", ("\0ref:HEAD",)),
+                           ("'show', 'HEAD:lib/mod_a.py'", ("\0HEAD:lib/mod_a.py",)),
+                           ("'-C', 'lib', 'rev-parse', '--verify', 'HEAD'", ("\0HEAD",)),
+                           ("'--no-pager', 'rev-parse', '--show-toplevel'", ())):
+            with self.subTest(args):
+                self.assertBounded(f"subprocess.run(['git', *{harden!r}, {args}], capture_output=True)", keys)
+
+    def test_a_git_option_that_names_a_program_or_a_driver_script_is_still_the_whole_tree(self):  # T-10675
+        harden = self.harden_git()
+        for opt in ("merge.x.driver=script", "core.pager=./x", "core.fsmonitor=./hook", "core.pager=cat; ./x",
+                    "core.pager=catx", "core.fsmonitor=FALSE", "diff.external=./d", "core.hookspath=./h",
+                    "core.editor=true ", "core.sshCommand=./ssh"):
+            with self.subTest(opt):
+                got = self.record(f"subprocess.run(['git', *{harden!r}, '-c', {opt!r}, 'rev-parse', '--abbrev-ref',"
+                                  " 'HEAD'], capture_output=True)\n")
+                self.assertLessEqual({"*", run.GIT_STATE}, got)
+
+    def test_every_harden_git_option_is_one_runcover_calls_harmless_or_is_named_left_out(self):  # T-10675
+        harden = self.harden_git()
+        pairs = [harden[i + 1] for i in range(0, len(harden), 2)]
+        self.assertTrue(all(harden[i] == "-c" for i in range(0, len(harden), 2)))
+        self.assertEqual([p for p in pairs if p not in runcover.HARMLESS_EXACT and p not in runcover.HARMLESS_LEFT_OUT], [],
+                         "a new HARDEN_GIT option is judged harmless in runcover.HARMLESS_EXACT, or named in HARMLESS_LEFT_OUT")
+        self.assertFalse(set(runcover.HARMLESS_EXACT) & set(runcover.HARMLESS_LEFT_OUT))
+
+    def test_the_driver_options_core_driver_args_adds_are_harmless_too_and_a_driver_script_is_not(self):  # T-10675
+        lib = os.path.realpath(os.path.join(run.HERE, "..", "lib"))
+        if lib not in sys.path:
+            sys.path.insert(0, lib)
+        from sampo import core
+        repo = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, repo, True)
+        subprocess.run(["git", "init", "-q", repo], check=True)
+        for key in ("filter.lfs.clean", "filter.lfs.smudge", "diff.pdf.textconv", "merge.mine.driver", "hook.pre.command"):
+            subprocess.run(["git", "-C", repo, "config", key, "./script %f"], check=True)
+        args = core.driver_args(repo)
+        self.assertIsNotNone(args)
+        values = [args[i + 1] for i in range(0, len(args), 2)]
+        self.assertTrue(any(v.startswith("filter.lfs.") for v in values) and "merge.mine.driver=true" in values)
+        harmless = [v for v in values if v in runcover.HARMLESS_EXACT or runcover.DISABLED_DRIVER.fullmatch(v)]
+        self.assertEqual([v for v in values if v not in harmless], [], "driver_args adds a -c runcover judges a program")
+        self.assertBounded(f"subprocess.run(['git', *{list(args)!r}, 'rev-parse', '--abbrev-ref', 'HEAD'], capture_output=True)",
+                           ("\0ref:HEAD",))
+        for v in ("merge.mine.driver=./script", "filter.x.clean=./c", "diff.x.textconv=cat", "hook.x.enabled=true",
+                  "filter.x.required=true", "merge.x.driver=true; ./y"):
+            with self.subTest(v):
+                self.assertIsNone(runcover.DISABLED_DRIVER.fullmatch(v))
+
     def test_a_repo_the_test_built_in_its_temp_folder_reads_nothing_of_the_tree(self):  # T-5484
         base = os.path.realpath(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, base, True)
@@ -1603,6 +1661,110 @@ class EndToEnd(unittest.TestCase):
         tests = os.path.join(d, "plugin", "tests")
         os.rename(os.path.join(tests, "test_one.py"), os.path.join(tests, "test_uno.py"))
         self.assertRegex(go("test_uno", "test_two"), r"Ran (1 tests .*; 2 more green|3 tests)")
+
+
+REPORT_M = "X = 1\n\n\ndef f():\n    return 1\n\n\ndef g():\n    return 2\n"
+
+
+class Reruns(unittest.TestCase):
+    """T-10675: `run.py --reruns [BASE]` reads the cache and says, for the edit BASE..worktree, which cached class is
+    stale and why: a function it ran, its module part, a file it read whole, a folder listing, git's state, the tree."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.top = os.path.realpath(tempfile.mkdtemp())
+        cls.d = os.path.join(cls.top, "repo")
+        tests = os.path.join(cls.d, "plugin", "tests")
+        os.makedirs(tests)
+        for name in ("run.py", "runcover.py"):
+            shutil.copy(os.path.join(run.HERE, name), os.path.join(tests, name))
+        scratch(cls.d, {"m.py": REPORT_M, "other.txt": "o\n"})
+        cls.base = git(cls.d, "rev-parse", "HEAD").strip()
+        cls.env = outer(XDG_CACHE_HOME=os.path.join(cls.top, "cache"), FOREMAN_SLOTS="0",
+                        FM_TEST_TIMES=os.path.join(cls.top, "t.json"))
+        cls.cache = os.path.join(cls.env["XDG_CACHE_HOME"], "sampo", "run-cache", run.repo_id(os.path.join(cls.d, ".git")) + ".json")
+        with open(cls.env["FM_TEST_TIMES"], "w") as f:
+            json.dump({"t.A": 2.0, "t.B": 5.0, "t.C": 10.0, "t.D": 1.0, "t.E": 4.0}, f)
+        new = {"t.A": ["a", 1, ["m.py::f", "m.py::"]],  # ran f
+               "t.B": ["b", 1, ["m.py"]],  # read m whole
+               "t.C": ["c", 1, ["*"]],  # ran a child that reads the tree
+               "t.D": ["d", 1, ["m.py::"]],  # imported m, ran nothing of it
+               "t.E": ["e", 1, ["other.txt"]]}  # read another file
+        run.save_cache(cls.cache, new, 0, why={"t.C": "git on the repo git status"})
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.top, True)
+
+    def edit(self, old, new):
+        p = os.path.join(self.d, "m.py")
+        self.addCleanup(lambda: open(p, "w").write(REPORT_M))
+        with open(p, "w") as f:
+            f.write(REPORT_M.replace(old, new, 1))
+
+    def report(self, *more, base=None):
+        r = subprocess.run([sys.executable, os.path.join(self.d, "plugin", "tests", "run.py"), "--reruns", base or self.base,
+                            *more], capture_output=True, text=True, timeout=300, env=self.env, cwd=self.d)
+        return r
+
+    def causes(self, old, new):
+        self.edit(old, new)
+        r = self.report("--json")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        got = json.loads(r.stdout)
+        return got, {c: v["classes"] for c, v in got["causes"].items()}
+
+    def test_an_edit_of_another_function_reruns_the_whole_file_reader_and_the_tree_reader_only(self):
+        got, per = self.causes("return 2", "return 22")
+        self.assertEqual(per, {"file": 1, "tree": 1})
+        self.assertEqual(sorted(got["classes"]), ["t.B", "t.C"])
+
+    def test_an_edit_of_the_function_a_class_ran_reruns_it_and_the_whole_file_reader(self):
+        got, per = self.causes("return 1", "return 11")
+        self.assertEqual(per, {"function": 1, "file": 1, "tree": 1})
+        self.assertEqual(sorted(got["classes"]), ["t.A", "t.B", "t.C"])
+        self.assertEqual(got["classes"]["t.A"]["causes"], ["function"])
+
+    def test_an_edit_of_the_module_level_code_reruns_those_that_hold_the_module_part(self):
+        got, per = self.causes("X = 1", "X = 2")
+        self.assertEqual(per, {"module": 2, "file": 1, "tree": 1})
+        self.assertEqual(sorted(got["classes"]), ["t.A", "t.B", "t.C", "t.D"])
+
+    def test_each_cause_has_its_summed_seconds_and_the_total_counts_a_class_once(self):
+        got, _ = self.causes("X = 1", "X = 2")
+        self.assertEqual({c: v["seconds"] for c, v in got["causes"].items()}, {"module": 3.0, "file": 5.0, "tree": 10.0})
+        self.assertEqual(got["stale"], {"classes": 4, "seconds": 18.0})
+        self.assertEqual(got["cached"], 5)
+
+    def test_the_whole_tree_share_and_its_kept_reason_are_in_the_report(self):
+        got, _ = self.causes("return 2", "return 22")
+        self.assertEqual(got["star"]["classes"], 1)
+        self.assertAlmostEqual(got["star"]["share"], 0.2)
+        self.assertEqual(got["star"]["why"], {"git": 1})
+
+    def test_the_text_report_names_each_cause_biggest_seconds_first(self):
+        self.edit("X = 1", "X = 2")
+        r = self.report()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        lines = [ln for ln in r.stdout.splitlines() if ln.startswith(("tree ", "file ", "module "))]
+        self.assertEqual([ln.split()[0] for ln in lines], ["tree", "file", "module"])
+        self.assertIn("t.C", r.stdout)
+
+    def test_no_edit_is_no_stale_class_and_the_cache_is_never_written(self):
+        with open(self.cache, "rb") as f:
+            before = f.read()
+        r = self.report("--json")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(json.loads(r.stdout)["stale"], {"classes": 0, "seconds": 0.0})
+        with open(self.cache, "rb") as f:
+            self.assertEqual(f.read(), before)
+
+    def test_a_base_that_names_no_commit_is_refused(self):
+        for base in ("nope-not-a-ref", "--output=x"):
+            with self.subTest(base):
+                r = self.report(base=base)
+                self.assertEqual(r.returncode, 2)
+                self.assertIn("--reruns", r.stderr)
 
 
 if __name__ == "__main__":

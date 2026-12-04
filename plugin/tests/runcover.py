@@ -246,6 +246,21 @@ READ_GIT = frozenset(("rev-parse", "symbolic-ref", "show", "status", "log", "ls-
 MERGE_KEY = re.compile(r"merge\.[^.]+\.(driver|name|recursive)", re.I)  # T-5484: a git config write of one of these runs nothing
 MERGE_SECTION = re.compile(r'merge(?:\s+"(.*)"|\.(.+))', re.I | re.S)  # T-5484: [merge "x"] and [merge.x], any case of merge
 HARMLESS_C = ("core.quotepath=", "user.", "advice.", "init.defaultbranch=")  # T-5484: -c values that name no file or program
+# T-10675: the -c pairs of core.HARDEN_GIT (every call in a lane's worktree carries them). Each only turns a program off or
+# names one that reads no file of the repo (false, true, cat, /dev/null): matched whole and case-exact, so `core.pager=./x`,
+# `core.fsmonitor=./hook` or `core.pager=cat; ./x` stay judged as a program. A test keeps this and HARDEN_GIT from drifting.
+HARMLESS_EXACT = frozenset((
+    "core.fsmonitor=false", "core.hooksPath=/dev/null", "diff.external=", "core.pager=cat", "log.showSignature=false",
+    "commit.gpgSign=false", "tag.gpgSign=false", "gpg.program=false", "gpg.openpgp.program=false", "gpg.ssh.program=false",
+    "gpg.x509.program=false", "core.alternateRefsCommand=", "core.sshCommand=false", "protocol.allow=never",
+    "core.editor=true", "sequence.editor=true", "gc.auto=0", "maintenance.auto=false",
+    # the fixed pairs core.driver_args adds after HARDEN_GIT (a lane's calls carry them): no attributes source, no submodules
+    "core.attributesFile=/dev/null", "attr.tree=", "submodule.recurse=false", "diff.ignoreSubmodules=all",
+    "status.submoduleSummary=false"))
+# ... and its per-driver pairs, each emptying or disabling one driver the repo's config names: matched whole
+DISABLED_DRIVER = re.compile(r"hook\.[^=]+\.enabled=false|filter\.[^=]+\.(?:clean|smudge|process)=|filter\.[^=]+\.required=false"
+                             r"|diff\.[^=]+\.(?:textconv|command)=|merge\.[^=]+\.driver=true")
+HARMLESS_LEFT_OUT = frozenset()  # a HARDEN_GIT pair judged not harmless: none yet
 
 
 def _one_shot(name, argv):
@@ -435,7 +450,8 @@ def _blind(prog, argv, cwd, env, wrapper=False, driven=False):
                 where, plain = os.path.join(where, a.split("=", 1)[1]), False
             elif a in ("-c", "--namespace", "--exec-path"):
                 v = next(it, "")
-                plain = plain and a == "-c" and v.lower().startswith(HARMLESS_C)  # T-5484: a value naming no program
+                plain = plain and a == "-c" and (v.lower().startswith(HARMLESS_C) or v in HARMLESS_EXACT
+                                                     or DISABLED_DRIVER.fullmatch(v))  # T-5484: a value naming no program
             elif not a.startswith("-"):
                 sub = a
                 break

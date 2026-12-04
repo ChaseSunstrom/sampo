@@ -251,7 +251,7 @@ def cpu_slot(wait=3600.0, poll=0.05, small=False, low=False, narrow=False):
         yield None
         return
     fast, ordinary = lanes(n)
-    now, order, prio, mark = time.monotonic(), random.sample(ordinary, len(ordinary)), _env(PRIO_ENV) == "1", None
+    now, order, prio, mark = time.monotonic(), random.sample(ordinary, len(ordinary)), wants_priority(), None
     end, defer, got, said = now + (min(wait, SMALL_WAIT) if small else wait), now + defer_for(wait), None, False
     gate_defer = now + min(wait / 2, GATE_MAX)  # T-5050: a gate is deferred to far longer than a plain marker, still not to the end
     told = False  # T-3421: this class wrote the process's one 'waiting' line, so it writes the 'got' line
@@ -832,6 +832,19 @@ def _trace(folder, n, small, waited, narrow=False):
 
 
 PRIO_ENV = "SAMPO_SLOT_PRIORITY"  # T-3614: =1 (the train's gate and probes, ship's suite, sampo check outside a lane)
+_ORIGIN = {"v": "builder"}  # T-10676: who started this run (main sets it from SAMPO_RUN_ORIGIN, which is popped there)
+
+
+def is_land(origin=None):
+    """T-10676: whether a run's origin is land (the train's gate, the fast merge's runs): the run 100+ lanes wait on. Its CPU
+    slots and suite lock go before a builder's run whatever SAMPO_SLOT_PRIORITY it inherited (train._spawn_check sets =0 for
+    a low-priority check, and core.run_command sets =1 only when none is set: a land run with =0 waited as a builder's)."""
+    return (origin or _ORIGIN["v"]) == "land"
+
+
+def wants_priority():
+    """T-3614 + T-10676: whether this run takes freed slots first: SAMPO_SLOT_PRIORITY=1, or an origin of land."""
+    return _env(PRIO_ENV) == "1" or is_land()
 
 
 def _mark(folder, prefix="prio-", suffix=""):
@@ -977,16 +990,22 @@ def _gate_held(folder):
 
 END_ASK = "suite-end-"  # T-6032: the lock's folder's suite-end-<pid>: a waiting ship asks the low-priority holder of that pid to end
 END_POLL_S = 0.5  # ... how often a low-priority holder looks for it
-RANK_LOW, RANK_NORMAL, RANK_SHIP = "low", "normal", "ship"
+RANK_LOW, RANK_NORMAL, RANK_LAND, RANK_SHIP = "low", "normal", "land", "ship"
+RANKS = (RANK_LOW, RANK_NORMAL, RANK_LAND, RANK_SHIP)  # T-10676: lowest first
+LAND_SUFFIX = "-l"  # T-10676: a land suite waiting on the suite lock makes a suite- marker ending so (_gate_held counts it too)
+SUITE_STANDOFF = 300.0  # T-10676: ordinary full-suite waiters stand off the lock for a waiting land suite this long at most
 
 
 def suite_rank(origin):
     """T-6032: how much a full suite matters to whoever waits for it: the ship's own run (origin ship) first; the post-merge
-    verify's (origin verify, or SAMPO_SLOT_LOW) last, which no one waits on; any other between (the gates and probes that
-    run with SAMPO_SLOT_PRIORITY=1 are not the ship's). Only a ship waiting on a low holder asks it to end."""
+    verify's (origin verify, or SAMPO_SLOT_LOW) last, which no one waits on; any other between. T-10676: origin land (the
+    train's gate, the fast merge) between a builder's and the ship's: 100+ lanes wait on a land run, and a builder's full
+    suite won the lock as often as it did. Only a ship waiting on a low holder asks it to end."""
     if origin == "ship":
         return RANK_SHIP
-    return RANK_LOW if origin == "verify" or is_low() else RANK_NORMAL
+    if origin == "verify" or is_low():
+        return RANK_LOW
+    return RANK_LAND if origin == "land" else RANK_NORMAL
 
 
 def _lock_holder(fd):
@@ -1062,9 +1081,21 @@ def suite_slot(until, rank=RANK_NORMAL):
             fd = os.open(path, os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
     said, mark, asked, looked = 0.0, None, 0, 0.0
     stop, watcher = threading.Event(), None
+    off_end = None  # T-10676: when this waiter's stand-off for a waiting land suite ends (once per wait, from the first sight)
     try:
         while fd is not None:
+            # T-10676: an ordinary or low waiter leaves a free lock to a land suite that waits for it (a suite- marker ending
+            # LAND_SUFFIX), for SUITE_STANDOFF at most from the first sight; ranks land and ship never stand off
+            off = False
+            if rank in (RANK_NORMAL, RANK_LOW) and (off_end is None or time.monotonic() < off_end):
+                folder = _slot_folder() if fcntl else None
+                if folder and _prio_waiting(folder, "suite-", LAND_SUFFIX):
+                    if off_end is None:
+                        off_end = time.monotonic() + SUITE_STANDOFF
+                    off = True
             try:
+                if off:
+                    raise BlockingIOError  # not tried: the lock is left as if held
                 fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except OSError:
                 pass
@@ -1096,7 +1127,7 @@ def suite_slot(until, rank=RANK_NORMAL):
                 said = now
             if not mark:  # T-4789: the holder sees a full suite is queued behind it (it keeps its slots: _gate_held)
                 folder = _slot_folder() if fcntl else None
-                mark = _mark(folder, "suite-") if folder else None
+                mark = _mark(folder, "suite-", LAND_SUFFIX if rank == RANK_LAND else "") if folder else None
             time.sleep(0.2)  # the next suite starts within 0.2 s of the slot freeing
         if mark:
             _unmark(mark)
@@ -1244,7 +1275,7 @@ HELD = {}  # T-4570: job id -> the s its class held a slot (run_one): the machin
 def slot_kind():
     """T-4570: the kind of holder this run is, as its record says: a gate (SAMPO_SLOT_PRIORITY=1), the post-merge verify
     (SAMPO_SLOT_LOW=1) or any other run (a builder's, the main thread's)."""
-    return "priority" if _env(PRIO_ENV) == "1" else "low" if is_low() else "normal"
+    return "priority" if wants_priority() else "low" if is_low() else "normal"
 
 
 def slot_fields(started, ended):
@@ -1318,6 +1349,115 @@ def show_held(a):
         print(f"no run record of {day} has slot fields (runs before T-4570 did not write them)")
     if unrecorded:
         print(f"{unrecorded} runs of {day} wrote no slot fields")
+    return 0
+
+
+RERUN_CAUSES = ("function", "module", "file", "folder", "probe", "tree")  # T-10675: what a recorded key is, finest first
+RERUN_SHOWN = 40  # the stale classes the text report lists (the JSON has them all)
+
+
+def rerun_cause(p, blobs):
+    """T-10675: what a recorded key is, as values() reads it: 'x.py::QUALNAME' a function, 'x.py::' a module's rest,
+    a file (or a name no def has) whole, 'x/' a folder's listing, '?x' whether x exists, '*' the whole tree. None for
+    git's own state ('\\0...'), which a diff of files never moves."""
+    if p[:1] == "\0":
+        return None
+    if p == "*":
+        return "tree"
+    if p.endswith("/"):
+        return "folder"
+    if p.startswith("?"):
+        return "probe"
+    if p in blobs or "::" not in p:
+        return "file"
+    return "module" if not p.rpartition("::")[2] else "function"
+
+
+def class_seconds(cids, times, cpu):
+    """T-10675: {class: seconds}: the times file's (a class's own, else its split jobs' summed), else the record's CPU
+    field (its first number), else 0."""
+    out, jobs = {}, {}
+    for j, s in times.items():
+        if j in cids:
+            out[j] = s
+        elif j.rsplit(".", 1)[0] in cids:
+            jobs[j.rsplit(".", 1)[0]] = jobs.get(j.rsplit(".", 1)[0], 0.0) + s
+    for c in cids:
+        out.setdefault(c, jobs.get(c, cpu.get(c, 0.0)))
+    return out
+
+
+def reruns(repo, old_blobs, blobs, recs, times, why=None):
+    """T-10675: why each cached class (its newest record) would rerun on `blobs` that its record was made at `old_blobs`:
+    {"cached", "stale": {classes, seconds}, "causes": {cause: {classes, seconds}} (a class counts under each cause it
+    holds a changed key of), "classes": {class: {causes, seconds, keys}}, "hot": the changed keys most classes hold,
+    "star": {classes, share, why: {the first word of its kept reason: classes}}}. A key's value is compared as
+    values() reads it, on each tree; git's own state is taken as unmoved. Reads only."""
+    old_v, new_v = values(repo, old_blobs), values(repo, blobs)
+    cpu = {c: float(rs[0][3][0]) for c, rs in recs.items() if len(rs[0]) > 3 and rs[0][3]}
+    secs = class_seconds(set(recs), times, cpu)
+    classes, per, hot, star = {}, {c: [0, 0.0] for c in RERUN_CAUSES}, {}, {}
+    for cid, rs in recs.items():
+        paths = rs[0][2]
+        if "*" in paths:
+            word = ((why or {}).get(cid) or "unknown").split(" ", 1)[0]
+            star[word] = star.get(word, 0) + 1
+        changed = [p for p in paths if rerun_cause(p, blobs) and old_v(p) != new_v(p)]
+        if not changed:
+            continue
+        found = sorted({rerun_cause(p, blobs) for p in changed}, key=RERUN_CAUSES.index)
+        classes[cid] = {"causes": found, "seconds": round(secs[cid], 2), "keys": sorted(changed)[:5]}
+        for c in found:
+            per[c][0] += 1
+            per[c][1] += secs[cid]
+        for p in changed:
+            hot[p] = hot.get(p, 0) + 1
+    n_star = sum(star.values())
+    return {"cached": len(recs),
+            "stale": {"classes": len(classes), "seconds": round(sum(secs[c] for c in classes), 2)},
+            "causes": {c: {"classes": n, "seconds": round(s, 2)} for c, (n, s) in per.items() if n},
+            "classes": classes,
+            "hot": [{"key": p, "classes": n} for p, n in sorted(hot.items(), key=lambda kv: (-kv[1], kv[0]))[:10]],
+            "star": {"classes": n_star, "share": round(n_star / len(recs), 4) if recs else 0.0,
+                     "why": dict(sorted(star.items(), key=lambda kv: (-kv[1], kv[0])))}}
+
+
+def show_reruns(a):
+    """--reruns [BASE]: which cached classes the edit BASE..this worktree makes stale, and why (reruns()): per cause the
+    classes and their last seconds, biggest first. Runs nothing, takes no slot, writes no cache; exit 2 for a BASE that
+    names no commit, 3 outside git."""
+    got = tree()
+    if not got:
+        sys.stderr.write("run.py: --reruns: not in a git repository: no run cache\n")
+        return 3
+    repo, blobs, common = got
+    base = a.reruns
+    try:
+        if base.startswith("-"):
+            raise ValueError(base)
+        commit = _git(repo, "rev-parse", "--verify", "--quiet", base + "^{commit}").strip()
+        rows = _git(repo, "ls-tree", "-r", "-z", "--full-tree", commit).split("\0")
+    except (ValueError, OSError, subprocess.SubprocessError):
+        sys.stderr.write(f"run.py: --reruns: {base[:80]!r} names no commit of this repository\n")
+        return 2
+    old = {path: " ".join(meta.split()[:1] + meta.split()[2:3]) for meta, _, path in (ln.partition("\t") for ln in rows if ln)}
+    cache = cache_path(common)
+    out = reruns(repo, old, blobs, load_cache(cache)[1], load_times(), load_why(cache))
+    out["base"] = commit
+    if a.json:
+        print(json.dumps(out, indent=1, sort_keys=True))
+        return 0
+    s, st = out["stale"], out["star"]
+    print(f"{s['classes']} of {out['cached']} cached classes rerun on {commit[:12]}..worktree ({s['seconds']:.0f} s last run); "
+          f"{st['classes']} hold the whole tree ({st['share']:.0%})")
+    for c, v in sorted(out["causes"].items(), key=lambda kv: -kv[1]["seconds"]):
+        print(f"{c:<9} {v['classes']:>5} classes {v['seconds']:>8.1f} s")
+    if st["why"]:
+        print("whole tree, by kept reason: " + ", ".join(f"{w} {n}" for w, n in list(st["why"].items())[:8]))
+    if out["hot"]:
+        print("most held changed keys: " + ", ".join(f"{h['key']} ({h['classes']})" for h in out["hot"][:5]))
+    for cid, v in sorted(out["classes"].items(), key=lambda kv: -kv[1]["seconds"])[:RERUN_SHOWN]:
+        print(f"  {cid}  {v['seconds']:.1f} s  {','.join(v['causes'])}")
     return 0
 
 
@@ -3587,7 +3727,7 @@ def parse(argv=None):
     ap.add_argument("--any-tree", action="store_true", help="with --last: the newest record of any worktree of this repo")
     ap.add_argument("--run-id", metavar="ID", help="with --last: the record stamped with this id (the check's, "
                     "SAMPO_TEST_RUN_ID), of any worktree")
-    ap.add_argument("--json", action="store_true", help="with --last: the whole record as JSON")
+    ap.add_argument("--json", action="store_true", help="with --last or --reruns: the whole record or report as JSON")
     ap.add_argument("--held", action="store_true", help="print the slot-seconds each kind of run (priority gate, post-merge "
                     "verify, other) took on a UTC day, from this repo's run records, and run nothing (T-4570)")
     ap.add_argument("--day", metavar="YYYY-MM-DD", help="with --held: the UTC day (default today)")
@@ -3596,6 +3736,10 @@ def parse(argv=None):
                     "nothing (T-5912: the land skips a leftover whose close failed only on these)")
     ap.add_argument("--estimate", action="store_true", help="print, as JSON, the recorded seconds of the named modules' "
                                                             "classes and the CPU slots (T-4892); runs nothing")
+    ap.add_argument("--reruns", nargs="?", const="HEAD", metavar="BASE", help="print which cached classes the edit BASE..this "
+                    "worktree (default HEAD) makes stale and why (a function they ran, a module part, a file read whole, "
+                    "a folder, the whole tree), per cause their classes and last seconds; with --json as JSON; runs "
+                    "nothing and writes no cache (T-10675)")
     ap.add_argument("names", nargs="*", help="test module names (T-0808: fm check affected's {names}); with -k, only "
                                              "their tests that match a -k (T-1994)")
     a = ap.parse_intermixed_args(argv)  # names may sit on either side of -k
@@ -3679,6 +3823,8 @@ def _run_main():
         return show_held(a)
     if a.known_red:  # T-5912: a reader too: the land asks which of its skipped leftovers' classes are still red on trunk
         return show_known_red(a)
+    if a.reruns:  # T-10675: a reader too: what an edit makes stale in the run cache
+        return show_reruns(a)
     if a.estimate:  # T-4892: a reader: what the named selection is known to cost, for the check that sizes its deadline
         print(json.dumps(estimate(a.names, load_times(), slot_count())))
         return 0
@@ -3697,6 +3843,7 @@ def _suite(a):
         os.environ.pop(k, None)
     if origin not in ORIGINS:
         origin = "other"  # an unknown starter is metered, never trusted to skip a class
+    _ORIGIN["v"] = origin  # T-10676: the slot rank follows it (cpu_slot, slot_kind), read where the env is gone
     if any(re.search(r"\s", k) for k in a.k + a.names):  # T-0357: '-k "a or b"' matched nothing and failed only at the end
         ap.error("-k matches a substring of test ids; repeat -k for each pattern (-k test_guard -k test_cli)")
     if a.sandbox:
