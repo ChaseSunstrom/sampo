@@ -4026,5 +4026,110 @@ class FastForwardMoment(TrainCase):
                         "merged_at lies inside the fast-forward, not before it (the gate's time) or after it")
 
 
+class CleanFirst(TrainCase):
+    """T-10474: a train merges its conflict-free lanes first: a lane that clashes with an earlier lane of the same train waits
+    for the next train (logged, never parked) when at least CLEAN_FIRST_MIN clean lanes remain, instead of a serial union
+    proof; a lane that clashes with trunk alone keeps the union path."""
+    F = "plugin/tests/test_thing.py"
+    BASE = Train.TBASE
+
+    @staticmethod
+    def cls(name):
+        return Train.tcls(name, "True")
+
+    def base_file(self):
+        full = os.path.join(self.repo, self.F)
+        os.makedirs(os.path.dirname(full), exist_ok=True)
+        with open(full, "w") as f:
+            f.write(self.BASE)
+        self.git("add", self.F)
+        self.git("commit", "-qm", "test file")
+
+    def read(self):
+        with open(os.path.join(self.repo, self.F)) as f:
+            return f.read()
+
+    def test_a_lane_clashing_with_an_earlier_lane_waits_for_the_next_train_when_four_clean_lanes_remain(self):
+        self.base_file()
+        a = self.lane(1, self.F, self.BASE + self.cls("LaneOne"))
+        b = self.lane(2, self.F, self.BASE + self.cls("LaneTwo"))  # clashes with A alone: both append at one spot
+        rest = [self.lane(n, f"file{n}.txt") for n in (3, 4, 5)]
+        r = self.train(a, b, *rest)
+        for tid in (a, *rest):
+            self.assertTrue(self.meta(tid)["lane_stop"].startswith("merged"), r.stdout)
+        self.assertFalse(str(self.meta(b).get("lane_stop") or "").startswith("merged"), r.stdout)
+        self.assertIn(f"left out {b}: deferred to the next train", r.stdout)
+        self.assertNotIn("keeping both sides", r.stdout)  # no union ran
+        self.assertEqual(self.read(), self.BASE + self.cls("LaneOne"))
+        self.assertFalse(self.meta(b).get("parked"), "a deferral parks nothing")
+        r2 = self.train(b)  # the next train: B now clashes with nothing earlier in its train
+        self.assertTrue(self.meta(b)["lane_stop"].startswith("merged"), r2.stdout)
+
+    def test_a_clashing_lane_stays_in_the_train_when_fewer_than_four_clean_lanes_remain(self):
+        self.base_file()
+        a = self.lane(1, self.F, self.BASE + self.cls("LaneOne"))
+        b = self.lane(2, self.F, self.BASE + self.cls("LaneTwo"))
+        c3 = self.lane(3, "file3.txt")
+        r = self.train(a, b, c3)
+        for tid in (a, b, c3):
+            self.assertTrue(self.meta(tid)["lane_stop"].startswith("merged"), r.stdout)
+        self.assertNotIn("deferred", r.stdout)
+        self.assertEqual(self.read(), self.BASE + self.cls("LaneOne") + self.cls("LaneTwo"))
+
+    def test_a_lane_clashing_with_trunk_alone_still_takes_the_union_path(self):
+        self.base_file()
+        t = self.lane(1, self.F, self.BASE + self.cls("TrunkLane"))  # branched before trunk moves
+        with open(os.path.join(self.repo, self.F), "w") as f:
+            f.write(self.BASE + self.cls("OnTrunk"))
+        self.git("add", self.F)
+        self.git("commit", "-qm", "trunk appends")
+        rest = [self.lane(n, f"file{n}.txt") for n in (2, 3, 4, 5)]
+        r = self.train(t, *rest)
+        for tid in (t, *rest):
+            self.assertTrue(self.meta(tid)["lane_stop"].startswith("merged"), r.stdout)
+        self.assertNotIn("deferred", r.stdout)
+        self.assertIn(f"merged {t} keeping both sides' added lines in {self.F}", r.stdout)
+
+    def test_the_clean_lanes_merge_before_a_lane_that_clashes_with_trunk(self):
+        self.base_file()
+        t = self.lane(1, self.F, self.BASE + self.cls("TrunkLane"))
+        with open(os.path.join(self.repo, self.F), "w") as f:
+            f.write(self.BASE + self.cls("OnTrunk"))
+        self.git("add", self.F)
+        self.git("commit", "-qm", "trunk appends")
+        rest = [self.lane(n, f"file{n}.txt") for n in (2, 3, 4, 5)]
+        self.train(t, *rest)
+        order = self.git("log", "--first-parent", "--format=%s", "--reverse", "-n", "5").splitlines()
+        self.assertEqual([s.split(":")[0] for s in order], [f"Merge {x}" for x in (*rest, t)],
+                         "the lane that clashes with trunk merges after the clean ones")
+
+
+    def cands(self, *ids):
+        p = c.find_project(self.repo)
+        out = []
+        for tid in ids:
+            b = c.find_brief(p, tid)
+            out.append((b, self.git("rev-parse", b.meta["lane_branch"] if b.meta.get("lane_branch") else f"foreman/{tid}")))
+        return out
+
+    def test_clean_first_orders_by_simulation_and_a_simulation_that_cannot_say_changes_nothing(self):
+        self.base_file()
+        a = self.lane(1, self.F, self.BASE + self.cls("LaneOne"))
+        b = self.lane(2, self.F, self.BASE + self.cls("LaneTwo"))
+        rest = [self.lane(n, f"file{n}.txt") for n in (3, 4, 5)]
+        base = self.git("rev-parse", "HEAD")
+        want = self.cands(a, b, *rest)
+        ordered, deferred = train._clean_first(self.repo, base, want)
+        self.assertEqual([x.id for x, _ in ordered], [a, *rest])
+        self.assertEqual([x.id for x, _ in deferred], [b])
+        self.assertIn("deferred to the next train", deferred[0][1])
+        with mock.patch.object(train.subprocess, "run", side_effect=subprocess.TimeoutExpired("git", 1)):
+            same, none = train._clean_first(self.repo, base, want)
+        self.assertEqual(([x.id for x, _ in same], none), ([x.id for x, _ in want], []))
+        with mock.patch.object(train, "CLEAN_FIRST_MIN", 5):  # too few clean lanes to spare a clash: B stays, after the clean ones
+            kept, none = train._clean_first(self.repo, base, want)
+        self.assertEqual(([x.id for x, _ in kept], none), ([a, *rest, b], []))
+
+
 if __name__ == "__main__":
     unittest.main()

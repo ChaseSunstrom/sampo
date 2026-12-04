@@ -758,6 +758,76 @@ def clash_shape(repo, a, b, timeout=None):
     return "non-python" if not why else "same-line" if why.startswith("not a pure insertion") else "other"
 
 
+CLEAN_FIRST_MIN = 4  # T-10474: a lane clashing with an earlier lane waits for the next train only with this many clean lanes
+CLEAN_FIRST_S = 120.0  # T-10474: the whole simulation's budget; lanes it did not reach keep their order, merged as before
+_SIM_IDENT = {"GIT_AUTHOR_NAME": "sampo", "GIT_AUTHOR_EMAIL": "sampo@localhost",
+              "GIT_COMMITTER_NAME": "sampo", "GIT_COMMITTER_EMAIL": "sampo@localhost"}
+
+
+def _sim_merge(repo, a, b, timeout):
+    """T-10474: (merged tree sha, conflicted files) of merging commit `b` into `a` (git merge-tree, nothing in a work
+    folder), the files [] when it is clean; None when git could not say (an old git, a crash): TimeoutExpired is the caller's."""
+    r = subprocess.run(["git", "-C", repo, "merge-tree", "--write-tree", "-z", "--no-messages", a, b],
+                       capture_output=True, text=True, errors="surrogateescape", timeout=timeout)
+    if r.returncode not in (0, 1):
+        return None
+    parts = r.stdout.split("\0")
+    tree = parts[0].strip()
+    if not re.fullmatch(r"[0-9a-f]{40,64}", tree):
+        return None
+    files = set()
+    for rec in parts[1:] if r.returncode else ():
+        if rec and len(rec.partition("\t")[0].split()) == 3:
+            files.add(rec.partition("\t")[2])
+    return (tree, sorted(files)) if not r.returncode or files else None
+
+
+def _clean_first(repo, base, cands):
+    """T-10474: (the lanes `cands` [(brief, tip)] in the order the train should merge them, [(brief, why)] deferred to the
+    next train). Each lane's merge is simulated (git merge-tree, nothing written to a work folder) onto the tree of the lanes
+    taken before it: one that merges clean (or conflicts in map files alone, which the train's map driver resolves) is taken;
+    one that conflicts with `base` alone keeps the union path, merged after the clean ones; one that clashes only with an
+    earlier lane of this train is a serial union proof (T-5937) that held a 49-lane land to 5 lanes in 42 min: with at least
+    CLEAN_FIRST_MIN clean lanes it waits for the next train (logged, never parked), else it stays in the train where it was
+    first tried, after the clean ones. A simulation that cannot say (an old git, a timeout, the budget CLEAN_FIRST_S spent)
+    leaves the rest in their order, so the train merges as it did before."""
+    clean, trunk, lane, rest = [], [], [], []
+    ident, t0 = dict(os.environ, **_SIM_IDENT), time.monotonic()
+    running = base
+    for n, (b, tip) in enumerate(cands):
+        left = CLEAN_FIRST_S - (time.monotonic() - t0)  # seconds of the budget still there
+        try:
+            if left <= 0:
+                raise subprocess.TimeoutExpired("git merge-tree", CLEAN_FIRST_S)
+            alone = _sim_merge(repo, base, tip, left)
+            got = _sim_merge(repo, running, tip, left) if alone else None
+            if not alone or not got:
+                raise OSError("merge-tree could not say")
+            if any(not _MAP_FILE.fullmatch(f) for f in alone[1]):  # a clash with trunk: the union path, whatever the lanes do
+                trunk.append((b, tip))
+                continue
+            if any(not _MAP_FILE.fullmatch(f) for f in got[1]):  # clean on trunk, a clash with an earlier lane of this train
+                lane.append((b, tip, got[1]))
+                continue
+            made = subprocess.run(["git", "-C", repo, "commit-tree", got[0], "-p", running, "-p", tip, "-m", "sim"],
+                                  capture_output=True, text=True, env=ident, timeout=max(1.0, left))  # left > 0 here
+            sha = made.stdout.strip()
+            if made.returncode or not sha:
+                raise OSError("commit-tree failed")
+            running = sha
+            clean.append((b, tip))
+        except (subprocess.TimeoutExpired, OSError):
+            rest = list(cands[n:])  # the lanes it did not reach: in their order, after the ones it placed
+            break
+    if len(clean) < CLEAN_FIRST_MIN:
+        at = {b.id: i for i, (b, _) in enumerate(cands)}
+        late = [(b, tip) for b, tip, _ in lane]  # too few clean lanes to spare a clash: it stays, tried in the train
+        return clean + sorted(trunk + late, key=lambda x: at[x[0].id]) + rest, []
+    return clean + trunk + rest, [(b, "deferred to the next train: it clashes with an earlier lane of this train in "
+                                      f"{c.joinmore(files, 4)}, and {len(clean)} clean lanes go first instead of a serial union "
+                                      "proof; nothing is parked, the next train takes it") for b, _, files in lane]
+
+
 def _union_proof(p, wt, before, files):
     """T-5937: '' when the tests the unioned lib `files` reach (cli.affected on the merge in `wt`, since `before`, only those
     files) ran green there, or none reaches them (nothing to prove), else why not: no affected tests could be found, a
@@ -3490,6 +3560,12 @@ def _run(p, main, ids, defer_verify=False, judged=None, stack=None):
         return pool
 
     try:
+        t_sim = time.monotonic()
+        cands, deferred = _clean_first(main, base, cands)  # T-10474: clean lanes first; a lane-lane clash waits a train
+        left.extend((b.id, why) for b, why in deferred)
+        if deferred:
+            c.log_event(p, "lane_train_deferred", data={"lanes": [b.id for b, _ in deferred], "clean": len(cands),
+                                                        "s": round(time.monotonic() - t_sim, 1)})
         merged = build(base, cands)
         ensure_wt()
         if merged and (hook := _hook_smoke(wt, main, base)):  # T-5042: a cheap early refusal, before the gate: the first merge's hooks answer
