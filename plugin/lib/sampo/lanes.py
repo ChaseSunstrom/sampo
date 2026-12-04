@@ -6554,6 +6554,18 @@ def _trunk_merges(root, rev):
     return subjects
 
 
+_SUBJECT_OWNER = re.compile(r"(?:Merge )?(T-\d+):")
+
+
+def _suffix_owned(subject, tid):
+    """T-10594: does a trailing `(T-N)` make the subject T-N's own work? Not when the subject starts with another task's id
+    ("T-3538: ...; fuzz escapes saved open (T-7974)" is T-3538's commit; T-7974 is only the follow-up it points at)."""
+    if not subject.endswith(f"({tid})"):
+        return False
+    m = _SUBJECT_OWNER.match(subject)
+    return not m or m.group(1) == tid
+
+
 def _merged_among(root, tids, rev="HEAD", strict=False):
     """T-4222: the ids of `tids` whose own work is on `rev`, from one read of its last 2000 subjects (a big task's
     integration branch is asked about every child at once). The rule is _merged_in_head's.
@@ -6576,9 +6588,9 @@ def _merged_among(root, tids, rev="HEAD", strict=False):
         for tid in [t for t in named if words[t].search(s)]:
             if s.startswith("Revert"):  # T-9304: a revert cancels the merge it names (its quoted subject, by the same rule)
                 orig = s[len("Revert "):].strip('"')
-                if orig.startswith(f"Merge {tid}:") or (not strict and orig.endswith(f"({tid})")):
+                if orig.startswith(f"Merge {tid}:") or (not strict and _suffix_owned(orig, tid)):
                     undecided.discard(tid)
-            elif s.startswith(f"Merge {tid}:") or (not strict and s.endswith(f"({tid})")):
+            elif s.startswith(f"Merge {tid}:") or (not strict and _suffix_owned(s, tid)):
                 undecided.discard(tid)
                 got.add(tid)
         if not undecided:
@@ -6715,7 +6727,7 @@ def cited_missing(p, root, base, b):
 def _merged_in_head(root, tid, rev="HEAD"):
     """T-3168: is the task's own work on HEAD (T-4222: or on `rev`)? The newest of the last 2000 subjects naming it
     decides: "Merge ID:" or "<what> (ID)" is its work, a Revert is not; a passing mention ("(ID part 1)", "for ID") is
-    skipped."""
+    skipped. T-10594: so is a "(ID)" suffix on a subject that starts with another task's id ("T-3538: ... (T-7974)")."""
     return tid in _merged_among(root, [tid], rev)
 
 

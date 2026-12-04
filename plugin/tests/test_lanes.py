@@ -13875,6 +13875,39 @@ class LandChildrenReaped(unittest.TestCase):  # T-8705: a fire-and-forget child 
         self.assertNotIn(proc.pid, self._zombies(), "the exited child leaves no defunct child of this process")
 
 
+class MergedInHeadOwner(unittest.TestCase):  # T-10594: a subject that starts with a task id is that task's work alone
+    def setUp(self):
+        self.root = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.root, True)
+        subprocess.run(["git", "-C", self.root, "init", "-q"], check=True, capture_output=True)
+
+    def commit(self, subject):
+        subprocess.run(["git", "-C", self.root, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q",
+                        "--allow-empty", "-m", subject], check=True, capture_output=True)
+
+    def test_a_follow_up_named_in_another_tasks_subject_is_not_merged(self):
+        self.commit("T-3538: a python heredoc is read as code; fuzz escapes saved open (T-7974)")
+        self.assertFalse(slanes._merged_in_head(self.root, "T-7974"), "T-3538's commit only points at T-7974")
+        self.commit("Merge T-3538: a heredoc guard; fuzz escapes saved open (T-7974)")
+        self.assertFalse(slanes._merged_in_head(self.root, "T-7974"), "a merge of another task is not T-7974's")
+        self.assertEqual(slanes._merged_among(self.root, ["T-7974", "T-3538"]), {"T-3538"})
+
+    def test_the_tasks_own_commits_still_count(self):
+        self.commit("the guard fix (T-7974)")
+        self.assertTrue(slanes._merged_in_head(self.root, "T-7974"), "'<what> (ID)' is its work")
+        self.commit('Revert "the guard fix (T-7974)"')
+        self.assertFalse(slanes._merged_in_head(self.root, "T-7974"))
+        self.commit("Merge T-7974: the guard fix")
+        self.assertTrue(slanes._merged_in_head(self.root, "T-7974"), "'Merge ID:' is its work")
+        self.commit("T-7974: round two (T-7974)")
+        self.assertTrue(slanes._merged_in_head(self.root, "T-7974"), "its own prefix and suffix agree")
+
+    def test_another_tasks_revert_does_not_cancel_a_merge(self):
+        self.commit("the guard fix (T-7974)")
+        self.commit('Revert "T-3538: a heredoc guard (T-7974)"')
+        self.assertTrue(slanes._merged_in_head(self.root, "T-7974"), "a revert of T-3538's commit is no cancel of T-7974")
+
+
 if __name__ == "__main__":
     unittest.main()
 
