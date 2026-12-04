@@ -1567,6 +1567,40 @@ def contract(id, base, main):
     return CONTRACT_HEADING + rules
 
 
+def _age_text(secs):
+    """T-10645: seconds as '45s', '12m', '5h' or '3d' (the coarsest unit that is not zero)."""
+    for unit, n in (("d", 86400), ("h", 3600), ("m", 60)):
+        if secs >= n:
+            return f"{secs // n}{unit}"
+    return f"{secs}s"
+
+
+def base_red_lines(p, trunk):
+    """T-10645: the brief's one line on the repo-shape classes already red on the trunk base, read from the train's cached
+    base run (train.base_red_known): never a run, no scratch tree. The line says the classes with the base sha and the
+    run's age and not to fix them unless in scope; with no cache entry, or one kept for another base, it says that in one
+    line instead. A fault costs the line, never the brief."""
+    try:
+        from sampo import train
+        known = train.base_red_known(p, trunk)
+    except Exception:  # noqa: BLE001
+        return []
+    sha = c.plain(trunk)[:9]
+    if known is None or not known["current"]:
+        held = f" (it holds the run for {c.plain(known['sha'])[:9]})" if known else ""
+        return ["## Base-red shape classes",
+                f"Unknown: the train's cache has no shape run for the trunk base {sha}{held}; nothing was run for this "
+                f"brief. If a repo-shape class is red in your lane, check it on the base before you chase it.", ""]
+    age = f"{_age_text(known['age_s'])} ago" if known["age_s"] is not None else "age unknown"
+    if not known["red"]:
+        return ["## Base-red shape classes", f"None: the train's last shape run on the trunk base {sha} ({age}) found "
+                f"every class green.", ""]
+    names = c.joinmore([c.fit(_safe(k), 100) for k in sorted(known["red"])], 12)
+    return ["## Base-red shape classes",
+            f"Red on the trunk base {sha} before your lane (the train's shape run, {age}): {names}. Do not fix them in this "
+            f"lane unless they are in its scope; a lane is not to blame for them.", ""]
+
+
 def brief_contract(id, base, main, steps=(), covered=(), proof=None):
     """T-5595: the brief's contract. The rules are the agent definition's, which every builder loads, so the brief gives
     this task's values and base; the repo-only rules come only where repo_here(main). An agent file with no rules mark
@@ -9356,6 +9390,7 @@ def builder_brief(p, b, args, resume_branch=None, after="", stacked=None, check=
             parts += [f"## {name}", body, ""]
     main = c.main_worktree(p.root) or p.root
     base = _git(main, "rev-parse", "HEAD").stdout.strip() or "HEAD"
+    trunk = base  # T-10645: the base the train's cached shape run is kept for (a dependency's tip or anchor is no trunk)
     if anchor:  # T-4222: the base is the integration branch's tip (cut lazily, never pushed), not the build head
         cut = big.branch(p, anchor)
         base = cut["tip"]
@@ -9463,6 +9498,7 @@ def builder_brief(p, b, args, resume_branch=None, after="", stacked=None, check=
     warns = hot_files(p, b) + lane_fn_overlap(p, b, main, base, briefs)  # T-5725: a function an unlanded lane changes
     if warns:
         parts += ["## Warning", *warns, ""]
+    parts += base_red_lines(p, trunk)  # T-10645: classes already red on trunk (cache only, no run)
     calling = card_section(p, b)  # T-5605: up to three read cards that fit the task, named, never picked
     if calling:
         parts += [*calling, ""]

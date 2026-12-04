@@ -2587,7 +2587,7 @@ def _live_unrun(p, names, secs, why):
         c.log_event(p, "lane_train_shape_unrun", data={"modules": c.fit(", ".join(names), 300), "secs": int(secs)})
 
 
-LIVE_SHAPE_BASE = "live_shape_base"  # T-5805: meta key: {"sha": base, "red": [classes red on it], "tests": [their failing ids]} (one entry, the last base run)
+LIVE_SHAPE_BASE = "live_shape_base"  # T-5805: meta key: {"sha": base, "red": [classes red on it], "tests": [their failing ids], "at": run time} (one entry, the last base run)
 
 
 def _trunk_red_capture(p, base, classes):
@@ -2629,6 +2629,18 @@ def _base_shape_tests(p, base):
     return list(got["tests"]) if got else []
 
 
+def base_red_known(p, base):
+    """T-10645: what the train's cache holds about the trunk `base`, for the builder brief and never a run: None when it
+    kept nothing; else {"sha", "red" (the classes), "age_s" (seconds since that run, None when the entry has no stamp),
+    "current" (it is `base`'s own run)}. A malformed entry reads as nothing."""
+    got = c.read_meta(p).get(LIVE_SHAPE_BASE)
+    if not isinstance(got, dict) or not isinstance(got.get("sha"), str) or not isinstance(got.get("red"), list):
+        return None
+    at = c.parse_ts(got.get("at"))
+    return {"sha": got["sha"], "red": [str(k) for k in got["red"]], "current": got["sha"] == base,
+            "age_s": max(0, int((c.clock() - at).total_seconds())) if at else None}
+
+
 def _base_shape_red(p, main, base):
     """T-5805: the repo-shape classes red on `base` (a list, [] when green), or None with no verdict (a cut, a tree that
     would not build). Cached in meta per base sha: a land retried on the same base runs the base once."""
@@ -2647,7 +2659,7 @@ def _base_shape_red(p, main, base):
     if verdict == "cut":
         return None
     red = sorted(n.strip() for n in names.split(",") if n.strip()) if verdict == "red" else []
-    c.update_meta(p, **{LIVE_SHAPE_BASE: {"sha": base, "red": red, "tests": sorted(set(tests)) if red else []}})
+    c.update_meta(p, **{LIVE_SHAPE_BASE: {"sha": base, "red": red, "at": c.now(), "tests": sorted(set(tests)) if red else []}})
     return red
 
 
@@ -2673,7 +2685,7 @@ def _base_shape_rerun(p, main, base, classes):
             red = sorted({*(_base_shape_cached(p, base) or []), *(n.strip() for n in names.split(",") if n.strip())})
             kept = sorted({*_base_shape_tests(p, base), *tests})  # T-5811: the ids the rerun found red join the kept ones
             meta = c.read_meta(p)
-            meta[LIVE_SHAPE_BASE] = {"sha": base, "red": red, "tests": kept}
+            meta[LIVE_SHAPE_BASE] = {"sha": base, "red": red, "at": c.now(), "tests": kept}
             c.write_meta(p, meta)
         _trunk_red_capture(p, base, red)
     return ShapeVerdict(verdict, names, secs)

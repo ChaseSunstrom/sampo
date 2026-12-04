@@ -1395,6 +1395,85 @@ class LaneFiles(ForemanTestCase):
         return subprocess.run(G + list(a), cwd=cwd, capture_output=True, text=True, check=True).stdout.strip()
 
 
+class BaseRedBrief(ForemanTestCase):  # T-10645: the brief lists the shape classes the train found red on the trunk base
+    def setUp(self):
+        super().setUp()
+        self.fm("init")
+        self.p = c.find_project(self.repo)
+        self.sha = subprocess.run(["git", "-C", self.repo, "rev-parse", "HEAD"], capture_output=True, text=True,
+                                  check=True).stdout.strip()
+
+    def brief_text(self):
+        tid = json.loads(self.fm("task", "new", "x", "--type", "FEATURE", "--tier", "S", "--ac", "ok :: true",
+                                 "--step", "s", "--json").stdout)["id"]
+        with open(json.loads(self.fm("lane", "brief", tid, "--json").stdout)["path"]) as f:
+            return f.read()
+
+    def seed(self, sha, red, at):
+        entry = {"sha": sha, "red": red}
+        if at is not None:
+            entry["at"] = at
+        c.update_meta(self.p, live_shape_base=entry)
+
+    def test_a_seeded_cache_lists_the_red_classes_with_sha_and_age_and_says_not_to_fix_them(self):
+        self.seed(self.sha, ["MapRoom", "PrivateSinkInventory"], c.iso(time.time() - 7200))
+        text = self.brief_text()
+        self.assertIn("## Base-red shape classes", text)
+        line = next(l for l in text.splitlines() if l.startswith("Red on the trunk base"))
+        self.assertIn(self.sha[:9], line)
+        self.assertIn("MapRoom, PrivateSinkInventory", line)
+        self.assertRegex(line, r"2h ago")
+        self.assertIn("Do not fix them in this lane unless they are in its scope", line)
+
+    def test_an_empty_cache_says_so_in_one_line_and_runs_nothing(self):
+        text = self.brief_text()
+        line = next(l for l in text.splitlines() if l.startswith("Unknown: the train's cache has no shape run"))
+        self.assertIn(self.sha[:9], line)
+        self.assertIn("nothing was run", line)
+        self.assertNotIn("Red on the trunk base", text)
+
+    def test_the_line_runs_no_base_probe_for_an_empty_a_stale_or_a_seeded_cache(self):  # the fm brief is a child process: call the line itself
+        with mock.patch("sampo.train._shape_run") as ran, mock.patch("sampo.train._base_shape_red") as probe, \
+                mock.patch.object(c, "scratch_tree") as tree, mock.patch.object(lanes, "_git") as git:
+            for entry in (None, {"sha": "f" * 40, "red": ["MapRoom"], "at": c.now()},
+                          {"sha": self.sha, "red": ["MapRoom"], "at": c.now()}):
+                if entry:
+                    c.update_meta(self.p, live_shape_base=entry)
+                lines = lanes.base_red_lines(self.p, self.sha)
+                self.assertEqual(len(lines), 3, lines)  # the heading, the one line, a blank
+            for m in (ran, probe, tree, git):
+                m.assert_not_called()
+
+    def test_a_cache_kept_for_another_base_is_stale_and_its_classes_are_not_listed(self):
+        self.seed("f" * 40, ["MapRoom"], c.now())
+        text = self.brief_text()
+        self.assertIn("Unknown: the train's cache has no shape run", text)
+        self.assertIn("it holds the run for fffffffff", text)
+        self.assertNotIn("MapRoom", text)
+
+    def test_a_green_base_and_an_entry_without_a_stamp(self):
+        self.seed(self.sha, [], None)
+        text = self.brief_text()
+        self.assertIn("None: the train's last shape run on the trunk base", text)
+        self.assertIn("age unknown", text)
+
+    def test_a_malformed_entry_costs_the_line_not_the_brief(self):
+        c.update_meta(self.p, live_shape_base="junk")
+        self.assertIn("Unknown: the train's cache has no shape run", self.brief_text())
+
+    def test_the_train_stamps_the_time_beside_sha_and_red(self):
+        from sampo import train
+        with mock.patch.object(train, "_shape_tree", return_value=True), \
+                mock.patch.object(train, "_shape_run", return_value=("red", "MapRoom")), \
+                mock.patch.object(train, "_git", return_value=types.SimpleNamespace(returncode=0)), \
+                mock.patch.object(c, "scratch_tree", return_value=os.path.join(self.tmp, "wt")), \
+                mock.patch.object(c, "scratch_release"):
+            self.assertEqual(train._base_shape_red(self.p, self.repo, self.sha), ["MapRoom"])
+        known = train.base_red_known(self.p, self.sha)
+        self.assertEqual((known["red"], known["current"]), (["MapRoom"], True))
+        self.assertLess(known["age_s"], 60)
+
+
 class ColdRival(ForemanTestCase):  # T-6115: lane brief runs the cold rival read or refuses, as lane start does; never a launch line lane start refuses
     def setUp(self):
         super().setUp()

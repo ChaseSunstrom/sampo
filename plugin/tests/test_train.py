@@ -3090,6 +3090,8 @@ class ExcuseSitesKnownRed(unittest.TestCase):
         ("train.py", "_base_red_capture"): "captures a FIX for a red already decided inherited by base_split/_base_red_once",
         ("train.py", "_base_shape_entry"): "validates the base's kept entry only; _fresh_shape decides with the lane's own set",
         ("train.py", "_base_shape_cached"): "caches the base's own red list; the forgiveness is _live_shape/_shape_cull",
+        ("train.py", "base_red_known"): "T-10645: reads the cached base run for the builder brief; it excuses no lane",
+        ("lanes.py", "base_red_lines"): "T-10645: tells a builder at spawn which classes are red on trunk; it excuses nothing",
         ("train.py", "_base_shape_red"): "computes the base's red list only; _live_shape/_shape_cull decide who it forgives",
         ("train.py", "_base_shape_rerun"): "reruns the base's shape classes only; the forgiveness stays in _live_shape",
         ("train.py", "_base_shape_tests"): "reads the base's failing test ids only; _fresh_shape decides with the lane's own set",
