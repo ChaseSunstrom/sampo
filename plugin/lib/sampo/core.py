@@ -6921,13 +6921,39 @@ def refires(b):
         return 0
 
 
+# T-10625: what an urgent task's scope names when it is the fix for the lane pipeline's own jam: train.PIPELINE_PATHS (the
+# train, the lane verbs, the hooks, the test runner, the bins) and the pilot and serve. Kept here, not imported: train
+# imports core. test_pipeline_queue pins that every train.PIPELINE_PATHS entry is matched.
+PIPELINE_TASK_PATHS = tuple("plugin/lib/sampo/" + f for f in (
+    "train.py", "lanes.py", "landlock.py", "lane_overlap.py", "lane_preview.py", "mapmerge.py", "bisecthunk.py",
+    "recover.py", "reverify.py", "greenref.py", "pilotsig.py", "ahead.py", "release.py", "selfgate.py", "hooksmoke.py",
+    "hooks.py", "lanepilot.py", "serve.py")) + ("plugin/hooks/", "plugin/tests/run.py", "plugin/bin/")
+_PIPELINE_TITLE = lazy(r"\b(?:pipeline|trains?|pilot|runner|serve|lane\s+(?:land|verify|brief|accept|merge))\b", re.I)
+
+
+def pipeline_task(b):
+    """T-10625: an urgent task whose scope is the lane pipeline: one scope path is a PIPELINE_TASK_PATHS file (a
+    `::SYMBOL` suffix ignored) or sits in one of its folders, or, with no scope (a fresh capture), its title names a part
+    of it. Priority, scope and title only: never a body, so ranking hundreds of stubs reads no file. A normal-priority
+    task is not one: urgent is what says it blocks the rest."""
+    if b.priority != "urgent":
+        return False
+    scope = b.meta.get("scope")
+    if isinstance(scope, list) and scope:
+        return any(isinstance(s, str) and (f := s.partition("::")[0].strip()) and (
+            f in PIPELINE_TASK_PATHS or any(f.startswith(x) for x in PIPELINE_TASK_PATHS if x.endswith("/")))
+            for s in scope)
+    return bool(_PIPELINE_TITLE.search(b.title))
+
+
 def _key(b, link=None):
-    """Active first, then a capture whose target regressed again twice (T-9063: the queue front), urgent next (the
-    hoists), then the user's own asks (T-5494: the oldest first), then a task linked to an open concern (T-4201), then
-    type, then age. A derived task keeps today's type order; an asked one is ordered by when it was said, the type only
-    breaking a tie (an intake block made in one second stays canonical)."""
+    """Active first, then an urgent task that is the pipeline's own fix (T-10625: it unjams the rest), a capture whose
+    target regressed again twice (T-9063: the queue front), urgent next (the hoists), then the user's own asks (T-5494: the
+    oldest first), then a task linked to an open concern (T-4201), then type, then age. A derived task keeps today's type
+    order; an asked one is ordered by when it was said, the type only breaking a tie (an intake block made in one second
+    stays canonical)."""
     asked, created = _ask_rank(b)
-    return (0 if b.status in ("active", "verifying") else 1, 0 if refires(b) >= 2 else 1,
+    return (0 if b.status in ("active", "verifying") else 1, 0 if pipeline_task(b) else 1, 0 if refires(b) >= 2 else 1,
             0 if b.priority == "urgent" else 1, asked, concern_rank(link), created, RANK.get(b.type, 99), id_num(b.id))
 
 
@@ -7093,7 +7119,8 @@ def rank_inbox(briefs, concerns=None):
         value = SOURCE_VALUE.get(b.meta.get("source"), 1) + 2 * wanted[b.id] + min(int(age_days(b.meta.get("created")) or 0) / 7, 2)
         value += title_tilt(learned, b.title)  # T-1664: fm inbox prefer's choices, at most 2 either way
         asked, created = _ask_rank(b)  # T-5494: the user's own asks first, the longest waiting first; derived ones by RANK
-        return (0 if b.priority == "urgent" else 1, asked, concern_rank((concerns or {}).get(b.id)), created, RANK.get(b.type, 99),
+        return (0 if pipeline_task(b) else 1, 0 if b.priority == "urgent" else 1, asked,  # T-10625: the pipeline's own fix first
+                concern_rank((concerns or {}).get(b.id)), created, RANK.get(b.type, 99),
                 -value / TIER_EFFORT.get("L" if is_big(b) else b.tier, 2), id_num(b.id))  # T-4201: a task the user's ask made comes first
     by_id = {b.id: b for b in briefs}
     pending = {b.id: b for b in briefs if b.status == "captured" and not batched(b, by_id)}
@@ -7101,7 +7128,7 @@ def rank_inbox(briefs, concerns=None):
     learned = learned_weights(os.path.dirname(os.path.dirname(first.path))) if first else {}
     order, _ = _topo(list(pending), {i: [d for d in deps[i] if d in pending] for i in pending},
                      {i: key(b) for i, b in pending.items()}, {i: b.meta.get("group") for i, b in pending.items()},
-                     3, brk=True)  # a cycle: as ranked; the group follows its first member unless urgent, asked or a concern says otherwise
+                     4, brk=True)  # a cycle: as ranked; the group follows its first member unless pipeline, urgent, asked or a concern says otherwise
     return [pending[i] for i in order]
 
 
@@ -7152,7 +7179,7 @@ def order_queue(briefs, archived=(), concerns=None):
                 dangling.append((b.id, d))
         deps[b.id] = ds
     key = {b.id: _key(b, concerns.get(b.id)) for b in runnable}
-    order, remaining = _topo(list(deps), deps, key, {b.id: b.meta.get("group") for b in runnable}, 4)  # T-5494: asked too
+    order, remaining = _topo(list(deps), deps, key, {b.id: b.meta.get("group") for b in runnable}, 5)  # T-5494: asked too; T-10625: and the pipeline slot
     cycles = _cycles({i: [d for d in deps[i] if d in remaining] for i in remaining})
     return [by_id[i] for i in order + sorted(remaining, key=key.get)], cycles, dangling
 
@@ -10491,6 +10518,61 @@ def merge_hint(done):
             f"from its builder's report lines; run it in the background)")
 
 
+_MERGE_NOW = []  # T-10625: [whether the lane parser takes --now], asked once per process
+
+
+def merge_now_exists():
+    """T-10625: whether `sampo lane merge --now` (T-10590) is a verb of this tree: the lane parser has a --now option. Asked
+    of the parser once per process, only when a finished urgent pipeline lane waits; a parser that cannot be read says no,
+    so the usual land hint stays."""
+    if not _MERGE_NOW:
+        try:
+            import argparse
+            from sampo import cli
+            ap = cli._parser_for(["lane"])
+            sub = next(a for a in ap._actions if isinstance(a, argparse._SubParsersAction))
+            _MERGE_NOW.append(any("--now" in a.option_strings for a in sub.choices["lane"]._actions))
+        except Exception:  # noqa: BLE001 — a parser that cannot be read never costs the next action
+            return False
+    return _MERGE_NOW[0]
+
+
+def _hours_text(created):
+    """T-10625: how long ago a brief's created stamp was, '17 h' under two days, '3 d' past them; '?' when unreadable."""
+    t = parse_ts(created) if created else None
+    if t is None:
+        return "?"
+    hours = max(0.0, (time.time() - t.timestamp()) / 3600)  # a stamp ahead of this clock reads as 0 h
+    return f"{hours:.0f} h" if hours < 48 else f"{hours / 24:.0f} d"
+
+
+def pipeline_wait_line(briefs, mine=None):
+    """T-10625: '' or the oldest open urgent pipeline task that has no lane, with its age and the command that starts its
+    lane: the fix for the jam that holds everything else, named with the runner on or off (T-9594 sat planned 17 h while
+    the runner was off and the Next line named hand closes). Open: captured or planned, waiting on no open task, with no
+    builder or lane. `mine`: the picker's test of what this checkout may start. Priority, scope, title and the stamp only."""
+    open_ = [x for x in briefs if x.status in ("captured", "planned") and pipeline_task(x) and not x.meta.get("builder")
+             and not x.meta.get("lane") and (mine is None or mine(x))]
+    if not open_:
+        return ""
+    old = min(open_, key=lambda x: (str(x.meta.get("created") or "~"), id_num(x.id)))
+    start = (f"sampo lane new {old.id}" if old.status == "planned"
+             else f"sampo focus {old.id}, plan it, then sampo lane new {old.id}")
+    return (f"urgent pipeline task {old.id} has waited {_hours_text(old.meta.get('created'))} with no lane (it is the fix "
+            f"for the jam the rest wait behind; start it, with the runner on or off): {start}"
+            + (f" ({len(open_) - 1} more)" if len(open_) > 1 else ""))
+
+
+def _merge_hint_for(done, by_id):
+    """T-10625: merge_hint, except a finished lane of an urgent pipeline task is named to `sampo lane merge ID --now` with
+    its why, once that verb exists: a train its own defect slows would hold it. The rest keep the usual hint."""
+    fast = [i for i in done if i in by_id and pipeline_task(by_id[i])] if done and merge_now_exists() else []
+    rest = [i for i in done if i not in fast]
+    parts = [f"sampo lane merge {i} --now (an urgent pipeline fix: a train its own defect slows would hold it)"
+             for i in fast]
+    return "; ".join(parts + ([merge_hint(rest)] if rest else []))
+
+
 def next_for(p, briefs=None, checks=True, concerns=None):
     """(brief or None, stage, action): the active task, else the first queued, else the top-ranked captured item (T-0111);
     T-0247: a decision whose revisit trigger fired rides along."""
@@ -10530,7 +10612,8 @@ def next_for(p, briefs=None, checks=True, concerns=None):
     except Exception:  # a lane that can't be read never costs the next action
         done, recovery = finished_lanes(p, briefs), ""
     if done:
-        merge = f"builder lane(s) finished, their work waits on a merge: {merge_hint(done)} (review the branch first)"
+        merge = (f"builder lane(s) finished, their work waits on a merge: "
+                 f"{_merge_hint_for(done, {x.id: x for x in briefs})} (review the branch first)")
         busy = active_brief_fast(p)  # T-4526: a land refuses beside an active main task that has uncommitted lane files
         held = ""
         if busy:  # T-4692: an unrelated focus holds nothing (the land closes by id); uncommitted lane files do, named
@@ -10574,6 +10657,9 @@ def next_for(p, briefs=None, checks=True, concerns=None):
         except Exception:  # a lane that can't be read never costs the next action
             pass
         action = merge + " · " + action if idle_now else action + " · " + merge
+    wait = "" if p.lane else pipeline_wait_line(briefs)  # T-10625: the jam's own fix, named with the runner on or off
+    if wait:
+        action = wait + " · " + action if idle_now else action + " · " + wait
     if recovery:  # T-5735: a parked pipeline lane leads whatever is under way: every fix behind it waits on it
         action = recovery + " · " + action if idle_now or recovery.startswith(slanes.PIPELINE_LEAD) else action + " · " + recovery
     if rp := ready_parents(briefs):  # T-3954: nothing else ever offers a parent whose parts closed
