@@ -5591,12 +5591,13 @@ def _scen_of(line):
     return out
 
 
-THINK_ARMS = ("off", "native")  # T-4297: the two arms the exam compares to keep a model's thinking arm
+THINK_ARMS = ("off", "native", "state")  # T-4297: the arms the exam compares to keep a model's thinking arm; T-3005: + state
 
 
 def arm_of(x):
-    """T-4297: the thinking arm a graded line ran under, "off" or "native": the `thinking` stamp (what ran, whether or not
-    --reason was given) and, for a line from before it, an explicit --reason off or native. "" when it says none."""
+    """T-4297: the thinking arm a graded line ran under, "off", "native" or (T-3005) "state": the `thinking` stamp (what
+    ran, whether or not --reason was given) and, for a line from before it, an explicit --reason off, native or state.
+    "" when it says none."""
     for k in ("thinking", "reason"):
         if isinstance(x, dict) and x.get(k) in THINK_ARMS:
             return x[k]
@@ -5608,7 +5609,11 @@ def think_pair(lines, run, model):
     each arm (arm_of) on the same split, the same number of fixable items and the same planner, small and request stamps
     (two arms that differ in one measure the stamp, not the thinking). pick is {arm, native, off, fixable}: the arm that
     fixed more; a tie or fewer keeps off (it answers a turn faster). Without a pair pick and the lines are None, and why
-    says what kept one from forming ('' when it is just that an arm has not run: the other line is yet to come)."""
+    says what kept one from forming ('' when it is just that an arm has not run: the other line is yet to come).
+    T-3005: a state line (--reason state) of the same run joins when it is comparable (the same stamps as off's; one that
+    differs is left out, and the pair is as before): state is kept only when it fixed strictly more than both of the
+    others, or as many as the better of them with fewer tokens per fix than both (a missing tokens_per_fix is no win); a
+    tie with off keeps off. The pick then also carries `state` (its fixed count). Off and native must both have run."""
     got, unarmed = {}, 0
     for x in lines:
         if isinstance(x, dict) and x.get("run") == run and x.get("model") == model:
@@ -5617,21 +5622,42 @@ def think_pair(lines, run, model):
                 got[arm] = x  # the newest of each arm: a regrade replaces its older line
             else:
                 unarmed += 1
-    if len(got) < 2:
+    if "off" not in got or "native" not in got:
         return None, None, (f"{unarmed} line{'s' * (unarmed != 1)} of this run say no thinking arm (a run before the stamp, "
                             f"or another --reason)" if got and unarmed else "")
-    off, nat = got["off"], got["native"]
-    nums = [x.get(k) for x in (off, nat) for k in ("fixed", "fixable")]
+    off, nat, sta = got["off"], got["native"], got.get("state")
+    nums = [x.get(k) for x in (off, nat) + ((sta,) if sta else ()) for k in ("fixed", "fixable")]
     if any(isinstance(n, bool) or not isinstance(n, int) for n in nums):
         return None, None, "a count is no number"
-    diff = [name for name, key in (("split", lambda x: x.get("split")), ("fixable", lambda x: x["fixable"]),
-                                   ("planner", lambda x: x.get("planner") or ""), ("small", lambda x: bool(x.get("small"))),
-                                   ("request", lambda x: x.get("request") or "")) if key(off) != key(nat)]
+    stamps = (("split", lambda x: x.get("split")), ("fixable", lambda x: x["fixable"]),
+              ("planner", lambda x: x.get("planner") or ""), ("small", lambda x: bool(x.get("small"))),
+              ("request", lambda x: x.get("request") or ""))
+    diff = [name for name, key in stamps if key(off) != key(nat)]
     if diff:
         return None, None, f"off and native differ in {', '.join(diff)}"
+    if sta and any(key(off) != key(sta) for _, key in stamps):
+        sta = None  # a state line that measured something else is no third arm: the pair stands as it was
     pick = {"arm": "native" if nat["fixed"] > off["fixed"] else "off", "native": nat["fixed"], "off": off["fixed"],
             "fixable": nat["fixable"]}
+    if sta:
+        pick["state"] = sta["fixed"]
+        if _state_wins(off, nat, sta):
+            pick["arm"] = "state"
     return pick, (off, nat), ""
+
+
+def _state_wins(off, nat, sta):
+    """T-3005: state fixed strictly more than both others, or as many as the better of them with fewer tokens per fix than
+    both. A tokens_per_fix that is missing or no number is no win (nothing to compare), so a tie never moves off."""
+    best = max(off["fixed"], nat["fixed"])
+    if sta["fixed"] > best:
+        return True
+    if sta["fixed"] < best or not sta["fixed"]:
+        return False
+    cost = [x.get("tokens_per_fix") for x in (sta, off, nat)]
+    if any(isinstance(t, bool) or not isinstance(t, (int, float)) for t in cost):
+        return False
+    return cost[0] < cost[1] and cost[0] < cost[2]
 
 
 def think_arm_pick(lines, run, model):
@@ -5702,9 +5728,11 @@ def keep_think_arm(p, run, agent, model):
     pick, _, why = think_pair(rune.exam_lines(p, agent), run, model)
     if not pick:
         return {"model": model, "run": run, "why": why} if why else None
-    written, before = smith.think_keep(model, pick["arm"], run, pick["native"], pick["off"], pick["fixable"])
-    same = before and (before.get("arm"), before.get("run"), before.get("native"), before.get("off")) == (
-        pick["arm"], str(run), pick["native"], pick["off"])  # a regrade of the same pair rewrites the same record
+    written, before = smith.think_keep(model, pick["arm"], run, pick["native"], pick["off"], pick["fixable"],
+                                       state=pick.get("state"))
+    same = before and (before.get("arm"), before.get("run"), before.get("native"), before.get("off"),
+                       before.get("state")) == (pick["arm"], str(run), pick["native"], pick["off"],
+                                                pick.get("state"))  # a regrade of the same pair rewrites the same record
     return dict(pick, model=model, run=run, held=not written, kept=before if not written else None,
                 replaced=before if written and before and not same else None)
 
@@ -5909,8 +5937,9 @@ def graded_text(r):
         if "arm" not in kept:  # T-4297: no pair formed, and one line says why
             why = f"thinking: no pair for {model} (run {run}): {c.plain(str(kept.get('why')))[:200]}"
         else:
-            win = kept.get("arm") == "native"
-            counts = f"native fixed {kept.get('native')}, off fixed {kept.get('off')}"
+            win = kept.get("arm") != "off"
+            counts = (f"state fixed {kept.get('state')}, " if kept.get("state") is not None else "") \
+                + f"native fixed {kept.get('native')}, off fixed {kept.get('off')}"
             if kept.get("held"):  # a smaller sample than the record's never replaces it
                 old = _think_was(kept.get("kept"))
                 why = (f"thinking for {model}: this pair ({kept.get('arm')}: {counts} of {kept.get('fixable')} fixable) is a smaller "
@@ -5933,7 +5962,8 @@ def _think_was(rec):
     ts = rec.get("ts")
     day = time.strftime("%Y-%m-%d", time.localtime(ts)) if isinstance(ts, (int, float)) and not isinstance(ts, bool) else "undated"
     of = f" of {rec.get('fixable')} fixable" if rec.get("fixable") else ""
-    return (f"{c.plain(str(rec.get('arm')))[:10]} (run {c.plain(str(rec.get('run')))[:40]}: native fixed {rec.get('native')}, "
+    sta = f"state fixed {rec.get('state')}, " if rec.get("state") is not None else ""
+    return (f"{c.plain(str(rec.get('arm')))[:10]} (run {c.plain(str(rec.get('run')))[:40]}: {sta}native fixed {rec.get('native')}, "
             f"off fixed {rec.get('off')}{of}, {day})")
 
 

@@ -2131,19 +2131,54 @@ def _lapsed(ts):
     return not num or time.time() - ts > THINK_LAPSE_DAYS * 86400
 
 
+THINK_KEPT = ("native", "off", "state")  # T-3005: the arms the exam may keep for a model (state: --reason state)
+
+
 def think_arm(name):
-    """T-4297: the arm the exam kept for this model ("native" or "off"), "" when none is. T-6107: a budget arm (think_budget)
-    holds for THINK_LAPSE_DAYS from its time; after that the arm it displaced is the model's again."""
+    """T-4297: the arm the exam kept for this model ("native", "off" or, T-3005, "state"), "" when none is. T-6107: a
+    budget arm (think_budget) holds for THINK_LAPSE_DAYS from its time; after that the arm it displaced is the model's again."""
     rec = _think_rec(_think_safe(_think_read), think_key(name))
     b = rec.get("budget")
     arm = b.get("was") if isinstance(b, dict) and _lapsed(b.get("ts")) else rec.get("arm")
-    return arm if arm in ("native", "off") else ""
+    return arm if arm in THINK_KEPT else ""
+
+
+def default_reason(profile, reason):
+    """T-3005: the --reason a run of this profile starts with: the one given; with none, "state" for a local profile whose
+    kept arm is state (the exam measured it better than off and native), else None (the run's own default stands)."""
+    if reason:
+        return reason
+    if m.profile_local(profile) and think_arm(str(profile.get("name") or "")) == "state":
+        return "state"
+    return None
+
+
+VOTE_MAX = 7  # T-3005: --vote N draws at most this many samples of a low-confidence turn
+
+
+def reason_options(run, profile):
+    """T-3005: the run's reasoning options once its profile is known (profile None: a worker run with no model): --reason
+    is default_reason's (a local profile whose kept arm is state starts with --reason state), and --vote is checked, a
+    whole number from 2 to VOTE_MAX that needs --reason state, and made an int. cli.UsageError, before a call is spent."""
+    from sampo import cli
+    if profile:
+        run.reason = default_reason(profile, run.reason)
+    if run.vote is None:
+        return
+    text = str(run.vote).strip()
+    if not (text.isascii() and text.isdigit() and 2 <= int(text) <= VOTE_MAX):
+        raise cli.UsageError(f"--vote is a whole number from 2 to {VOTE_MAX}")
+    if run.reason != "state":
+        raise cli.UsageError("--vote needs --reason state: the vote is asked of a turn whose state confidence is low")
+    run.vote = int(text)
 
 
 def think_ran(profile, reason):
     """T-4297: the thinking arm a run of this profile runs under, the one the exam stamps beside --reason: the reason's own
-    name when one was given; with none, "off" for a local profile (its default) unless its kept arm is native, and
-    "native" for any other profile (its calls are as given)."""
+    name when one was given; with none, T-3005 "state" for a local profile whose kept arm is state (default_reason), else
+    "off" for a local profile (its default) unless its kept arm is native, and "native" for any other profile (its calls
+    are as given)."""
+    reason = default_reason(profile, reason)
     if reason:
         return reason
     if not m.profile_local(profile):
@@ -2166,7 +2201,7 @@ def think_budget(name):
     def arm_off(rec):
         b = rec.get("budget")
         if not isinstance(b, dict):
-            b = rec["budget"] = {"was": rec.get("arm") if rec.get("arm") in ("native", "off") else ""}
+            b = rec["budget"] = {"was": rec.get("arm") if rec.get("arm") in THINK_KEPT else ""}
         b["ts"] = time.time()
         rec.update(arm="off", run="budget")
     _think_update(name, arm_off)
@@ -2200,19 +2235,24 @@ def think_forget(name, size):
         _think_update(name, lambda rec: rec.pop(str(size), None))
 
 
-def think_keep(name, arm, run, native, off, fixable=0):
+def think_keep(name, arm, run, native, off, fixable=0, state=None):
     """T-4297: the arm sampo exam grade kept for this model, with the run, both fix counts and the sample size (the
-    fixable items each arm was graded over); its sizes stay. A smaller sample never replaces a larger record of the other
-    arm. Returns (written, before): before is the record's arm, run, counts, sample and time as they were (None when it
-    kept none), so the caller can say what was replaced or what held."""
+    fixable items each arm was graded over); its sizes stay. T-3005: state is the --reason state arm's fix count when it
+    ran in the pair (None: it did not, and the record keeps no state count of an older pair). A smaller sample never
+    replaces a larger record of the other arm. Returns (written, before): before is the record's arm, run, counts, sample
+    and time as they were (None when it kept none), so the caller can say what was replaced or what held."""
     def keep(rec):
-        before = {k: rec[k] for k in ("arm", "run", "native", "off", "fixable", "ts") if k in rec} if rec.get("arm") else None
+        before = ({k: rec[k] for k in ("arm", "run", "native", "off", "state", "fixable", "ts") if k in rec}
+                  if rec.get("arm") else None)
         held = before.get("fixable") if before else 0
         held = held if isinstance(held, int) and not isinstance(held, bool) else 0
         if before and before["arm"] != arm and fixable < held:
             return False, before
         rec.pop("budget", None)  # T-6107: an exam grade replaces the budget arm, and its record with it
+        rec.pop("state", None)
         rec.update(arm=arm, run=str(run), native=native, off=off, fixable=fixable, ts=time.time())
+        if state is not None:
+            rec["state"] = state
         return True, before
     return _think_update(name, keep)
 
@@ -2368,6 +2408,9 @@ class Run:
         self.usd, self.max_usd, self.slug = None, getattr(args, "max_usd", None), None  # T-1357
         self.context = ""  # T-1374: what was piped on stdin
         self.reason = getattr(args, "reason", None)  # T-3006: one of REASONS, or None: as before
+        # T-3005: --vote N (checked at the options: 2..VOTE_MAX, with --reason state), or None. reason_why: why the last
+        # reason_kw turn was deliberate ("loop break", "failed check", "low confidence") or None
+        self.vote, self.reason_why = getattr(args, "vote", None), None
         # T-3010: --search: a count 1..vsearch.MAX_N or "auto" (checked at the options), or None: as before. check_secs is
         # how long a plan criterion's check last took here (auto's size), search_spent the seconds searches ran checks
         self.search_n, self.check_secs, self.search_spent = getattr(args, "search", None), None, 0.0  # not .search: that's grep
@@ -4598,6 +4641,8 @@ class Run:
             r = complete_retrying(self, profile, sent, tools=use, max_tokens=cap, **kw)
             self.usage(r, profile, name)
             check_truncated(profile, sent, r)
+            if self.vote and self.reason_why == "low confidence" and r["stop"] != "length":  # T-3005
+                r = self.vote_turn(name, profile, sent, use, kw, r)
             if self.search_n is not None and r["stop"] != "length":  # T-3010: the verifier picks among drawn edits
                 r = self.search_turn(name, profile, sent, use, kw, cap, r)
             calls = r["tool_calls"]
@@ -4657,6 +4702,36 @@ class Run:
         if name.startswith("step:"):  # T-4471: a plan step only; the survey's second round keeps its own bound
             self.phase_turn = self.turns
         self.log(kind="phase_done", phase=name)
+
+    # -- self-consistency vote (T-3005)
+    def vote_turn(self, name, profile, sent, use, kw, r):
+        """T-3005: --reason state --vote N. The turn's state confidence is low and r is its deliberate reply (thinking on):
+        N-1 more samples are drawn cheap (thinking off, at most MAX_TOKENS, warmer temperatures: vsearch.temperature), the
+        action each holds is compared by its tool and target (vote_key), and the majority's sample is returned in place of
+        r (r itself when none holds a strict majority, when r holds no action, or when no draw came back). An extra draw
+        that fails, or that the run's time or money has no room for, is simply not counted. One vote record is journaled;
+        every extra draw counts in the run's tokens."""
+        keys = [vote_key(r)]
+        if keys[0] is None or not isinstance(self.vote, int):
+            return r
+        samples, body = [r], profile.get("body") if isinstance(profile.get("body"), dict) else {}
+        lean = {k: v for k, v in dict(kw, think=False).items() if k != "think_budget"}
+        for i in range(1, self.vote):
+            left = None if self.ends is None else self.ends - time.monotonic()
+            if (left is not None and left < self.deadline / 10) or (
+                    self.max_usd is not None and (self.usd or 0) >= self.max_usd):
+                break  # out of run time or money: no more draws
+            warm = dict(profile, body={**body, "temperature": vsearch.temperature(i)})
+            try:
+                got = complete_retrying(self, warm, sent, tools=use, max_tokens=MAX_TOKENS, **lean)
+            except m.ModelError:
+                continue  # an extra draw that fails is no vote, never a failed run
+            self.usage(got, warm, name)
+            samples.append(got)
+            keys.append(vote_key(got) if got["stop"] != "length" else None)
+        at, agreed, counts = vote_pick(keys)
+        self.log(kind="vote", phase=name, n=self.vote, drawn=len(keys), picked=at, agreed=agreed, counts=counts)
+        return samples[at]
 
     # -- verifier-guided search (T-3010)
     def search_turn(self, name, profile, sent, use, kw, cap, r):
@@ -5430,6 +5505,7 @@ class Run:
             elif self.state:
                 kw, mode = {"think": False}, "lean"
             self.broke = self.bad_run = False
+        self.reason_why = why  # T-3005: --vote draws more samples only for a "low confidence" turn
         if r:
             self.log(kind="reason", phase=name, mode=mode, why=why)
         return kw, cap
@@ -5641,6 +5717,46 @@ def _edits(r):
         if isinstance(v, dict) and isinstance(v.get("action"), str):
             acts = [(v["action"], {k: x for k, x in v.items() if k != "action"})]
     return [(t, a) for t, a in acts if t in ("edit", "write") and isinstance(a, dict)]
+
+
+def vote_key(r):
+    """T-3005: the action a model reply holds, as a string to compare: its first tool call, else its text action; None
+    when it holds none. tool:target, the target being the path of a read, the pattern of a search, the command of a run
+    (spaces folded), and, for an edit or a write, its file with a digest of the change (two edits of one file that
+    differ are two actions). The path may be named path, file or file_path."""
+    acts = [(c.get("name"), c.get("args")) for c in r.get("tool_calls") or []]
+    if not acts:
+        v = m.extract_json(r.get("text") or "")
+        if isinstance(v, dict) and isinstance(v.get("action"), str):
+            acts = [(v["action"], {k: x for k, x in v.items() if k != "action"})]
+    if not acts or not isinstance(acts[0][0], str):
+        return None
+    tool, a = acts[0][0], acts[0][1] if isinstance(acts[0][1], dict) else {}
+    path = next((a[k] for k in ("path", "file", "file_path") if isinstance(a.get(k), str)), "")
+    if tool == "search":
+        target = str(a.get("pattern") or "")
+    elif tool == "run":
+        target = " ".join(str(a.get("cmd") or a.get("command") or "").split())
+    elif tool in ("edit", "write"):
+        change = json.dumps([a.get("old"), a.get("new"), a.get("content")], sort_keys=True, default=str)
+        target = f"{path}#{hashlib.sha1(change.encode('utf-8', 'replace')).hexdigest()[:12]}"
+    else:
+        target = path
+    return f"{tool}:{target}"
+
+
+def vote_pick(keys):
+    """T-3005: (index, agreed, counts) of vote_key's of the drawn samples: the first sample whose key holds a strict
+    majority of the samples, agreed True; else the first sample (index 0), agreed False. counts is {key: samples} of the
+    samples that hold an action (a sample with none never wins)."""
+    counts = {}
+    for k in keys:
+        if k is not None:
+            counts[k] = counts.get(k, 0) + 1
+    for i, k in enumerate(keys):
+        if k is not None and counts[k] * 2 > len(keys):
+            return i, True, counts
+    return 0, False, counts
 
 
 def _with_note(sent, note):
@@ -8877,6 +8993,7 @@ def cmd_code(args):
         run.max_steps = run.max_steps or 40
         if run.reason and run.reason not in REASONS:
             raise cli.UsageError(f"--reason is one of {', '.join(REASONS)}")
+        reason_options(run, profile)  # T-3005: a kept state arm is a local profile's default; --vote checked
         if run.search_n is not None:  # T-3010: a count or auto; refused here, before a call is spent
             try:
                 run.search_n = vsearch.parse(str(run.search_n))

@@ -285,7 +285,7 @@ class KeptArm(Base):
         self.assertEqual(self.calls(fake, run, LOCAL, 32768), [False], "learned in this run")
 
     def test_kept_arm_off_or_an_unknown_arm_is_the_default(self):
-        for arm in ("off", "state", "", None, 5):
+        for arm in ("off", "vibes", "", None, 5):  # T-3005: state is a known arm now (test_exam_think_state)
             with self.subTest(arm=arm):
                 put_kept(self.state, {"qwen-local": {"arm": arm}})
                 self.assertEqual(self.calls(Fake(), self.fresh(), LOCAL, 8192), [False])

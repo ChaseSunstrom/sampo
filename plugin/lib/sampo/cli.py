@@ -14312,6 +14312,9 @@ def _build_parser(only=None):
                    "call; thinking only on low confidence, a failed check or a loop break; a named check before an "
                    "edit), off, native, budget, bias or schema. With none, a local profile starts every call with "
                    "thinking off (T-4297; native turns it on, and a model the exam measured better with it keeps it)")
+    s.add_argument("--vote", metavar="N", help="T-3005: with --reason state, a turn whose state confidence is low draws "
+                   "N-1 more cheap thinking-off samples (N is 2 to 7) and runs the majority action; one vote record "
+                   "is journaled; off by default")
     s.add_argument("--search", type=_search_arg, metavar="N|auto", help="T-3010: on a fix round or the last step, draw "
                    "up to N candidate edits (1 to 8, or auto: sized from the check's recorded seconds), check each in a "
                    "throwaway copy with the plan's verify commands, keep the first green (else the one failing fewest) "
