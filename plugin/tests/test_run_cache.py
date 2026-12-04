@@ -1305,7 +1305,7 @@ class Main(unittest.TestCase):
 
     def test_the_full_gate_records_for_the_next_named_run(self):
         self.main()
-        self.assertEqual([r[1:] for r in self.cache()["test_m.A"]], [[1, ["a.py"]]])
+        self.assertEqual([r[1:3] for r in self.cache()["test_m.A"]], [[1, ["a.py"]]])  # r[4] is the trunk's pin
         _, ran, _ = self.main("test_m")
         self.assertEqual(ran, [])
 
@@ -1315,10 +1315,11 @@ class Main(unittest.TestCase):
         self.assertEqual(sorted(self.cache()), ["test_m.A", "test_m.B"])
 
     def test_each_class_keeps_its_last_three_codes(self):
-        for v in ("1", "2", "3", "4"):
+        for v in ("1", "2", "3", "4", "5"):  # the trunk's pin is the newest (5); KEEP ordinary ones beside it (4, 3, 2)
             self.blobs["a.py"] = v
             self.main("test_m")
-        self.assertEqual(len(self.cache()["test_m.A"]), run.KEEP)
+        recs = self.cache()["test_m.A"]
+        self.assertEqual(len([r for r in recs if not run._pinned(r)]), run.KEEP, "the trunk's pin is kept beside them")
         self.blobs["a.py"] = "2"
         self.assertEqual(self.main("test_m")[1], [], "a lane's code beside main's: both still cached")
         self.blobs["a.py"] = "1"
@@ -1349,7 +1350,7 @@ class Main(unittest.TestCase):
             json.dump(seed, f)
         _, ran, _ = self.main("test_m", cids=("test_m.A",), tests=2)
         self.assertEqual(sorted(ran), ["test_m.A.test_0", "test_m.A.test_1"])
-        self.assertEqual([r[1:] for r in self.cache()["test_m.A"]], [[2, ["a.py"]]])
+        self.assertEqual([r[1:3] for r in self.cache()["test_m.A"]], [[2, ["a.py"]]])  # r[4] is the trunk's pin
 
     def test_a_sampled_class_reruns_and_its_failure_drops_the_cache_and_runs_the_rest(self):
         self.main("test_m")
@@ -1359,10 +1360,10 @@ class Main(unittest.TestCase):
         self.fail_ids = {"test_m.A"}
         code, ran, err = self.main("test_m", sample=lambda: next(draws))
         self.assertEqual(code, 1)
-        self.assertEqual(ran, ["test_m.A", "test_m.A", "test_m.B"],
-                         "red twice: the cache is wrong, and what it skipped runs too")
+        self.assertEqual(ran, ["test_m.A", "test_m.A", "test_m.B"], "red twice: A reruns; B, skipped, runs too")
         self.assertIn("test_m.A failed though the cache had it green", err)
-        self.assertEqual(self.cache(), {}, "dropped, and nothing recorded from this run")
+        self.assertIn("running the 1 classes it skipped", err)
+        self.assertEqual(sorted(self.cache()), ["test_m.B"], "only the flaky class's record is dropped")
 
     def events(self):
         try:
@@ -1477,8 +1478,7 @@ class Store(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             p = os.path.join(d, "c.json")
             run.save_cache(p, {"m.A": rec("ka", 1, ["a.py", "core.py"]), "m.B": rec("kb", 2, ["core.py"])}, 0)
-            with open(p) as f:
-                self.assertEqual(sorted(json.load(f)["paths"]), ["a.py", "core.py"])
+            self.assertEqual(sorted(run._read_cache(p, [])[2]["paths"]), ["a.py", "core.py"])  # the header: stored once
             self.assertEqual(run.load_cache(p)[1], {"m.A": [rec("ka", 1, ["a.py", "core.py"])],
                                                     "m.B": [rec("kb", 2, ["core.py"])]})
 
@@ -1661,6 +1661,216 @@ class EndToEnd(unittest.TestCase):
         tests = os.path.join(d, "plugin", "tests")
         os.rename(os.path.join(tests, "test_one.py"), os.path.join(tests, "test_uno.py"))
         self.assertRegex(go("test_uno", "test_two"), r"Ran (1 tests .*; 2 more green|3 tests)")
+
+
+CHILD_LOAD = (  # a fresh process loads one class of a cache: its seconds, peak RSS (MB) and the classes it decoded
+    "import json, sys, time\n"
+    "sys.path.insert(0, sys.argv[1])\n"
+    "import run\n"
+    "t0 = time.time()\n"
+    "try:\n"
+    "    recs, lazy = run.load_cache(sys.argv[2], names=[sys.argv[3]])[1], True\n"
+    "except TypeError:  # before the change there is no names: the whole file is decoded\n"
+    "    recs, lazy = run.load_cache(sys.argv[2])[1], False\n"
+    "dt = time.time() - t0\n"
+    "rss = next((int(x.split()[1]) / 1024 for x in open('/proc/self/status') if x.startswith('VmHWM:')), 0.0)  # this process's own peak: ru_maxrss can carry the parent's\n"
+    "print(json.dumps({'lazy': lazy, 's': dt, 'rss': rss, 'classes': sorted(recs)}))\n")
+CHILD_FIRST = (  # the first named run after the upgrade, in _suite's order: migrate the old file, then load one class
+    "import json, sys, time\n"
+    "sys.path.insert(0, sys.argv[1])\n"
+    "import run\n"
+    "t0 = time.time()\n"
+    "run.migrate_cache(sys.argv[2])\n"
+    "recs = run.load_cache(sys.argv[2], names=[sys.argv[3]])[1]\n"
+    "dt = time.time() - t0\n"
+    "rss = next((int(x.split()[1]) / 1024 for x in open('/proc/self/status') if x.startswith('VmHWM:')), 0.0)\n"
+    "print(json.dumps({'s': dt, 'rss': rss, 'classes': sorted(recs)}))\n")
+
+
+def foreman_sized(path, classes=3634, recs=3, per=1000, table=6000):
+    """A cache in the layout runs write today (one JSON file): 3634 classes, 3 records each, 1000 paths a record."""
+    paths = [f"plugin/lib/sampo/module_{i:05d}.py" for i in range(table)]
+    body = {}
+    for i in range(classes):
+        body[f"test_mod_{i // 20:03d}.Class{i}"] = [
+            [hashlib.sha256(f"{i}.{r}".encode()).hexdigest(), 10 + r, [(i * 7 + r * 131 + k) % table for k in range(per)],
+             [1.5 + r, 1]] for r in range(recs)]
+    with open(path, "w") as f:
+        json.dump({"gen": 0, "paths": paths, "classes": body, "why": {}}, f)
+
+
+class Step9091(unittest.TestCase):
+    """T-9091: the cache loads only the named classes, a lane's records keep the trunk's, a red class drops alone, a dead
+    run's temp file goes on save, and a run takes its CPU slot before it loads the cache."""
+
+    def test_lazy_load_a_named_class_is_decoded_alone_in_a_small_fresh_process(self):  # C1
+        with tempfile.TemporaryDirectory() as d:
+            p, name = os.path.join(d, "c.json"), "test_mod_000.Class0"
+            foreman_sized(p)  # the layout-1 file the runs before T-9091 wrote: 430 MB at the brief's size
+            self.assertGreater(os.path.getsize(p), 50 * 2 ** 20)
+            # the first named run after the upgrade, in _suite's order: migrate_cache, then the named load (the one
+            # decode of the old file: its peak and seconds are measured and reported, not held to the steady-state bar)
+            first = subprocess.run([sys.executable, "-c", CHILD_FIRST, os.path.dirname(run.__file__), p, name],
+                                   capture_output=True, text=True, timeout=300)
+            self.assertEqual(first.returncode, 0, first.stderr)
+            f = json.loads(first.stdout)
+            with open(p, "rb") as fh:
+                self.assertEqual(fh.read(len(run.MAGIC)), run.MAGIC, "the first run migrates the file to layout 2")
+            self.assertEqual(f["classes"], [name], "the named load of the migrated file decodes that one class")
+            # every later named run: a fresh process on the migrated file, held to the brief's bars
+            r = subprocess.run([sys.executable, "-c", CHILD_LOAD, os.path.dirname(run.__file__), p, name],
+                               capture_output=True, text=True, timeout=300)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            out = json.loads(r.stdout)
+            msg = (f"peak RSS {out['rss']:.0f} MB, load {out['s']:.3f} s, {len(out['classes'])} classes decoded "
+                   f"(lazy: {out['lazy']}); the brief: under 120 MB, under 0.2 s, one class; first run after the "
+                   f"upgrade: peak {f['rss']:.0f} MB, migrate+load {f['s']:.2f} s (one-time, the ceiling)")
+            self.assertTrue(out["lazy"] and out["classes"] == [name], msg)
+            self.assertLess(out["rss"], 120, msg)
+            self.assertLess(out["s"], 0.2, msg)
+
+    def test_lazy_load_a_layout_1_file_is_migrated_once_so_the_next_named_load_is_lazy(self):  # fix round
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "c.json")
+            with open(p, "w") as f:  # the old single-JSON layout, as a save before T-9091 wrote it
+                json.dump({"gen": 3, "paths": [], "classes": {"m.A": [["ka", 1, []]], "m.B": [["kb", 2, []]]}}, f)
+            run.migrate_cache(p)
+            with open(p, "rb") as f:
+                self.assertEqual(f.read(len(run.MAGIC)), run.MAGIC, "the file is layout 2 after one migration")
+            gen, recs = run.load_cache(p, names={"m.A"})
+            self.assertEqual((gen, recs), (3, {"m.A": [["ka", 1, []]]}), "the generation stays; only m.A is decoded")
+            run.migrate_cache(p)  # a layout-2 file is left alone
+            self.assertEqual(run.load_cache(p)[0], 3)
+
+    def test_load_after_slot_a_suite_run_takes_its_cpu_slot_before_it_loads_the_cache(self):  # C2
+        h = Main("test_a_named_rerun_skips_the_classes_green_at_the_same_code")
+        h.setUp()
+        self.addCleanup(h.doCleanups)
+        events, real_load = [], run.load_cache
+
+        def load(*a, **k):
+            events.append("load")
+            return real_load(*a, **k)
+
+        def slot(*a, **k):
+            events.append("slot")
+            return contextlib.nullcontext()
+        with mock.patch.object(run, "load_cache", load), mock.patch.object(run, "suite_slot", slot):
+            code, ran, err = h.main()  # the whole suite: no names, -k or -p
+        self.assertEqual(code, 0, err)
+        self.assertIn("slot", events, "the whole suite waits for a CPU slot")
+        self.assertLess(events.index("slot"), events.index("load"), events)
+
+    def test_load_after_slot_a_named_run_takes_its_cpu_slot_before_it_loads_the_cache(self):  # T-9091
+        h = Main("test_a_named_rerun_skips_the_classes_green_at_the_same_code")
+        h.setUp()
+        self.addCleanup(h.doCleanups)
+        events, real_load = [], run.load_cache
+
+        def load(*a, **k):
+            events.append("load")
+            return real_load(*a, **k)
+
+        def slot(*a, **k):
+            events.append("slot")
+            return contextlib.nullcontext()
+        with mock.patch.object(run, "load_cache", load), mock.patch.object(run, "cpu_slot", slot):
+            h.main("test_m.A")  # a named run: no suite slot, its own CPU slot first
+        self.assertIn("slot", events, "a named run waits for a CPU slot")
+        self.assertIn("load", events, events)
+        self.assertLess(events.index("slot"), events.index("load"), events)
+
+    def test_load_after_slot_a_small_named_run_may_take_an_express_slot(self):  # fix round
+        h = Main("test_a_named_rerun_skips_the_classes_green_at_the_same_code")
+        h.setUp()
+        self.addCleanup(h.doCleanups)
+        seen = []
+
+        def slot(*a, **k):
+            seen.append(k.get("small"))
+            return contextlib.nullcontext()
+        with mock.patch.object(run, "cpu_slot", slot):
+            h.main("test_m.A")  # one named class: its pre-load gate is a small run, so an express slot may serve it
+        self.assertIs(seen[0], True, seen)  # the first slot taken is the gate, before the cache load
+
+    def test_keep_trunk_a_lanes_records_never_evict_the_trunk_record(self):  # C3
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "c.json")
+            run.save_cache(p, {"m.A": rec("trunk")}, 0, trunk=True)
+            for i in range(run.KEEP + 2):
+                run.save_cache(p, {"m.A": rec(f"lane{i}")}, 0)
+            keys = [r[0] for r in run.load_cache(p)[1]["m.A"]]
+            self.assertIn("trunk", keys, keys)
+            self.assertEqual(sum(k.startswith("lane") for k in keys), run.KEEP, keys)
+
+    def test_a_link_where_the_cache_lock_goes_is_replaced_by_the_lock_file(self):  # T-9091 LOW: a symlink held no lock
+        with tempfile.TemporaryDirectory() as d:
+            p, target = os.path.join(d, "c.json"), os.path.join(d, "elsewhere")
+            with open(target, "w") as f:
+                f.write("keep")
+            os.utime(target, (1, 1))
+            os.symlink(target, p + ".lock")
+            with run._cache_lock(p):
+                self.assertFalse(os.path.islink(p + ".lock"), "the lock is a file the lock holds, not a link")
+                self.assertTrue(os.path.isfile(p + ".lock"))
+            self.assertEqual(os.stat(target).st_mtime, 1, "the link's target is never touched")
+            with open(target) as f:
+                self.assertEqual(f.read(), "keep")
+
+    def test_drop_one_a_red_class_drops_its_own_records_and_not_the_whole_cache(self):  # C4
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "c.json")
+            run.save_cache(p, {"m.A": rec("ka"), "m.B": rec("kb")}, 0)
+            gen = run.load_cache(p)[0]
+            run.drop_class(p, "m.A")
+            self.assertEqual(run.load_cache(p), (gen, {"m.B": [rec("kb")]}), "the generation stays: no whole drop")
+            run.save_cache(p, {"m.C": rec("kc")}, gen)  # a run that read the cache before the drop still saves
+            self.assertEqual(run.load_cache(p)[1], {"m.B": [rec("kb")], "m.C": [rec("kc")]})
+        h = Main("test_a_named_rerun_skips_the_classes_green_at_the_same_code")  # the run's own output: what the user sees
+        h.setUp()
+        self.addCleanup(h.doCleanups)
+        h.main("test_m")
+        cache = run.cache_path(h.git_dir)
+        gen = run.load_cache(cache)[0]
+        h.fail_ids = {"test_m.A"}  # red on its rerun too: a drop
+        code, _, err = h.main("test_m", sample=0.0)
+        self.assertEqual(code, 1, err)
+        self.assertIn("run.py: test_m.A failed though the cache had it green at the same code: its records dropped, "
+                      "the cache's other records stand\n", err)
+        self.assertNotIn("the cache is wrong, dropped", err, "no whole-cache drop")
+        self.assertEqual(run.load_cache(cache)[0], gen, "the generation stays: no whole drop")
+        self.assertEqual(sorted(h.cache()), ["test_m.B"])
+
+    def test_orphan_tmp_a_temp_file_of_a_dead_pid_is_removed_on_save(self):  # C5
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "c.json")
+            proc = subprocess.Popen([TRUE])
+            proc.wait()
+            dead, live = f"{p}.{proc.pid}", f"{p}.{os.getppid()}"  # a run that died mid-write; a run still going
+            for q in (dead, live):
+                with open(q, "w") as f:
+                    f.write("partial")
+            run.save_cache(p, {"m.A": rec("ka")}, 0)
+            self.assertFalse(os.path.exists(dead), "a dead run's temp file is removed on save")
+            self.assertTrue(os.path.exists(live), "a live run's temp file is left")
+
+    def test_hit_rate_is_read_over_the_newest_150_run_records(self):  # C6 (fix round): the before/after number is computed
+        with tempfile.TemporaryDirectory() as d:
+            def put(i, body):
+                with open(os.path.join(d, f"{i:020d}-1.json"), "w") as f:
+                    json.dump(body, f)
+            for i in range(10):  # the oldest ten: every test came from the cache
+                put(i, {"ran": 0, "cached": 100})
+            for i in range(10, 160):  # the newest 150: half the tests ran, half came from the cache
+                put(i, {"ran": 10, "cached": 10})
+            put(160, {"x": 1})  # a record without the counts is skipped and takes no place among the 150
+            got = run.hit_rate(d)
+            self.assertEqual(got, (1500, 3000, 0.5))
+            self.assertEqual(run.hit_line(d), "run.py: hit rate over the last 150 runs: 50% (1500 of 3000 tests from the cache)",
+                             "the line the suite prints after a whole-suite run")
+            self.assertIn("no record counts a test", run.hit_line(os.path.join(d, "missing")))
+            self.assertEqual(run.hit_rate(d, n=160)[0], 2500, "all 160 counted: the oldest ten's hits join in")
+            self.assertEqual(run.hit_rate(os.path.join(d, "missing")), (0, 0, None), "no folder: no rate")
 
 
 REPORT_M = "X = 1\n\n\ndef f():\n    return 1\n\n\ndef g():\n    return 2\n"

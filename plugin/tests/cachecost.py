@@ -5,10 +5,11 @@ suite's CPU s and tests with and without them.
 
     python3 plugin/tests/cachecost.py [CACHE_FILE]     (default: this repo's run cache)
 """
-import json
 import os
 import subprocess
 import sys
+
+import run  # the run cache's reader (T-9091); cachecost.py sits beside run.py
 
 UNRECORDED = "unrecorded"
 WHOLE = "*"
@@ -19,18 +20,15 @@ def _read(path):
     ({}, {}) when it is missing or unreadable. The newest record is the first (run.save_cache puts it first); cpu is
     None for a record written without a CPU reading."""
     try:
-        with open(path) as f:
-            d = json.load(f)
-        table = d.get("paths", [])
+        _, recs = run.load_cache(path)  # T-9091: the run's own reader (layout 2 or 1), records with paths decoded
         out = {}
-        for c, vs in d.get("classes", {}).items():
+        for c, vs in recs.items():
             if not vs:
                 continue
             v = vs[0]
             cpu = v[3][0] if len(v) > 3 and v[3] else None
-            out[c] = {"tests": int(v[1]), "paths": [table[i] for i in v[2]], "cpu": cpu}
-        why = d.get("why", {})
-        return out, (why if isinstance(why, dict) else {})
+            out[c] = {"tests": int(v[1]), "paths": v[2], "cpu": cpu}
+        return out, run.load_why(path)
     except (OSError, ValueError, KeyError, IndexError, TypeError):
         return {}, {}
 

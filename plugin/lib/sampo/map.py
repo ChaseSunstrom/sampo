@@ -552,8 +552,17 @@ def _run_cache(root):
     cache = os.path.join(os.environ.get("XDG_CACHE_HOME") or os.path.join(os.path.expanduser("~"), ".cache"), "sampo",
                          "run-cache", hashlib.sha1(os.fsencode(os.path.realpath(common.strip()))).hexdigest()[:16] + ".json")
     try:
-        with open(cache) as f:
-            d = json.load(f)
+        with open(cache, "rb") as f:
+            if f.read(11) == b"RUNCACHE 2\n":  # T-9091: run.py's layout 2, a header line then one blob per class
+                head = json.loads(f.readline())
+                base = f.tell()
+                classes = {}
+                for cid, (off, n) in head["index"].items():
+                    f.seek(base + off)
+                    classes[cid] = json.loads(f.read(n))
+                return head["paths"], classes
+            f.seek(0)
+            d = json.loads(f.read())  # layout 1: one JSON object
         return d["paths"], d["classes"]
     except (OSError, ValueError, KeyError, TypeError):
         return None

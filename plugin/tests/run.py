@@ -1242,16 +1242,20 @@ def save_times(new):
         _write_json(path, dict(list(d.items())[-20000:]))
 
 
-def _write_json(path, d):
+def _write_file(path, data):
     p = f"{path}.{os.getpid()}"
     try:
         with contextlib.suppress(OSError):
             os.unlink(p)  # a stale or planted one: O_EXCL below then never follows a symlink
-        with os.fdopen(os.open(p, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600), "w") as f:
-            json.dump(d, f)
+        with os.fdopen(os.open(p, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600), "wb") as f:
+            f.write(data)
         os.replace(p, path)  # atomic: a run beside this one reads the old file or the new, never half
     except OSError:
         pass  # times only order the jobs, and the cache only saves reruns
+
+
+def _write_json(path, d):
+    _write_file(path, json.dumps(d).encode())
 
 
 NO_CACHE = "SAMPO_NO_TEST_CACHE"  # T-3502: =1 (or FOREMAN_NO_TEST_CACHE) runs every class, cached or not
@@ -1763,6 +1767,42 @@ def last_record(common, tree=None, worktree=None, whole=None, run_id=None):
     return None
 
 
+HIT_RUNS = 150  # T-9091: the hit rate is read over the newest run records this many
+
+
+def hit_line(folder, n=HIT_RUNS):
+    """T-9091: the line the suite prints after a whole-suite run: the hit rate over the newest n run records."""
+    cached, total, share = hit_rate(folder, n)
+    if share is None:
+        return f"run.py: hit rate over the last {n} runs: no record counts a test"
+    return f"run.py: hit rate over the last {n} runs: {share:.0%} ({cached} of {total} tests from the cache)"
+
+
+def hit_rate(folder, n=HIT_RUNS):
+    """T-9091: the share of tests the newest n run records of a folder served from the cache: cached / (ran + cached),
+    with the two counts ((cached, total, share); share None when no record counts a test). A record without integer
+    ran and cached counts is skipped and takes no place among the n."""
+    try:
+        names = sorted((x for x in os.listdir(folder) if RUN_NAME.fullmatch(x)), reverse=True)
+    except OSError:
+        return 0, 0, None
+    cached = total = taken = 0
+    for x in names:
+        if taken >= n:
+            break
+        try:
+            with open(os.path.join(folder, x)) as f:
+                rec = json.load(f)
+        except (OSError, ValueError):
+            continue
+        ran, hit = (rec.get("ran"), rec.get("cached")) if isinstance(rec, dict) else (None, None)
+        if not (isinstance(ran, int) and isinstance(hit, int) and ran >= 0 and hit >= 0):
+            continue
+        taken += 1
+        cached, total = cached + hit, total + ran + hit
+    return cached, total, (cached / total if total else None)
+
+
 KNOWN_RED_MIN = "SAMPO_KNOWN_RED_MIN"  # T-4269: minutes a record of a red class is believed (default 60); 0: no reordering
 KNOWN_RED_DEFAULT_MIN = 60.0
 KNOWN_CLASSES_MAX, KNOWN_PATHS_MAX, KNOWN_PATH_LEN = 10, 1500, 400  # what a record keeps of a red class's inputs
@@ -1876,29 +1916,72 @@ def show_last(a):
     return 0
 
 
-def load_cache(path):
-    """(generation, {class id: [[digest, tests, [path, ...], cpu?], ...]}): per class up to KEEP records of a whole green
-    run, each the paths it read and their digest then (T-3593), and the CPU s it took when known (T-3757); (0, {}) when
-    missing or corrupt. The generation goes up
-    each time a run finds the cache wrong and drops it (T-3502). On disk the paths are indexes into one table."""
+MAGIC = b"RUNCACHE 2\n"  # T-9091: the layout a save writes: this line, a header line, then each class's records as one blob
+
+
+def _decode(v, table):
+    """A stored record as the callers read it: [digest, tests, [path, ...]] with the cpu and the trunk's pin (True) when
+    set, so a record reads as it was written (cpu, then pin, each only when there is one)."""
+    cpu = v[3] if len(v) > 3 else None
+    out = [v[0], int(v[1]), [table[i] for i in v[2]]]
+    if len(v) > 4 and v[4]:
+        return out + [cpu, True]
+    return out + ([cpu] if cpu is not None else [])
+
+
+def _read_cache(path, names):
+    """(generation, {class id: records}, header) of a cache file: only the classes in names when names is given (T-9091:
+    layout 2 seeks to each one's blob by the header's index, so a named run decodes its own classes, not the file). The
+    old single JSON (layout 1) is read whole. Raises when the file is missing or unreadable."""
+    with open(path, "rb") as f:
+        if f.read(len(MAGIC)) == MAGIC:
+            head = json.loads(f.readline())
+            base, table, index = f.tell(), head["paths"], head["index"]
+            want = index if names is None else {c: index[c] for c in names if c in index}
+            recs = {}
+            for c, (off, n) in want.items():
+                f.seek(base + off)
+                recs[c] = [_decode(v, head["paths"]) for v in json.loads(f.read(n))]
+            return int(head["gen"]), recs, head
+    with open(path) as f:
+        d = json.load(f)
+    table = d.get("paths", [])
+    recs = {c: [_decode(v, table) for v in vs] for c, vs in d["classes"].items() if names is None or c in names}
+    return int(d["gen"]), recs, {"why": d.get("why", {})}
+
+
+def load_cache(path, names=None):
+    """(generation, {class id: [[digest, tests, [path, ...], cpu?, True?], ...]}): per class up to KEEP records of a whole
+    green run, each the paths it read and their digest then (T-3593), and the CPU s it took when known (T-3757), and
+    the trunk's pinned record (T-9091); (0, {}) when missing or corrupt. names: only those classes are decoded. The
+    generation goes up each time a run finds the cache wrong and drops it (T-3502)."""
     try:
-        with open(path) as f:
-            d = json.load(f)
-        table = d.get("paths", [])
-        # ponytail: whole file parsed and indexes resolved each run (~0.1-0.3 s at the full suite's ~1500 classes x 3);
-        # store the indexes as strings and decode only the named classes' if that shows in a profile
-        recs = {c: [[v[0], int(v[1]), [table[i] for i in v[2]], *v[3:4]] for v in vs] for c, vs in d["classes"].items()}
-        return int(d["gen"]), recs
+        gen, recs, _ = _read_cache(path, names)
+        return gen, recs
     except Exception:  # a corrupt cache, or T-3502's keys, only costs reruns
         return 0, {}
+
+
+def migrate_cache(path):
+    """T-9091: a layout-1 file (the old single JSON) is rewritten once in layout 2, under the cache lock, so every later
+    named run decodes only its own classes. Its generation and records stay; a layout-2 or unreadable file is left alone.
+    Ceiling: the first run after the upgrade still decodes the whole old file, once."""
+    with _cache_lock(path):
+        try:
+            with open(path, "rb") as f:
+                if f.read(len(MAGIC)) == MAGIC:
+                    return
+            gen, recs, head = _read_cache(path, None)
+            _write_cache(path, gen, recs, head.get("why", {}))
+        except Exception:  # a corrupt or missing file: nothing to migrate, the loads already read it as empty
+            return
 
 
 def load_why(path):
     """{class id: cause} kept beside the records in the file's "why" (T-5484): the cause of a whole-tree record, what
     its run read past (why_of); {} when none is kept or the file is unreadable."""
     try:
-        with open(path) as f:
-            why = json.load(f).get("why", {})
+        why = _read_cache(path, [])[2].get("why", {})  # the header only (T-9091): no class is decoded
         return {str(c): str(w) for c, w in why.items()} if isinstance(why, dict) else {}
     except Exception:
         return {}
@@ -1929,12 +2012,19 @@ def _cache_lock(path):
     """The cache's lock file held, so a read-merge-write is one step among the runs beside this one; no lock without
     flock (Windows) or a folder it can't write."""
     fd = None
+    flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)
     with contextlib.suppress(OSError):
         os.makedirs(os.path.dirname(path), exist_ok=True)
-        fd = os.open(path + ".lock", os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
+        try:
+            fd = os.open(path + ".lock", flags, 0o600)
+        except OSError as e:  # T-9091: a link where the lock goes is not a lock (O_NOFOLLOW refuses it, so no lock was
+            if e.errno != errno.ELOOP:  # held at all): the link is replaced by the lock file, the only one that locks
+                raise
+            os.unlink(path + ".lock")
+            fd = os.open(path + ".lock", flags, 0o600)
         if fcntl:
             fcntl.flock(fd, fcntl.LOCK_EX)
-        os.utime(path + ".lock")  # in use: another repo's save never prunes it from under its holder
+        os.utime(path + ".lock", follow_symlinks=False)  # in use: another repo's save never prunes it from under its holder
     try:
         yield
     finally:
@@ -1942,11 +2032,74 @@ def _cache_lock(path):
             os.close(fd)  # closing it frees the lock
 
 
-def save_cache(path, new, gen, why=None):
+def _pinned(r):
+    """A record the trunk pinned (T-9091): its fifth element is True; a lane's save never evicts it."""
+    return len(r) > 4 and bool(r[4])
+
+
+def _merge(old, v):
+    """A class's records after a save of v, newest first (T-9091): v, then the old records it doesn't replace, KEEP of
+    them ordinary. The trunk's pinned record stays where a lane's save leaves it (at the end, never evicted); a trunk's
+    save (v pinned) demotes the old pinned record to an ordinary one."""
+    trunk = _pinned(v)
+    pins = [] if trunk else [r for r in old if _pinned(r)]
+    rest = [r[:4] if _pinned(r) else r for r in old if trunk or not _pinned(r)]
+    rest = [r for r in rest if r[0] != v[0]][:KEEP if trunk else KEEP - 1]  # KEEP ordinary records, the pin beside them
+    first = [] if not trunk and any(r[0] == v[0] for r in pins) else [v]  # a lane whose record is the pin's: that one stays
+    return first + rest + pins
+
+
+def _encode(r, table):
+    """One record in the file (T-9091): [digest, tests, [index of each path]] then cpu and the pin (True) when set."""
+    out = [r[0], int(r[1]), [table.setdefault(p, len(table)) for p in r[2]]]
+    cpu = r[3] if len(r) > 3 else None
+    if _pinned(r):
+        return out + [cpu, True]
+    return out + ([cpu] if cpu is not None else [])
+
+
+def _sweep_orphans(path):
+    """Temp files of a cache write (path.PID) whose process is gone are deleted (T-9091): a killed run leaves one, and a
+    live pid's file is another run's write in progress."""
+    base = os.path.basename(path)
+    folder = os.path.dirname(path) or "."
+    with contextlib.suppress(OSError):
+        for name in os.listdir(folder):
+            pid = name[len(base) + 1:] if name.startswith(base + ".") else ""
+            if not re.fullmatch(r"[1-9][0-9]{0,6}", pid):  # ASCII digits, a pid os.kill takes (no "²", no overflow)
+                continue
+            try:
+                os.kill(int(pid), 0)
+            except ProcessLookupError:
+                with contextlib.suppress(OSError):
+                    os.unlink(os.path.join(folder, name))
+            except (OSError, OverflowError, ValueError):
+                pass  # a process we may not signal is alive
+
+
+def _write_cache(path, gen, recs, why):
+    """The whole cache in layout 2 (T-9091), written atomically: MAGIC, a header line (gen, paths, why, and each class's
+    byte range in the blobs after it), then one JSON blob per class. Under the caller's lock."""
+    _sweep_orphans(path)
+    table, index, blobs, off = {}, {}, [], 0
+    for c, vs in list(recs.items())[-20000:]:
+        blob = json.dumps([_encode(r, table) for r in vs], separators=(",", ":")).encode()
+        index[c] = [off, len(blob)]
+        blobs.append(blob)
+        off += len(blob)
+    kept = {c: w for c, w in why.items() if c in index}
+    head = json.dumps({"gen": gen, "paths": list(table), "why": kept, "index": index}, separators=(",", ":"))
+    _write_file(path, MAGIC + head.encode() + b"\n" + b"".join(blobs))
+
+
+def save_cache(path, new, gen, why=None, trunk=False):
     """New records ({class id: [digest, tests, paths]}) merged into the file's under its lock, each first among its
     class's KEEP, newest 20000 classes kept; nothing when the cache was dropped since this run read it at gen (its
     records came from a cache found wrong). The other repos' caches unused for PRUNE_S go. why ({class id: cause},
-    T-5484) is kept beside the records; a class's old cause goes when its record is replaced and why has none for it."""
+    T-5484) is kept beside the records; a class's old cause goes when its record is replaced and why has none for it.
+    trunk (T-9091): the records are main's, pinned so a lane's saves never evict them (see _merge)."""
+    if trunk:
+        new = {c: [v[0], v[1], v[2], v[3] if len(v) > 3 else None, True] for c, v in new.items()}
     with _cache_lock(path):
         cur_gen, recs = load_cache(path)
         if cur_gen != gen:
@@ -1958,12 +2111,8 @@ def save_cache(path, new, gen, why=None):
         kept = {c: w for c, w in load_why(path).items() if c not in new}
         kept.update(why or {})
         for c, v in new.items():
-            recs[c] = [v] + [r for r in recs.pop(c, []) if r[0] != v[0]][:KEEP - 1]  # newest first: the cap keeps them
-        index = {}
-        recs = {c: [[r[0], r[1], [index.setdefault(p, len(index)) for p in r[2]], *r[3:4]] for r in vs]
-                for c, vs in list(recs.items())[-20000:]}
-        kept = {c: w for c, w in kept.items() if c in recs}
-        _write_json(path, {"gen": gen, "paths": list(index), "classes": recs, "why": kept})
+            recs[c] = _merge(recs.get(c, []), v)
+        _write_cache(path, gen, recs, kept)
     folder = os.path.dirname(path)
     with contextlib.suppress(OSError):
         for name in os.listdir(folder):
@@ -2078,7 +2227,18 @@ def class_cpu(results, owner):
 def drop_cache(path):
     """T-3502: the cache found wrong: emptied at the next generation, so a run that read it before can't save it back."""
     with _cache_lock(path):
-        _write_json(path, {"gen": load_cache(path)[0] + 1, "classes": {}})
+        _write_cache(path, load_cache(path, names=())[0] + 1, {}, {})
+
+
+def drop_class(path, name):
+    """T-9091: a red resampled class's records dropped alone: the other classes' records, their why and the generation
+    stay (a whole drop bumps the generation so a save from before it is refused; this doesn't)."""
+    with _cache_lock(path):
+        gen, recs = load_cache(path)
+        if name not in recs:
+            return
+        del recs[name]
+        _write_cache(path, gen, recs, {c: w for c, w in load_why(path).items() if c != name})
 
 
 EVENTS_KEEP = 500  # T-4274: the newest lines the events file keeps
@@ -3631,6 +3791,8 @@ def sweep(base=None):
                 dead.append(path)
         except PermissionError:
             pass  # alive, someone else's
+        except (OverflowError, ValueError):
+            pass  # a name whose number is no pid (a folder of ours can't be one): not a leftover
     if dead:  # T-4720: one read for all of them; a hook that outlived its run must not loop on in a removed folder
         with contextlib.suppress(Exception):
             end_procs(lambda: holders(under(*[d for d in dead if not held(d)]), fds=True, ns=True))  # another sandbox's /tmp is not a dead run's
@@ -3832,7 +3994,30 @@ def _run_main():
 
 
 def _suite(a):
-    """a suite run (the readers were answered in main): its classes, its report, its exit code."""
+    """a suite run (the readers were answered in main): its classes, its report, its exit code. T-9091: the whole suite
+    (no names, -k or -p) takes its CPU slot before _suite_run reads the cache or imports a test module, and holds it to
+    the end; a named run takes its classes' slots as they start."""
+    # the wait's bound: the run's deadline (a full suite's class count is not known yet), half of it at most
+    bound = a.deadline if a.deadline is not None else int(os.environ.get("FM_RUN_DEADLINE") or 0) \
+        or default_deadline(SHORT_RUN_CLASSES + 1, round(a.timeout))
+    if a.names or a.k or a.p:
+        # T-9091: a named run takes a CPU slot before _suite_run imports the modules and loads the cache; the slot is
+        # given back once the load is done (the classes take their own slots as they start). Its wait is bounded by the
+        # run's deadline like a full suite's, so a busy host cannot hold it past the run's own limit.
+        gate = contextlib.ExitStack()
+        small = bool(a.names) and not a.p and len(set(a.names)) <= EXPRESS_CLASSES  # T-4247: as narrow_lane bounds it
+        with gate:
+            gate.enter_context(cpu_slot(wait=bound / 2, small=small))
+            return _suite_run(a, gate)
+    origin = (_env(ORIGIN_ENV) or "builder").strip()  # read before _suite_run takes it out of the environment
+    if origin not in ORIGINS:
+        origin = "other"
+    with suite_slot(time.time() + bound / 2, suite_rank(origin)):
+        return _suite_run(a)
+
+
+def _suite_run(a, gate=None):
+    """gate: an ExitStack holding the CPU slot a named run took before this call (T-9091); released after the load."""
     ap = a
     watch_parent()  # T-4538: a run whose starter is gone ends with its classes
     run_id = _env(RUN_ID_ENV)  # T-4268: the check's id for this gate: kept for the record, out of every class's environment
@@ -3896,7 +4081,8 @@ def _suite(a):
     if got:
         cache, value = cache_path(got[2]), values(*got[:2])
         COVERED.clear()
-        gen, recs = load_cache(cache)
+        migrate_cache(cache)  # T-9091: a layout-1 file becomes layout 2 once, so the load below decodes only this run's classes
+        gen, recs = load_cache(cache, names=set(todo))  # T-9091: only the classes this run may reuse are decoded
         rec = {c: r for c in todo for r in recs.get(c, ())[::-1] if r[0] == digest(r[2], value)} if a.names or reuse else {}
         hits = {c: r[1] for c, r in rec.items()}
         drawn = {c for c in hits if random.random() < sample_rate(incr)}  # T-5588: none in a lane, unless the full gate
@@ -3911,7 +4097,7 @@ def _suite(a):
                 sys.stderr.write(f"run.py: not reused, red on these inputs in a run record: {', '.join(sorted(red))}\n")
                 skip = {c: n for c, n in skip.items() if c not in red}
         if cpu_base:  # T-3757: a cached class costs what it cost then; one over its margin runs, so it is measured
-            known = {c: rec[c][3] for c in skip if len(rec[c]) > 3}
+            known = {c: rec[c][3] for c in skip if len(rec[c]) > 3 and rec[c][3]}  # T-9091: a pinned record may have none
             over = {c for c, *_ in cpu_over(hist, known, BUDGETS)}
             skip = {c: n for c, n in skip.items() if c not in over}
             cached_cpu = {c: s for c, s in known.items() if c in skip}
@@ -3929,6 +4115,8 @@ def _suite(a):
             COVER_PY.append(py)
             sys.executable = py  # every Python run.py starts records, a fork server it starts (T-3572) too
             os.environ["RUNPY_COVER_ROOTS"] = os.pathsep.join(_roots(got[0]))  # what runcover.py records
+    if gate is not None:  # T-9091: the slot covered the imports and the load above; the classes below take their own
+        gate.close()
     owner = lambda j: j if j in parts else j.rsplit(".", 1)[0]  # noqa: E731  (a split class's job is one test)
     times = {} if a.shard else load_times()  # a shard's slice must not depend on this machine's last run
     todo = plan(todo, parts, whole, times)  # T-3166: jobs, a big class's tests apart
@@ -3967,7 +4155,7 @@ def _suite(a):
     unasked = a.deadline is None and not os.environ.get("FM_RUN_DEADLINE")  # T-4262: the run's own default, not asked for
     a.deadline, end = dl, t0 + dl
     # T-3541: the whole suite (the gate: no names, -k or -p) waits for any other on the machine, at most half its deadline
-    slot = suite_slot(t0 + dl / 2, suite_rank(origin)) if not (a.names or a.k or a.p) else contextlib.nullcontext()
+    slot = contextlib.nullcontext()  # T-9091: the whole suite's slot is _suite's, held before this run read anything
     # T-4247: at most two classes to run: they may take an express slot; T-4650: so may a few classes of little work
     small = small_selection((owner(j) for j in todo), todo, times, parts)
     narrow = is_narrow(a.names, a.k, a.p)  # T-4685: a handful of named modules may also take the reserve's idle slots
@@ -4054,11 +4242,14 @@ def _suite(a):
                 elif again[2] == NOT_STARTED or deadline_stop(again) or ended_stop(again):
                     bad.remove(r[0])  # the deadline's or the end's stop says nothing of the cache; the first red stands
         if bad and not ENDED:  # T-3502 (T-4399: an ended run's reds say nothing of the cache): green in the cache at this code, red twice now: the cache is wrong, so nothing it said holds
-            note_event(cache, "drop", bad[0])
-            drop_cache(cache)
-            sys.stderr.write(f"run.py: {bad[0]} failed though the cache had it green at the same code: the cache is "
-                             f"wrong, dropped" + (f"; running the {len(skip)} classes it skipped\n" if skip else "\n"))
-            more = plan(list(skip), parts, whole, times)
+            # T-9091: only the red classes' own records go; the other classes skipped here are green at this code still
+            for c in sorted({owner(b) for b in bad}):
+                note_event(cache, "drop", c)
+                drop_class(cache, c)
+            sys.stderr.write(f"run.py: {', '.join(sorted({owner(b) for b in bad}))} failed though the cache had it green "
+                             "at the same code: its records dropped" + (f"; running the {len(skip)} classes it skipped\n"
+                                                                       if skip else ", the cache's other records stand\n"))
+            more = plan(list(skip), parts, whole, times)  # the cache is wrong for what it skipped too: they run now
             results += list(ex.map(go, more))
             todo, skip, got, cached_cpu = todo + more, {}, None, {}
         now = class_cpu(results, owner)
@@ -4094,7 +4285,7 @@ def _suite(a):
             new = {c: [digest(paths[c], value), n, paths[c], *([now[c]] if c in now else [])] for c, n in new.items()}
             new = {c: r for c, r in new.items() if digest(r[2], after) == r[0]}
             if new:
-                save_cache(cache, new, gen, causes(cov, new))  # T-5484: why each whole-tree record reruns always
+                save_cache(cache, new, gen, causes(cov, new), trunk=not in_lane())  # T-9091: main's records are pinned  # T-5484: why each whole-tree record reruns always
     if joins:
         joins.close()  # the last greens said; the markers of classes it never finished go
     if not a.shard:
@@ -4178,6 +4369,8 @@ def _suite(a):
                                             shared(*rtree[:2]), *rtree[:2], value)
                 made["cleared"] = flaky
             record_run(where[1], {**made, "lines": record_lines(made)})  # the lines too: a caller prints them as they are
+            if entire:  # T-9091: the hit rate over the newest runs, before and after the change, read from the folder
+                sys.stderr.write(hit_line(runs_dir(where[1])) + "\n")
             try:  # T-6006: its own message: a CPU log that can't be written never reads as a lost run record
                 log_cpu(where[1], {k: made.get(k) for k in ("t", "origin", "cpu_s", "saved_cpu_s", "ran", "cached", "ok", "whole",
                                                             "worktree", "tree", "run_id")}
