@@ -162,6 +162,14 @@ class AlreadyTrue(ForemanTestCase):
         self.assertEqual(len(ev), 1, ev)
         self.assertIn("(ac 2)", ev[0], ev)
 
+    def test_a_red_criterion_that_exits_0_without_a_real_run_still_records_its_brief_run(self):  # T-6670 (T-6158)
+        tid = self.task("true")  # exit 0 with no test run: red on HEAD, its result carries no ✗ of its own
+        r, out = self.brief(tid)
+        self.assertEqual(out.get("red"), [1], out)
+        ev = self.stored(tid).evidence()
+        self.assertEqual(len(ev), 1, ev)
+        self.assertIn("✗ red on HEAD", ev[0], ev)  # T-8485: a red run is recorded as red, whatever its exit code
+
     def test_the_criteria_filter_lists_all_when_nothing_passes(self):
         tid = self.task(RED, "python3 -c 'import sys; sys.exit(4)'")
         r, out = self.brief(tid)

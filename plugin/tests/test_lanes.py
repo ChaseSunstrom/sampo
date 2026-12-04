@@ -6443,6 +6443,46 @@ class LanePrecheck(ForemanTestCase):
         self.assertNotIn("lane_passed", c.find_brief(c.find_project(self.repo), self.tid).meta)
 
 
+class PrecheckTreeFirst(ForemanTestCase):  # T-6365: the tree is checked before a green run is recorded as evidence
+    """A dirty lane or one off its branch's tip has no tree a pass speaks for: its criteria may run (they gate the
+    refusal), but no green run may land on the brief as evidence, so a later step can't read it as proof."""
+
+    def setUp(self):
+        super().setUp()
+        self.fm("init")
+        self.runs = os.path.join(self.tmp, "runs.txt")
+        self.tid = first(self.fm("task", "new", "Built", "--type", "FEATURE", "--tier", "S", "--ac",
+                                 f"ok :: sh -c 'echo run >> {self.runs}'", "--step", "s", "--json").stdout)["id"]
+        self.lane = json.loads(self.fm("lane", "new", self.tid, "--json").stdout)["path"]
+        with open(os.path.join(self.lane, "work.txt"), "w") as f:
+            f.write("work\n")
+        subprocess.run(["git", "-C", self.lane, "add", "work.txt"], check=True)
+        subprocess.run(["git", "-C", self.lane, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "work"],
+                       check=True)
+
+    def green_evidence(self):
+        ev = c.find_brief(c.find_project(self.repo), self.tid).evidence()
+        return [l for l in ev if "exit 0" in l]
+
+    def test_a_dirty_lane_records_no_green_run(self):
+        with open(os.path.join(self.lane, "work.txt"), "w") as f:
+            f.write("edited, not committed\n")
+        r = self.fm("lane", "precheck", self.tid, check=False)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("nothing was recorded", r.stderr)
+        self.assertEqual(self.green_evidence(), [], "a pass on a dirty tree is evidence of nothing")
+
+    def test_a_lane_off_its_branch_tip_records_no_green_run(self):
+        subprocess.run(["git", "-C", self.lane, "checkout", "-q", "--detach", "HEAD~1"], check=True)
+        r = self.fm("lane", "precheck", self.tid, check=False)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertEqual(self.green_evidence(), [], "a pass off the branch's tip is evidence of nothing")
+
+    def test_a_clean_precheck_still_records_its_green_run(self):
+        self.fm("lane", "precheck", self.tid)
+        self.assertTrue(self.green_evidence(), "the pass on the lane's clean tip is recorded")
+
+
 class LaneRm(ForemanTestCase):
     """T-5907: a lane whose only leftovers are ignored build caches (__pycache__, *.pyc, target) is removed
     without --force, whether git lists them ignored (a .gitignore names them) or untracked (no .gitignore names

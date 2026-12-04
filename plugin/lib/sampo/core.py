@@ -8240,7 +8240,7 @@ _CMD_SPLIT = lazy(r"&&|\|\||[;|&\n`()]|\$\(")  # the parts of a shell line: a ch
 # `rustup run TOOLCHAIN`; as a plain prefix it would make `run` the command word). Spelled once, here; the scans read this
 # object, and test_wrapper_sets fails when it and the spec drift apart.
 WRAPPER_NAMES = frozenset(("sudo", "doas", "nohup", "command", "builtin", "noglob", "chronic", "setsid", "busybox", "unbuffer",
-                           "npx", "bunx", "time", "exec", "stdbuf", "nice", "ionice", "timeout", "env", "xargs"))
+                           "npx", "bunx", "time", "exec", "stdbuf", "nice", "ionice", "timeout", "env", "xargs", "wsl"))  # T-8485: the spec's strip wrapper
 # flock is not here: its lock file is its first operand, which a plain prefix skip would read as the command (T-6797 review)
 
 

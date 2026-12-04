@@ -158,9 +158,10 @@ class ComputedVerb(GuardCase):
 
     def test_an_alias_for_sampo_is_refused(self):
         self.run_table([
-            ("alias s=sampo\ns serve", "system"),
-            ("alias s='sampo serve'\ns", "system"),
-            ("alias s='python3 /x/plugin/bin/sampo'\ns serve", "system"),
+            # T-6670 (T-5352): the alias reading judges `s serve` as `sampo serve` does (remote), not as an unknown word
+            ("alias s=sampo\ns serve", "remote"),
+            ("alias s='sampo serve'\ns", "remote"),
+            ("alias s='python3 /x/plugin/bin/sampo'\ns serve", "remote"),
             ("shopt -s expand_aliases; alias sampo='sampo '; alias v=serve; sampo v", "system"),
             ('alias s="$X"\ns serve', "system"),
             ("BASH_ALIASES[s]=sampo; s serve", "system"),
@@ -272,7 +273,7 @@ class ComputedVerb(GuardCase):
             ('sampo intake "$X"', "system"),
             ('sampo task ac T-1 add "$X"', "system"),
             ('sampo task new x --ac "done :: $C"', "system"),
-            ('sampo task new x --verify "$C"', "system"),
+            ('sampo task ac T-1 add --verify "$C"', "system"),  # --verify is a flag of `task ac` (T-6670, T-5352)
             ('sampo task ac T-1 add "$(cat f)"', "system"),  # its output may hold x :: CMD
             ('S=/x; sampo task set T-1 --section "Acceptance criteria" --text "$(cat $S/ac.md)"', "system"),
             ('sampo task set T-1 --section Interpretation --text "$(cat notes.md)"', None),  # no reader takes it
@@ -281,7 +282,7 @@ class ComputedVerb(GuardCase):
             ('sed -n "$((l-3)),$((l+1))p" plugin/lib/sampo/cli.py', None),  # a sampo/ folder names no sampo
             ("sampo quiet -- git status", None),
             ('sampo quiet -- git diff "$REF"', None),  # several words are argv: $REF is an argument
-            ('sampo task new x --verify "pytest $X"', "system"),
+            ('sampo task ac T-1 add --verify "pytest $X"', "system"),
             ("sampo task ac T-1 edit 2 --verify 'for n in a b; do test -f $n; done'", None),  # its own n
             ("sampo check affected 'cargo test -q $(for n in {{names}}; do printf -- \"--test %s \" \"$n\"; done)'", None),
             ('T=$(sampo task new "x"); sampo task ac $T add "y :: true"', None),  # the id stores nothing

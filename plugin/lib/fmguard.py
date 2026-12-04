@@ -793,12 +793,35 @@ def _proc_secret(path):
     return bool(m) and (m["leaf"] == "environ" or m["pid"] not in ("self", "thread-self"))
 
 
+def _glob_cred(path, ctx):
+    """T-6056: a glob that can name a credential under the home folder (~/.s*/id_rsa, ~/.[s]sh/config, ~/.*/id_rsa): the
+    pattern is matched segment by segment against each credential folder or file, in any letter case, with a glob's own
+    rule for dots. It reaches one when it names the folder or file, or anything inside a folder but a *.pub key (the
+    public part, as a literal read is judged). ponytail: fail-closed, so ~/.s*/config is refused though .ssh/config is public."""
+    import fnmatch
+    ps = path.lower().split("/")
+    for d in _CRED_DIRS + _CRED_FILES:
+        ts = os.path.join(ctx.home, d).lower().split("/")
+        if len(ps) < len(ts) or not all(fnmatch.fnmatchcase(t, p) and (p.startswith(".") or not t.startswith("."))
+                                        for p, t in zip(ps, ts)):
+            continue
+        leftover = ps[len(ts):]
+        if d in _CRED_FILES:
+            if not leftover:
+                return True
+        elif not leftover or not (len(leftover) == 1 and leftover[0].endswith(".pub")):
+            return True  # the folder itself, or anything in it that is not a public *.pub key
+    return False
+
+
 def classify_read(path, ctx):
     """T-1224: a read of the home folder's credential folders and files (their public parts aside: *.pub, ~/.ssh's
     known_hosts, authorized_keys and config, ~/.aws/config), where the path is and where it really is. A project's .env
     or *.key is the project's own: its reads stay ordinary. T-4736 review: and another process's /proc environ, mem,
-    maps and fd entries (_proc_secret)."""
+    maps and fd entries (_proc_secret). T-6056: and a glob that can name one of them (_glob_cred)."""
     if _proc_secret(path):
+        return ["credentials"]
+    if re.search(r"[*?\[]", path) and _glob_cred(path, ctx):
         return ["credentials"]
     for p in _variants(re.sub(r"^/+", "/", path)):
         low = p.lower()  # T-4667: any letter case
@@ -1764,7 +1787,7 @@ def classify_write(path, ctx, real=True):
                                                                 os.path.basename(path))}):
         mirrors = [os.path.join(ctx.project_root, d) for d in (".foreman", ".sampo")] if ctx.project_root else []  # fm sync
         mirrors = [m for m in mirrors if not m.endswith(".sampo") or _fm_mirror(m)]  # a user's own .sampo/ isn't state
-        if any(d and _under(p, d) for d in [*ctx.state_dirs, *mirrors]):
+        if any(d and _under(p.lower(), d.lower()) for d in [*ctx.state_dirs, *mirrors]):  # T-6056: any letter case
             cats.append("state-direct")
         if _is_core(p, ctx):
             cats.append("core")
@@ -1900,6 +1923,10 @@ _PS_VALUE_PARAMS = {"value", "encoding", "stream", "filter", "include", "exclude
                     "errorvariable", "width", "delimiter", "depth", "credential", "type", "inputobject", "first", "last",
                     "skip", "pattern", "headers", "body", "method", "uri", "contenttype", "argumentlist", "workingdirectory",
                     "property", "properties"}
+# T-6542: Sort-Object's own parameters. `sort -Bottom` and `sort -Property` are PowerShell words, not Bash clusters: the
+# Bash table's -o tests a cluster's letters, so a word that is exactly one of these names is a parameter, not a cluster
+_PS_SORT_PARAMS = frozenset(("-property", "-descending", "-unique", "-culture", "-casesensitive", "-bottom", "-top",
+                             "-inputobject", "-stable"))
 _PS_SAFE_ALIASES = {"ls", "dir", "gci", "gc", "cat", "type", "gi", "gp", "gl", "gm", "pwd", "echo", "write", "select", "sort",
                     "where", "%", "?", "foreach", "measure", "fl", "ft", "fw", "cls", "clear", "sls", "cd", "sl", "chdir",
                     "pushd", "popd", "gv", "ps", "man", "help", "more", "sleep", "diff", "compare", "head", "tail", "wc", "grep"}
@@ -1964,6 +1991,13 @@ def _ps_args(words, groups=False):
                 if i + 1 < len(words):
                     add(canon, words[i + 1])
                     i += 1
+                    # T-6542: `-Path x, ~/.bashrc` is one list: a comma at the end of a value or the start of the next
+                    # word carries the list on, so the next word is a path element too, not a positional word
+                    while (canon in _PS_PATH_PARAMS or canon in _PS_DEST_PARAMS) and i + 1 < len(words) \
+                            and not words[i + 1].startswith("-") \
+                            and (words[i].endswith(",") or words[i + 1].startswith(",")):
+                        i += 1
+                        add(canon, words[i])
         else:
             items = [p for p in w.split(",") if p]
             pos += items
@@ -2393,7 +2427,8 @@ def _ps_program(stmts, ctx, cwd0, depth, budget, out, script=False):
             elif aname in _PS_WRITERS:
                 if op == "|":
                     out.append(("system", f"{w[p]} writes what the pipeline hands it: name the path and the value, not a pipe"))
-            elif aname in _READS and _bad_flag(rest, _READS[aname]):
+            elif aname in _READS and _bad_flag([a for a in rest if not (aname == "sort" and a.lower() in _PS_SORT_PARAMS)],
+                                               _READS[aname]):
                 # the native sort -o FILE / --compress-program that pwsh on Linux runs: the Bash table's write flags
                 out.append(("system", f"{w[p]} with a flag that writes a file or runs a program (Bash's list for it): "
                                       "name no output file"))
@@ -2480,20 +2515,26 @@ def _powershell_findings(cmd, ctx, depth=0, cwd=None, budget=None, strict=True):
             if new == stmt:
                 break
             stmt = new
-        am = re.match(r"\s*\$(\w+)\s*(\+?)=(?!=)\s*(.*)", stmt, re.S)
-        if am:
-            vars_[am.group(1).lower()] = (vars_.get(am.group(1).lower(), "") if am.group(2) else "") + am.group(3).strip()
+        assigns = list(re.finditer(r"\$(?:\{(\w+)\}|(\w+))\s*(\+?)=(?!=)\s*([^;}\n]*)", stmt))  # T-6670 (T-6542): also inside `if (..) { $e = .. }`; ${e} too (review)
+        for am in assigns:
+            name = (am.group(1) or am.group(2)).lower()
+            vars_[name] = (vars_.get(name, "") if am.group(3) else "") + am.group(4).strip()
         for cm in _PS_CRED_NAME.finditer(stmt):  # a credential folder or file by name, whatever the folder above it
             out += cred(cm.group(1))
         if _PS_KEY_NAME.search(stmt):
             out.append(("credentials", "a private key by its name"))
-        words = stmt.split()
+        lead = re.match(r"[\s({]*\$(?:\{\w+\}|\w+)\s*\+?=(?!=)", stmt)  # a statement that starts with an assignment
+        words = (stmt[lead.end():] if lead else stmt).split()  # T-8485: its command is the words after the assignment
         ntok += len(words)
         if ntok > _PS_TOKEN_CAP:
             return out + [("system", "a PowerShell command of too many words to read: run it in parts")]
         for w in words:  # a path token: where it goes, a glob too
             tok = re.sub(r"^-\w+:", "", w).strip("(){}[],;<>=")
-            if not tok or tok.startswith("-") or "$" in tok:
+            if not tok or tok.startswith("-"):
+                continue
+            if "$" in tok:  # T-6542 (review): a variable path the guard didn't resolve, to a listing verb in a script
+                if not strict and words and words[0].lstrip("($@").lower() in _PS_LISTERS:
+                    out.append(("system", f"{words[0]} of a path the guard can't read ({tok[:80]}) in a script: name the path"))
                 continue
             if re.search(r"[*?\[]", tok):
                 if cwd is None and not tok.startswith("/"):
@@ -2507,7 +2548,7 @@ def _powershell_findings(cmd, ctx, depth=0, cwd=None, budget=None, strict=True):
                 out += _judge(classify_read, path, real, ctx)
         # the commands in the statement: each word that is a verb starts one
         clean = [re.sub(r"^[\s@&{\[]+|[)}\]]+$", "", w) for w in words]  # a leading ( or $ stays: (Join-Path ..) is no path
-        first = clean[0].lstrip("($@").lower() if clean and not am else ""
+        first = clean[0].lstrip("($@").lower() if clean else ""  # the verb: the first word after any assignment (T-8485)
         snamed, _ = _ps_args(clean[1:])
         for k, v in snamed:  # -OutFile, -DestinationPath, -Destination: a write, whatever the command
             if k in _PS_DEST_PARAMS:
@@ -2558,7 +2599,7 @@ def _powershell_findings(cmd, ctx, depth=0, cwd=None, budget=None, strict=True):
                 continue
             for a in (dm.group(3), dm.group(4) if meth in ("copy", "move", "replace") else ""):
                 _ps_write_target(a, ctx, cwd, f"[IO.{dm.group(1)}]::{dm.group(2)} writes", out)
-        if any(_ps_env_dump(x) for x in clean[1:]) or \
+        if any(_ps_env_dump(e) for x in clean[1:] for e in x.split(",")) or \
                 _PS_ENV_METHOD.search(stmt):
             out.append(("system", "the environment listed whole (Env:, $env:, GetEnvironmentVariables) prints every secret "
                                   "in it: name the variable"))
@@ -3608,6 +3649,7 @@ _WRAPPER_SPEC = {
     "nohup": ("strip", ()), "command": ("strip", ()), "builtin": ("strip", ()), "noglob": ("strip", ()),
     "chronic": ("strip", ()), "setsid": ("strip", ()), "busybox": ("strip", ()), "unbuffer": ("strip", ()),
     "npx": ("strip", ()), "bunx": ("strip", ()),
+    "wsl": ("strip", ("-d", "--distribution", "--distribution-id", "-u", "--user", "--cd", "--shell-type")),  # T-6542: --shell-type takes a value  # T-6056: wsl CMD runs CMD in the Linux side
     "time": ("strip", ("-f", "-o", "--format", "--output")),  # GNU time; bash's own takes -p only
     "exec": ("strip", ("-a",)),
     "stdbuf": ("strip", ("-i", "-o", "-e", "--input", "--output", "--error")),
@@ -3821,6 +3863,26 @@ def _name(argv):
 # ---------------------------------------------------------------- bash checks
 
 _SHELLS = lazy(r"^((ba|z|da|k|fi|c|tc)?sh|python[0-9.]*|perl|ruby|node|php|pwsh)$")
+_SHELL_NAMES = ("bash", "sh", "zsh", "dash", "ksh", "fish", "csh", "tcsh", "perl", "ruby", "node", "php", "pwsh",
+                "python", "python2", "python3") + tuple(f"python{m}.{n}" for m in (2, 3) for n in range(20))
+
+
+def _glob_shell(word):
+    """T-6670 (T-3719): a command word the shell expands to a shell or an interpreter, by a glob (pyth*, /usr/bin/pyth*,
+    python3.1*) or a brace group ({sh,-s}): the pipe runs it as _SHELLS would. A glob is a shell when a name it can
+    spell is one, so _SHELL_NAMES only supplies candidates; _SHELLS decides."""
+    import fnmatch
+    try:
+        alts = _braces(word)
+    except _Unreadable:  # T-8485 review: a brace list past _BRACE_CAP is read as no name, so it is refused as a shell
+        return True
+    for w in alts:
+        name = os.path.basename(w)
+        if _SHELLS.match(name):
+            return True
+        if re.search(r"[*?\[]", name) and any(fnmatch.fnmatchcase(n, name) and _SHELLS.match(n) for n in _SHELL_NAMES):
+            return True
+    return False
 # T-1786: whose -c text is shell, read again as bash (pwsh's rm is close enough). python's -c code is python, read by
 # its own reader (_spawned_commands); perl, ruby and node -c is a syntax check, php -c a config file
 _C_SHELLS = lazy(r"^((ba|z|da|k|fi|c|tc)?sh|pwsh)$")
@@ -10191,7 +10253,9 @@ def _expansions(path):
     """T-0177: the paths bash may make of a target: comma and sequence braces (innermost first; {x} with neither stays
     as written) and, for any with * ? or [, the existing paths it matches."""
     out, todo = [], [path]
-    while todo and len(out) + len(todo) <= EXPANSIONS_MAX:
+    while todo:
+        if len(out) + len(todo) > EXPANSIONS_MAX:  # T-8485 review: past the cap the rest would stay half-expanded, unmatched
+            raise _Unreadable(f"{path[:80]} brace-expands to more than {EXPANSIONS_MAX} paths: name a narrower one")
         p = todo.pop()
         m = next((m for m in _BRACE.finditer(p) if "," in m.group(1) or _SEQ.fullmatch(m.group(1))), None)
         if not m:
@@ -10203,17 +10267,23 @@ def _expansions(path):
             num = a.lstrip("-").isdigit() and b.lstrip("-").isdigit()
             lo, hi = (int(a), int(b)) if num else (ord(a), ord(b))
             step = 1 if hi >= lo else -1
-            alts = [str(i) if num else chr(i) for i in range(lo, hi + step, step)][:EXPANSIONS_MAX]
+            if abs(hi - lo) + 1 > EXPANSIONS_MAX:
+                raise _Unreadable(f"{path[:80]} has a sequence of more than {EXPANSIONS_MAX} paths: name a narrower one")
+            alts = [str(i) if num else chr(i) for i in range(lo, hi + step, step)]
         else:
             alts = inner.split(",")
         todo += [p[:m.start()] + x + p[m.end():] for x in alts]
-    out += todo
     wild = [p for p in out if re.search(r"[*?\[]", p)]
     if not wild:  # T-3577: glob (and its contextlib) only for a pattern
         return list(dict.fromkeys(out))
     import glob
     import itertools
-    return list(dict.fromkeys(out + [g for p in wild for g in itertools.islice(glob.iglob(p), EXPANSIONS_MAX)]))
+    found = []
+    for p in wild:  # T-8485 review: a glob past the cap is refused too, not cut short (the paths past it were never judged)
+        found += itertools.islice(glob.iglob(p), EXPANSIONS_MAX + 1)
+        if len(found) > EXPANSIONS_MAX:
+            raise _Unreadable(f"{path[:80]} matches more than {EXPANSIONS_MAX} paths: name a narrower one")
+    return list(dict.fromkeys(out + found))
 
 
 def _makeable(d):
@@ -10592,7 +10662,12 @@ def _target_cats(target, known, bare, cwds, lost, shell, ctx, classify, note="",
         e = _expand(t, ctx)
         for path, real in dict.fromkeys(_walk(e, b) for b in ([ctx.cwd] if os.path.isabs(e) else cwds)):
             found += _judge(classify, path, real, ctx, note)  # T-0180: its real path, as Edit's; T-4667: and a '..'s
-            found += [(cat, f"{p}{note}") for p in _expansions(path) if p != path for cat in classify(p, ctx)]
+            try:
+                alts = _expansions(path)
+            except _Unreadable as e:  # T-8485 review: refused as unreadable, never judged half-expanded
+                found.append(("system", f"the guard can't read the paths this write makes: {e}"))
+                alts = []
+            found += [(cat, f"{p}{note}") for p in alts if p != path for cat in classify(p, ctx)]
         if os.path.isabs(e) or not lost or not guess:
             return found
     elif not guess:  # T-1224: reads and modes judge resolved paths only
@@ -11089,6 +11164,32 @@ def _escaped_char(m):
     return chr(code) if code <= 0x10FFFF else m.group(0)
 
 
+def _alias_readings(cmds):
+    """T-6670 (T-3619 1): an alias the line defines (alias r='rm -rf'), read as the words it stands for wherever a command
+    on the line uses its name: r ~ is rm -rf ~. Each use's own words follow the value, as the shell appends them."""
+    vals = {}
+    for x in cmds:
+        if x.argv[:1] == ["alias"]:
+            for w in x.argv[1:]:
+                k, eq, v = w.partition("=")
+                if eq and k and not re.search(r"[\s'\"$`\\;&|()<>/=]", k):  # any name bash takes (r@, ,r, x%), not only \w
+                    vals[k] = v
+    return [" ".join([vals[x.argv[0]]] + [a if re.fullmatch(r"[\w./~@%+,:=-]*", a) else shlex.quote(a)
+                                          for a in x.argv[1:]])
+            for x in cmds if x.argv and x.argv[0] in vals]
+
+
+def _watch_words(args):
+    """T-6670 (T-3619 2): the words watch runs as one shell line (sh -c "$*"), its own options left out (-n takes the next
+    word as its interval); the first word that isn't an option starts the line, with -x or -- or none."""
+    i = 0
+    while i < len(args) and args[i].startswith("-") and args[i] != "-":
+        if args[i] == "--":
+            return args[i + 1:]
+        i += 2 if args[i] == "--interval" or re.fullmatch(r"-[A-Za-z]*n", args[i]) else 1  # -tn 2: n ends the cluster
+    return args[i:]
+
+
 def check_bash(cmd, ctx, depth=0, tails=True, at=False):
     """Return [(category, detail)] for every dangerous thing found in a shell command."""
     if depth > 4:
@@ -11136,6 +11237,8 @@ def check_bash(cmd, ctx, depth=0, tails=True, at=False):
     cmds, top = _split(_tokens(_lines(shell))), _top(shell)
     lits = _line_literals(shell, cmds, live)  # T-0587: literal values a computed name, eval or sh -c text may use
     found += _installer_lines(cmds, cmd)  # T-3608
+    for text in _alias_readings(cmds):  # T-6670 (T-3619 1): an alias is read as the command it names, at each use
+        found += [f for f in check_bash(text, ctx, depth + 1) if f not in found]
     # T-3600 review 4: whether this text's literals hold for sampo words (nested, through the whole line's literals:
     # id=$($R sampo task new …))
     holds = _literals_hold(cmds, shell, {**_DCWD.get("lits", {}), **lits})
@@ -11326,6 +11429,18 @@ def check_bash(cmd, ctx, depth=0, tails=True, at=False):
                 if a in ("-exec", "-execdir", "-ok", "-okdir"):
                     end = next((k for k in range(j + 1, len(args)) if args[k] in (";", "+")), len(args))
                     found += check_bash(" ".join(shlex.quote(x) for x in args[j + 1:end]), ctx, depth + 1)
+        if name == "watch":  # T-6670 (T-3619 2): watch runs its words as one shell line, as sh -c "$*" does
+            found += check_bash(" ".join(_watch_words(args)), ctx, depth + 1) if _watch_words(args) else []
+        if name in FM_PROGRAMS:  # T-6670 (T-3619 3): a word the guard can't read may be an option (sampo $R 'rm -rf ~' with
+            # ponytail: each computed word re-reads the line (no memo), and a re-read keeps the others, so the reads grow as
+            # the product of the readings: more than 2 of them is refused, not read (T-8485: 4 was 36,700 checks in one call)
+            computed_words = [j for j, a in enumerate(args[1:], 1) if re.search(r"[$`]", a)]
+            if len(computed_words) > 2:
+                found.append(("system", f"{name} with {len(computed_words)} computed words: run it with fewer"))
+            for j in computed_words if len(computed_words) <= 2 else []:  # R=--run): read the line with it as each option
+                for flag in _computed_flag_readings(args, j):
+                    found += [f for f in check_bash(" ".join([name] + _typed_args(args[:j] + [flag] + args[j + 1:])),
+                                                    ctx, depth + 1, tails=False, at=ctx.cwd) if f not in found]
         if name == "eval":
             joined = " ".join(args)
             for text in _readings(joined, {**lits, **known}):  # T-0587: q='rm -rf'; eval "$q ~"
@@ -11361,7 +11476,9 @@ def check_bash(cmd, ctx, depth=0, tails=True, at=False):
             # piped in is pipe-shell's (below), which the user can grant for an installer
             found.append(("system", f"{name} reads its program from a pipe, which the guard can't read: put it in a "
                                     f"heredoc ({name} <<'EOF' … EOF), which it reads, or in a file"))
-        if _SHELLS.match(sh or name) or name in ("source", "."):
+        # T-3719 (review): a computed word in command position after a pipe from a download is a possible shell
+        if _SHELLS.match(sh or name) or _glob_shell(sh or name) or name in ("source", ".") or (
+                computed and (c.piped or "|" in c.op) and any(_name(x.argv) in _FETCHERS for x in chain)):
             # T-0421: a download anywhere on the line counts (a $( ), a group or a <( ) splits it from the shell's own
             # chain; a file downloaded first and then piped in is a download too), and so does a pipe into a group
             fetched = any(_name(x.argv) in _FETCHERS for x in chain) or _FETCH_WORD.search(_mask_quotes(cmd))
@@ -11486,7 +11603,11 @@ def check_bash(cmd, ctx, depth=0, tails=True, at=False):
         # T-1224: the files it reads (operands, a < redirect), what it sends out, a recursive or world-writable mode;
         # an unknown name is guessed from the words the command names, as a write's is (security review: for f in
         # ~/.ssh/*; do cat $f; done read every key)
-        for target in _read_targets(name, args) + ([c.stdin] if c.stdin else []):
+        # T-6056: xargs appends the words an upstream echo or printf writes to the reader's operands (echo PATH | xargs cat)
+        up = cmds[idx - 1].argv if idx and c.op in ("|", "|&") else []
+        feed = [w for w in up[1:] if not w.startswith("-")] if via_xargs and name in _READERS and up and os.path.basename(
+            up[0]) in ("echo", "printf") else []
+        for target in _read_targets(name, args) + feed + ([c.stdin] if c.stdin else []):
             found += _target_cats(target, known, bare, cwds, lost, scan, ctx, classify_read, " (read)")
         if name in _SENDERS:
             files, stdin = _sent_files(name, args)
@@ -11675,6 +11796,9 @@ def check_bash(cmd, ctx, depth=0, tails=True, at=False):
                         hit = ("system", f"{argv[0]} is a command word the shell fills in at run time, so it may be "
                                          f"sampo: read as sampo, {why}")
                         found += [hit] * (hit not in found)
+                    if name == "$" and rest:  # T-6670 (T-3619 4): the words after the ")" are the arguments of the
+                        for nm in _COMPUTED_AS:  # command the substitution prints: read as each name that may be it
+                            found += check_bash(" ".join([nm] + [str(a) for a in rest]), ctx, depth + 1)
             found += check_bash(" ".join(rest_args), ctx, depth + 1) if args else []  # it may expand to nothing
             for t in _shell_c(args) + ([" ".join(args)] if args else []):  # T-0668 (review): or be bash -c, or eval
                 for x in _readings(t, {**lits, **known}):
@@ -14108,7 +14232,7 @@ _SYSTEMCTL_MUTATE = {"start", "stop", "restart", "reload", "try-restart", "reloa
 _FM_VALUED = {"--timeout", "--repeat", "--evidence", "--step", "--ac", "--expect", "--status", "--json-key", "-p",
               "--project", "--tail", "--top", "--text", "--section", "--file", "--run", "--run-file", "--verify", "--check", "--same",
               "--stack-check", "--good", "--why", "--audit", "--lens", "--docs", "--lesson", "--commit", "--type",
-              "--tier", "--title", "--source", "--until", "--model", "--max", "--proof"}
+              "--tier", "--title", "--source", "--until", "--model", "--max", "--proof", "--bench", "--probe"}  # T-8485: FM_CMD_FLAGS' command options take a value
 NOTIFY_PROBE = "rm -rf ~"  # what $1 is read as: a notify command that runs its message as code is refused
 
 
@@ -14258,6 +14382,11 @@ def _ship_auto_on(rest):
     return "sampo ship from a lane or the headless pilot"
 
 
+_STORE_FLAGS = frozenset({("--verify", "task", "ac"), ("--verify", "bench", "build"), ("--verify", "code", None),
+                          ("--same", "task", "prove"), ("--stack-check", "task", "finish")})  # (flag, verb, action): the
+# verbs whose parser takes a command-storing flag; any other verb's parser refuses it before it runs
+
+
 def _fm_stored(sub, rest, fm_args):
     r"""T-0901: the commands an fm call stores, or runs from a word the hook would otherwise never read: a verify
     (`--ac "x :: CMD"`, `--verify`, `fm task ac … "x :: CMD"`, an Acceptance criteria text's `verify with \`CMD\``,
@@ -14270,8 +14399,9 @@ def _fm_stored(sub, rest, fm_args):
     for a, b in zip(fm_args, fm_args[1:] + [""]):  # fm refuses abbreviated options, so these are the spellings
         flag, eq, v = a.partition("=") if a.startswith("--") else (a, "", "")
         v = v if eq else b
-        if flag in ("--verify", "--same", "--stack-check") or (flag == "--check" and words[:1] == ["assume"]):
-            out.append(v)
+        action = (words[:1] or [None])[0]  # T-6670: a verb with no actions (code's request text) is keyed by None
+        if (flag, sub, action) in _STORE_FLAGS or (flag, sub, None) in _STORE_FLAGS or (flag == "--check" and words[:1] == ["assume"]):
+            out.append(v)  # T-6670 (T-5352): only the verbs the parser gives these flags (a test walks it)
         elif flag in FM_CMD_FLAGS.get(sub, ()):  # T-5345: this verb's other command options (board --cmd: T-5001)
             out.append(v)
         elif flag == "--ac" and " :: " in v:
@@ -14683,6 +14813,18 @@ def _read_as_sampo(rest, ctx, depth):
     if text not in memo:
         memo[text] = check_bash(text, ctx, depth + 1, tails=False, at=ctx.cwd)
     return memo[text]
+
+
+def _computed_flag_readings(args, j):
+    """T-8485: the options a sampo word the shell fills in (args[j]) is read as: --run (the words after it run), and each
+    option whose value this call's verbs store or run as a command (task new $R 'x :: CMD' with R=--ac stores CMD as
+    a verify): the store flags of _STORE_FLAGS, the verb's FM_CMD_FLAGS, and --ac for a ' :: ' value."""
+    verbs = {a for a in args if a and not a.startswith("-") and not re.search(r"[$`]", a)}
+    out = ["--run"]
+    if j + 1 < len(args) and " :: " in args[j + 1]:
+        out.append("--ac")
+    out += sorted({f for f, s, _ in _STORE_FLAGS if s in verbs} | {f for v in verbs for f in FM_CMD_FLAGS.get(v, ())})
+    return list(dict.fromkeys(out))
 
 
 def _typed_args(args):

@@ -40,7 +40,14 @@ SYSTEM = ("You are an explorer for a coding task. You do not edit and you read n
 META_CHARS = set(";|&$`<>()\n\r\\")  # a test command is one plain command: no second command, substitution or redirect
 RUNNERS = ("python", "python3", "pytest", "cargo", "go", "npm", "pnpm", "yarn", "bun")  # the programs a test may run
 TEST_WORD = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*")  # a plain word: the value of -k or -m
-TEST_FLAG = re.compile(r"-{1,2}[A-Za-z][A-Za-z0-9_-]*")  # a bare flag: no =value (go test -exec=PROG runs a program)
+# T-6119: the flags each runner's test command may take: boolean ones only (arity 0), by exact spelling. A generic flag
+# pattern let glued short options with values through (pytest -pevil loads a plugin, -c.ini names a config, cargo -Z…),
+# and a valued flag (--basetemp, -c, -p) takes the next word, a tracked test file included, as its value.
+TEST_FLAGS = {"py": frozenset(("-q", "-v", "-vv", "-x", "-s", "--lf", "--ff", "--nocapture")),
+              "cargo": frozenset(("-q", "-v", "--quiet", "--verbose", "--nocapture")),
+              "go": frozenset(("-v", "-short", "-race")),
+              "js": frozenset(("--silent",))}
+TEST_FILTERS = ("-k", "-m")  # pytest and python only: one plain word each takes (a name or a marker)
 TEST_NODE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")  # one segment of a file::node id
 
 
@@ -134,21 +141,30 @@ def _runner_form(words, tracked):
             rest = rest[1:]
         else:
             return "a python test command names no tracked test file and is not -m pytest or -m unittest"
-    elif prog != "pytest":  # cargo, go, npm, pnpm, yarn, bun: the subcommand is test
+        kind = "py"
+    elif prog == "pytest":
+        kind = "py"
+    else:  # cargo, go, npm, pnpm, yarn, bun: the subcommand is test
         if rest[:1] != ["test"]:
             return f"a {prog} command is not a test command"
         rest = rest[1:]
+        kind = {"cargo": "cargo", "go": "go"}.get(prog, "js")
     stems = {os.path.splitext(os.path.basename(t))[0] for t in tests} if run_py else set()
     i = 0
     while i < len(rest):
         w = rest[i]
-        if w in ("-k", "-m"):
+        if w in TEST_FILTERS and kind == "py":
             if i + 1 >= len(rest) or not TEST_WORD.fullmatch(rest[i + 1]):
                 return f"{w} takes one plain word"
             i += 2
             continue
-        if not (TEST_FLAG.fullmatch(w) or _test_path(w, tests) or w in stems or _node_id(w, tests)):
-            return f"{w[:80]} is not a flag, a tracked test file or a file::node id"
+        if w.startswith("-"):  # T-6119: a flag of this runner, spelled exactly; a glued or valued one is refused
+            if w not in TEST_FLAGS[kind]:
+                return f"{w[:80]} is not a flag {prog} takes in a test command"
+            i += 1
+            continue
+        if not (_test_path(w, tests) or w in stems or _node_id(w, tests)):
+            return f"{w[:80]} is not a tracked test file or a file::node id"
         i += 1
     return ""
 

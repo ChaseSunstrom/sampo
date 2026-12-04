@@ -1409,12 +1409,14 @@ def cmd_lane(args):
         except CriterionRed:  # T-6158: a covered step of the red criterion gets a ✗ record naming it, then the refusal
             record_steps(p, b, runs, _lane_tree(b.meta["lane"], b.meta.get("lane_branch") or branch))
             raise
-        record_runs(p, b, runs, "lane precheck", tree)  # T-6158: the green runs on the lane's tree are the evidence
-        record_steps(p, b, runs, tree)  # T-6158: and the steps their criteria verify are evidenced by them
+        # T-6365: the tree is decided before anything is recorded: a refused lane records no green run at all, so a pass on
+        # a dirty or off-tip tree can't stand as evidence for a later merge
         if not tree or _lane_tree(b.meta["lane"], b.meta.get("lane_branch") or branch) != tree:  # review: say so
             raise c.PolicyError(f"{b.id}: every criterion is green, but nothing was recorded: the lane has tracked "
                                 "edits or isn't on its branch's tip, so a pass there isn't what merges (commit, then "
                                 "precheck)")
+        record_runs(p, b, runs, "lane precheck", tree)  # T-6158: the green runs on the lane's tree are the evidence
+        record_steps(p, b, runs, tree)  # T-6158: and the steps their criteria verify are evidenced by them
         why = _return_shape(b.meta["lane"], b.meta.get("lane_branch") or branch, _git(main, "rev-parse", "HEAD").stdout.strip(), b.id,
                             keep=os.path.join(p.dir, f"precheck-shape-{b.id}.log"))  # T-6103; T-7901: its output kept
         if why:
@@ -8251,6 +8253,7 @@ def record_runs(p, b, runs, via, tree=None):
     if via == "lane precheck":  # the green precheck is where Sampo also writes the commit's close trailers
         if add_trailers(b, b.meta.get("lane")):
             _restamp_return(p, b)
+    runs = [r for r in runs if _tree_or_red(tree, r)]  # T-6365 (review): a green run with no tree speaks for nothing, at brief time too
     runs = [r for r in runs if not _recorded(b, f"(ac {r[0]}) ", r[1], r[2], tree)]
     if not runs:
         return
@@ -8262,6 +8265,12 @@ def record_runs(p, b, runs, via, tree=None):
 
 
 REUSED = "exit 0 · reused: passed on this lane tree before"  # T-6158: a criterion lane_passed already holds for the tree
+
+
+def _tree_or_red(tree, run):
+    """T-6365: a green run (no ✗) speaks only for the tree it passed on: with no tree (a dirty lane, or one not on its
+    branch's tip) it is recorded as nothing; a ✗ run is still recorded, since it speaks for the red criterion."""
+    return bool(tree) or "✗" in str(run[2])
 
 
 def _recorded(b, tag, cmd, result, tree):
@@ -8290,6 +8299,7 @@ def record_steps(p, b, runs, tree=None):
     a ✗ one naming the criterion (its red run, or that it was not run), so the step is never silently uncovered: only
     those ✗ records go in for that step, no green one beside them."""
     from sampo import cli
+    runs = [r for r in runs if _tree_or_red(tree, r)]  # T-6365: no green step record without the tree it passed on
     green = {n: (cmd, r) for n, cmd, r in runs if "✗" not in r}
     red = {n: (cmd, r) for n, cmd, r in runs if "✗" in r}
     cmds = dict(b.verify_cmds(unchecked=True))
@@ -8617,7 +8627,9 @@ def builder_brief(p, b, args, resume_branch=None, after="", stacked=None, check=
                 print(f"sampo: {b.id}: criterion {', '.join(str(n) for n in unencoded)}: its verify selects only tests that "
                       f"predate this task, so the test does not encode the change yet: briefed as red",
                       file=sys.stderr)
-            record_runs(p, b, [(n, cmd, r) for n, cmd, r in red_now if r], "brief-time verify on HEAD")  # T-6158
+            # T-6158; T-8485: a red run is recorded as red, even one that exited 0 with no real test run (no ✗ of its own)
+            record_runs(p, b, [(n, cmd, r if "✗" in str(r) else f"✗ red on HEAD: {r}") for n, cmd, r in red_now if r],
+                        "brief-time verify on HEAD")
             if true_now and not red_now:
                 sha = close_already_true(p, b, main, true_now, tree, head)
                 return cli.out(args, {"id": b.id, "closed": True, "path": "", "agent": "", "model": "", "route": "",
@@ -9519,7 +9531,8 @@ def _return_shape(wt, branch, trunk, tid, keep=None):
 def _lane_tree(wt, branch):
     """T-3444: the lane's tree when its worktree sits on branch's tip (what merges) with no tracked edits, else None:
     a pass anywhere else speaks for something that won't merge."""
-    if _git(wt, "status", "--porcelain", "--untracked-files=no").stdout.strip():
+    st = _git(wt, "status", "--porcelain", "--untracked-files=no")
+    if st.returncode != 0 or st.stdout.strip():  # T-6365: a status that can't be read is no clean tree (fail closed)
         return None
     head = _git(wt, "rev-parse", "HEAD").stdout.strip()
     if not head or head != _git(wt, "rev-parse", "--verify", "-q", f"{branch}^{{commit}}").stdout.strip():
