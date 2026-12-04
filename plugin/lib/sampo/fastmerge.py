@@ -82,14 +82,16 @@ def _built(p, main, base, items):
 
 def _run(wt, template, tests):
     """(exit, output) of the affected `template` on the test files of `tests` that exist in `wt`; (0, '') with none:
-    no test there reaches the change, so there is nothing red to find."""
+    no test there reaches the change, so there is nothing red to find. Origin land: run.py reuses a class green at the
+    same closure (what it read, hashed), as the train's gate does (T-6006); a probe origin reused nothing, so trunk's
+    side, already green at its code, reran every class (2026-12-04: 95 min for 8 lanes)."""
     from sampo import train
     ts = [t for t in tests if os.path.exists(os.path.join(wt, t))]
     if not ts:
         return 0, ""
     cmd = template.replace("{tests}", shlex.join(ts)).replace("{names}", shlex.join(map(train._stem, ts)))
     full = "nice -n 10 bash -c " + shlex.quote(cmd) if shutil.which("nice") else cmd
-    return c.run_command(wt, full, c.load_scaled(1200), run_id=c.new_run_id(cmd), origin="probe", priority=True)
+    return c.run_command(wt, full, c.load_scaled(1200), run_id=c.new_run_id(cmd), origin="land", priority=True)
 
 
 def _for_template(p, template, tests):
