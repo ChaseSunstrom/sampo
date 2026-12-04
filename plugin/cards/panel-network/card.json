@@ -2,6 +2,7 @@
  "name": "panel-network",
  "kind": "py",
  "deterministic": true,
+ "picture": true,
  "purpose": "Draw a network panel as dark and light SVG in the Board look (or blueprint, paper): a network topology: devices drawn as what they are (cloud, router, switch, servers, databases, clients), each link marked with its latency and packets crossing it, a lossy one dashed and dropping some.",
  "examples": [
   "draw a network panel",

@@ -2,6 +2,7 @@
  "name": "panel-bloom",
  "kind": "py",
  "deterministic": true,
+ "picture": true,
  "purpose": "Draw a bloom panel as dark and light SVG in the Board look (or blueprint, paper): a circle pack: each group a circle of circles, every item's area by its size, the whole breathing in a slow wave out from each group's middle.",
  "examples": [
   "draw a bloom panel",

@@ -2,6 +2,7 @@
   "name": "panel-globe",
   "kind": "py",
   "deterministic": true,
+  "picture": true,
   "purpose": "Draw a globe panel as dark and light SVG in the Board look (or blueprint, paper): a dotted globe over a histogram skyline.",
   "examples": [
     "draw a globe panel",

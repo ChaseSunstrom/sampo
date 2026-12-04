@@ -2,6 +2,7 @@
   "name": "panel-orbit",
   "kind": "py",
   "deterministic": true,
+  "picture": true,
   "purpose": "Draw a orbit panel as dark and light SVG in the Board look (or blueprint, paper): a hub with its nodes on two orbits, joined by spokes.",
   "examples": [
     "draw a orbit panel",

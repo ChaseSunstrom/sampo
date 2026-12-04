@@ -2,6 +2,7 @@
  "name": "panel-metro",
  "kind": "py",
  "deterministic": true,
+ "picture": true,
  "purpose": "Draw a metro panel as dark and light SVG in the Board look (or blueprint, paper): a git history as a metro map: each branch a coloured line off the trunk with its commits as stations, forks and merges as interchanges, tags as flags, trains running every line and the open heads pulsing.",
  "examples": [
   "draw a metro panel",

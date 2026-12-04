@@ -2,6 +2,7 @@
   "name": "panel-tanks",
   "kind": "py",
   "deterministic": true,
+  "picture": true,
   "purpose": "Draw a tanks panel as dark and light SVG in the Board look (or blueprint, paper): tanks filled to a level, joined by a manifold of pipes and valves.",
   "examples": [
     "draw a tanks panel",

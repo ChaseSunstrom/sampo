@@ -2,6 +2,7 @@
   "name": "panel-transform",
   "kind": "py",
   "deterministic": true,
+  "picture": true,
   "purpose": "Draw a transform panel as dark and light SVG in the Board look (or blueprint, paper): a page becomes a clean output: a wireframe, chevrons, a document card.",
   "examples": [
     "draw a transform panel",

@@ -2,6 +2,7 @@
  "name": "panel-chord",
  "kind": "py",
  "deterministic": true,
+ "picture": true,
  "purpose": "Draw a chord panel as dark and light SVG in the Board look (or blueprint, paper): a chord diagram: groups as arcs round a ring sized by their traffic, ribbons between them as wide as each flow, particles riding the ribbons.",
  "examples": [
   "draw a chord panel",

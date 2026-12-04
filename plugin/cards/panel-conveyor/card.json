@@ -2,6 +2,7 @@
  "name": "panel-conveyor",
  "kind": "py",
  "deterministic": true,
+ "picture": true,
  "purpose": "Draw a conveyor panel as dark and light SVG in the Board look (or blueprint, paper): an assembly line: queued jobs ride a moving belt into machines that work them, a progress bar on each, finished crates dropping into a done bin.",
  "examples": [
   "draw a conveyor panel",

@@ -2958,7 +2958,7 @@ def card_json(name):
     w, h = k["size"]
     data = dict(k["schema"])
     data["description"] = f"the {name} panel's data: " + ", ".join(k["schema"]["properties"])
-    return {"name": f"panel-{name}", "kind": "py", "deterministic": True,
+    return {"name": f"panel-{name}", "kind": "py", "deterministic": True, "picture": True,
             "purpose": f"Draw a {name} panel as dark and light SVG in the Board look (or blueprint, paper): {k['brief']}.",
             "examples": [f"draw a {name} panel", f"a {name} diagram of my project", k["brief"]],
             "inputs": {"type": "object", "required": ["out", "title", "data"], "additionalProperties": False, "properties": {
@@ -2974,17 +2974,21 @@ def card_json(name):
 
 def card_main(name):
     """gen.py: one panel's two svgs from the call's inputs; a bad input exits 1 with the field named."""
-    inp = json.load(sys.stdin)["inputs"]
+    payload = json.load(sys.stdin)
+    inp = payload["inputs"]
     errs = check_data(name, inp.get("data"))
     if errs:
         sys.stderr.write("; ".join(errs[:4]) + "\n")
         sys.exit(1)
     p = {k: inp[k] for k in ("title", "stat", "foot", "w", "h") if k in inp}
     p.update(kind=name, data=inp["data"])
+    import variety  # here, not at the top: variety imports this module (T-6518)
+    style = variety.style_for(f"{name} {inp.get('title', '')}", payload.get("recent"), inp.get("style"))
     os.makedirs(os.path.dirname(inp["out"]) or ".", exist_ok=True)
     for scheme in ("dark", "light"):
         with open(f"{inp['out']}-{scheme}.svg", "w", encoding="utf-8") as f:
-            f.write(panel_svg(p, theme(inp.get("style", "board"), scheme), 1))
+            f.write(panel_svg(p, theme(style, scheme), 1))
+    print(json.dumps({"pick": {"kind": name, "style": style, "density": 0}}))  # the runner remembers it (T-6518)
 
 
 def card_check():

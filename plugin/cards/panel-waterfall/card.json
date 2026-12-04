@@ -2,6 +2,7 @@
  "name": "panel-waterfall",
  "kind": "py",
  "deterministic": true,
+ "picture": true,
  "purpose": "Draw a waterfall (bridge) panel as dark and light SVG in the Board look (or blueprint, paper): a start total, each step a bar floating from the level before it (rises and falls in two accents), connectors between the bars, and a closing total.",
  "examples": [
   "draw a waterfall panel",

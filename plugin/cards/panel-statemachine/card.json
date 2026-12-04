@@ -2,6 +2,7 @@
  "name": "panel-statemachine",
  "kind": "py",
  "deterministic": true,
+ "picture": true,
  "purpose": "Draw a statemachine panel as dark and light SVG in the Board look (or blueprint, paper): a state machine: states on a ring, transitions as arrows weighted and counted by how often they fire, the current state lit.",
  "examples": [
   "draw a statemachine panel",

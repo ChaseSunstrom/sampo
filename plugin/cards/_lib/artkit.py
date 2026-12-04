@@ -372,7 +372,8 @@ def art_main(draw):
     """gen.py: the slots checked against card.json (each error names its slot), defaults filled, then the pair."""
     here = os.path.dirname(os.path.abspath(sys.argv[0]))
     schema = _card(here)["inputs"]
-    inp = json.load(sys.stdin).get("inputs")
+    payload = json.load(sys.stdin)
+    inp = payload.get("inputs")
     errs = []
     validate(inp, schema, "inputs", errs)
     if not errs and (os.path.isabs(inp["out"]) or ".." in inp["out"].replace("\\", "/").split("/")):
@@ -381,6 +382,13 @@ def art_main(draw):
         fail("; ".join(errs[:4]))
     slots = {k: s["default"] for k, s in schema["properties"].items() if "default" in s}
     slots.update(inp)
+    import variety  # here, not at the top: variety imports this module (T-6518)
+    subject = slots.get("subject") or slots["title"]
+    picks = variety.clean(payload.get("recent"))  # the runner's picks from the repo's memory; none outside a call
+    slots["style"] = variety.style_for(subject, picks, inp.get("style"), slots["style"])  # a named style is kept
+    kind = variety.pick(subject, picks)["kind"] if slots.get("composition") == "engine" else \
+        slots.get("composition") or os.path.basename(here)
+    slots["pick"] = {"kind": kind, "style": slots["style"], "density": slots.get("density", slots.get("layers", 0))}
     os.makedirs(os.path.dirname(slots["out"]) or ".", exist_ok=True)
     for scheme in ("dark", "light"):
         T = theme(slots["style"], scheme)
@@ -388,6 +396,7 @@ def art_main(draw):
         text = document(slots, T, body, defs, css(slots["motion"], used), desc)
         with open(f"{slots['out']}-{scheme}.svg", "w", encoding="utf-8") as f:
             f.write(text)
+    print(json.dumps({"pick": slots["pick"]}))  # the runner remembers it (callcards, T-6518)
 
 
 # ---------------------------------------------------------------- check.py

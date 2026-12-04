@@ -2,6 +2,7 @@
   "name": "panel-river",
   "kind": "py",
   "deterministic": true,
+  "picture": true,
   "purpose": "Draw a river panel as dark and light SVG in the Board look (or blueprint, paper): a timeline river: three streams carrying buoys, labelled by events in order.",
   "examples": [
     "draw a river panel",

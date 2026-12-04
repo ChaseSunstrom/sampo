@@ -2,6 +2,7 @@
  "name": "panel-layers",
  "kind": "py",
  "deterministic": true,
+ "picture": true,
  "purpose": "Draw a layers panel as dark and light SVG in the Board look (or blueprint, paper): a protocol stack: layers as slabs, a request carried down through each one and the response back up, the packet growing a header at every layer and shedding them on the way up.",
  "examples": [
   "draw a layers panel",

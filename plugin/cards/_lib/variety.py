@@ -5,8 +5,10 @@ It is deterministic for the same subject and the same recent history, and it avo
 penalty that grows with how often, and how lately, a signature, kind or style came up. Nothing is hard-banned, so a
 small kind list never deadlocks.
 
-remember(path, pick) appends one record to a per-repo JSON-lines ring (memory_path); recent(path) reads the last
-WINDOW of them and skips a damaged line instead of failing.
+remember(path, pick) appends one record to a per-repo JSON-lines ring (memory_path), under the file's lock; recent(path)
+reads the last WINDOW of them and skips a damaged line instead of failing. choose(root, subject) is the one call a
+producer outside the card jail makes: read, pick, remember. A card inside the jail never touches the repo: the runner
+passes it `recent` (clean() drops what is not a pick) and style_for() draws the style away from it.
 
 writer(subject, ask, recent) is the scene-graph writer: ask(prompt) -> text is the model seam (a local model when the
 caller passes one). With no ask, or an answer that is not a kind and a density from the engine's own lists, the
@@ -23,8 +25,9 @@ import xml.etree.ElementTree as ET
 
 import artkit
 import panelkit
+from varietymem import LOCK_WAIT, TAIL_BYTES, WINDOW, clean, memory_path, recent, remember  # noqa: F401 (re-exported)
+from varietymem import sig as _sig
 
-WINDOW = 24  # how many recent picks the penalty and the judge's novelty look back over
 MIN_SHAPES = 8  # fewer drawn shapes than this is a blank picture
 DENSITIES = (3, 5, 7)
 STYLES = panelkit.STYLES_NAMES
@@ -32,25 +35,11 @@ HEX = re.compile(r"#[0-9a-fA-F]{6}\b")
 ALIKE = 0.9  # a picture whose shape signature overlaps a recent one this much looks alike
 
 
-def memory_path(repo):
-    """The per-repo memory file: <repo>/.sampo/state/variety.jsonl (created on the first remember)."""
-    return os.path.join(repo, ".sampo", "state", "variety.jsonl")
-
-
-def _sig(kind, style, density):
-    return f"{kind}|{style}|{density}"
-
-
-def _record(p):
-    return {"sig": _sig(p["kind"], p["style"], p["density"]), "kind": p["kind"], "style": p["style"],
-            "density": p["density"]}
-
-
 def pick(subject, recent=(), kinds=artkit.ENGINE_KINDS, styles=STYLES):
     """{kind, style, density, sig} for subject: the candidate the recent window used least; ties go to the subject's
     own seed order, so the same subject and history always draw the same pick."""
     cands = [(k, s, d) for k in kinds for s in styles for d in DENSITIES]
-    random.Random(artkit.subject_seed(subject)).shuffle(cands)
+    random.Random(artkit.subject_seed(" ".join(str(subject).split()) or "untitled")).shuffle(cands)  # blank: one subject
     sig_w, kind_w, style_w = {}, {}, {}
     window = list(recent)[-WINDOW:]
     for i, rec in enumerate(window):  # oldest first: a newer use weighs more
@@ -67,40 +56,26 @@ def pick(subject, recent=(), kinds=artkit.ENGINE_KINDS, styles=STYLES):
     return {"kind": k, "style": s, "density": d, "sig": _sig(k, s, d)}
 
 
-def remember(path, p):
-    """Append one pick to the ring at path (the directory is made if it is missing). A path whose file, state directory
-    or .sampo directory is a symlink is refused: the memory lives in the repo, and a committed link must not send the
-    write elsewhere. The file is trimmed back to the window once it has grown well past it, so reads stay short."""
-    d = os.path.dirname(path)
-    for part in (path, d, os.path.dirname(d)):  # the file, .sampo/state and .sampo (memory_path's layout)
-        if os.path.islink(part):
-            raise ValueError("the variety memory path has a symlink: refused")
-    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
-    with open(path, "a", encoding="utf-8") as f:
-        f.write(json.dumps(_record(p), sort_keys=True) + "\n")
-    if os.path.isfile(path):
-        with open(path, encoding="utf-8", errors="replace") as f:
-            lines = f.readlines()
-        if len(lines) > 4 * WINDOW:
-            with open(path, "w", encoding="utf-8") as f:
-                f.writelines(lines[-WINDOW:])
+def choose(root, subject):
+    """The one call a producer makes: read the repo's memory, pick avoiding it, remember the pick, return it. A repo
+    with no memory draws pick(subject); a memory that cannot be read or written (a symlink, no room, a stuck lock)
+    leaves the pick as deterministic as without it."""
+    path = memory_path(root)
+    p = pick(subject, recent(path))
+    try:
+        remember(path, p)
+    except (OSError, ValueError):
+        pass
+    return p
 
 
-def recent(path, n=WINDOW):
-    """The last n remembered picks, oldest first; a missing file is empty and a damaged line is skipped."""
-    if not os.path.isfile(path):
-        return []
-    out = []
-    with open(path, encoding="utf-8", errors="replace") as f:
-        for line in f:
-            try:
-                rec = json.loads(line)
-            except ValueError:
-                continue
-            if isinstance(rec, dict) and all(isinstance(rec.get(k), str) and rec.get(k)
-                                             for k in ("kind", "style")) and isinstance(rec.get("sig", ""), str):
-                out.append(rec)
-    return out[-n:]
+def style_for(subject, recent_picks, given=None, default="board"):
+    """The style a picture is drawn in: the one the caller named; else, when the runner passed recent picks, the style
+    pick() draws away from them; else the card's default (no memory: the card draws what it always drew)."""
+    if given is not None:
+        return given
+    picks = clean(recent_picks)
+    return pick(subject, picks)["style"] if picks else default
 
 
 SCENE_PROMPT = ("Choose one picture kind for the subject below, from: {kinds}; and a density from 1 to 9. "

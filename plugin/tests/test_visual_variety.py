@@ -4,17 +4,22 @@ history; the scene-graph writer takes a model's pick only when it passes the
 engine's own checks; the judge scores a picture and marks a blank or an alike one down. The two engine kinds added
 after T-6855 (isometric, mechanism) draw real pictures; the art card that draws the engine takes its subject from its
 own slots."""
+import fcntl
 import json
 import os
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
+from unittest import mock
 
 from helpers import SampoTestCase  # noqa: F401  (puts the sampo lib on the path)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-CARDS_LIB = os.path.join(os.path.dirname(HERE), "cards", "_lib")
+CARDS = os.path.join(os.path.dirname(HERE), "cards")
+CARDS_LIB = os.path.join(CARDS, "_lib")
+REPO = os.path.dirname(os.path.dirname(HERE))
 if CARDS_LIB not in sys.path:
     sys.path.insert(0, CARDS_LIB)
 import artkit  # noqa: E402
@@ -248,6 +253,321 @@ class ArtCardEngineBody(unittest.TestCase):
                 kind = variety.pick(subject)["kind"]
                 body, _ = artkit.engine_body(kind, f"{subject} 1", T, density=3)
                 self.assertIn(body, svg, subject)
+
+
+class VarietyEdgesFollowUp(unittest.TestCase):
+    """T-6518 (the open T-8861 review findings): the ring is safe at its edges."""
+
+    def test_recent_of_zero_is_empty(self):
+        with tempfile.TemporaryDirectory() as repo:
+            path = variety.memory_path(repo)
+            for s in SUBJECTS[:3]:
+                variety.remember(path, variety.pick(s, []))
+            self.assertEqual(variety.recent(path, 0), [])
+            self.assertEqual(len(variety.recent(path, 2)), 2)
+            self.assertEqual(len(variety.recent(path)), 3)
+
+    def test_a_record_after_a_ring_with_no_final_newline_stays_a_whole_line(self):
+        with tempfile.TemporaryDirectory() as repo:
+            path = variety.memory_path(repo)
+            os.makedirs(os.path.dirname(path))
+            with open(path, "w", encoding="utf-8") as f:  # another tool's last write was cut before its newline
+                f.write(json.dumps({"kind": "flow", "style": "paper", "density": 3}))
+            variety.remember(path, variety.pick("harbour", []))
+            with open(path, encoding="utf-8") as f:
+                lines = f.read().splitlines()
+            self.assertEqual(len(lines), 2)
+            self.assertEqual([json.loads(ln)["kind"] for ln in lines][0], "flow")
+            self.assertEqual(len(variety.recent(path)), 2)
+
+    def test_a_whitespace_only_subject_picks_without_raising(self):
+        for s in ("", " ", "  \t\n "):
+            p = variety.pick(s)
+            self.assertIn(p["kind"], artkit.ENGINE_KINDS, repr(s))
+            self.assertEqual(p, variety.pick(" "), repr(s))  # one fallback subject, so one pick
+            self.assertEqual(variety.writer(s)["source"], "deterministic")
+
+    def test_remember_waits_for_a_lock_another_writer_holds(self):
+        with tempfile.TemporaryDirectory() as repo:
+            path = variety.memory_path(repo)
+            os.makedirs(os.path.dirname(path))
+            fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o644)
+            self.addCleanup(os.close, fd)
+            fcntl.flock(fd, fcntl.LOCK_EX)  # a trim by another writer is under way
+            t = threading.Thread(target=variety.remember, args=(path, variety.pick("harbour", [])))
+            t.start()
+            t.join(0.4)
+            self.assertTrue(t.is_alive(), "a writer must wait for the lock, not append through a trim")
+            fcntl.flock(fd, fcntl.LOCK_UN)
+            t.join(10)
+            self.assertFalse(t.is_alive())
+            self.assertEqual(len(variety.recent(path)), 1)
+
+    def test_a_trim_keeps_the_lines_other_writers_append(self):
+        with tempfile.TemporaryDirectory() as repo:
+            path = variety.memory_path(repo)
+            per, writers = 60, 4  # 240 records: well past 4 * WINDOW, so trims run while the others append
+
+            def write(n):
+                for i in range(per):
+                    variety.remember(path, {"kind": f"t{n}", "style": f"i{i}", "density": 3})
+            threads = [threading.Thread(target=write, args=(n,)) for n in range(writers)]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join(60)
+            with open(path, encoding="utf-8") as f:
+                rows = [json.loads(ln) for ln in f.read().splitlines()]  # a torn line would raise
+            self.assertLessEqual(len(rows), 4 * variety.WINDOW)
+            for n in range(writers):
+                mine = [int(r["style"][1:]) for r in rows if r["kind"] == f"t{n}"]
+                self.assertEqual(mine, list(range(mine[0], per)) if mine else [], f"thread {n} lost an append")
+
+
+class ProducerWiring(unittest.TestCase):
+    """T-6518: choose(root, subject) is the one call a producer makes."""
+
+    def test_two_calls_for_one_subject_in_one_repo_draw_different_picks(self):
+        with tempfile.TemporaryDirectory() as repo:
+            a = variety.choose(repo, "harbour at dusk")
+            b = variety.choose(repo, "harbour at dusk")
+            self.assertNotEqual(a["sig"], b["sig"])
+            got = variety.recent(variety.memory_path(repo))
+            self.assertEqual([r["sig"] for r in got], [a["sig"], b["sig"]])
+
+    def test_a_repo_with_no_memory_draws_what_pick_draws(self):
+        with tempfile.TemporaryDirectory() as one, tempfile.TemporaryDirectory() as two:
+            for s in SUBJECTS[:4]:
+                self.assertEqual(variety.choose(one, s), variety.pick(s))
+                os.remove(variety.memory_path(one))
+            self.assertEqual(variety.choose(two, "harbour at dusk"), variety.choose(one, "harbour at dusk"))
+
+    def test_the_memory_is_per_repo(self):
+        with tempfile.TemporaryDirectory() as one, tempfile.TemporaryDirectory() as two:
+            variety.choose(one, "harbour at dusk")
+            self.assertFalse(os.path.exists(variety.memory_path(two)))
+            self.assertEqual(variety.choose(two, "harbour at dusk"), variety.pick("harbour at dusk"))
+
+    def test_a_memory_that_cannot_be_written_still_gives_the_deterministic_pick(self):
+        with tempfile.TemporaryDirectory() as repo:
+            elsewhere = os.path.join(repo, "elsewhere")
+            os.makedirs(elsewhere)
+            os.symlink(elsewhere, os.path.join(repo, ".sampo"))  # remember refuses a symlinked .sampo
+            self.assertEqual(variety.choose(repo, "harbour"), variety.pick("harbour"))
+            self.assertEqual(os.listdir(elsewhere), [])
+
+    def test_clean_drops_what_is_not_a_pick(self):
+        good = {"kind": "flow", "style": "paper", "density": 3}
+        self.assertEqual(variety.clean([1, "x", None, {"kind": ["a"], "style": "s"}, good]), [good])
+        self.assertEqual(variety.clean("not a list"), [])
+        self.assertEqual(variety.clean(None), [])
+
+
+def _stub_card(cards_dir, name, gen, **spec):
+    d = os.path.join(cards_dir, name)
+    os.makedirs(d)
+    body = {"name": name, "purpose": f"{name}: write one picture's signature", "examples": ["draw a picture"],
+            "kind": "py", "deterministic": True, "creates": ["$out"],
+            "inputs": {"type": "object", "additionalProperties": False, "required": ["out", "subject"],
+                       "properties": {"out": {"type": "string", "format": "newpath"},
+                                      "subject": {"type": "string", "maxLength": 80}}}, **spec}
+    for fn, text in (("card.json", json.dumps(body)), ("gen.py", gen), ("check.py", "")):
+        with open(os.path.join(d, fn), "w", encoding="utf-8") as f:
+            f.write(text)
+    return name
+
+
+PICTURE_GEN = '''import json, os, sys
+import variety
+d = json.load(sys.stdin)
+p = variety.pick(d["inputs"]["subject"], d["recent"])
+os.makedirs(os.path.dirname(d["inputs"]["out"]), exist_ok=True)
+with open(d["inputs"]["out"], "w") as f:
+    f.write(p["sig"])
+print(json.dumps({"pick": p}))
+'''
+PLAIN_GEN = '''import json, os, sys
+d = json.load(sys.stdin)
+os.makedirs(os.path.dirname(d["inputs"]["out"]), exist_ok=True)
+with open(d["inputs"]["out"], "w") as f:
+    f.write(str("recent" in d))
+'''
+
+
+class RunnerPassesRecent(SampoTestCase):
+    """T-6518: the card runner (outside the jail) reads and writes the repo's memory; the card only sees the picks."""
+
+    def setUp(self):
+        super().setUp()
+        from sampo import callcards
+        self.cc = callcards
+        if not callcards.confinement()[0]:
+            self.skipTest("no confinement on this machine: calls refuse")
+        self.cards_dir = os.path.join(self.tmp, "cards")
+        os.makedirs(self.cards_dir)
+        env = mock.patch.dict(os.environ, {"SAMPO_CALLCARDS": self.cards_dir, "FOREMAN_NO_LOCAL_MODELS": "1"})
+        env.start()
+        self.addCleanup(env.stop)
+        self.path = variety.memory_path(self.repo)
+
+    def read(self, rel):
+        with open(os.path.join(self.repo, rel), encoding="utf-8") as f:
+            return f.read()
+
+    def test_the_second_call_for_the_same_inputs_draws_another_picture(self):
+        name = _stub_card(self.cards_dir, "pic-one", PICTURE_GEN, picture=True)
+        ins = {"out": "img/p.txt", "subject": "harbour at dusk"}
+        first = self.cc.call(name, ins, self.repo, record=False)
+        self.assertTrue(first["ok"], first)
+        self.assertEqual(self.read("img/p.txt"), variety.pick("harbour at dusk")["sig"])  # no memory: pick(subject)
+        self.assertEqual(len(variety.recent(self.path)), 1)
+        os.remove(os.path.join(self.repo, "img", "p.txt"))
+        second = self.cc.call(name, ins, self.repo, record=False)
+        self.assertTrue(second["ok"], second)
+        self.assertFalse(second["cached"], "the cache key holds the recent picks: one picture twice is not a hit")
+        self.assertNotEqual(self.read("img/p.txt"), variety.pick("harbour at dusk")["sig"])
+        self.assertEqual([r["sig"] for r in variety.recent(self.path)][1], self.read("img/p.txt"))
+
+    def test_the_same_recent_picks_hit_the_cache_and_are_remembered_again(self):
+        name = _stub_card(self.cards_dir, "pic-two", PICTURE_GEN, picture=True)
+        ins = {"out": "img/p.txt", "subject": "harbour at dusk"}
+        self.cc.call(name, ins, self.repo, record=False)
+        want = self.read("img/p.txt")
+        os.remove(os.path.join(self.repo, "img", "p.txt"))
+        os.remove(self.path)  # the same (empty) memory: the same key
+        again = self.cc.call(name, ins, self.repo, record=False)
+        self.assertTrue(again["cached"], again)
+        self.assertEqual(self.read("img/p.txt"), want)
+        self.assertEqual([r["sig"] for r in variety.recent(self.path)], [want])
+
+    def test_a_card_without_the_flag_is_unchanged(self):
+        name = _stub_card(self.cards_dir, "pic-plain", PLAIN_GEN)
+        r = self.cc.call(name, {"out": "img/q.txt", "subject": "x"}, self.repo, record=False)
+        self.assertTrue(r["ok"], r)
+        self.assertEqual(self.read("img/q.txt"), "False")  # the payload has no recent key
+        self.assertFalse(os.path.exists(self.path))
+        self.assertNotIn("pick", r)
+
+    def test_a_card_that_prints_no_pick_still_applies_and_remembers_nothing(self):
+        gen = PICTURE_GEN.replace("print(json.dumps({\"pick\": p}))", "print('done')")
+        name = _stub_card(self.cards_dir, "pic-quiet", gen, picture=True)
+        r = self.cc.call(name, {"out": "img/r.txt", "subject": "x"}, self.repo, record=False)
+        self.assertTrue(r["ok"], r)
+        self.assertFalse(os.path.exists(self.path))
+
+    def test_a_failed_call_remembers_nothing(self):
+        name = _stub_card(self.cards_dir, "pic-bad", PICTURE_GEN + "sys.exit(3)\n", picture=True)
+        r = self.cc.call(name, {"out": "img/s.txt", "subject": "x"}, self.repo, record=False)
+        self.assertFalse(r["ok"], r)
+        self.assertFalse(os.path.exists(self.path))
+
+    def test_a_picture_flag_that_is_not_a_boolean_breaks_the_card(self):
+        _stub_card(self.cards_dir, "pic-odd", PICTURE_GEN, picture="yes")
+        found, broken = self.cc.cards(self.repo)
+        self.assertNotIn("pic-odd", found)
+        self.assertIn("picture", broken["pic-odd"])
+
+
+def run_card(card, inputs, recent=None):
+    """(the pick the card reports, {scheme: svg text}, the check's return code and stderr) for one run of a card's gen.py
+    as the runner makes it: the payload on stdin, cwd a scratch folder, the shared helpers on the path."""
+    payload = {"inputs": dict(inputs, out="pic")}
+    if recent is not None:
+        payload["recent"] = recent
+    env = dict(os.environ, PYTHONPATH=CARDS_LIB)
+    with tempfile.TemporaryDirectory() as work:
+        run = subprocess.run([sys.executable, os.path.join(CARDS, card, "gen.py")], input=json.dumps(payload),
+                             text=True, cwd=work, env=env, capture_output=True, timeout=120)
+        assert run.returncode == 0, run.stderr
+        svgs = {}
+        for scheme in ("dark", "light"):
+            with open(os.path.join(work, f"pic-{scheme}.svg"), encoding="utf-8") as f:
+                svgs[scheme] = f.read()
+        pick = json.loads(run.stdout.strip().splitlines()[-1])["pick"]
+        chk = subprocess.run([sys.executable, os.path.join(CARDS, card, "check.py")],
+                             input=json.dumps({"inputs": payload["inputs"]}), text=True, cwd=work, env=env,
+                             capture_output=True, timeout=120)
+        return pick, svgs, (chk.returncode, chk.stderr)
+
+
+class CardsAvoidRecent(unittest.TestCase):
+    """T-6518: art_main and card_main use the picks the runner passes."""
+
+    def test_art_abstract_engine_draws_another_kind_the_second_time(self):
+        ins = {"title": "Harbour", "subject": "harbour at dusk", "composition": "engine", "seed": 1}
+        first, svgs, _ = run_card("art-abstract", ins)
+        self.assertEqual(first["kind"], variety.pick("harbour at dusk")["kind"])  # no memory: what pick draws
+        second, svgs2, _ = run_card("art-abstract", ins, recent=[first])
+        self.assertNotEqual(second["kind"], first["kind"])
+        self.assertNotEqual(svgs["dark"], svgs2["dark"])
+        T = artkit.theme(second["style"], "dark")
+        body, _ = artkit.engine_body(second["kind"], "harbour at dusk 1", T, density=3)
+        self.assertIn(body, svgs2["dark"])
+        for scheme in svgs2:
+            self.assertEqual(artkit.source_problems(svgs2[scheme].encode()), [], scheme)
+
+    def test_art_abstract_and_landscape_draw_another_style_the_second_time(self):
+        for card, ins in (("art-abstract", {"title": "Orbits", "composition": "orbits"}),
+                          ("art-landscape", {"title": "Hills at dusk", "time": "dusk"})):
+            first, svgs, _ = run_card(card, ins)
+            self.assertEqual(first["style"], "board", card)  # no memory: the card's default
+            second, svgs2, _ = run_card(card, ins, recent=[first])
+            self.assertNotEqual(second["style"], first["style"], card)
+            self.assertNotEqual(svgs["dark"], svgs2["dark"], card)
+            for scheme in svgs2:
+                self.assertEqual(artkit.source_problems(svgs2[scheme].encode()), [], (card, scheme))
+
+    def test_a_style_the_caller_names_is_kept(self):
+        ins = {"title": "Orbits", "composition": "orbits", "style": "blueprint"}
+        first, _, _ = run_card("art-abstract", ins)
+        second, _, _ = run_card("art-abstract", ins, recent=[first])
+        self.assertEqual((first["style"], second["style"]), ("blueprint", "blueprint"))
+
+    def test_panel_cards_draw_another_style_the_second_time_and_pass_their_check(self):
+        for name in ("arch", "funnel", "radar"):
+            ins = {"title": name, "data": json.loads(json.dumps(panelkit.KINDS[name]["sample"]))}
+            first, svgs, chk = run_card(f"panel-{name}", ins)
+            self.assertEqual((first["kind"], first["style"], chk[0]), (name, "board", 0), chk)
+            second, svgs2, chk2 = run_card(f"panel-{name}", ins, recent=[first])
+            self.assertNotEqual(second["style"], first["style"], name)
+            self.assertNotEqual(svgs["dark"], svgs2["dark"], name)
+            self.assertEqual(chk2[0], 0, chk2[1])
+
+    def test_a_recent_that_is_not_picks_does_not_break_a_card(self):
+        junk = [1, "x", None, {"kind": ["a"], "style": 3}, {"kind": "flow"}]
+        pick, _, _ = run_card("art-abstract", {"title": "T", "composition": "engine"}, recent=junk)
+        self.assertEqual(pick["kind"], variety.pick("T")["kind"])
+
+    def test_every_art_and_panel_card_sets_the_picture_flag_and_no_other_does(self):
+        flagged, plain = [], []
+        for d in sorted(os.listdir(CARDS)):
+            path = os.path.join(CARDS, d, "card.json")
+            if not os.path.isfile(path):
+                continue
+            with open(path, encoding="utf-8") as f:
+                (flagged if json.load(f).get("picture") is True else plain).append(d)
+        want = sorted(["art-abstract", "art-landscape"] + [f"panel-{k}" for k in panelkit.KINDS])
+        self.assertEqual(flagged, want)
+        self.assertEqual([p for p in plain if p.startswith(("art-", "panel-"))], [])
+        for k in panelkit.KINDS:  # the generator of the panel card.json files says it too
+            self.assertIs(panelkit.card_json(k)["picture"], True, k)
+
+
+class VarietyDocsNameProducers(unittest.TestCase):
+    def read(self, rel):
+        with open(os.path.join(REPO, rel), encoding="utf-8") as f:
+            return f.read()
+
+    def test_capabilities_names_the_no_repeat_memory_and_what_stays_outside_it(self):
+        text = self.read("docs/capabilities.md")
+        self.assertIn("no-repeat", text.lower())
+        for word in ("art-abstract", "art-landscape", "panel", "model-written", "pages", "decks", "logos"):
+            self.assertIn(word, text, word)
+
+    def test_the_map_names_the_layer_its_entry_points_and_the_producers_left_out(self):
+        text = self.read("docs/map/files-lib-2.md")
+        for word in ("variety", "choose", "art_main", "card_main", "picture", "model-written"):
+            self.assertIn(word, text, word)
 
 
 if __name__ == "__main__":

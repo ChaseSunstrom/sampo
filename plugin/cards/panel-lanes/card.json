@@ -2,6 +2,7 @@
   "name": "panel-lanes",
   "kind": "py",
   "deterministic": true,
+  "picture": true,
   "purpose": "Draw a lanes panel as dark and light SVG in the Board look (or blueprint, paper): pipeline lanes: rails with stations, a cart on each lane at its stage.",
   "examples": [
     "draw a lanes panel",

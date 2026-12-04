@@ -2,6 +2,7 @@
  "name": "panel-sequence",
  "kind": "py",
  "deterministic": true,
+ "picture": true,
  "purpose": "Draw a sequence panel as dark and light SVG in the Board look (or blueprint, paper): swimlanes: actors on lifelines, each message a timed arrow between them, replayed in order over a timeline of when each one ran.",
  "examples": [
   "draw a sequence panel",

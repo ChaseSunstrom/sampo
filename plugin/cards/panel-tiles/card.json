@@ -2,6 +2,7 @@
  "name": "panel-tiles",
  "kind": "py",
  "deterministic": true,
+ "picture": true,
  "purpose": "Draw a tiles panel as dark and light SVG in the Board look (or blueprint, paper): a tile per item coloured by its state (ok, busy, warn, fail, idle), the tiles sized to fill the panel, with a count of each state above.",
  "examples": [
   "draw a tiles panel",

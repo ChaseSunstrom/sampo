@@ -2,6 +2,7 @@
   "name": "panel-cluster",
   "kind": "py",
   "deterministic": true,
+  "picture": true,
   "purpose": "Draw a cluster panel as dark and light SVG in the Board look (or blueprint, paper): a graph of clusters: dot clouds with a label pill each, faint links between them.",
   "examples": [
     "draw a cluster panel",

@@ -2,6 +2,7 @@
  "name": "panel-dtree",
  "kind": "py",
  "deterministic": true,
+ "picture": true,
  "purpose": "Draw a dtree panel as dark and light SVG in the Board look (or blueprint, paper): a decision tree: questions as boxes left to right, each branch as wide as the cases that took it, outcomes with their confidence at the leaves and cases flowing down the paths in proportion.",
  "examples": [
   "draw a dtree panel",

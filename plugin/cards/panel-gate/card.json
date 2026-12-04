@@ -2,6 +2,7 @@
   "name": "panel-gate",
   "kind": "py",
   "deterministic": true,
+  "picture": true,
   "purpose": "Draw a gate panel as dark and light SVG in the Board look (or blueprint, paper): one stream hits a gate and splits: allowed items continue, refused ones are stopped.",
   "examples": [
     "draw a gate panel",

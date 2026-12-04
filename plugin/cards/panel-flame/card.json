@@ -2,6 +2,7 @@
  "name": "panel-flame",
  "kind": "py",
  "deterministic": true,
+ "picture": true,
  "purpose": "Draw a flame panel as dark and light SVG in the Board look (or blueprint, paper): a trace waterfall: each span a bar on a shared clock, nested under its parent and coloured by service, a flame strip of the whole call on top, a playhead replaying it and a failed span marked.",
  "examples": [
   "draw a flame panel",

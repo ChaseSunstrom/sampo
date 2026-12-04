@@ -2,6 +2,7 @@
  "name": "panel-radar",
  "kind": "py",
  "deterministic": true,
+ "picture": true,
  "purpose": "Draw a radar panel as dark and light SVG in the Board look (or blueprint, paper): health checks on a radar: each a blip set out by its latency on log rings in its group's sector, lit as the beam sweeps past, a failure pinging, the readings listed beside the scope.",
  "examples": [
   "draw a radar panel",

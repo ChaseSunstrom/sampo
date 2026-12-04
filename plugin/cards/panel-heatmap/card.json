@@ -2,6 +2,7 @@
  "name": "panel-heatmap",
  "kind": "py",
  "deterministic": true,
+ "picture": true,
  "purpose": "Draw a heatmap panel as dark and light SVG in the Board look (or blueprint, paper): rows by columns, each cell shaded from the panel colour to the accent by its value on 0 to 100 (five shades), the row labels at the left and the column labels on top, values written in the cells that have room.",
  "examples": [
   "draw a heatmap panel",

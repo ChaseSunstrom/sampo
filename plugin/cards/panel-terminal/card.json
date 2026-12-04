@@ -2,6 +2,7 @@
   "name": "panel-terminal",
   "kind": "py",
   "deterministic": true,
+  "picture": true,
   "purpose": "Draw a terminal panel as dark and light SVG in the Board look (or blueprint, paper): a terminal running a command above a status table with state pills.",
   "examples": [
     "draw a terminal panel",

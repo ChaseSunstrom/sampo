@@ -338,8 +338,13 @@ def _load(d):
     if hand is not None and not (isinstance(hand, dict) and set(hand) == {"calls", "tokens"} and all(
             type(hand[k]) is int and 0 <= hand[k] <= HAND_MAX for k in hand)):
         raise ValueError(f"hand: {{calls, tokens}} whole numbers up to {HAND_MAX}, the by-hand path's calls and tokens")
+    picture = spec.get("picture")  # T-6518: a card that draws a picture gets the repo's recent picks and reports its own
+    if picture is not None and not isinstance(picture, bool):
+        raise ValueError("picture: true or false, whether the card draws a picture the no-repeat memory steers")
+    if picture and kind != "py":
+        raise ValueError("picture: only a py card draws one (its gen.py reads recent and prints its pick)")
     lib = _digest(LIB) if os.path.isdir(LIB) else hashlib.sha256()
-    return dict(spec, name=name, kind=kind, dir=d, read=bool(spec.get("read")), render=render,
+    return dict(spec, name=name, kind=kind, dir=d, read=bool(spec.get("read")), render=render, picture=bool(picture),
                 deterministic=bool(spec.get("deterministic")), digest=_digest(d, lib).hexdigest())
 
 
@@ -1420,17 +1425,68 @@ def _model_step(card, inputs, before, root, reply):
     return None, value, info
 
 
-def _run(card, inputs, root, before, inject, inject_facts=None, inject_model=None, hooks=None):
+def _run(card, inputs, root, before, inject, inject_facts=None, inject_model=None, hooks=None, recent=None):
     """The result of the confined run; hooks ({point: scripts}, from _hooks) run at their points, their stdout under the
-    result's 'hooks' (a card with none has no such key)."""
+    result's 'hooks' (a card with none has no such key). recent (a picture card's, T-6518) is the repo's recent picks,
+    handed to gen.py in its payload; the pick it prints as its last stdout line comes back under the result's 'pick'."""
     outs = {}
-    r = _run_in(card, inputs, root, before, inject, inject_facts, inject_model, hooks or {}, outs)
+    r = _run_in(card, inputs, root, before, inject, inject_facts, inject_model, hooks or {}, outs, recent)
     if outs:
         r["hooks"] = dict(r.get("hooks") or {}, **outs)
     return r
 
 
-def _run_in(card, inputs, root, before, inject, inject_facts, inject_model, hooks, outs):
+def _pick_of(out):
+    """The pick a picture card printed as the last line of its stdout ({"pick": {...}}), or None: a line that is not
+    one, or a pick that is not a pick, is no pick (the card still applies; nothing is remembered for it)."""
+    lines = (out or "").strip().splitlines()
+    try:
+        row = json.loads(lines[-1]) if lines else None
+    except ValueError:
+        return None
+    return _pick(row.get("pick")) if isinstance(row, dict) else None
+
+
+def _pick(p):
+    """{kind, style, density} when p is a pick (strings and a whole number), else None."""
+    one = _variety().clean([p])
+    if not one or type(one[0].get("density")) is not int:
+        return None
+    return {k: one[0][k] for k in ("kind", "style", "density")}
+
+
+_VARIETY = []
+
+
+def _variety():
+    """The variety layer's memory module (cards/_lib/varietymem.py), loaded by path: the runner reads and writes a repo's
+    memory itself, outside the card's jail, and the module imports nothing but the standard library."""
+    if not _VARIETY:
+        spec = importlib.util.spec_from_file_location("sampo_varietymem", os.path.join(LIB, "varietymem.py"))
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        _VARIETY.append(mod)
+    return _VARIETY[0]
+
+
+def _recent_picks(root):
+    """The repo's recent picks, oldest first (empty when it has no memory or one that is not safe to read)."""
+    v = _variety()
+    return v.recent(v.memory_path(root))
+
+
+def _remember(root, pick):
+    """Add a picture card's pick to the repo's memory; a memory that cannot be written costs the picture nothing."""
+    pick = _pick(pick)  # a cached row is data too: only a whole pick is written
+    if pick:
+        v = _variety()
+        try:
+            v.remember(v.memory_path(root), pick)
+        except (OSError, ValueError):
+            pass
+
+
+def _run_in(card, inputs, root, before, inject, inject_facts, inject_model, hooks, outs, recent=None):
     scratch = tempfile.mkdtemp(prefix="sampo-card-")
     try:
         orig, work, tmp = (os.path.join(scratch, x) for x in ("orig", "work", "tmp"))
@@ -1499,7 +1555,10 @@ def _run_in(card, inputs, root, before, inject, inject_facts, inject_model, hook
                 return _result(name, "generator_failed",
                                error=f"the {card['argv'][0]} output isn't {card['parser']}: {c.fit(str(e), 200)}")
         else:
-            gen = _spawn(_argv(card, "gen.py"), work, json.dumps({"inputs": inputs, "files": sorted(before)}), reads,
+            payload = {"inputs": inputs, "files": sorted(before)}
+            if recent is not None:
+                payload["recent"] = recent
+            gen = _spawn(_argv(card, "gen.py"), work, json.dumps(payload), reads,
                          [work, tmp, "/dev/null"], scratch, TIMEOUT)
             failed = _failed(name, gen, "generator")
             if failed:
@@ -1555,8 +1614,10 @@ def _run_in(card, inputs, root, before, inject, inject_facts, inject_model, hook
             return failed
         if card["read"]:
             return _result(name, "facts", facts=facts, **info)
+        pick = _pick_of(gen["out"]) if recent is not None and gen else None
+        more = {"pick": pick} if pick else {}
         return _result(name, "applied", changed=changed, created=created, diff=_unified(before, writes),
-                       writes=writes)
+                       writes=writes, **more)
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
 
@@ -1663,10 +1724,12 @@ def _env():
     return [sys.executable, sys.version, spec.origin if spec else None]
 
 
-def _key(card, inputs, before):
-    blob = json.dumps([card["name"], card["digest"], _env(), inputs,
-                       {k: hashlib.sha256(v).hexdigest() for k, v in before.items()}], sort_keys=True, default=str)
-    return hashlib.sha256(blob.encode()).hexdigest()
+def _key(card, inputs, before, recent=None):
+    """The cache key; a picture card's holds the recent picks it was drawn against (T-6518), so one picture twice is no hit."""
+    parts = [card["name"], card["digest"], _env(), inputs, {k: hashlib.sha256(v).hexdigest() for k, v in before.items()}]
+    if recent is not None:
+        parts.append(recent)
+    return hashlib.sha256(json.dumps(parts, sort_keys=True, default=str).encode()).hexdigest()
 
 
 def _cache_get(key):
@@ -2021,8 +2084,9 @@ def _call(name, inputs, root, *, cache=True, inject=None, inject_facts=None, gua
         before = _scope(card, clean, root)
     except (ValueError, OSError) as e:
         return _result(name, "bad_input", error=str(e))
-    key = _key(card, clean, before)
     testing = inject is not None or inject_facts is not None or inject_model is not None
+    recent = _recent_picks(root) if card["picture"] and not testing else None  # T-6518: a card's own test draws no memory
+    key = _key(card, clean, before, recent)
     hooks = _hooks(card)  # T-5946: a hook is a side effect a cached answer would skip: a hooked card is never cached
     hit = _cache_get(key) if cache and not testing and not hooks else None
     if hit:
@@ -2033,13 +2097,17 @@ def _call(name, inputs, root, *, cache=True, inject=None, inject_facts=None, gua
             stale = _guarded(guard, writes) or _apply(root, before, writes)
             if stale:
                 return _result(name, "refused" if stale.startswith(_REFUSED) else "stale", error=stale)
+        if recent is not None:
+            _remember(root, r.get("pick"))  # the picture is in the repo again: the next one avoids it too
         return r
-    r = _run(card, clean, root, before, inject, inject_facts, inject_model, hooks)
+    r = _run(card, clean, root, before, inject, inject_facts, inject_model, hooks, recent)
     writes = r.pop("writes", {})
     if r["ok"] and writes:
         stale = _guarded(guard, writes) or _apply(root, before, writes)
         if stale:
             r = _result(name, "refused" if stale.startswith(_REFUSED) else "stale", error=stale)
+    if r["ok"] and recent is not None:
+        _remember(root, r.get("pick"))  # only a picture that landed is remembered
     files = before
     if hooks and r["status"] == "applied":
         r = _after_apply(card, hooks, clean, before, writes, r)

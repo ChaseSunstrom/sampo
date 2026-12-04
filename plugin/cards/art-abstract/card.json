@@ -2,6 +2,7 @@
   "name": "art-abstract",
   "kind": "py",
   "deterministic": true,
+  "picture": true,
   "purpose": "Draw an abstract picture as dark and light SVG in the design tokens' colours (board, blueprint or paper): orbits, drifting ribbons, a tile grid or a burst, still or looping.",
   "examples": [
     "draw an abstract picture",
