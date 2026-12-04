@@ -2056,8 +2056,18 @@ def _bench_and_injection(runs=5):
     return bench_hooks.run_bench(runs=runs), bench_hooks.injection_sizes()
 
 
-def _fm_commands():
-    """{top-level fm command: {its subcommands}} straight from the parser, so the check can't drift from the code."""
+SELF_DOCS_CHILD_S = 60  # how long another tree's parser may take to list its commands (a cold import is about 2 s)
+
+
+def _fm_commands(plugin=None):
+    """{top-level fm command: {its subcommands}} straight from the parser, so the check can't drift from the code.
+    `plugin` another tree's plugin folder (a lane's, judged at accept): that tree's own parser, read in a child, since a
+    verb the lane adds is on its parser and not on the running trunk's (2026-12-04: five lanes that add a verb and document
+    it were refused, "`fm X` isn't an fm command"). A child that cannot say falls back to this process's parser."""
+    if plugin and os.path.realpath(plugin) != os.path.realpath(PLUGIN):
+        got = _fm_commands_of(plugin)
+        if got is not None:
+            return got
     import argparse
     from sampo import cli
     out = {}
@@ -2066,6 +2076,25 @@ def _fm_commands():
             for name, sp in a.choices.items():
                 out[name] = {n for b in sp._actions if isinstance(b, argparse._SubParsersAction) for n in b.choices}
     return out
+
+
+def _fm_commands_of(plugin):
+    """The command map of the tree whose plugin folder is `plugin`, from its own sampo package in a child (-I: only that
+    tree's lib on the path), or None when the child fails, times out or prints no map."""
+    lib = os.path.join(plugin, "lib")
+    if not os.path.isfile(os.path.join(lib, "sampo", "doctor.py")):
+        return None
+    code = ("import json, sys\nsys.path.insert(0, sys.argv[1])\nfrom sampo import doctor\n"
+            "print(json.dumps({k: sorted(v) for k, v in doctor._fm_commands().items()}))")
+    try:
+        r = subprocess.run([sys.executable, "-I", "-c", code, lib], capture_output=True, text=True,
+                           timeout=SELF_DOCS_CHILD_S, cwd=os.path.dirname(os.path.abspath(plugin)))
+        if r.returncode:
+            return None
+        got = json.loads((r.stdout.strip().splitlines() or ["null"])[-1])
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return None
+    return {k: set(v) for k, v in got.items()} if isinstance(got, dict) else None
 
 
 _FM_MENTION = re.compile(r"(?:^|[\s;|&(])(?:fm|sampo)\s+([a-z][\w-]*)(?:\s+([a-z][\w-]*))?")  # T-2778: both spellings
@@ -2165,7 +2194,7 @@ def check_self_docs(home=None, plugin=PLUGIN):
     """Sampo's own docs vs its code: fm commands named in docs exist, MASTER.md lists every command, skill and
     agent, and README's install flags match install.sh --help."""
     home = home or os.path.dirname(os.path.abspath(plugin))
-    cmds, bad = _fm_commands(), []
+    cmds, bad = _fm_commands(plugin), []  # a lane's docs are judged by the lane's own parser
     master = c.master_text(home) or ""  # T-2915: MASTER.md and its docs/map shards
     docs = [os.path.join(home, f) for f in ("README.md", "MASTER.md")] + c.map_shards(home) + [c.rules_path(plugin)]
     for d, _, files in os.walk(os.path.join(plugin, "skills")):
