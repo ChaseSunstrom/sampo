@@ -155,6 +155,15 @@ class FastMerge(FastBase):
         self.assertEqual(got["merged"], [a], got)
         self.assertIn("test_boom.py stops every run", got["refused"][b], "the refusal says how the run ended")
 
+    def test_a_test_another_runner_takes_is_not_handed_to_this_template(self):
+        """2026-12-04: a JavaScript test in the affected list went to the Python runner, which failed 'no test matches'
+        on trunk and on the merge alike, so nothing landed. The template runs only its own kind of test."""
+        self.grant()
+        a = self.lane(1, "test_a.py", TEST.format("A", "True"))
+        b = self.lane(2, "ui.test.mjs", "export const t = 1;\n")
+        got = self.now(a, b)
+        self.assertEqual(sorted(got["merged"]), sorted([a, b]), got)
+
     def test_the_repo_shape_modules_run_too_so_a_text_sweep_catches_a_lane_no_import_reaches(self):
         """T-10628: --affected follows imports, so a test that reads the tree as text is never picked for a lane that
         adds a plain file; the quick land runs the repo-shape modules on both sides as the train judges them."""

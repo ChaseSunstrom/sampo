@@ -92,6 +92,21 @@ def _run(wt, template, tests):
     return c.run_command(wt, full, c.load_scaled(1200), run_id=c.new_run_id(cmd), origin="probe", priority=True)
 
 
+def _for_template(p, template, tests):
+    """The tests the one affected `template` runs, as cli.affected groups them: its runner's kind (cli._runnable), none an
+    affected_by runner takes, and for a {names} runner only its own folder. 2026-12-04: a JavaScript test in the list made
+    run.py fail 'no test matches foreman-ui.test' on trunk and on the merge alike, so nothing could land; the tests
+    another runner takes are left to the post-merge verify."""
+    from sampo import cli
+    by = c.read_meta(p).get("affected_by") or {}
+    ts = cli._runnable(template, [t for t in tests if not any(t.endswith(e) for e in by)])
+    if "{names}" in template:
+        run = cli._template_runner(p.root, template)
+        home = os.path.dirname(run) + "/" if run and os.path.dirname(run) else ""
+        ts = [t for t in ts if t.startswith(home)]
+    return ts
+
+
 def _tail(out, n=2, width=300):
     """The last `n` non-empty lines of a run's output, on one line: what an unnamed or timed-out red says of itself
     (2026-12-04: 58 lanes were refused as '(a red no line names)' with nothing to say why)."""
@@ -307,7 +322,7 @@ def _judged(p, main, base, live, template, refused):
                 if files is None:
                     raise c.PolicyError("git could not list the files the merge changes: nothing was merged")
                 _cmd, tests, _ = cli.affected(c.Project(p.slug, wt, p.dir, p.lane), since=base, only=files)
-                tests = list(tests or [])
+                tests = _for_template(p, template, list(tests or []))
                 # T-10628: the train judges the repo-shape modules whole, and --affected follows imports, so it never picks
                 # the tests that read source as text (T-10590's ClosureReuse): they run here too, on both sides
                 tests += [t for t in (f"plugin/tests/{m}.py" for m in c.repo_shape_modules()) if t not in tests]
