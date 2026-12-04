@@ -5499,21 +5499,55 @@ def _touches_pipeline_funcs(main, tip, files):
     return False
 
 
+# T-10627: the pipeline files that decide a train's verdict: the gate, the search for a red lane (halving, parallel blame),
+# the green reference and the re-verify. A land started before such a lane merges judges with the old copy of them, so
+# in live mode these lanes train alone in the land's first train and the land restarts on them (T-3973) for the rest.
+JUDGE_PATHS = tuple("plugin/lib/sampo/" + f for f in (
+    "train.py", "lanes.py", "bisecthunk.py", "greenref.py", "selfgate.py", "reverify.py"))
+_JUDGE_TIPS = {}  # tip -> whether its diff touches JUDGE_PATHS (filled with _PIPE_TIPS by one name-only diff)
+
+
+def touches_judge(files):
+    """T-10627: whether any of these repo paths is one of JUDGE_PATHS."""
+    return any(f in JUDGE_PATHS for f in files)
+
+
+def _tip_flags(main, tip):
+    """T-5735, T-10627: whether the lane at `tip` changes a pipeline file or function and whether it changes a judge file,
+    from one name-only diff of the lane from where it left trunk; both caches are filled. None: git could not diff the
+    tip (nothing cached, the next ask tries again)."""
+    r = _git(main, "diff", "--name-only", f"HEAD...{tip}", timeout=30)
+    if r.returncode:
+        return None
+    if len(_PIPE_TIPS) > 4000:
+        _PIPE_TIPS.clear()
+    if len(_JUDGE_TIPS) > 4000:
+        _JUDGE_TIPS.clear()
+    files = r.stdout.split("\n")
+    _PIPE_TIPS[tip] = touches_pipeline(files) or _touches_pipeline_funcs(main, tip, files)
+    _JUDGE_TIPS[tip] = touches_judge(files)
+    return True
+
+
 def pipeline_lane(main, tip):
     """T-5735: whether the lane at `tip` changes a pipeline file or function (its diff from where it left trunk). Cached
     per tip: a land asks again at every sort, readmit and recheck, and an unchanged lane costs no git process. A tip
     git could not diff is no pipeline lane, and not cached (the next ask tries again)."""
     if not tip:
         return False
-    if tip not in _PIPE_TIPS:
-        r = _git(main, "diff", "--name-only", f"HEAD...{tip}", timeout=30)
-        if r.returncode:
-            return False
-        if len(_PIPE_TIPS) > 4000:
-            _PIPE_TIPS.clear()
-        files = r.stdout.split("\n")
-        _PIPE_TIPS[tip] = touches_pipeline(files) or _touches_pipeline_funcs(main, tip, files)
+    if tip not in _PIPE_TIPS and not _tip_flags(main, tip):
+        return False
     return _PIPE_TIPS[tip]
+
+
+def judge_lane(main, tip):
+    """T-10627: whether the lane at `tip` changes the train's own judging code (JUDGE_PATHS). Cached per tip with
+    pipeline_lane's; a tip git could not diff is no judge lane."""
+    if not tip:
+        return False
+    if tip not in _JUDGE_TIPS and not _tip_flags(main, tip):
+        return False
+    return _JUDGE_TIPS[tip]
 
 
 def land_key(b, pipe=False):
@@ -5901,6 +5935,7 @@ def _land_trains(p, main, batch, owed, closer=None):
     by, tested = {}, {}  # T-3994: each lane's brief, and the tip each verdict judged (a park holds only that tip)
     resolving = {}  # T-6102: a conflict park's lane -> the tip it parked at; a new commit after the lane pilot's resolve brings it back
     pipes = set()  # T-5735: the sorted lanes whose diff touches the pipeline (express, whatever their type)
+    judges = set()  # T-10627: of those, the ones that change the train's own judging code (JUDGE_PATHS)
     times, background, asked = [], not os.environ.get("FOREMAN_NO_BACKGROUND") and not c.panicked(), False
     ship_failed = None  # the newest request's failure to start a ship (None once a later one started or joined)
     own_ship = False  # T-6858: a ship this land started (awaited at its end); a join of another land's ship is not
@@ -6131,8 +6166,11 @@ def _land_trains(p, main, batch, owed, closer=None):
             held.discard(b.id)
             by[b.id], tested[b.id] = b, tip(b)
             pipes.discard(b.id)
+            judges.discard(b.id)
             if pipeline_lane(main, tested[b.id]):
                 pipes.add(b.id)
+                if judge_lane(main, tested[b.id]):
+                    judges.add(b.id)
             if refused := _refused_clash(main, "HEAD", tested[b.id] or "HEAD"):  # T-4375, T-5937: a map clash and a .py insertion are the train's to merge
                 files, why = refused
                 parked.append((b.id, f"conflicts with {branch}" + (f": {c.joinmore(files, 8)}" if files else "")
@@ -6329,14 +6367,24 @@ def _land_trains(p, main, batch, owed, closer=None):
         # ordinary lane, so an express stream never starves the queue (24 ordinary lanes waited out an hour of
         # one-to-three-lane express trains, each with its own gate); a red lane is bisected as in any train
         live = live_mode(p)
-        if live:
+        lead = 0  # T-10627: live, the lanes that change the train's own judging code train alone, ahead of every other lane
+        if live and judges:
+            ready.sort(key=lambda t: t not in judges)  # stable: the order the sort gave inside each group is kept
+            lead = next((i for i, t in enumerate(ready) if t not in judges), len(ready))
+        if lead:
+            cut = max(1, min(asked_batch or lead, lead))
+            if said != (trains, tuple(ready[:cut])):  # (said below once a train is announced: a train tried again is not told again)
+                print(f"sampo lane land: {', '.join(ready[:cut])} changes the train's own judging code: "
+                      "it trains alone in this train, and the land restarts on it to judge the other lanes with the new code",
+                      file=sys.stderr, flush=True)
+        elif live:
             cut = max(1, min(asked_batch or len(ready), len(ready)))
         elif ready[0] in alone:  # T-6307: gated, the express lanes ready here train together (one gate run), no ordinary lane in it
             cut = max(1, min(batch, next((i for i, t in enumerate(ready) if t not in alone), len(ready))))
         else:
             cut = batch
         ids, ready = ready[:cut], ready[cut:]
-        if live and asked_batch and asked_batch >= 2 and all(t in alone for t in ids):
+        if live and not lead and asked_batch and asked_batch >= 2 and all(t in alone for t in ids):
             if (o := next((i for i, t in enumerate(ready) if t not in alone), None)) is not None:
                 # the first ordinary lane takes the train's last slot; the express lane it displaces leads the next train
                 ids, ready = ids[:-1] + [ready[o]], ids[-1:] + ready[:o] + ready[o + 1:]

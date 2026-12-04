@@ -667,16 +667,17 @@ class BaseVerdictPerSha(ForemanTestCase):
 
 
 PIPE_FILE = "plugin/lib/sampo/train.py"
+PLAIN_PIPE_FILE = "plugin/lib/sampo/hooksmoke.py"  # T-10627: a pipeline file that is not the train's judging code
 
 
 class PipelineLanesTrainFirst(ExpressBase):
     """T-5735: a lane whose diff touches the pipeline's own files (train.py, lanes.py ...) is express whatever its type
     and trains ahead of the others with no --first, so a fix to the pipeline is in use within the hour."""
 
-    def made_with_pipeline(self, n=4, type_=None):
+    def made_with_pipeline(self, n=4, type_=None, pipe_file=PIPE_FILE):
         """n ordinary lanes, then one that writes a pipeline file (valid python: the live land compiles the tree)."""
         ids = [self.lane(i, f"{i}.txt", when="2026-01-01T00:00:00") for i in range(1, n + 1)]
-        pid = self.lane(n + 1, PIPE_FILE, text="x = 1\n", when="2026-01-01T00:00:00")
+        pid = self.lane(n + 1, pipe_file, text="x = 1\n", when="2026-01-01T00:00:00")
         self.audited(*ids, pid)
         for tid in (*ids, pid):
             self.returned(tid, f"Lane {tid}")
@@ -685,7 +686,7 @@ class PipelineLanesTrainFirst(ExpressBase):
         return ids, pid
 
     def test_pipeline_lane_among_20_feature_lanes_trains_first_when_live(self):
-        ids, pid = self.made_with_pipeline(20)
+        ids, pid = self.made_with_pipeline(20, pipe_file=PLAIN_PIPE_FILE)
         self.fm("lane", "mode", "live")
         r = self.land("--batch", "10")
         # T-5932: it leads the first train (merged first); the ordinary lanes fill that train up to the batch
@@ -695,7 +696,7 @@ class PipelineLanesTrainFirst(ExpressBase):
 
     def test_live_default_batch_takes_one_express_and_twenty_ordinary_lanes_as_one_train(self):
         # T-5932: the live default is uncapped (one train for all): 21 lanes, past TRAIN_BATCH (8)
-        ids, pid = self.made_with_pipeline(20)
+        ids, pid = self.made_with_pipeline(20, pipe_file=PLAIN_PIPE_FILE)
         self.fm("lane", "mode", "live")
         r = self.land()
         self.assertEqual(self.trains(r), [", ".join([pid] + ids)], r.stderr)
@@ -732,13 +733,86 @@ class PipelineLanesTrainFirst(ExpressBase):
         self.assertEqual(self.trains(r), [pid, ", ".join(ids)], r.stderr)
 
     def test_pipeline_lanes_live_lead_one_train_with_the_ordinary_lanes_up_to_the_batch(self):
-        ids, pid = self.made_with_pipeline(3)
+        ids, pid = self.made_with_pipeline(3, pipe_file=PLAIN_PIPE_FILE)
+        second = self.lane(9, "plugin/lib/sampo/release.py", text="y = 2\n", when="2026-01-01T00:00:00")
+        self.audited(second)
+        self.returned(second, "Lane release")
+        self.fm("lane", "mode", "live")
+        r = self.land("--batch", "5")
+        self.assertEqual(self.trains(r), [", ".join([pid, second] + ids)], r.stderr)
+
+    def test_judge_lane_trains_alone_first_when_live(self):
+        # T-10627: a lane that changes the train's own judging code (train.py ...) trains alone in train 1: the land then
+        # restarts on it and judges the ordinary lanes with the new code (here no restart: the real code is unchanged)
+        ids, pid = self.made_with_pipeline(5)
+        other = self.lane(9, "plugin/lib/sampo/release.py", text="y = 2\n", when="2026-01-01T00:00:00")  # pipeline, not a judge
+        self.audited(other)
+        self.returned(other, "Lane release")
+        self.fm("lane", "mode", "live")
+        r = self.land()
+        self.assertEqual(self.trains(r), [pid, ", ".join([other] + ids)], r.stderr)
+        self.assertEqual([self.brief(t).status for t in (*ids, other, pid)], ["done"] * 7, r.stdout + r.stderr)
+        self.assertIn(f"{pid} changes the train's own judging code", r.stderr)
+
+    def judges_and_ordinary(self, n=3):
+        ids, pid = self.made_with_pipeline(n)
         second = self.lane(9, "plugin/lib/sampo/lanes.py", text="y = 2\n", when="2026-01-01T00:00:00")
         self.audited(second)
         self.returned(second, "Lane lanes")
         self.fm("lane", "mode", "live")
-        r = self.land("--batch", "5")
-        self.assertEqual(self.trains(r), [", ".join([pid, second] + ids)], r.stderr)
+        return ids, pid, second
+
+    def test_judge_lanes_train_together_ahead_of_the_ordinary_lanes_when_live(self):
+        ids, pid, second = self.judges_and_ordinary()
+        r = self.land("--batch", "9")
+        self.assertEqual(self.trains(r), [", ".join([pid, second]), ", ".join(ids)], r.stderr)
+
+    def test_a_batch_of_one_trains_each_judge_lane_before_the_ordinary_lanes(self):
+        ids, pid, second = self.judges_and_ordinary()
+        r = self.land("--batch", "1")
+        self.assertEqual(self.trains(r)[:3], [pid, second, ids[0]], r.stderr)
+
+    def test_judge_lane_train_is_followed_by_the_restart(self):
+        from sampo import core as c
+        ids, pid = self.made_with_pipeline(3)
+        self.fm("lane", "mode", "live")
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(self.repo)
+        p = c.find_project(self.repo)
+        with mock.patch.object(train.CodeWatch, "changed", lambda self: True), mock.patch.object(sys, "stderr", io.StringIO()):
+            got = train.land(p, self.repo)  # the live default batch: one train for all, unless the judge lane leads alone
+        self.assertTrue(got["restart"])
+        self.assertEqual((got["trains"], got["landed"]), (1, [pid]), "the judge lane merged alone, the rest left for the new code")
+        self.assertTrue(all(self.brief(t).status != "done" for t in ids), "no ordinary lane was judged by the old code")
+
+    def test_judge_lane_is_the_files_that_decide_a_train_and_no_others(self):
+        for f in ("train.py", "lanes.py", "bisecthunk.py", "greenref.py", "selfgate.py", "reverify.py"):
+            self.assertTrue(train.touches_judge(["README.md", "plugin/lib/sampo/" + f]), f)
+        for f in ("README.md", "plugin/lib/sampo/cli.py", "plugin/lib/sampo/hooks.py", "plugin/hooks/hooks.json",
+                  "plugin/lib/sampo/release.py", "plugin/tests/test_train.py", "plugin/tests/run.py"):
+            self.assertFalse(train.touches_judge([f]), f)
+        self.assertFalse(train.touches_judge([]))
+
+    def test_judge_lane_is_judged_once_per_tip(self):
+        tid = self.lane(1, PIPE_FILE, text="x = 1\n")
+        tid2 = self.lane(2, PLAIN_PIPE_FILE, text="x = 1\n")
+        tips = [self.git("rev-parse", f"foreman/lane{n}") for n in (1, 2)]
+        train._JUDGE_TIPS.clear()
+        real, calls = train._git, []
+        with mock.patch.object(train, "_git", lambda cwd, *a, **kw: calls.append(a) or real(cwd, *a, **kw)):
+            self.assertEqual([train.judge_lane(self.repo, t) for t in tips], [True, False])
+            self.assertEqual([train.judge_lane(self.repo, t) for t in tips], [True, False])
+        self.assertEqual(len(calls), 2, "the second ask for each tip ran no git process")
+        self.assertFalse(train.judge_lane(self.repo, ""), "no tip, no judge lane")
+        self.assertTrue(tid and tid2)
+
+    def test_judge_paths_are_pipeline_files_that_exist(self):
+        root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(train.__file__)))))
+        self.assertEqual(sorted(os.path.basename(f) for f in train.JUDGE_PATHS),
+                         ["bisecthunk.py", "greenref.py", "lanes.py", "reverify.py", "selfgate.py", "train.py"])
+        for f in train.JUDGE_PATHS:
+            self.assertTrue(os.path.exists(os.path.join(root, f)), f"{f} is named in JUDGE_PATHS and is not there")
+            self.assertIn(f, train.PIPELINE_PATHS, f"{f} judges a train: it is a pipeline file too")
 
     def test_pipeline_files_cover_the_train_ship_gates_hooks_and_test_runner_and_no_others(self):
         for f in (PIPE_FILE, "plugin/lib/sampo/lanes.py", "plugin/bin/sampo", "plugin/lib/sampo/release.py",
