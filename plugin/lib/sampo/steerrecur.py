@@ -4,7 +4,8 @@ MIN_ROWS times in WINDOW_D days captures one FIX: why did the mechanism that sho
 mechanism is data (plugin/data/steer-mechanisms.json: root to a one-line name and the ledger event kinds it writes), its
 last FIRINGS are read from the ledger (core.ledger_events), and the fix is to that mechanism, never a new one beside it.
 No model is called: models advise, and this is evidence from rows and the ledger. One task per group per ISO week
-(eco.capture_once with a key); while one is open for a group, the next week files no second. The steer meter's tick
+(eco.capture_once with a key); while one is open for a group, the next week files no second. Steers the concerns pass already acted on (a repeat event's
+since) count as caught, not missed (T-10351). The steer meter's tick
 runs it beside the concerns pass (steermeter.cmd_steers); a failure is logged and never stops the meter."""
 import json
 import os
@@ -118,6 +119,14 @@ def _filed_at(p, group):
                 if line.search(b.section("Raw request"))), default="")
 
 
+def _acted_at(p, concern):
+    """T-10351: the newest `since` of the concerns repeat pass's repeat events for this concern (the time of the steer it
+    acted on), else ''. Steers at or before it were caught by the pass, so they are no miss of it."""
+    from sampo import concerns as cn
+    return max((str(e.get("since") or "") for e in cn._events(p) if e["event"] == "repeat" and e["concern"] == concern),
+               default="")
+
+
 def _open_for(p, group):
     """The open brief that already carries this group's recurrence line (any week), else None."""
     line = re.compile(r"(?m)^(?:> ?)?" + re.escape(f"{KEY} {group} "))
@@ -126,7 +135,8 @@ def _open_for(p, group):
 
 def tick(p):
     """File one FIX per recurring group not yet filed this ISO week and not open: [{"group", "kind", "task", "new"}] for
-    every recurring group (new False: this week's, or an open one of an earlier week, already stood for it)."""
+    every recurring group (new False: this week's, or an open one of an earlier week, already stood for it). A concern's
+    steers at or before the concerns pass's last act on it count as caught by the pass, not missed (T-10351)."""
     from sampo import eco
     now = c.clock()
     specs = mechanisms()
@@ -141,6 +151,8 @@ def tick(p):
             out.append({"group": g["group"], "kind": g["kind"], "task": held.id, "new": False})
             continue
         done = _filed_at(p, g["group"])  # a recurrence is MIN_ROWS new steers after the last filing, not the same ones again
+        if g["kind"] == "concern":  # T-10351: ... or after the pass last acted: steers it consumed were caught, not missed
+            done = max(done, _acted_at(p, g["group"]))
         g = dict(g, rows=[r for r in g["rows"] if r["at"] > done])
         if len(g["rows"]) < MIN_ROWS:
             continue

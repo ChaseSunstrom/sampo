@@ -205,6 +205,61 @@ class Concern(Recur):
         self.assertEqual(sorted(x["group"] for x in sr.tick(self.p)), sorted([kid, "R7"]))
 
 
+class ActedOn(Recur):
+    """T-10351: steers the concerns repeat pass already acted on (a repeat event's since) are not a miss of the pass."""
+
+    def said(self, n=3, first_days=3.0, text="the page must work"):
+        """n steers of one concern, oldest first; returns (the concern id, the rows)."""
+        rows = [self.book("R1", days=first_days, concern=text)]
+        kid = cn.concern_id(rows[0]["session"], rows[0]["uuid"])
+        rows += [self.book("R2", days=first_days - i * 0.5, concern=text, repeat_of=kid) for i in range(1, n)]
+        return kid, rows
+
+    def acted(self, kid, since):
+        cn._write(self.p, {"event": "repeat", "concern": kid, "task": "T-9999", "action": "captured", "trigger": "said",
+                           "since": since, "ts": c.now()})
+
+    def test_three_steers_the_pass_already_acted_on_file_no_task(self):
+        kid, rows = self.said()
+        self.acted(kid, rows[-1]["at"])
+        self.assertEqual(sr.tick(self.p), [])
+        self.assertEqual(self.tasks(), [])
+
+    def test_three_newer_steers_after_the_act_still_file_one(self):
+        kid, rows = self.said(first_days=5)
+        self.acted(kid, rows[-1]["at"])
+        for i, root in enumerate(("R3", "R4", "R5")):  # three roots: only the concern recurs
+            self.book(root, days=1 - i * 0.1, concern="the page must work", repeat_of=kid)
+        got = sr.tick(self.p)
+        self.assertEqual([(x["group"], x["new"]) for x in got], [(kid, True)])
+        (b,) = self.tasks()
+        self.assertIn("3 avoidable steers", b.section("Raw request"))  # the three new ones, not the six
+        self.assertNotIn(rows[0]["at"], b.section("Raw request"))
+
+    def test_two_newer_steers_after_the_act_are_not_three(self):
+        kid, rows = self.said(first_days=5)
+        self.acted(kid, rows[-1]["at"])
+        for i in range(2):
+            self.book("R3", days=1 - i * 0.1, concern="the page must work", repeat_of=kid)
+        self.assertEqual(sr.tick(self.p), [])
+
+    def test_a_repeat_event_of_another_concern_hides_nothing(self):
+        kid, rows = self.said()
+        self.acted("K-OTHER1", rows[-1]["at"])
+        self.assertEqual([x["group"] for x in sr.tick(self.p)], [kid])
+
+    def test_no_repeat_event_files_as_before(self):
+        kid, _ = self.said()
+        self.assertEqual([(x["group"], x["new"]) for x in sr.tick(self.p)], [(kid, True)])
+
+    def test_the_acts_of_a_concern_do_not_hide_a_root_that_recurs(self):
+        kid, rows = self.said()
+        self.acted(kid, rows[-1]["at"])
+        for d in (1, 2, 3):
+            self.book("R7", days=d)
+        self.assertEqual([x["group"] for x in sr.tick(self.p)], ["R7"])
+
+
 class Safe(Recur):
     def test_a_failure_is_logged_and_returns_nothing(self):
         with mock.patch.object(sr, "tick", side_effect=RuntimeError("boom")):
