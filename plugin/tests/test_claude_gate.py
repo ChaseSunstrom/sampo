@@ -28,8 +28,8 @@ UNGATED = {
     ("lanepilot.py", "fix_argv"): "the pilot's fix session, a code fix in the user's lane, not a benchmark, eval or comparison",
     ("lanepilot.py", "judge_declines"): "the pilot's judge of a declined fix round, a read-only code review in the lane (T-6570)",
     ("lanes.py", "_headless_spawn"): "the recovery's headless builder in its own lane: a code change the user asked for, not a benchmark, eval or comparison (T-6387)",
-    ("ideas.py", "child_cmd"):"fm relate's brainstorm child: it writes ideas, it is not a benchmark or eval; exam "
-                               "authoring through it is noted for a follow-up (T-5584)",
+    ("ideas.py", "child_cmd"): "fm relate's brainstorm child: it writes ideas, it is not a benchmark or eval; exam "
+                               "authoring through it has gated callers: louhi.gen and louhi._authored (T-5737)",
 }
 # T-6589: kalevala's session_argv gates through _claude_on, which is open_here() or claude_on(p): the helper is a gate too
 GATED_CALLS = ("claude_gate(", "gate_here(", "open_here(", "_claude_on(")
@@ -1945,3 +1945,250 @@ class UserDeclaredWorker(ForemanTestCase):
         with open(os.path.join(p.dir, "meta.json"), "w", encoding="utf-8") as f:
             f.write("[1, 2]")  # valid JSON, not a meta
         self.assertFalse(models.claude_on(p))
+
+
+# T-5737: the bench family's own spend calls. A function that calls models.resolve, .chat( or ideas.run_child (or builds
+# a claude -p argv) must call the gate in the same function (or an enclosing one), or sit here with the reason it is no
+# benchmark, eval or comparison spend. A stale entry (the site is gone, or now gated) fails the scan, so the list
+# cannot grow silently or outlive its code.
+FAMILY = ("bench*.py", "louhi*.py", "smith*.py", "kalevala*.py", "night.py", "long.py", "steer*.py", "mint.py")
+SPEND_ATTRS = ("chat", "run_child", "run_children")  # a call of one of these on any receiver
+_AUTHOR = "a child author: every caller passes louhi._authored (and louhi.gen before it), which gate (test_louhi_entries_gate_themselves)"
+_SMITH_RUN = "fm code, the user's own run on the profile they name; a bench or exam arm gates its profile at its own entry"
+RESOLVE_ALLOWED = {
+    ("louhi.py", "_author"): _AUTHOR,
+    ("louhi.py", "_author_shaped"): _AUTHOR,
+    ("louhi.py", "_author_key"): _AUTHOR,
+    ("louhi.py", "_local_judge"): "resolves a profile only to ask profile_local; no model is called",
+    ("louhi.py", "_run_agent"): "only validates the local arm's --model and --planner; louhi.run_agent claude_gates "
+                                "models.resolve(model) before it",
+    ("louhi.py", "_smith_arm"): "a local-model fm code arm in a throwaway copy; louhi.run_agent gates the profile before it",
+    ("bench.py", "seed_review"): "cmd gates every CLAUDE_VERBS verb, seed-review included, before it (profile None: a Claude session)",
+    ("steer.py", "_child"): "exam steer run gates in steer.cmd; expand and live are the user's own steering of a task's words, "
+                            "not an eval",
+    ("smith.py", "_models"): "fm code models: lists profiles and the default, no model call",
+    ("smith.py", "_runners"): "fm code runners --probe: the user's own literacy probe of a profile they name",
+    ("smith.py", "choose_profile"): _SMITH_RUN,
+    ("smith.py", "named_planner"): _SMITH_RUN,
+    ("smith.py", "cmd_code"): _SMITH_RUN,
+    ("smith.py", "pick_runner"): "fm code's default-runner check: resolve(None) asks whether a model is set up, no model call",
+}
+
+
+def family_files():
+    out = set()
+    for pat in FAMILY:
+        out.update(glob.glob(os.path.join(LIB, pat)))
+    return sorted(out)
+
+
+def model_aliases(tree):
+    """The names a file binds sampo.models to (`from sampo import models as m`, `import sampo.models as m`), anywhere."""
+    names = set()
+    for n in ast.walk(tree):
+        if isinstance(n, ast.ImportFrom) and n.module == "sampo":
+            names.update(a.asname or a.name for a in n.names if a.name == "models")
+        elif isinstance(n, ast.Import):
+            names.update(a.asname for a in n.names if a.name == "sampo.models" and a.asname)
+    return names
+
+
+_SITES = {}
+
+
+def spend_sites():
+    """{(file, innermost function): (first line, gated)} for every spend call in the family: models.resolve (any alias),
+    .chat(, run_child(ren) and a claude -p argv literal. gated: the call sits in a function (or inside one) whose source
+    holds a gate call. Parsed once per folder: the family is some 100k lines."""
+    if LIB not in _SITES:
+        _SITES[LIB] = _scan_sites()
+    return _SITES[LIB]
+
+
+def _scan_sites():
+    found = {}
+    for path in family_files():
+        with open(path, encoding="utf-8") as f:
+            text = f.read()
+        tree = ast.parse(text)
+        lines = text.splitlines()
+        aliases = model_aliases(tree)
+        fname = os.path.basename(path)
+
+        def visit(node, chain):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                chain = chain + [node]
+            hit = False
+            if isinstance(node, ast.Call):
+                fn = node.func
+                if isinstance(fn, ast.Attribute):
+                    hit = fn.attr in SPEND_ATTRS or (fn.attr == "resolve" and isinstance(fn.value, ast.Name)
+                                                     and fn.value.id in aliases)
+                elif isinstance(fn, ast.Name):
+                    hit = fn.id in ("run_child", "run_children")
+            elif claude_p_argv(node):
+                hit = True
+            if hit:
+                name = chain[-1].name if chain else "<module>"
+                src = "\n".join(lines[chain[0].lineno - 1:chain[0].end_lineno]) if chain else ""  # the outermost function holds the rest
+                gated = any(call in src for call in GATED_CALLS)
+                old = found.get((fname, name))
+                found[(fname, name)] = (min(node.lineno, old[0]) if old else node.lineno, gated and (not old or old[1]))
+            for ch in ast.iter_child_nodes(node):
+                visit(ch, chain)
+        visit(tree, [])
+    return found
+
+
+class ScanResolve(ForemanTestCase):
+    def test_scan_resolve_sees_the_known_sites(self):
+        sites = spend_sites()
+        for key in (("louhi.py", "_author"), ("louhi.py", "_author_shaped"), ("louhi.py", "_author_key"),
+                    ("steer.py", "_child"), ("benchtb.py", "run_bench"), ("louhi.py", "run_agent")):
+            self.assertIn(key, sites, f"the scan must see {key}")
+
+    def test_scan_resolve_every_spend_call_is_gated_or_allowed(self):
+        sites = spend_sites()
+        bad = sorted(k for k, (_, gated) in sites.items() if not gated and k not in RESOLVE_ALLOWED and k not in UNGATED)
+        self.assertEqual(bad, [], "these bench-family functions call a model with no claude_gate in them: gate them, or "
+                                  "list them in RESOLVE_ALLOWED with the reason they spend nothing the user must allow:\n"
+                         + "\n".join(f"  {k} (line {sites[k][0]})" for k in bad))
+
+    def test_scan_resolve_allowlist_has_no_stale_entry(self):
+        sites = spend_sites()
+        for key, why in RESOLVE_ALLOWED.items():
+            self.assertTrue(why.strip(), f"{key} needs a reason")
+            self.assertIn(key, sites, f"{key} is allowed but no longer calls a model: drop it")
+            self.assertFalse(sites[key][1], f"{key} is allowed but is gated now: drop it")
+        print("RESOLVE_ALLOWED:", json.dumps({f"{k[0]}:{k[1]}": v for k, v in sorted(RESOLVE_ALLOWED.items())}, indent=1))
+
+    def test_louhi_entries_gate_themselves(self):
+        """The allowlist trusts these three: the child authors' callers and the bench's profile loop must call the gate."""
+        with open(os.path.join(LIB, "louhi.py"), encoding="utf-8") as f:
+            text = f.read()
+        lines = text.splitlines()
+        funcs = {n.name: "\n".join(lines[n.lineno - 1:n.end_lineno]) for n in ast.walk(ast.parse(text))
+                 if isinstance(n, ast.FunctionDef)}
+        for name in ("gen", "_authored", "bench_models"):
+            self.assertIn(name, funcs)
+            self.assertIn("claude_gate(", funcs[name], f"louhi.{name} must call claude_gate itself")
+        self.assertIn("gated callers", UNGATED[("ideas.py", "child_cmd")])
+
+    def test_scan_resolve_finds_an_ungated_resolve_in_a_scratch_module(self):
+        """The scan's own check: a function that resolves a model with no gate is found, and a gated one is not."""
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            with open(os.path.join(d, "bench_x.py"), "w", encoding="utf-8") as f:
+                f.write("from sampo import models as mm\n\ndef bad(x):\n    return mm.resolve(x)\n\n"
+                        "def good(p, x):\n    mm.claude_gate(p, 'x')\n    return mm.resolve(x)\n\n"
+                        "def nested(p):\n    mm.claude_gate(p, 'x')\n    def inner():\n        return ideas.run_child(1)\n"
+                        "    return inner\n")
+            with mock.patch(f"{__name__}.LIB", d):
+                sites = spend_sites()
+        self.assertEqual({k: v[1] for k, v in sites.items()},
+                         {("bench_x.py", "bad"): False, ("bench_x.py", "good"): True, ("bench_x.py", "inner"): True})
+
+
+class LouhiClaudeGate(ForemanTestCase):
+    """T-5737: exam gen's child authors and exam models run's Claude profiles are refused before any setup (a lock, a run
+    folder, a run id, a probe) while claude_bench is off, and get past the gate with it on."""
+    CLAUDE = {"name": "claude-x", "kind": "anthropic", "base_url": "https://api.anthropic.com/v1", "model": "claude-x"}
+
+    def setUp(self):
+        super().setUp()
+        self.fm("init")
+        self.p = c.find_project(self.repo)
+
+    def scenario(self):
+        from sampo import louhi
+        s = louhi.draw(0, ["bug"], ["python"], 1)[0]
+        s["author"] = "child"
+        return s
+
+    def test_louhi_gen_child_refuses_before_setup(self):
+        from sampo import louhi
+        with mock.patch("sampo.ideas.run_child") as rc, mock.patch.object(c, "lock") as lock:
+            with self.assertRaises(cli.UsageError) as ctx:
+                louhi.gen(self.p, 0, 1, ["python"], ["bug"], "all", "child", "sonnet")
+        self.assertIn(GATE, str(ctx.exception))
+        rc.assert_not_called()
+        lock.assert_not_called()
+        self.assertFalse(os.path.exists(louhi.root(self.p)), "no exam folder or run id was made")
+
+    def test_louhi_gen_child_refuses_from_the_command_line(self):
+        p = self.fm("exam", "gen", "--author", "child", "--per-kind", "1", "--kind", "bug", "--lang", "python", check=False)
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn(GATE, p.stdout + p.stderr)
+        self.assertFalse(os.path.exists(os.path.join(self.p.dir, "exam")))
+
+    def test_louhi_gen_child_with_the_switch_on_reaches_the_child(self):
+        from sampo import louhi
+        self.fm("claude-bench", "on")
+        with mock.patch("sampo.ideas.run_child", side_effect=ValueError("no claude here")) as rc:
+            meta = louhi.gen(self.p, 0, 1, ["python"], ["bug"], "all", "child", "sonnet")
+        self.assertTrue(rc.called, "the switch on lets the author child start")
+        self.assertEqual(meta["author"], "child")
+        self.assertTrue(meta["dropped"] and not meta["scenarios"], "the fake child said nothing: every scenario dropped")
+
+    def test_louhi_gen_self_author_is_never_gated(self):
+        from sampo import louhi
+        with mock.patch("sampo.ideas.run_child") as rc:
+            meta = louhi.gen(self.p, 0, 1, ["python"], ["bug"], "all", "self", "sonnet")
+        rc.assert_not_called()
+        self.assertTrue(meta["scenarios"])
+
+    def test_louhi_gen_child_with_no_child_kind_drawn_is_never_gated(self):
+        from sampo import louhi
+        plain = [k for k in louhi.KINDS if k not in louhi.CHILD_KINDS]
+        self.assertTrue(plain)
+        with mock.patch("sampo.ideas.run_child") as rc:
+            louhi.gen(self.p, 0, 1, ["python"], plain[:1], "all", "child", "sonnet")  # every drawn scenario is self-authored
+        rc.assert_not_called()
+
+    def test_louhi_authored_backstop_gates_and_is_not_swallowed(self):
+        """_authored is the one function every child author passes through: it refuses on its own, and the refusal is not
+        read as a dropped scenario (it escapes the ValueError/OSError catch)."""
+        from sampo import louhi
+        with mock.patch("sampo.ideas.run_child") as rc:
+            with self.assertRaises(cli.UsageError):
+                louhi._authored(self.p, "s0-001", self.scenario(), "sonnet")
+        rc.assert_not_called()
+
+    def test_louhi_models_run_claude_profile_gated(self):
+        from sampo import louhi
+        for kw in ({"decision": [self.CLAUDE], "embedders": []}, {"decision": [], "embedders": [self.CLAUDE]},
+                   {"decision": [], "embedders": [], "generators": [self.CLAUDE]}):
+            with mock.patch.object(louhi, "_bench_data", side_effect=AssertionError("set up")) as data, \
+                    mock.patch.object(louhi, "_serving", side_effect=AssertionError("probed")):
+                with self.assertRaises(cli.UsageError, msg=str(kw)) as ctx:
+                    louhi.bench_models(self.p, **kw)
+            self.assertIn(GATE, str(ctx.exception))
+            data.assert_not_called()
+        self.assertFalse(os.path.exists(c.bench_path(self.p)), "no bench file was made")
+
+    def test_louhi_models_run_claude_profile_with_the_switch_on_gets_past_the_gate(self):
+        from sampo import louhi
+        self.fm("claude-bench", "on")
+        with mock.patch.object(louhi, "_bench_data", side_effect=RuntimeError("past the gate")):
+            with self.assertRaises(RuntimeError):
+                louhi.bench_models(self.p, decision=[self.CLAUDE], embedders=[])
+
+    def test_louhi_models_run_local_profile_is_never_gated(self):
+        from sampo import louhi
+        local = {"name": "mine", "kind": "openai", "base_url": "http://127.0.0.1:9/v1", "model": "x"}
+        with mock.patch.object(louhi, "_bench_data", side_effect=RuntimeError("past the gate")):
+            with self.assertRaises(RuntimeError):
+                louhi.bench_models(self.p, decision=[local], embedders=[])
+
+    def test_louhi_night_bench_skips_a_claude_profile_it_owns_and_never_raises(self):
+        """The night (local_only) asks loopback or own=True profiles: an own=True Claude one is a skipped row, not a call
+        and not a refusal that stops the night."""
+        from sampo import louhi
+        own = {**self.CLAUDE, "own": True}
+        with mock.patch.object(louhi, "_bench_data", return_value={u: ([], 0, []) for u in louhi.BENCH_USES} | {
+                "ids": {u: [] for u in louhi.BENCH_USES}, "title-to-brief": ([], 0)}), \
+                mock.patch.object(louhi, "_serving", return_value={}), \
+                mock.patch.object(louhi, "noise_ceiling", return_value=None), \
+                mock.patch.object(louhi, "_bench_retrieval", return_value=[]):
+            res = louhi.bench_models(self.p, decision=[own], embedders=[], local_only=True)
+        self.assertIn("claude-x", [r.get("backend") for r in res["rows"] if r["arm"] == "skipped"])

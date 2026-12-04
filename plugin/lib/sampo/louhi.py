@@ -1261,15 +1261,16 @@ def _trained_on(p, prof):
 
 def _bench_allowed(prof, local_only):
     """T-5376: whether a bench may ask `prof` (task text, and its key, go there): always, unless `local_only` (the night
-    rerun, nobody watching), which asks a loopback profile or one the user owns (own=True), never another host."""
+    rerun, nobody watching), which asks a loopback profile or one the user owns (own=True), never another host.
+    T-5737: and never a Claude one, owned or not: the night spends no Claude, so it never reaches the gate with one."""
     from sampo import models
-    return not local_only or bool(prof.get("own")) or models.profile_local(prof)
+    return not local_only or (not models.is_claude(prof) and (bool(prof.get("own")) or models.profile_local(prof)))
 
 
 def _bench_split(profs, local_only):
     """(profiles a bench may ask, one skipped row's worth of {name, why} per profile it may not)."""
     keep = [x for x in profs if _bench_allowed(x, local_only)]
-    return keep, [{"name": x.get("name"), "why": "not a loopback or own endpoint: the night bench sends no task text there"}
+    return keep, [{"name": x.get("name"), "why": "not a loopback or own endpoint, or a Claude one: the night bench sends no task text there"}
                   for x in profs if x not in keep]
 
 
@@ -1295,6 +1296,8 @@ def bench_models(p, decision=None, embedders=None, cap=BENCH_CAP, serving=None, 
     decision, no_d = _bench_split(decision, local_only)  # before _serving: nothing is probed on a host the bench won't ask
     embedders, no_e = _bench_split(embedders, local_only)
     generators, no_g = _bench_split(list(generators), local_only)
+    for x in decision + embedders + generators:  # T-5737: a Claude profile is refused before any probe, data read or bench row
+        models.claude_gate(p, "exam models run", profile=x)
     jobs = [("decision", x) for x in decision] + [("embedding", x) for x in embedders]
     data, run, rows = _bench_data(p, cap, frozen_ids(p)), time.strftime("m%Y%m%d-%H%M%S") + f"{time.time_ns() // 1_000_000 % 1000:03d}", []
     stamp = {"run": run, "at": c.now(), "gen": current_gen(p)}
@@ -2904,7 +2907,10 @@ def child(s, model):
 
 def _authored(p, run, s, model):
     """Render one scenario by a child author: (scenario, None) when fm exam check passes it, else (None, why) and its
-    folder is gone. ponytail: one child per scenario, no retry; a dropped one shrinks the run and says so."""
+    folder is gone. ponytail: one child per scenario, no retry; a dropped one shrinks the run and says so.
+    T-5737: the one function every child author passes through gates itself (outside the try: a refusal is no dropped scenario)."""
+    from sampo import models
+    models.claude_gate(p, "exam gen --author child")
     base = os.path.join(root(p), run, s["id"])
     try:
         made = render(base, s, child(s, model))
@@ -2928,6 +2934,9 @@ def gen(p, seed=0, per_kind=9, langs=LANGS, kinds=KINDS, split="all", author="se
     picked = [s for s in draw(seed, kinds, langs, per_kind) if split == "all" or s["split"] == split]
     for s in picked:
         s["author"] = "child" if author == "child" and s["kind"] in CHILD_KINDS else "self"
+    if any(s["author"] == "child" for s in picked):  # T-5737: a child author is a claude -p call: refused before the lock, the run id and the folder
+        from sampo import models
+        models.claude_gate(p, "exam gen --author child")
     with c.lock(p.dir):  # the run id is claimed under the lock: two gens never share one
         n = max([int(RUN_ID.fullmatch(r).group(1)) for r in runs(p)] or [0]) + 1
         run = f"s{seed}-{n:03d}"
