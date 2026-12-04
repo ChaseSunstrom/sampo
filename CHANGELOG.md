@@ -10,6 +10,7 @@
 - **Moons at scale.** `sampo moons grow` fills a grid of 10,000 candidate moons, and a cheap-first funnel (dedupe, kill test, tier, novelty) and families cut them down to the few worth a moon page.
 
 ### Everything else
+- Builder worktrees under the main checkout take a git merge and stay hidden from git status; a lane resume refuses before it stops the builder when a gate would refuse it (T-6653).
 - Fix rounds no longer commit the sync mirror (.sampo/): a lane that carries mirror files is held by name, and the pilot restores them to the merge base; the guard is unchanged (T-8559).
 - Focus drops are logged in the ledger whichever writer moved them; merge trains re-probe a red-alone lane stacked on the green ones ahead; a cached finished-lane answer is dropped when its tip moved; a changes_asked lane is held at a reviewed tip; a security-sensitive close asks the adversary lens once (T-6659).
 - Sampo's own caches under __pycache__ (regex-*.marshal and <name>.<tag>.json) count as rebuildable, not work, so a lane holding only them gets its headless resolver and recovery again; a notes file beside them still keeps the lane (T-8710).

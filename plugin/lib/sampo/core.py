@@ -8699,7 +8699,7 @@ def plan_draft_line(p, entry):
     return f"fill every {TODO_MARK} …> in the file, then: sampo task plan --file {path}"
 
 
-SCRATCH_EXCLUDES = ("/.fm-scratch/", "/ANDON.md")
+SCRATCH_EXCLUDES = ("/.fm-scratch/", "/ANDON.md", "/.claude/worktrees/")  # T-3702: Claude's builder worktrees, never untracked here
 
 
 def _keep_scratch_out_of_git(root):

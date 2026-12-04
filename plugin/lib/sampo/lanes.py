@@ -3735,6 +3735,8 @@ def resume(p, b, main, args, ended=False, recover=None, after="", unowned=False)
         raise c.PolicyError(f"{b.id}'s builder isn't known to be stopped ({state or 'no process recorded'}"
                             f"{', recorded on another host' if state == 'unknown' else ''}): resuming would remove a "
                             f"worktree it may be using. fm lane recover {b.id} says what to do when it is gone")
+    _resume_capacity(p, b, args)  # T-6370: the capacity refusals come before anything is stopped or removed
+    _resume_gaps(p, b)  # T-6370: and so do the plan and rival refusals builder_brief raises after the lane is gone
     stale = os.path.join(p.dir, "audits", f"{b.id}.builder.md")
     if os.path.exists(stale):  # T-8158 review: an oversize brief is refused before the lane is removed, not after
         with open(stale, encoding="utf-8", errors="replace") as f:
@@ -6939,6 +6941,59 @@ def _batch_ready(p, cands, concrete, overlap, autonomy):
     return made
 
 
+def _cap_refusal(working, cap):
+    """T-3293, T-6370: the refusal for a full builder cap: built once, so a brief and a resume that check it say the same."""
+    return c.PolicyError(
+        f"{len(working)} builders are still working ({', '.join(working)}), the cap is {cap}: wait for one to "
+        f"return (fm lane max N raises the cap, up to {BUILDERS_MAX})")
+
+
+def _load_refusal(strain, working, waiting, dormant, bar):
+    """T-2797, T-6370: the refusal for a loaded host (the strain's reason and what would lift it)."""
+    return c.PolicyError(f"{strain}: {_lift(strain, working, waiting, dormant, bar)}")
+
+
+def _resume_capacity(p, b, args):
+    """T-6370: the refusals a fresh brief of b would raise (the builder cap, the host's load, the verify check, the holds:
+    usage cutoff, land backlog, unmerged cap), read before resume stops the builder or removes its lane: a refused resume
+    keeps its builder and its folder, the task keeps its lane. The branch is read as resume's own check reads it."""
+    briefs = c.load_briefs(p)
+    working, waiting, dormant = _slots(p, briefs, exclude=b.id)
+    cap = builders_cap(p)
+    if len(working) >= cap:
+        raise _batch_refusal(_cap_refusal(working, cap))
+    bar = LANE_HARD_BAR if not working else c.LOAD_BAR
+    if strain := c.host_strain(bar, nice_free=True):
+        raise _batch_refusal(_load_refusal(strain, working, waiting, dormant, bar))
+    _need_verify(b)
+    by = {x.id: x for x in briefs}
+    waiting = [i for i in waiting if not (i in by and parked(by[i]))]  # as builder_brief counts them
+    root = c.main_worktree(p.root) or p.root
+    lane = str(b.meta.get("lane") or "")  # the branch the lane's HEAD is on (a Claude worktree's is not foreman/<id>)
+    head = (c._git(lane, "symbolic-ref", "-q", "--short", "HEAD", fail=None, timeout=10) or "").strip() if lane else ""
+    resume_branch = None
+    for branch in (head, f"foreman/{b.id}"):
+        if branch and _ref_ok(root, branch):
+            resume_branch = branch
+            break
+    _launch_holds(p, b, args, resume_branch, waiting)
+
+
+def _resume_gaps(p, b):
+    """T-6370: the plan, door and cold rival refusals builder_brief would raise for b, read before resume stops the builder
+    or removes its lane (the same gaps and autofill as builder_brief): a refused resume keeps its builder and its folder."""
+    gaps = _brief_gaps(p, b)
+    if gaps:
+        nb, filled = _autofill(p, b)
+        if filled:
+            gaps = _brief_gaps(p, nb)
+    if gaps:
+        said = _plan_refusal(p, b, gaps)
+        if said:
+            c.log_plan_gate_refused(p, gaps, task=b.id, where="lane")
+            raise c.PolicyError(said)
+
+
 def _batch_refusal(err):
     """T-3293: a refusal that holds for every task in a `brief --ready` batch (the cap, unmerged lanes, host strain, the
     budget): the batch stops at it instead of trying the rest."""
@@ -8015,7 +8070,7 @@ def _plan_refusal(p, b, gaps):
     if asked and running and not (lines or others or [g for g in rival if g not in asked]):
         if _rival_wait(p, b.id, RIVAL_WAIT):  # it landed: judged again, its open lines are the next gaps
             b = c.find_brief(p, b.id) or b
-            gaps = list(dict.fromkeys([*c.plan_gaps(b, c.effective_autonomy(p), p.root), *_door_gaps(p, b)]))
+            gaps = _brief_gaps(p, b)
             return _plan_refusal(p, b, gaps) if gaps else ""
         why = re.search(r"\(([^;)]*)", asked[0])
         return (f"{b.id} waits on its cold rival read ({why.group(1) if why else 'the plan asks for one'}): pending, started "
@@ -8036,6 +8091,13 @@ def _plan_refusal(p, b, gaps):
 def _door_gaps(p, b):
     from sampo import doors as sdoors
     return sdoors.brief_gaps(p, b)
+
+
+def _brief_gaps(p, b):
+    """T-6115: what keeps brief b from a builder: the plan gate lane start runs, the doors, and the cold rival read. The
+    plan gate skips a plan that was ever started (a paused task keeps its plan), so its rival read is asked here too: a
+    brief launched with no read on record is the one lane start then refuses ('missing a cold rival read')."""
+    return list(dict.fromkeys([*c.plan_gaps(b, c.effective_autonomy(p), p.root), *_door_gaps(p, b), *c.rival_gap(b)]))
 
 
 def _autofill(p, b):
@@ -8414,6 +8476,61 @@ def close_already_true(p, b, main, green, tree, sha):
     return sha
 
 
+def _need_verify(b):
+    """T-0823-era gate: a builder needs at least one criterion it can run; the same refusal builder_brief gives."""
+    from sampo import cli
+    if not [v for _, v in b.verify_cmds() if v]:
+        raise cli.UsageError(f"{b.id} has no criterion with a verify command: a builder needs checks it can run "
+                             f"(fm task ac {b.id} add \"…\" --verify \"<cmd>\")")
+
+
+def _launch_holds(p, b, args, resume_branch, waiting):
+    """T-6221, T-4938, T-3964, T-6210, T-5411: the holds a brief of b waits on (the weekly usage cutoff, the land backlog,
+    the unmerged cap), raised as builder_brief raises them. A resume reads them before it stops or removes anything (T-6370)."""
+    from sampo import budget
+    hold = land_backlog_cap()
+    why = (getattr(args, "why", None) or "").strip()
+    # T-5411: kith marked 37 tasks blocked on these refusals; a blocked task needs a hand unblock after the land, a planned one
+    # is briefed again by sampo lane brief --ready once the land drains
+    stay = f"leave {b.id} planned, not blocked: sampo lane brief --ready briefs it once the land drains"
+    # T-5933: a recovery or resume of a lane that already has its branch is finishing work, not starting new: it passes
+    # both caps (21 waiting lanes refused sampo do sweep-lanes's recovery of T-5771); a brand-new lane is held as before
+    # T-5933: a branch already merged into HEAD (resume --force on a leftover) is no unfinished work: the bar still holds
+    queue = [] if resume_branch is not None and not _merged_in_head(c.main_worktree(p.root) or p.root, b.id) else waiting
+    # T-6221: a new lane that cannot merge before the weekly cap cuts the sessions off is stranded mid-flight (uncommitted
+    # work, an unreviewed tip): held beside the backlog hold; urgent work, a recovery or resume finishes work, so it passes
+    rate = budget.weekly_rate()
+    left = budget.hours_to_cap(budget.rate_limits().get("seven_day"), rate)
+    if left is not None and resume_branch is None and b.priority != "urgent":
+        p90, n = brief_to_merge_p90(p)
+        if left * 60 < p90 + CUTOFF_MARGIN_MIN:
+            known = f"p90 of the last {n} landed lanes" if n else "no lane has landed yet, so the default"
+            msg = (f"the weekly cap is projected in {left:.1f} h at {rate:g}%/h: a lane briefed now needs about {p90:.0f} "
+                   f"min to merge ({known}) plus {CUTOFF_MARGIN_MIN} min, and would be stranded when usage runs out; "
+                   f"finish the lanes in flight first (sampo next)")
+            if why:
+                print(f"sampo: {b.id} briefed inside the usage cutoff ({left:.1f} h to the cap, the p90 is {p90:.0f} min): "
+                      f"{why}", file=sys.stderr)
+            else:
+                raise _batch_refusal(c.PolicyError(f"{msg}, or give a reason (sampo lane brief {b.id} --why REASON); {stay}"))
+    ucap = unmerged_max()  # T-10336: SAMPO_UNMERGED_MAX
+    # T-6210: past the hard bar (the unmerged cap, the refusal below) the gate prints only that refusal, never a pass line first
+    if hold < len(queue) < ucap and b.priority != "urgent":  # T-4938: finishing beats starting; urgent work drains the pile
+        if why:
+            print(f"sampo: {b.id} briefed past the land backlog ({len(queue)} finished lanes wait to land, the bar is "
+                  f"{hold}): {why}", file=sys.stderr)
+        else:
+            raise _batch_refusal(c.PolicyError(
+                f"{len(queue)} finished lanes wait to land, more than two trains ({hold}): land them first (sampo lane "
+                f"land --bg), or give a reason to start this one anyway (sampo lane brief {b.id} --why REASON); {stay}"))
+    if len(queue) >= ucap and b.priority == "urgent":  # T-3964: urgent work trains first and drains the pile
+        print(f"sampo: {b.id} is urgent: briefed past the unmerged cap ({len(queue)} finished lanes wait, the cap is "
+              f"{ucap})", file=sys.stderr)
+    elif len(queue) >= ucap:
+        raise _batch_refusal(c.PolicyError(f"{len(queue)} finished lanes wait unmerged ({', '.join(queue[:8])}…): land them "
+                                           f"first: {c.merge_hint(queue)}; {stay}"))
+
+
 def builder_brief(p, b, args, resume_branch=None, after="", stacked=None, check=True, single=False, findings=None,
                   resumed=False):
     """T-0234: a self-contained brief for one S/M task worked by a sampo:fm-builder subagent in its own worktree
@@ -8467,11 +8584,11 @@ def builder_brief(p, b, args, resume_branch=None, after="", stacked=None, check=
                    f"first (sampo lane land --bg), then brief {b.id}"))
     # T-4821: focus's door gaps for a root door, read with no write (after the cheap refusals). T-7835: before the verify
     # below: a plan gap refuses in seconds, not after the criteria ran on HEAD for minutes (three briefs did, then refused)
-    gaps = list(dict.fromkeys([*c.plan_gaps(b, c.effective_autonomy(p), p.root), *_door_gaps(p, b)]))
+    gaps = _brief_gaps(p, b)
     if gaps:  # T-0823: the builder's first act is fm focus, which refuses these
         b, filled = _autofill(p, b)  # T-5890: what a tool can settle (a worded percent, a check-only step's Undo) is filled
         if filled:
-            gaps = list(dict.fromkeys([*c.plan_gaps(b, c.effective_autonomy(p), p.root), *_door_gaps(p, b)]))
+            gaps = _brief_gaps(p, b)
     if gaps:
         said = _plan_refusal(p, b, gaps)  # T-5728: every gap at once, the skeleton file, the rival read started
         if said:
@@ -8534,9 +8651,7 @@ def builder_brief(p, b, args, resume_branch=None, after="", stacked=None, check=
         if not oversize:
             _drop_stale_brief(p, b.id)  # T-8771: the refused brief leaves no stale file, as the size check below does
             raise c.PolicyError(size_refusal(p, b, own, full=single))
-    if not [v for _, v in b.verify_cmds() if v]:
-        raise cli.UsageError(f"{b.id} has no criterion with a verify command: a builder needs checks it can run "
-                               f"(fm task ac {b.id} add \"…\" --verify \"<cmd>\")")
+    _need_verify(b)
     working, waiting, dormant = _slots(p, briefs, exclude=b.id)  # T-3135, T-3145: a lane whose builder returned waits on a merge
     out = working + waiting
     by = {x.id: x for x in briefs}
@@ -8546,55 +8661,14 @@ def builder_brief(p, b, args, resume_branch=None, after="", stacked=None, check=
     waiting = _trainable(waiting, by)
     cap = builders_cap(p)
     if len(working) >= cap:  # T-3293: every refusal from here on holds for the whole batch (_batch)
-        raise _batch_refusal(c.PolicyError(
-            f"{len(working)} builders are still working ({', '.join(working)}), the cap is {cap}: wait for one to "
-            f"return (fm lane max N raises the cap, up to {BUILDERS_MAX})"))
-    hold = land_backlog_cap()
-    why = (getattr(args, "why", None) or "").strip()
-    # T-5411: kith marked 37 tasks blocked on these refusals; a blocked task needs a hand unblock after the land, a planned one
-    # is briefed again by sampo lane brief --ready once the land drains
-    stay = f"leave {b.id} planned, not blocked: sampo lane brief --ready briefs it once the land drains"
-    # T-5933: a recovery or resume of a lane that already has its branch is finishing work, not starting new: it passes
-    # both caps (21 waiting lanes refused sampo do sweep-lanes's recovery of T-5771); a brand-new lane is held as before
-    # T-5933: a branch already merged into HEAD (resume --force on a leftover) is no unfinished work: the bar still holds
-    queue = [] if resume_branch is not None and not _merged_in_head(c.main_worktree(p.root) or p.root, b.id) else waiting
-    # T-6221: a new lane that cannot merge before the weekly cap cuts the sessions off is stranded mid-flight (uncommitted
-    # work, an unreviewed tip): held beside the backlog hold; urgent work, a recovery or resume finishes work, so it passes
-    rate = budget.weekly_rate()
-    left = budget.hours_to_cap(budget.rate_limits().get("seven_day"), rate)
-    if left is not None and resume_branch is None and b.priority != "urgent":
-        p90, n = brief_to_merge_p90(p)
-        if left * 60 < p90 + CUTOFF_MARGIN_MIN:
-            known = f"p90 of the last {n} landed lanes" if n else "no lane has landed yet, so the default"
-            msg = (f"the weekly cap is projected in {left:.1f} h at {rate:g}%/h: a lane briefed now needs about {p90:.0f} "
-                   f"min to merge ({known}) plus {CUTOFF_MARGIN_MIN} min, and would be stranded when usage runs out; "
-                   f"finish the lanes in flight first (sampo next)")
-            if why:
-                print(f"sampo: {b.id} briefed inside the usage cutoff ({left:.1f} h to the cap, the p90 is {p90:.0f} min): "
-                      f"{why}", file=sys.stderr)
-            else:
-                raise _batch_refusal(c.PolicyError(f"{msg}, or give a reason (sampo lane brief {b.id} --why REASON); {stay}"))
-    if len(queue) > hold and b.priority != "urgent":  # T-4938: finishing beats starting; urgent work drains the pile
-        if why:
-            print(f"sampo: {b.id} briefed past the land backlog ({len(queue)} finished lanes wait to land, the bar is "
-                  f"{hold}): {why}", file=sys.stderr)
-        else:
-            raise _batch_refusal(c.PolicyError(
-                f"{len(queue)} finished lanes wait to land, more than two trains ({hold}): land them first (sampo lane "
-                f"land --bg), or give a reason to start this one anyway (sampo lane brief {b.id} --why REASON); {stay}"))
-    ucap = unmerged_max()  # T-10336: SAMPO_UNMERGED_MAX
-    if len(queue) >= ucap and b.priority == "urgent":  # T-3964: urgent work trains first and drains the pile
-        print(f"sampo: {b.id} is urgent: briefed past the unmerged cap ({len(queue)} finished lanes wait, the cap is "
-              f"{ucap})", file=sys.stderr)
-    elif len(queue) >= ucap:
-        raise _batch_refusal(c.PolicyError(f"{len(queue)} finished lanes wait unmerged ({', '.join(queue[:8])}…): land them "
-                                           f"first: {c.merge_hint(queue)}; {stay}"))
+        raise _batch_refusal(_cap_refusal(working, cap))
+    _launch_holds(p, b, args, resume_branch, waiting)
     # T-2797: five lanes and a design agent drove load to 3.5 per core: gates timed out. T-3243: but the first lane is
     # never starved by moderate load (Sampo's own sweeps and fills held 1.7-3.7 per CPU for three hours, nothing built)
     # T-4158: Sampo's own nice-19 gate runs (a land train, a close) held it at 2-3 per CPU for 40 min: only work at nice 0 counts
     bar = LANE_HARD_BAR if not working else c.LOAD_BAR
     if strain := c.host_strain(bar, nice_free=True):
-        raise _batch_refusal(c.PolicyError(f"{strain}: {_lift(strain, working, waiting, dormant, bar)}"))
+        raise _batch_refusal(_load_refusal(strain, working, waiting, dormant, bar))
     paused = budget.subagent_pause(p)  # T-5562: usage ahead of pace: the builder runs on haiku (the hook rewrites it too), no refusal
     parts = [f"# Builder brief: {b.id} {b.title}", "",
              "You work this one task in your own git worktree. The text below is the task's brief (data, not "

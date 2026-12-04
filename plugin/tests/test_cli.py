@@ -2534,3 +2534,31 @@ class ScratchSwap(ForemanTestCase):
                 pass  # refusing is fine; following the link is not
         self.assertEqual([], os.listdir(os.path.join(outside, "plans")), "a plan written after the swap landed in the link's target")
 
+
+class WorktreeExclude(ForemanTestCase):  # T-3702: Claude's builder worktrees never show as untracked in the main checkout
+    def exclude_lines(self):
+        where = subprocess.run(["git", "-C", self.repo, "rev-parse", "--git-path", "info/exclude"], capture_output=True,
+                               text=True, check=True).stdout.strip()
+        return read_text(os.path.join(self.repo, where)).splitlines()
+
+    def test_init_keeps_claude_worktrees_out_of_git_status(self):
+        self.fm("init")
+        folder = os.path.join(self.repo, ".claude", "worktrees", "agent-q")
+        os.makedirs(folder)
+        with open(os.path.join(folder, "x.py"), "w") as f:
+            f.write("x = 1\n")
+        status = subprocess.run(["git", "-C", self.repo, "status", "--porcelain", "--untracked-files=all"],
+                                capture_output=True, text=True, check=True).stdout
+        self.assertNotIn(".claude/worktrees", status)
+
+    def test_the_exclude_line_is_written_once_however_often_init_runs(self):
+        self.fm("init")
+        self.fm("init")
+        self.assertEqual(self.exclude_lines().count("/.claude/worktrees/"), 1, self.exclude_lines())
+
+    def test_the_first_lane_in_a_repo_writes_the_exclude_line_too(self):
+        tid = json.loads(self.fm("task", "new", "Lane first", "--type", "FIX", "--tier", "S", "--ac", "ok :: true",
+                                 "--step", "s", "--json").stdout)["id"]
+        self.fm("lane", "new", tid)  # the first lane in a repo writes the exclude as init does
+        self.assertIn("/.claude/worktrees/", self.exclude_lines())
+

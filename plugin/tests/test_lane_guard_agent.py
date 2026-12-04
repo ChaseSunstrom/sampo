@@ -9,10 +9,8 @@ import unittest
 from helpers import ForemanTestCase
 
 
-class LaneGuardAgent(ForemanTestCase):
-    def setUp(self):
-        super().setUp()
-        self.fm("init")
+class LaneHelpers:
+    """The helpers every lane-guard class shares (a mixin: no tests of its own, so none run twice)."""
 
     def planned(self, title):
         out = self.fm("task", "new", title, "--type", "FIX", "--tier", "S", "--ac", "ok :: true", "--step", "s",
@@ -50,6 +48,11 @@ class LaneGuardAgent(ForemanTestCase):
             else:
                 b.meta[k] = v
         c.save_brief(p, b)
+
+class LaneGuardAgent(LaneHelpers, ForemanTestCase):
+    def setUp(self):
+        super().setUp()
+        self.fm("init")
 
     # -- case a: focused by the lane's own plugin, the main session's edit in the lane
 
@@ -301,6 +304,50 @@ class LaneGuardAgent(ForemanTestCase):
         self.assertEqual(p.returncode, 2, p.stdout)
         self.assertIn(f"no active task in lane {lane}", p.stdout)
         self.assertIn("sampo focus ID", p.stdout)
+
+
+class LaneWorktree(LaneHelpers, ForemanTestCase):  # T-3732: the main session settles a lane's merge in that lane's worktree
+    def setUp(self):
+        super().setUp()
+        self.fm("init")
+
+    def test_a_merge_at_a_lane_root_passes_when_its_task_names_the_lane_but_is_not_focused_there(self):
+        tid = self.planned("Lane settled")
+        lane = self.lane()
+        self.set_meta(tid, lane=lane, lane_branch="worktree-agent-x1y2")  # the brief's record of its lane; no focus there
+        self.assertIsNone(self.active(lane), "the lane's task is not active there")
+        subprocess.run(["git", "-C", self.repo, "branch", "sibling"], check=True)
+        p = self.bash(f"cd {lane} && git merge sibling")
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+
+    def test_a_merge_at_a_lane_root_passes_when_its_task_is_blocked_there(self):
+        tid = self.planned("Blocked lane")
+        lane = self.lane()
+        self.fm("focus", tid, cwd=lane)
+        self.fm("task", "block", tid, "waits", cwd=lane)
+        subprocess.run(["git", "-C", self.repo, "branch", "sibling3"], check=True)
+        p = self.bash(f"cd {lane} && git merge sibling3")
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+
+    def test_a_merge_at_a_lane_root_passes_for_a_lane_known_only_by_its_task_branch(self):
+        tid = self.planned("Branch known")
+        lane = self.lane(branch=f"foreman/{tid}")
+        subprocess.run(["git", "-C", self.repo, "branch", "sibling2"], check=True)
+        p = self.bash(f"cd {lane} && git merge sibling2")
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+
+
+class InFocus(LaneHelpers, ForemanTestCase):  # T-6392: a lane worktree has its task in focus from creation
+    def setUp(self):
+        super().setUp()
+        self.fm("init")
+
+    def test_a_builders_first_edit_in_a_new_lane_passes_with_the_lanes_task(self):
+        tid = self.planned("Lane from creation")
+        path = json.loads(self.fm("lane", "new", tid, "--json").stdout)["path"]
+        p = self.hook("PreToolUse", {"tool_name": "Write", "cwd": path,
+                                     "tool_input": {"file_path": os.path.join(path, "x.py"), "content": "x"}})
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)  # the first edit, from the lane's own folder
 
 
 if __name__ == "__main__":

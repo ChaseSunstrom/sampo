@@ -206,6 +206,9 @@ class Ctx:
         # T-4340: lane folders (worktree tops) whose one task is active there, set by the hook: the session itself has
         # no task, but a file strictly inside such a lane is that task's (the lane's root only for a merge in it)
         self.briefed_lanes = ()
+        # T-3475, T-3732: lane folders whose git merge (only the merge, never a write) the hook found briefed: a builder
+        # worktree under the main checkout that no task records, or the lane of a task that is blocked there
+        self.merge_lanes = ()
         # T-5077: a reader the hook sets (a callable, as cargo_target is): the merge train of this project that runs now
         # ({pid, root, lanes, held}) or None. Read only where a git command that moves trunk is checked.
         self.train_hold = None
@@ -263,15 +266,16 @@ _CLIMB = lazy(r"(?:^|[^\w.])\.\.(?:[^\w.]|$)")
 def findings(tool_name, tool_input, ctx):
     """Every (category, detail) a tool call touches, allowed or not."""
     lanes = getattr(ctx, "briefed_lanes", ())
-    if lanes and _CLIMB.search(str(tool_input.get("file_path") or tool_input.get("notebook_path") or "")
-                               if tool_name in FILE_TOOLS else str(tool_input.get("command") or "")):
+    merges = getattr(ctx, "merge_lanes", ())
+    if (lanes or merges) and _CLIMB.search(str(tool_input.get("file_path") or tool_input.get("notebook_path") or "")
+                                           if tool_name in FILE_TOOLS else str(tool_input.get("command") or "")):
         # T-4340 review: the guard reads a/link/../x as a/x, the kernel goes through the link first: a lane's freedom
         # never reaches a call with a .. in it (the lexical path of a/link/../x is inside the lane, its real one isn't)
-        ctx.briefed_lanes = ()
+        ctx.briefed_lanes, ctx.merge_lanes = (), ()
         try:
             return findings(tool_name, tool_input, ctx)
         finally:
-            ctx.briefed_lanes = lanes
+            ctx.briefed_lanes, ctx.merge_lanes = lanes, merges
     if tool_name in FILE_TOOLS:
         raw = tool_input.get("file_path") or tool_input.get("notebook_path") or ""
         path, real = _walk(_expand(raw, ctx), ctx.cwd)
@@ -12814,7 +12818,8 @@ def _script_verdict(script, cwd, kind, ctx, depth, assume_x=False, given=None):
     if len(data) <= _SCRIPT_LIMIT:  # over it: refused below, nothing to cache
         key = "|".join((p, digest, hashlib.sha256(repr(
             (ctx.home, ctx.foreman_home, ctx.project_root, ctx.cwd, cwd, depth, tuple(ctx.scratch), ctx.state_dir, tuple(ctx.state_fallbacks), ctx.confine,
-             ctx.unbriefed, tuple(getattr(ctx, "briefed_lanes", ())), kind, assume_x, _guard_hash())).encode()).hexdigest()[:16]))
+             ctx.unbriefed, tuple(getattr(ctx, "briefed_lanes", ())), tuple(getattr(ctx, "merge_lanes", ())), kind, assume_x,
+             _guard_hash())).encode()).hexdigest()[:16]))
     path = _script_cache_path(ctx)
     hit = None if nested or key is None else _cache_load(path).get(key)
     if hit and all(_file_digest(dp) == dd for dp, dd in hit.get("n", [])) \
@@ -13603,7 +13608,8 @@ def _briefed_lane_merge(args, cwds, ctx):
     """T-4340: whether `git merge X` runs in a lane's own root that the hook found its one task active in (ctx.briefed_lanes:
     a worktree's top, checked by the hook): a sibling branch merged into the lane's checkout by the session that has no
     task of its own. Only the merge, only each cwd exactly that root (no -C, no subfolder), the same flags as _lane_merge."""
-    lanes = {os.path.realpath(d) for d in getattr(ctx, "briefed_lanes", ())}
+    # T-3475, T-3732: and the lanes the hook found a merge briefed in (ctx.merge_lanes), where a write is still refused
+    lanes = {os.path.realpath(d) for d in [*getattr(ctx, "briefed_lanes", ()), *getattr(ctx, "merge_lanes", ())]}
     return (_merge_branch(args) is not None and bool(cwds) and all(os.path.realpath(d) in lanes for d in cwds))
 
 

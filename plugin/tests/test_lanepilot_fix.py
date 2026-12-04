@@ -15,6 +15,7 @@ import tempfile
 import unittest
 from unittest import mock
 
+from helpers import ForemanTestCase
 from test_lanepilot import PilotCase
 
 from sampo import cli
@@ -2887,6 +2888,62 @@ class OneLockAcrossLenses(FixCase):  # T-6863: the judged lenses' ok audits are 
         self.assertEqual(len(calls), 2, "the busy take, then one retry that writes the whole set")
         self.assertEqual(sorted(lens for lens, _ in self.judged_audits()), ["edge", "intent"],
                          "each lens once: the busy take wrote nothing, so the retry does not repeat a lens")
+
+
+class ResumeGates(ForemanTestCase):  # T-6370: lane resume --force checks its refusals before it stops the builder or removes the lane
+    def setUp(self):
+        super().setUp()
+        self.fm("init")
+
+    def stopped_builder(self):
+        """A builder whose launching process is gone, with work left in its lane (as test_lanes' fixture)."""
+        from sampo import bus
+        tid = json.loads(self.fm("task", "new", "Resumed", "--type", "FEATURE", "--tier", "M", "--ac", "ok :: true",
+                                 "--step", "s", "--interpretation", "Reading 1: a. Reading 2: b.",
+                                 "--approach", "1) a; fails if: x 2) use what exists: b; fails if: y 3) do less: c; "
+                                 "fails if: z Choice 1 (80%): a", "--json").stdout)["id"]
+        path = json.loads(self.fm("lane", "new", tid, "--json").stdout)["path"]
+        p = c.find_project(self.repo)
+        b = c.find_brief(p, tid)
+        b.meta["builder"] = c.now()
+        b.meta["builder_proc"] = f"{bus.host_id()}|999999999|1"
+        c.save_brief(p, b)
+        with open(os.path.join(path, "wip.py"), "w") as f:
+            f.write("x = 1\n")
+        return tid, path
+
+    def test_a_forced_resume_refused_at_the_load_gate_keeps_the_builder_and_its_lane(self):
+        tid, path = self.stopped_builder()
+        r = self.fm("lane", "resume", tid, "--force", "the host is busy today", check=False,
+                    env={"FOREMAN_HOST": "load=99,cpus=1,mem_mb=9999"})
+        self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("host is loaded", r.stdout + r.stderr)
+        self.assertTrue(os.path.isdir(path), "the refused resume removed the lane's folder")
+        meta = json.loads(self.fm("task", "show", tid, "--json").stdout)["meta"]
+        self.assertIn("builder", meta, "the refused resume took the builder away")
+        self.assertIn("lane", meta, "the refused resume lost the lane record")
+
+    def test_a_forced_resume_refused_at_the_rival_gate_keeps_the_builder_and_its_lane(self):
+        # the plan gate of builder_brief (here the cold rival read, a 60% choice) ran after the lane was removed
+        tid = json.loads(self.fm("task", "new", "Rival gate", "--type", "FIX", "--tier", "M", "--ac", "ok :: true",
+                                 "--step", "s", "--interpretation", "Reading 1: a. Reading 2: b.",
+                                 "--approach", "1) a; fails if: x 2) use what exists: b; fails if: y 3) do less: c; "
+                                 "fails if: z Choice 1 (60%): a", "--json").stdout)["id"]
+        self.fm("task", "set", tid, "approved=true")
+        path = json.loads(self.fm("lane", "new", tid, "--json").stdout)["path"]
+        p = c.find_project(self.repo)
+        from sampo import bus
+        b = c.find_brief(p, tid)
+        b.meta["builder"] = c.now()
+        b.meta["builder_proc"] = f"{bus.host_id()}|999999999|1"
+        c.save_brief(p, b)
+        r = self.fm("lane", "resume", tid, "--force", "rival gate check", check=False, env={"FOREMAN_NO_RIVAL": "0"})
+        self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("cold rival read", r.stdout + r.stderr)
+        self.assertTrue(os.path.isdir(path), "the refused resume removed the lane's folder")
+        meta = json.loads(self.fm("task", "show", tid, "--json").stdout)["meta"]
+        self.assertIn("builder", meta, "the refused resume took the builder away")
+        self.assertIn("lane", meta, "the refused resume lost the lane record")
 
 
 if __name__ == "__main__":

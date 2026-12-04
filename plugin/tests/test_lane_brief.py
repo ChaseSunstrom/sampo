@@ -1179,6 +1179,37 @@ class LaneFiles(ForemanTestCase):
         return subprocess.run(G + list(a), cwd=cwd, capture_output=True, text=True, check=True).stdout.strip()
 
 
+class ColdRival(ForemanTestCase):  # T-6115: lane brief runs the cold rival read or refuses, as lane start does; never a launch line lane start refuses
+    def setUp(self):
+        super().setUp()
+        self.fm("init")
+
+    def test_a_risky_plan_with_no_rival_read_is_refused_at_brief_or_gets_its_read(self):
+        self.risky_brief(started=False)
+
+    def test_a_started_then_paused_risky_plan_with_no_rival_read_is_not_launched_bare(self):
+        self.risky_brief(started=True)
+
+    def risky_brief(self, started):
+        tid = json.loads(self.fm("task", "new", "Risky plan", "--type", "FIX", "--tier", "M", "--ac", "ok :: true",
+                                 "--step", "s", "--interpretation", "Reading 1: a. Reading 2: b.",
+                                 "--approach", "1) a; fails if: x 2) use what exists: b; fails if: y 3) do less: c; "
+                                 "fails if: z Choice 1 (60%): a", "--json").stdout)["id"]
+        self.fm("task", "set", tid, "approved=true")
+        if started:  # a task focused once (its plan stamped), then paused back to planned: no content gate on its plan
+            self.fm("focus", tid)
+            self.fm("task", "block", tid, "waits")
+            self.fm("task", "unblock", tid)
+        r = self.fm("lane", "brief", tid, check=False, env={"FOREMAN_NO_RIVAL": "0"})  # the suite turns the rival gate off
+        said = r.stdout + r.stderr
+        if r.returncode == 0:
+            # the brief printed its launch line: the read ran first, so it is on record now
+            b = c.find_brief(c.find_project(self.repo), tid)
+            self.assertTrue(b.meta.get("rival_at"), "the brief launched a builder with no cold rival read on record")
+        else:
+            self.assertIn("cold rival read", said, "the brief refused, but not for the rival read it lacks")
+
+
 class ForesightPlace(ForemanTestCase):
     """T-10640: the foresight card sits after the defects section and before the report block, within its line cap,
     and a brief for a task with a plugin scope carries it."""

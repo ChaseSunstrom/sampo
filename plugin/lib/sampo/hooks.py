@@ -5025,13 +5025,15 @@ def fix_for(pl, guard, block):
     return new
 
 
-def _guard_decision(pl, guard, lanes=(), inline=False):
+def _guard_decision(pl, guard, lanes=(), inline=False, merge=False):
     # T-4930: in the hook (5 s, refused on timeout) the Ward's writer index is never built inline: a cold tree starts one
     # detached build and its Sampo imports are refused until it is there; `sampo guard try` builds it (inline=True). On
     # the call's own context, so nothing else the process checks (tests, replay, threads) is changed
     ctx, p, act = _guard_ctx(pl, guard, lanes)
     ctx.index_inline = inline
     mark("state")  # T-4780: the stage clock
+    if merge:  # T-3475, T-3732: these lanes are briefed for a merge only (the guard's merge exemption reads merge_lanes; a write is judged as before)
+        ctx.merge_lanes, ctx.briefed_lanes = ctx.briefed_lanes, ()
     found = guard.findings(pl.get("tool_name", ""), pl.get("tool_input"), ctx)
     mark("parse")
     block = guard.check(pl.get("tool_name", ""), pl.get("tool_input"), ctx, found)
@@ -5501,7 +5503,7 @@ def _pre_tool_use(raw):
     made, lane_hint, lane_tasks = None, "", None
     if block and block.category == "brief" and p:
         try:
-            visit = None
+            visit = merge_lane = None
             if getattr(p, "lane", None):  # T-3519: the lane's own task before anything is made
                 made, lane_hint, lane_tasks = _lane_focus(p, pl.get("session_id"))
             elif (visit := _lane_dir(p, str(block.detail), root=True)):  # T-4340: the main session in a lane's files
@@ -5511,10 +5513,14 @@ def _pre_tool_use(raw):
                     made, lane_hint, lane_tasks = None, (_lane_hint(visit, *tks) if tks and tks[1] else ""), tks
                 else:
                     made, lane_hint, lane_tasks = _lane_focus(p, pl.get("session_id"), visit)
-            if made is None and not lane_hint:  # review: a lane's hint is the answer; no new task beside its own
+                    if made is None and not lane_hint and _merge_lane_briefed(p, visit):  # T-3475, T-3732
+                        merge_lane = visit  # a merge settled there is briefed; a write is judged as before
+            if made is None and not lane_hint and merge_lane is None:  # review: a lane's hint is the answer; no new task beside its own
                 made = _first_brief(p, pl.get("session_id"), pl.get("transcript_path"))
             if made is not None:  # the whole guard again, with the task active: the edit goes ahead if nothing stops it
                 ctx, p, act, found, block = _guard_decision(pl, guard, (visit,) if visit else ())
+            elif merge_lane is not None:
+                ctx, p, act, found, block = _guard_decision(pl, guard, (merge_lane,), merge=True)
         except Exception as e:
             log_error("PreToolUse", _tb())
             why = _state_error(e)
@@ -6435,6 +6441,37 @@ def _drive_lane_brief(p, pl=None):
 # T-7964 (T-7788): the statuses the lane pilot reviews (core.finished_lanes: any open task whose lane has commits) and so
 # runs a fix session for; a dropped or unknown task is none of them
 DRIVE_LANE_STATUSES = ("done", "blocked", "planned", "deferred", "captured")
+
+
+def _merge_lane_briefed(p, lane):
+    """T-3475, T-3732: whether a git merge settled in this lane's root is briefed with no focus there: the lane is a Claude
+    builder worktree under the main checkout (<main>/.claude/worktrees/agent-*) that no task records, or the one open task
+    recorded there is blocked (stopped: the lane still belongs to it). A done or dropped task's lane is never so."""
+    want = os.path.realpath(lane)
+    try:
+        recs = [b for b in c.load_briefs(p) if str(b.meta.get("lane") or "") and os.path.realpath(str(b.meta["lane"])) == want]
+    except Exception:
+        return False
+    builder = os.path.dirname(want) == os.path.realpath(os.path.join(p.root, ".claude", "worktrees")) and bool(
+        re.fullmatch(r"agent-[\w-]{4,64}", os.path.basename(want)))
+    if builder and not _builder_linked(p, want):  # a bare folder under .claude/worktrees is no builder's lane, record or not
+        return False
+    if not recs:  # a builder's worktree the repo knows: its .git file links into <main>/.git/worktrees
+        return builder
+    open_here = [b for b in recs if b.status in c.OPEN]
+    return len(open_here) == 1 and open_here[0].status == "blocked"
+
+
+def _builder_linked(p, want):
+    """T-3475: whether folder want's .git file links it into <main>/.git/worktrees (a bare folder is no lane)."""
+    try:
+        with open(os.path.join(want, ".git"), encoding="utf-8", errors="replace") as f:
+            link = f.read(4096).strip()
+    except OSError:
+        return False
+    gitdir = os.path.realpath(os.path.join(want, link.removeprefix("gitdir: ")))
+    return link.startswith("gitdir: ") and os.path.dirname(gitdir) == os.path.realpath(
+        os.path.join(p.root, ".git", "worktrees"))
 
 
 def _drive_task(pl=None):

@@ -20,6 +20,21 @@ import types
 
 from sampo import core as c
 
+RUN_LIMIT_MAX = 86400.0  # T-6391: a --timeout a run may take: a day (a wait past the clock's range overflows, a whole run has --background)
+
+
+def run_limit(text):
+    """T-6391: the --timeout of a check run, as argparse reads it: a finite number of seconds up to a day. inf, nan and a
+    value past the clock's range raised OverflowError in the run's own wait (263 tracebacks from `sampo task evidence`)."""
+    try:
+        v = float(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"not a number of seconds: {text!r}")
+    if v != v or v in (float("inf"), float("-inf")) or v > RUN_LIMIT_MAX:
+        raise argparse.ArgumentTypeError(f"--timeout must be finite and at most {RUN_LIMIT_MAX:g} seconds (a day): {text}")
+    return v
+
+
 EDITABLE = {"type", "tier", "priority", "scope", "depends_on", "source", "status", "branch", "explore", "approved", "title",
             "confidence", "cost_cap", "predict_minutes", "predict_attempts"}
 CLEARABLE = {"confidence", "cost_cap", "predict_minutes", "predict_attempts"}  # T-1126: k= removes them
@@ -199,6 +214,7 @@ def cmd_init(args):
     path = os.path.abspath(args.path or os.getcwd())
     root = c.git_root(path) or path
     p = c.init_project(root)
+    c._keep_scratch_out_of_git(root)  # T-3702: Claude's builder worktrees never show as untracked in this checkout
     if args.sensitive:
         cmd_sensitive(argparse.Namespace(state="on", path=root, json=False, project=None))
     with c.lock(p.dir):
@@ -12027,7 +12043,7 @@ def _build_parser(only=None):
     t.add_argument("--run-file", metavar="PATH", dest="run_file",
                    help="run the script at PATH (inside the lane, bash) and record its real exit code and output: the "
                         "form for a compound check the harness refuses typed (T-4139); write the script with Write first")
-    t.add_argument("--timeout", type=float, default=600, help="--run limit in seconds (with --repeat: all runs together)")
+    t.add_argument("--timeout", type=run_limit, default=600, help="--run limit in seconds (with --repeat: all runs together)")
     t.add_argument("--bench", metavar="CMD",
                    help="time CMD --repeat N times (default 5) on the task's start tree (a throwaway worktree) and on "
                         "this one; records 'CMD: before median → after median' as run evidence and in Measurements (T-2284)")

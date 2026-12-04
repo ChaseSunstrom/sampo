@@ -15359,3 +15359,24 @@ class DomSvgBoxExtraction(ForemanTestCase):  # T-8116: DOM and SVG boxes from th
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertEqual(p.stdout.strip(), "null")
 
+
+class BacklogRefusal(ForemanTestCase):  # T-6210: past the hard bar, the backlog gate prints only the refusal
+    def setUp(self):
+        super().setUp()
+        self.fm("init")
+
+    def test_past_the_hard_bar_a_reason_prints_no_briefed_past_line_before_the_refusal(self):
+        from sampo import lanes as slanes
+        p = c.find_project(self.repo)
+        tid = first(self.fm("task", "new", "Next", "--type", "FEATURE", "--tier", "S", "--ac", "ok :: true",
+                            "--step", "s", "--json").stdout)["id"]
+        self.fm("task", "set", tid, "approved=true")
+        wait = [f"T-{9000 + i}" for i in range(slanes.UNMERGED_MAX)]  # past the two-train bar, and at the hard one
+        err = io.StringIO()
+        with mock.patch.object(slanes, "_slots", return_value=([], wait, [])), contextlib.redirect_stderr(err):
+            with self.assertRaises(c.PolicyError) as e:
+                slanes.builder_brief(p, c.find_brief(p, tid), argparse.Namespace(
+                    model=None, json=False, why="the fix the backlog waits on"))
+        self.assertIn("land them first", str(e.exception))
+        self.assertNotIn("briefed past the land backlog", err.getvalue(), "the gate printed a pass line, then refused")
+

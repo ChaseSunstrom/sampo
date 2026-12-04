@@ -172,6 +172,69 @@ class EvidenceLane(ForemanTestCase):
         self.assertNotIn(f"[tree {c.worktree_id(self.repo)}]", self.lines())
 
 
+class NoTraceback(ForemanTestCase):
+    """T-6391: `sampo task evidence` never ends in a Python traceback (263 in 129 sessions, 2026-11-25): every bad call,
+    however it is spelt, is a one-line refusal or an answer. Each case here is a call a session really made."""
+
+    def setUp(self):
+        super().setUp()
+        self.fm("init")
+        self.put(self.repo, "app.txt", "old\n")
+        self.put(self.repo, "test_app.py", TEST)
+        subprocess.run(["git", "-C", self.repo, "add", "-A"], check=True, capture_output=True)
+        subprocess.run(["git", "-C", self.repo, "commit", "-qm", "base"], check=True, capture_output=True)
+        self.tid = json.loads(self.fm("task", "new", "fix app", "--type", "FIX", "--tier", "S", "--ac", "ok :: true",
+                                      "--step", "s", "--json").stdout)["id"]
+
+    def put(self, root, rel, text):
+        with open(os.path.join(root, rel), "w") as f:
+            f.write(text)
+
+    def assert_no_traceback(self, *args, cwd=None):
+        p = self.fm("task", "evidence", *args, cwd=cwd, check=False)
+        out = p.stdout + p.stderr
+        self.assertNotIn("Traceback", out, f"task evidence {' '.join(args)} raised:\n{out[-600:]}")
+
+    def test_a_step_that_is_not_a_number_is_a_refusal(self):
+        self.assert_no_traceback(self.tid, "--step", "one", "--run", RUN)
+
+    def test_a_step_past_the_last_one_is_a_refusal(self):
+        self.assert_no_traceback(self.tid, "--step", "99", "--run", RUN)
+
+    def test_a_step_below_one_is_a_refusal(self):
+        self.assert_no_traceback(self.tid, "--step", "0", "--run", RUN)
+
+    def test_a_missing_step_is_a_refusal(self):
+        self.assert_no_traceback(self.tid, "--run", RUN)
+
+    def test_a_missing_run_is_a_refusal(self):
+        self.assert_no_traceback(self.tid, "--step", "1")
+
+    def test_an_empty_run_is_a_refusal(self):
+        self.assert_no_traceback(self.tid, "--step", "1", "--run", "")
+
+    def test_an_unknown_task_is_a_refusal(self):
+        self.assert_no_traceback("T-9999", "--step", "1", "--run", RUN)
+
+    def test_no_task_at_all_is_a_usage_line(self):
+        self.assert_no_traceback()
+
+    def test_a_run_that_does_not_exist_is_a_refusal_or_red(self):
+        self.assert_no_traceback(self.tid, "--step", "1", "--run", "no-such-command-zz --flag")
+
+    def test_a_run_with_unbalanced_quotes_is_a_refusal(self):
+        self.assert_no_traceback(self.tid, "--step", "1", "--run", "echo 'unterminated")
+
+    def test_a_run_limit_past_the_clock_takes_is_a_refusal_or_a_run(self):
+        self.assert_no_traceback(self.tid, "--step", "1", "--run", RUN, "--timeout", "3000000")
+
+    def test_a_run_limit_that_is_not_a_number_is_a_refusal(self):
+        self.assert_no_traceback(self.tid, "--step", "1", "--run", RUN, "--timeout", "inf")
+
+    def test_a_run_with_a_missing_file_argument_is_a_refusal(self):
+        self.assert_no_traceback(self.tid, "--step", "1", "--run", RUN, "--file", os.path.join(self.tmp, "nope.txt"))
+
+
 if __name__ == "__main__":
     import unittest
     unittest.main()

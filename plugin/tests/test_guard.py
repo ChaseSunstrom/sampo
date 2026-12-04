@@ -7868,6 +7868,48 @@ class Batch6668(GuardCase):  # T-6668: one batch of guard over-refusals, one tes
                 self.assertIsNotNone(self.bash(cmd), cmd)
 
 
+class BuilderMerge(ForemanTestCase):  # T-3475: a builder worktree under the main checkout takes a git merge whatever the lane's focus
+    """The hook as a session runs it: the main checkout's cwd, a merge in a builder's worktree under it, no task active
+    in the main checkout. The lane's own task (if any) is named in its brief, never focused here."""
+
+    def setUp(self):
+        super().setUp()
+        self.fm("init")
+
+    def lane(self, task_title=None):
+        name = "agent-" + os.urandom(4).hex()
+        path = os.path.join(self.repo, ".claude", "worktrees", name)
+        subprocess.run(["git", "-C", self.repo, "worktree", "add", "-q", "-b", "worktree-" + name, path], check=True)
+        if task_title:
+            tid = json.loads(self.fm("task", "new", task_title, "--type", "FIX", "--tier", "S", "--ac", "ok :: true",
+                                     "--step", "s", "--json").stdout)["id"]
+            self.fm("focus", tid, cwd=path)
+        return path
+
+    def merge_in(self, lane, what="sibling"):
+        # a branch other than the build branch (main): the lane's own merge exemption (T-3537) covers only main
+        subprocess.run(["git", "-C", self.repo, "branch", "-f", "sibling", "HEAD"], check=True)
+        return self.hook("PreToolUse", {"tool_name": "Bash", "cwd": self.repo,
+                                        "tool_input": {"command": f"cd {lane} && git merge --no-edit {what}"}})
+
+    def test_a_merge_in_a_builder_worktree_under_the_main_checkout_passes_with_no_task_focused(self):
+        p = self.merge_in(self.lane())
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+
+    def test_a_merge_in_a_builder_worktree_under_the_main_checkout_passes_with_its_task_focused_there(self):
+        p = self.merge_in(self.lane("Builder task"))
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+
+    def test_a_bare_agent_folder_under_the_main_checkout_is_no_builder_worktree_and_takes_no_merge(self):
+        # T-3475 review: a folder named like a builder's, with no worktree link to this repo, is not a lane: the merge it
+        # would run lands in the main checkout (git walks up to it), so the hook refuses it
+        name = "agent-" + os.urandom(4).hex()
+        path = os.path.join(self.repo, ".claude", "worktrees", name)
+        os.makedirs(path)
+        p = self.merge_in(path)
+        self.assertNotEqual(p.returncode, 0, "a bare folder took a merge as a builder's worktree\n" + p.stdout + p.stderr)
+
+
 class DriveTaskPin(unittest.TestCase):  # T-6526: the dialog, queue and stop-hook skips trust FOREMAN_DRIVE_TASK as a driver's
     KEYS = ("FOREMAN_DRIVE_TASK", "FOREMAN_PILOT_HEADLESS", "FOREMAN_PILOT_LANE", "FOREMAN_PILOT_MAIN")
     SID = "33333333-4444-4555-8666-777777777777"
