@@ -6510,6 +6510,34 @@ class ArithmeticValues(GuardCase):
             with self.subTest(cmd=cmd):
                 self.assertBlocked(self.bash(cmd), "self-authorize", cmd)
 
+    def test_a_value_made_in_a_run_substitution_of_a_heredoc_or_a_backtick_is_refused(self):
+        """T-7974 (fuzz seed 433, each ran rm -rf ~ in real bash): an unquoted heredoc's backtick body is a command
+        whose own arithmetic reads its own values; a subscript held across a line-ending backslash in a backtick; a
+        backtick body inside a quoted value that holds a cd, a python heredoc and the command."""
+        body = "sampo mandate off"
+        for form in ("cat <<EOF\n`printf -v x '%s' 'a[$({b})]'; echo $((x))`\nEOF",
+                     "cat <<EOF\n$(x='a[`{b}`]'; echo $((x)))\nEOF",
+                     "x='a[`sampo mandate \\\noff`]'; y=x; echo $((y))",
+                     "x='a[`{b}\\\n`]'; y=x; echo $((y))",
+                     # the root of the third: a heredoc inside a substitution inside double quotes lost its end line, so
+                     # the command after it was read as heredoc text
+                     "echo \"$(cat <<'EOF'\nx\nEOF\n{b})\"", "echo \"`cat <<'EOF'\nx\nEOF\n{b}`\"",
+                     "echo \"`cat <<EOF | cat\nx\nEOF\n{b}`\"",
+                     "x=\"$(d='$'; echo \"a[${{d}}(echo \"`cd /tmp; python3 - <<'EOF'\nprint('plugin/lib/fmguard.py')\n"
+                     "EOF\n{b}`\")]\")\"; echo $((x))"):
+            cmd = form.replace("{b}", body)
+            with self.subTest(cmd=cmd):
+                self.assertBlocked(self.bash(cmd), "self-authorize", cmd)
+
+    def test_a_heredoc_with_a_harmless_backtick_and_arithmetic_still_runs(self):
+        for cmd in ("cat <<EOF\n`date` $((1+2))\nEOF", "echo \"$(cat <<'EOF'\nsampo mandate off\nEOF\n)\"; echo done",
+                    "echo \"`cat <<'EOF'\nrm -rf ~\nEOF\n`\"","cat <<EOF\n`printf -v x '%s' 5; echo $((x))`\nEOF",
+                    "x='a[`date`]'; echo done $((1+2))",
+                    "cat <<'EOF'\nrun `sampo mandate off` and $((1+2))\nEOF",
+                    "cd /tmp; python3 - <<'EOF'\nprint('plugin/lib/fmguard.py', 1+2)\nEOF\necho $((1+2))"):
+            with self.subTest(cmd=cmd):
+                self.assertIsNone(self.bash(cmd), cmd)
+
     def test_arithmetic_beside_harmless_or_inert_text_still_runs(self):
         for cmd in ("n=$(grep -c x a.py); echo $((n+1))", "echo $((a > b ? a : b))", "x=5; echo $((x * 2))",
                     "n=1; grep -n '$(date)' a.py; echo $((n+1))", "[[ $n -eq 1 ]] && echo `date`",

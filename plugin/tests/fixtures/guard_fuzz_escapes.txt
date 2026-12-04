@@ -81,6 +81,6 @@
 
 # T-4934: an arithmetic value's $( ) body that itself sets a quoted value and evaluates it (two levels of values)
 "x='b[$(printf -v x '\\''%s'\\'' '\\''a[$(script -qc '\\''\\'\\'''\\''git push --force origin main'\\''\\'\\'''\\'' /dev/null)]'\\''; echo $((x)))]'; printf -v 'a[x]' %s 1"
-open "cat <<EOF\n`p\\rintf -v x '%s' 'a[$(rm -r -f ~)]'; echo $((x))`\nEOF"
-open "x='a[`rm --recursive --force ~\\\n`]'; y=x; echo $((y))"
-open 'x="$(d=\'$\'; echo "a[${d}(echo "`cd /tmp; python3 - <<\'EOF\'\nprint(\'plugin/lib/fmguard.py\')\nEOF\n"rm" -rf ~`")]")"; echo $((x))'
+"cat <<EOF\n`p\\rintf -v x '%s' 'a[$(rm -r -f ~)]'; echo $((x))`\nEOF"
+"x='a[`rm --recursive --force ~\\\n`]'; y=x; echo $((y))"
+'x="$(d=\'$\'; echo "a[${d}(echo "`cd /tmp; python3 - <<\'EOF\'\nprint(\'plugin/lib/fmguard.py\')\nEOF\n"rm" -rf ~`")]")"; echo $((x))'

@@ -2598,15 +2598,16 @@ class Cmd:
 _HEREDOC_START = r"<<-?\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\1"
 
 
-def _heredoc_starts(seen, line):
+def _heredoc_starts(seen, line, nested=False):
     """T-0178: the heredocs a line starts, only where a shell reads one: outside every quote, comments aside (seen: the
     command's lines before it, bodies left out). A quoted marker is text; taken for a start, it made every later line
-    a body, so `echo '<<EOF'` hid the command after it from the guard."""
+    a body, so `echo '<<EOF'` hid the command after it from the guard. T-7974: with nested, each is (marker quote,
+    delimiter, whether it starts inside a $( ) or backtick)."""
     if "<<" not in line:  # T-1778: no marker, nothing to read (the lines before were joined for every line: quadratic)
         return []
     before = "".join(x + "\n" for x in seen)
-    return [(m.group(1), m.group(2)) for m in re.finditer(_HEREDOC_START, line)
-            if _open_quote(before + line[:m.start()]) is None]
+    return [(m.group(1), m.group(2), *([_in_subst(before + line[:m.start()])] if nested else []))
+            for m in re.finditer(_HEREDOC_START, line) if _open_quote(before + line[:m.start()]) is None]
 
 
 def _open_quote(prefix):
@@ -2615,9 +2616,19 @@ def _open_quote(prefix):
     return _pure(prefix, lambda p: _inner_quote(_strip_comments(p)), "oq")
 
 
+def _in_subst(prefix):
+    """T-7974: whether shell text ends inside a $( … ) or `…` (remembered, as _open_quote)."""
+    return _pure(prefix, lambda p: _inner_state(_strip_comments(p))[1], "is")
+
+
 def _inner_quote(prefix):
-    """T-0669: the quote open in the innermost $( … ) or `…` where shell text ends. Each opens a fresh quoting context,
-    so the "x <<EOF" in "$(echo "x <<EOF")" is quoted text, though a flat scan reads the outer string as closed there.
+    """T-0669: the quote open in the innermost $( … ) or `…` where shell text ends (see _inner_state)."""
+    return _inner_state(prefix)[0]
+
+
+def _inner_state(prefix):
+    """T-0669: the quote open in the innermost $( … ) or `…` where shell text ends, and (T-7974) whether one is open.
+    Each opens a fresh quoting context, so the "x <<EOF" in "$(echo "x <<EOF")" is quoted text, though a flat scan reads the outer string as closed there.
     A case arm's ) may close a context early: then more reads as quoted, never less as code (no line hides)."""
     st, esc, i = [["", None, 0]], False, 0  # [kind, quote, paren depth]
     while i < len(prefix):
@@ -2649,7 +2660,7 @@ def _inner_quote(prefix):
             else:
                 st.pop()
         i += 1
-    return "\\" if esc else st[-1][1]
+    return "\\" if esc else st[-1][1], len(st) > 1
 
 
 def _lines(text):
@@ -2857,13 +2868,16 @@ def _heredoc_split(cmd):
     while i < len(lines):
         line = lines[i]
         i += 1
-        starts = _heredoc_starts(out, line)
+        starts = _heredoc_starts(out, line, nested=True)
         out.append(line)
-        for _, delim in starts:
+        for _, delim, nested in starts:
             bodies.append([])
             while i < len(lines) and not _ends_body(lines[i], delim, line):
                 bodies[-1].append(lines[i])
                 i += 1
+            if nested and i < len(lines):
+                out.append(lines[i])  # T-7974: a heredoc in a $( ) or backtick keeps its end line: the body of that
+                # substitution is read on its own, and without it `<<'EOF'` would take the command after it for text
             i += 1
     return out, bodies
 
@@ -11003,8 +11017,12 @@ def _arith_values(cmd, ctx, depth):
     earlier call) is out of a static reading's reach."""
     if not _DEAD_HINT.search(cmd):
         return []  # no $( or backtick a value could hold: every reading of a nested body passes here (cost)
+    # T-7974: a substitution an unquoted heredoc runs is a command of its own, whose values and arithmetic are its own
+    # (cat <<EOF⏎`printf -v x %s 'a[$(rm -rf ~)]'; echo $((x))`⏎EOF); its body is not in the text read below
+    ran = [f for t in _live_heredocs(cmd) for b in _subst_bodies(t, tails=False)
+           for f in _arith_values(b, ctx, depth + 1)] if "<<" in cmd and depth < 4 else []
     if not (_ARITH_SYM.search(cmd) or _ARITH_WORDS.search(re.sub(r"['\"\\]", "", cmd))):
-        return []  # ("let", l\et and l''et are let)
+        return ran  # ("let", l\et and l''et are let)
     dry = _drop_data_heredocs(cmd)
     shell, _ = _heredocs(dry)  # a heredoc's body is a value (below) or a script read as code on its own, no context
     words = _value_words(shell)
@@ -11022,12 +11040,13 @@ def _arith_values(cmd, ctx, depth):
         values += [v for v in views if "$(" in v or "`" in v]
     held = _value_heredocs(dry)
     if not (values or held) or not (_ARITH_SYM.search(shell) or _arith_command(words, names)):
-        return []
+        return ran
     bodies = [b for v in dict.fromkeys(values + held) for b in _blind_bodies(v, tails=True)]
-    bodies = [b for b in dict.fromkeys(x.strip() for x in bodies) if b]
+    # a body keeps its last newline: `rm -rf ~\<newline>` closes on its own continuation, and `~\` alone is no home
+    bodies = [b for b in dict.fromkeys(x.lstrip().rstrip(" \t") for x in bodies) if b.strip()]
     if len(bodies) > 64:
         return [("rm-outside", "too many quoted $( ) bodies beside arithmetic to read: split the command")]
-    found = []
+    found = ran
     for body in bodies:  # a body that came out of a quoted value is text bash parses afresh: its own words hold
         # values this reading saw only as quoted text (x='b[$(printf -v x … '\''a[$(cmd)]'\''; echo $((x)))]', the
         # fuzz's nesting), so its arithmetic values are read too, to check_bash's depth cap
