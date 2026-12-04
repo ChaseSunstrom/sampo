@@ -531,21 +531,23 @@ class Checks(_TmpDir):
 
     def test_a_lanes_docs_are_judged_by_the_lanes_own_parser(self):
         """2026-12-04: accept judged a lane's MASTER.md with the running trunk's parser, so five lanes that add a verb and
-        document it were refused ("`fm bigmodel` isn't an fm command"). Another tree's plugin folder lists its own commands."""
-        self.write("lane/plugin/lib/sampo/__init__.py", "")
-        self.write("lane/plugin/lib/sampo/doctor.py", "def _fm_commands():\n    return {'newverb': {'sub'}, 'task': set()}\n")
+        document it were refused ("`fm bigmodel` isn't an fm command"). The verbs another tree's cli.py registers join
+        the map, read with ast: the lane's code is never imported or run (its import would raise here)."""
+        self.write("lane/plugin/lib/sampo/cli.py", "raise SystemExit('imported: lane code ran')\n"
+                   "def _build_parser(only=None):\n    add('newverb', None, tier=('x', 1), help='h')\n"
+                   "    add('task', None, tier=('x', 2))\n    other('notaverb')\n")
         got = d._fm_commands(os.path.join(self.t, "lane", "plugin"))
-        self.assertEqual(got, {"newverb": {"sub"}, "task": set()})
-        self.assertIn("task", d._fm_commands(PLUGIN), "the running tree's own folder reads this process's parser")
-        self.assertNotIn("newverb", d._fm_commands())
-        self.assertEqual(d._fm_commands_of(PLUGIN), d._fm_commands(), "a real tree's child lists what its parser holds")
+        self.assertEqual(got["newverb"], set(), "a new verb, with no subcommand list to judge against")
+        self.assertEqual(got["task"], d._fm_commands()["task"], "a verb trunk has keeps trunk's subcommands")
+        self.assertNotIn("notaverb", got)
+        self.assertNotIn("newverb", d._fm_commands(PLUGIN), "the running tree's own folder reads this process's parser")
+        self.assertLessEqual(d._fm_verbs_of(PLUGIN), set(d._fm_commands()), "every add(...) of the real cli.py is a verb")
+        self.assertGreater(len(d._fm_verbs_of(PLUGIN)), 50)
 
-    def test_a_tree_whose_parser_cannot_say_falls_back_to_the_running_one(self):
-        self.write("broken/plugin/lib/sampo/__init__.py", "")
-        self.write("broken/plugin/lib/sampo/doctor.py", "raise SystemExit(4)\n")
-        got = d._fm_commands(os.path.join(self.t, "broken", "plugin"))
-        self.assertIn("task", got, "a child that fails leaves the check on this process's parser")
-        self.assertIn("task", d._fm_commands(os.path.join(self.t, "nowhere", "plugin")))
+    def test_a_tree_whose_cli_cannot_be_read_adds_no_verb(self):
+        self.write("broken/plugin/lib/sampo/cli.py", "def _build_parser(:\n")
+        self.assertEqual(d._fm_commands(os.path.join(self.t, "broken", "plugin")), d._fm_commands())
+        self.assertEqual(d._fm_commands(os.path.join(self.t, "nowhere", "plugin")), d._fm_commands())
 
     def test_state_location(self):
         import unittest.mock as mock
