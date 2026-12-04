@@ -1380,13 +1380,16 @@ function renderJobs(s, first) {
   sync($("jobs-list"), jobs, j => num(j.pid) != null ? "pid" + j.pid : str(j.name), (el, j) => {
     const kind = JOBC[str(j.kind)] ? str(j.kind) : "other", p = obj(j.progress), done = num(p.done), tot = num(p.total);
     const frac = done != null && tot ? clamp(done / tot, 0, 1) : null;
-    el.className = "job"; el.style.setProperty("--c", kv(JOBC[kind]));
-    const bits = [str(j.model), j.since ? "for " + since(j.since, s.at) : ""].filter(Boolean);
+    const over = str(j.ended) !== "";  // T-4108: a job that ended (the panel asked for those): its result under the name
+    el.className = over ? "job job-ended" : "job"; el.style.setProperty("--c", kv(JOBC[kind]));
+    const bits = [str(j.model), over ? (num(j.elapsed) != null ? "ran " + span(num(j.elapsed) * 1000) : "ended") : j.since ? "for " + since(j.since, s.at) : ""].filter(Boolean);
     let bar = h("div", frac != null ? "jbar" : "jbar heat");
     if (window.Charts) bar = Charts.progress({done, total: tot, unit: str(p.unit), rate: num(p.rate), eta: num(p.eta_s != null ? p.eta_s : p.eta), note: str(p.note), label: "Progress of " + str(j.name)});
     else { const fill = h("span", "jfill"); if (frac != null) fill.style.setProperty("--p", frac.toFixed(4)); bar.append(fill); }
-    const parts = [h("span", "jd"), h("span", "jn", str(j.name)), h("span", "jk", frac != null ? Math.round(frac * 100) + "%" : kind),
-      h("p", "jm", bits.join(" · ") || "pid " + str(j.pid))];
+    const parts = [h("span", "jd"), h("span", "jn", str(j.name)), h("span", "jk", frac != null ? Math.round(frac * 100) + "%" : kind)];
+    if (str(j.why).trim()) parts.push(h("p", "jw", str(j.why)));  // T-4108: what the job is for, text only
+    parts.push(h("p", "jm", bits.join(" · ") || "pid " + str(j.pid)));
+    if (over && str(j.result).trim()) parts.push(h("p", "jr", str(j.result)));
     if (str(j.line).trim()) parts.push(h("p", "jl", str(j.line)));
     parts.push(bar);
     el.replaceChildren(...parts);

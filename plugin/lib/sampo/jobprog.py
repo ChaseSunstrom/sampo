@@ -140,6 +140,15 @@ def _end(p, row, log, at, now):
     return out
 
 
+def ended_row(p, row, end, last, result):
+    """T-4108: the ended row of a registered job (its end and result are the registry's, not a guess): row (name, kind, pid,
+    since, ...) with elapsed from its start to `end` (an epoch), no typical, the log's last line, ended and result."""
+    start = _epoch(row)
+    out = dict(row, elapsed=max(0, round(end - start)) if start is not None else None, typical=None, ratio=None, last=last,
+               ended=c.iso(end), result=result)
+    return out
+
+
 def rows(p, live_rows, now, ended=False):
     """live_rows (live.jobs' running rows, each with name, kind, pid and since) with elapsed, typical, ratio and last
     added; with ended=True the recently ended rows of this project follow them. A row's pid gone from the list, or the
@@ -157,7 +166,9 @@ def rows(p, live_rows, now, ended=False):
         with _LOCK:
             _GONE[k + (row.get("since"),)] = (done, at)  # a reused pid's two jobs are two rows
     for r in live_rows:
-        log = log_path(r.get("pid")) if isinstance(r.get("pid"), int) else None
+        # T-4108: a registered job names its own log (a row's "log" key, read here and never passed on to the page)
+        log = r["log"] if "log" in r else (log_path(r.get("pid")) if isinstance(r.get("pid"), int) else None)
+        r = {k: v for k, v in r.items() if k != "log"}
         row = _shape(p, r, now, last_line(log))
         out.append(row)
         if isinstance(r.get("pid"), int):

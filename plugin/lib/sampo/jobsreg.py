@@ -177,7 +177,7 @@ def rows(p, now=None):
     for f in _files(p):
         e = _read(f)
         if e is not None:
-            out.append({**{k: e.get(k) for k in ("id", "kind", "name", "why", "pid", "log", "cwd", "start", "end", "result")},
+            out.append({**{k: e.get(k) for k in ("id", "kind", "name", "why", "pid", "log", "cwd", "start", "end", "result", "gone_at")},
                         "state": state(e, boot), "source": "manual"})
     for e in recover.entries(p):
         if not boot or e.get("boot") in (boot, "", None):

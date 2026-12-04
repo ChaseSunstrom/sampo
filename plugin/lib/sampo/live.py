@@ -37,7 +37,7 @@ import urllib.parse
 import urllib.request
 
 from sampo import core as c
-from sampo import jobprog, killsafe, settingsserve
+from sampo import jobprog, jobsreg, killsafe, pulse, settingsserve
 
 WEB = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "web", "live"))
 CACHE_S = 2.5  # T-5549: above STREAM_S, so /api/state's one-off build is never older than a stream tick's
@@ -401,9 +401,105 @@ def _program_at(words):
     return None
 
 
+GAUGE_LINES = 5  # the log's last lines a gauge is read from
+ENDED_REG_S, ENDED_REG_MAX = 24 * 3600, 12  # a registered job that ended this recently is listed with ended=True, newest 12
+GAUGE = re.compile(r"(?<![\w/.:-])(\d{1,12})(?:\s*/\s*|\s+of\s+)(\d{1,12})(?!\d|/|\.\d)(?:\s+([A-Za-z][\w-]{0,19}))?")
+GAUGE_FILLER = {"done", "complete", "completed", "finished", "so", "in", "at", "of", "and", "by", "after", "from", "on",
+                "with", "for", "the", "to", "is", "are", "was"}  # a word after the count that is no unit
+
+
+def _log_progress(path):
+    """T-4108: {done, total, unit} from the last count a log's tail reads like ('412/1800 tests', '37 of 90 rows',
+    'train 3 of 8'); None with no count, a done above its total, or a log pulse._tail won't read (a credential, a symlink,
+    a FIFO, another uid's file)."""
+    for line in reversed(pulse._tail(path, GAUGE_LINES)):
+        found = list(GAUGE.finditer(line))
+        if not found:
+            continue
+        m = found[-1]
+        done, total = int(m[1]), int(m[2])
+        if done > total:
+            return None  # the newest count is not progress: an older line's would be stale
+        unit = m[3] if m[3] and m[3].lower() not in GAUGE_FILLER else ""
+        before = re.search(r"([A-Za-z][\w-]{0,19})\s+$", line[:m.start()])
+        return _shape(done, total, unit or (before[1] if before else ""), "", None)
+    return None
+
+
+def _reg_log(p, r):
+    """A registry row's log when the registry may name it (under the project's state, ~/.cache or a temp folder, never a
+    credential: jobsreg.log_ok, re-checked here since the entry is a file a hand could have edited), else None."""
+    try:
+        return str(r["log"]) if r.get("log") and jobsreg.log_ok(p, str(r["log"])) else None
+    except (OSError, ValueError):
+        return None
+
+
+def _registered(p, out):
+    """T-4108: the registry's running jobs (hand-registered and this boot's journal), merged into `out` by pid: a pid the
+    process list already shows gets the registry's why and id (and its log's gauge when it has none), any other is a new
+    row. A manual registration hides its journal twin (the verb registered itself too). The registry rows (all states),
+    [] when the registry can't be read: the process rows stand."""
+    try:
+        regs = jobsreg.rows(p)
+    except Exception:
+        return []
+    pids = {r["pid"] for r in regs if r["source"] == "manual" and r["state"] == "running" and isinstance(r["pid"], int)}
+    by_pid = {r["pid"]: r for r in out if isinstance(r.get("pid"), int)}
+    for r in regs:
+        pid = r["pid"] if isinstance(r["pid"], int) else None
+        if r["state"] != "running" or (r["source"] == "journal" and pid in pids):
+            continue
+        row = by_pid.get(pid) if pid is not None else None
+        log = _reg_log(p, r)
+        if row is None:
+            since = c.iso(r["start"]) if r.get("start") else None
+            row = {"name": c.fit(str(r["name"]), 60), "kind": r["kind"], "pid": pid, "since": since, "model": None,
+                   "progress": None, "line": ""}
+            out.append(row)
+            if pid is not None:
+                by_pid[pid] = row
+            own = jobprog.log_path(pid) if pid is not None and not r.get("log") else None
+            log = log or (own if own and not jobsreg.is_secret(own) else None)
+            row["log"] = log  # the key is present: a registered job's log is the one its row reads, even none
+        elif r.get("why") and row.get("why"):
+            continue  # a second registration of one pid: the first one's why stands
+        elif log:
+            row["log"] = log
+        row.update(id=r["id"], why=r.get("why"))
+        if not row.get("progress"):
+            row["progress"] = _log_progress(log or (jobprog.log_path(pid) if pid is not None else None))
+    return regs
+
+
+def _ended_registered(p, rows, regs, now):
+    """T-4108: `rows` (jobprog's) with the registry's ended and gone jobs of the last ENDED_REG_S added, newest first, each
+    with the registry's own result ('gone' for one whose process died without an end); a row jobprog kept for the same
+    job (its pid and start) is replaced, since the registry's result is the real one."""
+    done = []
+    for r in regs:
+        if r["source"] != "manual" or r["state"] not in ("ended", "gone"):
+            continue
+        end = float(r.get("end") or r.get("gone_at") or now)
+        if now - end <= ENDED_REG_S and r.get("start"):
+            done.append((end, r))
+    done.sort(key=lambda x: -x[0])
+    seen = {(r["pid"], c.iso(r["start"])) for _, r in done[:ENDED_REG_MAX] if isinstance(r["pid"], int)}
+    out = [x for x in rows if not (x.get("ended") and (x.get("pid"), x.get("since")) in seen)]
+    for end, r in done[:ENDED_REG_MAX]:
+        log = _reg_log(p, r)
+        row = {"name": c.fit(str(r["name"]), 60), "kind": r["kind"], "pid": r["pid"], "since": c.iso(r["start"]), "model": None,
+               "progress": None, "line": "", "id": r["id"], "why": r.get("why")}
+        out.append(jobprog.ended_row(p, row, end, jobprog.last_line(log) if log else None,
+                                     r.get("result") or "done" if r["state"] == "ended" else "gone"))
+    return out
+
+
 def jobs(p, ended=False):
-    """The running background jobs, each with elapsed, typical, ratio and last log line (jobprog, T-5034); ended=True
-    adds the ones that ended in the last few minutes, each with its result."""
+    """The running background jobs, each with elapsed, typical, ratio and last log line (jobprog, T-5034), the process
+    list's and the registry's (sampo jobs add, a long verb's journal entry: each with its why, and a gauge read from its
+    own log, T-4108); ended=True adds the ones that ended in the last few minutes, each with its result, and the registry
+    jobs that ended in the last day with theirs."""
     out = []
     procs = _procs()
     files = _progress_files({pid for pid, _ in procs})
@@ -426,7 +522,10 @@ def jobs(p, ended=False):
         out.append({"name": c.fit(rest, 60), "kind": kind, "pid": pid, "since": since, "model": m and m.group(1),
                     "progress": _train_progress(pid) if kind == "train" else
                     _file_progress(pid, files[pid]) if files.get(pid) else None, "line": c.fit(cmd, 100)})
-    return jobprog.rows(p, out, time.time(), ended)
+    regs = _registered(p, out)
+    now = time.time()
+    rows = jobprog.rows(p, out, now, ended)
+    return _ended_registered(p, rows, regs, now) if ended else rows
 
 
 def _calls(p):
