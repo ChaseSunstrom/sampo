@@ -14755,8 +14755,12 @@ def _build_parser(only=None):
     s.add_argument("command", nargs="*", help="gets the message as $1, e.g. notify-send Sampo \"$1\"")
     s.add_argument("--off", action="store_true")
     s.add_argument("--test", action="store_true")
+    s = add("connect", lazy("sampo.connectors.cmd", "cmd_connect"), tier=("Project and settings", 815),  # T-10529: later children add subcommands in their own modules
+            help="connectors to outside services: add, list, show, kinds (secrets by name, never by value)")
+    s.add_argument("sub", nargs="?", help="add, list, show, kinds (sampo connect alone lists them)")
+    s.add_argument("words", nargs=argparse.REMAINDER, help="the subcommand's own arguments (--json and -p work there too)")
 
-    s = add("plugins", lazy("sampo.plugins", "cmd_plugins"), tier=("Project and settings", 850),
+    s = add("plugins",lazy("sampo.plugins", "cmd_plugins"), tier=("Project and settings", 850),
             help="find plugins in the known marketplaces, check enabled ones for conflicts, install after approval")
     s.add_argument("action", choices=["find", "suggest", "check", "install", "enable", "disable", "add-marketplace",
                                       "forget"])  # T-1397: suggest lists three for the project's stack

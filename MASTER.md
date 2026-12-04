@@ -343,6 +343,7 @@ One line per module, so two changes to different modules never touch the same li
 - `fmtoolproof` (T-2372: a task that ran `sampo new tool` or `sampo mcp new`… [→ files-lib-8](docs/map/files-lib-8.md)
 - `fmtrain` (T-3405: shim for the old import path, kept for two releases (T-2742); the module is `sampo.train`) [→ files-lib-8](docs/map/files-lib-8.md)
 - `fmcontrol` (T-7045: shim for the old import path, kept for two releases (T-2742); the module is `sampo.control`) [→ files-lib-3](docs/map/files-lib-3.md)
+- `sampo/connectors/` (T-10529, c1 of T-10492: the connector registry, the connect verb (add, list, show, kinds) and the fake kind; a new package with no old import path to keep) [→ files-lib-7](docs/map/files-lib-7.md)
 - `fmtraces` (T-2995: green exam Smith runs as training data: the journal kept beside… [→ files-lib-8](docs/map/files-lib-8.md)
 - `fmtrials` (T-1059: a self-change as a pre-registered trial, graded by the… [→ files-lib-8](docs/map/files-lib-8.md)
 - `fmtriggers` (`sampo triggers [--days N] [--json]`, T-2276; T-3877 `sampo.skillroute`: a project skill under `.claude/skills` gets its routing row in the project's skill_triggers.json (in its .sampo folder) from `sampo new skill`, and `sampo doctor`'s skill routing row measures its requests like Sampo's): capture events… [→ files-lib-8](docs/map/files-lib-8.md)
