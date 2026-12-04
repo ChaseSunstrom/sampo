@@ -1285,6 +1285,7 @@ class ClosureReuse(unittest.TestCase):
         sites = {("train.py", "_run"): "land", ("train.py", "_shape_run"): "land",  # _run holds the gate's nested run1
                  ("train.py", "_base_red_once"): "probe", ("train.py", "_union_proof"): "probe", ("train.py", "_probe_once"): "probe",
                  ("fastmerge.py", "_run"): "land",  # T-10590: the quick land's side-by-side runs reuse as the gate does
+                 ("fastmerge.py", "_run_trunk"): "probe",  # but trunk's own side runs fresh: it finds what is red there
                  ("lanes.py", "pm_verify"): "verify", ("lanes.py", "_pm_green_at"): "verify",
                  ("lanes.py", "_pm_cmd_green_at"): "verify", ("lanes.py", "_pm_judge"): "verify",
                  ("lanes.py", "_pm_failed_at"): "verify",  # T-9594: a first parent's red classes alone, named

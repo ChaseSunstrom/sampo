@@ -97,6 +97,19 @@ def _run(wt, template, tests):
     return c.run_command(wt, full, c.load_scaled(1200), run_id=c.new_run_id(cmd), origin="land", priority=True)
 
 
+def _run_trunk(wt, template, tests):
+    """_run for trunk's tip, with no reuse (origin probe): this run exists to find what is red on trunk now, so a class
+    is forgiven only for a red trunk really shows. 2026-12-04 08:48: trunk's side reused green records for 16-19 classes
+    red on trunk (forgiven at 04:43), and all 5 lanes of a batch were refused for them."""
+    from sampo import train
+    ts = [t for t in tests if os.path.exists(os.path.join(wt, t))]
+    if not ts:
+        return 0, ""
+    cmd = template.replace("{tests}", shlex.join(ts)).replace("{names}", shlex.join(map(train._stem, ts)))
+    full = "nice -n 10 bash -c " + shlex.quote(cmd) if shutil.which("nice") else cmd
+    return c.run_command(wt, full, c.load_scaled(1200), run_id=c.new_run_id(cmd), origin="probe", priority=True)
+
+
 def _for_template(p, template, tests):
     """The tests the one affected `template` runs, as cli.affected groups them: its runner's kind (cli._runnable), none an
     affected_by runner takes, and for a {names} runner only its own folder. 2026-12-04: a JavaScript test in the list made
@@ -406,7 +419,7 @@ def _judged(p, main, base, live, template, refused, stats=None):
                 if trunk is None:  # trunk's tip runs the same tests once, at the same time as the merged tree's first run
                     with concurrent.futures.ThreadPoolExecutor(max_workers=2) as ex:
                         fm_ = ex.submit(_run, wt, template, tests)
-                        ft_ = ex.submit(_run, twt, template, tests)
+                        ft_ = ex.submit(_run_trunk, twt, template, tests)
                         merged_j, trunk = _judge(fm_.result()), _judge(ft_.result())
                 else:
                     merged_j = _judge(_run(wt, template, tests))

@@ -128,6 +128,22 @@ class FastMerge(FastBase):
         self.assertTrue(got["refused"][a] and got["refused"][b])
         self.assertIn("together", got["refused"][a])
 
+    def test_trunks_side_runs_fresh_and_the_merged_side_reuses(self):
+        """2026-12-04 08:48: trunk's side reused green records for classes red on trunk, so all 5 lanes were blamed for
+        trunk's reds. Trunk's run is the one that says what is red there: it never reuses (origin probe)."""
+        self.trunk_red()  # test_old.py on trunk: both sides run
+        self.grant()
+        a = self.lane(1, "test_old.py", OLD + "# touched\n")
+        seen = []
+
+        def run_command(root, cmd, timeout=600, **kw):
+            seen.append(kw.get("origin"))
+            return 0, ""
+        with mock.patch.object(c, "run_command", run_command):
+            self.now(a)
+        self.assertIn("probe", seen, "trunk's side runs fresh")
+        self.assertIn("land", seen, "the merged side reuses as the gate does")
+
     def test_a_merged_run_that_times_out_blames_no_lane_and_probes_none(self):
         """2026-12-04: the merged tree's run timed out at load and every lane went to an alone probe of the whole list
         (433 modules each). A run that proves nothing names no lane: nothing merges, nothing is probed."""
