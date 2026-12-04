@@ -4,6 +4,7 @@ went unread and next kept saying to run the land)."""
 # map-links: plugin/lib/sampo/train.py, plugin/lib/sampo/core.py
 import argparse
 import io
+import json
 import os
 import subprocess
 import sys
@@ -230,3 +231,104 @@ class SingleLand(LandCase):
         self.assertNotIn("a land is already running", out)
         self.assertEqual(children[0].returncode, 0, out)
         self.assertIn(second, out, "the waiting lane is landed by the exec'd land")
+
+
+class NoNewRed(LandCase):
+    """T-9079: a landed merge whose record is red or conflict held every later land, even when its classes were trunk's own
+    red (2026-11-30 from 13:45: 8 lands landed 0 lanes, 54 waited behind one task's 16 conflict classes). A record whose
+    every class run.py still shows red on trunk is excused for a lane that fails no other class; any other record or lane
+    still holds, with the same merges wait line."""
+    RED = "test_x.RedOne"
+    WAIT = "merges wait: the full suite is red on a landed merge"
+
+    def setUp(self):
+        super().setUp()
+        from sampo import lanes
+        self.lanes = lanes
+        self.p = c.find_project(self.repo)
+        os.makedirs(lanes._pm_dir(self.p), exist_ok=True)
+        mock.patch.object(lanes, "pm_spawn").start()
+        self.addCleanup(mock.patch.stopall)
+
+    def record(self, classes, state="conflict"):
+        sha = c.git_head(self.repo)
+        c.write_atomic(os.path.join(self.lanes._pm_dir(self.p), f"{sha}.json"), json.dumps(
+            {"sha": sha, "task": "T-3923", "state": state, "run_at": sha, "n": 1, "at": c.now(), "classes": classes}))
+        return sha
+
+    def refuse(self, tid, *names):
+        """The Log line a refused close writes (train._close's own format), for the brief and lane tip as they are now."""
+        from sampo import train
+        b = c.find_brief(self.p, tid)
+        sha = train._git(b.meta["lane"], "rev-parse", "--short", "HEAD").stdout.strip()
+        why = f"python3 plugin/tests/run.py test_x on 3 affected test module(s), failing {', '.join(names)}; blamed: nothing"
+        b.append_log(f"land: close refused: {why} @ {train._brief_hash(b)} {sha} {train._code_id()}")
+        c.save_brief(self.p, b)
+
+    def known(self, *red):
+        from sampo import train
+        return mock.patch.object(train, "_known_red", lambda main, classes: {k: 5.0 for k in classes if k in red})
+
+    def wait(self, *ids):
+        self.lanes.pm_wait(self.p, self.repo, list(ids) or None)
+
+    def excused(self):
+        return [e for e in c.ledger_tail(self.p, 200) if e.get("event") == "pm_excused"]
+
+    def test_no_new_red_a_known_red_conflict_record_lets_a_clean_lane_land_and_the_strict_check_still_holds(self):
+        tid = self.lane(1, "a.txt")
+        sha = self.record([self.RED])
+        with self.known(self.RED):
+            self.wait(tid)
+            with self.assertRaisesRegex(c.PolicyError, self.WAIT):
+                self.wait()  # no lane named (ship's strict path): nothing is excused
+        got = self.excused()
+        self.assertEqual(len(got), 1, got)
+        self.assertEqual(got[0].get("task"), tid)
+        self.assertEqual(got[0]["data"]["classes"], [self.RED])
+        self.assertEqual(self.lanes._pm_rec(self.p, sha)["state"], "conflict", "the record is left as it was")
+
+    def test_no_new_red_a_lane_that_fails_only_the_records_class_is_excused_and_one_that_fails_another_is_held(self):
+        ok, bad = self.lane(1, "a.txt"), self.lane(2, "b.txt")
+        self.record([self.RED])
+        self.refuse(ok, self.RED)
+        self.refuse(bad, self.RED, "test_y.Other")
+        with self.known(self.RED):
+            self.wait(ok)
+            with self.assertRaises(c.PolicyError) as held:
+                self.wait(bad)
+            with self.assertRaises(c.PolicyError):
+                self.wait(ok, bad)
+        self.assertIn(self.WAIT, str(held.exception))
+        self.assertIn(self.RED, str(held.exception), "the line names the record that holds")
+
+    def test_no_new_red_a_record_with_a_class_run_py_cannot_vouch_for_holds_every_land(self):
+        tid = self.lane(1, "a.txt")
+        for classes, red in (([self.RED, "test_z.Gone"], (self.RED,)), ([self.RED], ()), ([self.RED, "suite exit 1"], (self.RED,)),
+                             (["suite exit 1"], ("suite exit 1",)), ([], ())):
+            self.record(classes)
+            with self.known(*red), self.assertRaisesRegex(c.PolicyError, self.WAIT, msg=str(classes)):
+                self.wait(tid)
+        self.assertEqual(self.excused(), [])
+
+    def test_no_new_red_a_lane_that_edits_the_red_classes_test_is_held(self):
+        tid = self.lane(1, "test_x.py", "x = 1\n")
+        self.record([self.RED])
+        with self.known(self.RED), self.assertRaisesRegex(c.PolicyError, self.WAIT):
+            self.wait(tid)
+
+    def test_no_new_red_a_lane_with_no_brief_is_held_and_a_red_record_is_excused_like_a_conflict(self):
+        self.record([self.RED], state="red")
+        with self.known(self.RED), self.assertRaisesRegex(c.PolicyError, self.WAIT):
+            self.wait("T-0000")
+        tid = self.lane(1, "a.txt")
+        with self.known(self.RED):
+            self.wait(tid)
+
+    def test_no_new_red_merge_names_the_lane_it_lands_to_the_check(self):
+        tid = self.lane(1, "a.txt")
+        b = c.find_brief(self.p, tid)
+        with mock.patch.object(self.lanes, "pm_wait", side_effect=RuntimeError("stop")) as pm, \
+                self.assertRaises(RuntimeError):
+            self.lanes.merge(self.p, b, self.repo)
+        pm.assert_called_once_with(self.p, self.repo, [tid])

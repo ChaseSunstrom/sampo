@@ -3014,7 +3014,7 @@ class _Stack:
             raise _Restack(f"trunk is at {head[:9]}, not the base {self.base[:9]} the gate ran on")
         # T-5934 review: the serial run's pm_wait refuses while a landed merge is red; a stack must refuse the same. Raised
         # before `landed` is set, so the lanes rerun on trunk, where that refusal is what the train says.
-        _pm_check(self.p, self.main)
+        _pm_check(self.p, self.main, list(ids))  # T-9079: a record that is trunk's own red excuses these lanes
 
     def close(self):
         self.locks.close()
@@ -3120,7 +3120,7 @@ def _run(p, main, ids, defer_verify=False, judged=None, stack=None):
     if not branch or not base:
         raise c.PolicyError(f"{main} is on no branch: check one out for the train to fast-forward")
     if stack is None:
-        pm_wait(p, main)
+        pm_wait(p, main, list(ids))  # T-9079: ids' own refusals judge each lane, the gate judges the rest
     pre_tree = c.worktree_tree(main) if stack is None else _git(main, "rev-parse", f"{base}^{{tree}}").stdout.strip()
     left, notes = [], []  # notes: (id, what a probe saw that still let the lane on)
     kept_maps = {}  # T-4375: lane id: the docs/map files its merge resolved keeping both sides' lines

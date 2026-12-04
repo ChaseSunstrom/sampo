@@ -3779,12 +3779,12 @@ class StackLand(unittest.TestCase):  # T-5934 review: a stacked train's landing 
         self.pm.side_effect = c.PolicyError("merges wait: the full suite is red on a landed merge")
         with self.assertRaises(c.PolicyError):
             self.land("tip1")
-        self.pm.assert_called_once_with(self.stack.p, "/repo")
+        self.pm.assert_called_once_with(self.stack.p, "/repo", ["T-2"])  # T-9079: the lanes it lands, for the excuse
         self.assertFalse(self.stack.landed)
 
     def test_trunk_on_the_base_with_no_red_lands_after_the_check(self):
         self.land("tip1")
-        self.pm.assert_called_once_with(self.stack.p, "/repo")
+        self.pm.assert_called_once_with(self.stack.p, "/repo", ["T-2"])
 
     def test_a_serial_rerun_that_cannot_get_the_lock_is_a_refusal_not_a_crash(self):
         with mock.patch.object(train, "_run", side_effect=RuntimeError("base moved")), \

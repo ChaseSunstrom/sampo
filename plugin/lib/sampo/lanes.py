@@ -10079,7 +10079,7 @@ def merge(p, b, main, unverified=None):
     if b.meta.get("lane_spike"):  # T-0732, T-2340: a spike answers a question; its code is thrown away, by every caller
         raise c.PolicyError(f"{b.id}'s lane is a spike: it is never merged. Note what it found (fm task note "
                             f"{b.id} fact \"…\"), then fm lane rm {b.id}")
-    pm_wait(p, main)  # T-3141: verify before landing while an earlier merge's suite is red
+    pm_wait(p, main, [b.id])  # T-3141: verify before landing while an earlier merge's suite is red (T-9079: unless it is trunk's own)
     branch = b.meta.get("lane_branch") or f"foreman/{b.id}"
     if not _ref_ok(main, branch):
         raise cli.UsageError(f"{b.id}: there is no branch {branch} to merge")
@@ -10168,7 +10168,7 @@ def merge(p, b, main, unverified=None):
     from sampo import mapmerge
     mapmerge.ensure(main)  # T-5472: the key-aware map driver .gitattributes names, before a train has written it
     with c.lock(_pm_dir(p)):  # T-3141: checked again right before git merge, and no record turns red between
-        _pm_check(p, main)
+        _pm_check(p, main, [b.id])
         msg = _merge_msg(b)
         r = _git(main, "merge", "--no-ff", "-m", msg, tip)
         settled = bool(r.returncode) and andon_settled(main, msg=msg)  # T-6950: a conflict on the lane's ANDON.md alone
@@ -10865,19 +10865,54 @@ def _pm_settled(p, main, sha):
     return False
 
 
-def pm_wait(p, main):
+def pm_wait(p, main, lane_ids=None):
     """Verify before landing: refuse a merge while a landed merge is red or its revert failed. A revert someone made by
-    hand settles the record. Under the lock: merge() calls _pm_check again right before git merge."""
+    hand settles the record. Under the lock: merge() calls _pm_check again right before git merge. `lane_ids` (T-9079):
+    the tasks this land merges; see _pm_check."""
     try:
         with c.lock(_pm_dir(p)):
-            _pm_check(p, main)
+            _pm_check(p, main, lane_ids)
     finally:  # T-5981: a hand revert _pm_check settled (here, or under merge()'s or the big land's own check); it may raise
         _pm_reopen_due(p, main)
         _pm_sweep_reverts(p, main)
 
 
-def _pm_check(p, main):
-    bad, waiting, conflicted = [], False, False
+def _pm_excused(p, main, recs, lane_ids):
+    """T-9079: the shas among `recs` ({sha: red or conflict record}) a land of `lane_ids` may pass: a record whose every
+    class (none a "suite exit": nothing names a class there) run.py still shows red on trunk now (train._known_red), that
+    no lane owns (train._lane_own: a lane that edits a red class's test may be adding to it), while every class the lanes'
+    newest standing close refusals name as failing is among the excused classes (a lane that adds other red is held). set()
+    for no lane ids or anything unreadable: it fails closed, as _known_red returns {} for what run.py can't vouch for."""
+    if not lane_ids or not recs:
+        return set()
+    from sampo import train
+    try:
+        want = {sha: set(r.get("classes") or ()) for sha, r in recs.items()}
+        want = {sha: cl for sha, cl in want.items() if cl and not any(str(k).startswith("suite exit") for k in cl)}
+        red = set(train._known_red(main, set().union(*want.values()))) if want else set()
+        want = {sha: cl for sha, cl in want.items() if cl <= red}
+        failing = set()
+        for tid in lane_ids:
+            b = c.find_brief(p, tid)
+            if b is None:
+                return set()
+            failing |= train._refusal_classes(b, train._skip_tip(p, tid))
+            own = train._lane_own(p, tid, main)  # None (unknown) counts every class as the lane's
+            want = {sha: cl for sha, cl in want.items() if not any(c.is_own_test(k, own) for k in cl)}
+        if not want or not failing <= set().union(*want.values()):
+            return set()
+    except Exception:  # noqa: BLE001 — an unreadable brief, lane or run.py excuses nothing
+        return set()
+    for sha, cl in want.items():
+        c.log_event(p, "pm_excused", task=lane_ids[0], data={"sha": sha[:12], "lanes": list(lane_ids), "classes": sorted(cl)})
+    return set(want)
+
+
+def _pm_check(p, main, lane_ids=None):
+    """The hold on every land while a landed merge is red or its revert failed (a PolicyError naming each such record).
+    T-9079: with `lane_ids` (the tasks this land merges) a red or conflict record is excused when _pm_excused says so; ship
+    and the red auto-revert call with none and stay strict."""
+    bad, waiting, conflicted, open_recs = [], False, False, {}
     for sha, r in pm_records(p).items():
         if r["state"] in ("red", "conflict"):
             if _pm_reverted(main, sha):
@@ -10889,12 +10924,18 @@ def _pm_check(p, main):
             else:
                 waiting = waiting or r["state"] == "red"
                 conflicted = conflicted or r["state"] == "conflict"
-                bad.append(f"{r['task']} ({sha[:9]}, {r['state']}: {r.get('classes') or 'see the ledger'})")
-    if bad:
+                open_recs[sha] = r
+    if open_recs:
         # T-4540: a revert that lost its train's lock is retried by a pass now, not only by the train's end;
         # T-5518: so is a conflict whose trunk moved since it was last checked
         if waiting or pm_conflict_due(p, main):
             pm_spawn(p, main)
+        passed = _pm_excused(p, main, open_recs, list(lane_ids or ()))
+        bad = [f"{r['task']} ({sha[:9]}, {r['state']}: {r.get('classes') or 'see the ledger'})"
+               for sha, r in open_recs.items() if sha not in passed]
+        waiting = any(r["state"] == "red" for sha, r in open_recs.items() if sha not in passed)
+        conflicted = any(r["state"] == "conflict" for sha, r in open_recs.items() if sha not in passed)
+    if bad:
         raise c.PolicyError("merges wait: the full suite is red on a landed merge: " + "; ".join(bad)
                             + (". A red merge is reverted automatically" if waiting else "")
                             + (". A conflicted one settles itself once trunk passes its classes" if conflicted else "")

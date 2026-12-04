@@ -1345,7 +1345,7 @@ def task_close(p, args):
     try:
         with lanes.train_lock_closing(p):  # stage 4: no train runs beside the commit (T-4540), then the lock a lane's merge takes
             with c.lock(lanes._pm_dir(p)):
-                lanes._pm_check(p, main)  # no landed merge is red while this one lands (T-3141)
+                lanes._pm_check(p, main, [b.id])  # no landed merge is red while this one lands (T-3141)
                 if _g(p, "rev-parse", "HEAD").stdout.strip() != head or _ref(p, name) != tip:  # checked again, under the locks
                     raise c.PolicyError(moved)
                 sha = _merge(p, args, b, head, tip, gate)
