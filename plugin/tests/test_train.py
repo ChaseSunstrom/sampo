@@ -3902,5 +3902,93 @@ class BuiltOnBlockedBaseIsNamed(unittest.TestCase):  # T-7324: a finished lane h
         self.assertEqual(slanes.blocked_base_holds([lane, base], []), [])
 
 
+class LeaseAtAdmission(unittest.TestCase):
+    """T-8969 (T-8299 follow-up): a builder's lease is judged once per lane, when the lane is admitted to the batch (its
+    first build, before any gate). A lease taken while the gate runs (a 35-65 min run) parks nothing: the subset builds and
+    the kept build merge the admitted lanes again without judging them against it, and an event names the lease the lane
+    landed over. A lease already held at admission still leaves the lane out before a gate runs, and a lane parked for a
+    lease that ends during a land is judged again in the land's next batch. The fake lease store is bus._leases."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="lease-admission-")
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.repo = os.path.join(self.tmp, "repo")
+        os.makedirs(self.repo)
+        self.git("init", "-q", "-b", "main")
+        self.git("config", "user.email", "t@example.com")
+        self.git("config", "user.name", "t")
+        with open(os.path.join(self.repo, "a.py"), "w") as f:
+            f.write("def f():\n    return 1\n\n\ndef g():\n    return 2\n")
+        self.git("add", "a.py")
+        self.git("commit", "-qm", "base")
+        self.base = self.git("rev-parse", "HEAD").strip()
+        self.git("checkout", "-qb", "lane")
+        with open(os.path.join(self.repo, "a.py"), "w") as f:
+            f.write("def f():\n    return 3\n\n\ndef g():\n    return 2\n")
+        self.git("commit", "-qam", "change f")
+        self.tip = self.git("rev-parse", "HEAD").strip()
+        self.git("checkout", "-q", "main")
+        self.store = {}  # the fake lease store: bus._leases() reads it
+        patch = mock.patch("sampo.bus._leases", side_effect=lambda: dict(self.store))
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.p = types.SimpleNamespace(slug="proj")
+        self.b = types.SimpleNamespace(id="T-1", title="lane")
+
+    def git(self, *args):
+        r = subprocess.run(["git", "-C", self.repo, *args], capture_output=True, text=True, check=True)
+        return r.stdout
+
+    def lease(self, sym="f", task="T-2", key="lease-1"):
+        self.store[key] = {"file": "a.py", "symbol": sym, "project": "proj", "task": task, "session": "s-2",
+                           "by": "scope", "until": time.time() + 3600, "advisory": False}
+
+    def judge(self, admitted, log=None):
+        return train._lease_clashed(self.p, self.b, self.repo, self.tip, [] if log is None else log, admitted=admitted)
+
+    def test_a_lease_taken_after_admission_parks_nothing_and_is_named_in_an_event(self):
+        admitted, log = set(), []
+        self.assertFalse(self.judge(admitted, log), "no lease at admission: the lane is admitted")
+        self.assertIn(self.b.id, admitted)
+        self.lease("f")  # a builder takes the lease while the gate runs
+        with mock.patch.object(c, "log_event") as event:
+            self.assertFalse(self.judge(admitted, log), "a lease taken after the lane was admitted parks no lane")
+        self.assertEqual(log, [], "nothing is left out for it")
+        names = [json.dumps(call.kwargs.get("data", {})) for call in event.call_args_list]
+        self.assertTrue(any("a.py::f" in n for n in names), f"an event names the lease it landed over: {names}")
+
+    def test_a_lease_held_at_admission_leaves_the_lane_out_before_any_gate(self):
+        self.lease("f")
+        admitted, log = set(), []
+        self.assertTrue(self.judge(admitted, log), "a lane whose clash exists at admission is left out")
+        self.assertEqual(log[0][0], self.b.id)
+        self.assertIn("a.py::f", log[0][1], "and the lease is named")
+        self.assertNotIn(self.b.id, admitted, "it is not admitted: no later build merges it")
+
+    def test_a_lease_held_at_admission_refuses_the_merge_with_no_git_merge_run(self):
+        self.lease("f")
+        before = self.git("rev-parse", "HEAD")
+        with mock.patch.object(train, "_git", wraps=train._git) as git:
+            got = train._merge_in(self.repo, self.b, self.tip, [], p=self.p, admitted=set())
+        self.assertIsNone(got, "the lane is refused")
+        self.assertEqual(self.git("rev-parse", "HEAD"), before, "trunk's tree is not touched")
+        self.assertFalse([call for call in git.call_args_list if "merge" in call.args], "no merge is made for a leased lane")
+
+    def test_a_lane_admitted_before_a_lease_is_judged_clean_at_every_later_build(self):
+        admitted = {self.b.id}  # the first build admitted it; the subset and kept builds run after the lease
+        self.lease("f")
+        with mock.patch.object(c, "log_event"):
+            self.assertFalse(self.judge(admitted), "a subset or kept build never parks an admitted lane for a mid-gate lease")
+
+    def test_a_lane_parked_for_a_lease_rejoins_the_same_land_once_the_lease_ends(self):
+        self.lease("f")
+        waiting = ["T-1"]
+        self.assertEqual(train._lease_back(self.p, waiting, {"T-1": self.b}, self.repo, lambda b: self.tip), [],
+                         "still leased: it stays parked")
+        self.store.clear()  # the lease ends while the land runs
+        self.assertEqual(train._lease_back(self.p, waiting, {"T-1": self.b}, self.repo, lambda b: self.tip), ["T-1"],
+                         "free now: it joins the next batch of this land")
+
+
 if __name__ == "__main__":
     unittest.main()

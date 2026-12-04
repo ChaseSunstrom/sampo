@@ -464,46 +464,49 @@ class Train(TrainCase):
         self.assertRegex(out, rf"left out {p2}: .*test_docs")
         self.assertNotRegex(out, rf"left out {c3}")
 
-    def test_live_shape_a_lane_another_builder_leases_is_left_out_of_a_subset_and_the_rest_lands(self):
-        # T-8258: 16:40 2026-11-29: a lane whose change lands in a symbol a live session leases refused a subset build, and
-        # the subset's "does not merge" cut stopped the whole land with 0 of 31 lanes landed; the lane waits, the rest lands
+    def test_live_shape_a_lane_another_builder_leases_after_admission_lands_and_the_red_one_is_left_out(self):
+        # T-8258, T-8969 AC1: 16:40 2026-11-29: a lane whose change lands in a symbol a live session leases refused a subset
+        # build, and the subset's "does not merge" cut stopped the land with 0 of 31 lanes landed. The lease is taken after
+        # the lanes were admitted (the first build), so the lane is not parked by it: it lands over the lease (an event
+        # names it); the red lane alone is left out
         self.shape_trunk("os.path.exists('RED.txt')", lease=("b.txt", "*"))
         a, bad, b = self.lane(1, "a.txt"), self.lane(2, "RED.txt"), self.lane(3, "b.txt")
         r = self.train(a, bad, b, env={"FM_POSTMERGE_CMD": "true", "FOREMAN_NO_BACKGROUND": "1"})
         out = r.stdout + r.stderr
         self.assertTrue(os.path.exists(os.path.join(self.repo, "a.txt")), f"a.txt landed: {out}")
         self.assertFalse(os.path.exists(os.path.join(self.repo, "RED.txt")), "the culprit is not landed")
-        self.assertFalse(os.path.exists(os.path.join(self.repo, "b.txt")), "the leased lane is not landed")
+        self.assertTrue(os.path.exists(os.path.join(self.repo, "b.txt")), f"the lane leased after admission lands: {out}")
         self.assertRegex(out, rf"left out {bad}: .*test_docs")
-        self.assertRegex(out, rf"left out {b}: .*leases")
+        self.assertNotRegex(out, rf"left out {b}")
         self.assertNotRegex(out, rf"left out {a}")
         self.assertNotRegex(out, r"does not merge", "a subset that merged its other lanes is judged, not cut")
 
     def test_live_shape_a_leased_lane_first_in_the_merge_order_is_a_prefix_of_its_own_and_the_rest_lands(self):
-        # T-8258: a prefix of the merge order that is only the leased lane merges nothing: it is the base's tree, judged
-        # green, not a cut that stops the land (the search's prefixes are the lanes in merge order)
+        # T-8258, T-8969 AC1: a prefix of the merge order that is only the leased lane merges nothing: it is the base's tree,
+        # judged green, not a cut that stops the land (the search's prefixes are the lanes in merge order). The lease is
+        # taken after admission, so the leased lane lands as it was admitted
         self.shape_trunk("os.path.exists('RED.txt')", lease=("b.txt", "*"))
         b, a, bad = self.lane(1, "b.txt"), self.lane(2, "a.txt"), self.lane(3, "RED.txt")
         r = self.train(b, a, bad, env={"FM_POSTMERGE_CMD": "true", "FOREMAN_NO_BACKGROUND": "1"})
         out = r.stdout + r.stderr
         self.assertTrue(os.path.exists(os.path.join(self.repo, "a.txt")), f"a.txt landed: {out}")
         self.assertFalse(os.path.exists(os.path.join(self.repo, "RED.txt")), "the culprit is not landed")
-        self.assertFalse(os.path.exists(os.path.join(self.repo, "b.txt")), "the leased lane is not landed")
+        self.assertTrue(os.path.exists(os.path.join(self.repo, "b.txt")), f"the lane leased after admission lands: {out}")
         self.assertRegex(out, rf"left out {bad}: .*test_docs")
-        self.assertRegex(out, rf"left out {b}: .*leases")
+        self.assertNotRegex(out, rf"left out {b}")
         self.assertNotRegex(out, r"does not merge", "a subset that merged nothing is no cut")
 
-    def test_live_shape_a_lane_leased_after_the_first_build_is_left_out_and_the_land_goes_on(self):
-        # T-9437: 06:33 2026-12-01: a one-lane train merged, its repo-shape run was red, and a builder's lease taken while
-        # it ran refused the lane in every subset build: the whole pool refused read as a cut and stopped the land with
-        # "nothing landed and no lane parked" (04:12 the same, T-8341 on a map file); the lane waits, the land goes on
+    def test_live_shape_a_lane_leased_after_the_first_build_is_not_parked_and_the_land_goes_on(self):
+        # T-9437, T-8969 AC1: 06:33 2026-12-01: a one-lane train merged, its repo-shape run was red, and a builder's lease taken
+        # while it ran refused the lane in every subset build: the whole pool refused read as a cut and stopped the land with
+        # "nothing landed and no lane parked". Admitted before the lease, the lane is judged by its red alone: it is left out
+        # for the red class, never for the lease, and the land goes on
         self.shape_trunk("os.path.exists('RED.txt')", lease=("RED.txt", "*"))
         bad = self.lane(1, "RED.txt")
         r = self.train(bad, check=False, env={"FM_POSTMERGE_CMD": "true", "FOREMAN_NO_BACKGROUND": "1"})
         out = r.stdout + r.stderr
-        self.assertFalse(os.path.exists(os.path.join(self.repo, "RED.txt")), "the leased lane is not landed")
-        # the refusal carries the lane (_none's `left`), which sampo lane land parks before the next train (T-3500)
-        self.assertRegex(out, rf"nothing landed: {bad}: .*leases")
+        self.assertFalse(os.path.exists(os.path.join(self.repo, "RED.txt")), "the red lane is not landed")
+        self.assertRegex(out, rf"{bad}: .*test_docs")
         self.assertNotRegex(out, r"does not merge|no lane parked", "a whole pool a lease refused is no cut")
 
     def test_shape_cull_tries_the_lanes_the_red_classes_name_first_and_stops_on_a_cut(self):

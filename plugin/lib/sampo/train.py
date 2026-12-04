@@ -1279,23 +1279,41 @@ def _andon_off(wt, b, before, ident, log):
     return False
 
 
-def _lease_clashed(p, b, wt, tip, log):
+def _lease_clashed(p, b, wt, tip, log, admitted=None):
     """T-3178: True (the lane left out, named in `log`) when the lane's change lands in a symbol another lane's builder
-    leases. lanes.merge refuses that clash; the train judges the same lanes, so it leaves them out the same way."""
+    leases. lanes.merge refuses that clash; the train judges the same lanes, so it leaves them out the same way.
+    T-8969: `admitted` is the set of lane ids the train already judged at admission (their first build, before any gate).
+    A lane in it is never left out here: a lease taken since (a builder during the gate's 35-65 min) lands over nothing
+    the lane's gate did not see, and the event names it. A lane not yet in it is judged, and admitted when it is clean."""
     from sampo import lanes as slanes
     files = [f for f in _git(wt, "diff", "--name-only", "--no-renames", f"HEAD...{tip}").stdout.split("\n") if f]
-    if not files:
-        return False
-    funcs = slanes.functions_changed(_git(wt, "diff", "-U0", "--no-renames", "--no-ext-diff", "--no-textconv",
-                                          f"HEAD...{tip}").stdout)
-    clashes = slanes._lease_clashes(p, b, files, funcs)
+    clashes = []
+    if files:
+        funcs = slanes.functions_changed(_git(wt, "diff", "-U0", "--no-renames", "--no-ext-diff", "--no-textconv",
+                                              f"HEAD...{tip}").stdout)
+        clashes = slanes._lease_clashes(p, b, files, funcs)
+    if admitted is not None:
+        if b.id in admitted:
+            if clashes:  # T-8969: the lease it landed over, named (not a park)
+                c.log_event(p, "lane_train_lease_landed", task=b.id, data={"leases": clashes[:20]})
+            return False
+        if not clashes:
+            admitted.add(b.id)
+            return False
     if clashes:
         log.append((b.id, f"its change lands in {c.joinmore(clashes, 5)}, which another lane's builder leases: wait for "
                           f"that lane to land or return, then the train takes it"))
     return bool(clashes)
 
 
-def _merge_in(wt, b, tip, log, kept=None, moved=None, p=None):
+def _lease_back(p, waiting, now, main, tip_of):
+    """T-8969: the lanes of `waiting` (ids a land parked for a builder's lease) whose lease has ended: judged again, they
+    join the land's next batch (the same land, not the next one). `now` {id: brief}, `tip_of(brief)` the lane's tip. A
+    lane still leased, or no longer in `now`, stays parked."""
+    return [i for i in waiting if i in now and not _lease_clashed(p, now[i], main, tip_of(now[i]), [])]
+
+
+def _merge_in(wt, b, tip, log, kept=None, moved=None, p=None, admitted=None):
     """Merge `tip` into the scratch tree; a conflict is aborted and logged (id, files). The new head sha or None.
     T-4375: a conflict only in docs/map/*.md entries is resolved keeping both sides' lines, the files recorded in
     `kept` (lane id: files) for the train to say and follow up. T-5824, T-5937: a conflict only in .py files (plugin/lib
@@ -1314,7 +1332,7 @@ def _merge_in(wt, b, tip, log, kept=None, moved=None, p=None):
         kept.pop(b.id, None)
         kept.pop(b.id + UNION_KEY, None)
     before = _git(wt, "rev-parse", "HEAD").stdout.strip()
-    if p is not None and _lease_clashed(p, b, wt, tip, log):  # T-3178: the train merges nothing lanes.merge would refuse
+    if p is not None and _lease_clashed(p, b, wt, tip, log, admitted):  # T-3178: the train merges nothing lanes.merge would refuse
         return None
     r = _git(wt, *ident, "merge", "--no-ff", "-m", msg, tip)
     if not r.returncode:
@@ -3129,6 +3147,7 @@ def _run(p, main, ids, defer_verify=False, judged=None, stack=None):
     left, notes = [], []  # notes: (id, what a probe saw that still let the lane on)
     kept_maps = {}  # T-4375: lane id: the docs/map files its merge resolved keeping both sides' lines
     moved_maps = {}  # T-5381: lane id: the map entries its merge moved to keep a map file under its cap
+    admitted = set()  # T-8969: lane ids the first build judged clean (admission, before any gate): a lease taken later never parks them
     cands, rows = [], []  # (brief, tip) in order; (brief, tip, why so far) in order
     from sampo import lanes, release
     try:  # T-4804: unreadable is not unset: the merge scan refuses each lane on it (held, nothing pushed); this only says so
@@ -3426,7 +3445,7 @@ def _run(p, main, ids, defer_verify=False, judged=None, stack=None):
     def merge1(b, tip):
         """_merge_in on the scratch tree; _WEDGED when it raised _Lost for a tree that is still there (T-5937)."""
         try:
-            return _merge_in(wt, b, tip, left, kept_maps, moved_maps, p)
+            return _merge_in(wt, b, tip, left, kept_maps, moved_maps, p, admitted)
         except _Lost:
             return None if wt_gone() else _WEDGED
 
@@ -6382,6 +6401,26 @@ def _land_trains(p, main, batch, owed, closer=None):
         sort(now[t] for t in back)
         return bool(ready)
 
+    lease_wait = set()  # T-8969: lanes this land parked for a builder's lease (its change lands in a leased symbol)
+
+    def lease_back():
+        """T-8969: a lane parked for a lease whose lease has ended (judged again, the same test admission makes) joins this
+        land's queue at once, sorted as any lane is: the next train of the same land takes it, not the next land. A lane
+        still leased stays parked; a lane no longer open leaves the wait. True when a lane came back."""
+        now = {b.id: b for b in c.load_briefs(p)}
+        lease_wait.intersection_update(now)  # a lane that is gone (closed, removed) leaves the wait
+        back = _lease_back(p, sorted(lease_wait), now, main, tip)
+        if back:  # only an open lane (awaiting its merge) comes back
+            open_ = set(lanes.awaiting_merge(p, list(now.values()), 0, fresh=True))
+            back = [t for t in back if t in open_]
+        lease_wait.difference_update(back)
+        if not back:
+            return False
+        parked[:] = [x for x in parked if x[0] not in back]
+        print(f"sampo lane land: {', '.join(back)}: the lease ended: back in the queue", file=sys.stderr, flush=True)
+        sort(now[t] for t in back)
+        return True
+
     left = landed + gone  # merged and open (a train by hand, a land cut short): closed after each train's own (T-3884)
     fixwait.update(_fix_waiting(p, main, left))  # T-5791: an earlier land's closes that wait for their FIX stay out of the closes
     # T-5873: every merged-and-open leftover goes on the closer in the land's first round (not a few per train boundary: a
@@ -6423,6 +6462,8 @@ def _land_trains(p, main, batch, owed, closer=None):
             jump = jump + sorted(again - set(jump))
         if held and (trains or held & set(jump)):  # T-4767: a held lane whose check has turned green since is sorted in
             readmit()
+        if lease_wait:  # T-8969: a lane a builder's lease held, its lease ended during the last train: this train takes it
+            lease_back()
         if jump:
             late = set()
             if set(jump) - seen:
@@ -6548,6 +6589,7 @@ def _land_trains(p, main, batch, owed, closer=None):
                 measure.note_pipeline_merged(p, by[t])
         landed += got["merged"]
         parked += got["left_out"]
+        lease_wait.update(i for i, w in got["left_out"] if _park_kind(w)[1] == "leased")  # T-8969: judged again at each pass
         times.append(_train_times(p, land_id, trains, got, by, time.monotonic() - t_train,
                                   closes=getattr(closer, "spent", 0.0) - closes0, classes=got.get("classes")))
         to_close(got["merged"], front=True)  # T-5368: on the closer's thread: the next train starts at once
