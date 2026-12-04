@@ -1182,6 +1182,27 @@ def check_muted_triggers(p):
                   + (f"; … {len(muted) - 4} more (fm triggers)" if len(muted) > 4 else ""))
 
 
+def check_skill_routing(p):
+    """T-3877: a skill the project writes under .claude/skills is measured like Sampo's own: each of its requests must
+    route to it (skillroute.measure); a damaged routing file is named, never read as empty."""
+    from sampo import skillroute
+    if not p:
+        return Result("skill routing", "PASS", "no project here")
+    try:
+        skillroute._read_routing(os.path.join(p.root, skillroute.TRIGGERS), strict=True)
+        rep = skillroute.measure(p.root)["project"]
+    except (OSError, ValueError) as e:
+        return Result("skill routing", "WARN", f"{skillroute.TRIGGERS} can't be read ({c.fit(str(e), 120)}): fix or "
+                      "remove it; sampo new skill then adds rows to it")
+    if not rep["rows"]:
+        return Result("skill routing", "PASS", "no project skill has routing rows")
+    if not rep["misses"]:
+        return Result("skill routing", "PASS", f"{rep['hits']} of {rep['rows']} project requests route to their skill")
+    return Result("skill routing", "WARN", "; ".join(f"{n!r}: {c.fit(r, 60)!r} routes to {(repr(got) if got else 'no skill')}"
+                                                    for n, r, got in rep["misses"][:3])
+                  + (f"; … {len(rep['misses']) - 3} more" if len(rep["misses"]) > 3 else ""))
+
+
 def check_risk_off(p):
     """T-3752: the user turned the risk budget off; say so, who and when, and how it comes back."""
     from sampo import risk
@@ -3776,6 +3797,7 @@ def run_all(full=False, accept_supply=False):
     results.append(check_steers(here, run=full))
     results.append(check_steer_quotes(here))  # T-4845
     results.append(check_muted_triggers(here))
+    results.append(check_skill_routing(here))  # T-3877
     results.append(check_night_timers(here))
     results.append(check_risk_off(here))
     results.append(check_pause())

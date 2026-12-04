@@ -485,7 +485,7 @@ def part_asks(p):
         if at is None or now - at > ASK_DAYS * DAY_S:
             continue
         stage = _ask_stage(b, now)
-        if stage is None or c._NOTE_RAW.search(b.section("Raw request") or ""):
+        if stage is None or c.is_noted(b):
             continue
         rows.append((at, {"id": _t(b.id, 12), "title": _t(b.title, 90), "stage": stage,
                           "age_h": int(round(max(0, now - at) / 3600))}))

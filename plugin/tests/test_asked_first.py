@@ -83,9 +83,12 @@ class IsAsked(unittest.TestCase):
         self.assertFalse(c.is_asked(_b("T-0001", source="discovered")))
         self.assertFalse(c.is_asked(_b("T-0001", source="followup")))
         self.assertFalse(c.is_asked(_b("T-0001", source="genesis")))
-        noted = _b("T-0001")
-        noted.set_section("Raw request", "> x (noticed by an agent in T-0002)\n")
+        noted = _b("T-0001")  # the note Sampo wrote before the filter: its own line, as triggers.py and cli.py wrote it
+        noted.set_section("Raw request", "> x\n> (noticed by an agent; research T-0002)\n")
         self.assertFalse(c.is_asked(noted))
+        quoted = _b("T-0001")  # T-3039: a user's words that quote the phrase mid-sentence are the user's, so still asked
+        quoted.set_section("Raw request", "> x (noticed by an agent in T-0002)\n")
+        self.assertTrue(c.is_asked(quoted))
 
     def test_old_brief_ordering_uses_the_fallback(self):
         briefs = [_b("T-0001", "CLEAN", source="discovered"), _b("T-0002", "FEATURE", "2026-01-03T00:00:00Z")]

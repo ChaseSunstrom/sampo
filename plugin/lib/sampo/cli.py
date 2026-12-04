@@ -8215,6 +8215,12 @@ def _narrow_rerun(cmd, output):
     return f"{cmd} {' '.join(shlex.quote(n) for n in names)}" if total == len(names) else None
 
 
+def _baseline_text(head):
+    """T-3039: the baseline capture's text: the Baseline line, then Sampo's note on its own line, so Brief.new keeps the
+    note out of Raw request (test_provenance_filter pins it)."""
+    return head + "\nCaptured by sampo check: the gates are red, so fix this before new work (it may not be this task's doing)."
+
+
 def _baseline(p, results):
     """T-1117: a full-gate run that is red captures one urgent FIX naming the failing tests (one open task per gate and
     failing set; an environment failure isn't the code's, and a gate that names no failing test, a linter or fm doctor,
@@ -8232,7 +8238,7 @@ def _baseline(p, results):
             continue
         names = [c.fit(c.plain(n), 200) for n in names]  # T-2255: names are the run's output, untrusted
         head = f"Baseline red: `{cmd}` fails {', '.join(names[:6])}{' …' if len(names) > 6 else ''}."
-        text = head + " Captured by sampo check: the gates are red, so fix this before new work (it may not be this task's doing)."
+        text = _baseline_text(head)  # T-3039: its own line, so Brief.new keeps it out of Raw
         same = next((b for b in open_ if head in b.section("Raw request")), None)
         b, new = (same, False) if same else eco.capture_once(p, text, "FIX", "baseline")
         if new:

@@ -128,7 +128,7 @@ def open_asks(p, briefs, max_days=ASK_DAYS):
     tower, rows = foresight._tower_ids(p), []  # review: the tower's own briefs and agent-noted ones aren't the user's
     for b in briefs:
         if b.meta.get("source") != "user" or b.status not in OPEN or b.id in tower \
-                or c._NOTE_RAW.search(b.section("Raw request")):
+                or c.is_noted(b):
             continue
         made = c.age_days(b.meta.get("created"))
         if made is None or (max_days is not None and made > max_days) or made * 24 < ASK_H:

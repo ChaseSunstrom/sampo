@@ -337,7 +337,7 @@ One line per module, so two changes to different modules never touch the same li
 - `fmcontrol` (T-7045: shim for the old import path, kept for two releases (T-2742); the module is `sampo.control`) [→ files-lib-3](docs/map/files-lib-3.md)
 - `fmtraces` (T-2995: green exam Smith runs as training data: the journal kept beside… [→ files-lib-8](docs/map/files-lib-8.md)
 - `fmtrials` (T-1059: a self-change as a pre-registered trial, graded by the… [→ files-lib-8](docs/map/files-lib-8.md)
-- `fmtriggers` (`sampo triggers [--days N] [--json]`, T-2276): capture events… [→ files-lib-8](docs/map/files-lib-8.md)
+- `fmtriggers` (`sampo triggers [--days N] [--json]`, T-2276; T-3877 `sampo.skillroute`: a project skill under `.claude/skills` gets its routing row in the project's skill_triggers.json (in its .sampo folder) from `sampo new skill`, and `sampo doctor`'s skill routing row measures its requests like Sampo's): capture events… [→ files-lib-8](docs/map/files-lib-8.md)
 - `fmuserwords` (T-5897: `sampo/userwords.py`, user prompt words to one guarded, logged verb; first: trigger budgets… [→ files-lib-8](docs/map/files-lib-8.md)
 - `fmtripwire` (T-3949: the reply tripwire reader, `sampo tripwire ab`: a Haiku pass over builder and reviewer returns… [→ files-lib-8](docs/map/files-lib-8.md)
 - `fmupdate` (T-3881: `sampo update [--check] [--dry-run] [--undo]`, fetch origin and fast-forward, migrations only… [→ files-lib-4](docs/map/files-lib-4.md)

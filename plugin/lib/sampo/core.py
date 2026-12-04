@@ -5938,7 +5938,8 @@ class Brief:
             status="planned", now=None, explore=False):
         ts = now or globals()["now"]()
         title = plain(title).strip() or "untitled"  # printed by the statusline, dashboard and terminal title
-        raw_text = "\n".join("> " + line for line in (raw or title).splitlines()) or "> " + title
+        clean, noted = strip_provenance(raw or title)  # T-3039: a provenance line is kept out of Raw request, marked in meta
+        raw_text = "\n".join("> " + line for line in (clean or title).splitlines()) or "> " + title
         with open(os.path.join(PLUGIN_ROOT, "templates", "brief.md"), encoding="utf-8") as f:
             tpl = string.Template(f.read())
         text = tpl.substitute(id=id, title=title, type=type, tier=tier, status=status, priority=priority,
@@ -5947,6 +5948,8 @@ class Brief:
         b = cls.parse(text)
         if explore:
             b.meta["explore"] = True
+        if noted:
+            b.meta["noted"] = True  # T-3039: the mark that Sampo wrote a note for it; the line itself stays out of Raw request
         return b
 
     # --- fields
@@ -6950,8 +6953,10 @@ def is_asked(b):
         return mark == "verbatim"
     if b.meta.get("source") not in ("user", "intake", "steer") or any(b.meta.get(k) for k in _DERIVED_META):
         return False
+    if b.meta.get("noted"):  # T-3039: the mark Sampo wrote; checked before a stub (which is not read) can answer yes
+        return False
     # a stub (T-3573) is not read from its file for this: a queue of hundreds of old briefs would parse every one
-    return b._fml is None or not _NOTE_RAW.search(b.section("Raw request"))
+    return b._fml is None or not is_noted(b)
 
 
 def _ask_rank(b):
@@ -8384,7 +8389,7 @@ def rival_gap(b, pt=None):
 def _users_words(b):
     """T-2951: whether a brief's Raw is the user's own words: not a provenance line Sampo wrote into it, and not a
     brief a Genesis mission filed (as _need_meaning tells them apart)."""
-    if _NOTE_RAW.search(b.section("Raw request")):
+    if is_noted(b):
         return False
     if not getattr(b, "path", None):
         return True
@@ -12009,7 +12014,25 @@ def _need_claimed(x):
 PROOF_KINDS["claimed"] = _kind(_need_claimed, "{cmd}")
 
 
-_NOTE_RAW = lazy(r"\(noticed by an agent|Captured by (?:fm|sampo) check", re.I)  # provenance lines Sampo wrote into a Raw request
+# T-3039: the whole line Sampo writes as provenance; the brief keeps the mark in meta, never the line in Raw request
+_NOTE_LINE = re.compile(r"(?m)^[ \t>]*(?:\((?:noticed by an agent|a follow-up captured on )[^\n]*\)|Captured by (?:fm|sampo) check[^\n]*)[ \t]*(?:\n|\Z)")
+
+
+def strip_provenance(text):
+    """T-3039: (text without the provenance lines, whether any was there). A line Sampo wrote as its own note is not the
+    user's words; a provenance phrase inside a sentence is left alone."""
+    clean, n = _NOTE_LINE.subn("", str(text or ""))
+    return clean.strip(), n > 0
+
+
+_NOTE_LEGACY = re.compile(r"(?m)^[ \t>]*\((?:noticed by an agent|a follow-up captured on )|"
+                          r"Captured by (?:fm|sampo) check: the gates are red")  # the wording Sampo wrote before the filter
+
+
+def is_noted(b):
+    """T-3039: whether Sampo wrote a provenance line for this brief: its meta mark, or a line an earlier Raw request still
+    holds (written before the filter). A user's words that quote the phrase mid-line are not Sampo's."""
+    return bool(b.meta.get("noted")) or bool(_NOTE_LEGACY.search(b.section("Raw request") or ""))
 
 
 def _need_meaning(x):
@@ -12021,7 +12044,7 @@ def _need_meaning(x):
     if "tower" not in x["shared"]:  # T-2951: setdefault read the tower on every call
         x["shared"]["tower"] = foresight._tower_ids(x["p"])
     tower = x["shared"]["tower"]
-    mine = b.meta.get("source") == "user" and b.id not in tower and not _NOTE_RAW.search(raw)
+    mine = b.meta.get("source") == "user" and b.id not in tower and not is_noted(b)
     return {"whose": "user" if mine else "notes", "why": joinmore([f"meaning unproven: {fit(plain(cl), 70)} ({why})" for cl, why in left], 3, "; "),
             "fmt": {"cmd": f'sampo task ac {x["b"].id} add "<what {fit(plain(left[0][0]), 40)} means> :: <a check that can fail>"'}} \
         if left else None

@@ -311,9 +311,18 @@ def _scaffold(args, words):
     if kind == "tool":  # T-2372: the active task must prove this tool before it closes
         from sampo import toolproof
         toolproof.built(name, dests[0], dests[1])
+    seeded = None
+    if kind == "skill":  # T-3877: the skill gets its own routing row in the project's skill_triggers.json
+        from sampo import skillroute
+        try:
+            seeded = skillroute.seed(base, name)
+        except (OSError, ValueError) as e:
+            raise cli.UsageError(f"{dests[0]} is written, but its routing row isn't: {e}; add \"{name}\": [] to "
+                                 f"{os.path.join(base, skillroute.TRIGGERS)} by hand")
     nxt = (f"python3 {dests[1]} fails until {dests[0]} does its job; then fm new check --run {dests[0]}" if kind == "tool"
            else f"fm new check {dests[0]}")
-    cli.out(args, {"wrote": dests, "template": kind}, "Wrote " + ", ".join(dests) + f".\nNext: {nxt}")
+    cli.out(args, {"wrote": dests, "template": kind, **({"routing": seeded} if seeded else {})},
+            "Wrote " + ", ".join(dests) + (f" and {seeded}" if seeded else "") + f".\nNext: {nxt}")
     return 0
 
 
