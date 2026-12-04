@@ -75,7 +75,7 @@ export function gridRows(n: number, cols: number, width: number, gap: number, sp
 }
 
 export function memo(key: string, draw: () => string): string {
-  const k = `${C.track} ${C.line} ${C.dim} ${C.ink} ${C.err} ${key}` // the colours these charts take from the palette
+  const k = `${C.track} ${C.line} ${C.dim} ${C.ink} ${C.err} ${ground} ${key}` // the colours these charts take from the palette, and the ground they sit on (T-1217)
   let got = CELL_MEMO.get(k)
   if (got === undefined) {
     if (CELL_MEMO.size >= 256) CELL_MEMO.clear() // ponytail: a full clear, not LRU; 256 still charts is many redraws
@@ -156,7 +156,34 @@ export function mix(a: number, b: number, t: number): number {
   return out
 }
 
-const DEFAULT_BG = 0x01000000
+const DEFAULT_BG = 0x01000000 // the terminal's own background: a cell with none
+
+/** T-1217: what Claude Code paints a docked pane when the mod names no ground (#262626, 48;2;38;38;38) */
+export const HOST_GROUND = 0x262626
+
+// T-1217: the ground of the surface being drawn. Set only while the pane draws (and while it blits), `null` for the chat
+// rows and the band, which sit on the terminal's own background. A cell with no ground of its own (undefined, or the
+// sentinel) takes it, so a chart in the pane is the pane's colour, not a darker patch of the terminal's.
+let ground: number | null = null
+/** T-1217: the pane's ground: the Board's own when its palette is on, else the host's (openPane names it either way) */
+export const paneGround = () => (board ? C.bg : HOST_GROUND)
+/** T-1217: run `fn` (synchronous: a draw never awaits inside it) with the pane's ground set, then put back what was */
+export function withGround<T>(on: number | null, fn: () => T): T {
+  const was = ground
+  ground = on
+  try {
+    return fn()
+  } finally {
+    ground = was
+  }
+}
+/** T-1217: for a draw that spans many statements: set the ground, and `groundOff()` in a finally (never across an await) */
+export function groundOn(on: number | null = paneGround()): number | null {
+  const was = ground
+  ground = on
+  return was
+}
+export const groundOff = (was: number | null = null) => void (ground = was)
 
 /** Raster cells as RasterProps wants them: base64 of little-endian u32 [codePoint, fg, bg] per cell. */
 export function cells(list: readonly (readonly [string, number] | readonly [string, number, number])[]): string {
@@ -164,7 +191,7 @@ export function cells(list: readonly (readonly [string, number] | readonly [stri
   list.forEach(([ch, fg, bg], i) => {
     view.setUint32(i * 12, ch.codePointAt(0) ?? 0x20, true)
     view.setUint32(i * 12 + 4, fg, true)
-    view.setUint32(i * 12 + 8, bg ?? DEFAULT_BG, true)
+    view.setUint32(i * 12 + 8, (bg === undefined || bg === DEFAULT_BG) && ground !== null ? ground : bg ?? DEFAULT_BG, true)
   })
   let bin = ''
   const bytes = new Uint8Array(view.buffer)

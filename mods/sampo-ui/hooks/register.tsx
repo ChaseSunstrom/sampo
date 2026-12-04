@@ -10,6 +10,10 @@ import {
   cleanDeep,
   setPalette,
   isBoard,
+  groundOn,
+  groundOff,
+  paneGround,
+  withGround,
   checkCells,
   flowCells,
   histCells,
@@ -523,8 +527,9 @@ const DOCK_COLS = 104
 async function openPane($: EngineInterface, focus: boolean) {
   // ~76 columns docked: the cards fit, and the transcript and band keep the rest (T-0122: the share left them ~37);
   // T-3701: 104 since the board page: two columns of its nine panels (at most 45% of the terminal, the host's cap)
-  // T-3701: in the Board's palette the pane paints the Board's near-black ground; the other palettes keep the terminal's
-  const bg = isBoard() ? { backgroundColor: hex(C.bg) } : {}
+  // T-3701: in the Board's palette the pane paints the Board's near-black ground; T-1217: the other palettes name the
+  // host's own (#262626), so the pane's ground is always known to the mod, and its charts are drawn on it
+  const bg = { backgroundColor: hex(paneGround()) }
   return $.ui.open(focus ? { id: PANE, title: 'Sampo', focus: true, columns: DOCK_COLS, ...bg } : { id: PANE, title: 'Sampo', columns: DOCK_COLS, ...bg })
 }
 
@@ -563,16 +568,16 @@ async function repaint($: EngineInterface) {
   painting = true
   try {
     const f = frameAt(await $.clock.now())
-    const paint = async (requestId: string, set: Motion) => {
+    const paint = async (requestId: string, set: Motion, on: number | null = null) => {
       for (const [key, m] of [...set]) {
-        const cells = m.draw(f)
+        const cells = withGround(on, () => m.draw(f)) // T-1217: the pane's rasters blit on the pane's ground, the band's on the terminal's
         if (cells === m.last) continue // a glyph holds its frame for 120 ms: nothing to send
         m.last = cells
         const r = await $.ui.blit({ requestId, key, columns: m.columns, rows: m.rows, cells }).catch(() => ({ deny: 'failed' }))
         if (r && 'deny' in r && r.deny) set.delete(key) // not mounted (pane closed, redrawn smaller): until it draws again
       }
     }
-    await paint(PANE, motion)
+    await paint(PANE, motion, paneGround())
     for (const [requestId, set] of [...bandMotion]) {
       await paint(requestId, set)
       if (!set.size) bandMotion.delete(requestId)
@@ -1584,6 +1589,13 @@ export const register: Register = (on, options) => {
     const cx = await read($, ctx)
     const shownPlan = await read($, reviewing)
     const doneSince = await read($, away)
+    // T-1217: every read the draw needs comes before the ground is set, so it holds only across synchronous code: the
+    // chat rows and the band, drawn at this draw's awaits, never see it
+    const page = await read($, pageAtom)
+    const churn = page === 'board' ? await read($, files) : []
+    const scrubbed = page === 'board' ? 0 : await read($, scrub)
+    const wasGround = groundOn() // the pane's charts are drawn on the pane's ground …
+    try { // … and it is put back before this returns: the body below is not indented, to keep the diff of a 1,300 line draw small
     const queue = v.queue ?? []
     const queueN = v.queue_total ?? queue.length // T-3664: the list is the first 20
     const inbox = v.inbox ?? []
@@ -1669,7 +1681,6 @@ export const register: Register = (on, options) => {
       return row(C.dim, '✓ nothing needs you')
     })()
     // T-3701: the board page: the Board's top bar over its panels; the controls as key caps, as many as the width holds
-    const page = await read($, pageAtom)
     const keycap = (k: string) => <Text key="cap" weight="bold" color={hex(C.ink)} backgroundColor={hex(mix(C.bg, C.line, 0.95))}>{` ${k} `}</Text>
     // a control as a key cap and its words: the click on a plain Button holding them, the key on a hotkey Button kept
     // 0 wide beside it (a plain Button with a hotkey draws `p:` before its words, which a key cap replaces)
@@ -1818,7 +1829,6 @@ export const register: Register = (on, options) => {
       const bd = v.board ?? {}
       const cpuNowB = v.cpu ? v.cpu.now ?? v.cpu.sessions.reduce((t, s) => t + (s.pct.at(-1) ?? 0), 0) : 0
       const spin = (s: string) => [C.accent2, C.edit, C.accent, C.agent, C.ok, C.warn][[...s].reduce((t, ch) => t + ch.charCodeAt(0), 0) % 6]!
-      const churn = await read($, files)
       // three columns on a very wide dock, two from 84 (a panel 41 wide: a docked pane is often ~90), else one
       const ncol = W >= 200 ? 3 : W >= 84 ? 2 : 1, gapX = 2
       const BUILT = ['lanes', 'merge', 'cpu', 'loop', 'library', 'models', 'sampo', 'state', 'sessions', 'tests'] as const
@@ -2097,7 +2107,7 @@ export const register: Register = (on, options) => {
       '✗✖'.includes(mark) ? C.err : '✓✔■'.includes(mark) ? C.ok : '◆◇'.includes(mark) ? C.agent : '!?≈'.includes(mark) ? C.warn : C.accent2
     const recent = [...(v.recent ?? [])].reverse()
     const hist = v.history ?? []
-    const back = Math.min(await read($, scrub), Math.max(0, hist.length - 1)) // T-1081
+    const back = Math.min(scrubbed, Math.max(0, hist.length - 1)) // T-1081
     const shown = hist.slice(0, hist.length - back)
     const asOf = back ? [<Text key="as-of" color={hex(C.warn)}>{`as of ${shown.at(-1)?.time || '?'} (${back} back) · press l for live`}</Text>] : []
     const historyRows: RenderElement[] = shown.length ? [...asOf, ...[...shown].reverse().map((ev, i) => (
@@ -2898,5 +2908,8 @@ export const register: Register = (on, options) => {
         {controls}
       </Box>
     )
+    } finally {
+      groundOff(wasGround) // T-1217
+    }
   })
 }
