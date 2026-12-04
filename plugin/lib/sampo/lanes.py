@@ -9035,7 +9035,7 @@ def builder_brief(p, b, args, resume_branch=None, after="", stacked=None, check=
                  "Race", "Steps"):  # Race: a race's b side is told to take another approach (T-1069)
         if name == "Steps":  # T-6354: a steer logged after planning overrides the steps: its section sits just above them
             parts += _left_out_section(b) + steers_block(b)  # T-10626: the red a train left it out for comes first
-        body = b.section(name).strip()
+        body = (b.steps_for_brief() if name == "Steps" else b.section(name)).strip()  # T-7846: one CURRENT, on an open step
         if name == "Acceptance criteria" and true_now and red_now:  # T-6063: the criteria already true on HEAD are not work
             body = reduced
         if name == "Acceptance criteria" and unencoded:  # T-6361: the builder is told the test does not encode the change

@@ -6078,6 +6078,17 @@ class Brief:
                 out.append(Step(int(m.group(1)), m.group(2) in "xX", m.group(3), bool(m.group(4))))
         return out
 
+    def steps_for_brief(self):
+        """T-7846: the Steps section as a builder reads it: one CURRENT marker, on the first open step that carries one
+        (a done step keeps none), or on the first open step when no open step carries one; every other line as it is."""
+        lines = self.section("Steps").splitlines()
+        ms = [_STEP_RE.match(x) for x in lines]
+        opens = [m for m in ms if m and m.group(2) not in "xX"]
+        pick = next((m for m in opens if m.group(4)), opens[0] if opens else None)
+        return "\n".join(
+            x if not m else f"{int(m.group(1))}. [{'x' if m.group(2) in 'xX' else ' '}] {m.group(3)}" + ("  <- CURRENT" if m is pick else "")
+            for x, m in zip(lines, ms))
+
     def current_step(self):
         return next((s for s in self.steps() if s.current), None)
 

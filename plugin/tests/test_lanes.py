@@ -2359,6 +2359,22 @@ class Lanes(ForemanTestCase):
             self.assertEqual(slanes._slots(p, c.load_briefs(p), exclude=tid), ([], [], []))
             slanes.builder_brief(p, c.find_brief(p, tid), argparse.Namespace(model=None, json=False))  # not refused
 
+    def test_the_builder_brief_file_holds_one_current_marker_on_the_first_open_step(self):
+        # T-7846: builder_brief reads Steps through steps_for_brief, so the file the builder reads has one CURRENT marker
+        from sampo import lanes as slanes
+        p = c.find_project(self.repo)
+        tid = first(self.fm("task", "new", "Step markers", "--type", "FIX", "--tier", "S", "--ac", "ok :: true",
+                            "--step", "one", "--json").stdout)["id"]
+        self.fm("task", "set", tid, "approved=true")
+        b = c.find_brief(p, tid)
+        b.set_section("Steps", "1. [ ] one  <- CURRENT\n2. [ ] two  <- CURRENT\n")
+        c.save_brief(p, b)
+        slanes.builder_brief(p, c.find_brief(p, tid), argparse.Namespace(model=None, json=False))
+        with open(os.path.join(p.dir, "audits", f"{tid}.builder.md"), encoding="utf-8") as f:
+            text = f.read()
+        self.assertEqual(text.count("<- CURRENT"), 1, text)
+        self.assertIn("1. [ ] one  <- CURRENT", text, "the first open step keeps the marker")
+
     def test_a_builder_stamp_with_no_lane_frees_its_slot_after_30_minutes(self):
         # T-3995: T-3290..T-3292 were briefed for builders that never started (no lane) and held the cap of 2 for 2 days
         from sampo import lanes as slanes
@@ -10682,6 +10698,72 @@ class SpeedBrief(unittest.TestCase):
                          ["plugin/lib/sampo/hooks.py"])
         self.assertEqual(slanes.speed_brief(["plugin/lib/sampo/hooks.py"]),
                          slanes.speed_brief([("plugin/lib/sampo/hooks.py", [], [])]))
+
+
+class BuilderBrief(unittest.TestCase):
+    """T-7846: the builder brief's Steps section carries one CURRENT marker, on an open step only (a done step never keeps
+    it), and its Red tests section is never cut mid-patch: a patch line over the line cap drops its test with a reason."""
+
+    def brief(self, steps_text):
+        return c.Brief({}, [], "", [["Steps", steps_text]])
+
+    def test_a_done_step_keeps_no_current_marker_in_the_builder_brief(self):
+        b = self.brief("1. [x] one  <- CURRENT\n2. [ ] two  <- CURRENT\n")
+        text = b.steps_for_brief()
+        self.assertNotIn("1. [x] one  <- CURRENT", text)
+        self.assertEqual(text.count("<- CURRENT"), 1, text)
+        self.assertIn("2. [ ] two  <- CURRENT", text, "the open step keeps the marker")
+
+    def test_two_open_steps_marked_current_keep_one_marker_on_the_first(self):
+        b = self.brief("1. [ ] one  <- CURRENT\n2. [ ] two  <- CURRENT\n")
+        text = b.steps_for_brief()
+        self.assertEqual(text.count("<- CURRENT"), 1, text)
+        self.assertIn("1. [ ] one  <- CURRENT", text, "the first open step keeps it")
+
+    def test_a_done_step_marked_current_is_rendered_without_the_marker(self):
+        b = self.brief("1. [x] one  <- CURRENT\n2. [ ] two\n")
+        self.assertEqual(b.steps_for_brief().splitlines()[0], "1. [x] one")
+
+    def test_a_marker_left_on_a_done_step_moves_to_the_first_open_step(self):
+        # T-8416 review: dropping the stray marker must not leave the builder with no CURRENT at all
+        b = self.brief("1. [x] one  <- CURRENT\n2. [ ] two\n3. [ ] three\n")
+        text = b.steps_for_brief()
+        self.assertEqual(text.count("<- CURRENT"), 1, text)
+        self.assertIn("2. [ ] two  <- CURRENT", text)
+
+    def test_two_open_steps_with_a_marker_on_the_later_one_keep_it_there(self):
+        b = self.brief("1. [ ] one\n2. [ ] two  <- CURRENT\n")
+        text = b.steps_for_brief()
+        self.assertEqual(text.count("<- CURRENT"), 1, text)
+        self.assertIn("2. [ ] two  <- CURRENT", text)
+
+    def test_all_steps_done_gives_no_marker(self):
+        self.assertNotIn("CURRENT", self.brief("1. [x] one  <- CURRENT\n2. [x] two\n").steps_for_brief())
+
+    def test_a_red_patch_line_over_the_line_cap_drops_its_test_and_is_not_cut(self):
+        from sampo import redfirst
+        long_line = "+" + "x" * (slanes.BRIEF_LINE_MAX + 50)
+        tests = [{"class": "RedLong", "module": "test_x", "criterion": "c1", "command": "run", "failure": ["AssertionError"],
+                  "patch": f"+class RedLong\n{long_line}\n"}]
+        out = "\n".join(redfirst._embed(tests, []))
+        self.assertNotIn("+" + "x" * 100, out, "the patch is not embedded")
+        self.assertIn("RedLong", out, "the drop names its class")
+        self.assertIn("test_x", out, "the drop names its module, so the builder knows where to write the test")
+        self.assertIn("over", out, "the drop says why")
+        self.assertNotIn("Apply each patch", out, "no patch is embedded, so the brief tells no one to apply one")
+        self.assertNotIn("[cut:", slanes.brief_line_cut(out), "no patch line is cut")
+
+    def test_a_patch_line_that_redaction_lengthens_past_the_cap_is_dropped_not_cut(self):
+        # T-8416: builder_brief redacts after the embed; "Authorization: x" grows to "[REDACTED]", so the cap is measured after it
+        from sampo import redfirst
+        head = "+Authorization: x "
+        line = head + "a" * (slanes.BRIEF_LINE_MAX - len("    " + head))  # exactly at the cap before redaction
+        tests = [{"class": "RedAuth", "module": "test_x", "criterion": "c1", "command": "run", "failure": ["AssertionError"],
+                  "patch": f"+class RedAuth\n{line}\n"}]
+        out = c.redact("\n".join(redfirst._embed(tests, [])))
+        self.assertIn("RedAuth", out)
+        self.assertIn("over", out, "the drop says why")
+        self.assertNotIn("[cut:", slanes.brief_line_cut(out), "no patch line is cut after redaction")
 
 
 class BriefSize(unittest.TestCase):
