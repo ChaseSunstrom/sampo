@@ -38,7 +38,7 @@ NIGHT = ".install, .window, .term, .ex-cmd"  # terminals are iron in either them
 # T-3996: the features index's groups (name, why, pages); pages.py orders PAGES by them
 GROUPS = (("The loop", "plan, prove, decide, learn", ("planning", "judgment", "proof", "verifying", "decisions", "learning")),
           ("The Ward", "what the agent may never do", ("guard", "permissions", "review")),
-          ("Many hands", "work that keeps moving", ("lanes", "drive", "self-running", "initiative")),
+          ("Many hands", "work that keeps moving", ("lanes", "drive", "machines", "self-running", "initiative")),
           ("Improves itself", "towers, trials and big ideas", ("kalevala", "louhi", "moons", "underworld", "model-layer",
                                                               "lacks")),
           ("Where you see it", "every view, one state", ("panel", "code", "tools", "speed")),

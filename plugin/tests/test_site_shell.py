@@ -24,7 +24,7 @@ COVERED = {"Kalevala: it improves itself": "kalevala", "By the numbers": "benchm
            "Model layer: models advise, proof decides": "model-layer", "Plans": "planning", "Knows your stack": "cards",
            "Verifies": "proof", "Shows you what happened": "tools", "Runs unattended": "drive",
            "Learns a fix once": "learning", "Changes many spots in one call": "tools", "Improves itself": "learning",
-           "Improves itself, per aspect (Rune and Kalevala)": "kalevala", "Stays light": "speed"}
+           "Improves itself, per aspect (Rune and Kalevala)": "kalevala", "Stays light": "speed", "Runs on every machine": "machines"}
 # README headings that are not a feature -> why no features page covers them
 NOT_A_FEATURE = {"What it does": "the overview; the landing's hero says it", "How it works": "the landing's own section",
                  "Quick start": "the landing's install block", "Features": "the heading over the feature summaries",

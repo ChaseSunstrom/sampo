@@ -317,7 +317,7 @@ Use `"default"` (or `"acceptEdits"`), not `"auto"`: Claude Code ignores `auto` a
 <p align="center"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="demo/figures/features-dark.svg">
   <source media="(prefers-color-scheme: light)" srcset="demo/figures/features-light.svg">
-  <img src="demo/figures/features-dark.svg" width="880" alt="Features: a table of 14 rows (What you get, Try): Plans; Knows your stack; Verifies; Shows what happened; Runs unattended; Learns a fix once; Changes many spots; Improves itself; Proves migrations, data and releases; Runs incidents; Checks infra files; Finds problems unasked; Improves itself, per aspect; Stays light. Its text follows">
+  <img src="demo/figures/features-dark.svg" width="880" alt="Features: a table of 15 rows (What you get, Try): Plans; Knows your stack; Verifies; Shows what happened; Runs unattended; Learns a fix once; Changes many spots; Improves itself; Proves migrations, data and releases; Runs incidents; Checks infra files; Finds problems unasked; Improves itself, per aspect; Stays light; Runs on every machine. Its text follows">
 </picture></p>
 <details><summary>As text</summary>
 
@@ -337,6 +337,7 @@ Use `"default"` (or `"acceptEdits"`), not `"auto"`: Claude Code ignores `auto` a
 | **Finds problems unasked** | Untested code, undeclared imports, SQL built from input, slow loops, flaky tests, stale docs, leaked keys: no model, worst first; proven on a copy | `sampo find --rank [--ladder]` (tools: trusted only), `sampo prove --capture N`/`--docs`, `/sampo:initiative` |
 | **Improves itself, per aspect** | Kalevala: a Rune tower per aspect, generations toward one goal you write; a rewrite stays only if it closed more exam scenarios | `sampo kalevala status` · `sampo rune step` |
 | **Stays light** | Only the Ward and write validators run in line; every hook call stays under its budget (the chart below) | `sampo doctor` |
+| **Runs on every machine** | Devices over ssh in Sampo Desktop; Remote Control with `sampo serve`; headless `sampo run`; `sampo projects` across a machine; fixes in `.sampo/fixes.md` through git; `sampo fleet` claims and `sampo share` lessons; no accounts and no central server | `sampo projects` · `sampo serve` |
 
 </details>
 
@@ -466,6 +467,18 @@ Use `"default"` (or `"acceptEdits"`), not `"auto"`: Claude Code ignores `auto` a
   <source media="(prefers-color-scheme: light)" srcset="demo/figures/chart-hooks-light.svg">
   <img src="demo/figures/chart-hooks-dark.svg" width="560" alt="Each hook's p95 time per call against its budget, from plugin/tests/bench_hooks.py">
 </picture></p>
+
+<details>
+<summary><b>Runs on every machine</b></summary>
+
+- Devices over ssh: Sampo Desktop runs `sampo … --json` on this machine and on your other devices over ssh, and opens each one's terminal, Remote Control and headless sessions.
+- `sampo serve` runs Remote Control on a server as a systemd user unit; `sampo run` works the queue in fresh `claude -p` sessions with no terminal open.
+- `sampo projects` lists every project on a machine (`--follow` for live changes, `--next` for one ranked list of next actions, `--sweep FIX` to ask the other projects about a fix); `sampo machine --name NAME` names this machine.
+- Fixes travel with the repo: `sampo sync on` mirrors them into `.sampo/fixes.md`, so clones, other machines and teammates get them through git.
+- `sampo fleet` lists the claims that keep two machines off one task: a git ref pushed atomically, on any git remote. `sampo share on` lets a project add its privacy-filtered lessons to one file on the machine and recall the others'.
+- There is no organization level: no accounts, no roles and no central server. A team shares through the git remote it already uses.
+
+</details>
 
 ## Where you see it
 

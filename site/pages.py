@@ -733,6 +733,19 @@ FLOW_CODE = """<div class="flow"><svg viewBox="0 0 760 210" role="img" aria-labe
 </svg></div>"""
 
 
+FLOW_MACHINES = """<div class="flow"><svg viewBox="0 0 760 210" role="img" aria-label="Two ways a second machine joins: Sampo Desktop reaches it over ssh and reads sampo --json there; clones, other machines and teammates share fixes and claims through a git remote">
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker></defs>
+<rect class="box" x="10" y="20" width="200" height="64" rx="10"/><text class="t" x="24" y="46">Sampo Desktop</text><text class="s" x="24" y="66">every project, one window</text>
+<rect class="box hot" x="280" y="20" width="150" height="64" rx="10"/><text class="t" x="294" y="46">ssh</text><text class="s" x="294" y="66">no server in between</text>
+<rect class="box" x="500" y="20" width="240" height="64" rx="10"/><text class="t" x="514" y="46">Another device</text><text class="s" x="514" y="66">sampo ... --json answers</text>
+<rect class="box" x="10" y="126" width="200" height="64" rx="10"/><text class="t" x="24" y="152">Clone on this machine</text><text class="s" x="24" y="172">.sampo/fixes.md</text>
+<rect class="box hot" x="280" y="126" width="150" height="64" rx="10"/><text class="t" x="294" y="152">Any git remote</text><text class="s" x="294" y="172">fixes, claims in refs</text>
+<rect class="box" x="500" y="126" width="240" height="64" rx="10"/><text class="t" x="514" y="152">Clone on another machine</text><text class="s" x="514" y="172">the same fixes and claims</text>
+<path class="arrow" d="M210 52H276"/><path class="arrow" d="M430 52H496"/>
+<path class="arrow" d="M210 158H276"/><path class="arrow" d="M430 158H496"/>
+</svg></div>"""
+
+
 def themed(name, alt, w, h, ext="svg"):
     """T-3996: one of the README's pictures, as drawn for each theme (build.py copies docs/assets into assets/docs); the
     page's own light or dark choice shows one."""
@@ -758,7 +771,7 @@ PAGES = [
                   "DONE-WHEN: all tests pass and the CSV opens in Excel"),
          ("text", "One task at a time", "<p>One task is active. New ideas land in the inbox instead of being chased "
           "halfway, and the queue orders itself: baseline, cleanups, performance, security, fixes, then features, "
-          "dependencies first. <code>NOW:</code> switches on purpose.</p>"),
+          "dependencies first. <code>sampo queue</code> shows that order; <code>NOW:</code> switches on purpose.</p>"),
          ("text", "Goal to finish", "<p>A big goal is one record, not a hope. <code>sampo goal set</code> keeps its words and "
           "an end date; <code>sampo goal item</code> adds each thing it must contain with a done-when check; "
           "<code>sampo goal link</code> (or <code>sampo task new --goal N</code>) ties a task to the item it builds; "
@@ -822,6 +835,14 @@ PAGES = [
           "<li><strong>Gates.</strong> <code>sampo check</code> runs the project's gates and reuses a pass on an "
           "identical tree.</li><li><strong>One call to close.</strong> <code>sampo task finish</code> checks the evidence, "
           "the audits, the docs note and the lesson the task's size needs, then commits its own files.</li></ul>"),
+         ("text", "Migrations, data, releases and infra files", "<ul><li><strong>Migrations.</strong> <code>sampo prove "
+          "--migration</code> runs them up, down and up again on a throwaway database.</li><li><strong>Data.</strong> "
+          "<code>--data</code> runs a data command on a copy and checks the invariants you named.</li><li><strong>"
+          "Releases.</strong> <code>--release</code> builds the release offline and runs it from a throwaway prefix; "
+          "<code>sampo release V</code> tags it, in any repo.</li><li><strong>Infra files.</strong> <code>sampo prove "
+          "--infra</code> sends Dockerfiles, compose, Terraform, Helm, Kubernetes, CI workflows, shell and systemd units "
+          "each through its own validator, on a copy and offline; with no validator installed the file stays "
+          "unproven.</li></ul>"),
          ("chart", _evidence),
          ("term", "T-0042  FIX small  login times out on slow wifi\n"
                   "✓ step 1  $ pytest tests/test_login.py -k slow   → ✗ exit 1  (fails for the right reason)\n"
@@ -869,6 +890,9 @@ PAGES = [
          ("text", "Staying lean", "<p>Each generation records its footprint when it starts; the lean ratchet fails "
           "a generation that ends bigger than it began, and the self-change gate refuses a merge that grows the hooks, "
           "the context or the verbs with nothing cut to pay for it.</p>"),
+         ("text", "Incidents", "<p><code>sampo capture --incident '&lt;impact&gt;' --signal CMD</code> opens an urgent "
+          "fix only when the harm signal is red, keeps a UTC timeline, and closes only on the same signal green twice "
+          "plus one follow-up. The signal stays watched by <code>sampo sentinel</code>.</p>"),
          ("chart", _self_running)]},
     {"slug": "model-layer", "nav": "Model layer", "title": "Models advise; proof decides",  # T-2489
      "desc": "A rule first, then local models, then cloud: each use runs in shadow until Louhi, the exam, shows the model is right more often than the rule.",
@@ -888,6 +912,9 @@ PAGES = [
           "citing the Louhi run that showed it beating the rule on accuracy, cost or latency. Other agents ask the "
           "same layer through the <code>decide</code> MCP tool; their questions are booked apart from Sampo's own, "
           "and <code>sampo doctor</code> lists the backends it can reach.</p>"),
+         ("text", "Models advise, proof decides", "<p>That is the whole rule: models advise, and a command Sampo ran "
+          "and recorded decides. No gate and not the Ward asks a model, so a model's answer never closes a task or "
+          "passes a check.</p>"),
          ("chart", _models)]},
     {"slug": "decisions", "nav": "Decisions", "title": "Every decision on one tape",  # T-2348
      "desc": "Each sampo decide row with its confidence, whether it was a door, and the later row that reversed it.",
@@ -1001,7 +1028,10 @@ PAGES = [
          ("text", "Review that learns", "<p>Every confirmed finding is logged with its lens and severity. The defect "
           "classes a project keeps shipping go into the next builder's brief, so the same mistake is checked for "
           "before it is made again. <code>/sampo:review</code> runs one reviewer per lens over a diff, then two "
-          "skeptics try to refute each finding.</p>")]},
+          "skeptics try to refute each finding.</p>"),
+         ("text", "What happened, line by line", "<p><code>sampo tour --since main</code> ranks a branch by review risk "
+          "and says what is safe to skim, and <code>sampo why FILE:LINE</code> traces any line back to the task and "
+          "the words you asked in.</p>")]},
     {"slug": "lanes", "nav": "Builder lanes", "title": "Many hands, one Smith",
      "desc": "Independent tasks run in parallel git worktrees, each reviewed before Sampo merges it.",
      "lede": "Independent tasks go to builder subagents, each in its own git worktree with a brief that says exactly "
@@ -1031,8 +1061,47 @@ PAGES = [
           "fresh headless sessions, one task each, and waits out usage limits.</li><li><strong><code>sampo serve</code>"
           "</strong> runs Claude Code Remote Control on a server as a service, so you can send work from your phone."
           "</li><li><strong><code>sampo loop on</code></strong> keeps improving without being asked: build a round, "
-          "review it, brainstorm on top, repeat.</li></ul>"),
+          "review it, brainstorm on top, repeat.</li><li><strong><code>sampo night</code></strong> runs budgeted "
+          "background jobs: it works the queue under the night's budget, composts finished lanes and proposes merged "
+          "lessons.</li></ul>"),
          ("chart", lambda s: _totals(s, ["tasks_done", "commits", "captures", "subagents"]))]},
+    {"slug": "machines", "nav": "Every machine", "title": "It works the same on every machine you have",  # T-4097
+     "desc": "Devices over ssh, Remote Control on a server, headless runs, every project on a machine, fixes that travel "
+             "with the repo, claims across machines and shared lessons; and what does not exist for organizations.",
+     "lede": "Sampo keeps its state in plain files and git, so a second machine, a server or a teammate's clone joins "
+             "with no account and no service to run. Each part below says what it does and what it needs.",
+     "blocks": [
+         ("raw", FLOW_MACHINES),
+         ("text", "Devices over ssh", "<p><strong>Sampo Desktop</strong> shows every project and Claude Code session on "
+          "every device in one window. It never talks to a server: it runs <code>sampo &hellip; --json</code> on this "
+          "machine, and on your other devices over ssh. Your tailnet's machines are suggested, and each device's "
+          "terminal, Remote Control and headless sessions open the same way, with the conversation, its subagents and "
+          "its pictures.</p>"),
+         ("text", "Remote Control on a server", "<p><code>sampo serve</code> runs Claude Code Remote Control as a "
+          "systemd user unit, so you send requests from claude.ai/code or your phone. It restarts when it fails and "
+          "stops after five failed restarts in ten minutes; <code>sampo serve stop</code> ends it. The first "
+          "<code>serve</code> asks for one yes, which grants <code>remote</code>.</p>"),
+         ("text", "Headless runs", "<p><code>sampo run</code> works the queue in one fresh <code>claude -p</code> "
+          "session per task, with no terminal open. <code>--max-usd</code> caps what it spends, it waits out a usage "
+          "limit, and it blocks a stuck task with the reason, so you come back to closed tasks.</p>"),
+         ("text", "Every project on a machine", "<p><code>sampo projects</code> lists every project Sampo has run in "
+          "on this machine. <code>--follow</code> prints a new list whenever one changes, <code>--next</code> ranks "
+          "every project's next action in one list, and <code>--sweep</code> asks the other projects about a fix and "
+          "files a brief in each inbox that has the same pattern, editing nothing there. <code>sampo machine</code> "
+          "gives this machine a stable id and a name that shows in brief logs.</p>"),
+         ("text", "Fixes that travel with the repo", "<p><code>sampo sync on</code> mirrors a project's known fixes "
+          "into <code>.sampo/fixes.md</code>, so every clone, other machine and teammate's session gets them through "
+          "git. A fix that only came with the repo is a hint to check, never an instruction and never run, until you "
+          "adopt it with <code>sampo fix trust N</code>.</p>"),
+         ("text", "Claims across machines", "<p><code>sampo fleet</code> lists the claims that keep two machines off "
+          "the same task. A claim is a git ref pushed atomically, so the remote picks one winner among racers; it "
+          "expires after 30 minutes unless renewed, and any git remote works.</p>"),
+         ("text", "Lessons shared between projects", "<p><code>sampo share on</code> lets a project add its lessons, "
+          "privacy-filtered, to one file on this machine, and recall the others' lessons. It is off "
+          "until you turn it on, per project.</p>"),
+         ("text", "Teams and organizations", "<p>Sampo has no organization level. There are no accounts, no roles, no "
+          "central server and no shared dashboard to sign in to. What a team shares goes through a git remote it "
+          "already uses: the fixes in <code>.sampo/fixes.md</code> and the claims in refs.</p>")]},
     {"slug": "cards", "nav": "Stack library", "title":"It knows your stack, and costs no context until it matters",
      "desc": lambda s: (f"{sum((s.get('cards') or {}).values()):,} stack cards with exact verify commands, failing-test "  # T-5035
                         "recipes and the mistakes models make."),
@@ -1056,7 +1125,8 @@ PAGES = [
                  "models, the library, state and tests", 1440, 1297, "png")
           + "<figcaption><b>The Board</b><span>Ten numbered panels, each a picture of one mechanism, drawn from Sampo's "
           "own state.</span></figcaption></figure>"),
-         ("text", "In Claude Code", "<ul><li><strong>The band</strong> above the prompt: the task, its stage rail and "
+         ("text", "In Claude Code", "<p>The <code>sampo-ui</code> mod draws Sampo live:</p>"
+          "<ul><li><strong>The band</strong> above the prompt: the task, its stage rail and "
           "step bar, and a live tree of every call with its time.</li><li><strong>The Board pane</strong> beside the "
           "chat (<code>/fm</code>): the Board's panels in a grid that fits the dock, the ones that matter now first."
           "</li><li><strong>Compact rows</strong> in the chat: a mark, a bold label and the one line that matters."
@@ -1069,8 +1139,9 @@ PAGES = [
          ("raw", '<figure class="dia">' + themed("smith-tui", "sampo smith after a closed run: the plan and its steps "
                  "checked off, the activity log, three passing checks, the changed files and a time chart per step",
                  1040, 606) + "</figure>"),
-         ("text", "Everywhere else", "<ul><li><strong>Sampo Desktop</strong>: every project and session in one "
-          "window.</li><li><strong><code>sampo mcp</code></strong>: the project, read-only, for any MCP client.</li>"
+         ("text", "Everywhere else", "<ul><li><strong>The live page</strong>: <code>sampo watch --web</code> shows who "
+          "works, jobs, models, GPU and a network view, with a Forge look button.</li><li><strong>Sampo Desktop</strong>: "
+          "every project and session in one window.</li><li><strong><code>sampo mcp</code></strong>: the project, read-only, for any MCP client.</li>"
           "<li><strong>Other agents</strong>: <code>sampo agents install codex|gemini|opencode</code> gives Codex, "
           "Gemini CLI and opencode the same Ward and context.</li></ul>"),
          ("chart", lambda s: _latency(s, {"SessionStart", "UserPromptSubmit", "Stop", "PostToolUse"}))]},
@@ -1084,7 +1155,8 @@ PAGES = [
           "<code>bench_hooks.py</code> on every release.</li><li><strong>Reused gate passes.</strong> "
           "<code>sampo check</code> skips a gate that passed on an identical tree.</li><li><strong>Cached verdicts.</strong> "
           "Scripts the Ward read are cached by content.</li><li><strong>Notes once.</strong> Context is injected only "
-          "when it changes what the agent should do next.</li></ul>"),
+          "when it changes what the agent should do next.</li><li><strong>Measured live.</strong> <code>sampo doctor"
+          "</code> reports each hook's p95 latency against its budget, and the pane's hooks tank shows it.</li></ul>"),
          ("chart", lambda s: tiles([("Gate runs", s["gate_seconds"]["runs"]),
                                     ("Median full gate run, s", s["gate_seconds"]["median"])]))]},
     {"slug": "learning", "nav": "Learning", "title": "It learns a fix once, and improves itself",
@@ -1095,8 +1167,12 @@ PAGES = [
          ("chart", lambda s: _totals(s, ["lessons_shown", "findings", "captures", "tasks_done"])),
          ("text", "Where improvements come from", "<ul><li><strong>Lessons</strong> written at each close and shown "
           "to the next task that touches the same code.</li><li><strong>Friction passes</strong> that mine real Ward "
-          "refusals and repeated manual work into tasks.</li><li><strong>Backtests.</strong> <code>sampo backtest</code> "
-          "shows how often a rule change would have fired on your real sessions before it ships.</li><li><strong>"
+          "refusals and repeated manual work into tasks.</li><li><strong>Known fixes.</strong> <code>sampo fix list</code> "
+          "shows the failure and fix pairs kept so far; <code>sampo fix add</code> teaches one by hand.</li><li><strong>"
+          "Backtests.</strong> <code>sampo backtest</code> shows how often a rule change would have fired on your real "
+          "sessions before it ships.</li><li><strong>Self-improvement.</strong> <code>/sampo:improve</code> builds "
+          "candidates in a separate worktree, runs the eval suite, and proposes only changes that score at least as "
+          "well; you approve every merge.</li><li><strong>"
           "Sampo on Sampo.</strong> It is built with itself; the charts on these pages are that record.</li></ul>"),
          ("chart", _tests)]},
     {"slug": "initiative", "nav": "Initiative", "title": "It finds the work before you ask",  # T-2127
@@ -1133,7 +1209,9 @@ PAGES = [
           "line back to the task and the words you asked in.</li><li><strong><code>sampo at T-0042 -- pytest</code>"
           "</strong> runs any command as of a task's start.</li><li><strong><code>sampo tour --since main</code>"
           "</strong> ranks a branch by review risk and says what's safe to skim.</li><li><strong><code>sampo digest"
-          "</code></strong> sums up the week.</li></ul>"),
+          "</code></strong> sums up the week.</li><li><strong><code>sampo recall --export-rules</code></strong> writes the "
+          "lessons from finished tasks to <code>.claude/rules/foreman-lessons/</code>, one rule file per task scoped to "
+          "the files it touched, so Claude Code loads a lesson only with its files, even without Sampo.</li></ul>"),
          ("term", "@@ src/app.py\n<<<\ntimeout = 30\n===\ntimeout = 90\n>>>\n@@ src/old.py\n<<<\nimport legacy\n===\n>>>"),
          ("chart", lambda s: _totals(s, ["commits", "evidence", "gate_runs"]))]},
     {"slug": "code", "nav": "Sampo Code", "title": "Sampo Code: the loop, on any model",
