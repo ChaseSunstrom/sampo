@@ -1830,6 +1830,21 @@ class MergeHint(GuardCase):
         other = g.check("Bash", {"command": f"echo x > {self.fhome}/plugin/lib/fmguard.py"}, ctx)
         self.assertNotIn("fm lane merge", g.message(other, ctx))  # only a merge gets the hint
 
+    def test_with_trust_on_a_plain_merge_of_one_branch_lands_and_every_other_form_is_still_refused(self):
+        # 2026-12-04, the user with trust on: "edit something to allow you to run merge directly": the lead lands lanes
+        # with a plain git merge; trust off, a strategy option, a GIT_* name or a wrapper keep the core refusal
+        def run(cmd, trusted=True):
+            ctx = g.Ctx(cwd=self.fhome, project_root=None, home=self.home, foreman_home=self.fhome, scratch=["/tmp"],
+                        task_id="T-0007", trusted=trusted)
+            return g.check("Bash", {"command": cmd}, ctx)
+        for cmd in ("git merge --ff-only yolo/all", "git merge --no-ff --no-edit foreman/T-1"):
+            self.assertIsNone(run(cmd), cmd)
+            self.assertBlocked(run(cmd, trusted=False), "core", cmd)
+        for cmd in ("git merge -s ours foreman/T-1", "git merge -X theirs foreman/T-1", "git merge a b",
+                    "GIT_DIR=/tmp/x git merge --ff-only yolo/all", "env git merge --ff-only yolo/all",
+                    "git -c core.hooksPath=/tmp merge --ff-only yolo/all"):
+            self.assertBlocked(run(cmd), "core", cmd)
+
 
 class PipeShellHint(GuardCase):
     def test_pipe_shell_refusal_says_how_it_passes(self):

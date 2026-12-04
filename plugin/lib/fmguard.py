@@ -11441,9 +11441,17 @@ def check_bash(cmd, ctx, depth=0, tails=True, at=False):
         merge = name == "git" and _git_sub(args) == "merge"  # T-0394: its refusal names sampo lane merge; T-3553: one the
         away = next((d for d in cwds if d != ctx.cwd and os.path.isfile(os.path.join(d, ".git"))), None) if merge \
             and len(cwds) > 1 else None  # walk also reads where the line began, though a cd named a worktree: that cd
+        # 2026-12-04 (the user, trust on: "edit something to allow you to run merge directly"): while the user's trust is
+        # on, a plain `git merge BRANCH` (only _LANE_MERGE_FLAGS, git typed bare at depth 0, no GIT_* name on the line)
+        # is no core refusal: its tree write is the lead landing lanes; every other category it hits still applies
+        lifted = merge and bool(getattr(ctx, "trusted", False)) and _merge_branch(args) is not None and \
+            c.argv[:1] == ["git"] and argv == c.argv and not depth and not git_env and not lost and bare is not None \
+            and not any(n.startswith("GIT_") for n in bare)
         for target in [] if bare_init else _tree_targets(name, targs) + git_env:
-            found += _target_cats(target, known, bare, cwds, lost, scan, ctx, classify_tree, " (a tree write over it" + (
-                "; git merge" + (f", the cd to {away} may not hold" if away else "") if merge else "") + ")" + hint)
+            found += [h for h in _target_cats(target, known, bare, cwds, lost, scan, ctx, classify_tree,
+                                              " (a tree write over it" + ("; git merge" + (
+                                                  f", the cd to {away} may not hold" if away else "") if merge else "")
+                                              + ")" + hint) if not (lifted and h[0] == "core")]
         for target in _build_outs(name, args, c.argv):  # T-3607: where cargo or rustc writes
             found += _target_cats(target, known, bare, cwds, lost, scan, ctx, _build_cats,
                                   " (written by a cargo, rustc or rustup call)")
