@@ -1482,6 +1482,35 @@ class LeadContext(HookCase):
         self.assertEqual(setup.lead_window({}, knows=False), {}, "an unknown key is never written")
         self.assertEqual(setup.lead_window({"autoCompactWindow": 90000}, knows=True), {}, "the user's own value stays")
 
+    def test_doctor_warns_when_a_settings_file_pins_the_lead_window_over_the_ceiling(self):
+        """T-5962: the install never replaces the user's own window, so a 1M one kept the lead at ~430k tokens a turn
+        (measured: sampo cost --outputs); doctor names it and the value Sampo would set, and writes nothing."""
+        from sampo import doctor
+        def settings(name, body):
+            path = os.path.join(self.tmp, name, "settings.json")
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w") as f:
+                f.write(body)
+            return path
+        big = settings("a", '{"autoCompactWindow": 1000000, "env": {"CLAUDE_CODE_AUTO_COMPACT_WINDOW": "1M"}}')
+        before = open(big).read()
+        r = doctor.check_lead_window([big])
+        self.assertEqual((r.name, r.status), ("lead window", "WARN"))
+        self.assertIn("autoCompactWindow 1000000", r.detail)
+        self.assertIn("CLAUDE_CODE_AUTO_COMPACT_WINDOW 1000000", r.detail)
+        self.assertIn("120000", r.detail, "it names the value Sampo sets")
+        self.assertEqual(open(big).read(), before, "information only: the user's file is never written")
+        env_only = settings("b", '{"env": {"CLAUDE_CODE_AUTO_COMPACT_WINDOW": "900k"}}')
+        self.assertEqual(doctor.check_lead_window([env_only]).status, "WARN")
+        small = settings("c", '{"autoCompactWindow": 120000, "env": {"CLAUDE_CODE_AUTO_COMPACT_WINDOW": "120k"}}')
+        self.assertEqual(doctor.check_lead_window([big, small]).status, "PASS", "a later file wins, key by key")
+        self.assertEqual(doctor.check_lead_window([big, settings("e", '{"autoCompactWindow": 120000}')]).status, "WARN",
+                         "the env key the later file leaves alone still comes from the earlier one")
+        for body in ('{"autoCompactWindow": 200000, "env": {"CLAUDE_CODE_AUTO_COMPACT_WINDOW": "200k"}}', "{not json",
+                     '{"autoCompactWindow": "x" , "env": []}', '{"autoCompactWindow": true}', "[]"):
+            self.assertEqual(doctor.check_lead_window([settings("d", body)]).status, "PASS", body)
+        self.assertEqual(doctor.check_lead_window([os.path.join(self.tmp, "none.json")]).status, "PASS")
+
     def test_lead_cache_read_per_turn_before_and_after_the_first_compact(self):
         import datetime
         from sampo import cost

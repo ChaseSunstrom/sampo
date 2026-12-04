@@ -810,6 +810,38 @@ def check_permission_mode(paths):
                   "or mode waives); Sampo denies that rm first and says the literal path to use, so rm itself stays available")
 
 
+LEAD_WINDOW_CEIL = 200_000  # T-5962: sampo cost --sessions calls a session averaging past this "compacted late"
+
+
+def check_lead_window(paths):
+    """T-5962: information only. setup.py never replaces a window the user set, and a 1M one kept the lead re-reading
+    ~430k tokens a turn (sampo cost --outputs, 24 h). WARN naming each of autoCompactWindow and the
+    CLAUDE_CODE_AUTO_COMPACT_WINDOW env over LEAD_WINDOW_CEIL (a later path wins, key by key) and the value Sampo
+    sets; no file is written."""
+    from sampo import cost
+    win = env = None
+    for path in paths:
+        s = _load_json(path)
+        if not isinstance(s, dict):
+            continue
+        if "autoCompactWindow" in s:
+            win = s["autoCompactWindow"]
+        e = s.get("env")
+        if isinstance(e, dict) and "CLAUDE_CODE_AUTO_COMPACT_WINDOW" in e:
+            env = e["CLAUDE_CODE_AUTO_COMPACT_WINDOW"]
+    over = []
+    for name, raw in (("autoCompactWindow", win), ("CLAUDE_CODE_AUTO_COMPACT_WINDOW", env)):
+        n = cost.parse_tokens(raw) if isinstance(raw, (int, float, str)) and not isinstance(raw, bool) else None
+        if n and n > LEAD_WINDOW_CEIL:
+            over.append(f"{name} {n}")
+    if not over:
+        return Result("lead window", "PASS", "no settings file pins the lead's compaction window over "
+                      f"{LEAD_WINDOW_CEIL // 1000}k")
+    return Result("lead window", "WARN", "; ".join(over) + f": the lead re-reads its whole context on every turn and "
+                  f"compacts late past {LEAD_WINDOW_CEIL // 1000}k; Sampo sets autoCompactWindow {setup.LEAD_WINDOW} "
+                  "and never replaces a value you set, so lower it by hand")
+
+
 EMBED_PINS = ("bge-m3:567m", "nomic-embed-text:v1.5")  # T-2880: install.sh's EMBED_PINS (a test keeps them equal)
 
 
@@ -3837,6 +3869,9 @@ def run_all(full=False, accept_supply=False):
     results.append(check_permission_mode([settings_path, os.path.join(claude, "settings.local.json"),
                                           os.path.join(os.getcwd(), ".claude", "settings.json"),
                                           os.path.join(os.getcwd(), ".claude", "settings.local.json")]))
+    results.append(check_lead_window([settings_path, os.path.join(claude, "settings.local.json"),
+                                      os.path.join(os.getcwd(), ".claude", "settings.json"),
+                                      os.path.join(os.getcwd(), ".claude", "settings.local.json")]))  # T-5962
     if not os.environ.get("FOREMAN_NO_BACKGROUND"):  # T-2643: a test's doctor run never spends real model calls
         results.append(check_model_pins())
     results.append(check_self_fixes(here))
