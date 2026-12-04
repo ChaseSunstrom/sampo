@@ -237,6 +237,105 @@ class Sequences(Transcripts):  # T-3921: multi-call routines, from the transcrip
         self.write("s1.jsonl", "s1", self.routine(1) + self.routine(4) + self.routine(5))
         self.assertEqual(self.fm_json("repeats", "--sequences", env=self.env)["sequences"], [])
 
+
+class ForgeSequences(ForemanTestCase):
+    """T-3859: sampo repeats --sequences --forge turns each repeated multi-call routine into a SKILL.md draft and a
+    SKILL.json held-out briefs skeleton in research/, and files one captured task whose criterion is the ablation eval."""
+    write = Sequences.write
+    KEY = "routine: git status > sampo task evidence … > Edit > python3 -m unittest …"
+
+    def setUp(self):
+        super().setUp()
+        self.fm("init")
+        self.cfg = os.path.join(self.tmp, "claude")
+        self.folder = os.path.join(self.cfg, "projects", "".join(ch if ch.isalnum() else "-" for ch in self.repo))
+        self.now = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+        self.env = {"CLAUDE_CONFIG_DIR": self.cfg}
+        self.p = c.find_project(self.repo)
+
+    def routine(self, k):  # the same four calls with a home path and a token in them: the draft must carry neither
+        return [("Bash", {"command": f"git -C /home/alice/repo{k} status"}),
+                ("Bash", {"command": f"sampo task evidence T-000{k} --step 1 --run 'ghp_{'a1B2' * 9}'"}),
+                ("Edit", {"file_path": f"/home/alice/repo{k}/a.py"}),
+                ("Bash", {"command": f"python3 -m unittest tests.test_a{k} -q"})]
+
+    def seed(self):
+        self.write("s1.jsonl", "s1", self.routine(1) + self.routine(4))
+        self.write("s2.jsonl", "s2", self.routine(2))
+
+    def forge(self, *more):
+        return self.fm_json("repeats", "--sequences", "--forge", *more, env=self.env)["drafts"]
+
+    def test_a_routine_is_drafted_as_a_skill_with_a_briefs_skeleton_and_one_task_with_the_ablation_criterion(self):
+        self.seed()
+        drafts = self.forge()
+        self.assertEqual(len(drafts), 1)
+        skill = drafts[0]["path"]
+        self.assertTrue(skill.endswith("SKILL.md"), skill)
+        self.assertIn(os.sep + "research" + os.sep, skill)
+        text = open(skill, encoding="utf-8").read()
+        self.assertTrue(text.startswith("---\nname: "), text)
+        self.assertIn("description:", text)
+        for call in ("git status", "Edit", "python3 -m unittest"):
+            self.assertIn(call, text)
+        sibling = os.path.join(os.path.dirname(skill), "SKILL.json")
+        data = json.load(open(sibling, encoding="utf-8"))
+        self.assertTrue(data["briefs"] and data["briefs"][0]["task"] and data["briefs"][0]["checks"])
+        from sampo import playbooks
+        self.assertTrue(playbooks.load_briefs(sibling), "the skeleton loads as a held-out brief set")
+        for path in (skill, sibling):
+            body = open(path, encoding="utf-8").read()
+            self.assertNotIn("/home/alice", body)
+            self.assertNotIn("ghp_", body)
+        self.assertEqual(os.stat(skill).st_mode & 0o111, 0, "a draft is never executable")
+        rel = os.path.relpath(skill, self.p.dir)
+        found = [b for b in c.load_briefs(self.p) if rel in b.section("Raw request")]
+        self.assertEqual([b.id for b in found], [drafts[0]["task"]])
+        acs = " ".join(a.text for a in found[0].acceptance())
+        for want in ("playbooks eval", "--real --ablate", "lift > 0"):
+            self.assertIn(want, acs)
+
+    def test_a_second_run_files_nothing_and_a_deleted_draft_comes_back_without_a_new_task(self):
+        self.seed()
+        d = self.forge()[0]
+        self.assertEqual(self.forge(), [])
+        n = len(c.load_briefs(self.p))
+        os.remove(os.path.join(os.path.dirname(d["path"]), "SKILL.json"))
+        self.assertEqual(self.forge(), [d])
+        self.assertTrue(os.path.exists(os.path.join(os.path.dirname(d["path"]), "SKILL.json")))
+        self.assertEqual(len(c.load_briefs(self.p)), n)
+
+    def test_a_dismissed_routine_is_skipped(self):
+        self.seed()
+        self.fm("repeats", "dismiss", self.KEY)
+        self.assertEqual(self.forge(), [])
+        self.assertEqual([b for b in c.load_briefs(self.p) if "Forge draft" in b.section("Raw request")], [])
+
+    def test_plain_forge_drafts_no_routine_and_no_routine_means_nothing_new(self):
+        self.seed()
+        self.fm_json("repeats", "--forge", env=self.env)
+        research = os.path.join(self.p.dir, "research")
+        self.assertEqual([x for x in (os.listdir(research) if os.path.isdir(research) else []) if "routine" in x], [])
+        self.write("s1.jsonl", "s1", [("Read", {"file_path": "/x"})])
+        os.remove(os.path.join(self.folder, "s2.jsonl"))
+        self.assertEqual(self.forge(), [])
+        self.assertIn("Nothing new to forge", self.fm("repeats", "--sequences", "--forge", env=self.env).stdout)
+
+    def test_an_unreadable_private_term_list_writes_nothing(self):  # T-4817 holds for routine drafts too
+        self.seed()
+        with open(os.path.join(c.state_dir(), c.PRIVATE_TERMS), "w", encoding="utf-8") as f:
+            f.write("{not json")
+        n = len(c.load_briefs(self.p))
+        got = self.fm("repeats", "--sequences", "--forge", env=self.env, check=False)
+        self.assertNotEqual(got.returncode, 0)
+        self.assertIn(c.PRIVATE_UNREADABLE, got.stdout + got.stderr)
+        self.assertEqual(len(c.load_briefs(self.p)), n)
+
+    def test_days_must_be_a_real_window(self):
+        got = self.fm("repeats", "--sequences", "--forge", "--days", "0", env=self.env, check=False)
+        self.assertNotEqual(got.returncode, 0)
+        self.assertIn("--days", got.stdout + got.stderr)
+
     def test_repeats_sequences_a_routine_each_session_runs_once_still_repeats(self):  # T-3921: real shape
         # `sampo task show` -> `sampo task set` -> `sampo lane brief`, once in each of two sessions, twice in one
         routine = [("Bash", {"command": "sampo task show T-3921"}),

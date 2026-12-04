@@ -25,6 +25,18 @@ class Grounding(unittest.TestCase):
 
 
 
+class SkillAnswer(unittest.TestCase):
+    """T-3859: skills come up in every brainstorm: a repeated multi-step procedure's answer can be a skill."""
+
+    def test_the_procedure_names_a_skill_as_an_answer_and_the_verb_that_drafts_one(self):
+        with open(SKILL, encoding="utf-8") as f:
+            text = f.read()
+        steps = text.split("4. **Merge, cluster, ground", 1)[1].split("\n6. ", 1)[0]  # grounding and scoring
+        self.assertIn("package it as a skill", steps)
+        self.assertIn("sampo repeats --sequences --forge", steps)
+        self.assertIn("playbooks eval", steps)  # admitted only after the ablation eval shows lift
+
+
 class Canary(unittest.TestCase):
     """T-2674: an empty search proves absence only if the same search finds something known to be there."""
 

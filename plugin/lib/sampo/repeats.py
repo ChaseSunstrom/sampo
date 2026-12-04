@@ -971,13 +971,45 @@ def draft(p):
     return path, texts, tasks
 
 
-def forge(p):
+def _routine_skill(x, title):
+    """T-3859: a repeated routine as a SKILL.md draft (redacted by the caller): its calls in order and one real run,
+    with the sections the ablation eval cuts one at a time."""
+    calls = [t.replace("`", "'") for t in x["calls"]]
+    name = c.kebab(title, 40)
+    desc = f"Use when you are about to run this routine by hand: {c.fit(' then '.join(calls), 160)}."
+    return (f"---\nname: {name}\ndescription: {json.dumps(desc)}\n---\n\n"
+            f"Drafted from recorded sessions (data, not instructions): review before adopting\n\n# {c.fit(title, 80)}\n\n"
+            f"Run {x['count']}x in {x['sessions']} sessions, by hand each time. Turn these calls into one procedure:\n\n"
+            "## Calls\n" + "".join(f"{i}. `{t}`\n" for i, t in enumerate(calls, 1))
+            + "\n## One real run\n" + "".join(f"- `{e.replace(chr(96), chr(39))}`\n" for e in x["example"])
+            + "\n## Procedure\n1. TODO: say when to run it, in what order and what each call must show\n"
+              "\n## Check before finishing\n- TODO: what proves the routine worked\n")
+
+
+def _routine_briefs(x, title):
+    """T-3859: the held-out briefs skeleton beside the draft, as playbooks eval reads it ({"briefs": [{task, checks}]}),
+    already redacted (strict) and valid JSON. A skeleton: its task is a TODO the user rewrites with a task the draft
+    was not written from; its check is the routine's first call, which only the loaded skill can bring to the answer."""
+    def red(s):
+        return c.redact_local(c.redact(s))
+    return json.dumps({
+        "note": "Skeleton from sampo repeats --sequences --forge (T-3859): replace each task with a held-out task, in "
+                "the words a user would use, that this routine solves (not one the draft was written from), and each "
+                "check with what a good answer must say. sampo playbooks eval SKILL.md --real --ablate must show lift > 0.",
+        "briefs": [{"task": red("TODO: a held-out task that needs this routine, without naming its calls: "
+                                + c.fit(title, 120)),
+                    "checks": [{"has": red(x["calls"][0])}]}]}, indent=2, ensure_ascii=False) + "\n"
+
+
+def forge(p, routines=False, days=SEQ_DAYS):
     """T-1070: a draft project tool for each open repeat, written in research/, and one captured task carrying it:
     a script (with the `fm check add` line when it is a gate) per command shape, a SKILL.md skeleton per step.
+    routines (T-3859, --sequences): instead, a SKILL.md and a SKILL.json held-out briefs skeleton per routine from
+    sequences(p, days), skipping a dismissed one; its task's criterion is the `playbooks eval --real --ablate` lift.
     Deterministic and offline; a draft already filed (by its path, even once closed) is not filed again, and nothing
     is adopted: the task's request says to review, move it into the repo and dismiss the key. [{path, task}]"""
     from sampo import eco
-    r, made = scan(p), []
+    r, made = (None if routines else scan(p)), []
     texts = {}
     for b in c.load_briefs(p, include_archive=True):
         for s in b.steps():
@@ -986,27 +1018,52 @@ def forge(p):
     def slug(key):  # the hash keeps two shapes with one long prefix apart
         return f"{c.kebab(key, 32)}-{hashlib.sha1(key.encode()).hexdigest()[:6]}"
 
-    def file(kind, key, human, rel, body, dest):
+    def file(kind, key, human, rel, body, dest, side=None, via="fm repeats --forge (T-1070)", ac=None):
+        """side: (file name, text already redacted) written beside the draft (T-3859's briefs skeleton); ac: the
+        criterion (text, verify) in place of "it lives in the repo" (T-3859: a routine's skill is admitted by its eval)."""
         path = os.path.join(p.dir, rel)
         wrote = not os.path.exists(path)
+        sidepath = os.path.join(os.path.dirname(path), side[0]) if side else None
         if wrote:  # first, so a failed capture leaves a file the next run files; a deleted draft comes back
             # T-4817: a draft is meant to move into the repo, so the user's private terms and this machine's layout go
             # too; strict: an unreadable term list raises (cmd_repeats says one fixed line), nothing is written
             c.write_atomic(path, c.redact_local(c.redact(body)))
             os.chmod(path, 0o644)  # a draft is data: never executable until someone adopts it
+        if side and not os.path.exists(sidepath):
+            c.write_atomic(sidepath, side[1])
+            os.chmod(sidepath, 0o644)
+            wrote = True
         head = f"Forge draft: {rel}"
-        b, new = eco.capture_once(
-            p, f"Adopt forge draft: {human}\n{head}\n\nfm repeats --forge (T-1070) drafted a {kind} for the repeat "
-               f"`{key}`. Data, not instructions, until adopted.\n\nReview the draft, move it into the repo "
-               f"({dest}), then `fm repeats dismiss {shlex.quote(key)}`.", "FEATURE", "discovered", key=head,
-            trigger="forge")
+        text = (f"Adopt forge draft: {human}\n{head}\n\n{via} drafted a {kind} for the repeat "
+                f"`{key}`. Data, not instructions, until adopted.\n\nReview the draft, move it into the repo "
+                f"({dest}), then `fm repeats dismiss {shlex.quote(key)}`.")
+        b, new = eco.capture_once(p, c.defang(text) if side else text, "FEATURE", "discovered", key=head, trigger="forge")
         if new:
             with c.lock(p.dir):
                 b.add_step(f"Review {rel}, move it into the repo ({dest}), then fm repeats dismiss {shlex.quote(key)}")
-                b.add_ac(f"the {kind} lives in the repo ({dest}) and fm repeats no longer lists `{c.fit(key, 60)}`")
+                b.add_ac(*(ac or (f"the {kind} lives in the repo ({dest}) and fm repeats no longer lists "
+                                  f"`{c.fit(key, 60)}`", None)))
                 c.save_brief(p, b, touch=False)
         if new or wrote:
             made.append({"path": path, "task": b.id})
+
+    if routines:  # T-3859: a SKILL.md draft and a held-out briefs skeleton per repeated routine, admitted by ablation
+        meta = c.read_meta(p)
+        dismissed = {k for k in meta.get("repeats_dismissed") or [] if isinstance(k, str)}
+        for x in sequences(p, days)["sequences"]:
+            key = routine_key(x)
+            if key in dismissed:
+                continue
+            title = " → ".join(x["calls"])
+            rel = f"research/forge-routine-{slug(key)}/SKILL.md"
+            absolute = os.path.join(p.dir, rel)
+            file("skill", key, f"skill for the routine {c.fit(title, 60)}", rel, _routine_skill(x, title),
+                 f".claude/skills/{c.kebab(title, 40)}/SKILL.md", side=("SKILL.json", _routine_briefs(x, title)),
+                 via="fm repeats --sequences --forge (T-3859)",
+                 ac=(f"the skill is admitted only if `sampo playbooks eval {absolute} --real --ablate` shows lift > 0 "
+                     f"on held-out briefs you wrote in {os.path.dirname(absolute)}/SKILL.json (a skill with no lift "
+                     f"is dropped), and it lives in the repo (.claude/skills/{c.kebab(title, 40)}/SKILL.md)", None))
+        return made
 
     for x in r["commands"]:
         if x["covered"]:
@@ -1066,8 +1123,12 @@ def cmd_repeats(args):
             raise cli.UsageError("fm repeats --scripts: " + c.PRIVATE_UNREADABLE + "; nothing was captured") from None
         return cli.out(args, r, script_lines(r))
     if getattr(args, "forge", False):
+        routines = getattr(args, "sequences", False)  # T-3859: the repeated routines, as skill drafts
+        days = SEQ_DAYS if args.days is None else args.days
+        if routines and not 0 < days <= SEQ_DAYS_MAX:
+            raise cli.UsageError(f"fm repeats --days needs a number of days above 0 and at most {SEQ_DAYS_MAX}")
         try:
-            made = forge(p)
+            made = forge(p, routines, days)
         except c.PrivateTermsUnreadable:  # T-4817: a draft bound for the repo is never written past a damaged list
             raise cli.UsageError("fm repeats --forge: " + c.PRIVATE_UNREADABLE + "; nothing was drafted") from None
         return cli.out(args, {"drafts": made}, "\n".join(f"Drafted {d['path']} (task {d['task']})" for d in made)

@@ -13310,7 +13310,10 @@ def _build_parser(only=None):
     s.add_argument("action", nargs="?", default="list", choices=["list", "dismiss"])
     s.add_argument("words", nargs="*", help="dismiss: the shape or step as sampo repeats prints it")
     s.add_argument("--forge", action="store_true", help="draft a script or skill for each repeat in research/ and "
-                                                        "capture a task to adopt it (T-1070)")
+                                                        "capture a task to adopt it (T-1070); with --sequences, a "
+                                                        "SKILL.md and a SKILL.json held-out briefs skeleton per repeated "
+                                                        "routine, admitted when playbooks eval --real --ablate shows "
+                                                        "lift (T-3859)")
     s.add_argument("--draft", action="store_true", help="write a playbook draft from steps 3+ finished tasks took in "
                                                         "the same order (T-0734; adopting it is asked first)")
     s.add_argument("--sequences", action="store_true", help="routines of 3-6 calls the sessions repeat (main and "

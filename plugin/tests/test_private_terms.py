@@ -152,7 +152,8 @@ STRICT = {"sync.py", "readme.py", "rune.py", "release.py", "train.py", "profile.
 LENIENT = {"board.py", "watch.py", "hooks.py", "repeats.py", "steermeter.py"}  # local display: they call
 # private_terms_lenient / redact_display, never the strict reading
 STRICT_IN_LENIENT = {("repeats.py", "file"), ("repeats.py", "draft"),  # forge's and the playbook's drafts go to the repo
-                     ("repeats.py", "_all_walk"), ("repeats.py", "capture")}  # T-6388: the project names and the tasks filed from transcripts go to the repo
+                     ("repeats.py", "_all_walk"), ("repeats.py", "capture"),  # T-6388: the project names and the tasks filed from transcripts go to the repo
+                     ("repeats.py", "red")}  # T-3859: the routine briefs skeleton (SKILL.json) is written to move into the repo: strict
 FIXED_LINE = "the private-term list exists but cannot be read"
 # (file, function) of a strict read under an except that goes on without a `raise`; each reviewed (T-4804):
 REVIEWED_CARRY_ON = {
