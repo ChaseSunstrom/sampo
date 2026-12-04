@@ -2474,7 +2474,8 @@ class Lanes(ForemanTestCase):
 
     def test_too_many_unmerged_lanes_refuse_a_new_one_and_say_so(self):
         from sampo import lanes as slanes
-        with mock.patch.object(slanes, "UNMERGED_MAX", 2):
+        # T-10336: only lanes the land can train count; a fresh lane with no review is held, so these stand as accepted
+        with mock.patch.object(slanes, "UNMERGED_MAX", 2), mock.patch.object(slanes, "_review_held", return_value=False):
             self.finished_builder()
             self.finished_builder()
             p = c.find_project(self.repo)
@@ -2496,7 +2497,7 @@ class Lanes(ForemanTestCase):
         # ("land them first"): a parked lane waits on a recovery, which no land performs, so it holds no brief
         from sampo import lanes as slanes
         p = c.find_project(self.repo)
-        with mock.patch.object(slanes, "UNMERGED_MAX", 2):
+        with mock.patch.object(slanes, "UNMERGED_MAX", 2), mock.patch.object(slanes, "_review_held", return_value=False):
             parked = [self.finished_builder() for _ in range(2)]
             tid = first(self.fm("task", "new", "Next", "--type", "FEATURE", "--tier", "S", "--ac", "ok :: true",
                                 "--step", "s", "--json").stdout)["id"]
@@ -4605,6 +4606,116 @@ class RecoverPastBacklog(ForemanTestCase):
         with mock.patch.object(slanes, "_slots", return_value=([], wait, [])):
             with self.assertRaises(c.PolicyError):  # the same with a real merge commit in HEAD
                 brief()
+
+
+class BriefBacklogCaps(ForemanTestCase):
+    """T-10336: the two backlog caps of builder_brief (the land backlog bar, UNMERGED_MAX) read SAMPO_LAND_BACKLOG and
+    SAMPO_UNMERGED_MAX, and count only the finished lanes the land can train now: a lane parked on a conflict or held
+    for review waits on a recovery or a pilot, not on a train (2026-12-03: 26 waited, every brief was refused, builder
+    slots sat idle). Temporary repos."""
+    stopped_builder, finished_builder, git, second_task = (Lanes.stopped_builder, Lanes.finished_builder, Lanes.git,
+                                                           Lanes.second_task)
+
+    def setUp(self):
+        super().setUp()
+        self.fm("init")
+        self.p = c.find_project(self.repo)
+        self.tid = self.second_task()
+
+    def brief(self, waiting, env=None, **kw):
+        with mock.patch.object(slanes, "_slots", return_value=([], list(waiting), [])), \
+                mock.patch.dict(os.environ, env or {}):
+            return slanes.builder_brief(self.p, c.find_brief(self.p, self.tid),
+                                        argparse.Namespace(model=None, json=False, **kw))
+
+    def fake(self, n):
+        return [f"T-{9000 + i}" for i in range(n)]
+
+    def test_defaults_are_kept_and_a_bad_value_falls_back_to_them(self):
+        for name in ("SAMPO_UNMERGED_MAX", "SAMPO_LAND_BACKLOG", "FOREMAN_UNMERGED_MAX", "FOREMAN_LAND_BACKLOG"):
+            os.environ.pop(name, None)
+        self.assertEqual(slanes.unmerged_max(), slanes.UNMERGED_MAX)
+        self.assertEqual(slanes.land_backlog_cap(), slanes.LAND_HOLD_TRAINS * train.BATCH_MAX)
+        for bad in ("abc", "0", "-3", ""):
+            with mock.patch.dict(os.environ, {"SAMPO_UNMERGED_MAX": bad, "SAMPO_LAND_BACKLOG": bad}):
+                self.assertEqual(slanes.unmerged_max(), slanes.UNMERGED_MAX, bad)
+                self.assertEqual(slanes.land_backlog_cap(), slanes.LAND_HOLD_TRAINS * train.BATCH_MAX, bad)
+        with mock.patch.dict(os.environ, {"SAMPO_UNMERGED_MAX": "35", "SAMPO_LAND_BACKLOG": "30"}):
+            self.assertEqual((slanes.unmerged_max(), slanes.land_backlog_cap()), (35, 30))
+
+    def test_the_env_raises_both_caps_and_each_alone_leaves_the_other(self):
+        n = max(slanes.UNMERGED_MAX, slanes.land_backlog_cap()) + 2
+        wait = self.fake(n)
+        with self.assertRaises(c.PolicyError):
+            self.brief(wait)  # the defaults refuse
+        both = {"SAMPO_UNMERGED_MAX": str(n + 1), "SAMPO_LAND_BACKLOG": str(n)}
+        self.brief(wait, both)  # both raised: it passes
+        with self.assertRaises(c.PolicyError) as e:  # only the unmerged cap raised: the land backlog bar still holds
+            self.brief(wait, {"SAMPO_UNMERGED_MAX": str(n + 1), "SAMPO_LAND_BACKLOG": str(n - 2)})
+        self.assertIn("more than two trains", str(e.exception))
+        with self.assertRaises(c.PolicyError) as e:  # only the backlog bar raised: the unmerged cap still holds
+            self.brief(wait, {"SAMPO_UNMERGED_MAX": str(n - 1), "SAMPO_LAND_BACKLOG": str(n)})
+        self.assertIn("wait unmerged", str(e.exception))
+
+    def test_the_cap_is_still_a_cap_at_its_new_value(self):
+        env = {"SAMPO_UNMERGED_MAX": "5", "SAMPO_LAND_BACKLOG": "99"}
+        self.brief(self.fake(4), env)
+        with self.assertRaises(c.PolicyError):
+            self.brief(self.fake(5), env)
+
+    def test_urgent_passes_the_raised_cap_and_the_message_names_it(self):
+        self.fm("task", "set", self.tid, "priority=urgent")
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            self.brief(self.fake(6), {"SAMPO_UNMERGED_MAX": "5", "SAMPO_LAND_BACKLOG": "99"})
+        self.assertIn("briefed past the unmerged cap (6 finished lanes wait, the cap is 5)", err.getvalue())
+
+    def test_a_parked_lane_does_not_count(self):
+        t1, _ = self.stopped_builder()
+        b1 = c.find_brief(self.p, t1)
+        env = {"SAMPO_UNMERGED_MAX": "5", "SAMPO_LAND_BACKLOG": "99"}
+        wait = self.fake(4) + [t1]
+        with mock.patch.object(slanes, "parked", side_effect=lambda x: x.id == b1.id), \
+                mock.patch.object(slanes, "_review_held", return_value=False):
+            self.brief(wait, env)  # four count, the parked one does not
+        with mock.patch.object(slanes, "parked", return_value=False), \
+                mock.patch.object(slanes, "_review_held", return_value=False):
+            with self.assertRaises(c.PolicyError):
+                self.brief(wait, env)  # five count
+
+    def test_a_lane_held_for_review_does_not_count_but_an_accepted_one_does(self):
+        held, hpath = self.finished_builder()
+        acc, apath = self.finished_builder(wip="wip2.py")
+        tip = subprocess.run(["git", "-C", apath, "rev-parse", "HEAD"], capture_output=True, text=True,
+                             check=True).stdout.strip()
+        ba = c.find_brief(self.p, acc)
+        ba.meta["accepted_tip"] = tip
+        c.save_brief(self.p, ba)
+        self.assertTrue(slanes._review_held(c.find_brief(self.p, held)), "no review is recorded at its tip")
+        self.assertFalse(slanes._review_held(c.find_brief(self.p, acc)))
+        env = {"SAMPO_UNMERGED_MAX": "5", "SAMPO_LAND_BACKLOG": "99"}
+        self.brief(self.fake(3) + [held, acc], env)  # 4 count: passes (5 would refuse)
+        with self.assertRaises(c.PolicyError):
+            self.brief(self.fake(4) + [held, acc], env)  # 5 count: the accepted one is in, the held one is not
+
+    def test_the_other_cap_sites_read_the_same_env(self):
+        # big.py's strain, serve.py's run loop and hooks.py's slot check read the cap through unmerged_max(), not the constant
+        from sampo import big
+        st = {"merging": self.fake(slanes.UNMERGED_MAX + 1), "working": []}
+        with mock.patch.dict(os.environ, {"SAMPO_UNMERGED_MAX": ""}):
+            self.assertIn("wait unmerged", big._strain(st))
+        with mock.patch.dict(os.environ, {"SAMPO_UNMERGED_MAX": str(slanes.UNMERGED_MAX + 5)}):
+            self.assertNotIn("wait unmerged", big._strain(st))
+        lib = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib", "sampo")
+        for f in ("big.py", "serve.py", "hooks.py"):
+            with open(os.path.join(lib, f), encoding="utf-8") as fh:
+                self.assertNotRegex(fh.read(), r"lanes\.UNMERGED_MAX", f)
+
+    def test_a_lane_with_no_directory_or_an_unknown_id_counts(self):
+        # fails closed: what cannot be judged is counted, so the cap errs toward fewer new lanes
+        self.assertFalse(slanes._review_held(c.find_brief(self.p, self.tid)))  # no lane directory
+        with self.assertRaises(c.PolicyError):
+            self.brief(self.fake(5), {"SAMPO_UNMERGED_MAX": "5", "SAMPO_LAND_BACKLOG": "99"})
 
 
 class RaceBase(ForemanTestCase):

@@ -1615,7 +1615,7 @@ def _need_expanded(p, b):
 def _strain(st):
     """The refusal a new lane would meet from the load gate or the unmerged cap, or '' (builder_brief's own two checks)."""
     from sampo import lanes
-    if len(st["merging"]) >= lanes.UNMERGED_MAX:
+    if len(st["merging"]) >= lanes.unmerged_max():  # T-10336: SAMPO_UNMERGED_MAX
         return f"{len(st['merging'])} finished lanes wait unmerged: merge some first (sampo lane merge ID)"
     return c.host_strain(lanes.LANE_HARD_BAR if not st["working"] else c.LOAD_BAR, nice_free=True) or ""
 

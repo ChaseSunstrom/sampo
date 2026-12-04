@@ -2831,7 +2831,7 @@ def _run_pool(p, args, models, log, skip, told, fit, n, left, fails=0):
                     print(f"fm run: --max {cap} reached, {waiting} runnable wait, {n - len(live)} slot(s) free: raise it "
                           f"with `fm run --max N` while this run is live", flush=True)
             deferred = False
-            if (room > 0 and len(merging) < slanes.UNMERGED_MAX  # back-pressure: the merges are the narrow part
+            if (room > 0 and len(merging) < slanes.unmerged_max()  # T-10336: SAMPO_UNMERGED_MAX; back-pressure: the merges are the narrow part
                     and not limited and fails < FAILS_MAX and not c.panicked() and not draining):  # no new lane while draining
                 while resumes and room > 0:  # T-6442: before any new task, in the lane that holds its work
                     # T-9797: one worker per lane path. A resume whose path a live worker, a queued merge or a pilot round

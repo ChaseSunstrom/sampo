@@ -2608,10 +2608,46 @@ ORPHAN_H = 24  # T-4938: a finished lane nobody accepted this long is named, not
 LAND_HOLD_TRAINS = 2  # T-4938: a new builder waits while more than this many trains of lanes wait to land
 
 
+def _env_cap(suffix, default):
+    """T-10336: the whole number operator switch SAMPO_<suffix> (else FOREMAN_<suffix>, read through core.env_get) when it
+    is at least 1, else `default` (unset, blank, not a number, zero or negative: a bad value never lifts a cap)."""
+    try:
+        n = int(str(c.env_get("SAMPO_" + suffix) or "").strip())
+    except ValueError:
+        return default
+    return n if n >= 1 else default
+
+
 def land_backlog_cap():
-    """T-4938: lanes that may wait to land before a new builder is held: two trains (train.BATCH_MAX each)."""
+    """T-4938: lanes that may wait to land before a new builder is held: two trains (train.BATCH_MAX each).
+    T-10336: SAMPO_LAND_BACKLOG sets it (a whole number from 1)."""
     from sampo import train
-    return LAND_HOLD_TRAINS * train.BATCH_MAX
+    return _env_cap("LAND_BACKLOG", LAND_HOLD_TRAINS * train.BATCH_MAX)
+
+
+def unmerged_max():
+    """T-10336: UNMERGED_MAX, or SAMPO_UNMERGED_MAX (a whole number from 1) when the operator sets it: the finished lanes
+    that may wait before every new lane is refused (an urgent one passes)."""
+    return _env_cap("UNMERGED_MAX", UNMERGED_MAX)
+
+
+def _review_held(b):
+    """T-10336: whether lane `b` waits on a pilot or an accept, not on a train: its tip has no review (review_hold, the
+    land's own reading). False when the lane has no directory or no readable tip: what cannot be judged still counts."""
+    path = str(b.meta.get("lane") or "")
+    if not path or not os.path.isdir(path):
+        return False
+    try:
+        tip = _git(path, "rev-parse", "HEAD", timeout=10).stdout.strip()
+        return bool(tip) and review_hold(b, tip, _STALL_MEMO).startswith(REVIEW_HELD)
+    except Exception:
+        return False
+
+
+def _trainable(waiting, by):
+    """T-10336: of the finished lanes `waiting`, the ids the land can train now: not parked (T-5471: a conflict or refusal
+    waits on a recovery) and not held for review. An id with no brief counts."""
+    return [i for i in waiting if i not in by or not (parked(by[i]) or _review_held(by[i]))]
 
 
 CUTOFF_MARGIN_MIN = 30  # T-6221: a new lane briefed this close to the weekly cap than its p90 to merge is stranded mid-flight
@@ -8278,8 +8314,9 @@ def builder_brief(p, b, args, resume_branch=None, after="", stacked=None, check=
     out = working + waiting
     by = {x.id: x for x in briefs}
     # T-5471: a lane parked on a conflict (or refused) waits on a recovery no land performs: it holds neither cap below,
-    # or 35 parked lanes refuse their own rebuilds (2026-11-21)
-    waiting = [i for i in waiting if not (i in by and parked(by[i]))]
+    # or 35 parked lanes refuse their own rebuilds (2026-11-21). T-10336: nor does a lane held for review: it waits on a pilot,
+    # not on a train (26 such lanes refused every brief of a night pass while builder slots sat idle, 2026-12-03)
+    waiting = _trainable(waiting, by)
     cap = builders_cap(p)
     if len(working) >= cap:  # T-3293: every refusal from here on holds for the whole batch (_batch)
         raise _batch_refusal(c.PolicyError(
@@ -8318,10 +8355,11 @@ def builder_brief(p, b, args, resume_branch=None, after="", stacked=None, check=
             raise _batch_refusal(c.PolicyError(
                 f"{len(queue)} finished lanes wait to land, more than two trains ({hold}): land them first (sampo lane "
                 f"land --bg), or give a reason to start this one anyway (sampo lane brief {b.id} --why REASON); {stay}"))
-    if len(queue) >= UNMERGED_MAX and b.priority == "urgent":  # T-3964: urgent work trains first and drains the pile
+    ucap = unmerged_max()  # T-10336: SAMPO_UNMERGED_MAX
+    if len(queue) >= ucap and b.priority == "urgent":  # T-3964: urgent work trains first and drains the pile
         print(f"sampo: {b.id} is urgent: briefed past the unmerged cap ({len(queue)} finished lanes wait, the cap is "
-              f"{UNMERGED_MAX})", file=sys.stderr)
-    elif len(queue) >= UNMERGED_MAX:
+              f"{ucap})", file=sys.stderr)
+    elif len(queue) >= ucap:
         raise _batch_refusal(c.PolicyError(f"{len(queue)} finished lanes wait unmerged ({', '.join(queue[:8])}…): land them "
                                            f"first: {c.merge_hint(queue)}; {stay}"))
     # T-2797: five lanes and a design agent drove load to 3.5 per core: gates timed out. T-3243: but the first lane is

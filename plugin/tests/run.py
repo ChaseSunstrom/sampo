@@ -111,6 +111,7 @@ OPERATOR_SWITCHES.add("CACHE_FULL")  # T-5482: a whole run skips its cached clas
 OPERATOR_SWITCHES.add("NO_LEAD")  # T-5771: the no-lead drill's switch (SAMPO_NO_LEAD=1); a drill test sets its own, a class never inherits it
 OPERATOR_SWITCHES.add("HOLD_JOBS")  # T-5465: how many lane holds run at once; the operator's knob, a test sets its own
 OPERATOR_SWITCHES.add("SHAPE_BATCH_WALL_S")  # T-5380: a shape batch's wall in seconds; the operator's, a test passes its own
+OPERATOR_SWITCHES.update({"UNMERGED_MAX", "LAND_BACKLOG"})  # T-10336: the brief caps' env overrides; a test sets its own
 OPERATOR_SWITCHES.add("PILOT_FIX_ROUNDS")  # T-5707: FOREMAN_PILOT_FIX_ROUNDS=1 or 2 sets the lane pilot's fix rounds; a test sets its own
 OPERATOR_SWITCHES.add("BENCH_MIN_FREE_GB")  # T-3747: the operator's disk budget for bench builds; the low-disk test sets its own
 OPERATOR_SWITCHES.add("NO_COVERED")  # T-4288: the "Already covered?" note's switch; helpers set the tests' default, Covered its own
