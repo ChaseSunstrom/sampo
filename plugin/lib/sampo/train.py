@@ -4646,6 +4646,16 @@ def landing(p):
         return True
 
 
+def keeping(p):
+    """T-6801 review: True while a sampo lane land --keep runs (it holds its own lock for its whole life, waiting or not:
+    the land lock is free while it waits, so landing() cannot see it)."""
+    try:
+        with c.lock(os.path.join(p.dir, "land-keep"), timeout=0):
+            return False
+    except c.LockTimeout:
+        return True
+
+
 def train_live(p):
     """T-4692: True while a train of this project runs: it holds the train's own lock (a whole run, the kernel drops it with
     the process, so a dead train leaves nothing behind) and the holder is not a hand close's trunk commit (the close's
@@ -5700,14 +5710,15 @@ def _note_refusal(p, why):
             f.write(f"{_hms()} refused: {why}\n")
 
 
-def land(p, main, batch=None):
-    """T-6109: the land, then the failure-class pass whatever the land did: a refusal is a failure line too."""
+def land(p, main, batch=None, then=(), at=None):
+    """T-6109: the land, then the failure-class pass whatever the land did: a refusal is a failure line too.
+    T-5437: `then` lanes train as one train of their own, `at` (a train number) the boundary they take."""
     sweep = False
     try:
         with _land_lock(p):  # T-5733: the lock before any work; a land that holds it refuses this one at once
             before = _pilot_code_blobs(main)
             try:
-                return _land_checked(p, main, batch)
+                return _land_checked(p, main, batch, then, at)
             finally:
                 _scan_failures(p)
                 sweep = _pilot_code_blobs(main) != before  # T-6226: a merge that changed the pilot's code re-runs the sweep
@@ -5759,7 +5770,7 @@ def _scan_failures(p):
                                           stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, start_new_session=True))  # T-8705
 
 
-def _land_checked(p, main, batch=None):
+def _land_checked(p, main, batch=None, then=(), at=None):
     """T-3500: every finished lane waiting on a merge (lanes.awaiting_merge) through `train`, `batch` at a time (one
     that conflicts with the branch is parked before any criteria or gate run); each landed lane is removed and its task
     closed from its brief's Close fields through sampo task finish's own checks; the rest are parked (lane_stop and a
@@ -5772,7 +5783,7 @@ def _land_checked(p, main, batch=None):
         _note_refusal(p, why)
         raise c.PolicyError(why)
     with _land_lock(p, "lands these lanes too"):  # T-5733: land() took it already: joined here, never taken twice
-        return _land(p, main, batch)  # T-5848: None stays None down to _land_trains: only an explicit --batch caps express lanes
+        return _land(p, main, batch, then, at)  # T-5848: None stays None down to _land_trains: only an explicit --batch caps express lanes
 
 
 def first_ids(p, add=(), peek=False):
@@ -6080,6 +6091,7 @@ RESOLVE_WAIT_S = 20 * 60  # T-6102: a land with nothing else to train waits this
 LOCK_RETRIES = 3  # T-5793: a train refused because a close held trunk is tried again this many times in a row, then the land stops
 LOCK_FAST_S = 30.0  # T-5793: a refusal after a full close wait (CLOSE_WAIT_S) is tried again once, never three times: that was an hour
 CLOSE_RETRIES = 2  # a close whose trunk moved under its run (a train's fast-forward) runs again this many times, then waits
+TREE_AGAIN = 10  # T-6801: rounds a close refused only for a moved trunk goes round on the closer, after the trains (then a hand close)
 
 
 class _Closer:
@@ -6249,19 +6261,19 @@ def _close_par(p=None):
     return max(1, min(LEFTOVER_CLOSERS, int(room // 4)))
 
 
-def _land(p, main, batch):
+def _land(p, main, batch, then=(), at=None):
     """T-4718: the trains defer their background verify; it starts after the ship (or, whatever happens, at the end)."""
     owed = [False]
     closer = _Closer(_close_par(p))
     try:
-        return _land_trains(p, main, batch, owed, closer)
+        return _land_trains(p, main, batch, owed, closer, then, at)
     finally:
         closer.stop()  # T-5368: a land that raised leaves its queued closes to the next land (merged and open: it finds them)
         closer.join()
         start_verify(p, main, owed)
 
 
-def _land_trains(p, main, batch, owed, closer=None):
+def _land_trains(p, main, batch, owed, closer=None, then=(), at=None):
     from sampo import cli
     from sampo import lanes
     closer = closer or _Closer()
@@ -6320,6 +6332,7 @@ def _land_trains(p, main, batch, owed, closer=None):
     redwait, red_look, drained = {}, [0.0], [False]  # T-5912: {leftover: classes} skipped as red on trunk; next look; drained
     red_tip = {}  # T-6822: {leftover: its lane's tip when skipped}: a new commit on the lane may be the fix, so it closes again
     fixwait, freed = {}, set()  # T-5791: {task: the express FIX its close waits for}, and the (task, FIX) pairs released
+    tree_again = {}  # T-6801: {task: the rounds its close was refused only because trunk moved under it}
 
     def ensure_pm():  # T-5791: a pending behind verify with no runner gets one; never costs the land anything
         try:
@@ -6332,6 +6345,13 @@ def _land_trains(p, main, batch, owed, closer=None):
         # (a moved trunk is _close's own retry, CLOSE_RETRIES reruns in all: one layer, not one on top of the other)
         if why.startswith(COMMIT_WAIT) and closer.holding:  # its proof stands: the train's end commits it
             closer.after_train([tid])
+            return True
+        # T-6801: trunk moved under its run more times than _close reruns it at once (a train lands beside it, the trains
+        # go on): it goes round again on this closer, after them, so the land closes it rather than leaving it for a hand
+        # close; TREE_AGAIN rounds in all, then the hand close as before
+        if then and cli.TREE_MOVED in why and tree_again.get(tid, 0) < TREE_AGAIN:  # only a --then-train land: others keep the hand close
+            tree_again[tid] = tree_again.get(tid, 0) + 1
+            closer.put([tid])
             return True
         # T-5791: refused only for the classes an open express trunk-red FIX owns: it waits for that FIX's landing,
         # once per FIX (a close that fails again after the FIX landed is a verdict, left for a hand close)
@@ -6710,6 +6730,7 @@ def _land_trains(p, main, batch, owed, closer=None):
     sort(x for x in briefs if x.id in waiting)
     seen = set(waiting) | set(landed)
     alone = set()  # T-5023: the express lanes taken from --first, which lead the queue (T-5857, T-6307: they train together, ahead of the ordinary lanes)
+    then_set, held_then, then_block = set(then), [], set()  # T-5437: --then-train lanes held out of the queue; the block they train as
     carry = _restart_carry(p)  # T-5023: a restarted land's queue: its lanes are promoted only if they were before
     first_taken = set()  # T-4013: every --first id this land took (`asked` is the ship request's flag, not this)
     retried, slow_retried = 0, False  # T-5793: the train's refusals by a close that held trunk, in a row; one after a long wait
@@ -6771,6 +6792,15 @@ def _land_trains(p, main, batch, owed, closer=None):
         ready.sort(key=lambda t: t not in alone)  # T-5023: stable; a held express lane sorted back in leads again
         if ready and trains:  # T-4767: a lane waits out the trains before it: its check is read again at this one's start
             ready = recheck(ready)
+        if any(t in then_set for t in ready):  # T-5437: a --then-train lane waits out the queue, whatever its place
+            held_then += [t for t in ready if t in then_set and t not in held_then]
+            ready = [t for t in ready if t not in then_set]
+        if held_then and (not ready or (at is not None and trains + 1 >= at)):  # T-5437: at the boundary, or after the last train
+            print(f"sampo lane land: --then-train {', '.join(held_then)}: they train as one train now"
+                  + (f" (before train {trains + 1})" if ready else ""), file=sys.stderr, flush=True)
+            ready = held_then + ready
+            then_block.update(held_then)
+            held_then = []
         if not ready:
             drain_left()  # T-5368: the leftovers close now (T-5912: no train is left to wait for), a lane named meanwhile trains
             if wait_closes() or release_waiting():  # T-5791: a close that waited meanwhile may have its FIX landed already
@@ -6803,6 +6833,8 @@ def _land_trains(p, main, batch, owed, closer=None):
             cut = max(1, min(batch, next((i for i, t in enumerate(ready) if t not in alone), len(ready))))
         else:
             cut = batch
+        if then_block and ready[0] in then_block:  # T-5437: the then-lanes are one train, whatever --batch says
+            cut = max(1, next((i for i, t in enumerate(ready) if t not in then_block), len(ready)))
         ids, ready = ready[:cut], ready[cut:]
         if live and not lead and asked_batch and asked_batch >= 2 and all(t in alone for t in ids):
             if (o := next((i for i, t in enumerate(ready) if t not in alone), None)) is not None:
@@ -6852,6 +6884,7 @@ def _land_trains(p, main, batch, owed, closer=None):
             closer.hold(False)
         retried, slow_retried = 0, False
         trained.update(got["merged"])
+        then_block.difference_update(ids)  # T-5437
         note_park(got["left_out"])  # T-4252: before the next train starts, not in the summary
         if got.get("kept"):  # T-4007: the main checkout's local changes the fast-forward set aside
             print(f"sampo lane land: {got['kept']}", file=sys.stderr, flush=True)
@@ -6888,7 +6921,7 @@ def _land_trains(p, main, batch, owed, closer=None):
             start_verify(p, main, owed)  # a red merge's revert pass owed by a train that landed nothing
         if ready and code.changed():  # T-3973: the train changed Sampo itself: the rest runs on the new code
             restart = True
-            first_ids(p, ready)  # the restarted land trains them in this order, not re-sorted
+            first_ids(p, held_then + ready)  # the restarted land trains them in this order, not re-sorted (T-5437: held too)
             _restart_carry(p, ready, alone)
             break
     if stopped:  # T-5793: said before anything is waited for (the summary comes after the closes' join)
@@ -6925,7 +6958,7 @@ def _land_trains(p, main, batch, owed, closer=None):
     # a leftover retried after its brief changed: its newest answer; one that closed on a later pass is not left for a hand
     hand = [(t, w) for t, w in dict(hand).items() if t not in {x for x, _ in closed}]
     return {"landed": landed, "merged_earlier": earlier, "closed": [t for t, _ in closed], "hand": hand, "settled": settled, "parked": parked, "trains": trains,
-            "stopped": stopped, "restart": restart, "ship": said, "ship_grant": grant, "lines": closed,
+            "stopped": stopped, "restart": restart, "then_left": held_then, "ship": said, "ship_grant": grant, "lines": closed,
             "train_times": times, "ship_asked": asked, "ship_own": own_ship, "ship_failed": ship_failed}
 
 
@@ -7977,25 +8010,165 @@ def cmd_land(p, args, main):
         if landing(p):
             return cli.out(args, {"queued": first}, f"Land: {', '.join(first)} train next, at the running land's next "
                                                     "train boundary.")
+    then = _then_ids(args)  # T-5437: lanes to train as one train of their own (checked here, so a typo never waits in a land)
+    for t in then:
+        cli.need_brief(p, t)
+    at = getattr(args, "at", None)
+    if at is not None and not then:
+        raise cli.UsageError("sampo lane land --at goes with --then-train IDS: it names the train the lanes take the boundary before")
+    if at is not None and at < 1:
+        raise cli.UsageError("sampo lane land --at takes a train number, 1 or more")
+    if getattr(args, "until", None) and not getattr(args, "keep", False):
+        raise cli.UsageError("sampo lane land --until goes with --keep: it names the local time the keeping land stops at")
+    until = _keep_until(args)  # T-5436: HH:MM local, today or tomorrow if that has passed
     if getattr(args, "bg", False):  # T-3922: started detached, returned at once; a land takes hours
-        if landing(p):
+        if landing(p) or keeping(p):  # T-6801 review: a keep waiting has released the land lock, not its own
             return cli.out(args, {"land": "running"}, "A land is already running: it trains the finished lanes at its "
                                                       "next train boundary.")
-        started = spawn_land(p, main)
+        started = spawn_land(p, main, _land_flags(args))
         if started is None:
             return cli.out(args, {"land": "not started"}, "Land not started in the background (FOREMAN_NO_BACKGROUND or "
                                                           "paused): sampo lane land runs it here.")
         pid, log = started
         return cli.out(args, {"land": "started", "pid": pid, "log": log},
                        f"land started in the background (pid {pid}, log {log}); it trains the finished lanes.")
+    if getattr(args, "keep", False):  # T-5436: stays up; the lock is never held while it waits for a lane
+        return _land_keep(p, args, main, until)
     t_land = time.time()
     with _land_lock(p, "lands these lanes too"):  # T-5733: taken before the land, and held to a restart's exec
         return _land_report(p, args, main, t_land)
 
 
+def _then_ids(args):
+    """T-5437: the ids --then-train names, read as the --first ids are (commas or spaces, upper case)."""
+    return [x.upper() for x in (getattr(args, "then_train", None) or "").replace(",", " ").split() if x]
+
+
+def _land_flags(args):
+    """T-5436/T-5437: the flags a detached land (--bg) is started with: it keeps, stops at --until, trains the lanes."""
+    out = []
+    if getattr(args, "keep", False):
+        out.append("--keep")
+    if getattr(args, "until", None):
+        out += ["--until", args.until]
+    if getattr(args, "then_train", None):
+        out += ["--then-train", args.then_train]
+    if getattr(args, "at", None) is not None:
+        out += ["--at", str(args.at)]
+    return out
+
+
+KEEP_POLL_S = 30.0  # T-5436: how often an idle --keep looks for a finished lane (SAMPO_LAND_KEEP_POLL_S: tests only)
+KEEP_PAUSE_POLL_S = 1.0  # T-5436: how often it looks for a pause, --until or a panic while it waits
+
+
+def _keep_until(args):
+    """T-5436: --until HH:MM as the naive local time it stops at: today, or tomorrow when today's has passed. None without
+    it. A naive clock, so a DST change does not move the stop by an hour."""
+    text = getattr(args, "until", None)
+    if not text:
+        return None
+    import datetime
+    from sampo import cli
+    full = re.fullmatch(r"\d{4}-\d{2}-\d{2} ([01]\d|2[0-3]):[0-5]\d", text.strip())
+    if full:  # T-6801: a restart's exec passes the stop already resolved: it is never rolled on to tomorrow
+        end = datetime.datetime.strptime(full[0], "%Y-%m-%d %H:%M")
+    else:
+        m = re.fullmatch(r"([01]\d|2[0-3]):([0-5]\d)", text.strip())
+        if not m:
+            raise cli.UsageError("sampo lane land --until takes a local time as HH:MM, for example 18:30")
+        now = datetime.datetime.now()
+        end = now.replace(hour=int(m[1]), minute=int(m[2]), second=0, microsecond=0)
+        end = end + datetime.timedelta(days=1) if end <= now else end
+    args.until_at = end  # T-6801: the exec of a restart carries this stop, not HH:MM (either form)
+    return end
+
+
+def _keep_seen(p, briefs=None):
+    """T-5436: what an idle --keep compares against: the finished lanes (their ids) and the --first ids, each keyed by
+    kind, so a first id the land refused does not look new again and spin the loop."""
+    from sampo import lanes
+    return set(lanes.awaiting_merge(p, briefs if briefs is not None else c.load_briefs(p), fresh=True)) | {
+        ("first", i) for i in first_ids(p, peek=True)}
+
+
+def _keep_stop(p, seen, until, poll, retry=False):
+    """T-5436: why an idle --keep stops ('' while it waits). A pause, --until or a panic stops it. A lane that finished
+    or a --first id that came since `seen` (what the last cycle started from) sends it round again; the lanes are read
+    every `poll` seconds, the pause and the clock every KEEP_PAUSE_POLL_S. T-6801 review: after a cycle that left a lane
+    it had seen (refused, or held by a lane file or the disk), `retry` sends it round after one poll, since that lane is
+    not new and would never wake the wait."""
+    import datetime
+    step = min(poll, KEEP_PAUSE_POLL_S)
+    last_look = None
+    started = time.monotonic()
+    while True:
+        if paused_stop(p) or c.panicked():
+            return "paused"
+        if until and datetime.datetime.now() >= until:
+            return f"until {until:%H:%M} reached"
+        if retry and time.monotonic() - started >= poll:
+            return ""
+        if {("first", i) for i in first_ids(p, peek=True)} - seen:  # a --first id wakes it at once
+            return ""
+        now = time.monotonic()
+        if last_look is None or now - last_look >= poll:
+            last_look = now
+            if _keep_seen(p) - seen:
+                return ""
+        time.sleep(step)
+
+
+def _land_keep(p, args, main, until):
+    """T-5436: sampo lane land --keep: a land, then it waits (the land lock released) for a lane to finish and lands it
+    with no new command. It stops at a pause, --until or a panic. A cycle that cannot take the land lock (another land
+    runs it) is not an error: the wait goes on. T-6801 review: the keep holds its own lock for its whole life, so a
+    second `--keep` or `--bg --keep` finds it running instead of spawning a twin."""
+    from sampo import cli
+    stack = contextlib.ExitStack()
+    try:
+        stack.enter_context(c.lock(os.path.join(p.dir, "land-keep"), timeout=0))
+    except c.LockTimeout:
+        return cli.out(args, {"keep": "running"}, "A land --keep is already running: it trains the finished lanes with no "
+                                                   "new command.")
+    with stack:
+        return _land_keep_loop(p, args, main, until)
+
+
+def _land_keep_loop(p, args, main, until):
+    from sampo import cli
+    try:
+        poll = float(os.environ.get("FOREMAN_LAND_KEEP_POLL_S") or KEEP_POLL_S)
+        poll = max(0.05, poll) if math.isfinite(poll) else KEEP_POLL_S  # 'inf'/'nan' parse as floats: a sleep of inf never ends
+    except ValueError:
+        poll = KEEP_POLL_S
+    seen = None  # what the last cycle started from; None until the first cycle has run
+    retry = False  # T-6801 review: the last cycle left a lane it had seen (refused or held): look again after one poll
+    while True:
+        if seen is not None:
+            why = _keep_stop(p, seen, until, poll, retry)
+            if why:
+                return cli.out(args, {"keep": "stopped", "why": why}, f"Land --keep stopped: {why}.")
+        # taken before the cycle, not after it: a lane that finishes while the cycle runs is new to the next look
+        seen = _keep_seen(p)
+        t_land = time.time()
+        refused = False
+        try:
+            with _land_lock(p, "lands these lanes too"):  # T-5733: held only while a cycle runs
+                _land_report(p, args, main, t_land)
+        except c.PolicyError as e:
+            refused = True
+            if paused_stop(p):
+                return cli.out(args, {"keep": "stopped", "why": "paused"}, "Land --keep stopped: paused.")
+            print(f"sampo lane land --keep: {c.fit(c.plain(str(e)), 160)}: waiting for the next finished lane",
+                  file=sys.stderr, flush=True)
+        # a lane the cycle left behind is not new to the next look: it is retried after one poll, not never
+        retry = refused or bool(_keep_seen(p) & seen)
+
+
 def _land_report(p, args, main, t_land):
     from sampo import cli
-    got = land(p, main, args.batch)
+    got = land(p, main, args.batch, _then_ids(args), getattr(args, "at", None))
     go = got["restart"] and not os.environ.get("FOREMAN_NO_BACKGROUND") and not c.panicked()
     wait = ""
     if got.get("ship_failed"):  # the newest request never started a ship: no record of an earlier one stands in for it
@@ -8047,16 +8220,25 @@ def _land_report(p, args, main, t_land):
         fd = _LAND["fd"]
         os.set_inheritable(fd, True)
         os.environ[LAND_HANDOFF_ENV] = str(fd)
+        # T-5436: --keep and --until carry on. T-6801: the --then-train lanes still held carry on with --at as the boundaries
+        # still to come (--at counts trains from the new process's first one; the trains this one ran come off it)
+        then_left = got.get("then_left") or []
+        at_left = max(1, args.at - got["trains"]) if then_left and getattr(args, "at", None) is not None else None
         try:
             os.execv(sys.executable, [sys.executable, os.path.join(c.PLUGIN_ROOT, "bin", "sampo"), "lane", "land",
-                                      *(["--batch", str(args.batch)] if args.batch else [])])
+                                      *(["--batch", str(args.batch)] if args.batch else []),
+                                      *(["--keep"] if getattr(args, "keep", False) else []),
+                                      *(["--until", f"{args.until_at:%Y-%m-%d %H:%M}"]
+                                        if getattr(args, "until_at", None) else []),
+                                      *(["--then-train", ",".join(then_left)] if then_left else []),
+                                      *(["--at", str(at_left)] if at_left else [])])
         finally:  # only a failed exec, or a stub's return, comes back here: the block that took the lock drops it
             os.environ.pop(LAND_HANDOFF_ENV, None)
             os.set_inheritable(fd, False)
     return rv
 
 
-def spawn_land(p, main):
+def spawn_land(p, main, extra=()):
     """T-3922: a detached `fm lane land` in its own session, its output appended to the state's land.log; never waited on.
     None when FOREMAN_NO_BACKGROUND is set (the tests'), sampo is paused (T-0591: paused, it waits) or a land holds the
     lock (T-5733: a second land starts none)."""
@@ -8069,7 +8251,7 @@ def spawn_land(p, main):
     with open(log, "a", encoding="utf-8") as out:  # ponytail: the log only appends; rotate it when it grows
         if dropped:  # T-4289: the caller's test overrides never reach the land's gate; say which went
             out.write(f"{_hms()} sampo: dropped {', '.join(dropped)} from the land's environment: test overrides never reach a gate\n")  # stamped like the land's lines
-        proc = c.reap_later(subprocess.Popen([os.path.join(c.PLUGIN_ROOT, "bin", "fm"), "lane", "land"], cwd=main,
+        proc = c.reap_later(subprocess.Popen([os.path.join(c.PLUGIN_ROOT, "bin", "fm"), "lane", "land", *extra], cwd=main,
                                              stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT, start_new_session=True,
                                              env={**env, "FOREMAN_LAND_STAMP": "1"}))  # T-4239: every log line starts with its time; T-8705: reaped
     return proc.pid, log

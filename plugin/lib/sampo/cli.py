@@ -11600,8 +11600,29 @@ def build_parser():
     and fmrecall's command search each asked for it again."""
     global _PARSER
     if _PARSER is None:
-        _PARSER = _untranslated(_build_parser)
+        _PARSER = _with_land_keep(_untranslated(_build_parser))
     return _PARSER
+
+
+def _with_land_keep(ap):
+    """T-6801: `lane land --keep`, `--until`, `--then-train` and `--at` are registered here, beside _build_parser, not
+    inside it: another lane leased that function when its land parked this change, so the flags sit in their own helper
+    until that lease frees. Both builders call this on what _build_parser returned."""
+    root = next((a for a in ap._actions if isinstance(a, argparse._SubParsersAction)), None)
+    lane = root.choices.get("lane") if root else None
+    if lane is None:  # a per-command parser for some other verb
+        return ap
+    lane.add_argument("--keep", action="store_true", help="land: stay up as lanes finish: a lane that finishes after the land "
+                                                          "went idle is landed with no new command; a pause or --until stops "
+                                                          "it, and it never holds the land lock while it waits (T-5436)")
+    lane.add_argument("--until", metavar="HH:MM", help="land --keep: stop at this local time (today, or tomorrow if past) "
+                                                       "(T-5436)")
+    lane.add_argument("--then-train", metavar="IDS", dest="then_train", help="land: these finished lanes train as one train "
+                                                                             "of their own after the land's last train, "
+                                                                             "before it returns (T-5437)")
+    lane.add_argument("--at", type=int, metavar="N", help="land --then-train: the lanes take the boundary before train N, "
+                                                          "then the land resumes (T-5437)")
+    return ap
 
 
 def _untranslated(build, *a, **kw):
@@ -11643,7 +11664,7 @@ def _parser_for(argv):
     if _PARSER is not None or not name or name.startswith("-"):
         return build_parser()
     if name not in _PARTS:
-        ap = _untranslated(_build_parser, only=name)
+        ap = _with_land_keep(_untranslated(_build_parser, only=name))
         sub = next(a for a in ap._actions if isinstance(a, argparse._SubParsersAction))
         _PARTS[name] = ap if name in sub.choices else None
     return _PARTS[name] or build_parser()

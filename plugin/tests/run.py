@@ -119,6 +119,7 @@ OPERATOR_SWITCHES.add("WORKSET")  # T-6062: the explorer's off switch; helpers s
 OPERATOR_SWITCHES.update({"BRIEF_VERIFY", "BRIEF_VERIFY_S", "BRIEF_SWEEP_S"})  # T-6063: the brief-time verify's switch and cap; helpers set the tests' default, AlreadyTrue its own
 # T-4239: a land's ship pin, caps and line stamp are the land's (its gate runs these tests inside it), never a test's
 OPERATOR_SWITCHES.update({"SHIP_AT", "SHIP_TIMEOUT_S", "LAND_SHIP_WAIT_S", "LAND_STAMP", "LAND_STANDING_SHIP"})  # T-5938: the last is the land's marker on its standing ship
+OPERATOR_SWITCHES.add("LAND_KEEP_POLL_S")  # T-5436: how often an idle land --keep looks for a finished lane; Keep tests set their own
 OPERATOR_SWITCHES.update({"SHIP_HOLD_TIMEOUT_S", "SHIP_STEP_TIMEOUT_S", "SHIP_PHASE_FILE"})  # T-5985: a land's ship's per-phase bounds and the file it names its phases in
 OPERATOR_SWITCHES.add("BIG_HOLD_S")  # T-4223: an operator's turn budget for a big task; a hold test sets its own
 OPERATOR_SWITCHES.update({"WAIT_LIMIT_S", "WAIT_SETTLE_S", "WAIT_TRAIN_POLL_S", "WAIT_BUILDER_POLL_S"})  # T-4525, T-4692, T-6311: the wait timer's limits; its tests set their own

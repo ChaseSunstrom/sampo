@@ -4,6 +4,7 @@ lane land trains every finished lane in batches, closes each landed one from its
 and ships on a publish grant already given. The drive names it when 2+ lanes wait and no land runs."""
 # map-links: plugin/lib/sampo/train.py
 import contextlib
+import datetime
 import io
 import os
 import re
@@ -11,6 +12,7 @@ import subprocess
 import sys
 import threading
 import time
+import types
 import unittest
 from unittest import mock
 
@@ -978,6 +980,27 @@ class Restart(LandCase):
         self.assertEqual(argv[-4:], ["lane", "land", "--batch", "1"], "the same land, its batch kept")
         self.assertNotIn("--first", argv)
         self.assertEqual((self.brief(b).status, self.brief(d).status == "done"), ("done", False), "d waits for the exec")
+
+    def test_a_restart_carries_the_held_then_train_lanes_and_the_boundaries_still_to_come(self):  # T-6801 review
+        import argparse
+        import contextlib
+        import io
+        from unittest import mock
+        a, b, x = (self.lane(n, f"{n}.txt", when=OLD) for n in (1, 2, 3))
+        self.audited(a, b, x)
+        for tid in (a, b, x):
+            self.returned(tid, f"Lane {tid}")
+        os.environ.pop("FOREMAN_NO_BACKGROUND", None)
+        self.addCleanup(os.environ.__setitem__, "FOREMAN_NO_BACKGROUND", "1")
+        out = io.StringIO()
+        # --batch 1 --then-train X --at 2: a trains as train 1, the code changes, x (held for boundary 2) must carry on
+        with self.stamps("old", "new"), mock.patch("sampo.train._sampo", return_value=(0, "shipped", "")), \
+                mock.patch("os.execv") as ex, contextlib.redirect_stdout(out):
+            from sampo import train
+            train.cmd_land(self.p, argparse.Namespace(batch=1, first=None, bg=False, json=False, keep=False, until=None,
+                                                      then_train=x, at=2), self.repo)
+        argv = ex.call_args.args[1]
+        self.assertEqual(argv[-4:], ["--then-train", x, "--at", "1"], "x is still boundary 2: one train of this process ran")
 
     def test_no_change_or_nothing_left_never_restarts_and_no_background_skips_the_exec(self):
         from sampo import train
@@ -2610,6 +2633,148 @@ class CloseGatesAtAccept(LandCase):
         code, text = self.accept(tid, *self.AUDIT)
         self.assertEqual(code, 0, text)
         self.assertEqual(self.audits(tid), ["intent"])
+
+
+class KeepLandsAsFinished(LandCase):  # T-5436, T-5437: --keep, --first at its boundary, --then-train and --at
+    """A land with --keep stays up as lanes finish: each one is landed with no new command, a pause stops it. The
+    tests poll every 0.2 s (SAMPO_LAND_KEEP_POLL_S, tests only; the default is 30 s)."""
+    ENV = {"SAMPO_LAND_KEEP_POLL_S": "0.2"}
+
+    def keep_land(self, *a, poll="0.2"):
+        """sampo lane land --keep ARGS in a thread: the test finishes lanes while it waits."""
+        out = {}
+        env = {**self.ENV, "SAMPO_LAND_KEEP_POLL_S": poll}
+
+        def run():
+            out["r"] = self.fm("lane", "land", "--keep", *a, check=False, env=env, timeout=120)
+        t = threading.Thread(target=run, daemon=True)
+        t.start()
+        return t, out
+
+    def wait_until(self, cond, secs=60):
+        deadline = time.monotonic() + secs
+        while time.monotonic() < deadline:
+            if cond():
+                return True
+            time.sleep(0.2)
+        return False
+
+    def finish(self, tid, what):  # the builder's return stamp, set on the brief (the SubagentStop hook stamps agent-<id> folders only)
+        self.audited(tid)
+        p = c.find_project(self.repo)
+        x = c.find_brief(p, tid)
+        time.sleep(1)  # c.now() has whole seconds: a return in the commit's own second would not count as after it
+        x.meta["builder_returned"] = c.now()
+        c.save_brief(p, x)
+
+    def pause(self):
+        c.update_meta(c.find_project(self.repo), paused=True)
+
+    def test_keep_lands_a_lane_that_finishes_after_the_land_went_idle_with_no_new_command(self):  # T-5436
+        a = self.lane(1, "a.txt", when=OLD)
+        self.finish(a, "Lane one")
+        b = self.lane(2, "b.txt")  # committed just now, its builder still out: not finished
+        t, out = self.keep_land()
+        self.assertTrue(self.wait_until(lambda: os.path.exists(os.path.join(self.repo, "a.txt"))), "a lands at once")
+        time.sleep(1)  # the land is now idle: nothing it may land yet
+        self.assertFalse(os.path.exists(os.path.join(self.repo, "b.txt")), "an unfinished lane is not landed")
+        self.finish(b, "Lane two")  # no second command: the running --keep lands it
+        done = self.wait_until(lambda: self.brief(b).status == "done")
+        self.pause()  # stops the --keep (a pause ends it), so its output is read below
+        t.join(60)
+        self.assertTrue(done, "b lands without a new land command: " + (out["r"].stdout + out["r"].stderr if "r" in out else ""))
+        self.assertFalse(t.is_alive(), "a paused --keep returns")
+        self.assertEqual(out["r"].returncode, 0, out["r"].stdout + out["r"].stderr)
+        self.assertIn("paused", out["r"].stdout + out["r"].stderr)
+
+    def test_keep_stops_on_pause_and_lands_nothing_unfinished(self):  # T-5436: a --keep that waits is stopped by a pause
+        b = self.lane(1, "b.txt")  # not finished
+        t, out = self.keep_land()
+        time.sleep(1)
+        self.pause()
+        t.join(60)
+        self.assertFalse(t.is_alive(), "a --keep that waits returns once paused")
+        self.assertEqual(out["r"].returncode, 0, out["r"].stdout + out["r"].stderr)
+        self.assertFalse(os.path.exists(os.path.join(self.repo, "b.txt")), "an unfinished lane is not landed")
+        self.assertNotEqual(self.brief(b).status, "done")
+
+    def test_a_second_keep_while_one_waits_is_refused_not_spawned(self):  # T-6801 review: the waiting keep holds its own lock
+        b = self.lane(1, "b.txt")  # not finished: the first keep waits with its land lock released
+        t, out = self.keep_land()
+        time.sleep(1)
+        r = self.land("--keep")  # a second keep returns at once, naming the running one
+        self.pause()
+        t.join(60)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("already running", r.stdout + r.stderr)
+        self.assertNotEqual(self.brief(b).status, "done")
+
+    def test_priority_relay_first_lane_jumps_the_queue_at_the_next_boundary_while_keep_waits(self):  # T-5436: the priority relay
+        a = self.lane(1, "a.txt", when=OLD)  # the first pass lands it with one train, then the land idles
+        self.finish(a, "Lane one")
+        # the poll is long here: the keep loop must not take b and z itself before the --first call below
+        t, out = self.keep_land("--batch", "1", poll="300")
+        self.assertTrue(self.wait_until(lambda: os.path.exists(os.path.join(self.repo, "a.txt"))), "a lands at once")
+        self.assertTrue(self.wait_until(lambda: not train.landing(c.find_project(self.repo))), "the keep loop is idle")
+        b, z = self.lane(2, "b.txt", when=OLD), self.lane(3, "z.txt", when=OLD)
+        self.finish(b, "Lane two")
+        self.finish(z, "Lane three")
+        r = self.land("--first", z)  # b is finished and queued; z, named first, trains before it
+        self.pause()
+        t.join(60)
+        self.assertFalse(t.is_alive(), "the --keep land returns once paused")
+        # a went first in the keep's own cycle; z, named first, trains before b in the one train that takes both
+        trains = self.trains(out["r"]) + self.trains(r)
+        self.assertEqual(trains, [a, f"{z}, {b}"], r.stderr + out["r"].stderr)
+        self.assertEqual([self.brief(x).status for x in (b, z)], ["done", "done"])
+
+
+class ThenTrain(LandCase):  # T-5437: --then-train IDS trains those lanes once, after the land's last train
+    def test_then_train_runs_the_listed_lanes_once_after_the_last_train_before_the_land_returns(self):
+        a, b, x = (self.lane(n, f"{n}.txt", when=OLD) for n in (1, 2, 3))
+        for tid in (a, b, x):
+            self.audited(tid)
+            self.returned(tid, f"Lane {tid}")
+        r = self.land("--batch", "1", "--then-train", x)
+        self.assertEqual(self.trains(r), [a, b, x], r.stderr)  # x is trained once, last, and only then does the land return
+        self.assertEqual(self.brief(x).status, "done", r.stdout + r.stderr)
+
+    def test_then_train_with_nothing_to_land_still_trains_the_listed_lanes(self):
+        x = self.lane(1, "x.txt", when=OLD)
+        self.audited(x)
+        self.returned(x, "Lane one")
+        r = self.land("--then-train", x)
+        self.assertEqual(self.trains(r), [x], r.stderr)
+        self.assertEqual(self.brief(x).status, "done", r.stdout + r.stderr)
+
+
+class SwitchTrain(LandCase):  # T-5437: at a named train boundary the listed lanes train first, then the land resumes
+    def test_at_a_named_boundary_the_listed_lanes_train_first_and_then_the_land_resumes(self):
+        a, b, d, x = (self.lane(n, f"{n}.txt", when=OLD) for n in (1, 2, 3, 4))
+        for tid in (a, b, d, x):
+            self.audited(tid)
+            self.returned(tid, f"Lane {tid}")
+        r = self.land("--batch", "1", "--then-train", x, "--at", "2")
+        self.assertEqual(self.trains(r), [a, x, b, d], r.stderr)  # x takes boundary 2; the land resumes with b, then d
+        # every listed and queued lane closes, a included: a is not left for a hand close (T-6801)
+        self.assertEqual([self.brief(t).status for t in (a, b, d, x)], ["done"] * 4, r.stdout + r.stderr)
+
+
+class KeepUntil(unittest.TestCase):  # T-6801: a restart's exec carries the resolved stop, which is never rolled on again
+    def test_a_restart_past_the_stop_keeps_todays_stop_instead_of_tomorrows(self):
+        args = types.SimpleNamespace(until="2000-01-01 18:30")  # what the exec passes: the stop as it was resolved
+        self.assertEqual(train._keep_until(args), datetime.datetime(2000, 1, 1, 18, 30))
+
+    def test_a_full_stop_is_recorded_for_the_exec_too(self):  # T-6801 review: the full form returned before the record
+        args = types.SimpleNamespace(until="2000-01-01 18:30")
+        train._keep_until(args)
+        self.assertEqual(args.until_at, datetime.datetime(2000, 1, 1, 18, 30))
+
+    def test_a_first_run_resolves_hh_mm_and_records_the_stop_for_the_exec(self):
+        args = types.SimpleNamespace(until="00:00")
+        end = train._keep_until(args)
+        self.assertGreater(end, datetime.datetime.now())
+        self.assertEqual(args.until_at, end)
 
 
 if __name__ == "__main__":
