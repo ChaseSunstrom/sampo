@@ -1322,17 +1322,22 @@ class StandingShipConfine(GuardCase):
         main = self.ctx()
         self.assertIsNone(g.check("Bash", {"command": "sampo ship auto on --why 'make sure to keep pushing to main'"}, main))
         self.assertIsNone(g.check("Bash", {"command": "sampo ship auto off"}, main))
-        for cmd in ("sampo ship auto status", "sampo ship --check", "sampo ship",
-                    "sampo ship --task T-0007 --test true", "sampo ship auto"):
+        for cmd in ("sampo ship auto status", "sampo ship --check", "sampo ship --task T-0007 --check"):
             with self.subTest(cmd=cmd):
                 self.assertIsNone(g.check("Bash", {"command": cmd}, self.confined()))
+        # T-8319 (T-6929): a plain ship from a lane or the headless pilot is refused whatever its options, named by the Ward
+        for cmd in ("sampo ship", "sampo ship --task T-0007 --test true", "sampo ship auto"):
+            with self.subTest(cmd=cmd):
+                r = g.check("Bash", {"command": cmd}, self.confined())
+                self.assertBlocked(r, "confine")
+                self.assertIn("sampo ship from a lane", g.message(r, self.confined()))
 
     def test_a_ship_with_a_word_the_shell_fills_in_is_blocked_wherever_it_stands(self):
         """T-5938 review, T-5980: only `auto` as the first positional word is the subcommand, but the guard's words carry no
         quotes: `--task "$TID"` reads as `--task $TID`, which splits into `T-1 auto on` when TID holds it. So a word the
         shell fills in is blocked anywhere (the lane's own ship names its grant in words); written out, the same ship passes."""
-        for cmd in ("sampo ship --head --test 'sampo check' --task T-0007", "sampo ship foo auto on",
-                    "sampo ship --task T-0007 --test true --head"):
+        for cmd in ("sampo ship --head --test 'sampo check' --task T-0007 --check", "sampo ship foo auto on --check",
+                    "sampo ship --task T-0007 --test true --head --check"):
             with self.subTest(cmd=cmd):
                 self.assertIsNone(g.check("Bash", {"command": cmd}, self.confined()))
         for cmd in ("sampo ship --task T-0007 auto on", 'sampo ship --task "$TID" auto on', "sampo ship --why x --task $T auto off",

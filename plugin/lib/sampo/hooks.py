@@ -1468,7 +1468,7 @@ def _resume_turn(pl, sd):
     """T-0138: `claude --continue` with drive on and full autonomy starts its own first turn instead of waiting for a
     prompt. A fresh start may be for something else, and standard autonomy waits for the person."""
     if (pl.get("source") != "resume" or not sd["drive"] or sd["paused"] or sd.get("autonomy") != "full"
-            or os.environ.get("FOREMAN_DRIVE_TASK")):
+            or _drive_task(pl)):
         return None
     waiting = [t for t in sd.get("pending") or [] if t]
     work = next((w for w in ([sd["active"]] if sd["active"] else []) + sd["queue"] + sd["inbox"]
@@ -2715,7 +2715,7 @@ def _big_hold(p, sd, briefs, pl, g, saved=True):
     report line; the turn budget ends it the same way. Once per tree state: the marker is a hash of the children's
     states, so a changed tree says once more and an unchanged one stays quiet. Reads only the briefs already loaded:
     no git, no transcript, no lane."""
-    if not saved or not sd.get("drive") or sd.get("paused") or c.panicked() or os.environ.get("FOREMAN_DRIVE_TASK"):
+    if not saved or not sd.get("drive") or sd.get("paused") or c.panicked() or _drive_task(pl):
         return None  # FOREMAN_DRIVE_TASK: a claude -p worker is no session of its own (as _drive_push)
     act = c.active_brief(briefs, p.lane)
     if act is None:
@@ -6402,28 +6402,25 @@ def _ambient_note(p):
     return ambient.note(p)
 
 
-def _drive_lane_brief(p):
-    """T-6521: the lane's own finished (done or blocked), unlanded task, named by FOREMAN_DRIVE_TASK, for the lane
-    pilot's fix session (a claude -p worker that edits the lane its task built). A done task is not active, so the brief gate refused the
-    session's edits there. Read only (no focus: that would reopen the task), and only when the task's lane is the lane
-    `p` is in and the task is neither landed (lanes.landed: its tip on trunk) nor closed: never another lane, never the main checkout.
-    T-6521 round 2: the env name alone is no proof (a builder can set it in any shell): the lane pilot's marker must name
-    this same lane (headless_pilot, and headless_lane() is the lane it pinned to its own main checkout). So the brief's
-    criterion reads: env alone is refused; env with the pilot marker for this lane is allowed (T-6521 round 3 review).
-    Known residual (not closed here): a headless builder that cd's into a done lane and sets the marker itself passes this
-    gate; closing it needs a pilot-issued token or a fix window recorded by the pilot, a design change, not a patch.
-    T-7309: the pilot also reviews and fixes a lane whose task is blocked (the runner's recovery cap, or the pilot's own
-    give-up on a park), so blocked passes as done does. T-7964: and planned, deferred and captured, the statuses the pilot
-    reviews (DRIVE_LANE_STATUSES); an active or verifying task is the lane's active task already (active_brief), and a
-    dropped or unknown one is none of the pilot's. A task the user blocked passes too: the gate trusts the pilot
-    marker for it as for a done task (the residual above, which the pilot-issued token closes for both)."""
+def _drive_lane_brief(p, pl=None):
+    """T-6521: the lane's own finished (done or blocked), unlanded task, named by FOREMAN_DRIVE_TASK, for the lane pilot's
+    fix session (a claude -p worker that edits the lane its task built). A done task is not active, so the brief gate
+    refused the session's edits there. Read only (no focus: that would reopen the task), and only when the task's lane is
+    the lane `p` is in and the task is neither landed (lanes.landed: its tip on trunk) nor closed: never another lane,
+    never the main checkout.
+    T-7787: the env name alone is no trust. The pilot records a fix window on the brief under the session id of its own
+    claude -p run (--session-id), and only that session's hook payload passes while the window is open.
+    T-7309 / T-7964: the statuses the pilot reviews (DRIVE_LANE_STATUSES) pass: blocked, planned, deferred and captured
+    as well as done. An active or verifying task is the lane's active task already (active_brief), and a dropped or
+    unknown one is none of the pilot's."""
     tid, lane = os.environ.get("FOREMAN_DRIVE_TASK"), getattr(p, "lane", None)
-    if not tid or not lane or not c.headless_pilot():
-        return None
-    if c.headless_lane() != os.path.realpath(lane):
+    if not tid or not lane:
         return None
     b = c.find_brief(p, tid)
     if not b or b.status not in DRIVE_LANE_STATUSES or b.meta.get("lane") != lane:
+        return None
+    # T-7787: the trust is the pilot's recorded fix window for this run's own session id, not the env name
+    if not c.fix_window_open(b.meta, (pl or {}).get("session_id")):
         return None
     from sampo import lanes as slanes
     # T-7964 (T-5861): a stacked lane's merge landed it with no lane_stop. T-8015: and a lane reopened before T-7964 keeps
@@ -6438,6 +6435,46 @@ def _drive_lane_brief(p):
 # T-7964 (T-7788): the statuses the lane pilot reviews (core.finished_lanes: any open task whose lane has commits) and so
 # runs a fix session for; a dropped or unknown task is none of them
 DRIVE_LANE_STATUSES = ("done", "blocked", "planned", "deferred", "captured")
+
+
+def _drive_task(pl=None):
+    """T-6526: the task fm run or the lane pilot named in FOREMAN_DRIVE_TASK, where the dialog, queue and stop-hook skips
+    may trust it. Inside a lane it counts only with the lane pilot's marker for that same lane, or with the run window
+    fm run recorded for the payload's own session id (_run_window_open, T-8319). Outside a lane a name of a task in this
+    project counts only with that window too: a nested shell that sets the name gets no skips. The one name without a
+    brief that passes is kalevala's own marker (kalevala-NAME, set by kalevala.py for its sessions); any other name
+    needs the window, so a stray name alone grants nothing."""
+    tid = os.environ.get("FOREMAN_DRIVE_TASK")
+    if not tid:
+        return None
+    start = (pl or {}).get("cwd") or os.getcwd()
+    top = c.lane_top(os.path.realpath(start))
+    if top:
+        lane = os.path.realpath(top)
+        if not ((c.headless_pilot() and c.headless_lane() == lane) or _run_window_open(tid, pl, lane)):
+            return None
+        return tid
+    p = c.find_project(start)
+    if tid.startswith("kalevala-") and (p is None or c.find_brief(p, tid) is None):
+        return tid
+    return tid if _run_window_open(tid, pl) else None
+
+
+def _run_window_open(tid, pl, lane=None):
+    """T-8319: the task's brief carries an open run window for the payload's own session id. serve.py records it under the
+    id it starts the worker with (--session-id), so only that worker's hook payload passes. In a lane (lane given) the
+    brief must belong to that lane; outside one the window alone decides."""
+    sid = (pl or {}).get("session_id")
+    if not sid:
+        return False
+    p = c.find_project(lane or (pl or {}).get("cwd") or os.getcwd())
+    b = c.find_brief(p, tid) if p else None
+    if not b:
+        return False
+    meta_lane = str(b.meta.get("lane") or "")
+    if lane is not None and (not meta_lane or os.path.realpath(meta_lane) != lane):  # "" would be the cwd: no match
+        return False
+    return bool(c.fix_window_open(b.meta, sid))
 
 
 def _guard_ctx(pl, fmguard, lanes=()):
@@ -6459,7 +6496,7 @@ def _guard_ctx(pl, fmguard, lanes=()):
             act = (cc.active_brief(cc.load_briefs(p), lane) if lane else cc.active_brief(cc.load_briefs(p))) if p else None
         except Exception:
             log_error("PreToolUse", _tb())  # unreadable state: no authorizations, guard still runs
-    drive = _drive_lane_brief(p) if p and not act else None  # T-6521/T-7309: the lane pilot's fix session in its unlanded lane
+    drive = _drive_lane_brief(p, pl) if p and not act else None  # T-6521/T-7309: the lane pilot's fix session in its unlanded lane
     if drive:
         act = drive
     scratch = [s for s in (pl.get("scratchpad_dir"), "/tmp", "/var/tmp", os.environ.get("TMPDIR")) if s]
@@ -6513,7 +6550,7 @@ def _record_asks(pl, p, fmguard):
     if not p or pl.get("tool_name") != "Bash" or not pl.get("session_id"):
         return
     cmd, asks = (pl.get("tool_input") or {}).get("command") or "", []
-    dialog = bool(fmguard.lone_fm_ask(cmd)) and not os.environ.get("FOREMAN_DRIVE_TASK")  # PreToolUse asks for one
+    dialog = bool(fmguard.lone_fm_ask(cmd)) and not _drive_task(pl)  # PreToolUse asks for one
     for args in fmguard.fm_calls(cmd):
         if len(args) > 2 and args[0] == "ask":
             task, cats, *_, later = _ask_target(args)
@@ -7336,7 +7373,7 @@ def _ask_prompt(pl, p, fmguard):
                         f"and --why; not {', '.join(bad + unknown) or 'this'}")
     if later:  # T-2374: queued, not asked: no dialog to raise or deny, and nothing here grants it
         return None
-    if os.environ.get("FOREMAN_DRIVE_TASK"):  # fm run's claude -p: no one can answer a dialog here
+    if _drive_task(pl):  # fm run's claude -p: no one can answer a dialog here
         return ("deny", f"Sampo: nobody can answer a permission prompt in this headless session. Record it with "
                         f"sampo task block {task} \"needs {', '.join(cats)} from the user\" and stop.")
     b = c.find_brief(p, task)
@@ -9235,7 +9272,7 @@ def _question_nudge(pl, p):
     """A question for the user left in the reply text gets lost when they type something else; the user asked for
     such blockers as Claude Code prompts. Sent back once per stop chain. T-2342: a fork the guard's parser doesn't stop
     on is two-way: decide it and record it, never ask; each ask is counted by door for fm digest."""
-    if pl.get("stop_hook_active") or os.environ.get("FOREMAN_DRIVE_TASK") or \
+    if pl.get("stop_hook_active") or _drive_task(pl) or \
             not needs_user(pl.get("last_assistant_message")):
         return None  # (fm run's headless sessions have nobody to ask)
     from sampo import doors
@@ -9892,7 +9929,7 @@ def _drive_push(p, sd, briefs, pl, g, saved=True):
     waiting = [t for t in sd.get("pending") or [] if t]
     if waiting and not full:
         return None  # an `fm ask` is open: the user's reply decides it
-    scope = os.environ.get("FOREMAN_DRIVE_TASK")  # fm run: one task per fresh session; the next gets its own
+    scope = _drive_task(pl)  # fm run: one task per fresh session; the next gets its own
     d = g["drive"].setdefault(sid, {"count": 0})
     bg = pl.get("background_tasks")  # T-0115: the engine's own in-flight list, when this build sends it
     scans = []  # T-3540: the event scan (a 6000-row tail) runs once, and only when this Stop needs it

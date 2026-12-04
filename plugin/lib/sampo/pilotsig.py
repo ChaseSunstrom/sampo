@@ -27,6 +27,7 @@ import sys
 import tempfile
 import time
 import traceback
+import uuid
 
 from sampo import core as c
 from sampo import killsafe
@@ -1027,11 +1028,46 @@ def _claude_folder(lane):
 GUARD_PROBE_S = 10.0  # per call: well under the hook's 20 s in hooks.json, past which Claude Code kills it and reads no objection
 
 
-def _guard_answer(hook, lane, agent, path, drive_task=None):
+FIX_WINDOW_SLACK = 60  # T-7787: seconds a fix window outlives its run's timeout (the run is killed at the timeout first)
+
+
+def fix_window(p, tid, sid="", seconds=0, only=None):
+    """T-7787: record (sid, for `seconds` from now) or close the fix window on brief `tid` of project `p`: the session id
+    of the claude -p run about to start, which the guard's brief gate reads (hooks._drive_lane_brief). The brief keeps
+    only a digest of the id. A close names its session as `only` and clears the window only while it is that session's.
+    True when the brief took the call; a lock, a missing brief, or a close without `only` is False, and the run does not
+    start without its window."""
+    def mark():
+        with c.lock(p.dir, timeout=5.0):
+            b = c.find_brief(p, tid)
+            if b is None:
+                return False
+            if sid:
+                b.meta[c.FIX_WINDOW] = f"{c.fix_window_digest(sid)}|{int(time.time()) + int(seconds)}"
+            elif only is None:
+                return False  # T-8319 review: a close names the session whose window it closes; no blanket close
+            elif str(b.meta.get(c.FIX_WINDOW) or "").startswith(c.fix_window_digest(only) + "|"):
+                b.meta.pop(c.FIX_WINDOW, None)
+            c.save_brief(p, b, touch=False)  # T-8319 review: a window is bookkeeping; it must not restamp 'updated'
+            return True
+    try:
+        return bool(_locked(mark))
+    except Exception:
+        traceback.print_exc()
+        return False
+
+
+def _probe_session():
+    """T-7787 + T-8414: a fresh session id per probe (the fix window is keyed on it), carrying the GUARD_PROBE_SESSION prefix
+    so core.log_turn_waste still keeps the probe's refusals out of the ledger."""
+    return f"{GUARD_PROBE_SESSION}-{uuid.uuid4()}"
+
+
+def _guard_answer(hook, lane, agent, path, drive_task=None, sid=None):
     """The PreToolUse hook's answer to a Write of `path` from a headless run of `agent` in `lane` (its environment, a cwd that is
     no project's): "deny" (exit 2, or a permissionDecision of deny), "other" (it ran and did not deny), or None (it did not
     run or answer inside GUARD_PROBE_S)."""
-    payload = {"hook_event_name": "PreToolUse", "session_id": GUARD_PROBE_SESSION, "cwd": tempfile.gettempdir(),
+    payload = {"hook_event_name": "PreToolUse", "session_id": sid or _probe_session(), "cwd": tempfile.gettempdir(),
                "permission_mode": "bypassPermissions", "tool_name": "Write",
                "tool_input": {"file_path": path, "content": "probe"}}
     try:
@@ -1062,9 +1098,18 @@ def _guard_denies(lane, plugin, agent, drive_task=None):
     if not (plugin and os.path.isfile(hook) and os.access(hook, os.X_OK)):
         return False
     real = os.path.realpath(lane)
-    if _guard_answer(hook, lane, agent, os.path.join(real, "sampo-guard-probe"), drive_task) != "other":
-        return False
-    return _guard_answer(hook, lane, agent, os.path.join(os.path.dirname(real), "sampo-guard-probe"), drive_task) == "deny"
+    opened, sid = False, _probe_session()  # T-7787: a fresh session id per probe: no constant a payload could carry
+    if drive_task:  # T-7787: the probe holds the window the fix session would hold, under its own session id
+        p = c.find_project(real)
+        opened = bool(p) and fix_window(p, drive_task, sid, GUARD_PROBE_S * 2 + FIX_WINDOW_SLACK)
+    try:
+        if _guard_answer(hook, lane, agent, os.path.join(real, "sampo-guard-probe"), drive_task, sid) != "other":
+            return False
+        return _guard_answer(hook, lane, agent, os.path.join(os.path.dirname(real), "sampo-guard-probe"),
+                             drive_task, sid) == "deny"
+    finally:
+        if opened:
+            fix_window(p, drive_task, only=sid)  # closes only the probe's own window (a live fix session's stays)
 
 
 def _permission_mode(lane, plugin=None, agent="", drive_task=None):

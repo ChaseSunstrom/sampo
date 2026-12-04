@@ -525,6 +525,9 @@ def _message(block, ctx):
     if cat == "confine" and str(detail).startswith("sampo ship auto"):  # T-5938
         return ("Ward: blocked confine: sampo ship auto on|off. A builder or a headless pilot never turns the project's standing "
                 "ship on or off (it pushes trunk after every land): the user says so in their own words, and the main session runs it.")
+    if cat == "confine" and str(detail).startswith("sampo ship from a lane"):  # T-8319 review (T-6929)
+        return ("Ward: blocked confine: sampo ship from a lane or the headless pilot. A lane never pushes trunk (its work "
+                "reaches main by the land train): the main session runs sampo ship.")
     if cat == "confine" and str(detail).startswith("sampo ship"):  # T-5980: a ship the guard can't read as Sampo's parser does
         return (f"Ward: blocked confine: {detail}. A builder or a headless pilot's `sampo ship` is read by Sampo's own parser "
                 "and must be plain words (no $VAR, backtick, glob or brace): a word the shell fills in could be `auto on`, "
@@ -14195,8 +14198,9 @@ def _ship_auto_on(rest):
     second may split into `T-1 auto on`), words the parser refuses (an unknown option, a prefix, a missing value), a parser
     that can't be had (the import failed: nothing is read, so nothing passes), and `auto` as the FIRST positional word
     followed by a word `on` or `off` (a wider reading than the command's own `auto on|off|status`, never a narrower).
+    T-8319 review: and a plain ship (not --check, not `auto status`): a lane never publishes trunk (release.cmd_ship).
     Only the confined caller's rule (a builder, the lane pilot's headless claude): the command itself refuses the same
-    two in a lane."""
+    in a lane."""
     if any(_ship_filled(w) for w in rest):
         return "sampo ship with a word the shell fills in or splits at run time (the guard can't read it as Sampo's own parser would)"
     import contextlib
@@ -14214,7 +14218,11 @@ def _ship_auto_on(rest):
     words = list(args.commits or [])
     if words[:1] == ["auto"] and any(w in ("on", "off") for w in words[1:]):  # round 3: off too
         return "sampo ship auto on|off"
-    return ""
+    # T-8319 review (T-6929): a lane or the headless pilot never publishes trunk, so a plain ship is refused here as
+    # release.cmd_ship refuses it; the check (nothing pushed) and `auto status` stay open
+    if getattr(args, "check", False) or words == ["auto", "status"]:
+        return ""
+    return "sampo ship from a lane or the headless pilot"
 
 
 def _fm_stored(sub, rest, fm_args):

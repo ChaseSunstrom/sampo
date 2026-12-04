@@ -4678,6 +4678,7 @@ def _ship_env(grant, head=""):
     env = dict(os.environ, FOREMAN_SHIP_AT=head) if head else dict(os.environ)
     for k in c.LAND_SHIP_ENV_NAMES:  # T-9318: both spellings, so a task's grant's ship carries neither
         env.pop(k, None)
+    env.pop("FOREMAN_DRIVE_TASK", None)  # T-8319 review: a skip hint the ship never needs; with a lane task's name it made caller_is_lane refuse the land's own ship
     if grant == c.STANDING_SHIP:  # only the land's own ship may name the standing grant; the marker says so
         env[c.LAND_SHIP_ENV] = "land"
     return c.scrubbed_env(env)

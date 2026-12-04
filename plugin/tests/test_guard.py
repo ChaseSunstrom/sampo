@@ -7403,13 +7403,24 @@ class ShipAutoParser(GuardCase):
         self.assertIn("Sampo's own parser", said)
         self.assertNotIn("standing ship on or off", said)
 
+    # T-8319 review: a plain ship (a publish of trunk) is refused for a confined caller too (the lane refusal names it),
+    # so only the checks and the status read pass
     PASSING = (
-        "sampo ship", "sampo ship --check", "sampo ship --check abc123", "sampo ship auto status", "sampo ship auto",
-        "sampo ship --task T-0007 --test true", "sampo ship --head --test 'sampo check' --task T-0007", "sampo ship foo auto on",
-        "sampo ship --watch --chance 70", "sampo ship --remote origin", "sampo ship HEAD", "sampo ship --json --check",
-        "sampo ship --test true auto status",
-        "sampo ship <(echo auto) on",  # bash hands the parser /dev/fd/N: never the word `auto`
+        "sampo ship --check", "sampo ship --check abc123", "sampo ship auto status",
+        "sampo ship --test true auto status", "sampo ship --json --check",
     )
+    PLAIN_SHIP = (
+        "sampo ship", "sampo ship auto", "sampo ship --task T-0007 --test true", "sampo ship foo auto on",
+        "sampo ship --head --test 'sampo check' --task T-0007", "sampo ship --watch --chance 70", "sampo ship --remote origin",
+        "sampo ship HEAD", "sampo ship <(echo auto) on",  # bash hands the parser /dev/fd/N: never the word `auto`
+    )
+
+    def test_a_confined_plain_ship_is_blocked_and_the_ward_names_the_lane_refusal(self):
+        for cmd in self.PLAIN_SHIP:
+            with self.subTest(cmd=cmd):
+                said = self.blocked(cmd)
+                self.assertIn("from a lane or the headless pilot", said)
+                self.assertIn("the main session runs sampo ship", said)
 
     def test_a_confined_ship_with_a_test_command_the_shell_fills_in_is_blocked_by_some_rule(self):
         r = g.check("Bash", {"command": 'sampo ship --test "$T"'}, self.confined())
@@ -7430,7 +7441,8 @@ class ShipAutoParser(GuardCase):
     def test_every_option_of_the_real_ship_parser_and_each_of_its_prefixes_is_judged_as_it_parses(self):
         """The table is made from the parser itself, so an option added later is covered with no edit here: the full
         spelling before `auto on` is blocked (it is auto on), each proper prefix is a parse error (blocked), and the
-        full spelling alone (a literal value where one is taken) passes unless it is an option the parser refuses."""
+        full spelling alone (a literal value where one is taken) is a plain ship: refused from a lane (T-6929); with --check it
+        passes unless the parser refuses it."""
         from sampo import cli
         ap = cli._untranslated(cli._build_parser, only="ship")
         ship = next(a for a in ap._actions if hasattr(a, "choices") and a.choices).choices["ship"]
@@ -7445,8 +7457,13 @@ class ShipAutoParser(GuardCase):
                     self.blocked(" ".join(["sampo ship", opt, *val, "auto on"]))
                     for n in range(3, len(opt)):
                         self.blocked(" ".join(["sampo ship", opt[:n], *val, "auto on"]))
-                    full = g.check("Bash", {"command": " ".join(["sampo ship", opt, *val])}, self.confined())
-                    self.assertIsNone(full, f"{opt} alone is a plain ship: {full}")
+                    # T-8319 (T-6929): a plain ship from a lane is refused whatever its option; the check passes
+                    if opt != "--check":  # --check is the one exempt option: a check, not a ship
+                        plain = g.check("Bash", {"command": " ".join(["sampo ship", opt, *val])}, self.confined())
+                        self.assertBlocked(plain, "confine", opt)
+                        self.assertIn("sampo ship from a lane", g.message(plain, self.confined()))
+                    full = g.check("Bash", {"command": " ".join(["sampo ship", opt, *val, "--check"])}, self.confined())
+                    self.assertIsNone(full, f"{opt} with --check is a check, not a ship: {full}")
         self.assertGreaterEqual(seen, 8, "the ship parser's options were found")
 
     def test_a_parse_error_and_an_import_failure_block_and_never_print_or_exit(self):
@@ -7833,3 +7850,219 @@ class Batch6668(GuardCase):  # T-6668: one batch of guard over-refusals, one tes
                     "echo $(python3 -c 'print(\"sampo state\")') | sh"):
             with self.subTest(cmd=cmd):
                 self.assertIsNotNone(self.bash(cmd), cmd)
+
+
+class DriveTaskPin(unittest.TestCase):  # T-6526: the dialog, queue and stop-hook skips trust FOREMAN_DRIVE_TASK as a driver's
+    KEYS = ("FOREMAN_DRIVE_TASK", "FOREMAN_PILOT_HEADLESS", "FOREMAN_PILOT_LANE", "FOREMAN_PILOT_MAIN")
+    SID = "33333333-4444-4555-8666-777777777777"
+
+    @classmethod
+    def setUpClass(cls):
+        base = os.environ.get("XDG_RUNTIME_DIR") or os.path.expanduser("~/.cache")
+        os.makedirs(base, exist_ok=True)
+        cls._tmp = tempfile.TemporaryDirectory(dir=base if os.access(base, os.W_OK) else None)
+        cls.main = git_repo(os.path.realpath(cls._tmp.name), "repo")
+        cls.lane = os.path.join(os.path.dirname(cls.main), "lane-6526")
+        subprocess.run(["git", "-C", cls.main, "worktree", "add", "-q", "-b", "foreman/T-6526", cls.lane], check=True)
+        cls.other = os.path.join(os.path.dirname(cls.main), "lane-6527")
+        subprocess.run(["git", "-C", cls.main, "worktree", "add", "-q", "-b", "foreman/T-6527", cls.other], check=True)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls._tmp.cleanup()
+
+    def drive(self, env, cwd, sid=None):
+        from sampo import hooks
+        full = {k: env.get(k, "") for k in self.KEYS}
+        with mock.patch.dict(os.environ, {k: v for k, v in full.items() if v}):
+            for k in self.KEYS:
+                if not full[k]:
+                    os.environ.pop(k, None)
+            return hooks._drive_task({"cwd": cwd, "session_id": sid} if sid else {"cwd": cwd})
+
+    def run_window(self, until, sid=SID):
+        """T-8319: fm run's lane worker: the task's brief carries the window the run recorded for its own session id."""
+        from types import SimpleNamespace
+        from sampo import core as c
+        lane = os.path.realpath(self.lane)
+        brief = SimpleNamespace(status="active", id="T-1", meta={"lane": lane, c.FIX_WINDOW: f"{c.fix_window_digest(sid)}|{until}"})
+        return (mock.patch.object(c, "find_project", return_value=SimpleNamespace(lane=lane, dir=lane)),
+                mock.patch.object(c, "find_brief", return_value=brief))
+
+    def pilot(self, lane, main=None):
+        return {"FOREMAN_PILOT_HEADLESS": "1", "FOREMAN_PILOT_LANE": os.path.realpath(lane),
+                "FOREMAN_PILOT_MAIN": os.path.realpath(main or self.main)}
+
+    def test_no_name_no_task(self):
+        self.assertIsNone(self.drive({}, self.main))
+
+    def test_outside_a_lane_the_name_alone_grants_nothing(self):
+        # T-8319 review: fm run's headless workers set the name AND carry the run window; the name alone does not count
+        from types import SimpleNamespace
+        from sampo import core as c
+        proj = SimpleNamespace(lane=None, dir=self.main)
+        brief = SimpleNamespace(status="active", id="T-1", meta={c.FIX_WINDOW: f"{c.fix_window_digest(self.SID)}|{int(time.time()) + 600}"})
+        with mock.patch.object(c, "find_project", return_value=proj), mock.patch.object(c, "find_brief", return_value=brief):
+            self.assertEqual(self.drive({"FOREMAN_DRIVE_TASK": "T-1"}, self.main, self.SID), "T-1")
+            self.assertIsNone(self.drive({"FOREMAN_DRIVE_TASK": "T-1"}, self.main, "stray"))
+        self.assertIsNone(self.drive({"FOREMAN_DRIVE_TASK": "T-9999"}, self.main, self.SID))  # no brief: no window, no skip
+        self.assertEqual(self.drive({"FOREMAN_DRIVE_TASK": "kalevala-alpha"}, self.main), "kalevala-alpha")
+
+    def test_fm_run_worker_in_its_own_lane_keeps_the_name(self):
+        # T-8319: fm run's lane worker passes with the window its run recorded for the worker's session id (serve.py)
+        # the run's window for this worker's own session id, not the env name (a nested shell sets that)
+        p1, p2 = self.run_window(int(time.time()) + 600)
+        with p1, p2:
+            self.assertEqual(self.drive({"FOREMAN_DRIVE_TASK": "T-1"}, self.lane, self.SID), "T-1")
+
+    def test_fm_run_name_and_a_run_lane_env_alone_are_refused(self):
+        # T-8319: the RUN_LANE env was forgeable; no window, no task, whatever the env says
+        self.assertIsNone(self.drive({"FOREMAN_DRIVE_TASK": "T-1", "FOREMAN_RUN_LANE": self.lane}, self.lane, self.SID))
+
+    def test_fm_run_window_for_another_session_or_none_is_refused(self):
+        p1, p2 = self.run_window(int(time.time()) + 600)
+        with p1, p2:
+            self.assertIsNone(self.drive({"FOREMAN_DRIVE_TASK": "T-1"}, self.lane, "22222222-3333-4444-8555-666666666666"))
+            self.assertIsNone(self.drive({"FOREMAN_DRIVE_TASK": "T-1"}, self.lane))
+
+    def test_an_expired_fm_run_window_is_refused(self):
+        p1, p2 = self.run_window(int(time.time()) - 1)
+        with p1, p2:
+            self.assertIsNone(self.drive({"FOREMAN_DRIVE_TASK": "T-1"}, self.lane, self.SID))
+
+    def test_the_fm_run_worker_is_started_with_its_session_id(self):
+        from types import SimpleNamespace
+        from sampo import serve
+        args = SimpleNamespace(max_usd=None, stall_usd=None, permission_mode=None, sandbox=False, no_sandbox=False)
+        with mock.patch.object(serve, "_prompt", return_value="go"), mock.patch.object(serve, "_spawn_model", return_value=None), \
+                mock.patch.object(serve, "_sandbox_wanted", return_value=False), mock.patch("sampo.contract.tracks_usd", return_value=False):
+            cmd = serve._session_cmd(None, SimpleNamespace(tier="S"), args, {}, self.SID)
+        self.assertEqual(cmd[cmd.index("--session-id") + 1], self.SID)
+
+    def test_in_a_lane_the_name_alone_is_refused(self):
+        # a nested session in a lane that sets the name with no pilot marker
+        self.assertIsNone(self.drive({"FOREMAN_DRIVE_TASK": "T-1"}, self.lane))
+
+    def test_in_a_lane_the_pilot_marker_for_that_lane_counts(self):
+        env = dict(self.pilot(self.lane), FOREMAN_DRIVE_TASK="T-1")
+        self.assertEqual(self.drive(env, self.lane), "T-1")
+
+    def test_a_pilot_marker_for_another_lane_is_refused(self):
+        env = dict(self.pilot(self.other), FOREMAN_DRIVE_TASK="T-1")
+        self.assertIsNone(self.drive(env, self.lane))
+
+    def test_a_marker_without_the_name_is_no_task(self):
+        self.assertIsNone(self.drive(self.pilot(self.lane), self.lane))
+
+
+class _NullLock:
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+
+class DriveLaneBrief(unittest.TestCase):  # T-7787: the lane pilot's fix session is trusted by its recorded fix window, not env
+    SID = "11111111-2222-4333-8444-555555555555"
+
+    def setUp(self):
+        from types import SimpleNamespace
+        from sampo import core as c
+        from sampo import hooks, pilotsig
+        self.c, self.hooks, self.pilotsig = c, hooks, pilotsig
+        self.lane = os.path.realpath(tempfile.mkdtemp(prefix="fm-t7787-lane-"))
+        self.addCleanup(shutil.rmtree, self.lane, True)
+        self.brief = SimpleNamespace(status="done", meta={"lane": self.lane}, id="T-7787")
+        self.project = SimpleNamespace(lane=self.lane, dir=self.lane)
+        patches = [mock.patch.object(c, "find_brief", return_value=self.brief),
+                   mock.patch.object(c, "main_worktree", return_value=self.lane),
+                   mock.patch("sampo.lanes.landed", return_value=False),
+                   mock.patch.dict(os.environ, {"FOREMAN_DRIVE_TASK": "T-7787"})]
+        for pt in patches:
+            pt.start()
+            self.addCleanup(pt.stop)
+
+    def gate(self, sid=None):
+        return self.hooks._drive_lane_brief(self.project, {"session_id": sid} if sid else {})
+
+    def window(self, sid, until):
+        self.brief.meta[self.c.FIX_WINDOW] = f"{self.c.fix_window_digest(sid)}|{until}"
+
+    def test_the_env_name_and_the_pilot_marker_alone_are_refused(self):
+        env = {"FOREMAN_PILOT_HEADLESS": "1", "FOREMAN_PILOT_LANE": self.lane, "FOREMAN_PILOT_MAIN": self.lane}
+        with mock.patch.dict(os.environ, env):
+            self.assertIsNone(self.gate(self.SID), "no recorded window: a shell can set the name and the marker itself")
+
+    def test_the_run_whose_window_is_open_passes(self):
+        self.window(self.SID, int(time.time()) + 600)
+        self.assertIs(self.gate(self.SID), self.brief)
+
+    def test_another_session_is_refused_even_with_the_name(self):
+        self.window(self.SID, int(time.time()) + 600)
+        self.assertIsNone(self.gate("22222222-3333-4444-8555-666666666666"))
+
+    def test_a_payload_without_a_session_id_is_refused(self):
+        self.window(self.SID, int(time.time()) + 600)
+        self.assertIsNone(self.gate(None))
+
+    def test_an_expired_window_is_refused(self):
+        self.window(self.SID, int(time.time()) - 1)
+        self.assertIsNone(self.gate(self.SID))
+
+    def test_a_malformed_window_is_refused(self):
+        self.brief.meta[self.c.FIX_WINDOW] = self.SID  # no closing time
+        self.assertIsNone(self.gate(self.SID))
+        self.assertFalse(self.c.fix_window_open({self.c.FIX_WINDOW: f"{self.SID}|soon"}, self.SID))
+
+    def test_recording_a_window_does_not_restamp_the_briefs_updated_time(self):
+        """T-8319 review: a window is bookkeeping, not an edit: the save leaves the brief's 'updated' time alone."""
+        with mock.patch.object(self.c, "lock", return_value=_NullLock()), mock.patch.object(self.c, "save_brief") as save:
+            self.assertTrue(self.pilotsig.fix_window(self.project, "T-7787", self.SID, 300))
+        self.assertIs(save.call_args.kwargs.get("touch", True), False)
+
+    def test_the_pilot_records_then_closes_the_window_on_the_brief(self):
+        with mock.patch.object(self.c, "lock", return_value=_NullLock()), mock.patch.object(self.c, "save_brief"):
+            self.assertTrue(self.pilotsig.fix_window(self.project, "T-7787", self.SID, 300))
+            self.assertTrue(self.c.fix_window_open(self.brief.meta, self.SID))
+            self.assertIsNotNone(self.gate(self.SID))
+            self.assertFalse(self.pilotsig.fix_window(self.project, "T-7787"), "a close with no session closes nothing")
+            self.assertIn(self.c.FIX_WINDOW, self.brief.meta)
+            self.assertTrue(self.pilotsig.fix_window(self.project, "T-7787", only=self.SID))
+            self.assertNotIn(self.c.FIX_WINDOW, self.brief.meta)
+            self.assertIsNone(self.gate(self.SID))
+
+    def test_the_guard_probe_holds_a_window_under_its_own_session_while_it_asks(self):
+        plugin = tempfile.mkdtemp(prefix="fm-t7787-plugin-")
+        self.addCleanup(shutil.rmtree, plugin, True)
+        os.makedirs(os.path.join(plugin, "hooks"))
+        hook = os.path.join(plugin, "hooks", "fast")
+        open(hook, "w").close()
+        os.chmod(hook, 0o755)
+        seen, sids = [], []
+
+        def answer(hook_, lane, agent, path, drive_task=None, sid=None):
+            seen.append(self.brief.meta.get(self.c.FIX_WINDOW, ""))
+            sids.append(sid)
+            return "other" if os.path.dirname(path) == self.lane else "deny"  # inside the lane: allowed; its parent: refused
+        with mock.patch.object(self.c, "find_project", return_value=self.project), \
+                mock.patch.object(self.c, "lock", return_value=_NullLock()), mock.patch.object(self.c, "save_brief"), \
+                mock.patch.object(self.pilotsig, "_guard_answer", side_effect=answer):
+            self.assertTrue(self.pilotsig._guard_denies(self.lane, plugin, "fm-builder", "T-7787"))
+        self.assertEqual(len(seen), 2)
+        self.assertEqual(len(set(sids)), 1, "both asks of one probe share its window's id")
+        self.assertTrue(sids[0] and sids[0] != "pilot-guard-probe", "a fresh id, never a constant a payload could carry")
+        self.assertTrue(all(w.startswith(self.c.fix_window_digest(sids[0]) + "|") for w in seen), seen)
+        self.assertFalse(self.c.fix_window_open(self.brief.meta, sids[0]), "the probe closes its window when it returns")
+        self.assertNotIn(self.c.FIX_WINDOW, self.brief.meta, "the probe closes its window when it returns")
+
+    def test_the_brief_keeps_a_digest_not_the_session_id(self):
+        self.window(self.SID, int(time.time()) + 600)
+        self.assertNotIn(self.SID, self.brief.meta[self.c.FIX_WINDOW])
+        self.assertIs(self.gate(self.SID), self.brief)
+
+    def test_a_probe_does_not_close_a_live_fix_window_it_did_not_open(self):
+        self.window(self.SID, int(time.time()) + 600)  # the fix session's own window
+        with mock.patch.object(self.c, "lock", return_value=_NullLock()), mock.patch.object(self.c, "save_brief"):
+            self.assertTrue(self.pilotsig.fix_window(self.project, "T-7787", only="some-probe-id"))
+        self.assertIs(self.gate(self.SID), self.brief, "closing another session's window is a no-op")

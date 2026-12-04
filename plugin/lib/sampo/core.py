@@ -7,6 +7,8 @@ import datetime
 import fcntl
 import fnmatch
 import functools
+import hashlib
+import hmac
 import json
 import os
 import re
@@ -4182,12 +4184,18 @@ def headless_pilot():
 
 def caller_is_lane():
     """Whether the process that runs this verb is a builder in a lane: the folder it runs in belongs to a lane, or it runs
-    under the lane pilot's headless claude. `-p SLUG` names the main project (lane None), so the project a verb was
+    under the lane pilot's headless claude, or FOREMAN_DRIVE_TASK names a task that holds a lane (T-8319). `-p SLUG` names the main project (lane None), so the project a verb was
     handed can't say who is calling; the verbs the main thread alone may run ask this as well as `p.lane`."""
     if headless_pilot():
         return True
     try:
-        return bool(getattr(find_project(os.getcwd()), "lane", None))
+        if getattr(find_project(os.getcwd()), "lane", None):
+            return True
+        # T-8319: a lane worker's shell that cd's out still names its task: that task's brief in the project carries the lane
+        drive = os.environ.get("FOREMAN_DRIVE_TASK")
+        p = find_project(os.getcwd()) if drive else None
+        b = find_brief(p, drive) if p else None
+        return bool(b and str(b.meta.get("lane") or ""))
     except OSError:
         return False
 
@@ -5172,7 +5180,7 @@ def log_turn_waste(p, cause, what="", gap="", session=None, wait=True, ts=None):
     is dropped, since the targets read it into a filed title. It never raises: its callers are a refusal, a guard's
     deny, a hook's deadline and a tool call, which must answer the same with or without the row. wait=False: see log_event.
     T-8414: the guard probe's own refusals (session GUARD_PROBE_SESSION) cost no turn and are not ledgered."""
-    if not p or cause not in TURN_WASTE_CAUSES or session == GUARD_PROBE_SESSION:
+    if not p or cause not in TURN_WASTE_CAUSES or str(session or "").startswith(GUARD_PROBE_SESSION):  # T-7787: per-probe ids carry the prefix
         return None
     what = str(what or "")
     what = what if TURN_WASTE_WHAT.fullmatch(what) else ""
@@ -6786,6 +6794,26 @@ def load_briefs(p, include_archive=False, errors=None):
             write_atomic(keys, json.dumps({"v": 1, "e": {k: v[:3] for k, v in fresh.items() if v[3].get("status")
                                                          not in ("active", "verifying")}}, separators=(",", ":")))
     return out
+
+
+FIX_WINDOW = "fix_window"  # T-7787: the brief's meta key, "<session id>|<closes at, epoch seconds>" while a pilot fix session runs
+
+
+def fix_window_digest(sid):
+    """T-7787: the brief stores this digest of a session id, never the id: a brief read by any session names no id a hook
+    payload could carry."""
+    return hashlib.sha256(str(sid).encode()).hexdigest()
+
+
+def fix_window_open(meta, sid):
+    """T-7787: True while the brief's recorded fix window is open for the session `sid`. The pilot writes the window before
+    it starts a claude -p run under that session id (--session-id), so only that run's hook payload carries it: an env
+    name or marker is no proof of a fix session. A missing, malformed or expired window is not open."""
+    win, _, until = str((meta or {}).get(FIX_WINDOW) or "").partition("|")
+    if not sid or not until.isdigit() or not hmac.compare_digest(win.encode("utf-8", "surrogatepass"),
+                                                                 fix_window_digest(sid).encode()):  # bytes: a str with non-ASCII raises
+        return False
+    return time.time() < int(until)
 
 
 def find_brief(p, tid):

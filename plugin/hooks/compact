@@ -48,11 +48,33 @@ def compact(text, path):
     return "\n".join(cut)
 
 
+_NAME_OK = re.compile(r"[A-Za-z][\w.+-]*")  # a plain command name: letters, digits and . + - _ only
+_NAME_MAX = 200  # T-8319: a longer command name is redacted outright
+# T-6944: a token-shaped name. The short prefixes (sk, pk, ...) must start a segment, or task-runner and disk-usage match
+_SECRET_NAME = re.compile(r"(?i)secret|token|passw|credential|api[_-]?key|(?:^|[-_.])(?:sk|pk|ghp|gho|ghu|ghs|ghr|xox[abprs]|akia|glpat)[_-]"
+                          r"|(?=[A-Za-z0-9]*\d)(?=[A-Za-z0-9]*[A-Za-z])[A-Za-z0-9]{12,}")
+
+
+def family_of(command):
+    """T-6944: the command family a shadow record keeps: the first word that is not an assignment, its basename, or
+    [REDACTED] when that name reads as a secret (a token pasted as a command name), "?" for no word."""
+    words = [w for w in str(command or "").split() if not re.match(r"^\w+=", w)]
+    if not words:
+        return "?"
+    name = os.path.basename(words[0])
+    if len(name) > _NAME_MAX:  # T-8319 review: no real command name is this long, and the secret rule scans it quadratically
+        return "[REDACTED]"
+    pieces = [p for p in re.split(r"[-_.+]", name) if len(p) >= 3 and any(ch.isdigit() for ch in p)
+              and any(ch.isalpha() for ch in p)]  # T-8319 review: a token cut into short pieces by separators
+    if not _NAME_OK.fullmatch(name) or _SECRET_NAME.search(name) or len(pieces) >= 3:
+        return "[REDACTED]"
+    return name[:40]  # a long plain name is cut, as before T-6944, not redacted
+
+
 def shadow(pl, out, err, folder):
     """Append {ts, cmd_family, saved_chars} to outputs/shadow.jsonl and print nothing: the output passes untouched."""
     cut = sum(len(t) - len(n) for t, n in ((out, compact(out, "PATH")), (err, compact(err, "PATH"))) if n is not None)
-    words = [w for w in str((pl.get("tool_input") or {}).get("command") or "").split() if not re.match(r"^\w+=", w)]
-    rec = {"ts": int(time.time()), "cmd_family": os.path.basename(words[0])[:40] if words else "?",
+    rec = {"ts": int(time.time()), "cmd_family": family_of((pl.get("tool_input") or {}).get("command")),
            "saved_chars": max(cut, 0)}
     try:
         os.makedirs(folder, mode=0o700, exist_ok=True)

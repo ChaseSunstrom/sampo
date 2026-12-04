@@ -37,6 +37,7 @@ import threading
 import time
 import types
 import unicodedata
+import uuid
 
 from sampo import budget
 from sampo import contract
@@ -1034,7 +1035,7 @@ def _fix_session_env(tid, lane, mode):
     return env
 
 
-def fix_argv(p, b, found, n, cap, agent=True, mode=None, model=None):
+def fix_argv(p, b, found, n, cap, agent=True, mode=None, model=None, sid=None):
     """The headless fix session's argv, hardened as the reviewers' and ideas' are (T-5707 review): claude -p on `model`
     (FIX_MODEL, haiku, unless fix_round escalates, T-6164) under a --max-budget-usd cap, as the sampo:fm-builder agent when `agent` (the builder's contract and tools), with
     no shell (--tools FIX_TOOLS, and Bash denied). --permission-mode is _fix_mode's (dontAsk, or bypassPermissions with
@@ -1052,6 +1053,7 @@ def fix_argv(p, b, found, n, cap, agent=True, mode=None, model=None):
         *plugin,
         "--max-budget-usd", f"{cap:g}", "--output-format", "json", "--setting-sources", "user",
         "--strict-mcp-config", "--mcp-config", json.dumps({"mcpServers": {}}), "--tools", FIX_TOOLS,
+        *(["--session-id", sid] if sid else []),  # T-7787: the run's own session id: its fix window is recorded under it
         *(["--agent", FIX_AGENT] if agent else []),
         *(["--add-dir", os.path.dirname(brief)] if os.path.isfile(brief) else []),
         *(["--effort", fix_effort(n)] if not effort_off() else []),
@@ -1997,10 +1999,15 @@ def fix_round(p, b, found, n, spent=None, kept=None):
                 why = c.plain(c.redact(f"fix session exited {code}" + (f": {' '.join((se or text or '').split())[-160:]}" if code else "")))
                 queue.append(("pilot_escalate", b.id, {"lens": f"fix round {n}", "from": FIX_MODEL, "to": SONNET, "reason": why[:300]}))
             for agent in (True, False):  # an agent claude does not know is a refusal that spent nothing: try the plain argv
+                sid = str(uuid.uuid4())  # T-7787: the gate admits this run's hooks only while its window is open under sid
+                if not pilotsig.fix_window(p, b.id, sid, FIX_TIMEOUT + pilotsig.FIX_WINDOW_SLACK):
+                    return "fix session not started: its fix window could not be recorded"
                 try:
-                    code, so, se = _run_claude(fix_argv(p, b, found, n, cap, agent, mode, model), lane, env)
+                    code, so, se = _run_claude(fix_argv(p, b, found, n, cap, agent, mode, model, sid), lane, env)
                 except OSError as e:
                     return f"fix session not started: {e} (is `claude` on PATH and logged in?)"
+                finally:
+                    pilotsig.fix_window(p, b.id, only=sid)  # T-8319: closes this run's window, not another's
                 text, usd = budget.result(so)
                 retry = bool(code and usd is None and agent and re.search(r"(?i)\bagent\b", se))
                 if not retry:

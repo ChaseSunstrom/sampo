@@ -2187,6 +2187,11 @@ def cmd_ship(args):
         _err("--why is for `sampo ship auto on` alone (the user's own words that turn the standing ship on); nothing was pushed")
     if auto:
         return cli.cmd_ship_auto(args)
+    # T-6929: a lane or the lane pilot's headless claude never publishes trunk (a Haiku builder ran it from its worktree):
+    # the same refusal as `ship auto on`. --check pushes nothing, so it stays open.
+    if c.caller_is_lane() and not getattr(args, "check", False):
+        _err("sampo ship from a lane or the headless pilot is refused: a lane never pushes trunk (its work reaches main by "
+             "the land train); the main session runs sampo ship")
     return ship(cli.resolve(args), args)
 
 

@@ -21,6 +21,7 @@ import stat
 import subprocess
 import sys
 import time
+import uuid
 
 from sampo import core as c
 
@@ -1945,11 +1946,13 @@ def _held_back(p, skip, running, head=None, unlanded=()):
     return ", ".join(label(why, n) for why, n in sorted(tally.items(), key=lambda kv: -kv[1]))
 
 
-def _session_cmd(p, b, args, models):
-    """T-1773: what works one task: a claude -p session, or fm code --task on the runner fm run --runner names."""
+def _session_cmd(p, b, args, models, sid=None):
+    """T-1773: what works one task: a claude -p session, or fm code --task on the runner fm run --runner names. sid: the
+    session id the run recorded its window under (T-8319), claude's --session-id. The runner's worker takes no sid (T-8319
+    residual: a claude worker under --runner outside a lane loses the drive skips its name no longer earns; captured)."""
     if getattr(args, "runner", None):
         return [sys.executable, os.path.join(c.PLUGIN_ROOT, "bin", "fm"), "code", "--task", b.id, "--worker", args.runner]
-    return _claude_cmd(p, b, args, models)
+    return _claude_cmd(p, b, args, models, sid)
 
 
 def _routed(p, b, models, args):
@@ -2011,7 +2014,7 @@ def _spawn_model(model):
     return model
 
 
-def _claude_cmd(p, b, args, models):
+def _claude_cmd(p, b, args, models, sid=None):
     model = _spawn_model(models.get(b.tier))
     from sampo import contract
     # T-5706 round 6: not routed through ideas.fresh_cwd / child_env: `fm run` builds in the owner's own project (the
@@ -2022,7 +2025,7 @@ def _claude_cmd(p, b, args, models):
                                               else []) + (["--permission-mode", args.permission_mode] if args.permission_mode
                                               else []) + (["--model", model] if model else []) + (
         ["--settings", json.dumps({"sandbox": _sandbox(p)})] if _sandbox_wanted(p, args) and _sandbox_available()
-        else [])
+        else []) + (["--session-id", sid] if sid else [])  # T-8319: the run's window is recorded under this id
 
 
 def _sandbox_wanted(p, args):
@@ -2641,19 +2644,32 @@ def _run_pool(p, args, models, log, skip, told, fit, n, left, fails=0):
                 return True
         if b.meta.get("resume_why") and not _clear_resume_why(p, b.id):  # T-7137: cleared before the launch (its prompt
             return False  # is built from b in memory), so a busy lock never leaves a stale reason for the next prompt
+        # T-8319: the worker's own session id, with a window on its task (pilotsig.fix_window, as the lane pilot's fix
+        # session): the worker's hooks trust the task's drive skips only for that id, never for a shell that sets the name
+        from sampo import pilotsig
+        sid = str(uuid.uuid4())
+        if not pilotsig.fix_window(p, b.id, sid, args.timeout * 60 + pilotsig.FIX_WINDOW_SLACK):
+            return False  # no window, no worker: the pool asks again, as for a busy host
         out = tempfile.TemporaryFile("w+", errors="replace")
         try:
-            proc = subprocess.Popen(_session_cmd(p, b, args, _routed(p, b, models, args)), cwd=path, stdout=out,
+            proc = subprocess.Popen(_session_cmd(p, b, args, _routed(p, b, models, args), sid), cwd=path, stdout=out,
                                     stderr=subprocess.STDOUT, env=dict(os.environ, FOREMAN_DRIVE_TASK=b.id), text=True,
                                     start_new_session=True)
         except BaseException:  # claude missing, or the route failed: the lane just made frees its task
             out.close()
+            pilotsig.fix_window(p, b.id, only=sid)  # T-8319: no worker, no window
             if not kept and not _lane_has_work(p, path):
                 _fm(p.root, "lane", "rm", b.id)
             raise
         t0 = time.monotonic()
         ph(b.id)["wait"] = t0 - first_seen.get(b.id, t0)  # T-6434: from its first turn as the head to its session
-        live[watch_pool.submit(watch, proc, path, t0 + args.timeout * 60, b.id)] = (b, path, proc, out, t0)
+
+        def watched(proc=proc, path=path, deadline=t0 + args.timeout * 60, tid=b.id):
+            try:
+                return watch(proc, path, deadline, tid)
+            finally:  # T-8319: the window closes with its worker, not at its expiry
+                pilotsig.fix_window(p, b.id, only=sid)
+        live[watch_pool.submit(watched)] = (b, path, proc, out, t0)
         return True
 
     def ended(b, path, proc, out, t0, code, why):
@@ -3599,7 +3615,15 @@ def _cmd_run(args):
             b = c.find_brief(p, b.id) or b  # the route stamped its model on the brief
         before, found = _fingerprint(b), _repeat_key(p, b)
         model = sess.get(b.tier)
-        cmd = _session_cmd(p, b, args, sess)
+        # T-8319: the run's own session id, with a window on its task (as the lane worker and the lane pilot): the session's
+        # hooks trust the task's drive skips only for that id, never for a shell that sets the name
+        from sampo import pilotsig
+        sid = str(uuid.uuid4())
+        if not pilotsig.fix_window(p, b.id, sid, args.timeout * 60 + pilotsig.FIX_WINDOW_SLACK):
+            skip.add(b.id)
+            print(f"{b.id}: its run window could not be recorded; skipped", flush=True)
+            continue
+        cmd = _session_cmd(p, b, args, sess, sid)
         started, t0 = c.now(), time.monotonic()
         import signal
         import tempfile
@@ -3607,9 +3631,16 @@ def _cmd_run(args):
             try:
                 proc = subprocess.Popen(cmd, cwd=p.root, env=dict(os.environ, FOREMAN_DRIVE_TASK=b.id), stdout=so,
                                         stderr=se, text=True, start_new_session=True)
-            except FileNotFoundError:
+            except FileNotFoundError:  # the window closes with the run that never started
+                pilotsig.fix_window(p, b.id, only=sid)
                 raise cli.UsageError("claude isn't on PATH")
-            code, why = _watch(proc, p.root, t0 + args.timeout * 60, getattr(args, "stall", 20) * 60)
+            except BaseException:
+                pilotsig.fix_window(p, b.id, only=sid)
+                raise
+            try:
+                code, why = _watch(proc, p.root, t0 + args.timeout * 60, getattr(args, "stall", 20) * 60)
+            finally:
+                pilotsig.fix_window(p, b.id, only=sid)  # T-8319: the window closes with its run
             if code is None:
                 _stop(proc, signal)  # the whole process group: tools the session started go too
             so.seek(0)

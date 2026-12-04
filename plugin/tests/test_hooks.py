@@ -3225,13 +3225,20 @@ class PromptApprovals(HookCase):
         self.assertEqual(json.loads(p.stdout)["hookSpecificOutput"]["permissionDecision"], "deny")
 
     def test_no_prompt_where_nobody_can_answer_it(self):
-        # fm run's claude -p sessions: the task waits on the user instead
-        p = self.hook("PreToolUse", {"tool_name": "Bash", "tool_use_id": "t9",
+        # fm run's claude -p sessions: the task waits on the user instead. T-8319: the env name counts only with the
+        # run window the serial path records for that session; the env name alone, for another session, asks
+        from sampo import pilotsig
+        self.assertTrue(pilotsig.fix_window(self.project(), self.tid, "run-1", seconds=600))
+        p = self.hook("PreToolUse", {"tool_name": "Bash", "tool_use_id": "t9", "session_id": "run-1",
                                      "tool_input": {"command": self.CMD.format(tid=self.tid)}},
                       env={"FOREMAN_DRIVE_TASK": self.tid})
         out = parse(p)["hookSpecificOutput"]
         self.assertEqual(out["permissionDecision"], "deny")
         self.assertIn("sampo task block", out["permissionDecisionReason"])
+        p = self.hook("PreToolUse", {"tool_name": "Bash", "tool_use_id": "t10", "session_id": "run-2",
+                                     "tool_input": {"command": self.CMD.format(tid=self.tid)}},
+                      env={"FOREMAN_DRIVE_TASK": self.tid})
+        self.assertEqual(parse(p)["hookSpecificOutput"]["permissionDecision"], "ask")
 
     def test_a_dialog_approved_before_reload_says_so_and_leaves_a_trace(self):
         # after updating Foreman, the PermissionRequest hook isn't loaded until /reload-plugins
@@ -5290,14 +5297,17 @@ class DriveTaskLane(HookCase):  # T-6521: the lane pilot's fix session edits its
         self.fm("focus", tid, cwd=lane)
         p = self.project()
         b = c.find_brief(p, tid)
-        b.meta.update({"status": status, **meta})
+        # T-8319 review: the pilot's fix session is the hook payload's default session (sess-1), whose window is open
+        b.meta.update({"status": status, c.FIX_WINDOW: f"{c.fix_window_digest(self.SID)}|{int(time.time()) + 600}", **meta})
         c.save_brief(p, b)
         with open(os.path.join(lane, "x.py"), "w") as f:
             f.write("x = 1\n")
         return tid, lane
 
+    SID = "sess-1"  # T-8319 review: the session the fixture's window is recorded for, named in every payload
+
     def edit(self, path, env, cwd):
-        return self.hook("PreToolUse", {"tool_name": "Edit", "cwd": cwd,
+        return self.hook("PreToolUse", {"tool_name": "Edit", "cwd": cwd, "session_id": self.SID,
                                         "tool_input": {"file_path": path, "old_string": "x = 1", "new_string": "x = 2"}},
                          env=env)
 
@@ -5315,6 +5325,17 @@ class DriveTaskLane(HookCase):  # T-6521: the lane pilot's fix session edits its
         p = self.edit(os.path.join(lane, "x.py"), self.pilot(tid, lane), lane)
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
         self.assertEqual(self.status(tid), "done", "no focus: the finished task stays finished")
+
+    def test_drive_task_lane_a_done_task_with_no_open_window_is_refused(self):
+        """T-8319 review: the env name and the pilot marker alone pass nothing: the run's window for this session must be open."""
+        tid, lane = self.lane_task()
+        pj = self.project()
+        b = c.find_brief(pj, tid)
+        b.meta.pop(c.FIX_WINDOW, None)
+        c.save_brief(pj, b)
+        p = self.edit(os.path.join(lane, "x.py"), self.pilot(tid, lane), lane)
+        self.assertEqual(p.returncode, 2, p.stdout + p.stderr)
+        self.assertIn("no active task", p.stdout)
 
     def test_drive_task_lane_a_blocked_task_lets_its_fix_session_edit_its_lane(self):
         """T-7309: the pilot reviews and fixes a lane whose task is blocked too (the runner's recovery cap, its own
@@ -5422,15 +5443,17 @@ class DriveTaskLane(HookCase):  # T-6521: the lane pilot's fix session edits its
         self.assertEqual(self.status(tid), "done")
 
     def test_drive_task_lane_env_alone_without_the_pilot_marker_is_refused(self):
-        """T-6521 round 2: FOREMAN_DRIVE_TASK names a task of this lane, but no lane pilot runs the session: any shell can
-        set the name, so the gate needs the headless marker as well."""
+        """T-6521 round 2 / T-7787: FOREMAN_DRIVE_TASK names a task of this lane, but the session that sets it has no window on
+        the task: any shell can set the name, so the name and the marker are no trust; only the window recorded for the
+        payload's own session id is (a stranger session with the name is refused, with or without the marker)."""
         tid, lane = self.lane_task()
-        p = self.edit(os.path.join(lane, "x.py"), {"FOREMAN_DRIVE_TASK": tid}, lane)
+        stranger = {"tool_name": "Edit", "cwd": lane, "session_id": "sess-stranger",
+                    "tool_input": {"file_path": os.path.join(lane, "x.py"), "old_string": "x = 1", "new_string": "x = 2"}}
+        p = self.hook("PreToolUse", stranger, env={"FOREMAN_DRIVE_TASK": tid})
         self.assertEqual(p.returncode, 2, p.stdout + p.stderr)
         self.assertIn("no active task", p.stdout)
-        no_pin = self.pilot(tid, lane)
-        del no_pin["FOREMAN_PILOT_MAIN"]  # the marker with no pin to its own main checkout names no lane
-        self.assertEqual(self.edit(os.path.join(lane, "x.py"), no_pin, lane).returncode, 2)
+        p = self.hook("PreToolUse", stranger, env=self.pilot(tid, lane))
+        self.assertEqual(p.returncode, 2, "the pilot's marker with no window for this session is no trust either")
 
     def test_drive_task_lane_a_marker_for_another_lane_is_refused(self):
         tid, lane = self.lane_task()
@@ -5469,6 +5492,7 @@ class StaleMergedDriveLane(HookCase):
     """T-8015: a lane reopened before T-7964 still carries its old landing's lane_stop 'merged'. The stamp alone no
     longer refuses the pilot's fix session: lanes.landed (the lane tip on trunk) decides, as the train reads it."""
     lane_task, edit, pilot = DriveTaskLane.lane_task, DriveTaskLane.edit, DriveTaskLane.pilot
+    SID = DriveTaskLane.SID  # lane_task records its window for this session
 
     def setUp(self):
         super().setUp()
@@ -7424,9 +7448,12 @@ class Stop(HookCase):
 
     def test_drive_scoped_to_one_task_stops_pushing_once_that_task_is_finished(self):
         # fm run gives each fresh session one task (FOREMAN_DRIVE_TASK); the next task gets its own session.
+        # T-8319: the scope is trusted only with the run window the serial path records for that session ("s").
+        from sampo import pilotsig
         self.fm("init")
         first = self.task()
         self.task(title="Second", focus=False)
+        self.assertTrue(pilotsig.fix_window(self.project(), first, "s", seconds=600))
         scoped = {"FOREMAN_DRIVE_TASK": first}
         p = self.hook("Stop", {"stop_hook_active": False, "last_assistant_message": "Working.", "session_id": "s"},
                       env=scoped)

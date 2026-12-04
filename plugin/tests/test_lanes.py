@@ -13812,6 +13812,79 @@ class ArchiveCapped(unittest.TestCase):  # T-6329: lanes' git archive reads are 
         self.assertIsNotNone(started[0].poll(), "the git archive was killed once the cap was passed")
 
 
+class ShipLaneRefused(unittest.TestCase):  # T-6929: a lane or the headless pilot never publishes trunk, as it never turns the ship on
+    def test_the_command_refuses_a_headless_pilot_and_leaves_the_check_open(self):
+        import argparse as ap_
+        from sampo import cli, release
+        from sampo import core as c
+        args = ap_.Namespace(commits=["HEAD"], why=None, check=False)
+        with mock.patch.dict(os.environ, {c.HEADLESS_ENV: "1"}):
+            with self.assertRaises(cli.UsageError) as cm:
+                release.cmd_ship(args)
+        self.assertIn("never pushes trunk", str(cm.exception))
+
+    def test_a_lane_worker_that_cds_out_still_names_its_lane_task_and_is_refused(self):  # T-8319: the env name and the brief
+        import argparse as ap_
+        from sampo import cli, release
+        from sampo import core as c
+        args = ap_.Namespace(commits=["HEAD"], why=None, check=False)
+        brief = mock.Mock(meta={"lane": "/somewhere/lane"})
+        env = {"FOREMAN_DRIVE_TASK": "T-1"}
+        with mock.patch.dict(os.environ, env), \
+                mock.patch.object(c, "headless_pilot", return_value=False), \
+                mock.patch.object(c, "find_project", return_value=mock.Mock(lane=None)), \
+                mock.patch.object(c, "find_brief", return_value=brief):
+            with self.assertRaises(cli.UsageError) as cm:
+                release.cmd_ship(args)
+        self.assertIn("never pushes trunk", str(cm.exception))
+
+
+class CompactSecret(unittest.TestCase):  # T-6944: the compact hook's shadow record keeps a secret out of cmd_family
+    SECRET = "ghp_" + "X" * 36  # pragma: allowlist secret — a fake token, a redaction fixture
+
+    def shadow_family(self, command):
+        import json as json_
+        home = tempfile.mkdtemp(prefix="fm-compact-secret-")
+        self.addCleanup(shutil.rmtree, home, True)
+        hook = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "hooks", "compact")
+        text = "\n".join(f"test_{i} ... ok" for i in range(2000))
+        payload = {"session_id": "s1", "tool_name": "Bash", "hook_event_name": "PostToolUse",
+                   "tool_input": {"command": command},
+                   "tool_response": {"stdout": text, "stderr": "", "interrupted": False, "isImage": False}}
+        p = subprocess.run([sys.executable, hook, "--shadow"], input=json_.dumps(payload), capture_output=True,
+                           text=True, env=dict(os.environ, FOREMAN_HOME=home, PYTHONIOENCODING="utf-8:strict"), timeout=30)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        with open(os.path.join(home, "state", "outputs", "shadow.jsonl")) as f:
+            [rec] = [json_.loads(x) for x in f]
+        return rec["cmd_family"]
+
+    def test_a_secret_in_the_command_name_is_redacted(self):
+        family = self.shadow_family(f"{self.SECRET} --version")
+        self.assertNotIn(self.SECRET[:12], family)
+        self.assertEqual(family, "[REDACTED]")
+
+    def test_a_secret_in_a_path_to_the_command_is_not_kept(self):
+        family = self.shadow_family(f"/opt/{self.SECRET}/bin/tool run")
+        self.assertEqual(family, "tool")
+
+    def test_an_ordinary_command_keeps_its_family(self):
+        self.assertEqual(self.shadow_family("PYTHONPATH=. pytest -q"), "pytest")
+        self.assertEqual(self.shadow_family("python3.11 -m unittest"), "python3.11")
+
+    def test_ordinary_names_with_secret_like_pieces_keep_their_family(self):
+        for name in ("pwd", "task-runner", "disk-usage"):  # T-6944 review: no over-redaction of plain names
+            self.assertEqual(self.shadow_family(f"{name} --help"), name)
+
+    def test_a_secret_split_into_short_pieces_by_separators_is_redacted(self):  # T-8319 review: no digit run of 12+
+        self.assertEqual(self.shadow_family("xk9-Qw2-Lp7-Zr4-Tv8-Yn3 --x"), "[REDACTED]")
+
+    def test_a_long_plain_name_is_cut_to_forty_not_redacted(self):
+        self.assertEqual(self.shadow_family("x" * 50 + " --help"), "x" * 40)
+
+    def test_a_name_longer_than_any_command_is_redacted_outright(self):  # T-8319 review: the secret rule scans a name quadratically
+        self.assertEqual(self.shadow_family("x" * 201 + " --help"), "[REDACTED]")
+
+
 class TrunkForksMemo(unittest.TestCase):  # T-7834 review: the forks memo answers for the HEAD it read, never a stale fork after a commit
     def setUp(self):
         self.repo = tempfile.mkdtemp(prefix="fm-forks-")
