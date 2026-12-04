@@ -334,7 +334,15 @@ class Contract(_Tasks):
         self.assertEqual(verdict("Bash", {"command": f"echo x > {main_file}"}), "confine")
         said = self.hook("PreToolUse", {"tool_name": "Write", "tool_input": {"file_path": main_file, "content": "x"},
                                         "cwd": wt}).stdout
-        self.assertIn("outside this builder's worktree", said)  # says why, and that no grant exists
+        self.assertIn("outside this builder's worktree", said)  # says why
+        # T-10280: a long path makes the denial longer than the brief's cap: the cap holds and the why survives the cut
+        long_file = os.path.join(self.repo, "x" * 230 + ".py")
+        long_said = self.hook("PreToolUse", {"tool_name": "Write", "tool_input": {"file_path": long_file, "content": "x"},
+                                             "cwd": wt}).stdout
+        reason = json.loads(long_said)["hookSpecificOutput"]["permissionDecisionReason"]  # the JSON's … is one char
+        self.assertLessEqual(len(reason), 320)
+        self.assertIn("…", reason)  # the cut happened
+        self.assertIn("outside this builder's worktree", reason)  # the why sits before the cut's tail, so it survives
         self.assertEqual(verdict("Bash", {"command": "echo x > /tmp/scratch.txt 2>/dev/null"}), "ok")
         main = self.hook("PreToolUse", {"tool_name": "Write", "tool_input": {"file_path": main_file, "content": "x"}})
         self.assertNotIn("blocked", main.stdout)  # the main thread isn't confined

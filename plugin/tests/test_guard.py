@@ -7609,7 +7609,8 @@ class Batch6668(GuardCase):  # T-6668: one batch of guard over-refusals, one tes
         msg = g.message(r, ctx)
         self.assertIn(".fm-scratch", msg)
         self.assertIn("worktree isolation", msg)
-        self.assertLess(msg.index("worktree isolation"), msg.index(".fm-scratch"))
+        # T-10280: the blocked path itself may hold ".fm-scratch"; the advice (the last one) must come after the rule
+        self.assertLess(msg.index("worktree isolation"), msg.rindex(".fm-scratch"))
 
     def test_t3720_the_builder_brief_names_the_nice_cache_and_settings_forms(self):
         path = os.path.join(os.path.dirname(__file__), "..", "agents", "fm-builder.md")

@@ -497,21 +497,39 @@ def _mid_cut(s, room):
 
 def brief(block, ctx):
     """T-5647: the denial the lead reads, at most BRIEF characters: the category and the detail first (its middle cut),
-    then the sentence(s) that say how it is granted, each clipped. A lane's
-    refusal is returned whole: its one line is the focus command, and a cut would lose the lane it names."""
+    then the sentence that says how it is granted (or the last one), clipped. A lane's refusal is returned whole: its one line is
+    the focus command, and a cut would lose the lane it names. T-10280: the detail may hold ". " or grant words itself
+    (a path, or the text a parse fallback quotes), so the sentence and grant searches start after the detail, and the
+    sentence after it keeps its why."""
     msg = message(block, ctx)
     if len(msg) <= BRIEF or getattr(ctx, "lane", None):
         return msg
+    d = str(block.detail)
     lead = f"Ward: blocked {block.category}: "
-    sents = msg.split(". ")
-    if len(sents) == 1:
+    at = len(lead) if d and msg.startswith(lead + d) else (msg.find(d) if d else -1)
+    anchor = at + len(d) if at >= 0 else 0
+    end = msg.find(". ", anchor)  # the end of the first sentence after the detail: its why stays whole
+    if end == -1:
         return _mid_cut(msg, BRIEF)
-    tail = ". ".join(s for s in sents[1:] if _GRANT.search(s)) or sents[-1]
+    # the grant sentence alone (the first one from the grant words on, never a fragment of the detail), else the last
+    g = _GRANT.search(msg, end + 2)
+    if g:
+        start = msg.rfind(". ", end + 2, g.start())
+        stop = msg.find(". ", g.start())
+        tail = msg[start + 2 if start != -1 else end + 2: stop if stop != -1 else len(msg)]
+    else:
+        last = msg.rfind(". ", end + 2)
+        tail = msg[last + 2 if last != -1 else end + 2:]
     if len(tail) > BRIEF // 2 - 10:  # the grant's first words name the path; the rest is the reason it exists
         tail = tail[:BRIEF // 2 - 11] + "…"
-    head = lead + str(block.detail) if msg.startswith(lead) else sents[0]
     room = BRIEF - len(tail) - 2  # the ". " that joins them; the category always fits in the head
-    out = _mid_cut(head, room) + ". " + tail
+    why = msg[anchor:end]
+    pre = msg[:at] if at >= 0 else ""
+    if at >= 0 and room - len(pre) - len(why) >= 40:  # the detail is cut in its middle; the why after it is kept whole
+        head = pre + _mid_cut(d, room - len(pre) - len(why)) + why
+    else:
+        head = _mid_cut(msg[:end], room)
+    out = head + ". " + tail
     return out if len(out) <= BRIEF else out[:BRIEF - 1] + "…"
 
 
@@ -537,8 +555,9 @@ def _message(block, ctx):
                 f"never changes them: report the gate change you need to the main thread, which sets the project's gates.")
     if cat == "confine":
         # T-3720: the harness's worktree isolation is the rule; drafts and check scripts go in the worktree's .fm-scratch/
-        return (f"Ward: blocked confine: worktree isolation (Claude Code) lets a builder write only in its worktree "
-                f"({ctx.confine[0]}) and scratch; {detail} is outside it. Put drafts and check scripts in "
+        # T-10280: the why sits in the first sentence, right after the detail, so the brief's cut keeps it; the advice trails
+        return (f"Ward: blocked confine: {detail} is outside this builder's worktree (worktree isolation, Claude Code). "
+                "Put drafts and check scripts in "
                 f"{ctx.confine[0]}/.fm-scratch/, and report what needs changing elsewhere to the main thread.")
     if cat == "brief" and getattr(ctx, "lane", None):  # T-3534: the lane's task, never a new one in the main checkout
         return f"Sampo: no active task in lane {ctx.lane[0]}, so {detail} can't be edited yet.{ctx.lane[1]}"
