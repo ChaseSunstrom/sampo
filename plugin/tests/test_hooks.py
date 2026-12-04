@@ -5546,7 +5546,7 @@ class StaleMergedDriveLane(HookCase):
             self.assertFalse(lanes.landed(self.repo, b))
 
 
-class StartRefusedPlanVerbs(HookCase):  # T-6871: a lane whose auto start is refused still runs its plan verbs, and nothing else
+class LaneStartRefusedPlanVerbs(HookCase):  # T-6585 (the AC's -k LaneStart), T-6871: a lane whose auto start is refused still runs its plan verbs, and nothing else
     """The start's refusal (here a missing Approach) denies every Bash call, so the builder could not fix the plan that
     refused it. The plan and state verbs on the lane's own task pass; a chained, substituted, globbed or other-task
     command is still denied with the refusal."""
@@ -5597,6 +5597,29 @@ class StartRefusedPlanVerbs(HookCase):  # T-6871: a lane whose auto start is ref
             decision, reason = self.refusal_of(cmd)
             self.assertNotEqual(decision, "deny", (cmd, reason))
             self.assertNotIn("was refused", reason, cmd)
+
+    def test_a_plan_missing_only_a_criterion_lets_the_read_and_the_ac_fix_through(self):  # T-6585: the run reads and repairs its brief
+        tid = json.loads(self.fm("task", "new", "No criterion yet", "--type", "FEATURE", "--tier", "M", "--json").stdout)["id"]
+        self.fm("task", "set", tid, "--section", "Interpretation", "--text", "Reading 1: a. Reading 2: b.")
+        self.fm("task", "set", tid, "--section", "Approach (options → choice → why)", "--text", self.PLAN)
+        self.fm("task", "step", tid, "add", "s")
+        self.lane = json.loads(self.fm("lane", "new", tid, "--json").stdout)["path"]
+        decision, reason = self.refusal_of("ls")
+        self.assertEqual(decision, "deny", reason)
+        self.assertIn("was refused", reason)
+        self.assertIn("acceptance criterion", reason)  # the refusal names the missing criterion
+        for cmd in (f"sampo task show {tid}", f"sampo task ac {tid} add works --verify pytest",
+                    f"sampo task show {tid} | tail -40", f"sampo task show {tid} --full | head -n 80",
+                    f"sampo task ac {tid} fix 1 \"assert 1 != 2\"",
+                    f"sampo task set {tid} --section Interpretation --text \"Reading 1: a. Reading 2: b.\""):
+            decision, reason = self.refusal_of(cmd)
+            self.assertNotEqual(decision, "deny", (cmd, reason))
+            self.assertNotIn("was refused", reason, cmd)
+        for cmd in (f"sampo task show {tid} | sh", f"sampo task show {tid} | tail -40 | sh",
+                    f"sampo task step {tid} add x | tail -5", f"sampo task show {self.other} | tail -40",
+                    f"sampo task show {tid} | tail -40; ls"):  # a pipe only from a read of its own task, to tail/head
+            decision, reason = self.refusal_of(cmd)
+            self.assertEqual(decision, "deny", (cmd, reason))
 
     def test_the_plan_file_and_log_verbs_on_the_lanes_task_pass_a_refused_start(self):  # T-7053
         # the refusal's own words name `sampo task plan --file` for the skeleton, and `task log` is the steer's record
@@ -5727,6 +5750,23 @@ class StartRefusedPlanVerbs(HookCase):  # T-6871: a lane whose auto start is ref
                     "sampo task show T-1 *", "sampo task show T-1 'x", "sampo task show T-1\nls", "sampo task show ~",
                     'sampo task show "$HOME"', "sampo task show T-1 \\x"):
             self.assertIsNone(hooks._plain_words(bad), bad)
+
+    def test_a_criterion_inside_double_quotes_may_hold_a_bang(self):  # T-6658 review: a repair with != passes the hook
+        from sampo import hooks
+        self.assertEqual(hooks._plain_words('sampo task ac fix T-1 1 "assert 1 != 2"'),
+                         ["sampo", "task", "ac", "fix", "T-1", "1", "assert 1 != 2"])
+        self.assertIsNone(hooks._plain_words('sampo task ac fix T-1 1 "x $HOME"'))  # a substitution still refuses
+
+    def test_a_read_cut_is_read_in_linear_time_whatever_the_command_holds(self):  # T-6658 review: no quadratic backtrack
+        from sampo import hooks
+        t0 = time.monotonic()
+        for cmd in ("sampo task show T-1" + " " * 200_000 + "x", "sampo task show T-1" + " " * 200_000,
+                    "sampo task show T-1 |" + " " * 200_000 + "x"):
+            hooks._plan_words(cmd)
+        self.assertLess(time.monotonic() - t0, 2.0, "a long run of spaces with no pipe must not backtrack")
+        self.assertEqual(hooks._plan_words("sampo task show T-1  |  tail -n 5 "), ["sampo", "task", "show", "T-1"])
+        self.assertIsNone(hooks._plan_words("sampo task show T-1 | a | tail -3"), "an earlier pipe still refuses")
+        self.assertIsNone(hooks._plan_words("sampo task ac T-1 add x | tail -3"), "only a read may be cut")
 
     def test_a_task_log_whose_text_has_a_newline_is_no_plan_verb(self):  # T-7053 review: one log line, not many
         from sampo import hooks

@@ -1406,6 +1406,13 @@ def cmd_task(args):
             print(f"sampo: warning: self-fix trial not registered: {e}", file=sys.stderr)
         if b.meta.get("batch"):
             _settle_batch(p, b, done=True)
+        from sampo import split  # T-3524: a parent step that names this child ('child T-N') ticks with its proof
+        try:
+            ticks = split.tick_named_steps(p, b)
+        except Exception as e:  # the task is done already; a parent that could not be ticked must not make that look failed
+            ticks = [f"a parent step naming {b.id} was not ticked: {e}"]
+        if ticks and not getattr(args, "json", False):
+            print("\n".join(ticks))
         # T-3540: a close takes its own lane with it once the lane's branch is merged; sampo lane land's close (its
         # audit text) leaves it to the train, which removes it after the close with the lock's timings (T-4600)
         from sampo import train as _train
@@ -6004,6 +6011,9 @@ def task_set(p, args):
             text = _task_new_forms(sec, c.redact(raw))
             if sec == b.ASSUMPTIONS or b.ASSUMPTIONS.startswith(sec + " ("):
                 # T-2338: the cold-read mark is fm task assume's alone, never typed into the section (by short name or long)
+                text = c._unmarked(text)
+            elif c._short_heading(sec) == "Verification evidence":
+                # T-6658 review: the run marks are fm's alone: a typed [ran] line would be read as proof by a parent's tick
                 text = c._unmarked(text)
             b.set_section(sec, b.keep_ticks(text) if sec == "Acceptance criteria" else text)
         if "status" not in changes:

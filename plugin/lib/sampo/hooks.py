@@ -2249,7 +2249,7 @@ def _lane_start_first(p, pl):
 _PLAN_VERBS = ("set", "ac", "step", "show", "block", "plan", "log")  # T-7053: plan --file and log: the lane's own tasks too
 _PLAN_TASK_ID = c.lazy(r"T-\d+")
 _SHELL_OUT = frozenset(";&|<>()*?[]{}~!#\\`$\n\r")  # outside single quotes: an operator, a substitution, a glob, a brace
-_SHELL_DQ = frozenset("`$!\\\n\r")  # inside double quotes: a substitution or an escape
+_SHELL_DQ = frozenset("`$\\\n\r")  # inside double quotes: a substitution or an escape (T-6658: no history expansion in a non-interactive shell, so ! is a literal)
 
 
 def _plain_words(cmd):
@@ -2287,6 +2287,7 @@ def _plain_words(cmd):
     return words
 
 
+_READ_CUT = c.lazy(r"(.*?)\s*\|\s*(?:tail|head)\s+(?:-n\s*)?-?\d+\s*", re.S)  # T-6658 review: a read's | tail -N / | head -n N
 _SET_VALUE_FLAGS = ("section", "text", "file")  # T-6871: `task set` takes these, each with its value; nothing else passes
 
 
@@ -2314,8 +2315,14 @@ def _lane_file(value, cwd):
 
 def _plan_words(cmd):
     """T-6871: the words of a plain `sampo|fm task set|ac|step|show|block ...` command, else None. The shape is read
-    before anything reads the lane, so a call that is no plan verb costs no git."""
-    w = _plain_words(cmd)
+    before anything reads the lane, so a call that is no plan verb costs no git. T-6658 review: a `show` may end in one
+    `| tail -N` or `| head [-n] N` (a read cut short); any other pipe, or one after another verb, stays refused."""
+    head, bar, tail = cmd.rpartition("|")  # the last pipe, found in one pass: a lazy regex over spaces went quadratic
+    # _READ_CUT sees only the pipe and what follows it, at most 40 characters: no long run of text to backtrack over
+    cut = bool(bar) and len(tail) <= 40 and _READ_CUT.fullmatch(bar + tail) is not None
+    w = _plain_words(head if cut else cmd)
+    if cut and w and (len(w) < 3 or w[2] != "show"):
+        return None
     if not w or len(w) < 4 or w[0] not in ("sampo", "fm") or w[1] != "task" or w[2] not in _PLAN_VERBS:
         return None
     return w

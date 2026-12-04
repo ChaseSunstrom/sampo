@@ -121,6 +121,52 @@ def open_children(p, b, briefs=None):
     return [k for k in briefs or c.load_briefs(p) if k.meta.get("parent") == b.id and k.status not in c.CLOSED]
 
 
+def tick_named_steps(p, child):
+    """T-3524: a child's close ticks the open step of another task that names it ('child T-N'), with the child's own
+    passing runs as that step's proof. A parent whose steps are then all done says so; one with steps left names them.
+    Returns one line per parent touched."""
+    named = re.compile(rf"\bchild {re.escape(child.id)}\b")
+    proof = [l for l in child.evidence() if c._RAN_MARK in l and '` → exit 0' in l]
+    # T-6658 review: look first, lock after: a close that no step names takes no project lock at all
+    names = [b.id for b in c.load_briefs(p) if b.id != child.id and b.status not in c.CLOSED
+             and any(not s.done and named.search(s.text) for s in b.steps())]
+    if not names:
+        return []
+    try:
+        with c.lock(p.dir):
+            return _tick_locked(p, child, named, proof, names)
+    except c.LockTimeout:  # T-6658 review: a held project lock past its wait ticks nothing and says so, not an error
+        return [f"{child.id}: no parent step ticked: the project lock was held past its wait; the parent step naming it is left for a hand tick"]
+
+
+def _tick_locked(p, child, named, proof, names):
+    out = []
+    for tid in names:  # reread under the lock: what the unlocked look saw may have changed
+        b = c.find_brief(p, tid)
+        if b is None or b.status in c.CLOSED:
+            continue
+        steps = [s.n for s in b.steps() if not s.done and named.search(s.text)]
+        if not steps:
+            continue
+        if not proof:
+            out.append(f"{b.id}: step {', '.join(map(str, steps))} names child {child.id}, which left no passing run to carry")
+            continue
+        for n in steps:
+            b.adopt_proof(child.id, n, proof)
+        left = [s for s in b.steps() if not s.done]
+        if not left and b.status in ("planned", "active"):  # T-6658 review round 2: all steps done, only its finish is left
+            b.meta["status"] = "verifying"
+        # T-3524 review: what is left goes in the Log too, since a land's close discards this function's stdout; a
+        # parent whose steps are all done names its close there, so the Log shows it is ready for sampo task finish
+        what = (f"left: {'; '.join(f'{s.n} {s.text}' for s in left)}" if left
+                else f"every step is done: sampo task finish {b.id}")
+        at = ', '.join(map(str, steps))
+        b.append_log(f"steps {at} ticked by child {child.id}; {what}")
+        c.save_brief(p, b)
+        out.append(f"{b.id}: step {at} ticked by child {child.id}; {what}")
+    return out
+
+
 def task_capsule(p, args):
     """The child's return to its parent, at most CAPSULE_LINES lines: status, files and lines changed, verification,
     decisions, follow-ups and risks."""

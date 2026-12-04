@@ -7609,10 +7609,12 @@ SETTLE_LOCK_S = 30  # T-5535: the wait for the brief's lock before a close settl
 
 
 def _settle_mechanical(p, tid, sha):
-    """T-5535: settles the three mechanical blockers a merged, audited lane's close would otherwise leave to a hand close,
+    """T-5535: settles the four mechanical blockers a merged, audited lane's close would otherwise leave to a hand close,
     and records each as one Log line: a file edited outside its scope gets a 'scope:' reason naming the reviewed tip;
     each open follow-up is captured to the inbox (triggers.settle_follow_ups); a step with no evidence of its own (an M
-    or L task) takes the first criterion's command as its run. ([the kinds settled], that run for finish's --run or None).
+    or L task) takes the first criterion's command as its run; (T-5747) a missing red→green proof is made by running
+    the accept-stamped criteria (_settle_proof, after the lock is released). ([the kinds settled], that run for finish's
+    --run or None).
     The caller only asks once the task's audits are fresh: a lane without one settles nothing."""
     from sampo import cli, triggers
     kinds, run = [], None
@@ -7638,7 +7640,73 @@ def _settle_mechanical(p, tid, sha):
                 kinds.append("follow-ups")
     except c.LockTimeout:  # the close goes on: what it still lacks, finish names and a hand close settles
         return [], None
+    if _settle_proof(p, tid):  # T-5747: a task's red→green proof is its criterion's run, not a hand close's
+        kinds.append("proof")
     return kinds, run
+
+
+PROVE_S = 900  # T-5747: the longest a land's own proof run may take (each criterion: once on the start tree, once here)
+PROVE_RUN_S = 300  # T-5747 review: each of prove's two criterion runs stops here, inside PROVE_S, so none outlives the land's kill
+
+
+def _prove_run(argv, cwd, timeout):
+    """T-6658 review: one prove run and everything it started, sessions included: a criterion's shell runs in a session
+    of its own, so the process group alone is not enough. On the limit the tree gets TERM, then KILL for whatever
+    ignored it. Python's default TERM skips prove's finally, so a killed prove may leave its fm-prove worktree behind
+    (a known gap, captured). Raises TimeoutExpired, as subprocess.run does."""
+    proc = subprocess.Popen(c.nice_argv(argv), cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                            errors="replace", start_new_session=True,
+                            env=_scrub_env(os.environ))  # T-6658 review: as a lane's check runs, no test override
+    try:
+        out, err = proc.communicate(timeout=timeout)
+    except BaseException as e:  # T-6658 review: a land interrupted (SIGINT, SIGTERM as SystemExit) ends the run's tree too
+        if not isinstance(e, subprocess.TimeoutExpired):
+            c.kill_tree(proc.pid)
+            raise
+        # the limit: TERM first, then KILL for whatever ignored it
+        c.kill_tree(proc.pid, 15)
+        try:  # a grandchild that left the tree may hold the pipes: they are closed, not waited for
+            proc.communicate(timeout=10)
+        except subprocess.TimeoutExpired:
+            c.kill_tree(proc.pid)
+            for f in (proc.stdout, proc.stderr):
+                with contextlib.suppress(OSError):
+                    f.close()
+        raise
+    return subprocess.CompletedProcess(argv, proc.returncode, out, err)
+
+
+def _settle_proof(p, tid):
+    """T-5747: a task whose only missing close line is its red→green proof gets it from its own criterion commands:
+    `sampo task prove` runs each on the start tree (it must fail there) and on the lane (it must pass), niced, with no
+    lock held (prove takes its own). True once one command proves it; any other gap, or no command that proves it,
+    leaves the close as it was: a hand close says what is missing. T-6658 review: any type (proof_gap force), all the
+    criteria share one PROVE_S deadline, each run's limit cut to what is left of it, and only the criteria the accept
+    stamped (accepted_verify) run: one added after the review does not run at land. A brief accepted before the stamp
+    has none, so it gets a hand close (on purpose: a fallback to the brief's criteria broke the land's gate count).
+    T-6658 review round 2: every stamped criterion runs, naming a touched file or not; the red→green check is what
+    makes a criterion count."""
+    from sampo import cli
+    b = cli.need_brief(p, tid)
+    if b.proof_gap(force=True) is None:
+        return False
+    prove = [sys.executable, os.path.join(c.PLUGIN_ROOT, "bin", "sampo"), "task", "prove", tid]
+    allowed = set(b.meta.get("accepted_verify") or [])  # no stamp (accepted before it existed): no criterion runs
+    deadline = time.monotonic() + PROVE_S
+    for _, cmd in b.verify_cmds():
+        if not cmd or cmd not in allowed:
+            continue
+        left = deadline - time.monotonic()
+        if left <= 0:  # the land's proof budget is spent: the rest of the criteria are not run
+            break
+        run_s = min(PROVE_RUN_S, max(1, int(left // 2)))  # prove's red and green runs, each at most run_s
+        try:
+            _prove_run([*prove, "--timeout", str(run_s), "--run", cmd], p.root, left)
+        except subprocess.TimeoutExpired:  # a criterion that hangs proves nothing; the next one may
+            continue
+        if cli.need_brief(p, tid).red_green():
+            return True
+    return False
 
 
 def _closed_text(got):
@@ -9366,7 +9434,10 @@ def accept(p, b, main, args):
         # brief) and the lane is going to the land (queued below, or on its check's green): every path to a trunk reads
         # this stamp (lanes.review_hold), a lane whose tip moves needs a new accept, and an accept that queued nothing
         # (not awaiting a merge) stamps nothing
-        cli.mutate(p, b.id, lambda x: x.meta.__setitem__("accepted_tip", tip), "accepted_tip", {"tip": tip[:12]})
+        # T-6658 review: the criteria the accept saw are the only ones a land may run (_settle_proof): one added later does not run
+        seen = [cmd for _, cmd in b.verify_cmds() if cmd]
+        cli.mutate(p, b.id, lambda x: (x.meta.__setitem__("accepted_tip", tip), x.meta.__setitem__("accepted_verify", seen)),
+                   "accepted_tip", {"tip": tip[:12], "accepted_verify": seen})
         hold_at_accept(p, cli.need_brief(p, b.id), main, tip)  # T-10487: the self-change hold, ready before the train starts
     if not skip_check and not live_mode(p) and (not clean or _check_hold(b, tip, main)):
         # T-4286: no clean run at its tip, or its check holds it (running, red, cut off: what the land would skip it for):

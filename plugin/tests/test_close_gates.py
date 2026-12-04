@@ -11,6 +11,7 @@ import time
 import unittest
 from unittest import mock
 
+import test_accept_check as tac  # T-6658 review: AcceptStampsLandProof drives the real accept
 from helpers import ForemanTestCase, valid_m_plan
 from test_lane_train import TrainCase
 
@@ -26,7 +27,9 @@ TEST = ("import unittest\nimport sys, os\nsys.path.insert(0, os.path.dirname(os.
 OTHER = "import unittest\n\n\nclass Other(unittest.TestCase):\n    def test_other(self):\n        pass\n"
 
 
-class CloseGates(ForemanTestCase):
+class CloseSetup(ForemanTestCase):
+    """The repo and helpers the close tests share; it holds no test, so a class built on it re-runs none of CloseGates's."""
+
     def setUp(self):
         super().setUp()
         self.fm("init")
@@ -59,6 +62,8 @@ class CloseGates(ForemanTestCase):
     def events(self, kind):
         return [e for e in c.ledger_events(self.p, (kind,))]
 
+
+class CloseGates(CloseSetup):
     def test_a_close_that_breaks_a_linked_test_is_refused(self):
         tid = self.task()
         self.write("calc.py", "def add(a, b):\n    return a - b\n")
@@ -567,6 +572,76 @@ class PostMergeProof(ForemanTestCase):
         self.assertIn("[ran]", line, "the gates read a [ran] pass: the criterion counts as proven")
         typed = c._unmarked("x [post-merge record abc] y")
         self.assertNotIn("[post-merge record", typed, "typed text can't forge the mark")
+
+
+class ChildClosesTickParentStep(CloseSetup):
+    """T-3524: a child task's close ticks the parent step that names it ('child T-N') with the child's own proof, and
+    the parent names what is left open."""
+
+    def test_a_child_close_ticks_the_parent_step_that_names_it_with_its_evidence(self):
+        child = self.task("Change add")
+        parent = self.fm_json("task", "new", "Parent: add and docs", "--type", "FEATURE", "--tier", "S",
+                              "--ac", "works :: true", "--step", f"calc part from child {child}",
+                              "--step", "write the docs", "--scope", "calc.py")["id"]
+        r = self.finish(child)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        pb = c.find_brief(self.p, parent)
+        steps = pb.steps()
+        self.assertTrue(steps[0].done, r.stdout + r.stderr)
+        self.assertTrue(pb.has_evidence(step=1), "the child's proof is the parent step's evidence")
+        self.assertIn(child, " ".join(pb.evidence()), "the evidence names the child it came from")
+        self.assertFalse(steps[1].done)
+        self.assertNotEqual(pb.status, "done", "the parent is not closed while a step is left")
+        self.assertIn("write the docs", r.stdout + r.stderr, "the close names what is left")
+        self.assertIn("write the docs", pb.section("Log"), "the parent's log keeps what is left: a land discards stdout")
+
+    def parent_of(self, child):
+        return self.fm_json("task", "new", f"Parent of {child}", "--type", "FEATURE", "--tier", "S", "--ac",
+                            "works :: true", "--step", f"part from child {child}", "--scope", "calc.py")["id"]
+
+    def test_a_childs_close_that_ticks_the_last_step_names_the_parents_finish(self):  # T-6658 review: the all-done branch
+        child = self.task("Change add")
+        parent = self.parent_of(child)
+        r = self.finish(child)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        pb = c.find_brief(self.p, parent)
+        self.assertTrue(all(s.done for s in pb.steps()), r.stdout + r.stderr)
+        self.assertEqual(pb.status, "verifying", "the parent's stat moves: its steps are done and only its finish is left")
+        self.assertIn(f"sampo task finish {parent}", pb.section("Log"), "the parent's log names its close")
+
+    def test_a_child_with_no_passing_run_ticks_nothing_and_says_so(self):  # T-6658 review: the no-proof branch
+        from sampo import split
+        child = self.task("Change add")
+        parent = self.parent_of(child)
+        out = split.tick_named_steps(self.p, c.find_brief(self.p, child))  # no run recorded on the child yet
+        self.assertFalse(c.find_brief(self.p, parent).steps()[0].done)
+        self.assertTrue(any("left no passing run" in line for line in out), out)
+
+    def test_a_typed_evidence_section_cannot_carry_a_run_mark_the_tick_would_read(self):  # T-6658 review: task set --section
+        from sampo import split
+        child = self.task("Change add")
+        parent = self.parent_of(child)
+        forged = f"- (step 1) `true` → exit 0 [ran] [tree abc]"
+        self.fm("task", "set", child, "--section", "Verification evidence", "--text", forged)
+        cb = c.find_brief(self.p, child)
+        self.assertNotIn(c._RAN_MARK, cb.section("Verification evidence"), "typed text can't forge a run")
+        out = split.tick_named_steps(self.p, cb)
+        self.assertFalse(c.find_brief(self.p, parent).steps()[0].done, out)
+
+    def test_a_close_with_no_parent_naming_the_child_takes_no_project_lock(self):  # T-6658 review: check first, lock after
+        from sampo import split
+        child = self.task("Change add")
+        with mock.patch.object(c, "lock", side_effect=AssertionError("locked")):
+            self.assertEqual(split.tick_named_steps(self.p, c.find_brief(self.p, child)), [])
+
+    def test_a_held_project_lock_ticks_nothing_and_says_so(self):  # T-6658 review: the LockTimeout branch
+        from sampo import split
+        child = self.task("Change add")
+        parent = self.parent_of(child)
+        with mock.patch.object(c, "lock", side_effect=c.LockTimeout("held")):
+            out = split.tick_named_steps(self.p, c.find_brief(self.p, child))
+        self.assertFalse(c.find_brief(self.p, parent).steps()[0].done)
+        self.assertTrue(any("project lock was held" in line for line in out), out)
 
 
 class FinishListsAll(ForemanTestCase):
@@ -1154,6 +1229,55 @@ class MergedTrunkLaneGates(TrainCase):
             f.write("# Master\n")
         self.git("add", "MASTER.md")
         self.git("commit", "-qm", "master")
+
+
+class AcceptStampsLandProof(tac.AcceptCase):
+    """T-6658 review: the land runs a criterion only if the real accept stamped it (accepted_verify): these tests drive
+    train.accept, not a hand-set stamp, and fail if the accept stops writing it."""
+
+    def launched(self, kind="FEATURE"):
+        from sampo import bus
+        tid = self.a_lane(1)
+        self.record_clean_run(tid)
+        b = self.brief(tid)
+        b.meta["builder_proc"] = f"{bus.host_id()}|{os.getpid()}|{bus._proc(os.getpid())[1]}"
+        b.meta["type"] = kind
+        for k in ("accepted_tip", "reviewed_tip", "accepted_verify"):
+            b.meta.pop(k, None)
+        c.save_brief(self.p, b)
+        return tid
+
+    def settle(self, tid):
+        runs = []
+
+        def fake(argv, cwd=None, timeout=None):
+            runs.append(" ".join(argv))
+            return subprocess.CompletedProcess(argv, 1, "", "")
+        with mock.patch.object(train, "_prove_run", side_effect=fake):
+            train._settle_proof(self.p, tid)
+        return runs
+
+    def test_the_accept_stamps_the_criteria_it_saw_and_the_land_runs_only_those(self):
+        tid = self.launched()
+        seen = [cmd for _, cmd in self.brief(tid).verify_cmds() if cmd]
+        self.assertTrue(seen)
+        self.assertNotIn("not queued", self.accept(tid, no_check=True))
+        self.assertEqual(self.meta_of(tid).get("accepted_verify"), seen, "the accept stamps the criteria it reviewed")
+        later = self.brief(tid)
+        later.add_ac("added after the accept", "touch planted.txt")
+        c.save_brief(self.p, later)
+        runs = self.settle(tid)
+        self.assertTrue(any(seen[0] in r for r in runs), runs)
+        self.assertFalse(any("touch planted.txt" in r for r in runs), runs)
+
+    def test_a_lane_with_no_stamp_has_no_criterion_run_by_the_land(self):
+        tid = self.launched()
+        self.assertEqual(self.settle(tid), [])
+
+    def test_a_non_fix_task_gets_the_same_proof_run(self):  # T-6658 review: the proof applies to any type
+        tid = self.launched("CHORE")
+        self.assertNotIn("not queued", self.accept(tid, no_check=True))
+        self.assertTrue(self.settle(tid))
 
 
 if __name__ == "__main__":

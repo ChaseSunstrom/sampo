@@ -10,6 +10,7 @@ import io
 import json
 import os
 import subprocess
+import sys
 import threading
 import time
 import unittest
@@ -186,6 +187,190 @@ class Merged(LandCase):
             self.assertIn("land --merged: left active", self.brief(tid).section("Log"), tid)
         self.assertTrue(os.path.exists(os.path.join(self.tmp, "lane2", "wip.txt")), "nothing was discarded")
         self.assertNotIn(okay, r.stdout.split("left")[-1])
+
+    def test_a_fix_whose_only_gap_is_its_red_to_green_proof_closes_by_running_its_criterion(self):  # T-5747
+        with open(os.path.join(self.repo, "ok.txt"), "w") as f:  # red on the start tree: the criterion names a file it lacks
+            f.write("old\n")
+        self.git("add", "ok.txt")
+        self.git("commit", "-qm", "base: ok.txt")
+        tid = self.lane(1, "ok.txt", text="fixed\n", ac="grep -q fixed ok.txt", when=OLD)
+        p = c.find_project(self.repo)
+        fix = c.find_brief(p, tid)
+        fix.meta["type"] = "FIX"  # the only gap a land must settle: no red→green proof, nothing else
+        fix.meta["accepted_verify"] = [cmd for _, cmd in fix.verify_cmds() if cmd]  # what accept stamps
+        c.save_brief(p, fix)
+        self.audited(tid)
+        self.returned(tid, "Lane 1")
+        self.hand_merge(1)
+        r = self.sweep()
+        self.assertTrue(self.done(tid), r.stdout + r.stderr)
+        self.assertTrue(self.brief(tid).red_green(), "the close's own criterion run is the red→green proof")
+        self.assertNotRegex(r.stdout, rf"(?m)^  hand close {tid}: ")
+        self.assertFalse(self.folder(1))
+
+    def test_a_fix_whose_criterion_passes_on_the_start_tree_is_left_for_a_hand_close(self):  # T-6658 review: green-green
+        with open(os.path.join(self.repo, "ok.txt"), "w") as f:
+            f.write("fixed\n")  # the start tree already passes the criterion: no red→green proof can come of it
+        self.git("add", "ok.txt")
+        self.git("commit", "-qm", "base: ok.txt")
+        tid = self.lane(1, "ok.txt", text="fixed\nmore\n", ac="grep -q fixed ok.txt", when=OLD)
+        p = c.find_project(self.repo)
+        fix = c.find_brief(p, tid)
+        fix.meta["type"] = "FIX"
+        fix.meta["accepted_verify"] = [cmd for _, cmd in fix.verify_cmds() if cmd]
+        c.save_brief(p, fix)
+        self.assertFalse(train._settle_proof(p, tid))
+        self.assertFalse(self.brief(tid).red_green())
+
+    def test_a_fix_whose_criterion_run_fails_is_left_for_a_hand_close_as_before(self):  # T-5747
+        with open(os.path.join(self.repo, "ok.txt"), "w") as f:
+            f.write("old\n")
+        self.git("add", "ok.txt")
+        self.git("commit", "-qm", "base: ok.txt")
+        tid = self.lane(1, "ok.txt", text="fixed\n", ac="grep -q never ok.txt", when=OLD)
+        p = c.find_project(self.repo)
+        fix = c.find_brief(p, tid)
+        fix.meta["type"] = "FIX"
+        c.save_brief(p, fix)
+        self.audited(tid)
+        self.returned(tid, "Lane 1")
+        self.hand_merge(1)
+        r = self.sweep()
+        self.assertFalse(self.done(tid), r.stdout + r.stderr)
+        self.assertRegex(r.stdout, rf"(?m)^  left {tid}: .*failing", "its own criterion fails here: the close says so")
+        self.assertTrue(self.folder(1))
+
+    def test_the_land_proof_caps_each_criterion_run_so_none_outlives_the_land(self):  # T-5747 review
+        with open(os.path.join(self.repo, "ok.txt"), "w") as f:
+            f.write("old\n")
+        self.git("add", "ok.txt")
+        self.git("commit", "-qm", "base: ok.txt")
+        tid = self.lane(1, "ok.txt", text="fixed\n", ac="grep -q fixed ok.txt", when=OLD)
+        p = c.find_project(self.repo)
+        fix = c.find_brief(p, tid)
+        fix.meta["type"] = "FIX"
+        fix.meta["accepted_verify"] = [cmd for _, cmd in fix.verify_cmds() if cmd]
+        c.save_brief(p, fix)
+        runs = []
+
+        def fake(argv, cwd=None, timeout=None):  # the criterion never runs here: a failed prove says nothing, so the close stays a hand close
+            runs.append(argv)
+            return subprocess.CompletedProcess(argv, 1, "", "")
+        with mock.patch.object(train, "_prove_run", side_effect=fake):
+            self.assertFalse(train._settle_proof(p, tid))
+        self.assertTrue(runs)
+        for argv in runs:  # prove's red and green runs each stop inside the land's own limit, and their criterion with them
+            self.assertIn("--timeout", argv)
+            self.assertLessEqual(2 * int(argv[argv.index("--timeout") + 1]), train.PROVE_S)
+
+    def test_the_land_proof_shares_one_deadline_across_all_criteria(self):  # T-6658 review: not PROVE_S per criterion
+        with open(os.path.join(self.repo, "ok.txt"), "w") as f:
+            f.write("old\n")
+        self.git("add", "ok.txt")
+        self.git("commit", "-qm", "base: ok.txt")
+        tid = self.lane(1, "ok.txt", text="fixed\n", ac="grep -q fixed ok.txt", when=OLD)
+        p = c.find_project(self.repo)
+        fix = c.find_brief(p, tid)
+        fix.meta["type"] = "FIX"
+        fix.add_ac("a second criterion", "grep -q second ok.txt")
+        fix.meta["accepted_verify"] = [cmd for _, cmd in fix.verify_cmds() if cmd]
+        c.save_brief(p, fix)
+        clock = iter(range(0, 10 ** 6, 600))  # each reading of the clock: 600 s later
+        runs = []
+
+        def fake(argv, cwd=None, timeout=None):  # the first criterion takes 600 s of the land's 900: the second finds none left
+            runs.append(timeout)
+            return subprocess.CompletedProcess(argv, 1, "", "")
+        with mock.patch.object(train, "_prove_run", side_effect=fake), \
+                mock.patch.object(train.time, "monotonic", side_effect=lambda: next(clock)):
+            self.assertFalse(train._settle_proof(p, tid))
+        self.assertEqual(len(runs), 1, runs)
+        self.assertLessEqual(sum(runs), train.PROVE_S)
+
+    def test_a_criterion_added_after_the_accept_is_not_run_by_the_land(self):  # T-6658 review: the adversary finding
+        with open(os.path.join(self.repo, "ok.txt"), "w") as f:
+            f.write("old\n")
+        self.git("add", "ok.txt")
+        self.git("commit", "-qm", "base: ok.txt")
+        tid = self.lane(1, "ok.txt", text="fixed\n", ac="grep -q fixed ok.txt", when=OLD)
+        p = c.find_project(self.repo)
+        fix = c.find_brief(p, tid)
+        fix.meta["type"] = "FIX"
+        fix.meta["accepted_verify"] = [cmd for _, cmd in fix.verify_cmds() if cmd]  # stamped at the accept
+        fix.add_ac("added after the review", "touch planted.txt")  # a later criterion: its command must not run
+        c.save_brief(p, fix)
+        runs = []
+
+        def fake(argv, cwd=None, timeout=None):
+            runs.append(argv)
+            return subprocess.CompletedProcess(argv, 1, "", "")
+        with mock.patch.object(train, "_prove_run", side_effect=fake):
+            self.assertFalse(train._settle_proof(p, tid))
+        self.assertTrue(runs)
+        self.assertFalse(any("touch planted.txt" in " ".join(argv) for argv in runs), runs)
+
+    def test_a_stamped_criterion_naming_no_file_the_task_changed_is_still_run_by_the_land(self):  # T-6658 review: intent round 2
+        with open(os.path.join(self.repo, "ok.txt"), "w") as f:
+            f.write("old\n")
+        self.git("add", "ok.txt")
+        self.git("commit", "-qm", "base: ok.txt")
+        tid = self.lane(1, "ok.txt", text="fixed\n", ac="grep -q fixed ok.txt", when=OLD)
+        p = c.find_project(self.repo)
+        fix = c.find_brief(p, tid)
+        fix.meta["type"] = "FIX"
+        fix.add_ac("a second check that names no file the task changed", "touch planted.txt")
+        fix.meta["accepted_verify"] = [cmd for _, cmd in fix.verify_cmds() if cmd]  # both stamped at the accept
+        c.save_brief(p, fix)
+        runs = []
+
+        def fake(argv, cwd=None, timeout=None):
+            runs.append(" ".join(argv))
+            return subprocess.CompletedProcess(argv, 1, "", "")
+        with mock.patch.object(train, "_prove_run", side_effect=fake):
+            self.assertFalse(train._settle_proof(p, tid))
+        self.assertTrue(any("grep -q fixed ok.txt" in r for r in runs), runs)  # the criterion naming the lane's file runs
+        self.assertTrue(any("touch planted.txt" in r for r in runs), runs)  # every stamped criterion runs; red→green is the guard
+
+    def test_a_criterion_printing_bytes_that_are_not_utf8_does_not_abort_the_land(self):  # T-6658 review: the edge lens
+        argv = [sys.executable, "-c", "import sys; sys.stdout.buffer.write(b'ok \\xff\\xfe done\\n'); sys.stderr.buffer.write(b'\\xff')"]
+        r = train._prove_run(argv, self.repo, 30)  # a UnicodeDecodeError here would abort the land's close
+        self.assertEqual(r.returncode, 0)
+        self.assertIn("ok", r.stdout)
+
+    def test_a_land_interrupted_during_a_criterion_run_ends_its_tree(self):  # T-6658 review: SIGINT / SIGTERM mid-run
+        proc = mock.Mock(pid=424242)  # the pid never reaches a kill: kill_tree is replaced
+        proc.communicate.side_effect = KeyboardInterrupt
+        with mock.patch.object(train.subprocess, "Popen", return_value=proc), \
+                mock.patch.object(train.c, "kill_tree") as kill:
+            with self.assertRaises(KeyboardInterrupt):
+                train._prove_run(["true"], self.repo, 30)
+        kill.assert_called_with(424242)
+
+    def test_a_criterion_run_gets_the_lands_env_scrubbed_as_a_check_does(self):  # T-6658 review: the adversary lens
+        argv = [sys.executable, "-c", "import os; print(sorted(k for k in os.environ if k.startswith('FM_STALL')))"]
+        with mock.patch.dict(os.environ, {"FM_STALL_TEST": "1"}):
+            r = train._prove_run(argv, self.repo, 30)
+        self.assertEqual(r.stdout.strip(), "[]", "a test's override leaks into the criterion's run")
+
+    def test_a_criterion_run_that_outlives_its_limit_is_killed_with_its_children(self):  # T-6658 review: the process group
+        pidfile = os.path.join(self.tmp, "child.pid")
+        # the grandchild starts its own session, as a criterion's shell does: the process group alone would miss it
+        argv = [sys.executable, "-c", "import subprocess, sys, time; "
+                f"c = subprocess.Popen(['sleep', '30'], start_new_session=True); "
+                f"open({pidfile!r}, 'w').write(str(c.pid)); time.sleep(30)"]
+        with self.assertRaises(subprocess.TimeoutExpired):
+            train._prove_run(argv, self.repo, 2)
+        pid = int(open(pidfile).read())
+        for _ in range(100):  # the killed group's child is reaped by init: a zombie for a moment, then gone
+            try:
+                with open(f"/proc/{pid}/stat") as f:
+                    if f.read().rsplit(")", 1)[1].split()[0] == "Z":
+                        break
+            except FileNotFoundError:
+                break
+            time.sleep(0.05)
+        else:
+            self.fail("the criterion's own child outlived its limit")
 
     def test_none_left_open_after_a_land_of_lanes_accepted_under_the_close_rule(self):  # T-9061
         ids = [self.lane(n, f"f{n}.txt", when=OLD, reviewed=False, bare=n == 3) for n in (1, 2, 3)]

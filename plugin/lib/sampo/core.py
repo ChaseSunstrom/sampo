@@ -6195,6 +6195,17 @@ class Brief:
             nxt.current = True
         self._write_steps(steps)
 
+    def adopt_proof(self, child, step, lines):
+        """T-3524: a child task's close ticks this task's step that names it: the child's passing run lines become the
+        step's evidence, each tagged with the child it came from, and track_step closes the step if they prove it."""
+        for line in lines:
+            body = re.sub(r"^-\s+(?:\((?:step|ac) \d+\) )?", "", line)
+            t = _TS_TAIL.search(body)
+            head, tail = (body[:t.start()].rstrip(), body[t.start():]) if t else (body.rstrip(), "")
+            self._append_line("Verification evidence", f"- (step {step}) {head} [child {child}] {tail}".rstrip())
+        if lines:
+            self.track_step(step)
+
     # --- debugging ledger (T-0207): what is suspected, how to tell, what the probe said; survives a compaction
     def hypotheses(self):
         """[(n, status, text)] from the Hypotheses section."""
