@@ -88,7 +88,7 @@ class Place(ForemanTestCase):
             self.assertLess(got["probability"], place.BAR)
 
     def test_a_file_in_an_open_tasks_scope_joins_it(self):
-        got = self.place("The cancel button misaligns in plugin/lib/sampo/dialog.py", "FIX")
+        got = self.place("The settings dialog cancel button misaligns in plugin/lib/sampo/dialog.py", "FIX")
         self.assertEqual((got["where"], got["target"]), ("join", "T-0003"))
         self.assertIn("plugin/lib/sampo/dialog.py", got["reason"])
 
@@ -96,11 +96,11 @@ class Place(ForemanTestCase):
         b = c.find_brief(self.p, "T-0003")
         b.meta["status"] = "deferred"
         c.save_brief(self.p, b)
-        got = self.place("The cancel button misaligns in plugin/lib/sampo/dialog.py", "FIX")
+        got = self.place("The settings dialog cancel button misaligns in plugin/lib/sampo/dialog.py", "FIX")
         self.assertEqual(got["where"], "new")
 
     def test_a_big_open_task_that_takes_the_capture_also_offers_child(self):
-        text = "The cancel button misaligns in plugin/lib/sampo/dialog.py"
+        text = "The settings dialog cancel button misaligns in plugin/lib/sampo/dialog.py"
         self.assertNotIn("child", place.candidates(self.p, text, "FIX"))  # T-0003 is S: a join, not a fold
         b = c.find_brief(self.p, "T-0003")
         b.meta["tier"] = "XL"

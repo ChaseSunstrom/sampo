@@ -59,7 +59,7 @@ def candidates(p, text, type_=None, scope=()):
             if b.status not in c.OPEN or b.status in triggers._ASLEEP:
                 continue
             ranks = [r for r in (triggers._scope_rank(x, b.meta.get("scope")) for x in paths) if r is not None]
-            if ranks:
+            if ranks and triggers.on_subject(text, b.title + " " + " ".join(a.text for a in b.acceptance())):  # T-7913
                 best.append((min(ranks), b.type != type_, b.status not in ("active", "verifying"),
                              b.status not in c.RUNNABLE, c.id_num(b.id), b))
         if best:

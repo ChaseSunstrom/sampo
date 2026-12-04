@@ -11994,7 +11994,9 @@ def _build_parser(only=None):
                    "task; not with --from-file")
     s.add_argument("--new", action="store_true", help="T-6065: file a task even where the capture would join an open lane "
                    "(a --parent, or a discovered/followup capture naming a task whose lane is open; a user's own capture "
-                   "that merely names a task is always a task: only --parent folds it)")
+                   "that merely names a task is always a task: only --parent folds it). It also files a discovered or "
+                   "followup capture as a task, never folded onto an open task or appended to its follow-ups, and never held "
+                   "by the trigger's daily allowance; it is also never refused as a near-duplicate (T-7913, T-9060)")
     s.add_argument("--anyway", action="store_true", help="keep a request whose title is close to an open task's of the same type: "
                                                          "without it sampo capture refuses it, exit 5, naming the task "
                                                          "(only sampo capture checks; sampo intake, sampo task new and fm "

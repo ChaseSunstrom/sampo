@@ -62,13 +62,58 @@ class Fold(ForemanTestCase):
     def test_an_item_naming_a_file_in_an_open_tasks_scope_is_appended_to_its_follow_ups(self):
         tid = self.new(RETRY, scope="plugin/net/retry.py")
         before = len(self.tasks())
-        out = self.fm("capture", "FIX: the backoff in plugin/net/retry.py never grows", "--source", "discovered").stdout
+        out = self.fm("capture", "FIX: the retry loop in plugin/net/retry.py never grows", "--source", "discovered").stdout
         self.assertIn(f"appended to {tid}", out)
         self.assertEqual(len(self.tasks()), before, "no new task")
         b = c.find_brief(self.p, tid)
         self.assertIn("never grows", b.section("Follow-ups captured"))
         self.assertIn("never grows", self.fm("task", "show", tid).stdout)  # readable afterwards
         self.assertEqual(triggers.fold_counts(self.p)["appended"], 1)
+
+    def test_an_unrelated_defect_naming_a_file_in_an_open_tasks_scope_files_as_its_own_task(self):  # T-7913
+        tid = self.new("Rework the retry loop", scope="plugin/net/retry.py")
+        before = len(self.tasks())
+        out = self.fm("capture", "FIX: the logger in plugin/net/retry.py drops its level", "--source", "discovered").stdout
+        self.assertNotIn(f"appended to {tid}", out, "a shared file name alone is no subject")
+        self.assertEqual(len(self.tasks()), before + 1, "a task of its own")
+        self.assertEqual(c.find_brief(self.p, tid).section("Follow-ups captured").strip(), "", "nothing waits on the host")
+
+    def test_new_files_a_task_for_an_item_about_the_open_task_it_would_fold_into(self):  # T-7913
+        tid = self.new("Rework the retry loop", scope="plugin/net/retry.py")
+        before = len(self.tasks())
+        out = self.fm("capture", "FIX: the retry loop in plugin/net/retry.py never grows its backoff", "--source", "discovered",
+                      "--new").stdout
+        self.assertNotIn(f"appended to {tid}", out, "--new always files a task")
+        self.assertEqual(len(self.tasks()), before + 1)
+        self.assertEqual(c.find_brief(self.p, tid).section("Follow-ups captured").strip(), "")
+
+    def test_a_generic_word_alone_is_no_subject_so_the_item_files_as_its_own_task(self):  # T-7913
+        tid = self.new("Handle the error in the retry loop", scope="plugin/net/retry.py")
+        out = self.fm("capture", "FIX: the error in plugin/net/retry.py drops its level", "--source", "discovered").stdout
+        self.assertNotIn(f"appended to {tid}", out, "'error' is in every defect report")
+        self.assertEqual(c.find_brief(self.p, tid).section("Follow-ups captured").strip(), "")
+
+    def test_a_shared_number_or_fm_word_is_no_subject_so_the_item_files_as_its_own_task(self):  # T-7913
+        tid = self.new("Handle the 7913 fm retry loop", scope="plugin/net/retry.py")
+        out = self.fm("capture", "FIX: the 7913 fm wrapper in plugin/net/retry.py drops its level", "--source",
+                      "discovered").stdout
+        self.assertNotIn(f"appended to {tid}", out, "a number and the fm prefix are in every brief")
+        self.assertEqual(c.find_brief(self.p, tid).section("Follow-ups captured").strip(), "")
+
+    def test_a_shared_sampo_word_is_no_subject_either(self):  # T-7913: the command has two names, both are in every brief
+        tid = self.new("Handle the sampo retry loop", scope="plugin/net/retry.py")
+        out = self.fm("capture", "FIX: the sampo wrapper in plugin/net/retry.py drops its level", "--source",
+                      "discovered").stdout
+        self.assertNotIn(f"appended to {tid}", out, "'sampo' is in every brief, as 'fm' is")
+        self.assertEqual(c.find_brief(self.p, tid).section("Follow-ups captured").strip(), "")
+        self.assertEqual(triggers._subject("the sampo and fm check, T-7913 and 7913"), {"check"})
+
+    def test_new_files_a_task_even_for_a_near_duplicate_of_an_open_task(self):  # T-7913 with T-9060: --new never refuses or folds
+        self.new("Rework the retry loop", scope="plugin/net/retry.py")
+        before = len(self.tasks())
+        self.assertEqual(self.fm("capture", "FIX: Rework the retry loop", "--source", "discovered", "--new",
+                                 check=False).returncode, 0)
+        self.assertEqual(len(self.tasks()), before + 1)
 
     def lane_host(self, **meta):
         tid = self.new(RETRY, scope="plugin/net/retry.py")
@@ -79,24 +124,24 @@ class Fold(ForemanTestCase):
 
     def test_a_host_whose_lane_has_merged_gets_no_follow_up_the_item_files_as_its_own_task(self):  # T-5363, lane
         tid = self.lane_host(lane=os.path.join(self.tmp, "wt-merged"), lane_stop=f"merged {c.now()}")
-        out = self.fm("capture", "FIX: the backoff in plugin/net/retry.py never grows", "--source", "discovered").stdout
+        out = self.fm("capture", "FIX: the retry loop in plugin/net/retry.py never grows", "--source", "discovered").stdout
         self.assertNotIn(f"appended to {tid}", out)
         self.assertEqual(c.find_brief(self.p, tid).section("Follow-ups captured").strip(), "")
-        self.assertEqual(triggers.fold(self.p, "plugin/net/retry.py loses the first request", "FIX", "discovered"), (None, None))
+        self.assertEqual(triggers.fold(self.p, "the retry loop in plugin/net/retry.py loses the first request", "FIX", "discovered"), (None, None))
 
     def test_a_host_a_builder_holds_in_a_lane_gets_no_follow_up_the_item_files_as_its_own_task(self):  # T-5363, lane
         tid = self.lane_host(lane=os.path.join(self.tmp, "wt-live"), status="active")
-        self.assertEqual(triggers.fold(self.p, "plugin/net/retry.py never grows its backoff", "FIX", "discovered"), (None, None))
-        self.assertEqual(triggers.fold(self.p, "plugin/net/retry.py never grows its backoff", "FIX", "discovered",
+        self.assertEqual(triggers.fold(self.p, "the retry loop in plugin/net/retry.py never grows its backoff", "FIX", "discovered"), (None, None))
+        self.assertEqual(triggers.fold(self.p, "the retry loop in plugin/net/retry.py never grows its backoff", "FIX", "discovered",
                                        under=tid), (None, None), "not even the task named as the one in hand")
         self.assertEqual(c.find_brief(self.p, tid).section("Follow-ups captured").strip(), "")
         other = self.new("Sweep the net package", scope="plugin/net/*")  # a lane-less host in scope still takes it
-        self.assertEqual(triggers.fold(self.p, "plugin/net/retry.py never grows its backoff", "FIX", "discovered"),
-                         ("appended", other))
+        self.assertEqual(triggers.fold(self.p, "the net package's retry loop in plugin/net/retry.py never grows its backoff",
+                                       "FIX", "discovered"), ("appended", other))
 
     def test_a_host_with_no_lane_still_gets_the_follow_up(self):  # T-5363
         tid = self.lane_host()
-        self.assertEqual(triggers.fold(self.p, "plugin/net/retry.py never grows its backoff", "FIX", "discovered"),
+        self.assertEqual(triggers.fold(self.p, "the retry loop in plugin/net/retry.py never grows its backoff", "FIX", "discovered"),
                          ("appended", tid))
 
     def test_a_near_repeat_of_an_open_task_is_folded_and_the_open_tasks_log_says_so(self):
@@ -364,7 +409,7 @@ class Fold(ForemanTestCase):
         new = [b for b in self.tasks() if b.id != tid]
         self.assertTrue(any("never grows" in b.title or "swallows" in b.title for b in new))
         self.assertEqual(triggers.follow_gaps(self.p, c.find_brief(self.p, tid)), [])
-        self.fm("capture", "FIX: plugin/net/retry.py never closes its socket", "--source", "discovered")
+        self.fm("capture", "FIX: the retry loop in plugin/net/retry.py never closes its socket", "--source", "discovered")
         keys = re.findall(r"\[ \].*\(f-([0-9a-f]{8})", self.fm("task", "follow", tid).stdout)
         r = self.fm("task", "follow", tid, "--done", check=False)  # never every open one at once
         self.assertNotEqual(r.returncode, 0)
@@ -464,14 +509,14 @@ class Fold(ForemanTestCase):
         directory = self.new("Rework the net package", scope="plugin/net/*")
         a = self.new(RETRY, scope="plugin/net/retry.py")
         b = self.new("Rework the retry timeouts", scope="plugin/net/retry.py")
-        self.assertEqual(triggers.fold(self.p, "plugin/net/retry.py never grows its backoff", "FIX", "discovered"),
+        self.assertEqual(triggers.fold(self.p, "the retry loop in plugin/net/retry.py never grows its backoff", "FIX", "discovered"),
                          ("appended", a), f"the exact file over {wide} and {directory}; the oldest of equals")
         brief = c.find_brief(self.p, b)
         brief.meta["status"] = "active"
         c.save_brief(self.p, brief, touch=False)
-        self.assertEqual(triggers.fold(self.p, "plugin/net/retry.py loses the first request", "FIX", "discovered"),
+        self.assertEqual(triggers.fold(self.p, "the retry loop in plugin/net/retry.py loses the first request", "FIX", "discovered"),
                          ("appended", b), "of equally narrow ones the active task")
-        self.assertEqual(triggers.fold(self.p, "plugin/net/other.py loses the first request", "FIX", "discovered"),
+        self.assertEqual(triggers.fold(self.p, "the net package in plugin/net/other.py loses the first request", "FIX", "discovered"),
                          ("appended", directory), "the directory over the catch-all")
 
     def test_the_state_line_and_triggers_show_everything_held_not_just_today(self):

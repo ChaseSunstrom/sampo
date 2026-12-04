@@ -414,6 +414,29 @@ def _in_scope(path, scope):
     return _scope_rank(path, scope) is not None
 
 
+# T-7913: words every defect report has ("the error in the code fails"): they name no subject, so they never link two items
+_GENERIC = ("error", "bug", "fail", "failure", "code", "file", "test", "output", "exit", "fix", "add", "make", "change",
+            "update", "run", "use", "work", "issue", "problem", "wrong", "broken", "missing")
+
+
+def _subject(text):
+    """The subject words of a text: its stems, less the generic ones, with the file names it names set aside (a shared
+    file name is no subject), and less numbers and words starting with either command name, fm or sampo (every brief
+    shares them and issue numbers)."""
+    from sampo import recall
+    rest = str(text or "")
+    for path in named_paths(text):
+        rest = rest.replace(path, " ")
+    words = recall._title_tokens(rest)[0] - {recall._stem(w) for w in _GENERIC}
+    return {w for w in words if not (w.isdigit() or w.startswith(("fm", "sampo")))}
+
+
+def on_subject(text, task_text):
+    """Whether an item is about a task: its subject words share one with the task's title or criteria (task_text), so an
+    unrelated defect in the same file never folds into it (T-7913)."""
+    return bool(_subject(text) & _subject(task_text))
+
+
 def _local_now():
     return datetime.datetime.now().astimezone()
 
@@ -583,11 +606,12 @@ def _place(p, text, type_, source, scope=(), under=None, note=None):
         return None, None
     # T-6991: a scope match alone is not enough: the task's title must share a word with the item (a topic match)
     q, _ = recall._title_tokens(cli._title(text))
-    cands = []
+    cands, task_subject = [], _subject(text)
     for b in c.load_briefs(p):
         if b.status in c.OPEN and b.status not in _ASLEEP and not _in_lane(b) and q & recall._title_tokens(b.title)[0]:
             ranks = [r for r in (_scope_rank(x, b.meta.get("scope")) for x in paths) if r is not None]
-            if ranks:
+            # T-7913: a shared file name alone is no subject: the item must share a word with the task's title or criteria
+            if ranks and task_subject & _subject(b.title + " " + " ".join(a.text for a in b.acceptance())):
                 cands.append((b, min(ranks)))
     if not cands:
         return None, None
@@ -793,7 +817,8 @@ def replay(p, days):
         recs[b.id] = {"id": b.id, "created": str(b.meta.get("created") or ""), "status": b.status, "type": b.type,
                       "close": str(b.meta.get("updated") or "") if b.status in c.CLOSED else None,
                       "q": q, "names": names, "scope": b.meta.get("scope") or [], "tier": b.tier,
-                      "text": f"{b.title} {raw}", "source": b.meta.get("source"), "priority": b.meta.get("priority")}
+                      "text": f"{b.title} {raw}", "source": b.meta.get("source"), "priority": b.meta.get("priority"),
+                      "task": b.title + " " + " ".join(a.text for a in b.acceptance())}
     for x in evs:  # what went through the fold: its mark, or, before the mark existed, no sign of a creator of its own
         r = recs.get(x[1])
         if r is not None and exempt(r["type"], x[2], r["priority"]):
@@ -816,7 +841,8 @@ def replay(p, days):
                 r["q"], r["names"], r["scope"], x["q"], x["names"], x["scope"]) is not None for x in live):
             return "folded"
         paths = named_paths(r["text"])
-        if paths and any(sum(_in_scope(y, x["scope"]) for y in paths) >= 2 for x in live):  # T-9060: beyond one shared file
+        if paths and any(sum(_in_scope(y, x["scope"]) for y in paths) >= 2 and on_subject(r["text"], x["task"])
+                         for x in live):  # T-9060: beyond one shared file; T-7913: and a shared subject word
             return "appended"
         return None
 
