@@ -417,7 +417,8 @@ class RepoShape(AcceptCase):
         self.assertIn(f"--evidence", argv)
         self.assertEqual(c.repo_shape_classes(), ("test_docs.PluginFiles", "test_left_out.LeftOut",
                                                   "test_rename_aliases.RenameAliases", "test_run.EnvClassified",
-                                                  "test_run.ClosureReuse"))  # T-10628: the sweep is the fifth
+                                                  *c.REPO_SWEEP))  # T-10628: the sweeps follow (2026-12-04: three of them)
+        self.assertEqual(c.REPO_SWEEP[0], "test_run.ClosureReuse")
 
     def test_hold_adds_the_classes_to_an_affected_run_that_links_no_test(self):  # repo_shape
         os.makedirs(os.path.join(self.repo, "plugin", "tests"), exist_ok=True)
