@@ -1,0 +1,17 @@
+{
+  "name": "rg-matches",
+  "kind": "wrap",
+  "kinds": ["exam:bug"],
+  "read": true,
+  "deterministic": true,
+  "parser": "rg-matches",
+  "argv": ["rg", "--no-heading", "--with-filename", "--line-number", "--color", "never", "--regexp", "$pattern", "--", "$path"],
+  "purpose": "Search one file for a regular expression and return each match as file, line and text, so you read only the lines that matter instead of a whole rg log.",
+  "examples": ["where is def total in app.py", "which lines of config.py mention TIMEOUT", "find every TODO in notes.md",
+               "list the matches of this pattern in the file", "grep one file for a name with its line numbers"],
+  "inputs": {"type": "object", "required": ["pattern", "path"], "properties": {
+    "pattern": {"type": "string", "maxLength": 200, "description": "a regular expression, in ripgrep's syntax"},
+    "path": {"type": "string", "format": "path", "description": "the file to search, relative to the worktree"}
+  }},
+  "files": ["$path"]
+}

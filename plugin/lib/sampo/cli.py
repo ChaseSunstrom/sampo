@@ -11633,6 +11633,8 @@ def _build_parser(only=None):
             "REPL across the repo's tracked text files: a diff first, --apply writes it (T-1554)")
     s.add_argument("words", nargs="*", metavar="rename OLD NEW|sub PATTERN REPL [PATH…]")
     s.add_argument("--apply", action="store_true", help="write the rewrite (without it, only the preview)")
+    s.add_argument("--check", metavar="CMD", help="rename --apply: the command the write must pass (no shell); a red "
+                   "one restores every file (default: the project's affected tests for the changed files) (T-5625)")
     s = add("marks", lazy("sampo.marks", "cmd_marks"), tier=("Every task", 165), help="a project's marks: icons on one 24 "
             "grid with one stroke, empty states built from them, a wordmark, the font shelf (T-1555)")
     s.add_argument("words", nargs="*", metavar="icons|empty|wordmark NAME|fonts")
@@ -12432,15 +12434,18 @@ def _build_parser(only=None):
                  "when their checker passes (list, show, help NAME (its call line from the schema), call NAME "
                  "key=value..., test [NAME], rank \"<task>\", "
                  "suggest [N]: the cards whose files match this worktree, best first, at most 10 lines (T-5610), "
+                 "why-not \"<task>\" NAME: the card's score against the floor and its shared and missing words, "
+                 "at most 6 lines (T-5618), "
                  "reach [--json]: how often the ranker finds each card from its own examples held out, "
                  "bench [RUN]: fm code on one local model with cards off and on over an exam run's scenarios, "
                  "paired, with a sign test; no RUN sums --out; author \"<request>\": a writer, local models first, "
                  "drafts a card, admitted only when its own tests pass confined; admit DIR...: card folders "
                  "another agent wrote join the store through the same confined gate (--writer names who wrote "
-                 "them); grow: author the pending card requests in a batch under --max-calls)")
-    s.add_argument("action", nargs="?", choices=["list", "show", "help", "call", "test", "rank", "suggest", "reach", "bench", "author", "admit", "grow", "funnel", "stats", "value"])
+                 "them); export NAME --out DIR: a card and a manifest of its digest and per-file sha256; import DIR: an export, "
+                 "each file checked against the manifest, then through the same gate; grow: author the pending card requests in a batch under --max-calls)")
+    s.add_argument("action", nargs="?", choices=["list", "show", "help", "call", "test", "rank", "why-not", "suggest", "reach", "bench", "author", "admit", "export", "import", "grow", "funnel", "stats", "value"])
     s.add_argument("name", nargs="?", help="suggest: how many cards, at most 10 (default 10)")
-    s.add_argument("rest", nargs="*", help="call: key=value inputs; rank: the task's words")
+    s.add_argument("rest", nargs="*", help="call: key=value inputs; rank: the task's words; why-not: the card name")
     s.add_argument("--inputs", metavar="JSON", help="call: the inputs as one JSON object")
     s.add_argument("--root", help="call: the worktree the card works in (default: this checkout)")
     s.add_argument("--no-cache", action="store_true", help="call: run even when a verified result is cached")
@@ -12458,6 +12463,9 @@ def _build_parser(only=None):
                         "wrote the folders, for the ledger row (default: agent)")
     s.add_argument("--batch", type=int, default=10, help="grow: the requests one run takes")
     s.add_argument("--max-calls", type=int, help="grow: the writer calls one run may make")
+    s.add_argument("--drain", action="store_true",
+                   help="grow: keep authoring the next batch until none is pending or a budget/error stops the run "
+                        "(a rerun resumes from the answered requests)")
     s.add_argument("--retry", action="store_true", help="grow: ask again for requests an earlier run rejected")
     s.add_argument("--no-mine", action="store_true", help="grow: don't mine new requests from Sampo's records first")
     s.add_argument("--ideas", type=int, help="grow: top a short queue up with at most N proposals from a local "

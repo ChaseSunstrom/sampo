@@ -1,0 +1,13 @@
+[
+  {"name": "facts: each result of the filter as a value",
+   "files": {"items.json": "{\"items\": [{\"name\": \"a\"}, {\"name\": \"b\"}]}"},
+   "inputs": {"query": ".items[].name", "path": "items.json"}, "expect": "facts",
+   "facts_has": ["\"count\": 2", "\"values\": [\"a\", \"b\"]"]},
+  {"name": "known-bad input: a misspelt path names the file it meant",
+   "files": {"items.json": "{\"items\": []}"},
+   "inputs": {"query": ".items", "path": "item.json"}, "expect": "bad_input", "error_has": ["did you mean 'items.json'"]},
+  {"name": "environment: this machine has no jq, so the card says so and the call is not the card's fault",
+   "files": {"items.json": "{\"items\": []}"},
+   "inputs": {"query": ".items", "path": "items.json"}, "tool_path": "/nonexistent", "expect": "environment",
+   "error_has": ["missing jq"]}
+]

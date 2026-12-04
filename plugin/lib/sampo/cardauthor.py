@@ -492,7 +492,7 @@ def _folder_files(d):
     except OSError as e:
         raise ValueError(f"no such folder: {d} ({e.strerror or e})")
     if len(names) > MAX_ENTRIES:
-        raise ValueError(f"{len(names)} entries: not a card folder (at most {MAX_FILES} files)")
+        raise ValueError(f"{len(names)} entries: not a card folder (at most {MAX_ENTRIES} entries)")
     out = {}
     for n in names:
         if n == "__pycache__":
@@ -556,6 +556,105 @@ def admit(folders, writer=None, root=None):
                  "card": got, "reason": "", "tries": 1, "writers": [writer], "source": "admit"})
         res.update(verdict="admitted", card=got)
     return out
+
+
+MANIFEST = "manifest.json"  # T-5644: an export's index, beside the card folder it names
+
+
+def export(name, out, root=None):
+    """T-5644: a card copied to out/NAME/ with out/manifest.json: the folder's digest (callcards._digest) and each
+    file's sha256, so an import on another machine names the file that changed. The card is the one call() would run.
+    Returns {name, dir, digest, files}; ValueError says what is wrong."""
+    if not isinstance(name, str) or not cc.NAME.fullmatch(name):
+        raise ValueError(f"name {name!r}: lowercase words joined by '-'")
+    found, _ = cc.cards(root)
+    if name not in found:
+        raise ValueError(f"no card named {name!r}")
+    src = found[name]["dir"]
+    _folder_files(src)  # a folder that is not a card folder is refused here, not copied
+    dst = os.path.join(out, name)
+    os.makedirs(dst, exist_ok=True)
+    sums = {}
+    for fn in sorted(os.listdir(src)):
+        if fn == "__pycache__":
+            continue
+        with open(os.path.join(src, fn), "rb") as f:
+            raw = f.read()
+        with open(os.path.join(dst, fn), "wb") as f:
+            f.write(raw)
+        sums[fn] = hashlib.sha256(raw).hexdigest()
+    digest = cc._digest(dst).hexdigest()
+    with open(os.path.join(out, MANIFEST), "w", encoding="utf-8") as f:
+        json.dump({"name": name, "digest": digest, "files": sums}, f, indent=1, sort_keys=True)
+    return {"name": name, "dir": dst, "digest": digest, "files": len(sums)}
+
+
+def import_card(folder, root=None, writer="import"):
+    """T-5644: a card export wrote (folder/manifest.json and folder/NAME/) joins the store. Every file must match the
+    manifest's sha256 (a changed file is named), then the gate admit() uses runs the card's own tests jailed, and the
+    store's copy must reproduce the manifest digest. Returns {dir, verdict admitted|unchanged|rejected, card, reason,
+    digest}."""
+    res = {"dir": folder, "verdict": "rejected", "card": None, "reason": "", "digest": None}
+    try:
+        with open(os.path.join(folder, MANIFEST), encoding="utf-8") as f:
+            man = json.load(f)
+    except (OSError, ValueError, RecursionError) as e:  # nested too deep for json: a RecursionError
+        res["reason"] = f"manifest: {c.fit(str(e), 200)}"
+        return res
+    name = man.get("name") if isinstance(man, dict) else None
+    sums = man.get("files") if isinstance(man, dict) else None
+    digest = man.get("digest") if isinstance(man, dict) else None
+    if not isinstance(name, str) or not cc.NAME.fullmatch(name) or not isinstance(sums, dict) \
+            or not isinstance(digest, str) or not all(isinstance(v, str) for v in sums.values()):
+        res["reason"] = "manifest: a name, a digest and a sha256 per file are needed"
+        return res
+    card_dir = os.path.join(folder, name)
+    try:
+        _folder_files(card_dir)  # plain files only, and a text card
+    except ValueError as e:
+        res["reason"] = str(e)
+        return res
+    have, blobs = {}, {}
+    for fn in sorted(os.listdir(card_dir)):
+        if fn == "__pycache__":
+            continue
+        with open(os.path.join(card_dir, fn), "rb") as f:
+            blobs[fn] = f.read()
+        have[fn] = hashlib.sha256(blobs[fn]).hexdigest()
+    changed = sorted(fn for fn in set(have) | set(sums) if have.get(fn) != sums.get(fn))
+    if changed:
+        res["reason"] = f"digest: {c.joinmore(changed, 5)} changed since the export (sha256 differs from the manifest)"
+        return res
+    # T-6814 review: adversary MEDIUM: the gate tests and copies the bytes just hashed, from a private copy, never the
+    # folder again (another writer could swap a file between the hash and the read)
+    snap = tempfile.mkdtemp(prefix="card-import-")
+    try:
+        snap_card = os.path.join(snap, name)
+        os.mkdir(snap_card)
+        for fn, blob in blobs.items():
+            with open(os.path.join(snap_card, fn), "wb") as f:
+                f.write(blob)
+        if cc._digest(snap_card).hexdigest() != digest:
+            res["reason"] = "digest: the folder does not reproduce the manifest digest"
+            return res
+        got = admit([snap_card], writer=writer, root=root)[0]
+    finally:
+        shutil.rmtree(snap, ignore_errors=True)
+    if got["verdict"] not in ("admitted", "unchanged"):
+        res["reason"] = got["reason"]  # the failing test case, named by the gate
+        return res
+    if cc._digest(os.path.join(store(), name)).hexdigest() != digest:
+        shutil.rmtree(os.path.join(store(), name), ignore_errors=True)  # name is a card name: its copy, never more
+        res["reason"] = "store: the stored copy does not reproduce the manifest digest (removed)"
+        return res
+    res.update(verdict=got["verdict"], card=name, digest=digest)
+    return res
+
+
+def import_line(r):
+    if r["verdict"] == "rejected":
+        return f"rejected: {r['dir']}: {r['reason']}"
+    return f"{r['verdict']}: {r['card']} digest {r['digest'][:12]}"
 
 
 def admit_line(r):
@@ -670,16 +769,20 @@ def _workers(p, workers, ask, model=None):
 
 
 def grow(p, batch=10, max_calls=None, writer=None, ask=None, root=None, retry=False, log=None, mine=True, ideas=None,
-         workers=None, model=None):
+         workers=None, model=None, drain=False):
     """Mine new requests from Sampo's records (cardmine, T-4920; mine=False skips it), top a short queue up with a local
     writer's proposals (ideas: how many; None fills the batch, 0 never), then author the pending ones, most repeated
     first, `batch` at most and `workers` at once (default: the local model's slots), until max_calls writer calls are
-    spent or the budget says no: {mined, proposed, admitted: [names], rejected, reasons, calls, stopped, remaining}."""
+    spent or the budget says no: {mined, proposed, admitted: [names], rejected, reasons, calls, stopped, remaining}.
+    drain: keep taking the next `batch` of pending requests until none is left or a stop says why (one line per batch
+    to log); a batch that gets no verdict stops the run as "stalled" rather than asking the same requests again."""
     from sampo import budget
     if not isinstance(batch, int) or batch < 1:
         raise ValueError("--batch takes 1 or more")
     if max_calls is not None and max_calls < 1:
         raise ValueError("--max-calls takes 1 or more")
+    if drain and retry and max_calls is None:  # review (operator lens): a rejected request is pending again every batch
+        raise ValueError("--drain with --retry needs --max-calls: a rejected request would be asked again forever")
     r = {"mined": 0, "proposed": 0, "dropped": {}, "dropped_samples": [], "admitted": [], "rejected": 0, "errors": 0, "reasons": collections.Counter(),
          "calls": 0, "stopped": "", "error": ""}
     in_row = 0  # requests in a row no writer answered
@@ -713,50 +816,62 @@ def grow(p, batch=10, max_calls=None, writer=None, ask=None, root=None, retry=Fa
             break
     if want > 0 and not asks:  # --max-calls 1: no idea was asked, and the grow line says why
         r["error"] = "; ".join(x for x in (r["error"], "no ideas asked: --max-calls 1 leaves its one call to the drafts") if x)
-    todo = collections.deque(pending(root, retry)[:batch])
     n, tries = _workers(p, workers, ask, model), len(_writers(writer))
-    reserved, running = 0, {}  # writer calls the running drafts may still make, so max_calls holds at any width
-    with concurrent.futures.ThreadPoolExecutor(max_workers=n) as ex:
-        while todo or running:
-            while todo and len(running) < n and not r["stopped"]:
-                left = None if max_calls is None else max_calls - r["calls"] - reserved
-                if left is not None and left <= 0:
+    reserved, passes = 0, 0  # reserved: writer calls the running drafts may still make, so max_calls holds at any width
+    while True:  # drain: the next batch of what is still pending, once the last one is answered (a rerun resumes)
+        todo = collections.deque(pending(root, retry)[:batch])
+        if not todo:
+            break
+        passes, size, answered, running = passes + 1, len(todo), 0, {}
+        with concurrent.futures.ThreadPoolExecutor(max_workers=n) as ex:
+            while todo or running:
+                while todo and len(running) < n and not r["stopped"]:
+                    left = None if max_calls is None else max_calls - r["calls"] - reserved
+                    if left is not None and left <= 0:
+                        break
+                    q = todo.popleft()
+                    hold = tries if left is None else min(tries, left)
+                    reserved += hold
+                    running[ex.submit(author, p, q, writer, ask, root, left, model)] = (q, hold)
+                if not running:
                     break
-                q = todo.popleft()
-                hold = tries if left is None else min(tries, left)
-                reserved += hold
-                running[ex.submit(author, p, q, writer, ask, root, left, model)] = (q, hold)
-            if not running:
-                break
-            done, _ = concurrent.futures.wait(running, return_when=concurrent.futures.FIRST_COMPLETED)
-            for f in done:
-                q, hold = running.pop(f)
-                reserved -= hold
-                try:
-                    out = f.result()
-                except budget.BudgetError as e:
-                    r["stopped"], r["error"] = "budget", c.fit(str(e), 300)
-                    continue
-                except Exception as e:  # review: one draft's crash is that request's error, never the run's end
-                    out = {"verdict": "error", "card": None, "tries": hold,
-                           "reason": c.fit(f"{type(e).__name__}: {' '.join(str(e).split())}", 300)}
-                r["calls"] += out["tries"]
-                if out["verdict"] == "error":  # no verdict: the request stays pending for the next run
-                    r["errors"] += 1
-                    in_row += 1
-                    if in_row >= ERRORS_IN_ROW and not r["stopped"]:
-                        r["stopped"], r["error"] = "errors", c.fit(f"{in_row} requests in a row unanswered: "
-                                                                     f"{out['reason']}", 300)
-                elif out["verdict"] == "admitted":
-                    in_row = 0
-                    r["admitted"].append(out["card"])
-                else:
-                    in_row = 0
-                    r["rejected"] += 1
-                    r["reasons"][out["reason"].split(":")[0]] += 1
-                if log:
-                    log(f"{out['verdict']}: {out['card'] or c.fit(q['text'], 80)} ({out['tries']} tries"
-                        + (f"; {c.fit(out['reason'], 160)})" if out["reason"] else ")"))
+                done, _ = concurrent.futures.wait(running, return_when=concurrent.futures.FIRST_COMPLETED)
+                for f in done:
+                    q, hold = running.pop(f)
+                    reserved -= hold
+                    try:
+                        out = f.result()
+                    except budget.BudgetError as e:
+                        r["stopped"], r["error"] = "budget", c.fit(str(e), 300)
+                        continue
+                    except Exception as e:  # review: one draft's crash is that request's error, never the run's end
+                        out = {"verdict": "error", "card": None, "tries": hold,
+                               "reason": c.fit(f"{type(e).__name__}: {' '.join(str(e).split())}", 300)}
+                    r["calls"] += out["tries"]
+                    if out["verdict"] == "error":  # no verdict: the request stays pending for the next run
+                        r["errors"] += 1
+                        in_row += 1
+                        if in_row >= ERRORS_IN_ROW and not r["stopped"]:
+                            r["stopped"], r["error"] = "errors", c.fit(f"{in_row} requests in a row unanswered: "
+                                                                         f"{out['reason']}", 300)
+                    elif out["verdict"] == "admitted":
+                        in_row = 0
+                        r["admitted"].append(out["card"])
+                    else:
+                        in_row = 0
+                        r["rejected"] += 1
+                        r["reasons"][out["reason"].split(":")[0]] += 1
+                    answered += out["verdict"] != "error"
+                    if log:
+                        log(f"{out['verdict']}: {out['card'] or c.fit(q['text'], 80)} ({out['tries']} tries"
+                            + (f"; {c.fit(out['reason'], 160)})" if out["reason"] else ")"))
+        if drain and log:
+            log(f"batch {passes}: {size} request(s), {answered} answered, {r['calls']} writer call(s) so far")
+        if not drain or r["stopped"] or (max_calls is not None and r["calls"] >= max_calls):
+            break
+        if not answered:  # a whole batch with no verdict would ask the same requests forever: stop, say why
+            r["stopped"], r["error"] = "stalled", c.fit(f"batch {passes} got no verdict from any writer", 300)
+            break
     if not r["stopped"]:
         r["stopped"] = "max_calls" if todo or (max_calls is not None and r["calls"] >= max_calls) else "done"
     r["remaining"] = len(pending(root, retry))

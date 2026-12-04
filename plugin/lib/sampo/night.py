@@ -30,10 +30,10 @@ LAND_POLL_S = 30  # T-4278: how often the wait looks at the land's lock
 HEAVY = ("evolve", "bench", "exam", "sentinel", "card")  # T-4278: a replayed session, exam arms or a bisect's test suites: by a
 # job's first word; such a job never starts while a land runs
 _LEASE = None  # T-0921: the open lock file of a running night
-NAMES = ("scout", "dream", "spar", "cold files", "guard cases", "steer checks", "compost", "consolidate", "sentinel", "moons grow", "moons funnel", "cards grow", "model bench", "card bench", "long exam", "next request", "smoke", "pre-plan", "model lesion", "second session", "landscape", "research debt", "court", "evolve candidate", "no-lead drill", "queue", "draft", "kalevala rounds", "fits", "headroom", "census")
+NAMES = ("scout", "dream", "spar", "cold files", "guard cases", "steer checks", "compost", "consolidate", "sentinel", "moons grow", "moons funnel", "cards grow", "card author", "model bench", "card bench", "long exam", "next request", "smoke", "pre-plan", "model lesion", "second session", "landscape", "research debt", "court", "evolve candidate", "no-lead drill", "queue", "draft", "kalevala rounds", "fits", "headroom", "census")
 
 
-GENERATORS = ("moons grow", "moons funnel", "cards grow", "headroom", "census")  # T-3296: the bulk CPU users; they take the project lock only briefly per row; T-3328: headroom's git log and local-model calls, at idle too; T-5239: census parses every module (~10 s of CPU)
+GENERATORS = ("moons grow", "moons funnel", "cards grow", "card author", "headroom", "census")  # T-3296: the bulk CPU users; they take the project lock only briefly per row; T-3328: headroom's git log and local-model calls, at idle too; T-5239: census parses every module (~10 s of CPU)
 
 
 def priority(name):
@@ -135,6 +135,10 @@ def jobs(p, warn=None):
     if not meta.get("sensitive") and moonscale._local(False) and smallcards.kept_count() < smallcards.KEEP:  # T-3105: free: cards
         out.append(("cards grow", ["playbooks", "small", "grow", "--grid", "all", "--keep", str(smallcards.KEEP),
                                    "--local-only"], 0.0))  # kept across the grids, a local writer only, up to 30,000
+    from sampo import cardauthor
+    if not meta.get("sensitive") and moonscale._local(False) and cardauthor.pending():  # T-5651: the miners' open requests
+        out.append(("card author", ["card", "grow", "--writer", "local", "--drain", "--batch", "10", "--max-calls", "40"],
+                    0.0))  # a local writer only (nothing paid); --drain works the batches until a budget or no request is left
     from sampo import louhi, models
     if not meta.get("sensitive") and moonscale._local(False) and louhi.bench_due(p):  # T-3093: free: once a Rune generation
         out.append(("model bench", ["exam", "models", "run", "--night"], 0.0))  # T-3487: its own exam lock; T-2886: it takes the grow's lock too, so a busy grow skips it

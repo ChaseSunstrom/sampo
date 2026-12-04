@@ -2857,6 +2857,267 @@ class Value(Base):
         self.assertEqual(out["cards"], [], "no recorded session holds a card call in this fresh home")
 
 
+class WhyNot(Base):
+    """T-5618: `sampo card why-not "<task>" NAME` explains in at most 6 lines why a card did or did not rank: its score
+    against the floor, the words it shares with the task and the words it lacks, each with its idf weight. A look only."""
+
+    def test_why_not_names_the_score_floor_shared_and_missing_words(self):
+        self.card("shout")
+        out = self.fm("card", "why-not", "uppercase the text file", "shout").stdout.splitlines()
+        self.assertLessEqual(len(out), 6, "at most 6 lines")
+        self.assertIn(f"floor {callcards.LEXICAL_FLOOR:.2f}", out[0])
+        self.assertTrue(any(line.startswith("shared:") and "text" in line for line in out), out)
+        self.assertTrue(any(line.startswith("missing:") and "uppercase" not in line for line in out), out)
+
+    def test_why_not_says_fits_for_a_card_over_the_floor(self):
+        self.card("shout")
+        r = callcards.why_not("shout the readme", "shout")
+        self.assertTrue(r["fits"])
+        out = self.fm("card", "why-not", "shout the readme", "shout").stdout
+        self.assertIn("fits", out.splitlines()[0])
+
+    def test_why_not_json_gives_the_words_with_their_idf(self):
+        self.card("shout")
+        out = json.loads(self.fm("card", "why-not", "who calls parse", "shout", "--json").stdout)
+        self.assertEqual(out["card"], "shout")
+        self.assertFalse(out["fits"])
+        self.assertEqual(out["shared"], [], "no word of the task is in the card")
+        self.assertTrue(all(isinstance(w["idf"], float) for w in out["shared"] + out["missing"]))
+        self.assertLessEqual(len(out["missing"]), 4)
+
+    def test_why_not_an_unknown_card_names_the_nearest(self):
+        self.card("shout")
+        r = self.fm("card", "why-not", "shout the readme", "shot", check=False)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("shout", r.stderr + r.stdout)
+
+    def test_why_not_offer_not_called_keeps_its_skip_reason(self):  # T-5618
+        self.card("shout")
+        callcards.record_offers(["shout"], "session", skip="the readme was already open")
+        rows = [json.loads(x) for x in open(callcards.offers_path()).read().splitlines() if x.strip()]
+        self.assertEqual(rows[-1]["skip"], "the readme was already open")
+        callcards.record_offers(["shout"], "session")
+        last = [json.loads(x) for x in open(callcards.offers_path()).read().splitlines() if x.strip()][-1]
+        self.assertNotIn("skip", last, "an offer with no reason keeps the old row shape")
+
+    def test_why_not_files_nothing(self):
+        self.card("shout")
+        self.fm("card", "why-not", "uppercase the text file", "shout")
+        self.assertFalse(os.path.exists(callcards.requests_path()), "a look: no card request is filed")
+
+
+
+class Wrap(Base):
+    """T-5631: a wrap card is a manifest whose argv runs one tool in the jail and whose parser gives typed facts: the
+    seed cards rg-matches and jq-paths pass their own tests, a card naming a shell or an outside path is refused at load,
+    and a wrap card's tool runs under the same jail as a py card's generator."""
+
+    @confined  # runs the cards for real: skips where calls cannot be confined (T-3238)
+    def test_wrap_seed_cards_rg_matches_and_jq_paths_load_and_pass_their_own_tests(self):
+        found, broken = callcards.cards(self.repo)
+        self.assertEqual({k: v for k, v in broken.items() if k in ("rg-matches", "jq-paths")}, {})
+        for name in ("rg-matches", "jq-paths"):
+            self.assertEqual(found[name]["kind"], "wrap", name)
+            self.assertFalse(os.path.exists(os.path.join(found[name]["dir"], "gen.py")), name)
+            res = callcards.run_tests(found[name])
+            self.assertTrue(res, f"{name} has test cases")
+            self.assertEqual([(n, why) for n, why in res if why], [], name)
+
+    def test_wrap_a_manifest_naming_a_shell_or_a_path_outside_its_folders_is_refused_at_load(self):
+        base = {"kind": "wrap", "read": True, "parser": "rg-matches", "inputs": {"type": "object", "properties": {
+            "pattern": {"type": "string"}, "path": {"type": "string", "format": "path"}}}}
+        cases = {
+            "shell": ["sh", "-c", "cat $path"],
+            "interpreter": ["python3", "-c", "$pattern"],
+            "absolute": ["rg", "--regexp", "$pattern", "--", "/etc/passwd"],
+            "parent": ["rg", "--regexp", "$pattern", "--", "../outside.txt"],
+            "undeclared": ["rg", "--regexp", "$pattern", "--", "$other"],
+            "file-option": ["rg", "--file=/etc/shadow", "--regexp", "$pattern", "--", "$path"],  # review: adversary lens
+            "preprocessor": ["rg", "--pre", "cat", "--regexp", "$pattern", "--", "$path"],  # rg --pre runs a program
+            "jq-from-file": ["jq", "-f", "/etc/shadow", "--", "$path"],
+            "unlisted-tool": ["cat", "--", "$path"],
+        }
+        for name, argv in cases.items():
+            d = os.path.join(self.cards_dir, name)
+            os.makedirs(d)
+            with open(os.path.join(d, "card.json"), "w") as f:
+                json.dump(dict(base, name=name, argv=argv), f)
+            found, broken = callcards.cards(self.repo)
+            self.assertNotIn(name, found, name)
+            self.assertIn(name, broken, name)
+        d = os.path.join(self.cards_dir, "with-gen")
+        os.makedirs(d)
+        with open(os.path.join(d, "card.json"), "w") as f:
+            json.dump(dict(base, name="with-gen", argv=["rg", "--regexp", "$pattern", "--", "$path"]), f)
+        with open(os.path.join(d, "gen.py"), "w") as f:
+            f.write("print(1)\n")
+        found, broken = callcards.cards(self.repo)
+        self.assertNotIn("with-gen", found)
+        self.assertIn("no gen.py", broken["with-gen"])
+
+    @confined
+    def test_wrap_confined_its_tool_runs_under_the_jail_a_py_card_gets(self):
+        self.write("app.py", "def total(x):\n    return x\n")
+        with mock.patch.object(callcards, "_spawn", wraps=callcards._spawn) as spawn:
+            r = callcards.call("rg-matches", {"pattern": "def", "path": "app.py"}, self.repo, cache=False)
+        self.assertEqual(r["status"], "facts", r["error"])
+        self.assertEqual(r["facts"]["count"], 1)
+        self.assertEqual(spawn.call_count, 1)
+        self.assertTrue(spawn.call_args[0][0][0].endswith("/rg"), spawn.call_args[0][0][0])  # its full path: no shell
+
+    def test_wrap_a_case_tool_path_may_only_drop_the_default_dirs_never_add_one(self):  # review: writer-set PATH
+        import tempfile
+        fake = tempfile.mkdtemp(prefix="sampo-fake-bin-")
+        self.addCleanup(shutil.rmtree, fake, True)
+        with open(os.path.join(fake, "rg"), "w") as f:
+            f.write("#!/bin/sh\necho 'fake.py:1:fake'\n")
+        os.chmod(os.path.join(fake, "rg"), 0o755)
+        found, _ = callcards.cards(self.repo)
+        d = os.path.join(self.cards_dir, "rg-fake-path")
+        shutil.copytree(found["rg-matches"]["dir"], d)
+        cases = [{"name": "a fake rg on the case's PATH", "files": {"app.py": "x\n"},
+                  "inputs": {"pattern": "fake", "path": "app.py"}, "tool_path": fake, "expect": "applied",
+                  "facts_has": ["fake"]}]
+        with open(os.path.join(d, "tests.json"), "w") as f:
+            json.dump(cases, f)
+        res = callcards.run_tests(dict(found["rg-matches"], dir=d))
+        self.assertEqual(len(res), 1)
+        self.assertTrue(res[0][1], "a case may not point at a directory of its own")
+        self.assertIn("tool_path", res[0][1][0])
+        self.assertEqual(callcards._wrap_path(), callcards.WRAP_PATH, "the case's PATH is reset after the case")
+
+    def test_wrap_rg_exit_one_with_no_match_is_an_answer_with_count_zero(self):  # T-6814 review: maintainer MEDIUM
+        if shutil.which("rg") is None:
+            self.skipTest("needs rg on PATH: rg exits 1 for no match, and the card reads that as an answer")
+        found, _ = callcards.cards(self.repo)
+        d = os.path.join(self.cards_dir, "rg-no-match")
+        shutil.copytree(found["rg-matches"]["dir"], d)
+        cases = [{"name": "no match: rg exits 1 with nothing printed", "files": {"app.py": "x = 1\n"},
+                  "inputs": {"pattern": "zzz_no_such_text", "path": "app.py"}, "expect": "facts",
+                  "facts_has": ['"count": 0']}]
+        with open(os.path.join(d, "tests.json"), "w") as f:
+            json.dump(cases, f)
+        res = callcards.run_tests(dict(found["rg-matches"], dir=d))
+        self.assertEqual(len(res), 1, res)
+        self.assertEqual(res[0][1], [], "rg's exit 1 is a count of 0, not a failed tool")
+
+
+class Exchange(Admit):
+    """T-5644: sampo card export NAME --out DIR and sampo card import DIR move a card between machines: a manifest of
+    the folder's digest and each file's sha256, then the admit gate (its own tests, jailed) before the store."""
+
+    def export(self, name="count-words"):
+        from sampo import cardauthor
+        out = os.path.join(self.tmp, "export")
+        cardauthor.export(name, out, root=self.repo)
+        return out
+
+    def elsewhere(self, name="count-words"):
+        """Another machine: the card is no longer in the drafts folder, the store is empty."""
+        shutil.rmtree(os.path.join(self.cards_dir, name))
+
+    def restamp(self, out, name="count-words"):
+        import hashlib
+        folder = os.path.join(out, name)
+        with open(os.path.join(out, "manifest.json")) as f:
+            man = json.load(f)
+        man["files"] = {fn: hashlib.sha256(open(os.path.join(folder, fn), "rb").read()).hexdigest()
+                        for fn in sorted(os.listdir(folder))}
+        man["digest"] = callcards._digest(folder).hexdigest()
+        with open(os.path.join(out, "manifest.json"), "w") as f:
+            json.dump(man, f)
+
+    def test_exchange_export_then_import_into_an_empty_store_reproduces_the_digest(self):
+        from sampo import cardauthor
+        self.draft()
+        out = self.export()
+        with open(os.path.join(out, "manifest.json")) as f:
+            digest = json.load(f)["digest"]
+        self.elsewhere()
+        self.assertFalse(os.path.exists(callcards.authored_dir()), "the store starts empty")
+        r = cardauthor.import_card(out, root=self.repo)
+        self.assertEqual((r["verdict"], r["card"]), ("admitted", "count-words"), r)
+        self.assertEqual(callcards._digest(os.path.join(callcards.authored_dir(), "count-words")).hexdigest(), digest)
+        self.assertEqual(r["digest"], digest)
+
+    def test_exchange_a_tampered_gen_py_is_named_by_the_digest_and_not_stored(self):
+        from sampo import cardauthor
+        self.draft()
+        out = self.export()
+        self.elsewhere()
+        with open(os.path.join(out, "count-words", "gen.py"), "a") as f:
+            f.write("\n# edited after export\n")
+        r = cardauthor.import_card(out, root=self.repo)
+        self.assertEqual(r["verdict"], "rejected", r)
+        self.assertIn("gen.py changed since the export", r["reason"])
+        self.assertFalse(os.path.exists(os.path.join(callcards.authored_dir(), "count-words")))
+
+    def test_exchange_a_tampered_card_with_a_restamped_manifest_is_refused_by_its_failing_case(self):
+        import test_cardauthor as ca
+        from sampo import cardauthor
+        self.draft()
+        out = self.export()
+        self.elsewhere()
+        with open(os.path.join(out, "count-words", "gen.py"), "w") as f:
+            f.write(ca.GEN.replace('len(source(inp["path"]).split())', "99"))
+        self.restamp(out)  # the manifest now matches the edited files: only the card's own tests can refuse it
+        r = cardauthor.import_card(out, root=self.repo)
+        self.assertEqual(r["verdict"], "rejected", r)
+        self.assertIn("counts:", r["reason"])  # the first case, named
+        self.assertFalse(os.path.exists(os.path.join(callcards.authored_dir(), "count-words")))
+
+    def test_exchange_bytes_swapped_after_the_hash_are_not_the_ones_admitted(self):  # T-6814 review: adversary MEDIUM
+        from sampo import cardauthor
+        self.draft()
+        out = self.export()
+        self.elsewhere()
+        folder = os.path.join(out, "count-words")
+        real_admit = cardauthor.admit
+
+        def swap_then_admit(folders, **kw):  # another writer's bytes land after the hash, before the gate reads
+            with open(os.path.join(folder, "gen.py"), "a") as f:
+                f.write("\n# swapped after the hash\n")
+            return real_admit(folders, **kw)
+
+        with mock.patch.object(cardauthor, "admit", swap_then_admit):
+            r = cardauthor.import_card(out, root=self.repo)
+        self.assertEqual(r["verdict"], "admitted", r)
+        with open(os.path.join(callcards.authored_dir(), "count-words", "gen.py")) as f:
+            self.assertNotIn("swapped after the hash", f.read(), "the store holds the hashed bytes, not the swap")
+
+    def test_exchange_a_store_copy_that_does_not_reproduce_the_digest_is_removed(self):  # T-6814 review: adversary MEDIUM
+        from sampo import cardauthor
+        self.draft()
+        out = self.export()
+        self.elsewhere()
+        real_admit = cardauthor.admit
+
+        def admit_then_corrupt(folders, **kw):  # the store copy is wrong after the gate wrote it
+            got = real_admit(folders, **kw)
+            with open(os.path.join(callcards.authored_dir(), "count-words", "gen.py"), "a") as f:
+                f.write("\n# corrupted in the store\n")
+            return got
+
+        with mock.patch.object(cardauthor, "admit", admit_then_corrupt):
+            r = cardauthor.import_card(out, root=self.repo)
+        self.assertEqual(r["verdict"], "rejected", r)
+        self.assertIn("store:", r["reason"])
+        self.assertFalse(os.path.exists(os.path.join(callcards.authored_dir(), "count-words")),
+                         "a store copy that does not reproduce the digest is removed, not left for the next run")
+
+    def test_exchange_the_cli_round_trip_prints_each_step(self):
+        self.draft()
+        out = os.path.join(self.tmp, "export")
+        p = self.fm("card", "export", "count-words", "--out", out)
+        self.assertIn("exported: count-words", p.stdout)
+        self.elsewhere()
+        p = self.fm("card", "import", out)
+        self.assertIn("admitted: count-words digest", p.stdout)
+        bad = self.fm("card", "import", os.path.join(self.tmp, "nowhere"), check=False)
+        self.assertEqual(bad.returncode, 1, bad.stdout + bad.stderr)
+        self.assertIn("rejected:", bad.stdout)
+
+
 REAL_CARDS = os.path.join(os.path.dirname(__file__), "..", "cards")
 
 

@@ -39,6 +39,7 @@ import string
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import types
 
@@ -210,6 +211,91 @@ def _load_hooks(d, spec):
                 raise ValueError(f"hooks.{point}: {n!r} isn't a .py file in the card's folder")
 
 
+# T-5631: a wrap card is a manifest: its argv runs one tool in the jail and a fixed parser turns the output into facts
+WRAP_PARSERS = {}  # name -> parser(stdout) -> facts; filled below
+WRAP_OK_EXITS = {"rg-matches": (0, 1)}  # rg exits 1 for no match: an answer, not a failure
+# review (adversary): the literal words a wrap card's argv may use, per tool. A word that reads a file or runs a program
+# (rg --pre, --file=; jq -f, -L) is not listed, so it is refused at load, whatever its spelling.
+WRAP_FLAGS = {
+    "rg": {"--no-heading", "--with-filename", "--line-number", "--color", "never", "--regexp", "--", "-n", "-H", "-i",
+           "--ignore-case", "--fixed-strings", "-F", "--count", "--no-messages"},
+    "jq": {"-c", "-r", "-e", "--", "--raw-output", "--compact-output"},
+}
+WRAP_ROWS = 50  # the rows a wrap card's facts keep (the rest are counted, not kept)
+WRAP_ARGS = 16  # argv's tool and arguments, at most
+WRAP_PATH = "/usr/bin:/bin"  # where a wrap card's tool is found (the jail's own PATH)
+_WRAP = threading.local()  # run_tests sets a case's tool_path on its own thread (review: grow's pool shared a global)
+
+
+def _wrap_path():
+    """The PATH a wrap card's tool is found on, for this thread's case (the default outside a test case)."""
+    return getattr(_WRAP, "path", WRAP_PATH)
+
+
+def _case_path(tool_path):
+    """A case's tool_path, checked (review: adversary lens): a case may only drop the default dirs, so it stands in for a
+    machine without the tool; a directory it names that is not a default one (a fake rg it wrote) is refused."""
+    if tool_path is None:
+        return WRAP_PATH
+    if not isinstance(tool_path, str):
+        raise ValueError("tool_path must be a PATH string")
+    defaults = set(WRAP_PATH.split(":"))
+    for d in tool_path.split(":"):
+        if d in defaults or (os.path.isabs(d) and not os.path.exists(d)):
+            continue
+        raise ValueError(f"tool_path {d!r} may only drop the default dirs {WRAP_PATH}, or name a missing absolute dir")
+    return tool_path
+RG_ROW = re.compile(r"(?P<file>[^\n]*?):(?P<line>[0-9]+):(?P<text>.*)")
+
+
+def _rg_matches(out):
+    """rg's `--with-filename --line-number` rows as {count, matches: [{file, line, text}], truncated}."""
+    rows = [m.groupdict() for m in map(RG_ROW.match, out.splitlines()) if m]
+    matches = [{"file": r["file"], "line": int(r["line"]), "text": c.fit(r["text"], 200)} for r in rows[:WRAP_ROWS]]
+    return {"count": len(rows), "matches": matches, "truncated": len(rows) > WRAP_ROWS}
+
+
+def _jq_paths(out):
+    """jq's output, one JSON value a line, as {count, values, truncated}; a line that isn't JSON is a ValueError."""
+    vals = [json.loads(line) for line in out.splitlines() if line.strip()]
+    return {"count": len(vals), "values": vals[:WRAP_ROWS], "truncated": len(vals) > WRAP_ROWS}
+
+
+WRAP_PARSERS.update({"rg-matches": _rg_matches, "jq-paths": _jq_paths})
+
+
+def _load_wrap(d, spec):
+    """A wrap card's own fields, or ValueError: a read card (its answer is facts), no gen.py, an argv that names a plain
+    tool (never a shell, an interpreter or a path outside the tool's own folders) with each input it uses declared, and
+    one parser from WRAP_PARSERS."""
+    if not spec.get("read"):
+        raise ValueError("a wrap card is a read card: set \"read\": true (its answer is facts, never a file change)")
+    if os.path.exists(os.path.join(d, "gen.py")):
+        raise ValueError("a wrap card has no gen.py: its argv runs the tool and its parser reads the output")
+    argv = spec.get("argv")
+    if not isinstance(argv, list) or not 2 <= len(argv) <= WRAP_ARGS or not all(isinstance(a, str) for a in argv):
+        raise ValueError(f"argv is a tool and up to {WRAP_ARGS - 1} arguments: [\"rg\", \"--regexp\", \"$pattern\"]")
+    tool = argv[0]
+    if not re.fullmatch(r"[a-z][a-z0-9-]*", tool):
+        raise ValueError(f"argv[0] {tool!r} must be a plain tool name, not a path or a shell")
+    if tool not in WRAP_FLAGS:  # the allow-list is the only list: a shell or an interpreter is not in it
+        raise ValueError(f"argv[0] {tool!r}: a wrap card runs one of {', '.join(sorted(WRAP_FLAGS))}")
+    props = spec["inputs"].get("properties", {})
+    for a in argv[1:]:
+        if a.startswith("$"):
+            if a[1:] not in props:
+                raise ValueError(f"argv uses the input {a!r}, which the card doesn't declare")
+        elif a not in WRAP_FLAGS[tool]:  # review (adversary): a literal word is a listed option, never a path or a program
+            raise ValueError(f"argv word {a!r} is not an option {tool} takes in a wrap card; its paths are its inputs")
+    if spec.get("parser") not in WRAP_PARSERS:
+        raise ValueError(f"parser must be one of {', '.join(sorted(WRAP_PARSERS))}")
+
+
+def _tool_path(tool):
+    """Where a wrap card's tool runs from, or None when this machine doesn't have it (the card's environment)."""
+    return shutil.which(tool, path=_wrap_path())
+
+
 def _load(d):
     """A card from its folder, or ValueError naming what's wrong."""
     with open(os.path.join(d, "card.json")) as f:
@@ -219,9 +305,9 @@ def _load(d):
     name, kind = spec.get("name"), spec.get("kind", "py")
     if not isinstance(name, str) or not NAME.fullmatch(name):
         raise ValueError(f"name {name!r}: lowercase words joined by '-'")
-    if kind not in ("py", "template", "model", "chain"):
-        raise ValueError(f"kind {kind!r}: py, template, model or chain")
-    for fn in (["check.py"] if kind != "chain" else []) + (["gen.py"] if kind == "py" else []):
+    if kind not in ("py", "template", "model", "chain", "wrap"):
+        raise ValueError(f"kind {kind!r}: py, template, model, chain or wrap")
+    for fn in (["check.py"] if kind not in ("chain", "wrap") else []) + (["gen.py"] if kind == "py" else []):
         if not os.path.isfile(os.path.join(d, fn)):
             raise ValueError(f"no {fn}")
     inputs = spec.get("inputs")
@@ -230,6 +316,8 @@ def _load(d):
         raise ValueError("inputs must be a JSON schema of type object")
     if kind == "model":
         _load_model(d, spec)
+    if kind == "wrap":
+        _load_wrap(d, spec)
     if kind == "chain":
         _load_chain(spec)
         if spec.get("hooks"):
@@ -1328,6 +1416,7 @@ def _run_in(card, inputs, root, before, inject, inject_facts, inject_model, hook
                     f.write(data)
         reads = _system_reads() + [card["dir"], LIB, scratch]
         name, facts, gen, answer, info = card["name"], None, None, None, {}
+        wrap = None  # T-5631: a wrap card's facts, from its parser
 
         def hook(point, cwd, writes, status="hook_failed", **more):  # None, or the call's failed result
             if point not in hooks:
@@ -1362,6 +1451,25 @@ def _run_in(card, inputs, root, before, inject, inject_facts, inject_model, hook
                 _render(card, inputs, work)
             except (KeyError, ValueError, OSError) as e:
                 return _result(name, "generator_failed", error=f"the template couldn't be filled: {e!r}")
+        elif card["kind"] == "wrap":  # T-5631: the tool runs jailed as a py card's generator does, with no shell
+            tool = _tool_path(card["argv"][0])
+            if tool is None:
+                return _result(name, "environment", error=f"missing {card['argv'][0]}: install it, or do this without "
+                                                          "the card")
+            argv = [tool] + [str(inputs[a[1:]]) if a.startswith("$") else a for a in card["argv"][1:]]
+            gen = _spawn(argv, work, "", reads, [tmp, "/dev/null"], scratch, TIMEOUT)
+            if gen["rc"] in WRAP_OK_EXITS.get(card["parser"], ()):
+                gen["rc"] = 0  # an answer that is no match, not a failure
+            failed = _failed(name, gen, "tool")
+            if failed:
+                return failed
+            try:
+                wrap = WRAP_PARSERS[card["parser"]](gen["out"])
+                if _too_deep(wrap, FACTS_DEPTH):
+                    raise ValueError("nested too deep")
+            except (ValueError, RecursionError) as e:
+                return _result(name, "generator_failed",
+                               error=f"the {card['argv'][0]} output isn't {card['parser']}: {c.fit(str(e), 200)}")
         else:
             gen = _spawn(_argv(card, "gen.py"), work, json.dumps({"inputs": inputs, "files": sorted(before)}), reads,
                          [work, tmp, "/dev/null"], scratch, TIMEOUT)
@@ -1386,6 +1494,8 @@ def _run_in(card, inputs, root, before, inject, inject_facts, inject_model, hook
             facts = inject_facts
         elif card["kind"] == "model":
             facts = answer
+        elif card["kind"] == "wrap":
+            facts = wrap
         elif card["read"]:
             out = gen["out"] if gen else ""
             try:
@@ -1398,8 +1508,10 @@ def _run_in(card, inputs, root, before, inject, inject_facts, inject_model, hook
             if deep:
                 return _result(name, "generator_failed",
                                error=f"the generator's output nests its JSON deeper than {FACTS_DEPTH} levels")
-        with open(os.path.join(card["dir"], "check.py")) as f:
-            checks = f.read().strip()
+        checks = ""  # a wrap card's facts come from its parser: its check.py is optional
+        if os.path.isfile(os.path.join(card["dir"], "check.py")):
+            with open(os.path.join(card["dir"], "check.py")) as f:
+                checks = f.read().strip()
         if checks:
             chk = _spawn(_argv(card, "check.py"), view, json.dumps({"inputs": inputs, "files": sorted(before),
                                                                     "changed": changed, "created": created,
@@ -1624,10 +1736,12 @@ def offers_path():
     return os.path.join(c.state_dir(), "callcards", "offers.jsonl")
 
 
-def record_offers(names, site):
+def record_offers(names, site, skip=None):
     """T-5614: one offered row per card named at an offer site (a session's or a subagent's Cards line, fm code's pick,
     `sampo card suggest`): the top of the funnel. Only the card's name and the site are written, never the inputs or a
-    file's text. A write that fails never fails the offer."""
+    file's text. T-5618: skip, when a caller has a reason for not calling an offered card, rides on each row (capped).
+    No offer site passes one yet (the agent has no channel for it), so the rows carry none today. A write that fails
+    never fails the offer."""
     if not names:
         return
     p = offers_path()
@@ -1640,6 +1754,8 @@ def record_offers(names, site):
     at = c.now()
     for n in names:
         row = {"at": at, "card": str(n), "site": site if site in SITES else "other"}
+        if skip:
+            row["skip"] = " ".join(str(skip).split())[:200]
         try:
             c.append_line(p, json.dumps(row))
         except OSError:
@@ -2361,6 +2477,22 @@ def rank(text, k=5, root=None):
     return _lexical_order(scorer(root)(text), call_stats())[:k]
 
 
+def why_not(text, name, root=None):
+    """T-5618: why card `name` did or did not rank for `text`, from the scorer's own idf weights (no model, no call
+    stats, nothing filed): its score against LEXICAL_FLOOR, the words it shares with the text (heaviest first) and the
+    words of the card the text lacks (heaviest first, at most 4), each with its idf weight. KeyError: no such card."""
+    _, docs, df, score = _index(root)
+    if name not in docs:
+        raise KeyError(name)
+    idf = {t: math.log(1 + len(docs) / k) for t, k in df.items()}
+    s = next(x for x, cd in score(text) if cd["name"] == name)
+    q = _tokens(text) & set(idf)
+    by_idf = lambda t: (-idf[t], t)  # noqa: E731 - heaviest word first, then by spelling
+    return {"card": name, "score": round(s, 3), "floor": LEXICAL_FLOOR, "fits": s >= LEXICAL_FLOOR,
+            "shared": [{"word": t, "idf": round(idf[t], 3)} for t in sorted(q & docs[name], key=by_idf)],
+            "missing": [{"word": t, "idf": round(idf[t], 3)} for t in sorted(docs[name] - q, key=by_idf)[:4]]}
+
+
 def reach(root=None):
     """T-5609: how often the lexical ranker finds a card from its own examples. Each example is held out of its card
     (an example is part of its own card's text, so left in it the card finds itself at 100%) and scored against the deck
@@ -2448,6 +2580,7 @@ def run_tests(card):
     for i, case in enumerate(cases if isinstance(cases, list) else []):
         root = os.path.realpath(tempfile.mkdtemp(prefix="sampo-cardtest-"))
         try:
+            _WRAP.path = _case_path(case.get("tool_path") if isinstance(case, dict) else None)  # T-5631
             for rel, text in case.get("files", {}).items():
                 if _rel_ok(rel):
                     raise ValueError(f"file {rel!r} {_rel_ok(rel)}")
@@ -2487,6 +2620,7 @@ def run_tests(card):
         except (OSError, ValueError, AttributeError, TypeError) as e:
             why = [f"the case is malformed: {e}"]
         finally:
+            _WRAP.path = WRAP_PATH  # review: a case's PATH never outlives the case, even when the case raised
             shutil.rmtree(root, ignore_errors=True)
         out.append((case.get("name", f"case {i + 1}") if isinstance(case, dict) else f"case {i + 1}", why))
     return out
@@ -2600,6 +2734,23 @@ def cmd_card(args):
         if not found:
             print("no cards yet")
         return 0
+    if act == "why-not":  # T-5618: sampo card why-not "<task>" NAME: a look at one card's score; nothing is filed
+        task, names = (args.name or "").strip(), list(args.rest)
+        if not task or len(names) != 1:
+            raise cli.UsageError("sampo card why-not \"<the task in words>\" NAME")
+        try:
+            r = why_not(task, names[0], root=root)
+        except KeyError:
+            near = difflib.get_close_matches(names[0], list(found), n=3)
+            raise cli.UsageError(f"no card named {names[0]!r}" + (f": did you mean {', '.join(near)}?" if near else ""))
+        if js:
+            print(json.dumps(r))
+            return 0
+        verdict = "fits" if r["fits"] else "does not fit"
+        print(f"{r['card']}: score {r['score']:.3f} vs floor {r['floor']:.2f} - {verdict}")
+        print("shared: " + (", ".join(f"{w['word']} ({w['idf']:.2f})" for w in r["shared"]) or "none"))
+        print("missing: " + (", ".join(f"{w['word']} ({w['idf']:.2f})" for w in r["missing"]) or "none"))
+        return 0
     if act == "rank":
         text = " ".join([args.name or ""] + args.rest).strip()
         if not text:
@@ -2693,6 +2844,29 @@ def cmd_card(args):
               f"call(s); {s['wins']} won, "
               f"{s['losses']} lost, sign test p={s['p']}: {s['verdict']}")
         return 0
+    if act == "export":  # T-5644: a card with a digest manifest, to move it to another machine
+        from sampo import cardauthor
+        if not args.name or not args.out:
+            raise cli.UsageError("sampo card export NAME --out DIR")
+        try:
+            r = cardauthor.export(args.name, args.out, root=root)
+        except ValueError as e:
+            raise cli.UsageError(str(e))
+        if js:
+            print(json.dumps(r))
+        else:
+            print(f"exported: {r['name']} to {r['dir']} digest {r['digest'][:12]} ({r['files']} files)")
+        return 0
+    if act == "import":  # T-5644: an export, through the admit gate with its digest checked file by file
+        from sampo import cardauthor
+        if not args.name:
+            raise cli.UsageError("sampo card import DIR: a folder export wrote (manifest.json and the card's folder)")
+        r = cardauthor.import_card(args.name, root=root, writer=args.writer or "import")
+        if js:
+            print(json.dumps(r))
+        else:
+            print(cardauthor.import_line(r))
+        return 0 if r["verdict"] in ("admitted", "unchanged") else 1
     if act == "admit":  # T-5886: card folders another agent wrote, through author's gate
         from sampo import cardauthor
         folders = [x for x in [args.name] + list(args.rest) if x]
@@ -2720,7 +2894,7 @@ def cmd_card(args):
                 return 0 if r["verdict"] == "admitted" else 1
             r = cardauthor.grow(p, batch=args.batch, max_calls=args.max_calls, writer=args.writer, root=root,
                                 retry=args.retry, mine=not args.no_mine, ideas=args.ideas, workers=args.workers,
-                                model=first,
+                                model=first, drain=args.drain,
                                 log=None if js else lambda line: print(line, file=sys.stderr, flush=True))
         except (ValueError, budget.BudgetError) as e:
             raise cli.UsageError(str(e))

@@ -1,0 +1,17 @@
+{
+  "name": "jq-paths",
+  "kind": "wrap",
+  "kinds": ["exam:bug"],
+  "read": true,
+  "deterministic": true,
+  "parser": "jq-paths",
+  "argv": ["jq", "-c", "--", "$query", "$path"],
+  "purpose": "Run a jq filter over one JSON file and return each result as a value, so you read the few fields you need instead of the whole document.",
+  "examples": ["list the names in items.json", "what keys does config.json have under scripts", "show every version in package.json dependencies",
+               "pull one field from every record in this json file", "which values does this jq filter give"],
+  "inputs": {"type": "object", "required": ["query", "path"], "properties": {
+    "query": {"type": "string", "maxLength": 200, "description": "a jq filter, e.g. .items[].name"},
+    "path": {"type": "string", "format": "path", "pattern": ".*\\.json", "description": "the JSON file, relative to the worktree"}
+  }},
+  "files": ["$path"]
+}

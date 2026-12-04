@@ -2,8 +2,12 @@
 previews a rewrite as a diff and writes it only with --apply; fm dev --once runs the affected tests."""
 import json
 import os
+import shutil
 import subprocess
 import sys
+import tempfile
+import time
+import unittest
 from unittest import mock
 
 from helpers import PLUGIN, ForemanTestCase, read_text
@@ -194,9 +198,139 @@ class Codemod(ForemanTestCase):
             p = self.fm("codemod", *bad, cwd=self.repo, check=False)
             self.assertNotEqual(p.returncode, 0, bad)
 
+    def _py(self, rel, text):
+        os.makedirs(os.path.dirname(os.path.join(self.repo, rel)) or self.repo, exist_ok=True)
+        with open(os.path.join(self.repo, rel), "w") as f:
+            f.write(text)
+        subprocess.run(["git", "-C", self.repo, "add", "-A"], check=True)
+        subprocess.run(["git", "-C", self.repo, "commit", "-qm", rel], check=True)
+
+    def test_codemod_rename_is_symbol_aware_for_python(self):  # T-5625: def, import, calls and attributes; not text
+        self._py("m.py", "from lib import old_name as alias_x\n"
+                         "def old_name(x):\n"
+                         "    return x\n"
+                         "s = 'old_name in a string'  # old_name in a comment\n"
+                         "old_name(1)\n"
+                         "obj.old_name(2)\n"
+                         "old_name_more = 3\n"
+                         "def other(old_name=4):\n"
+                         "    return old_name\n")
+        self.fm("codemod", "rename", "old_name", "new_name", "--apply", cwd=self.repo)
+        got = read_text(os.path.join(self.repo, "m.py"))
+        self.assertIn("def new_name(x):", got)
+        self.assertIn("new_name(1)", got)
+        self.assertIn("obj.new_name(2)", got)
+        self.assertIn("'old_name in a string'", got, "a string is never renamed")
+        self.assertIn("# old_name in a comment", got, "a comment is never renamed")
+        self.assertIn("old_name_more = 3", got, "a longer identifier is not renamed")
+        self.assertIn("from lib import new_name as alias_x", got, "the import is renamed")
+
+    def test_codemod_rename_leaves_a_file_that_binds_the_name_by_import_or_global_alone(self):  # T-6814 review: edge HIGH
+        # an `import old_name` binds the name too, and a `global old_name` names it with no position: renaming the
+        # uses alone would leave a dangling name, so the file is refused (named) and kept as it was
+        self._py("imp.py", "import old_name\nold_name.run()\n")
+        self._py("glo.py", "old_name = 1\ndef f():\n    global old_name\n    old_name = 2\n")
+        self._py("asx.py", "import json as old_name\nold_name.dumps(1)\n")
+        before = {r: read_text(os.path.join(self.repo, r)) for r in ("imp.py", "glo.py")}
+        p = self.fm("codemod", "rename", "old_name", "new_name", "--apply", cwd=self.repo, check=False)
+        self.assertEqual({r: read_text(os.path.join(self.repo, r)) for r in before}, before)
+        self.assertIn("imp.py", p.stdout + p.stderr, "a refused file is named, not silently skipped")
+        self.assertIn("glo.py", p.stdout + p.stderr)
+        self.assertIn("json as new_name", read_text(os.path.join(self.repo, "asx.py")),
+                      "an import alias is a binding the rename can place, so it is renamed")
+
+    def test_codemod_rename_places_an_except_as_name(self):  # T-6814 review: edge HIGH
+        self._py("exc.py", "try:\n    pass\nexcept ValueError as old_name:\n    print(old_name)\n")
+        self.fm("codemod", "rename", "old_name", "new_name", "--apply", cwd=self.repo)
+        got = read_text(os.path.join(self.repo, "exc.py"))
+        self.assertIn("except ValueError as new_name:", got)
+        self.assertIn("print(new_name)", got)
+
+    def test_codemod_rename_says_nothing_to_change_when_no_name_matches(self):  # T-6814 review: edge LOW
+        out = self.fm("codemod", "rename", "no_such_name", "other_name", cwd=self.repo).stdout
+        self.assertIn("0 replacement(s) in 0 file(s): nothing to change", out)
+        self.assertNotIn("--apply writes them", out, "there is nothing for --apply to write")
+
+    def test_codemod_rename_restores_every_file_when_the_check_is_red(self):  # T-5625
+        self._py("a.py", "def old_name():\n    pass\n")
+        self._py("b.py", "from a import old_name\nold_name()\n")
+        before = {r: read_text(os.path.join(self.repo, r)) for r in ("a.py", "b.py")}
+        p = self.fm("codemod", "rename", "old_name", "new_name", "--apply", "--check",
+                    f"{sys.executable} -c 'import sys; sys.exit(1)'", cwd=self.repo, check=False)
+        self.assertNotEqual(p.returncode, 0, p.stdout)
+        self.assertIn("restored", p.stdout + p.stderr)
+        self.assertEqual({r: read_text(os.path.join(self.repo, r)) for r in before}, before,
+                         "a red check leaves every file as it was")
+
+    def test_codemod_rename_keeps_the_files_when_the_check_is_green(self):  # T-5625
+        self._py("a.py", "def old_name():\n    pass\n")
+        p = self.fm("codemod", "rename", "old_name", "new_name", "--apply", "--check",
+                    f"{sys.executable} -c 'pass'", cwd=self.repo, check=False)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn("def new_name():", read_text(os.path.join(self.repo, "a.py")))
+
+    def test_codemod_preview_caps_the_diff_at_forty_lines_and_counts_files(self):  # T-5625
+        for i in range(30):
+            self._py(f"f{i:02d}.py", "old_name()\n" * 6)
+        out = self.fm("codemod", "rename", "old_name", "new_name", cwd=self.repo).stdout.splitlines()
+        body, summary = out[:-1], out[-1]
+        self.assertLessEqual(len(body), 41, "40 diff lines in all, and one line saying how many were left out")
+        self.assertIn("more diff line", body[-1])
+        self.assertIn("32 file(s)", summary, "the 30 files and the two setUp files")
+
 
 class Dev(ForemanTestCase):
     def test_once_runs_the_affected_check_and_returns_its_code(self):
         self.fm("init")
         want = self.fm("check", "--affected", check=False).returncode
         self.assertEqual(self.fm("dev", "--once", check=False).returncode, want)
+
+
+class RenameBindings(unittest.TestCase):  # T-6814 review: edge MEDIUM: a name a match, a type parameter or a mapping rest binds is refused
+    def setUp(self):
+        sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "lib"))
+        from sampo import smithmod  # noqa: E402
+        self.sm = smithmod
+
+    def test_a_match_capture_star_or_mapping_rest_named_old_is_refused_not_half_renamed(self):
+        if sys.version_info < (3, 10):
+            self.skipTest("match statements need Python 3.10")
+        for src in ("def f(cmd):\n    match cmd:\n        case old_name:\n            return old_name\n",
+                    "def f(cmd):\n    match cmd:\n        case [*old_name]:\n            return old_name\n",
+                    "def f(d):\n    match d:\n        case {'k': 1, **old_name}:\n            return old_name\n"):
+            self.assertIsNone(self.sm.rename_python(src, "old_name", "new_name"), src)
+
+    def test_a_type_parameter_named_old_is_refused_not_half_renamed(self):
+        if sys.version_info < (3, 12):
+            self.skipTest("type parameter syntax needs Python 3.12")
+        for src in ("def f[old_name](x):\n    return x\n", "class K[old_name]:\n    pass\n",
+                    "type T[old_name] = list[old_name]\n"):
+            self.assertIsNone(self.sm.rename_python(src, "old_name", "new_name"), src)
+
+
+class CheckTimeout(unittest.TestCase):  # T-6814 review: adversary HIGH: a timed-out codemod check leaves no process of its own
+    def test_a_check_that_times_out_takes_the_processes_it_started_with_it(self):
+        if not os.path.isdir("/proc"):
+            self.skipTest("reads the process state from /proc")
+        sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "lib"))
+        from sampo import smithmod  # noqa: E402
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        pidfile = os.path.join(d, "pid")
+        cmd = f"sh -c 'sleep 300 & echo $! > {pidfile}; sleep 300'"
+        with mock.patch.object(smithmod, "CHECK_TIMEOUT", 2):
+            code, _ = smithmod._run_check(cmd, d)
+        self.assertNotEqual(code, 0, "a check that times out is red")
+        with open(pidfile) as f:
+            pid = int(f.read().strip())
+        state = "running"
+        for _ in range(50):  # the child is signalled, then reaped by its parent or init: a zombie counts as gone
+            try:
+                with open(f"/proc/{pid}/stat") as f:
+                    state = f.read().rsplit(")", 1)[1].split()[0]
+            except OSError:
+                state = "gone"
+            if state in ("Z", "gone"):
+                break
+            time.sleep(0.1)
+        self.assertIn(state, ("Z", "gone"), "the grandchild sleep is killed with the check, not left running")

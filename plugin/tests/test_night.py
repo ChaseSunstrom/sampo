@@ -551,6 +551,30 @@ class NightMoons(ForemanTestCase):  # T-2916: zero-dollar Moons jobs on the loca
                 mock.patch.object(smallcards, "kept_count", return_value=5):
             self.assertEqual(cards(), {}, "no local writer answers")
 
+    def test_card_author_is_a_free_night_job_only_while_a_local_writer_answers_and_a_request_is_pending(self):  # T-5651
+        from sampo import cardauthor, night
+
+        def authors():
+            return {n: (argv, usd) for n, argv, usd in night.jobs(self.p) if n == "card author"}
+        self.assertIn("card author", night.NAMES)
+        self.assertIn("card author", night.GENERATORS, "a generator: it runs at nice 19 beside the user's work")
+        with mock.patch.object(self.ms, "_local", return_value={"name": "jarvis"}), \
+                mock.patch.object(cardauthor, "pending", return_value=[{"id": "r1", "text": "parse the log"}]):
+            argv, usd = authors()["card author"]
+            self.assertEqual(argv[:2], ["card", "grow"])
+            self.assertEqual(argv[argv.index("--writer") + 1], "local", "a local writer only: nothing is paid")
+            self.assertIn("--drain", argv)
+            self.assertEqual(usd, 0.0)
+            c.write_meta(self.p, {**c.read_meta(self.p), "sensitive": True})
+            self.assertEqual(authors(), {}, "a sensitive project is not authored by night")
+            c.write_meta(self.p, {**c.read_meta(self.p), "sensitive": False})
+        with mock.patch.object(self.ms, "_local", return_value={"name": "jarvis"}), \
+                mock.patch.object(cardauthor, "pending", return_value=[]):
+            self.assertEqual(authors(), {}, "no request is pending: nothing to author")
+        with mock.patch.object(self.ms, "_local", return_value=None), \
+                mock.patch.object(cardauthor, "pending", return_value=[{"id": "r1", "text": "x"}]):
+            self.assertEqual(authors(), {}, "no local writer answers")
+
     def test_the_model_bench_is_a_free_night_job_once_per_rune_generation(self):  # T-3093
         from sampo import louhi, night, rune
         names = lambda: [n for n, _, _ in night.jobs(self.p)]  # noqa: E731

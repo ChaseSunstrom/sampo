@@ -1,0 +1,14 @@
+[
+  {"name": "facts: each match with its file, line and text",
+   "files": {"app.py": "import os\n\ndef total(items):\n    return sum(items)\n\ndef tax(x):\n    return x * 0.2\n"},
+   "inputs": {"pattern": "^def ", "path": "app.py"}, "expect": "facts",
+   "facts_has": ["\"count\": 2", "{\"file\": \"app.py\", \"line\": 3, \"text\": \"def total(items):\"}",
+                 "{\"file\": \"app.py\", \"line\": 6, \"text\": \"def tax(x):\"}"]},
+  {"name": "known-bad input: a misspelt path names the file it meant",
+   "files": {"app.py": "def f():\n    pass\n"},
+   "inputs": {"pattern": "def", "path": "ap.py"}, "expect": "bad_input", "error_has": ["did you mean 'app.py'"]},
+  {"name": "environment: this machine has no rg, so the card says so and the call is not the card's fault",
+   "files": {"app.py": "def f():\n    pass\n"},
+   "inputs": {"pattern": "def", "path": "app.py"}, "tool_path": "/nonexistent", "expect": "environment",
+   "error_has": ["missing rg"]}
+]

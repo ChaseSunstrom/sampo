@@ -17,6 +17,7 @@ A candidate is dropped when a card covers it (callcards.rank above LEXICAL_FLOOR
 Each source offers its TOP most-repeated candidates before that check, so the cap never lets run two reach further down.
 Models advise, proof decides: nothing here gates a close or a merge; a card writer takes the requests."""
 import collections
+import glob
 import hashlib
 import json
 import os
@@ -24,17 +25,15 @@ import re
 
 from sampo import callcards
 from sampo import core as c
+from sampo import lib
 
 MIN_MISSES = 2  # pick misses of one verb and file kind before it is a request
 MIN_FIXES = 3  # closed FIX tasks with alike titles
-MIN_SESSIONS = 5  # sessions one tool sequence shows up in
-GRAMS = (3, 4)  # tool-sequence lengths
 TOP = 10  # candidates a source offers per run
 NEAR = 0.8  # token-set overlap (Jaccard) at which a candidate is an open request already
 FIX_ALIKE = 0.6  # title token-set overlap that puts two FIX tasks in one cluster
 WINDOW_DAYS = 30  # how far back the tool events are read
 MAX_ROWS = 20000  # rows read per file: the newest
-MAX_CALLS = 2000  # tool calls read per session
 
 VERBS = ("add", "remove", "delete", "rename", "move", "extract", "inline", "sort", "format", "convert", "parse",
          "write", "read", "update", "replace", "split", "merge", "list", "count", "find", "generate", "create",
@@ -49,13 +48,21 @@ KINDS = {"py": "python", "python": "python", "js": "javascript", "javascript": "
          "markdown": "markdown", "json": "json", "yml": "yaml", "yaml": "yaml", "toml": "toml", "html": "html",
          "css": "css", "svg": "svg", "sql": "sql", "txt": "text", "csv": "csv", "xml": "xml", "swift": "swift"}
 COUNTED = ("verb", "verbs", "kinds", "kind", "class", "misses", "nearest_score_max", "scenarios", "tasks", "tiers",
-           "tools", "sessions")  # the keys an example may carry
-SOURCES = ("pick_miss", "bench_fail", "fix_repeat", "tool_sequence", "routine", "plan_refusal", "guard_false")
+           "tools", "sessions", "saved")  # the keys an example may carry
+SOURCES = ("pick_miss", "bench_fail", "fix_repeat", "routine", "plan_refusal", "guard_false", "stack_rule")
 # T-5887: the sessions' own chores (routines, plan-gate refusals, forgiven guard refusals): fewer per run, so a first run
 # over a long history asks for the dozen that repeat most, not forty
 NEW_TOP = 5
 NEW_SOURCES = ("routine", "plan_refusal", "guard_false")
+# T-5639: every Avoid rule of the project's stack cards is a request (no cap), and a stack card covers nothing of its own
+UNCAPPED = ("stack_rule",)
+# review (intent lens): a stack card's rules are requested only under a licence the card names as open (frontmatter)
+_OPEN_LICENCES = frozenset(("MIT", "Apache-2.0", "BSD-2-Clause", "BSD-3-Clause", "ISC", "MPL-2.0", "Unlicense", "CC0-1.0"))
 ROUTINE_MIN_CALLS, ROUTINE_MIN_SESSIONS = 3, 2  # a routine: 3+ calls in 2+ sessions
+# T-5633: the calls a card can do something about: they read or rewrite a file. Sampo's bookkeeping (sampo task log,
+# sampo check) and its waits (pgrep, tail, sleep) are not in it, so a routine of only those files no request
+FILE_STEPS = frozenset({"Read", "Edit", "Write", "MultiEdit", "NotebookEdit", "Grep", "Glob", "grep", "rg", "cat", "sed",
+                        "awk", "head", "jq", "git diff", "git show"})
 MIN_REFUSALS = 3  # refusals of one plan-gap kind (over 2+ tasks) or one forgiven guard rule before it is a request
 LEDGER_ROWS = 20000  # ledger events read for the refusals: the newest
 
@@ -228,37 +235,6 @@ def _fix_repeats(briefs):
     return out
 
 
-def _tool_sequences(events, slug):
-    """Runs of 3 or 4 different tools in a row (a tool repeated back to back counts once) that show up in at least
-    MIN_SESSIONS sessions of this project; a run inside a longer one in as many sessions is the longer one's."""
-    by = collections.defaultdict(list)
-    for e in events:
-        t = e.get("tool")
-        if e.get("kind") != "tool" or e.get("ok") is False or e.get("project") != slug or not e.get("session_id"):
-            continue
-        if not isinstance(t, str) or not _TOOL.fullmatch(t):
-            continue
-        calls = by[str(e["session_id"])]
-        if len(calls) < MAX_CALLS and (not calls or calls[-1] != t):
-            calls.append(t)
-    sessions = collections.defaultdict(set)
-    for sid, calls in by.items():
-        for n in GRAMS:
-            for i in range(len(calls) - n + 1):
-                gram = tuple(calls[i:i + n])
-                if len(set(gram)) >= 2:
-                    sessions[gram].add(sid)
-    kept = {g: len(s) for g, s in sessions.items() if len(s) >= MIN_SESSIONS}
-    for g in list(kept):  # a shorter run that never shows up without a longer one is not its own request
-        if any(len(h) > len(g) and kept[h] >= kept[g] and any(h[i:i + len(g)] == g for i in range(len(h) - len(g) + 1))
-               for h in kept):
-            del kept[g]
-    return [{"source": "tool_sequence", "title": "tool sequence: " + " ".join(g), "subject": " ".join(g).lower(),
-             "key": "tool:" + ">".join(g),
-             "count": n, "why": f"{n} sessions ran {' then '.join(g)} in a row",
-             "examples": [{"tools": list(g), "sessions": n}]} for g, n in kept.items()]
-
-
 def _call_name(token):
     """One call of a routine as a name and nothing else: its first word when that looks like a command or a tool name,
     plus the next two for sampo and git (their subcommands) and one for an Agent launch (its type). Quoted values, paths
@@ -281,7 +257,9 @@ def _call_name(token):
 
 def _routines(report):
     """`sampo repeats --sequences` routines (T-3921: multi-call chores the main session and its builders repeat) of
-    ROUTINE_MIN_CALLS or more calls seen in ROUTINE_MIN_SESSIONS or more sessions, one candidate each by its call names."""
+    ROUTINE_MIN_CALLS or more calls seen in ROUTINE_MIN_SESSIONS or more sessions, one candidate each by its call names.
+    T-5633: a routine is a request only when one of its calls is a FILE_STEPS call, and it is ranked by the calls it
+    saves (runs × (calls - 1)): the cards built target the chores that cost the most calls by hand."""
     out = []
     for x in (report.get("sequences") or []) if isinstance(report, dict) else []:
         if not isinstance(x, dict):
@@ -292,13 +270,14 @@ def _routines(report):
         if not all(isinstance(v, int) and not isinstance(v, bool) for v in (n, ses)) or ses < ROUTINE_MIN_SESSIONS:
             continue
         names = [_call_name(t) for t in calls]
-        if None in names:
+        if None in names or not any(nm in FILE_STEPS for nm in names):
             continue
+        saved = n * (len(names) - 1)
         out.append({"source": "routine", "title": "routine: " + " > ".join(names), "subject": " ".join(names).lower(),
-                    "key": "routine:" + ">".join(names), "count": n,
+                    "key": "routine:" + ">".join(names), "count": n, "saved": saved,
                     "why": f"sampo repeats --sequences: {n} runs in {ses} sessions of {' then '.join(names)} "
-                           f"({len(names)} calls by hand each time)",
-                    "examples": [{"tools": names, "sessions": ses}]})
+                           f"({len(names)} calls by hand each time, {saved} calls saved)",
+                    "examples": [{"tools": names, "sessions": ses, "saved": saved}]})
     return out
 
 
@@ -361,6 +340,52 @@ def _opened(rows):
     return out
 
 
+def _stack_names(p):
+    """The stack cards the project's map detected (map.json lib_cards, T-1036), by name, once each."""
+    try:
+        with open(os.path.join(p.dir, "map.json"), encoding="utf-8") as f:
+            m = json.load(f)
+    except (OSError, ValueError):
+        return []
+    rows = m.get("lib_cards") if isinstance(m, dict) else None
+    if not isinstance(rows, list):
+        return []
+    return list(dict.fromkeys(x["name"] for x in rows if isinstance(x, dict) and isinstance(x.get("name"), str)
+                              and lib._NAME.fullmatch(x["name"])))
+
+
+def _stack_rules(p):
+    """T-5639: one candidate per Avoid bullet of each stack card the project matches: the card's name, its section
+    (Avoid) and its licence class (the frontmatter licence:, else unrecorded). The bullet is the card's own text, not
+    the project's, so it is copied whole; the key is the name and a digest of the bullet, so an edited bullet is new."""
+    out = []
+    for name in _stack_names(p):
+        paths = sorted(glob.glob(os.path.join(lib.CARDS, "*", name + ".md")))
+        if len(paths) != 1:  # review: two folders hold one name, so neither card is read (glob order is no choice)
+            continue
+        try:
+            with open(paths[0], encoding="utf-8") as f:
+                text = f.read()
+        except OSError:
+            continue
+        m = re.search(r"(?ms)^## Avoid\n(.*?)(?=^## |\Z)", text)
+        meta = lib.parse(text) or {}
+        lic = meta.get("licence").strip() if isinstance(meta.get("licence"), str) else ""
+        if lic not in _OPEN_LICENCES:  # review: the NEVER line: a rule is requested from an open licence only
+            continue
+        for b in re.split(r"\n(?=- )", m.group(1).strip()) if m and m.group(1).strip() else []:
+            rule = " ".join(b.split())
+            if not rule.startswith("- ") or len(rule) <= 2:
+                continue
+            rule = rule[2:]
+            shown = c.fit(rule, 200)  # T-6814 review: T-5639 copies at most one rule line; the key still hashes all of it
+            out.append({"source": "stack_rule", "title": f"stack card {name}: {shown}"[:200],
+                        "subject": f"{name} {shown}", "key": f"stack:{name}:{hashlib.sha1(rule.encode()).hexdigest()[:12]}",
+                        "count": 1, "why": f"stack card {name}, Avoid section (licence {lic}): {shown}",
+                        "examples": [{"card": name, "section": "Avoid", "licence": lic}]})
+    return out
+
+
 def _is_open(cand, opened):
     """A candidate is open when a request holds its key; a request without a key is matched by its normalized title or
     a token set at least NEAR alike. A keyed request is never matched by title: two clusters can share a title once the
@@ -372,20 +397,18 @@ def _is_open(cand, opened):
 
 def _covered(cand, root):
     """A card covers a candidate when it ranks at LEXICAL_FLOOR or above for the candidate's subject, as pick judges a
-    task: a pick miss's verb and file kinds, a repeated fix's verb and kind, a bench failure's kind and class. A tool
-    sequence is tool names, not words a card ranks on: only the open requests dedupe it."""
-    if cand["source"] == "tool_sequence":
-        return False
+    task: a pick miss's verb and file kinds, a repeated fix's verb and kind, a bench failure's kind and class."""
     ranked = callcards.rank(cand["subject"], k=1, root=root)
     return bool(ranked) and ranked[0][0] >= callcards.LEXICAL_FLOOR
 
 
 def _offer(cands):
-    """Each source's TOP most repeated, then by title: the order and the cap do not depend on what is already filed."""
+    """Each source's TOP most repeated (a routine by the calls it saves), then by title: the order and the cap do not
+    depend on what is already filed."""
     out = []
     for src in SOURCES:
-        mine = sorted((x for x in cands if x["source"] == src), key=lambda x: (-x["count"], x["title"]))
-        out += mine[:NEW_TOP if src in NEW_SOURCES else TOP]
+        mine = sorted((x for x in cands if x["source"] == src), key=lambda x: (-x.get("saved", x["count"]), x["title"]))
+        out += mine if src in UNCAPPED else mine[:NEW_TOP if src in NEW_SOURCES else TOP]
     return out
 
 
@@ -401,20 +424,17 @@ def mine(p, write=True, bench=None, since=None):
         briefs = c.load_briefs(p, include_archive=True)
     except (OSError, ValueError, c.CorruptState):
         briefs = []
-    try:
-        tools = _tool_sequences(c.global_events(since), p.slug)  # streamed: no list of the window's events
-    except OSError:
-        tools = []
     try:  # T-5887: the routines the sessions repeat, ranked by sampo repeats --sequences
         from sampo import repeats
         routines = _routines(repeats.sequences(p))
     except Exception:  # an unreadable transcript folder or a changed report is no routine, never a failed run
         routines = []
     ledger = c.ledger_tail(p, LEDGER_ROWS, kinds=["plan_gate_refused", "guard_forgiven"])
-    cands = _offer(_pick_misses(requests) + _bench_fails(_read(bench), requests) + _fix_repeats(briefs) + tools
-                   + routines + _plan_refusals(ledger, since) + _guard_forgiven(ledger, since))
+    cands = _offer(_pick_misses(requests) + _bench_fails(_read(bench), requests) + _fix_repeats(briefs)
+                   + routines + _plan_refusals(ledger, since) + _guard_forgiven(ledger, since)
+                   + _stack_rules(p))
     # the card check is the slow part and needs no lock: it runs before the write holds one
-    fresh = [x for x in cands if not _covered(x, p.root)]
+    fresh = [x for x in cands if x["source"] in UNCAPPED or not _covered(x, p.root)]
     covered = len(cands) - len(fresh)
 
     def attempt(opened):

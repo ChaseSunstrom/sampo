@@ -4,9 +4,9 @@ card (Sampo's own, the admitted store, a SAMPO_CALLCARDS folder). A card whose k
 whole, and report() says why. Pure: it reads card.json through callcards.cards and writes nothing."""
 import re
 
-from sampo import callcards
+from sampo import callcards, louhi
 
-EXAM_KINDS = ("bug", "vuln", "none")  # the exam suite's task kinds
+EXAM_KINDS = louhi.KINDS  # the exam suite's task kinds (the one list: louhi.KINDS, which rune and fm exam share)
 CASES_TYPE = re.compile(r"[a-z][a-z0-9_-]{0,30}")  # a cases suite's TYPE: one lowercase word
 
 

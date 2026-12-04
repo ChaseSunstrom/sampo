@@ -83,13 +83,7 @@ class Base(SampoTestCase):
             with open(os.path.join(self.p.dir, "tasks", f"T-{first + i:04d}.md"), "w") as f:
                 f.write(b.render())
 
-    def calls(self, sessions, names=("Read", "Edit", "Bash", "Edit"), project="mine", start=0):
-        rows, day = [], (c.clock() - datetime.timedelta(days=1)).strftime("%Y-%m-%dT")
-        for s in range(sessions):
-            for i, n in enumerate(names):
-                rows.append({"ts": f"{day}00:{s:02d}:{i:02d}Z", "session_id": f"sess-{start + s}", "kind": "tool",
-                             "tool": n, "target": prompt("fix"), "ok": True, "project": project})
-        self.rows(os.path.join(c.state_dir(), "events.jsonl"), sorted(rows, key=lambda r: r["ts"]))
+    FILE_ROUTINE = ("Read", "Edit", "sampo task evidence", "git diff")  # 4 calls, reads and rewrites a file
 
     def routines(self, *rows):
         """What `sampo repeats --sequences` returns (T-3921), as cardmine reads it: rows are (calls, count, sessions)."""
@@ -181,23 +175,22 @@ class Sources(Base):
         self.mine()
         self.assertEqual(self.by("fix_repeat"), [])
 
-    def test_a_tool_sequence_repeated_across_sessions_becomes_a_request(self):
-        self.calls(6)
-        self.calls(2, names=("Grep", "Glob", "Read"), start=50)  # only two sessions
-        self.calls(9, project="other", start=80)  # another project's sessions are not this one's
+    def test_a_four_call_file_reading_routine_sequence_in_five_sessions_is_filed_by_calls_saved(self):
+        # the smallest routine filed (3 calls in 2 sessions) saves 2 * 2 = 4: a 2-saving one cannot pass the filter
+        self.routines((self.FILE_ROUTINE, 5, 5), (("Read", "Edit", "Write"), 2, 2))  # saves 15, then 4
         self.mine()
-        got = self.by("tool_sequence")
-        self.assertTrue(got)
-        best = max(got, key=lambda r: r["count"])
-        self.assertEqual(best["count"], 6)
-        self.assertEqual(best["examples"][0]["tools"], ["Read", "Edit", "Bash", "Edit"])
-        self.assertEqual(best["examples"][0]["sessions"], 6)
-        self.assertFalse(any("Grep" in r["title"] for r in got))
+        got = self.by("routine")
+        self.assertEqual([x["examples"][0]["saved"] for x in got], [15, 4], got)
+        self.assertEqual(got[0]["examples"][0]["tools"], list(self.FILE_ROUTINE))
+        self.assertEqual(got[0]["examples"][0]["sessions"], 5)
+        self.assertEqual(got[0]["count"], 5)
 
-    def test_a_repeat_of_one_tool_is_not_a_sequence(self):
-        self.calls(8, names=("Bash", "Bash", "Bash", "Bash"))
+    def test_a_routine_of_only_sampo_bookkeeping_or_waits_files_no_request(self):
+        self.routines((("sampo task evidence", "sampo check", "sampo task log"), 9, 5),
+                      (("pgrep -f pilot", "tail -n 20 run.log", "sleep 30"), 9, 5),
+                      (("git status", "sampo next", "pgrep -f lane"), 9, 5))
         self.mine()
-        self.assertEqual(self.by("tool_sequence"), [])
+        self.assertEqual(self.by("routine"), [])
 
     def test_nothing_recorded_files_nothing(self):
         self.assertEqual(self.mine()["added"], [])
@@ -221,17 +214,14 @@ class Aggregates(Base):
         self.misses(3)
         self.failures(2)
         self.fixes(4)
-        self.calls(6)
-        # a planted tool name that is not a name: it never reaches a request either
-        self.rows(os.path.join(c.state_dir(), "events.jsonl"),
-                  [{"ts": c.now(), "session_id": f"z{i}", "kind": "tool", "tool": prompt("fix"),
-                    "ok": True, "project": "mine"} for i in range(8)])
+        # a planted call that is not a command name: it never reaches a request either
+        self.routines((self.FILE_ROUTINE, 6, 6), ((prompt("fix"), "Edit", "Read"), 6, 6))
 
     def test_no_secret_prompt_word_or_path_reaches_a_request(self):
         self.plant()
         self.mine()
         rows = self.filed()
-        self.assertEqual({r["source"] for r in rows}, {"pick_miss", "bench_fail", "fix_repeat", "tool_sequence"})
+        self.assertEqual({r["source"] for r in rows}, {"pick_miss", "bench_fail", "fix_repeat", "routine"})
         with open(callcards.requests_path()) as f:
             mined = "".join(line for line in f if '"source"' in line)
         for bad in (SECRET, "sk-live", *WORDS, "src/", ".py", "fooBar", "password", "mail"):
@@ -256,6 +246,7 @@ class Aggregates(Base):
             else:
                 yield x
         allowed = set(cardmine.VERBS) | set(cardmine.KINDS) | set(cardmine.COUNTED) | {"S", "M", "L"}
+        allowed |= {cardmine._call_name(t) for t in self.FILE_ROUTINE}  # a routine's call names are command names
         for r in self.filed():
             for leaf in leaves(r["examples"]):
                 ok = isinstance(leaf, (int, float)) or leaf in allowed or leaf in {"Read", "Edit", "Bash"} \
@@ -263,7 +254,7 @@ class Aggregates(Base):
                 self.assertTrue(ok, f"{leaf!r} in {r['source']}")
 
     def test_a_planted_secret_in_the_ledger_target_never_leaves_it(self):
-        self.calls(6)
+        self.routines((self.FILE_ROUTINE, 6, 6))
         self.mine()
         with open(callcards.requests_path()) as f:
             self.assertNotIn(SECRET, f.read())
@@ -281,7 +272,7 @@ class Dedupe(Base):
         self.misses(3)
         self.failures(2)
         self.fixes(4)
-        self.calls(6)
+        self.routines((self.FILE_ROUTINE, 6, 6))
         first = self.mine()
         n = len(self.filed())
         self.assertGreaterEqual(n, 4)
@@ -368,11 +359,6 @@ class Dedupe(Base):
         self.assertEqual((self.by("bench_fail"), self.by("fix_repeat")), ([], []))
         self.assertEqual(r["covered"], 2)
 
-    def test_dedupe_a_card_does_not_cover_a_tool_sequence(self):
-        self.card("read-edit", "read edit bash")
-        self.calls(6)
-        self.assertEqual(len(self.mine()["added"]), 1)
-
     def test_a_busy_lock_files_nothing_and_says_why(self):
         self.misses(3)
         with mock.patch.object(c, "lock", side_effect=c.LockTimeout("lock busy: x")):
@@ -407,7 +393,7 @@ class Dedupe(Base):
 class Repeats(Base):
     """T-5887: the sessions' own repeated chores are card requests too: routines `sampo repeats --sequences` ranks, the
     plan gate's refusals by the kind of gap, and the guard refusals Sampo forgave."""
-    ROUTINE = ("sampo task evidence", "git status", "sampo lane accept")
+    ROUTINE = ("sampo task evidence", "git status", "Edit")  # a file step: only those are card-shaped (T-5633)
 
     def test_a_routine_of_three_calls_in_two_sessions_becomes_a_request_naming_its_source_and_count(self):
         self.routines((self.ROUTINE, 5, 3))
@@ -527,6 +513,95 @@ class Repeats(Base):
         ev = c.ledger_tail(self.p, 5, kinds=["plan_gate_refused"])
         self.assertEqual([(e["task"], e["data"]["where"]) for e in ev], [("T-0777", "focus")])
         self.assertIn("criteria", ev[0]["data"]["kinds"])
+
+
+class StackRules(Base):
+    """T-5639: one request per Avoid bullet of each stack card the project's map matches."""
+    CARD = """---
+name: fixture-stack
+title: Fixture stack
+area: python
+tags: [python]
+detect: [dep:fixture]
+licence: MIT
+---
+A fixture stack card for the tests.
+
+## Verify
+- `pytest -q`.
+
+## Avoid
+- Do not call `eval` on input.
+- Do not pin floating versions.
+- Do not swallow `KeyError` silently.
+"""
+
+    def setUp(self):
+        super().setUp()
+        self.stack = os.path.join(self.tmp, "library", "cards")
+        os.makedirs(os.path.join(self.stack, "python"))
+        with open(os.path.join(self.stack, "python", "fixture-stack.md"), "w", encoding="utf-8") as f:
+            f.write(self.CARD)
+        lib_cards = mock.patch.object(cardmine.lib, "CARDS", self.stack)
+        lib_cards.start()
+        self.addCleanup(lib_cards.stop)
+
+    def map_names(self, *names):
+        with open(os.path.join(self.p.dir, "map.json"), "w", encoding="utf-8") as f:
+            json.dump({"lib_cards": [{"name": n, "detect": ["dep:fixture"], "score": 1} for n in names]}, f)
+
+    def test_stack_rule_each_avoid_bullet_of_a_matching_card_is_one_request_with_its_card_section_and_licence(self):
+        self.map_names("fixture-stack")
+        self.mine()
+        got = self.by("stack_rule")
+        self.assertEqual(len(got), 3, got)
+        self.assertEqual({r["examples"][0]["card"] for r in got}, {"fixture-stack"})
+        self.assertEqual({r["examples"][0]["section"] for r in got}, {"Avoid"})
+        self.assertEqual({r["examples"][0]["licence"] for r in got}, {"MIT"})
+        self.assertIn("Do not call `eval` on input.", {r["title"].split(": ", 1)[1] for r in got})
+        self.assertTrue(all("fixture-stack" in r["why"] and "Avoid" in r["why"] and "MIT" in r["why"] for r in got))
+        self.assertTrue(all(set(r) == KEYS for r in got))
+
+    def test_stack_rule_a_second_run_files_none(self):
+        self.map_names("fixture-stack")
+        self.mine()
+        again = self.mine()
+        self.assertEqual(again["added"], [])
+        self.assertEqual(len(self.by("stack_rule")), 3)
+
+    def test_stack_rule_a_long_avoid_bullet_is_capped_in_its_title_subject_and_why(self):  # T-6814 review: intent MEDIUM
+        long = "Do not " + "very " * 320 + "trust input."
+        with open(os.path.join(self.stack, "python", "fixture-stack.md"), "w", encoding="utf-8") as f:
+            f.write(self.CARD.replace("- Do not call `eval` on input.", "- " + long))
+        self.map_names("fixture-stack")
+        self.mine()
+        got = self.by("stack_rule")
+        self.assertEqual(len(got), 3, got)
+        self.assertTrue(all(len(r["title"]) <= 200 for r in got), [len(r["title"]) for r in got])
+        self.assertTrue(all(len(r["why"]) <= 300 for r in got), [len(r["why"]) for r in got])
+
+    def test_stack_rule_an_unmatched_card_files_none(self):
+        self.map_names("some-other-stack")
+        self.mine()
+        self.assertEqual(self.by("stack_rule"), [])
+
+    def test_stack_rule_a_card_without_an_open_licence_files_no_request(self):  # review: the NEVER line, intent lens
+        for lic in (None, "Proprietary", "CC-BY-NC-4.0"):
+            text = self.CARD.replace("licence: MIT\n", "" if lic is None else f"licence: {lic}\n")
+            with open(os.path.join(self.stack, "python", "fixture-stack.md"), "w", encoding="utf-8") as f:
+                f.write(text)
+            self.map_names("fixture-stack")
+            self.mine()
+            self.assertEqual(self.by("stack_rule"), [], f"licence {lic!r} is not open: no rule is requested")
+
+    def test_stack_rule_a_card_matched_twice_files_nothing(self):  # review: a glob with two folders
+        for sub in ("python", "other"):
+            os.makedirs(os.path.join(self.stack, sub), exist_ok=True)
+            with open(os.path.join(self.stack, sub, "fixture-stack.md"), "w", encoding="utf-8") as f:
+                f.write(self.CARD)
+        self.map_names("fixture-stack")
+        self.mine()
+        self.assertEqual(self.by("stack_rule"), [], "two cards with one name are ambiguous: none is read")
 
 
 if __name__ == "__main__":
