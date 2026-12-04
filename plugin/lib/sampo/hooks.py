@@ -1126,7 +1126,7 @@ def session_start(pl):
         try:
             # T-1053; T-1889: what the session was told for good. T-5685: a subagent's marker waits for its own start,
             # which may come after the lead's (the builder shares the lead's session_id): the lead's sweep leaves it
-            keep = (sid + ".taint.", sid + ".keep.", sid + "." + SUBCOMPACT)
+            keep = (sid + ".taint.", sid + ".keep.", sid + "." + SUBCOMPACT, sid + ".promise")  # T-10498: a promise outlives a compaction
             names = [n for n in os.listdir(folder) if n.startswith(sid + ".") and not n.startswith(keep)]
         except OSError:
             names = []
@@ -3737,6 +3737,12 @@ def user_prompt_submit(pl):
     secret = _secret_note(pl.get("prompt") or "")  # pasted blocks included: the likeliest place for one
     if secret:
         parts.append(secret)
+    try:  # T-10498: the closing Next line the last reply left, said once, unless a tool ran after it
+        said_next = _promise_note(sid)
+        if said_next:
+            parts.append(said_next)
+    except Exception:
+        log_error("UserPromptSubmit", _tb())
     if logged:  # T-2008: back after hours mid-session: what happened meanwhile, not only at a session start
         try:
             from sampo import away as saway
@@ -3884,6 +3890,72 @@ def user_prompt_submit(pl):
     if name:  # T-0781: the focus moved since this session was last named
         out.setdefault("hookSpecificOutput", {"hookEventName": "UserPromptSubmit"})["sessionTitle"] = name
     return out
+
+
+# T-10498 (T-4131): the session promise ledger. The Stop hook keeps a reply's closing "Next: X" line in one small file per
+# session; the next prompt says "you said X next" once, unless a tool ran meanwhile. Files only: no call out of the process.
+_NEXT_LINE = re.compile(r"(?i)^[\s>*_#-]*next\b[\s*_]*[:：][\s*_]*(\S.*)$")
+PROMISE_TEXT = 110     # characters of the line kept (PROMPT_BUDGET is 400 for the whole prompt note)
+PROMISE_EVENTS_TAIL = 262144  # the most of events.jsonl one prompt reads for the tool check
+
+
+def _promise_path(sid):
+    if not sid or not isinstance(sid, str) or not re.fullmatch(r"[\w-]{1,100}", sid):
+        return None
+    return os.path.join(c.state_dir(), "sessions", f"{sid}.promise")
+
+
+def _promise_record(sid, msg):
+    """The reply that ends the turn replaces the session's promise: its closing Next line, or nothing."""
+    path = _promise_path(sid)
+    if not path:
+        return
+    s = (msg if isinstance(msg, str) else "").rstrip()
+    m = _NEXT_LINE.match(s[s.rfind("\n") + 1:][:2000])
+    text = c.fit(c.plain(c.redact(m.group(1))).strip(" *_`"), PROMISE_TEXT) if m else ""
+    if not text:
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+        return
+    try:
+        seen = os.path.getsize(os.path.join(c.state_dir(), "events.jsonl"))
+    except OSError:
+        seen = 0
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    c.write_atomic(path, json.dumps({"text": text, "ev": seen}))
+
+
+def _promise_note(sid):
+    """What the session's last reply said it would do next, once, if no tool of the session ran since (the events the
+    hooks logged after the reply's mark); "" otherwise. The file is spent either way."""
+    path = _promise_path(sid)
+    if not path:
+        return ""
+    try:
+        with open(path, encoding="utf-8") as f:
+            rec = json.loads(f.read(4096))
+        os.unlink(path)
+        text, mark = str(rec["text"])[:PROMISE_TEXT + 4], int(rec.get("ev") or 0)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return ""
+    try:
+        with open(os.path.join(c.state_dir(), "events.jsonl"), "rb") as f:
+            size = f.seek(0, 2)
+            f.seek(max(mark if mark <= size else 0, size - PROMISE_EVENTS_TAIL))
+            lines = f.read().decode("utf-8", "replace").splitlines()
+    except OSError:
+        lines = []
+    for line in lines:
+        if sid in line:
+            try:
+                e = json.loads(line)
+            except ValueError:
+                continue
+            if e.get("session_id") == sid and e.get("kind") in ("tool", "tool_fail"):
+                return ""
+    return f"you said {text} next; nothing has started it" if text else ""
 
 
 def _first_time(sid, key):
@@ -9108,6 +9180,11 @@ def _stop(pl):
         try:
             from sampo import cli
             promised = cli.capture_promises(p, msg, sid)
+        except Exception:
+            log_error("Stop", _tb())
+    if not reason:  # T-10498: a reply that ends the turn replaces the session's recorded promise (its Next line, or none)
+        try:
+            _promise_record(sid, msg)
         except Exception:
             log_error("Stop", _tb())
     mark("promises")
