@@ -1,0 +1,71 @@
+{
+  "note": "T-10345: the census's feature level (outcomes.feature_items). One row per named product feature. switch: {kind env|meta|none, name, off?} read from the code (env: set means on when default is off; with default on, the value `off` (or the row's `off`) kills it; meta: the project's meta key); default: on|off; harnesses: where it exists (claude_code, smith); reach: how a Claude Code session gets to it (empty: it can't); headless: the same for Smith, the headless harness; used: census keys (verb:X, skill:X, night:X) that count as real use; built: false lists a feature the repo does not have; action: the one fix when the row is a gap.",
+  "features": {
+    "smith": {
+      "name": "Smith (sampo code)",
+      "built": true,
+      "switch": {"kind": "env", "name": "FOREMAN_LOCAL_FIRST", "off": "off"},
+      "default": "on",
+      "harnesses": ["claude_code", "smith"],
+      "reach": "a Claude session runs `sampo code` itself; the lane brief hands an S lane to a local `sampo code --task` run (lanes.local_first) when a JARVIS profile answers, and Claude takes over if it stops",
+      "headless": "Smith is the headless harness: `sampo code` runs its own plan and edit loop on a local model profile",
+      "used": ["verb:code", "verb:smith"],
+      "action": "name `sampo code` in the lane-brief and intake procedures a Claude session reads for a small step, or retire it for Claude Code"
+    },
+    "fleet": {
+      "name": "Fleet claims (several machines on one repo)",
+      "built": true,
+      "switch": {"kind": "env", "name": "FOREMAN_CLAIMS_REMOTE"},
+      "default": "off",
+      "harnesses": ["claude_code", "smith"],
+      "reach": "`sampo fleet` lists the claims; with the remote set, a focus takes a claim and the session hooks refuse a task another machine holds (fleet.refusal)",
+      "headless": "a `sampo code --task` focus takes the same claim through the same cli path",
+      "used": ["verb:fleet"],
+      "action": "set FOREMAN_CLAIMS_REMOTE to a shared git remote on every machine that works this repo, or retire fleet claims"
+    },
+    "bus": {
+      "name": "Bus (mail, leases and steers between sessions on one machine)",
+      "built": true,
+      "switch": {"kind": "none"},
+      "default": "on",
+      "harnesses": ["claude_code"],
+      "reach": "the hooks deliver a session's mail on its next tool call and hold a session about to stop for its mail; `sampo bus` sends and reads it",
+      "headless": "",
+      "used": ["verb:bus"],
+      "action": "send a steer or a lease through `sampo bus` when two sessions touch one repo, or retire the verb"
+    },
+    "machine": {
+      "name": "Machine identity (a stable id and name per machine)",
+      "built": true,
+      "switch": {"kind": "none"},
+      "default": "on",
+      "harnesses": ["claude_code", "smith"],
+      "reach": "a Claude session's focus logs `focused on NAME` once the machine is named, and fleet claims carry its id; `sampo machine NAME` names this machine",
+      "headless": "a `sampo code` run focuses its task through the same `sampo focus`, so it logs the same line",
+      "used": ["verb:machine"],
+      "action": "name each machine with `sampo machine NAME` when a second one joins a repo, or retire the verb"
+    },
+    "sync": {
+      "name": "Repo sync (the .sampo/ mirror another clone or machine picks up)",
+      "built": true,
+      "switch": {"kind": "meta", "name": "sync"},
+      "default": "off",
+      "harnesses": ["claude_code", "smith"],
+      "reach": "`sampo sync on` per project; the session-start hook imports the mirror (hooks._sync_import) and every view refresh exports it",
+      "headless": "the export runs inside the view refresh any verb triggers, so a `sampo code` run writes the mirror too",
+      "used": ["verb:sync"],
+      "action": "run `sampo sync on` in each project a second clone or machine works on, or retire repo sync"
+    },
+    "organization": {
+      "name": "Organization sharing (a team or org above single repos)",
+      "built": false,
+      "switch": {"kind": "none"},
+      "default": "off",
+      "harnesses": [],
+      "reach": "",
+      "headless": "",
+      "used": [],
+      "action": "decide whether Sampo needs an organization layer above fleet claims and repo sync; the repo has none today"
+    }
+  }
+}

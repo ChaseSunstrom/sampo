@@ -1585,6 +1585,60 @@ def _census_items(p, days):
         uses = used.get(f"{kind}:{name}", [])
         hit = None if kind in ("hook", "night") else min(credit[f"{kind}:{name}"], len(uses))  # hooks and night: unmeasured
         items.append({"kind": kind, "name": name, "exists": True, "used": len(uses), "effective": hit})
+    return items + feature_items(p, used)
+
+
+FEATURES = os.path.join(c.PLUGIN_ROOT, "data", "features.json")  # T-10345: the feature level's table (a test points it elsewhere)
+NOT_REACHABLE = "not reachable from Claude Code"
+
+
+def _feature_rows():
+    """{id: row} from FEATURES; a missing or unreadable table gives none (the census never stops for it)."""
+    try:
+        with open(FEATURES, encoding="utf-8") as f:
+            rows = json.load(f).get("features")
+    except (OSError, ValueError, AttributeError):
+        return {}
+    return {k: v for k, v in rows.items() if isinstance(v, dict)} if isinstance(rows, dict) else {}
+
+
+def _switch(p, row):
+    """(label, on): the row's switch as the census reads it, from the environment and the project's meta only. A default-off
+    switch is on when set; a default-on one is on until its kill value (env: `off`) or False (meta) turns it off."""
+    sw = row.get("switch") if isinstance(row.get("switch"), dict) else {}
+    kind, name, default_on = sw.get("kind"), str(sw.get("name") or ""), row.get("default") == "on"
+    if kind == "env" and name:
+        val = os.environ.get(name, "").strip()
+        on = (val.lower() != str(sw.get("off") or "off").lower()) if default_on else bool(val)
+        return f"{name} (env, default {'on' if default_on else 'off'})", on
+    if kind == "meta" and name:
+        val = c.read_meta(p).get(name)
+        return f"{name} (project setting, default {'on' if default_on else 'off'})", (val is not False) if default_on else bool(val)
+    return f"none (always {'on' if default_on else 'off'})", default_on
+
+
+def feature_items(p, used):
+    """T-10345: one census item per named feature (FEATURES), each with a verdict: `not built`, `not reachable from Claude
+    Code` (no Claude reach, or none of its harnesses is Claude Code), `opt-in, off` (its switch is off: a status run of its
+    verb is not use), `used` (a census key of the row fired in the window) or `on, unused`. A gap carries the row's one
+    action as its flag's fix; `used` has no flag. Env and meta reads only: no git, no network."""
+    items = []
+    for fid, row in sorted(_feature_rows().items()):
+        label, on = _switch(p, row)
+        n = sum(len(used.get(k, ())) for k in row.get("used") or [] if isinstance(k, str))
+        if not row.get("built", True):
+            verdict = "not built"
+        elif not str(row.get("reach") or "").strip() or "claude_code" not in (row.get("harnesses") or []):
+            verdict = NOT_REACHABLE
+        elif not on:
+            verdict = "opt-in, off"
+        else:
+            verdict = "used" if n else "on, unused"
+        items.append({"kind": "feature", "name": fid, "title": row.get("name") or fid, "exists": bool(row.get("built", True)),
+                      "used": n, "effective": None, "verdict": verdict, "flag": "" if verdict == "used" else verdict,
+                      "switch": label, "default": row.get("default"), "harnesses": list(row.get("harnesses") or []),
+                      "reach": str(row.get("reach") or ""), "headless": str(row.get("headless") or ""),
+                      "action": str(row.get("action") or "")})
     return items
 
 
@@ -1686,10 +1740,12 @@ def _reached(i):
 
 def census(p, days=14, save=False):
     """Every verb, skill, playbook, night job and hook note at three levels over the last days: exists, used (a run or
-    load outside a builder), effective (an action followed in the same session). T-5239: plus the unwired functions and
-    verbs; save=True (a capture run) also writes census.json with their count and the previous one."""
+    load outside a builder), effective (an action followed in the same session). T-10345: plus one row per named feature
+    with a verdict. T-5239: plus the unwired functions and verbs; save=True (a capture run) also writes census.json with their count and the previous one."""
     items = _census_items(p, days)
     for i in items:
+        if i["kind"] == "feature":  # T-10345: a feature's flag is its verdict (feature_items), not a use count
+            continue
         i["flag"] = "never used" if not i["used"] else "used, never effective" if i["effective"] == 0 else ""
         if i["kind"] == "verb" and i["name"] in REACHED:
             i["reach"] = REACHED[i["name"]][0]
@@ -1708,6 +1764,8 @@ def census(p, days=14, save=False):
 
 
 def _capture_title(i):
+    if i["kind"] == "feature":
+        return f"Outcome census: feature {i['name']} is {i['flag']}: {i['action']}"
     if i.get("unwired"):
         return f"Outcome census: {i['kind']} {i['name']} is {UNCALLED}: wire it in (who should reach it, when) or retire it"
     t = f"Outcome census: {i['kind']} {i['name']} is {i['flag']} in 14 days: wire it in (who should reach it, when) or retire it"
@@ -1814,6 +1872,9 @@ def cmd_probes(args, p):
             + ", ".join(f"{n} {k} {f}" for (k, f), n in sorted(by.items())) + (f"; captured {', '.join(made)}" if made else "")]
     order = ("verb", "function", "skill", "night", "playbook")  # each kind shows its first 12, ineffective before never used
     show = []
+    feats = [f"  feature {i['name']}: {i['verdict']} (switch {i['switch']}; harnesses {', '.join(i['harnesses']) or 'none'}; "
+             f"used {i['used']})" + (f" — fix: {i['action']}" if i["flag"] else "")
+             for i in sorted((i for i in items if i["kind"] == "feature"), key=lambda i: i["name"])]  # T-10345: used ones too
     for k in order:
         mine = sorted((i for i in flags if i["kind"] == k), key=lambda i: (
             not (k == "verb" and i["name"] in CENSUS_SEEDS), i["flag"] != "used, never effective", -i["used"], i["name"]))
@@ -1822,8 +1883,8 @@ def cmd_probes(args, p):
              else f"  {i['kind']} {i['name']}: {i['flag']} (used {i['used']}, effective {i['effective']})"
              + (f" — reached: {i['reach']}" if i.get("reach") else "") for i in show]  # T-8342: a named caller shows here
     return cli.out(args, {"items": items, "captured": made},
-                   "\n".join(head + shown + [f"  … {len([i for i in flags if i['kind'] != 'hook']) - len(show)} more "
-                                             "(--json)"]))
+                   "\n".join(head + feats + shown + [f"  … {len([i for i in flags if i['kind'] not in ('hook', 'feature')]) - len(show)}"
+                                                     " more (--json)"]))
 
 
 def caution(p, scope):
