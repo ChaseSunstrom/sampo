@@ -184,6 +184,7 @@
 - sampo blocked list names every blocked task with its hours, reason and waits; standing intent rules 11-18 added, each with a check (T-6634).
 - Affected tests: the {names} runner is the template's first text script, so an interpreter inside the project no longer drops every test; the union refuses a name repeated in a class or function body (T-8297).
 - sampo cpu when APP PCT caps Sampo's CPU while a named app runs (lifted 15 s after it exits); sampo cpu when off keeps every cap lifted until sampo cpu when on (T-8475).
+- sampo cpu lifted exits 1 naming each CPU cap in force (a cpu.max on the session scope or a Sampo unit, an applied app cap, a recorded sampo cpu cap) with the command that lifts it, and 0 when none; idle priority is only a note. It checks the standing rule "no CPU cap unless asked" (T-8495).
 - sampo outcomes no longer proposes a task to wire in verbs that are already reached by a caller; sampo at is named by prove --vacuous (T-8342).
 - Shaded panel treatment: the foot bands are ink at .02 to .12 opacity, so labels keep the 4.5:1 contrast bar in both themes (T-8417).
 - Panel sheets are gated like single panels, and the works contrast gate reads rotated and overlaid treatments correctly (T-8417). The shaded treatment's bands are ink at .02 to .12 opacity (fainter at the foot than before), so labels keep the 4.5:1 bar in both themes.

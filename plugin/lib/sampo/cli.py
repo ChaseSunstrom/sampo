@@ -13727,8 +13727,9 @@ def _build_parser(only=None):
                  "the session's scope (T-3592); idle on|off: the session's scope at idle CPU priority, so the user's "
                  "own programs get the CPU first (every session starts idle unless turned off, T-4988); when [APP PCT | "
                  "off | on | list]: a rule that caps Sampo's units at PCT of the machine while APP runs (a game), lifted "
-                 "when it exits; off = unlimited until on (T-8475)")
-    s.add_argument("action", nargs="?", default="show", choices=["show", "goal", "cap", "idle", "when", "watch"])
+                 "when it exits; off = unlimited until on (T-8475); lifted: read-only check that no CPU cap is "
+                 "in force, exit 1 naming each cap and the command that lifts it (T-8495)")
+    s.add_argument("action", nargs="?", default="show", choices=["show", "goal", "cap", "idle", "when", "watch", "lifted"])
     s.add_argument("value", nargs="?", help="goal: a percent of the machine; cap: a percent of the machine, or off; "
                                             "idle: on or off; when: the app's name, off, on or list")
     s.add_argument("pct", nargs="?", help="when APP: the percent of the machine while APP runs")

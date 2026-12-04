@@ -22,7 +22,11 @@ T-8475: `sampo cpu when APP PCT` caps every systemd user unit holding Sampo or C
 machine while a process matching APP runs (rules in state/cpu.json; the match is APP with its spaces removed). The
 sampo-appcap.service user unit runs `sampo cpu watch`, a loop every APP_TICK_S that lifts each cap APP_GRACE_S after
 the app is gone (back to the unit's prior cpu.max and cpu.idle). `sampo cpu when off` lifts every cap at once and
-keeps them lifted until `sampo cpu when on`; `sampo cpu when` lists the rules."""
+keeps them lifted until `sampo cpu when on`; `sampo cpu when` lists the rules.
+
+T-8495: `sampo cpu lifted` (read-only) is the check of the standing rule "no CPU cap unless asked" (user 2026-11-30): exit 1
+naming each cap in force (a non-max cpu.max on the session scope or a Sampo unit, an applied app cap, a recorded `cap`
+whose scope still exists) with the command that lifts it, else 0. Idle priority is only a note."""
 import json
 import os
 import re
@@ -703,8 +707,58 @@ def when(value, pct, out):
                                                  f"(watcher {APP_UNIT}; lifted {APP_GRACE_S} s after it exits)")
 
 
+def lifted(proc="/proc", root=SYS_CGROUP):
+    """T-8495: every CPU cap in force on Sampo's units, read only. {"lifted": bool, "caps": [{unit, scope, what, lift}],
+    "notes": [...]}. A cap is a non-max cpu.max on the session scope or a systemd user unit holding Sampo or Claude Code
+    processes (app_scan's finder), a cap the app watcher applied (state/cpu.json app.applied), or a `sampo cpu cap` record
+    whose scope still exists; a unit that is gone caps nothing. Idle priority (cpu.idle) is a note, never a cap."""
+    _, st, app = _app_state()
+    d0 = scope()
+    applied = app.get("applied") if isinstance(app.get("applied"), dict) else {}
+    rec = st.get("cap") if isinstance(st.get("cap"), dict) else {}
+    recorded = rec.get("scope") if isinstance(rec.get("scope"), str) and os.path.isdir(rec["scope"]) else None
+    try:
+        found = app_scan([], proc, root)[1]
+    except OSError:  # no /proc to scan (not Linux): the session scope and the records are still read
+        found = {}
+    caps = []
+    for d in sorted({x for x in (d0, recorded, *applied, *found) if x and os.path.isdir(x)}):
+        text = (_read(os.path.join(d, "cpu.max")) or "").strip()
+        why = []
+        if limit(text):
+            why.append(f"cpu.max {text} ({limit(text):g} cores)")
+        if d in applied:
+            why.append(f"app cap {(applied[d] or {}).get('quota') or '?'} applied by sampo cpu when")
+        if d == recorded:
+            why.append(f"sampo cpu cap {rec.get('pct')} recorded {rec.get('at') or ''}".strip())
+        if not why:
+            continue
+        unit = os.path.basename(d)
+        lift = ("sampo cpu when off" if d in applied else "sampo cpu cap off" if d in (d0, recorded) else
+                f"systemctl --user set-property --runtime {unit} CPUQuota=")
+        caps.append({"unit": unit, "scope": d, "what": "; ".join(why), "lift": lift})
+    notes = []
+    if d0 and idle_now(d0):
+        notes.append(f"{os.path.basename(d0)} is at idle priority (cpu.idle 1): a priority, not a cap; the user's own "
+                     f"programs get the CPU first and Sampo every cycle they leave")
+    rules = [r for r in app.get("rules") or [] if isinstance(r, dict) and r.get("name")]
+    if rules:
+        notes.append("sampo cpu when rules: " + "; ".join(f"{r['name']} {r.get('pct')}%" for r in rules)
+                     + (" (lifted: sampo cpu when on lets them cap again)" if app.get("override") == "unlimited" else
+                        " (they cap only while the app runs; sampo cpu when off keeps them lifted)"))
+    return {"lifted": not caps, "caps": caps, "notes": notes}
+
+
 def cmd_cpu(args):
     from sampo import cli
+    if args.action == "lifted":
+        got = lifted()
+        lines = ["cpu: no CPU cap in force (Sampo may use every core the user's programs leave)" if got["lifted"] else
+                 f"cpu: {len(got['caps'])} CPU cap(s) in force:"]
+        lines += [f"  {k['unit']}: {k['what']}; lift: {k['lift']}" for k in got["caps"]]
+        lines += [f"note: {n}" for n in got["notes"]]
+        cli.out(args, got, "\n".join(lines))
+        return 0 if got["lifted"] else 1
     if args.action == "when":
         return when(args.value, getattr(args, "pct", None), lambda data, text: cli.out(args, data, text))
     if args.action == "watch":

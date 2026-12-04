@@ -214,9 +214,8 @@ class Cap(Base):
         self.assertEqual(self.calls(), [])
 
 
-class App(Base):
-    """T-8475: sampo cpu when APP PCT caps the units holding Sampo while APP runs, and gives them back GRACE after it
-    exits. A fake /proc, a fake cgroup tree and a fake systemctl; the watcher's unit goes to a scratch folder."""
+class AppBase(Base):
+    """A fake /proc, a fake cgroup tree and a fake systemctl; the watcher's unit goes to a scratch folder."""
 
     def setUp(self):
         super().setUp()
@@ -280,6 +279,11 @@ class App(Base):
 
     def scan(self):
         return cpu.app_scan(cpu._app_state()[2].get("rules") or [], self.proc, self.root)
+
+
+class App(AppBase):
+    """T-8475: sampo cpu when APP PCT caps the units holding Sampo while APP runs, and gives them back GRACE after it
+    exits."""
 
     def test_scan_finds_the_sampo_units_and_the_app_and_leaves_out_slices(self):
         self.assertIsNone(self.scan()[0])  # no rule yet
@@ -429,3 +433,94 @@ class App(Base):
             cpu.watch(self.proc, self.root, ticks=1, sleep=lambda s: None, clock=lambda: 0)
         self.assertEqual(len(self.sets()), 4)  # two caps, then the stop's two lifts
         self.assertEqual(cpu._app_state()[2].get("applied"), {})
+
+
+class Lifted(AppBase):
+    """T-8495: sampo cpu lifted exits 0 when nothing caps the session's CPU and 1 naming each cap in force with the command
+    that lifts it. Idle priority is a note: it is a priority, not a cap."""
+
+    def run_lifted(self, as_json=False):
+        real = cpu.lifted
+        buf = io.StringIO()
+        args = argparse.Namespace(action="lifted", value=None, json=as_json, window=5.0)
+        with mock.patch.object(cpu, "lifted", lambda: real(self.proc, self.root)), contextlib.redirect_stdout(buf):
+            return cpu.cmd_cpu(args), buf.getvalue()
+
+    def test_no_caps_exits_0(self):
+        code, text = self.run_lifted()
+        self.assertEqual(code, 0, text)
+        self.assertIn("no CPU cap", text)
+
+    def test_idle_priority_alone_is_a_note_not_a_failure(self):
+        self.put(self.cg, "cpu.idle", "1\n")
+        code, text = self.run_lifted()
+        self.assertEqual(code, 0, text)
+        self.assertIn("idle", text)
+
+    def test_a_cpu_max_on_the_session_scope_exits_1_and_names_the_lift(self):
+        self.put(self.cg, "cpu.max", "400000 100000\n")
+        code, text = self.run_lifted()
+        self.assertEqual(code, 1)
+        self.assertIn("kitty-1-0.scope", text)
+        self.assertIn("4 cores", text)
+        self.assertIn("sampo cpu cap off", text)
+
+    def test_a_cpu_max_on_another_sampo_unit_names_its_own_lift(self):
+        self.put(self.other, "cpu.max", "25000 100000\n")
+        code, text = self.run_lifted()
+        self.assertEqual(code, 1)
+        self.assertIn("kitty-2-0.scope", text)
+        self.assertIn("systemctl --user set-property --runtime kitty-2-0.scope CPUQuota=", text)
+
+    def test_a_cpu_max_on_a_unit_that_holds_no_sampo_is_not_ours(self):
+        self.put(self.game_cg, "cpu.max", "25000 100000\n")
+        self.assertEqual(self.run_lifted()[0], 0)
+
+    def test_an_applied_app_cap_exits_1_and_names_when_off(self):
+        self.rule()
+        self.game()
+        cpu.app_tick(0, self.proc, self.root, cores=10)  # the fake systemctl caps nothing in the tree: the record is the cap
+        code, text = self.run_lifted()
+        self.assertEqual(code, 1)
+        self.assertIn("Rocket League", text)
+        self.assertIn("sampo cpu when off", text)
+
+    def test_when_off_clears_it(self):
+        self.rule()
+        self.game()
+        cpu.app_tick(0, self.proc, self.root, cores=10)
+        self.rule("off", None)
+        self.assertEqual(self.run_lifted()[0], 0)
+
+    def test_a_rule_that_is_not_applied_is_a_note(self):
+        self.rule()
+        code, text = self.run_lifted()
+        self.assertEqual(code, 0, text)
+        self.assertIn("Rocket League", text)
+
+    def test_a_recorded_cap_whose_scope_still_exists_exits_1(self):
+        path, st = cpu._state()
+        st["cap"] = {"pct": 25, "unit": "kitty-1-0.scope", "scope": self.cg, "quota": "400%", "at": "t"}
+        c.write_atomic(path, json.dumps(st))
+        code, text = self.run_lifted()
+        self.assertEqual(code, 1)
+        self.assertIn("sampo cpu cap off", text)
+
+    def test_a_recorded_cap_whose_scope_is_gone_is_ignored(self):
+        path, st = cpu._state()
+        st["cap"] = {"pct": 25, "unit": "gone.scope", "scope": os.path.join(self.tmp, "cg", "gone.scope"), "quota": "400%",
+                     "at": "t"}
+        c.write_atomic(path, json.dumps(st))
+        code, text = self.run_lifted()
+        self.assertEqual(code, 0, text)
+
+    def test_json_lists_the_caps(self):
+        self.put(self.cg, "cpu.max", "400000 100000\n")
+        code, text = self.run_lifted(as_json=True)
+        self.assertEqual(code, 1)
+        got = json.loads(text)
+        self.assertFalse(got["lifted"])
+        self.assertEqual(got["caps"][0]["lift"], "sampo cpu cap off")
+
+    def test_the_verb_is_listed(self):
+        self.assertIn("lifted", self.fm("cpu", "--help").stdout)
