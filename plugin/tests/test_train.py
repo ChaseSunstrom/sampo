@@ -3297,6 +3297,7 @@ class EveryPathToTrunkIsReviewed(unittest.TestCase):
         ("lanes.py", "_held_stalls"): "the andon reads review_hold to count finished lanes held past a land; it moves no commit",
         ("lanes.py", "_review_held"): "T-10336: builder_brief reads review_hold to leave review-held lanes out of its caps; it moves no commit",
         # T-5748: merges trunk INTO the changes-asked lane's own branch (its tip moves, no trunk does); the land re-merges it
+        # T-8869: and commits a dead builder's uncommitted files there as WIP first (the same branch)
         ("lanes.py", "changes_brief"): "merges trunk into the lane's own branch, reaching no trunk: the land re-merges and re-audits",
         ("louhi.py", "_lanes_drill.do"): "a drill's scratch repo",
         ("mapmerge.py", "main"): "merges map files, not lane commits",

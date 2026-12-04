@@ -2826,17 +2826,68 @@ def unbuilt_changes(p, b):
     return [(lens, text) for lens, text in sorted(newest.items()) if "→ changes needed" in text]
 
 
+def _wip_save(b, path, command, nothing, why=None, strict=False):
+    """T-8869: save a stopped builder's uncommitted work in its lane as a WIP commit, the one rule resume() and
+    changes_brief() share. An unfinished merge refuses (judged before `add -A`, which would mark a conflicted file
+    resolved: T-5865), `add -A` stages the work, secret-looking files are held out of the commit, a conflict block in the
+    staged files refuses, then the commit. `command` ("fm lane resume") is what the refusals tell the person to run again
+    with the task id, `nothing` ends them ("nothing was removed"); `why` is resume's --force reason: None means the route has
+    no --force, a string (even empty) means it has, and a non-empty one waives the merge and marker refusals. `strict`
+    commits nothing on a refusal: a held secret refuses before the commit, and every refusal puts the index back as it was
+    (the files stay). Returns the WIP commit's short sha, or "" when the lane held nothing to commit."""
+    from sampo import cli
+    again = f"then {command} {b.id} again; {nothing}"
+    force = (lambda what: f" --force \"<why>\" parks {what}") if why is not None else (lambda what: "")
+    unfinished = _unfinished(path)  # T-5865
+    if unfinished and not why:
+        raise c.PolicyError(f"lane {path} has an unfinished merge ({unfinished}): the WIP commit would carry its half-done "
+                            f"resolution. Finish or abort it in {path} (git merge --abort), {again}.{force('it as it stands')}")
+    dirty = _git(path, "status", "--porcelain").stdout.strip()
+    held = []
+    if dirty:
+        if (r := _lane_git(path, "add", "-A")).returncode:  # T-5707 round 6: a clean filter the lane defines never runs
+            raise cli.UsageError(f"could not stage the work in {path}: {r.stderr.strip()[:300]}")
+        held = [x for x in _git(path, "diff", "--cached", "--name-only", "-z").stdout.split("\0")
+                if x and _SECRETISH.search(os.path.basename(x))]
+        for x in held:  # keys and .env files never ride into a commit
+            _lane_git(path, "rm", "-q", "--cached", "--", x)
+    # T-5865: resume reads a clean tree too (markers the lane already committed are parked otherwise); strict has nothing to park then
+    marked = _marked_files(path) if dirty or not strict else []
+    if marked and not why:  # the work stays and the files are named; --force REASON parks them, logged with the reason
+        if strict:
+            _lane_git(path, "reset", "-q")
+        raise c.PolicyError(f"conflict markers in {c.joinmore([_shown(x) for x in marked], 5)}: the WIP commit would carry "
+                            f"them. Resolve them in {path}, {again}.{force('them as they stand')}")
+    if strict and held:
+        _lane_git(path, "reset", "-q")
+        raise c.PolicyError(f"secret-looking files in {path} would stay out of the WIP commit: "
+                            f"{', '.join(_shown(x) for x in held)}. Move or commit them there, {again}")
+    sha = ""
+    if dirty:
+        if _git(path, "diff", "--cached", "--quiet").returncode:
+            r = _lane_git(path, "commit", "-qm", f"WIP: {b.id} builder stopped; work kept by {command}")
+            if r.returncode:  # a pre-commit hook says no: nothing is removed
+                if strict:
+                    _lane_git(path, "reset", "-q")
+                raise cli.UsageError(f"could not commit the WIP in {path}: {r.stderr.strip()[:300]}")
+            sha = _git(path, "rev-parse", "--short", "HEAD").stdout.strip()
+        if held:
+            raise c.PolicyError(f"left out of the WIP commit (secret-looking): {', '.join(_shown(x) for x in held)}. "
+                                f"Move or commit them in {path}, {again}")
+    return sha
+
+
 def changes_brief(p, b, main, args):
     """T-5748: the route from a changes-needed audit to a fix when the lane has no builder. Trunk is merged into the kept
     lane first, so the builder's commits sit on trunk; the brief carries each asking audit verbatim and names the lane to
     work in. It is printed, and written to audits/ID.changes.md; the land re-merges the lane and re-audits what it commits.
-    Refused with a dirty lane (its work is the builder's to commit first) or a trunk merge that conflicts (aborted)."""
+    T-8869: a dead builder's uncommitted work is saved as a WIP commit on the lane's branch first (resume's rule,
+    _wip_save, strict: a secret-looking file, a conflict block or an unfinished merge refuses with nothing committed).
+    Refused too for a trunk merge that conflicts (aborted)."""
     from sampo import cli
     path = b.meta["lane"]
     asks = unbuilt_changes(p, b)
-    if (dirty := _git(path, "status", "--porcelain").stdout.strip()):
-        raise c.PolicyError(f"{b.id}'s lane {path} has uncommitted work: commit or remove it, then fm lane recover {b.id} "
-                            f"again ({c.joinmore([x[3:] for x in dirty.splitlines()], 5)})")
+    wip = _wip_save(b, path, "fm lane recover", "nothing was committed or removed", strict=True)
     trunk_sha = _git(main, "rev-parse", "HEAD").stdout.strip()  # the sha, not the name: a detached main reads "HEAD"
     trunk = _git(main, "rev-parse", "--abbrev-ref", "HEAD").stdout.strip()
     trunk = trunk_sha[:12] if trunk in ("", "HEAD") else trunk  # display only: the merge above is by sha
@@ -2859,8 +2910,9 @@ def changes_brief(p, b, main, args):
     with open(os.path.join(folder, f"{b.id}.changes.md"), "w", encoding="utf-8") as f:
         f.write(brief)
     lensnames = [lens for lens, _ in asks]
-    cli.mutate(p, b.id, lambda x: x.append_log(f"changes brief: {', '.join(lensnames)} (trunk {trunk} merged at {sha})"),
-               "lane_changes_brief", {"lenses": lensnames, "trunk": trunk, "tip": sha})
+    saved = f"; uncommitted work saved as WIP commit {wip}" if wip else ""
+    cli.mutate(p, b.id, lambda x: x.append_log(f"changes brief: {', '.join(lensnames)} (trunk {trunk} merged at {sha}{saved})"),
+               "lane_changes_brief", {"lenses": lensnames, "trunk": trunk, "tip": sha, "wip": wip or None})
     return cli.out(args, {"id": b.id, "lane": path, "lenses": lensnames, "brief": brief}, brief)
 
 

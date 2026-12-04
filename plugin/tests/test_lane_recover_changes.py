@@ -58,6 +58,72 @@ class LaneRecoverChanges(ForemanTestCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertTrue(os.path.exists(os.path.join(self.lane, "trunk.txt")), "trunk's commit is merged into the lane")
 
+    # T-8869: a dead builder's uncommitted work is saved as a WIP commit (resume's rule), then the brief goes on as usual
+    def test_recover_saves_a_dirty_lane_as_wip_then_briefs_it(self):
+        self.put(self.lane, "app.txt", "new, half done\n")
+        self.put(self.lane, "extra.txt", "left by the dead builder\n")
+        r = self.fm("lane", "recover", self.tid, check=False)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn(FINDING, r.stdout)
+        self.assertEqual(self.git("status", "--porcelain", cwd=self.lane).strip(), "", "nothing is left uncommitted")
+        self.assertTrue(os.path.exists(os.path.join(self.lane, "trunk.txt")), "trunk is merged into the lane")
+        with open(os.path.join(self.lane, "extra.txt")) as f:
+            self.assertEqual(f.read(), "left by the dead builder\n")
+        log = self.git("log", "--format=%s", cwd=self.lane)
+        self.assertIn(f"WIP: {self.tid}", log)
+        files = self.git("log", "--format=", "--name-only", "--grep", "^WIP:", cwd=self.lane).split()
+        self.assertEqual(sorted(files), ["app.txt", "extra.txt"], "the files ride in the branch history")
+        from sampo import core as c
+        with open(c.find_brief(c.find_project(self.repo), self.tid).path, encoding="utf-8") as f:
+            self.assertIn("saved as WIP commit", f.read(), "the task log records the save")
+
+    def test_recover_of_a_clean_lane_makes_no_wip_commit(self):
+        r = self.fm("lane", "recover", self.tid, check=False)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertNotIn("WIP:", self.git("log", "--format=%s", cwd=self.lane))
+
+    def refused(self, *names):
+        before = self.git("rev-parse", "HEAD", cwd=self.lane)
+        r = self.fm("lane", "recover", self.tid, check=False)
+        self.assertNotEqual(r.returncode, 0, r.stdout)
+        for n in names:
+            self.assertIn(n, r.stdout + r.stderr)
+        self.assertEqual(self.git("rev-parse", "HEAD", cwd=self.lane), before, "nothing was committed")
+        self.assertFalse(os.path.exists(os.path.join(self.lane, "trunk.txt")), "trunk was not merged")
+        for n in names:
+            self.assertTrue(os.path.exists(os.path.join(self.lane, n)), f"{n} is still there")
+        return r
+
+    def test_recover_dirty_lane_refuses_a_secret_looking_file(self):
+        self.put(self.lane, "server.pem", "-----BEGIN KEY-----\n")
+        self.put(self.lane, "extra.txt", "work\n")
+        r = self.refused("server.pem")
+        self.assertTrue(os.path.exists(os.path.join(self.lane, "extra.txt")), "the rest of the work stays too")
+        self.assertIn("secret-looking", r.stdout + r.stderr)
+        self.assertEqual(self.git("diff", "--cached", "--name-only", cwd=self.lane).strip(), "", "the index is as it was")
+
+    def test_recover_dirty_lane_refuses_conflict_markers(self):
+        self.put(self.lane, "app.txt", "<<<<<<< HEAD\nnew\n=======\nother\n>>>>>>> main\n")
+        r = self.refused("app.txt")
+        self.assertIn("conflict markers", r.stdout + r.stderr)
+        self.assertEqual(self.git("diff", "--cached", "--name-only", cwd=self.lane).strip(), "", "the index is as it was")
+
+    def test_recover_dirty_lane_refuses_an_unfinished_merge(self):
+        self.put(self.repo, "app.txt", "trunk's own\n")
+        self.git("add", "-A")
+        self.git("commit", "-qm", "trunk edits app")
+        r = subprocess.run(["git", "-C", self.lane, "merge", "--no-edit", "main"], capture_output=True, text=True)
+        self.assertNotEqual(r.returncode, 0, "the lane's merge conflicts and is left unfinished")
+        before = self.git("rev-parse", "HEAD", cwd=self.lane)
+        r = self.fm("lane", "recover", self.tid, check=False)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("unfinished merge", r.stdout + r.stderr)
+        self.assertIn("app.txt", r.stdout + r.stderr)
+        self.assertEqual(self.git("rev-parse", "HEAD", cwd=self.lane), before)
+        self.assertTrue(os.path.exists(os.path.join(self.lane, ".git")) and
+                        self.git("diff", "--name-only", "--diff-filter=U", cwd=self.lane).strip() == "app.txt",
+                        "the merge is still half done, for a person to finish")
+
 
 if __name__ == "__main__":
     import unittest
