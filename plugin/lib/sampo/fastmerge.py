@@ -152,6 +152,32 @@ def _no_verdict(j):
     return j[0] in ("unnamed", "timeout")
 
 
+def _cover(twt, template, tests, trunk, judged, merged):
+    """(trunk, judged modules): trunk's verdict made to cover every module a named red of the merged tree is in, since a
+    class trunk never judged is no new red. The modules trunk's run did not judge (a later round's test, or every module
+    when that run ended with no verdict) run on trunk's tip now, fresh, and only those; their reds join trunk's. A rerun
+    with no verdict, or a red module with no test path to run, blames no lane. 2026-12-04 10:21: trunk's 545-module run
+    gave no verdict, every merged red counted as new, and 3 lanes were refused for classes red on trunk."""
+    from sampo import train
+    if merged[0] != "red":
+        return trunk, judged
+    if _no_verdict(trunk):
+        trunk, judged = ("green", set(), ""), set()  # nothing that run said holds: what matters is rerun below
+    need = {train._mod(k) for k in merged[1]} - judged
+    if not need:
+        return trunk, judged
+    paths = [t for t in tests if train._stem(t) in need]
+    if need - {train._stem(t) for t in paths}:
+        raise c.PolicyError("trunk's tip cannot be asked about " + c.joinmore(sorted(need - {train._stem(t) for t in paths}), 6)
+                            + " (no test path for it): nothing was merged and no lane is blamed")
+    got = _judge(_run_trunk(twt, template, paths))
+    if _no_verdict(got):
+        raise c.PolicyError(f"trunk's tip gave no verdict on the modules the merged tree turns red ({got[0]}, {got[2]}): "
+                            "nothing was merged and no lane is blamed")
+    reds = trunk[1] | got[1]
+    return ("red" if reds else "green", reds, ""), judged | need
+
+
 def verdict(merged, trunk):
     """(new, forgiven) from the merged tree's judged run and trunk's. A class red on both sides is trunk's: forgiven. A class
     only the merge turns red is new. An unnamed or timed-out merged run is one new red (nothing lands on it); trunk's run
@@ -400,7 +426,7 @@ def _judged(p, main, base, live, template, refused, stats=None):
     `stats` (a dict) gets the sizes of the narrowed and the wide test sets of the last round (T-10700)."""
     from sampo import train
     git = _g()
-    items, forgiven, trunk = list(live), set(), None
+    items, forgiven, trunk, judged = list(live), set(), None, set()
     with _tree(main, base) as twt:
         for rnd in range(ROUNDS):
             with _built(p, main, base, items) as (wt, kept, left):
@@ -421,6 +447,7 @@ def _judged(p, main, base, live, template, refused, stats=None):
                         fm_ = ex.submit(_run, wt, template, tests)
                         ft_ = ex.submit(_run_trunk, twt, template, tests)
                         merged_j, trunk = _judge(fm_.result()), _judge(ft_.result())
+                    judged = set() if _no_verdict(trunk) else {train._stem(t) for t in tests}
                 else:
                     merged_j = _judge(_run(wt, template, tests))
                 if _no_verdict(merged_j) and _no_verdict(trunk):  # 2026-12-04: 58 lanes each blamed for what trunk did too
@@ -433,6 +460,7 @@ def _judged(p, main, base, live, template, refused, stats=None):
                     raise c.PolicyError(f"the merged tree's run timed out ({merged_j[2]}) at load {c.load_factor():.1f}x: "
                                         "nothing was merged and no lane is blamed; run a smaller batch or wait for a "
                                         "lower load")
+                trunk, judged = _cover(twt, template, tests, trunk, judged, merged_j)
                 new, forg = verdict(merged_j, trunk)
                 if not new:
                     return kept, forgiven | forg, _head(git, wt)
@@ -443,7 +471,9 @@ def _judged(p, main, base, live, template, refused, stats=None):
                     return [], set(), base
                 blamed = _blame(p, main, base, kept, template, tests, trunk, new)
                 if not blamed:  # one rerun for a flake; red again with no lane to name: nothing lands on a guess
-                    again = verdict(_judge(_run(wt, template, tests)), trunk)
+                    aj = _judge(_run(wt, template, tests))
+                    trunk, judged = _cover(twt, template, tests, trunk, judged, aj)
+                    again = verdict(aj, trunk)
                     if not again[0]:
                         return kept, forgiven | again[1], _head(git, wt)
                     why = ("the merged lanes newly turn " + c.joinmore(sorted(new), 6) + " red together, and no lane "

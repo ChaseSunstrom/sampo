@@ -23,7 +23,8 @@ from sampo import train
 AGENT = os.path.join(os.path.dirname(__file__), "..", "agents", "fm-builder.md")
 MODULES = ("test_docs", "test_left_out", "test_rename_aliases", "test_rename_scan", "test_run", "test_fast_equiv")
 OLD_FOUR = ("test_docs.PluginFiles", "test_left_out.LeftOut", "test_rename_aliases.RenameAliases", "test_run.EnvClassified")
-CLASSES = OLD_FOUR + ("test_run.ClosureReuse",)  # T-10628: the sweep class the train judges and no import reaches
+CLASSES = OLD_FOUR + ("test_run.ClosureReuse",  # T-10628: the sweep class the train judges and no import reaches
+                      "test_train.ExcuseSitesKnownRed", "test_train.EveryPathToTrunkIsReviewed")  # 2026-12-04: the registries
 
 
 class ContractShape(unittest.TestCase):

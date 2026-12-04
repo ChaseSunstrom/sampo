@@ -178,6 +178,52 @@ class FastMerge(FastBase):
         self.assertIn("exit 3", str(cm.exception))
         self.assertEqual(self.head(), before, "nothing merged")
 
+    def test_a_trunk_run_with_no_verdict_blames_no_lane_for_a_class_trunk_fails_too(self):
+        """2026-12-04 10:21: trunk's 545-module run gave no verdict, so every red of the merged tree counted as new and 3
+        lanes were refused for classes red on trunk. Trunk's tip reruns just the modules the merged tree turns red."""
+        self.trunk_red()
+        self.grant()
+        a = self.lane(1, "test_old.py", OLD + "# touched\n")
+        d = self.lane(2, "test_fine.py", TEST.format("Fine", "True"))
+        real, calls = fastmerge._run_trunk, []
+
+        def run_trunk(wt, template, tests):
+            calls.append(list(tests))
+            return (124, "timed out after 1200s") if len(calls) == 1 else real(wt, template, tests)
+        with mock.patch.object(fastmerge, "_run_trunk", run_trunk), \
+                mock.patch.object(fastmerge, "_blame", side_effect=AssertionError("no lane is probed")):
+            got = self.now(a, d)
+        self.assertEqual(sorted(got["merged"]), sorted([a, d]), got)
+        self.assertIn("test_old.Old", got["forgiven"])
+        self.assertEqual([os.path.basename(t) for t in calls[1]], ["test_old.py"], "only the red module reruns on trunk")
+
+    def test_a_trunk_rerun_with_no_verdict_either_merges_nothing_and_blames_no_lane(self):
+        self.trunk_red()
+        self.grant()
+        a = self.lane(1, "test_old.py", OLD + "# touched\n")
+        before = self.head()
+        with mock.patch.object(fastmerge, "_run_trunk", lambda wt, template, tests: (124, "timed out after 1200s")), \
+                mock.patch.object(fastmerge, "_blame", side_effect=AssertionError("no lane is probed")):
+            with self.assertRaises(c.PolicyError) as cm:
+                self.now(a)
+        self.assertIn("no verdict", str(cm.exception))
+        self.assertEqual(self.head(), before, "nothing merged")
+
+    def test_a_red_module_trunk_never_judged_runs_on_trunk_before_any_lane_is_blamed(self):
+        """A later round's test set, or a red in a module trunk's first run left out: trunk is asked about it first."""
+        calls = []
+
+        def run_trunk(wt, template, tests):
+            calls.append(list(tests))
+            return 1, "FAIL: test_it (test_b.B.test_it)\n"
+        with mock.patch.object(fastmerge, "_run_trunk", run_trunk):
+            trunk, judged = fastmerge._cover("/x", "t {tests}", ["t/test_a.py", "t/test_b.py"], ("green", set(), ""),
+                                             {"test_a"}, ("red", {"test_a.A", "test_b.B"}, ""))
+        self.assertEqual(calls, [["t/test_b.py"]], "only the module trunk never judged")
+        self.assertEqual((trunk[0], judged), ("red", {"test_a", "test_b"}))
+        self.assertIn("test_b.B", trunk[1])
+        self.assertEqual(fastmerge.verdict(("red", {"test_a.A", "test_b.B"}, ""), trunk), ({"test_a.A"}, {"test_b.B"}))
+
     def test_a_names_runner_gets_only_test_modules_never_a_helper_of_the_tests_folder(self):
         """2026-12-04: plugin/tests/__init__.py in the affected list made run.py fail 'no test matches __init__' on both
         sides, so 20 lanes could not land. A {names} runner gets test modules only, of its own kind."""

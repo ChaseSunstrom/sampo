@@ -7594,12 +7594,15 @@ def cmd_drive(args):
     if getattr(args, "round_first", None):
         from sampo import rune
         extra["round_first"] = rune.current(p) if args.round_first == "on" else None
+    if getattr(args, "pilot", None):  # T-10718: the user's pilot switch, read by every start path (pilotsig._off)
+        extra["pilot_off"] = args.pilot == "off"
     c.update_meta(p, drive=args.state == "on", **extra)
     with c.lock(p.dir):
         c.log_event(p, "drive", data={"on": args.state == "on", **extra}, session=session())
         c.regen_views(p)
     out(args, {"drive": args.state == "on", **extra}, f"{p.slug}: drive {args.state}"
         + (f"; pace drops {args.pace}" if "pace_drops" in extra else "")
+        + (f"; lane pilot {args.pilot}" if "pilot_off" in extra else "")
         + (f"; round first {'on (gen ' + str(extra['round_first']) + ')' if extra['round_first'] else 'off'}"
            if "round_first" in extra else "") + ".")
 
@@ -12882,6 +12885,8 @@ def _build_parser(only=None):
                    "mode (the 5-hour window and a spent risk budget still slow it)")
     s.add_argument("--round-first", choices=["on", "off"],
                    help="on: no new maintenance Sampo filed itself until the open Genesis round's next seed is filed")
+    s.add_argument("--pilot", choices=["on", "off"],
+                   help="off: no land, self-act or hook starts the lane pilot here, whatever the env says (T-10718)")
 
     s = add("edit", lazy("sampo.edit", "cmd_edit"), tier=("Finding your way", 260), help="a batch of exact replacements across files from stdin (JSON or "
             "@@ file / <<< old / === new / >>> blocks), all or none, inside the task's scope (T-1089)")

@@ -271,7 +271,7 @@ class PmShapeFirst(PmCase):
 
 
     def test_shape_first_a_timed_out_alone_rerun_of_a_shape_red_falls_through_to_the_full_suite(self):  # T-6039
-        self.env(FM_POSTMERGE_RERUN="exit 124")
+        self.env(FM_POSTMERGE_RERUN="echo timed out after 900s; exit 124")
         self.both()
         head = self.git("rev-parse", "HEAD")
         short, reds = [], []
@@ -280,7 +280,7 @@ class PmShapeFirst(PmCase):
         self.assertIn("full", self.ran(), "a timed-out alone rerun is no red alone and no green: the full suite decides")
 
     def test_shape_first_a_timed_out_rerun_keeps_the_partial_plan_from_going_green_on_nothing(self):  # T-6039
-        self.env(FM_POSTMERGE_RERUN="exit 124")
+        self.env(FM_POSTMERGE_RERUN="echo timed out after 900s; exit 124")
         self.both()
         head = self.git("rev-parse", "HEAD")
         part, short = [], []
@@ -291,7 +291,7 @@ class PmShapeFirst(PmCase):
         self.assertIn("full", self.ran())
 
     def test_shape_first_a_timed_out_alone_rerun_in_verify_leaves_the_merge_pending_and_reverts_nothing(self):  # T-6039
-        self.env(FM_POSTMERGE_RERUN="exit 124")
+        self.env(FM_POSTMERGE_RERUN="echo timed out after 900s; exit 124")
         a, b = self.both()
         slanes.pm_run(self.p, self.repo)
         self.assertIn("full", self.ran(), "a shape red whose alone rerun timed out still gets the full suite's verdict")
@@ -302,7 +302,7 @@ class PmShapeFirst(PmCase):
         self.assertNotIn("reverted", [r["state"] for r in slanes.pm_records(self.p).values()])
 
     def test_shape_first_a_shape_red_in_verify_whose_alone_rerun_times_out_still_gets_the_full_suite(self):  # T-6039
-        self.env(FM_POSTMERGE_RERUN="exit 124")
+        self.env(FM_POSTMERGE_RERUN="echo timed out after 900s; exit 124")
         a, b = self.both()
         slanes.pm_set(self.p, a, state="green")  # the older merge is settled: verify claims b, the newer one
         slanes.pm_verify(self.p, self.repo, b)  # the shape block of verify itself, not the HEAD probe's

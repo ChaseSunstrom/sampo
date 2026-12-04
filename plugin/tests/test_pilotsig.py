@@ -929,3 +929,28 @@ class ReasonNotFooter(unittest.TestCase):  # T-8560: the pilot's outcome reason 
     def test_the_not_accepted_line_wins_over_an_earlier_error_like_line(self):
         rc, why = self.accept(1, "lint error count: 0\nT-0001 not accepted, nothing recorded: speed: x\nNext: sampo next\n")
         self.assertEqual(why, "T-0001 not accepted, nothing recorded: speed: x")
+
+
+class PilotSwitch(ForemanTestCase):  # T-10718: the user's pilot-off is the project's, not one loop's env
+    """2026-12-04 11:22: a land the landing_rate self-act started (no SAMPO_LANE_PILOT=off in its env) began a sweep of 11
+    paid lane pilots while the user had the pilot off. `sampo drive on --pilot off` sets a project switch every start
+    path reads, whatever its env says."""
+    def setUp(self):
+        super().setUp()
+        self.fm("init")
+        self.p = c.find_project(self.repo)
+        for k in ("SAMPO_LANE_PILOT", "FOREMAN_LANE_PILOT", "FOREMAN_NO_BACKGROUND"):
+            self.addCleanup(os.environ.__setitem__, k, os.environ[k]) if k in os.environ else self.addCleanup(os.environ.pop, k, None)
+            os.environ.pop(k, None)
+
+    def test_the_project_switch_keeps_every_pilot_start_off_whatever_the_env(self):
+        self.assertFalse(pilotsig._off(self.p), "on by default")
+        self.fm("drive", "on", "--pilot", "off")
+        self.assertTrue(pilotsig._off(self.p), "the project switch is off")
+        os.environ["SAMPO_LANE_PILOT"] = "on"
+        self.assertTrue(pilotsig._off(self.p), "an env that says on does not undo the user's off")
+        with mock.patch("subprocess.Popen", side_effect=AssertionError("no sweep starts")):
+            self.assertFalse(train._start_pilot_sweep(self.p), "a land's sweep stays off")
+        self.fm("drive", "on", "--pilot", "on")
+        os.environ.pop("SAMPO_LANE_PILOT", None)
+        self.assertFalse(pilotsig._off(self.p), "on again")

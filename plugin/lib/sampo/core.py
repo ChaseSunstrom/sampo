@@ -9505,10 +9505,13 @@ def new_run_id(cmd):
 # here, and `sampo check --affected` adds it (cli.affected) for a change that may reach the library.
 REPO_SHAPE = ("test_docs", "test_left_out", "test_rename_aliases", "test_rename_scan", "test_run", "test_fast_equiv",
               "test_docs.PluginFiles", "test_left_out.LeftOut", "test_rename_aliases.RenameAliases", "test_run.EnvClassified",
-              "test_run.ClosureReuse")
+              "test_run.ClosureReuse", "test_train.ExcuseSitesKnownRed", "test_train.EveryPathToTrunkIsReviewed")
 
 
-REPO_SWEEP = ("test_run.ClosureReuse",)  # T-10628: the classes of REPO_SHAPE that read source as text: no import names them
+# T-10628: the classes of REPO_SHAPE that read source as text: no import names them. 2026-12-04: the two test_train
+# registries (every excuse site, every path to trunk) were left out, and three landed lanes in one day (T-10590, T-10640,
+# T-9079) added a site neither gate ran, so trunk went red on them
+REPO_SWEEP = ("test_run.ClosureReuse", "test_train.ExcuseSitesKnownRed", "test_train.EveryPathToTrunkIsReviewed")
 
 
 def repo_shape_modules():

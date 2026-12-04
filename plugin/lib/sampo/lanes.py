@@ -4787,7 +4787,9 @@ _TEST_NAME = re.compile(r"\btest_\w+(?:\.\w+)*")
 # tests that enforce the rule; `fix_files` are the files its fix lands in (each exists).
 FORESIGHT_RULES = (
     {"id": "origin-sites", "paths": r"^plugin/lib/sampo/[^/]+\.py$",  # the sweep reads every lib file: a new run_command call anywhere trips it
-     "classes": ("test_run.ClosureReuse",), "fix_files": ("plugin/tests/test_run.py",),
+     # the class's full name is read from core.REPO_SWEEP, its one place (test_shape_set.OneList; T-10628 and T-10640
+     # landed in one train on 2026-12-04, each green alone, and this table typed the name by hand)
+     "classes": tuple(n for n in c.REPO_SWEEP if n.endswith(".ClosureReuse")), "fix_files": ("plugin/tests/test_run.py",),
      "rule": "a function that calls run_command passes origin= or is listed with its reason",
      "fix": "plugin/tests/test_run.py: the sites and listed tables of ClosureReuse"},
     {"id": "env-switch", "paths": r"^plugin/(lib|hooks|bin)/",
@@ -10151,10 +10153,13 @@ def _lease_clashes(p, b, files, funcs):
     8 functions (the cap: more may be hidden). The lane's own task's and pre-claim leases are its own; a person's take is
     not a lane's lease, so it never refuses a merge (BUILDER_TAGS: scope, edit, lane)."""
     from sampo import bus
-    out = []
+    from sampo import serve as sserve
+    out, hubs = [], sserve._hubs(p)  # T-9041: a file git merges by union (or a merge driver) never keeps two lanes apart
     for v in bus._leases().values():
         f, sym = v.get("file"), v.get("symbol")
         if v.get("project") != p.slug or f not in files or v.get("task") == b.id or v.get("session") == f"lane-{b.id}":
+            continue
+        if sserve._hub(f, hubs):  # 2026-12-04: a builder's MASTER.md::* lease held 2 accepted lanes out of a fast merge
             continue
         if v.get("by") not in bus.BUILDER_TAGS:
             continue

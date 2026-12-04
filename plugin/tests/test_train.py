@@ -3069,6 +3069,14 @@ class ExcuseSitesKnownRed(unittest.TestCase):
         ("lanes.py", "_pm_semantic"): "T-5791: files an express FIX for repo-shape classes the merged lane passed alone "
                                       "(_pm_green_alone, its own brief's check_shape) and does not revert; it excuses no test",
         ("lanes.py", "_pm_trunk_red"):"files a FIX for the classes _pm_judge already decided inherited (own excluded)",
+        ("lanes.py", "_pm_pass"): "T-9594: excuses only what _pm_excused returns for every pending record, which leaves "
+                                  "out each record's own test modules (c.is_own_test)",
+        ("lanes.py", "_pm_check"): "T-9079: excuses a red or conflict record only when _pm_excused says so, which leaves out "
+                                   "the record's own test modules (c.is_own_test); with no lanes named it stays strict",
+        ("lanes.py", "_base_red_classes"): "T-10640: lists the base-red captures' classes for a brief's foresight card; "
+                                           "it excuses nothing",
+        ("lanes.py", "foresight_card"): "T-10640: writes the brief's foresight card, base-red classes among its lines; "
+                                        "it judges no test",
         ("cli.py", "_concern_links"): "inherit_concerns is a concern-link option, not a red excuse",
         ("cli.py", "_cmd_check"): "sampo check (the main thread's tree), not a lane gate; it only calls _baseline",
         ("cli.py", "_baseline"): "captures a baseline FIX from an unchanged tree sampo check ran; no lane's tests are judged",
@@ -3411,6 +3419,10 @@ class EveryPathToTrunkIsReviewed(unittest.TestCase):
         ("train.py", "_merge_in"): "trains only lanes _holds (_held) let through",
         ("train.py", "_fast_forward"): "fast-forwards only the batch _run built from held-checked lanes",
         ("serve.py", "_integrate_lane"): "review_hold on the tip the builder left, before its rebase",
+        # T-10590: the fast merge (sampo lane merge --now) replays every lane's land_holds before any merge
+        ("fastmerge.py", "_holds.one"): "is lanes.land_holds with review on: review_hold first",
+        ("fastmerge.py", "_built"): "merges into its scratch tree only the lanes _holds let through",
+        ("fastmerge.py", "_land"): "fast-forwards trunk only to the batch _built made from held-checked, judged lanes",
     }
     ALLOWED = {
         ("lanepilot.py", "gate"): "the pilot's own gate runs before the review it records (review=False)",
@@ -3430,6 +3442,7 @@ class EveryPathToTrunkIsReviewed(unittest.TestCase):
         ("lanes.py", "_pm_revert"): "fast-forwards trunk to the revert of a red merge it built: takes a merge off, lands no lane",
         ("release.py", "_push"): "fast-forwards a release branch from trunk",
         ("train.py", "_probe_once"): "a scratch probe, nothing reaches a trunk",
+        ("train.py", "_run.shape_split.split.alone"): "merges one lane into a scratch tree for its alone probe; nothing reaches a trunk",
         ("update.py", "_apply"): "updates the installed plugin, not a lane",
     }
     GITMERGE = {"--ff-only", "--no-ff", "--no-commit", "--no-edit", "--squash"}

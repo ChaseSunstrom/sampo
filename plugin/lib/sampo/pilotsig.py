@@ -86,7 +86,9 @@ def _off(p):
     if os.environ.get("FOREMAN_NO_BACKGROUND") or not enabled() or c.panicked():
         return True
     try:
-        return bool(c.read_meta(p).get("paused"))
+        meta = c.read_meta(p)
+        # T-10718: the user's pilot-off (sampo drive on --pilot off) is the project's: no env undoes it
+        return bool(meta.get("paused")) or meta.get("pilot_off") is True
     except Exception:  # noqa: BLE001
         return True
 

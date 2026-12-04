@@ -55,3 +55,36 @@ class ScratchLease(Base):
         pl = {"session_id": "sess-b", "tool_name": "Edit"}
         self.assertIsNone(bus.conflict(pl, p, b_file), "a lane's own scratch file is not refused")
         self.assertIsNotNone(bus.conflict(pl, p, a_file), "the other lane's scratch file is refused")
+
+
+class UnionLease(Base):  # T-9041: a lease on a union-merged file (CHANGELOG.md) parks no lane; an ordinary file still does
+    def test_T9041_a_builder_lease_on_a_union_file_never_parks_another_lane(self):
+        from types import SimpleNamespace
+        from sampo import lanes as slanes
+        p = self.project()
+        with open(os.path.join(self.repo, ".gitattributes"), "w") as f:
+            f.write("CHANGELOG.md merge=union\n")
+        data = {}
+        bus._claim(data, p, "sess-a", "T-0001", "CHANGELOG.md", "*", 600, by="lane")
+        bus._claim(data, p, "sess-a", "T-0001", "mod.py", "*", 600, by="lane")
+        bus._write_leases(data)
+        other = SimpleNamespace(id="T-0002")
+        self.assertEqual(slanes._lease_clashes(p, other, ["CHANGELOG.md"], {}), [],
+                         "a union file's lease never refuses or parks another lane")
+        self.assertEqual(len(slanes._lease_clashes(p, other, ["mod.py"], {})), 1,
+                         "an ordinary file's builder lease still parks another lane")
+
+    def test_a_builder_lease_on_a_merge_driver_file_never_parks_another_lane(self):
+        """2026-12-04: a builder's MASTER.md::* lease held 2 accepted lanes out of a fast merge; MASTER.md merges by the
+        sampo-map driver, so it keeps no two lanes apart."""
+        from types import SimpleNamespace
+        from sampo import lanes as slanes
+        p = self.project()
+        with open(os.path.join(self.repo, ".gitattributes"), "w") as f:
+            f.write("MASTER.md merge=sampo-map\n")
+        with open(os.path.join(self.repo, ".git", "config"), "a") as f:
+            f.write('[merge "sampo-map"]\n\tdriver = true %O %A %B\n')
+        data = {}
+        bus._claim(data, p, "sess-a", "T-0001", "MASTER.md", "*", 600, by="lane")
+        bus._write_leases(data)
+        self.assertEqual(slanes._lease_clashes(p, SimpleNamespace(id="T-0002"), ["MASTER.md"], {}), [])
