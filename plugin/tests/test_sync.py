@@ -103,6 +103,21 @@ class Sync(ForemanTestCase):
             f.write(text)
         return path
 
+    def test_a_repo_copy_that_blocks_a_local_focus_is_logged_by_the_import(self):
+        # T-6659: the import writes the repo's blocked copy over this machine's active focus; the drop leaves a ledger line
+        from sampo import sync
+        self.fm("sync", "on")
+        p = c.find_project(self.repo)
+        b = c.find_brief(p, self.tid)
+        b.meta["status"] = "active"
+        c.save_brief(p, b)
+        sync.export(p)
+        self.pulled(lambda t: t.replace("status: active", "status: blocked"))
+        self.assertEqual(sync.import_(p)["conflicts"], [])
+        drops = [e for e in c.ledger_tail(p, 5000) if e.get("event") == "focus_dropped" and e.get("task") == self.tid]
+        self.assertEqual([(e["data"]["from"], e["data"]["to"], e["data"]["by"]) for e in drops],
+                         [("active", "blocked", "sync")])
+
     def test_marks_audits_and_focus_from_elsewhere_do_not_count_here(self):
         # round-3 adversary audit: a pulled brief can't satisfy this machine's run, audit or plan gates
         self.fm("sync", "on")

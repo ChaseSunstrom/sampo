@@ -2418,6 +2418,28 @@ class UnpackedRefusalMemory(LandCase):
             self.assertIsNone(train._refused_before(self.brief(d), tip), "a changed brief retries at once")
 
 
+class ChangesAskedLandHold(LandCase):
+    """T-6223: a lane the pilot marked changes_asked is held by the land at its tip, though a review is stamped there
+    (the land's review check counted any review at the tip, so the pilot's 'changes needed' was dropped silently)."""
+
+    def stamped_lane(self, changes_asked):
+        tid = self.lane(1, "a.txt")
+        tip = self.git("rev-parse", "foreman/lane1")
+        p = c.find_project(self.repo)
+        x = c.find_brief(p, tid)
+        x.meta["reviewed_tip"] = tip
+        if changes_asked:
+            x.meta["changes_asked"], x.meta["changes_asked_tree"] = "lane-pilot", ""
+        c.save_brief(p, x)
+        return lanes._review_hold(c.find_brief(p, tid), tip)
+
+    def test_a_changes_asked_lane_is_held_at_its_reviewed_tip(self):
+        self.assertIn("changes_asked", self.stamped_lane(changes_asked=True))
+
+    def test_a_reviewed_lane_without_a_changes_ask_is_not_held(self):
+        self.assertEqual(self.stamped_lane(changes_asked=False), "")
+
+
 MODF ="def f(x):\n    return x + 1\n"
 
 

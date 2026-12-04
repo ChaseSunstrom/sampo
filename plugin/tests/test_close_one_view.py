@@ -384,6 +384,7 @@ ALLOWED = {  # name: why it reads a diff itself, and why that is no close-time r
     "_others_merged_in": "T-6313: the names only (git diff --name-only parent tip) of the files other tasks' lane_landed merges "
                          "brought in since the focus, left out of a main-thread audit's diff; the task's own ledger, commits "
                          "and uncommitted files are kept in",
+    "task_show": "T-7937: `task show --diff` prints `git diff --stat` of the working tree, no task base and no close-time reading",
 }
 
 

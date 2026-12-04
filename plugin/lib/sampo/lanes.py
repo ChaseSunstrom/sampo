@@ -9693,7 +9693,7 @@ def _review_hold(b, tip):
     A lane whose tip moved since its accept has neither, so it is reviewed again (T-7716: unless the tip is only a clean
     trunk merge over a reviewed parent, which carries the parent's review). An unreadable lane or tree is a hold
     (fails closed); the stamp is never read for another commit."""
-    if not tip or _stamped(b, tip):
+    if not tip or (_stamped(b, tip) and not b.meta.get("changes_asked")):  # T-6223: a pilot's ask outranks a stamp at the tip
         return ""
     m = b.meta
     path, tree = str(m.get("lane") or ""), ""
@@ -9729,11 +9729,13 @@ def _reviewed_why(b, rev, tree):
     """T-7716: '' when the lane `b` was reviewed at `rev` (the accept's stamps for it, or the pilot and the audits on the
     tree `tree` the lane holds there), else why it was not. `tree` is '' when no tree is read for rev."""
     from sampo import cli
-    if _stamped(b, rev):
+    if _stamped(b, rev) and not b.meta.get("changes_asked"):
         return ""
     # T-6322: the pilot's own verdicts hold the lane whatever ok audits another lens of its round recorded on the tree
     if asked := _pilot_says_changes(b, rev, tree):
         return asked
+    if _stamped(b, rev):  # T-6223: an ask for an older tree leaves the stamp standing
+        return ""
     if tree and any(t == tree for _, _, t in b.audits()):
         ptier = c.ptier_now(b)[0]
         gaps = cli._audit_gaps(b, [], b.audit_blockers(tree=tree, groups=c.audit_groups(b.tier, ptier)), ptier)
@@ -9780,7 +9782,7 @@ def _pilot_says_changes(b, tip, tree):
     (the tree moved on since). A lens whose latest pilot verdict at this tip says changes needed holds it too: the
     pilot's ledger lines (pilot_lens, tip[:12]) are read oldest first, so a later verdict of the same lens replaces it."""
     m = b.meta
-    if m.get("changes_asked") and str(m.get("changes_asked_tree") or "") in ("", tree):
+    if m.get("changes_asked") and (not tree or str(m.get("changes_asked_tree") or "") in ("", tree)):  # T-6659: no tree = held
         return "the lane pilot asked for changes (changes_asked)"
     if not b.path:
         return ""

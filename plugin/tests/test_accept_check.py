@@ -118,7 +118,7 @@ class Lenses(AcceptCase):
         b = self.brief(tid)
         rows = [["intent", "read the diff", "fine"], ["edge", "read the diff", "no findings"]]
         gaps = train._accept_gaps(b, os.path.join(self.tmp, "lane1"), self.repo, [(r[0], r[1], r[2]) for r in rows])
-        # the close's own words (_adversary_gaps): edge does not stand in for adversary on a sensitive diff
+        # the close's own words (cli._audit_gaps): edge does not stand in for adversary on a sensitive diff
         self.assertTrue(any(g.startswith("audit missing: adversary (security-sensitive: auth.py)") for g in gaps), gaps)
         self.assertTrue(all("security-sensitive" in g for g in gaps), gaps)
         with self.assertRaises(c.PolicyError) as e:
@@ -1129,3 +1129,44 @@ class SizedDeadline(ForemanTestCase):
 
 if __name__ == "__main__":  # T-4491: last, so every class above is defined when it runs
     unittest.main()
+
+
+class OwnViewAdversary(AcceptCase):
+    """T-5341: accept judges a lane's diff the way the close does, its own commits: trunk's sensitive files that the lane
+    merged in are not the lane's to audit, its own sensitive change still is."""
+
+    def merge_trunk_sensitive_file(self, n):
+        """Trunk gains install.sh after the lane's base, and the lane merges trunk in."""
+        with open(os.path.join(self.repo, "install.sh"), "w") as f:
+            f.write("echo install\n")
+        self.git("add", "install.sh")
+        self.git("commit", "-qm", "trunk: installer")
+        trunk = self.git("rev-parse", "HEAD")
+        self.git("merge", "-q", "--no-edit", trunk, cwd=os.path.join(self.tmp, f"lane{n}"))
+
+    def test_a_lane_that_merged_trunk_is_not_asked_adversary_for_trunks_sensitive_file(self):
+        tid = self.lane(1, "guide.md", when=OLD, tier="M")
+        self.merge_trunk_sensitive_file(1)
+        rows = [(lens, "read the diff", "fine") for lens in ("intent", "edge")]
+        gaps = train._accept_gaps(self.brief(tid), os.path.join(self.tmp, "lane1"), self.repo, rows)
+        self.assertEqual(gaps, [], gaps)
+
+    def test_a_lane_that_merged_trunk_still_asked_for_its_own_sensitive_change(self):
+        tid = self.lane(1, "auth.py", when=OLD, tier="M")
+        self.merge_trunk_sensitive_file(1)
+        rows = [(lens, "read the diff", "fine") for lens in ("intent", "edge")]
+        gaps = train._accept_gaps(self.brief(tid), os.path.join(self.tmp, "lane1"), self.repo, rows)
+        self.assertTrue(any(g.startswith("audit missing: adversary (security-sensitive: auth.py)") for g in gaps), gaps)
+
+
+class RefusedAcceptAsksAdversaryOnce(AcceptCase):
+    """T-5362 (2), T-4502: a worktree lane whose diff is security-sensitive, accepted without an adversary lens, is
+    refused by _accept_gaps with the adversary line once: not also as the tier group's line."""
+
+    def test_a_worktree_accept_of_a_sensitive_diff_without_adversary_is_refused_with_one_adversary_line(self):
+        tid = self.lane(1, "auth.py", when=OLD, tier="M")
+        rows = [(lens, "read the diff", "fine") for lens in ("intent", "edge")]
+        gaps = train._accept_gaps(self.brief(tid), os.path.join(self.tmp, "lane1"), self.repo, rows)
+        adv = [g for g in gaps if "adversary" in g]
+        self.assertEqual(len(adv), 1, gaps)
+        self.assertTrue(adv[0].startswith("audit missing: adversary (security-sensitive: auth.py)"), gaps)

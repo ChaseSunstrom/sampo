@@ -11,6 +11,7 @@
 
 ### Everything else
 - Fix rounds no longer commit the sync mirror (.sampo/): a lane that carries mirror files is held by name, and the pilot restores them to the merge base; the guard is unchanged (T-8559).
+- Focus drops are logged in the ledger whichever writer moved them; merge trains re-probe a red-alone lane stacked on the green ones ahead; a cached finished-lane answer is dropped when its tip moved; a changes_asked lane is held at a reviewed tip; a security-sensitive close asks the adversary lens once (T-6659).
 - Six trunk-red test classes pass again (private sinks, push scope, the train smoke excuse, UI panel order, the close trailer and the taste ledger), and a stacked lane's close takes its own subject when a lower lane names no task (T-8434).
 - Trunk-red captures are filed planned with their scope and a verify per class, so the runner takes them; sampo next names the open capture a refused push waits on, with its age (T-10254).
 - Lanes post the functions they plan and change to the bus: a builder about to edit a function a live peer changed is told to merge that peer's branch first, and the runner skips a queued task whose planned function a live peer claims (T-9351).

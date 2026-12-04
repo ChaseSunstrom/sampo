@@ -909,7 +909,7 @@ class Train(TrainCase):
     def test_live_mode_holds_only_a_red_check(self):
         from sampo import train
         p = c.find_project(self.repo)
-        b = mock.Mock(meta={"accepted_tip": "sha"})  # T-5968: reviewed at that tip
+        b = mock.Mock(meta={"accepted_tip": "sha"}, path="")  # T-5968: reviewed at that tip (no ledger: no pilot verdicts, T-6223)
         with mock.patch.object(train, "live_mode", return_value=True):
             for line, held in (("held: check queued behind 2 running at most (pid 1)", False),
                                ("held: check running (pid 1); it joins the land when green", False),
@@ -1664,6 +1664,20 @@ class Train(TrainCase):
         self.assertLess(both.index(ids[2]), both.index(ids[3]))
         self.assertIn("conflicts with the base: same.txt", both)
         self.assertNotIn("probe", self.git("worktree", "list"), "every probe's scratch tree is gone")
+
+    def test_a_lane_red_alone_on_the_base_is_probed_stacked_on_the_lanes_ahead(self):
+        """T-3642: a lane whose test imports a lane ahead of it in the same train (the base lacks that code until the
+        train lands it) is red on base + itself alone; probed again on base + the green lane ahead, it is green and
+        both land, in train order. A lane red on its own code still stays out."""
+        self.fm("check", "affected", "python3 -m unittest {tests}")
+        helper = self.lane(1, "helper.py", "def value():\n    return 1\n")
+        user = self.lane(2, "test_uses_helper.py", "import unittest\nfrom helper import value\n\n"
+                         "class Uses(unittest.TestCase):\n    def test_it(self):\n        self.assertEqual(value(), 1)\n")
+        r = self.train(helper, user, check=False)
+        # .get: on base the red lane never writes lane_stop, so the assertion must fail as a failure, not a KeyError
+        self.assertTrue(self.meta(user).get("lane_stop", "").startswith("merged"), (r.stdout, r.stderr))
+        self.assertTrue(self.meta(helper).get("lane_stop", "").startswith("merged"), (r.stdout, r.stderr))
+        self.assertIn(f"note {user}: T-3642: red alone, green stacked", r.stdout)
 
     def _green_lane(self, base_change, links="", evidence="python3 -m unittest test_x.py"):
         """A lane adding test_x.py (counting its runs), its green run recorded as evidence in the lane, then the base

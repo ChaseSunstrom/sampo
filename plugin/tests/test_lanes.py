@@ -11380,6 +11380,17 @@ class HoldOnChangesAsked(tll.LandCase):  # T-6322
         c.save_brief(self.p, b)
         self.assertTrue(self.hold(tid, path).startswith(self.HELD), self.hold(tid, path))
 
+    def test_changes_asked_holds_a_lane_accepted_at_its_tip_once_its_tree_is_dirty(self):  # T-6659
+        tid, path = self.asked_lane(4)
+        b = self.brief(tid)
+        b.meta.update(accepted_tip=self.tip_of(path), changes_asked="lane-pilot",
+                      changes_asked_at="2026-11-25T00:00:00Z", changes_asked_tree="an-older-tree")
+        c.save_brief(self.p, b)
+        self.assertFalse(self.hold(tid, path), "control: accepted at this tip, its tree moved on: released")
+        with open(os.path.join(path, "ask4.txt"), "a", encoding="utf-8") as f:
+            f.write("an uncommitted edit\n")  # a dirty tree has no tree id: the mark is held, never read as moved on
+        self.assertIn("changes_asked", self.hold(tid, path))
+
     def test_a_lens_that_asked_for_changes_at_this_tip_holds_it_though_another_recorded_ok(self):
         tid, path = self.asked_lane(2)
         tip = self.tip_of(path)

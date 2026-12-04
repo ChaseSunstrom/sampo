@@ -487,6 +487,7 @@ def import_(p):
             if keep:  # this machine's own focus stays
                 theirs.meta["status"] = keep
             if local is None:
+                c._log_focus_drop(p, theirs, "sync", dest)  # T-3528: a focus the repo's copy resets leaves a line
                 _write(dest, theirs.render())
                 res["added"] += 1
             else:
@@ -508,6 +509,7 @@ def import_(p):
                 for k in LOCAL_ONLY + LEASE_MARKS + ("confirm", "confirm_why"):  # T-1749: this machine's own marks
                     if k in local.meta:  # and yes stay
                         theirs.meta[k] = local.meta[k]
+                c._log_focus_drop(p, theirs, "sync", local.path)  # T-3528: read the old file before a move removes it
                 if os.path.abspath(local.path) != os.path.abspath(dest):
                     os.remove(local.path)  # archived (or restored) on the other side
                 _write(dest, theirs.render())

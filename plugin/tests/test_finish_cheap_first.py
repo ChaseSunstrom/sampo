@@ -131,3 +131,19 @@ class FinishCheapFirst(ForemanTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SensitiveCloseAsksAdversaryOnce(FinishCheapFirst):
+    """T-4502: a close over a security-sensitive file names the adversary lens once: the group line and the
+    security-sensitive line both asked it, so the refusal printed two adversary lines."""
+
+    def test_a_sensitive_close_asks_for_the_adversary_lens_once(self):
+        tid = self.m_task(audits=())
+        self.write("src/auth.py", "x = 1\n")
+        c.log_event(c.find_project(self.repo), "touched", task=tid, data={"file": os.path.join(self.repo, "src/auth.py"),
+                                                                           "tool": "Edit"})
+        r = self.finish(tid)
+        self.assertNotEqual(r.returncode, 0)
+        adversary = [ln for ln in r.stderr.splitlines() if "adversary" in ln and "audit missing" in ln]
+        self.assertEqual(len(adversary), 1, r.stderr)
+        self.assertIn("security-sensitive", adversary[0], r.stderr)

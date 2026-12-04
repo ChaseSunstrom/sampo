@@ -6825,11 +6825,27 @@ def find_brief(p, tid):
     return None
 
 
+def _log_focus_drop(p, b, by, path=None):
+    """T-3528: an active or verifying task whose saved status leaves that state leaves a ledger line naming the writer.
+    T-3306 went active → planned between two focus calls with no line; the mutate path logged a stage, a direct save did
+    not. `path`: the file the writer is about to write (a sync or a rollback copy has its own), default b.path."""
+    path = path or b.path
+    if not path or not os.path.exists(path):
+        return
+    try:
+        was = _read_brief(path).status
+    except (OSError, CorruptState):
+        return
+    if was in ("active", "verifying") and b.status not in ("active", "verifying") and was != b.status:
+        log_event(p, "focus_dropped", task=b.id, data={"from": was, "to": b.status, "by": by})
+
+
 def save_brief(p, b, touch=True):
     if touch:
         b.meta["updated"] = now()
     if not b.path:
         b.path = os.path.join(p.dir, "tasks", f"{b.id}-{kebab(b.title)}.md")
+    _log_focus_drop(p, b, sys._getframe(1).f_code.co_name)  # the writer: save_brief's caller
     write_atomic(b.path, b.render())
     return b.path
 
@@ -10426,6 +10442,14 @@ def finished_lanes(p, briefs, quiet_min=30, fresh=False):
         return []
     def cut(b):  # T-4348: a lane's own commits are the ones past every commit it was cut from (lane_bases), not main's HEAD
         return " ".join(lane_bases(b))
+    # T-5362: the live tip of each lane in its worktree (one `worktree list`, ~13 ms a call), read before the cache so a
+    # cached answer is checked against it. A lane not in the list keeps its cached answer, as before.
+    heads = {}
+    for block in _git(main, "worktree", "list", "--porcelain").split("\n\n"):
+        row = dict(ln.partition(" ")[::2] for ln in block.splitlines())
+        if row.get("worktree") and row.get("HEAD"):
+            heads[os.path.realpath(row["worktree"])] = row["HEAD"]
+    live = {b.id: heads[os.path.realpath(b.meta["lane"])] for b in lanes if os.path.realpath(b.meta["lane"]) in heads}
     key = [base] + sorted(f"{b.id}={b.meta['lane']}@{cut(b)}" for b in lanes)
     cache = os.path.join(p.dir, "finished.json")
     try:
@@ -10460,14 +10484,16 @@ def finished_lanes(p, briefs, quiet_min=30, fresh=False):
             got = json.load(f)
         facts = {k: v for k, v in got["lanes"].items() if isinstance(v, dict)}
         if not fresh and got.get("key") == key and ttl > 0 and time.time() - os.stat(cache).st_mtime < ttl:
+            # T-5362: a lane whose tip moved since its answer was cached has no answer: a commit after an accept must not
+            # still read as reviewed (not done until the walk runs again; the stamps are read live by done())
+            facts = {k: v for k, v in facts.items() if k not in live or v.get("sha") == live[k]}
+            for b in lanes:  # T-6659: a lane outside the worktree list is read directly, as a walk would read it
+                if b.id not in live and b.id in facts and facts[b.id].get("sha") != (
+                        _git(b.meta["lane"], "rev-parse", "HEAD").strip() or None):
+                    facts.pop(b.id)
             return done(facts)
     except (OSError, ValueError, AttributeError, KeyError, TypeError):
         pass
-    heads = {}
-    for block in _git(main, "worktree", "list", "--porcelain").split("\n\n"):
-        row = dict(ln.partition(" ")[::2] for ln in block.splitlines())
-        if row.get("worktree") and row.get("HEAD"):
-            heads[os.path.realpath(row["worktree"])] = row["HEAD"]
     new, walk = {}, {}  # walk: what a tip must not reach (main's head, and a big child's cut tip) -> the tips to ask about
     for b in lanes:
         path, f = b.meta["lane"], facts.get(b.id) or {}
@@ -10475,7 +10501,9 @@ def finished_lanes(p, briefs, quiet_min=30, fresh=False):
         nots = " ".join(dict.fromkeys([base, *lane_bases(b)]))
         if not sha:  # not a worktree of main's repository: asked directly, as before T-3585
             last = _git(path, "log", "-1", "--format=%ct").strip()
-            f = {"ct": int(last) if last.isdigit() and _git(path, "rev-list", "--count", "HEAD", "--not", *nots.split())
+            # T-5362: its tip is kept too, so returned() can match reviewed_tip / returned_tip against it
+            f = {"sha": _git(path, "rev-parse", "HEAD").strip() or None,
+                 "ct": int(last) if last.isdigit() and _git(path, "rev-list", "--count", "HEAD", "--not", *nots.split())
                  .strip() not in ("", "0") else None}
         else:
             f = dict(f) if f.get("sha") == sha else {"sha": sha}  # a new tip drops every answer

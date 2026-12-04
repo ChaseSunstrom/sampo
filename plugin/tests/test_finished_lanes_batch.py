@@ -122,6 +122,24 @@ class FinishedLanesBatch(unittest.TestCase):
                                  ("status", self.paths["staged"])]), "only a dirty lane's tree is read again")
         self.assertEqual(self.calls(0)[0], ["clone", "detached", "done", "young"], "the cache holds for any quiet_min")
 
+    def test_a_clone_outside_the_worktree_list_is_done_at_its_reviewed_tip(self):  # T-5362 (1): its tip is read directly
+        os.environ["FM_STALL_CACHE_S"] = "0"
+        clone = self.paths["clone"]
+        git(clone, "commit", "-q", "--allow-empty", "-m", "just now")
+        tip = git(clone, "rev-parse", "HEAD").strip()
+        self.assertNotIn("clone", self.calls(quiet_min=30)[0], "a commit just now is not quiet yet")
+        next(b for b in self.briefs if b.id == "clone").meta["reviewed_tip"] = tip
+        self.assertIn("clone", self.calls(quiet_min=30)[0], "the review of its tip is its return")
+
+    def test_a_cached_answer_for_a_clone_outside_the_worktree_list_whose_tip_moved_is_not_kept(self):  # T-6659 (edge)
+        # the clone is not in main's worktree list, so it has no live tip there: its cached answer must still be checked
+        # against its own HEAD, or a commit made just now would still read as a finished lane inside the cache window
+        self.assertIn("clone", self.calls(30)[0], "quiet and cached as done")
+        git(self.paths["clone"], "commit", "-q", "--allow-empty", "-m", "now")
+        ids, seen = self.calls(30)
+        self.assertNotIn("clone", ids, "its tip moved since the cached answer: not done until the walk runs again")
+        self.assertEqual([x for x in seen if x[0] == "log"], [], "the cache holds: no lane is walked again inside the window")
+
     def test_a_new_tip_main_or_index_is_read_again(self):
         self.calls()
         with open(os.path.join(self.paths["done"], "more.py"), "w") as f:
@@ -148,6 +166,19 @@ class FinishedLanesBatch(unittest.TestCase):
         self.assertNotIn("empty", self.calls(0)[0], "the pane's 2 s asks keep the cached answer")
         self.assertIn("empty", c.finished_lanes(self.p, self.briefs, quiet_min=0, fresh=True))
         self.assertIn("empty", self.calls(0)[0], "the fresh read is what the cache now holds")
+
+    def test_a_cached_answer_for_a_lane_whose_tip_moved_is_not_kept(self):  # T-5362: a commit after an accept
+        # the lane reads done (quiet, its last commit old) and the answer is cached; a new commit moves its tip inside
+        # the window: a 2 s ask must not still say done for it, while the cached walk of the other lanes holds
+        self.assertIn("done", self.calls(30)[0])
+        with open(os.path.join(self.paths["done"], "after.py"), "w") as f:
+            f.write("z = 9\n")
+        git(self.paths["done"], "add", "-A")
+        git(self.paths["done"], "commit", "-q", "-m", "after the answer")
+        ids, seen = self.calls(30)
+        self.assertNotIn("done", ids, "its tip moved since the cached answer: not done until the walk runs again")
+        self.assertIn("clone", ids, "lanes whose tips did not move keep their cached answers")
+        self.assertEqual([x for x in seen if x[0] == "log"], [], "the cache holds: no lane is walked again inside the window")
 
     def test_accepted_a_lane_accepted_at_or_after_its_last_commit_is_finished_with_no_quiet_wait(self):
         # T-4365: a lane the main session made itself has no builder_returned; accepted at its new tip, the land's

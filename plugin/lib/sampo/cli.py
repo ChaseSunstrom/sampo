@@ -2113,10 +2113,10 @@ def _task_finish_body(p, args):
     ptier, ptier_why = _task_tier(p, b, touches, diff)  # T-5715: the audits and fields this change's tier asks
     gaps = early + [f"{named('step', n)}: its last run failed; record a passing run (sampo task evidence {b.id} --step {n} --run CMD, or finish with --run CMD)"
             for n in red] + ([f"give --run \"<cmd>\" (or record evidence): {', '.join(missing)} has no verify command or "
-                              f"evidence of its own"] if missing else []) + _finish_gaps(b, args, lenses + spoken, p, ptier) + _self_docs_gaps(p, b) \
+                              f"evidence of its own"] if missing else []) + _finish_gaps(b, args, lenses + spoken, p, ptier, risky) + _self_docs_gaps(p, b) \
         + _file_map_gaps(p, b) + _tests_only_gaps(p, b) + [g for g in [b.proof_gap(then=[cmd for _, _, cmd in todo] + [args.run])] if g] \
         + _proved_gaps(p, b, then=[cmd for _, _, cmd in todo] + [args.run]) \
-        + _adversary_gaps(p, b, lenses + spoken, risky) + _scope_gaps(p, b, touches) \
+        + _scope_gaps(p, b, touches) \
         + _done_only_gaps(p, b, args, ptier)  # T-1906, T-1907, T-3550, T-4585: before anything runs
     from sampo import miss  # T-2369: an open capability miss refuses every try; only a later passing run closes it
     from sampo import toolproof  # T-2372: first, so a proved tool resolves its miss in the same try
@@ -3313,14 +3313,6 @@ def _merge_aware_tree(p, b):
     return c.audit_tree_past_merges(p, b, tree) if tree else None
 
 
-def _adversary_gaps(p, b, lenses, risky):
-    """T-1907: a close over security-sensitive files is asked for its adversary lens before any check runs."""
-    if any(lens == "adversary" for lens, _ in lenses):
-        return []
-    return [r + _adversary_ask(risky) for r in (b.audit_blockers(tree=_merge_aware_tree(p, b), need=("adversary",)) if risky else [])
-            if r.startswith("audit missing: adversary")]
-
-
 def _owed_companions(p, b, outside):
     """T-4080: the files in outside that a file the task's scope names and the task added is owed, by how earlier files
     of its shape were added (sampo shape: its fm alias, test, MASTER.md line; with MASTER.md its docs/map shards):
@@ -3431,12 +3423,14 @@ def _dry_report(b, gaps, args):
     return 1 if rows else 0
 
 
-def _finish_gaps(b, args, lenses, p=None, ptier=None):
+def _finish_gaps(b, args, lenses, p=None, ptier=None, risky=()):
     """T-0704: what fm task done would refuse that this call doesn't supply, checked before anything runs: the audit
-    lenses its process tier needs (T-5715: `ptier`, the one the close scored), docs impact and the lesson (normal, risky)."""
+    lenses its process tier needs (T-5715: `ptier`, the one the close scored), docs impact and the lesson (normal, risky).
+    T-4502: `risky` (the security-sensitive files) asks the adversary lens once, through _audit_gaps."""
     ptier = ptier or c.ptier_now(b)[0]
     groups = c.audit_groups(b.tier, ptier)
-    return _audit_gaps(b, lenses, b.audit_blockers(tree=_merge_aware_tree(p, b), groups=groups), ptier) \
+    tree = _merge_aware_tree(p, b)
+    return _audit_gaps(b, lenses, b.audit_blockers(tree=tree, groups=groups), ptier, risky, tree) \
         + _field_gaps(b, args, ptier)
 
 
@@ -3446,15 +3440,21 @@ def _self_alone(b, ptier=None):
     return c.audit_groups(b.tier, ptier or c.ptier_now(b)[0]) == [{"self"}]
 
 
-def _audit_gaps(b, lenses, recorded, ptier=None):
+def _audit_gaps(b, lenses, recorded, ptier=None, risky=(), tree=None):
     """T-4487: the audit lines a close refuses: each lens group its process tier needs (T-5715) that neither `lenses`
     (the close's own --lens, or accept's audits) nor an audit on record that still counts gives. `recorded`: the
-    audit_blockers lines."""
+    audit_blockers lines. T-4502: a security-sensitive diff (`risky`) asks the adversary lens once, as its own
+    security line, not also as the tier group's line."""
     given = {lens for lens, _ in lenses} | ({"self"} if _self_alone(b, ptier) else set())
-    return [f"audit missing: --lens '{sorted(g)[0]}: <result>'" + (f" (or {', '.join(sorted(g)[1:])})" if len(g) > 1
-                                                                  else "")
+    gaps = [f"audit missing: --lens '{sorted(g)[0]}: <result>'" + (f" (or {', '.join(sorted(g)[1:])})" if len(g) > 1
+                                                                   else "")
             for g in c.audit_groups(b.tier, ptier or c.ptier_now(b)[0])
             if not g & given and any(r.startswith(f"audit missing: {' or '.join(sorted(g))}") for r in recorded)]
+    if risky and "adversary" not in given:
+        gaps = [g for g in gaps if not g.startswith("audit missing: --lens 'adversary")] + [
+            r + _adversary_ask(risky) for r in b.audit_blockers(tree=tree, groups=[], need=("adversary",))
+            if r.startswith("audit missing: adversary")]
+    return gaps
 
 
 def _field_gaps(b, args, ptier=None):

@@ -40,6 +40,7 @@ from sampo.lanes import CLOSE_MARK, CriterionRed, _git, _ref_ok, _verify, andon_
 FLAKY_ROUNDS = 8  # T-4676: a hard bound on the rounds of flaky classes one train goes on past (the cap proper is per class)
 CUT_RERUNS = 1  # T-4889: a suite gate cut at its deadline with nothing failed runs once more; cut again, the train stops
 WT_GONE = "the train's scratch worktree was removed by something else"  # T-4728: said by the first loss and the second
+PROBE_RED = "its affected tests fail with the lane merged onto the base"  # T-3642: the probe's red reason
 SKIPPED = "probe skipped"  # the note a held green run leaves; the report counts by it (T-3596)
 PROBE_JOBS = 3 # T-3531: pre-filter probes at once
 _FAILED = re.compile(r"^(?:FAIL|ERROR): (\S+) \(([\w.]+)\)", re.M)  # unittest's red line: test (where)
@@ -1615,7 +1616,7 @@ def _over_cap(wt, b, before, log, moved=None):
     return None
 
 
-def _probe(p, main, base, b, tip, notes, tests=True):
+def _probe(p, main, base, b, tip, notes, tests=True, stack=()):
     """T-3474: why this lane can't land, known before any full gate run, or ''. `git merge-tree` names a conflict with
     the base in milliseconds; the tests affected by the lane's change (cli.affected, as `sampo ship` runs them first)
     run on base+lane in a throwaway tree, naming a red lane in a minute instead of a bisection of full gate runs. A
@@ -1632,7 +1633,7 @@ def _probe(p, main, base, b, tip, notes, tests=True):
 
     def attempt():  # T-4728: the tree can be removed under it; a second loss is the train's to stop, not this lane's fault
         seen = []
-        return _probe_once(p, main, base, b, tip, seen, cli), seen
+        return _probe_once(p, main, base, b, tip, seen, cli, stack), seen
     try:
         why, seen = _rebuilding(p, f"the probe of {b.id}", attempt)
     except c.PolicyError as e:  # starts with WT_GONE: the train raises it (a child's result names a lane's reason)
@@ -1641,13 +1642,15 @@ def _probe(p, main, base, b, tip, notes, tests=True):
     return why
 
 
-def _probe_once(p, main, base, b, tip, notes, cli):
-    """_probe's work on one scratch tree (base + the lane merged); raises _Lost when something else removes the tree."""
+def _probe_once(p, main, base, b, tip, notes, cli, stack=()):
+    """_probe's work on one scratch tree (base + the lane merged); raises _Lost when something else removes the tree.
+    T-3642: `stack`, the tips of the lanes ahead of this one in its train that probed green, are merged in first, so a
+    lane built on one of them (its tests import that lane's code) is probed on the tree the train would land it on."""
     wt = c.scratch_tree("sampo-probe-", main)  # T-4735
     try:
-        if _git(main, "worktree", "add", "-q", "--detach", wt, base).returncode or _git(
-                wt, "-c", "user.name=sampo", "-c", "user.email=sampo@localhost", "merge", "--no-ff", "--no-edit",
-                tip).returncode:
+        if _git(main, "worktree", "add", "-q", "--detach", wt, base).returncode or any(
+                _git(wt, "-c", "user.name=sampo", "-c", "user.email=sampo@localhost", "merge", "--no-ff", "--no-edit",
+                     s).returncode for s in (*stack, tip)):
             _lost_check(wt)  # a merge git could not run in a vanished folder is no refusal of the lane
             return ""
         _lost_check(wt)
@@ -1686,7 +1689,7 @@ def _probe_once(p, main, base, b, tip, notes, cli):
         if code in (0, 5, 124):
             return ""
         if not bad:
-            return f"its affected tests fail with the lane merged onto the base: exit {code}"
+            return f"{PROBE_RED}: exit {code}"
         code, red = again(bad)
         still = ((bad & red) or bad) if code else set()  # a flake is green on the rerun; a red naming none stays red
         if bad - still:
@@ -1699,7 +1702,7 @@ def _probe_once(p, main, base, b, tip, notes, cli):
             notes.append((b.id, f"its affected tests are red on the base itself: {c.joinmore(sorted(based), 6)}; "
                                 "left to the gates"))
         blame = still - based
-        return "its affected tests fail with the lane merged onto the base: " + _with_first(sorted(blame), firsts) if blame else ""
+        return PROBE_RED + ": " + _with_first(sorted(blame), firsts) if blame else ""
     finally:
         _git(main, "worktree", "remove", "--force", wt)
         shutil.rmtree(wt, ignore_errors=True)
@@ -2677,7 +2680,7 @@ def _record_covered(p, merged, cov, row, tree):
     return notes
 
 
-def _check(p, main, base, b, tip, probe_tests, judged=False, info=None):
+def _check(p, main, base, b, tip, probe_tests, judged=False, info=None, stack=()):
     """(why this lane can't land or '', notes): the lane's own acceptance commands re-run in its worktree, as `lane merge`
     does, then conflicts and red tests against the base (T-3474), all before any gate run. T-4756: `judged` is a lane
     `lane merge` already ran the criteria of (or waived them, logged) at this tip: only the probe runs. T-3809: the
@@ -2701,16 +2704,17 @@ def _check(p, main, base, b, tip, probe_tests, judged=False, info=None):
         info["s"] = time.monotonic() - t0
         return str(e).splitlines()[0], seen
     info["s"] = time.monotonic() - t0
-    return _probe(p, main, base, b, tip, seen, probe_tests), seen
+    return _probe(p, main, base, b, tip, seen, probe_tests, stack), seen
 
 
 MARK = "SAMPO-CHECK "  # the line a lane's check process prints its result on (its stdout holds the criteria's own too)
 
 
-def _child_argv(p, main, base, tid, tip, probe_tests, judged=False):
-    """T-3119: the command line of one lane's check process: `python -m sampo.train JSON`, run in the main checkout."""
+def _child_argv(p, main, base, tid, tip, probe_tests, judged=False, stack=()):
+    """T-3119: the command line of one lane's check process: `python -m sampo.train JSON`, run in the main checkout.
+    T-3642: `stack`, the tips of the green lanes ahead of it in the train (its probe runs on them too)."""
     arg = json.dumps({"project": [p.slug, p.root, p.dir, p.lane], "main": main, "base": base, "id": tid, "tip": tip,
-                      "tests": bool(probe_tests), "judged": bool(judged)})
+                      "tests": bool(probe_tests), "judged": bool(judged), "stack": list(stack)})
     return [sys.executable, "-m", "sampo.train", arg]
 
 
@@ -2774,7 +2778,7 @@ def _main(arg):
     p = c.Project(*a["project"])
     info = {}
     why, seen = _check(p, a["main"], a["base"], cli.need_brief(p, a["id"]), a["tip"], a["tests"],
-                    bool(a.get("judged")), info)
+                    bool(a.get("judged")), info, tuple(a.get("stack") or ()))
     print(MARK + json.dumps({"why": why, "seen": seen, "info": info}))
     return 0
 
@@ -3173,12 +3177,36 @@ def _run(p, main, ids, defer_verify=False, judged=None, stack=None):
     outs = iter(_fan([_child_argv(p, main, base, b.id, tip, probe_tests, judged.get(b.id) == tip)
                       for b, tip, why in rows if not why], main, jobs)) if not live else iter(())
     infos = {}  # T-3809: lane id: what its check process said of the criteria stage (covered, total, s)
+    results = []  # [lane, tip, why, notes], in candidate order
     for b, tip, why in rows:
         seen = []
         if not why and not live:
             why, seen, infos[b.id] = _child_result(next(outs))
             if why.startswith(WT_GONE):  # T-4728: a probe's tree lost twice: the train stops, no lane is left out for it
                 raise c.PolicyError(why)
+        results.append([b, tip, why, seen])
+    # T-3642: a lane red on base + itself alone may need a lane ahead of it in this train (its tests import that lane's
+    # code, which the base lacks until the train lands it): probed again, on the base with the green lanes ahead of it
+    # merged in first (the re-probes run in parallel, each on its own stack). Only the red ones are probed again; a lane still red stays out with its first reason.
+    ahead, again = [], []
+    for row in results:
+        if not row[2] and not live:
+            ahead.append(row[1])
+        elif row[2].startswith(PROBE_RED) and ahead:
+            again.append((row, list(ahead)))
+    if again:
+        redo = iter(_fan([_child_argv(p, main, base, row[0].id, row[1], probe_tests, judged.get(row[0].id) == row[1],
+                                      ahead_of) for row, ahead_of in again], main, jobs))
+        for row, ahead_of in again:
+            why2, seen2, info2 = _child_result(next(redo))
+            if why2.startswith(WT_GONE):
+                raise c.PolicyError(why2)
+            if not why2:
+                row[2] = ""
+                row[3] = row[3] + seen2 + [(row[0].id, f"T-3642: red alone, green stacked on the {len(ahead_of)} lane(s) "
+                                                       "ahead of it in this train")]
+                infos[row[0].id] = info2
+    for b, tip, why, seen in results:
         notes += seen
         left.append((b.id, why)) if why else cands.append((b, tip))
     t1 = time.monotonic()
@@ -6237,7 +6265,7 @@ def _land_trains(p, main, batch, owed, closer=None):
     def sort(bs):  # a conflict never costs a criteria or gate run (an old git without merge-tree: no check)
         for b in sorted(bs, key=lambda x: land_key(x, pipeline_lane(main, tip(x)))):  # T-5735: a pipeline fix leads
             if why := hold(b):  # T-4286: its check is running, red or cut off at this tip: left out; T-4767: no passing check at the tip at all; T-5561: a stale lane's check is started
-                if why != lanes.DEAD_ASK_HELD or not named_dead(b, tip(b)):  # T-9372: a dead changes ask is named once per tip, then held silently
+                if held_why.get(b.id) != why and (why != lanes.DEAD_ASK_HELD or not named_dead(b, tip(b))):  # T-5362 (5): once per reason, not per sort pass; T-9372: a dead changes ask is named once per tip, then held silently
                     print(f"sampo lane land: {b.id}: {why}", file=sys.stderr, flush=True)
                 held.add(b.id)
                 held_why[b.id] = why
@@ -8519,7 +8547,7 @@ def _counted_lenses(b, path):
 def _accept_gaps(b, path, main, rows, counted=(), p=None, tier_out=None):
     """T-4487: what the close would refuse for the lane at `path` once these audits (rows) are on its brief: the lens
     groups its process tier needs (cli._audit_gaps, the close's own rule), and adversary when the lane's own diff is
-    security-sensitive (the close's _adversary_gaps). Judged against the lane's tree, before anything is recorded.
+    security-sensitive (the close's _audit_gaps). Judged against the lane's tree, before anything is recorded.
     T-5516: a lens in `counted` (an audit on the lane's tree, see _counted_lenses) is given without a row.
     T-5715: the lane's diff is read once, for the sensitive check and the process tier (core.ptier_now, linked tests
     from project `p`'s map); `tier_out`, a dict, gets the tier and its reasons for the caller to stamp."""
@@ -8563,10 +8591,9 @@ def _accept_gaps(b, path, main, rows, counted=(), p=None, tier_out=None):
     if tier_out is not None:
         tier_out.update(ptier=ptier, why=why)
     given = [(lens, how) for lens, how, _ in rows] + [(lens, "") for lens in sorted(counted)]
-    gaps = cli._audit_gaps(b, given, b.audit_blockers(tree=tree, groups=c.audit_groups(b.tier, ptier)), ptier)
-    if risky and "adversary" not in {lens for lens, _ in given}:
-        gaps += [r + cli._adversary_ask(risky) for r in b.audit_blockers(tree=tree, need=("adversary",))
-                 if r.startswith("audit missing: adversary")]
+    # T-4502: the close's own rule (cli._audit_gaps): a security-sensitive diff asks the adversary lens once
+    gaps = cli._audit_gaps(b, given, b.audit_blockers(tree=tree, groups=c.audit_groups(b.tier, ptier)), ptier, risky,
+                           tree)
     return gaps + speed
 
 

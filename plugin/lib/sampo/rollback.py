@@ -160,6 +160,8 @@ def _restore_project(p, slug, rels, tmp):
                     b.meta[k] = live.meta[k]
                 else:
                     b.meta.pop(k, None)
+            old = live.path if live is not None else dst  # T-6659: the file this replaces is what the drop is read from
+            c._log_focus_drop(p, b, "rollback", old)  # T-3528: a snapshot that resets a focus is logged too
             if live is not None and live.path != dst:
                 os.remove(live.path)  # same brief under a renamed file: the snapshot's name wins, one copy
             _copy(src, dst, b.render().encode("utf-8"))

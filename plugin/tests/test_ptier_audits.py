@@ -206,11 +206,11 @@ class Adversary(NoOff):
             for stored in (None, "trivial", "small", "normal", "risky"):
                 with self.subTest(tier=tier, stored=stored):
                     b = brief(tier, ptier=stored)
-                    got = cli._adversary_gaps(None, b, [], [AUTH])
+                    got = cli._audit_gaps(b, [], [], None, [AUTH])
                     self.assertTrue(any(g.startswith("audit missing: adversary") for g in got), got)
 
     def test_a_given_adversary_lens_covers_it(self):
-        self.assertEqual(cli._adversary_gaps(None, brief("M"), [("adversary", "tried it")], [AUTH]), [])
+        self.assertEqual(cli._audit_gaps(brief("M"), [("adversary", "tried it")], [], None, [AUTH]), [])
 
     def test_the_need_is_added_to_the_groups_of_each_tier(self):
         for ptier in c.PTIERS:
@@ -370,9 +370,10 @@ class UnreadableLane(TierOn, AcceptCase):
         b.meta["ptier"] = "trivial"
         with mock.patch("sampo.core.task_diff", return_value=None):
             got = train._accept_gaps(b, os.path.join(self.tmp, "lane1"), self.repo, [], p=self.p)
-        # today's M groups (intent, adversary), not the self audit a stamped trivial would ask; the unreadable
-        # diff's own security line may follow
-        self.assertEqual(len([g for g in got if g.startswith("audit missing: --lens")]), 2, got)
+        # today's M groups (intent, and adversary as the unreadable diff's security line: T-4502 asks it once, not also
+        # as the tier group), not the self audit a stamped trivial would ask
+        self.assertEqual(len([g for g in got if g.startswith("audit missing")]), 2, got)
+        self.assertTrue(any(g.startswith("audit missing: adversary") for g in got), got)
 
 
 class NotTrivialFromComments(NoOff):
