@@ -88,9 +88,11 @@ class Profile(SampoTestCase):
         os.makedirs(plain)
         self.assertEqual(self.hook("SessionStart", {"cwd": plain}, env=self.env).stdout.strip(), "")
         self.assertNotIn("Keep replies", self.context(self.hook("SessionStart", {}, env=self.env)))
-        # T-3923: a subagent with no profile still starts with the one-call routines' line, and nothing else
+        # T-3923: a subagent with no profile still starts with the one-call routines' line, and nothing else; T-6813
+        # adds a project's Cards line, so this subagent starts in a folder that is no project
         from sampo import macros
-        self.assertEqual(self.context(self.hook("SubagentStartContext", {"agent_type": "x"}, env=self.env)),
+        self.assertEqual(self.context(self.hook("SubagentStartContext", {"agent_type": "x", "cwd": plain},
+                                                env=self.env)),
                          macros.start_line())
         self.assertIn("no profile", self.fm("profile", "show", env=self.env).stdout)
         self.assertFalse(os.path.exists(os.path.join(self.home, "state", "profile", "profile.md")))
@@ -150,8 +152,11 @@ class Profile(SampoTestCase):
             self.assertNotIn("Keep replies", ctx)
             self.assertNotIn("Full autonomy", ctx)
             from sampo import macros  # T-3923: the routines' line is no profile text: it alone reaches the subagent
+            plain = os.path.join(self.tmp, "plain-subagent")  # T-6813: a project's Cards line is not this test's
+            os.makedirs(plain, exist_ok=True)
             self.assertEqual(self.context(self.hook("SubagentStartContext", {"agent_type": "general-purpose",
-                                                                             "agent_id": "a1"}, env=self.env)),
+                                                                             "agent_id": "a1", "cwd": plain},
+                                                    env=self.env)),
                              macros.start_line())
             for verb in ("rebuild", "check"):
                 got = self.fm("profile", verb, env=self.env, check=False)

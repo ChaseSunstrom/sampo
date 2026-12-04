@@ -45,7 +45,7 @@ class _Urge(ForemanTestCase):
 
     def said(self, text, kind, sid="u1", down=False):
         """The message reaches the hook; the background expansion (run here in the foreground) reads it."""
-        self.hook("UserPromptSubmit", {"prompt": text, "session_id": sid}, env=self.env)
+        self.typed(text, sid, env=self.env)  # T-4979: a steer reads only the signed prompts a person's hook records
         env = dict(self.env, STUB_EXPAND=kind)
         if down:
             env["STUB_DOWN"] = "1"

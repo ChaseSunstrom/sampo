@@ -14,6 +14,7 @@
 - Focus drops are logged in the ledger whichever writer moved them; merge trains re-probe a red-alone lane stacked on the green ones ahead; a cached finished-lane answer is dropped when its tip moved; a changes_asked lane is held at a reviewed tip; a security-sensitive close asks the adversary lens once (T-6659).
 - Sampo's own caches under __pycache__ (regex-*.marshal and <name>.<tag>.json) count as rebuildable, not work, so a lane holding only them gets its headless resolver and recovery again; a notes file beside them still keeps the lane (T-8710).
 - A builder blocked on a path outside its worktree is told why: the refusal's reason sits in its first sentence and the brief's length cut keeps it (T-10280).
+- Trunk green again: the squash-landing pattern compiles lazily, and the statusline, profile and urge tests match the current genesis, cards and steer rules (T-10302).
 - Six trunk-red test classes pass again (private sinks, push scope, the train smoke excuse, UI panel order, the close trailer and the taste ledger), and a stacked lane's close takes its own subject when a lower lane names no task (T-8434).
 - Trunk-red captures are filed planned with their scope and a verify per class, so the runner takes them; sampo next names the open capture a refused push waits on, with its age (T-10254).
 - Lanes post the functions they plan and change to the bus: a builder about to edit a function a live peer changed is told to merge that peer's branch first, and the runner skips a queued task whose planned function a live peer claims (T-9351).

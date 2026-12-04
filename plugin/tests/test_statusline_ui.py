@@ -77,7 +77,9 @@ class StatuslineUi(ForemanTestCase):
     def test_a_genesis_tower_shows_its_stage_amber_when_it_cant_go_on(self):  # T-2118
         from sampo import rune
         p = c.find_project(self.repo)
-        rune.init(p, b"go\n")
+        # T-6589: a gen-0 with no capability is 'fatal' (no seed can be written from it), so this one names one; a
+        # capability with no exam words (no 'bug'-like kind) goes straight to the seed step, not the spec step (T-2100)
+        rune.init(p, b"go\n\n## 2. The capability spec\n\n1. **Taste.** Picks good names.\n\n## 3. The tower\n")
         c.regen_views(p)
         self.assertIn("⌂ gen 1 · seed", ANSI.sub("", self.run_line("300")[1]))
         seed = os.path.join(self.tmp, "seed.md")
