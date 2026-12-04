@@ -56,6 +56,17 @@ class Blast(Base):
         self.assertNotIn("co-change: app/session.py", before)
 
 
+    def test_a_test_naming_a_plugin_path_in_a_string_is_a_text_reader_in_blast(self):
+        """T-10648: a test that reads source as text is no importer; its string constant names the path"""
+        self.write("plugin/lib/sampo/guard.py", "N = 1\n")
+        self.write("tests/test_reads.py", "PATH = 'plugin/lib/sampo/guard.py'\n")
+        self.write("tests/test_other.py", "PATH = 'app/auth.py'\n")
+        self.commit("text reader", "2026-04-01T10:00:00Z")
+        d = json.loads(self.fm("graph", "blast", "plugin/lib/sampo/guard.py", "--json").stdout)
+        self.assertEqual(d["text_tests"], ["tests/test_reads.py"])
+        self.assertEqual(json.loads(self.fm("graph", "blast", "app/auth.py", "--json").stdout)["text_tests"], [])
+
+
 class _BlastPlan(Base):
     """plan() and risks(), no tests of their own (T-3815): BlastInPlan and BlastReach share them without rerunning
     each other's tests."""

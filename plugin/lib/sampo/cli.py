@@ -9302,11 +9302,21 @@ def _reach(text):
     return imports, patches
 
 
-def _strings(text):
-    """T-6160: the string constants of a Python module's source (none when it doesn't parse)."""
+def _strings(text, docstrings=True):
+    """T-6160: the string constants of a Python module's source (none when it doesn't parse). T-10648: `docstrings`
+    False leaves out the module, class and function docstrings: prose that names a path reads nothing."""
     import ast
     tree = _parse(text)
-    return [n.value for n in ast.walk(tree) if isinstance(n, ast.Constant) and isinstance(n.value, str)] if tree else []
+    if not tree:
+        return []
+    skip = set()
+    if not docstrings:
+        for n in ast.walk(tree):
+            if isinstance(n, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)) and n.body \
+                    and isinstance(n.body[0], ast.Expr) and isinstance(n.body[0].value, ast.Constant):
+                skip.add(id(n.body[0].value))
+    return [n.value for n in ast.walk(tree) if isinstance(n, ast.Constant) and isinstance(n.value, str)
+            and id(n) not in skip]
 
 
 def _prefixes(dotted):
@@ -9881,12 +9891,22 @@ def affected(p, b=None, skipped=None, since=None, detail=None, only=None, hold=F
         classed, recorded = {}, {}  # T-5588: the classes of each run-cache module the cache saw reach the change
         ran = set(smap.ran_tests(p.root, base, tree, sorted(wide), detail=parts, by_class=classed, recorded=recorded)) if wide else set()
         linked = set(smap.tests_for(m, sorted(wide - set(picked))))
+        owed = {t for t in also or () if os.path.isfile(os.path.join(p.root, t))}  # T-5982: named, so never narrowed to classes
+        others = linked | set().union(*picked.values()) | own | importers | paired | broke | budget | rules | owed | deps
+        # T-10648: the tests that read a changed plugin/ file as text, after every other source: only the ones nothing
+        # else picked, at most TEXT_REACH_CAP, the ones naming the fewest paths first. Not in the train's gate (dependent):
+        # its ranked time budget owns what it adds
+        texts = set()
+        if wide and dependent is None:
+            from sampo import graph
+            texts = set([t for t in graph.text_tests(p, sorted(wide)) if t not in others and t not in ran
+                         and os.path.isfile(os.path.join(p.root, t))][:graph.TEXT_REACH_CAP])
         if why is not None:  # T-4288: where each test came from (sampo check --affected --why)
             why.update(parts=parts, sources={"changed test": own, "map link": linked, "hub symbol": set().union(*picked.values()),
                                              "test importer": importers, "co-change": paired, "once broke": broke,
-                                             "import budget": budget, "rule test": rules, "run cache": ran})
-        owed = {t for t in also or () if os.path.isfile(os.path.join(p.root, t))}  # T-5982: named, so never narrowed to classes
-        others = linked | set().union(*picked.values()) | own | importers | paired | broke | budget | rules | owed | deps
+                                             "import budget": budget, "rule test": rules, "run cache": ran,
+                                             "text reach": texts})
+        others |= texts
         if dependent and dependent.get("with_verify"):  # T-6160: the post-merge run takes the import-only dependents too
             others |= dependent.get("verify") or set()
         every = sorted(others | ran)

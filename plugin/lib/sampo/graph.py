@@ -21,6 +21,15 @@ STOP = {"the", "and", "for", "with", "from", "this", "that", "into", "when", "no
         "use", "new", "all", "its", "out", "one", "has", "can", "but", "now", "get", "set", "run", "too"}
 
 
+SHAPE = "text1"           # T-10648: the edge kinds a build holds; a graph built before `text` edges lacks the suffix, so it is rebuilt
+TEXT_PATH = re.compile(r"(?<![\w/.@+-])plugin/[\w.@+-]+(?:/[\w.@+-]+)*")
+TEXT_TESTS = 4000         # test modules a build reads for the paths their string constants name
+TEXT_BYTES = 1 << 20      # of each; a larger one names nothing
+TEXT_STRING = 50_000      # the longest string constant searched for a path
+TEXT_PATHS = 200          # paths one test is linked to (a test naming more is a scan of the tree, not a reader of each)
+TEXT_REACH_CAP = 6        # tests sampo check --affected adds from these edges per diff
+
+
 def _words(text):
     return {w for w in WORD.findall(text.lower()) if w not in STOP}
 
@@ -33,7 +42,7 @@ def _stamp(p):
         led = os.path.getsize(os.path.join(p.dir, "ledger.jsonl"))
     except OSError:
         led = 0
-    return f"{head}:{led}:{os.path.getmtime(gj) if os.path.exists(gj) else 0}:{smap.__file__}"
+    return f"{head}:{led}:{os.path.getmtime(gj) if os.path.exists(gj) else 0}:{smap.__file__}:{SHAPE}"
 
 
 def db(p):
@@ -83,9 +92,65 @@ def _build(p, con):
     rows += [(t, s, "tests", None, 0.5) for t, srcs in m["tests"].items() for s in srcs
              if not _worktree_copy(t) and not _worktree_copy(s)]
     rows += _code_edges(p, files)
+    rows += _text_edges(p, files)
     con.executemany("INSERT INTO edges VALUES (?,?,?,?,?)", rows)
     con.execute("CREATE INDEX IF NOT EXISTS e_src ON edges (src)")
     con.execute("CREATE INDEX IF NOT EXISTS e_dst ON edges (dst)")
+
+
+def _text_edges(p, files):
+    """T-10648: (test, path, 'text', None, weight) for each plugin/ file of the tree that a Python test names in a string
+    constant (a docstring or a comment is prose, not a read; a test file is never the target): the tests that read source
+    as text, which no import reaches. The weight is 1 over the paths the test names, so a test naming one file outranks a
+    test that names fifty."""
+    from sampo import cli
+    tests = sorted(f for f in files if f.endswith(".py") and c.TESTISH.search(f))[:TEXT_TESTS]
+    out = []
+    for t in tests:
+        try:
+            with open(os.path.join(p.root, t), encoding="utf-8", errors="replace") as fh:
+                text = fh.read(TEXT_BYTES + 1)
+        except OSError:
+            continue
+        if len(text) > TEXT_BYTES or "plugin/" not in text:
+            continue
+        named = set()
+        for s in cli._strings(text, docstrings=False):
+            if len(s) <= TEXT_STRING and "plugin/" in s:
+                named.update(m.group(0).rstrip(".") for m in TEXT_PATH.finditer(s))
+        named = sorted(f for f in named if f in files and not c.TESTISH.search(f) and f != t)
+        out += [(t, f, "text", None, 1.0 / len(named)) for f in named[:TEXT_PATHS]]
+    return out
+
+
+def text_tests(p, paths):
+    """T-10648: the tests that read one of `paths` as text, best first (the ones naming the fewest paths), from the graph
+    on disk as it is: it is never rebuilt here (a build reads 3000 commits). [] when there is no graph, or one built before
+    the text edges (a background build is started then), or the graph cannot be read: a source that widens the run, so
+    its absence leaves the run as it was."""
+    db_path = os.path.join(p.dir, "graph.sqlite")
+    if not os.path.exists(db_path):
+        _build_in_background(p)
+        return []
+    score = collections.Counter()
+    try:
+        from urllib.parse import quote  # a folder named with ? or # must stay one path in the uri
+        con = sqlite3.connect(f"file:{quote(db_path)}?mode=ro", uri=True, timeout=0.5)
+        try:
+            if not ((con.execute("SELECT v FROM meta WHERE k='stamp'").fetchone() or [""])[0]).endswith(":" + SHAPE):
+                _build_in_background(p)
+                return []
+            paths = sorted(set(paths))
+            for i in range(0, len(paths), 500):
+                part = paths[i:i + 500]
+                for src, w in con.execute("SELECT src, w FROM edges WHERE kind='text' AND dst IN (%s)"
+                                          % ",".join("?" * len(part)), part):
+                    score[src] += w
+        finally:
+            con.close()
+    except sqlite3.Error:
+        return []
+    return sorted(score, key=lambda t: (-score[t], t))
 
 
 def _utc(iso):
@@ -242,6 +307,7 @@ def blast(p, paths, as_of=None, con=None):
     return {"paths": paths,
             "dependents": sorted({s for s, d, k, t, w in ins if k == "uses" and s not in paths}),
             "tests": sorted({s for s, d, k, t, w in ins if k == "tests"}),
+            "text_tests": sorted({s for s, d, k, t, w in ins if k == "text"}),
             "cochange": [f for f, _ in co.most_common(8)],
             "fixes": [{"id": t, "title": titles[t][1]} for t in fixes]}
 
@@ -308,9 +374,11 @@ def cmd_graph(args):
         b = blast(p, paths, as_of)
         dep, depn = c.more(b["dependents"], 15)
         tst, tstn = c.more(b["tests"], 15)
+        txt, txtn = c.more(b["text_tests"], 15)
         text = (f"Blast radius of {', '.join(paths)}" + (f" as of {as_of}" if as_of else "") + ":\n"
                 f"  dependents: {', '.join(dep) or 'none'}{f' ({depn})' if depn else ''}\n"
                 f"  tests: {', '.join(tst) or 'none linked'}{f' ({tstn})' if tstn else ''}\n"
+                f"  tests that read it as text: {', '.join(txt) or 'none'}{f' ({txtn})' if txtn else ''}\n"
                 f"  co-change: {', '.join(b['cochange']) or 'none'}\n"
                 f"  fixes that touched it: " + (", ".join(f"{x['id']} {c.fit(x['title'], 50)}" for x in b["fixes"][-6:])
                                                 or "none"))
