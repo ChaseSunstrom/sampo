@@ -238,10 +238,14 @@ def cmd_steers(args):
         got["repeats"] = len(concerns.safe_tick(p)["repeats"])
         from sampo import steerrecur  # T-4191: model-free too: a class of steer that recurs 3 times in 7 days files a meta-task
         got["recurring"] = [x for x in steerrecur.safe_tick(p) if x["new"]]
+        from sampo import escapegap  # T-10629: model-free too: each escape's gap class files one FIX, never one per lane
+        got["escape_gaps"] = [x for x in escapegap.safe_tick(p) if x["new"]]
         return cli.out(args, got, f"steers: {got['read']} read, {got['unread']} unread, {got['left']} left"
                        + ("" if got["model"] else " (no local model up)")
                        + (f"; {len(got['recurring'])} recurring filed ({', '.join(x['task'] for x in got['recurring'])})"
-                          if got["recurring"] else "; 0 recurring filed"))
+                          if got["recurring"] else "; 0 recurring filed")
+                       + (f"; {len(got['escape_gaps'])} escape gaps filed ({', '.join(x['task'] for x in got['escape_gaps'])})"
+                          if got["escape_gaps"] else "; 0 escape gaps filed"))
     r = report(p)
     lines = _lines(p.slug, r)
     for x in r["newest"]:

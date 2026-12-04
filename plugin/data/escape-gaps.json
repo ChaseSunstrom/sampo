@@ -1,0 +1,43 @@
+{
+  "_note": "T-10629: the gap classes the escape pass (plugin/lib/sampo/escapegap.py, run by sampo steers --tick) names when a train leaves a lane out, a post-merge verify goes red, a merge is reverted or a FIX names a finished task. It compares the red class with what the task's own evidence ran (ledger and brief rows only) and files ONE FIX per gap class, never per lane. A class is a row here, no code: short (the title), rule (what must hold), check (the test or gate that enforces it), match.class_patterns (regexes over the red class name: the only way to name a gap a ledger row cannot show), text_sweep_modules (the test modules that scan every file's text, which --affected does not select from a diff). Order tried: patterns first, then what the evidence shows (affected-missed-text-sweep, gate-narrower-than-train, criterion-missed-class), unclassified last and never dropped. The check is what the filed FIX must build or confirm.",
+  "text_sweep_modules": ["test_docs", "test_left_out", "test_rename_aliases", "test_rename_scan", "test_fast_equiv"],
+  "classes": {
+    "stale-hand-typed-list": {
+      "short": "stale hand-typed list",
+      "rule": "A list that must name every file, shard, mirror or budget is generated or read from the tree, never typed by hand: a hand-typed copy goes stale the day a lane adds one.",
+      "check": "a test that derives the list from the tree and fails naming the missing entry, run by sampo check --affected for any file the list covers (the failing class's own module)",
+      "match": {"class_patterns": ["(?i)(budgets?|mapshards?|shards?|mirrors?|bullets?|synced|inventory|aliases)"]}
+    },
+    "rule-in-test-message-only": {
+      "short": "rule that lives only in a test's message",
+      "rule": "A rule a lane can break is stated where the lane reads it before the work (the brief's standing rules or a skill) and enforced by a check that names the rule, not by an assertion message nobody reads until it is red.",
+      "check": "a standing-rules entry or skill line naming the rule, and the red test's class named in the task's scope hold so a lane touching it runs it",
+      "match": {"class_patterns": ["(?i)(standing|convention|policy|messageonly)"]}
+    },
+    "affected-missed-text-sweep": {
+      "short": "--affected missed a text-sweep test",
+      "rule": "A test that scans every file's text (docs, shims, aliases, the rename scan, the fast mirrors) is run by name in a lane whose diff adds or renames a file, because --affected selects tests by the files a diff touches and a text sweep touches none of them.",
+      "check": "sampo check --affected adds every module of text_sweep_modules (plugin/data/escape-gaps.json) when the diff adds, renames or removes a file, and a test fails when a sweep module is missing from that set"
+    },
+    "gate-narrower-than-train": {
+      "short": "lane gate narrower than the train",
+      "rule": "A criterion's verify command that runs a module under -k covers that class only: the class a train shows red in the same module is outside it. The criterion runs the whole module the diff changes, or names the class.",
+      "check": "a verify command that selects with -k is refused at task finish when its module holds a class the diff's files reach and the -k leaves out"
+    },
+    "criterion-missed-class": {
+      "short": "criterion missed the class",
+      "rule": "Every test class the diff reaches (a module that imports the changed code, a class that names its file) is run by some criterion or step of the task before it lands, not found first in the train.",
+      "check": "sampo task finish lists the reached test modules (sampo reach) that no evidence command ran and refuses a done while one is unrun; the train's repo-shape run stays the second line, never the first"
+    },
+    "unclassified": {
+      "short": "red class no gap rule matches",
+      "rule": "A red class whose gap the ledger rows cannot name is read once by hand: the answer becomes a class row in plugin/data/escape-gaps.json (a pattern or a module), so the next one is named without a person.",
+      "check": "test_escape_gaps: a red class no rule matches files here and is never dropped; the fix adds the row that matches it and a test of the new row"
+    }
+  },
+  "seeds": [
+    {"date": "2026-12-03", "task": "T-10590", "class": "test_run.ClosureReuse", "gap": "criterion-missed-class", "note": "the lane's criteria ran other modules; the shape run found it red in the train"},
+    {"date": "2026-12-03", "task": "72-lane train", "class": "~10 shape-red lanes", "gap": "criterion-missed-class", "note": "ten lanes parked by the shape bisection, each for a class its own verify never named"},
+    {"date": "2026-11-13", "task": "T-4542", "class": "fixed in part", "gap": "unclassified", "note": "a fix that closed one instance and left the class: the class row is the whole fix"}
+  ]
+}

@@ -156,6 +156,7 @@ One line per module, so two changes to different modules never touch the same li
 - `fmauto_evidence` (T-7934: the old-path shim for `sampo.auto_evidence`, the `sampo task auto` routine) [→ files-lib-3](docs/map/files-lib-3.md)
 - `fmedit` (T-1089: `sampo edit` and `sampo sub`, many exact replacements in one… [→ files-lib-5](docs/map/files-lib-5.md)
 - `fmeditverdict` (T-3277, Moon C-001115: `sampo/editverdict.py`; `sampo check ambient edits [--json]` lists the last… [→ files-lib-5](docs/map/files-lib-5.md)
+- `fmescapegap` (T-10629: `sampo/escapegap.py`, run by `sampo steers --tick`: each escape's red class is compared… [→ files-lib-5](docs/map/files-lib-5.md)
 - `fmevolve` (`sampo evolve`: one bench-gated generation revising or ablating one… [→ files-lib-5](docs/map/files-lib-5.md)
 - `fmexam` (T-2524: kind package, #10 beside beyond, Python only (PY_ONLY: draw… [→ files-lib-1](docs/map/files-lib-1.md)
 - `fmextras`… [→ files-lib-2](docs/map/files-lib-2.md)
