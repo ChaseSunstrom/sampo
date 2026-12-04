@@ -8487,7 +8487,7 @@ class StageClock(ForemanTestCase):
         names = [k for k in full if k.startswith("note.")]
         self.assertEqual(names, ["note." + n for n in ("fix", "deps", "veto", "scope", "lessons", "steps", "self-wait", "cargo",
                                                         "ambient", "bus", "cards", "test-first", "design", "readme",
-                                                        "gates", "closing")], full)
+                                                        "gates", "closing", "orchestration")], full)
         stages = [k for k, v in full.items() if isinstance(v, float)]
         self.assertLess(stages.index("snapshot"), stages.index("note.fix"))
         self.assertLess(stages.index("note.closing"), stages.index("said"))

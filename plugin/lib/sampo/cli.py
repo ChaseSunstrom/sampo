@@ -13135,7 +13135,12 @@ def _build_parser(only=None):
                                                         "the same order (T-0734; adopting it is asked first)")
     s.add_argument("--sequences", action="store_true", help="routines of 3-6 calls the sessions repeat (main and "
                                                             "subagents, and the event log), ranked by calls saved (T-3921)")
-    s.add_argument("--days", type=float, help="--sequences: the window, in days, above 0 and at most 3650 (default 7)")
+    s.add_argument("--scripts", action="store_true", help="scripts kept outside the project that are re-run (a second "
+                                                          "version, or 3+ sessions): each family captured once as a "
+                                                          "FEATURE with its purpose line; a plain run lists them over "
+                                                          "7 days and files nothing (T-3935)")
+    s.add_argument("--days", type=float, help="the window, in days, above 0 and at most 3650: --sequences defaults to 7, "
+                                              "--scripts to 30 (T-3935)")
     s.add_argument("--all-projects", dest="all_projects", action="store_true",
                    help="every project's transcripts in one report: failed calls by tool and error, interrupted turns, "
                         "API errors and routines of 3-5 calls (T-6388); --days is the window")

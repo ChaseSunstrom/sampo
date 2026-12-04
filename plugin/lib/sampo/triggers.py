@@ -21,6 +21,7 @@ LOOKBACK_DAYS = 180   # ponytail: capture_once reads this much ledger; widen if 
 URGENT = {"baseline", "ci", "ci-red", "overrun", "security"}  # a red build is never "noise": never demoted
 ROUTES = ("inbox", "queue", "lane", "muted")
 DEFAULT = {"route": "inbox", "tier_cap": "M", "budget": None, "burst": 0}  # T-2355: the defaults change nothing
+SCRIPTS_BUDGET = {"scripts": 20}  # T-3935: = repeats.SCRIPT_TOP, so a first 30-day `sampo repeats --scripts` run files each family it lists; the user's row overrides
 PROMOTE, PROMOTE_MIN, MUTE, MUTE_MIN = 0.7, 10, 0.1, 10  # queue: 0.7 of 10+ closed S/M held; muted: under 0.1 of 10+
 TIERS = c.TIERS  # T-4220: every tier name; the cap compares by rank
 UNLIMITED = "unlimited"  # T-5897: a user's budget with no cap (row["budget"]; allowance() is None, nothing is held for it)
@@ -235,7 +236,7 @@ def _override(v):
 def row(p, trigger):
     """T-2355: the trigger's row: the defaults, Sampo's settled route, then the user's row; an urgent trigger is never
     muted and has no budget or burst. Two small JSON reads, so capture_once can afford it."""
-    r = dict(DEFAULT, trigger=trigger, by="default")
+    r = dict(DEFAULT, trigger=trigger, by="default", budget=SCRIPTS_BUDGET.get(trigger))
     auto = _load(p, "trigger-routes.json").get(trigger)
     if auto in ROUTES:
         r.update(route=auto, by="foreman")

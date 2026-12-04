@@ -4091,7 +4091,7 @@ def all_projects():
             with open(os.path.join(projects_dir(), slug, "meta.json")) as f:
                 meta = json.load(f)
             out.append((_project(slug, meta["path"]), meta))
-        except (OSError, ValueError, KeyError):
+        except (OSError, ValueError, KeyError, TypeError):  # T-3935 review: a meta that is JSON but no object is unreadable too
             continue
     return out
 

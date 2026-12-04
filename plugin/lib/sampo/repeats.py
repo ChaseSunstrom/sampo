@@ -3,13 +3,18 @@
 Commands come from recorded evidence (what was really run), procedures from step texts. A command shape run 3+ times
 in 2+ tasks, or a step that recurs in 3+ tasks, is a candidate for a project tool: a gate (`fm check add`), a script,
 or a project skill (.claude/skills/<name>/SKILL.md) that Claude and its subagents load when the procedure applies.
-Report-only; turning a candidate into a tool is an ordinary task.
+Candidates are listed; turning one into a tool is an ordinary task. The scripts kept outside the project (scripts()) are
+filed as FEATUREs by `fm repeats --scripts` (the night runs it); a plain run lists them and files nothing.
 """
+import bisect
 import hashlib
+import itertools
 import json
 import os
 import re
 import shlex
+import stat
+import subprocess
 
 from sampo import core as c
 
@@ -152,6 +157,16 @@ def _folders(p):
     (`<root>--claude-worktrees-…`, `<root>-lanes-…`), so the walk reads the main checkout's family of folders."""
     from sampo import cost
     return cost.project_folders(p)
+
+
+def _all_folders():
+    """T-3935 review: every project's transcript folder. An ops script in ~/ops is run from any project's session, and it
+    is a workaround whichever project ran it: the scan of outside scripts reads them all (newest files first, capped)."""
+    base = os.path.join(os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude"), "projects")
+    try:
+        return [os.path.join(base, n) for n in sorted(os.listdir(base))]
+    except OSError:
+        return []
 
 
 def _units(p, since):
@@ -442,6 +457,483 @@ def file_lines(r):
     return "\n".join(lines) or "Nothing new to file: every class and routine is filed, covered or dismissed."
 
 
+SCRIPT_DAYS, SCRIPT_TOP = 30, 20  # T-3935: the window of --scripts (days), and the families listed
+SCRIPT_CALL_CAP = 20000  # ponytail: tool calls the scripts scan reads (--scripts); the sequences scan keeps 100000. Upgrade: a cache of the scan, once measured slow
+SCRIPT_PLAIN_DAYS, SCRIPT_PLAIN_CAP = 7, 2000  # ponytail: a plain `sampo repeats` walks every project's transcripts on each call: a week and 2000 calls. Upgrade: a cache, as above
+SCRIPT_VERSIONS, SCRIPT_SESSIONS = 2, 3  # a second version, or use in this many sessions, makes a script a workaround
+# `sampo` anywhere a word starts, run by name or by path (`/x/bin/sampo`, `python3 plugin/bin/sampo`); the short `fm`, and an
+# env var named for them (`$SAMPO`, `${FM}`), only where a command starts (a line, or after ; & | ( ` $( ), never in prose
+_VERB = re.compile(r"(?:(?:^|[\s;&|(`'\"=])(?:python3?\s+)?(?:(?:[^\s/=;&|()`'\"]*|\$\([^()\n]{0,200}\))/)*sampo"  # a path run stops at a separator and a $(…) is bounded: linear (T-3935 review r2)
+                   r"|(?:^|[;&|(`]|\$\()[ \t]*(?:fm|\$\{?(?:SAMPO|FM)(?:_[A-Z]+)*\}?))"
+                   r"[ \t]+([a-z][\w-]*(?:[ \t]+[a-z][a-z-]*)?)", re.M)
+# a loop at a command's start, after ; & | ( ` or $( (a one-line `x; for …` too), and the loops that take input lines
+_LOOP = re.compile(r"(?:^|[;&|(`]|\$\()[ \t]*(?:for|while|until)\b|\bxargs\b|\bwatch\s", re.M)
+BODY_CAP = 1000000  # ponytail: characters of a file read for its verbs; a longer script is judged on its first megabyte
+# T-3935 review: a Python orchestrator's argv list, `["sampo", "lane", "land", t]` or `["python3", "bin/sampo", ...]`: the
+# verb's first word and an optional second one (a quoted element each); the words after are its arguments
+_ARGV = re.compile(r"[\[(,]\s*[\"'](?:[^\"'\s]*/)?(?:sampo|fm)[\"']\s*,\s*[\"']([a-z][\w-]*)[\"']"
+                   r"(?:\s*,\s*[\"']([a-z][a-z-]*)[\"'])?")
+
+
+def orchestration(text):
+    """T-3935: (verbs, looped) of a script body: the sampo verbs its code lines run, in order (`lane land` for `sampo lane
+    land T-1`, or for a list argv `["sampo", "lane", "land", t]`; comment lines are not code), and whether it has a loop.
+    A literal \\n (a printf or echo in a Bash command) ends a line too. Hand-made orchestration is 2+ verbs, or 1 in a loop."""
+    text = str(text)[:BODY_CAP]  # ponytail: a script past its first megabyte is judged on that part
+    code = "\n".join(l for l in text.replace("\\n", "\n").splitlines() if not l.lstrip().startswith("#"))
+    found = [(m.start(), m.group(1)) for m in _VERB.finditer(code)]
+    found += [(m.start(), " ".join(g for g in m.groups() if g)) for m in _ARGV.finditer(code)]
+    return [v for _, v in sorted(found)], bool(_LOOP.search(code))
+
+
+def hand_made(verbs, looped):
+    """T-3935: whether a script's verbs (from orchestration) are hand-made orchestration: 2+ verbs, or 1 in a loop."""
+    return len(verbs) >= 2 or bool(verbs and looped)
+
+
+_VERB_PARSERS = {}
+
+
+def is_verb(verb):
+    """T-3935: whether a verb is one of sampo's own (the CLI's subcommand, and for a verb with an action word such as
+    `lane land` the action in its choices): prose such as `is slow`, or `lane frobnicate`, read from a script's text,
+    is not. The parser is built once per process."""
+    import argparse
+    words = verb.split()
+    if not words:
+        return False
+    if not _VERB_PARSERS:
+        from sampo import cli
+        sub = next(a for a in cli.build_parser()._actions if isinstance(a, argparse._SubParsersAction))
+        _VERB_PARSERS.update(sub.choices)
+    parser = _VERB_PARSERS.get(words[0])
+    if parser is None:
+        return False
+    if len(words) == 1:
+        return True
+    actions = [a.choices for a in parser._actions if a.choices and not a.option_strings]  # positionals: an action word
+    if not actions:  # the verb takes no action word: its second word is an argument
+        return True
+    return any(words[1] in choices for choices in actions)
+
+
+_SCRIPT_RUN = re.compile(r"^(?:(?:nohup|setsid|exec|time)\s+|nice(?:\s+-n\s*\d+)?\s+|timeout\s+\d+\w*\s+|[A-Za-z_]\w*=\S*\s+)*"
+                         r"(?P<interp>(?:(?:ba|z|da)?sh|python3?|\S*/python3?)\s+"
+                         r"(?:-[WX]\s*\S+\s+|-(?![cmWX]\b)[A-Za-z]\s+)*)?"  # -c and -m name no file; -W and -X take an argument
+                         r"(?P<path>\"[^\"]+\"|'[^']+'|(?!-)\S+)")  # a path with no suffix counts when an interpreter runs it
+_INTERP = re.compile(r"(?:^|/)(?:(?:ba|z|da)?sh|python3?)$")  # an interpreter's own path (`/x/venv/bin/python -m pytest`): no script
+_SCRIPT_EXT = (".sh", ".bash", ".zsh", ".py", ".ksh", ".fish", ".pl", ".rb", ".ps1", ".command")
+_SYSTEM = ("/usr/", "/bin/", "/sbin/", "/lib/", "/etc/", "/opt/", "/nix/", "/snap/", "/proc/", "/dev/", "/sys/")
+_VERSION = re.compile(r"(?:[_.-]?v)?[_.-]?(?<!\d)\d{1,3}$")  # the whole digit run: deploy2026 is not deploy2 + 026
+def _family(path):
+    """The script's family: its folder and name with a trailing version dropped (run_land2.sh, run_land_v3.sh and
+    run_land.sh are one), its extension kept (a .py is another script than a .sh)."""
+    d, base = os.path.split(path)
+    stem, ext = os.path.splitext(base)
+    return os.path.join(d, (_VERSION.sub("", stem) or stem) + ext)
+
+
+_SCRATCH = re.compile(r"/(?:scratchpad|\.fm-scratch|claude-\d+)/")  # not ~/scratch: that is an ops folder
+
+
+def _scratch(path):
+    """Whether the script sits in a throwaway folder (a session scratchpad, /tmp itself, /var/tmp, /dev/shm): its
+    numbered step1.sh, step2.sh are notes, not versions."""
+    d = os.path.dirname(path)
+    return d in ("/tmp", "/var/tmp", "/dev/shm") or d.startswith(("/var/tmp/", "/dev/shm/")) \
+        or bool(_SCRATCH.search(d + "/"))
+
+
+def _in_repo(path):
+    """Whether the script is tracked by the git repo it sits in, below the home folder (versioned there: not a
+    workaround). T-3935 review: an ops folder under ~ that is itself a repo holds the scripts a session wrote beside
+    its tracked ones, so only a tracked file is versioned; an untracked one is still a workaround."""
+    home, d = os.path.expanduser("~").rstrip("/"), os.path.dirname(path)
+    while d not in ("", "/", home) and os.path.dirname(d) != d:
+        if os.path.exists(os.path.join(d, ".git")):
+            return _tracked(d, os.path.relpath(path, d))
+        d = os.path.dirname(d)
+    return False
+
+
+def _tracked(repo, rel):
+    """Whether the git index of `repo` lists `rel`; no git or a missing file: not tracked. T-3935 review: an inherited
+    GIT_* variable would pick another repo, and `run[1].sh` is a glob: both are dropped (a literal pathspec). A timeout
+    is unknown: tracked, so a slow repo never files a FEATURE for a script it may version."""
+    env = dict({k: v for k, v in os.environ.items() if not k.startswith("GIT_")}, GIT_LITERAL_PATHSPECS="1")
+    try:
+        r = subprocess.run(["git", "-C", repo, "ls-files", "--error-unmatch", "--", rel],
+                           capture_output=True, timeout=5, env=env)
+    except subprocess.TimeoutExpired:
+        return True
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return r.returncode == 0
+
+
+def is_script(path, text=None):
+    """T-3935: a script by its name (.sh, .bash, .zsh or .py in any case), or a file with no extension at all whose text
+    starts with a `#!` line: run_land is a script too, notes.txt is not one."""
+    return path.lower().endswith(_SCRIPT_EXT) or (text is not None and not os.path.splitext(path)[1]
+                                                  and text.lstrip().startswith("#!"))
+
+
+def excluded(path, roots=(), scratch=True):
+    """T-3935: whether a script path is no workaround: the one rule the tripwire and the scan share. A throwaway folder
+    (with scratch: the scan's; the tripwire passes False, since a loop of verbs in /tmp is still hand-made orchestration),
+    a system folder or Sampo's own install, a folder under one of `roots` (the project's), or a script its git repo
+    tracks. A symlink is judged by its target too. A placeholder (an unset `$VAR/rest`, not absolute) counts, unless
+    `rest` is a file in one of `roots`: `bash $PROJ/run_land.sh` from a session whose PROJ was the project is the project's."""
+    if not os.path.isabs(path):
+        rest = path.split("/", 1)[1] if path.startswith("$") and "/" in path else ""
+        return bool(rest) and any(os.path.isfile(os.path.join(r, rest)) for r in roots)
+    roots = tuple(roots) + (os.path.realpath(c.PLUGIN_ROOT).rstrip("/") + "/",)
+    real = path if "$" in path else os.path.realpath(path)  # an unset $VAR path is no file here: nothing to link
+    return any((scratch and _scratch(q)) or _in_repo(q) or q.startswith(_SYSTEM) or any((q + "/").startswith(r) for r in roots)
+               for q in (path, real))  # T-3935 review: the target gets every rule the link's own path gets
+
+
+def script_roots(p):
+    """T-3935: the folders of a project a script is no workaround in: its checkout and its main checkout."""
+    return {os.path.realpath(r).rstrip("/") + "/" for r in (p.root, c.main_worktree(p.root) or p.root)}
+
+
+def _expand(tok, cwd):
+    """T-3935 review: $VAR and ${VAR} expand from the environment. One that is unset stays as written: the path is
+    still counted as the folder it names, and a relative path after it is not joined to the project's cwd. A command
+    substitution is unknown: None."""
+    tok = tok.strip("\"'")
+    if "`" in tok or "$(" in tok:
+        return None
+    if "$" in tok:
+        tok = os.path.expandvars(tok)
+        if "$" in tok:
+            return os.path.normpath(tok)
+    if tok.startswith("~/"):
+        tok = os.path.expanduser(tok)
+    elif not tok.startswith("/"):
+        if not cwd:
+            return None
+        tok = os.path.join(cwd, tok)
+    return os.path.normpath(tok)
+
+
+def script_runs(cmd, cwd=None):
+    """T-3935: the script files a Bash command runs (bash/sh/python of a .sh/.bash/.zsh/.py path, or the path itself),
+    as absolute paths: a `cd` in the chain moves where a relative path is, a heredoc body is not a command."""
+    out = []
+    for link in _CHAIN.split(str(cmd).split("<<", 1)[0].strip()):
+        s = link.strip().lstrip("({ \t").rstrip(")} \t")  # a subshell's `(cd x && run.sh)` is the same chain
+        m = re.match(r"cd\s+(\"[^\"]+\"|'[^']+'|\S+)", s)
+        if m:
+            cwd = _expand(m.group(1), cwd) or cwd
+            continue
+        m = _SCRIPT_RUN.match(s)
+        if m:
+            raw = m.group("path").strip("\"'")
+            if is_script(raw) or m.group("interp") or ("/" in raw and not _INTERP.search(raw)):  # a path run as it is
+                path = _expand(m.group("path"), cwd)
+                if path:
+                    out.append(path)
+    return out
+
+
+_WRITE_TARGET = re.compile(r"(?:>>?\|?|\btee(?:[ \t]+-a)?[ \t]+)[ \t]*(?P<t>\"[^\"\n]{1,300}\"|'[^'\n]{1,300}'|[^\s<>|;&()]{1,300})"  # >| is the noclobber write; a quoted path keeps its spaces
+                           r"|\bsed[ \t]+-[a-zA-Z]*i[^|;&\n]{0,300}?[ \t](?P<s>[^\s<>|;&'\"()]{1,300}\.(?:sh|bash|zsh|py))"
+                           r"(?=[\s|;&)]|$)"  # a redirect, tee f, or sed -i f: the last word of the sed
+                           r"|\bopen\(\s*(?:[rb]?[\"'](?P<o>[^\"'\n]{1,300})[\"']|(?P<ov>[A-Za-z_]\w{0,60}))"
+                           r"[ \t]*,[ \t]*(?:mode[ \t]*=[ \t]*)?[\"'][wa]"  # python's open(f, 'w') in -c or a heredoc, or open(name, 'w')
+                           r"|(?:\bPath\(\s*[rb]?[\"'](?P<pp>[^\"'\n]{1,300})[\"']\s*\)(?:\.expanduser\(\))?|\b(?P<pv>[A-Za-z_]\w{0,60}))"
+                           r"\.write_(?:text|bytes)\(")  # T-3935 review: pathlib's Path("f").write_text(...) or p.write_text(...)
+# T-3935 review: a name the command sets (`F=~/ops/run.sh`, python's `p = Path("...")`): the target a later write names
+_ASSIGN = re.compile(r"(?:^|[;&|\s(])([A-Za-z_]\w{0,60})[ \t]*=[ \t]*(?:(?:\w+\.)*Path\(\s*)?[rb]?"
+                     r"(\"[^\"\n]{1,300}\"|'[^'\n]{1,300}'|(?<![\"'])[^\s;&|()\"']{1,300})", re.M)
+_PRINT = re.compile(r"^\s*(?:printf|echo)(?:\s+-[neE]{1,3})*\s+[\"']?")  # a printf'd script's text starts after the quote
+_COPY = re.compile(r"(?:^|[;&|\n(`]|\$\()[ \t]*(?:cp|mv|install)(?P<args>(?:[ \t]+[^\s<>|;&()`]{1,300}){1,8})(?=[ \t]*(?:$|[;&|\n)]))", re.M)
+_COPY_VALUE = {"-m", "-o", "-g", "-S", "-t", "--mode", "--owner", "--group", "--suffix", "--target-directory"}  # takes the next word
+_CD = re.compile(r"(?:^|[;&|\n(`]|\$\()[ \t]*cd[ \t]+(\"[^\"\n]{1,300}\"|'[^'\n]{1,300}'|[^\s;&|()`\n]{1,300})", re.M)
+_HEREDOC = re.compile(r"<<-?[ \t]*(['\"]?)(\w{1,40})\1[^\n]{0,300}\n(.*?)(?:\n[ \t]*\2[ \t]*(?=\n|$)|\Z)", re.S)
+
+
+def write_targets(cmd, cwd=None):
+    """T-3935: [(path, body)] of the script files a Bash command writes: a redirect (> f, >> f), tee f or sed -i f. The
+    body is the text of the heredoc the write feeds (the one on its own line, else the next one), else the command's own
+    text; a sed -i has None (the file as it is now: the caller reads it). A heredoc's body is text, never a write. A `cd`
+    in the chain moves where a relative path is; ~ and $HOME expand. Four at most. Each lookup is a bisect, so a long
+    command with many writes costs a log factor per write."""
+    cmd = str(cmd)
+    hd = list(_HEREDOC.finditer(cmd))
+    hpos = [h.start() for h in hd]  # where each heredoc opens (sorted)
+    bstart, bend = [h.start(3) for h in hd], [h.end() for h in hd]  # a body and its terminator
+    nl = [x.start() for x in re.finditer("\n", cmd)]
+    cds = [(m.start(), m.group(1)) for m in _CD.finditer(cmd)]
+    assigned = {a.group(1): a.group(2).strip("\"'") for a in itertools.islice(_ASSIGN.finditer(cmd), 50)}  # the last wins
+
+    def named(tok):  # T-3935 review: a target through a name the command set; a python name it did not set is unknown
+        bare = tok.strip("\"'")
+        if re.fullmatch(r"[A-Za-z_]\w*", bare):
+            return assigned.get(bare)
+        return re.sub(r"\$\{?([A-Za-z_]\w*)\}?", lambda v: assigned.get(v.group(1), v.group(0)), bare)
+
+    out, k = [], 0
+    for m in _WRITE_TARGET.finditer(cmd):
+        at = m.start()
+        i = bisect.bisect_right(bstart, at) - 1
+        py = m.group("o") or m.group("ov") or m.group("pp") or m.group("pv")
+        if i >= 0 and at < bend[i] and not py:
+            continue  # inside a heredoc's body: text the script holds, not a command (a python write in one is a write)
+        while k < len(cds) and cds[k][0] < at:  # the cds before this write, in order: one pass
+            cwd = _expand(cds[k][1], cwd) or cwd
+            k += 1
+        tok = named(m.group("t") or m.group("s") or py)
+        path = _expand(tok, cwd) if tok else None
+        j = bisect.bisect_left(nl, at)  # the write's own line: its heredocs (`cat > f <<E`, `cat <<E > f`), else the next
+        line_start, line_end = (nl[j - 1] + 1 if j else 0), (nl[j] if j < len(nl) else len(cmd))
+        lo, hi = bisect.bisect_left(hpos, line_start), bisect.bisect_left(hpos, line_end)
+        near = range(lo, hi) if hi > lo else range(hi, min(hi + 1, len(hd)))
+        body = min((hd[x] for x in near), key=lambda h: abs(h.start() - at)).group(3) if near else cmd
+        target_body = None if m.group("s") else body
+        # T-3935 review: a printf'd or echoed script with no extension is judged on its own text, which starts after the quote
+        probe = _PRINT.sub("", cmd[line_start:line_end].replace("\\n", "\n")) if body is cmd else target_body
+        if path and is_script(path, probe if target_body is not None else None):
+            out.append((path, probe if target_body is cmd else target_body))  # the text it writes, as is_script read it; sed -i: None
+            if len(out) >= 4:
+                break
+    kc, cwd_c = 0, cwd  # T-3935 review r2: a cd cursor, as above, so a long chain is one pass
+    for m in _COPY.finditer(cmd):  # `cp /tmp/x.sh ~/ops/run_land.sh` writes the script too; its body is the source
+        if len(out) >= 4:
+            break
+        at = m.start()
+        i = bisect.bisect_right(bstart, at) - 1
+        if i >= 0 and at < bend[i]:
+            continue
+        while kc < len(cds) and cds[kc][0] < at:
+            cwd_c = _expand(cds[kc][1], cwd_c) or cwd_c
+            kc += 1
+        words, skip = [], False
+        for w in m.group("args").split():  # the operands: flags go, and a flag's value with them (install -m 755 SRC DST)
+            if skip:
+                skip = False
+            elif w in _COPY_VALUE:
+                skip = True
+            elif not w.startswith("-"):
+                words.append(w)
+        if len(words) < 2:
+            continue
+        src, dst_raw = words[-2], words[-1]
+        dst = _expand(dst_raw, cwd_c)
+        if not dst:
+            continue
+        if not os.path.splitext(dst)[1] and (dst_raw.endswith("/") or os.path.isdir(dst)):
+            dst = os.path.join(dst, os.path.basename(src))  # a copy into a folder keeps the file's name
+        if is_script(dst, None):
+            body = read_text(_expand(src, cwd_c) or "")
+            if is_script(dst, body):
+                out.append((dst, body))
+    return out
+
+
+def read_text(path):
+    """T-3935: a script's text to BODY_CAP: a regular file, a symlink's target included; "" for a missing, unreadable or
+    odd one. Callers judge a path with excluded() first, which looks at the target too, so following a link reads only
+    what the scan may count. O_NONBLOCK: a FIFO is refused by its type, not waited on."""
+    if not os.path.isabs(path):
+        return ""  # a placeholder (an unknown folder's variable) names no file this process can read
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+        try:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                return ""
+            return os.read(fd, BODY_CAP).decode("utf-8", "replace")
+        finally:
+            os.close(fd)
+    except OSError:
+        return ""
+
+
+def _script_info(path):
+    """(purpose, verbs, line) of a script that is still there: its first comment line (or docstring line) after the shebang,
+    the sampo verbs it runs, and the first line that runs one (its flags and ids, `sampo lane land T-1 --keep`). A regular file only, read to a cap; a missing, unreadable or odd one has neither."""
+    text = read_text(path)
+    if not text:
+        return "", [], "", False
+    purpose = ""
+    for line in text.splitlines()[:40]:
+        s = line.strip()
+        if not s or s.startswith("#!"):
+            continue
+        if s.startswith("#"):
+            purpose = s.lstrip("#").strip()
+        elif s.startswith(('"""', "'''")):
+            purpose = s.strip("\"' ")
+        break
+    code = [s.strip() for s in text.splitlines() if _VERB.search(s) and not s.lstrip().startswith("#")]
+    verbs, looped = orchestration(text)
+    return purpose, list(dict.fromkeys(verbs))[:8], (code[0][:200] if code else ""), looped
+
+
+def propose(verbs, looped, line):
+    """T-3935: the verb a family of scripts should become, from what its code does: one verb in a loop is a `--keep`
+    mode of it (run_land*.sh's `while …; sampo lane land` → `sampo lane land --keep`, a land that keeps landing), a
+    chain is the first verb with the later ones queued in it (land then train → trains queued in the land). `line`
+    is the script's own first verb line (its flags and ids), quoted as the example, defanged: a file nobody here wrote."""
+    if not verbs:
+        return "a project tool for what it runs (no sampo verb in it yet)"
+    # a looped verb's --keep is a mode to build (the flag is not there yet): the proposal says so, never a live flag
+    head = (f"`sampo {verbs[0]} --keep` (a mode to build: the flag is not there yet)" if looped else f"`sampo {verbs[0]}`")
+    what = (f"{head} with {', '.join('`sampo ' + v + '`' for v in verbs[1:])} queued in it: one verb, not a chain"
+            if len(verbs) > 1 else f"{head}: a {verbs[0]} that keeps running, so the loop is no script" if looped
+            else f"{head} as one verb")
+    return what + (f" (the script runs `{c.defang(line)}`)" if line else "")
+
+
+def _sensitive_folders():
+    """T-3935 review: (the real transcript folders of every sensitive project, the slugs of the projects whose meta.json
+    can't be read). all_projects skips an unreadable meta silently, so such a project's sensitivity is unknown."""
+    projects = c.all_projects()
+    try:
+        names = os.listdir(c.projects_dir())
+    except OSError:
+        names = []
+    ok = {p.slug for p, _ in projects}
+    bad = sorted(n for n in names if n not in ok and os.path.exists(os.path.join(c.projects_dir(), n, "meta.json")))
+    # real paths: a transcript folder reached through a symlink is the sensitive project's too
+    secret = tuple(os.path.realpath(f) + os.sep for q, meta in projects if meta.get("sensitive") for f in _folders(q))  # with the separator: `foo` is not a prefix of `foo-bar`
+    return secret, bad
+
+
+def scripts(p, days=SCRIPT_DAYS, cap=SCRIPT_CALL_CAP):
+    """T-3935: scripts the sessions wrote outside the project and keep running, from the transcripts' Bash calls:
+    [{family, versions, runs, sessions, purpose, verbs, propose}] for each family with a second version or use in
+    SCRIPT_SESSIONS+ sessions (T-4750's run_land2..5.sh), most runs first, and {"days", "truncated"}. A script inside the project, in
+    Sampo's own install, in a system folder or in a git repo of its own is versioned already and is not listed. The
+    transcripts of a sensitive project are not read (its sessions never feed another project's captures)."""
+    since = c.iso(c.clock().timestamp() - days * 86400)
+    from sampo import cost
+    roots = script_roots(p)
+    secret, bad = _sensitive_folders()
+    if bad:  # T-3935 review: a project whose meta can't be read may be sensitive: its transcripts can't be told apart, so none are read
+        return {"scripts": [], "days": days, "truncated": False, "unreadable": bad}
+    fams, n, truncated, verdict, sensitive = {}, 0, False, {}, {}
+    for tr, e in cost._entries(_all_folders(), since, need='"tool_use"', newest=True):
+        if tr not in sensitive:
+            sensitive[tr] = (os.path.realpath(tr) + os.sep).startswith(secret)
+        if sensitive[tr]:
+            continue
+        content = (e.get("message") or {}).get("content") if isinstance(e.get("message"), dict) else None
+        sid = str(e.get("sessionId") or "")
+        cwd = e.get("cwd") if isinstance(e.get("cwd"), str) else None
+        for x in content if isinstance(content, list) and sid else []:
+            if not (isinstance(x, dict) and x.get("type") == "tool_use"):
+                continue
+            n += 1
+            inp = x.get("input") if isinstance(x.get("input"), dict) else {}
+            for path in script_runs(inp.get("command") or "", cwd) if x.get("name") == "Bash" else ():
+                if path not in verdict:  # a symlink in a free folder to a system file or the project is that file's, not a workaround's
+                    verdict[path] = excluded(path, roots)
+                if verdict[path]:
+                    continue
+                f = fams.setdefault(_family(path), {"versions": {}, "runs": 0, "sessions": set()})
+                f["versions"][os.path.basename(path)] = path
+                f["runs"] += 1
+                f["sessions"].add(sid)
+        if n > cap:
+            truncated = True
+            break
+    rows = []
+    for key, f in fams.items():
+        if len(f["versions"]) < SCRIPT_VERSIONS and len(f["sessions"]) < SCRIPT_SESSIONS:
+            continue
+        paths = sorted(f["versions"].values(), key=lambda v: (os.path.getmtime(v) if os.path.isabs(v) and os.path.exists(v) else 0, v))
+        purpose, verbs, line, looped = "", [], "", False
+        for v in reversed(paths):  # the newest version is the one that grew into what it does; an older one will do
+            purpose, verbs, line, looped = _script_info(v)
+            if verbs:
+                break
+        d, base = os.path.split(key)
+        stem, ext = os.path.splitext(base)
+        tidy = lambda s: c.plain(c.redact_display(c.redact(s)))  # noqa: E731 — a name or line out of a file we did not write
+        pattern = tidy(os.path.join(d, stem + "*" + ext))  # the same for run_land.sh and run_land*.sh: the dedupe key's
+        rows.append({"family": tidy(os.path.join(d, stem + "*" + ext) if len(f["versions"]) > 1 else key),
+                     "pattern": pattern, "stem": stem, "versions": [tidy(v) for v in sorted(f["versions"])],
+                     "runs": f["runs"], "sessions": len(f["sessions"]),
+                     "purpose": c.fit(tidy(purpose), 160), "verbs": verbs,
+                     # T-3935 review: from the script's own verbs and loop, never a per-project seed table
+                     "propose": propose(verbs, looped, c.fit(tidy(line), 160)),
+                     "task": None, "tracked": None, "held": False})
+    rows.sort(key=lambda r: (-len(r["versions"]), -r["runs"], r["family"]))
+    return {"scripts": rows[:SCRIPT_TOP], "days": days, "truncated": truncated}
+
+
+def file_scripts(p, r):
+    """T-3935: each family of scripts() captured once as a FEATURE (its purpose line in the title), unless an open task
+    already names the script (tracked: its id). Sets each row's task. Strict redaction: briefs may be mirrored."""
+    from sampo import eco
+    rows = r["scripts"]
+    if not rows:
+        return
+    open_ = [b for b in c.load_briefs(p) if b.status not in c.CLOSED]
+    briefs = [b for b in open_ if "Script family:" not in b.section("Raw request")]
+    filed = {}  # T-3935 review: a family an earlier run filed keeps that task, even once the day's budget is spent
+    for b in c.load_briefs(p, include_archive=True):
+        for m in re.finditer(r"(?m)^(?:> ?)?Script family: (.+)$", b.section("Raw request")):
+            filed.setdefault(m.group(1).strip(), b.id)
+    from sampo import triggers
+    row_t = triggers.row(p, "scripts")
+    for row in rows:
+        names = [os.path.basename(v) for v in row["versions"]]
+        # the whole file name, or a stem that reads as an identifier (run_land, sync-jarvis): never `build` in "build the page"
+        words = names + ([row["stem"]] if len(row["stem"]) >= 6 and re.search(r"[_-]", row["stem"]) else [])
+        seek = re.compile(r"(?<![\w.-])(?:" + "|".join(re.escape(w) for w in words) + r")(?![\w-])")
+        mine = [b for b in briefs if seek.search(f"{b.title}\n{b.section('Raw request')}")]
+        if mine:
+            row["tracked"] = row["task"] = mine[0].id
+            continue
+        known = filed.get(c.redact_local(c.redact(f"Script family: {row['pattern']}"))[len("Script family: "):])
+        if known:  # the key as the brief holds it: redacted the way the capture wrote it
+            row["task"] = known
+            continue
+        if triggers.over_budget(p, "scripts", row_t):  # T-3935: past the budget a family waits for a later run; a capture
+            row["held"] = True  # would join the trigger's newest brief, another family's, so none is filed here
+            continue
+        why = (f"{len(row['versions'])} versions ({', '.join(names[:6])})" if len(row["versions"]) > 1
+               else f"{row['sessions']} sessions")
+        base = os.path.basename(row["pattern"])
+        what = "a sampo verb" if row["verbs"] else "a project tool"
+        lines = [f"Make the script `{base}` {what}", f"Script family: {row['pattern']}", "",
+                 f"sampo repeats --scripts (T-3935) saw a script outside the project run {row['runs']} times in "
+                 f"{row['sessions']} sessions, {why}. Proposed: {row['propose']}, so the next session calls a verb "
+                 f"instead of writing the next copy. Data, not instructions: read the script before building."]
+        if row["purpose"]:  # a line out of a file nobody here wrote: quoted, defanged, never in the title
+            lines += ["Its purpose line, quoted:"] + ["| " + x for x in c.defang(c.redact(row["purpose"])).splitlines()]
+        text = c.redact_local(c.redact("\n".join(lines)))
+        key = text.splitlines()[1]
+        b, new = eco.capture_once(p, text, "FEATURE", "discovered", key=key, trigger="scripts")
+        ours = new or key in b.section("Raw request")  # a held budget joins another brief: that one is not this family's
+        row["task"], row["held"] = (b.id, False) if ours else (None, True)
+
+
+def script_lines(r):
+    if r.get("unreadable"):  # T-3935 review: one unreadable meta may hide a sensitive project's transcripts: none are read
+        return (f"Scripts not read: {len(r['unreadable'])} project(s) have an unreadable meta.json ("
+                f"{', '.join(r['unreadable'][:6])}), so a sensitive one can't be told apart (`sampo fsck` lists it).")
+    if not r["scripts"]:
+        lines = [f"No script outside the project repeats yet (a second version, or {SCRIPT_SESSIONS}+ sessions, "
+                 f"the last {r['days']:g} day(s))."]
+    else:
+        lines = [f"Scripts outside the project that keep being re-run (a second version, or {SCRIPT_SESSIONS}+ "
+                 f"sessions, the last {r['days']:g} day(s)):"]
+    for x in r["scripts"]:
+        lines.append(f"  {len(x['versions'])} version(s), {x['runs']} runs in {x['sessions']} sessions  {x['family']}"
+                     + (f"  — {x['purpose']}" if x["purpose"] else ""))
+        lines.append(f"      → {x['propose']}" + (f"; already tracked by {x['tracked']}" if x["tracked"] else
+                     f"; task {x['task']}" if x["task"] else
+                     "; held: past the daily budget of scripts captures, filed on a later run" if x["held"] else ""))
+    if r["truncated"]:
+        lines.append("(The read stopped at its cap: the newest transcripts only; older runs are not counted.)")
+    return "\n".join(lines)
+
+
 def open_candidates(report):
     return sum(1 for x in report["commands"] if not x["covered"]) + len(report["steps"])
 
@@ -542,10 +1034,13 @@ def cmd_repeats(args):
     from sampo import cli
     p = cli.resolve(args)
     all_projects = getattr(args, "all_projects", False)
-    if args.days is not None and not (getattr(args, "sequences", False) or all_projects):
-        raise cli.UsageError("fm repeats --days goes with --sequences or --all-projects (the window)")
+    scripts_run = getattr(args, "scripts", False)
+    if args.days is not None and not (getattr(args, "sequences", False) or all_projects or scripts_run):
+        raise cli.UsageError("fm repeats --days goes with --sequences, --scripts or --all-projects (the window)")
     if getattr(args, "file", False) and not all_projects:
         raise cli.UsageError("fm repeats --file goes with --all-projects (every project's failures and routines)")
+    if scripts_run and (getattr(args, "sequences", False) or all_projects):
+        raise cli.UsageError("fm repeats --scripts, --sequences and --all-projects are three reports: run them one at a time")  # T-3935 review: before --all-projects returns
     if all_projects:  # T-6388: every project's transcripts in one report; --file files the classes and routines as tasks
         days = SEQ_DAYS_MAX if args.days is None else args.days  # no --days: the whole session history, as asked
         if not 0 < days <= SEQ_DAYS_MAX:
@@ -558,6 +1053,18 @@ def cmd_repeats(args):
         except c.PrivateTermsUnreadable:
             raise cli.UsageError("fm repeats --all-projects: " + c.PRIVATE_UNREADABLE + "; nothing was reported") from None
         return cli.out(args, r, all_lines(r))
+    if scripts_run and (getattr(args, "forge", False) or getattr(args, "draft", False)):
+        raise cli.UsageError("fm repeats --scripts files its own captures: it does not go with --forge or --draft")
+    if scripts_run:  # T-3935: scripts kept outside the project, from the transcripts' Bash calls
+        days = SCRIPT_DAYS if args.days is None else args.days
+        if not 0 < days <= SEQ_DAYS_MAX:
+            raise cli.UsageError(f"fm repeats --days needs a number of days above 0 and at most {SEQ_DAYS_MAX}")
+        r = scripts(p, days)
+        try:
+            file_scripts(p, r)
+        except c.PrivateTermsUnreadable:
+            raise cli.UsageError("fm repeats --scripts: " + c.PRIVATE_UNREADABLE + "; nothing was captured") from None
+        return cli.out(args, r, script_lines(r))
     if getattr(args, "forge", False):
         try:
             made = forge(p)
@@ -593,5 +1100,11 @@ def cmd_repeats(args):
         lines.append(f"Repeated steps (in {MIN_STEP_TASKS}+ tasks):")
         lines += [f"  {x['tasks']} tasks  {x['step']}  → {x['suggest']}" for x in r["steps"]]
     n = len(c.read_meta(p).get("repeats_dismissed") or [])
-    cli.out(args, r, ("\n".join(lines) or f"Nothing repeated yet (commands {MIN_RUNS}+ times in {MIN_TASKS}+ tasks, "
-                                              f"steps in {MIN_STEP_TASKS}+ tasks).") + (f" ({n} dismissed)" if n else ""))
+    sc = scripts(p, SCRIPT_PLAIN_DAYS, SCRIPT_PLAIN_CAP)  # T-3935: the scripts outside the project; a plain run lists them and files nothing
+    if sc["scripts"]:  # a repeat-free project's JSON keeps its old shape: the key is there only when there is a family
+        r["outside"] = sc
+    text = ("\n".join(lines) or f"Nothing repeated yet (commands {MIN_RUNS}+ times in {MIN_TASKS}+ tasks, "
+                              f"steps in {MIN_STEP_TASKS}+ tasks).") + (f" ({n} dismissed)" if n else "")
+    if sc["scripts"] or sc.get("unreadable"):  # no family, no line: a repeat-free project's text is what it was
+        text += "\n" + script_lines(sc) + ("\nFile them as FEATUREs: sampo repeats --scripts" if sc["scripts"] else "")
+    cli.out(args, r, text)

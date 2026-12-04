@@ -110,6 +110,7 @@ def jobs(p, warn=None):
     out.append(("dream", ["dream"], 0.0))  # T-0665: free: the day's failures as tripwire candidates
     out.append(("failure classes", ["friction", "--failures"], 0.0))  # T-6109: free: the logs' failures filed as classes
     out.append(("repeats", ["repeats", "--all-projects", "--file"], 0.0))  # T-6388: free: every project's failures and routines
+    out.append(("outside scripts", ["repeats", "--scripts"], 0.0))  # T-3935: free: a script kept re-run outside the repo is filed as a FEATURE
     from sampo import scout
     if scout._is_home(p):  # T-5239: the census scans Sampo's own modules, so only Sampo's project runs it
         out.append(("census", ["outcomes", "--census", "--capture"], 0.0))  # free: the unwired list, census.json, its captures

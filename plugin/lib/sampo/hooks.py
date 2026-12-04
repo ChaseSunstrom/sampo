@@ -5752,7 +5752,8 @@ def _pre_tool_use(raw):
                     ("ambient", lambda: _ambient_note(p)), ("bus", lambda: _bus_note(pl)),
                     ("cards", lambda: _card_note(pl, p, act)), ("test-first", lambda: _test_first_note(pl, p, act)),
                     ("design", lambda: _design_note(pl, p, act)), ("readme", lambda: _readme_note(pl, p, act)),
-                    ("gates", lambda: _gates_note(pl, p)), ("closing", lambda: _closing_note(pl, p)))
+                    ("gates", lambda: _gates_note(pl, p)), ("closing", lambda: _closing_note(pl, p)),
+                    ("orchestration", lambda: _script_note(pl, p)))
         off = c.ablated()  # T-1375: a bench arm's features switched off (never the guard, which spoke above)
         notes = _notes_within([(name, b) for name, b in builders if name not in off])  # T-4932: a stage each; T-5076
         # T-5076 review: the snapshot's line is never held back as "already said": a second unsaved discard in the session
@@ -6005,6 +6006,89 @@ def _readme_note(pl, p, act):
     _card_mark(p, act.id, ":readme-visuals")
     return (f"Sampo: README visuals: {act.id} edits a README with no image. Show the product: load: Skill "
             "sampo:readme-visuals (sampo readme plan, shots, diagram, check). A nudge, not a block.")
+
+
+def _script_writes(pl):
+    """T-3935: [(path, text, edits)] a call writes: a Write's content (text); an Edit's or MultiEdit's edits, [(old, new,
+    replace_all)], applied to the file as it is now by _script_note; a Bash call's redirect, tee or sed -i into a file
+    (repeats.write_targets: text is the heredoc or the command, None for sed -i). A `>>` or `tee -a` is an edit that
+    adds its text at the end, so the lines already in the file count too."""
+    ti = pl.get("tool_input")
+    ti = ti if isinstance(ti, dict) else {}
+    tool = pl.get("tool_name")
+    if tool in FILE_TOOLS:
+        path = _edit_path(pl, home=True)
+        if tool == "Write":
+            body = ti.get("content")
+            return [(path, body, None)] if path and isinstance(body, str) else []
+        if tool == "Edit":
+            items = [ti]
+        elif tool == "MultiEdit":
+            items = [e for e in ti.get("edits") or [] if isinstance(e, dict)]
+        else:
+            return []
+        edits = [(str(e.get("old_string") or ""), str(e.get("new_string") or ""), e.get("replace_all") is True)
+                 for e in items]
+        return [(path, None, edits)] if path and edits else []
+    if tool != "Bash" or not isinstance(ti.get("command"), str):
+        return []
+    cmd = ti["command"]
+    if not any(x in cmd for x in (">", "tee", "sed", "cp", "mv", "install", "open(", ".write_")):  # the cheap test first: a redirect, tee, sed -i, cp, mv, a python open(f, 'w') or pathlib's write_text
+        return []
+    from sampo import repeats  # T-3935 review: heredocs, printf and echo >>, tee, sed -i, cd and ~ in one parser
+    cmd = cmd[:repeats.BODY_CAP]  # ponytail: a command past the cap is judged on its first megabyte, as a body is
+    append = ">>" in cmd or "tee -a" in cmd
+    return [(path, None, [("", body, False)]) if append and body is not None else (path, body, None)
+            for path, body in repeats.write_targets(cmd, _cwd(pl))]
+
+
+def _applied(text, edits):
+    """T-3935: the text of a file once its edits are applied in order. An edit whose old text is not there (or an append,
+    whose old text is empty) adds its new text at the end: the count errs toward the whole script."""
+    if not edits:
+        return text
+    if not text:  # a file not there yet: the edits' own text is the script
+        return "\n".join(new for _, new, _ in edits)
+    for old, new, every in edits:
+        text = text.replace(old, new, -1 if every else 1) if old and old in text else text + "\n" + new
+    return text
+
+
+def _script_note(pl, p):
+    """T-3935: a session that writes or edits a script outside the project that chains sampo verbs (2+ in its code lines,
+    or 1 in a loop: the hand-made `run_land2.sh`) gets one note per script per session: the verbs exist (sampo which),
+    or capture the missing one so the next session calls it. The script judged is the file as it will be after the call
+    (an Edit or an append is applied to the file on disk); the project and name tests come before the parse, and a body
+    is read to a cap. Never blocks."""
+    if not p or pl.get("tool_name") not in FILE_TOOLS | {"Bash"}:
+        return None
+    from sampo import repeats
+    for path, body, edits in _script_writes(pl):
+        try:
+            os.fsencode(path)  # T-3935 review: a lone surrogate names no file a session can write: skipped, never raised
+        except (UnicodeError, ValueError):
+            continue
+        if _in_project(path, p) or (os.path.splitext(path)[1] and not repeats.is_script(path)):  # T-3935 review: a name test
+            continue  # first: a note or a config written outside the project spawns no git (excluded's _in_repo)
+        if repeats.excluded(path, repeats.script_roots(p), scratch=False):  # before any read: a link's target too; a
+            continue  # loop of verbs written in /tmp or a scratchpad is still hand-made orchestration (T-3935 review)
+        text = _applied(repeats.read_text(path) if body is None else body, edits)  # the script as it will be after the call
+        if not repeats.is_script(path, text):
+            continue
+        verbs, looped = repeats.orchestration(text)
+        if not repeats.hand_made(verbs, looped) \
+                or not _first_time(pl.get("session_id"), "script-" + c.sha1(path.encode("utf-8", "surrogatepass")).hexdigest()[:10]):
+            continue
+        uniq = list(dict.fromkeys(verbs))
+        known = [v for v in uniq if repeats.is_verb(v)]  # the script's text is prose too: only a real verb is named
+        chain = c.defang(", ".join(known or uniq[:3]))  # T-3935 review: an unknown verb and the name are the file's text
+        named = " and ".join("`sampo " + v + "`" for v in known[:2])
+        have = f"{named} {'exists' if len(known) == 1 else 'exist'}" if known else "no sampo verb of these names exists"
+        return (f"Sampo: {c.defang(os.path.basename(path))} (outside the project) {'loops' if looped and len(verbs) < 2 else 'chains'} "
+                f"{chain}: a workaround a sampo verb should be. {have}. sampo repeats --scripts lists the families; "
+                "sampo which \"<what it does>\" finds a verb. Capture the missing one so the next session calls one "
+                "command: sampo capture \"FEATURE: <what the script does>\". A nudge, not a block.")
+    return None
 
 
 def _said_once(pl, parts, keep=()):
@@ -7557,9 +7641,11 @@ def _load_list(path):
         return []
 
 
-def _edit_path(pl):
+def _edit_path(pl, home=False):
     ti = pl.get("tool_input") or {}
     target = ti.get("file_path") or ti.get("notebook_path") if isinstance(ti, dict) else None
+    if home and target and target.startswith("~/"):  # T-3935 review: the script tripwire's ~/ops/x.sh is home, not a `~` folder
+        target = os.path.expanduser(target)  # (the other file hooks keep the path as written: their checks are unchanged)
     return os.path.normpath(os.path.join(_cwd(pl), target)) if target else None
 
 
