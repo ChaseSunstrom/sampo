@@ -1573,7 +1573,9 @@ def stopped(p, briefs=None, relaunch=True):
     for b in (c.load_briefs(p) if briefs is None else briefs):
         if not b.meta.get("lane") or b.status in c.CLOSED:
             continue
-        if _returned_since_launch(b) and _quiet_since_return(b) and not _pilot_has_b(b):
+        # T-10182: the same predicate as stop_causes, so recover and stopped() agree; the cheap checks first (the git read is per lane)
+        if _returned_since_launch(b) and not _pilot_has_b(b) \
+                and (_quiet_since_return(b) or _quiet_past_limit(b, functools.partial(_git, timeout=10))):
             out.append(b.id)
         elif (b.meta.get("builder_proc") and not (relaunch and b.meta.get("run_kept"))  # T-9685: a kept lane the pool resumes is not
               and bus.proc_state(b.meta["builder_proc"]) == "stopped"):  # a stopped builder to relaunch
@@ -2335,8 +2337,10 @@ def stop_causes(p, briefs=None, fresh=False):
             kind = None  # T-5765: resolved in place after the park: the old stop is no cause, the normal path judges it
         # T-6104, T-6982 review: a returned live one is ended by the predicate stopped() uses (strictly after its launch,
         # quiet since the return, no review pilot holding the lane), so recover and resume agree on it
+        # T-10182: a lead-session builder_proc is alive whatever the lane does: a returned builder whose lane has been quiet
+        # past the stall limit (_quiet_past_limit) is ended too, so recover takes it up instead of leaving it "may be working"
         ended = state == "stopped" or (state == "alive" and kind not in _STOP_KINDS and _returned_since_launch(b)
-                                       and _quiet_since_return(b) and not _pilot_has_b(b)) or (
+                                       and not _pilot_has_b(b) and (_quiet_since_return(b) or _quiet_past_limit(b, git))) or (
             state == "alive" and kind not in _STOP_KINDS and _subagent_ended(p, b, git, fresh))  # T-7563: no return stamp
         if kind in _STOP_KINDS and (state == "stopped" or _reported_stop(p, b, kind, git, fresh) or (
                 (time.time() - at) / 60 >= _stall_limit() and _newest(b.meta["lane"], git) <= at + 2)):
@@ -9720,7 +9724,19 @@ def dead_changes_ask(b, tip):
     m = b.meta
     if not m.get("changes_asked") or tip in (str(m.get("accepted_tip") or ""), str(m.get("reviewed_tip") or "")):
         return False
+    if _committed_after_accept(b, tip):  # T-10182: the builder's commit after the accept is live, asked once on its delta
+        return False
     return _capped(b) or b.status in ("blocked", "done")
+
+
+def _committed_after_accept(b, tip):
+    """T-10182: True when lane `b` has an accept stamp (accepted_tip, or reviewed_tip) and `tip` is not that stamp (the
+    callers rule out the stamp itself): the builder moved the lane after the accept, by a commit (T-9032: a scope fix after
+    it, then idle) or by an amend or reset that makes the stamp no ancestor. Such a tip is not held silently: the land
+    asks the lane pilot once for its delta (train._review_ask). No git here: a rewritten tip is no less unreviewed."""
+    if not tip:
+        return False
+    return any(str(b.meta.get(k) or "") for k in ("accepted_tip", "reviewed_tip"))
 
 
 def review_hold(b, tip, memo=None):
@@ -14081,6 +14097,17 @@ def _quiet_since_return(b):
     got = _returned_quiet(b, functools.partial(_git, timeout=10))
     _QUIET_MEMO[b.id] = (key, time.monotonic(), got)
     return got
+
+
+def _quiet_past_limit(b, git):
+    """T-10182: the lane's newest file or commit is at least the stall limit old (_stall_limit minutes, as _stalled reads it).
+    Its builder returned (the caller's _returned_since_launch), so nothing in the lane is still being written: the lead
+    session's live builder_proc is not evidence of work. A git that failed reads as newest (_newest: inf): not quiet, so
+    the lane is left alone (fails closed). The return itself must be a stall limit old too: a builder resumed by SendMessage
+    whose return stamp was not cleared is not taken as ended by a quiet spell that began before its resume."""
+    cut = time.time() - _stall_limit() * 60
+    returned = c.parse_ts(b.meta.get("builder_returned") or "")  # None for a missing or unreadable stamp: not ended
+    return returned is not None and returned.timestamp() <= cut and _newest(b.meta["lane"], git) <= cut
 
 
 def lane_bytecode(p, briefs=None, skip=(), budget=SIZE_BUDGET_S, busy=None):

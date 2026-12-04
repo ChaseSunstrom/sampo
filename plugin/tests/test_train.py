@@ -2430,6 +2430,131 @@ class SlimGate(TrainCase):
         self.assertTrue(all(isinstance(v, float) and v >= 0 for v in got["phases"].values()), got["phases"])
 
 
+class DeadAskAfterAccept(test_lane_land.LandCase):  # T-10182
+    """T-10182 (T-9032: accepted at f56b0912, its builder committed fcd5c6ed after the accept, the land held it 22 h with no
+    owner): a changes ask that is dead (capped) at a tip whose accepted tip is an ancestor of it is not held silently: the
+    land asks the lane pilot once for that delta (_review_ask), as it asks any lane whose tip moved past its review."""
+
+    def setUp(self):
+        super().setUp()
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(self.repo)
+        self.p = c.find_project(self.repo)
+
+    def test_dead_ask_after_accept_is_asked_on_the_delta_not_held_silently(self):
+        tid = self.lane(1, "acc.txt", when=test_lane_land.OLD)
+        self.returned(tid, "Lane 1")
+        b = self.brief(tid)
+        path = b.meta["lane"]
+        self.assertTrue(b.meta.get("accepted_tip"), "control: the lane was accepted at its commit")
+        b.meta.update(changes_asked="lane-pilot", changes_asked_at="2026-11-25T00:00:00Z",
+                      changes_asked_tree=c.worktree_id(path))
+        b.append_log("blocked: the cap is lost (resumed 3 times by the queue runner: no more resumes)")
+        c.save_brief(self.p, b)
+        with open(os.path.join(path, "fix.txt"), "w") as f:
+            f.write("fix\n")
+        os.utime(os.path.join(path, "fix.txt"), (1767225600, 1767225600))  # quiet (2026-01-01): the lane is finished, as T-9032's was
+        self.git("add", "fix.txt", cwd=path)
+        with mock.patch.dict(os.environ, {"GIT_AUTHOR_DATE": test_lane_land.OLD, "GIT_COMMITTER_DATE": test_lane_land.OLD}):
+            self.git("commit", "-qm", "the builder's commit after the accept", cwd=path)
+        out = self.land(check=False).stderr
+        held = [ln for ln in out.splitlines() if ln.startswith(f"sampo lane land: {tid}:")]
+        self.assertTrue(held, out)
+        self.assertNotIn("changes asked, and no fix round is left", held[0], out)
+        self.assertIn("lane pilot:", held[0], out)
+
+
+    def test_dead_ask_after_accept_is_stamped_only_once_the_pilot_is_asked(self):  # T-10182: a land with no ask stamps nothing
+        tid = self.lane(1, "acc.txt", when=test_lane_land.OLD)
+        self.returned(tid, "Lane 1")
+        b = self.brief(tid)
+        path = b.meta["lane"]
+        b.meta.update(changes_asked="lane-pilot", changes_asked_at="2026-11-25T00:00:00Z",
+                      changes_asked_tree=c.worktree_id(path))
+        b.append_log("blocked: the cap is lost (resumed 3 times by the queue runner: no more resumes)")
+        c.save_brief(self.p, b)
+        with open(os.path.join(path, "fix.txt"), "w") as f:
+            f.write("fix\n")
+        os.utime(os.path.join(path, "fix.txt"), (1767225600, 1767225600))
+        self.git("add", "fix.txt", cwd=path)
+        with mock.patch.dict(os.environ, {"GIT_AUTHOR_DATE": test_lane_land.OLD, "GIT_COMMITTER_DATE": test_lane_land.OLD}):
+            self.git("commit", "-qm", "the builder's commit after the accept", cwd=path)
+        first = self.land(check=False).stderr
+        self.assertTrue(any(ln.startswith(f"sampo lane land: {tid}:") and "lane pilot:" in ln for ln in first.splitlines()), first)
+        # the pilot was off, so no ask was made: the tip is not stamped, and the next land names the lane's owner again
+        # rather than holding it silently (the reviewer's finding on the stamp-before-ask)
+        self.assertNotIn("dead_ask_said", self.brief(tid).meta, "an unasked delta is not stamped as named")
+        second = self.land(check=False).stderr
+        self.assertTrue(any(ln.startswith(f"sampo lane land: {tid}:") and "lane pilot:" in ln for ln in second.splitlines()), second)
+        self.assertNotIn("lane pilot: asked", second, "the pilot is off: still no ask")
+
+    def test_dead_ask_after_a_rewritten_tip_is_asked_not_held_silently(self):  # T-10182: amend or reset: no ancestor
+        tid = self.lane(1, "acc.txt", when=test_lane_land.OLD)
+        self.returned(tid, "Lane 1")
+        b = self.brief(tid)
+        path = b.meta["lane"]
+        b.meta.update(changes_asked="lane-pilot", changes_asked_at="2026-11-25T00:00:00Z",
+                      changes_asked_tree=c.worktree_id(path))
+        b.append_log("blocked: the cap is lost (resumed 3 times by the queue runner: no more resumes)")
+        c.save_brief(self.p, b)
+        with open(os.path.join(path, "acc.txt"), "w") as f:  # the builder rewrites its commit: the accepted tip is gone
+            f.write("rewritten\n")
+        os.utime(os.path.join(path, "acc.txt"), (1767225600, 1767225600))
+        self.git("add", "acc.txt", cwd=path)
+        with mock.patch.dict(os.environ, {"GIT_AUTHOR_DATE": test_lane_land.OLD, "GIT_COMMITTER_DATE": test_lane_land.OLD}):
+            self.git("commit", "-q", "--amend", "-m", "the builder's amended commit", cwd=path)
+        out = self.land(check=False).stderr
+        held = [ln for ln in out.splitlines() if ln.startswith(f"sampo lane land: {tid}:")]
+        self.assertTrue(held, out)
+        self.assertNotIn("changes asked, and no fix round is left", held[0], out)
+        self.assertIn("lane pilot:", held[0], out)
+
+
+class HeldConflictRecorded(test_lane_land.LandCase):  # T-10182
+    """T-10182: a held lane was left out before the sort's clash check, so a lane that conflicts with trunk while it waits
+    on its review never got a conflict record: no lane_stop, no lane say merge-trunk, no resolver (T-9032: 6 trunk conflicts)."""
+
+    def setUp(self):
+        super().setUp()
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(self.repo)
+        self.p = c.find_project(self.repo)
+
+    def test_held_conflict_recorded(self):
+        with open(os.path.join(self.repo, "same.txt"), "w") as f:
+            f.write("main\n")
+        a = self.lane(1, "same.txt", "lane\n", when=test_lane_land.OLD, reviewed=False)
+        self.git("add", "same.txt")
+        self.git("commit", "-qm", "main moves")
+        self.returned(a, "Lane 1")
+        parks, err = [], io.StringIO()
+        env = {k: v for k, v in os.environ.items() if k != "FOREMAN_NO_BACKGROUND"}
+        with self.in_project(), contextlib.redirect_stderr(err), \
+                mock.patch.object(train, "_pilot_parks", lambda p, parked, tick=True: parks.append(list(parked))), \
+                mock.patch.object(train, "_ask_pilot", lambda p, t, again=False: None), \
+                mock.patch.dict(os.environ, env, clear=True):
+            train.land(self.p, self.repo, 1)
+        self.assertTrue(str(self.brief(a).meta.get("lane_stop") or "").startswith("conflict"), err.getvalue())
+        self.assertIn(a, [i for call in parks for i, _ in call], err.getvalue())
+
+    def test_held_conflict_a_hung_merge_tree_does_not_stall_the_land(self):  # T-10182 review: bounded and guarded
+        import subprocess
+        a = self.lane(1, "same.txt", "lane\n", when=test_lane_land.OLD, reviewed=False)
+        self.returned(a, "Lane 1")
+        parks, err = [], io.StringIO()
+        env = {k: v for k, v in os.environ.items() if k != "FOREMAN_NO_BACKGROUND"}
+        hung = mock.Mock(side_effect=subprocess.TimeoutExpired("git merge-tree", 60))
+        with self.in_project(), contextlib.redirect_stderr(err), \
+                mock.patch.object(train, "_refused_clash", hung), \
+                mock.patch.object(train, "_pilot_parks", lambda p, parked, tick=True: parks.append(list(parked))), \
+                mock.patch.object(train, "_ask_pilot", lambda p, t, again=False: None), \
+                mock.patch.dict(os.environ, env, clear=True):
+            train.land(self.p, self.repo, 1)  # must return: a hung clash read leaves the held lane alone, not the whole land
+        self.assertTrue(hung.called, "control: the held lane's clash was read")
+        for call in hung.call_args_list:
+            self.assertEqual(call.kwargs.get("timeout"), 60, "the held clash read is time-limited")
+
+
 class LeftoverBase(test_lane_land.LandCase):
     """T-5912: 2026-11-22 from 11:33 a land spent its time on about twenty leftover closes that could not pass (each failed
     on the same trunk-red classes) before its first train. Leftovers now wait for the first train's merges, run up to

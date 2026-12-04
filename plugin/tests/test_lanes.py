@@ -13417,6 +13417,24 @@ class ReturnedBuilderStopped(ForemanTestCase):  # T-6982: an in-process builder 
         p = c.find_project(self.repo)
         self.assertIn(tid, slanes.stop_causes(p), "its builder returned and its lane is quiet: ended, not 'review its branch'")
 
+    def test_recover_lead_proc_a_returned_builder_quiet_past_the_stall_limit_is_ended(self):  # T-10182
+        """builder_proc is the lead session's (alive whatever the lane does). Its builder returned an hour ago and the lane's
+        last file or commit is after that return but past the stall limit: recover reads it as ended, not 'left alone'."""
+        import time
+        from unittest import mock
+        tid, path = self.returned_builder()
+        p = c.find_project(self.repo)
+        b = c.find_brief(p, tid)
+        now = time.time()
+        b.meta["builder"] = c.iso(now - 7200)
+        b.meta["builder_returned"] = c.iso(now - 3600)
+        c.save_brief(p, b)
+        with mock.patch.object(slanes, "_newest", return_value=now - 3540):  # 59 min ago: after the return, past 15 min
+            self.assertIn(tid, slanes.stop_causes(p, fresh=True), "quiet past the stall limit: ended")
+            self.assertIn(tid, slanes.stopped(p, [b]), "stopped() agrees with recover on the same lane")
+        with mock.patch.object(slanes, "_newest", return_value=now - 60):  # a minute ago: its builder may be at work
+            self.assertNotIn(tid, slanes.stop_causes(p, fresh=True), "control: a lane touched a minute ago is left alone")
+
     def test_stop_causes_leaves_a_returned_builder_a_review_pilot_holds(self):  # review: same predicate as stopped()
         from unittest import mock
         tid, path = self.returned_builder()
@@ -13424,6 +13442,20 @@ class ReturnedBuilderStopped(ForemanTestCase):  # T-6982: an in-process builder 
         with mock.patch("sampo.pilotsig.held", return_value=True):
             self.assertNotIn(tid, slanes.stop_causes(p))
 
+    def test_recover_lead_proc_a_young_return_is_not_past_the_limit(self):  # T-10182 review
+        """The return itself must be a stall limit old for _quiet_past_limit: a return 5 min ago (under the 15 min limit) is not
+        past the limit whatever the lane shows. Control: the same lane with a return 60 min ago is."""
+        import time
+        from unittest import mock
+        tid, path = self.returned_builder()
+        p = c.find_project(self.repo)
+        b = c.find_brief(p, tid)
+        now = time.time()
+        with mock.patch.object(slanes, "_newest", return_value=now - 3540):
+            b.meta["builder_returned"] = c.iso(now - 300)
+            self.assertFalse(slanes._quiet_past_limit(b, None), "a young return: not past the limit")
+            b.meta["builder_returned"] = c.iso(now - 3600)
+            self.assertTrue(slanes._quiet_past_limit(b, None), "control: an old return and a lane quiet past the limit")
 
 class UnstampedAgentReturn(ForemanTestCase):  # T-7563: an Agent-tool builder whose return the SubagentStop stamp missed
     """An in-process (Agent-tool) builder has no builder_returned stamp, but its newest fm-builder subagent ledger row is

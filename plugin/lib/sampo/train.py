@@ -812,11 +812,11 @@ def _clash(repo, a, b, timeout=None):
     return files, None
 
 
-def _refused_clash(repo, a, b):
+def _refused_clash(repo, a, b, timeout=None):
     """T-5937: None when merging `b` into `a` does not conflict or every conflict is one the train resolves itself (_clash);
     else (the conflicted files, why) as _clash gives them. So a clash the train would park is known before any criteria or
-    gate run, and a pure insertion is left to _merge_in."""
-    got = _clash(repo, a, b)
+    gate run, and a pure insertion is left to _merge_in. `timeout` bounds each git call (T-10182); TimeoutExpired is the caller's."""
+    got = _clash(repo, a, b, timeout)
     return None if got is None or got[1] is None else got
 
 
@@ -6195,41 +6195,76 @@ def _land_trains(p, main, batch, owed, closer=None):
 
     marked = {}  # T-5852: {lane: (why, tip)} of each park already on the brief: the end pass marks only the rest
 
-    def mark_park(i, w):
+    def mark_park(i, w, at=None):
         """T-5852: the lane's lane_stop and Log line, written when the lane is parked, not at the land's end: a continuous
         land parked four lanes at 07:20 and they had no lane_stop at 07:54, so `sampo lane recover` and the lane pilot
         refused them as "builder may be working". A park already marked for the same reason at the same tip is not
-        written again (no second Log line); a failed write is left for the end pass, which marks what `marked` lacks."""
-        tip_ = tested.get(i, "")
+        written again (no second Log line); a failed write is left for the end pass, which marks what `marked` lacks.
+        `at` is the tip the park is for (T-10182: a held lane has no tested tip); else the tip the sort tested."""
+        tip_ = at or tested.get(i, "")
         if marked.get(i) == (w, tip_):
             return
         kind, arg = _park_kind(w)
         lanes.stop_mark(p, i, kind, arg, log=f"land: parked: {c.fit(w, 300)}", tip=tip_, files=clash_files(w))
         marked[i] = (w, tip_)
 
-    def note_park(pairs):  # T-4252: one line per lane left out, as it happens; plain() keeps a gate's output to one line
+    def note_park(pairs, at=None):  # T-4252: one line per lane left out, as it happens; plain() keeps a gate's output to one line
         for i, w in pairs:
             print(f"sampo lane land: parked {i}: {c.fit(c.plain(w), 400)}", file=sys.stderr, flush=True)
             try:  # T-5852: marked at once; a lane that can't be marked never costs the land its other lanes
-                mark_park(i, w)
+                mark_park(i, w, at)
             except Exception as e:
                 print(f"sampo lane land: {i}: its park is not marked yet: {c.fit(c.plain(str(e)), 160)}", file=sys.stderr, flush=True)
                 continue  # unmarked: the pilot would see no park; the end pass marks it and asks
             if _park_kind(w)[0] == "conflict":  # T-5876: the resolver starts now, not 30 to 60 minutes later at the land's end
-                resolving[i] = tested.get(i, "")  # T-6102: the land takes the lane back when its resolve commits
+                resolving[i] = at or tested.get(i, "")  # T-6102: the land takes the lane back when its resolve commits
                 _pilot_parks(p, [(i, w)], tick=False)  # (never raises into the land; the end pass asks again and ticks)
+
+    clash_seen = {}  # T-10182: {lane: (its tip, trunk's HEAD) its trunk clash was last read at}: one merge-tree per pair
+
+    def held_clash(b, sha):
+        """T-10182: a held lane that conflicts with trunk gets its conflict park now (lane_stop, `lane say merge-trunk`, the
+        resolver), not never: sort leaves a held lane out before its clash check, so a lane that waited on its review or
+        its check never had a conflict record (T-9032: 6 trunk conflicts). The park is what the ready path records."""
+        if not sha:
+            return
+        try:  # T-10182 review: any error (a hung merge-tree included) skips this one lane; the land goes on
+            head = _git(main, "rev-parse", "HEAD").stdout.strip()
+            if clash_seen.get(b.id) == (sha, head):
+                return
+            clash_seen[b.id] = (sha, head)  # stamped before the read: a hung or failed one is not retried each pass
+            refused = _refused_clash(main, "HEAD", sha, timeout=60)
+        except Exception as e:  # the lane stays held and unparked (fails closed) until the next trunk move
+            print(f"sampo lane land: {b.id}: its trunk clash was not read: {type(e).__name__}: {c.fit(str(e), 160)}",
+                  file=sys.stderr, flush=True)
+            return
+        if refused:
+            files, why = refused
+            note_park([(b.id, f"conflicts with {branch}" + (f": {c.joinmore(files, 8)}" if files else "")
+                        + (f" ({why})" if why else ""))], at=sha)
 
     pilot_asked, review_memo = set(), {}  # T-5968: lanes whose review the land asked the lane pilot for; one review look per lane and tip
     held = set()  # T-4767: lanes the check hold left out: read again when a train starts or one is named --first
     held_why = {}  # T-4013: lane -> the hold's line when it was left out (read with `held` only)
     dead_said = set()  # T-9372: (lane, tip) pairs whose dead changes ask the land has already named: held, not named again each pass
-    def named_dead(b, sha):
-        """T-9372, T-9431: a dead changes ask at `sha` is named once per tip. The brief keeps the tip it was named at
+    def dead_named(b, sha):
+        """T-9372, T-9431: whether a dead changes ask at `sha` was already named. The brief keeps the tip it was named at
         (dead_ask_said), so a later land run (another process: the train's own runs each start fresh) holds it silently;
-        a new tip is named again. Returns True when it was already named; else stamps the brief and returns False."""
+        a new tip is named again. Read only: name_dead stamps it."""
         if (b.id, sha) in dead_said or str(b.meta.get("dead_ask_said") or "") == sha:
             dead_said.add((b.id, sha))
             return True
+        return False
+
+    def named_dead(b, sha):
+        """T-9372, T-9431: named once per tip: True when it was already named; else stamps it (name_dead) and returns False."""
+        if dead_named(b, sha):
+            return True
+        name_dead(b, sha)
+        return False
+
+    def name_dead(b, sha):
+        """T-9372, T-9431: stamps the brief with the tip its dead changes ask was named at (dead_ask_said)."""
         b.meta["dead_ask_said"] = sha
         try:  # `b` is this pass's snapshot: the stamp goes on a fresh read under the project lock, never undoing a newer write
             with c.lock(p.dir, timeout=5):
@@ -6240,7 +6275,6 @@ def _land_trains(p, main, batch, owed, closer=None):
         except (OSError, c.LockTimeout) as e:  # the stamp is a convenience: a busy lock or a brief that can't be written never stops the land
             print(f"sampo lane land: {b.id}: its dead-ask stamp was not saved: {type(e).__name__}: {e}", file=sys.stderr, flush=True)
         dead_said.add((b.id, sha))
-        return False
     checking, mine = set(), set()  # T-5561: lanes whose check this land started, and those still running (or waiting for a
     # slot): a land with nothing else to train waits for the second set
     failed, census = {}, []  # T-5561 review: lane -> when a check that would not start may be tried again; the running checks, counted once per poll
@@ -6258,10 +6292,16 @@ def _land_trains(p, main, batch, owed, closer=None):
         why = _lane_hold(p, b, sha, main, review_memo)
         reviewing = False
         if why and why.startswith(lanes.REVIEW_HELD):  # T-5968: the pilot is asked (once per land); the line says what became of it
-            if lanes.dead_changes_ask(b, sha):  # T-9372: a dead changes ask is held with no ask, pass after pass
+            # T-9372: a dead changes ask is held with no ask, pass after pass. T-10182: a delta ask (the builder committed
+            # after the accept) is asked once per tip: the tip is stamped only when the ask is made (reviewing), so a land
+            # where the pilot was off or not started asks again on its next pass instead of holding the lane with no owner
+            delta = lanes._committed_after_accept(b, sha)
+            if lanes.dead_changes_ask(b, sha) or (delta and dead_named(b, sha)):
                 why = lanes.DEAD_ASK_HELD
             else:
                 note, reviewing = _review_ask(p, b, sha, background, pilot_asked)
+                if delta and reviewing:
+                    name_dead(b, sha)
                 why += note
         # live mode trains a stale lane at once with its note (sort): the land does not wait hours for a niced check there
         capped.discard(b.id)
@@ -6288,6 +6328,7 @@ def _land_trains(p, main, batch, owed, closer=None):
                     print(f"sampo lane land: {b.id}: {why}", file=sys.stderr, flush=True)
                 held.add(b.id)
                 held_why[b.id] = why
+                held_clash(b, tip(b))  # T-10182: a held lane that conflicts with trunk is recorded as a park, as a ready one is
                 continue
             held.discard(b.id)
             by[b.id], tested[b.id] = b, tip(b)
@@ -6329,6 +6370,7 @@ def _land_trains(p, main, batch, owed, closer=None):
                     print(f"sampo lane land: {t}: {why}", file=sys.stderr, flush=True)
                 held.add(t)
                 held_why[t] = why
+                held_clash(b, tip(b))  # T-10182: as in sort
             else:
                 keep.append(t)
         return keep
