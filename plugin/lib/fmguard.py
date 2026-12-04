@@ -2803,6 +2803,94 @@ _RUNS_HERE = lazy(  # T-0590: code this shell runs that the line doesn't show: e
     r"(?:builtin\s+|command\s+)?(?:eval|source|\.)(?=\s)")
 # an unquoted word that runs a string again in this shell (eval, source, trap, mapfile -C, alias), anywhere on the line
 _EVAL_WORD = lazy(r"(?<![\w.$/-])(?:eval|source|trap|mapfile|readarray|alias)(?![\w.=/-])")
+# T-3209: a shell word made of quoted or escaped pieces with no space, $ or backtick inside its quotes (e\val, ev""al,
+# '.', \. ); a quoted phrase stays data
+# T-6627: an unset parameter expands to nothing, or to the word of ${Z:-w} and ${Z=w}, so the word it leaves is what
+# bash may run: e${Z}val, e$1val (bash reads $1 then val), e$""val, e$''val and e${Z:-}val are eval. $Zval is one name
+# (e$Zval is the command e). The name form is greedy with (?!\w), so the word splits one way only (no backtracking).
+# ${Z:+w} yields w too: the line may set Z (Z=1; e${Z:+v}al), so the word it leaves is read as if set. The generic
+# alternative excludes the word-form's shape, so each ${…} has one parse (an unclosed "…" over many of them can't backtrack 2^n)
+# the word may hold quotes, which bash removes ("${Z:-val}" yields val); its quoted pieces never start another ${…}
+_DEFAULT_WORD = r"(?:[\w./:@%+,=-]|\"[\w./:@%+,=-]*\"|'[\w./:@%+,=-]*')*"
+_UNSET_PARAM = (r"\$\{\w+:?[-=+]" + _DEFAULT_WORD + r"\}"  # ${Z:-w}, ${Z=w}, ${Z:+w}: w
+                r"|\$\{(?!\w+:?[-=+]" + _DEFAULT_WORD + r"\})[^{}$`()'\"\\\s;&|<>]*\}"  # any other ${…} (${Z}, ${#Z}, ${Z#x}): nothing
+                r"|\$[A-Za-z_]\w*(?!\w)|\$\d|\$[@*#?!]|\$(?=['\"])")  # $1 is one digit; $"" and $'' are empty
+_ANSI_QUOTED = r"\$'(?:[^'\\]|\\.)*'"  # $'…': its escapes decode as bash decodes them (_ansi_c_body)
+_BARE_WORD = lazy(r"""(?:'[^'\s]*'|"(?:[^"$`\\\s]|""" + _UNSET_PARAM + r""")*"|\\\S|""" + _ANSI_QUOTED + r"""|"""
+                  + _UNSET_PARAM + r"""|[\w./:@%+,=-])+""")
+_BARE_PIECE = re.compile(r"(" + _ANSI_QUOTED + r")|\"([^\"]*)\"|'([^']*)'|\\(.)|" + _UNSET_PARAM)  # '…' is data as it is
+
+
+def _unset_value(t, env=None):
+    """T-6627: what an unset parameter expansion yields: the word of ${Z:-w} and ${Z=w}, nothing otherwise. env maps the
+    names the line assigns (Z=val; e$Z) to their values: a set name yields its value (${Z:+w} still yields w)."""
+    m = re.fullmatch(r"\$\{?(\w+)(?:(:?)([-=+])([\w./:@%+,=-]*))?\}?", re.sub(r"[\"']", "", t))
+    if not m:
+        return ""
+    name, colon, op, word = m.groups()
+    val = (env or {}).get(name)
+    if val is not None and op != "+" and (val or not colon):  # ${Z:-w} takes w when Z is empty
+        return val
+    return word or ""
+
+
+_SETS = lazy(r"(?:^|[\s;&|(])([A-Za-z_]\w*)(\+?=)([^\s;&|()]*)")  # NAME=value, NAME+=value
+_OTHER_SETS = lazy(r"\b(?:read|readarray|mapfile|for)\s+(?:-\S+\s+)*([A-Za-z_]\w*)|\bprintf\s+-v\s+([A-Za-z_]\w*)"
+                   r"|\$\{([A-Za-z_]\w*):?=")  # names set by read, printf -v, for, ${Z=w}
+
+
+def _glued(n):
+    """A $NAME or ${NAME} with word text on either side: its value spells part of a word (a standalone $X is a computed
+    name, _name_computed, and '$X' inside quotes is data)."""
+    return r"(?<=[^\s;&|(])\$\{?" + n + r"(?!\w)|\$\{?" + n + r"(?!\w)(?!$|[\s;&|)])"
+
+
+def _names_read_oddly(text):
+    """T-6627 (adversary review), T-8488 review rounds: a name the line sets in a form _bare_words doesn't model (a quoted
+    or += value, set twice, or by read, printf -v, for, ${Z=w}) and expands glued to other word text; any indirect ${!Z};
+    or an expansion with an operator it doesn't model (${Z#x}, ${#Z}): its value may be the word eval runs."""
+    if "${!" in text:
+        return True
+    sets = _SETS.findall(text)
+    count = collections.Counter(n for n, _, _ in sets)
+    other = {a or b or c for a, b, c in _OTHER_SETS.findall(text)} - {""}
+    blank = _literal_blank(text)
+    for n, op, v in sets:
+        if (op == "+=" or count[n] > 1 or n in other or re.search(r"['\"\\$`]", v)) and re.search(_glued(n), blank):
+            return True
+    if any(re.search(_glued(n), blank) for n in other):
+        return True
+    return re.search(r"\$\{#?\w+(?![\w}]|:?[-=+])", text) is not None  # ${Z#x}, ${#Z}, ${Z:1}: an operator not modelled
+
+
+def _bare_words(text):
+    """T-3209: text with each such word read as bash reads it, its quotes and backslashes removed, so the name it runs
+    is visible to _EVAL_WORD and _RUNS_HERE: e\\val and ev""al are eval, '.' f and \\. f are a source."""
+    # T-6627: a name assigned on the line (Z=val; e$Z) expands to its value, so the word it leaves is what bash runs
+    env = dict(re.findall(r"(?:^|[\s;&|(])([A-Za-z_]\w*)=([\w./:@%+,=-]*)(?=[\s;&|)]|$)", text))
+
+    def piece(q):
+        if q.group(1) is not None:  # $'…': the text bash makes of it
+            return _ansi_c_body(q.group(1), 2)[0]
+        if q.group(2) is not None:  # "…": its quotes go; an unset expansion inside it yields its value
+            return re.sub(_UNSET_PARAM, lambda p: _unset_value(p.group(0), env), q.group(2))
+        if q.group(3) is not None:  # '…': data, kept as it is
+            return q.group(3)
+        if q.group(4) is not None:  # \x: a literal character; a quote or separator it escapes must not stay one (it pairs or splits)
+            return q.group(4) if re.match(r"[\w./:@%+,=-]", q.group(4)) else "_"
+        return _unset_value(q.group(0), env)
+
+    def bare(m):
+        w = m.group(0)
+        return _BARE_PIECE.sub(piece, w) if re.search(r"[\\'\"$]", w) else w
+    return _BARE_WORD.sub(bare, text)
+
+
+def _literal_blank(text):
+    """T-6627: each '…' piece blanked, quotes and all, as bash reads it: literal text glued to its neighbours ('$Z'eval is
+    one word, not eval). A "…" piece is skipped whole, since it may hold an expansion that is empty ("$(true)"eval is eval)."""
+    return re.sub(r"\"[^\"]*\"|(?<!\\)'[^'\n]*'",
+                  lambda m: m.group(0) if m.group(0)[0] == '"' else "_" * len(m.group(0)), text)
 
 
 _EXTGLOB = lazy(r"[?*+@!]\(")  # T-5001 review: an extglob word (@(…), +(…), !(…)) that the guard's reader splits at its (
@@ -2826,7 +2914,10 @@ def _ifs_unreadable(cmd):
         return "IFS in an assignment's value: the guard can't read where that value is split later"
     why = "IFS may be changed on a line that splits words on it: the guard can't read how bash splits them"
     plain = rest != cmd
-    hidden = _RUNS_HERE.search(rest) or _EVAL_WORD.search(_mask_quotes(_strip_heredocs(rest)))
+    unq = _bare_words(rest)  # T-3209: e\val, ev""al and '.' f name what runs too; the raw text still counts (an escaped quote can hide trap)
+    hidden = (_RUNS_HERE.search(rest) or _EVAL_WORD.search(_mask_quotes(_strip_heredocs(_literal_blank(rest))))
+              or _RUNS_HERE.search(unq) or _EVAL_WORD.search(_mask_quotes(_strip_heredocs(unq)))
+              or _names_read_oddly(rest))
     data = _ifs_data(cmd) if plain else None
     if data is not None:  # T-0698: IFS only in data, unless eval or source beside it may run it here
         return why if _RUNS_HERE.search(data) or _name_computed(_strip_heredocs(data)) else None
@@ -8629,6 +8720,19 @@ def _git_config_inert(cwd):
     return True
 
 
+def _uniq_writes(args):
+    """T-3208: whether uniq's words write a file: two or more operands. A bare - is stdin, an operand; after `--` every
+    word is one, even -x (uniq -- - -x writes -x), so only the words before it are read as options. T-6627: under
+    POSIXLY_CORRECT options end at the first operand, so once one is seen every later word counts as one (over-counts)."""
+    operands, dashes = [], False
+    for w in args:
+        if dashes or operands or w == "-" or not w.startswith("-"):
+            operands.append(w)
+        elif w == "--":
+            dashes = True
+    return len(operands) > 1
+
+
 def read_only(cmd, cwd=None):
     """T-0974: True when the whole command only reads: every part a _READS program (or a reading git subcommand)
     without its writing flags, nothing redirected but to /dev/null, nothing substituted, expanded, backgrounded or
@@ -8662,7 +8766,7 @@ def read_only(cmd, cwd=None):
         bad = _READS.get(argv[0])
         if bad is None or _bad_flag(argv[1:], bad):
             return False
-        if argv[0] == "uniq" and len([a for a in argv[1:] if a == "-" or not a.startswith("-")]) > 1:  # uniq IN OUT writes OUT
+        if argv[0] == "uniq" and _uniq_writes(argv[1:]):  # uniq IN OUT writes OUT
             return False
     return bool(parts)
 
@@ -10005,7 +10109,7 @@ def _reads_only(name, args):
     bad = _READS.get(name)
     if bad is None or _bad_flag(args, bad):
         return False
-    return not (name == "uniq" and len([w for w in args if w == "-" or not w.startswith("-")]) > 1)  # a bare - is stdin, an operand
+    return not (name == "uniq" and _uniq_writes(args))  # T-3208: a bare - is stdin, an operand; after -- every word is
 
 
 def _writes_nothing(x, cwds):

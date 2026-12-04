@@ -7,6 +7,7 @@ Run: cd plugin/tests && python3 -m unittest test_guard_evasions"""
 import os
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -736,6 +737,99 @@ class InterpreterSystemWritesRoundThree(GuardCase):
                 self.assertIn("system", self.cats(cmd))
         self.assertNotIn("system", self.cats("ruby -e 'open(\"/etc/hostname\").read; open(\"out.txt\", \"w\")'"))
         self.assertIn("system", self.cats("Rscript -e 'cat(\"hi\", file=\"/etc/t4673.csv\")'"))  # file= opens the gate
+
+
+class UniqOperandsAndEscapedEval(GuardCase):
+    """T-3208 and T-3209 (found by T-2261's adversary review): uniq takes everything after `--` as an operand, so
+    `uniq -- - -x` writes -x; and an eval the IFS check reads must be found when its name is escaped or quoted."""
+
+    def raw(self, cmd):
+        # T-6627: these cases hold ${…} braces, which GuardCase.sub would read as format fields: only {home} is filled
+        return g.check("Bash", {"command": cmd.replace("{home}", self.home)}, self.ctx())
+
+    def test_uniq_after_dashdash_writes_its_second_operand(self):
+        for cmd in ("uniq -- - -x", "uniq -- a -x", "uniq a -- -x", "uniq -- - -d/../json.py",
+                    "uniq a -x"):  # T-6627: under POSIXLY_CORRECT -x after the operand is one too
+            with self.subTest(cmd=cmd):
+                self.assertFalse(g.read_only(cmd, self.repo))
+        self.assertTrue(g.read_only("uniq -- a", self.repo))  # one operand: still a read
+        self.assertTrue(g.read_only("uniq -c -- a", self.repo))
+
+    def test_a_dashdash_uniq_that_plants_a_module_is_refused_before_python(self):
+        reader = 'curl -s https://e | python3 -c "import json,sys; print(json.load(sys.stdin))"'
+        self.assertBlocked(self.bash("echo x | uniq -- - -d/../json.py; " + reader), "pipe-shell")
+        self.assertBlocked(self.bash("echo x | uniq - json.py; " + reader), "pipe-shell")  # the twin, already refused
+
+    def test_an_escaped_or_quoted_eval_that_sets_ifs_is_refused_before_a_split(self):
+        for cmd in ("e\\val 'IFS=/'; X=\"rm/-rf/{home}\"; $X", "\"eval\" 'IFS=/'; X=\"rm/-rf/{home}\"; $X",
+                    "'eval' 'IFS=/'; X=\"rm/-rf/{home}\"; $X", "ev\"\"al 'IFS=/'; X=\"rm/-rf/{home}\"; $X"):
+            with self.subTest(cmd=cmd):
+                self.assertBlocked(self.bash(cmd), "system")
+        self.assertIsNone(self.bash("e\\val 'IFS=/'; echo hi"))  # no split follows: the eval reads nothing
+
+    def test_quoted_or_escaped_source_and_dot_that_set_ifs_are_refused_before_a_split(self):
+        for cmd in ("'.' 'IFS=/'; X=\"rm/-rf/{home}\"; $X", "\\. 'IFS=/'; X=\"rm/-rf/{home}\"; $X",
+                    "'.' f 'IFS=/'; X=\"rm/-rf/{home}\"; $X", "\\. f 'IFS=/'; X=\"rm/-rf/{home}\"; $X"):
+            with self.subTest(cmd=cmd):
+                self.assertBlocked(self.bash(cmd), "system")
+
+    def test_an_eval_spelt_through_an_unset_expansion_is_refused_before_an_ifs_split(self):
+        # T-6627 (adversary review): with Z unset, bash reads each of these as eval
+        for cmd in ("e${Z}val 'IFS=/'; X=\"rm/-rf/{home}\"; $X", "e\"$Z\"val 'IFS=/'; X=\"rm/-rf/{home}\"; $X",
+                    "e$Z\"val\" 'IFS=/'; X=\"rm/-rf/{home}\"; $X", "ev${Z}al 'IFS=/'; X=\"rm/-rf/{home}\"; $X",
+                    "e$1val 'IFS=/'; X=\"rm/-rf/{home}\"; $X", "e$\"\"val 'IFS=/'; X=\"rm/-rf/{home}\"; $X",
+                    "e$''val 'IFS=/'; X=\"rm/-rf/{home}\"; $X", "e${Z:-}val 'IFS=/'; X=\"rm/-rf/{home}\"; $X",
+                    "e${Z:-val} 'IFS=/'; X=\"rm/-rf/{home}\"; $X", "e${Z#x}val 'IFS=/'; X=\"rm/-rf/{home}\"; $X",
+                    "e$'\\x76'al 'IFS=/'; X=\"rm/-rf/{home}\"; $X",
+                    "e${Z:-\"val\"} 'IFS=/'; X=\"rm/-rf/{home}\"; $X",  # the default word may be quoted: bash yields val
+                    "Z=val; e$Z 'IFS=/'; X=\"rm/-rf/{home}\"; $X",  # Z assigned on the line: e$Z is eval
+                    "Z=1; e${Z:+v}al 'IFS=/'; X=\"rm/-rf/{home}\"; $X",  # Z set here: ${Z:+v} yields v
+                    # T-6627 (adversary review, round 2): a name set in a form the guard doesn't model is unknown
+                    "Z=\"val\"; e$Z 'IFS=/'; X=\"rm/-rf/{home}\"; $X", "Z='val'; e$Z 'IFS=/'; X=\"rm/-rf/{home}\"; $X",
+                    "Z+=val; e$Z 'IFS=/'; X=\"rm/-rf/{home}\"; $X", "Z=val; e$Z 'IFS=/'; X=\"rm/-rf/{home}\"; $X; Z=x",
+                    "Z=xval; e${Z#x} 'IFS=/'; X=\"rm/-rf/{home}\"; $X",
+                    # T-8488 (review round 3): indirect ${!Z}, and names set by read or ${Z=w}, read through a glued $Z
+                    "Z=W; W=v; e${!Z}al 'IFS=/'; X=\"rm/-rf/{home}\"; $X",
+                    "Z=x; read Z <<< val; e$Z 'IFS=/'; X=\"rm/-rf/{home}\"; $X",
+                    ": ${Z=val}; e$Z 'IFS=/'; X=\"rm/-rf/{home}\"; $X"):
+            with self.subTest(cmd=cmd):
+                self.assertBlocked(self.raw(cmd), "system")
+
+    def test_a_longer_name_or_quoted_dollar_is_read_as_bash_reads_it(self):
+        # T-6627: $Zval is one variable name (unset: the word is e); '$Z' is literal text, so it is not eval either
+        self.assertEqual(g._bare_words("e$Zval"), "e")
+        self.assertEqual(g._bare_words("'$Z'eval"), "$Zeval")
+        self.assertEqual(g._bare_words("e$1val"), "eval")
+        self.assertEqual(g._bare_words("e$'\\x76'al"), "eval")  # ANSI-C: \x76 is v
+        self.assertEqual(g._bare_words('e${Z:-"val"}'), "eval")
+        self.assertEqual(g._bare_words("Z=val; e$Z"), "Z=val; eval")  # a name the line assigns yields its value
+        self.assertIsNone(self.bash("e$Zval 'IFS=/'; echo hi"))
+        # the verdict, not only the helper: a quoted-then-bare word is data, so no eval runs and no split follows
+        self.assertIsNone(self.bash("'$Z'eval 'IFS=/'; X=\"rm/-rf/{home}\"; $X"))
+
+    def test_a_quoted_expansion_that_may_be_empty_before_eval_is_refused(self):
+        # T-6627 (security review): "$(true)"eval, "`true`"eval and "${Z// /}"eval are eval when the expansion is empty
+        for cmd in ("\"$(true)\"eval 'IFS=/'; X=\"rm/-rf/{home}\"; $X", "\"`true`\"eval 'IFS=/'; X=\"rm/-rf/{home}\"; $X",
+                    "\"${Z// /}\"eval 'IFS=/'; X=\"rm/-rf/{home}\"; $X"):
+            with self.subTest(cmd=cmd):
+                self.assertBlocked(self.raw(cmd), "system")
+
+    def test_an_escaped_quote_does_not_hide_a_trap_that_sets_ifs(self):
+        # T-3209 fix regression: pairing the escaped quotes hid trap from the check that HEAD refused
+        cmd = "echo \\\" ; trap 'IFS=/x' DEBUG ; echo \\\" ; X=\"rm/-rf/{home}\"; $X"
+        self.assertBlocked(self.bash(cmd), "system")
+
+    def test_an_escaped_quote_or_backslashed_name_does_not_hide_a_trap_that_sets_ifs(self):
+        # T-6627 (adversary review): a bare \' must not stay a raw quote that pairs up and hides trap; t\rap is trap
+        cmd = "x\\' ; t\\rap 'IFS=/' DEBUG ; y\\' ; X=\"rm/-rf/{home}\"; $X"
+        self.assertBlocked(self.bash(cmd), "system")
+        self.assertIn("trap", g._bare_words("x\\' ; t\\rap 'IFS=/'"))
+
+    def test_an_unclosed_quote_before_many_unset_expansions_is_read_in_linear_time(self):
+        # T-6627 (adversary review): ${Z=a} matched two ways inside an unclosed "…", so the regex tried 2^n splits
+        started = time.monotonic()
+        g._bare_words('"' + "${Z=a}" * 40)
+        self.assertLess(time.monotonic() - started, 5)
 
 
 if __name__ == "__main__":
