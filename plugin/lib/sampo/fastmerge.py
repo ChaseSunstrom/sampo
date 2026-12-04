@@ -167,6 +167,14 @@ def _cover(twt, template, tests, trunk, judged, merged):
     if not need:
         return trunk, judged
     paths = [t for t in tests if train._stem(t) in need]
+    # 2026-12-04 16:59: the merged run can turn red a module the touched list does not name (its runner picks more than
+    # it is handed): its file beside the listed tests in trunk's tree is asked about, with their extension
+    for m in sorted(need - {train._stem(t) for t in paths}):
+        for d, ext in dict.fromkeys((os.path.dirname(t), os.path.splitext(t)[1]) for t in tests):
+            cand = os.path.join(d, m + ext)
+            if os.path.isfile(os.path.join(twt, cand)):
+                paths.append(cand)
+                break
     if need - {train._stem(t) for t in paths}:
         raise c.PolicyError("trunk's tip cannot be asked about " + c.joinmore(sorted(need - {train._stem(t) for t in paths}), 6)
                             + " (no test path for it): nothing was merged and no lane is blamed")

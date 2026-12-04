@@ -6,6 +6,8 @@ others land. It needs the force-merge grant (the user's standing core yes), logs
 runs behind: a red it finds files an urgent fix task. Toy repos: the gate is a counter, the affected tests are unittest files."""
 # map-links: plugin/lib/sampo/fastmerge.py
 import os
+import shutil
+import tempfile
 import time
 import unittest
 from unittest import mock
@@ -223,6 +225,29 @@ class FastMerge(FastBase):
         self.assertEqual((trunk[0], judged), ("red", {"test_a", "test_b"}))
         self.assertIn("test_b.B", trunk[1])
         self.assertEqual(fastmerge.verdict(("red", {"test_a.A", "test_b.B"}, ""), trunk), ({"test_a.A"}, {"test_b.B"}))
+
+    def test_a_red_module_outside_the_touched_list_is_found_beside_it_in_trunks_tree(self):
+        """2026-12-04 16:59: a 7-lane quick land ran 30 min, then refused 'trunk's tip cannot be asked about
+        test_train_trunk_moved (no test path for it)': the merged run turned a module red that the touched list did not
+        name. Its file sits beside the listed tests in trunk's tree, so trunk is asked about it there; a module with no
+        file anywhere still blames no lane."""
+        twt = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, twt, True)
+        os.makedirs(os.path.join(twt, "t"))
+        open(os.path.join(twt, "t", "test_c.py"), "w").close()
+        calls = []
+
+        def run_trunk(wt, template, tests):
+            calls.append(list(tests))
+            return 1, "FAIL: test_it (test_c.C.test_it)\n"
+        with mock.patch.object(fastmerge, "_run_trunk", run_trunk):
+            trunk, judged = fastmerge._cover(twt, "t {tests}", ["t/test_a.py"], ("green", set(), ""), {"test_a"},
+                                             ("red", {"test_c.C"}, ""))
+        self.assertEqual(calls, [["t/test_c.py"]])
+        self.assertEqual(fastmerge.verdict(("red", {"test_c.C"}, ""), trunk), (set(), {"test_c.C"}), "red on trunk too")
+        with mock.patch.object(fastmerge, "_run_trunk", run_trunk), self.assertRaises(c.PolicyError):
+            fastmerge._cover(twt, "t {tests}", ["t/test_a.py"], ("green", set(), ""), {"test_a"},
+                             ("red", {"test_gone.G"}, ""))
 
     def test_a_names_runner_gets_only_test_modules_never_a_helper_of_the_tests_folder(self):
         """2026-12-04: plugin/tests/__init__.py in the affected list made run.py fail 'no test matches __init__' on both
