@@ -413,14 +413,16 @@ def set_standing_autonomy(level):
     """T-4519: writes the machine's standing autonomy key (sampo autonomy LEVEL --standing)."""
     if level not in AUTONOMY:
         raise c.PolicyError(f"standing autonomy is standard or full, not {level!r}")
-    try:
-        with open(settings_path(), encoding="utf-8") as f:
-            got = json.load(f)
-    except (OSError, ValueError):
-        got = {}
-    got = got if isinstance(got, dict) else {}
-    got["autonomy"] = level
-    _write(settings_path(), json.dumps(got, sort_keys=True) + "\n")
+    os.makedirs(folder(), mode=0o700, exist_ok=True)
+    with c.lock(folder()):  # T-10552: sampo gate set --machine rewrites this file too: one writer at a time, no lost key
+        try:
+            with open(settings_path(), encoding="utf-8") as f:
+                got = json.load(f)
+        except (OSError, ValueError):
+            got = {}
+        got = got if isinstance(got, dict) else {}
+        got["autonomy"] = level
+        _write(settings_path(), json.dumps(got, sort_keys=True) + "\n")
     return level
 
 

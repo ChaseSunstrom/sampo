@@ -374,6 +374,7 @@ One line per module, so two changes to different modules never touch the same li
 - `fmfastmerge` (T-10590: `sampo lane merge --now IDS --why REASON`, the quick land for a stuck pipeline) [→ files-lib-8](docs/map/files-lib-8.md)
 - `fmrespcache` (T-8996, `sampo/respcache.py`: an exact-match response cache around `models.complete`, opt-in by `deterministic=True`… [→ files-lib-5](docs/map/files-lib-5.md)
 - Payback meter (T-8996, `budget.payback` / `budget.turned_down`: a feature whose spend over 14 days exceeds what it saved runs at its cheapest setting) and the review verdict key's trunk context (T-6094, `lanepilot.review_context`) [→ files-lib-5](docs/map/files-lib-5.md)
+- `fmhitl` (T-10552: `sampo/hitl.py`, the stage table: `policy_for`, `sampo gate show|set|explain`) [→ files-lib-8](docs/map/files-lib-8.md)
 - `fmworks` (T-3106: `sampo works check FILE...`: each SVG sanitised, rendered headless in light… [→ files-lib-4](docs/map/files-lib-4.md)
 - `fmworksgrow` (T-3110: `sampo works grow --grid works --target N`: a type x subject x style x technique grid… [→ files-lib-4](docs/map/files-lib-4.md)
 - `fmreach` (T-5197, `sampo/reach.py`: `needs(root, a, b)` sorts a diff into now, reload, restart, read; `code_id`) [→ files-lib-6](docs/map/files-lib-6.md)

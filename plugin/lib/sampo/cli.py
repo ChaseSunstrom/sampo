@@ -13443,6 +13443,19 @@ def _build_parser(only=None):
     s.add_argument("--standing", action="store_true", help="also the machine profile's standing autonomy: every new "
                                                            "project starts at it (T-4519)")
 
+    s = add("gate", lazy("sampo.hitl", "cmd_gate"), tier=("Project and settings", 681), help="the stage table (T-10552): "
+            "show, set or explain per stage (intake plan build review land ship outward) auto, ask, notify or off, and the layer that decides")
+    s.add_argument("action", nargs="?", choices=["show", "set", "explain"], help="default: show")
+    s.add_argument("words", nargs="*", help="show [STAGE] | set STAGE MODE|unset | explain STAGE")
+    s.add_argument("--machine", action="store_true", help="set: write the machine profile's layer, not the project's")
+    s.add_argument("--task", metavar="ID", help="show, explain: the task whose key counts; set: write that task's own key")
+    s.add_argument("--timeout", type=float, metavar="S", help="set: seconds an ask waits before its on-timeout step")
+    s.add_argument("--on-timeout", dest="on_timeout", choices=["pause", "deny", "proceed"], help="set: what an expired ask does")
+    s.add_argument("--channel", action="append", metavar="NAME", help="set: a channel the ask goes to (repeatable)")
+    s.add_argument("--why", metavar="QUOTE", help="set: loosening only: one whole sentence the user said ordering the stage "
+                                                  "and mode (set the plan stage to auto), found in a signed prompt of theirs "
+                                                  "on the ledger")
+
     s = add("tidy", lazy("sampo.tidy", "cmd_tidy"), tier=("Project and settings", 940), help="hygiene (dry-run by default)")
     s.add_argument("--apply", action="store_true")
     s.add_argument("--all", action="store_true")
