@@ -2290,6 +2290,7 @@ if (vBoard) vBoard.addEventListener("click", () => pickView("board"));
 showView(view);
 applyMode();
 setInterval(age, 1000);
+const STATE_MS = 15000;  // T-3018: the /api/state fetch gives up after this long (the stream covers the scene meanwhile)
 // (re)load the scene for currentProject: fetch its state, reopen its stream; a late answer for a project we left is dropped
 function load() {
   const id = ++loadId;
@@ -2299,7 +2300,8 @@ function load() {
   netReset();
   if (topRow) topRow.setAttribute("data-swap", "");
   markCurrent();
-  fetch("/api/state" + qs(), {cache: "no-store"}).then(r => r.status === 404 ? 404 : r.ok ? r.json() : null).then(s => {
+  const ctl = new AbortController(), stop = setTimeout(() => ctl.abort(), STATE_MS);  // T-3018: a hung server is not waited on forever
+  fetch("/api/state" + qs(), {cache: "no-store", signal: ctl.signal}).then(r => r.status === 404 ? 404 : r.ok ? r.json() : (console.warn("live: /api/state answered " + r.status + " (the stream still runs)"), null)).then(s => {
     if (id !== loadId) return;
     if (s === 404) {  // not a project this server serves: show that, not the last project's data, and stop asking
       unknown = true;
@@ -2309,7 +2311,8 @@ function load() {
       firstRender = true; snapAt = -Infinity;
       setText($("project"), "no project " + currentProject + " here");
     } else if (s) take(s);
-  }).catch(() => {}).then(() => { if (id === loadId && topRow) topRow.removeAttribute("data-swap"); });
+  }).catch(e => console.warn("live: /api/state failed (the stream still runs):", e && e.name || e))
+    .then(() => { clearTimeout(stop); if (id === loadId && topRow) topRow.removeAttribute("data-swap"); });
   connect();
 }
 load();

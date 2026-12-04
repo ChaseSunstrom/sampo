@@ -115,6 +115,18 @@ class Files(unittest.TestCase):
         self.assertRegex(phone, r"\.note-in\{[^}]*font-size:16px")
         self.assertRegex(phone, r"\.act\{[^}]*min-height:28px")
 
+    def test_api_state_fetch_has_a_timeout_and_a_failure_leaves_a_trace(self):  # T-3018: no timeout, errors swallowed
+        js = text("live.js")
+        start = js.index("const ctl = new AbortController()")
+        call = js[start:js.index("connect();", start)]
+        self.assertIn("new AbortController()", call, "a hung server cannot hold the load forever")
+        self.assertIn("signal: ctl.signal", call)
+        self.assertIn("ctl.abort()", call)
+        self.assertIn("clearTimeout(stop)", call, "the timer is cleared once the answer (or the failure) is in")
+        self.assertRegex(call, r"\.catch\(e => console\.warn\(", "a failure is logged, not swallowed")
+        self.assertRegex(call, r"r\.ok \? r\.json\(\) : \(console\.warn\(", "a non-OK answer (500, 503) is logged too")
+        self.assertNotIn(".catch(() => {})", call)
+
     def test_reduced_motion_is_honoured_by_the_style_and_the_script(self):
         self.assertIn("prefers-reduced-motion", text("live.css"))
         self.assertIn("prefers-reduced-motion", text("live.js"))

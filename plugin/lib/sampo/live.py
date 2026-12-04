@@ -47,6 +47,7 @@ STREAM_S = 2  # a stream's frame every STREAM_S seconds; one build per view serv
 FRAME_MAX_S = 30  # T-5549: a frame whose input stamp is unchanged is still rebuilt this often (git and GPU are not stamped)
 KEEP_S = 30  # T-5549: the last frame is kept on disk at most this often
 KEPT_MAX = 8 << 20  # T-5549: a kept frame larger than this is not read
+STATIC_MAX = 4 << 20  # T-3015: a /static file over this is refused (413), never sent cut short
 ALL_S = 10  # T-3730: the All view refreshes each other project's slice this often
 STREAMS_MAX = 8  # open streams at once: a thread each
 FLOW_S, CALL_S = 60, 300
@@ -1143,7 +1144,9 @@ class Handler(settingsserve.Handler):
             if not re.fullmatch(r"[A-Za-z0-9_-][A-Za-z0-9._-]*", name) or ext not in TYPES:
                 raise OSError
             with open(os.path.join(WEB, name), "rb") as f:
-                data = f.read(4 << 20)
+                data = f.read(STATIC_MAX + 1)  # T-3015: one byte past the cap shows it is over; never a cut 200
+            if len(data) > STATIC_MAX:
+                return self._bad(413, f"over {STATIC_MAX} bytes")
             if ext in (".css", ".js", ".svg", ".json"):
                 data = data.decode("utf-8")
         except (OSError, UnicodeDecodeError):

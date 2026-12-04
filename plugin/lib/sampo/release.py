@@ -706,6 +706,8 @@ def _private_hits(root, picks, tip, paths=None):
                if bad(_git(root, "log", "-1", "--format=%B", s)) or bad("\n".join(
                    ln for ln in _git(root, "diff", "--no-color", "--no-ext-diff", "-U0", f"{s}^", s).splitlines()
                    if ln.startswith("+") and not ln.startswith("+++ ")))]
+    if paths is not None and not paths:  # T-4940: no file to judge; a grep here searched the whole tree and dropped it
+        return commits, []
     needles = [max(t.removeprefix("*.").split("*"), key=len) for t in terms] + values  # fixed strings; bad() decides
     # paths: those files only, unless one holds a needle (a pathspec is argv too: then the whole tree, filtered below)
     spec = [] if paths is None or any(n.lower() in f.lower() for f in paths for n in needles) \

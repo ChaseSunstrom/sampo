@@ -15,6 +15,7 @@
 - Sampo's own caches under __pycache__ (regex-*.marshal and <name>.<tag>.json) count as rebuildable, not work, so a lane holding only them gets its headless resolver and recovery again; a notes file beside them still keeps the lane (T-8710).
 - A builder blocked on a path outside its worktree is told why: the refusal's reason sits in its first sentence and the brief's length cut keeps it (T-10280).
 - Trunk green again: the squash-landing pattern compiles lazily, and the statusline, profile and urge tests match the current genesis, cards and steer rules (T-10302).
+- The live page logs a non-OK /api/state answer and a static file over 4 MB gets a 413 error, not a truncated 200; uninstall removes the fm link a marketplace install made; the home name in CLAUDE.md and the remote fm path follow the home's real name (T-6600).
 - Six trunk-red test classes pass again (private sinks, push scope, the train smoke excuse, UI panel order, the close trailer and the taste ledger), and a stacked lane's close takes its own subject when a lower lane names no task (T-8434).
 - Trunk-red captures are filed planned with their scope and a verify per class, so the runner takes them; sampo next names the open capture a refused push waits on, with its age (T-10254).
 - Lanes post the functions they plan and change to the bus: a builder about to edit a function a live peer changed is told to merge that peer's branch first, and the runner skips a queued task whose planned function a live peer claims (T-9351).

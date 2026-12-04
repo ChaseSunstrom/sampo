@@ -326,6 +326,13 @@ class Install(SetupCase):
         self.assertFalse(os.path.lexists(sampo), "ours goes")
         self.assertFalse(os.path.lexists(fm))
 
+    def test_install_records_the_fm_link_in_the_manifest_with_its_target(self):  # T-4964: uninstall reads that record
+        (fm, sampo), folder = self.with_sampo()
+        self.run_fm("install-user")
+        recorded = read_json(self.manifest_path()).get("fm_links") or {}
+        self.assertEqual(recorded.get(fm), os.path.join(folder, "fm"), "the fm link and the target it was made to")
+        self.assertEqual(recorded.get(sampo), os.path.join(folder, "sampo"))
+
     def test_path_uninstall_keeps_a_sampo_that_is_not_ours(self):
         (fm, sampo), folder = self.with_sampo()
         os.makedirs(os.path.dirname(sampo))
@@ -511,6 +518,17 @@ class CacheLinks(SetupCase):  # T-4867: the links into the plugin cache, and the
         self.link_both(self.cache("foreman", "foreman", "0.9.1"))
         self.run_fm("uninstall-user")
         self.assertFalse(os.path.lexists(self.fm_link))
+        self.assertFalse(os.path.lexists(self.sampo_link))
+
+    def test_a_marketplace_link_is_taken_even_when_the_home_is_another_root(self):  # T-5544: install and uninstall agree
+        # a marketplace install links into the plugin cache; uninstall must take that link though its root is not the
+        # checkout's foreman_home()/plugin/bin, and no matter whether the manifest recorded it
+        folder = self.cache("sampo", "sampo", "1.0.0")
+        self.link_both(folder)
+        os.makedirs(os.path.join(self.home, ".claude", "foreman", "plugin", "bin"), exist_ok=True)
+        p = self.run_fm("uninstall-user")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertFalse(os.path.lexists(self.fm_link), "the cache link is ours at install and at uninstall")
         self.assertFalse(os.path.lexists(self.sampo_link))
 
     def test_dry_run_names_the_links_and_removes_nothing(self):

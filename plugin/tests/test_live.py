@@ -598,6 +598,21 @@ class Serve(ForemanTestCase):
             conn.close()
             self.assertEqual(self.req("/static/..%2FA-normal.woff2")[0], 404)
 
+    def test_Static_a_file_over_the_cap_is_refused_not_sent_truncated(self):  # T-3015: 4 MB cut, sent as a 200
+        self.login()
+        d = os.path.join(self.tmp, "web")
+        os.makedirs(d)
+        with open(os.path.join(d, "exact.js"), "w") as f:
+            f.write("x" * (4 << 20))
+        with open(os.path.join(d, "big.js"), "w") as f:
+            f.write("x" * ((4 << 20) + 1))
+        with mock.patch.object(live, "WEB", d):
+            st, body, _ = self.req("/static/exact.js")
+            self.assertEqual((st, len(body)), (200, 4 << 20))
+            st, body, _ = self.req("/static/big.js")
+        self.assertEqual(st, 413)
+        self.assertNotIn("xxxx", body)
+
     def test_a_restart_keeps_an_open_tabs_cookie(self):  # T-3021 live: each restart 403'd the user's tab
         self.login()
         again, _ = live.make(self.p)

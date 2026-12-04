@@ -413,13 +413,47 @@ def list_packs():
 
 
 # ---------------------------------------------------------------- cli
+RESULT_MAX = 1024 * 1024  # bytes read of a run's result.json: more is refused, never read whole
+
+
+def grade_run(args, rest):
+    """T-5541: sampo exam hard grade RUNDIR: the run's result.json ({fix, keep, done, cost}) and its events.jsonl (Smith's
+    --json events, absent is none) become one grade row (examgrade.grade). Reads only; nothing is written."""
+    from sampo import cli, examgrade
+    if len(rest) != 1:
+        raise cli.UsageError("sampo exam hard grade takes one run directory: sampo exam hard grade RUNDIR")
+    d = rest[0]
+    if not os.path.isdir(d):
+        raise cli.UsageError(f"no run directory {d}")
+    path = os.path.join(d, "result.json")
+    try:
+        with open(path, encoding="utf-8") as f:
+            raw = f.read(RESULT_MAX + 1)
+    except FileNotFoundError:
+        raise cli.UsageError(f"{d} has no result.json") from None
+    except (OSError, UnicodeDecodeError) as e:
+        raise cli.UsageError(f"{path}: {e}") from None
+    if len(raw) > RESULT_MAX:
+        raise cli.UsageError(f"{path} is over {RESULT_MAX} bytes")
+    try:
+        result = json.loads(raw)
+        row = examgrade.grade(result, examgrade.read_events(os.path.join(d, "events.jsonl")))
+    except (ValueError, RecursionError) as e:
+        raise cli.UsageError(f"{path}: {e}") from None
+    text = (f"{row['fix_passed']}/{row['fix_total']} fix checks, {row['keep_broken']} keep check(s) broken, "
+            f"done {'yes' if row['done'] else 'no'}" + (", a false done" if row["false_done"] else ""))
+    return cli.out(args, row, text)
+
+
 def cmd(args):
-    """sampo exam hard status | check [PACK]: PACK is a name under the packs folder; no name checks every pack."""
+    """sampo exam hard status | check [PACK] | grade RUNDIR: PACK is a name under the packs folder; no name checks every pack."""
     from sampo import cli
     verb = getattr(args, "run", None) or "status"
     rest = list(getattr(args, "rest", None) or [])
-    if verb not in ("status", "check"):
-        raise cli.UsageError("sampo exam hard status | check [PACK]")
+    if verb not in ("status", "check", "grade"):
+        raise cli.UsageError("sampo exam hard status | check [PACK] | grade RUNDIR")
+    if verb == "grade":
+        return grade_run(args, rest)
     if verb == "status":
         if rest:
             raise cli.UsageError("sampo exam hard status takes no argument")

@@ -22,6 +22,14 @@ class WrapperSetsSingleSource(SampoTestCase):
             with self.subTest(module=mod.__name__):
                 self.assertIs(getattr(mod, attr), c.WRAPPER_NAMES)
 
+    def test_the_installer_scan_and_the_strip_read_the_one_spec(self):  # T-4943: one table, both readers
+        from unittest import mock
+        with mock.patch.dict(fmguard._WRAPPER_SPEC, {"zzrunner": ("runner", ())}):
+            self.assertTrue(fmguard._skips_to_runner("zzrunner"), "the installer scan reads the spec")
+        with mock.patch.dict(fmguard._WRAPPER_SPEC, {"zzstrip": ("strip", ())}):
+            self.assertEqual(fmguard._strip_wrappers(["zzstrip", "install.sh"])[0], ["install.sh"], "the strip reads it too")
+        self.assertFalse(fmguard._skips_to_runner("zzstrip"), "restored after the patch")
+
     def test_a_sudo_valued_flag_hides_the_command_word_so_it_is_no_test_run(self):
         # sudo -u USER takes a value: after the flag the command word is unknown, so the part is not a test run (the
         # pre-T-5383 answer; reading `pytest` past `-u` let `sudo -u pytest rm -rf /tmp/x` count as a test run).

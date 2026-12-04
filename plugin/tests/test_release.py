@@ -1100,6 +1100,21 @@ if not sys.argv[1:] and os.path.exists(os.path.join(here, "cut")):  # run.py's c
 '''
 
 
+class Scan(ForemanTestCase):
+    def test_Scan_an_empty_file_list_is_not_grepped_across_the_tree(self):  # T-4940: the grep's result was discarded
+        from unittest import mock
+        from sampo import release
+        seen = []
+
+        def spy(root, *args, **kwargs):
+            seen.append(args)
+            raise AssertionError("no git call expected for an empty file list: " + repr(args[:2]))
+        with mock.patch.object(c, "private_terms", return_value=["secretterm"]), \
+                mock.patch.object(release, "private_values", return_value=[]), mock.patch.object(c, "_git", side_effect=spy):
+            self.assertEqual(release._private_hits("/nonexistent", [], "HEAD", []), ([], []))
+        self.assertEqual(seen, [])
+
+
 class ShipRecordsCase(ForemanTestCase):
     """T-6097: fm ship in a temp repo with a stub suite that counts its runs (no real suite, no real push): the commits are
     a, b, c, d on a branch off main; the post-merge verify's records are written by hand."""

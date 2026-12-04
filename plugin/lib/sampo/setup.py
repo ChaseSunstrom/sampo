@@ -36,8 +36,9 @@ WHY = {"CLAUDE_CODE_STOP_HOOK_BLOCK_CAP": "drive mode: long queues aren't cut at
 WINDOW_KEY = "autoCompactWindow"  # T-6125: the lead's compaction window, a settings key (plugin agents set it too)
 LEAD_WINDOW = 120000  # T-6125: a task boundary past this checkpoints (PreCompact) and the compact resumes from sampo next
 BEGIN, END = "<!-- foreman:begin -->", "<!-- foreman:end -->"
+HOME_NAME = os.path.basename(c._default_home())  # T-5543: sampo once the home has moved, foreman before (core's rule)
 BLOCK = (f"{BEGIN}\n# Sampo\nSampo is installed. Operating rules: ~/.claude/rules/{c.RULES_OLD}. "
-         f"System map: ~/.claude/foreman/MASTER.md.\n{END}\n")
+         f"System map: ~/.claude/{HOME_NAME}/MASTER.md.\n{END}\n")
 STATUSLINE_KEEP = ("padding", "refreshInterval", "hideVimModeIndicator")
 
 
@@ -371,9 +372,14 @@ def cmd_install(args):
             os.unlink(P["rules_link"])
         os.makedirs(os.path.dirname(P["rules_link"]), exist_ok=True)
         os.symlink(P["rules_target"], P["rules_link"])
-    for _what, (lk, tg) in _new_links(P):
+    made = _new_links(P)
+    for _what, (lk, tg) in made:
         os.makedirs(os.path.dirname(lk), exist_ok=True)
         os.symlink(tg, lk)
+    # T-4964: the links install made go in the manifest with their targets, as record_links does for SessionStart's,
+    # so uninstall and _our_links can take them away later (a plain install left them unrecorded).
+    if made:
+        new_m["fm_links"] = {**(new_m.get("fm_links") or {}), **dict(pair for _what, pair in made)}
     new_m.setdefault("installed", c.now())
     c.write_atomic(P["manifest"], json.dumps(new_m, indent=2, sort_keys=True) + "\n")
     print("Wired Sampo into ~/.claude:\n  - " + "\n  - ".join(actions) +

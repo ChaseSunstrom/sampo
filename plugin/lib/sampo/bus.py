@@ -1377,7 +1377,7 @@ def cmd_lease(args):
 
 
 REMOTE_S = 60  # a remote's tiles are refreshed (detached, over the user's own ssh) when older than this
-REMOTE_FM = "$HOME/.claude/foreman/plugin/bin/fm"
+REMOTE_FM = "$HOME/.claude/sampo/plugin/bin/fm"  # T-6600 review: a fixed default, never this machine's home name (stored into remotes.json); pass FM_PATH for an older remote
 
 
 def rows(sessions=None):

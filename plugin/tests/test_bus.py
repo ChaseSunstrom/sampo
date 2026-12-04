@@ -2,9 +2,13 @@
 lease the functions they edit, and one conductor lists and steers them all."""
 import json
 import os
+import shutil
 import subprocess
+import sys
+import tempfile
 import time
 import types
+import unittest
 
 from test_hooks import HookCase, parse
 from test_keeper import KeeperRig, live_child
@@ -1615,3 +1619,29 @@ class WakeStrict(KeeperRig, HookCase):
             self.show_raw(screen)  # a shell, a bare prompt glyph, typed text, a dialog
             self.assertFalse(self.woke(), screen)
         self.assertEqual(self.keys(), [])
+
+
+class HomeName(unittest.TestCase):  # T-5543: the remote fm path and the CLAUDE.md pointer name the home this machine has
+    def names_under(self, *folders):
+        """The remote fm path and the CLAUDE.md pointer, read in a fresh interpreter whose home holds only these folders."""
+        home = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, home, True)
+        for f in folders:
+            os.makedirs(os.path.join(home, ".claude", f))
+        lib = os.path.dirname(os.path.dirname(os.path.abspath(bus.__file__)))  # plugin/lib
+        env = {k: v for k, v in os.environ.items() if k != "FOREMAN_HOME"}
+        env.update({"HOME": home, "PYTHONPATH": lib})
+        code = "import json; from sampo import bus, setup; print(json.dumps([bus.REMOTE_FM, setup.BLOCK]))"
+        out = subprocess.run([sys.executable, "-c", code], env=env, cwd=home, capture_output=True, text=True,
+                             check=True).stdout
+        return json.loads(out)
+
+    def test_a_moved_home_is_named_sampo(self):
+        fm, block = self.names_under("sampo")
+        self.assertEqual(fm, "$HOME/.claude/sampo/plugin/bin/fm")
+        self.assertIn("~/.claude/sampo/MASTER.md", block)
+
+    def test_an_unmoved_home_does_not_change_the_remote_default(self):  # T-6600 review: a remote's stored fm never follows this machine's home name
+        fm, block = self.names_under("foreman")
+        self.assertEqual(fm, "$HOME/.claude/sampo/plugin/bin/fm")
+        self.assertIn("~/.claude/foreman/MASTER.md", block)

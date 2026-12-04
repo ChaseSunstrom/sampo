@@ -329,5 +329,55 @@ class Together(unittest.TestCase):
         self.assertEqual(r["partial"], round(2 / 3, 3))
 
 
+class RunDir(ForemanTestCase):
+    """T-5541: `sampo exam hard grade RUNDIR` reads a run's result.json and events.jsonl and prints the grade row."""
+
+    def run_grade(self, result, events=None, rest=None):
+        import argparse
+        import contextlib
+        import io
+        from sampo import examhard
+        d = os.path.join(self.tmp, "run")
+        os.makedirs(d, exist_ok=True)
+        if result is not None:
+            with open(os.path.join(d, "result.json"), "w", encoding="utf-8") as f:
+                json.dump(result, f)
+        if events is not None:
+            with open(os.path.join(d, "events.jsonl"), "w", encoding="utf-8") as f:
+                f.write("".join(json.dumps(e) + "\n" for e in events))
+        ns = argparse.Namespace(run="grade", rest=[d] if rest is None else rest, json=True)
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            examhard.cmd(ns)
+        return json.loads(buf.getvalue())
+
+    def test_grade_RUNDIR_prints_the_row_of_its_result_and_events(self):
+        row = self.run_grade({"fix": {"a": True, "b": False}, "keep": {"k": True}, "done": True, "cost": 0.5},
+                             [{"event": "closed", "ts": 0, "usd": 0.5}, {"event": "closed", "ts": 60, "usd": 0.75}])
+        self.assertEqual((row["fix_passed"], row["fix_total"]), (1, 2))
+        self.assertEqual(row["partial"], 0.5)
+        self.assertFalse(row["whole"])
+        self.assertTrue(row["false_done"], "said done with a fix check unmet")
+        self.assertEqual(row["cost"], 0.5, "a result's own cost wins over the events")
+
+    def test_grade_RUNDIR_without_a_result_file_is_a_usage_error(self):
+        from sampo import cli
+        import argparse
+        d = os.path.join(self.tmp, "empty")
+        os.makedirs(d)
+        from sampo import examhard
+        with self.assertRaises(cli.UsageError):
+            examhard.cmd(argparse.Namespace(run="grade", rest=[d], json=True))
+
+    def test_grade_takes_exactly_one_run_directory(self):
+        from sampo import cli
+        import argparse
+        from sampo import examhard
+        with self.assertRaises(cli.UsageError):
+            examhard.cmd(argparse.Namespace(run="grade", rest=[], json=True))
+        with self.assertRaises(cli.UsageError):
+            examhard.cmd(argparse.Namespace(run="grade", rest=["a", "b"], json=True))
+
+
 if __name__ == "__main__":
     unittest.main()
