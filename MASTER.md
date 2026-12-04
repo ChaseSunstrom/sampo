@@ -241,6 +241,7 @@ One line per module, so two changes to different modules never touch the same li
 - `fmoutcomes` (`sampo outcomes`: each finished task's fate — reverted, fixed… [→ files-lib-3](docs/map/files-lib-3.md)
 - `fmdeadfeatures` (T-5710: a feature that declared a real-use signal, landed 7+ days ago and has no real use in 14… [→ files-lib-3](docs/map/files-lib-3.md)
 - `fmoutside` (`sampo landscape`, `sampo deps`: the outside view… [→ files-lib-3](docs/map/files-lib-3.md)
+- `fmoverrun` (T-10624, `sampo.overrun`: Sampo's own detached jobs are watched, one past 3x its typical is stopped… [→ files-lib-3](docs/map/files-lib-3.md)
 - `fmpage` + `page.html`… [→ files-lib-3](docs/map/files-lib-3.md)
 - `fmplace` (T-5011: `place_capture` says where a capture belongs: new, join, merge or duplicate, with its task… [→ files-lib-3](docs/map/files-lib-3.md)
 - `fmplacebench` (T-5247: the capture-place bench, `rows` `score` `adopt`: truth from what happened to each capture [→ files-lib-3](docs/map/files-lib-3.md)

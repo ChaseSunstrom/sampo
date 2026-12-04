@@ -141,26 +141,31 @@ def _result(job, err):
 
 
 @contextlib.contextmanager
-def registered(p, label, job):
+def registered(p, label, job, log_done=True):
     """Hand-register the running verb as a 'manual' job (the record sampo jobs add writes: nothing here restarts it).
-    A registry that can't be written never stops the verb; the row is ended with its result on any exit."""
+    A registry that can't be written never stops the verb; the row is ended with its result on any exit. log_done False
+    (a --dry run, which changes nothing, the ledger included) leaves the job_done row out."""
     from sampo import jobprog, jobsreg
     e = None
     with contextlib.suppress(Exception):
         log = jobprog.log_path(os.getpid())
         if log and not jobsreg.log_ok(p, log):  # a stdout the registry may not name (a credential): registered without it
             log = None
-        e = jobsreg.add(p, f"sampo {label}", REGISTERED_WHY[label], pid=os.getpid(), log=log)
-    err = None
+        e = jobsreg.add(p, f"sampo {label}", REGISTERED_WHY[label], pid=os.getpid(), log=log, ticks=c.proc_ticks(os.getpid()))
+    err, began = None, time.time()
     try:
         yield job
     except BaseException as x:
         err = x
         raise
     finally:
-        if e:
-            with contextlib.suppress(Exception):
-                jobsreg.end(p, e["id"], _result(job, err))
+        with contextlib.suppress(Exception):
+            res = _result(job, err)
+            with contextlib.suppress(Exception):  # T-10624: what a run took, for overrun.typicals
+                if log_done:
+                    c.log_event(p, "job_done", data={"kind": label, "s": round(time.time() - began), "ok": res == "exit 0"})
+            if e:
+                jobsreg.end(p, e["id"], res)
 
 
 @contextlib.contextmanager
@@ -178,9 +183,14 @@ def journal(p, kind, argv, cwd=None):
         _OWN.append(path)
     except OSError:
         path = None
+    began, clean = time.time(), False
     try:
         yield
+        clean = True
     finally:
+        if kind == "ship" and clean:  # T-10624: what a ship took, for overrun.typicals (an error leaves no row)
+            with contextlib.suppress(Exception):
+                c.log_event(p, "job_done", data={"kind": kind, "s": round(time.time() - began), "ok": True})
         if path in _OWN:  # a record forget() dropped before an exec is gone already
             _OWN.remove(path)
             with contextlib.suppress(OSError):
@@ -245,7 +255,7 @@ def around(args, argv):
         if kind:
             stack.enter_context(journal(p, kind, argv))
         if label:
-            stack.enter_context(registered(p, label, job))
+            stack.enter_context(registered(p, label, job, log_done=not getattr(args, "dry", False)))
             fn = getattr(args, "fn", None)
             if callable(fn):  # the rc the verb returns is its exit code: set here, not in cli.main
                 def run(a, _fn=fn):

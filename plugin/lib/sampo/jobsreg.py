@@ -115,7 +115,7 @@ def _prune(p, now):
                 os.remove(f)
 
 
-def add(p, name, why, pid=None, log=None):
+def add(p, name, why, pid=None, log=None, ticks=None):
     """Register a hand-started job; its entry. A name and a why are required (the why is the point: the Board's row
     says what the job is for). pid: the job's process, when it has one (without it, the job runs until `end`)."""
     name, why = _clean(name or "", _NAME_W), _clean(why or "", _WHY_W)
@@ -137,6 +137,8 @@ def add(p, name, why, pid=None, log=None):
         e = {"kind": KIND, "id": jid, "name": name, "why": why, "argv": [], "cwd": os.getcwd(), "pid": pid,
              "log": os.path.abspath(str(log)) if log else None, "boot": recover.boot(), "project": p.slug,
              "start": now, "end": None, "result": None}
+        if isinstance(ticks, int) and not isinstance(ticks, bool) and ticks > 0:  # T-10624: pid AND start time
+            e["ticks"] = ticks
         c.write_atomic(_path(p, jid), json.dumps(e))
     return e
 

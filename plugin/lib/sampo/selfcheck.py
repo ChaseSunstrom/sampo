@@ -275,6 +275,18 @@ CHECKS += (slow_jobs, repeats)
 LIVE = (wait_turns, stuck_agent_calls)  # cheap reads, run past the cache: a wait shows on the next turn, not 5 minutes on
 
 
+def overrun_line(p, briefs, now):
+    """T-10624: the overrun watch (overrun.tick) runs here, on the hook path, and tells the newest stop it made (a job
+    stopped past 3x its typical, a verify queue a day without a green) with the task that files why. Quiet and cheap
+    while no watched job is past 10 min: the journal's few files and one stat."""
+    from sampo import overrun
+    got = overrun.line(p, now)
+    return Hit(got[0], tell=True, level=got[1]) if got else None
+
+
+LIVE += (overrun_line,)  # its own line: another lane's live check joins the tuple above without a conflict
+
+
 WAIT_MIN, RATE_H = 5, 2  # T-3478: lanes waiting before the rate is worth a line; the window it is measured over
 
 

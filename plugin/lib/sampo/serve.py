@@ -3690,6 +3690,11 @@ def _cmd_run(args):
         _publish_run(p, _run_cap(p, args.max), finished, 0)  # T-9715: the state a raise of --max reads
         if c.panicked():  # T-0436: before the first session and between every two
             fail(c.PAUSED, code=STOPPED_EXIT)
+        try:  # T-10624: a detached job (verify runner, land, check) past 3x its typical is stopped between two tasks
+            from sampo import overrun
+            overrun.tick(p)
+        except Exception:  # noqa: BLE001 — a watch that fails never stops the run
+            pass
         from sampo import contract  # T-1158
         if contract.over(p):
             print(f"fm run: contract ended ({c.read_meta(p)['contract']['ended']} bound); no more tasks started\n"
