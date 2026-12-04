@@ -128,6 +128,23 @@ class FastMerge(FastBase):
         self.assertTrue(got["refused"][a] and got["refused"][b])
         self.assertIn("together", got["refused"][a])
 
+    def test_a_merged_run_that_times_out_blames_no_lane_and_probes_none(self):
+        """2026-12-04: the merged tree's run timed out at load and every lane went to an alone probe of the whole list
+        (433 modules each). A run that proves nothing names no lane: nothing merges, nothing is probed."""
+        self.grant()
+        a = self.lane(1, "test_a.py", TEST.format("A", "True"))
+        b = self.lane(2, "test_b.py", TEST.format("B", "True"))
+        before = self.head()
+
+        def run(wt, template, tests):  # trunk's tree has neither lane's file: green; the merged tree times out
+            return (124, "timed out after 1200s") if os.path.exists(os.path.join(wt, "test_b.py")) else (0, "")
+        with mock.patch.object(fastmerge, "_run", run), \
+                mock.patch.object(fastmerge, "_blame", side_effect=AssertionError("no lane is probed")):
+            with self.assertRaises(c.PolicyError) as cm:
+                self.now(a, b)
+        self.assertIn("timed out", str(cm.exception))
+        self.assertEqual(self.head(), before, "nothing merged")
+
     def test_a_run_with_no_verdict_on_trunk_too_blames_no_lane_and_says_how_it_ended(self):
         """2026-12-04: the touched tests ended red with no class named on trunk's tip as well, and each of 58 lanes was
         refused for it in turn. Now nothing lands, no lane is probed or blamed, and the refusal quotes the run's end."""
@@ -204,6 +221,122 @@ class FastMerge(FastBase):
         self.assertTrue(fixes, [b.title for b in c.load_briefs(self.p)])
         self.assertEqual(fixes[0].meta.get("priority"), "urgent")
         self.assertIn("fast merge", fixes[0].title.lower())
+
+
+class Interaction(FastBase):
+    """T-10700: 20 accepted lanes touching no core module made one cli.affected call over the merge's whole file union (368
+    of 810 modules, 42+ minutes, 2026-12-04). Each lane was green at its accept with its own tests, so the merge judges what
+    lanes can break together: the tests two lanes reach, the tests of a file two lanes change, each lane's changed tests, a
+    lane's tests that files trunk moved under it reach, and the repo-shape modules. An affected failure falls back wide."""
+
+    # the toy selector: a file reaches its map links, and a test file reaches itself (cli.affected's `own`)
+    REACH = {"a.txt": ["t_only_a.py", "t_big.py"], "b.txt": ["t_only_b.py", "t_big.py"], "c.txt": ["t_only_c.py"],
+             "s1.txt": ["t_shared.py", "t_one.py"], "s2.txt": ["t_shared.py", "t_two.py"], "drift.txt": ["t_drift.py"],
+             "d.txt": ["t_drift.py", "t_not_drifted.py"], "same.txt": ["t_same.py"]}
+
+    def setUp(self):
+        super().setUp()
+        self.grant()
+        self.asked = []  # every `only` the selector was asked about
+
+        def affected(q, since=None, only=None, **kw):
+            self.asked.append(sorted(only))
+            if self.broken and any(f in self.broken for f in only) and len(only) <= len(self.broken):
+                raise RuntimeError("the run cache is unreadable")
+            ts = {t for f in only for t in self.REACH.get(f, [])} | {f for f in only if f.startswith("test_")}
+            return "cmd", sorted(ts), set(only)
+        self.broken = ()
+        self.ran = []
+
+        def run(wt, template, tests):
+            self.ran.append(sorted(tests))
+            return 0, ""
+        self.enter(mock.patch.object(cli, "affected", affected))
+        self.enter(mock.patch.object(fastmerge, "_run", run))
+        self.shape = [f"plugin/tests/{m}.py" for m in c.repo_shape_modules()]
+
+    def enter(self, patcher):
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def judged(self):
+        return self.ran[0]
+
+    def test_disjoint_lanes_judge_their_own_tests_and_the_shape_modules_not_the_wide_union(self):
+        a = self.lane(1, "a.txt", "1\n")
+        b = self.lane(2, "b.txt", "2\n")
+        d = self.lane(3, "test_c.py", TEST.format("C", "True"))
+        got = self.now(a, b, d)
+        self.assertEqual(sorted(got["merged"]), sorted([a, b, d]), got)
+        ran = self.judged()
+        self.assertIn("test_c.py", ran, "a lane's own changed test always runs")
+        self.assertTrue(set(self.shape) <= set(ran), "the repo-shape modules run")
+        # t_big.py is what the wide call gives for a.txt and b.txt together; two lanes reach it, so it stays: the one test
+        # reached by two lanes; but t_only_a.py and t_only_b.py are each lane's alone: green at its accept, left to the verify
+        self.assertIn("t_big.py", ran, "a test two lanes reach stays")
+        self.assertNotIn("t_only_a.py", ran)
+        self.assertNotIn("t_only_b.py", ran)
+
+    def test_a_test_only_one_lane_reaches_is_left_to_its_accept_and_the_verify_behind(self):
+        a = self.lane(1, "c.txt", "1\n")
+        b = self.lane(2, "test_b.py", TEST.format("B", "True"))
+        self.now(a, b)
+        ran = self.judged()
+        self.assertNotIn("t_only_c.py", ran)
+        self.assertIn("test_b.py", ran)
+
+    def test_two_lanes_reaching_one_test_keep_it(self):
+        a = self.lane(1, "s1.txt", "1\n")
+        b = self.lane(2, "s2.txt", "2\n")
+        self.now(a, b)
+        ran = self.judged()
+        self.assertIn("t_shared.py", ran)
+        self.assertNotIn("t_one.py", ran)
+        self.assertNotIn("t_two.py", ran)
+
+    def test_a_file_two_lanes_change_keeps_the_tests_it_reaches(self):
+        a = self.lane(1, "a.txt", "1\n")
+        b = self.lane(2, "b.txt", "2\n")
+        # two lanes cannot commit one file apart without a conflict (the merge would leave one out), so the shared file is
+        # said by the seam that lists a lane's files
+        files = {self.git("rev-parse", "foreman/lane1"): ["a.txt", "same.txt"],
+                 self.git("rev-parse", "foreman/lane2"): ["b.txt", "same.txt"]}
+        with mock.patch.object(fastmerge, "_lane_files", lambda git, main, base, tip: files[tip]):
+            self.now(a, b)
+        self.assertIn("t_same.py", self.judged(), "same.txt is changed by both lanes")
+
+    def test_a_lane_whose_tests_files_trunk_changed_since_its_base_reach_keeps_them(self):
+        a = self.lane(1, "d.txt", "1\n")  # reaches t_drift.py and t_not_drifted.py
+        b = self.lane(2, "c.txt", "2\n")
+        with open(os.path.join(self.repo, "drift.txt"), "w") as f:  # trunk moves under both lanes; drift.txt reaches t_drift.py
+            f.write("moved\n")
+        self.git("add", "drift.txt")
+        self.git("commit", "-qm", "trunk moves")
+        got = self.now(a, b)
+        self.assertEqual(sorted(got["merged"]), sorted([a, b]), got)
+        ran = self.judged()
+        self.assertIn("t_drift.py", ran, "trunk's change reaches a test the lane also reaches: its accept never saw them together")
+        self.assertNotIn("t_not_drifted.py", ran)
+        self.assertNotIn("t_only_c.py", ran)
+
+    def test_an_affected_failure_for_a_lane_falls_back_to_the_wide_union(self):
+        a = self.lane(1, "a.txt", "1\n")
+        b = self.lane(2, "c.txt", "2\n")
+        self.broken = ("c.txt",)  # only the single-lane call for c.txt fails; the wide call (both files) answers
+        self.now(a, b)
+        ran = self.judged()
+        self.assertTrue({"t_only_a.py", "t_only_c.py", "t_big.py"} <= set(ran), ran)
+
+    def test_the_sizes_narrowed_and_wide_are_in_the_ledger_event_and_the_result(self):
+        a = self.lane(1, "a.txt", "1\n")
+        b = self.lane(2, "test_b.py", TEST.format("B", "True"))
+        got = self.now(a, b)
+        data =(c.ledger_events(self.p, ["fast_merge"])[0].get("data") or {})
+        j = data.get("judged") or {}
+        self.assertEqual(j.get("lanes"), 2, data)
+        self.assertGreater(j["wide"], j["narrow"], j)
+        self.assertEqual(j["narrow"], len(self.judged()) - len(self.shape), "the count is the lane-derived tests, shape apart")
+        self.assertIn("narrowed", fastmerge.render(got))
 
 
 class Speed(FastBase):

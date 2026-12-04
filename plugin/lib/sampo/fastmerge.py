@@ -6,12 +6,15 @@ wall, prefix bisection, a gate per lane) was paid to find nothing. This lands th
 Kept: the force-merge grant (the user's standing core yes), the pause, each lane's holds (land_holds without the hook
 timing: review, private terms, guard replay, self-change rows), merge conflicts, a compile smoke after each merge.
 Left out: the hook bench, the extras wall, the criteria stage, prefix bisection.
-Judged: only the test classes the merge touches (cli.affected), run on trunk's tip and on the merged tree at once. A class red
+Judged: only the test classes lanes can break together (T-10700: _interaction: what two lanes reach, a file two lanes change,
+each lane's own tests, a lane's tests trunk's drift reaches, the repo-shape modules; the wide union only when a lane's reach is
+unknown), run on trunk's tip and on the merged tree at once. A class red
 on both sides is forgiven (trunk's, not the merge's). A class the merge newly turns red is refused: a parallel probe of each
 lane alone on trunk's tip names the lane that turns it red; the others land. Red with no lane to name, or a red no line
 names, or a timeout: nothing lands on a guess (fail closed).
 Written: a `fast_merge` ledger event with the reason, before the fast-forward. The post-merge verify runs behind, as for any
 merge; a red it finds files an urgent trunk-red fix (capture_red), so the bypass is never a silent one."""
+import collections
 import concurrent.futures
 import contextlib
 import os
@@ -272,16 +275,18 @@ def _land(p, main, ids, why, template, t0, git):
             refused[b.id] = str(hold)
         else:
             live.append((b, tip))
-    final, forgiven, tip = [], set(), base
+    final, forgiven, tip, sizes = [], set(), base, {}
     if live:
-        final, forgiven, tip = _judged(p, main, base, live, template, refused)
+        final, forgiven, tip = _judged(p, main, base, live, template, refused, sizes)
     secs = round(time.monotonic() - t0, 1)
     merged = [b.id for b, _, _ in final]
     data = {"why": c.fit(c.redact(why), 300), "merged": merged, "refused": {i: c.fit(w, 200) for i, w in refused.items()},
             "forgiven": sorted(forgiven)[:20], "base": base, "tip": tip if merged else base, "secs": secs}
+    if sizes:  # T-10700: how far the merge's tests were narrowed, so the next merge's ledger line measures the speedup
+        data["judged"] = sizes
     c.log_event(p, "fast_merge", data=data)  # before the fast-forward: a bypass always leaves its record
     if not merged:
-        return {"merged": [], "refused": refused, "forgiven": sorted(forgiven)}
+        return {"merged": [], "refused": refused, "forgiven": sorted(forgiven), "judged": sizes}
     for b, _, _ in final:
         def done(x, b=b):
             for k in ("base", "base_tree", "paused_tree"):
@@ -308,12 +313,79 @@ def _land(p, main, ids, why, template, t0, git):
             c.log_event(p, "postmerge_capture_failed", task=b.id, data={"error": c.fit(str(e), 200), "at": "fast_merge"})
     with contextlib.suppress(Exception):
         lanes.pm_spawn(p, main)
-    return {"merged": merged, "refused": refused, "forgiven": sorted(forgiven), "note": note}
+    return {"merged": merged, "refused": refused, "forgiven": sorted(forgiven), "note": note, "judged": sizes}
 
 
-def _judged(p, main, base, live, template, refused):
-    """(kept [(brief, tip, sha)], forgiven classes, tip) after the verify rounds; `refused` gets every lane left out."""
-    from sampo import cli, train
+def _files_between(git, main, *args):
+    """The files `git diff --name-only ARGS` lists (both sides of a rename), or None when git cannot say."""
+    r = git(main, "diff", "--name-only", "--no-renames", "-z", *args)
+    return None if r.returncode else [f for f in r.stdout.split("\0") if f]
+
+
+def _lane_files(git, main, base, tip):
+    """The files the lane's own commits change since it left trunk (merge-base of `base` and `tip` to `tip`), or None."""
+    return _files_between(git, main, f"{base}...{tip}")
+
+
+def _trunk_moved(git, main, base, tip):
+    """The files trunk changed between the lane's merge-base with trunk and `base`, or None: what moved under the lane
+    since its accept judged its tests at its own tip."""
+    mb = git(main, "merge-base", base, tip)
+    return None if mb.returncode or not mb.stdout.strip() else _files_between(git, main, mb.stdout.strip(), base)
+
+
+def _interaction(p, main, wt, base, kept, template, files):
+    """T-10700: (tests, stats) the merge of `kept` [(brief, tip, sha)] judges, narrowed to what lanes can break together.
+    Each lane was accepted with its own affected tests green at its tip, so the merge needs: the tests two or more lanes
+    reach (cli.affected per lane), the tests of a file two lanes change, each lane's changed test files, and a lane's tests
+    that the files trunk changed under it since its base reach too. `files` is the merge's whole changed-file union: the
+    wide union cli.affected gives it is the fallback, whenever git or the selector cannot answer for a lane (fail wide, never
+    narrow on a guess), and the number the stats report against. The post-merge verify runs the wide set behind."""
+    from sampo import cli
+    git = _g()
+    q = c.Project(p.slug, wt, p.dir, p.lane)
+
+    def reach(fs):
+        _cmd, ts, _ = cli.affected(q, since=base, only=sorted(fs))
+        return set(_for_template(p, template, list(ts or [])))
+    wide = reach(files)
+    stats = {"lanes": len(kept), "wide": len(wide), "narrow": len(wide), "shared": 0, "moved": 0, "fallback": ""}
+    try:
+        lane = {}  # lane id -> (its files, the tests those reach)
+        for b, tip, _sha in kept:
+            fs = _lane_files(git, main, base, tip)
+            if fs is None:
+                raise ValueError(f"git could not list {b.id}'s files")
+            lane[b.id] = (set(fs), reach(fs) if fs else set())
+        twice = {t for t, n in collections.Counter(t for _, ts in lane.values() for t in ts).items() if n > 1}
+        both = {f for f, n in collections.Counter(f for fs, _ in lane.values() for f in fs).items() if n > 1}
+        keep = twice | (reach(both) if both else set())
+        stats["shared"] = len(keep)
+        drift, moved = {}, set()  # trunk's moved files (by the lane's merge-base) -> the tests they reach
+        for b, tip, _sha in kept:
+            fs, ts = lane[b.id]
+            keep |= {t for t in ts if t in fs}  # a lane's changed test: in no accept record of trunk
+            mv = _trunk_moved(git, main, base, tip)
+            if mv is None:
+                raise ValueError(f"git could not list the files trunk moved under {b.id}")
+            if mv and ts:
+                key = frozenset(mv)
+                if key not in drift:
+                    drift[key] = reach(mv)
+                moved |= ts & drift[key]
+        stats["moved"] = len(moved - keep)  # the ones only trunk's drift added
+        keep |= moved
+    except Exception as e:  # noqa: BLE001: no verdict on a lane's reach: judge the wide union, as before this narrowing
+        stats["fallback"] = c.fit(c.plain(str(e)), 120)
+        return sorted(wide), stats
+    stats["narrow"] = len(keep)
+    return sorted(keep), stats
+
+
+def _judged(p, main, base, live, template, refused, stats=None):
+    """(kept [(brief, tip, sha)], forgiven classes, tip) after the verify rounds; `refused` gets every lane left out.
+    `stats` (a dict) gets the sizes of the narrowed and the wide test sets of the last round (T-10700)."""
+    from sampo import train
     git = _g()
     items, forgiven, trunk = list(live), set(), None
     with _tree(main, base) as twt:
@@ -325,8 +397,9 @@ def _judged(p, main, base, live, template, refused):
                 files = train._train_files(main, wt, base)
                 if files is None:
                     raise c.PolicyError("git could not list the files the merge changes: nothing was merged")
-                _cmd, tests, _ = cli.affected(c.Project(p.slug, wt, p.dir, p.lane), since=base, only=files)
-                tests = _for_template(p, template, list(tests or []))
+                tests, sizes = _interaction(p, main, wt, base, kept, template, files)  # T-10700: not the wide union
+                if stats is not None:
+                    stats.update(sizes)
                 # T-10628: the train judges the repo-shape modules whole, and --affected follows imports, so it never picks
                 # the tests that read source as text (T-10590's ClosureReuse): they run here too, on both sides
                 tests += [t for t in (f"plugin/tests/{m}.py" for m in c.repo_shape_modules()) if t not in tests]
@@ -341,6 +414,12 @@ def _judged(p, main, base, live, template, refused):
                     raise c.PolicyError(f"the touched tests give no verdict on trunk's tip either ({trunk[0]}, {trunk[2]}); "
                                         f"the merged tree: {merged_j[0]}, {merged_j[2]}: nothing was merged and no lane is "
                                         "blamed for it")
+                if merged_j[0] == "timeout":  # 2026-12-04: a timed-out run sent every lane to an alone probe of the whole
+                    # list (433 modules each, 20 lanes): a run that proves nothing names no lane; the batch waits for a
+                    # lower load or is split
+                    raise c.PolicyError(f"the merged tree's run timed out ({merged_j[2]}) at load {c.load_factor():.1f}x: "
+                                        "nothing was merged and no lane is blamed; run a smaller batch or wait for a "
+                                        "lower load")
                 new, forg = verdict(merged_j, trunk)
                 if not new:
                     return kept, forgiven | forg, _head(git, wt)
@@ -391,6 +470,11 @@ def render(res):
         lines.append("Red on trunk too, so forgiven: " + c.joinmore(res["forgiven"], 8))
     if res.get("note"):
         lines.append(res["note"])
+    j = res.get("judged") or {}
+    if j:  # T-10700
+        lines.append(f"Judged {j['narrow']} of {j['wide']} touched test modules (narrowed to what {j['lanes']} lanes share, "
+                     f"each lane's own tests and trunk's drift" + (f"; {j['fallback']}: the wide set ran" if j.get("fallback") else "")
+                     + "); the verify behind runs the wide set.")
     if res["merged"]:
         lines.append("The verify runs behind; a red it finds files an urgent fix. sampo lane land --merged closes these tasks.")
     return "\n".join(lines)
