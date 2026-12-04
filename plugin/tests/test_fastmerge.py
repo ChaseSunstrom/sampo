@@ -128,6 +128,50 @@ class FastMerge(FastBase):
         self.assertTrue(got["refused"][a] and got["refused"][b])
         self.assertIn("together", got["refused"][a])
 
+    def test_a_run_with_no_verdict_on_trunk_too_blames_no_lane_and_says_how_it_ended(self):
+        """2026-12-04: the touched tests ended red with no class named on trunk's tip as well, and each of 58 lanes was
+        refused for it in turn. Now nothing lands, no lane is probed or blamed, and the refusal quotes the run's end."""
+        self.trunk_red()  # test_old.py is on trunk, so trunk's tip runs the command too
+        self.grant()
+        self.fm("check", "affected", "echo 'the runner broke before any test' >&2; test -n '{tests}'; exit 3")
+        a = self.lane(1, "test_old.py", OLD + "# touched\n")
+        b = self.lane(2, "test_b.py", TEST.format("B", "True"))
+        before = self.head()
+        with mock.patch.object(fastmerge, "_blame", side_effect=AssertionError("no lane is probed")):
+            with self.assertRaises(c.PolicyError) as cm:
+                self.now(a, b)
+        self.assertIn("no verdict on trunk's tip either", str(cm.exception))
+        self.assertIn("the runner broke before any test", str(cm.exception))
+        self.assertIn("exit 3", str(cm.exception))
+        self.assertEqual(self.head(), before, "nothing merged")
+
+    def test_an_unnamed_red_only_the_merge_shows_names_its_lane_with_how_the_run_ended(self):
+        self.grant()
+        a = self.lane(1, "test_a.py", TEST.format("A", "True"))
+        b = self.lane(2, "test_boom.py", TEST.format("Boom", "True"))
+        self.fm("check", "affected", "test -e test_boom.py && echo 'runner: test_boom.py stops every run' && exit 3; "
+                "python3 -m unittest {tests}")
+        got = self.now(a, b)
+        self.assertEqual(got["merged"], [a], got)
+        self.assertIn("test_boom.py stops every run", got["refused"][b], "the refusal says how the run ended")
+
+    def test_the_repo_shape_modules_run_too_so_a_text_sweep_catches_a_lane_no_import_reaches(self):
+        """T-10628: --affected follows imports, so a test that reads the tree as text is never picked for a lane that
+        adds a plain file; the quick land runs the repo-shape modules on both sides as the train judges them."""
+        self.grant()
+        os.makedirs(os.path.join(self.repo, "plugin", "tests"), exist_ok=True)
+        with open(os.path.join(self.repo, "plugin", "tests", "test_docs.py"), "w") as f:
+            f.write("import os, unittest\nclass Sweep(unittest.TestCase):\n"
+                    "    def test_it(self):\n        self.assertFalse(os.path.exists('STRAY.txt'))\n")
+        self.git("add", "plugin")
+        self.git("commit", "-qm", "a repo-shape sweep that reads the tree")
+        a = self.lane(1, "test_a.py", TEST.format("A", "True"))
+        b = self.lane(2, "STRAY.txt", "x\n")
+        got = self.now(a, b)
+        self.assertEqual(got["merged"], [a], got)
+        self.assertIn(b, got["refused"])
+        self.assertFalse(os.path.exists(os.path.join(self.repo, "STRAY.txt")))
+
     def test_a_red_found_behind_the_merge_files_an_urgent_fix(self):
         self.grant()
         suite = "grep -qx a bad.txt 2>/dev/null && echo 'FAIL: t (m.B.t)' && exit 1; exit 0"

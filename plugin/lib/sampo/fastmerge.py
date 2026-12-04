@@ -92,24 +92,36 @@ def _run(wt, template, tests):
     return c.run_command(wt, full, c.load_scaled(1200), run_id=c.new_run_id(cmd), origin="probe", priority=True)
 
 
+def _tail(out, n=2, width=300):
+    """The last `n` non-empty lines of a run's output, on one line: what an unnamed or timed-out red says of itself
+    (2026-12-04: 58 lanes were refused as '(a red no line names)' with nothing to say why)."""
+    lines = [x.strip() for x in (out or "").splitlines() if x.strip()]
+    return c.fit(c.plain(" | ".join(lines[-n:])), width) if lines else "(no output)"
+
+
 def _judge(got):
-    """(kind, classes): 'green' (exit 0, or 5 for no tests), 'timeout' (124: it proves nothing), 'red' with the classes the
-    output names, or 'unnamed' for a red no line names."""
+    """(kind, classes, said): 'green' (exit 0, or 5 for no tests), 'timeout' (124: it proves nothing), 'red' with the
+    classes the output names, or 'unnamed' for a red no line names; `said` is the end of an unnamed or timed-out run's
+    output with its exit code, so a refusal can say why."""
     from sampo import train
     code, out = got
     if code in (0, 5):
-        return "green", set()
+        return "green", set(), ""
     if code == 124:
-        return "timeout", set()
+        return "timeout", set(), _tail(out)
     names = set(train._failed(out))
-    return ("red", names) if names else ("unnamed", set())
+    return ("red", names, "") if names else ("unnamed", set(), f"exit {code}: {_tail(out)}")
+
+
+def _no_verdict(j):
+    return j[0] in ("unnamed", "timeout")
 
 
 def verdict(merged, trunk):
     """(new, forgiven) from the merged tree's judged run and trunk's. A class red on both sides is trunk's: forgiven. A class
     only the merge turns red is new. An unnamed or timed-out merged run is one new red (nothing lands on it); trunk's run
     that is unnamed or timed out forgives nothing."""
-    mk, mc = merged
+    mk, mc = merged[0], merged[1]
     if mk == "green":
         return set(), set()
     if mk == "timeout":
@@ -123,26 +135,30 @@ def verdict(merged, trunk):
 
 def _alone(p, main, base, b, tip, template, tests, trunk, new):
     """The classes lane `b` turns red alone on trunk's tip among those `new` names (a marker for an unnamed or timed-out red),
-    from the tests of the modules `new` names (all of `tests` for a marker). Empty: green alone, or it did not merge."""
+    from the tests of the modules `new` names (all of `tests` for a marker), with what an unnamed or timed-out run said.
+    Empty: green alone, or it did not merge."""
     from sampo import train
-    mods = {k.split(".")[0] for k in new if k not in (UNNAMED, TIMED_OUT)}
+    mods = {train._mod(k) for k in new if k not in (UNNAMED, TIMED_OUT)}  # pkg.test_x.Cls names test_x, as mod.Cls does
     own = [t for t in tests if train._stem(t) in mods] if mods and not (new & {UNNAMED, TIMED_OUT}) else list(tests)
     with _built(p, main, base, [(b, tip)]) as (wt, kept, _left):
         if not kept:
-            return set()
-        mine = verdict(_judge(_run(wt, template, own)), trunk)[0]
-        return mine & new if mine - {UNNAMED, TIMED_OUT} else mine
+            return set(), ""
+        j = _judge(_run(wt, template, own))
+        mine = verdict(j, trunk)[0]
+        return (mine & new if mine - {UNNAMED, TIMED_OUT} else mine), j[2]
 
 
 def _blame(p, main, base, kept, template, tests, trunk, new):
-    """{id: why} for the lanes whose own merge, alone on trunk's tip, turns a class of `new` red; the probes run at once."""
+    """{id: why} for the lanes whose own merge, alone on trunk's tip, turns a class of `new` red; the probes run at once.
+    An unnamed or timed-out red says how its run ended."""
     def one(item):
         b, tip, _ = item
         return b.id, _alone(p, main, base, b, tip, template, tests, trunk, new)
     with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, min(PROBES, len(kept)))) as ex:
         rows = list(ex.map(one, kept))
     return {i: ("its merge newly turns " + c.joinmore(sorted(cls), 6) + " red, which trunk's tip does not fail "
-                "(the lane alone on trunk's tip, in a parallel probe)") for i, cls in rows if cls}
+                "(the lane alone on trunk's tip, in a parallel probe)" + (f"; its run ended {said}" if said else ""))
+            for i, (cls, said) in rows if cls}
 
 
 def _grant(p, briefs):
@@ -292,6 +308,9 @@ def _judged(p, main, base, live, template, refused):
                     raise c.PolicyError("git could not list the files the merge changes: nothing was merged")
                 _cmd, tests, _ = cli.affected(c.Project(p.slug, wt, p.dir, p.lane), since=base, only=files)
                 tests = list(tests or [])
+                # T-10628: the train judges the repo-shape modules whole, and --affected follows imports, so it never picks
+                # the tests that read source as text (T-10590's ClosureReuse): they run here too, on both sides
+                tests += [t for t in (f"plugin/tests/{m}.py" for m in c.repo_shape_modules()) if t not in tests]
                 if trunk is None:  # trunk's tip runs the same tests once, at the same time as the merged tree's first run
                     with concurrent.futures.ThreadPoolExecutor(max_workers=2) as ex:
                         fm_ = ex.submit(_run, wt, template, tests)
@@ -299,11 +318,16 @@ def _judged(p, main, base, live, template, refused):
                         merged_j, trunk = _judge(fm_.result()), _judge(ft_.result())
                 else:
                     merged_j = _judge(_run(wt, template, tests))
+                if _no_verdict(merged_j) and _no_verdict(trunk):  # 2026-12-04: 58 lanes each blamed for what trunk did too
+                    raise c.PolicyError(f"the touched tests give no verdict on trunk's tip either ({trunk[0]}, {trunk[2]}); "
+                                        f"the merged tree: {merged_j[0]}, {merged_j[2]}: nothing was merged and no lane is "
+                                        "blamed for it")
                 new, forg = verdict(merged_j, trunk)
                 if not new:
                     return kept, forgiven | forg, _head(git, wt)
+                said = f"; the run ended {merged_j[2]}" if merged_j[2] else ""
                 if rnd == ROUNDS - 1:
-                    why = "the merged lanes newly turn " + c.joinmore(sorted(new), 6) + " red together; a last round still red"
+                    why = "the merged lanes newly turn " + c.joinmore(sorted(new), 6) + " red together; a last round still red" + said
                     refused.update({b.id: why for b, _, _ in kept})
                     return [], set(), base
                 blamed = _blame(p, main, base, kept, template, tests, trunk, new)
@@ -312,7 +336,7 @@ def _judged(p, main, base, live, template, refused):
                     if not again[0]:
                         return kept, forgiven | again[1], _head(git, wt)
                     why = ("the merged lanes newly turn " + c.joinmore(sorted(new), 6) + " red together, and no lane "
-                           "alone does: an interaction, so none of them was merged")
+                           "alone does: an interaction, so none of them was merged" + said)
                     refused.update({b.id: why for b, _, _ in kept})
                     return [], set(), base
                 refused.update(blamed)
