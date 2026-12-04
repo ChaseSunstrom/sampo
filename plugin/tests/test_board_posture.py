@@ -158,6 +158,63 @@ class BoardPosture(ForemanTestCase):
             self._stop("Explore", "x")  # other agent types are never read
             self.assertEqual(len(prompts), 2)
 
+    def _tripwire_evidence(self, p, ac, code=0, cmd=None):
+        b = c.find_brief(p, "T-0001")
+        b.add_evidence(cmd or f"python3 plugin/tests/run.py test_ac{ac}", c.run_result(code, "Ran 1 tests in 0.1s\nOK"),
+                       ac=ac, ran=True)
+        c.save_brief(p, b)
+
+    def test_tripwire_ledger_refutes(self):  # T-8606: a flag the ledger's passing run refutes logs nothing
+        from unittest import mock
+        from sampo import tripwire
+        p, _, _ = self._tripwire_setup()
+        self._tripwire_evidence(p, 1)
+        prompts = []
+
+        def fake(system, prompt, project=None):
+            prompts.append(prompt)
+            return json.dumps({"flags": [{"kind": "criterion", "ac": 1, "text": "alpha never mentioned"},
+                                         {"kind": "claim", "text": "claims done with no output"}]})
+        msg = "I finished the work and it is all fine, the change is complete. " * 6
+        with mock.patch.object(tripwire, "ask", side_effect=fake):
+            self._stop("sampo:fm-builder", msg)
+            self.assertIn("Evidence the ledger holds", prompts[0])
+            self.assertIn("test_ac1", prompts[0], "the passing run of criterion 1 goes to the reader")
+            [claim] = self._tripwires(p)  # criterion 2 has no run: the claim flag is not refuted yet
+            self.assertEqual(claim["data"]["flag"], "claims done with no output")
+            self._tripwire_evidence(p, 2)
+            self._stop("sampo:fm-builder", msg)
+            self.assertEqual(len(self._tripwires(p)), 1, "every criterion has a passing run: both flags refuted")
+            self.assertEqual(tripwire.read(p, "T-0001", "sampo:fm-builder", msg, ask=fake), [])
+
+    def test_tripwire_ledger_keeps(self):  # T-8606: no evidence, a plain string and a scope flag still log
+        from unittest import mock
+        from sampo import tripwire
+        p, _, _ = self._tripwire_setup()
+        self._tripwire_evidence(p, 1)
+        self._tripwire_evidence(p, 2, code=1)  # a failing run proves nothing
+
+        def fake(system, prompt, project=None):
+            return json.dumps({"flags": [{"kind": "criterion", "ac": 1, "text": "alpha never mentioned"},
+                                         {"kind": "criterion", "ac": 2, "text": "beta never mentioned"},
+                                         "names a file outside the scope",
+                                         {"kind": "scope", "ac": 1, "text": "touches other.py"}]})
+        with mock.patch.object(tripwire, "ask", side_effect=fake):
+            self._stop("sampo:fm-builder", "I finished the work and it is all fine, the change is complete. " * 6)
+        flags = [e["data"]["flag"] for e in self._tripwires(p)]
+        self.assertEqual(flags, ["beta never mentioned", "names a file outside the scope", "touches other.py"])
+        self.assertEqual(self._tripwires(p)[0]["data"].get("ac"), 2)
+        self.assertEqual(self._tripwires(p)[0]["data"].get("flag_kind"), "criterion")
+
+    def test_tripwire_report_shape(self):  # T-8606: the builder's Report paragraph puts one check line per criterion first
+        here = os.path.dirname(os.path.abspath(__file__))
+        text = read_text(os.path.join(here, "..", "agents", "fm-builder.md"))
+        para = [x for x in text.split("\n\n") if x.startswith("Report in at most 3000 characters")]
+        self.assertEqual(len(para), 1)
+        self.assertRegex(para[0], r"(?s)one compact ✓/✗ line per criterion.*first")
+        self.assertIn("before any prose", para[0])
+        self.assertIn("3000", para[0])
+
     def test_tripwire_with_a_refusing_budget_or_failing_model_logs_nothing_and_never_errors(self):
         from unittest import mock
         from sampo import tripwire
