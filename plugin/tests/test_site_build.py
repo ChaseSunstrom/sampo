@@ -641,12 +641,13 @@ class CardsExport(unittest.TestCase):
         for name in ("a", "a" * 31, "a" * 32, "small-model-grid-number1", "ops-", "1grid", "Grid", "a--b", "a_b", "../x", "all"):
             grid = build._card({"id": "K-000001", "title": "t", "cell": {"grid": name, "kind": "x"}})[0]
             self.assertEqual(grid, name if smallcards._NAME.fullmatch(name) else "other", name)
+        self.assertEqual(build.GRID_NAME.pattern, smallcards._NAME.pattern, "the export's grid constant is the store's rule")
 
-    def test_the_cli_exports_the_store_and_refuses_a_store_with_no_cards(self):
+    def test_the_cli_refuses_an_empty_or_all_corrupt_store_and_keeps_every_shard(self):
         with tempfile.TemporaryDirectory() as d:
             store, dest = os.path.join(d, "store"), os.path.join(d, "out")
             os.makedirs(store)
-            env = dict(os.environ, SAMPO_CARDS=store)
+            env = dict(os.environ, SAMPO_CARDS=store, FOREMAN_CHROME="none")  # none: the export measures no kit in a browser here
             run = lambda: subprocess.run([sys.executable, os.path.join(ROOT, "site", "build.py"), "--cards", dest],  # noqa: E731
                                          capture_output=True, text=True, timeout=120, env=env)
             for body in (None, "", "not json\nnot json\n", '{"x":1}\n{"note":"x"}\n', '{"id":"K-1234567890","title":"t"}\n'):  # no cards.jsonl, an empty one, unparseable lines, JSON that no card passes
@@ -655,19 +656,35 @@ class CardsExport(unittest.TestCase):
                         f.write(body)
                 p = run()
                 self.assertNotEqual(p.returncode, 0, f"{body!r}: a store with no cards must not export zero cards")
+                self.assertIn("no cards", p.stderr, f"{body!r}: a refusal, not a crash: {p.stderr}")
                 self.assertFalse(os.path.exists(dest), f"{body!r}: nothing exported")
-            os.makedirs(dest)  # an earlier export's shard: a refused export removes nothing
-            with open(os.path.join(dest, "ui-9.json"), "w", encoding="utf-8") as f:
-                f.write("{}")
+            os.makedirs(dest)  # an earlier export's shard, listed in its manifest so an export would remove it
+            man = '{"v":2,"count":1,"grids":{"ui":{"count":1}},"files":{"ui-9":"0"},"pages":[]}'
+            for name, text in (("ui-9.json", "{}"), ("index.json", man)):
+                with open(os.path.join(dest, name), "w", encoding="utf-8") as f:
+                    f.write(text)
             p = run()  # the store is still all-corrupt
             self.assertNotEqual(p.returncode, 0, "a refused export still exits nonzero")
-            self.assertEqual(os.listdir(dest), ["ui-9.json"], "a refused export removes nothing")
+            self.assertIn("no cards", p.stderr, f"a refusal, not a crash: {p.stderr}")
+            self.assertEqual(sorted(os.listdir(dest)), ["index.json", "ui-9.json"], "a refused export removes nothing")
+            self.assertEqual(read_text(os.path.join(dest, "index.json")), man, "nor rewrites the manifest")
+            os.remove(os.path.join(dest, "index.json"))  # the store below holds no ui-9: its last export is forgotten
             with open(os.path.join(store, "cards.jsonl"), "w", encoding="utf-8") as f:
                 f.write("".join(json.dumps(c) + "\n" for c in CARDS) + "not json\n")
             p = run()
             self.assertEqual(p.returncode, 0, p.stderr)
             self.assertIn("6 cards", p.stdout)
             self.assertEqual(json.loads(read_text(os.path.join(dest, "index.json")))["count"], 6)
+            p = subprocess.run([sys.executable, os.path.join(ROOT, "site", "build.py"), "--cards", "--shrnk"],
+                               capture_output=True, text=True, timeout=120, env=env, cwd=d)
+            self.assertNotEqual(p.returncode, 0, "a mistyped flag is refused, never taken as the folder")
+            self.assertIn("--shrnk", p.stderr)
+            self.assertFalse(os.path.exists(os.path.join(d, "--shrnk")), "no folder named after the typo")
+            before = sorted(os.listdir(d))
+            p = subprocess.run([sys.executable, os.path.join(ROOT, "site", "build.py"), "--cards", ""],
+                               capture_output=True, text=True, timeout=120, env=env, cwd=d)
+            self.assertNotEqual(p.returncode, 0, "an empty folder name is refused, never the working directory")
+            self.assertEqual(sorted(os.listdir(d)), before, "nothing written to the working directory")
 
     def test_the_cli_without_a_named_store_fails_clearly_and_reads_no_state(self):  # T-7302: no silent state-dir default
         with tempfile.TemporaryDirectory() as d:
@@ -678,6 +695,62 @@ class CardsExport(unittest.TestCase):
             self.assertNotEqual(p.returncode, 0, "a standalone --cards must not read the machine's state by default")
             self.assertIn("SAMPO_CARDS", p.stderr, p.stderr)
             self.assertFalse(os.path.exists(dest), "nothing exported")
+
+    def test_the_guard_refuses_a_store_that_keeps_no_valid_card_or_fewer_than_the_last_export(self):
+        build = site("build")
+        with tempfile.TemporaryDirectory() as d:
+            for rows in ([{}], [{"id": "1", "title": "no K prefix"}], [{"id": "K-1234567890", "title": "ten digits"}],
+                         [{"id": "K-000001", "title": "   "}]):
+                self.assertIn("no cards", build.cards_guard(rows, d, "store"), rows)
+            build.export_cards(CARDS, d)  # six kept
+            self.assertIn("fewer", build.cards_guard(CARDS[:2], d, "store"), "a truncated store must not shrink the export")
+            self.assertEqual(build.cards_guard(CARDS[:2], d, "store", shrink=True), "", "--shrink says it is meant")
+            self.assertEqual(build.cards_guard(CARDS, d, "store"), "", "an unchanged store passes")
+            self.assertEqual(build.cards_guard(CARDS + [_card(7, "Seventh card", "A new card", ["ls"])], d, "store"), "")
+            # same total, but the ui grid lost both its cards: the per-grid count refuses it, shrink says it is meant
+            general = {"kind": "bugs", "stack": "python", "stage": "verify", "surface": "code"}
+            no_ui = [r for r in CARDS if not (isinstance(r, dict) and r.get("id") in ("K-000003", "K-000004"))] + [
+                _card(n, f"Card {n}", "A new card", ["ls"], cell=general) for n in (7, 8)]
+            self.assertEqual(len(build._admit(no_ui)), len(build._admit(CARDS)), "the total is unchanged")
+            self.assertIn("ui", build.cards_guard(no_ui, d, "store"), "a grid that lost every card must not pass on the total")
+            self.assertEqual(build.cards_guard(no_ui, d, "store", shrink=True), "", "--shrink says the loss is meant")
+            with open(os.path.join(d, "index.json"), "w") as f:  # a manifest with a huge or odd count reads as no last export
+                f.write('{"count": 1e400, "grids": {"ui": {"count": "x"}, "general": 5}}')
+            self.assertEqual(build.cards_guard(CARDS[:2], d, "store"), "")
+            with open(os.path.join(d, "index.json"), "w") as f:  # an older manifest with no grids: its total still counts
+                f.write('{"count": 30184, "files": {"general-2": "x"}}')
+            self.assertIn("30184", build.cards_guard(CARDS, d, "store"))
+
+    def test_the_guard_reads_a_v1_manifest_that_lists_only_its_cards(self):
+        """T-8123: the first manifest had no count and no grids, just cards[]: one valid card in a store must not pass it."""
+        build = site("build")
+        grid = {1: "general", 2: "general", 3: "ui", 4: "ui", 5: "variants", 6: "other"}  # where CARDS files each card
+        listed = [{"id": f"K-{n:06d}", "grid": g, "shard": g + "-1"} for n, g in grid.items()]
+        with tempfile.TemporaryDirectory() as d:
+            with open(os.path.join(d, "index.json"), "w") as f:
+                json.dump({"cards": listed}, f)
+            self.assertIn("fewer", build.cards_guard(CARDS[:1], d, "store"), "one card of six listed is a truncated store")
+            self.assertEqual(build.cards_guard(CARDS[:1], d, "store", shrink=True), "")
+            self.assertEqual(build.cards_guard(CARDS, d, "store"), "", "the same six pass")
+            no_ui = [r for r in CARDS if not (isinstance(r, dict) and r.get("id") in ("K-000003", "K-000004"))]
+            self.assertIn("ui", build.cards_guard(no_ui, d, "store"), "a grid the v1 manifest listed and the store lost")
+            with open(os.path.join(d, "index.json"), "w") as f:  # junk entries read as nothing, never a crash
+                json.dump({"cards": [None, 3, {"grid": 7}, {"id": "K-000001"}, "x"]}, f)
+            self.assertEqual(build.cards_guard(CARDS[:1], d, "store"), "")
+
+    def test_a_manifest_nested_past_the_recursion_limit_reads_as_no_last_export(self):
+        """T-8123: json.load raises RecursionError (not a ValueError) on one: the export and its guard must not crash on it."""
+        build = site("build")
+        with tempfile.TemporaryDirectory() as d:
+            with open(os.path.join(d, "index.json"), "w") as f:
+                f.write("[" * 200000 + "]" * 200000)
+            self.assertEqual(build.cards_guard(CARDS, d, "store"), "")
+            self.assertEqual(build.export_cards(CARDS, d)[0], 6)
+            self.assertEqual(json.loads(read_text(os.path.join(d, "index.json")))["count"], 6, "the export replaced it")
+            with open(os.path.join(d, "kit.json"), "w") as f:
+                f.write("[" * 200000 + "]" * 200000)
+            unmeasured = {"button": {"html": "<button>x</button>", "h": None}}
+            self.assertEqual(build.export_cards(CARDS, d, kit=unmeasured, frame="<html></html>")[0], 6)
 
 
 EXAMPLES ={"K-000003": {"html": '<button type="button">Save draft</button>', "h": 64}}

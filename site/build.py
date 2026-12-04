@@ -736,6 +736,7 @@ CARD_PAGE = 2000
 CARD_GRIDS = {"general": ("kind", "stack", "stage", "surface"), "ui": ("component", "platform", "concern", "stage"),
               "variants": ("playbook", "profile")}
 CARD_FILE = re.compile(r"(?:[a-z0-9-]+-|index\.)\d+|kit")  # the names the export writes; removal also needs the previous manifest to list them
+GRID_NAME = re.compile(r"[a-z][a-z0-9-]{0,30}")  # a grid's name, it names files: = smallcards._NAME, the store's rule (a test pins it)
 
 
 def _card(r):
@@ -745,7 +746,7 @@ def _card(r):
     cell = r.get("cell")
     if isinstance(cell, dict):
         grid = str(cell.get("grid") or "general")
-        grid = grid if re.fullmatch(r"[a-z][a-z0-9-]{0,30}", grid) else "other"  # it names files: never a path; = smallcards._NAME, the store's rule
+        grid = grid if GRID_NAME.fullmatch(grid) else "other"  # it names files: never a path
         cell = {str(k): str(v) for k, v in cell.items() if k != "grid"}
     elif r.get("playbook"):  # T-2917: a playbook's small-model variant fills no cell; its playbook by name, never a path
         book = str(r["playbook"]).replace("\\", "/")
@@ -763,6 +764,58 @@ def _card(r):
     return grid, entry, body
 
 
+def _admit(rows):
+    """[(grid, entry, body)] of the stored rows _card keeps: one per id, in id order (what export_cards writes)."""
+    seen, cards = set(), []
+    for r in rows:
+        got = _card(r)
+        if got and got[1]["id"] not in seen:
+            seen.add(got[1]["id"])
+            cards.append(got)
+    cards.sort(key=lambda g: int(g[1]["id"][2:]))
+    return cards
+
+
+def _last_json(path):
+    """What the last export left at path, or None when it is missing, not JSON, or nested past the recursion limit."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError, RecursionError):  # RecursionError is a RuntimeError: a deeply nested file is not a ValueError
+        return None
+
+
+def cards_guard(rows, dest, store, shrink=False):
+    """T-3100: why a --cards export must not run ('' to run). The export removes what its last run wrote and this one
+    doesn't fill, so a store that keeps no card, or fewer in any grid than the last export did (ids only grow, so that
+    is a truncated or wrong store), refuses unless shrink says the loss is meant."""
+    cards = _admit(rows)
+    if not cards:
+        return f"build.py: no cards read from {store} (set SAMPO_CARDS); nothing exported, nothing removed"
+    man = _last_json(os.path.join(dest, "index.json"))
+    man = man if isinstance(man, dict) else {}
+    was = {}  # grid → the last export's count; an unreadable count reads as no last export of that grid
+    for g, v in (man.get("grids") if isinstance(man.get("grids"), dict) else {}).items():
+        n = v.get("count") if isinstance(v, dict) else None
+        if isinstance(n, int) and not isinstance(n, bool) and n > 0:
+            was[str(g)] = n
+    if not was and isinstance(man.get("cards"), list):  # a v1 manifest has no grids or count, only its cards: count them by grid
+        for c in man["cards"]:
+            if isinstance(c, dict) and isinstance(c.get("id"), str) and isinstance(c.get("grid"), str):
+                was[c["grid"]] = was.get(c["grid"], 0) + 1
+    now = {}
+    for c in cards:
+        now[c[0]] = now.get(c[0], 0) + 1
+    lost = [f"{g} {now.get(g, 0)} of {n}" for g, n in sorted(was.items()) if now.get(g, 0) < n]
+    total = man.get("count")  # a manifest with no grids still names its total
+    if not was and isinstance(total, int) and not isinstance(total, bool) and len(cards) < total:
+        lost = [f"all {len(cards)} of {total}"]
+    if lost and not shrink:
+        return (f"build.py: {store} reads fewer cards than the last export in {', '.join(lost)}; nothing exported, "
+                "nothing removed (ids only grow: if cards were really lost, rerun with --shrink)")
+    return ""
+
+
 def _lines(head, rows, tail):
     """JSON with one row per line, so a new card is a new line in git and not a rewritten one."""
     return head + ("\n" + ",\n".join(rows) + "\n" if rows else "") + tail + "\n"
@@ -776,21 +829,14 @@ def export_cards(rows, dest, block=CARD_BLOCK, page=CARD_PAGE, examples=None, ki
     example sits in (smallcards.doc). (cards exported, files written or removed)."""
     sys.path.insert(0, os.path.join(HERE, "tools"))
     from writeif import write_if_changed
-    seen, cards = set(), []
-    for r in rows:
-        got = _card(r)
-        if got and got[1]["id"] not in seen:
-            seen.add(got[1]["id"])
-            cards.append(got)
-    cards.sort(key=lambda g: int(g[1]["id"][2:]))
+    cards = _admit(rows)
     order = [g for g in CARD_GRIDS if any(c[0] == g for c in cards)] + sorted({c[0] for c in cards} - set(CARD_GRIDS))
     shards, grids, files, pages = {}, {}, {}, []
     dump = lambda v: json.dumps(v, ensure_ascii=False, separators=(",", ":"))  # noqa: E731
     try:  # the files the last export wrote: the only ones a stale file can be (dest may be any folder)
-        with open(os.path.join(dest, "index.json"), encoding="utf-8") as f:
-            last = json.load(f)
+        last = _last_json(os.path.join(dest, "index.json"))
         before = set(last.get("files") or ()) | {c.get("shard") for c in last.get("cards") or ()}  # v1 named shards only
-    except (OSError, ValueError, TypeError, AttributeError):
+    except (TypeError, AttributeError):  # None (no readable manifest) or a shape that is not a manifest
         before = set()
     for g in order:
         mine = [c for c in cards if c[0] == g]
@@ -818,9 +864,8 @@ def export_cards(rows, dest, block=CARD_BLOCK, page=CARD_PAGE, examples=None, ki
     if kit and "ui" in grids:
         if any(d.get("h") is None for d in kit.values()):  # T-3228: unmeasured (no browser): keep what the last export measured
             try:
-                with open(os.path.join(dest, "kit.json"), encoding="utf-8") as f:
-                    old = json.load(f).get("kit") or {}
-            except (OSError, ValueError, AttributeError):
+                old = _last_json(os.path.join(dest, "kit.json")).get("kit") or {}
+            except AttributeError:
                 old = {}
             kit = {n: d if d.get("h") is not None or not isinstance(old.get(n), dict) or type(old[n].get("h")) is not int
                    else {**d, "h": old[n]["h"]} for n, d in kit.items()}
@@ -1026,15 +1071,19 @@ if __name__ == "__main__":
         write_tokens(os.path.join(HERE, "style.css"))
         print("site/style.css: tokens block written from design/sampo/tokens.json")
         sys.exit()
-    if sys.argv[1:2] == ["--cards"] and len(sys.argv) <= 3:  # T-3101: the card store → site/cards, committed for CI
+    folder = [a for a in sys.argv[2:] if a != "--shrink"]
+    bad = [a or "''" for a in folder if not a or a.startswith("-")]  # a mistyped flag or an empty name is never a folder
+    if sys.argv[1:2] == ["--cards"] and bad:
+        sys.exit(f"build.py: --cards takes a folder and --shrink, not {' '.join(bad)}")
+    if sys.argv[1:2] == ["--cards"] and len(folder) <= 1:  # T-3101: the card store → site/cards, committed for CI
         if not (os.environ.get("SAMPO_CARDS") or os.environ.get("FOREMAN_CARDS")):  # T-7302: name the store; never read this machine's state by default
             sys.exit("build.py: --cards needs the card store folder named: set SAMPO_CARDS to it; nothing exported, nothing removed")
         sys.path.insert(0, os.path.join(ROOT, "plugin", "lib"))
         from sampo import smallcards
         store, rows = os.path.join(smallcards.home(), smallcards.CARDS), smallcards.rows()
-        if not any(_card(r) for r in rows):  # a missing, empty or no-card store reads as zero cards: the export would delete every shard
-            sys.exit(f"build.py: no cards read from {store} (set SAMPO_CARDS); nothing exported, nothing removed")
-        dest = sys.argv[2] if len(sys.argv) == 3 else os.path.join(HERE, "cards")
+        dest = folder[0] if folder else os.path.join(HERE, "cards")
+        if why := cards_guard(rows, dest, store, shrink="--shrink" in sys.argv[2:]):  # a missing, corrupt or truncated store would delete shards
+            sys.exit(why)
         n, wrote = export_cards(rows, dest, examples=smallcards.examples(), kit=smallcards.kit(),
                                 frame=smallcards.doc("", "light"))
         print(f"{dest}: {n} cards, {wrote} files written")
