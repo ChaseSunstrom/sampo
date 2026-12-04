@@ -5,6 +5,7 @@
   "author": {
     "name": "ChaseSunstrom"
   },
+  "license": "Apache-2.0",
   "mcpServers": {
     "sampo": {
       "command": "${CLAUDE_PLUGIN_ROOT}/bin/sampo",

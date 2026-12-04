@@ -1,0 +1,9 @@
+Sampo
+Copyright 2026 the Sampo contributors
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+Some files are ported from other projects and keep their own licences. Each
+ported file names its source in a header comment, and
+plugin/THIRD_PARTY_LICENSES.md holds those projects' licence texts and the
+copyright notices that go with them.

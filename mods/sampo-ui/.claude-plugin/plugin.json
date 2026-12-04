@@ -5,6 +5,7 @@
   "author": {
     "name": "ChaseSunstrom"
   },
+  "license": "Apache-2.0",
   "types": "./types/index.d.ts",
   "userConfig": {
     "freshAt": {

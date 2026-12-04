@@ -882,3 +882,7 @@ local/ state/ backups/   machine-specific, gitignored
 The reasoning behind the curated plugins, their measured context costs and conflicts are in `BUILD_PROMPT.md` (§4.6 and Appendix A) and `MASTER.md`. Preview what `setup-plugins.sh` would change with `./setup-plugins.sh --dry-run`.
 
 </details>
+
+## License
+
+Sampo is licensed under [Apache-2.0](LICENSE); ported files keep their own licences, listed in [`plugin/THIRD_PARTY_LICENSES.md`](plugin/THIRD_PARTY_LICENSES.md).

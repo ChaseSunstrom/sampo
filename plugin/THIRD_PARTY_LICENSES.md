@@ -1,6 +1,6 @@
 # Third-party licenses
 
-Foreman ports procedures from two MIT-licensed projects. Each ported file names its source in a header comment.
+Foreman ports procedures from two MIT-licensed projects. Each ported file names its source in a header comment, and ported files keep their own licence: the rest of the repository is Apache-2.0 (see `LICENSE` and `NOTICE` at the root).
 
 `fm lib source` repositories (wshobson/agents, anthropics/skills, trailofbits/skills, VoltAgent/awesome-claude-code-subagents, K-Dense-AI/claude-scientific-skills, morluto/rea) are indexed, not copied: their files stay in the user's Foreman state under their own licenses (`fm lib source list` shows each one), and Foreman ships none of their text.
 
