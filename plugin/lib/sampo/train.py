@@ -1885,6 +1885,41 @@ def _names_red(k, names):
     return any(n == k or n.startswith(k + ".") for n in (x.strip() for x in (names or "").split(",")) if n)
 
 
+SHAPE_ALONE_SHARE = 0.7  # T-10486: the share of the free CPUs the alone probes of one cull may use at once
+SHAPE_ALONE_MAX = 16  # T-10486: and the most of them at once, whatever the host has free
+
+
+def _alone_jobs(n):
+    """T-10486: how many of `n` alone probes run at once: SHAPE_ALONE_SHARE of the CPUs free now (the host's CPU count less
+    its one-minute load), 1 to min(n, SHAPE_ALONE_MAX). A loaded host still gets one; an unreadable load, four."""
+    host = c.host_load()
+    free = (host[1] - host[0]) if host else 4
+    return max(1, min(n, SHAPE_ALONE_MAX, int(free * SHAPE_ALONE_SHARE)))
+
+
+def _alone_probe(ids, alone, jobs=None, wall=None):
+    """T-10486: {lane id: its red ShapeVerdict} for the lanes of `ids` red alone, from `alone(id) -> ShapeVerdict` (a lane
+    on the base, in a tree of its own) run `jobs` at once (default _alone_jobs). A probe that gave no verdict (a cut, None,
+    a tree that would not build: any exception but a PolicyError) names no lane: that lane is left to the halving. A
+    PolicyError (the trunk moved, a spent wall) ends the cull, once every probe is done. `wall` seconds (None: no limit)
+    after the first probe no new one starts: the lanes left unprobed go to the halving, so the pass is bounded."""
+    end = None if wall is None else time.monotonic() + wall
+
+    def one(i):
+        if end is not None and time.monotonic() >= end:
+            return None
+        try:
+            v = alone(i)
+        except c.PolicyError:
+            raise
+        except Exception:  # noqa: BLE001: no verdict is no blame
+            return None
+        return v if v is not None and v.verdict == "red" else None
+    with concurrent.futures.ThreadPoolExecutor(max_workers=jobs or _alone_jobs(len(ids))) as pool:
+        futs = {i: pool.submit(one, i) for i in ids}
+    return {i: v for i, f in futs.items() if (v := f.result()) is not None}  # raises the first PolicyError, in lane order
+
+
 JUST_MERGED_S = 3 * 3600  # T-10409: how long a merged lane's new test file counts as just merged (the tests of the last trains)
 
 
@@ -1966,10 +2001,14 @@ def _drop_known(v, known):
     return v._replace(names=", ".join(left), repo_reds=", ".join(reds))
 
 
-def _shape_cull(ids, shape, suspects=(), budget=None, base_rerun=None, notes=None, own=(), known=None):
+def _shape_cull(ids, shape, suspects=(), budget=None, base_rerun=None, notes=None, own=(), known=None, alone=None, jobs=None):
     """T-5806: {lane id: (why, its classes)} the lanes to park so the rest of `ids` (merge order) is green on the repo-shape
     classes, from `shape(ids subset, fresh=False) -> ShapeVerdict` (the caller merges that subset on a fresh tree and
     caches a verdict per tree; `fresh` skips the cache).
+    T-10486 `alone(id) -> ShapeVerdict` (given, with more than one lane): every lane is first judged alone (the base plus
+    that lane, a tree of its own), all at once (`jobs`, default _alone_jobs), and exactly the lanes red alone are parked
+    (_alone_probe); the rest is judged in one rebuild, and only a red that no lane shows alone (a pair, a budget) goes on
+    to the search below, over the lanes left. 72 lanes with three culprits took about 50 min by halving, a round each.
     The lanes the red classes name (`suspects`) go out first: the rest of the batch green means the culprits are among
     them, and only those are searched, on top of the rest (so a pair of which only one is named parks that one alone: the
     land stays safe, the other lane is judged on the next train). Else (or after that) the prefix bisect of _run's gate red:
@@ -2011,9 +2050,17 @@ def _shape_cull(ids, shape, suspects=(), budget=None, base_rerun=None, notes=Non
             raise c.PolicyError(v.why + ": nothing landed and no lane parked")
         return v
 
-    fixed, pool = [], list(ids)  # fixed: lanes proven green together, never parked; pool: where the culprits are
-    if (sus := [i for i in ids if i in set(suspects)]) and len(sus) < len(ids):
-        rest = [i for i in ids if i not in sus]
+    if alone and len(ids) > 1:  # T-10486: every lane alone, at once: the lanes red alone are parked, the rest is judged below
+        # its own wall (the cull's cap): the halving below keeps the whole cap, so the worst case is twice it, never more
+        for i, v in _alone_probe(ids, alone, jobs, cap).items():
+            if known:  # T-10409: a class no lane is to blame for parks no lane (judged here, once, not in the probe threads)
+                v = _drop_known(v, known)
+            if v.verdict == "red":
+                parked[i] = (f"its merge turns the repo-shape classes red ({v.names or 'unnamed'}), alone on the base too", v.names)
+    live = [i for i in ids if i not in parked]
+    fixed, pool = [], list(live)  # fixed: lanes proven green together, never parked; pool: where the culprits are
+    if (sus := [i for i in live if i in set(suspects)]) and len(sus) < len(live):
+        rest = [i for i in live if i not in sus]
         if run(rest).verdict == "green":
             fixed, pool = rest, sus
     while pool:
@@ -2025,7 +2072,7 @@ def _shape_cull(ids, shape, suspects=(), budget=None, base_rerun=None, notes=Non
             mid = (lo + hi) // 2
             got = run(fixed + pool[:mid])
             lo, hi, red = (lo, mid, got) if got.verdict == "red" else (mid, hi, red)
-        if hi == len(pool) and len(fixed) + len(pool) == len(ids):  # the whole batch, no prefix of it red
+        if hi == len(pool) and len(fixed) + len(pool) == len(live):  # the whole batch (less the lanes red alone), no prefix of it red
             if (again := run(fixed + pool, fresh=True)).verdict == "green":  # no prefix red: the batch's red was a flake
                 break
             red = again
@@ -3524,9 +3571,30 @@ def _run(p, main, ids, defer_verify=False, judged=None, stack=None):
             mods = {_mod(n) for n in re.split(r"[,\s]+", first.names) if n}
             sus = {i for i in ids_m if mods & ({_stem(f) for f in diff(i)} | {_stem(t) for t in reach(i)})}
             notes = []  # T-5880: (class, base rerun verdict, lanes) for a class red in every lane's subset tree
+            own_now = own_tests()  # T-5982: asked once, here: the probe threads below read the value, never the memo
+            briefs_m = {b.id: b for b, _ in pool}
+
+            def alone(i):
+                """T-10486: lane `i` on the bare base, in a scratch tree of its own (no shared state with the train's tree, so
+                these run at once), judged on the red classes as every subset tree is. None: no verdict (the lane did not
+                merge alone, the tree would not build), which leaves the lane to the halving."""
+                trunk_watch()
+                tree = c.scratch_tree("sampo-alone-", main)
+                try:
+                    if _git(main, "worktree", "add", "-q", "--detach", tree, base).returncode:
+                        return None
+                    if _merge_in(tree, briefs_m[i], tips[i], [], None, None, p) is None:
+                        return None
+                    return _live_shape(tree, p, main, base, first.names, own=own_now)
+                finally:
+                    _git(main, "worktree", "remove", "--force", tree)
+                    shutil.rmtree(tree, ignore_errors=True)
+                    c.scratch_release(tree)
+
             parked = _shape_cull(ids_m, shape, sus, base_rerun=lambda k: _base_shape_rerun(p, main, base, k), notes=notes,
-                                 own=own_tests(),  # T-5982: a class whose module a lane changed is never dropped as no lane's
-                                 known=known_of)  # T-10409: nor is one already red on trunk, a flake, a merged lane's new test
+                                 own=own_now,  # T-5982: a class whose module a lane changed is never dropped as no lane's
+                                 known=known_of,  # T-10409: nor is one already red on trunk, a flake, a merged lane's new test
+                                 alone=alone)  # T-10486: every lane alone at once first: the lanes red alone park in one round
             for k, verdict, n in notes:
                 print(f"sampo lane land: repo-shape class {c.fit(c.plain(k), 100)} red in all {n} subset trees: base rerun "
                       f"{verdict}, no lane parked for it", file=sys.stderr, flush=True)

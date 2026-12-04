@@ -4026,6 +4026,170 @@ class FastForwardMoment(TrainCase):
                         "merged_at lies inside the fast-forward, not before it (the gate's time) or after it")
 
 
+class ParallelBlame(TrainCase):
+    """T-10486: a red repo-shape check of a merged train probes every lane alone (the base plus that lane) for the red
+    classes, all at once in scratch trees of their own, and parks exactly the lanes red alone; the rest is judged in one
+    rebuild. A red that no lane shows alone (a pair, a budget) falls back to the prefix halving. 2026-12-03: three
+    culprits on a 72-lane train cost about 50 min by halving, one culprit a round of about 7 rebuilds."""
+    IDS = list("abcdef")
+
+    def harness(self, red_alone=(), pair=(), cut=(), boom=None, hold=0.0):
+        """(shape, alone, calls): `shape(subset)` is red when it holds a red-alone lane or both of `pair`; `alone(id)` is red
+        for a red-alone lane (cut: no verdict). `calls` records the subsets judged, the lanes probed alone and the peak
+        number of probes running at once."""
+        calls = types.SimpleNamespace(shape=[], alone=[], now=0, peak=0, lock=threading.Lock())
+
+        def shape(sel, fresh=False):
+            calls.shape.append(list(sel))
+            bad = bool(set(sel) & set(red_alone)) or (bool(pair) and set(pair) <= set(sel))
+            return train.ShapeVerdict("red", "test_docs.Cls") if bad else train.ShapeVerdict("green")
+
+        def alone(i):
+            with calls.lock:
+                calls.alone.append(i)
+                calls.now += 1
+                calls.peak = max(calls.peak, calls.now)
+            try:
+                time.sleep(hold)
+                if boom:
+                    raise boom
+                if i in cut:
+                    return train.ShapeVerdict("cut", "no tree")
+                return train.ShapeVerdict("red", "test_docs.Cls") if i in red_alone else train.ShapeVerdict("green")
+            finally:
+                with calls.lock:
+                    calls.now -= 1
+        return shape, alone, calls
+
+    def test_two_red_alone_of_six_are_parked_in_one_round_and_the_rest_judged_in_one_rebuild(self):
+        shape, alone, calls = self.harness(red_alone={"b", "e"}, hold=0.05)
+        got = train._shape_cull(self.IDS, shape, alone=alone, jobs=3)
+        self.assertEqual(sorted(got), ["b", "e"])
+        self.assertEqual(sorted(calls.alone), self.IDS, "every lane is probed alone, once")
+        self.assertEqual(calls.shape, [["a", "c", "d", "f"]], "one rebuild: the lanes not red alone, together")
+        self.assertGreaterEqual(calls.peak, 2, "the probes ran at once")
+        self.assertLessEqual(calls.peak, 3, "and no more than the jobs allow")
+        self.assertIn("test_docs.Cls", got["b"][0])
+        self.assertEqual(got["e"][1], "test_docs.Cls")
+
+    def test_without_the_probe_the_halving_runs_as_before(self):
+        shape, _, calls = self.harness(red_alone={"b", "e"})
+        got = train._shape_cull(self.IDS, shape)
+        self.assertEqual(sorted(got), ["b", "e"])
+        self.assertGreater(len(calls.shape), 3, "halving: a run per step, more than the one rebuild")
+
+    def test_a_red_no_lane_shows_alone_falls_back_to_halving(self):
+        shape, alone, calls = self.harness(pair={"c", "d"})
+        got = train._shape_cull(self.IDS, shape, alone=alone, jobs=4)
+        self.assertEqual(sorted(got), ["c", "d"], "the pair, found by halving")
+        self.assertEqual(sorted(calls.alone), self.IDS)
+        self.assertEqual(calls.shape[0], self.IDS, "the whole batch judged first, no lane parked by a probe")
+        self.assertGreater(len(calls.shape), 1)
+
+    def test_a_lane_red_alone_leaves_the_halving_only_the_rest(self):
+        shape, alone, calls = self.harness(red_alone={"b"}, pair={"d", "e"})
+        got = train._shape_cull(self.IDS, shape, alone=alone, jobs=4)
+        self.assertEqual(sorted(got), ["b", "d", "e"])
+        self.assertFalse([s for s in calls.shape if "b" in s], f"the lane red alone is in no later run: {calls.shape}")
+
+    def test_a_probe_with_no_verdict_parks_nothing_and_leaves_the_lane_to_halving(self):
+        shape, alone, calls = self.harness(red_alone={"b"}, cut={"b"})
+        got = train._shape_cull(self.IDS, shape, alone=alone, jobs=4)
+        self.assertEqual(sorted(got), ["b"], "the halving still finds it")
+        self.assertEqual(calls.shape[0], self.IDS)
+
+    def test_a_probe_that_breaks_is_no_verdict_but_a_policy_error_stops_the_cull(self):
+        shape, alone, _ = self.harness(red_alone={"b"}, boom=RuntimeError("tree"))
+        self.assertEqual(sorted(train._shape_cull(self.IDS, shape, alone=alone, jobs=2)), ["b"])
+        shape, alone, _ = self.harness(red_alone={"b"}, boom=c.PolicyError("trunk moved"))
+        with self.assertRaises(c.PolicyError):
+            train._shape_cull(self.IDS, shape, alone=alone, jobs=2)
+
+    def test_a_class_red_alone_in_every_lane_is_still_judged_on_the_base(self):
+        # T-5880 holds: 16 of 16 lanes red for one class is a flake or the base's, never 16 culprits
+        shape, alone, calls = self.harness(red_alone=set(self.IDS))
+        notes, asked = [], []
+        got = train._shape_cull(self.IDS, shape, alone=alone, jobs=4, notes=notes,
+                                base_rerun=lambda k: asked.append(k) or train.ShapeVerdict("red", k))
+        self.assertEqual(got, {}, "no lane parked for a class the base is red on")
+        self.assertEqual(asked, ["test_docs.Cls"])
+        self.assertEqual(notes, [("test_docs.Cls", "red", 6)])
+        self.assertEqual(calls.shape, [], "every lane parked by a probe: nothing left to rebuild")
+
+    def test_the_jobs_are_seventy_percent_of_the_free_cpus_at_least_one_at_most_the_lanes(self):
+        with mock.patch.dict(os.environ, {"FOREMAN_HOST": "load=4,cpus=16"}):
+            self.assertEqual(train._alone_jobs(72), 8, "12 free CPUs, 70%")
+            self.assertEqual(train._alone_jobs(3), 3, "never more than the lanes")
+        with mock.patch.dict(os.environ, {"FOREMAN_HOST": "load=40,cpus=16"}):
+            self.assertEqual(train._alone_jobs(72), 1, "a loaded host still gets one")
+
+    def test_a_class_known_to_be_no_lanes_is_no_reason_to_park_a_lane_red_alone_on_it(self):
+        # T-10409 holds for the probe too: a class red on trunk, a known flake, is dropped from the alone verdicts
+        shape, alone, calls = self.harness(red_alone={"b", "e"})
+        got = train._shape_cull(self.IDS, shape, alone=alone, jobs=3,
+                                known=lambda names: {n: "a known flake" for n in names if n == "test_docs.Cls"})
+        self.assertEqual(got, {})
+        self.assertEqual(calls.shape, [self.IDS], "the whole batch judged once, green for the known class")
+
+    def test_the_probe_pass_stops_starting_probes_once_the_cull_s_seconds_are_spent(self):
+        shape, alone, calls = self.harness(red_alone={"b"}, hold=0.2)
+        got = train._shape_cull(self.IDS, shape, alone=alone, jobs=1, budget=0.3)
+        self.assertLess(len(calls.alone), len(self.IDS), "the lanes after the budget were never probed alone")
+        self.assertEqual(sorted(got), ["b"] if "b" in calls.alone else [], "the halving is bounded by the same cap")
+
+    def test_the_live_probe_gets_each_lane_a_scratch_tree_of_its_own_and_removes_it(self):
+        log = self.runner()
+        ids = [self.lane(1, "a.txt"), self.lane(2, "RED.txt")]
+        r = self.train(*ids, env={"FM_POSTMERGE_CMD": "true", "FOREMAN_NO_BACKGROUND": "1"})
+        self.assertTrue(os.path.exists(os.path.join(self.repo, "a.txt")), r.stdout + r.stderr)
+        self.assertFalse(os.path.exists(os.path.join(self.repo, "RED.txt")), r.stdout + r.stderr)
+        with open(log) as f:
+            probed = [line for line in f.read().splitlines() if line.strip() == "test_docs::Cls"]
+        self.assertGreaterEqual(len(probed), 2, "each of the two lanes was probed alone")
+        listed = self.git("worktree", "list", "--porcelain")
+        self.assertNotIn("sampo-alone-", listed, "no probe tree is left registered")
+
+    def runner(self):
+        """A live project whose stand-in shape runner is red on test_docs.Cls when RED.txt or RED2.txt is in the tree
+        (a run naming classes runs only those); returns the log of each run's arguments."""
+        self.fm("lane", "mode", "live")
+        log = os.path.join(self.tmp, "shape-args")
+        os.makedirs(os.path.join(self.repo, "plugin", "tests"))
+        with open(os.path.join(self.repo, "plugin", "tests", "run.py"), "w") as f:
+            f.write("import os, sys\n"
+                    "args = sys.argv[1:]\n"
+                    "if '--last' in args:\n    sys.exit(3)\n"
+                    f"open({log!r}, 'a').write(' '.join(args) + '\\n')\n"
+                    "want = not any('::' in a for a in args) or 'test_docs::Cls' in args\n"
+                    "red = want and any(os.path.exists(n) for n in ('RED.txt', 'RED2.txt'))\n"
+                    "if red:\n    print('  failed class: test_docs.Cls')\n"
+                    "sys.exit(1 if red else 0)\n")
+        self.git("add", "plugin")
+        self.git("commit", "-qm", "a Sampo tree with its runner")
+        return log
+
+    def test_a_live_train_parks_both_red_lanes_of_six_and_lands_the_rest(self):
+        log = self.runner()
+        full = list(c.repo_shape_modules())
+        ids = [self.lane(1, "a.txt"), self.lane(2, "RED.txt"), self.lane(3, "b.txt"), self.lane(4, "c.txt"),
+               self.lane(5, "RED2.txt"), self.lane(6, "d.txt")]
+        r = self.train(*ids, env={"FM_POSTMERGE_CMD": "true", "FOREMAN_NO_BACKGROUND": "1"})
+        out = r.stdout + r.stderr
+        for name in ("a.txt", "b.txt", "c.txt", "d.txt"):
+            self.assertTrue(os.path.exists(os.path.join(self.repo, name)), f"{name} landed: {out}")
+        for name in ("RED.txt", "RED2.txt"):
+            self.assertFalse(os.path.exists(os.path.join(self.repo, name)), f"{name} parked: {out}")
+        self.assertRegex(out, rf"left out {ids[1]}: .*test_docs.Cls")
+        self.assertRegex(out, rf"left out {ids[4]}: .*test_docs.Cls")
+        with open(log) as f:
+            runs = [line.split() for line in f.read().splitlines()]
+        narrow = [x for x in runs if x != full]
+        self.assertTrue(all(x == ["test_docs::Cls"] for x in narrow), f"subset trees run only the red class: {narrow}")
+        self.assertEqual(len(runs) - len(narrow), 3, f"whole runs: the batch, the base, the kept build once: {runs}")
+        # six probes alone, the rest once, the parked lanes' class on the base once: halving took a run a step per culprit
+        self.assertLessEqual(len(narrow), 8, f"one round: {narrow}")
+
+
 class CleanFirst(TrainCase):
     """T-10474: a train merges its conflict-free lanes first: a lane that clashes with an earlier lane of the same train waits
     for the next train (logged, never parked) when at least CLEAN_FIRST_MIN clean lanes remain, instead of a serial union
