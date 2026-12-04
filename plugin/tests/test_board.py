@@ -1326,6 +1326,52 @@ class Layout(SampoTestCase):
         self.assertEqual((got["style"], got["panels"]["lanes"]["hidden"]), ("card", False),
                          "the project's own override holds against a later global change")
 
+    def test_a_page_save_keeps_an_explicit_project_value_equal_to_global(self):  # T-3739 review: the page dropped the pin
+        board.layout_set("project", self.p, {"style": "card"})  # an explicit override, equal to the built-in global
+        stale = board.layout_view(None)
+        page = {k: stale[k] for k in ("order", "panels", "style", "motion")}  # the page resaves its whole layout
+        board.layout_set("project", self.p, page, replace=True, base=stale)
+        board.layout_set("global", None, {"style": "flat"})
+        self.assertEqual(board.layout_view(self.p)["style"], "card", "the pin already in the file survives a page save")
+
+    def test_a_page_save_keeps_pinned_order_motion_and_panel_fields(self):  # T-3739 review: these keeps had no test
+        g = board.layout_view(None)
+        board.layout_set("project", self.p, {"order": g["order"], "motion": g["motion"],
+                                             "panels": {"lanes": {"span": g["panels"]["lanes"]["span"]}}})
+        view = board.layout_view(self.p)
+        page = {k: view[k] for k in ("order", "panels", "style", "motion")}  # the page resaves its whole layout
+        board.layout_set("project", self.p, page, replace=True, base=board.layout_view(None))
+        board.layout_set("global", None, {"order": list(reversed(g["order"])), "motion": "still",
+                                          "panels": {"lanes": {"span": 3}}})
+        got = board.layout_view(self.p)
+        self.assertEqual((got["order"], got["motion"], got["panels"]["lanes"]["span"]),
+                         (g["order"], g["motion"], g["panels"]["lanes"]["span"]),
+                         "pinned order, motion and panel field survive a page save and a later global change")
+
+    def test_a_page_save_with_no_global_snapshot_reads_global_now(self):  # T-3739 review: base {} is the page with no snapshot
+        for base in ({}, {"from": "global"}):  # no layout fields in the snapshot: the same as none at all
+            with self.subTest(base=base):
+                board.layout_reset("project", self.p)
+                board.layout_set("global", None, {"style": "flat"})
+                view = board.layout_view(self.p)
+                page = {k: view[k] for k in ("order", "panels", "style", "motion")}
+                board.layout_set("project", self.p, page, replace=True, base=base)  # no layout_global in the snapshot
+                board.layout_set("global", None, {"style": "card"})
+                self.assertEqual(board.layout_view(self.p)["style"], "card", "no snapshot is global now, so the value inherits")
+
+    def test_a_page_save_that_sets_a_pinned_value_to_global_inherits_again(self):  # T-3739 review: the pin followed the old value
+        board.layout_set("project", self.p, {"style": "card", "panels": {"lanes": {"span": 2}}})  # pins, both equal to a value
+        board.layout_set("global", None, {"style": "flat"})
+        view = board.layout_view(self.p)  # the project's layout as the page loaded it: card, lanes span 2
+        page = {k: view[k] for k in ("order", "panels", "style", "motion")}
+        page["style"] = "flat"  # the user sets the project's style to the global value on the page
+        page["panels"]["lanes"]["span"] = 1  # and the lanes span back to the built-in value
+        board.layout_set("project", self.p, page, replace=True, base=board.layout_view(None))
+        board.layout_set("global", None, {"style": "card", "panels": {"lanes": {"span": 3}}})
+        got = board.layout_view(self.p)
+        self.assertEqual((got["style"], got["panels"]["lanes"]["span"]), ("card", 3),
+                         "a value the page moved to global inherits a later global change")
+
     def test_a_stale_page_does_not_pin_the_global_values_it_saw(self):  # T-3739 review: the page holds an old global
         stale = board.layout_view(None)  # the global layout the Board page loaded
         board.layout_set("global", None, {"style": "flat", "panels": {"cpu": {"hidden": True}}})  # a newer global
@@ -1349,6 +1395,7 @@ class Layout(SampoTestCase):
                ({"order": ["lanes", "lanes"]}, "order"),
                ({"order": ["lanes", "x"]}, r"order\[1\]"),
                ({"order": "lanes"}, "order"),
+               ({"order": []}, "order"),  # T-3739 review: an empty order fell back to the built-in order, pinned
                ({"style": "neon"}, "style"),
                ({"motion": 1}, "motion"),
                ({"version": 2}, "version"),
@@ -1418,6 +1465,13 @@ class Layout(SampoTestCase):
         self.assertEqual(self.fm_json("board", "layout", "show")["from"], "global")
         self.fm("board", "layout", "reset")
         self.assertEqual(self.fm_json("board", "layout", "show")["from"], "builtin")
+
+    def test_dash_p_slug_sets_and_resets_that_project_not_the_global_scope(self):  # T-3739 review: -p wrote global
+        self.fm("board", "layout", "set", "-p", self.p.slug, "style=flat")
+        self.assertFalse(os.path.exists(board.layout_path("global", None)), "-p SLUG never writes the global file")
+        self.assertEqual(board.layout_view(self.p)["style"], "flat")
+        self.fm("board", "layout", "reset", "-p", self.p.slug)
+        self.assertEqual(board.layout_view(self.p)["from"], "builtin", "reset -p removes the project's file")
 
     def test_a_bad_layout_json_beside_pairs_is_a_usage_error_not_a_traceback(self):
         for bad in ('{"panels": 5}', '{"panels": {"lanes": 5}}', '[1]'):

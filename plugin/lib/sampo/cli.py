@@ -7027,8 +7027,8 @@ def cmd_board_layout(args):
     global one alone); set: change a scope (global unless --project) by KEY=VALUE words or --layout JSON; reset: remove
     the scope's file so the one below shows."""
     from . import board
-    scope = "project" if args.here else "global"
-    if scope == "project" or getattr(args, "project", None):
+    scope = "project" if args.here or getattr(args, "project", None) else "global"  # -p SLUG names a project too
+    if scope == "project":
         p = resolve(args, create=False)  # --project or -p SLUG: that project, or the error naming why not
     else:
         try:  # outside any project, the global layout is the one in force

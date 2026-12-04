@@ -773,7 +773,7 @@ def layout_check(obj):
             if v != 1 or isinstance(v, bool):
                 raise ValueError("version: 1 is the only one")
         elif k == "order":
-            if not isinstance(v, list):
+            if not isinstance(v, list) or not v:  # an empty order would read as the built-in one, pinned
                 raise ValueError("order: a list of panels (" + ", ".join(PANEL_KEYS) + ")")
             for i, x in enumerate(v):
                 if x not in PANEL_KEYS:
@@ -865,12 +865,16 @@ def _filled(eff):
 
 
 def _base_view(base):
-    """The global layout a page built its whole layout on (T-3739), checked as a layout; None: the global one now."""
+    """The global layout a page built its whole layout on (T-3739), checked as a layout; None or {} (the page held no
+    snapshot: live.js omits base then, and the handler gets None): the global one now."""
     if base is None:
         return layout_view(None)
     if not isinstance(base, dict):
         raise ValueError("base: the global layout the page saw, an object")
-    return _filled(layout_check({k: base[k] for k in ("order", "panels", "style", "motion") if k in base}))
+    held = {k: base[k] for k in ("order", "panels", "style", "motion") if k in base}
+    if not held:
+        return layout_view(None)
+    return _filled(layout_check(held))
 
 
 def layout_view(p=None):
@@ -937,21 +941,36 @@ def _inherited_dropped(new, base, pinned=frozenset()):
     return out
 
 
+def _kept_pins(old, new):
+    """The pins of old that new still holds: a page save that moves a pinned value sets it afresh, so the new value
+    inherits again when it equals global (T-3739 review)."""
+    keep = {f for f in ("order", "style", "motion") if f in old and old[f] == new.get(f)}
+    new_panels = new.get("panels") or {}
+    for k, fields in (old.get("panels") or {}).items():
+        keep.update((k, f) for f, x in fields.items() if new_panels.get(k, {}).get(f) == x)
+    return frozenset(keep)
+
+
 def layout_set(scope, p, changes, replace=False, base=None):
-    """Check changes, then merge them into the scope's file (replace: the file becomes them, as the page sends its
-    whole layout). A project keeps only what differs from the global layout it was built on (base: the page's, as it
-    loaded it; None: the global one now), so a page holding an old global does not pin the values it saw
-    (_inherited_dropped); a verb's explicit set is pinned even when it equals global (_pins). ValueError naming the field, and nothing written, when they are bad. Returns what was written."""
+    """Check changes, then merge them into the scope's file. replace: a page save sends the whole layout, and the file
+    becomes it, except that a pin the file holds stays where the page still sends its value (_kept_pins). Otherwise the
+    changes merge into the file. A project keeps only what differs from the global layout it was built on (base: the
+    page's, as it loaded it; None: the global one now), so a page holding an old global does not pin the values it saw
+    (_inherited_dropped); a verb's explicit set is pinned even when it equals global (_pins). ValueError naming the field,
+    and nothing written, when they are bad. Returns what was written."""
     path = layout_path(scope, p)
     new = layout_check(changes)
-    pinned = frozenset()
     with _layout_lock():
-        if not replace:
-            old, _ = _layout_read(path)  # a broken file is replaced by the changes
-            pinned = frozenset(_pins(old or {}, new))  # an explicit set stays even when it equals global (T-3739 review)
-            new = layout_check(_layout_union(old or {}, new))
+        old, _ = _layout_read(path)  # a broken file is replaced by the changes
         if scope == "project":
+            if replace:
+                pinned = _kept_pins(old or {}, new)
+            else:
+                pinned = frozenset(_pins(old or {}, new))  # an explicit set stays even when it equals global
+                new = layout_check(_layout_union(old or {}, new))
             new = _inherited_dropped(new, _base_view(base), pinned)
+        elif not replace:
+            new = layout_check(_layout_union(old or {}, new))
         c.write_atomic(path, json.dumps(new, indent=1, sort_keys=True) + "\n")
     return new
 
