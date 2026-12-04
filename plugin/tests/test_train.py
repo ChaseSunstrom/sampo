@@ -298,6 +298,7 @@ class ShapeKnownRed(unittest.TestCase):
         with mock.patch.object(train, "_shape_tree", return_value=True), \
                 mock.patch.object(train, "_shape_run", return_value=("red", merged)), \
                 mock.patch.object(train, "_base_shape_red", return_value=list(base)), \
+                mock.patch.object(train, "_base_shape_tests", return_value=[]), \
                 mock.patch.object(train, "_trunk_red_capture") as cap:
             return train._live_shape("wt", object(), "main", "base", own=own), cap
 
@@ -2368,7 +2369,7 @@ class SlimGate(TrainCase):
         p = c.find_project(self.repo)
         ran = []
 
-        def shape_run(wt, wall=None, classes=None, priority=False):
+        def shape_run(wt, wall=None, classes=None, priority=False, tests=None):
             ran.append(classes)
             return "green", ""
         with mock.patch.object(train, "_shape_tree", lambda wt: True), mock.patch.object(train, "_shape_run", shape_run):
@@ -3053,9 +3054,11 @@ class ExcuseSitesKnownRed(unittest.TestCase):
     ALLOW = {  # (file, function): why it needs no own set
         ("train.py", "_base_red"): "runs the base once and hands the lane's own set to _base_red_once, which decides",
         ("train.py", "_base_red_capture"): "captures a FIX for a red already decided inherited by base_split/_base_red_once",
+        ("train.py", "_base_shape_entry"): "validates the base's kept entry only; _fresh_shape decides with the lane's own set",
         ("train.py", "_base_shape_cached"): "caches the base's own red list; the forgiveness is _live_shape/_shape_cull",
         ("train.py", "_base_shape_red"): "computes the base's red list only; _live_shape/_shape_cull decide who it forgives",
         ("train.py", "_base_shape_rerun"): "reruns the base's shape classes only; the forgiveness stays in _live_shape",
+        ("train.py", "_base_shape_tests"): "reads the base's failing test ids only; _fresh_shape decides with the lane's own set",
         ("train.py", "_trunk_red_capture"): "files a FIX for a red already decided trunk's; it excuses nothing",
         ("train.py", "_union_proof"): "'based' here is a git base, not an excuse",
         ("train.py", "base_check"): "delegates to base_split, which takes the lane's own set",

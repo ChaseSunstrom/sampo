@@ -1,12 +1,26 @@
 """T-4811: Ward's read of a long shell script is linear in its length, and a trap's rm -rf of a mktemp dir is allowed.
 The fixture is synthetic: a while/case argument parser (many assignments) then thousands of lines of if/case/functions
 with command substitutions in their arguments, the shapes of a long CI script, none of its text."""
+import os
+import sys
 import time
 
 from test_guard import GuardCase, g
 
 
-PAD = "the quick brown fox jumps over the lazy dog while the build waits for its cache to warm"
+def crowding(cap=4.0):
+    """T-5303: the margin a crowded box gets, grown with the busier of the 1- and 5-minute load per half-core (the
+    physical cores). Load past half the cores scales the margin with the load, so load 18 on 16 cores gets more room
+    than load 9, not the same flat step as helpers.cpu_contention. A load averaged over a minute lags a burst, so the
+    test samples this before and after its reads and keeps the larger."""
+    try:
+        load = max(os.getloadavg()[:2])
+    except (AttributeError, OSError):
+        return 1.0
+    return min(cap, max(1.0, load / ((os.cpu_count() or 2) / 2)))
+
+
+PAD ="the quick brown fox jumps over the lazy dog while the build waits for its cache to warm"
 NOTE = (PAD + " ") * 17  # a long comment line, the way a CI script documents a step
 
 
@@ -101,14 +115,44 @@ class ScriptScale(GuardCase):
         guard's own hard read is not scaled: on such a runner it times out on this script and refuses it (system), so
         this test shows the read is fast enough on a developer-class CPU, not that every machine reads it in time."""
         from helpers import cpu_contention, cpu_scale
-        text, took, bound = script(3566), [], g._BUDGET * 10 * 0.8 * cpu_scale() * cpu_contention()
+        text, took = script(3566), []
+        limit = g._BUDGET * 10 * 0.8 * cpu_scale()
+        bound = limit * cpu_contention()
         for _ in range(5):  # T-4990: the code can read it in time when one read does; a loaded machine (load 24) spends
             t, acc = self.read(text)  # 1.3-2.2 s of CPU on the same read, an idle one about 1 s, so up to five tries
             took.append(t)
             self.assertEqual(acc, [])
+            bound = max(bound, limit * max(cpu_contention(), crowding()))  # T-5303: the bound follows the load, read after
             if t < bound:
                 break
         self.assertLess(min(took), bound, f"reads took {', '.join(f'{t:.2f}' for t in took)} s")
+
+    def test_hard_budget_best_of_stops_at_the_first_read_inside_the_bound(self):  # T-5303 review: the best-of loop itself
+        from unittest import mock
+        import helpers
+        limit = g._BUDGET * 10 * 0.8
+        reads = iter([(limit * 3, []), (limit * 0.5, []), (limit * 3, [])])
+        me = sys.modules[__name__]
+        with mock.patch.object(helpers, "cpu_scale", return_value=1.0), \
+                mock.patch.object(helpers, "cpu_contention", return_value=1.0), \
+                mock.patch.object(me, "crowding", return_value=1.0), \
+                mock.patch.object(self, "read", side_effect=lambda text: next(reads)) as read:
+            self.test_a_long_script_is_read_inside_the_hard_budget()
+        self.assertEqual(read.call_count, 2, "the second read is inside the bound: no third try")
+
+    def test_hard_budget_best_of_grows_the_margin_with_the_load(self):  # T-5303: the margin is sized from the load
+        from unittest import mock
+        with mock.patch.object(os, "cpu_count", return_value=16):
+            def at(*load):
+                with mock.patch.object(os, "getloadavg", return_value=load):
+                    return crowding()
+            self.assertEqual(at(0.5, 0.5, 0.5), 1.0)
+            self.assertEqual(at(8, 8, 8), 1.0, "load at half the cores is still quiet")
+            self.assertAlmostEqual(at(18, 18, 18), 2.25)
+            self.assertLess(at(12, 12, 12), at(18, 18, 18))
+            self.assertLess(at(18, 18, 18), at(24, 24, 24))
+            self.assertAlmostEqual(at(2, 18, 0), 2.25, "the busier of the 1- and 5-minute load counts")
+            self.assertEqual(at(64, 64, 64), 4.0, "capped")
 
     def test_the_read_grows_about_linearly(self):
         ratio = self.median(script(900), script(1800), f=lambda small, big: big / max(small, 1e-6))

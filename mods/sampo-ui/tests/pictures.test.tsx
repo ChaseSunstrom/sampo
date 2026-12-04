@@ -63,6 +63,19 @@ const MERGE = { waiting: [{ id: 'T-0023', title: 'Tidy the date helpers', color:
 /** an ISO time as this machine's HH:MM: what a landed row and a state entry show */
 const local = (iso: string) => { const t = new Date(iso); return `${String(t.getHours()).padStart(2, '0')}:${String(t.getMinutes()).padStart(2, '0')}` }
 
+// T-4604: a wall-clock frame bound scales with this run's own CPU speed. The test mod may not read the host load (node builtins
+// are refused), so a fixed spin is timed in the same run: a loaded host slows the spin and the frames alike, and the bound grows
+// with it. 2 ms on a quiet host (the floor); SPIN_K × the spin beyond that. A slow frame on a quiet spin still fails.
+const SPIN_K = 4
+const lowOf = (draw: () => void, n = 20) => {
+  const ms: number[] = []
+  for (let i = 0; i < n; i++) { const t = performance.now(); draw(); ms.push(performance.now() - t) }
+  return [...ms].sort((a, b) => a - b)[Math.floor(n / 4)]! // the lower quartile
+}
+const spinMs = () => lowOf(() => { let x = 0; for (let i = 0; i < 200000; i++) x += i % 7; if (x < 0) console.log(x) })
+const FRAME_FLOOR_MS = 2 // the frame budget on an idle host; a loaded one scales it by its spin (T-4604)
+const frameBudget = (spin: number) => Math.max(FRAME_FLOOR_MS, SPIN_K * spin)
+
 test('MERGE TRAIN: lane boxes pour into the gate, out into the branch it lands on; what landed, a ✓ and its time a row; packets while a train runs', () => {
   setPalette('default')
   const still = mergePicture(70, 16, MERGE)
@@ -88,15 +101,11 @@ test('MERGE TRAIN: lane boxes pour into the gate, out into the branch it lands o
   expect(textOf(decode(run.cells))).toContain('gate · running')
   expect(run.live!(1.0)).not.toBe(run.live!(1.5)) // the packets moved
   expect(run.live!(1.01)).toBe(run.live!(1.09)) // within a tenth of a second: the same frame, drawn once
-  const ms: number[] = []
-  for (let i = 0; i < 20; i++) {
-    const t = performance.now()
-    run.live!(2 + i / 10)
-    ms.push(performance.now() - t)
-  }
-  const low = [...ms].sort((a, b) => a - b)[5]! // the lower quartile: a loaded host adds, never takes away
-  console.log(`FM-FRAME merge packets ${low.toFixed(3)} ms (median ${[...ms].sort((a, b) => a - b)[10]!.toFixed(3)})`)
-  expect(low).toBeLessThan(2) // the frame budget
+  const spin = spinMs() // timed in this run, right before the frames: the host's speed now (T-4604)
+  let frame = 2
+  const low = lowOf(() => { run.live!(frame); frame += 0.1 }) // the lower quartile: a loaded host adds, never takes away
+  console.log(`FM-FRAME merge packets ${low.toFixed(3)} ms (spin ${spin.toFixed(3)} ms, bound ${frameBudget(spin).toFixed(3)} ms)`)
+  expect(low).toBeLessThan(frameBudget(spin)) // the frame budget, scaled by this run's spin (T-4604)
 })
 
 test('LANES: a hub a lane, its files as named leaves; a file two lanes hold linked dotted; state and steps under; the next lit', () => {

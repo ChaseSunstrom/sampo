@@ -5,7 +5,9 @@ base red for 2 GB free.
 """
 # map-links: plugin/lib/sampo/train.py
 import collections
+import contextlib
 import inspect
+import io
 import os
 import re
 import time
@@ -13,7 +15,7 @@ import unittest
 import unittest.mock
 
 from test_lane_land import OLD, LandCase
-from test_lane_train import TrainCase
+from test_lane_train import AffectedBase, TrainCase
 
 from sampo import core as c
 from sampo import doctor as d
@@ -133,6 +135,152 @@ class MachineLine(unittest.TestCase):
         self.assertIsNotNone(fail.search(head + " 2 GB free (0%) on the disk"))
         self.assertEqual(fail.pattern, "^" + re.escape(head) + r"\b.*$", "built from doctor's own head")
         self.assertIn("result_line(r)", inspect.getsource(d.cmd_doctor))
+
+    def test_a_hook_latency_line_is_a_timing_only_inside_a_doctor_report(self):  # T-3982
+        line = d.result_line(d.Result("hook latency", "FAIL", "SessionStart p95 186.7ms > 150ms")) + "\n"
+        self.assertFalse(train._timing_only(line), "a bare hook-latency line is no doctor report: a test may print it")
+        report = d.result_line(d.Result("hooks", "PASS", "fine")) + "\n"
+        self.assertTrue(train._timing_only(report + line))
+        self.assertFalse(train._timing_only(line + "FAIL: test_it (mod.Cls.test_it)\n"))
+        self.assertFalse(train._timing_only(line + DISK_LINE + "\n"))
+        self.assertFalse(train._timing_only("FAILED (failures=1)\n" + line))
+        self.assertFalse(train._timing_only(line + "Traceback (most recent call last):\nModuleNotFoundError: No module named x\n"))
+        self.assertFalse(train._timing_only(""))
+        self.assertFalse(train._machine_only(line))
+
+    def test_an_indented_failure_line_or_a_failed_count_is_never_a_timing(self):  # T-6681 review: vitest indents its FAIL rows
+        line = d.result_line(d.Result("hook latency", "FAIL", "SessionStart p95 186.7ms > 150ms")) + "\n"
+        report = d.result_line(d.Result("hooks", "PASS", "fine")) + "\n"
+        self.assertFalse(train._timing_only(report + line + " FAIL  src/x.test.ts > it\n"))
+        self.assertFalse(train._timing_only(report + line + "  1 failed | 4 passed\n"))
+        self.assertFalse(train._timing_only(report + line + "Tests  2 failed (2)\n"))
+        self.assertFalse(train._timing_only(report + line + "  failed class: Doctor\n"))  # T-6681 review: run.py's marker
+
+    def test_a_base_red_on_only_the_hook_timing_is_measured_again_then_warns(self):  # T-6681 review: no flake rerun on top
+        import tempfile
+        out = d.result_line(d.Result("hooks", "PASS", "fine")) + "\n" + \
+            d.result_line(d.Result("hook latency", "FAIL", "SessionStart p95 186.7ms > 150ms")) + "\n"
+        wt = tempfile.mkdtemp(prefix="base-red-test-")
+        os.makedirs(os.path.join(wt, "plugin", "tests"))
+        open(os.path.join(wt, "plugin", "tests", "test_x.py"), "w").close()
+        runs = []
+
+        def run_command(*args, **kwargs):
+            runs.append(1)
+            return 1, out
+        sub = ("python3 run.py {tests}", "python3 run.py {names}", ["plugin/tests/test_x.py"])
+        with unittest.mock.patch.object(train, "_git", return_value=unittest.mock.Mock(returncode=0)), \
+                unittest.mock.patch.object(train, "_lost_check"), \
+                unittest.mock.patch.object(train, "_first_failures", return_value={}), \
+                unittest.mock.patch.object(train, "_hook_over_budget", return_value=True), \
+                unittest.mock.patch.object(c, "scratch_tree", return_value=wt), \
+                unittest.mock.patch.object(c, "scratch_release"), \
+                unittest.mock.patch.object(c, "wait_for_load"), \
+                unittest.mock.patch.object(c, "run_command", side_effect=run_command), \
+                contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(train._base_red_once("/repo", "abc", sub), "")
+        self.assertEqual(len(runs), 2, "a timing-only red is run once more, then green")
+        self.assertIn("WARN", err.getvalue())
+
+    def test_a_bench_that_cannot_run_leaves_the_red_standing(self):  # T-6681 review: a raise is no timing and no crash
+        import sys as _sys
+        import types
+        fake = types.ModuleType("bench_hooks")
+
+        def broken(runs):
+            raise RuntimeError("the bench broke")
+        fake.run_bench = broken
+        saved = _sys.modules.get("bench_hooks")
+        _sys.modules["bench_hooks"] = fake
+        try:
+            self.assertEqual(d.hook_over(3), [])
+            self.assertFalse(train._hook_over_budget())
+        finally:
+            if saved is None:
+                _sys.modules.pop("bench_hooks", None)
+            else:
+                _sys.modules["bench_hooks"] = saved
+
+    def test_a_run_cut_at_its_deadline_or_by_a_signal_is_never_a_timing(self):  # T-6681 review: exit 124 stays red
+        line = d.result_line(d.Result("hook latency", "FAIL", "SessionStart p95 186.7ms > 150ms")) + "\n"
+        self.assertFalse(train._timing_only(line, 124))
+        self.assertFalse(train._timing_only(line, -9))
+        self.assertFalse(train._timing_only(line + "timed out after 900s\n", 1))
+        self.assertEqual(train._measured_once(lambda: (124, line))[0], 124)
+        self.assertEqual(train._measured_once(lambda: (-9, line))[0], -9)
+
+    def test_a_hook_latency_red_twice_is_green_with_a_warn_on_stderr(self):  # T-6681 review: the WARN is printed
+        out = d.result_line(d.Result("hooks", "PASS", "fine")) + "\n" + \
+            d.result_line(d.Result("hook latency", "FAIL", "SessionStart p95 186.7ms > 150ms")) + "\n"
+        calls = []
+
+        def run():
+            calls.append(1)
+            return 1, out
+        mark = {}
+        with unittest.mock.patch.object(train, "_hook_over_budget", return_value=True), \
+                contextlib.redirect_stderr(io.StringIO()) as err:
+            code, _ = train._measured_once(run, mark)
+        self.assertEqual((code, len(calls)), (0, 2), "run once more, then green")
+        self.assertIn("WARN", err.getvalue())
+        self.assertEqual(mark, {"timing_warn": True}, "the gate row says the green is a WARN")
+
+    def test_a_timing_printed_by_a_test_stays_red_when_the_gates_bench_is_under_budget(self):  # T-6681 review
+        """A test can print doctor's lines and exit red: the timing is measured by the gate, never read from that output."""
+        out = d.result_line(d.Result("hooks", "PASS", "fine")) + "\n" + \
+            d.result_line(d.Result("hook latency", "FAIL", "SessionStart p95 186.7ms > 150ms")) + "\n"
+        mark = {}
+        with unittest.mock.patch.object(train, "_hook_over_budget", return_value=False), \
+                contextlib.redirect_stderr(io.StringIO()) as err:
+            code, _ = train._measured_once(lambda: (1, out), mark)
+            self.assertEqual(train._timing_green(out, 1), 1)
+        self.assertEqual(code, 1, "the lane's own printed timing stays red")
+        self.assertEqual(mark, {})
+        self.assertNotIn("WARN", err.getvalue())
+
+    def test_the_gates_bench_is_never_a_timing_when_the_bench_is_off(self):  # T-6681 review
+        with unittest.mock.patch.dict(os.environ, {"FOREMAN_DOCTOR_BENCH": "0"}):
+            self.assertFalse(train._hook_over_budget())
+
+    def test_a_hook_latency_red_once_then_green_is_not_a_warn(self):  # T-6681 review: a re-measure that passes is no WARN
+        red = d.result_line(d.Result("hooks", "PASS", "fine")) + "\n" + \
+            d.result_line(d.Result("hook latency", "FAIL", "SessionStart p95 186.7ms > 150ms")) + "\n"
+        runs = iter([(1, red), (0, "ok\n")])
+        mark = {}
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            code, _ = train._measured_once(lambda: next(runs), mark)
+        self.assertEqual(code, 0)
+        self.assertEqual(mark, {})
+        self.assertNotIn("WARN", err.getvalue())
+
+    def test_blame_does_not_pin_a_timing_row_on_a_file(self):  # T-3982: the row named MASTER.md, a file the lane changed
+        line = d.result_line(d.Result("hook latency", "FAIL", "SessionStart p95 186.7ms > 150ms (MASTER.md)")) + "\n"
+        self.assertEqual(train._blame(line, [], ["T-1"], lambda i: {"MASTER.md"}, lambda i: ()), {})
+
+
+TIMING = ("import os, unittest\n\n\nclass Timing(unittest.TestCase):\n    def test_it(self):\n"
+          "        print(%r, flush=True)\n" % (d.result_line(d.Result("hooks", "PASS", "fine")),) +
+          "        print(%r, flush=True)\n" % (d.result_line(d.Result("hook latency", "FAIL", "SessionStart p95 186.7ms > 150ms")),) +
+          "        os._exit(1)\n")
+
+
+class HookLatencyIsAWarning(AffectedBase):
+    def base(self, rel, text):
+        with open(os.path.join(self.repo, rel), "w") as f:
+            f.write(text)
+        self.git("add", rel)
+        self.git("commit", "-qm", f"base: {rel}")
+
+    def test_hook_latency_red_only_is_re_measured_and_a_printed_timing_stays_red(self):  # T-3982, T-6681 review
+        """A test that prints doctor's hook latency line and exits red stays red: the timing is measured by the gate (its
+        bench, here off), never read from the lane's own output, so the lane is left out and does not merge."""
+        self.base("plugin/tests/test_timing.py", "import unittest\n\n\nclass Ok(unittest.TestCase):\n    def test_it(self):\n"
+                                                 "        self.assertTrue(True)\n")
+        b = self.lane(1, "plugin/tests/test_timing.py", TIMING)
+        r = self.train(b, check=False, env={"FOREMAN_DOCTOR_BENCH": "0"})
+        out = r.stdout + r.stderr
+        self.assertIn("turns the gates red", out, out)
+        self.assertFalse(self.meta(b).get("lane_stop", "").startswith("merged"), out)
 
 
 if __name__ == "__main__":

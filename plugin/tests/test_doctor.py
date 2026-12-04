@@ -212,6 +212,11 @@ class Checks(_TmpDir):
                     mock.patch.object(d.os, "getloadavg", lambda load=load: (load, load, load)), \
                     mock.patch.object(d.os, "cpu_count", lambda: 16):
                 self.assertEqual(bool(d.busy()), want, load)
+        # T-3982: the 1-minute load had dipped to 2 while the 5-minute load held at 40: a train's doctor gate judged calm
+        with mock.patch.object(d, "PSI_CPU", os.path.join(self.t, "absent")), \
+                mock.patch.object(d.os, "getloadavg", lambda: (2.0, 40.0, 40.0)), \
+                mock.patch.object(d.os, "cpu_count", lambda: 16):
+            self.assertIn("load 40.0", d.busy() or "")
 
     def test_python_below_the_floor_fails(self):
         for v, want in [((3, 12, 3), "FAIL"), ((3, 13, 0), "FAIL"), ((3, 12, 7), "PASS"), ((3, 14, 7), "PASS")]:

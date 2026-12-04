@@ -156,7 +156,7 @@ def busy():
     except (OSError, ValueError, IndexError):
         pass
     try:
-        load, cores = os.getloadavg()[0], os.cpu_count() or 1
+        load, cores = max(os.getloadavg()[:2]), os.cpu_count() or 1  # T-3982: the 1- or 5-minute load, whichever is higher
     except (OSError, AttributeError):
         return None
     # T-3814: the SLO row's bar (SLO_LOAD per CPU): over it a hook's p95 measures the machine, not the hook
@@ -168,10 +168,15 @@ def bench_runs(busy):
     return 1 if busy else 5
 
 
+def _over_budget(bench):
+    """T-6681 review: the fixtures of a bench run over their budget, named as check_hook_latency and hook_over report them."""
+    return [f"{k} p95 {v['p95']}ms > {v['budget']}ms" for k, v in bench.items() if not v["ok"]]
+
+
 def check_hook_latency(bench, busy=None):
     if busy:
         return Result("hook latency", "WARN", f"not measured: {busy} (run plugin/tests/bench_hooks.py when it's idle)")
-    over =[f"{k} p95 {v['p95']}ms > {v['budget']}ms" for k, v in bench.items() if not v["ok"]]
+    over = _over_budget(bench)
     worst = max((v["p95"] for v in bench.values()), default=0)
     return Result("hook latency", "FAIL" if over else "PASS", "; ".join(over) or f"all {len(bench)} fixtures, worst p95 {worst} ms")
 
@@ -203,6 +208,21 @@ def hook_p95(runs=60, spread=False):
         vals += [max(got)] if got else []
     med = round(sorted(vals)[len(vals) // 2], 1) if vals else None
     return (med, round(max(vals) - min(vals), 1)) if spread and vals else med
+
+
+def hook_over(runs=3):
+    """T-6681 review: the hook bench run now, as check_hook_latency judges it: the fixtures over their budget ([] when
+    none, or when the bench isn't installed). A gate reads its timing here, never from a test's own output."""
+    try:
+        if os.path.join(PLUGIN, "tests") not in sys.path:
+            sys.path.insert(0, os.path.join(PLUGIN, "tests"))
+        import bench_hooks
+    except Exception:
+        return []
+    try:
+        return _over_budget(bench_hooks.run_bench(runs))
+    except Exception:  # T-6681 review: a bench that cannot run is no timing: the red stands, the gate does not crash
+        return []
 
 
 def check_hook_slo():

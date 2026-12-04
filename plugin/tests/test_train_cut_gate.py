@@ -180,7 +180,8 @@ class ProbeNames(ttf.Gate):
         self.assertNotIn("inconclusive", out)
         self.assertTrue(self.landed("test_b.py"), out)
         base_runs = [x for x in self.gate_args() if x == "test_doctor.Strong"]
-        self.assertLessEqual(len(base_runs), 1, f"probed alone on the merged tree only: {self.gate_args()}")
+        # T-3705: two runs on two trees: the red name on the merged tree, and alone on base + the lane (the blame's confirm)
+        self.assertEqual(len(base_runs), 2, f"one run per tree, no third: {self.gate_args()}")
 
 
 if __name__ == "__main__":

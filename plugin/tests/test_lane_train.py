@@ -200,6 +200,64 @@ class Train(TrainCase):
             self.assertIn("breaks the repo-shape classes: test_docs", train._live_shape(shape, p, self.repo, base).why,
                           "a base with no verdict forgives nothing")
 
+    def test_shape_base_test_level(self):
+        # T-5811: a new failing test inside a class already red on the base is the batch's and is refused, naming it.
+        # The base is red on test_a; the merged tree is red on test_a and test_b in the same class.
+        from sampo import train
+        p = c.find_project(self.repo)
+        os.makedirs(os.path.join(self.repo, "plugin", "tests"))
+        with open(os.path.join(self.repo, "plugin", "tests", "run.py"), "w") as f:
+            f.write("# base\n")
+        self.git("add", "plugin")
+        self.git("commit", "-qm", "a Sampo tree with its runner")
+        base = self.git("rev-parse", "HEAD").strip()
+        wt = os.path.join(self.tmp, "merged")
+        os.makedirs(os.path.join(wt, "plugin", "tests"))
+        with open(os.path.join(wt, "plugin", "tests", "run.py"), "w") as f:
+            f.write("# merged\n")
+        recs = {}
+
+        def fake_run(root, cmd, timeout=600, niced=False, run_id=None, **kw):
+            with open(os.path.join(root, "plugin", "tests", "run.py")) as f:
+                merged = "merged" in f.read()
+            fails = ["test_a", "test_b"] if merged else ["test_a"]
+            recs[run_id] = {"ok": False, "not_run": [], "failed": [
+                {"class": "test_docs.Class", "test": t, "first": "boom", "text": ""} for t in fails]}
+            return 1, "  failed class: test_docs.Class\n"
+
+        with mock.patch.object(c, "run_command", side_effect=fake_run), \
+                mock.patch.object(c, "run_record", side_effect=lambda root, cmd, run_id=None: recs.get(run_id)), \
+                mock.patch.object(c, "repo_shape_modules", return_value=["test_docs"]):
+            got = train._repo_shape_verdict(wt, p, self.repo, base)
+        self.assertEqual(got.verdict, "red", "a new test in a class red on the base is refused")
+        self.assertIn("test_b", got.tests, "the refusal names the new test")
+        self.assertNotIn("test_a", got.tests, "the test the base is red on is forgiven")
+
+    def test_shape_base_entry_with_a_non_string_id_is_no_entry(self):  # T-6681 review: a hand-edited meta reruns the base
+        from sampo import train
+        p = c.find_project(self.repo)
+        c.update_meta(p, live_shape_base={"sha": "abc", "red": ["test_docs"], "tests": [7]})
+        self.assertIsNone(train._base_shape_entry(p, "abc"))
+        self.assertEqual(train._base_shape_tests(p, "abc"), [])
+        c.update_meta(p, live_shape_base={"sha": "abc", "red": ["test_docs"], "tests": ["test_docs.C.test_a"]})
+        self.assertEqual(train._base_shape_tests(p, "abc"), ["test_docs.C.test_a"])
+
+    def test_shape_red_class_with_no_failing_ids_is_refused_not_forgiven(self):
+        # T-3982 review: a merged red in a base-red class whose failing ids the run did not carry is not proven the base's
+        from sampo import train
+        fresh_cls, fresh_tests = train._fresh_shape("test_x", [], {"test_x"}, ["test_x.A"], ())  # () : no lane owns a module
+        self.assertEqual(fresh_cls, ["test_x"], "refused, not forgiven, when no failing id proves it the base's")
+        self.assertEqual(fresh_tests, [])
+        self.assertEqual(train._fresh_shape("test_x", ["test_x.A"], {"test_x"}, ["test_x.A"], ()), ([], []),
+                         "the base's own failing id is still forgiven")
+
+    def test_base_with_no_ids_for_a_class_refuses_a_new_failing_id_in_it(self):  # T-6681 review: no base record is no forgiveness
+        from sampo import train
+        self.assertEqual(train._fresh_shape("test_x", ["test_x.B"], {"test_x"}, [], ()), (["test_x"], ["test_x.B"]),
+                         "a new failing id in a class the base kept no ids for is the batch's, refused by name")
+        self.assertEqual(train._fresh_shape("test_x", [], {"test_x"}, [], ()), ([], []),
+                         "no failing id either way: forgiven as before (T-5811)")
+
     def test_live_land_shape_base_red_lands_a_batch_red_only_where_its_base_is_and_refuses_a_new_class(self):
         # T-5805: the whole land, with a trunk whose runner is red on test_docs
         self.fm("private", "add", "zorblat-private.example")  # T-8010: a made-up term list, so the scan never reads this machine's (absent) one
@@ -1777,6 +1835,8 @@ OK = "import unittest\nclass {0}(unittest.TestCase):\n    def test_it(self):\n  
 # T-3602's fixtures: a scan red when a lane bans a word another lane's .txt file holds (its message names that file);
 # a rule test red when two lanes each add an x-file (its message names none); a test only lane a's a.txt keeps green
 # once b.txt exists (map-linked to a.txt, so a's diff reaches it)
+LIVE = ("import os, unittest\n\n\nclass Snapshot(unittest.TestCase):\n    def test_it(self):\n"  # T-3705: the file it names
+        "        self.assertFalse(os.path.exists('a.txt'), 'plugin/tests/test_live.py: the tree is not clean')\n")
 SCAN = ("import os, unittest\n\n\ndef hits(word):\n"
         "    return sorted(f for f in os.listdir('.') if f.endswith('.txt') and word in open(f).read().split())\n\n\n"
         "class Foo(unittest.TestCase):\n    def test_it(self):\n        ban = os.path.exists('ban-foo')\n"
@@ -2347,7 +2407,7 @@ class AffectedGate(AffectedBase):
         a, b = self.lane(1, "test_pair.py", pair), self.lane(2, "b.txt")
         r = self.train(a, b)
         self.assertIn(f"left out {b}: its merge turns the gates red: sh suite.sh on 3 affected test module(s), "
-                      "failing test_pair.Pair; blamed: the failure output names b.txt", r.stdout)
+                      "failing test_pair.Pair; blamed: bisection, 1 probe(s) of only test_pair.Pair", r.stdout)
         self.assertIn("FAILED (failures=1)", r.stdout, "the gate's last lines")
         log = self.fm("task", "show", b).stdout
         self.assertIn("test_pair.Pair", log)
@@ -2366,21 +2426,20 @@ class AffectedGate(AffectedBase):
         self.git("add", rel)
         self.git("commit", "-qm", f"base: {rel}")
 
-    def test_a_culprit_the_failure_output_names_is_left_out_with_no_bisection(self):
-        """T-3602: the red run's own failure text names b.txt, which only lane b changed: b is left out with no gate
-        rerun on any prefix; one probe of the red class alone on the red tree (it fails alone, so a narrowed run can
-        see it), then a confirm of that class alone and the other gate (T-5365: not b's reach, the post-merge verify's)."""
+    def test_a_culprit_the_failure_output_names_but_green_alone_is_bisected_to_its_lane(self):
+        """T-3602/T-3705: the red run's failure text names b.txt, which only lane b changed, but Foo is green on base +
+        b alone (it needs lane z's ban): the name is not confirmed, so the bisection of Foo's prefixes finds b, which is
+        left out with its red name only (T-5365: not b's reach, the post-merge verify's)."""
         self.base("plugin/tests/test_rename_scan.py", SCAN)
         z, a, b, d = (self.lane(1, "ban-foo"), self.lane(2, "a.txt", "fine\n"), self.lane(3, "b.txt", "foo\n"),
                       self.lane(4, "d.txt", "fine\n"))
         r = self.train(z, a, b, d)
         out = next(ln for ln in r.stdout.splitlines() if ln.startswith(f"  left out {b}:"))
-        self.assertIn("failing test_rename_scan.Foo; blamed: the failure output names b.txt", out)
-        # T-4676: alone on the red tree, then alone on the bare base, then the confirm: its red name only (T-5365)
-        self.assertEqual(self.gate_args()[1:], ["test_rename_scan.Foo"] * 3, r.stdout)
+        self.assertIn("failing test_rename_scan.Foo; blamed: bisection, 2 probe(s) of only test_rename_scan.Foo", out)
+        # T-3705: the alone run on base + the lane, the bisection's probes, and the confirm (red name only)
+        self.assertEqual(self.gate_args()[1:], ["test_rename_scan.Foo"] * 6, r.stdout)
         self.assertEqual(self.gate_runs(), 2, "the other gate: the full run and the confirm")
-        self.assertIn("in 2 gate run(s) and 2 probe(s)", r.stdout)
-        self.assertIn("the failure output names b.txt", self.fm("task", "show", b).stdout)
+        self.assertIn("in 2 gate run(s) and 5 probe(s)", r.stdout)
         for name, landed in (("ban-foo", True), ("a.txt", True), ("d.txt", True), ("b.txt", False)):
             self.assertEqual(os.path.exists(os.path.join(self.repo, name)), landed, name)
 
@@ -2397,6 +2456,18 @@ class AffectedGate(AffectedBase):
         self.assertEqual(self.gate_runs(), 2)
         for name, landed in (("x1", True), ("c.txt", True), ("d.txt", True), ("x2", False)):
             self.assertEqual(os.path.exists(os.path.join(self.repo, name)), landed, name)
+
+    def test_blame_confirmed_by_run(self):
+        """T-3705: lane b changed test_live.py, the file the red output names, but lane a alone turns the test red. b's
+        name-based blame is run alone on base + b first: green there, so b is not left out and the bisection finds a."""
+        self.base("plugin/tests/test_live.py", LIVE)
+        b = self.lane(1, "plugin/tests/test_live.py", LIVE + "# touched\n")
+        a = self.lane(2, "a.txt")
+        r = self.train(b, a, check=False)
+        out = r.stdout + r.stderr
+        self.assertIn(f"left out {a}: its merge turns the gates red", out)
+        self.assertNotIn(f"left out {b}:", out)
+        self.assertTrue(self.meta(b)["lane_stop"].startswith("merged"), out)
 
     def test_two_ambiguous_culprits_go_from_one_red_run(self):
         """T-4986: two classes red, each by its own lane, and the failure names neither lane's file: the bisection blames
@@ -2418,15 +2489,15 @@ class AffectedGate(AffectedBase):
             self.assertEqual(os.path.exists(os.path.join(self.repo, name)), landed, name)
 
     def test_a_named_culprit_and_an_ambiguous_one_go_from_one_red_run(self):
-        """T-4986 review: the failure names b.txt for one class and no file for the other: the named lane is left out by
-        its name, and the class nobody's file explains is bisected in the same round, not left red for the next."""
+        """T-4986 review: the failure names b.txt for Foo and no file for Aliases: Foo's name is not confirmed alone on
+        base + b (T-3705; it needs lane z), so both lanes are found by bisection in the same round, not left red for the next."""
         self.base("plugin/tests/test_rename_scan.py", SCAN)
         self.base("plugin/tests/test_rename_aliases.py", PAIR)
         z, l1, b, l3, d = (self.lane(1, "ban-foo"), self.lane(2, "x1"), self.lane(3, "b.txt", "foo\n"), self.lane(4, "x2"),
                            self.lane(5, "d.txt", "fine\n"))
         r = self.train(z, l1, b, l3, d)
         out = {t: next((ln for ln in r.stdout.splitlines() if ln.startswith(f"  left out {t}:")), "") for t in (b, l3)}
-        self.assertIn("the failure output names b.txt", out[b], r.stdout)
+        self.assertIn("blamed: bisection, 2 probe(s) of only test_rename_scan.Foo", out[b], r.stdout)
         self.assertIn("blamed: bisection", out[l3], r.stdout)
         self.assertIn("of only test_rename_aliases.Aliases", out[l3], r.stdout)
         self.assertEqual(self.gate_runs(), 2, "the full run and one confirm")
@@ -2434,16 +2505,21 @@ class AffectedGate(AffectedBase):
             self.assertEqual(os.path.exists(os.path.join(self.repo, name)), landed, name)
 
     def test_two_independent_culprits_go_from_one_red_run(self):
-        """T-3602: two failing classes, each naming its own lane's file: both left out at once, no probe."""
+        """T-3602/T-3705: two failing classes, each naming its own lane's file; neither name is red alone on base + its lane
+        (each class needs lane z or lane y's ban), so both lanes are found by bisection, each for its own class."""
         self.base("plugin/tests/test_rename_scan.py", SCAN)
         ids = [self.lane(1, "ban-foo"), self.lane(2, "ban-bar"), self.lane(3, "b.txt", "foo\n"),
                self.lane(4, "d.txt", "bar\n"), self.lane(5, "e.txt", "fine\n")]
         r = self.train(*ids)
         self.assertIn(f"left out {ids[2]}: its merge turns the gates red", r.stdout)
-        self.assertIn("the failure output names b.txt", r.stdout)
+        self.assertIn("blamed: bisection, 2 probe(s) of only test_rename_scan.Foo", r.stdout)
         self.assertIn(f"left out {ids[3]}: its merge turns the gates red", r.stdout)
-        self.assertIn("the failure output names d.txt", r.stdout)
-        self.assertEqual(self.gate_args()[1:], ["test_rename_scan.Bar test_rename_scan.Foo"] * 3, r.stdout)  # T-5365: no reach
+        self.assertIn("blamed: bisection, 1 probe(s) of only test_rename_scan.Bar", r.stdout)
+        # T-3705: the bisection probes both names together, then each class alone for its lane; no reach (T-5365)
+        self.assertEqual(self.gate_args()[1:], ["test_rename_scan.Bar test_rename_scan.Foo", "test_rename_scan.Bar test_rename_scan.Foo",
+                                                "test_rename_scan.Bar", "test_rename_scan.Foo", "test_rename_scan.Bar test_rename_scan.Foo",
+                                                "test_rename_scan.Bar test_rename_scan.Foo", "test_rename_scan.Bar",
+                                                "test_rename_scan.Bar test_rename_scan.Foo"], r.stdout)
         for name, landed in (("ban-foo", True), ("ban-bar", True), ("e.txt", True), ("b.txt", False), ("d.txt", False)):
             self.assertEqual(os.path.exists(os.path.join(self.repo, name)), landed, name)
 
@@ -2456,7 +2532,8 @@ class AffectedGate(AffectedBase):
                       self.lane(4, "e.txt", "fine\n"))
         r = self.train(z, a, b, e)
         self.assertIn(f"left out {a}: its merge turns the gates red", r.stdout)
-        self.assertEqual(self.gate_args()[1:], ["test_rename_scan.Foo"] * 3, r.stdout)  # the probe, the base, the confirm
+        # T-3705: the alone run on base + the lane, the bisection's probes, and the confirm (red name only)
+        self.assertEqual(self.gate_args()[1:], ["test_rename_scan.Foo"] * 6, r.stdout)
         self.assertEqual(self.gate_runs(), 2, "the full run and one confirm")
 
     def test_a_lane_needing_a_left_out_lane_lands_and_the_verify_owns_it(self):  # T-5365 (T-3602 caught it in a confirm)
@@ -2468,7 +2545,7 @@ class AffectedGate(AffectedBase):
                       self.lane(4, "e.txt", "fine\n"))
         r = self.train(z, a, b, e)
         self.assertIn(f"left out {a}: its merge turns the gates red", r.stdout)
-        self.assertIn("failing test_rename_scan.Foo; blamed: the failure output names a.txt", r.stdout)
+        self.assertIn("failing test_rename_scan.Foo; blamed: bisection, 2 probe(s) of only test_rename_scan.Foo", r.stdout)
         self.assertNotIn(f"left out {b}:", r.stdout)
         self.assertTrue(self.meta(b)["lane_stop"].startswith("merged"), "b lands: its test_dep is not rerun on its account")
         self.assertEqual(self.gate_runs(), 2, "the full run and one confirm")
@@ -2580,7 +2657,9 @@ class AffectedGate(AffectedBase):
         z, a, b, e = (self.lane(1, "ban-foo"), self.lane(2, "FIX.txt", "foo\n"), self.lane(3, "BREAK"),
                       self.lane(4, "e.txt", "fine\n"))
         r = self.train(z, a, b, e)
-        self.assertIn("blamed: the failure output names FIX.txt", r.stdout)
+        # T-3705: FIX.txt's name is not confirmed (Foo is green alone on base + FIX.txt), so the bisection blames it
+        self.assertIn(f"left out {a}: its merge turns the gates red", r.stdout)
+        self.assertIn("failing test_rename_scan.Foo; blamed: bisection, 2 probe(s) of only test_rename_scan.Foo", r.stdout)
         out = next(ln for ln in r.stdout.splitlines() if ln.startswith(f"  left out {b}:"))
         self.assertIn("test ! -e BREAK", out)
         self.assertIn("blamed: bisection", out)

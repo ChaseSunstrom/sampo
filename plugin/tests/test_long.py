@@ -301,6 +301,15 @@ class Long(ForemanTestCase):
         with open(os.path.join(self.fmlong._root(self.p), self.run_id, "faults", agent, sid + ".json")) as f:
             return json.load(f)
 
+    def test_a_failure_after_a_session_started_is_marked_spent_and_keeps_its_type(self):  # T-6681 review: one rule, by spend
+        from unittest import mock
+        self.stub()
+        for exc in (RuntimeError("a crash mid-session"), KeyboardInterrupt()):
+            with mock.patch.object(self.fmlong, "_goal_session", side_effect=exc), self.assertRaises(type(exc)) as got:
+                self.go("plain")
+            self.assertTrue(getattr(got.exception, "sampo_cools", False), repr(exc))
+            exc.sampo_cools = False
+
     def test_plain_gets_no_plugin_and_foreman_gets_it_and_both_get_the_goal_and_model(self):
         self.stub()
         for agent, plugin in (("plain", False), ("foreman", True)):
@@ -1052,3 +1061,89 @@ said = "PAUSED" if "say PAUSED" in arg("-p") and not os.environ.get("STUB_NOPAUS
 said = os.environ.get("STUB_SAY", said)
 print(json.dumps({"type": "result", "is_error": False, "total_cost_usd": 0.1, "result": said, "session_id": sid}))
 '''
+
+
+class CycleCooldown(ForemanTestCase):  # T-5702: a night cycle that crashes waits out the week, as one that spent nothing
+    def args(self, verb):
+        from types import SimpleNamespace
+        return SimpleNamespace(run=verb, rest=["LR1"], agent="oracle", model=None, budget=None, timeout=None, faults=None,
+                               limit=None, jobs=None, reason=None, small=False, regressing=None, final=False)
+
+    def test_cycle_crash_writes_cooldown(self):
+        from unittest import mock
+        from sampo import core as c, long
+        self.fm("init")
+        p = c.find_project(self.repo)
+        crash = RuntimeError("a crash after the spend")
+        crash.sampo_cools = True  # as run() marks a failure once a session started
+        boom = mock.Mock(side_effect=crash)
+        with mock.patch.object(long, "_load", return_value={"src": "/nonexistent/src"}), \
+                mock.patch.object(long, "_may_run", return_value=None), mock.patch.object(long, "run", boom):
+            with self.assertRaises(RuntimeError):
+                long.cmd(p, self.args("cycle"))
+        self.assertTrue(boom.called)
+        self.assertTrue(os.path.exists(long._failed_file(p, "oracle")), "a crashed cycle is a failed night: cooldown")
+
+    def test_a_refusal_before_the_spend_writes_no_cooldown(self):  # T-5702 review: a ValueError from run is refused before any spend
+        from unittest import mock
+        from sampo import core as c, long
+        self.fm("init")
+        p = c.find_project(self.repo)
+        refuse = mock.Mock(side_effect=ValueError("--faults go with a session agent"))
+        with mock.patch.object(long, "_load", return_value={"src": "/nonexistent/src"}), \
+                mock.patch.object(long, "_may_run", return_value=None), mock.patch.object(long, "run", refuse):
+            with self.assertRaises(ValueError):
+                long.cmd(p, self.args("cycle"))
+        self.assertTrue(refuse.called)
+        self.assertFalse(os.path.exists(long._failed_file(p, "oracle")), "a refusal spent nothing: no week's cooldown")
+
+    def test_no_answers_after_the_spend_writes_cooldown(self):  # T-6681: the agent ran and no answer came back: a failed night
+        from unittest import mock
+        from sampo import core as c, long
+        self.fm("init")
+        p = c.find_project(self.repo)
+        spent = mock.Mock(side_effect=long._SpentError("no answers from 'oracle'"))
+        with mock.patch.object(long, "_load", return_value={"src": "/nonexistent/src"}), \
+                mock.patch.object(long, "_may_run", return_value=None), mock.patch.object(long, "run", spent):
+            with self.assertRaises(ValueError):
+                long.cmd(p, self.args("cycle"))
+        self.assertTrue(os.path.exists(long._failed_file(p, "oracle")), "a spent night with no answers is a failed night")
+
+    def test_night_cools_down_a_spent_failure_and_a_crash_but_not_a_refusal(self):  # T-6681 review: one rule, in _night
+        from sampo import core as c, long
+        self.fm("init")
+        p = c.find_project(self.repo)
+        marked = RuntimeError("a crash after the spend")
+        marked.sampo_cools = True
+        cases = [(ValueError("refused before any spend"), False),
+                 (RuntimeError("a crash before any spend: it cost nothing, retried"), False),
+                 (long._SpentError("a ValueError after the spend"), True),
+                 (marked, True)]
+        for exc, cooled in cases:
+            if os.path.exists(long._failed_file(p, "oracle")):
+                os.remove(long._failed_file(p, "oracle"))
+            with self.assertRaises(type(exc)):
+                with long._night(p, "oracle", "cycle"):
+                    raise exc
+            self.assertEqual(os.path.exists(long._failed_file(p, "oracle")), cooled, repr(exc))
+        with self.assertRaises(RuntimeError):
+            with long._night(p, "oracle", "cycle") as night:
+                night["spent"] = True  # the goals ran: a crash in the grade after them is a failed night
+                raise RuntimeError("grade crashed")
+        self.assertTrue(os.path.exists(long._failed_file(p, "oracle")))
+        os.remove(long._failed_file(p, "oracle"))
+        with self.assertRaises(RuntimeError):
+            with long._night(p, "oracle", "grade"):
+                raise RuntimeError("outside a cycle")
+        self.assertFalse(os.path.exists(long._failed_file(p, "oracle")))
+
+    def test_a_crash_outside_a_cycle_writes_no_cooldown(self):
+        from unittest import mock
+        from sampo import core as c, long
+        self.fm("init")
+        p = c.find_project(self.repo)
+        with mock.patch.object(long, "_load", return_value={"src": "/nonexistent/src"}), \
+                mock.patch.object(long, "run", mock.Mock(side_effect=RuntimeError("boom"))):
+            with self.assertRaises(RuntimeError):
+                long.cmd(p, self.args("run"))
+        self.assertFalse(os.path.exists(long._failed_file(p, "oracle")))

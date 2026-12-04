@@ -136,8 +136,9 @@ class BaseFirst(ttf.Gate):
         self.assertIn(f"left out {a}: its merge turns the gates red", r.stdout)
         self.assertTrue(self.landed("d.txt") and not self.landed("c.txt"))
         args = self.gate_args()
-        self.assertEqual(args[1:3], ["test_named.Named"] * 2, f"alone on the merged tree, then on the bare base: {args}")
-        self.assertEqual(len(args), 4, f"then the rebuilt tree's gate, no more: {args}")
+        self.assertEqual(args[1:3], ["test_named.Named"] * 2, f"alone on the merged tree, then alone on base + c (T-3705: the "
+                         f"name-based blame of c is confirmed there): {args}")
+        self.assertEqual(len(args), 5, f"then the bare base, and the rebuilt tree's gate, no more: {args}")
         self.assertEqual(self.events("lane_train_base_red"), [])
 
 

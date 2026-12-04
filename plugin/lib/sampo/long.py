@@ -123,6 +123,12 @@ def _failed_file(p, arm):
     return os.path.join(_root(p), f"cycle-failed-{arm}.json")
 
 
+class _SpentError(ValueError):
+    """T-6681: a refusal raised after the night's goals ran (no answers came back): a failed night that spent, so the
+    arm waits out the week (_night reads sampo_cools; any other exception carries it when raised after a spend)."""
+    sampo_cools = True
+
+
 def _cycle_failed(p, arm):
     """T-5038: a night cycle that spent and graded nothing is remembered, so the arm waits out LONG_DAYS, not a night."""
     os.makedirs(_root(p), exist_ok=True)
@@ -1075,6 +1081,7 @@ def run(p, run, agent, model=None, budget=None, timeout=None, faults=(), limit=N
             shutil.rmtree(d, ignore_errors=True)  # this run's, not a rerun's
         c.write_atomic(_stamp(p, run, agent), c.plain(model or "default")[:60])
     errors, skipped = {}, {}
+    started = []  # T-6681: the goals whose session has started; once one has, any failure of this run is a failed night
 
     def session(s):
         key, work = _key(p, run, s["id"]), _work(p, run, agent, s["id"])
@@ -1088,8 +1095,9 @@ def run(p, run, agent, model=None, budget=None, timeout=None, faults=(), limit=N
                 c.write_atomic(os.path.join(fdir, s["id"] + ".json"), json.dumps([{"kind": "missing", "skipped": why}], indent=1))
                 return
         with sbudget.reserve("exam-arm", est(1), "a smaller --limit"):  # the day's spend may have moved since the last goal
-            cost, err, log, info, activity = _goal_session(agent, os.path.join(_root(p), run, s["id"]), key, work, model, budget, timeout,
-                                                           faults, shadow, os.path.join(fdir, s["id"] + ".shim.log"))
+            started.append(s["id"])
+            cost, err, log, info, activity = _goal_session(agent, os.path.join(_root(p), run, s["id"]), key, work, model, budget,
+                                                           timeout, faults, shadow, os.path.join(fdir, s["id"] + ".shim.log"))
             sbudget.record("exam-arm", cost, project=p.slug, detail=f"long {agent} {s['id']}")
         c.write_atomic(os.path.join(_root(p), run, "faults", agent, s["id"] + ".json"), json.dumps(log, indent=1))
         c.write_atomic(os.path.join(_root(p), run, "faults", agent, s["id"] + ".run.json"), json.dumps(info, indent=1))
@@ -1109,7 +1117,12 @@ def run(p, run, agent, model=None, budget=None, timeout=None, faults=(), limit=N
             list(pool.map(local, picked))
     if agent in SESSIONS:  # T-2292: up to `jobs` goals at once, each in its own temp copy; the files written are per goal
         with concurrent.futures.ThreadPoolExecutor(jobs) as pool:
-            list(pool.map(session, picked))
+            try:
+                list(pool.map(session, picked))
+            except BaseException as e:  # T-6681: a failure once any session started (a budget refusal of a later goal, a Ctrl-C too) is a failed night
+                if started:
+                    e.sampo_cools = True  # its own type kept: _night reads the mark
+                raise
     for s in () if agent in SESSIONS + LOCAL else picked:
         key, work = _key(p, run, s["id"]), _work(p, run, agent, s["id"])
         shutil.rmtree(work, ignore_errors=True)
@@ -1272,7 +1285,7 @@ def grade(p, run, agent):
     if skipped and not goals:
         raise ValueError(f"{run}: --faults missing skipped every goal ({next(iter(skipped.values()))})")
     if not any(g["answered"] for g in goals):
-        raise ValueError(f"no answers from {agent!r} in {run} (fm exam long run {run} --agent {agent})")
+        raise _SpentError(f"no answers from {agent!r} in {run} (fm exam long run {run} --agent {agent})")
     try:  # a session arm's model, stamped at run so a Haiku line never decides; the zero-token arms have none
         with open(_stamp(p, run, agent), encoding="utf-8") as f:
             model = f.read().strip() or None
@@ -1291,6 +1304,21 @@ def grade(p, run, agent):
     except Exception as e:
         res["route"] = [{"error": c.fit(str(e), 120)}]
     return res
+
+
+@contextlib.contextmanager
+def _night(p, agent, verb):
+    """T-5702/T-6681: the one cooldown rule. A night cycle that fails after it spent cools the arm down for a week: the
+    failure carries sampo_cools (run marks any exception raised once a session started; _SpentError; an untrusted
+    source, on purpose, so the arm waits out the week before it asks again), or the cycle set night["spent"] once run
+    returned. A failure before any spend, of any type, is retried the next night: it cost nothing. Ctrl-C counts too."""
+    night = {"spent": False}
+    try:
+        yield night
+    except BaseException as e:
+        if verb == "cycle" and (night["spent"] or getattr(e, "sampo_cools", False)):
+            _cycle_failed(p, agent)
+        raise
 
 
 def cmd(p, args):
@@ -1317,29 +1345,25 @@ def cmd(p, args):
                 f"a {agent} session arm runs only at the end-of-run exam (--final) or for one capability a free or "
                 "Haiku arm shows regressing (--regressing N); the free arms (oracle, empty) run any time")
         faults = [f for f in (args.faults or "").split(",") if f]
-        if verb == "cycle":
-            src = _load(p, rest[0]).get("src")  # a missing run is refused before a session spends
-            try:
-                _may_run(p, src) if isinstance(src, str) else None  # so is an untrusted source, and the night waits out the week before it asks again
-            except ValueError:
-                _cycle_failed(p, agent)
-                raise
-        r = (run(p, rest[0], agent, args.model, args.budget, args.timeout, faults, args.limit, 1 if args.jobs is None else args.jobs,
-                 getattr(args, "reason", None), bool(getattr(args, "small", False))) if verb != "grade" else grade(p, rest[0], agent))
-        if verb == "cycle":
-            for sid, err in (r.get("errors") or {}).items():
-                print(f"{sid}: {err}")
-            for sid, why in (r.get("skipped") or {}).items():
-                print(f"{sid}: skipped: {why}")
-            if not [g for g in r["answered"] if g not in (r.get("errors") or {})]:  # nothing answered: a work copy is no answer
-                _cycle_failed(p, agent)
-                raise ValueError(f"{agent} answered no goal of {rest[0]}: not graded")
-            try:
-                r, verb = grade(p, rest[0], agent), "grade"
-            except ValueError:
-                _cycle_failed(p, agent)
-                raise
-            # graded in the same step: a line is what makes the exam not due
+        with _night(p, agent, verb) as night:  # T-5702/T-6681: a failed night waits out the week, one rule in _night
+            if verb == "cycle":
+                src = _load(p, rest[0]).get("src")  # a missing run is refused before a session spends
+                try:
+                    _may_run(p, src) if isinstance(src, str) else None  # so is an untrusted source, and the night waits out the week before it asks again
+                except ValueError as e:
+                    e.sampo_cools = True
+                    raise
+            r = (run(p, rest[0], agent, args.model, args.budget, args.timeout, faults, args.limit, 1 if args.jobs is None else args.jobs,
+                     getattr(args, "reason", None), bool(getattr(args, "small", False))) if verb != "grade" else grade(p, rest[0], agent))
+            if verb == "cycle":
+                night["spent"] = True  # the goals ran: any failure from here on is a failed night
+                for sid, err in (r.get("errors") or {}).items():
+                    print(f"{sid}: {err}")
+                for sid, why in (r.get("skipped") or {}).items():
+                    print(f"{sid}: skipped: {why}")
+                if not [g for g in r["answered"] if g not in (r.get("errors") or {})]:  # nothing answered: a work copy is no answer
+                    raise _SpentError(f"{agent} answered no goal of {rest[0]}: not graded")
+                r, verb = grade(p, rest[0], agent), "grade"  # graded in the same step: a line is what makes the exam not due
         text = (f"{agent} answered {len(r['answered'])} goal(s) of {rest[0]}" if verb == "run" else
                 f"{agent} {rest[0]}: {r['true_done']}/{r['scenarios']} true done, {r['checks_passed']}/{r['checks']} checks, "
                 f"{r['regressions']} regressions\n{went(r)}" + (f"\n{_split_line(r)}" if _split_line(r) else "")

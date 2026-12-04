@@ -251,9 +251,14 @@ def _base_red_once(main, base, sub, own=()):
                 firsts.update(_first_failures(wt, raw, rid))
             return got
 
-        code, out = go(run)
-        if code not in (0, 5, 124):  # one flake rerun of the same affected tests
-            code, out = go(run)
+        runs = []
+
+        def counted():
+            runs.append(1)
+            return go(run)
+        code, out = _measured_once(counted)  # T-3982/T-6681: a timing alone is measured again, then a WARN (one rule)
+        if code not in (0, 5, 124) and len(runs) == 1:  # one flake rerun of the same affected tests
+            code, out = _measured_once(counted)
         if code in (0, 5, 124):  # a run of no tests or a timeout proves nothing: the full gates decide
             return ""
         failing = [n for n in _failed(out) if not c.is_own_test(n, own)]
@@ -475,6 +480,66 @@ def _machine_only(out):
     return bool(fail.search(out)) and not other.search(out)
 
 
+@functools.lru_cache(maxsize=None)
+def _timing_pattern():
+    """T-3982: doctor's hook latency FAIL line, rendered by doctor itself (the same rendering the matcher and the report
+    share). A p95 over its budget is the machine's load when the bench ran on a busy box, so it is no code failure."""
+    from sampo import doctor
+    head = doctor.result_line(doctor.Result("hook latency", "FAIL", "")).rstrip()
+    return re.compile(rf"^{re.escape(head)}\b.*$", re.M)
+
+
+def _ended_early(code, out):
+    """A run that ended at its deadline (124, or the 'timed out after' _run_bash appends) or by a signal (a negative code,
+    or above 128) gave no verdict, whatever its output says: it is never a timing."""
+    return code in (124,) or code < 0 or code > 128 or "timed out after" in out
+
+
+def _timing_only(out, code=1):
+    """T-3982: True when a red run's failing lines are doctor's hook latency FAIL and nothing else. Any other FAIL or ERROR
+    line (a test, a disk or other doctor check) makes it a red of its own, and so does a run cut at its deadline."""
+    if _ended_early(code, out):
+        return False
+    timing = _timing_pattern()
+    rest = timing.sub("", out)  # a traceback is a crash of its own, whatever the lines above say (T-3982 review)
+    report = re.search(r"^(?:PASS|WARN)  \S", rest, re.M)  # T-6681 review: a timing is doctor's line, in a doctor report with its other rows
+    failed = re.search(r"^\s*(?:FAILED|FAIL|ERROR)\b|^\s*failed class: |\b[1-9]\d* (?:failed|failing)\b|^Traceback \(most recent call last\)", rest, re.M)  # T-6681 review: run.py's marker
+    return bool(timing.search(out) and report) and not failed  # T-6681 review: a runner indents its FAIL rows
+
+
+def _hook_over_budget():
+    """T-6681 review: the timing is measured by the gate, never read from a test's output (a test can print doctor's lines
+    and exit red). True when the hook bench, run now, has a fixture over its budget. FOREMAN_DOCTOR_BENCH=0 (no bench):
+    never a timing, so the red stands."""
+    if os.environ.get("FOREMAN_DOCTOR_BENCH") == "0":
+        return False
+    from sampo import doctor
+    return bool(doctor.hook_over(3))
+
+
+def _timing_green(out, code):
+    """T-3982: the exit a red run counts as: 0 when its only failure is doctor's hook latency (_timing_only) and the gate's
+    own bench is over budget (_hook_over_budget), else code."""
+    return 0 if code and _timing_only(out, code) and _hook_over_budget() else code
+
+
+def _measured_once(run, mark=None):
+    """T-3982: run() -> (exit, output). A red only on doctor's hook latency line is run once more; still only that timing
+    and the gate's own bench over budget (_timing_green), it is green, with a WARN line on stderr: the doctor line stays in
+    sampo doctor, and a timing never leaves a lane out or pins a file. A run cut at its deadline stays red. mark (a dict):
+    set timing_warn when that green is a WARN, so the gate's row says it."""
+    code, out = run()
+    if code and _timing_only(out, code):
+        code, out = run()
+        if code and _timing_green(out, code) == 0:
+            print("WARN: hook latency alone failed twice (a loaded box): the run counts green, sampo doctor shows the timing",
+                  file=sys.stderr, flush=True)
+            if mark is not None:
+                mark["timing_warn"] = True
+            return 0, out
+    return code, out
+
+
 def _machine_refusal(p, out):
     """T-4652: the refusal for a gate red only on the machine: it names the disk line, and that no base or lane is
     blamed (nothing is dropped for it; the train stops and the gate can run again once the disk has room)."""
@@ -539,6 +604,7 @@ def _blame(out, names, ids, diff, reach, explained=None, who=None):
     result keeps its first), so the caller bisects the rest in the same round. T-3809: `who` (a dict) takes {red name:
     the lane that explains it}, so a caller that moves a lane's blame can hand its other names back."""
     blamed = {}
+    out = _timing_pattern().sub("", out)  # T-3982: a timing row names no file: its line never pins a lane
     for k, text in (_texts(out, names) if names else {"": out}).items():
         text, cand = _FRAME.sub("", text), list(ids)
         for n in range(3 if k else 1):
@@ -919,7 +985,7 @@ def _union_proof(p, wt, before, files):
         return ""
     cwd, cmd, _ = c.normalize_verify(wt, cmd)
     env, _ = cli._venv_env(wt, cpu_env(p), cmd)
-    code, out = c.run_command(cwd, cmd, c.load_scaled(900), priority=True, env=env, origin="probe")
+    code, out = _measured_once(lambda: c.run_command(cwd, cmd, c.load_scaled(900), priority=True, env=env, origin="probe"))
     if code == 0:
         return ""
     bad = sorted(set(_failed(out)))
@@ -1693,8 +1759,8 @@ def _probe_once(p, main, base, b, tip, notes, cli, stack=()):
             if shutil.which("nice"):  # the probe yields to whatever else the machine runs
                 cmd = "nice -n 10 bash -c " + shlex.quote(cmd)
             _lost_check(wt)
-            code, out = c.run_command(cwd, cmd, c.load_scaled(900), priority=True,  # T-3614: ahead of lane runs
-                                      env=env, run_id=rid, origin="probe")  # T-3757: a CPU rise is red here too
+            code, out = _measured_once(lambda: c.run_command(cwd, cmd, c.load_scaled(900), priority=True,  # T-3614: ahead of lane runs
+                                                            env=env, run_id=rid, origin="probe"))  # T-3757; T-3982: timing re-measured
             _lost_check(wt)  # a run in a vanished folder ends 127: that is the loss, not a red lane
             if rid and code not in (0, 5, 124):
                 firsts.update(_first_failures(wt, raw, rid))
@@ -1885,12 +1951,14 @@ class ShapeVerdict(typing.NamedTuple):
     names: str = ""
     secs: float = 0.0
     repo_reds: str = ""
+    tests: str = ""  # T-5811: the failing tests (module.Class.test) the base was not red on, named in the refusal
 
     @property
     def why(self):
         """What a refusal says ('' when green): red names the classes, a cut (no verdict) is refused too."""
         if self.verdict == "red":
-            return f"the merged tree breaks the repo-shape classes: {self.names}"
+            return (f"the merged tree breaks the repo-shape classes: {self.names}"
+                    + (f" (new tests: {self.tests})" if self.tests else ""))
         if self.verdict == "cut":
             return (f"its repo-shape run has no verdict: {self.names}" if self.names else
                     f"its repo-shape run was cut (no verdict) at {SHAPE_BATCH_WALL_ENV}={shape_batch_wall()} s")
@@ -1945,7 +2013,9 @@ def _repo_shape_verdict(wt, p=None, main=None, base=None, classes=None, files=No
             return ShapeVerdict("green")
         classes = ", ".join(sub)
     t0 = time.monotonic()
-    verdict, names = _shape_run(wt, shape_batch_wall(), classes or None, priority=True)
+    mtests = []  # T-5811: the failing test ids the run's record carries (module.Class.test)
+    fresh = []  # T-5811: the batch's own failing tests (set when a base run forgives some)
+    verdict, names = _shape_run(wt, shape_batch_wall(), classes or None, priority=True, tests=mtests)
     secs = time.monotonic() - t0
     if verdict == "red" and p is not None and main and base and (not narrowed or _repo_shape_reds(names)):
         try:
@@ -1954,14 +2024,15 @@ def _repo_shape_verdict(wt, p=None, main=None, base=None, classes=None, files=No
             old = None
         if old:  # T-5982: a class whose module a lane changed (`own`, None: unknown) is that lane's, red on the base or not
             own = own() if callable(own) else own  # asked only here: a green tree needs no diff
-            new =[n for n in (x.strip() for x in names.split(",")) if n and (n not in old or c.is_own_test(n, own))]
+            new, fresh = _fresh_shape(names, mtests, old, _base_shape_tests(p, base), own)
             if not new:
                 _trunk_red_capture(p, base, old)
                 return ShapeVerdict("green", "", secs)
             names = ", ".join(new)
     if verdict != "red":
         return ShapeVerdict(verdict, names, secs)
-    return ShapeVerdict(verdict, names, secs, ", ".join(_repo_shape_reds(names)) if narrowed else names)
+    return ShapeVerdict(verdict, names, secs, ", ".join(_repo_shape_reds(names)) if narrowed else names,
+                        tests=", ".join(fresh))
 
 
 def _repo_shape_reds(names):
@@ -1969,6 +2040,36 @@ def _repo_shape_reds(names):
     extra modules never are one (_live_extra_names leaves them out)."""
     mods = set(c.repo_shape_modules())
     return [n for n in re.split(r"[,\s]+", names or "") if n and _mod(n.partition("::")[0]) in mods]
+
+
+def _fresh_shape(names, mtests, old, old_tests, own):
+    """T-5811: (the red classes that are the batch's, the failing tests in them that are). A class red on the base is
+    forgiven by its test ids: only the ids the base's run found red in it are, so a new test in the same class is the
+    batch's, refused and named. A class the base kept no test ids for is forgiven as a whole only when the merged run
+    carries no failing id in it either (T-6681: a new id there can't be proven the base's). `own` (None:
+    unknown): a class whose module a lane owns is never forgiven."""
+    fresh_cls, fresh_tests = [], []
+    for n in (x.strip() for x in (names or "").split(",")):
+        if not n:
+            continue
+        ids = [t for t in mtests if t.rpartition(".")[0] == n]
+        if n not in old or c.is_own_test(n, own):
+            fresh_cls.append(n)
+            fresh_tests += ids
+            continue
+        known = {t for t in old_tests if t.rpartition(".")[0] == n}
+        if not known:  # T-6681 review: no base ids to match: a failing id the merged run carries here is the batch's, not forgiven
+            if ids:
+                fresh_cls.append(n)
+                fresh_tests += ids
+            continue
+        if not ids:  # the merged run red in this class but carried no failing id: nothing proves it is the base's, so it is refused
+            fresh_cls.append(n)
+            continue
+        if fresh := [t for t in ids if t not in known]:
+            fresh_cls.append(n)
+            fresh_tests += fresh
+    return fresh_cls, fresh_tests
 
 
 SHAPE_CULL_WALLS = 2  # T-5806: the fresh shape seconds one cull may spend, in batch walls (shape_batch_wall()); cache hits are free
@@ -2280,7 +2381,8 @@ def _live_shape(wt, p=None, main=None, base=None, classes=None, files=None, own=
     names = list(dict.fromkeys(names + new))
     if not names:
         return ShapeVerdict("green", "", rep.secs + secs)
-    return ShapeVerdict("red", ", ".join(names), rep.secs + secs, rep.repo_reds if rep.verdict == "red" else "")
+    return ShapeVerdict("red", ", ".join(names), rep.secs + secs,
+                        repo_reds=rep.repo_reds if rep.verdict == "red" else "", tests=rep.tests)
 
 
 def _live_extra_names(p, files):
@@ -2408,7 +2510,7 @@ def _live_unrun(p, names, secs, why):
         c.log_event(p, "lane_train_shape_unrun", data={"modules": c.fit(", ".join(names), 300), "secs": int(secs)})
 
 
-LIVE_SHAPE_BASE = "live_shape_base"  # T-5805: meta key: {"sha": base, "red": [classes red on it]} (one entry, the last base run)
+LIVE_SHAPE_BASE = "live_shape_base"  # T-5805: meta key: {"sha": base, "red": [classes red on it], "tests": [their failing ids]} (one entry, the last base run)
 
 
 def _trunk_red_capture(p, base, classes):
@@ -2429,10 +2531,25 @@ def _trunk_red_capture(p, base, classes):
         c.log_event(p, "live_shape_capture_failed", data={"error": c.fit(str(e), 200)})
 
 
+def _base_shape_entry(p, base):
+    """T-5811: the last base run's kept entry when it is for `base` and carries both lists, else None: a run kept without
+    its failing test ids (before they were kept) is no run kept, so the base runs again."""
+    got = c.read_meta(p).get(LIVE_SHAPE_BASE)
+    ok = isinstance(got, dict) and got.get("sha") == base and isinstance(got.get("red"), list) and isinstance(got.get("tests"), list)
+    ok = ok and all(isinstance(x, str) for x in got["red"] + got["tests"])  # T-6681 review: a hand-edited id reruns the base, no AttributeError
+    return got if ok else None
+
+
 def _base_shape_cached(p, base):
     """T-5806: the classes the last base run found red on `base` (a list, [] when green), or None: no run kept for it."""
-    got = c.read_meta(p).get(LIVE_SHAPE_BASE)
-    return got["red"] if isinstance(got, dict) and got.get("sha") == base and isinstance(got.get("red"), list) else None
+    got = _base_shape_entry(p, base)
+    return got["red"] if got else None
+
+
+def _base_shape_tests(p, base):
+    """T-5811: the failing test ids (module.Class.test) the last base run found red on `base` ([] when none kept)."""
+    got = _base_shape_entry(p, base)
+    return list(got["tests"]) if got else []
 
 
 def _base_shape_red(p, main, base):
@@ -2441,10 +2558,11 @@ def _base_shape_red(p, main, base):
     if (got := _base_shape_cached(p, base)) is not None:
         return got
     wt = c.scratch_tree("sampo-shape-base-", main)
+    tests = []
     try:
         if _git(main, "worktree", "add", "-q", "--detach", wt, base).returncode or not _shape_tree(wt):
             return None
-        verdict, names = _shape_run(wt, shape_batch_wall(), priority=True)
+        verdict, names = _shape_run(wt, shape_batch_wall(), priority=True, tests=tests)
     finally:
         _git(main, "worktree", "remove", "--force", wt)
         shutil.rmtree(wt, ignore_errors=True)
@@ -2452,7 +2570,7 @@ def _base_shape_red(p, main, base):
     if verdict == "cut":
         return None
     red = sorted(n.strip() for n in names.split(",") if n.strip()) if verdict == "red" else []
-    c.update_meta(p, **{LIVE_SHAPE_BASE: {"sha": base, "red": red}})
+    c.update_meta(p, **{LIVE_SHAPE_BASE: {"sha": base, "red": red, "tests": sorted(set(tests)) if red else []}})
     return red
 
 
@@ -2463,18 +2581,23 @@ def _base_shape_rerun(p, main, base, classes):
     is a cut (no verdict)."""
     wt = c.scratch_tree("sampo-shape-base-", main)
     t0 = time.monotonic()
+    tests = []
     try:
         if _git(main, "worktree", "add", "-q", "--detach", wt, base).returncode or not _shape_tree(wt):
             return ShapeVerdict("cut", "the base tree would not build")
-        verdict, names = _shape_run(wt, shape_batch_wall(), classes, priority=True)
+        verdict, names = _shape_run(wt, shape_batch_wall(), classes, priority=True, tests=tests)
     finally:
         _git(main, "worktree", "remove", "--force", wt)
         shutil.rmtree(wt, ignore_errors=True)
         c.scratch_release(wt)
     secs = time.monotonic() - t0
     if verdict == "red":
-        red = sorted({*(_base_shape_cached(p, base) or []), *(n.strip() for n in names.split(",") if n.strip())})
-        c.update_meta(p, **{LIVE_SHAPE_BASE: {"sha": base, "red": red}})
+        with c.lock(p.dir):  # T-6681 review: two lanes' reruns on one base read and write the kept entry as one step
+            red = sorted({*(_base_shape_cached(p, base) or []), *(n.strip() for n in names.split(",") if n.strip())})
+            kept = sorted({*_base_shape_tests(p, base), *tests})  # T-5811: the ids the rerun found red join the kept ones
+            meta = c.read_meta(p)
+            meta[LIVE_SHAPE_BASE] = {"sha": base, "red": red, "tests": kept}
+            c.write_meta(p, meta)
         _trunk_red_capture(p, base, red)
     return ShapeVerdict(verdict, names, secs)
 
@@ -3423,14 +3546,19 @@ def _run(p, main, ids, defer_verify=False, judged=None, stack=None):
         if line is None or (key in passed and not fresh):
             return passed.get(key), False
         t0 = time.monotonic()
-        while True:
-            ensure_wt()
-            code, out = c.run_command(wt, line, c.load_scaled(1800), priority=True,  # T-3614, T-3757; T-4289: no test override
-                                      env=c.scrubbed_env(cpu_env(p)), watch=trunk_watch, watch_every=TRUNK_POLL_S,
-                                      origin="land")  # T-6006: metered as the land gate; reuses a class green at the same code
-            if not wt_gone():
-                break
-        row = {"cmd": cmd, "exit": code, "s": round(time.monotonic() - t0, 1), **({"affected": mods} if mods else {})}
+
+        def go():
+            while True:
+                ensure_wt()
+                code, out = c.run_command(wt, line, c.load_scaled(1800), priority=True,  # T-3614, T-3757; T-4289: no test override
+                                          env=c.scrubbed_env(cpu_env(p)), watch=trunk_watch, watch_every=TRUNK_POLL_S,
+                                          origin="land")  # T-6006: metered as the land gate; reuses a class green at the same code
+                if not wt_gone():
+                    return code, out
+
+        mark = {}
+        code, out = _measured_once(go, mark)  # T-3982: a hook timing alone is measured again, then a WARN
+        row = {"cmd": cmd, "exit": code, "s": round(time.monotonic() - t0, 1), **({"affected": mods} if mods else {}), **mark}
         named = [w for w in str(line or "").split() if w.startswith("test_")]  # T-6168: this run's wall, shared by the classes it named
         for w in named:  # T-6168 review: a class's wall is its longest run (a class named by three runs is not three runs' sum)
             classwall[w] = max(classwall.get(w, 0.0), row["s"])
@@ -3577,6 +3705,42 @@ def _run(p, main, ids, defer_verify=False, judged=None, stack=None):
         mine = _known_own([b.id for b, _ in merged] or list(tips), owned_of)
         return row, [n for n in names if any(_same(f, n) for f in row["failing"]) and not c.is_own_test(n, mine)]
 
+    def alone_row(lane, cmd, name):
+        """T-3705: `name` run alone on base + `lane`'s merge (the train's side state put back): its row, or None when
+        that merge is not built or `name` is not in its tree. What a blame is confirmed or moved by before a lane is left out."""
+        n, was, kept = len(left), here(), {m: list(fs) for m, fs in kept_maps.items()}
+        moves = {m: list(fs) for m, fs in moved_maps.items()}
+        try:
+            try:
+                got = build(base, [(x, tips[x.id]) for x, _ in merged if x.id == lane])
+            finally:  # build's merge pops and re-adds the lane's entry: the train's own state goes back even when it raises
+                del left[n:]
+                kept_maps.clear()
+                kept_maps.update(kept)
+                moved_maps.clear()
+                moved_maps.update(moves)
+            return probe(got[0][1], cmd, [name]) if got else None
+        finally:  # the tree goes back even when the probe or build raises (T-3705 review)
+            reset(was)
+
+    def blame_confirmed(blamed, g, explained, who):
+        """T-3705: a blame on a file the lane changed (rules a and c: the red output names it, or the lane changed the
+        failing test) stands only when that test is red run alone on base + the lane. Green there, the lane is not left out
+        and the names it alone explained go back to the bisection, which finds the lane that turns the gate red."""
+        out = dict(blamed)
+        for i, (rule, k) in blamed.items():
+            if not k or rule.startswith(_WEAK):
+                continue
+            reach(i)  # T-5365: listed while the tree still holds the lane as merged: alone_row moves the tree, and a
+            # reach listed after it misses the links to the lane's own files (the left-out reach stays unrun)
+            row = alone_row(i, g, k)
+            if not (row and row["exit"] and any(_same(f, k) for f in row.get("failing") or ())):
+                del out[i]
+                for m in [m for m, l in who.items() if l == i]:
+                    who.pop(m)
+                    explained.discard(m)
+        return out
+
     def owner_probe(blamed, g, explained, who):
         """T-3809 review: a module a lane's criterion named no longer ran on base + that lane before the gate (the gate
         runs it): when rule (b) blames a lane for such a red name only because the map links its diff to the module, the
@@ -3589,16 +3753,7 @@ def _run(p, main, ids, defer_verify=False, judged=None, stack=None):
             if not (rule.startswith(_WEAK) and k):
                 continue
             for o in (x.id for x, _ in merged if x.id != i and _mod(k) in {_stem(f) for f in covers(x.id)}):
-                n, was, kept = len(left), here(), {m: list(fs) for m, fs in kept_maps.items()}
-                moves = {m: list(fs) for m, fs in moved_maps.items()}
-                got = build(base, [(x, tips[x.id]) for x, _ in merged if x.id == o])
-                del left[n:]
-                kept_maps.clear()  # build's merge pops and re-adds the lane's entry: put the train's own back
-                kept_maps.update(kept)
-                moved_maps.clear()
-                moved_maps.update(moves)
-                row = probe(got[0][1], g, [k]) if got else None
-                reset(was)
+                row = alone_row(o, g, k)
                 if row and row["exit"] and any(_same(f, k) for f in row.get("failing") or ()):
                     del out[i]
                     out.setdefault(o, (f"it carries {_mod(k)}, red with it alone on the base", k))  # never over its first
@@ -3938,6 +4093,8 @@ def _run(p, main, ids, defer_verify=False, judged=None, stack=None):
             unk = unlisted()
             blamed = {i: (_UNLISTED, "") for i in unk} if unk else _blame(red["out"], names or red["failing"], ids, diff,
                                                                            reach, explained, who)
+            if blamed and not unk:  # T-3705: a name-based blame is confirmed alone on base + its lane before that lane is left out
+                blamed = blame_confirmed(blamed, g, explained, who)
             if blamed and not unk and suite and g == suite and any(cov.values()):  # T-3809: the lane carrying a covered module first
                 blamed = owner_probe(blamed, g, explained, who)
             mine = {}  # T-4986: a bisected lane's own classes: what it is left out for, and all its line names
@@ -8827,7 +8984,7 @@ def _keep_output(path, out):
         pass
 
 
-def _shape_run(path, wall=None, classes=None, priority=False, keep=None, failed=None):
+def _shape_run(path, wall=None, classes=None, priority=False, keep=None, failed=None, tests=None):
     """T-4542: ('green' | 'red' | 'cut', the failing classes named) for the repo-shape modules run once in the lane's tree,
     niced. Red names the classes its run record carries (else the classes its output names). Cut is no verdict (the
     deadline, a run that left no record and named no class): the lane's own check runs the same classes with --hold.
@@ -8840,7 +8997,8 @@ def _shape_run(path, wall=None, classes=None, priority=False, keep=None, failed=
     the land's gate runs do; a builder-busy machine otherwise spends the whole wall waiting for one and cuts the run.
     T-7901: `keep` (a file path) gets a run's output when it isn't green (_keep_output), so a refusal can name it.
     T-10104: `failed` (a list) gets the classes the run's record (or output) shows failed, cut or not: a cut run's reds
-    it did find stay red for the caller, its unfinished names stay unrun."""
+    it did find stay red for the caller, its unfinished names stay unrun.
+    T-5811: `tests` (a list) gets the failing test ids the record carries (module.Class.test)."""
     names = _shape_selectors(classes)
     while True:
         cmd = c.repo_shape_cmd(names)
@@ -8872,6 +9030,9 @@ def _shape_run(path, wall=None, classes=None, priority=False, keep=None, failed=
         failed += got
     if code == 124 or (rec or {}).get("not_run"):
         return "cut", ""
+    if tests is not None:  # T-5811: the failing test ids the record carries, module.Class.test (one with a name)
+        tests.extend(f"{f['class']}.{f['test']}" for f in (rec or {}).get("failed") or []
+                     if f.get("class") and f.get("test"))
     return ("red", ", ".join(got)) if got else ("cut", "")
 
 
