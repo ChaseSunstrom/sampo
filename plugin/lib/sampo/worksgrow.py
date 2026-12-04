@@ -150,6 +150,112 @@ def pick(p, k, seed=0):
     return sorted(names, key=lambda x: (have.get(key(x), 0), failed.get(key(x), 0)))[:max(0, k)]
 
 
+# ---------------------------------------------------------------- picks and the gallery (T-3104 part 3)
+
+VOTES, ELO_BASE, ELO_K, EXPORT_TOP = "votes.jsonl", 1000.0, 32.0, 48
+_WORK_ID = re.compile(r"W-\d{1,12}")
+
+
+def votes(p):
+    """The picks in the order made: [{"winner": id, "loser": id, "at": …}]. A torn, foreign or self-pick line is skipped."""
+    return [v for v in _read(os.path.join(_dir(p), VOTES)) if isinstance(v.get("winner"), str)
+            and isinstance(v.get("loser"), str) and v["winner"] != v["loser"]]
+
+
+def _elo(vs, ids):
+    """({id: rating}, {id: picks won}): every vote replayed in order, a pick of an id outside `ids` ignored. Replayed, never
+    stored, so a rating can't drift from the votes that made it."""
+    elo, won = {i: ELO_BASE for i in ids}, collections.Counter()
+    for v in vs:
+        w, l = v["winner"], v["loser"]
+        if w in elo and l in elo:
+            exp = 1.0 / (1.0 + 10 ** ((elo[l] - elo[w]) / 400.0))
+            elo[w] += ELO_K * (1.0 - exp)
+            elo[l] -= ELO_K * (1.0 - exp)
+            won[w] += 1
+    return elo, won
+
+
+def vote(p, winner, loser):
+    """Record that `winner` was picked over `loser` and return both new ratings. Both must be kept works of one type (a
+    pick across types says nothing); anything else raises ValueError and writes nothing."""
+    for i in (winner, loser):
+        if not _WORK_ID.fullmatch(str(i)):
+            raise ValueError(f"{str(i)[:40]!r} is not a work id (W-000001)")
+    if winner == loser:
+        raise ValueError("a work can't be picked over itself")
+    by = {r.get("id"): r for r in rows(p)}
+    for i in (winner, loser):
+        if i not in by:
+            raise ValueError(f"{i} is not a kept work")
+    if by[winner].get("type") != by[loser].get("type"):
+        raise ValueError(f"{winner} is {by[winner].get('type')} and {loser} is {by[loser].get('type')}: pick within one type")
+    with c.lock(p.dir):
+        os.makedirs(_dir(p), exist_ok=True)
+        c.append_line(os.path.join(_dir(p), VOTES), json.dumps({"winner": winner, "loser": loser, "at": c.now()}))
+    elo, _ = _elo(votes(p), by)
+    return {"winner": round(elo[winner], 2), "loser": round(elo[loser], 2), "picks": len(votes(p))}
+
+
+def ranked(p):
+    """{type: [row + "elo" and "picks"]}, best first within each type: rating, then the order kept (a work nobody has
+    picked stays where it was kept)."""
+    rs = [r for r in rows(p) if isinstance(r.get("id"), str) and isinstance(r.get("svg"), str)
+          and isinstance(r.get("type"), str) and r["type"] in works.TYPES]  # a type is a file name in export(): ours only
+    elo, won = _elo(votes(p), [r["id"] for r in rs])
+    out = {}
+    for r in rs:
+        out.setdefault(r["type"], []).append(dict(r, elo=round(elo[r["id"]], 2), picks=won[r["id"]]))
+    return {t: sorted(v, key=lambda r: -r["elo"]) for t, v in out.items()}  # sorted() is stable: ties keep store order
+
+
+def _write_if_changed(path, text):
+    try:
+        with open(path, encoding="utf-8") as f:
+            if f.read() == text:
+                return False
+    except OSError:
+        pass
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = f"{path}.{os.getpid()}.tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write(text)
+    os.replace(tmp, path)
+    return True
+
+
+def export(p, dest, top=EXPORT_TOP):
+    """Write the ranked works to `dest` for the site's gallery: <type>.json (that type's count and its best `top` works:
+    id, rating, picks, cell, svg) and index.json (each type's count and file), each only when its text changes; a type
+    file the last export wrote and no work fills now goes. Raises ValueError when no work is kept (an empty export would
+    clear a gallery). (works exported, files written or removed)."""
+    if not isinstance(top, int) or isinstance(top, bool) or not 1 <= top <= 10000:
+        raise ValueError("--top takes a number from 1 to 10000")
+    got = ranked(p)
+    if not got:
+        raise ValueError("no works kept yet: nothing exported, nothing removed")
+    dump = lambda v: json.dumps(v, ensure_ascii=False, separators=(",", ":"), sort_keys=True) + "\n"  # noqa: E731
+    wrote, types_ = 0, {}
+    for t in sorted(got):
+        keep = [{"id": r["id"], "elo": r["elo"], "picks": r["picks"], "writer": r.get("writer"), "rounds": r.get("rounds"),
+                 "cell": {k: (r.get("cell") or {}).get(k) for k in ("subject", "style", "technique")}, "svg": r["svg"]}
+                for r in got[t][:top]]
+        wrote += _write_if_changed(os.path.join(dest, f"{t}.json"), dump({"v": 1, "type": t, "count": len(got[t]), "works": keep}))
+        types_[t] = {"count": len(got[t]), "file": f"{t}.json"}
+    try:
+        with open(os.path.join(dest, "index.json"), encoding="utf-8") as f:
+            last = json.load(f).get("types") or {}
+    except (OSError, ValueError, AttributeError):
+        last = {}
+    for t in sorted(set(last) - set(types_)):  # only a type name of ours, never a path an index file names
+        if t in works.TYPES and os.path.isfile(os.path.join(dest, f"{t}.json")):
+            os.remove(os.path.join(dest, f"{t}.json"))
+            wrote += 1
+    wrote += _write_if_changed(os.path.join(dest, "index.json"), dump(
+        {"v": 1, "count": sum(v["count"] for v in types_.values()), "top": top, "types": types_}))
+    return sum(v["count"] for v in types_.values()), int(wrote)
+
+
 def _last_id(path):
     ids = [int(m.group(1)) for e in c.tail_jsonl(path, 50) if isinstance(e, dict)
            for m in [re.fullmatch(r"W-(\d+)", str(e.get("id")))] if m]  # 50: a torn last line can't restart the ids

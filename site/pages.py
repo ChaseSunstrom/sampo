@@ -1,5 +1,7 @@
 """The feature pages (T-1220): content as data, charts as calls into build.py's helpers over site/data/stats.json.
 Every claim here is something Sampo does today; the charts are its own record of building itself."""
+import base64
+import json
 import re
 
 import os
@@ -76,6 +78,56 @@ def _gallery(s):
     return tiles([("worked examples", len(books))]) + '<div class="fgrid">' + "".join(
         f'<a class="fcard" href="../gallery/{esc(name)}.html"><b>{esc(title)}</b><span>{esc(use)}</span>'
         f'<span><code>ui/{esc(name)}.md</code></span></a>' for name, title, use, _ in books) + "</div>"
+
+
+WORKS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "works")  # `sampo works export site/works`, committed
+WORK_TYPES = ("icon", "spot", "card", "scene", "figure")  # the store's types (works.TYPES), in the page's order
+WORKS_SHOWN, WORK_SVG_MAX = 200, 200_000
+
+
+def _json_in(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return None
+
+
+def works_gallery(dest=WORKS):
+    """T-3104: the exported works by type, best first with the picks that ranked them, each drawn as an image. The type
+    files are read by the store's type names only (never a name the index gives), a work's SVG becomes a data-URI image
+    (an image never runs a script) and a file that is missing or torn is a section that is not there."""
+    index = _json_in(os.path.join(dest, "index.json"))
+    named = index.get("types") if isinstance(index, dict) and isinstance(index.get("types"), dict) else {}
+    sections, total = [], 0
+    for t in WORK_TYPES:
+        doc = _json_in(os.path.join(dest, f"{t}.json")) if t in named else None
+        works = [w for w in (doc.get("works") if isinstance(doc, dict) else None) or ()
+                 if isinstance(w, dict) and isinstance(w.get("svg"), str) and len(w["svg"]) <= WORK_SVG_MAX][:WORKS_SHOWN]
+        if not works:
+            continue
+        held = doc.get("count") if isinstance(doc.get("count"), int) and not isinstance(doc.get("count"), bool) else len(works)
+        total += held
+        tiles_ = []
+        for w in works:
+            cell = w.get("cell") if isinstance(w.get("cell"), dict) else {}
+            what = " ".join(str(cell.get(k) or "") for k in ("subject", "style", "technique")).strip()
+            n = w.get("picks") if isinstance(w.get("picks"), int) and not isinstance(w.get("picks"), bool) else 0
+            elo = w.get("elo") if isinstance(w.get("elo"), (int, float)) and not isinstance(w.get("elo"), bool) else 1000
+            img = "data:image/svg+xml;base64," + base64.b64encode(w["svg"].encode("utf-8")).decode("ascii")
+            tiles_.append(f'<figure class="work"><img src="{img}" alt="{esc(what or str(w.get("id")))}" width="96" height="96" '
+                          f'loading="lazy"><figcaption><b>{esc(what)}</b><span><code>{esc(str(w.get("id"))[:20])}</code> '
+                          f'rating {elo:.0f}, {n} pick{"" if n == 1 else "s"}</span></figcaption></figure>')
+        sections.append(f'<section><h2>{esc(t)}</h2><p>{held} works kept; the best {len(works)} shown, ranked by the picks '
+                        f'made between them.</p><div class="works-grid">{"".join(tiles_)}</div></section>')
+    if not sections:
+        return ('<p class="lede">No works exported yet: <code>sampo works grow</code> keeps them, <code>sampo works pick'
+                '</code> ranks them and <code>sampo works export site/works</code> publishes them here.</p>')
+    return tiles([("works kept", total), ("types", len(sections))]) + "".join(sections)
+
+
+def _works(s):
+    return works_gallery()
 
 
 def _field_guide(s):
@@ -1489,6 +1541,10 @@ PAGES = [
              "contract: reduced motion, contrast, keyboard, 360 px and designed states.",
      "blocks": [
          ("chart", _gallery),
+         ("text", "Works, by type", "<p>Design works Sampo grew and kept: each was drawn, rendered, held to its type's "
+          "gates and revised after a critique. Each type lists its best first; <code>sampo works pick WINNER LOSER</code> "
+          "moves two works of one type up and down, and <code>sampo works export site/works</code> republishes them.</p>"),
+         ("chart", _works),
          ("text", "Use one", "<ul><li><strong>Open it from disk.</strong> Each example lives at <code>plugin/skills/"
           "playbooks/references/ui/examples/</code> (the 3D one is the <code>sampo new scene</code> template), named on "
           "its playbook's <code>Example:</code> line.</li><li><strong>Start from it.</strong> Copy the file, then "

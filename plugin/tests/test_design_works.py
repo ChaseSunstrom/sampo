@@ -534,5 +534,108 @@ class WithoutBrowser(ForemanTestCase):
         self.assertRegex(r.stdout, r"✓ safe: ")
 
 
+class Picks(ForemanTestCase):
+    """T-3104 part 3: a pick (this work over that one, same type) moves their rank by Elo, replayed from an append-only
+    votes file; `works export DIR` writes the ranked works by type for the site's gallery, each file only when it changes."""
+
+    def setUp(self):
+        super().setUp()
+        self.fm("init")
+        from sampo import core as c
+        from sampo import worksgrow
+        self.g = worksgrow
+        self.p = c.find_project(self.repo)
+        self.ids = {}
+        for name, typ, svg in (("a", "icon", ICON), ("b", "icon", OTHER), ("c", "icon", STOPWATCH), ("d", "card", CARD)):
+            cell = {"type": typ, "subject": name, "style": "crafted", "technique": "flat"}
+            row = worksgrow.add(self.p, cell, {"svg": svg, "type": typ, "gates": [], "viewbox": [0, 0, 24, 24],
+                                               "thumb": "0a" * 4}, writer="opus", rounds=1,
+                                rank={"place": 1, "of": 1, "points": 0}, drafts=1)
+            self.ids[name] = row["id"]
+
+    def order(self, typ="icon"):
+        return [r["id"] for r in self.g.ranked(self.p)[typ]]
+
+    def test_a_pick_moves_the_winner_up_and_the_loser_down(self):
+        a, b, c = self.ids["a"], self.ids["b"], self.ids["c"]
+        self.assertEqual(self.order(), [a, b, c], "unpicked works keep the order they were kept in")
+        r = self.g.vote(self.p, c, a)
+        self.assertEqual((r["winner"], r["loser"]), (1016.0, 984.0))
+        self.assertEqual(self.order(), [c, b, a])
+        self.g.vote(self.p, c, b)
+        self.g.vote(self.p, b, a)
+        got = {x["id"]: x for x in self.g.ranked(self.p)["icon"]}
+        self.assertEqual((got[c]["picks"], got[a]["picks"]), (2, 0))
+        self.assertGreater(got[c]["elo"], got[b]["elo"])
+        self.assertGreater(got[b]["elo"], got[a]["elo"])
+        self.assertEqual(self.order(), [c, b, a])
+
+    def test_a_pick_between_unknown_equal_or_different_types_is_refused_and_writes_nothing(self):
+        a, b, d = self.ids["a"], self.ids["b"], self.ids["d"]
+        for w, l in ((a, a), (a, "W-999999"), ("nope", b), (a, d), (a, "../x")):
+            with self.subTest(w=w, l=l), self.assertRaises(ValueError):
+                self.g.vote(self.p, w, l)
+        self.assertEqual(self.g.votes(self.p), [])
+        self.assertEqual(self.order(), [a, b, self.ids["c"]])
+
+    def test_a_torn_or_foreign_vote_line_changes_no_rank(self):
+        a, b = self.ids["a"], self.ids["b"]
+        self.g.vote(self.p, b, a)
+        with open(os.path.join(self.g._dir(self.p), self.g.VOTES), "a", encoding="utf-8") as f:
+            f.write('{"winner": "W-1", "lo\n[1,2]\n{"winner": 5, "loser": null}\n{"winner": "W-000001", "loser": "W-000001"}\n')
+        self.assertEqual(self.order(), [b, self.ids["c"], a], "b up, a down, c untouched, the junk lines moved nothing")
+        self.assertEqual(len(self.g.votes(self.p)), 1)
+
+    def test_the_cli_picks_and_exports_the_gallery_by_type(self):
+        a, b, c, d = (self.ids[k] for k in "abcd")
+        r = self.fm("works", "pick", c, a, "--json")
+        self.assertEqual(json.loads(r.stdout)["winner"], 1016.0)
+        out = os.path.join(self.tmp, "gallery")
+        r = self.fm("works", "export", out, "--json")
+        self.assertEqual(json.loads(r.stdout)["works"], 4)
+        index = json.load(open(os.path.join(out, "index.json"), encoding="utf-8"))
+        self.assertEqual({t: v["count"] for t, v in index["types"].items()}, {"icon": 3, "card": 1})
+        icons = json.load(open(os.path.join(out, "icon.json"), encoding="utf-8"))["works"]
+        self.assertEqual([w["id"] for w in icons], [c, b, a])
+        self.assertTrue(all(w["svg"].startswith("<svg") for w in icons))
+        self.assertEqual([w["picks"] for w in icons], [1, 0, 0])
+        before = {f: os.stat(os.path.join(out, f)).st_mtime_ns for f in os.listdir(out)}
+        time.sleep(0.02)
+        self.assertEqual(json.loads(self.fm("works", "export", out, "--json").stdout)["wrote"], 0)
+        self.assertEqual({f: os.stat(os.path.join(out, f)).st_mtime_ns for f in os.listdir(out)}, before)
+        self.fm("works", "pick", a, c)  # a pick after an export moves the next export
+        self.fm("works", "export", out)
+        again = json.load(open(os.path.join(out, "icon.json"), encoding="utf-8"))["works"]
+        self.assertEqual([w["id"] for w in again], [a, b, c], "the second pick put a back on top")
+
+    def test_export_keeps_only_the_top_of_each_type_and_says_how_many_it_holds(self):
+        out = os.path.join(self.tmp, "gallery")
+        r = json.loads(self.fm("works", "export", out, "--top", "2", "--json").stdout)
+        self.assertEqual(r["works"], 4)
+        icons = json.load(open(os.path.join(out, "icon.json"), encoding="utf-8"))
+        self.assertEqual((icons["count"], len(icons["works"])), (3, 2))
+
+    def test_a_row_with_a_foreign_type_neither_ranks_nor_writes_outside_the_export_dir(self):
+        row = {"id": "W-900001", "type": "../../escaped", "svg": ICON, "cell": {}}
+        with open(os.path.join(self.g._dir(self.p), self.g.STORE), "a", encoding="utf-8") as f:
+            f.write(json.dumps(row) + "\n")
+        self.assertNotIn("../../escaped", self.g.ranked(self.p))
+        out = os.path.join(self.tmp, "deep", "gallery")
+        self.g.export(self.p, out)
+        self.assertEqual(sorted(os.listdir(out)), ["card.json", "icon.json", "index.json"])
+        self.assertEqual(sorted(os.listdir(os.path.join(self.tmp, "deep"))), ["gallery"])
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, "escaped.json")))
+
+    def test_an_empty_store_exports_nothing_and_removes_nothing(self):
+        out = os.path.join(self.tmp, "gallery")
+        os.makedirs(out)
+        with open(os.path.join(out, "icon.json"), "w", encoding="utf-8") as f:
+            f.write("{}")
+        os.unlink(os.path.join(self.g._dir(self.p), self.g.STORE))
+        r = self.fm("works", "export", out, check=False)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertEqual(os.listdir(out), ["icon.json"])
+
+
 if __name__ == "__main__":
     unittest.main()

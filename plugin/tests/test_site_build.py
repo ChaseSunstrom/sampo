@@ -1244,6 +1244,67 @@ class ProvingBuild(unittest.TestCase):
         self.assertEqual(gone.count("<section"), page.count("<section") - 1)
 
 
+class WorksGallery(unittest.TestCase):
+    """T-3104: the site's gallery page shows the exported works (`sampo works export site/works`) by type, each drawn as an
+    image, best first, with the picks that moved it; a work's SVG never runs on the page."""
+
+    OK = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/></svg>'
+    EVIL = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><script>alert(1)</script><circle r="8"/></svg>'
+
+    def export(self, d, **files):
+        for name, doc in files.items():
+            with open(os.path.join(d, name + ".json"), "w", encoding="utf-8") as f:
+                f.write(doc if isinstance(doc, str) else json.dumps(doc))
+
+    def work(self, i, svg, elo=1000.0, picks=0, subject="clock"):
+        return {"id": f"W-{i:06d}", "elo": elo, "picks": picks, "writer": "opus", "rounds": 1, "svg": svg,
+                "cell": {"subject": subject, "style": "crafted", "technique": "flat"}}
+
+    def test_each_type_is_a_section_with_its_count_its_works_in_rank_order_and_their_picks(self):
+        P = site("pages")
+        with tempfile.TemporaryDirectory() as d:
+            self.export(d, index={"v": 1, "count": 3, "types": {"icon": {"count": 3, "file": "icon.json"}}},
+                        icon={"v": 1, "type": "icon", "count": 3, "works": [
+                            self.work(2, self.OK, 1016.0, 1, "<b>pen</b>"), self.work(1, self.OK), self.work(3, self.OK, 984.0)]})
+            html = P.works_gallery(d)
+        self.assertIn("icon", html)
+        self.assertRegex(html, r"3\s+works")
+        self.assertLess(html.index("W-000002"), html.index("W-000001"), "the picked work is first")
+        self.assertLess(html.index("W-000001"), html.index("W-000003"))
+        self.assertEqual(html.count('src="data:image/svg+xml;base64,'), 3)
+        self.assertIn("1 pick", html)
+        self.assertIn("1016", html)
+        self.assertNotIn("<b>pen</b>", html, "a cell's words are text, never markup")
+        self.assertIn("&lt;b&gt;pen", html)
+
+    def test_a_works_svg_is_an_image_never_inline_markup(self):
+        P = site("pages")
+        with tempfile.TemporaryDirectory() as d:
+            self.export(d, index={"types": {"icon": {"count": 1, "file": "icon.json"}}},
+                        icon={"count": 1, "works": [self.work(1, self.EVIL)]})
+            html = P.works_gallery(d)
+        self.assertNotIn("<script", html)
+        self.assertNotIn("alert(1)", html)
+        self.assertNotIn("<svg", html, "the work is a data-URI image: no script in it runs")
+
+    def test_no_export_a_torn_file_or_a_foreign_name_is_a_note_not_a_crash(self):
+        P = site("pages")
+        with tempfile.TemporaryDirectory() as d:
+            self.assertIn("No works exported yet", P.works_gallery(d))
+            self.assertIn("No works exported yet", P.works_gallery(os.path.join(d, "gone")))
+            self.export(d, index={"types": {"icon": {"count": 2, "file": "icon.json"}, "../../etc/passwd": {"count": 1, "file": "x"},
+                                            "card": {"count": 1, "file": "../icon.json"}}},
+                        icon='{"count": 2, "works": [{"id": "W-1"')
+            html = P.works_gallery(d)
+        self.assertNotIn("passwd", html)
+        self.assertNotIn("Traceback", html)
+
+    def test_the_gallery_page_carries_the_works_section(self):
+        P = site("pages")
+        page = next(p for p in P.PAGES if p["slug"] == "gallery")
+        self.assertTrue(any(b[0] == "chart" and b[1].__name__ == "_works" for b in page["blocks"]), page["blocks"])
+
+
 if __name__ == "__main__":
     unittest.main()
 

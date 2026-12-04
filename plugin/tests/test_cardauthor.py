@@ -84,11 +84,11 @@ class Author(Base):
         row = cardauthor.outcomes()[cardauthor.request_id("count the words in a text file")]
         self.assertEqual((row["verdict"], row["card"]), ("admitted", "count-words"))
 
-    def test_author_repairs_from_each_failure_then_falls_back_to_sonnet(self):
+    def test_author_repairs_from_each_failure_then_falls_back_to_haiku(self):  # T-3156: haiku writes the cards, not sonnet
         w = Writer("not json at all", reply(tests=[TESTS[0], dict(TESTS[0], name="again")]), reply())
         r = cardauthor.author(self.p, {"text": "count the words in a text file"}, ask=w, root=self.repo)
         self.assertEqual(r["verdict"], "admitted", r)
-        self.assertEqual([x for x, _ in w.asked], ["local", "local", "sonnet"])
+        self.assertEqual([x for x, _ in w.asked], ["local", "local", "haiku"])
         self.assertIn("no JSON object", w.asked[1][1])  # each retry reads why the draft before it failed
         self.assertIn("must refuse", w.asked[2][1])
 
@@ -109,7 +109,7 @@ class Author(Base):
                    '{"unfit": "a change to Sampo, not a tool over files"}')
         r = cardauthor.author(self.p, {"text": "FIX: the gate denied subagents"}, ask=w, root=self.repo)
         self.assertEqual((r["verdict"], r["tries"]), ("unfit", 2), r)  # T-4927: a second writer confirmed the decline
-        self.assertEqual([x for x, _ in w.asked], ["local", "sonnet"])
+        self.assertEqual([x for x, _ in w.asked], ["local", "haiku"])
         self.assertIn("not a tool over files", r["reason"])
         self.request("FIX: the gate denied subagents")
         self.assertEqual(cardauthor.pending(self.repo), [])
@@ -138,7 +138,7 @@ class Author(Base):
         w = Writer('{"unfit": "no"}', reply())
         r = cardauthor.author(self.p, {"text": "count the words in a text file"}, ask=w, root=self.repo)
         self.assertEqual((r["verdict"], r["tries"]), ("admitted", 2), r)
-        self.assertEqual([x for x, _ in w.asked], ["local", "sonnet"])
+        self.assertEqual([x for x, _ in w.asked], ["local", "haiku"])
 
     def test_a_local_decline_and_a_gate_refusal_by_the_second_writer_is_rejected_not_unfit(self):  # T-4927
         w = Writer('{"unfit": "no"}', '{"files": {"card.json": null, "gen.py": null}}')
@@ -173,7 +173,7 @@ class Author(Base):
     def test_a_call_budget_of_two_still_asks_the_second_opinion(self):  # T-4927
         w = Writer('{"unfit": "no"}', '{"unfit": "no"}')
         r = cardauthor.author(self.p, {"text": "count the words"}, ask=w, root=self.repo, max_calls=2)
-        self.assertEqual([x for x, _ in w.asked], ["local", "sonnet"], r)
+        self.assertEqual([x for x, _ in w.asked], ["local", "haiku"], r)
         self.assertEqual(r["verdict"], "unfit", r)
 
     def test_retry_sorts_fresh_requests_ahead_of_re_asked_declines(self):  # T-4927

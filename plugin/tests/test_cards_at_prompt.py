@@ -60,3 +60,20 @@ class CardsAtPrompt(HookCase):
         pats = [s for s in seen if "redis" in s]
         self.assertTrue(pats)
         self.assertFalse(any("postgres" in s for s in pats), pats)
+
+    def skill_failed(self, name, error="Unknown skill", **extra):
+        return self.ctx_of(self.hook("PostToolUseFailure", {
+            "tool_name": "Skill", "tool_input": {"skill": name}, "error": error, "session_id": "s1", **extra}))
+
+    def test_a_skill_that_will_not_load_is_still_routed_to_its_file(self):  # T-3868
+        """The Skill tool failing (a broken plugin cache, a stale name) must not lose the work: the failure names the
+        SKILL.md to Read and follow, and the routing verb that picks a playbook; a name that is no skill names nothing."""
+        for name in ("sampo:problem-solving", "problem-solving"):
+            note = self.skill_failed(name)
+            path = os.path.join(c.PLUGIN_ROOT, "skills", "problem-solving", "SKILL.md")
+            self.assertIn(path, note, name)
+            self.assertIn("Read", note)
+            self.assertIn("sampo playbooks route", note)
+        for bad in ("sampo:nope", "../../etc/passwd", "sampo:../hooks", "", "a b", None):
+            self.assertEqual(self.skill_failed(bad), "", bad)
+        self.assertEqual(self.skill_failed("sampo:coverage", agent_id="a1"), "", "a subagent's failure is its own")

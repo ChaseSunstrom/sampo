@@ -8974,10 +8974,29 @@ _UNREADABLE = c.lazy(r"(?i)cannot read binary files|unsupported (?:file|image) (
 _NO_TOOL = c.lazy(r"(?i)no such tool available: (\S+)|mcp server '?([^\s']+)'? (?:not found|is not connected|not available)")
 
 
+def _skill_miss(pl):
+    """T-3868: the Skill tool failed to load one of this plugin's skills (a broken plugin cache, a stale name): the work
+    must still route, so the note names the SKILL.md to Read and follow and the verb that picks a playbook. The name is
+    matched against the skills folder's own entries (a plain word, `sampo:` prefix optional), so no other text reaches
+    the note or a path; a name that is no skill of ours gets nothing."""
+    ti = pl.get("tool_input") if isinstance(pl.get("tool_input"), dict) else {}
+    name = str(ti.get("skill") or "")
+    name = name[6:] if name.startswith("sampo:") else name
+    if not re.fullmatch(r"[a-z][a-z0-9-]{0,63}", name):
+        return None
+    path = os.path.join(c.PLUGIN_ROOT, "skills", name, "SKILL.md")
+    if not os.path.isfile(path):
+        return None
+    return (f"The Skill tool could not load {name}. Read {path} and follow it as if it had loaded; "
+            "to pick the playbook for the work, run: sampo playbooks route \"<the request>\".")
+
+
 def _tool_miss(pl):
     """T-2370: a non-Bash failure that names something the host lacks: a Read of a type it can't parse (names the
     extension), a call to a tool or MCP server that isn't there (names it). Fixed shapes only; a name that isn't a plain
     word is ignored by _capability_miss. The regexes run on the tail first, so a failure that is neither costs nothing."""
+    if pl.get("tool_name") == "Skill":
+        return _skill_miss(pl)
     err = str(pl.get("error") or "")[-4000:]
     ti = pl.get("tool_input") if isinstance(pl.get("tool_input"), dict) else {}
     m = _NO_TOOL.search(err)

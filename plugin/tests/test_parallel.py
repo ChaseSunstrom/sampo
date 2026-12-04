@@ -196,6 +196,23 @@ class Parallel(ForemanTestCase):
         self.fm("run", "--parallel", "9", env=self.env())
         self.assertEqual([ln.split()[0] for ln in self.sessions()][:4], ["start"] * 4, "four lanes at once")
 
+    def test_lane_max_reports_the_peak_the_harness_really_ran_at_once(self):  # T-3116
+        """The cap is what the user allows; the peak is what a pool run measured: the most builders alive at one time."""
+        first = json.loads(self.fm("lane", "max", "--json").stdout)
+        self.assertEqual((first["builders"], first["peak"], first["running"]), (2, 0, 0), "nothing has run yet")
+        self.fm("lane", "max", "4")
+        for i in (1, 2, 3, 4):
+            self.task(f"t{i}", f"work-T-000{i}.txt")
+        self.timed_stub({f"T-000{i}": 3 for i in (1, 2, 3, 4)})
+        self.fm("run", "--parallel", "9", env=self.env())
+        alive = seen = 0
+        for ln in self.sessions():  # the stub's own log: what really overlapped
+            alive += 1 if ln.startswith("start") else -1 if ln.startswith("end") else 0
+            seen = max(seen, alive)
+        got = json.loads(self.fm("lane", "max", "--json").stdout)
+        self.assertEqual(seen, 4, self.sessions())
+        self.assertEqual((got["builders"], got["peak"], got["running"]), (4, seen, 0), got)
+
     def test_scopes_that_share_only_a_changelog_run_together(self):
         # T-3294: append-only hub files merge by union; any other shared file still keeps two tasks apart
         from sampo import core as c

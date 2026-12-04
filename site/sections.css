@@ -69,6 +69,14 @@ body { margin: 0; background: var(--surface); color: var(--text); font: 400 1.06
 .fcard { transition: border-color var(--dur-enter) var(--ease-enter), background-color var(--dur-enter) var(--ease-enter); }
 .fcard:hover, .fcard:focus-visible { border-color: var(--bronze); background: var(--raised); transform: none; }
 
+/* T-3104: the works gallery: each kept work an image on a plate, its words and picks beneath */
+.works-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 12px; margin: 12px 0 28px; }
+.work { margin: 0; padding: 12px; display: grid; gap: 8px; justify-items: center; background: var(--plate-face);
+  border: 1px solid var(--rule); border-bottom-color: var(--rule-2); border-radius: 2px; }
+.work img { width: 96px; height: 96px; background: var(--raised); }
+.work figcaption { display: grid; gap: 2px; text-align: center; font-size: .85rem; overflow-wrap: anywhere; }
+.work figcaption span { color: var(--text-muted); }
+
 /* the charts' six series: tokens.json's fire, gold first */
 .viz .lab, .viz .tick, .viz .val { font-family: var(--font-mono); font-size: 11.5px; }
 .viz .lab { fill: var(--text-muted); } .viz .tick { fill: var(--text-muted); } .viz .val { fill: var(--text); }

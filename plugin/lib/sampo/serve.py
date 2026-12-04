@@ -2743,6 +2743,7 @@ def _run_pool(p, args, models, log, skip, told, fit, n, left, fails=0):
             finally:  # T-8319: the window closes with its worker, not at its expiry
                 pilotsig.fix_window(p, b.id, only=sid)
         live[watch_pool.submit(watched)] = (b, path, proc, out, t0)
+        c.log_event(p, "run_lane", task=b.id, data={"live": len(live)})  # T-3116: `sampo lane max` reports the peak of these
         return True
 
     def ended(b, path, proc, out, t0, code, why):

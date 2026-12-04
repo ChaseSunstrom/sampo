@@ -906,6 +906,36 @@ def _read(path):
         return f.read(MAX_READ + 1)
 
 
+def _gallery_cmd(args, cli, worksgrow):
+    """works pick WINNER LOSER / works export DIR (T-3104): the picks that rank the kept works, and the gallery's data."""
+    act, p = args.action, cli.resolve(args)
+    if act == "pick":
+        if len(args.files) != 2:
+            raise cli.UsageError("works pick takes WINNER LOSER: two kept work ids of one type (W-000001)")
+        try:
+            r = worksgrow.vote(p, *args.files)
+        except ValueError as e:
+            raise cli.UsageError(f"works pick: {e}")
+        cli.out(args, r, f"{args.files[0]} over {args.files[1]}: {r['winner']} and {r['loser']} "
+                         f"({r['picks']} pick{'s' * (r['picks'] != 1)})")
+        return
+    if len(args.files) != 1:
+        raise cli.UsageError("works export takes DIR: where the gallery's JSON goes (one folder; the site reads site/works)")
+    dest = os.path.abspath(args.files[0])
+    if os.path.islink(dest) or (os.path.exists(dest) and not os.path.isdir(dest)):
+        raise cli.UsageError(f"works export: {shot_safe(dest)} is a link or not a folder: name a real folder")
+    try:
+        n, wrote = worksgrow.export(p, dest, args.top)
+    except ValueError as e:
+        raise cli.UsageError(f"works export: {e}")
+    cli.out(args, {"works": n, "wrote": wrote, "dest": dest}, f"{n} works exported to {shot_safe(dest)} ({wrote} files changed)")
+
+
+def shot_safe(text):
+    from sampo import shot
+    return shot.safe(text)
+
+
 def cmd_works(args):
     from sampo import cli, shot, worksgrow
     if getattr(args, "action", "check") == "grow":
@@ -915,6 +945,8 @@ def cmd_works(args):
         if code:
             sys.exit(code)
         return
+    if getattr(args, "action", "check") in ("pick", "export"):
+        return _gallery_cmd(args, cli, worksgrow)
     if not args.files:
         raise cli.UsageError("works check needs FILE...")
     out = None

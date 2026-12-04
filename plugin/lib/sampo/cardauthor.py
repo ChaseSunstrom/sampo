@@ -4,7 +4,7 @@ A card request (a pick miss, a repeat the miner found) goes to a writer, local m
 folder as one JSON object. The draft joins the store (callcards.authored_dir, which every pick and call reads) only
 when it loads, its tests hold a case that runs gen.py for real and a case the card must refuse, and every case passes
 in the confined runner (callcards.run_tests): the runner is the only judge, never a model's opinion of its own work. A
-failed draft is asked again with the failure lines, up to LOCAL_TRIES times locally, then PAID_TRIES times by Sonnet;
+failed draft is asked again with the failure lines, up to LOCAL_TRIES times locally, then PAID_TRIES times by Haiku (T-3156);
 a request no writer gets through is kept with its reason and its last draft, and a writer may call a request no job
 for a card (unfit). grow() runs the pending requests in a batch under a call budget, topping a short queue up with a
 local writer's proposals (propose: from the catalogue, the worktree's file kinds and what was turned down)."""
@@ -379,7 +379,7 @@ def _writers(writer):
         return [writer] * PAID_TRIES
     if writer is not None:
         raise ValueError("--writer takes local, haiku or sonnet")
-    return ["local"] * LOCAL_TRIES + ["sonnet"] * PAID_TRIES
+    return ["local"] * LOCAL_TRIES + ["haiku"] * PAID_TRIES  # T-3156: haiku writes the cards; sonnet only when asked
 
 
 def _record(row):
@@ -410,7 +410,7 @@ def author(p, req, writer=None, ask=None, root=None, max_calls=None, model=None)
     have = cc.cards(root)[0]
     catalogue = [f"- {n}: {c.fit(' '.join(str(cd.get('purpose') or '').split()), 140)}" for n, cd in sorted(have.items())]
     ws = _writers(writer)
-    if writer is None and max_calls is not None:  # a small budget keeps the second opinion: one local, then sonnet
+    if writer is None and max_calls is not None:  # a small budget keeps the second opinion: one local, then haiku
         ws = ws[:1] + ws[LOCAL_TRIES:] + ws[1:LOCAL_TRIES]
     for w in ws[:max_calls]:
         if declined is not None and w == declined[0]:  # the same writer is not a second opinion

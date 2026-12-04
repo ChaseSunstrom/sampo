@@ -1226,6 +1226,36 @@ class Purposes(unittest.TestCase):  # T-3744: a job goes to a model made for it 
         self.assertEqual(m.for_purpose([scenes, lfm], "agent"), [scenes, lfm], "only specialists: nothing to drop")
 
 
+class RoutingPins(unittest.TestCase):
+    """T-3156: Opus is for art and UI work only; Haiku writes the moon ideas and the cards (a local model first, free)."""
+
+    class Brief:
+        def __init__(self, title, scope):
+            self.title, self.meta = title, {"scope": scope}
+
+        def section(self, name):
+            return ""
+
+    def test_cards_go_local_first_then_haiku_never_sonnet_or_opus(self):
+        from sampo import cardauthor
+        w = cardauthor._writers(None)
+        self.assertEqual(w, ["local"] * cardauthor.LOCAL_TRIES + ["haiku"] * cardauthor.PAID_TRIES)
+        self.assertTrue(set(w) <= {"local", "haiku"}, w)
+
+    def test_a_moon_idea_that_falls_back_to_the_cloud_is_haiku(self):
+        import inspect
+        from sampo import moonscale
+        src = inspect.getsource(moonscale._ask)
+        self.assertIn('else "haiku" if cheap else rune.REVIEW_MODELS[-1]', src)
+        self.assertIn('writer in ("haiku", "sonnet")', src)
+
+    def test_only_art_and_ui_briefs_may_take_opus(self):
+        from sampo import lanes
+        self.assertEqual(lanes.art_purpose(self.Brief("Restyle the UI of the dashboard", ["site/app.css"])), "ui")
+        self.assertEqual(lanes.art_purpose(self.Brief("Fix the card writer", ["plugin/lib/sampo/cardauthor.py"])), "")
+        self.assertEqual(lanes.art_purpose(self.Brief("Speed up the moon ideas", ["plugin/lib/sampo/moonscale.py"])), "")
+
+
 def ollama_reply(text="ok", tool_calls=None, done="stop"):
     msg = dict({"role": "assistant", "content": text}, **({"tool_calls": tool_calls} if tool_calls else {}))
     return {"message": msg, "done_reason": done, "prompt_eval_count": 7, "eval_count": 3}

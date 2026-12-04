@@ -1166,8 +1166,10 @@ def cmd_lane(args):
             if not (args.id.isascii() and args.id.isdecimal()) or not 1 <= int(args.id) <= BUILDERS_MAX:
                 raise cli.UsageError(f"fm lane max N: N from 1 to {BUILDERS_MAX}")
             c.update_meta(p, builders=int(args.id))
-        return cli.out(args, {"builders": builders_cap(p)}, f"Builders at once: {builders_cap(p)} (fm lane max N, "
-                         f"1 to {BUILDERS_MAX})")
+        peak, running = builders_peak(p), len(_slots(p, c.load_briefs(p))[0])  # T-3116: the cap, what ran, what runs
+        return cli.out(args, {"builders": builders_cap(p), "peak": peak, "running": running},
+                       f"Builders at once: {builders_cap(p)} (fm lane max N, 1 to {BUILDERS_MAX}); {running} out now, "
+                       f"the most a pool run has had out at once: {peak}")
     if args.action == "mode":  # T-5444: live (land at once, the full suite behind reverts a red merge) or gated
         if args.id:
             if args.id not in ("live", "gated"):
@@ -1515,6 +1517,18 @@ UNMERGED_MAX = 20  # T-3135: finished lanes waiting on a merge hold no builder s
 def builders_cap(p):
     v = c.read_meta(p).get("builders")
     return v if isinstance(v, int) and 1 <= v <= BUILDERS_MAX else BUILDERS
+
+
+def builders_peak(p, tail=5000):
+    """T-3116: the most builder sessions one `sampo run` pool had alive at once, measured: the largest `live` of the
+    run_lane events (one per session the pool started) in the last `tail` ledger rows; 0 when no run has started one.
+    A bad row (no int) counts for nothing."""
+    peak = 0
+    for e in c.ledger_tail(p, tail, kinds=("run_lane",)):
+        n = (e.get("data") or {}).get("live")
+        if isinstance(n, int) and not isinstance(n, bool):
+            peak = max(peak, min(n, BUILDERS_MAX))
+    return peak
 
 
 def agent_text():

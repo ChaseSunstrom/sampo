@@ -11838,9 +11838,12 @@ def _build_parser(only=None):
     s = add("works", lazy("sampo.works", "cmd_works"), tier=("Every task", 167), help="check SVG works: each is "
             "sanitised, rendered headless in light and dark and held to its type's measured gates (xml, safe, size, "
             "shapes, palette, grid, set, loop, blank, clip, contrast, motion, unique); exit 1 when one fails (T-3106)")
-    s.add_argument("action", choices=["check", "grow"], help="check FILE...: the gates; grow: write works into the "
-                   "thinnest cells of a types grid (best of N, critique and revise, pairwise rank; T-3110)")
+    s.add_argument("action", choices=["check", "grow", "pick", "export"], help="check FILE...: the gates; grow: write "
+                   "works into the thinnest cells of a types grid (best of N, critique and revise, pairwise rank; "
+                   "T-3110); pick WINNER LOSER: this kept work over that one of its type (Elo); export DIR: the ranked "
+                   "works by type as JSON for the site's gallery (T-3104)")
     s.add_argument("files", nargs="*", metavar="FILE")
+    s.add_argument("--top", type=int, default=48, help="export: the best N works of each type (1 to 10000, default 48)")
     s.add_argument("--type", choices=["icon", "spot", "card", "scene", "figure"],
                    help="the gates' type (default: a square viewBox of 64 or less is an icon, else a card)")
     s.add_argument("--out", metavar="DIR", help="save each work's renders here as NAME-light.png and NAME-dark.png")
@@ -12645,7 +12648,7 @@ def _build_parser(only=None):
     s.add_argument("--lang", default="python", help="bench: the scenarios' language")
     s.add_argument("--out", help="bench: the rows (jsonl; default research/callcards/bench.jsonl)")
     s.add_argument("--writer", choices=["local", "haiku", "sonnet"],
-                   help="author, grow: only this writer (default: local models twice, then Sonnet once); admit: who "
+                   help="author, grow: only this writer (default: local models twice, then Haiku once); admit: who "
                         "wrote the folders, for the ledger row (default: agent)")
     s.add_argument("--batch", type=int, default=10, help="grow: the requests one run takes")
     s.add_argument("--max-calls", type=int, help="grow: the writer calls one run may make")
