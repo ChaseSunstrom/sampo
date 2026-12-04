@@ -4421,21 +4421,30 @@ def _base_red_capture(p, classes, base):
     """T-4700: one captured FIX (source discovered) for test classes red on the bare base a train found at the moment a
     lane would be left out for them (a test that turned red with time: outputs ageing, a date rolling over), unless one
     with that title is open. Returns the task's id, '' when none was made (the train never waits on it)."""
-    from sampo import cli
     title = f"Base test red on its own: {c.joinmore(sorted(classes), 4)} (red on the bare base)"
     text = (f"{title}\n\nA lane train ran {c.joinmore(sorted(classes), 8)} alone on the bare base {base[:9]} when a lane was to "
             "be left out for it, and it failed there: no lane broke it, so none was left out for it. Find why the base "
             "turns red with time (the machine's old outputs, a date) and make the test hold on any day.")
+    tid, made = capture_fix(p, title, text, "train_base_red")
+    return tid if made else ""
+
+
+def capture_fix(p, title, text, origin):
+    """One captured FIX (source discovered) titled `title`, unless an open task already carries that title: (its id, True)
+    when made, (the open one's id, False) when one was there, ('', False) when none could be made. `origin` is the
+    capture's ledger 'from'. Shared by the train's base-red capture (T-4700) and the hand closer's (T-6187)."""
+    from sampo import cli
     try:
         with c.lock(p.dir, timeout=5):
-            if any(b.title == title for b in c.load_briefs(p) if b.status not in c.CLOSED):
-                return ""
+            have = next((b.id for b in c.load_briefs(p) if b.status not in c.CLOSED and b.title == title), "")
+            if have:
+                return have, False
             n = cli._create(p, title, "FIX", "S", "captured", raw=text, source="discovered", net=False)
-            c.log_event(p, "capture", task=n.id, data={"source": "discovered", "type": "FIX", "from": "train_base_red"})
+            c.log_event(p, "capture", task=n.id, data={"source": "discovered", "type": "FIX", "from": origin})
             c.regen_views(p)
-            return n.id
-    except Exception:  # noqa: BLE001 — a busy lock or a full disk costs the capture, never the train's verdict
-        return ""
+            return n.id, True
+    except Exception:  # noqa: BLE001 — a busy lock or a full disk costs the capture, never the caller's verdict
+        return "", False
 
 
 def _fast_forward(main, tip):
@@ -8002,6 +8011,10 @@ def cmd_land(p, args, main):
         if args.batch is not None or getattr(args, "first", None) or getattr(args, "bg", False):
             raise cli.UsageError("sampo lane land --merged takes none of --batch, --first or --bg: it trains nothing")
         got = land_merged(p, main, drop_empty=getattr(args, "drop_empty", False))
+        from sampo import handclose  # T-6187: a merged lane whose close was cut short is finished by Sampo here too
+        sub = {"parked": [], "hand": got["left"], "lines": got["lines"], "closed": got["closed"]}
+        hc = handclose.after_land(p, main, sub)
+        got["left"] = sub["hand"]
         lines = [f"Land --merged: {len(got['closed']) + len(got['left'])} lane(s) already on the trunk: "
                  f"{_closed_text(got)}, {len(got['left'])} left active ({got['gate']})."
                  if got["closed"] or got["left"] else "Land --merged: no lane with an open task is on the trunk."
@@ -8013,6 +8026,7 @@ def cmd_land(p, args, main):
         lines += [f"  empty {t}: its lane is empty, the task was never built; it stays open"
                   + (f" ({w})" if w else " (sampo lane land --merged --drop-empty removes the lane and returns the task "
                                          "to the queue)") for t, w in got["empty"]]
+        lines += [hc] if hc else []  # T-6187: the digest of the hand closes Sampo finished or started
         return cli.out(args, got, "\n".join(lines))
     if getattr(args, "drop_empty", False):
         raise cli.UsageError("sampo lane land --drop-empty goes with --merged: it removes the empty lanes that sweep finds")
@@ -8207,6 +8221,8 @@ def _land_report(p, args, main, t_land):
         else:
             wait = f"ship still running: {os.path.join(p.dir, 'ship.log')}"
             got["ship"], got["ship_log"] = wait, os.path.join(p.dir, "ship.log")
+    from sampo import handclose  # T-6187: the hand closes the land left that Sampo finishes itself (one process each, bounded)
+    hc = handclose.after_land(p, main, got)
     old = len(got.get("merged_earlier") or [])  # T-5883: the summary's landed count is this run's trains' lanes; the carried are named apart
     lines = [f"Land: {len(got['landed']) - old} lane(s) landed in {got['trains']} train(s)"
              f"{f' (and {old} merged earlier)' if old else ''}: {_closed_text(got)}, "
@@ -8217,6 +8233,7 @@ def _land_report(p, args, main, t_land):
     skipped = sum("no retry)" in w for _, w in got["hand"])
     lines += [f"  {skipped} refused close(s) not retried: brief and lane tip unchanged since the last land"] * bool(skipped)
     lines += [f"  closed {t}: {c.fit(c.plain(x), 160)}" for t, x in got.pop("lines")]
+    lines += [hc] if hc else []  # T-6187: the digest line of the hand closes Sampo finished or started
     lines += _hand_close_lines(got["hand"])  # T-5516: grouped by reason, then the per-lane lines
     lines += [f"  parked {t}: {w}" for t, w in got["parked"]]
     lines += [f"Stopped: {got['stopped']}"] if got["stopped"] else []

@@ -1149,7 +1149,7 @@ def _new_lane(p, b, main, branch, spike=False):
     return path, pruned
 
 
-DRY_ALLOWED = ("rm", "pilot", "list", "stats")  # T-6879: --dry is only a preview (rm, pilot's plan) or a read; every other verb
+DRY_ALLOWED = ("rm", "pilot", "list", "stats", "closes")  # T-6879: --dry is only a preview (rm, pilot's plan, closes' list: T-6187) or a read; every other verb
 # changes state or runs something, so a --dry that the verb ignored would act on the lane it was meant to preview (max and mode wrote, T-8276 review)
 
 
@@ -1360,6 +1360,9 @@ def cmd_lane(args):
                 getattr(args, "dry", False) or getattr(args, "retry", False)):
             record_at_return(p, pb)
         return lanepilot.cmd(p, args, main)
+    if args.action == "closes":  # T-6187: the hand closes Sampo finishes itself (one closer process per task; no ID: the backlog)
+        from sampo import handclose
+        return handclose.cmd(p, args, main)
     if not args.id:
         raise cli.UsageError(f"fm lane {args.action} needs a task id")
     if p.lane:  # T-0234 review: a lane (a builder's above all) doesn't hand itself back or start others

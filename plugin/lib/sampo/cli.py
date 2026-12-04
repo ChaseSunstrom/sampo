@@ -10707,6 +10707,22 @@ def _others_merged_in(p, b):
     return sorted(f for f in left if f not in mine), "; ".join(notes)
 
 
+def design_shots(p, b):
+    """The screenshots brief b names that exist (at most 8), so a design reviewer can look at them (T-1501). One lookup for
+    the audit's prompt and the hand closer, which fills a design lens only when there is one to read (T-6187)."""
+    shots = []
+    for name in re.findall(r"(?<![\w./~-])[\w./~-]{1,300}?\.(?:png|jpe?g|webp)\b", "\n".join(
+            [b.preamble] + [body for _, body in b.sections]), re.I):
+        f = os.path.normpath(os.path.join(p.root, os.path.expanduser(name)))
+        rel = os.path.relpath(f, p.root)  # under a dot-directory (~/.ssh, .config): never, wherever the root is
+        inside = rel != os.pardir and not rel.startswith(os.pardir + os.sep)
+        if any(x.startswith(".") for x in (rel if inside else f).split(os.sep)[:-1]):
+            continue
+        if f not in shots and len(shots) < 8 and os.path.isfile(f):
+            shots.append(f)
+    return shots
+
+
 def cmd_audit(args):
     """fm audit prep ID: freeze the diff since the task started and print one reviewer brief per lens."""
     import subprocess
@@ -10948,16 +10964,7 @@ def cmd_audit(args):
             extra = (f"\nThe user's request, verbatim:\n{asked}\n{steered}Acceptance criteria:\n"
                      + "\n".join(f"- {a.text}" for a in b.acceptance()))
         if lens == "design":  # T-1501: the screenshots the task names that exist, so the reviewer can look at them
-            shots = []
-            for name in re.findall(r"(?<![\w./~-])[\w./~-]{1,300}?\.(?:png|jpe?g|webp)\b", "\n".join(
-                    [b.preamble] + [body for _, body in b.sections]), re.I):
-                f = os.path.normpath(os.path.join(p.root, os.path.expanduser(name)))
-                rel = os.path.relpath(f, p.root)  # under a dot-directory (~/.ssh, .config): never, wherever the root is
-                inside = rel != os.pardir and not rel.startswith(os.pardir + os.sep)
-                if any(x.startswith(".") for x in (rel if inside else f).split(os.sep)[:-1]):
-                    continue
-                if f not in shots and len(shots) < 8 and os.path.isfile(f):
-                    shots.append(f)
+            shots = design_shots(p, b)  # T-6187: one lookup, shared with the hand closer
             # T-8322: the screenshots of the latest smoke runs (in the project state's smoke folder, our own output, so no
             # dot-folder filter), newest first, so the design reviewer sees what the smoke crawl drew and its boxes beside it
             from sampo import smoke  # T-8322: this tree's smoke runs only, each with its boxes file when it parses
@@ -14510,18 +14517,22 @@ def _build_parser(only=None):
                                                        "(T-3922; T-4286: a lane with no run at its tip is checked first, detached; "
                                                        "T-4491: at most SAMPO_LANE_CHECKS (default 2) of a project's lane checks run at "
                                                        "once, the rest wait as 'check queued'); "
-                                                       "recover --all: every lane stopped before its merge, one launch line each (T-3922)")
+                                                       "recover --all: every lane stopped before its merge, one launch line each (T-3922); "
+                                                       "closes [ID]: finish the merged lanes the land left open (a Haiku "
+                                                       "lens review of the merged diff, the builder's close lines, one FIX "
+                                                       "for a failing criterion); --dry lists them (T-6187)")
     s.add_argument("action", choices=["new", "list", "rm", "brief", "merge", "max", "resume", "recover", "race", "pick",
                                       "stats", "verify", "train", "precheck", "land", "andon", "accept", "mode", "start",
                                       "classify", "checklist", "fixes", "local", "say",  # checklist: sampo lane checklist, the day's builder checklist (T-8561); say: sampo lane say ID delta|fix|merge-trunk [steer], the round message built from state, no model (T-5953); local: the headless run of a --model local brief (T-5884); fixes: the review's findings for the lane's builder (T-5477); classify: the detached pass a builder brief starts (T-5723), not typed
-                                      "pilot"])  # pilot: a returned lane's headless review and accept (T-5706)
+                                      "pilot", "closes"])  # pilot: a returned lane's headless review and accept (T-5706); closes: the hand closes Sampo finishes itself (T-6187), ID or the backlog, --dry lists them
     s.add_argument("--all", action="store_true", help="list: every lane's row, or in a builder's lane its own row and a "
                                                       "count of the others (T-5687); recover: every lane stopped before its "
                                                       "merge, one launch line each or the reason it's left (T-3922); merge: "
                                                       "every finished lane (T-3119); "
                                                       "pilot: every returned lane with no reviewed tip (T-5706)")
     s.add_argument("--dry", action="store_true", help="pilot: print each lane's plan (lenses, model) or why it would stop, "
-                                                      "and run no reviewer and no accept (T-5706)")
+                                                      "and run no reviewer and no accept (T-5706); closes: list the open "
+                                                      "merged tasks with each closer's last result, run nothing (T-6187)")
     s.add_argument("--retry", action="store_true", help="pilot ID: clear one lane's pilot stamp so the next sweep retries "
                                                         "it, and log it (T-6226)")
     s.add_argument("--max", type=int, default=None, metavar="N", help="pilot --all: at most N returned lanes this run "

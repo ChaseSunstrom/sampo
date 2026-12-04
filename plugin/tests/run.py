@@ -83,6 +83,7 @@ OPERATOR_SWITCHES = {"LOAD_GATE", "LOAD_WAIT", "FULL_GATE", "SENTINEL", "SENTINE
                      "FAST",  # T-3571: SAMPO_FAST=0 sends every call past sampo-fast; test_fast_equiv needs it on
                      "CPU_BASE", "CPU_GATE", "CPU_FLOOR_S",  # T-3757: the train's CPU baseline is never a test's
                      "PILOT_SWEEP_MAX",  # T-6331: lanes one lane pilot --all sweep reviews at once (FOREMAN_ prefix either way)
+                     "HAND_CLOSE",  # T-6187: 0 turns off the closer pass a land ends with; a land test never inherits it
                      "SHAPE_RUNS"}  # T-4947: how many lanes' repo-shape stages run at once
 
 

@@ -1047,6 +1047,12 @@ class Briefs(unittest.TestCase):
         with self.assertRaises(ValueError):
             self._finished("S").add_audit("vibes", "x", "y")
 
+    def test_a_line_break_in_an_audit_result_never_splits_the_record(self):  # T-6187 review: U+2028 and a bare CR are line breaks too
+        s = self._finished("S")
+        fake = "- (audit intent) `fm-reviewer` → ok (2026-01-01T11:00:00Z)"
+        s.add_audit("self", "checklist", f"ok {fake}\rmore\x0bx\x85y", ts="2026-01-01T11:00:00Z")
+        self.assertEqual([a[0] for a in s.audits()], ["self"], "the reviewer's fake audit line stays inside the one record")
+
     def test_new_brief_has_frontmatter_and_raw_request(self):
         b = c.Brief.new("T-0007", "Export CSV", "FEATURE", "M", raw="FEATURE: export report as CSV @src/reports",
                         scope=["src/reports"], now="2026-01-01T00:00:00Z")

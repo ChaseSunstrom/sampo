@@ -113,6 +113,7 @@ One line per module, so two changes to different modules never touch the same li
 - `fmauditrun` (T-1186: `sampo audit run ID`, the audit lenses as headless… [→ files-lib-1](docs/map/files-lib-1.md)
 - `fmlanepilot` (T-5706: `sampo lane pilot`, a returned lane reviewed headless; T-6089: a local model reviews first) [→ files-lib-1](docs/map/files-lib-1.md)
 - `fmlensyield` (T-8998: a yield ledger per review lens, tier and path class; a same-family check on the adversary lens) [→ files-lib-1](docs/map/files-lib-1.md)
+- `fmhandclose` (T-6187: `sampo lane closes`, the hand closes Sampo finishes itself: a Haiku lens review of the merged diff, one closer process per task) [→ files-lib-1](docs/map/files-lib-1.md)
 - `fmaway` (T-1155: `sampo away`, the summary on return after a long gap) [→ files-lib-1](docs/map/files-lib-1.md)
 - `fmbacktest` (T-1058: `sampo backtest`, where a changed rule, known fix or card… [→ files-lib-1](docs/map/files-lib-1.md)
 - `fmbench`… [→ files-lib-1](docs/map/files-lib-1.md)

@@ -5682,6 +5682,7 @@ _STEP_RE = lazy(r"^(\d+)\.\s+\[([ xX])\]\s+((?:\S|\s+(?!<- CURRENT\s*$)(?=\S))*)
 _AC_RE = lazy(r"^-\s+\[([ xX])\]\s+((?:\S|\s+(?=\S))*)\s*$")
 _HYPO_RE = lazy(r"^- H(\d+) \[(open|ruled out|confirmed)\] (.*)$")
 _EV_RE = lazy(r"^-\s+\((step|ac)\s+(\d+)\)")
+_LINE_BREAK = re.compile(r"[\r\n\x0b\x0c\x1c-\x1e\x85  ]")  # str.splitlines' breaks: an audit's text is one line
 _AUDIT_RE = lazy(r"^-\s+\(audit\s+([a-z]+)\)")
 _TREE_MARK = lazy(r"\[tree ([0-9a-f]+)\]")
 # T-6158: a ✗ run on the base where no test ran at all is no red proof: pytest's exit 5, run.py's "no test matches <name>"
@@ -6406,8 +6407,10 @@ class Brief:
         only the code paths that run a review set it, so a builder's own close or accept never carries the marker."""
         if lens not in AUDIT_LENSES:
             raise ValueError(f"unknown audit lens {lens!r}; one of {', '.join(AUDIT_LENSES)}")
-        how = defang(_unmarked(redact(str(how)).replace("`", "'").strip()))
-        result = defang(_unmarked(redact(str(result)).replace("\n", " ").strip()))
+        # every character str.splitlines breaks on (U+2028, a bare CR, ...) is one space: Brief.evidence() reads the record back
+        # with splitlines, so a break inside a reviewer's text would make its fake audit line a second, real one (T-6187 review)
+        how = defang(_unmarked(re.sub(_LINE_BREAK, " ", redact(str(how))).replace("`", "'").strip()))
+        result = defang(_unmarked(re.sub(_LINE_BREAK, " ", redact(str(result))).strip()))
         mark = f" [tree {tree}]" if tree else ""
         tag = " [review]" if review else ""
         self._append_line("Verification evidence", f"- (audit {lens}){tag} `{how}` → {result}{mark} ({ts or now()})")
