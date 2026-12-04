@@ -578,9 +578,10 @@ def plan(p, b):
             return None  # the launching session lives and the lane shows work since the park: a builder may be in it
         return ("merge conflict", c.ns_names("fm-resolver")[0], "merge_conflict", _conflict_prompt(p, b, lane, main))
     got = lanes.stop_causes(p, [b]).get(b.id)
-    if got and got[0] == "uncommitted":
-        brief = _lane_brief(p, b.id, lane)
-        return ("stopped lane", c.ns_names("fm-builder")[0], "uncommitted",
+    if got and got[0] in ("uncommitted", *lanes.RUN_STOPS):  # T-8697 review: a run that stopped with work left is recovered too
+        brief = _lane_brief(p, b.id, lane)  # its cause stays uncommitted: one tries cap for every relaunch of a stopped lane
+        what = "stopped lane" if got[0] == "uncommitted" else f"stopped lane ({lanes.STOP_CAUSES[got[0]][0]})"
+        return (what, c.ns_names("fm-builder")[0], "uncommitted",
                 f"Read {brief} and work the task it describes. The previous builder's process ended before it reported: "
                 f"its work is in your worktree {lane}; finish it, run the task's tests and commit.")
     if _asked_ready(p, b, lane):  # T-6967: the review's changes request on a lane the pilot handed back: one fix round
@@ -725,7 +726,8 @@ def tick(p):
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError:
             return started  # another tick runs now
-        tids = {tid for tid, (cause, _) in lanes.stop_causes(p).items() if cause in ("uncommitted", "merge_conflict")}
+        tids = {tid for tid, (cause, _) in lanes.stop_causes(p).items()
+                if cause in lanes.RELAUNCHED}  # T-8697 review: a run's stop is resolved too
         tids |= {x.id for x in c.load_briefs(p) if x.meta.get("changes_asked") == "lane-pilot"}  # T-6967: a hand-back's fix round
         for tid in sorted(tids):
             try:

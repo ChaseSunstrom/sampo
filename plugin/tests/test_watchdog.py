@@ -32,9 +32,13 @@ def returned(task, at):
     return ev("builder_mark", task, at, returned=True)
 
 
-def out(n=5, landed=0, returned_open=0, median_h=3.0, p90_h=10.0):
-    return {"n": n, "landed": landed, "returned_open": returned_open, "median_h": median_h, "p90_h": p90_h,
-            "per_hour": 0.1, "window_h": 24}
+def out(n=5, landed=0, returned_open=0, median_h=3.0, p90_h=10.0, open_median_age_h=None, open_p90_age_h=None,
+        open_ids=()):
+    """An outcome with the landed hours at median_h and p90_h, and the open lanes' ages (p90 as the median unless given)."""
+    return {"n": n, "landed": landed, "returned_open": returned_open, "open_ids": list(open_ids),
+            "landed_median_h": median_h, "landed_p90_h": p90_h, "open_median_age_h": open_median_age_h,
+            "open_p90_age_h": open_median_age_h if open_p90_age_h is None else open_p90_age_h,
+            "open_max_h": open_median_age_h, "per_hour": 0.1, "window_h": 24}
 
 
 def planned(tid, status="planned"):
@@ -62,8 +66,8 @@ class Outcome(ForemanTestCase):
             evs += landed(f"T-{i}", T0 - 2 * H, h)
         o = watchdog.outcome_of(evs, T0)
         self.assertEqual(o["n"], 4)
-        self.assertEqual(o["median_h"], 5.0)
-        self.assertEqual(o["p90_h"], 30.0)
+        self.assertEqual(o["landed_median_h"], 5.0)
+        self.assertEqual(o["landed_p90_h"], 30.0)
         self.assertEqual(o["window_h"], 24)
         self.assertEqual(o["landed"], 4)
         self.assertEqual(round(o["per_hour"], 3), round(4 / 24, 3))
@@ -73,13 +77,13 @@ class Outcome(ForemanTestCase):
         o = watchdog.outcome_of(evs, T0)
         self.assertEqual(o["n"], 1)
         self.assertEqual(o["landed"], 1)
-        self.assertEqual(o["median_h"], 3.0)
+        self.assertEqual(o["landed_median_h"], 3.0)
 
     def test_a_lane_with_no_builder_return_is_not_timed(self):
         o = watchdog.outcome_of([ev("lane_landed", "T-9", T0 - H)], T0)
         self.assertEqual(o["n"], 0)
-        self.assertIsNone(o["median_h"])
-        self.assertIsNone(o["p90_h"])
+        self.assertIsNone(o["landed_median_h"])
+        self.assertIsNone(o["landed_p90_h"])
 
     def test_returned_lanes_with_no_landing_count_their_hours_so_far(self):
         # the 40-lane stall: 40 returned 6 h ago, none landed. Their censored hours are the median and p90, not n=0.
@@ -88,8 +92,9 @@ class Outcome(ForemanTestCase):
         self.assertEqual(o["n"], 40)
         self.assertEqual(o["landed"], 0)
         self.assertEqual(o["returned_open"], 40)
-        self.assertEqual(o["median_h"], 6.0)
-        self.assertEqual(o["p90_h"], 6.0)
+        self.assertEqual(o["open_median_age_h"], 6.0)
+        self.assertEqual(o["open_p90_age_h"], 6.0)
+        self.assertEqual(len(o["open_ids"]), 40)
         self.assertEqual(o["per_hour"], 0.0)
 
     def test_a_closed_task_returned_but_not_landed_is_not_timed(self):
@@ -115,7 +120,7 @@ class Outcome(ForemanTestCase):
         o = watchdog.outcome_of([], T0, returns=returns)
         self.assertEqual(o["n"], 3)
         self.assertEqual(o["returned_open"], 3)
-        self.assertEqual(o["median_h"], 192.0)
+        self.assertEqual(o["open_median_age_h"], 192.0)
 
     def test_a_closed_brief_return_is_not_timed(self):
         o = watchdog.outcome_of([], T0, closed={"T-1"}, returns={"T-1": T0 - H, "T-2": T0 - H})
@@ -126,7 +131,56 @@ class Outcome(ForemanTestCase):
         evs = [returned("T-1", T0 - 10 * 24 * H), ev("lane_landed", "T-1", T0 - H / 2)]
         o = watchdog.outcome_of(evs, T0, returns={"T-1": T0 - H})
         self.assertEqual(o["landed"], 1)
-        self.assertEqual(o["median_h"], 239.5)
+        self.assertEqual(o["landed_median_h"], 239.5)
+
+    def test_the_landed_hours_and_the_open_backlog_age_are_reported_apart(self):
+        # T-8696: 3 lanes landed 1 h after their return; 2 lanes returned 100 h ago and never landed
+        evs = [e for i in range(3) for e in landed(f"T-L{i}", T0 - H, 1)] + [returned(f"T-O{i}", T0 - 100 * H) for i in range(2)]
+        o = watchdog.outcome_of(evs, T0)
+        self.assertEqual(o["landed"], 3)
+        self.assertEqual(o["landed_median_h"], 1.0)
+        self.assertEqual(o["returned_open"], 2)
+        self.assertEqual(o["open_median_age_h"], 100.0)
+        self.assertEqual(o["open_p90_age_h"], 100.0)
+        self.assertEqual(o["landed_p90_h"], 1.0)
+        self.assertEqual(o["open_max_h"], 100.0)
+
+    def test_the_regression_note_names_the_open_backlog_before_the_landed_hours(self):
+        evs = [e for i in range(3) for e in landed(f"T-L{i}", T0 - H, 1)] + [returned(f"T-O{i}", T0 - 100 * H) for i in range(2)]
+        o = watchdog.outcome_of(evs, T0)
+        v = watchdog.verdict(o, {"idle": 0, "queued": 0})
+        self.assertIsNotNone(v)
+        note = watchdog.throughput_note(o, v)
+        self.assertIn("open backlog: 2 lanes returned and not landed, open median age 100.0 h", note)
+        self.assertIn("throughput regressed (open backlog):", note, "the half that regressed is named")
+        self.assertIn("landed median 1.0 h", note)
+        self.assertLess(note.index("open backlog"), note.index("landed median"))
+        self.assertNotIn("landed median 100", note)
+
+    def test_the_backlog_note_names_the_stage_holding_its_lanes(self):  # T-8697 review: not the census-wide top
+        evs = [e for i in range(3) for e in landed(f"T-L{i}", T0 - H, 1)] + [returned(f"T-O{i}", T0 - 100 * H) for i in range(2)]
+        o = watchdog.outcome_of(evs, T0)
+        cen = {"parked": 2, "held": 0, "land": 9, "idle": 0, "queued": 0,
+               "ids": {"parked": ["T-O0", "T-O1"], "land": [f"T-X{i}" for i in range(9)]}}
+        v = watchdog.verdict(o, cen)
+        self.assertEqual((v["stage"], v["count"], v["of"]), ("parked", 2, "backlog"), "where its own lanes sit")
+        self.assertIn("most of them in stage parked (2)", watchdog.throughput_note(o, v))
+        v = watchdog.verdict(o, {"parked": 0, "held": 0, "land": 4, "idle": 0, "queued": 0})
+        self.assertEqual((v["stage"], v["of"]), ("land", "census"), "none of its lanes in a stage: the census top")
+        self.assertIn("census stage most items sit in: land (4)", watchdog.throughput_note(o, v))
+        v = watchdog.verdict(o, {"idle": 0, "queued": 0})
+        self.assertIn("no census stage holds items", watchdog.throughput_note(o, v))
+
+    def test_a_landed_only_regression_names_no_open_backlog(self):  # T-8697 review: the open clause rode on any returned_open
+        evs = [e for i in range(3) for e in landed(f"T-L{i}", T0 - H, 100)] + [returned(f"T-O{i}", T0 - H) for i in range(2)]
+        o = watchdog.outcome_of(evs, T0)
+        v = watchdog.verdict(o, {"idle": 0, "queued": 0})
+        self.assertIsNotNone(v)
+        note = watchdog.throughput_note(o, v)
+        self.assertIn("landed median 100.0 h", note)
+        self.assertIn("throughput regressed (landed hours):", note)
+        self.assertNotIn("open backlog", note)
+        self.assertNotIn("census stage", note)
 
 
 class PilotRepeat(ForemanTestCase):
@@ -226,12 +280,12 @@ class Verdict(ForemanTestCase):
         self.assertEqual(v["ship"], 3)
 
     def test_idle_is_named_only_when_tasks_are_queued(self):
-        stalled = out(landed=0, returned_open=5, median_h=30.0, p90_h=30.0)
+        stalled = out(landed=0, returned_open=5, median_h=None, p90_h=None, open_median_age_h=5.0)
         self.assertIsNone(watchdog.verdict(stalled, {"idle": 2, "queued": 0})["stage"])
         self.assertEqual(watchdog.verdict(stalled, {"idle": 2, "queued": 2})["stage"], "idle")
 
     def test_an_item_stage_beats_idle(self):
-        stalled = out(landed=0, returned_open=5, median_h=30.0, p90_h=30.0)
+        stalled = out(landed=0, returned_open=5, median_h=None, p90_h=None, open_median_age_h=5.0)
         v = watchdog.verdict(stalled, {"parked": 1, "idle": 2, "queued": 2})
         self.assertEqual(v["stage"], "parked")
 
@@ -241,6 +295,24 @@ class Verdict(ForemanTestCase):
 
     def test_too_few_lanes_to_judge_gives_no_verdict(self):
         self.assertIsNone(watchdog.verdict(out(n=1, median_h=90.0, p90_h=90.0), {"land": 1}))
+
+    def test_an_open_backlog_past_its_median_bar_is_a_regression(self):  # T-8696: the alarm names the backlog itself
+        v = watchdog.verdict(out(landed=3, median_h=1.0, p90_h=1.0, returned_open=2, open_median_age_h=100.0),
+                             {"land": 0, "idle": 0, "queued": 0})
+        self.assertIsNotNone(v)
+
+    def test_an_open_p90_age_past_its_bar_is_a_regression(self):  # T-8697 review: the open p90 is judged too
+        v = watchdog.verdict(out(landed=3, median_h=1.0, p90_h=1.0, returned_open=4, open_median_age_h=5.0,
+                                 open_p90_age_h=80.0), {"land": 0, "idle": 0, "queued": 0})
+        self.assertIsNotNone(v)
+
+    def test_one_old_open_lane_alone_is_no_throughput_regression(self):  # T-8697 review: a crossing's to name, not this
+        self.assertIsNone(watchdog.verdict(out(landed=4, median_h=1.0, p90_h=1.0, returned_open=1,
+                                               open_median_age_h=25.0), {"land": 1}))
+
+    def test_open_lanes_inside_their_bar_do_not_judge_landed_lanes_within_theirs(self):  # T-8696: judged apart
+        self.assertIsNone(watchdog.verdict(out(landed=3, median_h=1.0, p90_h=1.0, returned_open=2,
+                                               open_median_age_h=5.0), {"land": 2}))
 
 
 class Census(Stubs):
@@ -307,7 +379,7 @@ class Ticks(Stubs):
         st = watchdog.tick(self.p, time.time() + 6 * H)
         self.assertEqual(st["outcome"]["landed"], 0)
         self.assertEqual(st["outcome"]["returned_open"], 40)
-        self.assertAlmostEqual(st["outcome"]["median_h"], 6.0, delta=0.01)
+        self.assertAlmostEqual(st["outcome"]["open_median_age_h"], 6.0, delta=0.01)
         self.assertIn("5 item(s) at idle", " ".join(st["note"]))
         self.assertEqual(st["census"]["idle"], 5)
 
@@ -391,8 +463,8 @@ class Ticks(Stubs):
         self.stub(working=1, cap=6)
         st = watchdog.tick(self.p, T0)
         self.assertEqual(st["outcome"]["n"], 3)
-        self.assertEqual(st["outcome"]["p90_h"], 91.0)
-        self.assertEqual(st["outcome"]["median_h"], 75.0)
+        self.assertEqual(st["outcome"]["landed_p90_h"], 91.0)
+        self.assertEqual(st["outcome"]["landed_median_h"], 75.0)
         self.assertIn("regressed", " ".join(st["note"]))
 
     def test_ship_is_named_beside_the_stage_and_idle_is_not_without_queued_tasks(self):
@@ -469,7 +541,7 @@ class Ticks(Stubs):
         with mock.patch("sampo.cli.mutate"):
             st = watchdog.tick(self.p, T0)
         note = "; ".join(st["note"])  # as note() joins them
-        self.assertIn("landed only: median 1.0 h, p90 1.0 h over 1 timed", note)
+        self.assertIn("landed median 1.0 h, landed p90 1.0 h", note)
         self.assertIn("owner-less returned lanes: blocked 1 (T-1); dormant 1 (T-2); stalled 1 (T-0)", note)
         self.assertEqual(st["ownerless"]["stalled"], {"n": 1, "ids": ["T-0"]})
         self.assertEqual(st["ownerless"]["dormant"], {"n": 1, "ids": ["T-2"]})
@@ -842,8 +914,7 @@ class Ownerless(ForemanTestCase):
     def test_landed_only_median_and_p90_sit_beside_the_censored_ones(self):
         evs = landed("T-1", T0 - 2 * H, 2) + landed("T-2", T0 - 2 * H, 4) + [returned("T-3", T0 - 100 * H)]
         o = watchdog.outcome_of(evs, T0)
-        self.assertEqual(o["median_h"], 4.0)  # censored: the open lane's 100 h counts
-        self.assertEqual(o["landed_n"], 2)
+        self.assertEqual(o["open_median_age_h"], 100.0)  # the open lane is judged apart
         self.assertEqual(o["landed_median_h"], 3.0)
         self.assertEqual(o["landed_p90_h"], 4.0)
-        self.assertEqual(o["stuck_ids"], ["T-3"])
+        self.assertEqual(o["open_ids"], ["T-3"])

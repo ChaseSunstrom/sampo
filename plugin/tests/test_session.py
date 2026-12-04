@@ -28,6 +28,13 @@ out({"type": "assistant", "message": {"content": [{"type": "text", "text": f"got
     {"type": "tool_use", "id": "tu1", "name": "Bash", "input": {"command": "ls -la"}}]}})
 out({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "tu1", "content": "a b",
     "is_error": False}]}})
+# T-8695: STUB_END=max_turns ends like claude at its turn limit (an error_max_turns result, exit 1); STUB_END=kill is
+# a SIGKILL after its tool result, with no result line at all.
+if os.environ.get("STUB_END") == "kill":
+    os.kill(os.getpid(), 9)
+if os.environ.get("STUB_END") == "max_turns":
+    out({"type": "result", "subtype": "error_max_turns", "is_error": True, "result": "", "session_id": "sess-1"})
+    sys.exit(1)
 out({"type": "result", "subtype": "success", "is_error": False, "result": "done", "total_cost_usd": 0.01,
      "session_id": "sess-1"})
 '''
@@ -76,9 +83,9 @@ class Session(ForemanTestCase):
 
     def test_a_session_runs_detached_and_resumes_on_send(self):
         sid = self.start("hello")
-        self.wait(lambda: sum(e["kind"] == "result" for e in self.events(sid)) == 1)
+        self.wait(lambda: sum(e["kind"] == "exit" for e in self.events(sid)) == 1)
         ev = self.events(sid)
-        self.assertEqual([e["kind"] for e in ev], ["user", "init", "text", "tool", "tool_result", "result"])
+        self.assertEqual([e["kind"] for e in ev], ["user", "init", "text", "tool", "tool_result", "result", "exit"])
         self.assertEqual(ev[2]["text"], "got hello resume=None")
         self.assertEqual((ev[3]["tool"], ev[3]["detail"]), ("Bash", "ls -la"))
         self.assertTrue(ev[4]["ok"] and ev[5]["ok"])
@@ -90,9 +97,35 @@ class Session(ForemanTestCase):
         row = self.wait(lambda: (r := self.row(sid))["status"] == "idle" and r)
         self.assertEqual((row["agent"], row["turns"], row["agent_session"], row["title"]), ("claude", 2, "sess-1", "hello"))
         self.assertEqual(len(self.events(sid)[-1:]), 1)
-        follow = subprocess.run([sys.executable, FM, "session", "tail", sid, "--from", "6"], capture_output=True,
+        follow = subprocess.run([sys.executable, FM, "session", "tail", sid, "--from", "7"], capture_output=True,
                                 text=True, env=dict(os.environ, FOREMAN_HOME=self.home, **self.env))
         self.assertEqual(json.loads(follow.stdout.splitlines()[0])["kind"], "user")  # from line 6: the second turn
+
+    def test_a_run_records_why_it_stopped(self):  # T-8695: the turn limit and a SIGKILL each say so on the run's exit event
+        sid = self.start("hello", STUB_END="max_turns")
+        self.wait(lambda: any(e["kind"] == "exit" for e in self.events(sid)))
+        ev = self.events(sid)
+        self.assertEqual(next(e for e in ev if e["kind"] == "result")["subtype"], "error_max_turns")
+        self.assertEqual(ev[-1], {"kind": "exit", "turn": 1, "ts": ev[-1]["ts"], "returncode": 1, "cause": "turn_limit"})
+        sid = self.start("hello", STUB_END="kill")
+        self.wait(lambda: any(e["kind"] == "exit" for e in self.events(sid)))
+        ex = next(e for e in self.events(sid) if e["kind"] == "exit")
+        self.assertEqual((ex["returncode"], ex["cause"]), (-9, "killed"))
+        self.assertFalse(any(e["kind"] == "result" and e.get("subtype") for e in self.events(sid)))
+
+    def test_run_cause_reads_the_subtype_and_the_exit_status(self):  # T-8695: each stop has its cause, a clean end has none
+        ev = s.normalise("claude", {"type": "result", "subtype": "error_max_turns", "is_error": True, "result": ""}, {})
+        self.assertEqual(ev[0]["subtype"], "error_max_turns")
+        ok = s.normalise("claude", {"type": "result", "subtype": "success", "is_error": False, "result": "ok"}, {})
+        self.assertEqual(s.run_cause(ok[0]["subtype"], 0), None)
+        self.assertEqual(s.run_cause("error_max_turns", 1), "turn_limit")
+        self.assertEqual(s.run_cause(None, -9), "killed")  # Popen's negative signal
+        self.assertEqual(s.run_cause(None, 128 + 9), "killed")  # a shell's 128+N
+        self.assertEqual(s.run_cause(None, 124), None, "no timeout cause: nothing bounds a run in time (T-8697)")
+        self.assertEqual(s.run_cause(None, 255), None, "past 128+64 is claude's own status, not a signal")
+        self.assertEqual(s.run_cause("error_during_execution", 1), "api_error")
+        self.assertEqual(s.run_cause(None, 1), None, "an exit with no subtype reads as no cause: no_report")
+        self.assertEqual(s.run_cause(None, 0), None)
 
     def test_stop_ends_the_whole_process_group(self):
         sid = self.start("slow", STUB_SLEEP="60")

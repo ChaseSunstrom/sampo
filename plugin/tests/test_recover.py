@@ -3,6 +3,8 @@ import argparse
 import functools
 import json
 import os
+import shutil
+import signal
 import subprocess
 import time
 import types
@@ -590,6 +592,12 @@ class RecoverApplies(ForemanTestCase):
         self.assertEqual(self.sweeps, [1], "one detached sweep for the hand-off and the returned lane together")
         self.assertEqual(sorted(t for t, _ in acts), ["T-1", "T-2", "T-3", "T-4"], "one line per lane")
 
+    def test_a_run_stopped_on_its_turn_limit_is_relaunched_and_named(self):  # T-8697 review: no run stop is dropped
+        self.causes = {"T-3": ("turn_limit", "")}
+        acts = dict(self.apply())
+        self.assertEqual(self.spawned, ["T-3"], "a turn-limit stop with work left gets its builder again")
+        self.assertIn("turn limit", acts["T-3"], "the line names the run's own stop")
+
     def test_a_second_run_does_nothing(self):
         self.apply()
         self.causes = {"T-2": ("no_report", "")}  # T-3 runs headless now, so it is not stopped
@@ -651,6 +659,15 @@ class RecoverApplies(ForemanTestCase):
         self.assertIn("-p", argv)
         self.assertEqual(argv[argv.index("--agent") + 1], lanepilot.FIX_AGENT)
         self.assertIn("Read /audits/T-3.builder.md", " ".join(argv), "the launch reads its own brief")
+        self.assertEqual(argv[argv.index("--output-format") + 1], "json",
+                         "T-8697: one json result carries the subtype; no message stream is kept in the log")
+        self.assertNotIn("--verbose", argv)
+        if shutil.which("setpriv"):  # T-8697 review: claude dies with its sh wrapper, never orphaned past the kill
+            self.assertEqual(argv[argv.index("setpriv"):argv.index("setpriv") + 4], ["setpriv", "--pdeathsig", "KILL", "--"])
+        self.assertIn(lanes.HEADLESS_EXIT_SCRIPT, argv, "the shell wrapper writes the exit status after claude")
+        cmd = argv[argv.index(lanes.HEADLESS_EXIT_SCRIPT) + 2:]
+        cmd = cmd[4:] if cmd[0] == "setpriv" else cmd
+        self.assertEqual(cmd[0], "claude", "the wrapper runs claude as its command, not as $0")
         self.assertEqual(kw["cwd"], self.repo, "the launch runs in the lane's worktree")
 
     def test_a_launch_that_does_not_start_leaves_one_line_and_the_sweep_still_runs(self):
@@ -825,12 +842,13 @@ class RecoverAppliesHeadless(ForemanTestCase):
                 mock.patch.object(lanepilot, "_fix_mode", lambda lane: "dontAsk"), \
                 mock.patch.object(pilotsig, "_unmerged", lambda lane: False), \
                 mock.patch.object(bus, "_proc", lambda pid: (1, "start")), mock.patch.object(bus, "host_id", lambda: "h"), \
-                mock.patch.object(cli, "mutate", busy):
+                mock.patch.object(cli, "mutate", busy), mock.patch.object(lanes.killsafe, "killpg") as killpg:
             with self.assertRaises(c.PolicyError) as cm:
                 lanes._headless_spawn(self.p, b, self.repo, "/audits/T-3.builder.md")
         self.assertIn("4242", str(cm.exception), "the pid is named in the refusal")
         self.assertEqual(len(started), 1)
-        started[0].kill.assert_called_once_with()  # T-6387 review: an unstamped builder is stopped, never left running
+        # T-6387 review: an unstamped builder is stopped, never left running; T-8697: its whole group, claude and its wrapper
+        killpg.assert_called_once_with(4242, signal.SIGKILL)
 
 
 class RecoverApplySpeed(unittest.TestCase):

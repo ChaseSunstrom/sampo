@@ -3927,6 +3927,9 @@ class LaneRecovery(ForemanTestCase):
         self.mark(lanes["guard_refused"], "guard", arg="core")
         lanes["stalled"] = self.live_stalled_builder()[0]
         lanes["changes_asked"] = self.changes_asked_builder()[0]  # T-6305
+        lanes["turn_limit"] = self.run_stopped(p, "turn_limit", result="error_max_turns", rc=1)  # T-8695: the run's own stop
+        lanes["api_error"] = self.run_stopped(p, "api_error", result="error_during_execution", rc=1)
+        lanes["killed"] = self.run_stopped(p, "killed", rc=137)  # a SIGKILL: the shell reads 128+9
         got = slanes.stop_causes(p, c.load_briefs(p), fresh=True)
         self.usage_wall()
         lanes["usage_limit"] = self.stopped_builder(wip="u.py")[0]
@@ -3953,6 +3956,154 @@ class LaneRecovery(ForemanTestCase):
         self.assertNotIn("--agent-stopped", slanes.recovery_text("red_after_merge", "T-1"))
         self.assertIn("12:00", slanes.recovery_text("usage_limit", "T-1", detail="12:00"))
         self.assertTrue(all(len(v) == 2 for v in slanes.STOP_CAUSES.values()), "label and recovery per cause")
+
+    def run_stopped(self, p, cause, result=None, rc=None, wip=None, exit_line=True, filler=0):
+        """T-8695: a stopped headless builder whose latest run is in its log: the result subtype (if any) and the exit
+        status the wrapper wrote. Its work is uncommitted, so only the run's own stop can name it. filler: bytes of
+        stream between the start and the result; exit_line=False: the wrapper died with its group, no exit line."""
+        tid = self.stopped_builder(wip=wip or f"{cause}.py")[0]
+        log = [{"type": "sampo_start", "ts": c.now()}]
+        if filler:
+            log.append({"type": "stream_event", "data": "x" * filler})
+        if result:
+            log.append({"type": "result", "subtype": result, "is_error": True, "result": ""})
+        if exit_line:
+            log.append({"type": "sampo_exit", "returncode": rc})
+        with open(os.path.join(p.dir, f"builder-{tid}.log"), "ab") as f:
+            f.write("".join(json.dumps(x) + "\n" for x in log).encode())
+        return tid
+
+    def test_a_run_whose_start_is_megabytes_back_still_reads_its_stop(self):  # T-8695: read backward, not a 1 MiB tail
+        from sampo import lanes as slanes
+        p = c.find_project(self.repo)
+        self.stall_env()
+        big = self.run_stopped(p, "turn_limit", result="error_max_turns", rc=1, wip="big.py", filler=3 << 20)
+        self.assertEqual(slanes.stop_causes(p, c.load_briefs(p), fresh=True)[big][0], "turn_limit",
+                         "a run whose result sits 3 MiB past its start is still its stop")
+
+    def test_a_run_whose_start_is_past_the_read_cap_is_no_run_stop(self):  # T-8697: json output keeps a run tiny
+        from sampo import lanes as slanes
+        p = c.find_project(self.repo)
+        self.stall_env()
+        with mock.patch.object(slanes, "RUN_LOG_CAP", 64 << 10):  # the start sits 200 KiB back: past the cap
+            long = self.run_stopped(p, "turn_limit", result="error_max_turns", rc=1, wip="long.py", filler=200 << 10)
+            self.assertEqual(slanes.stop_causes(p, c.load_briefs(p), fresh=True)[long][0], "uncommitted",
+                             "no start in reach is no run this launch started: the lane's git state names its stop")
+
+    def test_an_exit_with_no_subtype_reads_as_the_lanes_git_state(self):  # T-8697 AC: no cause guessed from a bare exit
+        from sampo import lanes as slanes
+        p = c.find_project(self.repo)
+        self.stall_env()
+        plain = self.run_stopped(p, "plain", rc=1, wip="plain.py")
+        self.assertEqual(slanes.stop_causes(p, c.load_briefs(p), fresh=True)[plain][0], "uncommitted")
+
+    def test_a_run_from_an_earlier_launch_is_told_by_its_stamp_not_its_clock(self):  # T-8697 review: a clock step back
+        from sampo import lanes as slanes
+        p = c.find_project(self.repo)
+        self.stall_env()
+        tid = self.stopped_builder(wip="stamp.py")[0]
+        b = c.find_brief(p, tid)
+        stamp = b.meta.get("builder")
+        for marker, want in (({"type": "sampo_start", "ts": "2000-01-01T00:00:00+00:00", "builder": stamp}, "turn_limit"),
+                             ({"type": "sampo_start", "ts": "2999-01-01T00:00:00+00:00", "builder": "other"}, None)):
+            with open(os.path.join(p.dir, f"builder-{tid}.log"), "w") as f:
+                f.write("".join(json.dumps(x) + "\n" for x in (
+                    marker, {"type": "result", "subtype": "error_max_turns"}, {"type": "sampo_exit", "returncode": 1})))
+            self.assertEqual(slanes.run_stop_of(p, b), want, marker)
+
+    def test_a_raw_line_separator_in_a_result_text_does_not_cut_the_stop(self):  # T-8697 review: splitlines broke on U+2028
+        from sampo import lanes as slanes
+        p = c.find_project(self.repo)
+        self.stall_env()
+        tid = self.stopped_builder(wip="sep.py")[0]
+        lines = [{"type": "sampo_start", "ts": c.now()},
+                 {"type": "result", "subtype": "error_max_turns", "is_error": True, "result": "a b\u0085c"},
+                 {"type": "sampo_exit", "returncode": 1}]
+        with open(os.path.join(p.dir, f"builder-{tid}.log"), "ab") as f:
+            f.write("".join(json.dumps(x, ensure_ascii=False) + "\n" for x in lines).encode())
+        self.assertEqual(slanes.run_stop_of(p, c.find_brief(p, tid)), "turn_limit",
+                         "the result line is whole: its subtype is read, not lost to a cut")
+
+    def test_a_capped_log_with_no_run_in_it_is_no_stop(self):  # T-8697 review: no start anywhere is no run, not killed
+        from sampo import lanes as slanes
+        p = c.find_project(self.repo)
+        self.stall_env()
+        tid = self.stopped_builder(wip="nostart.py")[0]
+        with open(os.path.join(p.dir, f"builder-{tid}.log"), "ab") as f:
+            f.write(b'{"type": "stream_event", "data": "' + b"x" * (200 << 10) + b'"}\n')
+        with mock.patch.object(slanes, "RUN_LOG_CAP", 64 << 10):
+            self.assertIsNone(slanes.run_stop_of(p, c.find_brief(p, tid)), "a log with no sampo_start ran nothing")
+
+    def test_a_run_that_wrote_no_exit_line_was_killed_with_its_group(self):  # T-8695: the wrapper died, no sampo_exit
+        from sampo import lanes as slanes
+        p = c.find_project(self.repo)
+        self.stall_env()
+        gone = self.run_stopped(p, "killed", exit_line=False, wip="gone.py")
+        self.assertEqual(slanes.stop_causes(p, c.load_briefs(p), fresh=True)[gone][0], "killed")
+
+    def test_a_run_stop_with_work_left_is_relaunched_as_an_uncommitted_stop_was(self):  # T-8695: no relaunch lost
+        from sampo import lanes as slanes
+        p = c.find_project(self.repo)
+        self.stall_env()
+        tid = self.run_stopped(p, "turn_limit", result="error_max_turns", rc=1, wip="again.py")
+        os.makedirs(os.path.join(p.dir, "audits"), exist_ok=True)
+        with open(os.path.join(p.dir, "audits", f"{tid}.builder.md"), "w") as f:
+            f.write("the brief\n")
+        line = slanes.recovery_line(p, c.load_briefs(p), full=True)
+        self.assertIn(f"{tid}.builder.md", line, "a stop with work left launches its builder again, as uncommitted did")
+
+    def test_a_start_marker_cut_by_a_read_chunk_edge_is_still_found(self):  # T-8695: the backward read's overlap
+        import tempfile
+        from sampo import lanes as slanes
+        marker = b'{"type": "sampo_start", "ts": "2026-11-30T00:00:00+00:00"}\n'
+        size = 66043  # the marker starts 7 bytes before the last 64 KiB chunk's edge: the chunk cuts it
+        body = b"x" * 500 + marker + b"y" * (size - 500 - len(marker))
+        with tempfile.NamedTemporaryFile(delete=False) as f:
+            f.write(body)
+        try:
+            got = slanes._run_scan(f.name)
+        finally:
+            os.unlink(f.name)
+        self.assertIsNotNone(got)
+        self.assertTrue(got.startswith(marker.decode()), got[:60])
+
+    def test_a_run_from_before_the_launch_is_no_cause_and_a_clean_end_still_reads_no_report(self):  # T-8695
+        from sampo import lanes as slanes
+        p = c.find_project(self.repo)
+        self.stall_env()
+        old = self.run_stopped(p, "turn_limit", result="error_max_turns", rc=1, wip="old.py")
+        b = c.find_brief(p, old)
+        b.meta["builder"] = c.iso(time.time() + 60)  # a relaunch after that run: its own run is not in the log yet
+        c.save_brief(p, b)
+        # the old run is no cause; its lane's uncommitted work is still a cause by the existing rule, never the old run's
+        self.assertNotEqual(slanes.stop_causes(p, c.load_briefs(p), fresh=True).get(old, ("",))[0], "turn_limit",
+                            "an old run is no cause")
+        done = self.finished_builder()[0]
+        with open(os.path.join(p.dir, f"builder-{done}.log"), "ab") as f:
+            f.write("".join(json.dumps(x) + "\n" for x in [{"type": "sampo_start", "ts": c.now()},
+                                                           {"type": "result", "is_error": False},
+                                                           {"type": "sampo_exit", "returncode": 0}]).encode())
+        self.assertEqual(slanes.stop_causes(p, c.load_briefs(p), fresh=True)[done][0], "no_report")
+
+    def test_the_exit_line_stands_apart_from_a_result_with_no_trailing_newline(self):  # T-8697 review: merged lines read killed
+        from sampo import lanes as slanes
+        res = json.dumps({"type": "result", "subtype": "error_max_turns"})
+        out = subprocess.run(["sh", "-c", slanes.HEADLESS_EXIT_SCRIPT, "sampo-run", "sh", "-c", f"printf '%s' '{res}'; exit 3"],
+                             capture_output=True, text=True, timeout=30).stdout
+        self.assertEqual(slanes._run_end(out.splitlines()), ("error_max_turns", 3))
+
+    def test_a_run_that_hit_its_turn_limit_after_committing_on_a_clean_tree_reads_no_report(self):  # T-8697 review
+        from sampo import lanes as slanes
+        p = c.find_project(self.repo)
+        self.stall_env()
+        tid, _ = self.finished_builder()  # committed past main, tree clean: the work waits on a merge
+        with open(os.path.join(p.dir, f"builder-{tid}.log"), "ab") as f:
+            f.write("".join(json.dumps(x) + "\n" for x in [
+                {"type": "sampo_start", "ts": c.now()},
+                {"type": "result", "subtype": "error_max_turns", "is_error": True, "result": ""},
+                {"type": "sampo_exit", "returncode": 1}]).encode())
+        self.assertEqual(slanes.stop_causes(p, c.load_briefs(p), fresh=True)[tid][0], "no_report",
+                         "a committed clean lane is no_report whatever the run's own stop was")
 
     def test_a_conflict_parked_pipeline_lane_leads_the_recovery_line_and_sampo_next_with_its_recover_command(self):
         from sampo import lanes as slanes  # T-5735: a pipeline fix parked on a conflict holds every fix behind it

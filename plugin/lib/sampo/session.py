@@ -150,11 +150,24 @@ def _claude(o, st):
                 out.append(_ev("tool_result", id=b.get("tool_use_id"), ok=not b.get("is_error"),
                                text=_text(b.get("content"))[-2000:]))
         return out
-    if t == "result":
+    if t == "result":  # T-8695: the subtype (error_max_turns, error_during_execution) is kept: it says why the run stopped
         return [_ev("result", ok=not o.get("is_error") and o.get("subtype", "success") == "success",
                     text=str(o.get("result") or "")[:4000], cost_usd=o.get("total_cost_usd"),
-                    agent_session=o.get("session_id"))]
+                    agent_session=o.get("session_id"), subtype=o.get("subtype"))]
     return _raw(o)
+
+
+# T-8695: why a run stopped, from the last result subtype of its stream and its exit status (Popen's negative signal, or a
+# shell's 128+N for a signal N up to 64: claude's own exit statuses are small). None when it ended on its own terms (no
+# subtype or success, a clean or plain error exit): the lane's git state names that stop (no_report, uncommitted).
+def run_cause(subtype, returncode=None):
+    if subtype == "error_max_turns":
+        return "turn_limit"
+    if returncode is not None and (returncode < 0 or 128 < returncode <= 128 + 64):
+        return "killed"
+    if subtype == "error_during_execution":
+        return "api_error"
+    return None
 
 
 def _codex(o, st):
@@ -374,7 +387,7 @@ def _turn(sid, prompt):
             _emit(sid, n, _ev("error", text=f"can't start {agent}: {e}"))
             _emit(sid, n, _ev("result", ok=False, text=f"{agent} is not installed or not on PATH"))
             return
-        st, got = {}, False
+        st, got, sub = {}, False, None
         try:
             for line in proc.stdout:
                 log.write(line)
@@ -388,6 +401,8 @@ def _turn(sid, prompt):
                     if ev.get("agent_session") and ev["agent_session"] != meta.get("agent_session"):
                         meta = _set(sid, agent_session=ev["agent_session"])
                     got = got or ev["kind"] == "result"
+                    if ev["kind"] == "result":
+                        sub = ev.get("subtype") or sub
                     _emit(sid, n, ev)
             for ev in normalise(agent, None, st):
                 _emit(sid, n, ev)
@@ -395,8 +410,10 @@ def _turn(sid, prompt):
             proc.kill()  # the runner is going down: never leave the agent writing to a pipe nobody reads
             raise
         rc = proc.wait()
-    if not got:
+    # T-8695: the exit status and why the run stopped (run_cause), on the run's own events: a killed run has no result
+    if not got:  # the result first, then exit, as on a run that wrote its own result (T-8697 review)
         _emit(sid, n, _ev("result", ok=rc == 0, text=f"{agent} exited {rc}" + (": " + _tail_log(sid) if rc else "")))
+    _emit(sid, n, _ev("exit", returncode=rc, cause=run_cause(sub, rc)))
 
 
 def _tail_log(sid, n=300):

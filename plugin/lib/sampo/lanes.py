@@ -1756,6 +1756,13 @@ STOP_CAUSES = {
     "red_after_merge": ("red after merge", "fm lane recover {id}"),
     "guard_refused": ("merge refused by a guard", "grant it: fm ask {id} {grant}, then fm lane merge {id}"),
     "changes_asked": ("the lane pilot asked for changes", "fm lane recover {id}"),  # T-6305: its fix commits are the only change
+    # T-8695: the run's own stop (session.run_cause), read only on a lane with work left (commits on a clean tree are
+    # no_report, whatever the run's stop). Each takes the uncommitted recovery for now; its own route (a verify-pass
+    # review, a bigger turn budget, one same-session resume) is T-8841. No timeout cause: nothing bounds a run in time,
+    # so a hung run is the stalled cause.
+    "turn_limit": ("hit its turn limit", "fm lane recover {id}"),
+    "api_error": ("stopped on an API error", "fm lane recover {id}"),
+    "killed": ("killed mid-run", "fm lane recover {id}"),
 }
 _STOP_KINDS = {"conflict": "merge_conflict", "refused": "red_after_merge", "guard": "guard_refused"}
 
@@ -2120,6 +2127,9 @@ def resume_cause(p, b, busy=UNREAD, hollow=None):
         asked = found = True
         lenses = said.split("changes needed:", 1)[1].split("(", 1)[0].strip()[:80]
         why = f"the lane pilot asked for changes ({lenses}) and nothing took them up"
+    elif (rs := run_stop_of(p, b)) in RUN_STOPS:  # T-8697 review: a headless run that stopped with work left (turn
+        # limit, API error, kill) is a resume too, named by its stop
+        why = f"its headless run stopped: {STOP_CAUSES[rs][0]}"
     else:
         return ""
     proc = bus.proc_state(b.meta.get("builder_proc"))
@@ -2417,9 +2427,15 @@ def stop_causes(p, briefs=None, fresh=False):
             nots = [done, *c.lane_bases(b)]  # T-4222, T-4348: the commits past the lane's cut and its base are its own
             ahead = git(b.meta["lane"], "rev-list", "--count", "HEAD", "--not", *nots).stdout.strip() if done else ""
             if ahead not in ("", "0") and not git(b.meta["lane"], "status", "--porcelain").stdout.strip():
-                out[tid] = ("no_report", "")
+                out[tid] = ("no_report", "")  # T-8697: committed on a clean tree, whatever the run's own stop was
                 continue
             wall = _usage_wall() if wall is False else wall
+            # T-8695: the run's own stop (its log), unless a usage window is spent: then every plain stop reads as
+            # usage_limit, the window being the cause
+            run = run_stop_of(p, b) if state == "stopped" and kind is None and not wall else None
+            if run:
+                out[tid] = (run, "")
+                continue
             out[tid] = ("usage_limit", wall) if wall else ("uncommitted", "")
     return out
 
@@ -2525,6 +2541,11 @@ def _pilot_has(p, tid):
         return False
 
 
+RUN_STOPS = ("turn_limit", "api_error", "killed")  # T-8695: a headless run's own stops with work left: relaunched and held
+# like uncommitted, as before the stop was named (a relaunch that is not made is a regression)
+RELAUNCHED = ("uncommitted", "merge_conflict", *RUN_STOPS)  # T-8697 review: the causes a headless pilot or builder takes up
+
+
 def _recovery_line(p, briefs, full):
     """T-2354: what fm next and the drive say about lanes stopped before their merge: each one's cause and its one
     recovery. In full autonomy it is an order with the Agent line; in standard it names the recovery. A lane that only
@@ -2544,7 +2565,7 @@ def _recovery_line(p, briefs, full):
             continue
         if _ignored(by[tid].meta["lane"], str(by[tid].meta.get("base") or "")):  # recover can't free a lane holding ignored files: fm lane recover says so
             continue
-        if cause in ("uncommitted", "merge_conflict") and _pilot_has(p, tid):
+        if cause in RELAUNCHED and _pilot_has(p, tid):
             continue  # T-5766: a headless resolver or builder holds the lane: a second recovery would race it
         used = len(_recoveries(by[tid]))
         text += f" — recovered {used}x already, so it blocks the task instead" if used >= RECOVERIES_MAX else ""
@@ -2553,7 +2574,7 @@ def _recovery_line(p, briefs, full):
         else:
             parts.append(text)
         brief_file = os.path.join(p.dir, "audits", f"{tid}.builder.md")  # T-8158 review: no launch of a refused brief
-        if (cause in ("uncommitted", "merge_conflict", "red_after_merge") and used < RECOVERIES_MAX
+        if (cause in (*RELAUNCHED, "red_after_merge") and used < RECOVERIES_MAX
                 and os.path.exists(brief_file)):
             launch.append(f"{AGENT_HEAD}, {agent_prompt(os.path.join(p.dir, 'audits', f'{tid}.builder.md'))}")
     if not parts and not grants and not pipe and not asked:
@@ -3485,7 +3506,8 @@ def _recover_apply_locked(p, main):
             except c.PolicyError as e:  # a launched builder whose record stayed locked: its pid is in the line
                 out[t] = "left: " + c.fit(str(e), 300)
             else:
-                out[t] = f"relaunched headless (pid {pid}): claude -p as the fm-builder agent in its lane"
+                why = f"; its run {STOP_CAUSES[causes[t][0]][0]}" if causes[t][0] in RUN_STOPS else ""  # T-8697
+                out[t] = f"relaunched headless (pid {pid}{why}): claude -p as the fm-builder agent in its lane"
         else:
             out[t] = "left: recovered with no launch to make"
     return _recover_lines(out, causes)
@@ -3499,6 +3521,93 @@ def _unswept(p, main, by):
             if t not in by or str(by[t].meta.get("recover_swept") or "") != tip]
 
 
+RUN_LOG_CAP = 8 << 20  # T-8695: the most of a builder log read backward for its latest run's start
+RUN_MARK_OVERLAP = 64  # bytes past each new chunk that a marker straddling into the older bytes needs
+RUN_START = re.compile(rb'\{"type": ?"sampo_start"')  # T-8695: the marker a launch writes before its run (json.dumps spacing)
+# T-8695: runs the claude argv ($@) and then writes its exit status as a log line; the status is returned as the shell's.
+# The leading newline keeps the exit line apart from a last line with no newline of its own (T-8697 review).
+HEADLESS_EXIT_SCRIPT = (r'''"$@"; rc=$?; printf '\n{"type":"sampo_exit","returncode":%d}\n' "$rc"; exit "$rc"''')
+
+
+def _run_scan(path):
+    """T-8695: the text from the latest sampo_start line to the end of the log, read backward in 64 KiB chunks and
+    stopped at that start; None when the log is unreadable or RUN_LOG_CAP bytes hold no start (a log from before the
+    marker, or no headless run at all: no run this launch started). A run's own bytes are its one json result and its
+    exit line, so its start is never far back. The start is found by its whole marker only, so a marker split across
+    two chunks is matched once the next chunk joins it."""
+    try:
+        with open(path, "rb") as f:
+            f.seek(0, os.SEEK_END)
+            pos, read, right, head = f.tell(), 0, [], b""  # head: the first bytes read so far, for a marker across a chunk edge
+            while pos > 0 and read < RUN_LOG_CAP:
+                step = min(64 << 10, pos)
+                pos -= step
+                f.seek(pos)
+                chunk = f.read(step)
+                read += len(chunk)
+                starts = [m for m in RUN_START.finditer(chunk + head) if m.start() < len(chunk)]  # only what this chunk adds
+                if starts:  # the rightmost start is the latest run; joining is done once, not per chunk
+                    tail = chunk[starts[-1].start():] + b"".join(reversed(right))
+                    return tail.decode("utf-8", errors="replace")
+                right.append(chunk)
+                head = chunk[:RUN_MARK_OVERLAP]
+    except OSError:
+        pass
+    return None
+
+
+def _run_end(lines):
+    """T-8695: the last result subtype and the last exit status among log lines (None where absent). The result is
+    claude's --output-format json object, one line; a result printed over several lines is read from their join."""
+    sub, rc, rest = None, None, []
+    for line in lines:
+        try:
+            o = json.loads(line)
+        except ValueError:
+            rest.append(line)
+            continue
+        if isinstance(o, dict) and o.get("type") == "result":
+            sub = o.get("subtype") or sub
+        elif isinstance(o, dict) and o.get("type") == "sampo_exit":
+            rc = o.get("returncode")
+    if sub is None and rest:
+        try:
+            o = json.loads("\n".join(rest))
+            sub = o.get("subtype") if isinstance(o, dict) and o.get("type") == "result" else None
+        except ValueError:
+            pass
+    return sub, rc
+
+
+def run_stop_of(p, b):
+    """T-8695: why the headless run of this brief stopped (session.run_cause over its own log): the latest run's result
+    subtype and exit status. None when the log has no run this launch started (no start in reach, or the start names an
+    earlier builder launch than the brief's), or the run ended on its own terms. A run that started but wrote no exit
+    line (its wrapper was killed with its group) is "killed". Lines split on newlines only: a raw U+2028 or U+0085
+    inside a result's text is no line break."""
+    from sampo import session
+    tail = _run_scan(os.path.join(p.dir, f"builder-{b.id}.log"))
+    if not tail:
+        return None
+    try:
+        start = json.loads(tail.split("\n", 1)[0])
+    except ValueError:
+        return None
+    if not isinstance(start, dict):
+        return None
+    if "builder" in start:  # T-8697 review: the launch's own stamp, equal or not: no wall-clock order to step back
+        if start["builder"] != b.meta.get("builder"):
+            return None  # an older run: the builder was launched again since, and that launch has no run in the log
+    else:
+        launched, started = c.parse_ts(b.meta.get("builder") or ""), c.parse_ts(start.get("ts") or "")
+        if launched and started and started < launched:
+            return None
+    sub, rc = _run_end(tail.split("\n")[1:])
+    if not isinstance(rc, int):
+        return "killed"  # no exit line: the wrapper died with its run (SIGKILL to the group)
+    return session.run_cause(sub, rc)
+
+
 def _headless_spawn(p, b, path, brief):
     """T-6387: one builder run headless in its lane, detached in its own session: claude -p as the sampo:fm-builder agent
     on its brief, under the pilot's permission mode and ideas.harden's argv; its output in builder-ID.log under the
@@ -3507,12 +3616,27 @@ def _headless_spawn(p, b, path, brief):
     from sampo import bus, cli, ideas, lanepilot, pilotsig
     mode = lanepilot._fix_mode(path)
     plugin = ["--plugin-dir", pilotsig._plugin_dir()] if mode == "bypassPermissions" else []
-    argv = c.nice_argv(ideas.harden(["claude", "-p", f"Read {brief} and work the task it describes.", "--agent",
-                                     lanepilot.FIX_AGENT, "--permission-mode", mode, *plugin, "--setting-sources", "user"]))
-    with open(os.path.join(p.dir, f"builder-{b.id}.log"), "ab") as log:
+    # T-8695: the output is claude's one json result (its subtype: error_max_turns, error_during_execution), the final
+    # answer as before and no tool output, and a shell runs claude and writes its exit status after it, so a killed run
+    # (128+N) is told from a clean end. T-8697 review: setpriv's parent-death signal ends claude when its shell dies
+    # alone (builder_proc is the shell's pid), so a stopped builder_proc never leaves a claude writing in the lane.
+    inner = ideas.harden(["claude", "-p", f"Read {brief} and work the task it describes.", "--agent",
+                          lanepilot.FIX_AGENT, "--permission-mode", mode, *plugin, "--setting-sources", "user",
+                          "--output-format", "json"])
+    if shutil.which("setpriv"):
+        inner = ["setpriv", "--pdeathsig", "KILL", "--", *inner]
+    argv = c.nice_argv(["sh", "-c", HEADLESS_EXIT_SCRIPT, "sampo-run", *inner])
+    logpath = os.path.join(p.dir, f"builder-{b.id}.log")
+    stamp = (c.find_brief(p, b.id) or b).meta.get("builder")  # the launch this run is (recover stamped it just now)
+    with open(logpath, "ab") as log:
+        log.write((json.dumps({"type": "sampo_start", "ts": c.now(), "builder": stamp}) + "\n").encode())
         env = lanepilot._fix_session_env(b.id, path, mode)  # T-6387 review: under bypassPermissions, the guard's headless marks
         # T-6387: the pilot's one detached start (pilotsig._start: stdin DEVNULL, stderr to stdout, its own session), so this module adds no child-process line that speed_blocks reads
-        proc = pilotsig._start(argv, cwd=path, env=env, stdout=log)
+        try:
+            proc = pilotsig._start(argv, cwd=path, env=env, stdout=log)
+        except OSError:  # T-8697 review: a start that never ran ends its marker, so it reads as no run stop, not a kill
+            log.write(b'{"type":"sampo_exit","returncode":127}\n')
+            raise
     if info := bus._proc(proc.pid):
         for attempt in range(3):  # T-6387 review: a busy project lock is retried; if it stays busy the builder is stopped, never left unstamped
             try:
@@ -3521,7 +3645,8 @@ def _headless_spawn(p, b, path, brief):
                 break
             except c.LockTimeout as e:
                 if attempt == 2:  # T-6387 review: an unstamped builder would be relaunched by the next recover: stop it here
-                    proc.kill()
+                    # T-8697 review: proc is the sh wrapper; its group (start_new_session) holds the claude run it runs
+                    killsafe.killpg(proc.pid, signal.SIGKILL)
                     raise c.PolicyError(f"launched (pid {proc.pid}) but its record could not be written: the project lock "
                                         f"stayed busy, so the builder was stopped; a recover relaunches it clean "
                                         f"(builder-{b.id}.log)") from e

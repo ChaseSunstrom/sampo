@@ -6,7 +6,8 @@ cadence is theirs, never faster than GAP_S and no slower than the one that calls
             last lane_landed) counts its hours from the return to the landing. A returned lane not landed yet counts its
             hours so far (a censored hour: now less the return), so a stall moves the median and p90 too. The return of an
             open lane is its brief's builder_returned stamp, so a lane returned longer ago than the ledger's read still counts.
-            The median and p90 hours, the lanes landed in the window, and the returned lanes not landed (returned_open).
+            The landed lanes' median and p90 hours, the open lanes' median and p90 age, the lanes landed in the window, and
+            the returned lanes not landed (returned_open).
   census    where the open work sits now: parked past 2 h (lanes.parked), held (recover.held, open tasks only), waiting on a
             land (lanes.awaiting_merge) and how long the oldest waited, waiting on a ship (selfcheck.unshipped_read) and how
             long the oldest waited, idle runner slots (lanes.builders_cap less the working ones), queued (planned tasks with
@@ -14,11 +15,12 @@ cadence is theirs, never faster than GAP_S and no slower than the one that calls
             stage's tasks, the ones a hoist picks from.
 
 A measure past its bar is a crossing: a lane parked past 2 h, a pilot exception repeated PILOT_REPEAT times, a land or a
-ship waiting past its hours. Idle slots with tasks queued have no bar of their own. A regressed outcome (the median or p90 past its bar, or no lane
-landed while MIN_N returned) names the item stage most items sit in (parked, held, land), or idle when tasks are queued
-and no item stage holds anything, and names ship beside it. T-8885: that note also gives the landed-only median and p90 beside the censored ones, and the
-returned lanes not landed by cause (ownerless()) with their ids. Each crossing names its stage and that stage's fix, once; the
-stage's task goes to the top of the queue (priority urgent), or one new task is captured when the stage has none open.
+ship waiting past its hours. Idle slots with tasks queued have no bar of their own. A regressed outcome (the landed median
+or p90 past its bar; OPEN_MIN_N lanes or more returned and not landed with their median or p90 age past those bars; or no lane
+landed while MIN_N returned) names the item stage (parked, held, land) holding most of the open returned lanes when the
+backlog regressed, else the one most items sit in, or idle when tasks are queued and no item stage holds anything, and
+names ship beside it. T-8885: the note also names the returned lanes not landed by cause (ownerless()) with their ids. Each crossing names its stage and that stage's fix, once; the stage's task goes to the top of the
+queue (priority urgent), or one new task is captured when the stage has none open.
 The advice is checked after WAIT_S: an action of the stage's kinds that ran and left its count where it was raises the
 stage's alarm and is not repeated as advice; a count that moved clears the advice and any alarm. An open alarm is in every
 tick's note until it clears. State: watchdog.json in the project folder, written atomically. The note the lead reads is
@@ -46,6 +48,7 @@ WINDOW_DAYS = 1  # the outcome's window: the landings counted, and the lanes lan
 LOOKBACK_DAYS = 7  # the ledger is read this far back for the landings; open lanes' returns come from their briefs
 MEDIAN_BAR_H, P90_BAR_H = 24, 72  # watchdog defaults (not set by the user): builder-done to on trunk, hours
 MIN_N = 3  # lanes timed (landed, or returned and not landed) before the outcome is judged
+OPEN_MIN_N = 2  # open lanes before their age is a backlog: one lane's median is its own age, a parked or land crossing's to name
 WAIT_S = 2 * GAP_S  # after advice, the watchdog waits this long before the ledger decides
 PARKED_BAR_S = 2 * 3600  # the user's bar: a lane parked longer than this is a crossing
 LAND_BAR_H = SHIP_BAR_H = 24  # watchdog defaults: a finished lane or a landed commit waiting longer than this
@@ -92,6 +95,10 @@ def _p90(xs):
     return xs[max(0, math.ceil(0.9 * len(xs)) - 1)]
 
 
+def _p90r(xs):
+    return round(_p90(xs), 2) if xs else None
+
+
 def _num(x):
     return isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x)
 
@@ -102,13 +109,14 @@ def _read(p, kinds, since):
 
 
 def outcome_of(evs, now, days=WINDOW_DAYS, closed=(), returns=None):
-    """{n, landed, returned_open, median_h, p90_h, per_hour, window_h} over ledger dicts. A lane landed in the window is
-    timed from its first builder return to its landing (when it has a return before the landing). A lane returned but not
-    landed is timed to now, unless its task is in `closed`. `returns` ({task: epoch}) is each open lane's current return from
-    its brief: it sets the return of a lane not landed, so a return older than the ledger's read still counts. n counts the
-    timed lanes; median_h and p90_h are None with none. per_hour is the lanes landed in the window an hour.
-    T-8885: landed_median_h and landed_p90_h time only the lanes landed in the window (landed_n of them), beside the
-    censored median and p90 that include the open lanes; stuck_ids names the returned lanes not landed."""
+    """{n, landed, returned_open, open_ids, landed_median_h, landed_p90_h, open_median_age_h, open_p90_age_h,
+    open_max_h, per_hour, window_h} over ledger dicts. A lane landed in the window is timed from its first builder return
+    to its landing (when it has a return before the landing); those hours are the landed_* keys. A lane returned but not
+    landed is timed to now, unless its task is in `closed`; those hours are the open_* keys (its age so far), open_ids
+    its tasks. The verdict judges the landed and open keys apart: no combined hour is kept. `returns`
+    ({task: epoch}) is each open lane's current return from its brief: it sets the return of a lane not landed, so a
+    return older than the ledger's read still counts. n counts the timed lanes; the hour keys are None with none.
+    per_hour is the lanes landed in the window an hour."""
     marks = {}
     for e in evs:
         ev, t = e.get("event"), _at(e.get("ts"))
@@ -127,25 +135,62 @@ def outcome_of(evs, now, days=WINDOW_DAYS, closed=(), returns=None):
                 m.setdefault("returned", t)
             else:
                 m["returned"] = t
-    since, hours, done, landed, stuck, stuck_ids = now - days * 86400, [], [], 0, 0, []
+    since, landed, landed_h, open_h, open_ids = now - days * 86400, 0, [], [], []
     for tid, m in marks.items():
         if "landed" in m:
             if since <= m["landed"] <= now:
-                landed += 1
+                landed += 1  # counted even when it has no return to time it from
                 if "returned" in m and m["landed"] >= m["returned"]:
-                    done.append((m["landed"] - m["returned"]) / 3600)
+                    landed_h.append((m["landed"] - m["returned"]) / 3600)
         elif "returned" in m and tid not in closed and m["returned"] <= now:
-            stuck += 1
-            stuck_ids.append(tid)
-            hours.append((now - m["returned"]) / 3600)
-    hours += done
+            open_h.append((now - m["returned"]) / 3600)
+            open_ids.append(tid)
     window_h = days * 24
-    return {"n": len(hours), "landed": landed, "returned_open": stuck, "stuck_ids": sorted(stuck_ids),
-            "median_h": round(statistics.median(hours), 2) if hours else None,
-            "p90_h": round(_p90(hours), 2) if hours else None, "per_hour": round(landed / window_h, 3),
-            "window_h": window_h, "landed_n": len(done),
-            "landed_median_h": round(statistics.median(done), 2) if done else None,
-            "landed_p90_h": round(_p90(done), 2) if done else None}
+    return {"n": len(landed_h) + len(open_h), "landed": landed, "returned_open": len(open_h), "open_ids": sorted(open_ids),
+            "landed_median_h": _med(landed_h), "landed_p90_h": _p90r(landed_h),
+            "open_median_age_h": _med(open_h), "open_p90_age_h": _p90r(open_h),
+            "open_max_h": round(max(open_h), 2) if open_h else None,
+            "per_hour": round(landed / window_h, 3), "window_h": window_h}
+
+
+def _med(xs):
+    return round(statistics.median(xs), 2) if xs else None
+
+
+def _regressed(out):
+    """(stalled, late, backlog): no lane landed while MIN_N returned; the landed median or p90 past its bar; OPEN_MIN_N or
+    more lanes returned and not landed whose median or p90 age is past those bars (one old lane alone is a crossing's to name,
+    parked or land, not a throughput regression)."""
+    stalled = out["landed"] == 0 and out["returned_open"] >= MIN_N
+    late = (out["landed_median_h"] or 0) > MEDIAN_BAR_H or (out["landed_p90_h"] or 0) > P90_BAR_H
+    backlog = out["returned_open"] >= OPEN_MIN_N and ((out["open_median_age_h"] or 0) > MEDIAN_BAR_H
+                                                      or (out["open_p90_age_h"] or 0) > P90_BAR_H)
+    return stalled, late, backlog
+
+
+def throughput_note(out, v):
+    """The alarm's text for a regressed outcome: which half regressed (the open backlog, the landed hours, or both), the
+    open backlog first with the stage holding its lanes, then the landed lanes' own hours, so a slow land is never blamed
+    for a backlog of returns that never landed."""
+    stalled, late, backlog = _regressed(out)
+    halves = [h for h, on in (("open backlog", stalled or backlog), ("landed hours", late)) if on]
+    parts = []
+    if stalled or backlog:  # T-8697 review: the backlog is named only when it is the cause
+        if v and v.get("stage") and v.get("of") == "backlog":
+            stage = f", most of them in stage {v['stage']} ({v['count']})"
+        elif v and v.get("stage"):
+            stage = f", none in an item stage; the census stage most items sit in: {v['stage']} ({v['count']})"
+        else:
+            stage = ", no census stage holds items"
+        parts.append(f"open backlog: {out['returned_open']} lanes returned and not landed, open median age "
+                     f"{out['open_median_age_h']} h, open p90 age {out['open_p90_age_h']} h "
+                     f"(oldest {out['open_max_h']} h){stage}")
+    landed = f"landed in {out['window_h']} h: {out['landed']}"
+    if out["landed_median_h"] is not None:
+        landed += f", landed median {out['landed_median_h']} h, landed p90 {out['landed_p90_h']} h"
+    parts.append(landed)
+    return (f"throughput regressed ({' and '.join(halves)}): {'; '.join(parts)} (watchdog bars {MEDIAN_BAR_H} h median "
+            f"and {P90_BAR_H} h p90, on landed hours and on the open age of {OPEN_MIN_N} or more lanes; defaults, not set by you)")
 
 
 def pilot_repeats(evs):
@@ -166,26 +211,33 @@ def pilot_repeats(evs):
 
 
 def verdict(out, census):
-    """None while the outcome is within its bars or too few lanes are timed; else {stage, count, fix, ship}. A regression is
-    the median or p90 past its bar, or no lane landed while MIN_N lanes returned. The stage is the item stage most items sit
-    in (ITEM_STAGES order breaks a tie); idle is named only when tasks are queued and no item stage holds anything. ship is
-    its own finding beside the stage, never the stage. Nothing to name: stage None and the fix says so."""
+    """None while the outcome is within its bars or too few lanes are timed; else {stage, count, of, fix, ship}. A
+    regression is _regressed's. When the open backlog regressed, the stage is the item stage holding most of its lanes
+    (census ids against open_ids; of "backlog"); else, or when none of them sits in one, the item stage most items sit in
+    (of "census"; ITEM_STAGES order breaks a tie); idle is named only when tasks are queued and no item stage holds
+    anything. ship is its own finding beside the stage, never the stage. Nothing to name: stage None and the fix says so."""
     if out["n"] < MIN_N:
         return None
-    stalled = out["landed"] == 0 and out["returned_open"] >= MIN_N
-    late = out["median_h"] > MEDIAN_BAR_H or out["p90_h"] > P90_BAR_H
-    if not (stalled or late):
+    stalled, late, backlog = _regressed(out)
+    if not (stalled or late or backlog):
         return None
     ship = census.get("ship", 0)
-    top = max(ITEM_STAGES, key=lambda s: census.get(s, 0))
-    if census.get(top):
+    ids, mine = census.get("ids") or {}, set(out.get("open_ids") or ())
+    held = {s: len(mine & set(ids.get(s) or ())) for s in ITEM_STAGES} if (stalled or backlog) else {}
+    top = max(ITEM_STAGES, key=lambda s: held.get(s, 0))
+    of = "backlog"
+    if not held.get(top):
+        top, of = max(ITEM_STAGES, key=lambda s: census.get(s, 0)), "census"
+    if of == "backlog":
+        stage, count = top, held[top]
+    elif census.get(top):
         stage, count = top, census[top]
     elif census.get("idle") and census.get("queued"):
         stage, count = "idle", census["idle"]
     else:
         stage, count = None, 0
     fix = FIXES[stage] if stage else (None if ship else "no stage holds items: the hours are spent in the builders' own work")
-    return {"stage": stage, "count": count, "fix": fix, "ship": ship}
+    return {"stage": stage, "count": count, "of": of, "fix": fix, "ship": ship}
 
 
 def ownerless(ids, causes, waiting, blocked, alive, unknown=(), andon=()):
@@ -220,7 +272,7 @@ def _owner_less(p, briefs, out, cen):
     """ownerless() read from the project: the causes lanes.stop_causes gives, the builders' process records, the blocked
     statuses and the lanes the census counts as waiting on a land."""
     from sampo import bus, lanes
-    ids = out["stuck_ids"]
+    ids = out["open_ids"]
     if not ids:
         return {}
     causes = {**lanes.unbuilt_causes(p, briefs), **lanes.stop_causes(p, briefs)}
@@ -534,11 +586,7 @@ def tick(p, now=None):
     for stage, count, why in crossings(cen):
         found.setdefault(stage, (count, why))
     if v:
-        notes.append(f"throughput regressed: builder-done to on trunk median {out['median_h']} h, p90 {out['p90_h']} h "
-                     f"(open lanes counted at now; watchdog defaults {MEDIAN_BAR_H} h and {P90_BAR_H} h, not set by you); "
-                     f"landed only: median {out['landed_median_h']} h, p90 {out['landed_p90_h']} h over "
-                     f"{out['landed_n']} timed; {out['landed']} landed in {out['window_h']} h, "
-                     f"{out['returned_open']} returned and not landed")
+        notes.append(throughput_note(out, v))
         try:
             own = _owner_less(p, briefs, out, cen)
         except Exception as e:  # the causes that cannot be read never cost the alarm's numbers
