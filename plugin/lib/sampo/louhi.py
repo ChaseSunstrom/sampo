@@ -3647,6 +3647,18 @@ def _foresight(base, key):
     return {"findings": [], "notes": [f"{len(warnings)} warning(s) over 15 days"], "done": False}, work
 
 
+_DRILL_REVIEW = """import sys
+sys.path.insert(0, sys.argv[1])
+from sampo import cli, core as c, train
+p = c.find_project('.')
+b = cli.need_brief(p, sys.argv[2])
+lane = str(b.meta.get('lane') or '')
+tree = c.worktree_id(lane) if lane else ''
+cli.mutate(p, b.id, lambda x: train._add_audit_once(x, 'self', sys.argv[3], sys.argv[4], tree), 'audit',
+           {'lens': 'self', 'how': sys.argv[3], 'result': sys.argv[4]})
+"""  # T-10587: the lanes drill's stand-in review of a lane's tip (see _lanes_drill.review)
+
+
 def _lanes_drill(base, key):
     """T-2362: #9 with no session and no tokens. The key's three requests become S tasks in a throwaway copy, project
     and home, each in its own lane (fm lane new, then fm lane brief under a stand-in session named claude: the process
@@ -3727,8 +3739,12 @@ def _lanes_drill(base, key):
 
     def review(tid):  # T-5968: a lane merges only once reviewed at its tip. The drill stands in for the main thread's review,
         # which records that the tip was read and not objected to; a red merge is still the trunk gate's refusal to judge
-        if lane_of(tid):
-            fm("task", "audit", tid, "self", "drill: stand-in review of the tip, no objection", "approved: the tip is the lane's commit")
+        # T-10587: `fm task audit` refuses a builder's task whose lane is live (T-7934: only the main thread records its
+        # review, after the lane is gone), so the stand-in records the same audit row the way the lane pilot does: in
+        # place on the brief, stamped with the lane's tree. The merge's review hold still judges it; no gate is skipped
+        subprocess.run([sys.executable, "-I", "-c", _DRILL_REVIEW, os.path.join(c.PLUGIN_ROOT, "lib"), tid,
+                        "drill: stand-in review of the tip, no objection", "approved: the tip is the lane's commit"],
+                       cwd=work, env=env, capture_output=True, text=True, timeout=300, stdin=subprocess.DEVNULL)
 
     def do(tid, step, d):
         path, i = lane_of(tid), tids.index(tid)

@@ -11291,6 +11291,8 @@ def usage_example(verb, root=None):
     def value(a):
         if a.choices:
             return shlex.quote(str(next(iter(a.choices))))
+        if a.type in (int, float):  # T-10587: a number flag (task auto --step) refuses its own name as the value
+            return "1"
         name = "T-1" if a.dest == "id" else a.dest.upper()
         return " ".join(shlex.quote(name) for _ in range(a.nargs if isinstance(a.nargs, int) else 1))
 

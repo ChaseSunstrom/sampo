@@ -94,6 +94,11 @@ class VerifyCheck(ForemanTestCase):
                 cli.build_parser().parse_args(words)  # a refused example raises SystemExit
                 self.assertNotIn("<", example, "a placeholder is not a filled-in call")
 
+    def test_example_for_a_number_flag_names_a_number(self):
+        # T-10587: task auto's --step is an int: its example said '--step STEP', which its own parser refused
+        from sampo import cli
+        self.assertIn("--step 1 ", cli.usage_example("task auto") + " ")
+
     def test_lane_hint_for_a_new_task_is_a_filled_in_call(self):
         # T-4151 review: the hook hint for a lane with no open task printed a <title>/<done when> template, not a call
         from sampo import hooks
