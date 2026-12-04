@@ -15029,6 +15029,114 @@ class PmJudgeTimeout(unittest.TestCase):  # T-6039: a timed-out alone-rerun is n
         self.assertEqual(reach, [])
 
 
+class MirrorHold(_LaneRepo):
+    """T-8559: a lane that carries sync-mirror files (.sampo/) is held by name, as its own cause (kind "mirror", not a guard
+    refusal a person must grant), and the pilot's recovery restores them to the merge base in one commit, so the lane
+    goes on without a person."""
+
+    def mirrored_lane(self):
+        from sampo import core as c
+        self.fm("init")
+        os.makedirs(os.path.join(self.repo, ".sampo", "tasks"), exist_ok=True)  # fm's own mirror: its tasks/ folder (fmguard)
+        archive = os.path.join(self.repo, ".sampo", "archive")
+        os.makedirs(archive, exist_ok=True)
+        with open(os.path.join(archive, "T-0009.md"), "w") as f:
+            f.write("as merged\n")
+        self.git(self.repo, "add", ".sampo")
+        self.git(self.repo, "commit", "-qm", "the mirror on trunk")
+        lane = self.lane("x = 2\n")
+        archive = os.path.join(lane, ".sampo", "archive")
+        with open(os.path.join(archive, "T-0009.md"), "w") as f:
+            f.write("the lane's edit\n")
+        with open(os.path.join(archive, "T-0010.md"), "w") as f:
+            f.write("added on the lane\n")
+        self.git(lane, "add", ".sampo")
+        self.git(lane, "commit", "-qm", "the lane carries the mirror")
+        p = c.find_project(self.repo)
+        return lane, p, c.find_brief(p, "T-0001")
+
+    def test_a_lane_that_carries_mirror_files_is_held_by_name(self):
+        from sampo import lanes as sl
+        lane, p, b = self.mirrored_lane()
+        tip = self.git(lane, "rev-parse", "HEAD").strip()
+        hold = sl.land_holds(p, b, self.repo, tip, review=False, timing=False)
+        self.assertEqual(hold.kind, "mirror", str(hold))
+        self.assertIn("sync-mirror", hold)
+        self.assertIn(".sampo/archive/", hold)
+        self.assertNotIn("guard refuses", hold)
+
+    def test_the_recovery_restores_when_the_trunk_name_is_one_trunk_base_does_not_read(self):
+        from sampo import lanepilot
+        lane, p, b = self.mirrored_lane()
+        self.git(self.repo, "branch", "-m", "rel+1")  # trunk_base reads only [\w./-] names: this one gives None
+        before = self.git(lane, "rev-parse", "HEAD").strip()
+        self.assertEqual(lanepilot.mirror_recovery(self.repo, b), "", "restored")
+        after = self.git(lane, "rev-parse", "HEAD").strip()
+        self.assertEqual(self.git(lane, "rev-list", "--count", f"{before}..{after}").strip(), "1", "one restore commit")
+        self.assertEqual(self.git(lane, "show", f"{after}:.sampo/archive/T-0009.md"), "as merged\n")
+
+    def test_the_pilot_recovery_restores_the_mirror_to_the_base_in_one_commit(self):
+        from sampo import lanepilot
+        from sampo import lanes as sl
+        lane, p, b = self.mirrored_lane()
+        before = self.git(lane, "rev-parse", "HEAD").strip()
+        self.assertEqual(lanepilot.mirror_recovery(self.repo, b), "", "restored")
+        after = self.git(lane, "rev-parse", "HEAD").strip()
+        self.assertNotEqual(after, before)
+        self.assertEqual(self.git(lane, "rev-list", "--count", f"{before}..{after}").strip(), "1", "one restore commit")
+        self.assertEqual(self.git(lane, "show", f"{after}:.sampo/archive/T-0009.md"), "as merged\n")
+        self.assertEqual(self.git(lane, "ls-tree", "-r", "--name-only", after, "--", ".sampo/archive").split(),
+                         [".sampo/archive/T-0009.md"], "the file the lane added is gone")
+        self.assertEqual(self.git(lane, "status", "--porcelain"), "", "the worktree ends clean")
+        hold = sl.land_holds(p, b, self.repo, after, review=False, timing=False)
+        self.assertNotEqual(getattr(hold, "kind", ""), "mirror", "the lane is no longer held for its mirror")
+
+    def test_a_mirror_file_whose_name_has_a_glob_is_restored_by_its_literal_name(self):  # T-8559 review: pathspec globs
+        from sampo import lanepilot
+        lane, p, b = self.mirrored_lane()
+        archive = os.path.join(lane, ".sampo", "archive")
+        with open(os.path.join(archive, "T-00*.md"), "w") as f:  # a star in the name; as a glob it also matches T-0009.md
+            f.write("a name with a star\n")
+        self.git(lane, "add", ".sampo")
+        self.git(lane, "commit", "-qm", "the lane adds a file whose name has a star")
+        self.assertEqual(lanepilot.mirror_recovery(self.repo, b), "", "restored")
+        after = self.git(lane, "rev-parse", "HEAD").strip()
+        self.assertEqual(self.git(lane, "show", f"{after}:.sampo/archive/T-0009.md"), "as merged\n",
+                         "the trunk's file is restored, not unstaged by the star's glob match")
+        self.assertEqual(self.git(lane, "ls-tree", "-r", "--name-only", after, "--", ".sampo/archive").split(),
+                         [".sampo/archive/T-0009.md"], "only the starred file the lane added is gone")
+
+    def test_a_users_own_sampo_folder_is_no_mirror_while_fms_and_foreman_are(self):  # T-8559 review: fmguard's rule
+        import shutil
+        import tempfile
+        from sampo import lanes as sl
+        root = tempfile.mkdtemp()
+        try:
+            os.makedirs(os.path.join(root, ".sampo"))
+            with open(os.path.join(root, ".sampo", "notes.md"), "w") as f:
+                f.write("mine\n")
+            self.assertFalse(sl.mirror_path(".sampo/notes.md", root), "a user's own .sampo/ is no sync mirror")
+            self.assertTrue(sl.mirror_path(".foreman/x.md", root), "the old .foreman/ always is")
+            os.makedirs(os.path.join(root, ".sampo", "tasks"))
+            self.assertTrue(sl.mirror_path(".sampo/archive/T-0009.md", root), "fm's .sampo/ (its tasks/ folder) is")
+            self.assertFalse(sl.mirror_path("plugin/app.py", root))
+        finally:
+            shutil.rmtree(root)
+
+    def test_the_fallback_restore_takes_only_the_lanes_own_mirror_changes_not_the_trunk_later_ones(self):  # T-8559 review
+        from sampo import lanepilot
+        lane, p, b = self.mirrored_lane()
+        self.git(self.repo, "branch", "-m", "rel+1")  # trunk_base gives None: the trunk's HEAD is the base
+        with open(os.path.join(self.repo, ".sampo", "archive", "T-0500.md"), "w") as f:
+            f.write("the trunk moved on\n")
+        self.git(self.repo, "add", ".sampo")
+        self.git(self.repo, "commit", "-qm", "the trunk moves on")
+        self.assertEqual(lanepilot.mirror_recovery(self.repo, b), "", "restored")
+        after = self.git(lane, "rev-parse", "HEAD").strip()
+        self.assertEqual(self.git(lane, "ls-tree", "-r", "--name-only", after, "--", ".sampo/archive").split(),
+                         [".sampo/archive/T-0009.md"], "the trunk's later file is not pulled onto the lane")
+
+
 class JudgeShortTimeout(ForemanTestCase):  # T-6862: the judge runs under JUDGE_TIMEOUT, well under FIX_TIMEOUT; a timeout is unjudged
     def test_the_judge_runs_under_its_short_timeout_and_a_timed_out_judge_is_no_verdict(self):
         from sampo import lanepilot

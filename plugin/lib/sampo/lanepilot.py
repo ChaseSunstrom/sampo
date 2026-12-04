@@ -1780,6 +1780,83 @@ def _dirty_before(lane):
         if rows else ""
 
 
+def _restore_mirror(lane, main):
+    """T-8559: a lane never changes the sync mirror (.sampo/, the old .foreman/): sync.mirror() writes the main checkout's
+    only. What a fix session left there goes back to the lane's HEAD: the tracked files are checked out from HEAD and the
+    untracked ones removed. Git-ignored files are not touched (the caller refused those first). A user's own .sampo/ (not
+    fm's mirror in main) is work, not state, and is left as the session wrote it. "" once restored, else why not."""
+    import fmguard
+    for m in c.MIRRORS:
+        if m == ".sampo" and not fmguard._fm_mirror(os.path.join(main, ".sampo")):
+            continue
+        if _g(lane, "reset", "-q", "--", m, timeout=SENSITIVE_TIMEOUT, proc=True).returncode != 0:
+            return "the lane's sync mirror could not be unstaged"
+        listed = _g(lane, "ls-tree", "-r", "--name-only", "HEAD", "--", m, timeout=SENSITIVE_TIMEOUT, proc=True)
+        if listed.returncode != 0:
+            return "the lane's sync mirror could not be read at its HEAD"
+        if listed.stdout.strip() and _g(lane, "checkout", "HEAD", "--", m, timeout=SENSITIVE_TIMEOUT, proc=True).returncode:
+            return "the lane's sync mirror could not be restored to its HEAD"
+        if _g(lane, "clean", "-f", "-d", "-q", "--", m, timeout=SENSITIVE_TIMEOUT, proc=True).returncode != 0:
+            return "the lane's sync mirror could not be cleaned of the session's new files"
+    return ""
+
+
+def mirror_recovery(main, b):
+    """T-8559: a lane that already carries sync-mirror files (its change against the trunk's base names some, which
+    land_holds holds it for) gets them back at the base in one commit, so it recovers without a person. A file the base
+    lacks is removed from the lane; the rest are checked out from the base. "" when none is carried or the restore
+    commit is made, else why it is not (the lane stays held)."""
+    lane = b.meta.get("lane") or ""
+    tip = train._lane_tip(main, b)
+    base = trunk_base(main, tip)
+    if lane and tip and not base and os.path.isdir(lane):  # T-8559: trunk_base gave none (a trunk name it does not read, or
+        mb = _g(main, "merge-base", "HEAD", tip, timeout=SENSITIVE_TIMEOUT, proc=True)  # no merge base): the merge base of the
+        base = mb.stdout.strip() if mb.returncode == 0 else ""  # main checkout's HEAD and the tip, never the trunk's later commits
+        if not base:
+            return "the lane's merge base with the trunk could not be read, so its sync-mirror files cannot be restored"
+    if not (lane and tip and base and os.path.isdir(lane)):
+        return ""
+    files = lanes.lane_files(main, tip, base)
+    if files is None:
+        return "the lane's changed files could not be listed, so its sync-mirror files cannot be restored"
+    if not any(lanes.mirror_path(f, main) for f in files):
+        return ""
+    st = _g(lane, "status", "--porcelain", "-z", "--untracked-files=all", timeout=SENSITIVE_TIMEOUT, proc=True)
+    if st.returncode != 0 or [x for x in st.stdout.split("\0") if x]:
+        return "the lane holds uncommitted work: its sync-mirror files are restored once that is committed"
+    if _tip(main, b) != tip:
+        return "the lane branch moved while its sync-mirror files were read"
+    dirs = list(c.MIRRORS)
+    d = _g(main, "diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--name-status", "-z", f"{base}...{tip}", "--", *dirs,
+           timeout=SENSITIVE_TIMEOUT, proc=True)
+    if d.returncode != 0:
+        return "the lane's sync-mirror files could not be read against the base"
+    toks = [x for x in d.stdout.split("\0") if x]
+    pairs = [(s, p) for s, p in zip(toks[::2], toks[1::2]) if lanes.mirror_path(p, main)]  # only fm's mirror files, never a user's own
+    added = [p for s, p in pairs if s.startswith("A")]
+    back = [p for s, p in pairs if not s.startswith("A")]
+    lit = [f":(literal){p}" for p in back]  # a name with a star or bracket is one literal path, never a glob over others
+    for i in range(0, len(lit), 500):
+        if _g(lane, "checkout", base, "--", *lit[i:i + 500], timeout=SENSITIVE_TIMEOUT, proc=True).returncode != 0:
+            return "the lane's sync-mirror files could not be restored to the base"
+    lit = [f":(literal){p}" for p in added]
+    for i in range(0, len(lit), 500):
+        if _g(lane, "rm", "-q", "--cached", "--", *lit[i:i + 500], timeout=SENSITIVE_TIMEOUT, proc=True).returncode != 0:
+            return "the lane's sync-mirror files added on the lane could not be unstaged"
+    for path in added:  # the file is gone from the lane's worktree too (a symlink is removed, never followed)
+        full = os.path.join(lane, path)
+        if ".." in path.split("/") or os.path.isabs(path):  # never a path that leaves the lane
+            continue
+        if os.path.islink(full) or os.path.isfile(full):
+            os.remove(full)
+    r = _g(lane, "commit", "--no-verify", "-q", "-m", f"Restore the sync mirror to the merge base ({b.id})",
+           timeout=SENSITIVE_TIMEOUT, proc=True)
+    if r.returncode != 0:  # the lane was clean before this restore, so a hard reset to its tip undoes only the restore
+        _g(lane, "reset", "-q", "--hard", tip, timeout=SENSITIVE_TIMEOUT, proc=True)
+        return c.plain(c.redact("the sync-mirror restore could not be committed: " + " ".join((r.stderr or "").split())[-120:]))
+    return ""
+
+
 def _brief_src(main, b):
     """The audit brief Sampo wrote for builder `b` (the file pilotsig._lane_brief copies into the lane), or '' when the
     project cannot be found. The copy's bytes are compared with it, never trusted by name alone (T-7562 review)."""
@@ -1883,7 +1960,8 @@ def _commit_fix(main, b, tip, ign0, links0, n, answer="", made=None):
                        f"the review and the checks")
     if _tip(main, b) != tip:
         return "the fix session moved the lane branch (it has no git)"
-    bad = _clear_pycache(lane)  # T-9737: the review reads the lane after this commit, so no bytecode is left in it by then
+    bad = _restore_mirror(lane, main)  # T-8559: the sync mirror the session left is no fix: it goes back before the commit
+    bad = bad or _clear_pycache(lane)  # T-9737: the review reads the lane after this commit, so no bytecode is left in it by then
     if bad:
         return bad
     st = _g(lane, "status", "--porcelain", "-z", "--untracked-files=all", timeout=SENSITIVE_TIMEOUT, proc=True)
@@ -2902,6 +2980,9 @@ def pilot(p, tid, main):
                       if scan is None else _driver_problem(lane0, scan))
         if why:
             return done("exception", why)
+    why = _busy(mirror_recovery, main, b)  # T-8559: a lane carrying sync-mirror files gets them back at the base first
+    if why:
+        return done("exception", why)
     _flush_spool(p)  # T-7534: a round an earlier pilot's busy lock kept is written before the gate and the rounds are read
     why = _busy(gate, p, b, main)
     if why:

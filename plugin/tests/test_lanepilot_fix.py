@@ -2718,6 +2718,67 @@ class FixLaneDirty(FixCase):
         self.assertTrue(os.path.isfile(os.path.join(self.lane_path, "stray.txt")), "the file is left as it was")
 
 
+class MirrorInFixCommit(FixCase):
+    """T-8559: a lane never changes the sync mirror (.sampo/, the old .foreman/): sync.mirror() writes the main checkout's
+    only. The fix round's `add -A` used to commit whatever mirror the session left in the lane (f7f6bcf7a3 and ece8a62c92
+    each committed about 2,700 .sampo files). The commit now restores the mirror to the lane's HEAD and removes what the
+    session added there, so it holds the fix alone and the worktree ends clean."""
+    fix = "noop"
+
+    def setUp(self):
+        super().setUp()
+        self.archive = os.path.join(self.lane_path, ".sampo", "archive")
+        os.makedirs(self.archive)
+        with open(os.path.join(self.archive, "T-0001.md"), "w") as f:
+            f.write("as merged\n")
+        self.lgit("add", ".sampo")
+        self.lgit("commit", "-q", "-m", "a mirror file the lane carries")
+        self.b = self.brief()
+        self.tip = train._lane_tip(self.repo, self.b)
+        self.ign0 = lanepilot._ignored(self.lane_path)
+
+    def session_touches_the_mirror(self):
+        with open(os.path.join(self.archive, "T-0001.md"), "w") as f:
+            f.write("edited by the session\n")
+        with open(os.path.join(self.archive, "T-0002.md"), "w") as f:
+            f.write("added by the session\n")
+
+    def test_a_fix_round_commits_the_fix_and_none_of_the_mirror_it_touched(self):
+        os.remove(os.path.join(self.lane_path, "bad.txt"))
+        self.session_touches_the_mirror()
+        out = lanepilot._commit_fix(self.repo, self.b, self.tip, self.ign0, ([], []), 1)
+        self.assertEqual(out, "", "the fix commit is made")
+        new = train._lane_tip(self.repo, self.b)
+        self.assertNotEqual(new, self.tip)
+        self.assertEqual(self.lgit("show", "--name-only", "--format=", new).split(), ["bad.txt"],
+                         "the commit holds the fix (bad.txt removed) and no mirror file")
+        self.assertEqual(self.lgit("status", "--porcelain", "--untracked-files=all"), "", "the worktree ends clean")
+        with open(os.path.join(self.archive, "T-0001.md")) as f:
+            self.assertEqual(f.read(), "as merged\n", "the mirror file is back at the lane's HEAD")
+        self.assertFalse(os.path.exists(os.path.join(self.archive, "T-0002.md")), "the file the session added is gone")
+
+    def test_a_users_own_sampo_folder_is_left_to_the_fix_round(self):  # T-8559 review: not fm's mirror, so not restored
+        os.makedirs(os.path.join(self.repo, ".sampo"))
+        with open(os.path.join(self.repo, ".sampo", "notes.md"), "w") as f:
+            f.write("mine\n")  # no tasks/ folder and no fm README: a user's own .sampo/ in main
+        os.makedirs(os.path.join(self.lane_path, ".sampo"), exist_ok=True)
+        with open(os.path.join(self.lane_path, ".sampo", "notes.md"), "w") as f:
+            f.write("the session's note\n")
+        os.remove(os.path.join(self.lane_path, "bad.txt"))
+        out = lanepilot._commit_fix(self.repo, self.b, self.tip, self.ign0, ([], []), 1)
+        self.assertEqual(out, "", "the fix commit is made")
+        new = train._lane_tip(self.repo, self.b)
+        self.assertEqual(sorted(self.lgit("show", "--name-only", "--format=", new).split()), [".sampo/notes.md", "bad.txt"],
+                         "the user's own .sampo file is work: it is committed with the fix, not restored")
+
+    def test_a_session_that_only_touched_the_mirror_commits_nothing(self):
+        self.session_touches_the_mirror()
+        out = lanepilot._commit_fix(self.repo, self.b, self.tip, self.ign0, ([], []), 1)
+        self.assertEqual(out, lanepilot.NO_COMMIT_WHY, "a mirror-only session is no fix")
+        self.assertEqual(train._lane_tip(self.repo, self.b), self.tip, "nothing was committed")
+        self.assertEqual(self.lgit("status", "--porcelain", "--untracked-files=all"), "", "the worktree ends clean")
+
+
 class PycRace(FixCase):
     """T-9737: bytecode a Python run writes into the lane after the pilot's clear, and before its git-ignored snapshot, is the
     lane's own cache, not the fix session's work: it does not refuse the fix commit, and no lane __pycache__ exists when the

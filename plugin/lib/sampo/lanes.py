@@ -9921,6 +9921,18 @@ def patch_ids(root, rev, base, no_merges=False, first_parent=False):
     return out
 
 
+def mirror_path(f, root):
+    """T-8559: whether the repo path `f` is in a sync mirror folder (.sampo/, the old .foreman/). A lane never changes one:
+    sync.mirror() writes the main checkout's only. .sampo/ counts only where fmguard finds fm's mirror at `root` (its
+    tasks/ folder or fm's README heading): a user's own .sampo/ is not state."""
+    import fmguard
+    if not any(f == m or f.startswith(m + "/") for m in c.MIRRORS):
+        return False
+    if f == ".sampo" or f.startswith(".sampo/"):
+        return fmguard._fm_mirror(os.path.join(root, ".sampo"))
+    return True
+
+
 def land_holds(p, b, main, tip, base="HEAD", timing=True, review=True):
     """T-4785: the reason the lane `b` at `tip` must not land on `main` (an unreviewed tip, a private term, a scan or git
     call that failed, a file the guard refuses, the self-change gate), or ''. The one function every path that moves a
@@ -9951,6 +9963,11 @@ def land_holds(p, b, main, tip, base="HEAD", timing=True, review=True):
     if files is None:
         why = scan_failed(p, b, tip, "file listing failed")[1]
         return Hold(why, "scan", bare=why)
+    mirror = [f for f in files if mirror_path(f, main)]
+    if mirror:  # T-8559: named as its own cause, not as a guard refusal a person grants: the pilot restores these files
+        why = (f"the lane carries {len(mirror)} sync-mirror file{'s' if len(mirror) > 1 else ''} ({_shown(mirror[0])}): a lane "
+               f"never changes {' or '.join(c.MIRRORS)}; the pilot restores them to the merge base")
+        return Hold(why, "mirror", files, why)
     for f in files:
         blk = fmguard.check("Write", {"file_path": os.path.join(main, f), "content": ""}, ctx)
         if blk:

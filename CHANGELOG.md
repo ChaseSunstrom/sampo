@@ -10,6 +10,7 @@
 - **Moons at scale.** `sampo moons grow` fills a grid of 10,000 candidate moons, and a cheap-first funnel (dedupe, kill test, tier, novelty) and families cut them down to the few worth a moon page.
 
 ### Everything else
+- Fix rounds no longer commit the sync mirror (.sampo/): a lane that carries mirror files is held by name, and the pilot restores them to the merge base; the guard is unchanged (T-8559).
 - Six trunk-red test classes pass again (private sinks, push scope, the train smoke excuse, UI panel order, the close trailer and the taste ledger), and a stacked lane's close takes its own subject when a lower lane names no task (T-8434).
 - Trunk-red captures are filed planned with their scope and a verify per class, so the runner takes them; sampo next names the open capture a refused push waits on, with its age (T-10254).
 - Lanes post the functions they plan and change to the bus: a builder about to edit a function a live peer changed is told to merge that peer's branch first, and the runner skips a queued task whose planned function a live peer claims (T-9351).
