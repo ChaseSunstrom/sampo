@@ -630,15 +630,23 @@ class FailureClasses(ForemanTestCase):  # T-6109: the land, ship and local logs'
         import time
         from unittest import mock
         from sampo import train
+        import threading
         child = mock.MagicMock(pid=424242)  # a stub child: its pid is never signalled
-        child.wait.side_effect = lambda *a, **k: time.sleep(5)  # a slow scan, if the land waited on it
+        waiters = []
+
+        def slow_wait(*a, **k):  # a slow scan, if the land waited on it
+            waiters.append(threading.current_thread())
+            time.sleep(5)
+        child.wait.side_effect = slow_wait
         with mock.patch.dict(os.environ), mock.patch.object(train.subprocess, "Popen", return_value=child) as popen:
             os.environ.pop("FOREMAN_NO_BACKGROUND", None)
             t0 = time.monotonic()
             train._scan_failures(self.p)
             elapsed = time.monotonic() - t0
         self.assertLess(elapsed, 2.5, "the land returns without waiting for the scan")
-        child.wait.assert_not_called()
+        # T-8705: core.reap_later waits on it from a daemon thread so no defunct child is left; never the land's thread
+        self.assertNotIn(threading.current_thread(), waiters)
+        self.assertTrue(all(t.daemon for t in waiters), waiters)
         child.communicate.assert_not_called()
         self.assertTrue(popen.call_args.kwargs["start_new_session"])
         self.assertIn("--failures", popen.call_args.args[0])

@@ -124,8 +124,11 @@ def p90(xs):
 
 
 def runs(p, stage):
-    """(secs, stopped) of the stage's runs in ledger order, newest last."""
+    """(secs, stopped) of the stage's runs in ledger order, newest last; none for no project (a caller's
+    c.find_project(main) found none: lanepilot's land on a folder no project holds)."""
     out = []
+    if p is None:
+        return out
     for e in c.ledger_tail(p, n=TAIL, kinds=("stage_timed",)):
         d = e.get("data") if isinstance(e, dict) else None
         if not isinstance(d, dict):  # a hand-edited row is no run
@@ -197,5 +200,6 @@ def stage(p, name, tid=None, ran=True):
     try:
         yield d
     finally:
-        c.log_event(p, "stage_timed", task=tid, data={"stage": name, "secs": round(d.elapsed(), 3), "limit": round(d.limit, 1),
-                                                     "stopped": d.stopped, "ran": d.ran})
+        if p is not None:  # no project, no ledger: the run keeps its default deadline and leaves no sample
+            c.log_event(p, "stage_timed", task=tid, data={"stage": name, "secs": round(d.elapsed(), 3),
+                                                         "limit": round(d.limit, 1), "stopped": d.stopped, "ran": d.ran})

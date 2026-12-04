@@ -5237,7 +5237,13 @@ def probe_row(e):
     """T-8610: True for a guard_block row the guard probe's own refusal wrote before the hooks logged it as `guard_probe`
     (session GUARD_PROBE_SESSION). The probe's refusal is the answer it wants, not a failure: readers of real guard
     blocks skip these legacy rows."""
-    return isinstance(e, dict) and e.get("kind", e.get("event")) == "guard_block" and e.get("session_id") == GUARD_PROBE_SESSION
+    return isinstance(e, dict) and e.get("kind", e.get("event")) == "guard_block" and probe_session(e.get("session_id"))
+
+
+def probe_session(sid):
+    """True for the guard probe's session: T-7787 gives each probe a fresh id with the GUARD_PROBE_SESSION prefix (an
+    exact match missed every one: the probe's refusal was logged as a real guard_block again)."""
+    return str(sid or "").startswith(GUARD_PROBE_SESSION)
 
 
 def turn_waste_verb(text):

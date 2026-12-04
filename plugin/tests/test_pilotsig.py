@@ -915,7 +915,10 @@ class ReasonNotFooter(unittest.TestCase):  # T-8560: the pilot's outcome reason 
     with only footer lines it is a plain exit note, never the footer."""
 
     def accept(self, rc, out, err=""):
-        with mock.patch.object(lanepilot.subprocess, "run", return_value=subprocess.CompletedProcess([], rc, out, err)):
+        # T-7047: _accept runs the accept with Popen in its own session (the land stage's deadline cuts it)
+        proc = mock.MagicMock(returncode=rc, pid=424242)
+        proc.communicate.return_value = (out, err)
+        with mock.patch.object(lanepilot.subprocess, "Popen", return_value=proc):
             return lanepilot._accept("T-0001", "/nonexistent")
 
     def test_output_ending_with_a_next_footer_gives_the_refusal_line(self):

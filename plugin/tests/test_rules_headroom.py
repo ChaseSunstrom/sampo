@@ -24,7 +24,7 @@ TARGET = 6100  # chars by doctor's count: 300 under the 6400 cap
 REMOVED = {
     "status": r"sampo:status",
     "full auto": r"\bfm autonomy\b",
-    "clean up": r"sampo:tidy|\bfm tidy\b",
+    "clean up": r"sampo:tidy|\bfm tidy\b|skills/tidy/SKILL\.md",  # a skill row loads by its file (Read …/SKILL.md)
     "is foreman ok?": r"\bfm doctor\b",
     "improve foreman": r"sampo:improve",
     "serve this repo": r"\bfm serve\b",

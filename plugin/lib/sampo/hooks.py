@@ -5667,7 +5667,7 @@ def _pre_tool_use(raw):
             reason += (f" Stop retrying: this exact refusal came 3 times in a row. Instead, {how}record why the task "
                        f"can't go on (sampo task block {tid} \"<why>\") and take the next task.")
         cmd_text = _window(c.cmd_for_log(_target(pl.get("tool_input") or {}), 1 << 20), block.detail)  # T-0172, T-0423; T-6300 redacted
-        probe = pl.get("session_id") == c.GUARD_PROBE_SESSION  # T-8610: pilotsig's guard probe wants this refusal: it is no failure
+        probe = c.probe_session(pl.get("session_id"))  # T-8610: pilotsig's guard probe wants this refusal: it is no failure
         _event({"kind": "guard_probe" if probe else "guard_block", "session_id": pl.get("session_id"), "category": block.category,
                 "rule": getattr(block, "rule", None), "tool": tool, "via": pl.get("via"), "target": str(block.detail)[:120], "project": p.slug if p else None,
                 "cmd": cmd_text})

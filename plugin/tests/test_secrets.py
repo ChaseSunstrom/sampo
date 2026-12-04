@@ -118,8 +118,13 @@ class Secrets(ForemanTestCase):
         self.git("add", "staged.txt")
         self.fm("task", "new", "One", "--type", "FEATURE", "--tier", "S", "--ac", "ok :: true", "--step", "a", "--focus")
         self.write("c.py", "c = 1\n")
-        self.fm("task", "finish", "T-0001", "--run", "true", "--audit", "self check", "--commit", "Add c")
-        self.assertEqual(self.git("show", "--name-only", "--format=").split(), ["c.py"])
+        head = self.git("rev-parse", "HEAD").strip()
+        # T-6620: a finish refuses while a file it didn't change is staged (unstage it, or name it with --with); the
+        # secret is never committed either way
+        p = self.fm("task", "finish", "T-0001", "--run", "true", "--audit", "self check", "--commit", "Add c", check=False)
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn("staged.txt", p.stderr)
+        self.assertEqual(self.git("rev-parse", "HEAD").strip(), head, "nothing committed")
         self.assertEqual(self.git("diff", "--cached", "--name-only").split(), ["staged.txt"], "still staged, not committed")
 
     def test_finish_commit_takes_paths_literally_and_leaves_out_an_ignored_mirror(self):
