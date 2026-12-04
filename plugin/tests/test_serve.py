@@ -4367,14 +4367,24 @@ class HeldStartWaits(ReexecCase):  # T-9797 AC2: a fresh start whose lane a pilo
         from unittest import mock
         from sampo import pilotsig, serve
         self.task("one", "work-T-0001.txt")
-        held, asked = [True], threading.Event()
+        held, asked, removed, go = [True], threading.Event(), threading.Event(), threading.Event()
+        real_fm = serve._fm
 
         def hold(b):  # the pool's question about the lane; `asked` says the pool has put it
             asked.set()
             return held[0]
+
+        def fm(cwd, *a, **kw):
+            """The first `lane rm` is the refusal's: the pool stops right after it until the test has looked. Without
+            the stop the pool (it retries at once) makes the lane again before the check, or has not made it yet."""
+            r = real_fm(cwd, *a, **kw)
+            if a[:2] == ("lane", "rm") and not removed.is_set():
+                removed.set()
+                go.wait(120)
+            return r
         # no wall-clock wait: a refused pass retries at once (LOAD_RETRY_S), and a hold may last any number of
         # passes (LOAD_TRIES), because this test lets go of the hold itself
-        for patch in (mock.patch.object(pilotsig, "held", side_effect=hold),
+        for patch in (mock.patch.object(pilotsig, "held", side_effect=hold), mock.patch.object(serve, "_fm", fm),
                       mock.patch.object(serve, "LOAD_RETRY_S", 0), mock.patch.object(serve, "LOAD_TRIES", 10 ** 6)):
             patch.start()
             self.addCleanup(patch.stop)
@@ -4382,12 +4392,15 @@ class HeldStartWaits(ReexecCase):  # T-9797 AC2: a fresh start whose lane a pilo
         worker = threading.Thread(target=lambda: result.append(self.pool(self.merging(secs=0), n=1, left=1)), daemon=True)
         worker.start()
         self.assertTrue(asked.wait(120), "the pool never asked whether the lane is held")  # an event, not a sleep
+        self.assertTrue(removed.wait(120), "the pool never removed the lane its refused start made")
+        self.addCleanup(go.set)
         self.assertEqual([ln for ln in self.events() if ln.startswith("start ")], [],
                          "a lane a pilot round holds gets no session")
         from sampo import core as c  # T-10254: a refused start leaves no lane on the task: core.held_elsewhere would hide it
         held_b = [b for b in c.load_briefs(c.find_project(self.repo)) if b.id == "T-0001"][0]
         self.assertFalse(held_b.meta.get("lane"), "the refused start's lane is removed, so the pool still sees the task")
         held[0] = False  # the round ends: the task's start goes ahead
+        go.set()
         worker.join(120)  # the pool returns once its one task is finished and merged (left=1)
         self.assertEqual(len([ln for ln in self.events() if ln.startswith("start ")]), 1,
                          "once the hold is gone the task starts exactly once")
