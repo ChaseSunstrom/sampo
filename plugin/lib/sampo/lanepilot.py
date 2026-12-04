@@ -694,7 +694,7 @@ def _record_local(p, tid, lens, tree):
     """A clean local lens is its audit, on the tree the local model read (T-6089): as _record_cached does."""
     from sampo import cli
     how = "fm audit run (local reviewer)"
-    cli.mutate(p, tid, lambda x: x.add_audit(lens, how, "ok", tree=tree), "audit", {"lens": lens, "how": how, "result": "ok"})
+    cli.mutate(p, tid, lambda x: x.add_audit(lens, how, "ok", tree=tree, review=True), "audit", {"lens": lens, "how": how, "result": "ok"})
 
 
 def sample_pick(salt, whole):
@@ -2193,7 +2193,7 @@ def _record_judged(p, tid, lenses, tree):
     with c.lock(p.dir):  # the project lock, as cli.mutate takes it; the views regenerate after it
         b = cli.need_brief(p, tid)
         for lens in lenses:
-            b.add_audit(lens, how, "ok", tree=tree)
+            b.add_audit(lens, how, "ok", tree=tree, review=True)
         c.save_brief(p, b)
         for lens in lenses:
             c.log_event(p, "audit", task=tid, data={"lens": lens, "how": how, "result": "ok"}, session=cli.session())

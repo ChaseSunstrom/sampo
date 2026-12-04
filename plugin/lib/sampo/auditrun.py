@@ -590,7 +590,7 @@ def ok_audit(p, tid, lens, how, tree, event=None):
 
 def _write_ok(p, tid, lens, how, tree, event):
     from sampo import cli
-    cli.mutate(p, tid, lambda x: x.add_audit(lens, how, "ok", tree=tree), "audit",
+    cli.mutate(p, tid, lambda x: x.add_audit(lens, how, "ok", tree=tree, review=True), "audit",
                event or {"lens": lens, "how": how, "result": "ok"})
 
 

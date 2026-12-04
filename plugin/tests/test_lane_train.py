@@ -2130,11 +2130,13 @@ class PrivateTerm(TrainCase):
         self.assertEqual(kind, "scan", why)
         self.assertEqual(self.scan_events()[0]["data"].get("cause"), "file listing failed")
 
-    def holds(self, tid, n=1, base="HEAD"):
-        """lanes.land_holds (T-4785) for the task tid's lane n: the reason, or ''."""
+    def holds(self, tid, n=1, base="HEAD", review=True):
+        """lanes.land_holds (T-4785) for the task tid's lane n: the reason, or ''. review=False leaves out the review
+        hold (T-5968) so a test of the private and guard checks reads their own reasons."""
         from sampo import core as c, lanes
         p = c.find_project(self.repo)
-        return lanes.land_holds(p, c.find_brief(p, tid), self.repo, self.git("rev-parse", f"foreman/lane{n}"), base=base)
+        return lanes.land_holds(p, c.find_brief(p, tid), self.repo, self.git("rev-parse", f"foreman/lane{n}"), base=base,
+                                review=review)
 
     def test_land_holds_is_empty_for_a_clean_lane_and_names_a_term_without_printing_it(self):  # T-4785
         self.assertEqual(self.holds(self.lane(1, "ok.txt")), "")
@@ -2156,7 +2158,7 @@ class PrivateTerm(TrainCase):
             with self.failing(verb, rc=128):
                 self.assertIn("could not run", self.holds(tid), verb)
         bad = self.lane(2, ".git-credentials", "https://invented-user:invented-token@example.test\n")
-        self.assertIn("the guard refuses .git-credentials", self.holds(bad, 2))
+        self.assertIn("the guard refuses .git-credentials", self.holds(bad, 2, review=False))
 
     def test_a_listing_that_fails_after_the_private_check_holds_the_one_id_merge(self):
         tid = self.lane(1, "ok.txt")

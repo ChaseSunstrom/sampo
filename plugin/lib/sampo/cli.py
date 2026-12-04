@@ -11273,6 +11273,9 @@ class _Parser(argparse.ArgumentParser):
         unknown = [t.partition("=")[0] for t in unplaced
                    if re.match(r"--?[A-Za-z]", t) and t.partition("=")[0] not in flags]
         near = [m for t in unknown for m in difflib.get_close_matches(t, flags, n=1)][:1]  # a mistyped flag shifts the
+        flag_home = FLAG_HINTS.get((words[0] if words else "", unknown[0] if unknown else ""))
+        if flag_home:  # T-5537: the named home beats the nearest spelling
+            near = [flag_home]
         bad = re.search(r"invalid choice: '([^']*)' \(choose from (.+)\)", message)    # positionals: name it first
         choices = re.findall(r"'?([\w-]+)'?", bad.group(2)) if bad else []
         word = unknown[0] if unknown else bad.group(1) if bad else ""
@@ -13088,7 +13091,7 @@ def _build_parser(only=None):
                  "surface, linked tasks; `show ID --proof <checkable>` marks one shown, `answer ID \"<text>\"` takes a "
                  "question out, `split ID` cuts merged asks, `fold` asks the local meter which booked messages repeat an "
                  "open concern (bounded per run, refused while paused)")
-    s.add_argument("action", nargs="?", choices=["show", "answer", "split", "fold"], help="omitted: list the open concerns")
+    s.add_argument("action", nargs="?", choices=["show", "answer", "split", "fold", "list"], help="omitted or list: the open concerns")
     s.add_argument("id", nargs="?", metavar="K-ID", help="the concern's id, as listed")
     s.add_argument("text", nargs="?", help="answer: the answer, a sentence")
     s.add_argument("--proof", help="show: git:<ref> (on a remote-tracking branch), url:<address> (answers), path:<file> "
@@ -14669,7 +14672,14 @@ FOLDED = {"proof": "prove --rollup", "calibration": "outcomes --judgment", "inci
           "models": "code models", "where": "wiring (its first line: the version and the plugin folder)",
           "scope": "task set ID scope+=a,b", "awaiting": "next (it names the lanes awaiting a merge)",
           "affected": "check --affected", "approve": "task set ID approved=true",
-          "focus": "focus ID (a verb of its own)"}  # T-4933: `task focus` was a friction miss; a hint, as T-2461 says
+          "focus": "focus ID (a verb of its own)",
+          # T-5537: a verb an agent guesses at, named with its home (a red trunk's baseline is a FIX task in queue)
+          "baseline": "queue (a red trunk files its baseline fix task there)",
+          "self": "task finish ID --audit \"<how>\" (the self audit)"}  # T-4933: `task focus` was a friction miss; a hint, as T-2461 says
+# T-5537: an unknown flag and the one that replaces it (the flag itself is not gone, so no TOMBSTONES line)
+FLAG_HINTS = {("task", "--priority"): "capture --urgent, or task set ID priority=urgent",
+              ("bus", "--all"): "bus read (it takes no --all)",
+              ("lane", "--status"): "lane --stats"}
 # T-1180: what builders and small models guess, run as what they meant (one quiet note says which); first match wins
 ALIASES = [(("task", "list"), ["queue"]), (("task", "ls"), ["queue"]), (("task", "all"), ["queue"]),
            (("tasks",), ["queue"]), (("list",), ["queue"]), (("ls",), ["queue"]),

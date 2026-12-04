@@ -2459,6 +2459,31 @@ class EmptyModule(unittest.TestCase):
         self.assertNotIn("Traceback", r.stderr)
 
 
+class UnknownVerbHints(ForemanTestCase):  # T-5537: an unknown verb or flag names its real home, so a guess isn't a retry
+    def setUp(self):
+        super().setUp()
+        self.fm("init")
+
+    def test_concerns_list_is_the_open_listing(self):  # `list` is what an agent types first; it is the default listing
+        p = self.fm("concerns", "list", check=False)
+        self.assertEqual(p.returncode, 0, p.stderr)
+
+    def test_a_folded_verb_names_its_new_home(self):
+        for verb, home in (("baseline", "red trunk"), ("self", "task finish")):
+            p = self.fm(verb, check=False)
+            self.assertEqual(p.returncode, 2, verb)
+            self.assertIn(home, p.stderr, verb)
+
+    def test_an_unknown_flag_names_the_real_one(self):
+        cases = [(("task", "new", "x", "--type", "FIX", "--tier", "S", "--priority", "urgent"), "capture --urgent"),
+                 (("bus", "read", "--all"), "bus read"),
+                 (("lane", "train", "--status"), "lane --stats")]
+        for argv, hint in cases:
+            p = self.fm(*argv, check=False)
+            self.assertEqual(p.returncode, 2, argv)
+            self.assertIn(hint, p.stderr, argv)
+
+
 class PlanLeftLinkedScratch(ForemanTestCase):
     """T-7641: cli._plan_left, the `sampo task plan` path, with a linked .fm-scratch: each gap's draft line says why there
     is no draft (the link), and nothing is written through the link. Unlinked, the same task gets its draft line."""

@@ -6319,13 +6319,16 @@ class Brief:
                               f"({runs[-1].split('` → ✗ ', 1)[1][:80]}); fix it and record a passing run (--run)")
 
     # --- audits (evidence lines tagged "(audit <lens>)")
-    def add_audit(self, lens, how, result, ts=None, tree=None):
+    def add_audit(self, lens, how, result, ts=None, tree=None, review=False):
+        """review (T-6537): the audit is a review's (the lane pilot's, or fm audit run's), marked [review] in its line;
+        only the code paths that run a review set it, so a builder's own close or accept never carries the marker."""
         if lens not in AUDIT_LENSES:
             raise ValueError(f"unknown audit lens {lens!r}; one of {', '.join(AUDIT_LENSES)}")
         how = defang(_unmarked(redact(str(how)).replace("`", "'").strip()))
         result = defang(_unmarked(redact(str(result)).replace("\n", " ").strip()))
         mark = f" [tree {tree}]" if tree else ""
-        self._append_line("Verification evidence", f"- (audit {lens}) `{how}` → {result}{mark} ({ts or now()})")
+        tag = " [review]" if review else ""
+        self._append_line("Verification evidence", f"- (audit {lens}){tag} `{how}` → {result}{mark} ({ts or now()})")
 
     def audits(self):
         """[(lens, timestamp, worktree id or None)]"""
@@ -10479,6 +10482,7 @@ def finished_lanes(p, briefs, quiet_min=30, fresh=False):
     T-4365: a lane accepted (accepted_at) at or after its last commit is finished at once, as one whose builder
     returned is: a lane the main session made itself has no builder to return."""
     from sampo import bus
+    from sampo import lanes as _lanes  # T-5540: the return a relaunch's stale mark doesn't carry (lanes._builder_returned)
     # T-3907: a done task still holding its lane was closed inside it; unmerged commits make it wait like any other
     lanes = [b for b in briefs if b.meta.get("lane") and b.status != "dropped" and os.path.isdir(b.meta["lane"])
              and not b.meta.get("lane_spike")  # T-2340: a spike's code is never merged
@@ -10487,11 +10491,11 @@ def finished_lanes(p, briefs, quiet_min=30, fresh=False):
              # commit) finishes a lane whose launcher lives
              # T-5359: and the accept's review of its tip (reviewed_tip), recorded before the accept asks whether the lane
              # waits on a merge, so the first accept of such a lane queues it
-             and (b.meta.get("builder_returned") or b.meta.get("accepted_at") or b.meta.get("reviewed_tip")
+             and (_lanes._builder_returned(b) or b.meta.get("accepted_at") or b.meta.get("reviewed_tip")
                   or bus.proc_state(b.meta.get("builder_proc")) != "alive")]
-    held = {b.id for b in lanes if not b.meta.get("builder_returned")  # a live launcher, no return mark: waits for its accept
+    held = {b.id for b in lanes if not _lanes._builder_returned(b)  # a live launcher, no return mark: waits for its accept
             and bus.proc_state(b.meta.get("builder_proc")) == "alive"
-            or b.meta.get("run_kept") and not b.meta.get("builder_returned") and b.status in ("active", "planned")}
+            or b.meta.get("run_kept") and not _lanes._builder_returned(b) and b.status in ("active", "planned")}
     # T-9685: a kept lane a run resumes waits for its resume or its return stamp (serve._stamp_kept_returns), never the quiet
     # window: its builder's exit reads as finished. A blocked one is no resume's, so the quiet window lists it as before.
     if not lanes or p.lane:  # only the main checkout merges; no lane costs no git call
@@ -10518,7 +10522,7 @@ def finished_lanes(p, briefs, quiet_min=30, fresh=False):
         ttl = 60
 
     def returned(b, ct, sha=None):  # T-3824: a builder that returned after its last commit is done; no quiet wait
-        at = parse_ts(b.meta.get("builder_returned") or "")
+        at = parse_ts(b.meta.get("builder_returned") or "") if _lanes._builder_returned(b) else None  # T-5540: not a relaunch's
         if at and at.timestamp() >= ct:
             return True
         # T-5359: a lane whose launcher lives has no builder_returned: the accept's review of this very tip is its return

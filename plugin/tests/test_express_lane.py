@@ -9,6 +9,7 @@ import unittest
 
 from test_lane_land import CLEAN_CMD, LandCase
 
+from sampo import cli
 from sampo import core as c
 from sampo import train
 
@@ -27,6 +28,14 @@ class IsExpress(unittest.TestCase):
 
 
 class ExpressBase(LandCase):
+    def review(self, tid):
+        """T-6537: the lane pilot's adversary review on the lane's tree, marked [review]: a builder's own audit does not
+        clear a security lane, so a SECURITY lane is reviewed this way."""
+        p = c.find_project(self.repo)
+        b = c.find_brief(p, tid)
+        b.add_audit("adversary", "read the diff as an attacker", "ok", tree=c.worktree_id(cli.task_root(p, b)), review=True)
+        c.save_brief(p, b)
+
     def made(self, n=4):
         ids = [self.lane(i, f"{i}.txt", when="2026-01-01T00:00:00") for i in range(1, n + 1)]
         self.audited(*ids)
@@ -55,6 +64,7 @@ class ExpressLand(ExpressBase):
         # T-6307: gated, the express lanes ready here train together (one gate run), the ordinary lanes after them
         ids = self.made(4)
         self.fm("task", "set", ids[1], "type=SECURITY")
+        self.review(ids[1])
         self.fm("task", "set", ids[3], "priority=urgent")
         self.queue(ids[0], ids[1], ids[2], ids[3])
         r = self.land("--batch", "4")
@@ -87,6 +97,7 @@ class ExpressLand(ExpressBase):
         self.fm("lane", "mode", "live")
         self.fm("task", "set", ids[3], "type=PERFORMANCE")
         self.fm("task", "set", ids[4], "type=SECURITY")
+        self.review(ids[4])
         self.queue(ids[3], ids[4])
         r = self.land()
         self.assertEqual(self.trains(r), [", ".join([ids[3], ids[4], ids[0], ids[1], ids[2]])], r.stderr)
@@ -98,6 +109,7 @@ class ExpressLand(ExpressBase):
         self.fm("lane", "mode", "live")
         self.fm("task", "set", ids[3], "type=PERFORMANCE")
         self.fm("task", "set", ids[4], "type=SECURITY")
+        self.review(ids[4])
         self.queue(ids[3], ids[4])
         r = self.land("--batch", "3")
         self.assertEqual(self.trains(r)[0], f"{ids[3]}, {ids[4]}, {ids[0]}", r.stderr)
@@ -121,6 +133,7 @@ class ExpressLand(ExpressBase):
         x, e, a, b, d = self.made(5)
         self.fm("task", "set", x, "type=PERFORMANCE")
         self.fm("task", "set", e, "type=SECURITY")
+        self.review(e)
         self.queue(x, e)
         late, m1, m2 = os.path.join(self.tmp, "lane2"), os.path.join(self.tmp, "m1"), os.path.join(self.tmp, "m2")
         script = os.path.join(self.tmp, "green.py")
@@ -212,6 +225,7 @@ class ExpressRestart(ExpressBase):
     def test_a_lane_express_from_first_stays_alone_after_the_restart(self):
         o1, e1, e2, o2 = self.made(4)
         self.fm("task", "set", e1, "type=SECURITY")
+        self.review(e1)
         self.fm("task", "set", e2, "type=PERFORMANCE")
         self.restarted([o1, e1, e2])  # train 1: e1 (express leads, alone); the queue left is e2, o1, o2
         r = self.land("--batch", "3")

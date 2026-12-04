@@ -14061,6 +14061,158 @@ class TrunkForksMemo(unittest.TestCase):  # T-7834 review: the forks memo answer
         self.assertEqual(slanes._trunk_forks(self.repo, "--all"), [c1])
 
 
+class ReviewBeforeLand(unittest.TestCase):  # T-5757: a review still running holds its lane until the accept, never lands under it
+    TIP = "a" * 40
+    RETURN = "2026-11-29T10:00:00Z"  # the builder came back here
+
+    def setUp(self):
+        import calendar
+        import shutil
+        import tempfile
+        self.calendar = calendar
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        os.makedirs(os.path.join(self.tmp, "tasks"))
+        os.makedirs(os.path.join(self.tmp, "audits"))
+        self.path = os.path.join(self.tmp, "tasks", "T-1.md")
+
+    def brief(self, **meta):
+        base = {"tier": "M", "builder_returned": self.RETURN, "lane": os.path.join(self.tmp, "no-lane")}
+        base.update(meta)
+        return SimpleNamespace(id="T-1", type="FIX", meta=base, path=self.path, audits=lambda: [])
+
+    def review_at(self, hour):  # the lane pilot's review file, written at this hour of 2026-11-29 (UTC)
+        f = os.path.join(self.tmp, "audits", "T-1.review.md")
+        with open(f, "w", encoding="utf-8") as h:
+            h.write("## lens: intent\n- MEDIUM: the findings not yet sent to the builder\n")
+        t = self.calendar.timegm((2026, 11, 29, hour, 0, 0))
+        os.utime(f, (t, t))
+
+    def test_a_review_written_after_the_return_holds_the_lane_as_running(self):
+        self.review_at(11)
+        why = slanes._review_hold(self.brief(), self.TIP)
+        self.assertTrue(why.startswith(slanes.REVIEW_HELD), why)
+        self.assertIn("review is running", why)
+
+    def test_an_older_review_does_not_hold_it_as_running(self):  # control: the review predates the return
+        self.review_at(9)
+        why = slanes._review_hold(self.brief(), self.TIP)
+        self.assertTrue(why.startswith(slanes.REVIEW_HELD), why)
+        self.assertNotIn("review is running", why)
+
+    def test_an_accepted_tip_is_released_while_the_review_file_is_newer(self):
+        self.review_at(11)
+        self.assertEqual(slanes._review_hold(self.brief(accepted_tip=self.TIP), self.TIP), "")
+
+    def test_a_small_lane_is_not_held_as_running(self):  # M and up only: an S lane's review is not the land's wait
+        self.review_at(11)
+        why = slanes._review_hold(self.brief(tier="S"), self.TIP)
+        self.assertNotIn("review is running", why)
+
+
+class SecurityLandGate(unittest.TestCase):  # T-6537: a security lane lands only on an adversary audit at its tip, never while one is pending or red
+    TIP, TREE = "b" * 40, "tree-1"
+
+    def setUp(self):
+        import shutil
+        import tempfile
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        os.makedirs(os.path.join(self.tmp, "tasks"))
+        os.makedirs(os.path.join(self.tmp, "audits"))
+        self.path = os.path.join(self.tmp, "tasks", "T-1.md")
+
+    def brief(self, lenses=(), type_="FIX", tier="S", review=(), **meta):
+        rows = [(lens, "2026-11-29T11:00:00Z", self.TREE) for lens in lenses]
+        # review: the lenses the lane pilot recorded on the tree (its audit line carries the [review] marker)
+        ev = [f"- (audit {lens}) [review] `pilot` → ok [tree {self.TREE}] (2026-11-29T11:00:00Z)" for lens in review]
+
+        def blockers(since=None, tree=None, need=(), groups=None):  # the audits recorded on `tree` cover `need` lenses
+            have = {lens for lens, _, t in rows if t == tree}
+            return [f"audit missing: {x}" for x in need if x not in have]
+        base = {"tier": tier, "lane": os.path.join(self.tmp, "no-lane")}
+        base.update(meta)
+        return SimpleNamespace(id="T-1", type=type_, meta=base, path=self.path, audits=lambda: rows,
+                               audit_blockers=blockers, evidence=lambda: ev)
+
+    def test_a_security_type_lane_needs_an_adversary_audit_at_its_tip(self):  # the self audit alone is what let T-6533 land
+        why = slanes._security_hold(self.brief(lenses=("self",), type_="SECURITY"), self.TIP, self.TREE, "")
+        self.assertIn("adversary", why)
+
+    def test_an_adversary_audit_at_the_tip_clears_a_security_lane(self):  # the lane pilot's review, marked [review]
+        self.assertEqual(slanes._security_hold(self.brief(review=("adversary",), type_="SECURITY"), self.TIP, self.TREE, ""), "")
+
+    def test_a_builder_adversary_audit_does_not_clear_a_security_lane(self):  # T-6537 review: a builder's own close writes the same lens unmarked
+        why = slanes._security_hold(self.brief(lenses=("adversary",), type_="SECURITY"), self.TIP, self.TREE, "")
+        self.assertIn("adversary", why)
+
+    def test_a_security_lane_with_no_clean_tree_is_held(self):  # no tree at this tip: no audit can count for it
+        why = slanes._security_hold(self.brief(lenses=("adversary",), type_="SECURITY"), self.TIP, "", "")
+        self.assertIn("no adversary audit at this tip", why)
+
+    def test_an_ordinary_small_lane_is_not_asked_for_the_adversary(self):  # control: no security path, no SECURITY type
+        self.assertEqual(slanes._security_hold(self.brief(lenses=("self",)), self.TIP, self.TREE, ""), "")
+
+    def test_a_pending_adversary_review_holds_a_security_lane(self):  # the review is written after the builder came back
+        b = self.brief(lenses=("adversary",), type_="SECURITY", tier="M", builder_returned="2026-11-29T10:00:00Z")
+        f = os.path.join(self.tmp, "audits", "T-1.review.md")
+        with open(f, "w", encoding="utf-8") as h:
+            h.write("## lens: adversary\n- HIGH: pending\n")
+        t = calendar_timegm(2026, 11, 29, 11)
+        os.utime(f, (t, t))
+        why = slanes._review_hold(b, self.TIP)
+        self.assertIn("review is running", why)
+
+    def test_a_red_pilot_verdict_holds_a_security_lane(self):  # the pilot asked for changes at this tree
+        b = self.brief(lenses=("adversary",), type_="SECURITY", changes_asked="lane-pilot", changes_asked_tree="")
+        why = slanes._review_hold(b, self.TIP)
+        self.assertIn("changes_asked", why)
+
+    def test_a_diff_on_a_sensitive_path_is_a_security_lane(self):  # T-6533's first commit touched guard code under a claimed S
+        import shutil
+        repo = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, repo, True)
+
+        def git(*a):
+            return subprocess.run(["git", "-C", repo, "-c", "user.name=t", "-c", "user.email=t@t", *a],
+                                  capture_output=True, text=True, check=True).stdout.strip()
+        git("init", "-q")
+        with open(os.path.join(repo, "README.md"), "w", encoding="utf-8") as h:
+            h.write("base\n")
+        git("add", "-A")
+        git("commit", "-q", "-m", "base")
+        base = git("rev-parse", "HEAD")
+        with open(os.path.join(repo, "auth_token.py"), "w", encoding="utf-8") as h:
+            h.write("TOKEN = 1\n")
+        git("add", "-A")
+        git("commit", "-q", "-m", "lane")
+        tip = git("rev-parse", "HEAD")
+        b = SimpleNamespace(id="T-1", type="FIX", meta={"tier": "S", "base": base}, path=self.path)
+        self.assertTrue(slanes._security_lane(b, tip, repo))
+        b.meta["base"] = tip  # an empty diff is not a security lane
+        self.assertFalse(slanes._security_lane(b, tip, repo))
+
+    def test_a_self_accept_stamp_does_not_release_a_security_lane(self):  # the review found: the stamp came before the hold
+        b = self.brief(lenses=("self",), type_="SECURITY", accepted_tip=self.TIP)
+        why = slanes._review_hold(b, self.TIP)
+        self.assertTrue(why.startswith(slanes.REVIEW_HELD), why)
+        self.assertIn("adversary", why)
+
+    def test_a_pilot_change_verdict_holds_a_stamped_tip(self):  # T-6322: the pilot's word at the tip outranks a self stamp
+        b = self.brief(accepted_tip=self.TIP, changes_asked="lane-pilot", changes_asked_tree="")
+        why = slanes._review_hold(b, self.TIP)
+        self.assertIn("changes_asked", why)
+
+    def test_a_base_read_as_a_git_option_is_a_security_lane(self):  # fails closed: never handed to git as an option
+        b = SimpleNamespace(id="T-1", type="FIX", meta={"tier": "S", "base": "--output=/tmp/x"}, path=self.path)
+        self.assertTrue(slanes._security_lane(b, self.TIP, self.tmp))
+
+
+def calendar_timegm(y, mo, d, h):
+    import calendar
+    return calendar.timegm((y, mo, d, h, 0, 0))
+
+
 class LandChildrenReaped(unittest.TestCase):  # T-8705: a fire-and-forget child the long-running land starts is reaped
     @staticmethod
     def _zombies():

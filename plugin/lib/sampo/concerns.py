@@ -1776,6 +1776,7 @@ def cmd_concerns(args):
     from sampo import cli
     p = cli.resolve(args)
     action = getattr(args, "action", None) or "open"
+    action = "open" if action == "list" else action  # T-5537: `list` is what an agent types first; it is the open listing
     try:
         if action == "show":
             if not args.id or args.proof is None:

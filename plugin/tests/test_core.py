@@ -3051,6 +3051,41 @@ class StateFallbackIsolated(ForemanTestCase):
                              "a fake home's marker reached the machine's state")
 
 
+class FinishedLanesRelaunch(unittest.TestCase):  # T-5540: a relaunch's stale return mark is no return (lanes._builder_returned)
+    def setUp(self):
+        import shutil
+        import tempfile
+        from test_finished_lanes_batch import OLD, git
+        self.tmp = os.path.realpath(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        main = os.path.join(self.tmp, "main")
+        os.makedirs(main)
+        git(main, "init", "-q")
+        git(main, "commit", "-q", "--allow-empty", "-m", "base", env=OLD)
+        lane = os.path.join(self.tmp, "lane")
+        git(main, "worktree", "add", "-q", "-b", "lane/relaunch", lane)
+        git(lane, "commit", "-q", "--allow-empty", "-m", "work", env=OLD)  # committed in 2026: a long quiet
+        state = os.path.join(self.tmp, "state")
+        os.makedirs(state)
+        self.p = types.SimpleNamespace(lane=None, root=main, dir=state)
+        self.lane = lane
+
+    def finished(self, **meta):
+        from sampo import bus
+        live = f"{bus.host_id()}|{os.getpid()}|{bus._proc(os.getpid())[1]}"  # this process: alive
+        base = {"lane": self.lane, "builder_proc": live, "builder": "2026-01-03T00:00:00Z"}
+        base.update(meta)
+        b = types.SimpleNamespace(id="T-1", status="active", meta=base)
+        return c.finished_lanes(self.p, [b], quiet_min=30, fresh=True)
+
+    def test_a_relaunch_with_a_live_builder_is_not_finished_by_the_old_return(self):
+        # the return (01-02) is before the relaunch (01-03) and after the commit (2026-01-01): stale, the builder works
+        self.assertEqual(self.finished(builder_returned="2026-01-02T00:00:00Z"), [])
+
+    def test_a_return_after_the_launch_still_finishes_the_lane(self):  # control: the same lane, a genuine return
+        self.assertEqual(self.finished(builder="2026-01-01T12:00:00Z", builder_returned="2026-01-02T00:00:00Z"), ["T-1"])
+
+
 class SampoEnvNames(unittest.TestCase):  # T-3472 (T-3448), T-6650: mirror_env moves SAMPO_X to FOREMAN_X when sampo.core loads
     QUOTED = re.compile(r"""["'](SAMPO_\w+)["']""")
     DEF = re.compile(r"""^\s*(\w+)\s*=\s*["'](SAMPO_\w+)["']""")  # NAME = "SAMPO_X": a constant that names the variable

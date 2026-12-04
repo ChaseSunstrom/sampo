@@ -9856,15 +9856,33 @@ def _review_hold(b, tip):
     A lane whose tip moved since its accept has neither, so it is reviewed again (T-7716: unless the tip is only a clean
     trunk merge over a reviewed parent, which carries the parent's review). An unreadable lane or tree is a hold
     (fails closed); the stamp is never read for another commit."""
-    if not tip or (_stamped(b, tip) and not b.meta.get("changes_asked")):  # T-6223: a pilot's ask outranks a stamp at the tip
+    if not tip:
         return ""
     m = b.meta
+
+    def held(why):
+        return (f"{REVIEW_HELD}: {why}; the lane pilot reviews it (sampo lane pilot {b.id}), or sampo lane accept {b.id} "
+                "--audit LENS HOW RESULT")
     path, tree = str(m.get("lane") or ""), ""
     # the audits speak for the worktree as it sits now: they count for `tip` only when that worktree is clean ON `tip`
     # (a later commit with audits of its own must not release an earlier tip: the tip argument is read, never assumed)
     if (path and os.path.isdir(path) and _lane_tree(path, m.get("lane_branch") or f"foreman/{b.id}")
             and _git(path, "rev-parse", "HEAD").stdout.strip() == tip):
         tree = c.worktree_id(path)
+    # T-6322: the pilot's own verdicts hold the lane whatever ok audits another lens of its round recorded on the tree,
+    # and whatever stamp a builder's own accept left on the tip (a self accept is not the pilot's word)
+    if asked := _pilot_says_changes(b, tip, tree):
+        return held(asked)
+    # T-5757: a review written since the builder came back is running; its findings go first
+    running = (f"the review is running (audits/{b.id}.review.md is newer than the builder's return): its findings are "
+               "sent to the builder before the lane lands") if _review_running(b) else ""
+    # T-6537: a security lane's own accept stamps its tip on a self audit, so the security hold comes before any stamp
+    if sec := _security_hold(b, tip, tree, path):
+        return held(f"{running}; {sec}" if running else sec)
+    if _stamped(b, tip) and not b.meta.get("changes_asked"):  # T-6223: a pilot's ask outranks a stamp at the tip
+        return ""
+    if running:
+        return held(running)
     why = _reviewed_why(b, tip, tree)
     if not why:
         return ""
@@ -9875,8 +9893,7 @@ def _review_hold(b, tip):
         ptree = _git(path, "rev-parse", "--verify", "-q", f"{parent}^{{tree}}").stdout.strip()[:12]
         if ptree and not _reviewed_why(b, parent, ptree):
             return ""
-    return (f"{REVIEW_HELD}: {why}; the lane pilot reviews it (sampo lane pilot {b.id}), or sampo lane accept {b.id} "
-            "--audit LENS HOW RESULT")
+    return held(why)
 
 
 NO_REVIEW_WHY = "no review is recorded at this tip"
@@ -9906,6 +9923,76 @@ def _reviewed_why(b, rev, tree):
             return ""
         return "; ".join(gaps)
     return NO_REVIEW_WHY
+
+
+def _review_running(b):
+    """T-5757: True when a review of `b` is running: its audits/ID.review.md was written after the builder came back
+    (the lane pilot writes it as the review starts, so a file newer than the return is one still in progress). S lanes
+    are not held this way. No live check of the reviewer process: the file's mtime is the only signal."""
+    if str(b.meta.get("tier") or "") == "S" or not b.path:
+        return False
+    returned = c.parse_ts(b.meta.get("builder_returned") or "")
+    f = os.path.join(os.path.dirname(os.path.dirname(b.path)), "audits", f"{b.id}.review.md")
+    try:
+        written = os.stat(f).st_mtime
+    except OSError:
+        return False
+    return bool(returned) and written > calendar.timegm(returned.utctimetuple())
+
+
+def _security_reason(b, tip, path):
+    """T-6537: why `b` is a security lane at `tip`, '' when it is not: its type is SECURITY, its stored process tier is
+    risky, or its diff from its base touches a sensitive path (c.sensitive, the same test the close asks the adversary
+    lens by). A diff git cannot read counts as security (fails closed) and says so; a lane with no worktree or base is
+    judged by its stored tier."""
+    if str(b.type).upper() == "SECURITY":
+        return "its type is SECURITY"
+    if c.stored_ptier(b) == "risky":
+        return "its stored process tier is risky"
+    base = str(b.meta.get("base") or "")
+    if not (path and os.path.isdir(path) and base and tip):
+        return ""
+    unreadable = "git could not run: run it again (its diff from the base cannot be read)"
+    if base.startswith("-"):  # a range argument must never read as a git option: refused as security (fails closed)
+        return unreadable
+    names = _git(path, "diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--name-only", "-z", f"{base}...{tip}")
+    if names.returncode != 0:
+        return unreadable
+    files = [x for x in names.stdout.split("\0") if x]
+    if not files:
+        return ""
+    diff = _git(path, "diff", "--no-ext-diff", "--no-textconv", f"{base}...{tip}")
+    if diff.returncode != 0:
+        return unreadable
+    return "its diff touches a sensitive path" if c.sensitive(files, diff.stdout) else ""
+
+
+def _security_lane(b, tip, path):
+    """T-6537: True when `b` is a security lane at `tip` (see _security_reason)."""
+    return bool(_security_reason(b, tip, path))
+
+
+def _review_audit_on(b, tree, lens="adversary"):
+    """T-6537: True when a review (the lane pilot's, or fm audit run's) recorded `lens` ok on `tree`. Only those carry the
+    [review] marker (Brief.add_audit review=True); a builder's own close writes the same lens unmarked and does not count."""
+    marker, tree_mark = f"- (audit {lens}) [review] ", f"→ ok [tree {tree}]"
+    return bool(tree) and any(line.startswith(marker) and tree_mark in line for line in b.evidence())
+
+
+def _security_hold(b, tip, tree, path):
+    """T-6537: why a security lane at `tip` must not land yet, '' when it may. The land's audit groups come from the
+    stored process tier, which a small claim keeps even when the diff touched guard code (T-6533's first commit landed
+    on its builder's self audit; its adversary review came back changes-needed after the train). So a security lane
+    needs an adversary review recorded on its tree at this tip (_review_audit_on: a builder's own audit does not
+    count); a pending review (_review_running) or a red pilot verdict (_pilot_says_changes) holds it before this is asked."""
+    why = _security_reason(b, tip, path)
+    if not why:
+        return ""
+    if not tree:
+        return f"security lane ({why}): no adversary audit at this tip (its worktree is not clean on it)"
+    if _review_audit_on(b, tree):
+        return ""
+    return f"security lane ({why}): audit missing: adversary (the lane pilot's review at this tip, not a builder's own)"
 
 
 def _trunk_merge_parent(path, tip):
