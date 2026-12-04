@@ -1761,8 +1761,40 @@ function renderMachine(m) {
   $("projects-empty").hidden = projects.length > 0;
   setText($("sessions-n"), sessions.length ? String(sessions.length) : "");
   setText($("projects-n"), projects.length ? String(projects.length) : "");
+  renderReplies(m, names);
   markCurrent();
   netBuild();
+}
+function renderReplies(m, names) {  // T-3345: a lane's open andon, read here and answered through bus send (lane_reply)
+  const replies = arr(m.replies).map(obj).filter(r => SLUG.test(str(r.project)) && str(r.task)).slice(0, 20);
+  sync($("replies-list"), replies, r => str(r.project) + "/" + str(r.task), (el, r) => {
+    const slug = str(r.project), task = str(r.task), name = names.get(slug) || slug;
+    el.className = "reply";
+    el.dataset.project = slug; el.dataset.task = task;
+    if (!el.querySelector(":scope > .reply-form")) {  // made once: a typed reply survives the polls
+      const form = h("form", "reply-form"), field = h("input", "reply-in"), send = h("button", "act");
+      field.type = "text"; field.maxLength = 2000; field.autocomplete = "off";
+      field.setAttribute("aria-label", "Reply to the lane; Send delivers it to the lane");
+      send.type = "submit"; setText(send, "send");
+      form.append(field, send);
+      el.append(h("span", "rn"), h("p", "rm"), form);
+      form.addEventListener("submit", ev => {
+        ev.preventDefault();
+        const text = field.value.trim();
+        if (!text || field.readOnly) return;
+        field.readOnly = true;
+        act({action: "lane_reply", project: el.dataset.project, task: el.dataset.task, text}, send, ok => {
+          field.readOnly = false;
+          if (ok && field.isConnected) field.value = "";
+        });
+      });
+    }
+    setText(el.querySelector(":scope > .rn"), name + " · " + task);
+    setText(el.querySelector(":scope > .rm"), str(r.text));
+    el.querySelector(":scope > .reply-form > .reply-in").setAttribute("aria-label", "Reply to " + task + " in " + name + "; Send delivers it");
+  });
+  $("replies-empty").hidden = replies.length > 0;
+  setText($("replies-n"), replies.length ? String(replies.length) : "");
 }
 function pollMachine() {
   clearTimeout(machineTimer);

@@ -16,7 +16,7 @@
 </head>
 <body>
 <header class="bar">
-  <p class="brand"><span class="word">Sampo</span><span class="tag"><span class="f-only">the live forge</span></span></p>
+  <p class="brand"><img class="logo" src="/static/mark.svg" alt="" width="24" height="24" decoding="async"><span class="word">Sampo</span><span class="tag"><span class="f-only">the live forge</span></span></p>
   <p class="where" id="project">waiting for the first snapshot</p>
   <p class="link" id="link" role="status" aria-live="polite"><span class="dot" aria-hidden="true"></span><span id="link-label">Connecting</span></p>
   <p class="clock"><span class="clock-k">as of</span> <time id="clock">--:--:--</time> <span class="clock-age" id="clock-age"></span></p>
@@ -62,6 +62,11 @@
       <h2 class="rail-h" id="projects-h">Projects <span class="rail-n" id="projects-n"></span></h2>
       <ul class="rail-list" id="projects-list" tabindex="0" aria-label="Every project on this machine"></ul>
       <p class="rail-empty" id="projects-empty">Waiting for the machine</p>
+    </section>
+    <section class="rail-s replies" aria-labelledby="replies-h">
+      <h2 class="rail-h" id="replies-h">Lane replies <span class="rail-n" id="replies-n"></span></h2>
+      <ul class="rail-list reply-list" id="replies-list" aria-label="Lanes with an open andon: read it, then reply"></ul>
+      <p class="rail-empty" id="replies-empty">No lane is waiting for an answer</p>
     </section>
   </aside>
   </div>

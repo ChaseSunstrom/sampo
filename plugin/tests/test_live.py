@@ -671,6 +671,13 @@ class Serve(ForemanTestCase):
                                            "context_pct": 41, "seen": sess[0]["ts"]})
         self.assertEqual((ses["99887766"]["model"], ses["99887766"]["task"]), ("Sonnet", "T-0001"))
 
+    def test_machine_lists_each_open_lane_andon_as_a_reply_target_with_its_first_line(self):  # T-3345
+        self.login()
+        with mock.patch.object(c, "andons", return_value=[("T-0001", "Which model? " + "x" * 300)]), \
+                mock.patch("sampo.bus.live", return_value=[]):
+            m = json.loads(self.req("/api/machine")[1])
+        self.assertEqual(m["replies"], [{"project": self.p.slug, "task": "T-0001", "text": ("Which model? " + "x" * 300)[:240]}])
+
     def test_the_project_param_picks_a_snapshot_unknown_is_404_none_is_the_busiest_session(self):  # T-3023
         self.login()
         other = os.path.join(self.tmp, "otherrepo")
@@ -1206,6 +1213,25 @@ class Act(ForemanTestCase):  # T-3026: POST /api/act, with the same-uid peer the
     def test_a_note_to_a_session_with_no_project_is_refused(self):
         with mock.patch("sampo.bus.live", return_value=[{"session_id": "abcdef0123456789"}]), mock.patch("sampo.bus.send") as send:
             self.assertEqual(self.act({"action": "note", "session": "abcdef01", "text": "x"})[0], 400)
+        send.assert_not_called()
+
+    def test_a_lane_reply_goes_to_the_lane_on_the_bus_and_the_ledger_keeps_only_its_length(self):  # T-3345
+        with mock.patch.object(c, "andons", return_value=[("T-0001", "Which model?")]), mock.patch("sampo.bus.send") as send:
+            st, out = self.act({"action": "lane_reply", "project": self.p.slug, "task": "T-0001", "text": "use opus"})
+        self.assertEqual((st, json.loads(out)["ok"]), (200, True), out)
+        send.assert_called_once_with("lane-T-0001", "use opus", kind="note", sender="live")
+        d = self.rows()[0]["data"]
+        self.assertEqual((d["action"], d["len"], d["task"]), ("lane_reply", 8, "T-0001"))
+        self.assertNotIn("opus", json.dumps(self.rows()))
+
+    def test_a_lane_reply_needs_an_open_andon_a_known_project_and_1_to_2000_characters(self):  # T-3345
+        bad = [{"action": "lane_reply", "project": self.p.slug, "task": "T-9999", "text": "x"},
+               {"action": "lane_reply", "project": self.p.slug, "task": "T-0001", "text": "   "},
+               {"action": "lane_reply", "project": "no-such-project", "task": "T-0001", "text": "x"},
+               {"action": "lane_reply", "project": self.p.slug, "task": "T-0001", "text": "x" * (live.NOTE_MAX + 1)}]
+        with mock.patch.object(c, "andons", return_value=[("T-0001", "Which model?")]), mock.patch("sampo.bus.send") as send:
+            for body in bad:
+                self.assertEqual(self.act(body)[0], 400, body)
         send.assert_not_called()
 
     def test_a_board_layout_is_saved_to_its_scope_logged_and_in_the_next_snapshot(self):  # T-3739

@@ -1016,13 +1016,14 @@ def machine():
     """T-3023: every registered project and every live session here; a sensitive project is its name and nothing else."""
     def build():
         from sampo import bus
-        projects, hidden = [], set()
+        projects, hidden, replies = [], set(), []
         for p, meta in c.all_projects():
             name = os.path.basename(p.root.rstrip("/")) or p.slug
             if meta.get("sensitive"):
                 hidden.add(p.slug)
                 projects.append({"slug": p.slug, "name": name, "sensitive": True})
                 continue
+            briefs = []
             try:
                 briefs = c.load_briefs(p)
                 b = c.active_brief(briefs, p.lane)
@@ -1031,6 +1032,7 @@ def machine():
                        "queue": sum(x.status in c.RUNNABLE for x in briefs)}
             except Exception:  # one unreadable project doesn't hide the rest
                 row = {"slug": p.slug, "name": name, "sensitive": False}
+            replies += _andon_replies(p, briefs)  # a sensitive project never reached this line
             projects.append(row)
         sessions = []
         try:
@@ -1044,7 +1046,7 @@ def machine():
             sessions.append({"id": str(s["session_id"])[:8], "project": s.get("project"),
                              "task": None if quiet else r.get("task"), "model": None if quiet else s.get("model"),
                              "context_pct": s.get("context_pct"), "seen": s.get("ts")})
-        return {"at": c.now(), "projects": projects, "sessions": sessions}
+        return {"at": c.now(), "projects": projects, "sessions": sessions, "replies": replies}
     return _cached("machine", CACHE_S, build)
 
 
@@ -1114,7 +1116,8 @@ def act_token(server):
 ACTIONS = {  # T-3026: action -> (needs a project, the sampo argv); nothing else runs, and no shell
     "drive_on": (True, ["drive", "on"]), "drive_off": (True, ["drive", "off"]), "checkpoint": (True, ["checkpoint"]),
     "resume": (True, ["resume"]), "pause_now": (False, ["pause", "on", "--now"]), "pause_off": (False, ["pause", "off"]),
-    "note": (False, None), "board_layout": (False, None), "board_layout_reset": (False, None)}
+    "note": (False, None), "board_layout": (False, None), "board_layout_reset": (False, None),
+    "lane_reply": (True, None)}  # T-3345: the phone's answer to a lane's open andon
 
 
 def _run(argv, p):
@@ -1167,6 +1170,20 @@ def _board_layout(default, body, data):
     return 200, {"ok": True, "exit": code, "action": data["action"]}
 
 
+def _andons(p):
+    """T-3345: [(task, the andon's first line)] for the open lanes of one project (the lane's own ANDON.md, redacted)."""
+    return list(c.andons(c.load_briefs(p)))
+
+
+def _andon_replies(p, briefs):
+    """T-3345: the reply targets of one project: {project, task, text} per open andon, text cut to 240 characters.
+    A failed read leaves the project's row alone and no targets."""
+    try:
+        return [{"project": p.slug, "task": t, "text": x[:240]} for t, x in c.andons(briefs)]
+    except Exception:
+        return []
+
+
 def act(default, body):
     """T-3026: (status, JSON) for a checked POST body {action, project?, session?, text?, confirmed?}. 400 for anything not
     in ACTIONS, an unknown or hidden (sensitive) project or session, a bad note or an unconfirmed pause now; each act that
@@ -1201,6 +1218,19 @@ def act(default, body):
         except Exception:
             code = 1
         data.update(len=len(text), session=str(hit[0]["session_id"])[:8])
+    elif name == "lane_reply":  # T-3345: bus send to the lane's own address; only a lane with an open andon takes one
+        from sampo import bus
+        task, text = body.get("task"), body.get("text")
+        if not isinstance(task, str) or not isinstance(text, str) or not text.strip() or len(text) > NOTE_MAX:
+            return 400, {"ok": False, "error": "a reply needs a lane's task and 1-2000 characters"}
+        if task not in {t for t, _ in _andons(p)}:
+            return 400, {"ok": False, "error": "no open andon on that lane"}
+        try:
+            bus.send(f"lane-{task}", text, kind="note", sender="live")
+            code = 0
+        except Exception:
+            code = 1
+        data.update(len=len(text), task=task)
     elif name in ("board_layout", "board_layout_reset"):
         return _board_layout(default, body, data)
     else:

@@ -149,6 +149,13 @@ main{display:grid;grid-template-rows:minmax(320px,1fr) auto auto var(--deck-h);g
 .act-status.bad{color:var(--red,#FF6A4A)}
 .note-in{flex:1 1 100%;min-width:0;box-sizing:border-box;padding:3px 6px;font:400 11px/1.3 var(--font-mono);color:var(--ink);
   background:rgba(8,11,31,.9);border:1px solid var(--rule)}
+.reply{display:grid;gap:4px;padding:6px 4px;border-bottom:1px solid var(--rule-soft)}
+.reply .rn{font:400 12px/1.3 var(--font-mono);color:var(--brass-2)}
+.reply .rm{margin:0;font:400 13px/1.35 var(--font-text);color:var(--ink);overflow-wrap:anywhere}
+.reply-form{display:flex;gap:6px;align-items:stretch}
+.reply-in{flex:1 1 auto;min-width:0;box-sizing:border-box;padding:3px 6px;font:400 11px/1.3 var(--font-mono);color:var(--ink);
+  background:rgba(8,11,31,.9);border:1px solid var(--rule)}
+.reply-in:focus-visible{outline:2px solid var(--brass-2);outline-offset:1px}
 .ember{width:8px;height:8px;border-radius:50%;background:var(--muted)}
 .live .ember{background:var(--orange);box-shadow:0 0 9px 1px rgba(255,148,64,.8)}
 .rn{min-width:0;font:500 12px/1.2 var(--font-mono);color:var(--ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -409,6 +416,9 @@ main{display:grid;grid-template-rows:minmax(320px,1fr) auto auto var(--deck-h);g
   .rail{flex-direction:column}
   .rail-s,.rail-ctl{flex:0 0 auto}
   .note-in{font-size:16px}  /* iOS zooms into a smaller field */
+  .reply-in{font-size:16px}  /* T-3345: the phone's reply field, same rule */
+  .reply-list{display:flex;flex-direction:column;overflow-x:hidden;max-height:none}
+  .rail-s.replies{max-height:none}
   .act{min-height:28px}
   .stage{height:auto;min-height:0;display:flex;flex-direction:column}
   #scene,#net{position:relative;inset:auto;height:clamp(340px,52svh,440px);flex:0 0 auto}
@@ -437,6 +447,7 @@ main{display:grid;grid-template-rows:minmax(320px,1fr) auto auto var(--deck-h);g
   --blue:#5B8CFF;--gold:#E5A53A;--green:#34D399;--violet:#A78BFA;--orange:#FB923C;--red:#F87171;--hot:#E8ECF4;
   --hair:rgba(255,255,255,.06);--hover:rgba(255,255,255,.05);--track:rgba(255,255,255,.10);--on-accent:#0B0E14;
   --shadow:0 1px 2px rgba(0,0,0,.4);
+  --glass:rgba(19,24,34,.56);--glass-hi:rgba(255,255,255,.085);--glass-edge:rgba(255,255,255,.09);--glass-top:rgba(255,255,255,.2);
   --k-amber:#FFC24D;--k-violet:#BC8BFF;--k-green:#45E0A0;--k-orange:#FF9440;--k-blue:#6E9BFF;--k-red:#FF6A4A;--k-pale:#E8ECF4;--k-other:#B4BDCE;--k-dflt:#D4AE66;
   --font-display:system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;
   --font-text:system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;
@@ -450,6 +461,7 @@ main{display:grid;grid-template-rows:minmax(320px,1fr) auto auto var(--deck-h);g
     --blue:#2F62E0;--gold:#A15C00;--green:#0a8656;--violet:#6D3FD0;--orange:#C2410C;--red:#C62828;--hot:#0F1722;
     --hair:rgba(15,23,34,.07);--hover:rgba(15,23,34,.045);--track:rgba(15,23,34,.10);--on-accent:#FFFFFF;
     --shadow:0 1px 2px rgba(15,23,34,.08);
+    --glass:rgba(255,255,255,.62);--glass-hi:rgba(255,255,255,.78);--glass-edge:rgba(15,23,34,.08);--glass-top:rgba(255,255,255,.9);
     --k-amber:#8A5300;--k-violet:#6D3FD0;--k-green:#0A7A53;--k-orange:#B23A07;--k-blue:#2F62E0;--k-red:#C62828;--k-pale:#3A4556;--k-other:#5B6679;--k-dflt:#6B5A2A;
   }
 }
@@ -482,6 +494,13 @@ main{display:grid;grid-template-rows:minmax(320px,1fr) auto auto var(--deck-h);g
 [data-theme="modern"] main{grid-template-rows:minmax(430px,1fr) auto auto auto var(--deck-h)}
 [data-theme="modern"] .stage{min-height:430px;display:grid;grid-template-rows:auto minmax(0,1fr) auto;border-radius:12px;
   border-color:var(--rule-soft);background:var(--plate);box-shadow:var(--shadow)}
+/* T-6507 liquid glass: translucent layers over the night, blurred, with a specular top edge; the still and reduced-motion paths keep it (blur is paint, not motion) */
+[data-theme="modern"] body{background:radial-gradient(60% 50% at 12% 8%,rgba(91,140,255,.16),transparent 70%),radial-gradient(50% 45% at 88% 12%,rgba(229,165,58,.09),transparent 70%),var(--night)}
+[data-theme="modern"] .panel{background:linear-gradient(180deg,var(--glass-hi),var(--glass));
+  -webkit-backdrop-filter:blur(18px);backdrop-filter:blur(18px);border-color:var(--glass-edge);border-top-color:var(--glass-top);
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.22),0 8px 24px rgba(0,0,0,.22)}
+[data-theme="modern"] .bar,[data-theme="modern"] .ticker,[data-theme="modern"] .stage{background:var(--glass);
+  -webkit-backdrop-filter:blur(18px);backdrop-filter:blur(18px);box-shadow:inset 0 1px 0 rgba(255,255,255,.18),0 8px 24px rgba(0,0,0,.2)}
 [data-theme="modern"] .focus{grid-row:1;position:relative;left:auto;top:auto;width:auto;display:flex;flex-wrap:wrap;align-items:center;
   gap:4px 14px;padding:12px 16px;background:transparent;border:0;border-bottom:1px solid var(--rule-soft);box-shadow:none}
 [data-theme="modern"] .focus::before{display:none}
@@ -571,6 +590,7 @@ main{display:grid;grid-template-rows:minmax(320px,1fr) auto auto var(--deck-h);g
   [data-theme="modern"] #net{height:clamp(340px,52svh,440px);align-self:auto}
 }
 @media (max-width:700px){
+  [data-theme="modern"] .panel,[data-theme="modern"] .bar,[data-theme="modern"] .ticker,[data-theme="modern"] .stage{-webkit-backdrop-filter:blur(8px);backdrop-filter:blur(8px)}  /* T-6507: less blur on a phone's GPU */
   [data-theme="modern"] .word{font-size:17px}
   [data-theme="modern"] .stage{height:auto;display:grid;grid-template-rows:auto auto auto}
   [data-theme="modern"] #net{height:clamp(300px,50svh,420px)}

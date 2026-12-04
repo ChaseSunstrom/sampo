@@ -21,7 +21,7 @@ FIXTURES = sorted(glob.glob(os.path.join(os.path.dirname(os.path.abspath(__file_
 PANELS = ("scene", "focus", "gpu", "jobs", "queue", "closes", "counters", "bench", "ticker")
 KINDS = {"write", "judge", "embed", "train", "plan", "act", "review"}
 TYPES = {".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8", ".js": "text/javascript; charset=utf-8",
-         ".woff2": "font/woff2", ".json": "application/json"}
+         ".woff2": "font/woff2", ".json": "application/json", ".svg": "image/svg+xml"}
 FLAT = r"^[A-Za-z0-9_-][A-Za-z0-9._-]*$"  # the names `sampo live` serves under /static (T-2998's _static)
 
 
@@ -103,6 +103,24 @@ class Files(unittest.TestCase):
         js = text("live.js")
         self.assertRegex(js, r'sp\("moons",', "sample() keeps a kept-moons series")
         self.assertRegex(js, r'moons: "Moons kept"', "renderCharts draws it through Charts.spark with a label")
+
+    def test_the_phone_reply_view_is_a_rail_section_with_a_named_list_and_a_phone_sized_field(self):  # T-3345
+        html, js, css = text("index.html"), text("live.js"), text("live.css")
+        self.assertRegex(html, r'id="replies-list"[^>]*aria-label="[^"]+"')
+        self.assertIn('action: "lane_reply"', js)
+        phone = css[css.index("max-width:700px"):]
+        self.assertRegex(phone, r"\.reply-in\{font-size:16px\}")
+
+    def test_the_console_is_liquid_glass_with_the_logo_and_a_still_fallback(self):  # T-6507
+        html, css = text("index.html"), text("live.css")
+        self.assertRegex(html, r'<img class="logo" src="/static/mark\.svg" alt=""', "the Sampo mark in the header, beside the word")
+        self.assertLess(os.path.getsize(os.path.join(WEB, "mark.svg")), 12000, "the header mark stays small: the page's load budget")
+        self.assertRegex(css, r'\[data-theme="modern"\] \.panel\{[^}]*-webkit-backdrop-filter:blur\(\d+px\)', "panels are translucent and blurred")
+        self.assertRegex(css, r'\[data-theme="modern"\] \.panel\{[^}]*backdrop-filter:blur\(\d+px\)')
+        self.assertRegex(css, r"\[data-theme=\"modern\"\] \.panel\{[^}]*inset 0 1px 0 rgba\(255,255,255,\.\d+\)", "a specular top edge")
+        self.assertRegex(text("board.css"), r'\[data-theme="modern"\] \.bd-p\{[^}]*backdrop-filter:blur\(\d+px\)', "the Board's cells are glass too")
+        phone = css[css.index("max-width:700px"):]
+        self.assertRegex(phone, r'\.panel[^{]*\{[^}]*backdrop-filter:blur\((?:[1-9]|10)px\)', "the phone blurs less: the GPU cost")
 
     def test_scrolling_lists_take_the_keyboard(self):  # T-2999 review: keyboard users could not scroll long lists
         html = text("index.html")
@@ -349,6 +367,8 @@ PROBE = """(() => { const $ = id => document.getElementById(id), n = (id, sel) =
     jeffbox: c && c.dataset.jeff ? c.dataset.jeff.split(",").map((v, i) => +v + (i & 1 ? r.top : r.left)) : null,
     focusbox: (() => { const q = $("focus"); if (!q || getComputedStyle(q).display === "none") return null;
       const b = q.getBoundingClientRect(); return [b.left, b.top, b.right, b.bottom]; })(),
+    logo: (() => { const i = document.querySelector("img.logo"); return i ? i.naturalWidth : -1; })(),
+    replies: n("replies-list", ".reply"), replytext: $("replies-list") ? $("replies-list").textContent : "",
     hash: location.hash, sessions: n("sessions-list", "li"), projects: n("projects-list", "li"),
     picks: n("rail", "button[data-project]"), rail: $("rail") ? $("rail").textContent : "",
     railhtml: $("rail") ? $("rail").innerHTML : "", project: $("project") ? $("project").textContent : "",
@@ -487,6 +507,31 @@ class Page(unittest.TestCase):
             links = got["links"]
             self.assertEqual(links[-1], "live", links)
             self.assertIn("reconnecting", links, "a dropped stream is shown")
+
+    def test_the_header_mark_loads_beside_the_word_at_both_sizes(self):  # T-6507: a 404 showed as a broken box
+        for size in ((1920, 1080), (390, 844)):
+            got, _ = self.watch(size, False, lambda g: bool(g.get("logo")), within=30)
+            self.assertTrue(got.get("logo"), f"the header mark did not load at {size}: naturalWidth {got.get('logo')}")
+
+    def test_the_phone_reply_view_shows_an_open_andon_and_sends_the_reply_to_the_lane(self):  # T-3345
+        for size in ((390, 844), (1920, 1080)):
+            ctx = {"stage": 0}
+
+            def step(b, got):
+                ev = lambda js: b.call("Runtime.evaluate", b.sid, expression=js, returnByValue=True)
+                if ctx["stage"] == 0 and got.get("replies", 0) >= 1:  # the andon arrived: type a reply and press Send
+                    ev("(() => { const f = document.querySelector('#replies-list .reply-in'); f.value = 'use the small model';"
+                       " f.form.requestSubmit(); })()")
+                    ctx["stage"] = 1
+            got, errs = self.watch(size, False, lambda g: any((p.get("body") or {}).get("action") == "lane_reply" for p in g.get("posts", [])),
+                                   step=step, within=60)
+            self.assertEqual(errs, [], f"console at {size}")
+            self.assertIn("Which model should the builder use", got["replytext"], size)
+            self.assertIn("T-2995", got["replytext"], size)
+            posts = [p for p in got["posts"] if (p.get("body") or {}).get("action") == "lane_reply"]
+            self.assertEqual([(p["body"]["task"], p["body"]["text"], p["body"]["project"]) for p in posts],
+                             [("T-2995", "use the small model", "foreman-4a056f")], size)
+            self.assertLessEqual(got["wide"], size[0], f"no sideways scroll at {size}")
 
     def test_the_rail_and_strip_show_the_machine_and_a_pick_switches_the_scene(self):
         pick = "document.querySelector('#projects-list button[data-project=\"other-1b2c3d\"]').click()"
@@ -1115,6 +1160,78 @@ class Page(unittest.TestCase):
             self.assertLessEqual(got["wide"], size[0], f"no sideways scroll {where}")
             self.assertIsNone(self.FORGE_WORDS.search(got["text"].replace("Forge look", "")), where)
             self.assertNotIn("/home/", got["text"], where)
+
+    @staticmethod
+    def group_cpu_s(pid):
+        """CPU seconds (user + system) of every live process in the browser's own process group (shot.Browser spawns it with
+        setpgroup=0): the renderer and the GPU process are where a page's animation is paid."""
+        ticks = 0
+        for d in os.listdir("/proc"):
+            if not d.isdigit():
+                continue
+            try:
+                with open(f"/proc/{d}/stat") as f:
+                    rest = f.read().rpartition(")")[2].split()  # after the command name: state ppid pgrp ... utime(11) stime(12)
+                if int(rest[2]) == pid:
+                    ticks += int(rest[11]) + int(rest[12])
+            except (OSError, ValueError, IndexError):
+                continue  # a process that exited between the listing and the read
+        return ticks / os.sysconf("SC_CLK_TCK")
+
+    # T-3827: the page tests' CPU before and after T-3715. "Before" is every page test with motion on and a loop that painted on
+    # every animation frame (this init script skews the frame clock 40 ms per frame so the 30 ms cap never holds it back);
+    # "after" is the Board's capped loop (the tests that check motion) and the still frame (every other test).
+    UNCAPPED = """(() => { const raf = window.requestAnimationFrame.bind(window); let skew = 0;
+      window.requestAnimationFrame = cb => raf(t => cb(t + (skew += 40))); })();"""
+
+    def board_cost(self, motion, init=None, secs=6.0):
+        """One Board page test at 1600x1000: {"load": CPU s from the call to the end, "window": CPU s over `secs` after the first
+        paint, "frames": frames the loop drew in that window, "secs": the window's real length}."""
+        from sampo import shot
+        st = {"pid": shot._SHARED[self.browser].pid if self.browser in shot._SHARED else None}
+
+        def frames(br):  # a tiny read: the probe walks the whole page, and its own cost would be the number
+            return int(br.call("Runtime.evaluate", br.sid, expression="+document.getElementById('board').dataset.frames || 0",
+                               returnByValue=True)["result"].get("value") or 0)
+
+        def done(g):
+            if not (g.get("board") or {}).get("painted"):
+                return False
+            br = shot._SHARED[self.browser]
+            st["pid"] = br.pid
+            c0, f0, t0 = self.group_cpu_s(br.pid), frames(br), time.monotonic()
+            br.wait("live-test.never", secs)  # the window: nothing polls the page while the loop runs
+            st.update(secs=time.monotonic() - t0, c1=self.group_cpu_s(br.pid), c0=c0, f0=f0, f1=frames(br))
+            return True
+
+        before = self.group_cpu_s(st["pid"]) if st["pid"] else 0.0
+        got, errs = self.watch((1600, 1000), False, done, theme=None, motion=motion, init=init, within=90)
+        self.assertEqual(errs, [])
+        self.assertIn("c1", st, "the board painted and the window ran")
+        return {"load": self.group_cpu_s(st["pid"]) - before, "window": st["c1"] - st["c0"], "frames": st["f1"] - st["f0"], "secs": st["secs"]}
+
+    @unittest.skipUnless(os.environ.get("FM_PAGE_CPU"), "a measurement, not a gate: FM_PAGE_CPU=1 prints the numbers (T-3827)")
+    def test_page_test_cpu_before_and_after_the_30_fps_loop_and_the_still_frame(self):  # T-3827
+        """Two rounds of the three modes, interleaved, the least of each kept: on a machine shared with other agents one run's
+        CPU swings 4x (the same still page: 1.1 to 4.7 core-s over 8 s), so a threshold would flake and the numbers are the output."""
+        self.board_cost(False)  # the first page of the browser pays its start: not counted against the first mode
+        modes = (("before (60 fps loop)", True, self.UNCAPPED), ("capped loop (30 fps)", True, None), ("still frame", False, None))
+        best = {}
+        for _ in range(2):
+            for name, motion, init in modes:
+                r = self.board_cost(motion, init=init)
+                keep = best.setdefault(name, r)
+                if r["window"] < keep["window"]:
+                    best[name] = r
+        line = "page-test CPU, Board at 1600x1000, least of two rounds: " + "; ".join(
+            f"{k}: {v['load']:.2f} core-s a test, {v['window']:.2f} core-s over {v['secs']:.1f} s, {v['frames'] / v['secs']:.1f} frames/s"
+            for k, v in best.items())
+        print("\n" + line, file=sys.stderr)  # the runner shows stderr of a failing run only
+        if os.environ["FM_PAGE_CPU"] != "1":  # FM_PAGE_CPU=FILE appends the line there
+            with open(os.environ["FM_PAGE_CPU"], "a") as f:
+                f.write(line + "\n")
+        self.assertLessEqual(best["capped loop (30 fps)"]["frames"] / best["capped loop (30 fps)"]["secs"], 36, f"the cap is ~30 fps: {line}")
+        self.assertLessEqual(best["still frame"]["frames"], 3, f"a still frame draws no loop: {line}")
 
     def test_the_board_opens_in_all_when_two_projects_are_busy_with_chips_that_filter(self):  # T-3730
         base = json.loads(json.dumps(snaps()[-1]))
