@@ -691,16 +691,104 @@ class WorkingSet(ForemanTestCase):
         self.assertEqual((m["source"], m["model"], m["input"], m["output"]), ("static", "", 0, 0))
         self.assertTrue(m["split"])
 
-    def test_an_invalid_note_is_dropped_not_repaired_not_replaced(self):
+    def test_an_invalid_note_is_not_repaired_and_falls_back_to_the_static_note(self):
+        # T-6469: the wrong note is never repaired and never asked for again; the lane gets the free static note instead
         self.local = {"ranges": [{"path": "pkg/ghost.py", "symbol": "beta"}], "tests": ["python3 tests/test_mod.py"]}
         text = self.brief()
-        self.assertNotIn("## Working set", text)
-        self.assertNotIn("ghost", text)
+        self.assertIn("## Working set", text)
+        self.assertNotIn("ghost", text.split("## Raw request")[0], "the model's wrong path never reaches the note")
         self.assertEqual(self.haiku_calls, [], "a model that answered wrongly is not asked again")
+        self.assertEqual(len(self.prompts), 1)
         m = self.meta()
-        self.assertEqual((m["source"], m["split"]), ("dropped", False))
+        self.assertEqual((m["source"], m["split"]), ("static", True))
         self.assertEqual((m["input"], m["output"]), (1200, 80), "the spent tokens are kept")
-        self.assertIn("pkg/ghost.py", " ".join(self.event()["dropped"]))
+        self.assertIn("pkg/ghost.py", " ".join(m["fell"]))
+
+    def test_fenced_reply_and_prose_reply_yield_a_note(self):
+        parse, good = self.workset._parse, json.dumps(self.GOOD)
+        for name, text in {"a bare object": good,
+                           "a json fence": f"```json\n{good}\n```",
+                           "a plain fence": f"```\n{good}\n```",
+                           "prose around it": f"Sure! Here is the working set:\n{good}\nHope that helps.",
+                           "prose and a fence": f"Here you go:\n```json\n{good}\n```\nDone."}.items():
+            with self.subTest(name):
+                self.assertEqual(parse(text), self.GOOD)
+        for name, text in {"no object": "Sure! pkg/mod.py is the file", "a list": f"[{good}]", "an empty reply": "",
+                           "not text": None, "an unclosed object": '{"ranges": [', "braces that are not json": "use {x} here"}.items():
+            with self.subTest(name):
+                self.assertIsNone(parse(text))
+        self.assertEqual(parse('{"note": 1} then ' + good), self.GOOD, "the object that is a note wins over an earlier one")
+        self.assertEqual(parse("{" * (self.workset.BRACES - 1) + good), self.GOOD, "a stray brace or two does no harm")
+        with mock.patch.object(json.JSONDecoder, "raw_decode", autospec=True, side_effect=ValueError("no")) as tried:
+            self.assertIsNone(parse("{" * 5000 + good))
+        self.assertEqual(tried.call_count, self.workset.BRACES + 1, "(the whole-reply decode, then BRACES tries) a run of braces costs a bounded number of tries")
+        self.assertIsNone(parse(" " * (self.workset.REPLY_MAX + 1) + good), "a reply past REPLY_MAX is not scanned")
+        self.local = f"```json\n{good}\n```"
+        text = self.brief()
+        self.assertIn("Read: pkg/mod.py:5-6 (beta)", text)
+        self.assertEqual((self.meta()["source"], self.meta()["model"]), ("local", "stub-local"), "the model's own note went in")
+
+    def test_dropped_note_falls_back_to_static_and_a_lane_static_cannot_help_is_dropped(self):
+        for name, reply in {"empty lists": {"ranges": [], "tests": []},
+                            "a wrong symbol": {"ranges": [{"path": "pkg/mod.py", "symbol": "nope"}], "tests": []},
+                            "a test that runs a second command": {"ranges": [], "tests": ["python3 tests/test_mod.py; id"]},
+                            "not json": "Sure! Here is the working set: pkg/mod.py"}.items():
+            with self.subTest(name):
+                self.local, self.haiku_calls = reply, []
+                text = self.brief()
+                note = text[text.index("## Working set"):text.index("## Raw request")]
+                self.assertIn("Read: pkg/mod.py:5-6 (beta)", note)
+                self.assertIn("the symbols the criteria name, found by grep", note)
+                self.assertEqual(self.haiku_calls, [], "no second model")
+                m = self.meta()
+                self.assertEqual((m["source"], m["model"], m["split"], m["local"]), ("static", "stub-local", True, True))
+                self.assertEqual((m["input"], m["output"]), (1200, 80), "the model's spent tokens are kept")
+                self.assertTrue(m["fell"] and "local" in m["fell"][-1], m["fell"])
+        self.local = {"ranges": [], "tests": []}
+        with mock.patch.object(self.workset, "static", return_value=None):
+            text = self.brief()
+        self.assertNotIn("## Working set", text)
+        m = self.meta()
+        self.assertEqual((m["source"], m["split"], m["input"], m["output"]), ("dropped", False, 1200, 80))
+        self.assertIn("names nothing", " ".join(m["dropped"]))
+
+    def test_the_cost_line_of_a_static_note_after_a_model_names_the_model_spend(self):
+        ws = self.workset
+        spent = {"source": "static", "model": "haiku", "local": False, "input": 900, "output": 60, "files": [], "reads": 0}
+        free = {**spent, "model": "", "input": 0, "output": 0}
+        self.assertIn("900", ws.line(ws.row(spent) | {"explore_share": None}))
+        self.assertIn("no model", ws.line(ws.row(free) | {"explore_share": None}))
+
+    def test_prompt_lists_all_defs_of_each_scope_file_methods_included(self):
+        self.brief()
+        listing = self.prompts[0]
+        for name in ("alpha", "beta", "Gamma", "Gamma.run"):
+            self.assertRegex(listing, rf"\b{re.escape(name)} \d+-\d+", name)
+        self.assertIn("Gamma.run 10-11", listing)
+        ws = self.workset
+        defs = [(f"fn{i:04d}", 3 * i + 1, 3 * i + 3, True) for i in range(1500)] + [("tail_method", 9000, 9001, False)]
+        files = [("pkg/big.py", [], defs), ("pkg/small.py", [], [("only_def", 1, 2, True)])]
+        got = ws._prompt(c.find_brief(self.p, self.tid), files, {"pkg/big.py", "pkg/small.py"})
+        self.assertLessEqual(len(got), ws.PROMPT_MAX)
+        self.assertIn("only_def 1-2", got, "a big file's listing never starves the next file's")
+        self.assertIn("fn0000 1-3", got)
+        self.assertTrue(got.rstrip().endswith("commands that run the tests for them."), "the closing ask is never cut off")
+
+    def test_dropped_replay_over_replies_shaped_like_the_dropped_lanes_yields_a_note_on_most(self):
+        good = json.dumps(self.GOOD)
+        replies = {"empty lists": {"ranges": [], "tests": []}, "empty lists again": {"ranges": [], "tests": []},
+                   "empty lists, third": json.dumps({"ranges": [], "tests": []}),
+                   "fenced json": f"```json\n{good}\n```", "fenced json, no tag": f"```\n{good}\n```",
+                   "prose around json": f"Here is the note:\n{good}\nLet me know.",
+                   "a wrong path": {"ranges": [{"path": "src/ghost.py", "symbol": "beta"}], "tests": []},
+                   "plain prose": "I would start with pkg/mod.py and run its tests."}
+        got = {}
+        for name, reply in replies.items():
+            self.local, self.haiku_calls = reply, []
+            got[name] = "## Working set" in self.brief()
+            self.assertEqual(self.haiku_calls, [], name)
+        self.assertGreaterEqual(sum(got.values()), len(replies) * 3 // 4, got)
+        self.assertTrue(got["fenced json"] and got["empty lists"] and got["a wrong path"], got)
 
     def test_validate_checks_every_path_symbol_and_test_mechanically(self):
         ws, base = self.workset, self.base()
@@ -737,10 +825,12 @@ class WorkingSet(ForemanTestCase):
                                                    "tests": []})
         self.assertEqual(got["ranges"], [("pkg/mod.py", 5, 6, "beta")], "a range the model wrote is never trusted")
 
-    def test_a_reply_that_is_not_json_is_dropped(self):
+    def test_a_reply_that_is_not_json_falls_back_to_static(self):
         self.local = "Sure! Here is the working set: pkg/mod.py"
-        self.assertNotIn("## Working set", self.brief())
-        self.assertEqual(self.meta()["source"], "dropped")
+        self.assertIn("## Working set", self.brief())
+        m = self.meta()
+        self.assertEqual(m["source"], "static")
+        self.assertIn("not a JSON object", " ".join(m["fell"]))
 
     def test_the_note_stays_within_its_token_budget(self):
         self.assertLessEqual(self.workset.NOTE_MAX, 12000, "3k tokens is about 12k bytes")

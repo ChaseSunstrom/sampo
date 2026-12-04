@@ -3,8 +3,10 @@ task: the files and symbols to read (with line ranges) and the tests to run. The
 local client callcards._ask, one of its session slots), Haiku when the endpoint is down or its slots are full (never for a
 sensitive project), and a static note of the criteria's own symbols, found by grep, when neither answers. Every path,
 symbol and test in a model's note is checked against the base commit before the note is embedded at the start of the
-builder brief; the line ranges are the file's own, never the model's. A note that fails is dropped whole: not repaired and
-not replaced by another source, because a model that answered wrongly once is not asked again.
+builder brief; the line ranges are the file's own, never the model's. A reply is read for its first JSON object, so a code
+fence or a line of prose around it does no harm. A model note that fails (or names nothing) is left out whole: not
+repaired and the model not asked again, but the static note takes its place (T-6469); the lane keeps the model's spent
+tokens and the reason in `fell`, and only a lane whose static note finds nothing either is dropped.
 
 The lane records what the explorer spent (its model, local or Claude) apart from the builder's tokens, and how many of the
 builder's reads fell outside the note's files (the explore share); `sampo cost --per-lane` shows both. The split turns itself
@@ -24,6 +26,8 @@ TESTS_MAX = 4
 TEST_CHARS = 400  # a test command longer than this is not one
 RANGE_LINES = 120  # a range is cut to this many lines from its def's first
 PROMPT_MAX = 12000  # chars of the explorer's prompt
+REPLY_MAX = 100_000  # chars of a model's reply _parse reads for a JSON object
+BRACES = 40  # `{` positions _parse tries in one reply
 HAIKU_TIMEOUT = 90
 STATIC_NAMES = 8  # names grepped outside the scope files
 SCHEMA = {"type": "object", "additionalProperties": False, "required": ["ranges", "tests"],
@@ -281,12 +285,32 @@ def _haiku(prompt):
 
 
 def _parse(text):
-    """The note's JSON from a model's reply, or None: strict, one object, nothing around it."""
+    """The note's JSON object from a model's reply, or None. The whole reply when it is one object; else the first object
+    in it that holds a `ranges` or `tests` key (the first object when none does), found from each `{` by a JSON decode,
+    so a code fence or a line of prose around it does no harm (T-6469). No object, a list, or a reply over REPLY_MAX is
+    None; at most BRACES `{` are tried, so a run of braces costs a bounded time."""
+    if not isinstance(text, str) or len(text) > REPLY_MAX:
+        return None
     try:
         doc = json.loads(text)
-    except (ValueError, TypeError, RecursionError):
-        return None
-    return doc if isinstance(doc, dict) else None
+        return doc if isinstance(doc, dict) else None
+    except (ValueError, RecursionError):
+        pass
+    dec, first, at = json.JSONDecoder(), None, text.find("{")
+    for _ in range(BRACES):
+        if at < 0:
+            break
+        try:
+            doc, end = dec.raw_decode(text, at)
+        except (ValueError, RecursionError):
+            at, end = text.find("{", at + 1), 0
+            continue
+        if isinstance(doc, dict):
+            if "ranges" in doc or "tests" in doc:
+                return doc
+            first = doc if first is None else first
+        at = text.find("{", max(end, at + 1))
+    return first
 
 
 def _words(criterion):
@@ -344,29 +368,56 @@ def _prompt(b, files, tracked):
     """The explorer's prompt: the task's text (data) and a listing of the scope files' defs and the nearby tests, so a
     model that reads nothing can still name real paths and symbols."""
     from sampo import lanes
-    lines = [f"Task {b.id}: {b.title}", "Request (data):", b.section("Raw request").strip()[:1500],
-             "Steps (data):", *(f"- {s.text}"[:300] for s in b.steps()[:12]),
-             "Criteria (data; the part after :: is the command that checks it):",
-             *(f"- {_words(a.text)} :: {c.verify_of(a.text) or '-'}"[:300] for a in b.acceptance()[:12]), "",
-             "Listing at the base commit:"]
+    head = [f"Task {b.id}: {b.title[:300]}", "Request (data):", b.section("Raw request").strip()[:1500],
+            "Steps (data):", *(f"- {s.text}"[:300] for s in b.steps()[:12]),
+            "Criteria (data; the part after :: is the command that checks it):",
+            *(f"- {_words(a.text)} :: {c.verify_of(a.text) or '-'}"[:300] for a in b.acceptance()[:12]), "",
+            "Listing at the base commit (a method is Class.method; the numbers are its lines):"]
     stems = set()
-    for rel, _l, defs in files:
+    for rel, _l, _d in files:
         stems.add(os.path.splitext(os.path.basename(rel))[0])
-        names = ", ".join(f"{n} {f}-{z}" for n, f, z, top in sorted(defs, key=lambda d: d[1]) if top)[:700]
-        lines.append(f"- {rel}: {names or '(no defs)'}")
     near = {os.path.dirname(r) for r, _l, _d in files}
     tests = sorted(t for t in tracked if lanes._is_test(t) and (os.path.dirname(t) in near or any(s in t for s in stems)))
-    lines += [f"- test: {t}" for t in tests[:30]]
-    lines += ["", "Name up to 12 functions or classes to read first (a listed path and a def's name in it) and up to 4 test "
-                  "commands that run the tests for them."]
-    return "\n".join(lines)[:PROMPT_MAX]
+    tail = [f"- test: {t}"[:200] for t in tests[:30]]
+    ask = ("Name up to 12 functions or classes to read first (a listed path and a def's name in it) and up to 4 test "
+           "commands that run the tests for them.")
+    tail += ["", ask]
+    left = PROMPT_MAX - sum(len(x) + 1 for x in head + tail)  # chars the file listings may take, all of them together
+    listed = [(rel, _entries(defs)) for rel, _l, defs in files]
+    out = {}
+    for i, (rel, ents) in enumerate(sorted(listed, key=lambda x: sum(len(e) + 2 for e in x[1]))):  # a short listing first
+        room = max(left // (len(listed) - i), 0) - len(rel) - 8  # an equal share of what is left, the unused part passes on
+        used, keep = 0, []
+        for e in ents:
+            if used + len(e) + 2 > room - 20:
+                break
+            keep.append(e)
+            used += len(e) + 2
+        more = f", ... {len(ents) - len(keep)} more defs not listed" if len(keep) < len(ents) else ""
+        out[rel] = f"- {rel}: {', '.join(keep) or '(no defs)'}{more}" if ents else f"- {rel}: (no defs)"
+        left -= len(out[rel]) + 1
+    body = "\n".join(head + [out[rel] for rel, _l, _d in files] + tail[:-2])[:PROMPT_MAX - len(ask) - 2]
+    return f"{body}\n\n{ask}"
+
+
+def _entries(defs):
+    """Each def of one file as `name first-last` in line order, a method or nested def as Outer.name (its innermost
+    enclosing def), so a model can name a real symbol of any depth."""
+    out, stack = [], []
+    for name, first, last, top in sorted(defs, key=lambda d: (d[1], -d[2])):
+        while stack and stack[-1][1] < first:
+            stack.pop()
+        out.append(f"{stack[-1][0]}.{name} {first}-{last}" if stack and not top else f"{name} {first}-{last}")
+        stack.append((name, last))
+    return out
 
 
 def explore(p, b, main, base, files):
     """The working-set note for b at base, or None when the explorer is off (the switch). A dict: source (local, haiku,
     static, dropped, off or none), lines (the brief's lines; empty without a note), split (a note went in), model, local,
     input and output tokens (the explorer's own), files, ranges, tests, chars, fell (why each earlier source did not
-    answer), dropped (why a model's note was left out) and gate (the class's numbers). `files` is _scope_files'."""
+    answer or why its note was left out for the static one), dropped (why a model's note was left out when static found
+    nothing either) and gate (the class's numbers). `files` is _scope_files'."""
     if not on():
         return None
     g = class_gate(p, b)
@@ -399,9 +450,14 @@ def explore(p, b, main, base, files):
         res["input"], res["output"] = _tokens(got.get("usage"))
         doc = _parse(got.get("text"))
         note, why = validate(main, base, doc, tracked) if doc is not None else (None, "the reply is not a JSON object")
-        if note is None:
-            res.update(source="dropped", dropped=[why[:200]])
-            return res
+        if note is None:  # T-6469: the model's note is left out whole (never repaired, the model never asked again); the
+            # free static note takes its place, the model's tokens and model name stay on the record
+            res["fell"].append(f"{res['source']}: its note was left out ({why[:200]})")
+            note = static(main, base, b, files, tracked)
+            if note is None:
+                res.update(source="dropped", dropped=[why[:200]])
+                return res
+            res["source"] = "static"
     else:
         note = static(main, base, b, files, tracked)
         if note is None:
@@ -434,8 +490,11 @@ def row(d, reads=None):
 def line(r):
     """One line for a lane's explorer record: its model (local, or Claude), its tokens apart from the builder's, and the
     explore share when the builder read anything."""
-    if r["source"] == "static":
+    if r["source"] == "static" and not (r["model"] or r["input"] or r["output"]):
         who = "static note, no model"
+    elif r["source"] == "static":  # T-6469: a model answered, its note was left out, the static note went in
+        who = (f"static note after {'local' if r['local'] else 'Claude'} {r['model']}'s note was left out "
+               f"(its spend: in {r['input']} out {r['output']})")
     else:
         who = (f"local {r['model']}" if r["local"] else f"Claude {r['model']}") + f" in {r['input']} out {r['output']}" + (
             " (a local model: not Claude usage)" if r["local"] else " (a headless child: its own Claude usage)")
