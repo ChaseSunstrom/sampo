@@ -299,6 +299,80 @@ def _why_red(r, blame="", tail=None):
     return s + "".join("\n    " + ln for ln in (r.get("tail") if tail is None else tail) or ())
 
 
+RED_FILES_CAP = 40   # T-10636: changed files a red event names
+RED_SITES_CAP = 6    # T-10636: failing tests' file:line a red event names
+_SITE_BYTES = 2_000_000  # a test file read for its lines is at most this big
+
+
+def _red_site(root, files, name):
+    """T-10636: where red test `name` (mod.Class.test, mod.Class or mod) is: 'path:line' of its test, else of its class,
+    else the bare path of its module's file, or '' when no file is found. The file is one of the lane's changed files whose
+    stem is the module, else plugin/tests/mod.py or tests/mod.py, read under `root` only (a link out of it is no file)."""
+    parts = name.split(".")
+    mod = _mod(name)
+    if not re.fullmatch(r"\w+", mod) or mod not in parts:
+        return ""
+    rest = parts[parts.index(mod) + 1:]
+    base = os.path.realpath(root)
+    for rel in [f for f in sorted(files or ()) if f.endswith(".py") and _stem(f) == mod] \
+            + [f"plugin/tests/{mod}.py", f"tests/{mod}.py"]:
+        path = os.path.realpath(os.path.join(root, rel))
+        if not path.startswith(base + os.sep) or not os.path.isfile(path) or os.path.getsize(path) > _SITE_BYTES:
+            continue
+        line = 0
+        try:
+            with open(path, encoding="utf-8") as f:
+                tree = ast.parse(f.read())
+            cls = next((n for n in tree.body if isinstance(n, ast.ClassDef) and rest and n.name == rest[0]), None)
+            if cls:
+                fn = next((n for n in cls.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
+                           and len(rest) > 1 and n.name == rest[1]), None)
+                line = (fn or cls).lineno
+        except (OSError, SyntaxError, ValueError):
+            pass
+        return c.fit(c.plain(rel), 200) + (f":{line}" if line else "")
+    return ""
+
+
+def _red_fields(root, files, names):
+    """T-10636: the extra keys of a red event, all additive: `files` (the lane's changed files, sorted, at most
+    RED_FILES_CAP; `files_more` counts the rest), `sites` (the failing tests' file:line, at most RED_SITES_CAP), `rules` ({red
+    name: the gap class id escapegap indexes it under}) and `rule` (the first of them) when any is indexed. {} when it
+    cannot be told: a red event never fails for these keys."""
+    try:
+        from sampo import escapegap
+        every = sorted({f for f in files or () if isinstance(f, str) and f})
+        out = {"files": [c.fit(c.plain(f), 200) for f in every[:RED_FILES_CAP]]}
+        if len(every) > RED_FILES_CAP:
+            out["files_more"] = len(every) - RED_FILES_CAP
+        names = [n for n in dict.fromkeys(names or ()) if isinstance(n, str) and n]
+        out["sites"] = [s for s in (_red_site(root, every, n) for n in names[:RED_SITES_CAP]) if s]
+        table = escapegap._table()
+        out["rules"] = {c.fit(c.plain(n), 200): r for n in names[:RED_SITES_CAP] if (r := escapegap.rule_of(n, table))}
+        if out["rules"]:
+            out["rule"] = next(iter(out["rules"].values()))
+        return out
+    except Exception:  # noqa: BLE001
+        return {}
+
+
+def _log_left_out(p, i, why, cmd, failing, blamed, root, files):
+    """T-10636: lane `i` left out of a merge train for `why`: its log line and the lane_train_red event (the old keys cmd,
+    failing and blamed, and _red_fields' after them)."""
+    from sampo import cli
+    cli.mutate(p, i, lambda x, w=why: x.append_log("left out of a merge train: " + w), "lane_train_red",
+               {"cmd": cmd, "failing": failing, "blamed": blamed, **_red_fields(root, files, failing)})
+
+
+def _log_shape_cull(p, parked, kept, classes, trees, root):
+    """T-10636: the lane_train_shape_cull event that closes a shape search: `parked` {lane: its changed files}, the lanes
+    `kept` and the red classes (the old keys, and _red_fields' over every parked lane's files and the classes' names)."""
+    names = [n for k in classes for n in re.split(r"[,\s]+", k) if n]
+    c.log_event(p, "lane_train_shape_cull",
+                data={"parked": sorted(parked), "kept": list(kept), "classes": ", ".join(classes), "trees": trees,
+                      **_red_fields(root, {f for fs in parked.values() for f in fs}, names)})
+
+
 def _red(out):
     """Every test name a red run fails, or [] when it can't be sure it has them all (then nothing narrows to them and
     the gate reruns whole). unittest's FAIL/ERROR lines give the class (mod.Class.test), the module or class a fixture
@@ -2328,7 +2402,8 @@ def _trunk_red_capture(p, base, classes):
                                        "what turned them red.", key, list(classes))
         if new:
             cli.mutate(p, b.id, lambda x: x.meta.update(priority="urgent"), "trunk_red_shape",
-                       {"classes": classes[:20], "left_out": max(0, len(classes) - 20)})
+                       {"classes": classes[:20], "left_out": max(0, len(classes) - 20),
+                        **_red_fields(p.root, (), classes[:20])})  # T-10636: no lane's files (trunk's own red); the site, the rule
     except Exception as e:  # noqa: BLE001
         c.log_event(p, "live_shape_capture_failed", data={"error": c.fit(str(e), 200)})
 
@@ -3187,6 +3262,11 @@ def _run(p, main, ids, defer_verify=False, judged=None, stack=None):
         """T-5982: the lanes still in whose diff could not be listed: no red of the tree can be proven theirs or not."""
         return _unlisted([b.id for b, _ in merged], owned_of)
 
+    def site_root():
+        """T-10636: where a red event looks up a failing test's line: the train's tree (it holds the lanes' new tests) while
+        it stands, else the main checkout."""
+        return wt if wt and os.path.isdir(wt) else main
+
     def lane_diff(i):
         r = _git(main, "diff", "--name-only", "--no-renames", "-z", f"{base}...{tips[i]}")
         return None if r.returncode else [f for f in r.stdout.split("\0") if f]
@@ -3622,11 +3702,10 @@ def _run(p, main, ids, defer_verify=False, judged=None, stack=None):
             first = full
         for i in (i for i in ids_m if i in parked):
             left.append((i, parked[i][0]))
-            cli.mutate(p, i, lambda x, w=parked[i][0]: x.append_log("left out of a merge train: " + w), "lane_train_red",
-                       {"cmd": "repo-shape", "failing": [n for n in re.split(r"[,\s]+", parked[i][1]) if n],
-                        "blamed": "shape bisection"})
-        c.log_event(p, "lane_train_shape_cull", data={"parked": sorted(parked), "kept": [i for i in ids_m if i not in parked],
-                                                       "classes": ", ".join(classes), "trees": trees})
+            _log_left_out(p, i, parked[i][0], "repo-shape", [n for n in re.split(r"[,\s]+", parked[i][1]) if n],
+                          "shape bisection", site_root(), diff(i))  # T-10636: + the lane's files, the site, the rule
+        _log_shape_cull(p, {i: diff(i) for i in ids_m if i in parked}, [i for i in ids_m if i not in parked], classes, trees,
+                        site_root())
         return pool
 
     try:
@@ -3831,9 +3910,8 @@ def _run(p, main, ids, defer_verify=False, judged=None, stack=None):
                 left.append((i, why))
                 # T-4289: what it was left out for (put back if the base is red on it); T-4986: named and bisected, both
                 dropped[i] = _left_for(k, mine.get(i) or names) | (set(mine[i]) if k and mine.get(i) else set())
-                cli.mutate(p, i, lambda x, w=why: x.append_log("left out of a merge train: " + w), "lane_train_red",
-                           {"cmd": red["cmd"], "failing": (own if own is not shown else red).get("failing") or [],
-                            "blamed": rule})
+                _log_left_out(p, i, why, red["cmd"], (own if own is not shown else red).get("failing") or [], rule,
+                              site_root(), diff(i))  # T-10636: + the lane's files, the site, the rule
                 if suite:  # T-5365: its reach is not rerun in a confirm (the post-merge verify runs the full suite on the merge)
                     unrun |= {_stem(t) for t in reach(i)}  # before the rebuild: its links need its files
                     if i in unreached:

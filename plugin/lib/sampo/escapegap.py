@@ -56,6 +56,13 @@ def gap_classes():
     return _table()["classes"]
 
 
+def rule_of(red, table=None):
+    """T-10636: the id of the gap class whose name pattern matches the red class `red` (the class is indexed), else ''. The
+    name patterns only: no brief or command is read, so a train can stamp it on a red event as the event is written."""
+    t = table or _table()
+    return next((gap for gap, d in t["classes"].items() if any(x.search(red) for x in d["patterns"])), "")
+
+
 def week(t):
     """The ISO week of an aware datetime as 2026-W49."""
     y, w, _ = t.isocalendar()
