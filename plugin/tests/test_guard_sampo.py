@@ -1531,5 +1531,53 @@ class StateEnvAsk(ForemanTestCase):
                 self.assertNotIn('"ask"', p.stdout, cmd)
 
 
+class StateEnvCd(ForemanTestCase):
+    """T-8155: a relative script run after a static cd is read from the folder the cd names, so a Sampo state it sets
+    is named. A dynamic cd, pushd or popd before it asks (its folder is not known). Absolute and clean scripts read as
+    before."""
+
+    def setUp(self):
+        import shutil
+        import tempfile
+        super().setUp()
+        self.root = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.root, ignore_errors=True)
+        self.scripts = os.path.join(self.root, "scripts")
+        os.makedirs(self.scripts)
+        with open(os.path.join(self.scripts, "s.sh"), "w", encoding="utf-8") as f:
+            f.write("FOREMAN_STATE=/tmp/x sampo status\n")
+        with open(os.path.join(self.scripts, "clean.sh"), "w", encoding="utf-8") as f:
+            f.write("echo hi\n")
+
+    def names(self, cmd):
+        return g.state_env_run(cmd, self.root)
+
+    def test_a_relative_script_after_a_static_relative_cd_is_read_from_that_folder(self):
+        for cmd in ("cd scripts && bash s.sh", "cd ./scripts && ./s.sh", "cd scripts; source s.sh", "cd scripts; . s.sh",
+                    "cd scripts && sh s.sh"):
+            with self.subTest(cmd=cmd):
+                self.assertEqual(self.names(cmd), ["FOREMAN_STATE"])
+
+    def test_a_relative_script_after_a_static_absolute_cd_is_read_from_that_folder(self):
+        self.assertEqual(self.names(f"cd {self.scripts} && bash s.sh"), ["FOREMAN_STATE"])
+
+    def test_a_dynamic_cd_or_pushd_or_popd_before_a_relative_script_asks(self):
+        for cmd in ("cd $SCRIPTS_X && bash s.sh", "cd - && bash s.sh", "pushd scripts >/dev/null && bash s.sh",
+                    "cd scripts && popd && bash s.sh", "cd scripts && cd a && cd b && cd c && cd d && cd e && bash s.sh"):
+            with self.subTest(cmd=cmd):
+                self.assertTrue(self.names(cmd))
+
+    def test_a_relative_cd_under_cdpath_asks_because_it_may_land_elsewhere(self):
+        self.assertTrue(self.names(f"export CDPATH={self.root}; cd scripts && bash s.sh"))
+
+    def test_clean_scripts_after_a_static_cd_pass(self):
+        self.assertEqual(self.names("cd scripts && bash clean.sh"), [])
+        self.assertEqual(self.names(f"cd {self.scripts} && bash clean.sh"), [])
+
+    def test_an_absolute_script_path_after_a_static_cd_reads_as_before(self):
+        self.assertEqual(self.names(f"cd scripts && bash {self.scripts}/s.sh"), ["FOREMAN_STATE"])
+        self.assertEqual(self.names(f"cd scripts && bash {self.scripts}/clean.sh"), [])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -8727,6 +8727,9 @@ _SAMPO_LIST = tuple(_SAMPO_NAMES.split("|"))
 _GEN_NAMES = r"HOME|TMPDIR|TMP|TEMP|XDG_\w+"
 _STATE_UNQUOTE = lazy(r"\\\n|[\"'\\]")  # the shell joins FOREMAN_"STATE" and FOREMAN_\STATE into one word
 _STATE_COMPUTED = "a name built at run time"  # the name of a set whose name nobody can read before the shell runs it
+# T-8155: a relative script after a dynamic cd, pushd or popd: the folder it is read from is not known, so it asks
+_STATE_UNKNOWN = "a script by a relative path after a dynamic cd, pushd or popd (its folder is not known)"
+_STATE_CWDS_MAX = 16  # T-8155: the folders a run of static relative cds may leave the shell in; more than this is unknown
 _STATE_FLAT = lazy(rf"(?<!\w)(?:{_SAMPO_NAMES})\+?=|\$ENV\{{\s*['\"]?(?:{_SAMPO_NAMES})\b|"
                    rf"environ\W{{0,3}}(?:{_SAMPO_NAMES})\b|"
                    rf"\b(?:export|setenv|putenv|declare|typeset|readonly|local)\s+(?:-\w+\s+)*['\"]?(?:{_SAMPO_NAMES})\b|"
@@ -8907,8 +8910,29 @@ def _state_read(path, facts, depth, shell=True, exec_path=False):
     walked as shell reads its dict literals as computed names). A file past _STATE_SCRIPT_MAX is read up to that size
     (its tail is never read; a file is never asked for its size alone). A binary is no script. A path not on disk is the command's own text (the command may write the file: printf >
     s.sh; ./s.sh). An unreadable file passes: a residual. exec_path (T-9057): the command runs the file by its own path, so
-    the kernel reads its shebang; a Python one's top-level "==" lines are code, not a command that starts with "="."""
-    p = path if os.path.isabs(path) else os.path.join(facts["cwd"], path)
+    the kernel reads its shebang; a Python one's top-level "==" lines are code, not a command that starts with "=".
+    T-8155: a relative path is read from each folder the shell may be in (_state_bases); after a dynamic cd it asks."""
+    ps = _state_bases(path, facts)
+    if ps is None:
+        facts["a"].add(_STATE_UNKNOWN)
+        return
+    for p in ps:
+        _state_read_at(p, facts, depth, shell, exec_path)
+
+
+def _state_bases(path, facts):
+    """T-8155: the absolute files a script path may name: the path itself when absolute; a relative one joined to each
+    folder the shell may be in (facts cwds: the hook's cwd and each static cd's folder). None after a dynamic cd, pushd
+    or popd, where the folder is not known."""
+    if os.path.isabs(path):
+        return [path]
+    if facts.get("unknown"):
+        return None
+    return list(dict.fromkeys(os.path.join(c, path) for c in (facts.get("cwds") or [facts["cwd"]])))
+
+
+def _state_read_at(p, facts, depth, shell, exec_path):
+    """_state_read for one absolute file p."""
     try:
         if not os.path.exists(p):
             _state_flat(facts["raw"], facts)
@@ -9011,8 +9035,18 @@ def _state_walk(cmd, facts, depth):
             # find the runner, each text plain) rather than refused as unreadable
             facts["cwds"].append(os.path.normpath(args[0]))
             prev_cd = True
+        elif name == "cd" and not dropped and len(args) == 1 and _static_dir(args[0]) and "cwds" in facts:
+            # T-8155: cd DIR (a static relative folder): the shell may be in DIR under any folder named so far, so a relative
+            # script after it is read from each. CDPATH sends a relative cd elsewhere, so it asks. The runner's path stays
+            # unread past a relative cd (moved), as before
+            if os.environ.get("CDPATH") or "CDPATH" in facts["raw"]:
+                facts["unknown"] = True
+            else:
+                facts["cwds"] = _cwds_under(facts, args[0])
+            facts["moved"] = True
         elif name in ("cd", "pushd", "popd") or any(_moves_dir(w) for w in dropped):
             facts["moved"] = True  # a relative path after this is no longer read from the cwd the hook was given
+            facts["unknown"] = True  # T-8155: where the shell is now is not known: a relative script after this asks
         # T-5379 adversary review: a python setting (PYTHONPATH loads a module before the runner's own imports) set in the
         # command or inherited makes the runner load code that is not Sampo's, so the exemption needs none (T-1204's rule)
         # T-5379 security review: any PYTHON* setting that can change a load counts, inherited or in the command (a fixed list
@@ -9216,6 +9250,23 @@ _STATIC_BAD = frozenset("$`*?[]{}~")
 def _static_abs(w):
     """T-8041: an absolute folder spelled with no expansion, glob or brace (cd's one argument, already unquoted)."""
     return w.startswith("/") and not (set(w) & _STATIC_BAD)
+
+
+def _static_dir(w):
+    """T-8155: a relative folder spelled with no expansion, glob or brace (cd's one argument): not "" (cd's home) nor
+    "-" (cd's last folder)."""
+    return w not in ("", "-") and not (set(w) & _STATIC_BAD)
+
+
+def _cwds_under(facts, arg):
+    """T-8155: the folders the shell may be in after a static relative cd: each folder named so far, and each of them
+    under arg. Past _STATE_CWDS_MAX folders the folder is no longer named: it is unknown, so a script after it asks."""
+    cwds = facts["cwds"]
+    folders = list(dict.fromkeys(cwds + [os.path.normpath(os.path.join(c, arg)) for c in cwds]))
+    if len(folders) > _STATE_CWDS_MAX:
+        facts["unknown"] = True
+        return cwds
+    return folders
 
 
 # T-8041: the words that may stand beside the test runner in one command without changing what it runs (they read,
@@ -9494,10 +9545,14 @@ def _state_words(args, facts, depth):
             continue
         if w.startswith("-") and not ended:
             continue
-        p = w if os.path.isabs(w) else os.path.join(facts["cwd"], w)
+        ps = _state_bases(w, facts)
+        if ps is None:  # T-8155: after a dynamic cd the word may name a script in a folder not known (pypy3 s): asks
+            facts["a"].add(_STATE_UNKNOWN)
+            continue
         try:
-            if os.path.isfile(p):
-                _state_read(p, facts, depth, shell=False)
+            for p in ps:
+                if os.path.isfile(p):
+                    _state_read(p, facts, depth, shell=False)
         except (OSError, ValueError):
             pass
     _state_flat(facts["raw"], facts)
