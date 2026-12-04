@@ -381,6 +381,8 @@ ALLOWED = {  # name: why it reads a diff itself, and why that is no close-time r
     "cmd_audit": "the audit brief's diff is the whole range the reviewer reads, by design (a separate reader, not a gate)",
     "_symbol_names": "T-6160: the names a diff changed in the view's .py files, between the view's base and the tree affected hands it",
     "affected": "T-6160: hands the view's base and files to _symbol_names (the one place a diff's symbols are read); reads no base of its own",
+    "task_show": "T-7937: `task show --diff` prints `git diff --stat` of the working tree against HEAD (what is uncommitted "
+                 "now, no task base): a display of the tree, never a close-time reading of the task's change",
     "_others_merged_in": "T-6313: the names only (git diff --name-only parent tip) of the files other tasks' lane_landed merges "
                          "brought in since the focus, left out of a main-thread audit's diff; the task's own ledger, commits "
                          "and uncommitted files are kept in",

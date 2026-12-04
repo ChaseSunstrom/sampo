@@ -993,13 +993,15 @@ class MergedTrunkLaneGates(TrainCase):
             cli._self_docs_gaps(lp, b, tree=lp.root)
         check.assert_called_once_with(lp.root, os.path.join(lp.root, "plugin"))
 
-    def test_a_dirty_main_master_naming_a_fake_command_does_not_refuse_a_clean_lane_close(self):
+    def test_self_docs_gate_ignores_a_dirty_main_master_naming_a_fake_command(self):
         self.write_master()  # committed, clean on the lane's base
         tid = self.lane(1, "plugin/lib/sampo/cli.py")
         with open(os.path.join(self.repo, "MASTER.md"), "w") as f:  # the main checkout's uncommitted doc line
             f.write("# Master\n`fm fakecmd` does a thing\n")
         lp, b = self.merged_lane(tid, "trunk.txt", "x\n")
 
+        # stands in for the verdict only: the minimal fixture can't pass the real check (no README, install.sh or map),
+        # so this test pins which tree is judged; the real judgement is test_doctor's self-docs tests
         def fake_check(home=None, plugin=None):  # reads the MASTER.md of whichever tree it is asked about
             with open(os.path.join(home or self.repo, "MASTER.md")) as f:
                 text = f.read()
@@ -1017,6 +1019,9 @@ class MergedTrunkLaneGates(TrainCase):
         with mock.patch.object(cli, "_self_docs_gaps", return_value=[]) as gate:
             train._close_refusals(p, c.find_brief(p, tid), lp.root)
         self.assertEqual(gate.call_args.kwargs.get("tree"), lp.root, "accept reads the lane's docs, not the main checkout's")
+
+    def test_self_docs_escapes_control_characters_in_names_it_echoes(self):
+        self.assertEqual(doctor._printable("plugin/skills/evil\x1b]0;x\x07.md"), "plugin/skills/evil\\x1b]0;x\\x07.md")
 
     def test_the_file_map_gate_ignores_a_plugin_entry_only_trunk_added(self):
         self.write_master()

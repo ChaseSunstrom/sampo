@@ -2136,7 +2136,7 @@ def _task_finish_body(p, args):
     ptier, ptier_why = _task_tier(p, b, touches, diff)  # T-5715: the audits and fields this change's tier asks
     gaps = early + [f"{named('step', n)}: its last run failed; record a passing run (sampo task evidence {b.id} --step {n} --run CMD, or finish with --run CMD)"
             for n in red] + ([f"give --run \"<cmd>\" (or record evidence): {', '.join(missing)} has no verify command or "
-                              f"evidence of its own"] if missing else []) + _finish_gaps(b, args, lenses + spoken, p, ptier, risky) + _self_docs_gaps(p, b) \
+                              f"evidence of its own"] if missing else []) + _finish_gaps(b, args, lenses + spoken, p, ptier, risky) + _self_docs_gaps(p, b, tree=p.root) \
         + _file_map_gaps(p, b) + _tests_only_gaps(p, b) + [g for g in [b.proof_gap(then=[cmd for _, _, cmd in todo] + [args.run])] if g] \
         + _proved_gaps(p, b, then=[cmd for _, _, cmd in todo] + [args.run]) \
         + _scope_gaps(p, b, touches) \

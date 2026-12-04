@@ -2228,6 +2228,11 @@ def check_invisible_text(paths):
                    + (f" and {len(hits) - 8} more" if len(hits) > 8 else "")) if hits else "instruction files clean")
 
 
+def _printable(text):
+    """T-10070: a lane can name a file with control characters, and a refusal echoes names: escape them."""
+    return re.sub(r"[\x00-\x1f\x7f-\x9f]", lambda m: f"\\x{ord(m.group()):02x}", text)
+
+
 def check_self_docs(home=None, plugin=PLUGIN):
     from sampo.cli import RENAMES as _RENAMES
     """Sampo's own docs vs its code: fm commands named in docs exist, MASTER.md lists every command, skill and
@@ -2288,7 +2293,7 @@ def check_self_docs(home=None, plugin=PLUGIN):
             readme_flags |= set(re.findall(r"`(--[\w-]+)`", line))
     bad += [f"README.md doesn't document install.sh {f}" for f in sorted(help_flags - readme_flags)]
     bad += [f"README.md lists {f}, which install.sh doesn't have" for f in sorted(readme_flags - help_flags)]
-    bad = list(dict.fromkeys(bad))
+    bad = [_printable(b) for b in dict.fromkeys(bad)]  # T-10070: names come from the lane's tree too
     return Result("self docs", "FAIL" if bad else "PASS", "; ".join(bad[:12]) + (f" (+{len(bad) - 12} more)" if len(bad) > 12
                                                                                   else "") if bad else "docs match the code")
 
