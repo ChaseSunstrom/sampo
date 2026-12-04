@@ -14040,6 +14040,12 @@ def _build_parser(only=None):
     s.add_argument("--planner", help="run --agent smith: this profile asks the plan and close notes, --model acts (T-2945)")
     s.add_argument("--reason", help="run, long run --agent smith: state|off|native|budget|bias|schema, how the model reasons; the "
                    "score line gives its fix rate and tokens per fix (T-3006)")
+    s.add_argument("--shortest", action="store_true", help="models --traces: keep only the shortest green run per scenario "
+                   "(fewest tokens, ties fewer messages), with --reason state the concise-reasoning training set; the 4B's "
+                   "LoRA training itself is T-2971's --sft (T-3008)")
+    s.add_argument("--compare", nargs=2, metavar=("BASE", "TUNED"), help="models: base against tuned over the same held-out "
+                   "ids, each with native thinking on and off, by fix_rate and tokens_per_fix; the tuned arm joins when it "
+                   "exists (--run RUN picks the run) (T-3008)")
     s.add_argument("--search", type=_search_arg, metavar="N|auto", help="run --agent smith: fm code --search, N candidate "
                    "edits a checkable step, each checked in a copy; the score gives the fixed rate and wall time per kind "
                    "beside the frontier's first try (T-3010)")

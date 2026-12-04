@@ -133,27 +133,120 @@ def _conversations(path):
     return meta, [m for m in phases.values() if any(x.get("role") == "assistant" for x in m)]
 
 
-def export(answers, outdir):
+def _stamp(d, name):
+    """An answers dir's one-line stamp file (reason, thinking), '' when absent or unreadable."""
+    try:
+        with open(os.path.join(d, name), encoding="utf-8", errors="replace") as f:
+            return f.read(200).strip()
+    except OSError:
+        return ""
+
+
+def _tokens(d, stem):
+    """T-3008: what a scenario's run cost, in tokens: the answer's own count, else the events log's last tokens event;
+    None when neither says (a run that cost is unknown cannot be ranked shortest)."""
+    try:
+        with open(os.path.join(d, stem + ".json"), encoding="utf-8") as f:
+            n = json.load(f).get("tokens")
+        if isinstance(n, int) and not isinstance(n, bool) and n > 0:
+            return n
+    except (OSError, ValueError, AttributeError):
+        pass
+    last = None
+    try:
+        with open(os.path.join(d, stem + ".events.jsonl"), encoding="utf-8", errors="replace") as f:
+            for line in f:
+                try:
+                    e = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(e, dict) and e.get("event") == "tokens":
+                    last = e
+    except OSError:
+        return None
+    try:
+        n = int(last["total_in"]) + int(last["total_out"]) if last else 0
+    except (KeyError, TypeError, ValueError):
+        return None
+    return n if n > 0 else None
+
+
+def shortest_runs(cands):
+    """T-3008: per scenario, the one run to keep: the fewest tokens, ties the fewest messages, then the path (a stable
+    pick). cands: [{scenario, language, kind, tokens, messages, path, ...}]; a scenario is its id with its language and
+    kind (two exam runs can reuse an id for different plants). A run with no token count is never ranked."""
+    best = {}
+    for x in cands:
+        if not isinstance(x.get("tokens"), int):
+            continue
+        k = (x["scenario"], x.get("language"), x.get("kind"))
+        if k not in best or (x["tokens"], x["messages"], x["path"]) < (best[k]["tokens"], best[k]["messages"], best[k]["path"]):
+            best[k] = x
+    return list(best.values())
+
+
+def export(answers, outdir, reason=None, shortest=False):
     """Chat JSONL (traces.jsonl in outdir) from every <scenario>.journal.jsonl under answers: one conversation per line,
-    {messages, provenance}; Claude runs refused, duplicates (a hash of the messages) dropped."""
-    seen, rows, refused, dupes = set(), [], 0, 0
+    {messages, provenance}; Claude runs refused, duplicates (a hash of the messages) dropped. T-3008: `reason` keeps only
+    the runs whose answers dir stamps that --reason arm (an unstamped dir is skipped, never guessed); `shortest`
+    keeps, per scenario, the one green run that cost the fewest tokens (concise-reasoning training); both add reason,
+    tokens and thinking to a row's provenance. With neither, the export is as it was."""
+    seen, rows, refused, dupes, skipped = set(), [], 0, 0, 0
     dirs = [answers] if isinstance(answers, str) else answers  # one answers folder, or one per run
-    files = [os.path.join(d, n) for d in dirs if os.path.isdir(d) for n in sorted(os.listdir(d)) if n.endswith(SUFFIX)]
-    for path in files:
+    files = [(d, n) for d in dirs if os.path.isdir(d) for n in sorted(os.listdir(d)) if n.endswith(SUFFIX)]
+    selecting = bool(reason) or shortest
+    cands = []
+    for d, n in files:
+        path = os.path.join(d, n)
         meta, convs = _conversations(path)
         if not meta.get("model") or is_claude(*(v for v in meta.values())):  # no meta: fail closed (T-2995 review)
             refused += 1
             continue
         prov = {"scenario": meta.get("scenario"), "language": meta.get("language"), "kind": meta.get("kind"),
                 "origin": meta.get("origin"), "model": meta.get("model"), "outcome": meta.get("outcome")}
-        for msgs in convs:
+        if selecting:
+            arm = _stamp(d, "reason")
+            if reason and arm != reason:
+                skipped += 1
+                continue
+            prov.update({"reason": arm or None, "tokens": _tokens(d, n[:-len(SUFFIX)]), "thinking": _stamp(d, "thinking") or None})
+        cands.append({**prov, "path": path, "convs": convs, "prov": prov, "messages": sum(len(m) for m in convs)})
+    if shortest:  # a green close only: a run the grader called fixed has no close to learn the ending from
+        green = [x for x in cands if x["outcome"] == "green"]
+        picked = shortest_runs(green)
+        skipped += len(cands) - len(picked)
+        cands = sorted(picked, key=lambda x: x["path"])
+    for x in cands:
+        for msgs in x["convs"]:
             h = hashlib.sha256(json.dumps(msgs, sort_keys=True).encode()).hexdigest()
             if h in seen:
                 dupes += 1
                 continue
             seen.add(h)
-            rows.append(json.dumps({"messages": msgs, "provenance": prov}))
+            rows.append(json.dumps({"messages": msgs, "provenance": x["prov"]}))
     os.makedirs(outdir, exist_ok=True)
     out = os.path.join(outdir, "traces.jsonl")
     c.write_atomic(out, "".join(r + "\n" for r in rows))
-    return {"file": out, "conversations": len(rows), "dupes": dupes, "refused": refused}
+    return {"file": out, "conversations": len(rows), "dupes": dupes, "refused": refused, "skipped": skipped}
+
+
+def compare_arms(arms):
+    """T-3008: base against tuned, each with native thinking on and off, over one held-out set. arms: {name: {ids, closed,
+    tokens}}: the scenario ids the arm answered, those it closed, the tokens it spent. Every arm must have answered the
+    same ids (a ValueError names the arm that differs): a rate over different scenarios compares nothing. Each arm gets
+    louhi._per_fix's fix_rate and tokens_per_fix. Models advise: this gates nothing."""
+    from sampo import louhi
+    if not arms:
+        raise ValueError("compare: no arms")
+    ref_name, ref = next(iter(arms.items()))
+    want = set(ref["ids"])
+    out = {}
+    for name, a in arms.items():
+        if set(a["ids"]) != want:
+            raise ValueError(f"compare: {name} answered other scenarios than {ref_name} ({len(set(a['ids']))} ids against "
+                             f"{len(want)}, {len(set(a['ids']) ^ want)} differ): arms are compared on the same held-out ids")
+        res = {"scenarios": len(want), "closed": {"holdout": sorted(set(a["closed"]) & want)}}
+        louhi._per_fix(res, [a["tokens"]])
+        out[name] = {"closed": len(res["closed"]["holdout"]), "fix_rate": res["fix_rate"], "tokens": res["tokens"],
+                     "tokens_per_fix": res["tokens_per_fix"]}
+    return {"scenarios": len(want), "arms": out}

@@ -5640,6 +5640,58 @@ def think_arm_pick(lines, run, model):
     return (pick["arm"], pick["native"], pick["off"]) if pick else None
 
 
+def compare_lines(lines, base, tuned, run=None):
+    """T-3008: base against tuned from graded exam lines: each model's newest held-out-only line of a local arm per
+    thinking arm (off, native) in one run, scored by traces.compare_arms over the held-out ids those lines answered. The run
+    is `run`, else the newest one in which both models have a line. A line over more than the held-out split is refused
+    (its tokens cannot be cut to the held-out ids), as is a Claude model (never an arm) and arms whose ids differ. Returns
+    traces.compare_arms' result plus run, base and tuned; ValueError names what is missing."""
+    from sampo import traces
+    if traces.is_claude(base, tuned):
+        raise ValueError("compare: a Claude model is never an arm here (Anthropic's terms)")
+    if base == tuned:
+        raise ValueError("compare: base and tuned are the same model")
+    held = [x for x in lines if isinstance(x, dict) and _local(str(x.get("agent") or "")) and x.get("model") in (base, tuned)
+            and isinstance(x.get("run"), str) and x["run"] and (run is None or x["run"] == run) and arm_of(x)]
+    runs = [r for r in dict.fromkeys(x["run"] for x in reversed(held)) if {base, tuned} <= {x["model"] for x in held if x["run"] == r}]
+    if not runs:
+        raise ValueError(f"compare: no run has a graded thinking-arm line for both {base} and {tuned}"
+                         + (f" in {run}" if run else "") + " (sampo exam run RUN --agent smith --split holdout --reason off|native)")
+    got = {}
+    for x in held:
+        if x["run"] == runs[0]:
+            got[(x["model"], arm_of(x))] = x  # the newest line of each arm: a regrade replaces its older one
+    arms = {}
+    for (model, arm), x in sorted(got.items(), key=lambda kv: (kv[0][0] != base, kv[0][1])):
+        ans = ((x.get("answered") or {}).get("holdout")) if isinstance(x.get("answered"), dict) else None
+        if x.get("split") != "holdout" or not isinstance(ans, list):
+            raise ValueError(f"compare: {model} {arm} (run {x['run']}) is not a held-out-only grade: run it with --split holdout")
+        closed = (x.get("closed") or {}).get("holdout") if isinstance(x.get("closed"), dict) else None
+        tokens = x.get("tokens")
+        if not all(isinstance(i, str) for i in ans):
+            raise ValueError(f"compare: {model} {arm} (run {x['run']}) names a scenario that is no id")
+        if (not isinstance(closed, list) or not all(isinstance(i, str) for i in closed) or isinstance(tokens, bool)
+                or not isinstance(tokens, int)):
+            raise ValueError(f"compare: {model} {arm} (run {x['run']}) has no closed list or token count")
+        arms[f"{model} {arm}"] = {"ids": ans, "closed": closed, "tokens": tokens}
+    res = traces.compare_arms(arms)
+    return dict(res, run=runs[0], base=base, tuned=tuned)
+
+
+def compare_arms_text(res):
+    """One line per arm: its fix_rate and tokens_per_fix, the tuned arm's change against the base's of the same thinking."""
+    arms = res["arms"]
+    out = [f"compare {res['base']} against {res['tuned']} on {res['scenarios']} held-out scenarios of {res['run']}:"]
+    for name, a in arms.items():
+        arm = name.rsplit(" ", 1)[1]
+        mate = arms.get(f"{res['base']} {arm}")
+        d = (f" ({a['fix_rate'] - mate['fix_rate']:+.4f} against the base)"
+             if mate is not None and name != f"{res['base']} {arm}" and None not in (a["fix_rate"], mate["fix_rate"]) else "")
+        out.append(f"  {name}: fix_rate {a['fix_rate']}{d}, tokens_per_fix {a['tokens_per_fix']} ({a['closed']} closed, "
+                   f"{a['tokens']} tokens)")
+    return "\n".join(out)
+
+
 def keep_think_arm(p, run, agent, model):
     """T-4297: the thinking arm this run's graded lines favour for this model, written to its kept record (smith.think_keep:
     arm, run, both counts, the sample) so a later sampo code run on that profile follows it. {model, run, arm, native, off,
@@ -6012,9 +6064,16 @@ def cmd_exam(args):
                     raise cli.UsageError("this project is sensitive or opted out of the lake: its runs are never "
                                          "exported as traces (T-2995)")
                 ans = [os.path.join(root(p), r, "answers", "smith") for r in sorted(os.listdir(root(p)))] if os.path.isdir(root(p)) else []
-                res = traces.export(ans, os.path.abspath(args.traces))
+                res = traces.export(ans, os.path.abspath(args.traces), reason=getattr(args, "reason", None),
+                                    shortest=bool(getattr(args, "shortest", False)))  # T-3008: the concise state-format set
                 return cli.out(args, res, f"traces: {res['conversations']} conversations ({res['dupes']} dupes, "
-                                          f"{res['refused']} Claude runs refused) in {res['file']}")
+                                          f"{res['refused']} Claude runs refused, {res['skipped']} skipped by "
+                                          f"--reason/--shortest) in {res['file']}")
+            if getattr(args, "shortest", False):
+                raise cli.UsageError("--shortest picks among the runs --traces exports")
+            if getattr(args, "compare", None):  # T-3008: base against tuned, thinking on and off, by fix rate and tokens per fix
+                res = compare_lines(last_lines(p, 5000), args.compare[0], args.compare[1], args.run)
+                return cli.out(args, res, compare_arms_text(res))
             if getattr(args, "ward_head", None):  # T-2981: the hook's setting (off by default)
                 from sampo import wardhead
                 on = wardhead.set_flag(p, args.ward_head == "on")
