@@ -2366,6 +2366,36 @@ class CrashHeal(unittest.TestCase):
         self.assertTrue(self.py.fsync_ok(self.root), "doctor --repair sets it")
 
 
+class FastPathMissing(_TmpDir):
+    """T-4791: sampo-fast was never built or installed here and nothing said why. The binary is a build output (plugin/native
+    keeps no copy in git), so a fresh clone or a lane's worktree has none; the doctor line names that cause, what each call
+    costs, and the one verb that fixes it, and the check itself never builds."""
+
+    def setUp(self):
+        super().setUp()
+        self.plug = os.path.join(self.t, "plug")
+        os.makedirs(os.path.join(self.plug, "native"))
+
+    def test_a_missing_binary_names_its_cause_its_cost_and_the_fix(self):
+        r = d.check_fast_path(self.plug, cargo="/somewhere/cargo")
+        self.assertEqual(r.status, "WARN", r.detail)
+        for word in ("sampo-fast is not built in this checkout", "never committed", "Python hook", "32 ms",
+                     "sampo doctor --repair"):
+            self.assertIn(word, r.detail)
+
+    def test_a_missing_binary_without_cargo_says_how_to_get_one(self):
+        r = d.check_fast_path(self.plug, cargo="")
+        self.assertEqual(r.status, "PASS", r.detail)
+        self.assertIn("sampo-fast is not built in this checkout", r.detail)
+        self.assertIn("rustup", r.detail)
+
+    def test_the_line_is_one_line_and_the_check_builds_nothing(self):
+        with unittest.mock.patch("sampo.fastbuild.build_fast", side_effect=AssertionError("built")):
+            r = d.check_fast_path(self.plug, cargo="/somewhere/cargo")
+        self.assertNotIn("\n", r.detail)
+        self.assertFalse(os.path.lexists(os.path.join(self.plug, "native", "sampo-fast")))
+
+
 class FastPathCheck(_TmpDir):  # T-3608: the native sampo-fast binary on one doctor line; only --repair/--fix build it
     def setUp(self):
         super().setUp()

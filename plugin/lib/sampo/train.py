@@ -3293,6 +3293,12 @@ def _after_train_run(p, main):
     except Exception as e:
         with contextlib.suppress(Exception):
             c.log_event(p, "postmerge_spawn_failed", data={"why": c.fit(str(e), 200)})
+    try:  # T-5948: the land's idle time: the caps run once the train's lock is released, never during a build
+        from sampo import tidy
+        tidy.idle_caps(p)
+    except Exception as e:
+        with contextlib.suppress(Exception):
+            c.log_event(p, "caps_failed", data={"why": c.fit(str(e), 200)})
 
 
 def train(p, main, ids=None, defer_verify=False, judged=None):

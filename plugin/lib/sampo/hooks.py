@@ -7508,6 +7508,12 @@ def _read_dedupe(pl):
     seg, digest, off, store = r["seg"], r["digest"], r["off"], r["store"]
     if not os.path.isfile(store):  # nothing was recorded for this agent yet: no note, and no lock file made (sampo-fast
         return None  # decides such a Read itself, and must leave the same state)
+    # T-6085: only an entry of this very range that no note was given for can be answered: with none, nothing is written
+    # and no lock file is made (sampo-fast's read_ok reads the store the same way, so a repeat Read it can prove is no
+    # note stays native). The store is replaced whole (write_atomic), so this unlocked look sees one version of it.
+    e = _read_load(store)["r"].get(r["key"])
+    if not isinstance(e, dict) or e.get("noted"):
+        return None
     try:
         with c.lock(os.path.dirname(store), timeout=LOCK_QUICK):
             seen = _read_load(store)

@@ -159,6 +159,7 @@ WATCHED = ("hooks/hook", "lib/sampo/__init__.py", "lib/sampo/py.py", "lib/sampo/
 # the Python it mirrors, function by function: a change to one fails this test until main.rs is checked against it
 MIRRORED = ("hooks.run", "hooks._run", "hooks._run_body", "hooks._pre_tool_use", "hooks._credential_like", "hooks._credential_read",
             "hooks._outline_first", "hooks._outward_denial", "hooks._event", "hooks._rev", "hooks._cwd",
+            "hooks._read_seen_path", "hooks._read_range", "hooks._read_load", "hooks._read_dedupe",
             "budget.check_subagent", "budget.subagent_pause", "budget.rate_limits", "budget._recent_snaps",
             "core.mirror_env", "core.state_dir", "core.foreman_home", "core.state_fallbacks", "core.gettempdir",
             "core._marker_default", "core._private", "core._writable", "core.now", "core.clock", "core.host_load",
@@ -290,17 +291,23 @@ class Base(SampoTestCase):
 class Reads(Base):
     def test_a_session_with_a_read_store_goes_to_python(self):
         """T-6064: _read_dedupe may answer a repeat Read once PostToolUse recorded one for this session and agent (its
-        store file exists): sampo-fast leaves every Read of that session and agent, ranged or not, to Python."""
+        store file exists). T-6085: sampo-fast leaves to Python the ranges the store holds an entry for that no note was
+        given for, and any store it can't read; test_fastpath.ReadDedupe has the rest of what stays native."""
         wide = os.path.join(self.repo, "wide.txt")
         with open(wide, "w") as f:
             f.write(("x" * 100 + "\n") * 100)
         read = lambda **ti: {"payload": {"tool_name": "Read", "tool_input": ti}}
         self.cases([("no store yet", read(file_path=wide), True),
                     ("no store yet, a range", read(file_path=wide, offset=2, limit=5), True)])
-        with open(os.path.join(self.home, "state", "sessions", "sess-1.readseen-main.json"), "w") as f:
+        store = os.path.join(self.home, "state", "sessions", "sess-1.readseen-main.json")
+        with open(store, "w") as f:
             json.dump({"n": 0, "r": {}}, f)
-        self.cases([("a store", read(file_path=wide), False),
-                    ("a store, a range", read(file_path=wide, offset=2, limit=5), False),
+        self.cases([("a store with no entry", read(file_path=wide), True),
+                    ("a store with no entry, a range", read(file_path=wide, offset=2, limit=5), True)])
+        with open(store, "w") as f:
+            json.dump({"n": 1, "r": {f"{os.path.realpath(wide)}:1:2000": {"h": "x", "at": 1}}}, f)
+        self.cases([("a store with the range's entry", read(file_path=wide), False),
+                    ("a store with another range's entry", read(file_path=wide, offset=2, limit=5), True),
                     ("a store of another agent", {"payload": {"tool_name": "Read", "agent_id": "ab12",
                                                               "tool_input": {"file_path": wide}}}, True)])
 

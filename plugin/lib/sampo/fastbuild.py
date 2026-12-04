@@ -312,8 +312,11 @@ def status(plugin=None, cargo=None):
     path = os.path.join(native, BIN)
     if not os.path.lexists(path):
         have = cargo if cargo is not None else find_cargo()
-        return "missing", ("sampo doctor --repair builds it" if have
-                           else f"no cargo in ~/.cargo/bin or the system folders, so {STAY} (about 32 ms a call)")
+        # T-4791: say why it is missing, not only that. The binary is a build output no commit carries.
+        cause = f"{BIN} is not built in this checkout (a build output, never committed: a fresh clone or a lane's worktree has none)"
+        return "missing", (f"{cause}, so {STAY} (about 32 ms a call): sampo doctor --repair builds it" if have
+                           else f"{cause} and there is no cargo in ~/.cargo/bin or the system folders, so {STAY} "
+                                "(about 32 ms a call); to build it, install Rust (rustup) and run sampo doctor --repair")
     if not (_own_plain(path) and _own_plain(path + ".sha256")):
         return "stale", f"{BIN} or its sum is not this user's own plain file, so {STAY}: sampo doctor --repair reinstalls both"
     try:

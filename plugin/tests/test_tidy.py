@@ -979,3 +979,193 @@ class Footprint(DiskCase):
         self.assertNotEqual(bad.returncode, 0)
         self.assertTrue(os.path.isfile(s.old_out), "a report removes nothing")
 
+
+class FootprintCaps(Footprint):
+    """T-5948: the caps. Each is a setting with a default (SAMPO_CAP_<NAME>); they run from `sampo tidy --apply` and from
+    the land's idle time, never while a train holds its lock; the footprint's `frees` is what they take."""
+
+    for _n in [n for n in dir(Footprint) if n.startswith("test_")]:  # the report's own tests run in Footprint
+        locals()[_n] = None
+    del _n
+
+    def gz(self, path):
+        import gzip
+        with gzip.open(path, "rb") as f:
+            return f.read()
+
+    def baseline(self):
+        """The seed plus what a busy month leaves: rotated logs, old outputs, a cold run cache, stack dumps."""
+        s = self.seed()
+        s.logs = [put(os.path.join(self.state, "logs", f"events-2026110{i}-000000.jsonl"), 40, 24 * (10 + i)) for i in range(3)]
+        s.young_log = put(os.path.join(self.state, "logs", "events-20261201-000000.jsonl"), 4, 2)
+        s.gz_old = put(os.path.join(self.state, "logs", "events-20261001-000000.jsonl.gz"), 3, 24 * 40)
+        s.live_log = put(os.path.join(self.state, "logs", "hooks.log"), 2, 2)
+        s.big_out = [put(os.path.join(self.state, "outputs", f"big-{i}.txt"), 30, 24 * 30) for i in range(4)]
+        rc = os.path.join(self.fake_home, ".cache", "sampo", "run-cache")
+        s.cold = [put(os.path.join(rc, f"cold{i:02d}.times.json"), 10, 24 * 40) for i in range(5)]
+        s.cold_lock = put(os.path.join(rc, "cold00.times.json.lock"), 1, 24 * 40)
+        s.warm = put(os.path.join(rc, "warm.times.json"), 10, 24)
+        return s
+
+    def total(self):
+        return self.report()["total_bytes"]
+
+    def warm_cap(self, s):
+        """A cargo cap that holds the project's warmest folder (a-new) and nothing older beside it."""
+        infos, _ = lanes._lane_infos(lanes._lanes_root(self.slug), time.monotonic() + 30)
+        return {"SAMPO_CARGO_CAP_BYTES": str(infos[s.a3][0] + 1)}
+
+    def test_each_cap_is_a_setting_with_a_default(self):
+        self.assertEqual(tidy.cap("outputs_days"), tidy.SNAPSHOT_MAX_DAYS)
+        self.assertEqual(tidy.cap("stacks_days"), tidy.STACKS_MAX_DAYS)
+        for name in ("logs_gzip_days", "logs_days", "run_cache_days"):
+            self.assertGreater(tidy.cap(name), 0, name)
+        with unittest.mock.patch.dict(os.environ, {"SAMPO_CAP_OUTPUTS_DAYS": "2"}):
+            self.assertEqual(tidy.cap("outputs_days"), 2)
+        for junk in ("", "x", "-3", "0", "nan"):
+            with unittest.mock.patch.dict(os.environ, {"SAMPO_CAP_OUTPUTS_DAYS": junk}):
+                self.assertEqual(tidy.cap("outputs_days"), tidy.SNAPSHOT_MAX_DAYS, junk)
+        with unittest.mock.patch.dict(os.environ, {"SAMPO_CAP_OUTPUTS_DAYS": "off"}):
+            self.assertIsNone(tidy.cap("outputs_days"), "off switches the cap off")
+        with self.assertRaises(KeyError):
+            tidy.cap("nothing_of_the_sort")
+
+    def test_the_caps_cut_the_total_by_half_and_keep_what_is_warm(self):
+        s = self.baseline()
+        before = self.total()
+        with unittest.mock.patch.dict(os.environ, self.warm_cap(s)):
+            got = tidy.apply_caps(self.projects)
+        after = self.total()
+        self.assertFalse(got["deferred"], got)
+        self.assertLessEqual(after, before * 0.5, (before, after))
+        for kept in (s.new_out, s.young_log, s.live_log, s.warm, s.a3, s.b1, s.open):
+            self.assertTrue(os.path.exists(kept), kept)
+        for gone in s.big_out + s.cold + [s.old_out, s.old_stack, s.cold_lock, s.gz_old]:
+            self.assertFalse(os.path.exists(gone), gone)
+        self.assertGreaterEqual(got["freed"], before - after)
+
+    def test_a_second_run_takes_nothing(self):
+        self.baseline()
+        tidy.apply_caps(self.projects)
+        again = tidy.apply_caps(self.projects)
+        self.assertEqual((again["freed"], again["removed"]), (0, []))
+
+    def test_old_logs_are_gzipped_keeping_their_text_then_dropped(self):
+        s = self.baseline()
+        for p in s.logs:
+            with open(p, "wb") as f:
+                f.write(b'{"line": 1}\n' * 500)
+            then = time.time() - 24 * 12 * HOUR
+            os.utime(p, (then, then))
+        tidy.apply_caps(self.projects)
+        for p in s.logs:
+            self.assertFalse(os.path.exists(p))
+            self.assertEqual(self.gz(p + ".gz"), b'{"line": 1}\n' * 500)
+        self.assertTrue(os.path.exists(s.young_log), "a young rotated log stays plain")
+        self.assertTrue(os.path.exists(s.live_log), "the live hooks.log is never rotated here")
+        for p in s.logs:  # past logs_days the compressed one goes
+            then = time.time() - 24 * 60 * HOUR
+            os.utime(p + ".gz", (then, then))
+        tidy.apply_caps(self.projects)
+        self.assertFalse(any(os.path.exists(p + ".gz") for p in s.logs))
+
+    def test_a_gzipped_rotated_log_is_still_read_by_the_event_readers(self):
+        logs = os.path.join(self.state, "logs")
+        plain = os.path.join(logs, "events-20261101-000000.jsonl")
+        os.makedirs(logs, exist_ok=True)
+        with open(plain, "w") as f:
+            f.writelines(json.dumps({"ts": f"2026-11-01T00:00:{i:02d}Z", "event": "e", "i": i}) + "\n" for i in range(30))
+        then = time.time() - 5 * 24 * HOUR
+        os.utime(plain, (then, then))
+        before = [e["i"] for e in c.global_events("2026-11-01")]
+        self.assertEqual(before, list(range(30)))
+        tidy.apply_caps(self.projects)
+        self.assertFalse(os.path.exists(plain))
+        self.assertIn(plain + ".gz", c.global_event_files())
+        self.assertEqual([e["i"] for e in c.global_events("2026-11-01")], before)
+        self.assertEqual([r["i"] for r in c.tail_jsonl(plain + ".gz", 5)], [25, 26, 27, 28, 29])
+        with open(plain + ".gz", "ab") as f:  # a cut tail reads as the end, never an error
+            f.write(b"\x1f\x8b junk")
+        self.assertGreaterEqual(len(c.tail_jsonl(plain + ".gz", 5)), 0)
+
+    def test_a_cap_set_off_takes_nothing(self):
+        s = self.baseline()
+        env = {"SAMPO_CAP_" + n.upper(): "off" for n in ("outputs_days", "stacks_days", "logs_gzip_days", "logs_days",
+                                                         "run_cache_days")}
+        env["SAMPO_CARGO_CAP_BYTES"] = str(10**12)
+        with unittest.mock.patch.dict(os.environ, env):
+            got = tidy.apply_caps(self.projects)
+        self.assertEqual(got["removed"], [])
+        for p in s.big_out + s.cold + s.logs + [s.old_out, s.old_stack]:
+            self.assertTrue(os.path.exists(p), p)
+
+    def test_no_cap_runs_while_a_train_holds_its_lock(self):
+        s = self.baseline()
+        with lanes.train_lock(self.p):
+            got = tidy.apply_caps(self.projects)
+        self.assertTrue(got["deferred"], got)
+        self.assertEqual((got["freed"], got["removed"]), (0, []))
+        for kept in s.big_out + s.cold + s.logs + [s.old_out, s.old_stack, s.a1, s.a2]:
+            self.assertTrue(os.path.exists(kept), kept)
+
+    def test_the_lock_is_free_again_after_the_caps_ran(self):
+        self.baseline()
+        tidy.apply_caps(self.projects)
+        with lanes.train_lock(self.p, timeout=0):
+            pass
+
+    def test_the_report_frees_what_the_caps_take(self):
+        s = self.baseline()
+        r = self.report()
+        said = {k["kind"]: k["frees"] for k in r["kinds"]}
+        for kind in ("outputs", "logs", "run_cache"):
+            self.assertGreater(said[kind] or 0, 0, kind)
+        out_b, log_b = self.disk(os.path.join(self.state, "outputs")), self.disk(os.path.join(self.state, "logs"))
+        rc_b = self.disk(os.path.join(self.fake_home, ".cache", "sampo", "run-cache"))
+        tidy.apply_caps(self.projects)
+        self.assertEqual(out_b - self.disk(os.path.join(self.state, "outputs")), said["outputs"])
+        self.assertEqual(rc_b - self.disk(os.path.join(self.fake_home, ".cache", "sampo", "run-cache")), said["run_cache"])
+        # logs: a gzip shrinks a file rather than removing it, so the report names at least what went
+        self.assertGreaterEqual(log_b - self.disk(os.path.join(self.state, "logs")), said["logs"])
+        self.assertTrue(os.path.exists(s.warm))
+
+    def test_cargo_entries_go_by_the_one_generic_cap_whoever_owns_them(self):
+        s = self.baseline()
+        with unittest.mock.patch.dict(os.environ, {"SAMPO_CARGO_CAP_BYTES": str(10**12)}):
+            got = tidy.apply_caps(self.projects)
+        self.assertEqual([r for r in got["removed"] if "cargo" in r[0]], [])
+        for p in (s.a1, s.a2, s.a3, s.b1):
+            self.assertTrue(os.path.isdir(p), p)
+        with unittest.mock.patch.dict(os.environ, self.warm_cap(s)):
+            tidy.apply_caps(self.projects)
+        self.assertFalse(os.path.exists(s.a1), "the least recently used goes first")
+        self.assertTrue(os.path.isdir(s.a3), "the warmest stays")
+
+    def test_nothing_of_a_projects_record_is_aged_out(self):
+        s = self.baseline()
+        keep = [put(os.path.join(self.p.dir, "audits", "T-0001.builder.md"), 1, 24 * 90),
+                put(os.path.join(self.p2.dir, "ledger.jsonl"), 1, 24 * 90)]
+        tidy.apply_caps(self.projects)
+        for k in keep + s.backups[-5:]:
+            self.assertTrue(os.path.exists(k), k)
+
+    def test_tidy_apply_runs_the_caps_and_a_dry_run_only_says_so(self):
+        s = self.baseline()
+        dry = self.fm("tidy", "--json", env={"HOME": self.fake_home}).stdout
+        self.assertIn("run_cache", dry)
+        self.assertTrue(os.path.exists(s.cold[0]))
+        self.fm("tidy", "--apply", env={"HOME": self.fake_home})
+        self.assertFalse(os.path.exists(s.cold[0]))
+        self.assertFalse(os.path.exists(s.logs[0]))
+        self.assertTrue(os.path.exists(s.logs[0] + ".gz"))
+
+    def test_the_land_runs_the_caps_when_its_train_ends_and_never_raises(self):
+        from sampo import train
+        main = self.repo
+        with unittest.mock.patch.object(train, "pm_after_train"), unittest.mock.patch.object(tidy, "idle_caps") as idle:
+            train._after_train_run(self.p, main)
+        idle.assert_called_once()
+        with unittest.mock.patch.object(train, "pm_after_train"), \
+                unittest.mock.patch.object(tidy, "idle_caps", side_effect=RuntimeError("boom")):
+            train._after_train_run(self.p, main)  # a failing cap pass must not turn a landed train into an error
+

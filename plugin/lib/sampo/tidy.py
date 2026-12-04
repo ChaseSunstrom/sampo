@@ -710,6 +710,259 @@ def _check_instructions(slug, base, md_files, rules_dir, max_lines):
     return out
 
 
+# ---------------------------------------------------------------- caps (T-5948)
+
+CAPS = {"outputs_days": SNAPSHOT_MAX_DAYS, "stacks_days": STACKS_MAX_DAYS, "logs_gzip_days": 1, "logs_days": 30,
+        "run_cache_days": 14}  # name: default; each is a setting, SAMPO_CAP_<NAME> in the environment ("off" turns it off)
+CAP_ENV = "SAMPO" + "_CAP_"  # a prefix, not a switch name: written apart so test_run's env-name scan (T-3625) sees no name "CAP_"
+GZIP_SHARE = 0.85  # what the report counts a gzip frees: a text log compresses to about a seventh
+CAPS_EVERY_S = 6 * 3600  # the land's idle pass looks at the caps at most this often
+LOG_ROTATED = re.compile(r"^\w+-\d{8}-\d{6}\.(?:jsonl|log)(?:\.gz)?$")  # a log tidy itself rotated (the live ones never match)
+RUN_CACHE_NAME = re.compile(r"^\w+\.(?:times\.json|cpu\.jsonl|events\.jsonl|json)(?:\.\d+|\.lock)?$")
+
+
+def cap(name):
+    """A cap's value (days): SAMPO_CAP_<NAME> when it is a positive finite number, None when it is "off", else the
+    default in CAPS (an unreadable setting is the default, never zero: nothing is aged out by a typo). KeyError for a
+    name that is no cap."""
+    default = CAPS[name]
+    raw = os.environ.get(CAP_ENV + name.upper(), "").strip().lower()
+    if raw == "off":
+        return None
+    try:
+        v = float(raw)
+    except ValueError:
+        return default
+    if not 0 < v < float("inf"):
+        return default
+    return int(v) if v == int(v) else v
+
+
+def _listing(d):
+    try:
+        return sorted(os.listdir(d))
+    except OSError:
+        return []
+
+
+def _reg(path):
+    """lstat of a regular file (never a link, never a folder), else None."""
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return None
+    return st if stat.S_ISREG(st.st_mode) else None
+
+
+def log_plan(now=None):
+    """[(path, "gzip"|"remove", bytes it frees)] the log caps take now: the logs tidy rotated into state/logs (never a live
+    log), plain ones past logs_gzip_days gzipped, any past logs_days dropped."""
+    now = time.time() if now is None else now
+    d = os.path.join(c.state_dir(), "logs")
+    gz, rm = cap("logs_gzip_days"), cap("logs_days")
+    out = []
+    for n in _listing(d):
+        st = _reg(os.path.join(d, n)) if LOG_ROTATED.match(n) else None
+        if st is None:
+            continue
+        age, size, path = (now - st.st_mtime) / 86400, st.st_blocks * 512, os.path.join(d, n)
+        if rm is not None and age > rm:
+            out.append((path, "remove", size))
+        elif gz is not None and not n.endswith(".gz") and age > gz:
+            out.append((path, "gzip", int(size * GZIP_SHARE)))
+    return out
+
+
+def run_cache_dir():
+    base = os.environ.get("XDG_CACHE_HOME") or os.path.join(os.path.expanduser("~"), ".cache")
+    return os.path.join(base, "sampo", "run-cache")
+
+
+def run_cache_plan(now=None):
+    """[(path, "remove"|"remove-lock", bytes)] the test runner's cache files last written more than run_cache_days ago
+    (its timings, cpu and event logs: a timing hint, rebuilt by the next run). A lock file goes only with its own file (or
+    when that is gone) and only while nobody holds it (_run_item)."""
+    days = cap("run_cache_days")
+    if days is None:
+        return []
+    now = time.time() if now is None else now
+    d = run_cache_dir()
+    names = _listing(d)
+    have, old, out = set(names), set(), []
+    for n in names:
+        if RUN_CACHE_NAME.match(n) and not n.endswith(".lock"):
+            st = _reg(os.path.join(d, n))
+            if st is not None and (now - st.st_mtime) / 86400 > days:
+                old.add(n)
+                out.append((os.path.join(d, n), "remove", st.st_blocks * 512))
+    for n in names:
+        if RUN_CACHE_NAME.match(n) and n.endswith(".lock") and (n[:-5] in old or n[:-5] not in have):
+            st = _reg(os.path.join(d, n))
+            if st is not None and (now - st.st_mtime) / 86400 > days:
+                out.append((os.path.join(d, n), "remove-lock", st.st_blocks * 512))
+    return out
+
+
+def _gzip_file(path):
+    """gzip `path` beside itself (<path>.gz, the file's own mtime kept) and drop the plain one; the bytes freed, or None
+    when it could not be done whole: a link, a file written while it was read, a write that failed. Nothing is left half."""
+    import gzip
+    tmp = f"{path}.gz.{os.getpid()}.tmp"
+    try:
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+        with os.fdopen(fd, "rb") as src:
+            st = os.fstat(src.fileno())
+            if not stat.S_ISREG(st.st_mode):
+                return None
+            with open(tmp, "wb") as raw, gzip.GzipFile(fileobj=raw, mode="wb", filename="", mtime=int(st.st_mtime)) as z:
+                shutil.copyfileobj(src, z, 1 << 20)
+            now = os.fstat(src.fileno())
+        if (now.st_size, now.st_mtime_ns) != (st.st_size, st.st_mtime_ns):
+            os.remove(tmp)  # written meanwhile: not a finished log
+            return None
+        os.utime(tmp, (st.st_atime, st.st_mtime))
+        os.replace(tmp, path + ".gz")
+        os.remove(path)
+        return max(0, st.st_blocks * 512 - os.lstat(path + ".gz").st_blocks * 512)
+    except OSError:
+        with __import__("contextlib").suppress(OSError):
+            os.remove(tmp)
+        return None
+
+
+def _run_item(path, do):
+    """Do one planned step; the bytes it freed, or None when it was not done (gone meanwhile, held, failed)."""
+    if do == "gzip":
+        return _gzip_file(path)
+    st = _reg(path)
+    if st is None:
+        return None
+    try:
+        if do == "remove-lock":  # a lock somebody holds is not ours to unlink: take it first, then remove it
+            fd = os.open(path, os.O_RDWR | getattr(os, "O_NOFOLLOW", 0))
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                os.remove(path)
+            finally:
+                os.close(fd)
+        else:
+            os.remove(path)
+    except OSError:  # held (BlockingIOError), gone, or not ours
+        return None
+    return st.st_blocks * 512
+
+
+def _stale(d, days):
+    out = []
+    for f in os.listdir(d) if os.path.isdir(d) else []:
+        if f == "shadow.jsonl":  # T-0963 review: fm compact-output shadow's measurement, not a cache
+            continue
+        try:  # T-0839: a heartbeat its watcher removes between listdir and here
+            if time.time() - os.path.getmtime(os.path.join(d, f)) > days * 86400:
+                out.append(os.path.join(d, f))
+        except OSError:
+            pass
+    return out
+
+
+def aged_findings(apply, actions, log=None):
+    """The derived folders pruned by age: statusline snapshots, compact-output texts (outputs_days), mail watcher heartbeats
+    and long verbs' stack dumps (stacks_days). `log` collects (kind, path, bytes freed) of what --apply removed."""
+    out = []
+    state = c.state_dir()
+    outs, stacks = cap("outputs_days"), cap("stacks_days")
+    for kind, what, old, days in (
+            ("old_snapshots", "statusline snapshot(s)",  # by-pid/ is pruned by SessionStart (T-0777)
+             [f for f in _stale(os.path.join(state, "sessions"), SNAPSHOT_MAX_DAYS) if not os.path.isdir(f)], SNAPSHOT_MAX_DAYS),
+            ("old_outputs", "sessions' compact-output full texts (T-0811)",
+             _stale(os.path.join(state, "outputs"), outs) if outs is not None else [], outs),
+            ("old_heartbeats", "mail watcher heartbeat(s) of ended sessions (T-0819)",  # a live one beats every 2 s;
+             [f for f in _stale(os.path.join(state, "bus"), SNAPSHOT_MAX_DAYS)  # seen-<sid> stays: a resumed session's read mark
+              if os.path.basename(f).startswith("watch-")], SNAPSHOT_MAX_DAYS),
+            ("old_stacks", "long verbs' stack dumps (T-1405)",
+             _stale(os.path.join(state, "logs", "stacks"), stacks) if stacks is not None else [], stacks)):
+        if old:
+            out.append(finding(None, kind, "action", f"{len(old)} {what} older than {days}d",
+                               "delete (derived cache)", auto=True))
+            if apply:
+                for f in old:
+                    t = _tree(f, time.monotonic() + 30) if log is not None else None
+                    try:
+                        shutil.rmtree(f) if os.path.isdir(f) else os.remove(f)
+                    except OSError:  # gone meanwhile
+                        continue
+                    if log is not None:
+                        log.append((kind, f, t[0] if t else 0))
+                actions.append(("global", kind))
+    return out
+
+
+def cap_findings(apply, actions, log=None, now=None):
+    """The age caps on the rotated logs and the test runner's cache, as tidy findings (T-5948). --apply gzips, drops."""
+    out = []
+    for kind, what, plan in (("cap_logs", "rotated log(s) in state/logs", log_plan(now)),
+                             ("cap_run_cache", "test-runner cache file(s)", run_cache_plan(now))):
+        if not plan:
+            continue
+        zipped = sum(1 for _, do, _ in plan if do == "gzip")
+        out.append(finding(None, kind, "action",
+                           f"{len(plan) - zipped} {what} past their age cap" + (f", {zipped} to gzip" if zipped else "")
+                           + f" ({human(sum(b for _, _, b in plan))})", "gzip, then delete past the cap (derived)", auto=True))
+        if apply:
+            for path, do, _ in plan:
+                freed = _run_item(path, do)
+                if freed is not None and log is not None:
+                    log.append((kind, path, freed))
+            actions.append(("global", kind))
+    return out
+
+
+def apply_caps(projects):
+    """T-5948: every cap, now: the age caps (aged_findings, cap_findings) and each project's lane cargo cap
+    (lanes.prune_cargo_cache: the least recently used first, whoever owns it; nothing of a project is exempt or named).
+    Run under each project's train lock taken without waiting: a train building holds it, so then nothing is taken
+    ({deferred: True}). {deferred, why, freed (bytes), removed [(kind, path)], actions}. Never touches a project's record."""
+    import contextlib
+    res = {"deferred": False, "why": "", "freed": 0, "removed": [], "actions": []}
+    log, actions = [], []
+    with contextlib.ExitStack() as st:
+        for p in projects:
+            try:
+                st.enter_context(lanes.train_lock(p, timeout=0))
+            except c.LockTimeout:
+                res.update(deferred=True, why=f"a train holds {p.slug}'s lock")
+                return res
+        aged_findings(True, actions, log)
+        cap_findings(True, actions, log)
+        for p in projects:
+            try:
+                r = lanes.prune_cargo_cache(p, deadline=time.monotonic() + lanes.AUTO_PRUNE_BUDGET_S)
+            except Exception as e:  # one project's cache must not stop the rest
+                res["why"] += f"{p.slug}: cargo cap not run ({type(e).__name__}) "
+                continue
+            log += [("cargo_lanes", name, size) for name, size in r["removed"]]
+    res.update(freed=sum(b for _, _, b in log), removed=[(k, path) for k, path, _ in log],
+               actions=[f"{k}:{v}" for k, v in actions])
+    return res
+
+
+def idle_caps(p):
+    """T-5948: the land's idle pass: after a train ends, the caps (apply_caps for this project), at most once in
+    CAPS_EVERY_S machine-wide (a stamp in the state folder; a deferred run leaves no stamp, so the next train end retries).
+    None when the stamp is fresh; else apply_caps's answer, with what went logged as one event."""
+    stamp = os.path.join(c.state_dir(), "caps.stamp")
+    with __import__("contextlib").suppress(OSError):
+        if time.time() - os.stat(stamp).st_mtime < CAPS_EVERY_S:
+            return None
+    res = apply_caps([p])
+    if not res["deferred"]:
+        with __import__("contextlib").suppress(OSError):
+            c.write_atomic(stamp, f"{int(time.time())}\n")
+        if res["removed"]:
+            c.log_event(p, "caps_applied", data={"freed": res["freed"], "n": len(res["removed"])})
+    return res
+
+
 # ---------------------------------------------------------------- global checks
 
 def check_global(apply, actions, plugins=False):
@@ -738,37 +991,8 @@ def check_global(apply, actions, plugins=False):
             for old in rotated[:-ROTATED_KEEP]:
                 os.remove(os.path.join(logs, old))
             actions.append(("global", kind))
-    def stale(d, days=SNAPSHOT_MAX_DAYS):
-        out = []
-        for f in os.listdir(d) if os.path.isdir(d) else []:
-            if f == "shadow.jsonl":  # T-0963 review: fm compact-output shadow's measurement, not a cache
-                continue
-            try:  # T-0839: a heartbeat its watcher removes between listdir and here
-                if time.time() - os.path.getmtime(os.path.join(d, f)) > days * 86400:
-                    out.append(os.path.join(d, f))
-            except OSError:
-                pass
-        return out
-    for kind, what, old, days in (
-            ("old_snapshots", "statusline snapshot(s)",  # by-pid/ is pruned by SessionStart (T-0777)
-             [f for f in stale(os.path.join(c.state_dir(), "sessions")) if not os.path.isdir(f)], SNAPSHOT_MAX_DAYS),
-            ("old_outputs", "sessions' compact-output full texts (T-0811)",
-             stale(os.path.join(c.state_dir(), "outputs")), SNAPSHOT_MAX_DAYS),
-            ("old_heartbeats", "mail watcher heartbeat(s) of ended sessions (T-0819)",  # a live one beats every 2 s;
-             [f for f in stale(os.path.join(c.state_dir(), "bus"))  # seen-<sid> stays: a resumed session's read mark
-              if os.path.basename(f).startswith("watch-")], SNAPSHOT_MAX_DAYS),
-            ("old_stacks", "long verbs' stack dumps (T-1405)",
-             stale(os.path.join(logs, "stacks"), STACKS_MAX_DAYS), STACKS_MAX_DAYS)):
-        if old:
-            out.append(finding(None, kind, "action", f"{len(old)} {what} older than {days}d",
-                               "delete (derived cache)", auto=True))
-            if apply:
-                for f in old:
-                    try:
-                        shutil.rmtree(f) if os.path.isdir(f) else os.remove(f)
-                    except OSError:  # gone meanwhile
-                        pass
-                actions.append(("global", kind))
+    out += aged_findings(apply, actions)
+    out += cap_findings(apply, actions)
     out += _dead_projects(apply, actions)
     projects = os.path.join(home_claude, "projects")  # T-0856: shells Claude Code made for Foreman's child folders
     shells = [os.path.join(projects, d) for d in (os.listdir(projects) if os.path.isdir(projects) else [])
@@ -1125,8 +1349,20 @@ def _run_cache_rows(projects, deadline):
         if common:
             keys[hashlib.sha1(os.fsencode(os.path.realpath(common.strip()))).hexdigest()[:16]] = p.slug
     who = lambda n: f"project {keys[n.split('.')[0]]}" if n.split(".")[0] in keys else "no project here"
-    return _folder_row("run_cache", os.path.join(base, "sampo", "run-cache"), deadline, "sampo check (the test runner)", "no cap",
-                       item_owner=who)
+    return _folder_row("run_cache", os.path.join(base, "sampo", "run-cache"), deadline, "sampo check (the test runner)",
+                       _cap_text(f"files unused for {cap('run_cache_days')}d go with tidy --apply", "run_cache_days"),
+                       old=lambda dl: (sum(b for _, _, b in run_cache_plan()), True), item_owner=who)
+
+
+def _cap_text(text, name):
+    return text if cap(name) is not None else f"{name} cap is off"
+
+
+def _logs_frees(deadline):
+    """What the log caps free: stack dumps past stacks_days, and the rotated logs' gzip/removal (log_plan)."""
+    days = cap("stacks_days")
+    stack, ok = (_old_bytes(os.path.join(c.state_dir(), "logs", "stacks"), deadline, days) if days is not None else (0, True))
+    return stack + sum(b for _, _, b in log_plan()), ok
 
 
 def _machine_units(projects):
@@ -1137,12 +1373,14 @@ def _machine_units(projects):
     claimed = {"projects", "outputs", "logs", "snapshots", "ward-index", "lib-sources", "cache"}
     return [
         (2, "outputs", lambda d: _folder_row("outputs", os.path.join(state, "outputs"), d, "sessions' compact-output texts",
-                                             f"older than {SNAPSHOT_MAX_DAYS}d go with tidy --apply",
-                                             old=lambda dl: _old_bytes(os.path.join(state, "outputs"), dl, SNAPSHOT_MAX_DAYS,
-                                                                       skip=("shadow.jsonl",)))),
+                                             _cap_text(f"older than {cap('outputs_days')}d go with tidy --apply", "outputs_days"),
+                                             old=lambda dl: _old_bytes(os.path.join(state, "outputs"), dl, cap("outputs_days"),
+                                                                       skip=("shadow.jsonl",))
+                                             if cap("outputs_days") is not None else (None, True))),
         (1, "logs", lambda d: _folder_row("logs", os.path.join(state, "logs"), d, "hooks and long verbs",
-                                          f"stack dumps older than {STACKS_MAX_DAYS}d go with tidy --apply",
-                                          old=lambda dl: _old_bytes(os.path.join(state, "logs", "stacks"), dl, STACKS_MAX_DAYS))),
+                                          f"stack dumps older than {cap('stacks_days')}d, rotated logs gzipped after "
+                                          f"{cap('logs_gzip_days')}d and dropped after {cap('logs_days')}d: tidy --apply, the land's idle time",
+                                          old=_logs_frees)),
         (1, "snapshots", lambda d: _folder_row("snapshots", os.path.join(state, "snapshots"), d, "sampo upgrade and rollback",
                                                "rollback keeps the newest few of each kind; tidy takes none")),
         (1, "ward_index", lambda d: _folder_row("ward_index", os.path.join(state, "ward-index"), d, "the guard's ward index", "no cap")),

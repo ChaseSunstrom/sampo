@@ -75,7 +75,7 @@ const MS_EPOCH: f64 = 1e11; // T-4669: budget.MS_EPOCH
                             // its GUARDED check; hooks/hook: its event parse and dispatch). T-5731: _run's hook watch (_watch_hook/_unwatch_hook)
                             // acts only on a call still running at 4.5 s, which a fast-path answer never is; a dead call's marker is swept by the
                             // next PreToolUse Python answers, so leaving it to Python changes no answer and loses no row
-const MIRRORS: [(&str, &str); 32] = [
+const MIRRORS: [(&str, &str); 36] = [
     ("hooks.run", "e9a5910273f5"),
     ("hooks._run", "eb973d02be8f"),
     ("hooks._run_body", "9c3667d205ae"),
@@ -87,6 +87,10 @@ const MIRRORS: [(&str, &str); 32] = [
     ("hooks._event", "6440afe94c6e"),
     ("hooks._rev", "7ee872410ee6"),
     ("hooks._cwd", "5dfb7c01da10"),
+    ("hooks._read_seen_path", "4cf87b735872"),
+    ("hooks._read_range", "c870b278e040"),
+    ("hooks._read_load", "e6fafb156a62"),
+    ("hooks._read_dedupe", "bb922080ff44"),
     ("budget.check_subagent", "4575be89ca9a"),
     ("budget.subagent_pause", "db886e7c4033"),
     ("budget.rate_limits", "37cdc34daf37"),
@@ -206,7 +210,12 @@ fn allow(hook: &Path, rest: &[OsString], raw: &[u8], t0: Instant) -> bool {
         {
             outward_ok(&pl, t, &state)
         }
-        _ => None, // the guarded tools, and any tool this file doesn't know: Python's
+        // The guarded tools, and any tool this file doesn't know: Python's. T-3915, measured on a ledger of 161k PreToolUse
+        // rows: Bash is 66% of the calls and 70% of the hook time, Edit and Write 11% and 25%. An allow of either is no
+        // pure function of the payload: after the guard it runs the user's rules, the lease and intent bus, the lane start,
+        // the ask/taint checks and the note builders, and writes the pause and last-command stamps. None of it is mirrored
+        // here, so there is no Bash or Edit allow this file can prove equal to Python's; `sampo bench hooks --share` re-measures.
+        _ => None,
     };
     let Some(rev) = ok.and_then(|_| rev(hook)) else {
         return false;
@@ -273,7 +282,8 @@ fn fresh(hook: &Path) -> bool {
 /// would not answer; where either could answer, it defers to Python.
 ///
 /// T-6064: and _read_dedupe, which only has something to say once PostToolUse recorded a Read for this session and agent
-/// (the store sessions/<sid>.readseen-<who>.json): while that file exists the Read is Python's, whatever its range.
+/// (the store sessions/<sid>.readseen-<who>.json). T-6085: with that file there, the Read is Python's only when the store
+/// holds an entry of this very range that was not noted (`may_note`); a repeat of a range already noted stays native.
 fn read_ok(pl: &Obj, state: &Path) -> Option<()> {
     let empty = Obj::new();
     let ti = match pl.get("tool_input") {
@@ -286,6 +296,7 @@ fn read_ok(pl: &Obj, state: &Path) -> Option<()> {
         Some(Value::String(s)) => s.as_str(),
         _ => return None,
     };
+    let mut real_path = None;
     if !path.is_empty() {
         if path.contains('\0') || path.starts_with('~') {
             return None;
@@ -295,6 +306,7 @@ fn read_ok(pl: &Obj, state: &Path) -> Option<()> {
         if cred_like(&joined) || cred_like(real.to_str()?) {
             return None;
         }
+        real_path = Some(real);
     }
     let sid = text_or(pl.get("session_id"), "")?;
     let who = text_or(pl.get("agent_id"), "main")?;
@@ -303,11 +315,10 @@ fn read_ok(pl: &Obj, state: &Path) -> Option<()> {
         // Python denies a whole Read over the cap whatever the session (T-6125, test_fast_equiv.Reads)
         (Some(false), _) | (_, Some(false)) => {}
         (Some(true), Some(true)) => {
-            if state
+            let store = state
                 .join("sessions")
-                .join(format!("{sid}.readseen-{who}.json"))
-                .exists()
-            {
+                .join(format!("{sid}.readseen-{who}.json"));
+            if store.exists() && may_note(&store, ti, real_path.as_deref()) {
                 return None; // T-6064: a repeat of an earlier Read may be answered with a note
             }
         }
@@ -347,6 +358,60 @@ fn read_ok(pl: &Obj, state: &Path) -> Option<()> {
             }
         }
         Err(_) => Some(()),
+    }
+}
+
+/// T-6085: hooks._read_dedupe's unlocked look at the agent's store (and hooks._read_range's key): true when the store holds
+/// an entry for this very range, `<realpath>:<offset>:<limit>` (offset 1 and limit 2000 by default), that no note was
+/// given for, or when this can't tell (a store or a number it can't read); Python then decides. False: Python answers
+/// nothing and writes nothing (no note to give, so no lock file made), so a repeat Read can stay native.
+fn may_note(store: &Path, ti: &Obj, real: Option<&Path>) -> bool {
+    let Some(Value::Object(seen)) = fs::read_to_string(store)
+        .ok()
+        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+    else {
+        return true;
+    };
+    let Some(Value::Object(rows)) = seen.get("r") else {
+        return true;
+    };
+    // hooks._read_range has no range for pages, or an offset or limit that is no int of at least 1
+    if !matches!(ti.get("pages"), None | Some(Value::Null)) {
+        return false;
+    }
+    let Some(real) = real else { return false }; // an empty file_path names no file
+    let (Some(off), Some(lim)) = (
+        range_arg(ti.get("offset"), 1),
+        range_arg(ti.get("limit"), 2000),
+    ) else {
+        return true;
+    };
+    let (Some(off), Some(lim)) = (off, lim) else {
+        return false;
+    };
+    let Some(real) = real.to_str() else {
+        return true;
+    };
+    match rows.get(&format!("{real}:{off}:{lim}")) {
+        Some(Value::Object(e)) => !truthy(e.get("noted")),
+        _ => false,
+    }
+}
+
+/// An offset or limit as hooks._read_range reads it: Some(Some(n)) a usable int (the default when absent), Some(None) no
+/// range at all (below 1, a float, a bool, a string), None when it can't tell (a whole-number float may be a huge int).
+fn range_arg(v: Option<&Value>, default: u64) -> Option<Option<u64>> {
+    match v {
+        None | Some(Value::Null) => Some(Some(default)),
+        Some(Value::Number(n)) if n.is_f64() => {
+            if n.as_f64()?.fract() == 0.0 {
+                None
+            } else {
+                Some(None)
+            }
+        }
+        Some(Value::Number(n)) => Some(n.as_u64().filter(|&v| v >= 1)),
+        Some(_) => Some(None),
     }
 }
 

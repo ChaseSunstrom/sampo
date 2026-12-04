@@ -1429,12 +1429,54 @@ def repro(p, args):
 CLAUDE_VERBS = ("duel", "versions", "court", "soak", "run", "models", "stranger", "repro", "seed-review")
 
 
+SHARE_ROWS = 200000  # T-3915: the newest ledger rows `bench hooks --share` reads (a bound; about 25 MB of events.jsonl)
+
+
+def tool_share(events):
+    """T-3915: where PreToolUse time goes, per tool, from the hook ledger's `hook_ms` rows: calls, how many sampo-fast
+    answered itself, total and median ms, and the share of all calls and all ms. Rows that are no PreToolUse timing, or
+    carry no number, are left out; a row with no tool counts under "?". Most calls first. Aggregates only."""
+    per = {}
+    for e in events:
+        if not isinstance(e, dict) or e.get("kind") != "hook_ms" or e.get("event") != "PreToolUse":
+            continue
+        ms = e.get("ms")
+        if isinstance(ms, bool) or not isinstance(ms, (int, float)):
+            continue
+        tool = e.get("tool")
+        slot = per.setdefault(tool if isinstance(tool, str) and tool else "?", {"ms": [], "native": 0})
+        slot["ms"].append(float(ms))
+        slot["native"] += e.get("fast") is True
+    calls = sum(len(s["ms"]) for s in per.values())
+    total = round(sum(sum(s["ms"]) for s in per.values()), 1)
+    tools = []
+    for tool, s in sorted(per.items(), key=lambda kv: (-len(kv[1]["ms"]), kv[0])):
+        xs, spent = sorted(s["ms"]), sum(s["ms"])
+        tools.append({"tool": tool, "calls": len(xs), "native": s["native"], "ms": round(spent, 1),
+                      "median_ms": xs[len(xs) // 2], "call_share": len(xs) / calls,
+                      "ms_share": spent / total if total else 0.0})
+    return {"calls": calls, "ms": total, "tools": tools}
+
+
+def _share_report(args):
+    from sampo import cli
+    got = tool_share(c.tail_jsonl(os.path.join(c.state_dir(), "events.jsonl"), SHARE_ROWS))
+    lines = [f"{'tool':<14}{'calls':>8}{'calls %':>9}{'ms %':>7}{'median ms':>11}{'native':>8}"]
+    for t in got["tools"][:12]:
+        lines.append(f"{t['tool']:<14}{t['calls']:>8}{t['call_share']:>9.1%}{t['ms_share']:>7.1%}{t['median_ms']:>11}{t['native']:>8}")
+    lines.append(f"{got['calls']} PreToolUse rows, {got['ms'] / 1000:.0f} s of hook time (the newest {SHARE_ROWS} ledger rows)")
+    return cli.out(args, got, "\n".join(lines))
+
+
 def hooks_bench(args):
     """T-6181: `sampo bench hooks [--hook NAME] [--runs N] [--json]`: each hook fixture's p50 and p95 ms against its
     budget, timed by bench_hooks.run_bench in its own scratch project (its FOREMAN_HOME and temp dir are made there,
     never the caller's state). The one hook-latency form a builder lane may run: the guard refuses the script itself
-    (it sets FOREMAN_HOME). Exit 0 whatever the numbers; each row says whether it is within budget."""
+    (it sets FOREMAN_HOME). Exit 0 whatever the numbers; each row says whether it is within budget.
+    T-3915: --share instead reads this machine's ledger and prints each tool's share of the PreToolUse calls and time."""
     from sampo import cli
+    if getattr(args, "share", False):
+        return _share_report(args)
     tests = os.path.join(c.PLUGIN_ROOT, "tests")
     if tests not in sys.path:
         sys.path.insert(0, tests)

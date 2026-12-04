@@ -5511,8 +5511,9 @@ def ledger_tail(p, n=200, kinds=None):
 def global_event_files():
     """T-2300: the files global_events reads, oldest first: the ones fm tidy rotated into state/logs, then events.jsonl."""
     logs = os.path.join(state_dir(), "logs")
-    try:
-        rotated = sorted(os.path.join(logs, f) for f in os.listdir(logs) if f.startswith("events-") and f.endswith(".jsonl"))
+    try:  # T-5948: a rotation older than the gzip cap is events-*.jsonl.gz; _tail_rows reads it as it reads the plain one
+        rotated = sorted(os.path.join(logs, f) for f in os.listdir(logs)
+                         if f.startswith("events-") and f.endswith((".jsonl", ".jsonl.gz")))
     except OSError:
         rotated = []
     return rotated + [os.path.join(state_dir(), "events.jsonl")]
@@ -5563,6 +5564,29 @@ def _tail_rows(path, n, keep=(), rx=None):
     """[record or None for an unreadable line] for the last n lines; with keep, only the records of lines holding every
     one of those strings (T-2017: last_change wants a few lines of 5,000, and json.loads was most of its 20 ms); with
     the pattern rx (T-3573), of lines it matches."""
+    if path.endswith(".gz"):  # T-5948: a rotated log tidy compressed: streamed, only the last n lines kept; a cut tail reads as the end
+        import gzip
+        from collections import deque
+        tail = deque(maxlen=n + 1)
+        try:
+            with gzip.open(path, "rb") as f:
+                for line in f:
+                    tail.append(line)
+        except FileNotFoundError:
+            return []
+        except (OSError, EOFError):
+            pass
+        if keep or rx:
+            lines = [ln for ln in tail if all(k.encode() in ln for k in keep) and (rx is None or rx.search(ln))]
+        else:
+            lines = list(tail)
+        out = []
+        for line in [ln.decode("utf-8", "replace") for ln in lines][-n:]:
+            try:
+                out.append(json.loads(line))
+            except ValueError:
+                out.append(None)
+        return out
     try:
         with open(path, "rb") as f:
             f.seek(0, os.SEEK_END)
