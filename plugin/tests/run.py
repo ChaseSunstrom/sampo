@@ -1737,11 +1737,88 @@ def prune_runs(folder):
             wholes.add(w)
             keep.add(n)
     now = time.time()
+    folded = {}  # T-7075: the day -> kind -> held seconds of the records removed here, kept in the rollup
     for n in names:
         with contextlib.suppress(OSError):
             q = os.path.join(folder, n)
-            if (n in recs and n not in keep) or (RUN_TEMP.fullmatch(n) and now - os.lstat(q).st_mtime > TEMP_S):
+            if n in recs and n not in keep:
+                row = _pruned_row(q)  # read before it goes; a record measure can't use adds nothing
                 os.unlink(q)
+                if row:
+                    day, kind, held = row
+                    dk = folded.setdefault(day, {})
+                    dk[kind] = dk.get(kind, 0.0) + held
+            elif RUN_TEMP.fullmatch(n) and now - os.lstat(q).st_mtime > TEMP_S:
+                os.unlink(q)
+    _fold_rollup(folder, folded)
+
+
+RUN_ROLLUP, RUN_ROLLUP_LOCK = "rollup.json", "rollup.lock"  # T-7075: the pruned records' held seconds, per UTC day and kind
+MAX_T = 253402300799  # 9999-12-31 23:59:59 UTC: the latest time time.gmtime (measure.py) can format
+HELD_MAX_S = 10 * 366 * 86400  # ten years of held seconds: no real run holds longer; a corrupt record can't fold a huge sum
+
+
+def _finite(x):
+    """True for a JSON number that is a finite float. A JSON integer too big for a float is not one: math.isfinite
+    raises OverflowError on it, and a record or rollup must never crash the prune."""
+    if not isinstance(x, (int, float)) or isinstance(x, bool):
+        return False
+    try:
+        return math.isfinite(x)
+    except OverflowError:
+        return False
+
+
+def _pruned_row(path):
+    """(UTC day start, kind, held_s) of a run record about to be pruned, or None when it has no finite t in [0, MAX_T]
+    and held_s in [0, HELD_MAX_S]."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            r = json.load(f)
+    except (OSError, ValueError, RecursionError):
+        return None
+    if not isinstance(r, dict):
+        return None
+    t, held = r.get("t"), r.get("held_s")
+    if not (_finite(t) and _finite(held)) or not 0 <= held <= HELD_MAX_S or not 0 <= t <= MAX_T:
+        return None
+    kind = r.get("kind") if isinstance(r.get("kind"), str) else "normal"
+    return int(t - t % 86400), kind, float(held)
+
+
+def _fold_rollup(folder, folded):
+    """T-7075: adds the held seconds of pruned records to the folder's rollup (day start -> kind -> seconds). The keep
+    prunes past 200 records, so a day older than those used to read n/a for the cpu-per-lane meter; the rollup keeps its
+    CPU at about 65 bytes a day. Locked (two runs can prune at once) and written whole, like every record."""
+    if not folded:
+        return
+    try:
+        import fcntl
+    except ImportError:  # no flock here: a race can lose a fold, never a record
+        fcntl = None
+    with contextlib.suppress(OSError):
+        with open(os.path.join(folder, RUN_ROLLUP_LOCK), "a") as lk:
+            if fcntl:
+                fcntl.flock(lk, fcntl.LOCK_EX)
+            path = os.path.join(folder, RUN_ROLLUP)
+            try:
+                with open(path, encoding="utf-8") as f:
+                    rol = json.load(f)
+            except FileNotFoundError:
+                rol = {}
+            except (ValueError, RecursionError):  # a torn file: kept aside, never written over (its days are its only copy)
+                os.replace(path, path + ".bad")
+                rol = {}
+            if not isinstance(rol, dict):
+                rol = {}
+            for day, kinds in folded.items():
+                row = rol.get(str(day)) if isinstance(rol.get(str(day)), dict) else {}
+                for kind, s in kinds.items():
+                    prev = row.get(kind)
+                    prev = float(prev) if _finite(prev) else 0.0
+                    row[kind] = round(prev + s, 1)
+                rol[str(day)] = row
+            _write_json(path, rol)
 
 
 def last_record(common, tree=None, worktree=None, whole=None, run_id=None):

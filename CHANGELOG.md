@@ -158,6 +158,7 @@
 - Visual-variety layer (variety.py): no-repeat memory per repo, scene-graph writer and judge with deterministic fallback, isometric and mechanism engine kinds, art-card engine check, fmkalevala docs on held-out scorecard and CARD_WEAK (T-8860).
 - The CPU panel can no longer report more cores than the machine has: each read scales the per-kind estimate to the exact busy clock, where a long-lived process first seen, or a reparented tree's reaped ticks, had shown tests at 24 cores on 16 and a 438-core peak (T-5512).
 - Standing rules 19-26 (batch T-6614): cost as efficiency, improvement by default, session restart at stopping points, automation before agent turns, Haiku builders, speed as an acceptance criterion, mechanical work automated, the custom model as single source; builder fit note says Haiku (T-6614).
+- Outcome targets no longer file a new task while one is open, and the CPU-per-lane meter reads days whose run records were pruned (T-8349).
 - the queue runner no longer takes back a lane accepted at its head (the land owns it); a land park still does (T-8833).
 - sampo lane recover on a changes-needed lane with no builder merges trunk and prints a fix brief; the land skips a retry whose failing classes are red on trunk; sampo task prove caps the red run at 120 s and counts a hang as red (T-6822).
 - Sampo's lane brief no longer leaves a stale brief after a refusal; the capacity refusal has a taught fix (T-8454).

@@ -363,7 +363,13 @@ NAMES = sorted([*MEASURES, "cpu-per-lane", "process-times"])
 
 
 def _isnum(v):
-    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+    """A finite number. A JSON integer too big for a float is not one (math.isfinite raises OverflowError on it)."""
+    if not isinstance(v, (int, float)) or isinstance(v, bool):
+        return False
+    try:
+        return math.isfinite(v)
+    except OverflowError:
+        return False
 
 
 def _day(at):
@@ -399,6 +405,26 @@ def runs_folder(root):
     return os.path.join(base, "sampo", "run-cache", hashlib.sha1(os.fsencode(common)).hexdigest()[:16] + ".runs")
 
 
+def rollup(folder):
+    """T-7075: {UTC day start (epoch): {kind: held seconds}} from the rollup the test runner writes as it prunes its records
+    (tests/run.py::_fold_rollup); {} when there is none, or it can't be read. A rollup's kind is run.py's: priority, low or
+    normal; a normal run's close time is not in it, so its CPU is read as tests."""
+    try:
+        with open(os.path.join(folder, "rollup.json"), encoding="utf-8") as f:
+            raw = json.load(f)
+    except (TypeError, OSError, ValueError, RecursionError):
+        return {}
+    out = {}
+    for k, kinds in (raw.items() if isinstance(raw, dict) else ()):
+        try:
+            day = int(k)
+        except (TypeError, ValueError):
+            continue
+        if isinstance(kinds, dict):
+            out[day] = {kk: float(v) for kk, v in kinds.items() if isinstance(kk, str) and _isnum(v) and v >= 0}
+    return out
+
+
 def _runs(root, since):
     """([(t, held_s, kind)], cover) from the newest RUN_FILES run records written at or after `since` (epoch). A record that is
     not a JSON object, or has no finite t and held_s, is skipped. cover is the time of the runner's newest RUNNER_KEEP-th record
@@ -413,7 +439,10 @@ def _runs(root, since):
                        reverse=True)
     except OSError:
         return [], math.inf
-    if len(every) >= RUNNER_KEEP:
+    folded = rollup(folder)
+    if folded:  # T-7075: the runner folds what it prunes into a rollup: every day after its first is whole
+        cover = min(folded) + DAY
+    elif len(every) >= RUNNER_KEEP:
         cover = int(every[RUNNER_KEEP - 1][:20]) / 1e9
     elif every:  # T-5736 review: fewer kept than the runner keeps: a day before the oldest record is unknown, not zero
         oldest = int(every[-1][:20]) / 1e9
@@ -482,6 +511,11 @@ def _report(p, first, last, now, turns):
             "closes" if any(a <= t <= z for a, z in closes) else "tests"
         row = spent.setdefault(_day(t), dict.fromkeys(RECORDED, 0.0))
         row[b] += held
+    for day, kinds in rollup(runs_folder(p.root)).items():  # T-7075: the pruned records' CPU, per day, not n/a
+        row = spent.setdefault(_day(day), dict.fromkeys(RECORDED, 0.0))
+        row["gates"] += kinds.get("priority", 0.0)
+        row["behind"] += kinds.get("low", 0.0)
+        row["tests"] += kinds.get("normal", 0.0)
     costs, made = cost.cache_as_is(p)
     total = machine_core_s_per_day()
     tmap = turns_by_day(p, max(1, int((now - first) // DAY) + 2), now) if turns else {}

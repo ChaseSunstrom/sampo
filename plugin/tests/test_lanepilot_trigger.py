@@ -1984,3 +1984,142 @@ class JudgeVerdictWord(ForemanTestCase):  # T-6862: the ledger's word for a judg
     def test_upheld_rejected_and_timed_out_are_three_distinct_words(self):
         from sampo import lanepilot
         self.assertEqual([lanepilot.JUDGE_VERDICT[x] for x in (True, False, None)], ["upheld", "rejected", "unjudged"])
+
+
+class OutcomeFilingsAndRollup(unittest.TestCase):  # T-8349: a regressed outcome target files one open task; the CPU meter reads pruned days
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.p = types.SimpleNamespace(dir=self.tmp, root=self.tmp)
+
+    def brief(self, status, title):
+        self.n = getattr(self, "n", 0) + 1
+        return types.SimpleNamespace(status=status, title=title, id=f"T-{9000 + self.n}")
+
+    def escalates(self, hit, brief=None):
+        """A hit that escalates the open task (T-9063) and files no second capture; `brief` is the one it must name."""
+        self.assertIsNotNone(hit)
+        self.assertIn("escalate", hit.action, "the open task is escalated")
+        self.assertNotIn("capture", hit.action, "no second capture is filed")
+        if brief is not None:
+            self.assertIn(brief.id, hit.action)
+
+    def files(self, hit):
+        self.assertIsNotNone(hit)
+        self.assertIn("capture", hit.action, "a target with no open task files one")
+        self.assertNotIn("escalate", hit.action)
+
+    def filed(self, name, briefs):
+        """selfcheck's outcome check for one target past its target: the hit it makes (escalate or capture)."""
+        from sampo import selfcheck, targets
+        row = {"name": name, "label": name, "actual": 19.4, "target": 1, "unit": "u", "status": "regressed", "why": "",
+               "provisional": False, "note": None, "largest": None}
+        with mock.patch.object(targets, "refresh"), mock.patch.object(targets, "evaluate", return_value=[row]):
+            return selfcheck.targets_regressed(self.p, briefs, time.time())
+
+    def open_steers(self, title):
+        from sampo import targets
+        return self.brief("active", f"{targets.PREFIX}steers {title} avoidable steers per day, over the days the meter has read")
+
+    def test_T6919_a_steers_regression_files_no_new_task_while_its_task_is_open(self):
+        a = self.open_steers("17.14")
+        self.escalates(self.filed("steers", [a]), a)  # an open steers task is escalated, not copied
+        b = self.open_steers("19.71")
+        self.escalates(self.filed("steers", [b]), b)  # new numbers on the same open task: still one task
+        self.files(self.filed("steers", [self.brief("done", a.title)]))  # a closed one re-files
+
+    def test_T7282_a_steers_regression_files_when_only_another_targets_task_is_open(self):
+        from sampo import targets
+        other = self.brief("active", f"{targets.PREFIX}rework_rounds 2.32 review rounds per landed lane")
+        hit = self.filed("steers", [other])
+        self.files(hit)  # a rework task does not stand in for the steers one
+        self.assertEqual(hit.target, "steers", "the hit names the target it files for")
+
+    def test_T7654_a_steers_regression_files_no_duplicate_of_an_open_steers_task(self):
+        old, new = self.open_steers("19.71"), self.open_steers("17.57")
+        self.escalates(self.filed("steers", [new, old]), old)  # two open copies: the oldest is the one escalated
+
+    def test_T7984_a_steers_regression_files_once_under_its_stable_head_whatever_the_window_text(self):
+        t = self.open_steers("19.43")
+        self.escalates(self.filed("steers", [t]), t)
+
+    def rework(self, title):
+        from sampo import targets
+        return self.brief("planned", f"{targets.PREFIX}rework_rounds {title} review rounds per landed lane, 14 days vs target 1.5")
+
+    def test_T7011_a_rework_regression_files_no_new_task_while_its_task_is_open(self):
+        for n in ("2.32", "3.45"):
+            t = self.rework(n)
+            self.escalates(self.filed("rework_rounds", [t]), t)
+
+    def test_T7731_a_rework_regression_files_once_it_has_no_open_task(self):
+        self.files(self.filed("rework_rounds", [self.brief("landed", self.rework("3.45").title)]))
+
+    def test_T8129_a_rework_regression_keeps_one_open_task_across_numbers(self):
+        t = self.rework("3.6")
+        self.escalates(self.filed("rework_rounds", [t]), t)
+
+    def test_T7075_a_day_whose_run_records_were_pruned_reads_from_the_rollup_not_n_a(self):
+        import run
+        from sampo import measure
+        folder = tempfile.mkdtemp()
+        day0 = 1_700_000_000 - 1_700_000_000 % 86400  # a UTC day start
+        day1 = day0 + 86400
+        for i, (t, held) in enumerate(((day0 + 3600, 600.0), (day1 + 3600, 300.0), (day1 + 2 * 86400 + 3600, 100.0))):
+            with open(os.path.join(folder, f"{int(t * 1e9):020d}-{i}.json"), "w", encoding="utf-8") as f:
+                json.dump({"t": t, "held_s": held, "kind": "normal"}, f)
+        with mock.patch.object(run, "KEEP_RUNS", 1):  # the runner keeps its newest record only: the two older ones are pruned
+            run.prune_runs(folder)
+        self.assertEqual(len(os.listdir(folder)), 3, "the kept record, the rollup and its lock remain")
+        self.assertEqual(measure.rollup(folder), {day0: {"normal": 600.0}, day1: {"normal": 300.0}},
+                         "each pruned record's held seconds are folded into its day")
+        from sampo import cost
+        with mock.patch.object(measure, "runs_folder", return_value=folder), \
+                mock.patch.object(cost, "cache_as_is", return_value=({}, {})):  # the cost cache is not what this reads
+            _, cover = measure._runs(self.p.root, day0 - 86400)
+            self.assertEqual(cover, day1, "the day after the first folded day is whole; the first day is partly pruned")
+            rep = measure._report(self.p, day1, day1, day1 + 2 * 86400, False)
+        row = rep["days"][0]
+        self.assertTrue(row["covered"], "the pruned day reads from the rollup, not n/a")
+        self.assertEqual(row["core_min"]["tests"], 5.0, "300 held seconds of a normal run, in core-minutes")
+        self.assertEqual(measure.rollup(None), {}, "outside git there is no rollup, and no error")
+
+    def test_T7075_a_torn_rollup_is_kept_aside_not_written_over(self):
+        import run
+        folder = tempfile.mkdtemp()
+        day0 = 1_700_000_000 - 1_700_000_000 % 86400
+        with open(os.path.join(folder, run.RUN_ROLLUP), "w", encoding="utf-8") as f:
+            f.write('{"%d": {"normal": 6' % day0)  # a torn write: its days are the only copy
+        run._fold_rollup(folder, {day0 + 86400: {"normal": 50.0}})
+        self.assertTrue(os.path.exists(os.path.join(folder, run.RUN_ROLLUP + ".bad")), "the torn file is set aside")
+        with open(os.path.join(folder, run.RUN_ROLLUP), encoding="utf-8") as f:
+            self.assertEqual(json.load(f), {str(day0 + 86400): {"normal": 50.0}})
+
+    def test_T7075_a_non_numeric_rollup_value_does_not_break_the_fold(self):
+        import run
+        folder = tempfile.mkdtemp()
+        day0 = 1_700_000_000 - 1_700_000_000 % 86400
+        with open(os.path.join(folder, run.RUN_ROLLUP), "w", encoding="utf-8") as f:
+            json.dump({str(day0): {"normal": "x"}}, f)
+        run._fold_rollup(folder, {day0: {"normal": 20.0}})  # must not raise out of the prune
+        with open(os.path.join(folder, run.RUN_ROLLUP), encoding="utf-8") as f:
+            self.assertEqual(json.load(f), {str(day0): {"normal": 20.0}})
+
+    def test_T8349_a_json_integer_too_big_for_a_float_does_not_crash_the_prune_or_the_reader(self):  # review: edge, adversary
+        import run
+        from sampo import measure
+        folder = tempfile.mkdtemp()
+        day0 = 1_700_000_000 - 1_700_000_000 % 86400
+        huge = "9" * 400  # a 400-digit integer literal: math.isfinite raises OverflowError on it
+        with open(os.path.join(folder, f"{int((day0 + 60) * 1e9):020d}-0.json"), "w", encoding="utf-8") as f:
+            f.write('{"t": %s, "held_s": 5, "kind": "normal"}' % huge)  # the pruned record, with a huge t
+        with open(os.path.join(folder, f"{int((day0 + 120) * 1e9):020d}-2.json"), "w", encoding="utf-8") as f:
+            json.dump({"t": day0 + 120, "held_s": 11, "kind": "normal"}, f)  # a valid pruned record: it still folds
+        with open(os.path.join(folder, f"{int((day0 + 3600) * 1e9):020d}-1.json"), "w", encoding="utf-8") as f:
+            json.dump({"t": day0 + 3600, "held_s": 7, "kind": "normal"}, f)  # the kept, newest record
+        with open(os.path.join(folder, run.RUN_ROLLUP), "w", encoding="utf-8") as f:
+            f.write('{"%d": {"normal": %s}}' % (day0, huge))  # a huge rollup value must read as zero, not crash the fold
+        with mock.patch.object(run, "KEEP_RUNS", 1):
+            run.prune_runs(folder)  # must not raise out of the prune
+        self.assertEqual(measure.rollup(folder), {day0: {"normal": 11.0}},
+                         "the huge pruned record is skipped, the valid one folds, and the huge rollup value reads as nothing")
+        self.assertEqual(measure._isnum(10 ** 400), False, "a huge integer is not a finite number")
