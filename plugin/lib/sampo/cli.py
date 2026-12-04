@@ -14595,6 +14595,9 @@ def _build_parser(only=None):
     s.add_argument("--parallel", type=int, default=1, help="independent S/M tasks with disjoint scopes at once, each in "
                                                            "its own lane, a rolling pool merged back when gated and clean (max 3, or "
                                                            "sampo lane max N up to 100)")
+    s.add_argument("--roles", metavar="build=N,land=M,chores=K", help="workers per role (T-10521): build=N is the lane "
+                   "pool's width, as --parallel N; land=1 is the one merge worker (the train lands one lane at a "
+                   "time); chores=K is kept for the chores pool (T-10522). Omitted, the run is as it was")
     s.add_argument("--timeout", type=float, default=60, help="minutes per session")
     s.add_argument("--task", metavar="ID", help="work this one task and no other (the no-lead drill's run, T-5771)")
     s.add_argument("--skip", metavar="ID", action="append", default=[], help="leave this task alone this run (repeatable; "

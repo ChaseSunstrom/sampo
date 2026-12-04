@@ -1034,11 +1034,14 @@ def _run_cap(p, own):
     return own
 
 
-def _publish_run(p, cap, finished, live):
+def _publish_run(p, cap, finished, live, roles=None):
     """T-9715: the live run's state for a raise: its pid, its cap, the tasks it finished and the lanes and merges it holds.
-    Atomic, not fsynced: a crash leaves the last one, and a raise counts it only while its pid is alive."""
-    c.write_atomic(os.path.join(p.dir, RUN_STATE), json.dumps({"pid": os.getpid(), "cap": cap, "finished": finished,
-                                                               "live": live}), durable=False)
+    Atomic, not fsynced: a crash leaves the last one, and a raise counts it only while its pid is alive.
+    T-10521: `roles` (the --roles caps) is written only when the run was given them."""
+    st = {"pid": os.getpid(), "cap": cap, "finished": finished, "live": live}
+    if roles:
+        st["roles"] = dict(roles)
+    c.write_atomic(os.path.join(p.dir, RUN_STATE), json.dumps(st), durable=False)
 
 
 def _run_state(p):
@@ -2909,7 +2912,7 @@ def _run_pool(p, args, models, log, skip, told, fit, n, left, fails=0):
             room = min(n - len(live), cap_room)
             state = (cap, base + finished, len(live) + len(merging) + len(to_merge))
             if state != published:
-                _publish_run(p, *state)
+                _publish_run(p, *state, roles=getattr(args, "role_caps", None))
                 published = state
             if cap_room <= 0 and n > len(live) and not draining:  # T-9715: --max holds the free slots empty: say so, once
                 waiting = _runnable_waiting(p, skip, running)
@@ -3526,6 +3529,8 @@ def _check_run_args(args):
         raise cli.UsageError("--stall-usd must be a number ≥ 0")
     if cap is not None and not cap >= 0:
         raise cli.UsageError("--max-usd must be a number ≥ 0")
+    from sampo import roles
+    roles.apply_roles(args)  # T-10521: --roles build=N sets the pool width as --parallel N; the caps ride in args.role_caps
 
 
 def _mutate_waiting(p, tid, fn):
@@ -3671,6 +3676,8 @@ def _cmd_run(args):
                 return 0
             raise cli.UsageError(f"another fm run is already working on {p.slug}")
     args._lock_fd = lockf.fileno()  # the lock travels across a re-exec on this fd (T-7360)
+    if (getattr(args, "role_caps", None) or {}).get("chores") and not hand:  # T-10521: parsed and kept; no pool takes it yet
+        print(f"fm run: --roles chores={args.role_caps['chores']} is kept but no chores pool runs yet (T-10522)", flush=True)
     if getattr(args, "max", None) is None:  # T-9715: --max is read as typed (an explicit one may raise a live run)
         args.max = RUN_MAX_DEFAULT
     log = os.path.join(c.state_dir(), "logs", f"run-{p.slug}.log")
@@ -3725,7 +3732,7 @@ def _cmd_run(args):
         _stamp_kept_returns(p, set(skip))
     pin0, retry_at = _pin_sha(), 0.0  # T-7360: the control pin the run started on; a refused re-exec is asked again later
     while finished < _run_cap(p, args.max):
-        _publish_run(p, _run_cap(p, args.max), finished, 0)  # T-9715: the state a raise of --max reads
+        _publish_run(p, _run_cap(p, args.max), finished, 0, roles=getattr(args, "role_caps", None))  # T-9715: the state a raise of --max reads
         if c.panicked():  # T-0436: before the first session and between every two
             fail(c.PAUSED, code=STOPPED_EXIT)
         try:  # T-10624: a detached job (verify runner, land, check) past 3x its typical is stopped between two tasks
