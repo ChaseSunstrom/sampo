@@ -4274,6 +4274,103 @@ class FastForwardMoment(TrainCase):
                         "merged_at lies inside the fast-forward, not before it (the gate's time) or after it")
 
 
+class UrgentRank(ForemanTestCase):
+    """T-7575: urgent ranks against planned work too. An unplanned urgent capture is the next action ahead of a planned
+    normal task (the T-4201 ask rule's precedent); the runner never takes it otherwise, so it waited days."""
+
+    def setUp(self):
+        super().setUp()
+        self.fm("init")
+        self.p = c.find_project(self.repo)
+
+    def capture(self, text, *flags):
+        return json.loads(self.fm("capture", text, "--json", "--source", "discovered", *flags).stdout)["id"]
+
+    def plan(self, tid):
+        b = c.find_brief(self.p, tid)
+        b.meta["status"] = "planned"
+        c.save_brief(self.p, b, touch=False)
+
+    def offered(self):
+        b, _, _ = c._next_for(c.find_project(self.repo))
+        return b.id if b else None
+
+    def test_urgent_rank_an_unplanned_urgent_capture_comes_before_planned_normal_work(self):
+        self.plan(self.capture("FIX: a planned normal fix", "--type", "FIX", "--tier", "S"))
+        urgent = self.capture("FIX: the gates are red on main", "--urgent")
+        self.assertEqual(self.offered(), urgent)
+
+    def test_urgent_rank_a_planned_urgent_task_leads_a_planned_normal_one(self):
+        self.plan(self.capture("FIX: a planned normal fix", "--type", "FIX", "--tier", "S"))
+        urgent = self.capture("FIX: a planned urgent fix", "--urgent")
+        self.plan(urgent)
+        self.assertEqual(self.offered(), urgent)
+
+    def test_urgent_rank_a_task_the_user_asked_for_stays_first_over_an_unplanned_urgent(self):
+        ask = self.capture("FIX: the user asked for this fix")
+        self.capture("FIX: the gates are red on main", "--urgent")
+        link = {"id": "K-AAAAAA", "said": 2, "opened": "2026-12-01T10:00:00Z", "text": "fix it"}
+        b, _, _ = c._next_for(c.find_project(self.repo), concerns={ask: link})
+        self.assertEqual(b.id, ask, "the T-8428 urgent override does not take the task the user's ask picked")
+
+
+class RepeatCheckSpread(ForemanTestCase):
+    """T-7576: a repeat counts by its reason's first clause with the shas and the parenthesised or bracketed lists
+    (lane tips, lens names) dropped, so failures whose reasons differ only in those still raise the one andon."""
+
+    def setUp(self):
+        super().setUp()
+        self.fm("init")
+        self.p = c.find_project(self.repo)
+
+    def seed(self, why):
+        c.log_event(self.p, "pilot_done", task="T-0001",
+                    data={"outcome": "exception", "rounds": 0, "why": why, "seconds": 1.0})
+        return c.repeat_check(self.p, "pilot")
+
+    def test_repeat_check_tip_moved_with_a_new_sha_each_time_is_one_repeat(self):
+        for sha in ("3f2a9c1", "8b7d0e2", "c41f0aa"):
+            self.seed(f"tip moved during review (lane was at {sha}, now 9d8e7f6)")
+        andons = c.repeat_andons(self.p)
+        self.assertEqual(len(andons), 1, andons)
+        self.assertIn("tip moved during review", andons[0])
+        self.assertNotIn("3f2a9c1", andons[0])
+
+    def test_repeat_check_lens_lists_do_not_split_a_repeat(self):
+        for why in ("changes needed: intent, adversary", "changes needed (lenses: edge, intent)",
+                    "changes needed [adversary, edge]"):
+            self.seed(why)
+        andons = c.repeat_andons(self.p)
+        self.assertEqual(len(andons), 1, andons)
+        self.assertIn("changes needed", andons[0])
+
+    def test_repeat_check_a_reason_that_is_only_a_list_or_a_sha_still_repeats(self):
+        for why in ("(no reason)", "(no reason)", "(no reason)"):
+            self.seed(why)
+        andons = c.repeat_andons(self.p)
+        self.assertEqual(len(andons), 1, andons)
+        self.assertIn("(no reason)", andons[0])
+
+    def test_repeat_check_a_reason_that_is_only_a_sha_still_repeats(self):
+        for why in ("3f2a9c1", "3f2a9c1", "3f2a9c1"):
+            self.seed(why)
+        andons = c.repeat_andons(self.p)
+        self.assertEqual(len(andons), 1, andons)
+        self.assertIn("3f2a9c1", andons[0])
+
+    def test_repeat_reason_a_deeply_nested_why_is_bounded_and_fast(self):
+        import time
+        started = time.monotonic()
+        c.repeat_reason("(" * 50000 + ")" * 50000 + ": tail")
+        self.assertLess(time.monotonic() - started, 2.0)
+
+    def test_repeat_check_two_spread_repeats_and_a_different_reason_raise_nothing(self):
+        self.seed("tip moved during review (lane was at 3f2a9c1, now 8b7d0e2)")
+        self.seed("tip moved during review (lane was at c41f0aa, now 9d8e7f6)")
+        self.seed("changes needed: intent")
+        self.assertEqual(c.repeat_andons(self.p), [])
+
+
 class ParallelBlame(TrainCase):
     """T-10486: a red repo-shape check of a merged train probes every lane alone (the base plus that lane) for the red
     classes, all at once in scratch trees of their own, and parks exactly the lanes red alone; the rest is judged in one

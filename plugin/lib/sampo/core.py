@@ -10503,9 +10503,26 @@ def _expected_exception(source, why, exit_code=None):
     return head.startswith(("reviewed at ", "changes needed: ")) and any(x in head for x in parts)
 
 
+def repeat_reason(why):
+    """T-7576: the reason a repeat is counted by: its first clause, up to the first colon, after its parenthesised and
+    bracketed lists (lane tips, lens names) and its shas are dropped. The pilot's 'tip moved during review (lane was at
+    X, now Y)' names a new tip each time, so the same failure never matched itself under the plain first clause."""
+    raw = str(why or "")[:1000]  # bounded: the nesting pass below runs once per nesting level
+    text, prev = raw, None
+    while text != prev:  # innermost first, so a list inside a parenthesis goes too
+        prev = text
+        text = re.sub(r"\([^()]*\)|\[[^\[\]]*\]", " ", text)
+    text = re.sub(r"\b(?=[0-9a-f]*\d)[0-9a-f]{7,40}\b", " ", text)  # a sha: hex with a digit
+    reason = " ".join(text.split(":", 1)[0].split())
+    if reason:
+        return reason
+    # a why that is only a list or a sha ('(no reason)', '3f2a9c1') keeps its own first clause, so it still repeats
+    return " ".join(raw.split(":", 1)[0].split())
+
+
 def repeat_check(p, source):
     """T-6180: after an outcome is recorded (its ledger event carries outcome and why): when the newest REPEAT events of
-    the source's kind are exceptions with one reason (compared by its first clause, up to the first colon), raise one
+    the source's kind are exceptions with one reason (compared by repeat_reason, T-7576), raise one
     urgent andon for (source, reason) today and file one discovered task. One ledger tail read, no subprocess. The
     andon's ledger line is written under the project lock, checked first, so two recorders never both raise it; the
     task is filed after the lock (capture takes it). Never raises: a record is not a failure."""
@@ -10515,7 +10532,7 @@ def repeat_check(p, source):
             d = e.get("data") or {}
             if d.get("outcome") != "exception" or _expected_exception(source, str(d.get("why") or ""), d.get("exit")):
                 break  # T-6847: an expected state ends the run, as a success does: it is no failure in a row
-            run.append(str(d.get("why") or "").split(":", 1)[0].strip())
+            run.append(repeat_reason(d.get("why")))
         if len(run) < REPEAT or not run[0] or any(x != run[0] for x in run[:REPEAT]):
             return False
         reason, day = plain(redact(run[0]))[:160], now()[:10]
@@ -11067,6 +11084,14 @@ def _next_for(p, briefs=None, concerns=None):
         if ask and (b is None or b.id not in concerns
                     or concern_rank(concerns[ask.id]) < concern_rank(concerns[b.id])):
             b = ask  # not behind the queue: the first linked of the queue and the inbox, the most said first
+    if b is not None and b.priority != "urgent" and b.status not in ("active", "verifying") \
+            and b.id not in concerns:  # T-8428: a task the user's ask (T-4201) picked stays first, not the urgent one
+        # T-7575: an unplanned urgent capture ranks against planned work the way _key ranks a planned urgent one;
+        # the runner takes only planned tasks, so without this the 70 unplanned urgents of 2026-11-28 waited behind all
+        urgent = next((x for x in rank_inbox(briefs, concerns)
+                       if x.priority == "urgent" and mine(x) and x.id not in held), None)
+        if urgent:
+            b = urgent
     if not active_brief(briefs, p.lane):
         from sampo import friction  # T-0125: at a task boundary, every N closed tasks, Foreman reviews its own friction
         rnd = _round_first(p)  # T-2460: the user's steer bars friction work until the round is done
