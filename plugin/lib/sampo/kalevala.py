@@ -203,7 +203,7 @@ def _claims(p):
     """T-3333: the fleet's claims for this project, or None without FOREMAN_CLAIMS_REMOTE (an origin alone isn't
     enough: a read-only clone would fence every tower): then Kalevala is single-machine, as before."""
     from sampo import claims
-    if not os.environ.get("FOREMAN_CLAIMS_REMOTE"):
+    if not os.environ.get("FOREMAN_CLAIMS_REMOTE") or c.read_meta(p).get("sensitive"):  # T-10346: nothing of a sensitive project's goes to a remote
         return None
     return claims.Claims(c.main_view(p).root)
 

@@ -6965,7 +6965,9 @@ def next_id(p, net=True):
         from sampo import sync
         highest = max([highest] + [id_num(i) for i in sync.mirrored_ids(p)])
     n = max(int(meta.get("next_id", 1)), highest + 1)
-    if os.environ.get("FOREMAN_CLAIMS_REMOTE"):  # T-3329: blocks of 32 from the claims ref, so machines never collide
+    # T-3329: blocks of 32 from the claims ref, so machines never collide; T-10346: not for a sensitive project, which
+    # fleet keeps off (nothing of it, an id counter included, is written to a remote)
+    if os.environ.get("FOREMAN_CLAIMS_REMOTE") and not meta.get("sensitive"):
         n = _block_id(p, meta, n, net)
     meta["next_id"] = n + 1
     write_meta(p, meta)

@@ -112,6 +112,15 @@ class IdBlocks(helpers.SampoTestCase):
         self.assertEqual(self.mint(self.a, 3), ["T-0001", "T-0002", "T-0003"])
         self.assertEqual(core.next_id(self.a, net=False), "T-0004")
 
+    def test_a_sensitive_project_mints_locally_and_leaves_no_ref_on_the_remote(self):
+        # T-10346: fleet is off for a sensitive project (fleet.on), and so is the id block: nothing of it leaves the machine
+        meta = core.read_meta(self.a)
+        meta["sensitive"] = True
+        core.write_meta(self.a, meta)
+        self.assertEqual(self.mint(self.a, 3), ["T-0001", "T-0002", "T-0003"])
+        self.assertEqual(git(self.tmp, "--git-dir", self.bare, "for-each-ref", "refs/sampo"), "")
+        self.assertNotIn("id_block", core.read_meta(self.a))
+
 
 if __name__ == "__main__":
     unittest.main()
