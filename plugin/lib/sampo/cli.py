@@ -13223,15 +13223,19 @@ def _build_parser(only=None):
                  "scorecard-past-bar: the median count of measures past their bar per hourly scorecard tick, exit 1 when no "
                  "tick is in the window (T-5322); "
                  "cpu-per-lane: core-minutes per merged lane for each recent day, split by tests, closes, gates, behind "
-                 "suite and unattributed, with turns and tokens per lane, read from records that already exist (T-5736)")
+                 "suite and unattributed, with turns and tokens per lane, read from records that already exist (T-5736); "
+                 "process-times: per Sampo process (landing, ship, pilot review, builder lifecycle, slow hooks, and a row "
+                 "for each process with no timing event yet) the count, median, p90 and total seconds, slowest median first, "
+                 "each with the brief for its one speed-up agent (T-3471)")
     s.add_argument("name", nargs="?", help="accept-to-live (accept to the train's merge) | accept-to-pushed (accept to the end of the first good "
                                        "ship after the merge: the number sampo status shows) | review-cost (per day: lanes, lenses, "
                                        "tokens, dollars, the saving against five lenses; takes no --max or --min) | scorecard-past-bar "
                                        "(the median count past bar per tick, not minutes; --max and --min count measures) | cpu-per-lane "
-                                       "(core-min per merged lane per day, by where the CPU went)")
+                                       "(core-min per merged lane per day, by where the CPU went) | process-times (seconds per Sampo "
+                                       "process, slowest first, unmeasured ones named; takes no --max or --min)")
     s.add_argument("--max", type=float, metavar="N", help="the median may not exceed N (minutes; measures past bar for scorecard-past-bar)")
     s.add_argument("--min", type=float, metavar="N", help="the median may not fall below N (minutes; measures past bar for scorecard-past-bar)")
-    s.add_argument("--window", type=float, default=None, metavar="DAYS", help="landings in the last DAYS days (default 1; 7 for cpu-per-lane)")
+    s.add_argument("--window", type=float, default=None, metavar="DAYS", help="landings in the last DAYS days (default 1; 7 for cpu-per-lane and process-times)")
 
     s = add("sync", lazy("sampo.sync", "cmd_sync"), tier=("Project and settings", 790),
             help="opt-in mirror of this project's briefs, decisions and research in the repo (.sampo/)")

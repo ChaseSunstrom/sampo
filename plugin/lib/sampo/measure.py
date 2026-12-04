@@ -21,7 +21,11 @@ past --max or under --min, and also when no tick is in the window. summary(p, na
 note} for any name, in the name's unit (UNITS; minutes by default).
 
 `cpu-per-lane` (T-5736) is its own report: core-minutes per merged lane per day, split by where the CPU went, read from the
-run records, the ledger and the cost cache that already exist (nothing is sampled); see cpu_per_lane."""
+run records, the ledger and the cost cache that already exist (nothing is sampled); see cpu_per_lane.
+
+`process-times` (T-3471) is a table, not one median: per Sampo process the count, median, p90 and total seconds in the window,
+slowest first, from the ledger events and hooks.log that already exist; a process with no timing event is listed as unmeasured,
+naming what it lacks, and each row carries the brief for its one speed-up agent; see process_times."""
 import calendar
 import contextlib
 import json
@@ -355,7 +359,7 @@ RUNNER_KEEP = 200  # run.py KEEP_RUNS: the runner prunes past its newest 200, so
 MAX_T = 253402300799.0  # 9999-12-31T23:59:59Z: time.gmtime cannot render a later t, so a record past it is junk (T-5736 review)
 GAIN_DAYS = 7  # the days before a task was made that its "before" number averages
 HELD_MAX_S = 16 * DAY  # ponytail: the machine's 16 cores for a day, the most one run can hold; a larger held_s is junk, not CPU
-NAMES = sorted([*MEASURES, "cpu-per-lane"])
+NAMES = sorted([*MEASURES, "cpu-per-lane", "process-times"])
 
 
 def _isnum(v):
@@ -677,6 +681,198 @@ def cmd_cpu_per_lane(args, p, window):
     return 0
 
 
+# ----- process-times (T-3471): the per-process timing baseline, from events and logs Sampo already writes -----
+#
+# One row per Sampo process the speed-up request names: count, median, p90 and total seconds in the window, slowest median
+# first. A process with no timing event (or none in the window) is listed as unmeasured and names what is missing, so a gap is
+# a visible follow-up, never a dropped row. Each row's `pass` brief starts that process's one agent from its measured median
+# ("measure before proposing") and ends with SKEPTIC. Nothing is sampled and nothing new is written to a hot path.
+SKEPTIC = ("Then run the skeptic pass: try to refute each finding (a measurement that does not hold, a gain that is not "
+           "there, a cost that only moves elsewhere); keep only the survivors as ranked tasks with their measured gain.")
+LIFECYCLE_BACK = 30 * DAY  # a task's lane_new is read this far before the window: a lane older than that is not counted
+HOOKS_READ = 4_000_000  # the most bytes read from the end of each hooks.log half (the log rotates at 1 MB, so this is all of it)
+MAX_WINDOW_DAYS = 365  # time.gmtime cannot render a since far enough back, and no window needs more than a year
+_SLOW_HOOK = re.compile(r"^(\S+) \S+ slow hook \(ms\): (.*)$")
+_TOTAL_MS = re.compile(r"(?:^| )total (\d+(?:\.\d+)?)(?: |$)")
+
+
+def _secs(v):
+    """A ledger field as a non-negative finite number of seconds, else None (junk is skipped, never counted as 0)."""
+    return float(v) if _isnum(v) and v >= 0 else None
+
+
+def _in_window(e, since):
+    at = _epoch(e.get("ts"))
+    return at is not None and at >= since
+
+
+def _data(e):
+    d = e.get("data")
+    return d if isinstance(d, dict) else {}
+
+
+def _landing_s(p, evs, since):
+    return [s for e in evs if e.get("event") == "land_train" and _in_window(e, since)
+            if (s := _secs(_data(e).get("seconds"))) is not None]
+
+
+def _ship_s(p, evs, since):
+    out = []
+    for e in evs:
+        if e.get("event") != "ship_done" or not _in_window(e, since):
+            continue
+        d = _data(e)
+        a, b = _secs(d.get("start")), _secs(d.get("end"))
+        s = b - a if a is not None and b is not None and b >= a else _secs(d.get("seconds"))
+        if s is not None:
+            out.append(s)
+    return out
+
+
+def _pilot_s(p, evs, since):
+    return [s for e in evs if e.get("event") == "pilot_done" and _in_window(e, since)
+            if (s := _secs(_data(e).get("seconds"))) is not None]
+
+
+def _lifecycle_s(p, evs, since):
+    """Per task closed in the window: its task_done minus its newest lane_new at or before that close (a lane remade after a
+    drop counts from the remake); a task closed with no lane in the lookback is left out."""
+    born = {}
+    for e in evs:
+        at = _epoch(e.get("ts"))
+        if e.get("event") == "lane_new" and e.get("task") and at is not None:
+            born.setdefault(e["task"], []).append(at)
+    out, seen = [], set()
+    for e in evs:
+        at, tid = _epoch(e.get("ts")), e.get("task")
+        if e.get("event") != "task_done" or at is None or at < since or not tid or tid in seen:
+            continue
+        starts = [b for b in born.get(tid, ()) if b <= at]
+        if starts:
+            seen.add(tid)
+            out.append(at - max(starts))
+    return out
+
+
+def _tail_text(path, cap=HOOKS_READ):
+    """The last `cap` bytes of a file as text, from a whole line; '' when it can't be read."""
+    try:
+        with open(path, "rb") as f:
+            size = os.fstat(f.fileno()).st_size
+            f.seek(max(0, size - cap))
+            raw = f.read(cap)
+    except OSError:
+        return ""
+    if size > cap:
+        raw = raw.partition(b"\n")[2]
+    return raw.decode("utf-8", "replace")
+
+
+def _hooks_s(p, evs, since):
+    """Seconds of each hook call that took SLOW_HOOK_MS or more: hooks.log (and its rotated half) keeps one stage-clock line
+    per such call and none for a fast one, so this is the slow tail of the per-tool-call hooks, not every call."""
+    base = os.path.join(c.state_dir(), "logs", "hooks.log")
+    out = []
+    for text in (_tail_text(base + ".1"), _tail_text(base)):
+        for ln in text.splitlines():
+            m = _SLOW_HOOK.match(ln)
+            at = _epoch(m.group(1)) if m else None
+            t = _TOTAL_MS.search(m.group(2).split(";")[0]) if at is not None and at >= since else None
+            if t:
+                out.append(float(t.group(1)) / 1000)
+    return out
+
+
+# (name, ledger kinds it reads, reader(p, events, since), what it reads, or the timing event it lacks). A reader of None is a
+# process with no timing record yet: its row says what to add. The first five are measured today; the rest are the request's
+# other processes, listed so the gap shows (each becomes its own follow-up task once the table shows which are slow).
+PROCESSES = [
+    ("landing", ["land_train"], _landing_s, "land_train seconds", "land_train"),
+    ("ship", ["ship_done"], _ship_s, "ship_done end minus start", "ship_done"),
+    ("pilot review", ["pilot_done"], _pilot_s, "pilot_done seconds", "pilot_done"),
+    ("builder lifecycle", ["lane_new", "task_done"], _lifecycle_s, "lane_new to task_done per task", "lane_new and task_done"),
+    ("per-tool-call hooks", [], _hooks_s, "hooks.log slow-hook lines (calls over 1000 ms only)", "hooks.log slow-hook lines"),
+    ("test suite", [], None, "", "a test_run event with seconds (the runner keeps run records, no ledger event)"),
+    ("drive and Stop hook", [], None, "", "a drive_tick event with seconds (a slow Stop call shows only in the hooks row)"),
+    ("criteria and precheck", [], None, "", "a precheck_done event with seconds per lane (land_train.stages holds it per train)"),
+    ("post-merge verify", [], None, "", "seconds on pm_done (it records the outcome only)"),
+    ("Kalevala and tower rounds", [], None, "", "a round_done event with seconds"),
+    ("moons and cards", [], None, "", "a moon_done event with seconds and the GPU use of a local-model call"),
+    ("Ward", [], None, "", "a ward_check event with seconds"),
+    ("state I/O", [], None, "", "a state_io event with the seconds spent reading and writing the state folder"),
+    ("session-start context", [], None, "", "a session_start event with seconds and context tokens"),
+    ("reviews and audits", [], None, "", "seconds on review_cost (it records tokens and dollars only)"),
+    ("model routing", [], None, "", "a route_done event with seconds"),
+]
+HOOKS_NOTE = ("counts only calls over 1000 ms (hooks.log keeps no line for a fast call, and one identical line within a minute "
+              "is kept once), so it is the slow tail, not every call")
+
+
+def _p90(xs):
+    xs = sorted(xs)
+    return xs[max(0, math.ceil(0.9 * len(xs)) - 1)]
+
+
+def _s(v):
+    """Seconds to one decimal at most, never in exponent form (a month of builder time is tens of millions)."""
+    return f"{v:.1f}".rstrip("0").rstrip(".")
+
+
+def _pass_brief(name, row, days):
+    """The one agent's brief for a process: its baseline (or that it has none), 'measure before proposing', then SKEPTIC."""
+    if row["measured"]:
+        base = (f"Baseline: median {_s(row['median_s'])} s, p90 {_s(row['p90_s'])} s over {row['count']} run(s), "
+                f"{_s(row['total_s'])} s in total in the last {days:g} day(s) ({row['source']}).")
+    else:
+        base = f"Baseline: none, no baseline yet ({row['missing']})."
+    return (f"Process: {name}. {base} Measure before proposing: time the process on this machine first, name where its "
+            f"seconds go, and propose only what that measurement shows, each with the gain you expect against the baseline. "
+            f"{SKEPTIC}")
+
+
+def process_times(p, days=7.0, now=None):
+    """{window_days, processes: [row]}: a row per PROCESSES entry (name, measured, count, median_s, p90_s, total_s, source,
+    missing, note, pass), the measured ones slowest median first, then the unmeasured in the request's order. One indexed
+    ledger read for every kind the readers need."""
+    now = time.time() if now is None else now
+    since = now - days * DAY
+    kinds = sorted({k for _, ks, *_ in PROCESSES for k in ks})
+    evs = c.ledger_events(p, kinds, since=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(max(0.0, since - LIFECYCLE_BACK))))
+    rows = []
+    for name, ks, reader, source, missing in PROCESSES:
+        secs = reader(p, evs, since) if reader else []
+        row = {"name": name, "measured": bool(secs), "count": len(secs), "median_s": None, "p90_s": None, "total_s": None,
+               "source": source or None, "missing": None, "note": HOOKS_NOTE if reader is _hooks_s else ""}
+        if secs:
+            row.update(median_s=round(statistics.median(secs), 2), p90_s=round(_p90(secs), 2), total_s=round(sum(secs), 2))
+        else:
+            row["missing"] = (f"no {missing} event in the last {days:g} day(s)" if reader else f"no timing event: {missing}")
+        row["pass"] = _pass_brief(name, row, days)
+        rows.append(row)
+    measured = sorted((r for r in rows if r["measured"]), key=lambda r: (-r["median_s"], r["name"]))
+    return {"window_days": days, "processes": measured + [r for r in rows if not r["measured"]]}
+
+
+def _process_text(rep):
+    rows = rep["processes"]
+    done = [r for r in rows if r["measured"]]
+    head = ["process", "count", "median s", "p90 s", "total s"]
+    cells = [head] + [[r["name"], str(r["count"]), _s(r["median_s"]), _s(r["p90_s"]), _s(r["total_s"])] for r in done]
+    w = [max(len(x[i]) for x in cells) for i in range(len(head))]
+    lines = [f"process times, last {rep['window_days']:g} day(s), slowest median first (seconds)"]
+    lines += ["  ".join(x.ljust(w[i]) if not i else x.rjust(w[i]) for i, x in enumerate(r)) for r in cells]
+    lines += [f"{r['name']}: unmeasured: {r['missing']}" for r in rows if not r["measured"]]
+    lines += [f"{r['name']}: {r['note']}" for r in done if r["note"]]
+    return "\n".join(lines)
+
+
+def cmd_process_times(args, p, window):
+    from sampo import cli
+    rep = process_times(p, window)
+    cli.out(args, {"name": "process-times", **rep}, _process_text(rep))
+    return 0
+
+
 def cmd_measure(args):
     from sampo import cli
     if args.name not in NAMES:
@@ -687,15 +883,19 @@ def cmd_measure(args):
     for flag, v in (("--max", args.max), ("--min", args.min)):
         if v is not None and (not math.isfinite(v) or v < 0):
             raise cli.UsageError(f"measure: {flag} is a number of {noun}, 0 or more")
-    window = args.window if args.window is not None else (7.0 if args.name == "cpu-per-lane" else 1.0)
-    if not math.isfinite(window) or window <= 0 or (args.name == "cpu-per-lane" and window > 90):
-        raise cli.UsageError("measure: --window is a number of days above 0" + (" (90 at most)" if window > 90 else ""))
+    window = args.window if args.window is not None else (7.0 if args.name in ("cpu-per-lane", "process-times") else 1.0)
+    top = {"cpu-per-lane": 90, "process-times": MAX_WINDOW_DAYS}.get(args.name)  # days: a report reads its window whole
+    if not math.isfinite(window) or window <= 0 or (top and window > top):
+        raise cli.UsageError("measure: --window is a number of days above 0" + (f" ({top} at most)" if top and window > top else ""))
     args.window = window
-    if args.name in DAILY or args.name == "cpu-per-lane":  # both are reports of day rows: no bound to read
+    if args.name in DAILY or args.name in ("cpu-per-lane", "process-times"):  # reports of rows: no bound to read
         if args.max is not None or args.min is not None:
-            raise cli.UsageError(f"measure: {args.name} is a per-day sum, not a median: it takes no --max or --min")
+            what = "a table of processes, not one median" if args.name == "process-times" else "a per-day sum, not a median"
+            raise cli.UsageError(f"measure: {args.name} is {what}: it takes no --max or --min")
         if args.name == "cpu-per-lane":
             return cmd_cpu_per_lane(args, cli.resolve(args), window)
+        if args.name == "process-times":
+            return cmd_process_times(args, cli.resolve(args), window)
         return _cmd_daily(args, cli.resolve(args))
     p = cli.resolve(args)
     secs, note = read(p, args.name, args.window)

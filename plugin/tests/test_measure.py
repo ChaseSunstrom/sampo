@@ -776,3 +776,171 @@ class CpuPerLane(ForemanTestCase):
         d = measure.gain_line({"before": {"lanes": 0, "core_min_per_lane": None}, "after": {"lanes": 1, "core_min_per_lane": 12.0}})
         self.assertIn("Measured gain", d)
         self.assertIn("not measurable", d)
+
+
+class ProcessTimesBase(ForemanTestCase):
+    """T-3471: `sampo measure process-times`: the per-process timing baseline, read from the ledger events and the hook log Sampo
+    already writes. A scratch project with hand-written land_train, ship_done, pilot_done, lane_new and task_done events."""
+
+    def setUp(self):
+        super().setUp()
+        self.fm("init")
+        self.p = c.find_project(self.repo)
+        self.now = time.time()
+
+    def log(self, at, event, task=None, data=None):
+        c.log_event(self.p, event, task=task, data=data, ts=stamp(at))
+
+    def hook_line(self, at, total_ms, event="PreToolUse"):
+        path = os.path.join(self.home, "state", "logs", "hooks.log")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "a", encoding="utf-8") as f:
+            f.write(f"{stamp(at)} {event} slow hook (ms): start 5 imports 10 guard {total_ms - 15:g} total {total_ms:g}; "
+                    f"load per cpu 0.3\n")
+
+    def fixture(self):
+        """Oldest first (the ledger is in time order). A landing 40 days ago is outside any window below 40 days."""
+        n = self.now
+        self.log(n - 40 * 86400, "land_train", data={"land": "L0", "train": 1, "lanes": ["T-0009"], "seconds": 99999.0,
+                                                     "at": n - 40 * 86400, "accepted": {}})
+        self.log(n - 20000, "lane_new", task="T-0001", data={"path": "w1", "branch": "b1"})
+        self.log(n - 18000, "lane_new", task="T-0002", data={"path": "w2", "branch": "b2"})
+        self.log(n - 16400, "task_done", task="T-0001", data={})  # 3600 s after its lane_new
+        self.log(n - 10800, "task_done", task="T-0002", data={})  # 7200 s
+        for i, secs in enumerate((600.0, 1200.0, 1800.0)):
+            self.log(n - 9000 + i, "land_train", data={"land": f"L{i}", "train": 1, "lanes": ["T-0001"], "seconds": secs,
+                                                       "at": n - 9000, "accepted": {}})
+        self.log(n - 8000, "land_train", data={"land": "Lx", "train": 1, "lanes": [], "seconds": "junk", "at": n - 8000})
+        self.log(n - 8000 + 1, "land_train", data={"land": "Ly", "train": 1, "lanes": [], "seconds": -5, "at": n - 8000})
+        self.log(n - 7000, "ship_done", task="T-0001", data={"exit": 0, "start": n - 7100, "end": n - 7000, "seconds": 100.0})
+        self.log(n - 6000, "ship_done", task="T-0001", data={"exit": 1, "start": n - 6300, "end": n - 6000, "seconds": 300.0})
+        self.log(n - 5000, "pilot_done", task="T-0001", data={"outcome": "ok", "rounds": 1, "why": "", "seconds": 50.0})
+        self.log(n - 4000, "pilot_done", task="T-0002", data={"outcome": "ok", "rounds": 1, "why": "", "seconds": 70.0})
+        self.hook_line(n - 3000, 1500.0)
+        self.hook_line(n - 2000, 2500.0, "Stop")
+        self.hook_line(n - 40 * 86400, 9000.0)  # out of the window
+
+    def rows(self, *extra):
+        got = json.loads(self.fm("measure", "process-times", "--json", *extra).stdout)
+        return got, {r["name"]: r for r in got["processes"]}
+
+
+class ProcessTimes(ProcessTimesBase):
+    def test_every_process_lists_its_count_median_and_p90_in_seconds(self):
+        self.fixture()
+        got, by = self.rows("--window", "7")
+        self.assertEqual(got["name"], "process-times")
+        self.assertEqual((by["landing"]["count"], by["landing"]["median_s"], by["landing"]["total_s"]), (3, 1200.0, 3600.0))
+        self.assertEqual(by["landing"]["p90_s"], 1800.0)
+        self.assertEqual((by["ship"]["count"], by["ship"]["median_s"]), (2, 200.0))
+        self.assertEqual((by["pilot review"]["count"], by["pilot review"]["median_s"]), (2, 60.0))
+        self.assertEqual((by["builder lifecycle"]["count"], by["builder lifecycle"]["median_s"]), (2, 5400.0))
+        self.assertEqual((by["per-tool-call hooks"]["count"], by["per-tool-call hooks"]["median_s"]), (2, 2.0))
+
+    def test_rows_are_ranked_slowest_median_first_and_unmeasured_ones_follow(self):
+        self.fixture()
+        got, _ = self.rows("--window", "7")
+        names = [r["name"] for r in got["processes"]]
+        self.assertEqual(names[:5], ["builder lifecycle", "landing", "ship", "pilot review", "per-tool-call hooks"])
+        measured = [r["median_s"] for r in got["processes"] if r["measured"]]
+        self.assertEqual(measured, sorted(measured, reverse=True))
+        self.assertTrue(all(not r["measured"] for r in got["processes"][5:]))
+
+    def test_a_process_with_no_event_is_unmeasured_and_names_what_is_missing_not_dropped(self):
+        self.fixture()
+        _, by = self.rows("--window", "7")
+        for name in ("test suite", "post-merge verify", "Ward", "state I/O", "model routing", "session-start context",
+                     "reviews and audits", "criteria and precheck", "drive and Stop hook", "Kalevala and tower rounds",
+                     "moons and cards"):
+            self.assertIn(name, by)
+            r = by[name]
+            self.assertEqual((r["measured"], r["count"], r["median_s"], r["p90_s"], r["total_s"]), (False, 0, None, None, None))
+            self.assertTrue(r["missing"], name)
+
+    def test_a_measured_process_with_no_event_in_the_window_is_unmeasured_there(self):
+        self.log(self.now - 40 * 86400, "land_train", data={"land": "L0", "train": 1, "lanes": ["T-0009"], "seconds": 5.0,
+                                                            "at": self.now - 40 * 86400, "accepted": {}})
+        _, by = self.rows("--window", "7")
+        self.assertFalse(by["landing"]["measured"])
+        self.assertIn("land_train", by["landing"]["missing"])
+        _, wide = self.rows("--window", "60")
+        self.assertEqual((wide["landing"]["measured"], wide["landing"]["count"]), (True, 1))
+
+    def test_an_event_older_than_the_window_is_left_out_and_junk_seconds_are_skipped(self):
+        self.fixture()
+        _, by = self.rows("--window", "7")
+        self.assertEqual(by["landing"]["count"], 3)  # not the 40-day-old 99999 s, not "junk" or -5
+        self.assertEqual(by["per-tool-call hooks"]["count"], 2)  # not the 40-day-old hook line
+        _, wide = self.rows("--window", "60")
+        self.assertEqual(wide["landing"]["count"], 4)
+        self.assertEqual(wide["per-tool-call hooks"]["count"], 3)
+
+    def test_the_text_report_prints_a_line_per_process_and_says_unmeasured(self):
+        self.fixture()
+        out = self.fm("measure", "process-times", "--window", "7").stdout
+        for name in ("landing", "ship", "pilot review", "builder lifecycle", "per-tool-call hooks", "Ward"):
+            self.assertIn(name, out)
+        self.assertIn("unmeasured", out)
+        self.assertLess(out.index("builder lifecycle"), out.index("landing"))
+
+    def test_the_hooks_row_says_it_counts_only_slow_calls(self):
+        self.fixture()
+        _, by = self.rows("--window", "7")
+        self.assertIn("slow", by["per-tool-call hooks"]["note"])
+
+    def test_an_empty_project_still_lists_every_process_as_unmeasured(self):
+        got, _ = self.rows()
+        self.assertGreaterEqual(len(got["processes"]), 14)
+        self.assertTrue(all(not r["measured"] for r in got["processes"]))
+        self.assertEqual(self.fm("measure", "process-times", check=False).returncode, 0)
+
+    def test_process_times_is_listed_by_the_usage_error(self):
+        got = self.fm("measure", "nope", check=False)
+        self.assertIn("process-times", got.stderr)
+
+
+class ProcessTimesArgs(ProcessTimesBase):
+    def test_process_times_takes_no_max_or_min(self):
+        for flag in ("--max", "--min"):
+            r = self.fm("measure", "process-times", flag, "5", check=False)
+            self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertEqual(r.stdout, "")  # a usage error prints no table
+            self.assertIn("no --max or --min", r.stderr)
+
+    def test_a_window_of_zero_or_below_is_refused(self):
+        for w in ("0", "-1", "-0.5", "nan"):
+            r = self.fm("measure", "process-times", "--window", w, check=False)
+            self.assertNotEqual(r.returncode, 0, (w, r.stdout, r.stderr))
+            self.assertEqual(r.stdout, "")
+            self.assertIn("--window", r.stderr)
+        r = self.fm("measure", "process-times", "--window", "366", check=False)  # past a year: refused, not an overflow
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("365 at most", r.stderr)
+
+
+class ProcessTimesPass(ProcessTimesBase):
+    def test_every_row_carries_a_pass_brief_ending_with_the_skeptic_instruction(self):
+        self.fixture()
+        got, _ = self.rows("--window", "7")
+        for r in got["processes"]:
+            self.assertTrue(r["pass"].rstrip().endswith(measure.SKEPTIC), r["name"])
+        self.assertIn("refute", measure.SKEPTIC)
+        self.assertIn("ranked tasks", measure.SKEPTIC)
+        self.assertIn("measured gain", measure.SKEPTIC)
+
+    def test_a_measured_rows_brief_names_the_process_and_its_median_as_the_baseline(self):
+        self.fixture()
+        _, by = self.rows("--window", "7")
+        brief = by["landing"]["pass"]
+        self.assertIn("landing", brief)
+        self.assertIn("1200", brief)
+        self.assertIn("measure before proposing", brief.lower())
+
+    def test_an_unmeasured_rows_brief_has_no_baseline_and_starts_by_measuring_what_is_missing(self):
+        self.fixture()
+        _, by = self.rows("--window", "7")
+        r = by["Ward"]
+        self.assertIn("Ward", r["pass"])
+        self.assertIn("no baseline", r["pass"])
+        self.assertIn(r["missing"], r["pass"])
+        self.assertIn("measure before proposing", r["pass"].lower())
